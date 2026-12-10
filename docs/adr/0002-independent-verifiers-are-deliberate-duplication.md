@@ -5,7 +5,8 @@ Candidate generation and certification stay apart. A verifier re-derives its res
 - test-only MPFR/Rug oracles;
 - the stored history checking the streamed one;
 - symmetric vs stateless Carleman;
-- the direct matching kernel vs the native fused matching.
+- the direct matching kernel vs the native fused matching;
+- the step-wise transform reference vs the transform's gate lowering.
 
 Consolidation must never merge a verifier into the thing it checks, and numerical tolerance never grants an exact proof. Repeated validation of the same data at several stages (for example, checking a record on load) is not an independent verifier and may share one definition. Two copies of a generator that are only tested against each other are not verification either. They should become one generator checked against a genuinely independent reference.
 

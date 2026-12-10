@@ -45,3 +45,9 @@ _Avoid_: native entry
 **Job abort**:
 Ending every rank of the job because a **collective step** failed where a **rejection** is no longer possible.
 _Avoid_: fatal
+
+## QSVT transforms
+
+**Success sector**:
+The basis states of a QSVT transform's register where the response bit and every workspace bit are clean and the system index lies in the output projector's logical range. The transform's useful result is read only from here; everything else is failure amplitude.
+_Avoid_: successful subspace, logical subspace
