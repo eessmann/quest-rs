@@ -51,3 +51,34 @@ _Avoid_: fatal
 **Success sector**:
 The basis states of a QSVT transform's register where the response bit and every workspace bit are clean and the system index lies in the output projector's logical range. The transform's useful result is read only from here; everything else is failure amplitude.
 _Avoid_: successful subspace, logical subspace
+
+## Preparation
+
+**Prepared owner**:
+Something that holds resources bound to one environment, ready for repeated runs.
+_Avoid_: prepared object, cache
+
+**Preparation admission**:
+The decision, made before anything is allocated, whether a **prepared owner**'s resources fit its environment's memory budget and numerical policy. Inside a **collective step** it is part of that rank's **local admission**.
+_Avoid_: preflight, estimate
+
+**Retained memory**:
+What a **prepared owner** holds for as long as it lives, charged to its environment's memory budget.
+
+**Ledger**:
+A **prepared owner**'s **retained memory**, listed by resource kind. Both what the owner is charged and what it allocates are derived from it.
+_Avoid_: inventory, frame, preparation frame
+
+**Modeled entry**:
+A **ledger** entry whose size is computed before allocation.
+
+**Measured entry**:
+A **ledger** entry charged at an upper bound before allocation, then reduced to its measured size.
+
+**Stamp**:
+What a **prepared owner** records at preparation to recognise its environment, its register shape and, when its resources depend on it, the numerical fingerprint.
+_Avoid_: fingerprint (only one part of it), binding
+
+**Run admission**:
+Checking a register and environment against a **prepared owner**'s **stamp** before a run changes any state.
+_Avoid_: preflight
