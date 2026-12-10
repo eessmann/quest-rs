@@ -1,10 +1,10 @@
-{ lib, stdenv, cmake, ninja, llvmPackages, mpich, mpi ? mpich, src }:
+{ lib, stdenv, cmake, ninja, hwloc, numactl, llvmPackages, mpich, mpi ? mpich, src }:
 stdenv.mkDerivation {
   pname = "quest";
   version = "4.3.0";
   inherit src;
   nativeBuildInputs = [ cmake ninja ];
-  buildInputs = lib.optionals stdenv.hostPlatform.isDarwin [ llvmPackages.openmp ]
+  buildInputs = [ hwloc numactl ] ++ lib.optionals stdenv.hostPlatform.isDarwin [ llvmPackages.openmp ]
     ++ lib.optionals stdenv.hostPlatform.isLinux [ mpi ];
   cmakeBuildType = "Release";
   cmakeFlags = [

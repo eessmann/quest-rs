@@ -32,6 +32,7 @@ in
     nativeStdenv.cc
     pkgs.cmake
     pkgs.ninja
+    pkgs.hwloc
     pkgs.pkg-config
     pkgs.cargo-nextest
     pkgs.mdbook
