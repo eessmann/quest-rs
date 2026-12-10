@@ -31,6 +31,14 @@ _Avoid_: consensus
 **Phase**:
 A stretch of a **collective step** before its **commit point** that ends in an **agreement**. A step may have any number of phases.
 
+**Common input**:
+A value every rank must pass equal to a **collective step**, such as an argument or an encoded payload. If it differs between ranks, the step ends in a **rejection**.
+_Avoid_: common argument, payload equality
+
+**Exchange**:
+Communication that a **phase** performs besides its **agreement**, written by the operation itself, such as routing records between ranks. A failure inside an exchange is a **job abort**.
+_Avoid_: transfer, communicating phase
+
 **Rejection**:
 The outcome of a **collective step** when any rank's **local admission** fails. Every rank returns an error and the job continues. Only the fact of rejection is common to all ranks; the cause stays with the rank that failed.
 
