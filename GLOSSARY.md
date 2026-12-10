@@ -89,6 +89,40 @@ _Avoid_: shard file
 The published index of a persisted matching encoding: its **matching header** and a receipt for each **bucket**.
 _Avoid_: header
 
+## CFD cases
+
+**Case**:
+A named physical problem that the **case catalogue** can admit and assemble into a **physical model** and its initial state.
+_Avoid_: workflow, problem
+
+**Benchmark family**:
+A **case** with a **benchmark contract**. Only the Navier–Stokes cases are benchmark families.
+_Avoid_: case (for the contract alone)
+
+**Benchmark contract**:
+What a **benchmark family** freezes in advance: its Reynolds numbers, geometry, time window and observables.
+_Avoid_: manifest, case manifest
+
+**Case catalogue**:
+The one place that admits a requested **case**, checking every parameter before anything is assembled, and then assembles it.
+_Avoid_: registry, factory
+
+**Physical model**:
+A **case**'s complete spatially discretized DG system: an ODE over every independent coordinate, none truncated.
+_Avoid_: physical (as a noun), model (alone)
+
+**Drift**:
+The right-hand side of a **physical model**'s ODE, assembled from its DG discretization.
+_Avoid_: residual (clashes with solver and continuity residuals), direct drift
+
+**Polynomial ODE**:
+A **physical model**'s **drift** written exactly as a polynomial in its coordinates, with recorded or extracted coefficients. Lifts consume it, and it is checked against the drift.
+_Avoid_: polynomial model, snapshot
+
+**Classical reference**:
+A **physical model**'s **drift** integrated by classical RK4, together with the **case**'s observables. It is never evidence of quantum execution.
+_Avoid_: reference run, baseline
+
 ## Preparation
 
 **Prepared owner**:
