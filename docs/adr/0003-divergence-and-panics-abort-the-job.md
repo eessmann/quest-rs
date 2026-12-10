@@ -1,0 +1,22 @@
+# Divergence and panics abort the job while MPI is live
+
+Once ranks may have diverged, quest-rs aborts the whole MPI job instead of returning an error. Only a failed local admission before a collective step's commit point is recoverable: it becomes a rejection that every rank agrees on, and the job continues. Everything else aborts:
+- a handshake mismatch (different operation, sequence number or resource on different ranks), because the ranks' program order has diverged, and whatever they do next, including collective teardown, can hang;
+- any failure after a step's commit point, including the rejection of a step nested inside a native effect;
+- a failure in a phase that has already communicated, because peers may be blocked mid-exchange;
+- one rank tearing down a collective owner while its peers are elsewhere (teardown is itself a step, so its handshake mismatches);
+- any panic on any thread while the MPI runtime is live. `MpiRuntime::initialize` installs a panic hook that calls `MPI_Abort` on `MPI_COMM_WORLD`. The hook runs before unwinding starts, so it covers `panic = "abort"` builds too.
+
+Every abort first logs one line with the rank, the step's operation and the cause.
+
+## Considered Options
+
+- **Turn a panic during admission into a "no" vote** with `catch_unwind`, plus a hook active only during native effects and Boost.MPI-style `panicking()` checks in owner destructors. This keeps the job alive, but needs three mechanisms. It also hides a bug (clippy denies `panic`) and assumes local state is sound after unwinding.
+- **Return a uniform `Err` on handshake mismatch**, as before. That only moves the hang to the next collective.
+- **ULFM revoke and shrink.** They are not in MPI 5.0 and are off by default in Open MPI, and they can't repair a partly mutated QuEST state.
+
+## Consequences
+
+A library installs a process-wide panic hook. While MPI is live, even a panic that unrelated code would catch aborts the job.
+
+Decided in [Collective step: responsibilities, adapters and abort contract](https://github.com/eessmann/quest-rs/issues/5), drawing on [Prior art for collective agreement and abort protocols](https://github.com/eessmann/quest-rs/issues/6).

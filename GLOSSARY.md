@@ -1,0 +1,47 @@
+# quest-rs
+
+A Rust workspace that drives the QuEST quantum simulator, single-process or across MPI ranks. It also builds QSP/QSVT matching and CFD on top of it.
+
+## Collective steps
+
+**Collective step**:
+One operation that every rank of a communicator performs together. It ends either as a **rejection** on every rank or past its **commit point** on every rank.
+_Avoid_: collective operation (clashes with MPI's own collectives), protocol
+
+**Handshake**:
+The check at the start of a **collective step** that every rank presents the same **operation identity**. A mismatch means the ranks' program order has diverged, so it ends in a **job abort**.
+_Avoid_: begin, preflight
+
+**Operation identity**:
+What a **handshake** compares: which operation the step performs, its **sequence number**, and the identities of the collective resources it touches.
+_Avoid_: tag
+
+**Sequence number**:
+A **collective step**'s position in its communicator's order of steps, the same on every rank. A collective resource is identified by the sequence number of the step that created it.
+_Avoid_: operation id
+
+**Local admission**:
+One rank's decision whether it can take part in a **collective step** (budgets, valid inputs), made without changing shared state.
+_Avoid_: preflight, check
+
+**Agreement**:
+Combining every rank's **local admission** into one verdict that every rank receives.
+_Avoid_: consensus
+
+**Phase**:
+A stretch of a **collective step** before its **commit point** that ends in an **agreement**. A step may have any number of phases.
+
+**Rejection**:
+The outcome of a **collective step** when any rank's **local admission** fails. Every rank returns an error and the job continues. Only the fact of rejection is common to all ranks; the cause stays with the rank that failed.
+
+**Commit point**:
+The instant after a **collective step**'s last **agreement**. From here the step can no longer end in a **rejection**.
+_Avoid_: irreversible-effect boundary, point of no return
+
+**Native effect**:
+Everything a **collective step** does after its **commit point**, typically changing QuEST state.
+_Avoid_: native entry
+
+**Job abort**:
+Ending every rank of the job because a **collective step** failed where a **rejection** is no longer possible.
+_Avoid_: fatal
