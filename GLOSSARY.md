@@ -56,6 +56,14 @@ _Avoid_: fatal
 
 ## QSVT transforms
 
+**Prepared source**:
+A **prepared owner** that applies one block encoding's oracle, or its adjoint, under outer controls, for a QSVT transform to query. A source may itself combine other sources, as a weighted sum does.
+_Avoid_: oracle owner, child, inner unitary
+
+**Standard layout**:
+The register layout in which a transform's source qubits sit at positions `0..w` in descriptor order and its response qubit sits at `w`, on a register of width `w+1`. Other layouts are explicit remappings of it.
+_Avoid_: identity targets, default layout
+
 **Success sector**:
 The basis states of a QSVT transform's register where the response bit and every workspace bit are clean and the system index lies in the output projector's logical range. The transform's useful result is read only from here; everything else is failure amplitude.
 _Avoid_: successful subspace, logical subspace
@@ -153,3 +161,7 @@ _Avoid_: fingerprint (only one part of it), binding
 **Run admission**:
 Checking a register and environment against a **prepared owner**'s **stamp** before a run changes any state.
 _Avoid_: preflight
+
+**Execution envelope**:
+The checked upper bounds on what one apply of a matching owner may use: work, native dispatches, MPI traffic and live peak memory. Admission computes it before any state changes. A composite's envelope is the sum of its parts' envelopes.
+_Avoid_: cost receipt, execution cost, execution resources

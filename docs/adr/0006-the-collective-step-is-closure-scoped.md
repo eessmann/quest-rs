@@ -12,5 +12,6 @@ A call site opens a collective step with one closure that holds its whole local 
 - Opening a step during another step's admission can only be caught at run time, because the environment is shared (`&self`); it aborts.
 - A step nested inside a native effect is still allowed.
 - The step is generic over the call site's error type, `E: From<Rejection> + Display`.
+- The effect does not receive a bare sequence number. `commit` hands it a branded `Effect` token instead: the token is invariant in the step's lifetime, and only `commit` creates one. The token carries the sequence number, native register access and the exchange lane. A prepared source's effect-only apply requires it (ADR-0009). This was amended in [Prepared source: one native transform executor](https://github.com/eessmann/quest-rs/issues/12).
 
 Decided in [Collective step: interface sketch against real call sites](https://github.com/eessmann/quest-rs/issues/11). Prototype: branch `prototype/collective-step-shape`.
