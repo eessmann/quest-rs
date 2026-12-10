@@ -6,8 +6,10 @@ Candidate generation and certification stay apart. A verifier re-derives its res
 - the stored history checking the streamed one;
 - symmetric vs stateless Carleman;
 - the direct matching kernel vs the native fused matching;
-- the step-wise transform reference vs the transform's gate lowering.
+- the step-wise transform reference vs the transform's gate lowering;
+- a physical model's drift, which the classical reference integrates, vs the polynomial ODE that lifts consume;
+- the BDM1 simplex box assembly vs the order-1 physical-space box assembly.
 
 Consolidation must never merge a verifier into the thing it checks, and numerical tolerance never grants an exact proof. Repeated validation of the same data at several stages (for example, checking a record on load) is not an independent verifier and may share one definition. Two copies of a generator that are only tested against each other are not verification either. They should become one generator checked against a genuinely independent reference.
 
-Originally recorded in `docs/plans/2026-09-29-architecture-synthesis.md` and `docs/plans/2026-10-08-workspace-quality.md`.
+Originally recorded in `docs/plans/2026-09-29-architecture-synthesis.md` and `docs/plans/2026-10-08-workspace-quality.md`. The drift and box-assembly pairs were added in [Case catalogue and physical model seam for quest-cfd](https://github.com/eessmann/quest-rs/issues/9).
