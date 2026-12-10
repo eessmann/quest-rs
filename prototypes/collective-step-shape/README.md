@@ -89,4 +89,8 @@ The counts follow the prior-art research: `begin` is one `equal` of 32 bytes, ea
 
 ## Verdict
 
-_Pending the user's decision; recorded in the resolution comment on #11._
+Decided 2026-12-10 in the resolution of [#11](https://github.com/eessmann/quest-rs/issues/11):
+- **Shape: A, the closure-scoped step** ([ADR-0006](https://github.com/eessmann/quest-rs/pull/26)).
+- **Phases:** `step.agree*` calls inside one admission closure end phases. A hand-written exchange goes in `step.exchange(|lane| …)`, which this sketch does not build.
+- **Errors:** `E: From<Rejection> + Display`.
+- **Exchanges:** only a failure *inside* an exchange aborts; ADR-0003 is narrowed accordingly.
