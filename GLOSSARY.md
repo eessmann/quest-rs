@@ -60,6 +60,35 @@ _Avoid_: fatal
 The basis states of a QSVT transform's register where the response bit and every workspace bit are clean and the system index lies in the output projector's logical range. The transform's useful result is read only from here; everything else is failure amplitude.
 _Avoid_: successful subspace, logical subspace
 
+## Matching records
+
+**Frozen matching record**:
+One completed column of a matching encoding, together with the gate angles frozen for it. Its angles are its source of truth: its column is derived from them once, when the record is made, and never recomputed.
+_Avoid_: resource record, persisted record, column recipe
+
+**Completion column**:
+A column added only to complete a colour's permutation. It carries no matrix entry, so its success coefficient is zero.
+_Avoid_: dummy column, non-edge
+
+**Matching header**:
+The scalar facts every rank holds about one matching encoding: its shape, its normalisation, its source identity, and the count and digest of its **frozen matching records**.
+_Avoid_: manifest, scalar manifest
+
+**Cyclic partition**:
+A split of a matching encoding's columns by source index modulo a power-of-two count. Each part owns the columns whose source index is congruent to the part's index.
+_Avoid_: layout, ownership
+
+**Shard**:
+The **frozen matching records** that one rank owns under a **cyclic partition**, together with their **matching header**.
+
+**Bucket**:
+One immutable file holding the **frozen matching records** of one part of a **cyclic partition**. A rank's part may cover several buckets.
+_Avoid_: shard file
+
+**Manifest**:
+The published index of a persisted matching encoding: its **matching header** and a receipt for each **bucket**.
+_Avoid_: header
+
 ## Preparation
 
 **Prepared owner**:
