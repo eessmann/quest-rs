@@ -269,3 +269,29 @@ _Avoid_: permit, admission result
 **Execution envelope**:
 The checked upper bounds on what one apply of a matching owner may use: work, native dispatches, MPI traffic and live peak memory. Admission computes it before any state changes. A composite's envelope is the sum of its parts' envelopes.
 _Avoid_: cost receipt, execution cost, execution resources
+
+## Native build
+
+**Native context**:
+The captured target, profile, work directory and environment that one discovery of installed QuEST runs in. Changing any of them makes a new request, never a changed context.
+_Avoid_: environment, native config
+
+**Native package**:
+The read-only result of discovering an installed QuEST in one **native context**: its version, capabilities, compiler, headers and link requirements.
+_Avoid_: native config, discovery result
+
+**Consumer product**:
+Something quest-build hands a consumer ready to use, built from a **native package** or **native context**, so the consumer never re-interprets discovered data.
+_Avoid_: helper, raw metadata
+
+**Selector**:
+An environment variable a discovery reads to choose an installation or a toolchain.
+_Avoid_: override (that names only a rejected selector), knob
+
+**Capability relay**:
+Passing the capabilities and runtime link arguments that quest-sys discovered on to dependent crates' build scripts, so that no dependent discovers again.
+_Avoid_: propagation, re-export
+
+**Rediscovery command**:
+A child command that starts from a **native context** and pins the **selectors** that chose its **native package**, so a discovery inside the child finds the same package.
+_Avoid_: child environment, apply environment
