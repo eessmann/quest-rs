@@ -142,19 +142,7 @@ fn discovery_source(library: &build_probe_mpi::Library, wrapper: Option<&Path>) 
 /// Returns discovery, compilation, execution or MPI ABI/library mismatch errors.
 pub fn verify_rsmpi_compatibility(native: &NativePackage) -> Result<()> {
 	native.context.validate_current_environment()?;
-	for key in [
-		"MPICC",
-		"MPICH_CC",
-		"MPI_PKG_CONFIG",
-		"CRAY_MPICH_DIR",
-		"CC",
-		"CFLAGS",
-		"CPPFLAGS",
-		"BINDGEN_EXTRA_CLANG_ARGS",
-		"PKG_CONFIG",
-		"PKG_CONFIG_PATH",
-		"PKG_CONFIG_LIBDIR",
-	] {
+	for key in crate::Selectors::rsmpi_mpi().watched(&native.context) {
 		println!("cargo:rerun-if-env-changed={key}");
 	}
 	let selection = probe_rsmpi()?;

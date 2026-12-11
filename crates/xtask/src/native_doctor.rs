@@ -75,14 +75,10 @@ fn build_receipt() -> Result<(Receipt, Redactor), DynError> {
 			Err(error) => receipt.failed(stage, error.to_string()),
 		}
 	}
-	receipt.passed("selectors", json!({
-		"compiler": selections(&["CC", "CXX", "CFLAGS", "CXXFLAGS", "CMAKE_TOOLCHAIN_FILE", "CMAKE_GENERATOR", "CPATH", "CPLUS_INCLUDE_PATH", "LIBRARY_PATH"]),
-		"mpi": selections(&["MPICC", "MPI_PKG_CONFIG", "CRAY_MPICH_DIR"]),
-		"hdf5": selections(&["HDF5_DIR", "HDF5_VERSION", "PKG_CONFIG_PATH", "PKG_CONFIG_LIBDIR"]),
-		"parser": selections(&["LIBCLANG_PATH", "CLANG", "BINDGEN_EXTRA_CLANG_ARGS"]),
-		"loader_environment": env::vars_os().filter_map(|(name, _)| name.to_str().filter(|name| name.starts_with("LD_") || name.starts_with("DYLD_")).map(str::to_owned)).collect::<Vec<_>>(),
-		"mpi_parser_requirement": "Ordinary rsmpi builds use bindgen and require libclang; binding regeneration also requires a matching clang driver."
-	}));
+	match &context {
+		Ok(context) => receipt.passed("selectors", selections(context)),
+		Err(_) => receipt.skipped("selectors", "native context is invalid"),
+	}
 	Ok((receipt, redactor))
 }
 
@@ -198,20 +194,43 @@ pub fn probe_worker(kind: &str) -> Result<(), DynError> {
 	Ok(())
 }
 
-fn selections(names: &[&str]) -> Value {
-	Value::Object(
-		names
-			.iter()
-			.map(|name| {
-				(
-					(*name).into(),
-					env::var_os(name).map_or(Value::Null, |value| {
+/// The binding parser's own selectors; each discovery's list is quest-build's.
+const PARSER_SELECTORS: &[&str] = &["LIBCLANG_PATH", "CLANG"];
+
+/// Every selector's value in the captured context, never the live environment.
+fn selections(context: &quest_build::NativeBuildContext) -> Value {
+	let report = |selections: Vec<(String, Option<&std::ffi::OsStr>)>| {
+		Value::Object(
+			selections
+				.into_iter()
+				.map(|(name, value)| {
+					let value = value.map_or(Value::Null, |value| {
 						Value::String(value.to_string_lossy().into_owned())
-					}),
-				)
-			})
-			.collect(),
-	)
+					});
+					(name, value)
+				})
+				.collect(),
+		)
+	};
+	let parser = PARSER_SELECTORS
+		.iter()
+		.map(|name| ((*name).to_owned(), context.value(name)))
+		.collect();
+	let loader = context
+		.request()
+		.environment
+		.into_keys()
+		.filter_map(|name| name.into_string().ok())
+		.filter(|name| name.starts_with("LD_") || name.starts_with("DYLD_"))
+		.collect::<Vec<_>>();
+	json!({
+		"quest": report(quest_build::Selectors::quest_cmake(context.target()).selections(context)),
+		"mpi": report(quest_build::Selectors::rsmpi_mpi().selections(context)),
+		"hdf5": report(quest_build::Selectors::serial_hdf5().selections(context)),
+		"parser": report(parser),
+		"loader_environment": loader,
+		"mpi_parser_requirement": "Ordinary rsmpi builds use bindgen and require libclang; binding regeneration also requires a matching clang driver."
+	})
 }
 
 impl Receipt {
@@ -309,6 +328,40 @@ mod tests {
 				.expect_err("failed probe must remain a failure");
 		expect_that!(error.to_string(), contains_substring("ABI mismatch"));
 		expect_true!(parse_probe_output(b"cargo:rerun-if-env-changed=MPICC\n").is_err());
+		Ok(())
+	}
+
+	#[gtest]
+	fn selections_report_the_edited_context_not_the_live_environment() -> googletest::Result<()> {
+		let fixture = tempfile::tempdir().or_fail()?;
+		let mut request =
+			quest_build::NativeBuildContext::for_tooling(fixture.path(), None)?.request();
+		for (name, value) in [
+			("CMAKE_PREFIX_PATH", "/edited prefix"),
+			("CRAY_EDITED_FIXTURE", "cray"),
+			("MPICC", "/edited/mpicc"),
+			("HDF5_DIR", "/edited/hdf5"),
+			("CLANG", "/edited/clang"),
+			("LD_DEBUG", "libs"),
+		] {
+			request.environment.insert(name.into(), value.into());
+		}
+		request
+			.environment
+			.remove(std::ffi::OsStr::new("QUEST_ROOT"));
+		let context = request.capture()?;
+		let value = selections(&context);
+		expect_eq!(value["quest"]["CMAKE_PREFIX_PATH"], "/edited prefix");
+		expect_eq!(value["quest"]["CRAY_EDITED_FIXTURE"], "cray");
+		expect_eq!(value["quest"]["QUEST_ROOT"], Value::Null);
+		expect_eq!(value["mpi"]["MPICC"], "/edited/mpicc");
+		expect_eq!(value["hdf5"]["HDF5_DIR"], "/edited/hdf5");
+		expect_eq!(value["parser"]["CLANG"], "/edited/clang");
+		expect_true!(
+			value["loader_environment"]
+				.as_array()
+				.is_some_and(|names| names.contains(&json!("LD_DEBUG")))
+		);
 		Ok(())
 	}
 

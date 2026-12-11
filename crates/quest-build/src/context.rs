@@ -176,18 +176,13 @@ impl NativeBuildContext {
 		crate::probe::discover_context(self, Some(inputs))
 	}
 
+	/// The QuEST/CMake selectors discovery in this context watches.
+	pub(crate) fn environment_watches(&self) -> Vec<String> {
+		crate::Selectors::quest_cmake(&self.target).watched(self)
+	}
+
 	pub(crate) fn emit_environment_watches(&self) {
-		crate::watch_environment();
-		for name in crate::compiler_override_variables(&self.target) {
-			println!("cargo:rerun-if-env-changed={name}");
-		}
-		for name in self
-			.environment
-			.keys()
-			.filter_map(|key| key.to_str())
-			.filter(|name| {
-				name.starts_with("CRAY") || name.starts_with("PE_") || name.starts_with("LMOD_")
-			}) {
+		for name in self.environment_watches() {
 			println!("cargo:rerun-if-env-changed={name}");
 		}
 	}
