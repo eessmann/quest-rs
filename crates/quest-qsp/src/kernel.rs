@@ -1380,7 +1380,7 @@ pub struct InverseNlftWorkspace<'pool> {
 impl<'pool> InverseNlftWorkspace<'pool> {
 	/// Number of retained convolution plans, unchanged during warm reuse.
 	#[must_use]
-	pub fn cached_plan_count(&self) -> usize {
+	pub const fn cached_plan_count(&self) -> usize {
 		self.work.plans.len()
 	}
 	/// Exact numerical coefficient/scratch capacities retained by the cache.
@@ -1471,7 +1471,7 @@ pub struct ForwardNlftWorkspace<'pool> {
 impl<'pool> ForwardNlftWorkspace<'pool> {
 	/// Number of retained convolution plans, unchanged during warm reuse.
 	#[must_use]
-	pub fn cached_plan_count(&self) -> usize {
+	pub const fn cached_plan_count(&self) -> usize {
 		self.work.plans.len()
 	}
 	/// Exact numerical coefficient/scratch capacities retained by the cache.
