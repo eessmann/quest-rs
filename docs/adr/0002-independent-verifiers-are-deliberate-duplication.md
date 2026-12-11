@@ -3,7 +3,7 @@
 Candidate generation and certification stay apart. A verifier re-derives its result with separate code and, where it matters, separate arithmetic, so the same bug in the producer and the checker cannot hide itself. Examples:
 - exact-circuit replay and QSP/QSVT certificates;
 - test-only MPFR/Rug oracles;
-- the stored history checking the streamed one;
+- the stored history's global assembly checking the streamed history's row generation (they share one temporal layout, ADR-0011);
 - symmetric vs stateless Carleman;
 - the direct matching kernel vs the native fused matching;
 - the step-wise transform reference vs the transform's gate lowering;
@@ -12,4 +12,4 @@ Candidate generation and certification stay apart. A verifier re-derives its res
 
 Consolidation must never merge a verifier into the thing it checks, and numerical tolerance never grants an exact proof. Repeated validation of the same data at several stages (for example, checking a record on load) is not an independent verifier and may share one definition. Two copies of a generator that are only tested against each other are not verification either. They should become one generator checked against a genuinely independent reference.
 
-Originally recorded in `docs/plans/2026-09-29-architecture-synthesis.md` and `docs/plans/2026-10-08-workspace-quality.md`. The drift and box-assembly pairs were added in [Case catalogue and physical model seam for quest-cfd](https://github.com/eessmann/quest-rs/issues/9).
+Originally recorded in `docs/plans/2026-09-29-architecture-synthesis.md` and `docs/plans/2026-10-08-workspace-quality.md`. The drift and box-assembly pairs were added in [Case catalogue and physical model seam for quest-cfd](https://github.com/eessmann/quest-rs/issues/9). The history pair was narrowed to assembly in [Temporal layout for stored and streamed histories](https://github.com/eessmann/quest-rs/issues/10).

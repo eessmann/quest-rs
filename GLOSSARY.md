@@ -131,6 +131,46 @@ _Avoid_: polynomial model, snapshot
 A **physical model**'s **drift** integrated by classical RK4, together with the **case**'s observables. It is never evidence of quantum execution.
 _Avoid_: reference run, baseline
 
+## Histories
+
+**History**:
+The all-at-once causal temporal DG system of a lifted ODE over a horizon: one linear system whose unknowns are the lifted state at every **temporal node**.
+_Avoid_: history system, global system
+
+**Stored history**:
+A **history** assembled whole, as one sparse operator and right-hand side.
+
+**Streamed history**:
+A **history** generated row by row on demand and never held whole.
+_Avoid_: recipe, temporal recipe, history recipe
+
+**Slab**:
+One of the equal time intervals into which a **history** divides its horizon.
+_Avoid_: cell, time cell (clash with spatial cells)
+
+**Temporal node**:
+One Lobatto quadrature node of a **slab**. Neighbouring slabs each have a node at their shared time.
+_Avoid_: time point, time step
+
+**Node block**:
+The **history** coordinates at one **temporal node**: one lifted state.
+_Avoid_: final slab, block, slice
+
+**Side**:
+A **temporal node**'s position in its **slab**: left end, interior or right end. The two nodes at a shared time are distinct one-sided traces.
+
+**Final node**:
+The right-end **temporal node** of the last **slab**. Its **node block** is the history's state at the horizon.
+_Avoid_: final slab, last block, endpoint
+
+**Quadrature weight**:
+A **temporal node**'s Lobatto weight times half its **slab**'s width.
+_Avoid_: temporal mass, mass (clashes with configuration mass scaling)
+
+**Temporal layout**:
+How a **history**'s coordinates map to **slabs**, **temporal nodes**, their times and **quadrature weights**. A **stored history** and a **streamed history** with the same horizon, slab count, order and lifted dimension share one temporal layout.
+_Avoid_: semantics, semantic words, metadata
+
 ## Preparation
 
 **Prepared owner**:
