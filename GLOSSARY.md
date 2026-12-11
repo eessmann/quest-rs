@@ -68,6 +68,10 @@ _Avoid_: identity targets, default layout
 The basis states of a QSVT transform's register where the response bit and every workspace bit are clean and the system index lies in the output projector's logical range. The transform's useful result is read only from here; everything else is failure amplitude.
 _Avoid_: successful subspace, logical subspace
 
+**Gate stream**:
+The gates that apply an encoding or its adjoint, emitted one at a time on demand and never stored. A matching encoding's gate stream is generated from its **matching directory**.
+_Avoid_: recipe, circuit, gate list
+
 ## Matching records
 
 **Frozen matching record**:
@@ -96,6 +100,14 @@ _Avoid_: shard file
 **Manifest**:
 The published index of a persisted matching encoding: its **matching header** and a receipt for each **bucket**.
 _Avoid_: header
+
+**Cycle leader**:
+The smallest source in one cycle of a colour's completed permutation. The **gate stream** walks each cycle once, starting from its leader.
+_Avoid_: pivot
+
+**Matching directory**:
+The **frozen matching records** of one matching encoding, answering lookups by source, by destination and in source order, with each **cycle leader** marked. A whole **shard** with its inverse index is one; a directory may also compute its records on demand.
+_Avoid_: resource, matching resource
 
 ## CFD cases
 
