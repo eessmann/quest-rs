@@ -12,9 +12,10 @@ use crate::{link::record_linked_file, validate_compiler_environment};
 use cmake_file_api::{objects, query, reply};
 use objects::codemodel_v2::Target;
 
+use crate::parser::{FrontendFlags, HeaderContext};
 use crate::{
-	BridgeInputs, BuildError, HeaderContext, NativeBuildContext, NativePackage, Result, absolute,
-	invalid, io, parse_header_configuration, run,
+	BridgeInputs, BuildError, NativeBuildContext, NativePackage, Result, absolute, invalid, io,
+	parse_header_configuration, run,
 };
 
 #[cfg(test)]
@@ -54,9 +55,12 @@ pub fn discover_context(
 	let exported_includes = read_exported_includes(&setup.build_directory, &setup.profile)?;
 	let (prefix, configuration, mut headers) =
 		inspect_headers(&probe, explicit.as_deref(), &exported_includes)?;
+	let compiler_arguments =
+		read_words(&setup.build_directory.join("quest-compiler-arguments.txt"))?;
 	headers.implicit_include_dirs = compiler.implicit_include_dirs;
 	headers.sysroot.clone_from(&setup.sysroot);
-	validate_header_context(&headers, target)?;
+	headers.compiler_flags = FrontendFlags::classify(&compiler_arguments)?;
+	headers.validate(target)?;
 	let mut link = inspect_link(
 		&probe,
 		&setup.build_directory,
@@ -94,9 +98,7 @@ pub fn discover_context(
 		headers,
 		compiler: compiler.path,
 		compiler_invocation: compiler.invocation,
-		compiler_arguments: read_words(
-			&setup.build_directory.join("quest-compiler-arguments.txt"),
-		)?,
+		compiler_arguments,
 		implicit_link_dirs: compiler.implicit_link_dirs,
 		cmake: context.cmake(),
 		dynamic_loader_libraries: read_lines(
@@ -421,7 +423,7 @@ fn select_standard_library(target: &str, id: &str, libraries: &[PathBuf]) -> Res
 		.ok_or_else(|| invalid("CMake did not identify a supported C++ standard library"))
 }
 
-fn validate_compiler_target(target: &str, compiler: &str) -> Result<()> {
+pub(crate) fn validate_compiler_target(target: &str, compiler: &str) -> Result<()> {
 	let arch = target.split('-').next().unwrap_or_default();
 	let compiler_arch = compiler.split('-').next().unwrap_or_default();
 	let darwin = target.ends_with("-apple-darwin");
@@ -456,73 +458,6 @@ pub fn validate_sdk(path: &Path) -> Result<PathBuf> {
 	fs::canonicalize(path).map_err(|error| io(path, error))
 }
 
-fn validate_header_context(headers: &HeaderContext, target: &str) -> Result<()> {
-	let mut flags = headers.frontend_flags.iter();
-	while let Some(flag) = flags.next() {
-		let (kind, value) = match flag.as_str() {
-			"-arch" | "-target" | "--target" | "-isysroot" | "--sysroot" => (
-				flag.as_str(),
-				flags
-					.next()
-					.map(String::as_str)
-					.ok_or_else(|| invalid(format!("missing compile argument after {flag}")))?,
-			),
-			_ => {
-				if let Some(value) = flag
-					.strip_prefix("--target=")
-					.or_else(|| flag.strip_prefix("-target="))
-				{
-					("-target", value)
-				} else if let Some(value) = flag.strip_prefix("--sysroot=") {
-					("-isysroot", value)
-				} else if let Some(value) = flag.strip_prefix("-isysroot") {
-					("-isysroot", value)
-				} else if matches!(flag.as_str(), "-m32" | "-m64") {
-					let bits32 = matches!(target.split('-').next(), Some("i686" | "armv7"));
-					if (flag == "-m32") != bits32 {
-						return Err(invalid(
-							"compile pointer width differs from the native Cargo target",
-						));
-					}
-					continue;
-				} else if flag.starts_with("-Xarch_") {
-					return Err(invalid(format!(
-						"unsupported compile architecture override {flag}"
-					)));
-				} else {
-					continue;
-				}
-			}
-		};
-		match kind {
-			"-arch" => {
-				let expected = match target {
-					"aarch64-apple-darwin" => "arm64",
-					"x86_64-apple-darwin" => "x86_64",
-					_ => return Err(invalid("-arch compile option requires a Darwin target")),
-				};
-				if value != expected {
-					return Err(invalid(
-						"compile architecture differs from the native Cargo target",
-					));
-				}
-			}
-			"-target" | "--target" => validate_compiler_target(target, value)?,
-			_ => {
-				let path = Path::new(value);
-				if !path.is_absolute() {
-					return Err(invalid("compile sysroot must be absolute"));
-				}
-				let canonical = fs::canonicalize(path).map_err(|error| io(path, error))?;
-				if headers.sysroot.as_ref() != Some(&canonical) {
-					return Err(invalid("compile sysroot differs from the evaluated SDK"));
-				}
-			}
-		}
-	}
-	Ok(())
-}
-
 fn read_exported_includes(build_directory: &Path, profile: &str) -> Result<Vec<PathBuf>> {
 	let file = build_directory.join(format!("quest-includes-{profile}.txt"));
 	let text = fs::read_to_string(&file).map_err(|error| io(&file, error))?;
@@ -545,6 +480,7 @@ fn inspect_headers(
 	exported_includes: &[PathBuf],
 ) -> Result<(PathBuf, crate::HeaderConfiguration, HeaderContext)> {
 	let mut headers = HeaderContext::default();
+	let mut frontend_flags = Vec::new();
 	for group in &probe.compile_groups {
 		for include in &group.includes {
 			let path = fs::canonicalize(&include.path).map_err(|error| io(&include.path, error))?;
@@ -561,14 +497,10 @@ fn inspect_headers(
 				.map(|definition| definition.define.clone()),
 		);
 		for fragment in &group.compile_command_fragments {
-			for flag in split_flags(&fragment.fragment)? {
-				if flag.starts_with("-O") || flag.starts_with("-g") || flag == "-DNDEBUG" {
-					continue;
-				}
-				headers.frontend_flags.push(flag);
-			}
+			frontend_flags.extend(split_flags(&fragment.fragment)?);
 		}
 	}
+	headers.frontend_flags = FrontendFlags::classify(&frontend_flags)?;
 	for path in exported_includes {
 		if !headers.include_dirs.contains(path) {
 			// A target include absent from the codemodel is compiler-implicit.
@@ -845,9 +777,26 @@ set_target_properties(QuEST::QuEST PROPERTIES
 				&native.compiler_arguments,
 				&vec!["-DQUEST_WRAPPER_ARG=59".to_owned()]
 			);
-			expect_that!(
-				&native.headers.frontend_flags,
-				contains(eq("-DQUEST_ENV_FLAG=31"))
+			let arguments = native.parser_arguments();
+			expect_eq!(
+				&arguments[..2],
+				&[
+					format!("-I{}", root.join("package/include").display()),
+					format!("-I{}", root.join("package/include/quest/include").display()),
+				]
+			);
+			// The wrapper argument precedes the target's flags, as natively.
+			let position = |flag: &str| arguments.iter().position(|argument| argument == flag);
+			let wrapper = position("-DQUEST_WRAPPER_ARG=59").or_fail()?;
+			let environment_flag = position("-DQUEST_ENV_FLAG=31").or_fail()?;
+			expect_true!(wrapper < environment_flag, "{arguments:?}");
+			expect_that!(&arguments, contains(eq("-fno-exceptions")));
+			expect_that!(&arguments, not(contains(eq("-Werror"))));
+			expect_true!(
+				arguments
+					.windows(2)
+					.any(|pair| pair == ["-target", native.target()]),
+				"{arguments:?}"
 			);
 			return Ok(());
 		}
@@ -1135,8 +1084,9 @@ set_target_properties(QuEST::QuEST PROPERTIES
 		.or_fail()?;
 		let reader = reply::Reader::from_build_dir(&setup.build_directory).or_fail()?;
 		let query = read_target(&reader, &setup.profile, "quest_link_query").or_fail()?;
+		let selected = prefix.canonicalize().or_fail()?;
 		let (_, configuration, headers) =
-			inspect_headers(&query, Some(&prefix.canonicalize().or_fail()?), &[]).or_fail()?;
+			inspect_headers(&query, Some(&selected), &[]).or_fail()?;
 		let link =
 			inspect_link(&query, &setup.build_directory, &setup.profile, host, &[]).or_fail()?;
 		expect_eq!(configuration.version, "4.3.9");
@@ -1146,15 +1096,18 @@ set_target_properties(QuEST::QuEST PROPERTIES
 		let compiler = read_compiler(&reader, host).or_fail()?;
 		validate_compiler_environment(host, Some(&compiler.path)).or_fail()?;
 		let definition = if expected_profile == "Debug" {
-			"QUEST_FIXTURE_EVALUATED=2"
+			"-DQUEST_FIXTURE_EVALUATED=2"
 		} else {
-			"QUEST_FIXTURE_EVALUATED=1"
+			"-DQUEST_FIXTURE_EVALUATED=1"
 		};
-		expect_that!(headers.definitions, contains(eq(definition)));
-		expect_that!(
-			headers.frontend_flags,
-			contains(eq("-DQUEST_FIXTURE_CXX=1"))
+		let arguments = headers.parser_arguments(&selected, host);
+		// An include root with spaces stays one argument.
+		expect_eq!(
+			&arguments[0],
+			&format!("-I{}", selected.join("include").display())
 		);
+		expect_that!(&arguments, contains(eq(definition)));
+		expect_that!(&arguments, contains(eq("-DQUEST_FIXTURE_CXX=1")));
 		if expected_profile == "Release" {
 			if !host.ends_with("-apple-darwin") {
 				expect_that!(link.options, contains(eq("-Wl,--enable-new-dtags")));
@@ -1689,62 +1642,6 @@ set_target_properties(QuEST::QuEST PROPERTIES
 		Ok(())
 	}
 
-	#[gtest]
-	fn explicit_pointer_width_flags_must_agree_with_native_target() -> googletest::Result<()> {
-		for (target, flag, accepted) in [
-			("x86_64-unknown-linux-gnu", "-m64", true),
-			("x86_64-unknown-linux-gnu", "-m32", false),
-			("i686-unknown-linux-gnu", "-m32", true),
-			("i686-unknown-linux-gnu", "-m64", false),
-		] {
-			let headers = HeaderContext {
-				frontend_flags: vec![flag.into()],
-				..HeaderContext::default()
-			};
-			verify_that!(
-				validate_header_context(&headers, target).is_ok(),
-				eq(accepted)
-			)?;
-		}
-		Ok(())
-	}
-
-	#[gtest]
-	fn compile_only_target_and_sdk_overrides_cannot_diverge_from_native_context()
-	-> googletest::Result<()> {
-		let fixture = tempfile::tempdir()?;
-		let root = fixture.path().canonicalize()?;
-		let other = root.join("other.sdk");
-		fs::create_dir(&other)?;
-		let mut headers = HeaderContext {
-			sysroot: Some(root.clone()),
-			..HeaderContext::default()
-		};
-		for flags in [
-			"-arch x86_64".to_owned(),
-			"-target x86_64-apple-darwin".to_owned(),
-			"--target=x86_64-apple-darwin".to_owned(),
-			format!("-isysroot {}", other.display()),
-			format!("--sysroot={}", other.display()),
-		] {
-			headers.frontend_flags = split_flags(&flags)?;
-			expect_true!(
-				validate_header_context(&headers, "aarch64-apple-darwin").is_err(),
-				"admitted {flags}"
-			);
-		}
-		for flags in [
-			"-arch arm64".to_owned(),
-			"-target arm64-apple-darwin25.0.0".to_owned(),
-			"--target=aarch64-apple-darwin".to_owned(),
-			format!("-isysroot {}", root.display()),
-			format!("--sysroot={}", root.display()),
-		] {
-			headers.frontend_flags = split_flags(&flags)?;
-			validate_header_context(&headers, "aarch64-apple-darwin")?;
-		}
-		Ok(())
-	}
 	#[cfg(unix)]
 	#[gtest]
 	fn imported_header_identity_survives_compiler_implicit_include_suppression()

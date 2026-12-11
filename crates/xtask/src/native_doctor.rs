@@ -20,11 +20,15 @@ struct Receipt {
 	stages: Vec<DiagnosticStage>,
 }
 
+/// Version 2 reports the parser argument list in place of the raw header
+/// context, and selector values from the captured native context.
+const SCHEMA_VERSION: u32 = 2;
+
 fn build_receipt() -> Result<(Receipt, Redactor), DynError> {
 	let workspace = crate::generate::find_workspace_root()?;
 	let work = crate::tooling::native_work_directory(&workspace, "xtask-native-doctor-")?;
 	let mut receipt = Receipt {
-		schema_version: 1,
+		schema_version: SCHEMA_VERSION,
 		stages: Vec::new(),
 	};
 	let mut redactor = Redactor::from_environment(&workspace, work.path());
@@ -44,7 +48,7 @@ fn build_receipt() -> Result<(Receipt, Redactor), DynError> {
 						"library": package.library(),
 						"compiler": {"invocation": package.compiler_invocation(), "arguments": package.compiler_arguments(), "identity": package.compiler(), "id": package.compiler_id(), "version": package.compiler_version()},
 						"capabilities": {"mpi": package.mpi_enabled(), "subcommunicators": package.subcommunicators_enabled(), "openmp": package.openmp_enabled(), "gpu": package.gpu_enabled(), "cuquantum": package.cuquantum_enabled()},
-						"headers": {"include_dirs": package.headers().include_dirs, "system_include_dirs": package.headers().system_include_dirs, "implicit_include_dirs": package.headers().implicit_include_dirs, "definitions": package.headers().definitions, "frontend_flags": package.headers().frontend_flags, "sysroot": package.headers().sysroot},
+						"parser_arguments": package.parser_arguments(),
 						"runtime_library_dirs": package.runtime_library_dirs(),
 						"evidence": "CMake imported target and compiled ABI admission; consumer runtime not checked"
 					}));
@@ -87,7 +91,7 @@ pub fn run(json_output: bool) -> Result<(), DynError> {
 		Ok(result) => result,
 		Err(error) => {
 			let mut receipt = Receipt {
-				schema_version: 1,
+				schema_version: SCHEMA_VERSION,
 				stages: Vec::new(),
 			};
 			receipt.failed("tooling_context", error.to_string());

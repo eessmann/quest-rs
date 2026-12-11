@@ -11,19 +11,6 @@ pub struct BridgeInputs {
 	pub include_directories: Vec<PathBuf>,
 }
 
-/// ``CMake``-evaluated C++ header context for binding generation.
-#[derive(Clone, Debug, Default)]
-pub struct HeaderContext {
-	pub include_dirs: Vec<PathBuf>,
-	/// Evaluated compiler implicit system includes (including the C++ library).
-	pub implicit_include_dirs: Vec<PathBuf>,
-	/// Evaluated Darwin SDK shared by ``CMake`` and binding generation.
-	pub sysroot: Option<PathBuf>,
-	pub system_include_dirs: Vec<PathBuf>,
-	pub definitions: Vec<String>,
-	pub frontend_flags: Vec<String>,
-}
-
 /// An installed package and its evaluated consumer requirements.
 ///
 /// Evaluated results cannot be edited into an unvalidated configuration.
@@ -59,7 +46,7 @@ pub struct NativePackage {
 	pub(crate) cuquantum_enabled: bool,
 	pub(crate) compiler_id: String,
 	pub(crate) compiler_version: String,
-	pub(crate) headers: HeaderContext,
+	pub(crate) headers: crate::parser::HeaderContext,
 	pub(crate) library: PathBuf,
 	pub(crate) link_search_dirs: Vec<PathBuf>,
 	pub(crate) framework_search_dirs: Vec<PathBuf>,
@@ -171,10 +158,17 @@ impl NativePackage {
 	pub fn compiler_version(&self) -> &str {
 		&self.compiler_version
 	}
-	/// Read the evaluated `headers`.
+	/// The finished, ordered argument list for a C/C++ frontend parsing the
+	/// installed `QuEST` headers exactly as the native build compiled them.
+	///
+	/// In order: the `QuEST` include roots, the filtered compiler arguments,
+	/// includes, system and implicit includes, definitions, the filtered
+	/// frontend flags, `-target <triple>`, and the evaluated `-isysroot` with
+	/// its SDK include and framework directories. The parser adds only its own
+	/// language selection and resource directory.
 	#[must_use]
-	pub const fn headers(&self) -> &HeaderContext {
-		&self.headers
+	pub fn parser_arguments(&self) -> Vec<String> {
+		self.headers.parser_arguments(&self.prefix, &self.target)
 	}
 	/// Read the evaluated `library`.
 	#[must_use]
@@ -380,7 +374,7 @@ mod tests {
 			cuquantum_enabled: false,
 			compiler_id: String::new(),
 			compiler_version: String::new(),
-			headers: HeaderContext::default(),
+			headers: crate::parser::HeaderContext::default(),
 			library: library.clone(),
 			link_search_dirs: vec![native],
 			framework_search_dirs: Vec::new(),

@@ -24,7 +24,7 @@ fn missing_selected_cargo_is_reported_as_a_json_failure() -> googletest::Result<
 		.output()?;
 	expect_false!(output.status.success());
 	let receipt: Receipt = serde_json::from_slice(&output.stdout)?;
-	expect_eq!(receipt.schema_version, 1);
+	expect_eq!(receipt.schema_version, 2);
 	expect_true!(receipt.stages.iter().any(|stage| stage.status == "failed"));
 	Ok(())
 }

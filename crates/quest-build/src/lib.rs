@@ -8,6 +8,7 @@
 mod context;
 mod hdf5;
 mod link;
+mod parser;
 mod probe;
 pub use context::{NativeBuildContext, NativeBuildRequest};
 pub use hdf5::{SerialHdf5, discover_serial_hdf5, emit_serial_hdf5_runtime_paths};
@@ -16,7 +17,7 @@ mod package;
 mod rsmpi;
 pub use rsmpi::{MpiSelection, MpiSource, probe_rsmpi, verify_rsmpi_compatibility};
 
-pub use package::{BridgeInputs, HeaderContext, NativePackage};
+pub use package::{BridgeInputs, NativePackage};
 
 use std::collections::BTreeMap;
 use std::env;
