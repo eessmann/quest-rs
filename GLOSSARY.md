@@ -226,7 +226,7 @@ Something that holds resources bound to one environment, ready for repeated runs
 _Avoid_: prepared object, cache
 
 **Preparation admission**:
-The decision, made before anything is allocated, whether a **prepared owner**'s resources fit its environment's memory budget and numerical policy. Inside a **collective step** it is part of that rank's **local admission**.
+The decision, made before any native resource is allocated, whether a **prepared owner**'s resources fit its environment's memory budget and numerical policy. Anything allocated while deciding is charged to the budget first. Inside a **collective step** it is part of that rank's **local admission**.
 _Avoid_: preflight, estimate
 
 **Retained memory**:
@@ -249,6 +249,10 @@ _Avoid_: fingerprint (only one part of it), binding
 **Run admission**:
 Checking a register and environment against a **prepared owner**'s **stamp** before a run changes any state.
 _Avoid_: preflight
+
+**Run token**:
+Proof that **run admission** passed for registers of one shape in one environment. A **prepared owner** made of parts admits once and passes its run token to them.
+_Avoid_: permit, admission result
 
 **Execution envelope**:
 The checked upper bounds on what one apply of a matching owner may use: work, native dispatches, MPI traffic and live peak memory. Admission computes it before any state changes. A composite's envelope is the sum of its parts' envelopes.
