@@ -89,7 +89,11 @@ fn rank_local_buffer_admission_rejects_before_opening_hadamards() -> googletest:
 		SparseLimits::default(),
 	)?;
 	let encoding = MatchingEncoding::from_sparse(&matrix, policy)?;
-	let shard = MatchingShard::from_encoding(&encoding, rank, parts, policy)?;
+	let shard = MatchingShard::from_encoding(
+		&encoding,
+		quest_qsvt::CyclicPartition::new(rank, parts)?,
+		policy,
+	)?;
 	let mut prepared = environment.prepare_matching(shard, QubitCount::new(6)?, vec![0, 1, 5])?;
 	assert!(prepared.scratch_deployment().is_distributed());
 	let mut register = environment.state_vector_local(QubitCount::new(6)?)?;

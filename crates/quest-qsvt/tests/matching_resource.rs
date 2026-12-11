@@ -4,15 +4,14 @@
 	reason = "Bounded whole-register independent portable references"
 )]
 use quest_qsvt::{
-	Complex64, MatchingEncoding, MatchingHeader, MatchingShard, NumericalPolicy, ReplayEncoding,
-	matching_resource::{
-		MatchingResource, ResourceMatchingEncoding, ResourceMatchingRecord, ResourceReplayLimits,
-	},
+	Complex64, CyclicPartition, FrozenMatchingRecord, MatchingEncoding, MatchingHeader,
+	MatchingShard, NumericalPolicy, ReplayEncoding,
+	matching_resource::{MatchingResource, ResourceMatchingEncoding, ResourceReplayLimits},
 };
 #[derive(Debug)]
 struct Directory {
 	header: MatchingHeader,
-	records: Vec<ResourceMatchingRecord>,
+	records: Vec<FrozenMatchingRecord>,
 }
 impl MatchingResource for Directory {
 	fn header(&self) -> MatchingHeader {
@@ -22,7 +21,7 @@ impl MatchingResource for Directory {
 		17
 	}
 	fn retained_bytes(&self) -> quest_qsvt::Result<usize> {
-		Ok(self.records.capacity() * size_of::<ResourceMatchingRecord>() + size_of::<Self>())
+		Ok(self.records.capacity() * size_of::<FrozenMatchingRecord>() + size_of::<Self>())
 	}
 	fn query_work_bound(&self) -> usize {
 		self.records.len().max(1)
@@ -35,14 +34,14 @@ impl MatchingResource for Directory {
 		color: usize,
 		bound: Option<usize>,
 		reverse: bool,
-	) -> quest_qsvt::Result<Option<ResourceMatchingRecord>> {
+	) -> quest_qsvt::Result<Option<FrozenMatchingRecord>> {
 		let mut entries = self.records.iter().copied().filter(|r| {
-			r.column.color == color
+			r.column().color == color
 				&& bound.is_none_or(|b| {
 					if reverse {
-						r.column.source < b
+						r.column().source < b
 					} else {
-						r.column.source > b
+						r.column().source > b
 					}
 				})
 		});
@@ -56,19 +55,19 @@ impl MatchingResource for Directory {
 		&self,
 		color: usize,
 		source: usize,
-	) -> quest_qsvt::Result<Option<ResourceMatchingRecord>> {
+	) -> quest_qsvt::Result<Option<FrozenMatchingRecord>> {
 		Ok(self
 			.records
 			.iter()
 			.copied()
-			.find(|r| r.column.color == color && r.column.source == source))
+			.find(|r| r.column().color == color && r.column().source == source))
 	}
 	fn reverse(&self, color: usize, destination: usize) -> quest_qsvt::Result<Option<usize>> {
 		Ok(self
 			.records
 			.iter()
-			.find(|r| r.column.color == color && r.column.destination == destination)
-			.map(|r| r.column.source))
+			.find(|r| r.column().color == color && r.column().destination == destination)
+			.map(|r| r.column().source))
 	}
 }
 fn fixture() -> quest_qsvt::Result<(MatchingEncoding, Directory)> {
@@ -86,23 +85,8 @@ fn fixture() -> quest_qsvt::Result<(MatchingEncoding, Directory)> {
 		quest_numerics::SparseLimits::default(),
 	)?;
 	let encoding = MatchingEncoding::from_sparse(&matrix, policy)?;
-	let shard = MatchingShard::from_encoding(&encoding, 0, 1, policy)?;
-	let records = shard
-		.records()
-		.iter()
-		.map(|column| {
-			let edge = encoding
-				.matchings()
-				.get(column.color)
-				.and_then(|m| m.entry(column.source));
-			ResourceMatchingRecord {
-				column: *column,
-				theta: edge.map_or(std::f64::consts::PI, |e| e.theta),
-				phase_angle: edge.map_or(0.0, |e| e.phase),
-				is_edge: edge.is_some(),
-			}
-		})
-		.collect();
+	let shard = MatchingShard::from_encoding(&encoding, CyclicPartition::new(0, 1)?, policy)?;
+	let records = shard.records().to_vec();
 	Ok((
 		encoding,
 		Directory {
@@ -150,7 +134,8 @@ fn resource_stream_matches_complete_matching_unitary_and_exact_gate_adjoint()
 fn resource_admission_rejects_broken_directory_and_work_before_gate_emission()
 -> googletest::Result<()> {
 	let (_, mut broken) = fixture()?;
-	broken.records[0].column.destination = 7;
+	let first = broken.records[0].column();
+	broken.records[0] = FrozenMatchingRecord::completion(first.color, first.source, 7);
 	googletest::expect_true!(
 		ResourceMatchingEncoding::new(broken, ResourceReplayLimits::default()).is_err()
 	);

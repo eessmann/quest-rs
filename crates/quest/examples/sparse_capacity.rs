@@ -25,7 +25,7 @@ mod experiment {
 			persisted_matching::{PersistenceLimits, load_matching_resource, publish_produced},
 		},
 	};
-	use quest_qsvt::{NumericalPolicy, matching_resource::ResourceReplayLimits};
+	use quest_qsvt::matching_resource::ResourceReplayLimits;
 	use quest_qsvt_io::sharded_matching::ShardIoLimits;
 	use serde_json::{Value, json};
 	use std::time::Instant;
@@ -264,19 +264,17 @@ mod experiment {
 		let header = loaded.header();
 		let retained = loaded.retained_bytes();
 		let load_statistics = loaded.load_statistics();
-		let policy = NumericalPolicy {
-			max_bytes: rank_budget,
-		};
+
 		// Placement-aware receipts use only the resource needed by native execution.
 		// Keep the legacy no-placement invocation's admitted portable replay receipt.
 		let (shard, replay_bound) = if placement.is_some() {
-			let shard = loaded.matching_shard(policy)?;
+			let shard = loaded.shard().clone();
 			drop(loaded);
 			(shard, None)
 		} else {
 			let loaded = loaded.admit_replay(&comm, limits.replay)?;
 			let bound = loaded.recipe().statistics().communication_bytes;
-			let shard = loaded.matching_shard(policy)?;
+			let shard = loaded.shard().clone();
 			drop(loaded);
 			(shard, Some(bound))
 		};

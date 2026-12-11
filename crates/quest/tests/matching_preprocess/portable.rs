@@ -5,105 +5,54 @@
 	clippy::panic_in_result_fn,
 	reason = "Independent cold numerical fixture is restricted to 128 amplitudes and 32 sparse records"
 )]
-use quest::qsvt::matching::preprocess::{ProducedMatching, ReplayEdge};
+use quest::qsvt::matching::preprocess::ProducedMatching;
 use quest::{Complex64, MemoryBudget, QubitCount, collective::CollectiveEnvironment};
 use quest_compile::{Angle, Control, ControlState, Gate, QuantumRegionBuilder};
-use quest_qsvt::{MatchingColumn, MatchingHeader, NumericalPolicy, materialize_program};
+use quest_qsvt::{FrozenMatchingRecord, MatchingHeader, NumericalPolicy, materialize_program};
 use quest_sys::mpi::MpiCommunicator;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+/// One input entry the test fed the producer: row, column, colour and value.
+pub type Entry = (usize, usize, usize, Complex64);
 
 // Explicitly bounded post-production gathering is solely an independent cold test.
 fn gather(
 	comm: &MpiCommunicator<'_>,
 	produced: &ProducedMatching,
-) -> TestResult<(Vec<MatchingColumn>, Vec<ReplayEdge>)> {
+) -> TestResult<Vec<FrozenMatchingRecord>> {
 	let mut lane = comm.collective_lane()?;
 	let rank = usize::try_from(comm.rank()?)?;
-	let mut columns = Vec::new();
-	let mut edges = Vec::new();
+	let mut records = Vec::new();
 	for root in 0..comm.size()? {
 		let mut count = u64::try_from(produced.shard().records().len())?.to_le_bytes();
 		lane.broadcast_bytes(root, &mut count)?;
 		let count = usize::try_from(u64::from_le_bytes(count))?;
 		assert!(count <= 32);
 		for i in 0..count {
-			let mut packet = [0; 56];
+			let mut packet = [0; 80];
 			if usize::try_from(root)? == rank {
-				let c = produced.shard().records()[i];
-				for (word, bytes) in [
-					u64::try_from(c.color)?,
-					u64::try_from(c.source)?,
-					u64::try_from(c.destination)?,
-					c.cosine.to_bits(),
-					c.sine.to_bits(),
-					c.phase.re.to_bits(),
-					c.phase.im.to_bits(),
-				]
-				.into_iter()
-				.zip(packet.as_chunks_mut::<8>().0)
-				{
+				let words = produced.shard().records()[i].to_words()?;
+				for (word, bytes) in words.into_iter().zip(packet.as_chunks_mut::<8>().0) {
 					bytes.copy_from_slice(&word.to_le_bytes());
 				}
 			}
 			lane.broadcast_bytes(root, &mut packet)?;
-			let words = packet
-				.as_chunks::<8>()
-				.0
-				.iter()
-				.map(|bytes| u64::from_le_bytes(*bytes))
-				.collect::<Vec<_>>();
-			columns.push(MatchingColumn {
-				color: usize::try_from(words[0])?,
-				source: usize::try_from(words[1])?,
-				destination: usize::try_from(words[2])?,
-				cosine: f64::from_bits(words[3]),
-				sine: f64::from_bits(words[4]),
-				phase: Complex64::new(f64::from_bits(words[5]), f64::from_bits(words[6])),
-			});
-		}
-		let mut count = u64::try_from(produced.edges().len())?.to_le_bytes();
-		lane.broadcast_bytes(root, &mut count)?;
-		let count = usize::try_from(u64::from_le_bytes(count))?;
-		assert!(count <= 16);
-		for i in 0..count {
-			let mut packet = [0; 56];
-			if usize::try_from(root)? == rank {
-				let e = produced.edges()[i];
-				for (word, bytes) in [
-					u64::try_from(e.color)?,
-					u64::try_from(e.row)?,
-					u64::try_from(e.column)?,
-					e.value.re.to_bits(),
-					e.value.im.to_bits(),
-					e.theta.to_bits(),
-					e.phase.to_bits(),
-				]
-				.into_iter()
-				.zip(packet.as_chunks_mut::<8>().0)
-				{
-					bytes.copy_from_slice(&word.to_le_bytes());
-				}
+			let mut words = [0; 10];
+			for (word, bytes) in words.iter_mut().zip(packet.as_chunks::<8>().0) {
+				*word = u64::from_le_bytes(*bytes);
 			}
-			lane.broadcast_bytes(root, &mut packet)?;
-			let words = packet
-				.as_chunks::<8>()
-				.0
-				.iter()
-				.map(|bytes| u64::from_le_bytes(*bytes))
-				.collect::<Vec<_>>();
-			edges.push(ReplayEdge {
-				color: usize::try_from(words[0])?,
-				row: usize::try_from(words[1])?,
-				column: usize::try_from(words[2])?,
-				value: Complex64::new(f64::from_bits(words[3]), f64::from_bits(words[4])),
-				theta: f64::from_bits(words[5]),
-				phase: f64::from_bits(words[6]),
-			});
+			records.push(FrozenMatchingRecord::from_words(words)?);
 		}
 	}
-	columns.sort_unstable_by_key(|c| (c.color, c.source));
-	edges.sort_unstable_by_key(|e| (e.row, e.column));
-	Ok((columns, edges))
+	records.sort_unstable_by_key(|r| (r.column().color, r.column().source));
+	Ok(records)
+}
+fn destination(records: &[FrozenMatchingRecord], color: usize, source: usize) -> usize {
+	records
+		.iter()
+		.map(FrozenMatchingRecord::column)
+		.find(|c| c.color == color && c.source == source)
+		.map_or(source, |c| c.destination)
 }
 fn emit(
 	builder: &mut QuantumRegionBuilder,
@@ -194,8 +143,7 @@ fn swap(
 }
 fn circuit(
 	header: MatchingHeader,
-	columns: &[MatchingColumn],
-	edges: &[ReplayEdge],
+	records: &[FrozenMatchingRecord],
 	targets: &[usize],
 	outer_value: usize,
 ) -> TestResult<quest_compile::BoundRegion> {
@@ -225,18 +173,21 @@ fn circuit(
 			mask,
 			value,
 		)?;
-		for edge in edges.iter().filter(|e| e.color == color) {
-			let edge_value = value | mapped(edge.column << 1, targets);
+		for edge in records
+			.iter()
+			.filter(|r| r.is_edge() && r.column().color == color)
+		{
+			let edge_value = value | mapped(edge.column().source << 1, targets);
 			emit(
 				&mut builder,
-				Gate::Ry(Angle::radians(edge.theta - std::f64::consts::PI)?),
+				Gate::Ry(Angle::radians(edge.theta() - std::f64::consts::PI)?),
 				targets[0],
 				mask | system_mask,
 				edge_value,
 			)?;
 			phase(
 				&mut builder,
-				edge.phase,
+				edge.phase_angle(),
 				mask | system_mask | (1 << targets[0]),
 				edge_value,
 			)?;
@@ -253,10 +204,7 @@ fn circuit(
 				assert!(!visited[current]);
 				visited[current] = true;
 				cycle.push(current);
-				current = columns
-					.iter()
-					.find(|c| c.color == color && c.source == current)
-					.map_or(current, |c| c.destination);
+				current = destination(records, color, current);
 				if current == initial {
 					break;
 				}
@@ -296,10 +244,11 @@ fn h(state: &mut [Complex64], target: usize) {
 		}
 	}
 }
+/// Whole-unitary reference from the input values and the produced permutation.
 fn independent(
 	header: MatchingHeader,
-	columns: &[MatchingColumn],
-	edges: &[ReplayEdge],
+	records: &[FrozenMatchingRecord],
+	entries: &[Entry],
 	basis: usize,
 ) -> TestResult<Vec<Complex64>> {
 	let n = header.system_dimension()?;
@@ -312,18 +261,16 @@ fn independent(
 	for color in 0..header.num_colors {
 		for source in 0..n {
 			let a = (color * n + source) * 2;
-			let edge = edges
+			let value = entries
 				.iter()
-				.find(|e| e.color == color && e.column == source);
-			let ratio = edge.map_or(0.0, |e| e.value.norm() / header.beta);
+				.find(|&&(_, column, entry_color, _)| entry_color == color && column == source)
+				.map(|&(_, _, _, value)| value);
+			let ratio = value.map_or(0.0, |v| v.norm() / header.beta);
 			let sine = ratio.mul_add(-ratio, 1.0).max(0.0).sqrt();
-			let phase = edge.map_or(Complex64::new(1.0, 0.0), |e| {
-				Complex64::from_polar(1.0, e.value.arg())
+			let phase = value.map_or(Complex64::new(1.0, 0.0), |v| {
+				Complex64::from_polar(1.0, v.arg())
 			});
-			let dest = columns
-				.iter()
-				.find(|c| c.color == color && c.source == source)
-				.map_or(source, |c| c.destination);
+			let dest = destination(records, color, source);
 			let b = (color * n + dest) * 2;
 			out[b] = (state[a] * ratio - state[a + 1] * sine) * phase;
 			out[b + 1] = state[a] * sine + state[a + 1] * ratio;
@@ -341,25 +288,26 @@ fn independent(
 pub fn check(
 	comm: &MpiCommunicator<'_>,
 	produced: &ProducedMatching,
-	expected: &[(usize, usize, usize)],
+	entries: &[Entry],
 ) -> TestResult {
 	let header = produced.shard().header();
-	let (columns, edges) = gather(comm, produced)?;
+	let records = gather(comm, produced)?;
+	let mut edges: Vec<_> = records
+		.iter()
+		.filter(|r| r.is_edge())
+		.map(|r| (r.column().destination, r.column().source, r.column().color))
+		.collect();
+	edges.sort_unstable();
 	assert_eq!(
-		edges
+		edges,
+		entries
 			.iter()
-			.map(|e| (e.row, e.column, e.color))
-			.collect::<Vec<_>>(),
-		expected
+			.map(|&(row, column, color, _)| (row, column, color))
+			.collect::<Vec<_>>()
 	);
 	for color in 0..header.num_colors {
 		let mut destinations: Vec<_> = (0..header.system_dimension()?)
-			.map(|source| {
-				columns
-					.iter()
-					.find(|c| c.color == color && c.source == source)
-					.map_or(source, |c| c.destination)
-			})
+			.map(|source| destination(&records, color, source))
 			.collect();
 		destinations.sort_unstable();
 		assert_eq!(
@@ -372,11 +320,11 @@ pub fn check(
 		.build()?;
 	let targets = [2, 0, 4, 1, 5];
 	for outer_value in [0, 1 << 6] {
-		let program = circuit(header, &columns, &edges, &targets, outer_value)?;
+		let program = circuit(header, &records, &targets, outer_value)?;
 		let unitary = materialize_program(&program, NumericalPolicy::default())?;
 		// Every column, including arbitrary flag one, padding and unused color labels.
 		for basis in 0..32 {
-			let expected = independent(header, &columns, &edges, basis)?;
+			let expected = independent(header, &records, entries, basis)?;
 			let physical = mapped(basis, &targets) | outer_value;
 			for (logical, value) in expected.iter().enumerate() {
 				assert!(
@@ -388,10 +336,10 @@ pub fn check(
 		// Independent physical A/alpha block, rectangular row/column coordinates.
 		for row in 0..header.rows {
 			for col in 0..header.cols {
-				let expected = edges
+				let expected = entries
 					.iter()
-					.find(|e| e.row == row && e.column == col)
-					.map_or(Complex64::new(0.0, 0.0), |e| e.value / header.alpha);
+					.find(|&&(r, c, _, _)| r == row && c == col)
+					.map_or(Complex64::new(0.0, 0.0), |&(_, _, _, v)| v / header.alpha);
 				assert!(
 					(unitary[(
 						mapped(row << 1, &targets) | outer_value,

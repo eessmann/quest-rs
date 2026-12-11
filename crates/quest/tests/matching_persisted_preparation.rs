@@ -223,7 +223,7 @@ fn consuming_persisted_preparation_admits_ownership_and_whole_unitary() -> TestR
 		manifest_identity
 	);
 	assert_eq!(recipe.descriptor().rows, 2);
-	assert!(receipt.loaded_source_bytes > 0 && receipt.snapshot_bytes > 0);
+	assert!(receipt.loaded_source_bytes > 0);
 	assert!(receipt.rank_peak_bytes >= environment.view().allocated_bytes());
 	assert!(environment.view().allocated_bytes() >= baseline + prepared.retained_bytes()?);
 	// An earlier child remains owned and usable after a later handoff rejects.

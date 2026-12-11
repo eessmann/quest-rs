@@ -60,8 +60,7 @@ fn children<'env, 'comm, 'runtime>(
 				})
 			});
 		let produced = produce_matching(comm, 4, 4, input, ProducerLimits::default())?;
-		let (shard, edges, reverse, _) = produced.into_parts();
-		drop(edges);
+		let (shard, reverse, _) = produced.into_parts();
 		drop(reverse);
 		children.push((
 			weight,

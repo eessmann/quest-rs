@@ -1,19 +1,9 @@
 //! Bounded private fault injection; does not create a production callback API.
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
-static CONVERTED: AtomicUsize = AtomicUsize::new(0);
-pub(super) fn converted() {
-	CONVERTED.fetch_add(1, Ordering::Relaxed);
-}
-#[allow(
-	clippy::panic,
-	reason = "Intentional library-test-only panic in a caught rank-local source conversion"
-)]
-pub(super) fn inject(rank: usize) {
-	assert!(
-		!(rank == 0 && std::env::var("QUEST_PERSISTED_CONVERSION_PANIC").is_ok()),
-		"source conversion fault"
-	);
+static MOVED: AtomicUsize = AtomicUsize::new(0);
+pub(super) fn moved() {
+	MOVED.fetch_add(1, Ordering::Relaxed);
 }
 #[test]
 fn checked_constructor_envelopes_reject_overflow_and_cover_empty_coordination() {
@@ -28,7 +18,7 @@ fn checked_constructor_envelopes_reject_overflow_and_cover_empty_coordination() 
 	clippy::panic_in_result_fn,
 	clippy::indexing_slicing,
 	clippy::arithmetic_side_effects,
-	reason = "Bounded MPI metadata, panic and real native temporary-capacity faults prove common no-mutation rejection"
+	reason = "Bounded MPI metadata and real native temporary-capacity faults prove common no-mutation rejection"
 )]
 fn bridge_private_failures_reject_collectively()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
@@ -37,14 +27,7 @@ fn bridge_private_failures_reject_collectively()
 			std::env::temp_dir().join(format!("quest-persisted-faults-{}", std::process::id()));
 		std::fs::create_dir(&base)?;
 		for parts in [1, 2] {
-			for mode in [
-				"panic",
-				"ownership",
-				"header",
-				"manifest",
-				"overflow",
-				"capacity",
-			] {
+			for mode in ["ownership", "header", "manifest", "overflow", "capacity"] {
 				// Different common metadata is meaningful only with at least two peers.
 				if parts == 1 && ["header", "manifest"].contains(&mode) {
 					continue;
@@ -56,9 +39,7 @@ fn bridge_private_failures_reject_collectively()
 					std::time::Duration::from_secs(30),
 				)?;
 				child.args(["--exact","qsvt::persisted_matching::preparation::failure_tests::bridge_private_failures_reject_collectively","--nocapture","--test-threads=1"]).env("QUEST_PERSISTED_FAULT_CHILD",mode).env("QUEST_PERSISTED_FAULT_DIRECTORY",&directory);
-				if mode == "panic" {
-					child.env("QUEST_PERSISTED_CONVERSION_PANIC", "1");
-				}
+
 				if mode == "capacity" {
 					child.env("QUEST_MATCHING_VALIDATION_CHILD", "1");
 				}
@@ -128,9 +109,28 @@ fn bridge_private_failures_reject_collectively()
 	let mode = std::env::var("QUEST_PERSISTED_FAULT_CHILD")?;
 	if rank == 0 {
 		let data = std::sync::Arc::get_mut(&mut loaded.data).ok_or("unique test source")?;
+		let policy = quest_qsvt::NumericalPolicy::default();
 		match mode.as_str() {
-			"ownership" => data.rank = parts,
-			"header" => data.header.source_identity ^= 1,
+			// An empty shard is admissible under any finer partition, so rank 0 can
+			// hold one that disagrees with the communicator.
+			"ownership" => {
+				data.shard = quest_qsvt::MatchingShard::from_parts(
+					data.shard.header(),
+					quest_qsvt::CyclicPartition::new(0, parts * 2)?,
+					vec![],
+					policy,
+				)?;
+			}
+			"header" => {
+				let mut header = data.shard.header();
+				header.source_identity ^= 1;
+				data.shard = quest_qsvt::MatchingShard::from_parts(
+					header,
+					data.shard.partition(),
+					data.shard.records().to_vec(),
+					policy,
+				)?;
+			}
 			"manifest" => data.manifest_identity[31] ^= 1,
 			"overflow" => data.common_bytes = usize::MAX,
 			_ => {}
@@ -151,9 +151,9 @@ fn bridge_private_failures_reject_collectively()
 	);
 	if mode == "capacity" {
 		assert_eq!(
-			CONVERTED.load(Ordering::Relaxed),
+			MOVED.load(Ordering::Relaxed),
 			1,
-			"fault must reach native preparation after conversion"
+			"fault must reach native preparation after the shard moves"
 		);
 	}
 	assert_eq!(environment.view().allocated_bytes(), baseline);
@@ -170,47 +170,36 @@ fn bridge_private_failures_reject_collectively()
 )]
 fn frame_binds_complete_metadata_and_bounds_maximum_width()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
-	let data = || super::super::Data {
-		header: quest_qsvt::MatchingHeader {
-			rows: 2,
-			cols: 2,
-			system_qubits: 1,
-			color_qubits: 0,
-			num_colors: 1,
-			beta: 1.0,
-			alpha: 1.0,
-			source_identity: 123,
-			record_count: 0,
-			record_digest: 0,
-		},
-		rank: 0,
-		parts: 1,
-		records: vec![],
-		reverse: vec![],
-		frozen_identity: 0,
-		manifest_identity: [0; 32],
-		common_bytes: 0,
-		query_work: 0,
-		query_wire: 0,
-		load_statistics: super::super::LoadStatistics::default(),
+	let header = quest_qsvt::MatchingHeader {
+		rows: 2,
+		cols: 2,
+		system_qubits: 1,
+		color_qubits: 0,
+		num_colors: 1,
+		beta: 1.0,
+		alpha: 1.0,
+		source_identity: 123,
+		record_count: 0,
+		record_digest: 0,
 	};
+	let identity = [0; 32];
 	let limits = PersistedPreparationLimits::default();
-	let base = frame(&data(), QubitCount::new(2)?, &[0, 1], limits)?;
+	let base = frame(header, &identity, QubitCount::new(2)?, &[0, 1], limits)?;
 	for field in 0..10 {
-		let mut changed = data();
+		let mut changed = header;
 		match field {
-			0 => changed.header.rows += 1,
-			1 => changed.header.cols += 1,
-			2 => changed.header.system_qubits += 1,
-			3 => changed.header.color_qubits += 1,
-			4 => changed.header.num_colors += 1,
-			5 => changed.header.beta = 2.0,
-			6 => changed.header.alpha = 2.0,
-			7 => changed.header.source_identity += 1,
-			8 => changed.header.record_count += 1,
-			_ => changed.header.record_digest += 1,
+			0 => changed.rows += 1,
+			1 => changed.cols += 1,
+			2 => changed.system_qubits += 1,
+			3 => changed.color_qubits += 1,
+			4 => changed.num_colors += 1,
+			5 => changed.beta = 2.0,
+			6 => changed.alpha = 2.0,
+			7 => changed.source_identity += 1,
+			8 => changed.record_count += 1,
+			_ => changed.record_digest += 1,
 		}
-		let changed = frame(&changed, QubitCount::new(2)?, &[0, 1], limits)?;
+		let changed = frame(changed, &identity, QubitCount::new(2)?, &[0, 1], limits)?;
 		assert_ne!(
 			base.bytes[..base.len],
 			changed.bytes[..changed.len],
@@ -218,9 +207,9 @@ fn frame_binds_complete_metadata_and_bounds_maximum_width()
 		);
 	}
 	for i in 0..32 {
-		let mut changed = data();
-		changed.manifest_identity[i] = 1;
-		let changed = frame(&changed, QubitCount::new(2)?, &[0, 1], limits)?;
+		let mut changed = identity;
+		changed[i] = 1;
+		let changed = frame(header, &changed, QubitCount::new(2)?, &[0, 1], limits)?;
 		assert_ne!(
 			base.bytes[..base.len],
 			changed.bytes[..changed.len],
@@ -238,19 +227,25 @@ fn frame_binds_complete_metadata_and_bounds_maximum_width()
 			5 => changed.capacity.ranks_per_node += 1,
 			_ => changed.capacity.node_budget = MemoryBudget::new(usize::MAX - 1),
 		}
-		let changed = frame(&data(), QubitCount::new(2)?, &[0, 1], changed)?;
+		let changed = frame(header, &identity, QubitCount::new(2)?, &[0, 1], changed)?;
 		assert_ne!(
 			base.bytes[..base.len],
 			changed.bytes[..changed.len],
 			"limit field {i}"
 		);
 	}
-	let changed = frame(&data(), QubitCount::new(2)?, &[1, 0], limits)?;
+	let changed = frame(header, &identity, QubitCount::new(2)?, &[1, 0], limits)?;
 	assert_ne!(base.bytes[..base.len], changed.bytes[..changed.len]);
 	let targets: Vec<_> = (0..usize::BITS - 2)
 		.map(|n| usize::try_from(n).unwrap_or(0))
 		.collect();
-	let largest = frame(&data(), QubitCount::new(targets.len())?, &targets, limits)?;
+	let largest = frame(
+		header,
+		&identity,
+		QubitCount::new(targets.len())?,
+		&targets,
+		limits,
+	)?;
 	assert!(largest.len <= 1024);
 	Ok(())
 }

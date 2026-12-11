@@ -1,7 +1,7 @@
 //! Resource-backed whole-unitary matching replay with constant cycle workspace.
 use crate::matching::bit;
 use crate::{
-	Complex64, EncodingDescriptor, Error, MatchingColumn, MatchingHeader, MatchingShard,
+	EncodingDescriptor, Error, FrozenMatchingRecord, MatchingHeader, RecordCoverage,
 	ReplayEncoding, ReplayGate, ReplayKind, Result,
 };
 use std::{
@@ -9,59 +9,6 @@ use std::{
 	sync::Arc,
 };
 
-/// Frozen column recipe, independent of serialization and MPI transport.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ResourceMatchingRecord {
-	pub column: MatchingColumn,
-	pub theta: f64,
-	pub phase_angle: f64,
-	pub is_edge: bool,
-}
-impl ResourceMatchingRecord {
-	/// # Errors
-	/// Rejects domain, unitarity, phase/rotation or completion-word inconsistencies.
-	pub fn validate(self, header: MatchingHeader) -> Result<()> {
-		let c = self.column;
-		if c.color >= header.num_colors
-			|| c.source >= header.system_dimension()?
-			|| c.destination >= header.system_dimension()?
-			|| !c.cosine.is_finite()
-			|| !c.sine.is_finite()
-			|| c.cosine < 0.0
-			|| c.sine < 0.0
-			|| c.cosine.mul_add(c.cosine, c.sine * c.sine).sub(1.0).abs() > 1e-12
-			|| !c.phase.re.is_finite()
-			|| !c.phase.im.is_finite()
-			|| c.phase.norm_sqr().sub(1.0).abs() > 1e-12
-			|| !self.theta.is_finite()
-			|| !self.phase_angle.is_finite()
-		{
-			return Err(Error::Encoding("invalid resource matching record"));
-		}
-		if self.is_edge {
-			if c.source >= header.cols
-				|| c.destination >= header.rows
-				|| !(0.0..=std::f64::consts::PI).contains(&self.theta)
-				|| (0.5 * self.theta).cos().sub(c.cosine).abs() > 1e-12
-				|| (0.5 * self.theta).sin().sub(c.sine).abs() > 1e-12
-				|| self.phase_angle.cos().sub(c.phase.re).abs() > 1e-12
-				|| self.phase_angle.sin().sub(c.phase.im).abs() > 1e-12
-			{
-				return Err(Error::Encoding(
-					"resource frozen angles disagree with column",
-				));
-			}
-		} else if c.cosine.to_bits() != 0.0_f64.to_bits()
-			|| c.sine.to_bits() != 1.0_f64.to_bits()
-			|| c.phase != Complex64::new(1.0, 0.0)
-			|| self.theta.to_bits() != std::f64::consts::PI.to_bits()
-			|| self.phase_angle.to_bits() != 0
-		{
-			return Err(Error::Encoding("resource noncanonical completion"));
-		}
-		Ok(())
-	}
-}
 /// Immutable lookup resource. Ordered traversal enumerates touched records only.
 ///
 /// The resource owns its data or an immutable verified snapshot. All methods must
@@ -85,10 +32,10 @@ pub trait MatchingResource: std::fmt::Debug {
 		color: usize,
 		bound: Option<usize>,
 		reverse: bool,
-	) -> Result<Option<ResourceMatchingRecord>>;
+	) -> Result<Option<FrozenMatchingRecord>>;
 	/// # Errors
 	/// Propagates resource/transport failures. Untouched columns return None.
-	fn forward(&self, color: usize, source: usize) -> Result<Option<ResourceMatchingRecord>>;
+	fn forward(&self, color: usize, source: usize) -> Result<Option<FrozenMatchingRecord>>;
 	/// # Errors
 	/// Propagates resource/transport failures. Untouched destinations return None.
 	fn reverse(&self, color: usize, destination: usize) -> Result<Option<usize>>;
@@ -174,8 +121,7 @@ impl AdmittedMatchingReplay {
 			return Err(Error::Budget("resource replay workspace"));
 		}
 		let mut cursor = Cursor::new(resource, limits);
-		let mut count = 0usize;
-		let mut digest = 0u64;
+		let mut coverage = RecordCoverage::default();
 		for color in 0..header.num_colors {
 			let mut bound = None;
 			while let Some(record) = cursor.next(color, bound, false)? {
@@ -186,21 +132,16 @@ impl AdmittedMatchingReplay {
 					.checked_add(crate::record_fingerprint_work(7)?)
 					.ok_or(Error::Budget("resource fingerprint work"))?;
 				cursor.statistics.check(limits)?;
-				record.validate(header)?;
-				let own = MatchingShard::summarize_records(std::slice::from_ref(&record.column))?;
-				count = count
-					.checked_add(own.0)
-					.ok_or(Error::Budget("resource record count"))?;
-				if count > header.record_count {
+				// The trait is open: every adapter's records are held to the header.
+				record.check_domain(header)?;
+				coverage.add(&record)?;
+				if coverage.count > header.record_count {
 					return Err(Error::Encoding("excess resource records"));
 				}
-				digest = digest.wrapping_add(own.1);
-				bound = Some(record.column.source);
+				bound = Some(record.column().source);
 			}
 		}
-		if count != header.record_count || digest != header.record_digest {
-			return Err(Error::Encoding("resource payload differs from manifest"));
-		}
+		coverage.check(header)?;
 		let scan = cursor.statistics;
 		let forward = stream(resource, header, false, limits, &mut |_| Ok(()))?;
 		let reverse = stream(resource, header, true, limits, &mut |_| Ok(()))?;
@@ -374,16 +315,17 @@ impl<'a, R: MatchingResource> Cursor<'a, R> {
 		color: usize,
 		bound: Option<usize>,
 		reverse: bool,
-	) -> Result<Option<ResourceMatchingRecord>> {
+	) -> Result<Option<FrozenMatchingRecord>> {
 		self.query()?;
 		let record = self.resource.next_record(color, bound, reverse)?;
 		if record.is_some_and(|r| {
-			r.column.color != color
+			let c = r.column();
+			c.color != color
 				|| bound.is_some_and(|b| {
 					if reverse {
-						r.column.source >= b
+						c.source >= b
 					} else {
-						r.column.source <= b
+						c.source <= b
 					}
 				})
 		}) {
@@ -397,10 +339,11 @@ impl<'a, R: MatchingResource> Cursor<'a, R> {
 			.resource
 			.forward(color, source)?
 			.ok_or(Error::Encoding("resource cycle missing forward column"))?;
-		if record.column.color != color || record.column.source != source {
+		let column = record.column();
+		if column.color != color || column.source != source {
 			return Err(Error::Encoding("resource forward lookup key"));
 		}
-		Ok(record.column.destination)
+		Ok(column.destination)
 	}
 	fn reverse(&mut self, color: usize, destination: usize) -> Result<usize> {
 		self.query()?;
@@ -533,21 +476,21 @@ fn corrections<R: MatchingResource>(
 			.ok_or(Error::Budget("resource system mask"))?;
 	let mut bound = None;
 	while let Some(record) = cursor.next(color, bound, adjoint)? {
-		bound = Some(record.column.source);
-		if !record.is_edge {
+		bound = Some(record.column().source);
+		if !record.is_edge() {
 			continue;
 		}
 		let value = value
 			| record
-				.column
+				.column()
 				.source
 				.checked_mul(2)
 				.ok_or(Error::Budget("resource edge predicate"))?;
 		let correction = ReplayGate {
 			kind: ReplayKind::Ry(if adjoint {
-				std::f64::consts::PI.sub(record.theta)
+				std::f64::consts::PI.sub(record.theta())
 			} else {
-				record.theta.sub(std::f64::consts::PI)
+				record.theta().sub(std::f64::consts::PI)
 			}),
 			target: Some(0),
 			control_mask: mask,
@@ -555,9 +498,9 @@ fn corrections<R: MatchingResource>(
 		};
 		let phase = ReplayGate {
 			kind: ReplayKind::Phase(if adjoint {
-				record.phase_angle.neg()
+				record.phase_angle().neg()
 			} else {
-				record.phase_angle
+				record.phase_angle()
 			}),
 			target: None,
 			control_mask: mask | 1,
@@ -584,7 +527,7 @@ fn permutations<R: MatchingResource>(
 ) -> Result<()> {
 	let mut bound = None;
 	while let Some(record) = cursor.next(color, bound, adjoint)? {
-		let pivot = record.column.source;
+		let pivot = record.column().source;
 		bound = Some(pivot);
 		let mut current = pivot;
 		let mut minimum = pivot;

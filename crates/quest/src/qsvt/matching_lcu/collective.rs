@@ -64,25 +64,15 @@ fn frame(
 		push(weight.im.to_bits());
 		let count = source.num_qubits();
 		let targets = source.targets();
-		let h = source.shard().header();
-		for n in [
-			count.get(),
-			targets.len(),
-			h.rows,
-			h.cols,
-			h.system_qubits,
-			h.color_qubits,
-			h.num_colors,
-			h.record_count,
-		] {
+		for n in [count.get(), targets.len()] {
 			push(word(n)?);
 		}
-		for n in [
-			h.beta.to_bits(),
-			h.alpha.to_bits(),
-			h.source_identity,
-			h.record_digest,
-		] {
+		let header = source
+			.shard()
+			.header()
+			.to_words()
+			.map_err(|_| Error::Overflow)?;
+		for n in header {
 			push(n);
 		}
 		for &n in targets {

@@ -44,7 +44,11 @@ fn incoming_actual_capacity_rejects_before_validation_protocol()
 		quest_numerics::SparseLimits::default(),
 	)?;
 	let encoding = quest_qsvt::MatchingEncoding::from_sparse(&sparse, policy)?;
-	let shard = MatchingShard::from_encoding(&encoding, rank, parts, policy)?;
+	let shard = MatchingShard::from_encoding(
+		&encoding,
+		quest_qsvt::CyclicPartition::new(rank, parts)?,
+		policy,
+	)?;
 	assert!(
 		environment
 			.prepare_matching_with_capacity(

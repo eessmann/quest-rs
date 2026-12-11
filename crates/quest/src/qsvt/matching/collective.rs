@@ -9,7 +9,9 @@ use crate::{
 	environment::Reservation,
 	error::BackendResult,
 };
-use quest_qsvt::{MatchingHeader, MatchingShard};
+use quest_qsvt::{
+	CyclicPartition, FrozenMatchingRecord, MatchingHeader, MatchingShard, RecordCoverage,
+};
 use quest_sys::mpi::MpiCollectiveLane;
 #[cfg(test)]
 mod buffer_tests;
@@ -86,29 +88,13 @@ fn manifest(
 	parts: usize,
 ) -> crate::Result<Vec<u8>> {
 	let mut payload = Vec::new();
-	for value in [
-		header.rows,
-		header.cols,
-		header.system_qubits,
-		header.color_qubits,
-		header.num_colors,
-		header.record_count,
-		layout.count.get(),
-		parts,
-	] {
-		payload.extend_from_slice(
-			&u64::try_from(value)
-				.map_err(|_| crate::Error::Overflow)?
-				.to_le_bytes(),
-		);
-	}
-	for value in [
-		header.beta.to_bits(),
-		header.alpha.to_bits(),
-		header.source_identity,
-		header.record_digest,
-	] {
+	let header = header.to_words().map_err(|_| crate::Error::Overflow)?;
+	let shape = [layout.count.get(), parts].map(u64::try_from);
+	for value in header {
 		payload.extend_from_slice(&value.to_le_bytes());
+	}
+	for value in shape {
+		payload.extend_from_slice(&value.map_err(|_| crate::Error::Overflow)?.to_le_bytes());
 	}
 	for &target in &layout.targets {
 		payload.extend_from_slice(
@@ -119,40 +105,44 @@ fn manifest(
 	}
 	Ok(payload)
 }
-fn admit_payload(lane: &mut MpiCollectiveLane<'_>, shard: &MatchingShard) -> crate::Result<()> {
-	let own = agree(
-		lane,
-		shard.payload_summary().map_err(|_| crate::Error::Overflow),
-	)?;
-	let mut count = 0usize;
-	let mut digest = 0u64;
-	for peer in 0..shard.parts() {
+/// Reduce every rank's record coverage and compare the total with the header.
+///
+/// All ranks call in common order. This is the one coverage reduction shared by
+/// native preparation and persisted loading; it runs under today's lane
+/// agreement until the collective step owns it.
+pub(crate) fn reduce_coverage(
+	lane: &mut MpiCollectiveLane<'_>,
+	partition: CyclicPartition,
+	coverage: crate::Result<RecordCoverage>,
+	header: MatchingHeader,
+) -> crate::Result<()> {
+	let own = agree(lane, coverage)?;
+	let mut total = RecordCoverage::default();
+	for peer in 0..partition.count() {
 		let mut packet = [0u8; 16];
 		put(
 			&mut packet,
 			0,
-			u64::try_from(own.0).map_err(|_| crate::Error::Overflow)?,
+			u64::try_from(own.count).map_err(|_| crate::Error::Overflow)?,
 		)?;
-		put(&mut packet, 1, own.1)?;
+		put(&mut packet, 1, own.digest)?;
 		lane.broadcast_bytes(
 			i32::try_from(peer).map_err(|_| crate::Error::Overflow)?,
 			&mut packet,
 		)
-		.context("reducing matching payload summary")?;
-		count = count
-			.checked_add(usize::try_from(get(&packet, 0)?).map_err(|_| crate::Error::Overflow)?)
-			.ok_or(crate::Error::Overflow)?;
-		digest = digest.wrapping_add(get(&packet, 1)?);
+		.context("reducing matching record coverage")?;
+		total = total
+			.combine(RecordCoverage {
+				count: usize::try_from(get(&packet, 0)?).map_err(|_| crate::Error::Overflow)?,
+				digest: get(&packet, 1)?,
+			})
+			.map_err(|_| crate::Error::Overflow)?;
 	}
 	agree(
 		lane,
-		if count == shard.header().record_count && digest == shard.header().record_digest {
-			Ok(())
-		} else {
-			Err(crate::Error::Value(
-				"matching payload differs from manifest",
-			))
-		},
+		total
+			.check(header)
+			.map_err(|_| crate::Error::Value("matching payload differs from manifest")),
 	)
 }
 fn admit_validation_capacity(
@@ -196,6 +186,10 @@ fn admit_validation_capacity(
 	admit_node_peak(lane, peak, parts, capacity)?;
 	Ok(())
 }
+const fn record_key(record: &FrozenMatchingRecord) -> (usize, usize) {
+	let column = record.column();
+	(column.color, column.source)
+}
 // Only counts are broadcast. Completion columns travel directly to their
 // destination owner, which checks uniqueness and exact closure against its keys.
 fn admit_permutation(
@@ -206,8 +200,8 @@ fn admit_permutation(
 	count: QubitCount,
 	capacity: RoutingCapacity,
 ) -> crate::Result<()> {
-	let rank = shard.rank();
-	let parts = shard.parts();
+	let rank = shard.partition().index();
+	let parts = shard.partition().count();
 	let mut incoming = agree(
 		lane,
 		crate::values::reserve_vec::<(usize, usize)>(shard.records().len()),
@@ -249,8 +243,9 @@ fn admit_permutation(
 					let record = shard
 						.records()
 						.get(index)
-						.ok_or(crate::Error::Value("matching shard record index"))?;
-					if record.destination.checked_rem(parts) == Some(receiver) {
+						.ok_or(crate::Error::Value("matching shard record index"))?
+						.column();
+					if shard.partition().owner(record.destination) == receiver {
 						put(&mut packet, 0, 1)?;
 						put(
 							&mut packet,
@@ -278,7 +273,7 @@ fn admit_permutation(
 					}
 					if shard
 						.records()
-						.binary_search_by_key(&key, |record| (record.color, record.source))
+						.binary_search_by_key(&key, record_key)
 						.is_err()
 					{
 						valid = false;
@@ -356,12 +351,13 @@ fn admit_peak(
 	let peak = agree(
 		lane,
 		(|| {
-			if capacity.ranks_per_node == 0 || capacity.ranks_per_node > shard.parts() {
+			if capacity.ranks_per_node == 0 || capacity.ranks_per_node > shard.partition().count() {
 				return Err(crate::Error::Value(
 					"invalid matching physical-node placement",
 				));
 			}
-			let scratch = preparation_scratch_bytes(count, shard.parts(), shard.records().len())?;
+			let scratch =
+				preparation_scratch_bytes(count, shard.partition().count(), shard.records().len())?;
 			let peak = resources
 				.allocated_bytes()
 				.checked_add(scratch)
@@ -375,7 +371,7 @@ fn admit_peak(
 			Ok(peak)
 		})(),
 	)?;
-	admit_node_peak(lane, peak, shard.parts(), capacity)
+	admit_node_peak(lane, peak, shard.partition().count(), capacity)
 }
 
 fn admit_node_peak(
@@ -480,9 +476,9 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 			&mut lane,
 			(|| {
 				if self.resources.capabilities().gpu
-					|| shard.rank()
+					|| shard.partition().index()
 						!= usize::try_from(self.rank()?).map_err(|_| crate::Error::Overflow)?
-					|| shard.parts()
+					|| shard.partition().count()
 						!= usize::try_from(self.size()?).map_err(|_| crate::Error::Overflow)?
 				{
 					return Err(crate::Error::Value(
@@ -492,7 +488,10 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 				MatchingLayout::new(shard.header(), count, targets)
 			})(),
 		)?;
-		let payload = agree(&mut lane, manifest(shard.header(), &layout, shard.parts()))?;
+		let payload = agree(
+			&mut lane,
+			manifest(shard.header(), &layout, shard.partition().count()),
+		)?;
 		equal(&mut lane, &payload)?;
 		let reservation = agree(
 			&mut lane,
@@ -510,7 +509,12 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 					.ok_or(crate::Error::Overflow)?,
 			),
 		)?;
-		admit_payload(&mut lane, &shard)?;
+		reduce_coverage(
+			&mut lane,
+			shard.partition(),
+			shard.coverage().map_err(|_| crate::Error::Overflow),
+			shard.header(),
+		)?;
 		admit_permutation(
 			&mut lane,
 			&shard,
@@ -534,14 +538,14 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 		let actual_peak = agree(
 			&mut lane,
 			(|| {
-				let state = owned_scratch_bytes(count, shard.parts())?;
+				let state = owned_scratch_bytes(count, shard.partition().count())?;
 				self.resources
 					.allocated_bytes()
 					.checked_add(state)
 					.ok_or(crate::Error::Overflow)
 			})(),
 		)?;
-		admit_node_peak(&mut lane, actual_peak, shard.parts(), capacity)?;
+		admit_node_peak(&mut lane, actual_peak, shard.partition().count(), capacity)?;
 		drop(lane);
 		let scratch = self.state_vector_local(count)?;
 		Ok(PreparedMatching {
@@ -767,7 +771,7 @@ impl<'env, 'comm, 'runtime> PreparedMatching<'env, 'comm, 'runtime> {
 	) -> crate::Result<super::MatchingExecutionCost> {
 		if !std::ptr::eq(register.environment, self.environment)
 			|| register.num_qubits() != self.layout.count
-			|| register.deployment().nodes() != self.shard.parts()
+			|| register.deployment().nodes() != self.shard.partition().count()
 		{
 			return Err(crate::Error::Value("matching register owner or deployment"));
 		}
@@ -777,7 +781,7 @@ impl<'env, 'comm, 'runtime> PreparedMatching<'env, 'comm, 'runtime> {
 			));
 		}
 		#[cfg(test)]
-		buffer_tests::inject_admission_failure(self.shard.rank())?;
+		buffer_tests::inject_admission_failure(self.shard.partition().index())?;
 		if self.scratch.deployment().local_amplitudes() != register.deployment().local_amplitudes()
 		{
 			return Err(crate::Error::Value("matching staging partition length"));
@@ -785,7 +789,7 @@ impl<'env, 'comm, 'runtime> PreparedMatching<'env, 'comm, 'runtime> {
 		self.layout.controls(mask, value)?;
 		super::MatchingExecutionCost::admit(
 			self.layout.count.dimension(),
-			self.shard.parts(),
+			self.shard.partition().count(),
 			self.layout.flag()?,
 			self.layout.count.get(),
 			self.layout.header.color_qubits,
@@ -821,7 +825,7 @@ impl<'env, 'comm, 'runtime> PreparedMatching<'env, 'comm, 'runtime> {
 		admit_node_peak(
 			lane,
 			self.environment.resources.allocated_bytes(),
-			self.shard.parts(),
+			self.shard.partition().count(),
 			self.capacity,
 		)?;
 		Ok((positions, outcomes))
@@ -846,7 +850,7 @@ impl<'env, 'comm, 'runtime> PreparedMatching<'env, 'comm, 'runtime> {
 			&mut lane,
 			super::MatchingExecutionCost::admit(
 				self.layout.count.dimension(),
-				self.shard.parts(),
+				self.shard.partition().count(),
 				self.layout.flag()?,
 				self.layout.count.get(),
 				self.layout.header.color_qubits,
@@ -864,8 +868,8 @@ impl<'env, 'comm, 'runtime> PreparedMatching<'env, 'comm, 'runtime> {
 		outcomes: &[i32],
 		lane: &mut MpiCollectiveLane<'_>,
 	) -> crate::Result<()> {
-		let rank = self.shard.rank();
-		let parts = self.shard.parts();
+		let rank = self.shard.partition().index();
+		let parts = self.shard.partition().count();
 		let local = register.deployment().local_amplitudes();
 		self.layout
 			.hadamards(&mut register.inner, positions, outcomes)?;
@@ -881,7 +885,8 @@ impl<'env, 'comm, 'runtime> PreparedMatching<'env, 'comm, 'runtime> {
 			let column = if rank == processor {
 				Some(
 					self.shard
-						.column(color, system)
+						.record(color, system)
+						.map(|record| record.column())
 						.map_err(|_| crate::Error::Value("matching local coefficient"))?,
 				)
 			} else {

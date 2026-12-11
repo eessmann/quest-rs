@@ -87,7 +87,11 @@ fn compare_prepared_matching(environment: &Environment, edge: bool) -> googletes
 			Ok((
 				weight,
 				environment.prepare_matching(
-					MatchingShard::from_encoding(source, 0, 1, p)?,
+					MatchingShard::from_encoding(
+						source,
+						quest_qsvt::CyclicPartition::new(0, 1)?,
+						p,
+					)?,
 					count,
 					targets.clone(),
 				)?,
@@ -101,8 +105,7 @@ fn compare_prepared_matching(environment: &Environment, edge: bool) -> googletes
 		let source = environment.prepare_matching(
 			MatchingShard::from_encoding(
 				model_terms.first().ok_or(quest::Error::Overflow)?,
-				0,
-				1,
+				quest_qsvt::CyclicPartition::new(0, 1)?,
 				p,
 			)?,
 			count,
@@ -142,7 +145,11 @@ fn compare_prepared_matching(environment: &Environment, edge: bool) -> googletes
 			Ok((
 				weight,
 				environment.prepare_matching(
-					MatchingShard::from_encoding(source, 0, 1, p)?,
+					MatchingShard::from_encoding(
+						source,
+						quest_qsvt::CyclicPartition::new(0, 1)?,
+						p,
+					)?,
 					count,
 					targets.clone(),
 				)?,

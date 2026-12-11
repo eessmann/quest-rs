@@ -4,7 +4,7 @@ use super::{
 	word,
 };
 use crate::{Error, collective::equal};
-use quest_qsvt::matching_resource::ResourceMatchingRecord;
+use quest_qsvt::FrozenMatchingRecord;
 use quest_sys::mpi::MpiCollectiveLane;
 /// Observed logical calls made while admitting the portable replay recipe.
 ///
@@ -67,7 +67,7 @@ pub(super) fn peak(
 ) -> Result<usize> {
 	let l = l.into();
 	let a = records
-		.checked_mul(size_of::<ResourceMatchingRecord>())
+		.checked_mul(size_of::<FrozenMatchingRecord>())
 		.ok_or(Error::Overflow)?;
 	let b = reverse
 		.checked_mul(size_of::<super::ReverseRecord>())

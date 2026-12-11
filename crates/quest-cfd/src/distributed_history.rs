@@ -467,8 +467,7 @@ where
 	peak = peak.max(capacity(env, plus(recipe_bytes, l.producer.max_bytes), &l)?);
 	let owned_source =
 		produce_matching(env.communicator(), n, n, entries, l.producer.clone()).map_err(native)?;
-	let (shard, edges, reverse, producer) = owned_source.into_parts();
-	drop(edges);
+	let (shard, reverse, producer) = owned_source.into_parts();
 	drop(reverse);
 	timings.streamed_preprocessing_seconds = started.elapsed().as_secs_f64();
 	let started = std::time::Instant::now();
