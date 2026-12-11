@@ -1,0 +1,14 @@
+# PROTOTYPE: throwaway. Lives only on branch `prototype/preparation-shape`.
+# Not a workspace member; run it from the repo root with
+#   cargo run  --manifest-path prototypes/preparation-shape/Cargo.toml
+#   cargo test --manifest-path prototypes/preparation-shape/Cargo.toml --doc
+[package]
+name = "preparation-shape"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+
+# Keep this out of the quest-rs workspace.
+[workspace]
