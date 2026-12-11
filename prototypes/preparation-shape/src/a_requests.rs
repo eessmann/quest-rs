@@ -415,7 +415,16 @@ impl<'env> Stamp<'env> {
 			density,
 		}
 	}
-	/// A part accepts its parent's token instead of admitting again.
+	/// Preparation admission for a composite: every part's stamp must be covered by the
+	/// root's, so the root's token is valid for every part and the parts never fail on
+	/// identity during a run.
+	pub fn covers(&self, part: &Stamp<'_>) -> Result<()> {
+		if !std::ptr::eq(self.environment, part.environment) || self.width != part.width || (part.density && !self.density) {
+			return Err(Error::RegisterMismatch);
+		}
+		Ok(())
+	}
+	/// A part accepts its parent's token instead of admitting again. Debug check only.
 	pub fn accepts(&self, token: &RunToken<'_>) -> bool {
 		std::ptr::eq(self.environment, token.environment) && self.width == token.width && (token.density || !self.density)
 	}
@@ -458,6 +467,14 @@ impl<'env> NumericalStamp<'env> {
 	}
 	pub fn accepts(&self, token: &RunToken<'_>) -> bool {
 		self.shape.accepts(token)
+	}
+	/// Shape coverage, plus the same frozen fingerprint.
+	pub fn covers(&self, part: &NumericalStamp<'_>) -> Result<()> {
+		self.shape.covers(&part.shape)?;
+		if self.fingerprint != part.fingerprint {
+			return Err(Error::ConfigurationChanged);
+		}
+		Ok(())
 	}
 }
 

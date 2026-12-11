@@ -143,6 +143,9 @@ impl<'env> PreparedRegion<'env> {
 	pub fn accepts(&self, token: &RunToken<'_>) -> bool {
 		self.stamp.accepts(token)
 	}
+	pub fn covers(&self, part: &PreparedRegion<'_>) -> Result<()> {
+		self.stamp.covers(&part.stamp)
+	}
 	pub fn run_admitted<K: RegisterKind>(&mut self, register: &mut Register<'env, K>, token: &RunToken<'env>) -> Result<()> {
 		debug_assert!(token.is_for(register.shape()) && self.stamp.accepts(token));
 		self.bits.fill(false);
@@ -196,6 +199,9 @@ impl<'env> PreparedTransform<'env> {
 		let inputs = resources.preparation_inputs()?;
 		let main = resources.admit_plan(main, &inputs)?;
 		let continuation = continuation.map(|plan| resources.admit_plan(plan, &inputs)).transpose()?;
+		if let Some(part) = &continuation {
+			main.stamp.covers(&part.stamp)?; // coverage is preparation admission, before materialize
+		}
 		Ok(Self {
 			main: main.materialize()?,
 			continuation: continuation.map(AdmittedPlan::materialize).transpose()?,

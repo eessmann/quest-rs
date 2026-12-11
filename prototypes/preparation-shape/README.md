@@ -6,6 +6,14 @@ Throwaway. Lives only on branch `prototype/preparation-shape`, never merged.
 what shape should the **ledger**'s and the **stamp**'s interfaces take at their call sites?
 The responsibilities are already settled in [Preparation frame: go/no-go and responsibilities](https://github.com/eessmann/quest-rs/issues/16) and ADR-0005. The run token's requirements come from [Prepared source: one native transform executor](https://github.com/eessmann/quest-rs/issues/12).
 
+## Verdict
+
+Decided with the user in #24: **design A**, with two additions.
+- **Owner trees:** `Stamp::covers` makes part coverage part of the composite's preparation admission, so parts only `debug_assert!(accepts(&token))` at run (scenario A5).
+- **Register shape:** it comes from the sealed `ExecutionContext` (`fn shape(&Self::Register<'_>) -> RegisterShape<'_>`), not from the `Shaped` trait this sketch uses.
+
+Designs B and C stay here as the considered options.
+
 ## Run it
 
 ```bash

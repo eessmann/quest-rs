@@ -47,6 +47,9 @@ run: `Ok(())`
 fingerprint reads during the run: 1 (today: one per `admit_run`, so two)
 native calls: `applyCompMatr(128 B)` → `applyCompMatr(128 B)`
 
+A continuation of another width is rejected at preparation, not at run: `Err(RegisterMismatch)`
+native calls: *(none)*
+
 ## A6. Collective caller: admission in the step, materialize after the commit point
 
 native calls: `-- step prepare --` → `-- commit point --` → `createCompMatr x2 (4 elements)`

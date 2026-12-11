@@ -179,6 +179,8 @@ fn main() {
 	println!("fingerprint reads during the run: {} (today: one per `admit_run`, so two)", native_fingerprint_reads() - before);
 	log();
 	drop(transform);
+	println!("\nA continuation of another width is rejected at preparation, not at run: `{:?}`", a::PreparedTransform::prepare(&env, coherent_plan(3), Some(coherent_plan(4))).map(|_| ()));
+	log();
 
 	// ------------------------------------------------------------------ A6
 	h("A6. Collective caller: admission in the step, materialize after the commit point");
