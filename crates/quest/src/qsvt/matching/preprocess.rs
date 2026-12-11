@@ -13,7 +13,7 @@ use crate::{Error, error::BackendResult};
 use quest_numerics::sparse_stream::{
 	MemoryOnly, RunStore, SparseEntry, StreamBuilder, StreamLimits,
 };
-use quest_qsvt::{MatchingHeader, MatchingShard, NumericalPolicy};
+use quest_qsvt::{CyclicPartition, MatchingHeader, MatchingShard, NumericalPolicy, RecordCoverage};
 use std::ops::Mul;
 mod color;
 mod completion;
@@ -53,16 +53,6 @@ impl Default for ProducerLimits {
 		}
 	}
 }
-/// Original edge and frozen gate parameters, owned by its source-column rank.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ReplayEdge {
-	pub color: usize,
-	pub row: usize,
-	pub column: usize,
-	pub value: quest_qsvt::Complex64,
-	pub theta: f64,
-	pub phase: f64,
-}
 /// Touched inverse permutation record, owned by destination modulo parts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReverseRecord {
@@ -92,7 +82,6 @@ pub struct ProducerStatistics {
 /// Immutable source-column records plus destination-owned inverse directory.
 pub struct ProducedMatching {
 	shard: MatchingShard,
-	edges: Vec<ReplayEdge>,
 	reverse: Vec<ReverseRecord>,
 	statistics: ProducerStatistics,
 }
@@ -100,10 +89,6 @@ impl ProducedMatching {
 	#[must_use]
 	pub const fn shard(&self) -> &MatchingShard {
 		&self.shard
-	}
-	#[must_use]
-	pub fn edges(&self) -> &[ReplayEdge] {
-		&self.edges
 	}
 	#[must_use]
 	pub fn reverse(&self) -> &[ReverseRecord] {
@@ -129,10 +114,6 @@ impl ProducedMatching {
 		[
 			size_of::<Self>(),
 			columns,
-			self.edges
-				.capacity()
-				.checked_mul(size_of::<ReplayEdge>())
-				.ok_or(Error::Overflow)?,
 			self.reverse
 				.capacity()
 				.checked_mul(size_of::<ReverseRecord>())
@@ -144,15 +125,8 @@ impl ProducedMatching {
 		})
 	}
 	#[must_use]
-	pub fn into_parts(
-		self,
-	) -> (
-		MatchingShard,
-		Vec<ReplayEdge>,
-		Vec<ReverseRecord>,
-		ProducerStatistics,
-	) {
-		(self.shard, self.edges, self.reverse, self.statistics)
+	pub fn into_parts(self) -> (MatchingShard, Vec<ReverseRecord>, ProducerStatistics) {
+		(self.shard, self.reverse, self.statistics)
 	}
 }
 /// Canonicalize and color genuinely local COO streams collectively.
@@ -225,7 +199,7 @@ fn produce<S: RunStore>(
 	let charge = (|| {
 		let passes = if router.parts == 1 { 2 } else { 1 };
 		let columns = records
-			.columns
+			.records
 			.len()
 			.checked_mul(passes)
 			.and_then(|n| n.checked_mul(quest_qsvt::record_fingerprint_work(7).ok()?))
@@ -237,9 +211,14 @@ fn produce<S: RunStore>(
 		router.work(columns.checked_add(source).ok_or(Error::Overflow)?)
 	})();
 	router.agree(charge)?;
-	let (local_records, digest) = MatchingShard::summarize_records(&records.columns)?;
-	let record_count = router.sum(local_records)?;
-	let record_digest = router.digest(digest)?;
+	let mut coverage = RecordCoverage::default();
+	for record in &records.records {
+		coverage
+			.add(record)
+			.map_err(|_| Error::Value("produced matching record word"))?;
+	}
+	let record_count = router.sum(coverage.count)?;
+	let record_digest = router.digest(coverage.digest)?;
 	let mut source = 0_u64;
 	for edge in &edges {
 		source = source.wrapping_add(source_digest(edge.entry)?);
@@ -265,11 +244,12 @@ fn produce<S: RunStore>(
 		record_count,
 		record_digest,
 	};
+	let partition = CyclicPartition::new(router.rank, router.parts)
+		.map_err(|_| Error::Value("producer partition"))?;
 	let shard = MatchingShard::from_parts(
 		header,
-		router.rank,
-		router.parts,
-		records.columns,
+		partition,
+		records.records,
 		NumericalPolicy {
 			max_bytes: router.limits.max_bytes,
 		},
@@ -279,7 +259,6 @@ fn produce<S: RunStore>(
 	let shard = router.agree(admitted)?;
 	Ok(ProducedMatching {
 		shard,
-		edges: records.edges,
 		reverse: records.reverse,
 		statistics: router.statistics,
 	})

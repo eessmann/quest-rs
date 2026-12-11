@@ -1,11 +1,11 @@
 //! Distributed path traversal closes each partial matching without a padded table.
 use super::{
-	ReplayEdge, ReverseRecord,
+	ReverseRecord,
 	color::{Edge, sort_work},
 	transport::{Packet, Router, index, number},
 };
 use crate::{Error, Result};
-use quest_qsvt::{Complex64, MatchingColumn};
+use quest_qsvt::FrozenMatchingRecord;
 use std::{
 	cell::RefCell,
 	ops::{Div, Mul},
@@ -30,8 +30,7 @@ fn lookup(touched: &[Touch], color: usize, vertex: usize) -> Result<&Touch> {
 		.ok_or(Error::Value("missing completion endpoint"))
 }
 pub(super) struct Records {
-	pub columns: Vec<MatchingColumn>,
-	pub edges: Vec<ReplayEdge>,
+	pub records: Vec<FrozenMatchingRecord>,
 	pub reverse: Vec<ReverseRecord>,
 }
 pub(super) fn complete(router: &mut Router<'_>, edges: &[Edge], beta: f64) -> Result<Records> {
@@ -209,8 +208,7 @@ fn forward_columns(
 ) -> Result<Records> {
 	let parts = router.parts;
 	let mut result = Records {
-		columns: Vec::new(),
-		edges: Vec::new(),
+		records: Vec::new(),
 		reverse: Vec::new(),
 	};
 	router.exchange(
@@ -224,12 +222,13 @@ fn forward_columns(
 					.column
 					.checked_rem(parts)
 					.ok_or(Error::Overflow)?,
+				// Only the frozen angles travel; the source column owner builds the record.
 				words: [
 					number(edge.color.ok_or(Error::Value("uncolored edge"))?)?,
 					number(edge.entry.column)?,
 					number(edge.entry.row)?,
-					value.re.to_bits(),
-					value.im.to_bits(),
+					0,
+					0,
 					theta.to_bits(),
 					phase.to_bits(),
 					1,
@@ -264,17 +263,13 @@ fn forward_columns(
 		},
 		|_, _| Ok(()),
 	)?;
-	let sorting = (|| {
-		router.work(sort_work(result.columns.len())?)?;
-		router.work(sort_work(result.edges.len())?)
-	})();
+	let sorting = router.work(sort_work(result.records.len())?);
 	router.agree(sorting)?;
-	result.columns.sort_unstable_by_key(|c| (c.color, c.source));
-	result.edges.sort_unstable_by_key(|e| (e.color, e.column));
+	result.records.sort_unstable_by_key(key);
 	let valid = if result
-		.columns
+		.records
 		.windows(2)
-		.any(|pair| matches!(pair,[a,b] if (a.color,a.source)==(b.color,b.source)))
+		.any(|pair| matches!(pair, [a, b] if key(a) == key(b)))
 	{
 		Err(Error::Value("completed source conflict"))
 	} else {
@@ -290,7 +285,8 @@ fn forward_columns(
 fn reverse_directory(router: &mut Router<'_>, result: &mut Records) -> Result<()> {
 	let parts = router.parts;
 	router.exchange(
-		result.columns.iter().map(|c| {
+		result.records.iter().map(|record| {
+			let c = record.column();
 			Ok(Packet {
 				destination: c.destination.checked_rem(parts).ok_or(Error::Overflow)?,
 				words: [
@@ -356,48 +352,32 @@ fn packet(edge: &Edge, outgoing: bool, parts: usize) -> Result<Packet> {
 		],
 	})
 }
+const fn key(record: &FrozenMatchingRecord) -> (usize, usize) {
+	let column = record.column();
+	(column.color, column.source)
+}
+/// Build each completed column's frozen record once, where its angles are known.
 #[allow(
 	clippy::indexing_slicing,
 	reason = "Decoded transport packets are fixed eight-word arrays"
 )]
 fn add_column(router: &mut Router<'_>, result: &mut Records, p: [u64; 8]) -> Result<()> {
 	let (color, source, destination) = (index(p[0])?, index(p[1])?, index(p[2])?);
-	let theta = f64::from_bits(p[5]);
-	let phase = f64::from_bits(p[6]);
-	let (sine, cosine) = if p[7] == 0 {
-		(1.0, 0.0)
+	let record = if p[7] == 0 {
+		FrozenMatchingRecord::completion(color, source, destination)
 	} else {
-		theta.mul(0.5).sin_cos()
-	};
-	router.push(
-		&mut result.columns,
-		MatchingColumn {
+		FrozenMatchingRecord::edge(
 			color,
 			source,
 			destination,
-			cosine,
-			sine,
-			phase: if p[7] == 0 {
-				Complex64::new(1.0, 0.0)
-			} else {
-				Complex64::from_polar(1.0, phase)
-			},
-		},
+			f64::from_bits(p[5]),
+			f64::from_bits(p[6]),
+		)
+		.map_err(|_| Error::Value("frozen matching edge angles"))?
+	};
+	router.push(
+		&mut result.records,
+		record,
 		router.limits.max_endpoint_records,
-	)?;
-	if p[7] == 1 {
-		router.push(
-			&mut result.edges,
-			ReplayEdge {
-				color,
-				row: destination,
-				column: source,
-				value: Complex64::new(f64::from_bits(p[3]), f64::from_bits(p[4])),
-				theta,
-				phase,
-			},
-			router.limits.max_local_edges,
-		)?;
-	}
-	Ok(())
+	)
 }

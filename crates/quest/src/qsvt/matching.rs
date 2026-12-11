@@ -178,15 +178,15 @@ pub(super) fn reserve_descriptor<'env>(
 fn validate_single(shard: &MatchingShard) -> crate::Result<()> {
 	let mut destinations = BTreeSet::new();
 	for record in shard.records() {
+		let record = record.column();
 		if !destinations.insert((record.color, record.destination)) {
 			return Err(crate::Error::Value("matching permutation is not injective"));
 		}
 		if record.destination != record.source
-			&& !shard
-				.records()
-				.iter()
-				.any(|other| (other.color, other.source) == (record.color, record.destination))
-		{
+			&& !shard.records().iter().any(|other| {
+				let other = other.column();
+				(other.color, other.source) == (record.color, record.destination)
+			}) {
 			return Err(crate::Error::Value("matching permutation is not closed"));
 		}
 	}
@@ -215,8 +215,8 @@ impl Environment {
 	) -> Result<PreparedMatching<'_>> {
 		if self.resources.capabilities().gpu
 			|| self.resources.capabilities().distributed
-			|| shard.rank() != 0
-			|| shard.parts() != 1
+			|| shard.partition().index() != 0
+			|| shard.partition().count() != 1
 		{
 			return Err(crate::Error::Value(
 				"local matching preparation requires a single CPU shard",

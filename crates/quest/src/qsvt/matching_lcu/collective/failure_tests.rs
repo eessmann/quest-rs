@@ -56,9 +56,8 @@ fn weighted_matching_post_emission_errors_and_panics_abort_without_hanging() -> 
 					value: Complex64::new(1., 0.),
 				})
 			});
-		let (shard, edges, reverse, _) =
+		let (shard, reverse, _) =
 			produce_matching(&comm, 2, 2, entries, ProducerLimits::default())?.into_parts();
-		drop(edges);
 		drop(reverse);
 		children.push((
 			Complex64::new(weight, 0.),
@@ -118,9 +117,8 @@ fn weighted_matching_local_partition_and_late_admission_reject_before_prep() -> 
 				value: Complex64::new(1., 0.),
 			}))
 			.into_iter();
-		let (shard, edges, reverse, _) =
+		let (shard, reverse, _) =
 			produce_matching(&comm, 1, 1, entries, ProducerLimits::default())?.into_parts();
-		drop(edges);
 		drop(reverse);
 		let child = if mode == "childcap" && weight > 2.5 {
 			let probe = env.prepare_matching(shard.clone(), count, vec![0])?;
@@ -308,9 +306,8 @@ fn weighted_matching_local_partition_and_late_admission_reject_before_prep() -> 
 					value: Complex64::new(1., 0.),
 				})
 			});
-		let (shard, edges, reverse, _) =
+		let (shard, reverse, _) =
 			produce_matching(&comm, 2, 2, entries, ProducerLimits::default())?.into_parts();
-		drop(edges);
 		drop(reverse);
 		let colored = env.prepare_matching(shard, count, vec![0, 1, 2])?;
 		assert!(colored.admit_apply(&state, false, 0, 0).is_err());

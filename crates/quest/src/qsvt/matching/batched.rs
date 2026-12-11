@@ -335,8 +335,8 @@ impl RoutingWorkspace {
 		let mut statistics = RoutingStatistics::default();
 		let flag = execution.layout.flag()?;
 		let route = Route {
-			rank: execution.shard.rank(),
-			parts: execution.shard.parts(),
+			rank: execution.shard.partition().index(),
+			parts: execution.shard.partition().count(),
 			local: execution.state.local_amplitudes(),
 		};
 		// Only the active native state owner traverses its partition. Other ranks
@@ -421,7 +421,8 @@ impl RoutingWorkspace {
 				.extract(basis, execution.layout.color_range())?;
 			let column = execution
 				.shard
-				.column(color, source)
+				.record(color, source)
+				.map(|record| record.column())
 				.map_err(|_| crate::Error::Value("matching batch coefficient owner"))?;
 			let input = if execution.adjoint {
 				execution.layout.replace_system(basis, column.destination)?
@@ -516,7 +517,8 @@ impl RoutingWorkspace {
 				.extract(pair.key, execution.layout.color_range())?;
 			let column = execution
 				.shard
-				.column(color, source)
+				.record(color, source)
+				.map(|record| record.column())
 				.map_err(|_| crate::Error::Value("matching batch coefficient"))?;
 			let output = if execution.adjoint {
 				pair.key
@@ -549,8 +551,8 @@ impl RoutingWorkspace {
 		statistics: &mut RoutingStatistics,
 	) -> crate::Result<()> {
 		let route = Route {
-			rank: execution.shard.rank(),
-			parts: execution.shard.parts(),
+			rank: execution.shard.partition().index(),
+			parts: execution.shard.partition().count(),
 			local: execution.state.local_amplitudes(),
 		};
 		self.requests(execution, route)?;

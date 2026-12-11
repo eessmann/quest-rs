@@ -91,7 +91,7 @@ fn loader_reports_actual_phase_work_without_replicating_records() -> TestResult 
 	let resource = load_matching_resource(&world, &manifest, &directory, limits.into())?;
 	assert!(!resource.load_statistics().replay_admitted);
 	assert_eq!(resource.load_statistics().admission.broadcasts, 0);
-	assert_eq!(resource.local_records(), loaded.local_records());
+	assert_eq!(resource.shard().records(), loaded.shard().records());
 	assert_eq!(resource.header(), loaded.header());
 	let rejected = quest_qsvt::matching_resource::ResourceReplayLimits {
 		max_work: 1,
@@ -103,8 +103,7 @@ fn loader_reports_actual_phase_work_without_replicating_records() -> TestResult 
 	assert!(!resource.load_statistics().replay_admitted);
 	assert_eq!(explicit.recipe().statistics(), loaded.recipe().statistics());
 	assert_eq!(loaded.header(), produced.shard().header());
-	let columns: Vec<_> = loaded.local_records().iter().map(|r| r.column).collect();
-	assert_eq!(columns, produced.shard().records());
+	assert_eq!(loaded.shard().records(), produced.shard().records());
 	let stats = loaded.load_statistics();
 	assert!(stats.replay_admitted);
 	assert_eq!(stats.local_records, 16 / parts);

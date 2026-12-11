@@ -2,28 +2,29 @@
 //!
 //! Each participant retains only its source-owned columns and destination-owned
 //! inverse directory. Logical bucket ownership can change with communicator size.
-use super::matching::preprocess::{ProducedMatching, ReverseRecord};
+use super::matching::{
+	collective::reduce_coverage,
+	preprocess::{ProducedMatching, ReverseRecord},
+};
 use crate::{
 	Error,
 	collective::{CollectiveRegister, equal},
 	error::BackendResult,
 };
 use quest_qsvt::{
-	MatchingHeader, MatchingShard, NumericalPolicy, ReplayGate,
-	matching_resource::{
-		AdmittedMatchingReplay, ResourceMatchingRecord, ResourceReplayLimits,
-		ResourceReplayStatistics,
-	},
+	CyclicPartition, FrozenMatchingRecord, MatchingHeader, MatchingShard, NumericalPolicy,
+	ReplayGate,
+	matching_resource::{AdmittedMatchingReplay, ResourceReplayLimits, ResourceReplayStatistics},
 };
 use quest_qsvt_io::sharded_matching::{
-	MatchingBucketReceipt, MatchingManifest, PersistedMatchingRecord, ShardIoLimits, write_bucket,
+	MatchingBucketReceipt, MatchingManifest, ShardIoLimits, write_bucket,
 };
 use quest_sys::mpi::{MpiCollectiveLane, MpiCommunicator};
 use std::{path::Path, sync::Arc};
 mod directory;
 mod loading;
 mod preparation;
-use directory::{Directory, build_reverse, maximum, mpi, reduce_summary};
+use directory::{Directory, build_reverse, maximum, mpi};
 pub use loading::{LoadDirectoryStatistics, LoadStatistics};
 pub use preparation::{PersistedPreparationLimits, PersistedPreparationResources};
 
@@ -40,6 +41,8 @@ pub enum PersistenceError {
 	Collective(&'static str),
 }
 pub type Result<T> = std::result::Result<T, PersistenceError>;
+/// Wire size of one bucket receipt: its twelve words.
+const RECEIPT_BYTES: usize = 96;
 /// Local storage, IO and transport admission; replay has independent work/gate limits.
 #[derive(Clone, Copy, Debug)]
 pub struct PersistenceLimits {
@@ -105,20 +108,6 @@ fn agree<T>(lane: &mut MpiCollectiveLane<'_>, value: Result<T>) -> Result<T> {
 	}
 	value
 }
-fn header_words(h: MatchingHeader) -> Result<[u64; 10]> {
-	Ok([
-		word(h.rows)?,
-		word(h.cols)?,
-		word(h.system_qubits)?,
-		word(h.color_qubits)?,
-		word(h.num_colors)?,
-		h.beta.to_bits(),
-		h.alpha.to_bits(),
-		h.source_identity,
-		word(h.record_count)?,
-		h.record_digest,
-	])
-}
 fn common_resource(
 	lane: &mut MpiCollectiveLane<'_>,
 	header: MatchingHeader,
@@ -127,7 +116,7 @@ fn common_resource(
 	limits: ResourceLoadLimits,
 ) -> Result<()> {
 	header.validate()?;
-	for value in header_words(header)? {
+	for value in header.to_words()? {
 		equal(lane, &value.to_le_bytes())?;
 	}
 	for value in [
@@ -171,7 +160,7 @@ fn common(
 fn retained(records: usize) -> Result<usize> {
 	Ok(records
 		.checked_mul(
-			size_of::<ResourceMatchingRecord>()
+			size_of::<FrozenMatchingRecord>()
 				.checked_add(size_of::<ReverseRecord>())
 				.ok_or(Error::Overflow)?,
 		)
@@ -185,23 +174,6 @@ fn reserve<T>(count: usize) -> Result<Vec<T>> {
 		.map_err(|_| Error::Allocation)?;
 	Ok(values)
 }
-const fn from_disk(record: PersistedMatchingRecord) -> ResourceMatchingRecord {
-	ResourceMatchingRecord {
-		column: record.column,
-		theta: record.theta,
-		phase_angle: record.phase_angle,
-		is_edge: record.is_edge,
-	}
-}
-const fn to_disk(record: ResourceMatchingRecord) -> PersistedMatchingRecord {
-	PersistedMatchingRecord {
-		column: record.column,
-		theta: record.theta,
-		phase_angle: record.phase_angle,
-		is_edge: record.is_edge,
-	}
-}
-
 /// Publish producer-owned buckets, then a common manifest after every owner succeeds.
 /// Files are never replaced. Failed publication can leave unpublished owner buckets.
 /// # Errors
@@ -232,8 +204,7 @@ pub fn publish_produced(
 		&mut lane,
 		(|| {
 			header.validate()?;
-			if produced.shard().rank() != rank
-				|| produced.shard().parts() != parts
+			if produced.shard().partition() != CyclicPartition::new(rank, parts)?
 				|| !buckets.is_power_of_two()
 				|| buckets.checked_rem(parts) != Some(0)
 				|| buckets > limits.io.max_buckets
@@ -252,27 +223,12 @@ pub fn publish_produced(
 		)
 		.and_then(|n| n.checked_mul(2))
 		.ok_or(Error::Overflow)?;
-	let edge_bytes = produced
-		.edges()
-		.len()
-		.checked_mul(size_of::<usize>())
-		.ok_or(Error::Overflow)?;
-	let search_work = usize::try_from(produced.edges().len().max(1).ilog2())
-		.map_err(|_| Error::Overflow)?
-		.checked_add(2)
-		.ok_or(Error::Overflow)?;
+	// Each owned bucket scans the shard's sorted records once.
 	let work = produced
 		.shard()
 		.records()
 		.len()
-		.checked_mul(
-			buckets
-				.checked_div(parts)
-				.ok_or(Error::Overflow)?
-				.checked_add(search_work)
-				.ok_or(Error::Overflow)?,
-		)
-		.and_then(|n| n.checked_add(produced.edges().len().checked_mul(search_work)?))
+		.checked_mul(buckets.checked_div(parts).ok_or(Error::Overflow)?)
 		.ok_or(Error::Overflow)?;
 	let produced_bytes = agree(
 		&mut lane,
@@ -281,14 +237,13 @@ pub fn publish_produced(
 	agree(
 		&mut lane,
 		if metadata
-			.checked_add(edge_bytes)
-			.and_then(|n| n.checked_add(produced_bytes))
+			.checked_add(produced_bytes)
 			.and_then(|n| n.checked_add(limits.io.max_buffer_bytes))
 			.is_none_or(|n| n > limits.max_bytes)
 			|| metadata > limits.io.max_manifest_bytes
 			|| work > limits.replay.max_work
 			|| buckets
-				.checked_mul(96)
+				.checked_mul(RECEIPT_BYTES)
 				.and_then(|n| n.checked_mul(parts.saturating_sub(1)))
 				.is_none_or(|n| n > limits.max_communication_bytes)
 		{
@@ -297,41 +252,13 @@ pub fn publish_produced(
 			Ok(())
 		},
 	)?;
-	let mut order = agree(&mut lane, reserve(produced.edges().len()))?;
-	order.extend(0..produced.edges().len());
-	order.sort_unstable_by_key(|&i| produced.edges().get(i).map(|e| (e.color, e.column)));
 	let local = (|| {
 		let mut receipts = reserve(buckets.checked_div(parts).ok_or(Error::Overflow)?)?;
 		for bucket in (rank..buckets).step_by(parts) {
-			let records = produced
-				.shard()
-				.records()
-				.iter()
-				.filter(|c| c.source.checked_rem(buckets) == Some(bucket))
-				.map(|column| {
-					let edge = order
-						.binary_search_by_key(&(column.color, column.source), |&i| {
-							produced
-								.edges()
-								.get(i)
-								.map_or((usize::MAX, usize::MAX), |e| (e.color, e.column))
-						})
-						.ok()
-						.and_then(|i| order.get(i))
-						.and_then(|&i| produced.edges().get(i));
-					Ok(to_disk(ResourceMatchingRecord {
-						column: *column,
-						theta: edge.map_or(std::f64::consts::PI, |e| e.theta),
-						phase_angle: edge.map_or(0.0, |e| e.phase),
-						is_edge: edge.is_some(),
-					}))
-				});
 			receipts.push(write_bucket(
 				directory.as_ref(),
-				header,
-				bucket,
-				buckets,
-				records,
+				produced.shard(),
+				CyclicPartition::new(bucket, buckets)?,
 				limits.io,
 			)?);
 		}
@@ -341,66 +268,29 @@ pub fn publish_produced(
 	let mut receipts = agree(&mut lane, reserve(buckets))?;
 	for bucket in 0..buckets {
 		let owner = bucket.checked_rem(parts).ok_or(Error::Overflow)?;
-		let mut packet = [0; 96];
+		let mut packet = [0; RECEIPT_BYTES];
 		if rank == owner {
 			let receipt = local
 				.get(bucket.checked_div(parts).ok_or(Error::Overflow)?)
 				.ok_or(PersistenceError::Collective("missing owner receipt"))?;
-			for (word, bytes) in [
-				word(receipt.bucket)?,
-				word(receipt.buckets)?,
-				word(receipt.records)?,
-				receipt.size_bytes,
-			]
-			.into_iter()
-			.zip(
-				packet
-					.get_mut(..32)
-					.ok_or(Error::Overflow)?
-					.as_chunks_mut::<8>()
-					.0,
-			) {
-				bytes.copy_from_slice(&word.to_le_bytes());
+			for (bytes, word) in packet
+				.as_chunks_mut::<8>()
+				.0
+				.iter_mut()
+				.zip(receipt.to_words()?)
+			{
+				*bytes = word.to_le_bytes();
 			}
-			packet
-				.get_mut(32..64)
-				.ok_or(Error::Overflow)?
-				.copy_from_slice(&receipt.sha256);
-			packet
-				.get_mut(64..)
-				.ok_or(Error::Overflow)?
-				.copy_from_slice(&receipt.semantic_sha256);
 		}
 		mpi(lane.broadcast_bytes(
 			i32::try_from(owner).map_err(|_| Error::Overflow)?,
 			&mut packet,
 		));
-		let read = |offset: usize| -> Result<u64> {
-			Ok(u64::from_le_bytes(
-				packet
-					.get(offset..offset.checked_add(8).ok_or(Error::Overflow)?)
-					.ok_or(Error::Overflow)?
-					.try_into()
-					.map_err(|_| Error::Overflow)?,
-			))
-		};
-		receipts.push(MatchingBucketReceipt {
-			bucket: index(read(0)?)?,
-			buckets: index(read(8)?)?,
-			records: index(read(16)?)?,
-			size_bytes: read(24)?,
-			file: format!("matching-{bucket:016x}.h5"),
-			sha256: packet
-				.get(32..64)
-				.ok_or(Error::Overflow)?
-				.try_into()
-				.map_err(|_| Error::Overflow)?,
-			semantic_sha256: packet
-				.get(64..)
-				.ok_or(Error::Overflow)?
-				.try_into()
-				.map_err(|_| Error::Overflow)?,
-		});
+		let mut words = [0; 12];
+		for (word, bytes) in words.iter_mut().zip(packet.as_chunks::<8>().0) {
+			*word = u64::from_le_bytes(*bytes);
+		}
+		receipts.push(MatchingBucketReceipt::from_words(words)?);
 	}
 	let manifest = agree(
 		&mut lane,
@@ -419,10 +309,7 @@ pub fn publish_produced(
 
 #[derive(Debug)]
 struct Data {
-	header: MatchingHeader,
-	rank: usize,
-	parts: usize,
-	records: Vec<ResourceMatchingRecord>,
+	shard: MatchingShard,
 	reverse: Vec<ReverseRecord>,
 	frozen_identity: u64,
 	manifest_identity: [u8; 32],
@@ -458,39 +345,16 @@ impl LoadedMatchingResource {
 	}
 	#[must_use]
 	pub fn header(&self) -> MatchingHeader {
-		self.data.header
+		self.data.shard.header()
 	}
+	/// This rank's verified shard; native preparation moves it rather than copying.
 	#[must_use]
-	pub fn local_records(&self) -> &[ResourceMatchingRecord] {
-		&self.data.records
+	pub fn shard(&self) -> &MatchingShard {
+		&self.data.shard
 	}
 	#[must_use]
 	pub fn retained_bytes(&self) -> usize {
 		self.data.common_bytes
-	}
-	/// Bounded compatibility snapshot for existing fused native matching execution.
-	/// # Errors
-	/// Rejects simultaneous retained-resource and owned-column allocation beyond policy.
-	pub fn matching_shard(&self, policy: NumericalPolicy) -> Result<MatchingShard> {
-		let bytes = self
-			.data
-			.records
-			.len()
-			.checked_mul(size_of::<quest_qsvt::MatchingColumn>())
-			.and_then(|n| n.checked_add(self.retained_bytes()))
-			.ok_or(Error::Overflow)?;
-		if bytes > policy.max_bytes {
-			return Err(PersistenceError::Collective("fused shard clone budget"));
-		}
-		let mut columns = reserve(self.data.records.len())?;
-		columns.extend(self.data.records.iter().map(|r| r.column));
-		Ok(MatchingShard::from_parts(
-			self.data.header,
-			self.data.rank,
-			self.data.parts,
-			columns,
-			policy,
-		)?)
 	}
 
 	/// Collectively admit the portable forward/adjoint gate recipe and one replay.
@@ -514,7 +378,7 @@ impl LoadedMatchingResource {
 			.context("borrowing replay admission lane")?;
 		agree(
 			&mut lane,
-			if rank == self.data.rank && parts == self.data.parts {
+			if CyclicPartition::new(rank, parts).ok() == Some(self.data.shard.partition()) {
 				Ok(())
 			} else {
 				Err(PersistenceError::Collective("replay admission ownership"))
@@ -559,11 +423,12 @@ impl LoadedMatching {
 	}
 	#[must_use]
 	pub fn header(&self) -> MatchingHeader {
-		self.data.header
+		self.data.shard.header()
 	}
+	/// This rank's verified shard; native preparation moves it rather than copying.
 	#[must_use]
-	pub fn local_records(&self) -> &[ResourceMatchingRecord] {
-		&self.data.records
+	pub fn shard(&self) -> &MatchingShard {
+		&self.data.shard
 	}
 	#[must_use]
 	pub const fn recipe(&self) -> &AdmittedMatchingReplay {
@@ -573,30 +438,7 @@ impl LoadedMatching {
 	pub fn retained_bytes(&self) -> usize {
 		self.data.common_bytes
 	}
-	/// Bounded compatibility snapshot for existing fused native matching execution.
-	/// # Errors
-	/// Rejects simultaneous retained-resource and owned-column allocation beyond policy.
-	pub fn matching_shard(&self, policy: NumericalPolicy) -> Result<MatchingShard> {
-		let bytes = self
-			.data
-			.records
-			.len()
-			.checked_mul(size_of::<quest_qsvt::MatchingColumn>())
-			.and_then(|n| n.checked_add(self.retained_bytes()))
-			.ok_or(Error::Overflow)?;
-		if bytes > policy.max_bytes {
-			return Err(PersistenceError::Collective("fused shard clone budget"));
-		}
-		let mut columns = reserve(self.data.records.len())?;
-		columns.extend(self.data.records.iter().map(|r| r.column));
-		Ok(MatchingShard::from_parts(
-			self.data.header,
-			self.data.rank,
-			self.data.parts,
-			columns,
-			policy,
-		)?)
-	}
+
 	/// Collective portable gate replay. Every participant supplies the same layout.
 	/// Visitor failure/panic during emission is fatal; complete admission precedes it.
 	/// # Errors
@@ -689,9 +531,8 @@ impl LoadedMatching {
 		width: Option<usize>,
 	) -> Result<()> {
 		let valid = (|| {
-			if rank != self.data.rank
-				|| parts != self.data.parts
-				|| targets.len() != self.data.header.num_qubits()?
+			if CyclicPartition::new(rank, parts).ok() != Some(self.data.shard.partition())
+				|| targets.len() != self.data.shard.header().num_qubits()?
 				|| value & !mask != 0
 			{
 				return Err(PersistenceError::Collective(
@@ -834,55 +675,58 @@ pub fn load_matching_resource(
 	let own = loading::caught(|| {
 		#[cfg(test)]
 		loading::capacity_tests::bucket();
+		// The IO read pass decodes each row once, checking the record's own
+		// invariants and bucket ownership.
 		for bucket in manifest.owned_buckets(rank, parts)? {
 			let input = manifest.open_bucket(directory.as_ref(), bucket, limits.io)?;
 			input.visit_records(false, |chunk| {
 				if chunk.len() > count.saturating_sub(records.len()) {
 					return Err(quest_qsvt_io::Error::Budget("restart record coverage"));
 				}
-				records.extend(chunk.iter().copied().map(from_disk));
+				records.extend_from_slice(chunk);
 				Ok(())
 			})?;
 		}
-		records.sort_unstable_by_key(|r| (r.column.color, r.column.source));
-		for record in &records {
-			record.validate(header)?;
-			if record.column.source.checked_rem(parts) != Some(rank) {
-				return Err(PersistenceError::Collective("restart cyclic ownership"));
-			}
-		}
-		if records.windows(2).any(|pair|matches!(pair,[a,b] if (a.column.color,a.column.source)==(b.column.color,b.column.source))) {return Err(PersistenceError::Collective("duplicate restart column"));}
-		Ok(records)
+		// Header ranges, rank ownership, order, duplicates and counts, once.
+		// Admission sorts in place, so the admitted capacity is kept.
+		let capacity = records.capacity();
+		let shard = MatchingShard::from_parts(
+			header,
+			CyclicPartition::new(rank, parts)?,
+			records,
+			NumericalPolicy {
+				max_bytes: limits.max_bytes,
+			},
+		)?;
+		Ok((shard, capacity))
 	});
-	let records = agree(&mut lane, own)?;
-	reduce_summary(&mut lane, rank, parts, &records, header)?;
+	let (shard, record_capacity) = agree(&mut lane, own)?;
+	reduce_coverage(
+		&mut lane,
+		shard.partition(),
+		shard.coverage().map_err(|_| Error::Overflow),
+		header,
+	)?;
 	statistics.read_validate = phase.elapsed();
 	let phase = std::time::Instant::now();
-	let (reverse, reverse_broadcasts) = build_reverse(
-		&mut lane,
-		rank,
-		parts,
-		&records,
-		records.capacity(),
-		header,
-		limits,
-	)?;
+	let (reverse, reverse_broadcasts) = build_reverse(&mut lane, &shard, record_capacity, limits)?;
 	statistics.reverse_directory = phase.elapsed();
 	statistics.reverse_broadcasts = reverse_broadcasts;
-	statistics.local_records = records.len();
+
+	statistics.local_records = shard.records().len();
 	statistics.local_reverse_records = reverse.len();
-	statistics.local_record_capacity = records.capacity();
+	statistics.local_record_capacity = record_capacity;
 	statistics.local_reverse_capacity = reverse.capacity();
 	agree(
 		&mut lane,
-		loading::caught(|| loading::admit(records.capacity(), reverse.capacity(), limits)),
+		loading::caught(|| loading::admit(record_capacity, reverse.capacity(), limits)),
 	)?;
 	let local_bytes = agree(
 		&mut lane,
-		loading::caught(|| retained(records.capacity().max(reverse.capacity()))),
+		loading::caught(|| retained(record_capacity.max(reverse.capacity()))),
 	)?;
 	let common_bytes = maximum(&mut lane, rank, parts, local_bytes)?;
-	let max_records = maximum(&mut lane, rank, parts, records.len())?;
+	let max_records = maximum(&mut lane, rank, parts, shard.records().len())?;
 	let query_work = parts
 		.checked_mul(32)
 		.and_then(|n| {
@@ -909,10 +753,7 @@ pub fn load_matching_resource(
 			.map_err(|_| Error::Overflow)?,
 	);
 	let data = Data {
-		header,
-		rank,
-		parts,
-		records,
+		shard,
 		reverse,
 		frozen_identity,
 		manifest_identity,

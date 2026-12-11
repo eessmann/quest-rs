@@ -230,8 +230,7 @@ fn persisted_gate_replay_and_collective_restart() -> TestResult {
 		}
 		let publication_scratch = 16
 			* (size_of::<quest_qsvt_io::sharded_matching::MatchingBucketReceipt>() + 64)
-			+ limits.io.max_buffer_bytes
-			+ produced.edges().len() * size_of::<usize>();
+			+ limits.io.max_buffer_bytes;
 		assert!(
 			publish_produced(
 				&comm,
@@ -264,9 +263,10 @@ fn persisted_gate_replay_and_collective_restart() -> TestResult {
 	let loaded = load_matching(&comm, &path, &directory, limits)?;
 	assert!(
 		loaded
-			.local_records()
+			.shard()
+			.records()
 			.iter()
-			.all(|r| r.column.source % parts == rank)
+			.all(|r| r.column().source % parts == rank)
 	);
 	assert!(loaded.retained_bytes() < 16_384);
 	let targets = [3, 0, 2, 1, 4];
@@ -369,7 +369,7 @@ fn persisted_gate_replay_and_collective_restart() -> TestResult {
 	drop(narrow);
 	drop(primitive);
 	let mut fused = environment.prepare_matching(
-		loaded.matching_shard(NumericalPolicy::default())?,
+		loaded.shard().clone(),
 		QubitCount::new(7)?,
 		targets.to_vec(),
 	)?;

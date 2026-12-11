@@ -34,13 +34,13 @@ impl Default for PersistedPreparationLimits {
 /// Successful handoff accounting; native allocation and wire scopes remain separate.
 #[derive(Clone, Copy, Debug)]
 pub struct PersistedPreparationResources {
+	/// The loaded shard and inverse directory; native preparation takes the shard.
 	pub loaded_source_bytes: usize,
-	pub snapshot_bytes: usize,
 	pub target_bytes: usize,
 	pub control_stack_allowance: usize,
 	/// Conservative whole-stage admitted rank cap, not a measured peak.
 	pub rank_peak_bytes: usize,
-	/// Planned maximum including source/clone/descriptor and native requested scratch.
+	/// Planned maximum including source/descriptor and native requested scratch.
 	pub planned_rank_peak_bytes: usize,
 	pub node_peak_bytes: usize,
 	pub native_preparation_scratch_bytes: usize,
@@ -100,12 +100,10 @@ fn payload(records: usize, parts: usize) -> Result<usize> {
 	)
 }
 fn source_bytes(data: &super::Data) -> Result<usize> {
+	let shard = data.shard.storage_bytes()?;
 	let actual = add(
 		add(
-			mul(
-				data.records.capacity(),
-				size_of::<quest_qsvt::matching_resource::ResourceMatchingRecord>(),
-			)?,
+			shard,
 			mul(data.reverse.capacity(), size_of::<super::ReverseRecord>())?,
 		)?,
 		add(size_of::<super::Data>(), mul(2, size_of::<usize>())?)?,
@@ -131,7 +129,8 @@ impl Frame {
 	}
 }
 fn frame(
-	data: &super::Data,
+	header: quest_qsvt::MatchingHeader,
+	manifest_identity: &[u8; 32],
 	count: QubitCount,
 	targets: &[usize],
 	limits: PersistedPreparationLimits,
@@ -141,10 +140,10 @@ fn frame(
 		len: 0,
 	};
 	frame.word(1)?;
-	for n in super::header_words(data.header)? {
+	for n in header.to_words()? {
 		frame.word(n)?;
 	}
-	frame.push(&data.manifest_identity)?;
+	frame.push(manifest_identity)?;
 	for n in [
 		count.get(),
 		targets.len(),
@@ -240,7 +239,6 @@ impl LoadedMatchingResource {
 		let parts = usize::try_from(environment.size()?).map_err(|_| crate::Error::Overflow)?;
 		let (
 			source,
-			snapshot,
 			target_bytes,
 			native_scratch,
 			constructor_work,
@@ -251,14 +249,15 @@ impl LoadedMatchingResource {
 		) = agree(
 			&mut lane,
 			caught(|| {
-				self.data.header.validate()?;
+				let shard = &self.data.shard;
+				let header = shard.header();
+				header.validate()?;
 				if environment.resources.capabilities().gpu
-					|| self.data.rank != rank
-					|| self.data.parts != parts
+					|| quest_qsvt::CyclicPartition::new(rank, parts).ok() != Some(shard.partition())
 					|| targets.len() > count.get()
-					|| targets.len() != self.data.header.num_qubits()?
-					|| self.data.records.len() > limits.max_local_records
-					|| self.data.records.len() > self.data.header.record_count
+					|| targets.len() != header.num_qubits()?
+					|| shard.records().len() > limits.max_local_records
+					|| shard.records().len() > header.record_count
 					|| limits.capacity.ranks_per_node == 0
 					|| limits.capacity.ranks_per_node > parts
 				{
@@ -266,25 +265,18 @@ impl LoadedMatchingResource {
 						"persisted preparation shape/ownership",
 					));
 				}
-				let constructor_work = work(self.data.header.record_count, parts, count.get())?;
+				let constructor_work = work(header.record_count, parts, count.get())?;
 				if constructor_work > limits.max_constructor_work {
 					return Err(PersistenceError::Collective("persisted constructor work"));
 				}
-				let application_payload = payload(self.data.header.record_count, parts)?;
+				let application_payload = payload(header.record_count, parts)?;
 				if application_payload > limits.max_application_payload_bytes {
 					return Err(PersistenceError::Collective(
 						"persisted application payload",
 					));
 				}
 				let source = source_bytes(&self.data)?;
-				let snapshot = add(
-					mul(
-						self.data.records.len(),
-						size_of::<quest_qsvt::MatchingColumn>(),
-					)?,
-					size_of::<quest_qsvt::MatchingShard>(),
-				)?;
-				check_bytes(add(source, snapshot)?, limits.policy.max_bytes)?;
+				check_bytes(source, limits.policy.max_bytes)?;
 				let target_bytes = mul(targets.capacity(), size_of::<usize>())?;
 				let mut occupied = 0usize;
 				for &target in &targets {
@@ -302,7 +294,7 @@ impl LoadedMatchingResource {
 				let native_scratch = crate::qsvt::matching::collective::preparation_scratch_bytes(
 					count,
 					parts,
-					self.data.records.len(),
+					shard.records().len(),
 				)?;
 				let rank_limit = limits
 					.max_bytes
@@ -328,7 +320,6 @@ impl LoadedMatchingResource {
 				);
 				Ok((
 					source,
-					snapshot,
 					target_bytes,
 					native_scratch,
 					constructor_work,
@@ -341,7 +332,15 @@ impl LoadedMatchingResource {
 		)?;
 		let common = agree(
 			&mut lane,
-			caught(|| frame(&self.data, count, &targets, limits)),
+			caught(|| {
+				frame(
+					self.data.shard.header(),
+					&self.data.manifest_identity,
+					count,
+					&targets,
+					limits,
+				)
+			}),
 		)?;
 		let common_bytes = agree(
 			&mut lane,
@@ -355,11 +354,13 @@ impl LoadedMatchingResource {
 		crate::collective::equal(&mut lane, common_bytes)?;
 		let planned = agree(
 			&mut lane,
-			caught(|| add(add(add(source, snapshot)?, target_bytes)?, STACK_ALLOWANCE)),
+			caught(|| add(add(source, target_bytes)?, STACK_ALLOWANCE)),
 		)?;
+		// Native preparation reserves the moved shard's descriptor while the
+		// loaded source is still charged; the overlap is deliberately counted twice.
 		let native_descriptor = agree(
 			&mut lane,
-			caught(|| add(add(snapshot, target_bytes)?, 4096)),
+			caught(|| add(add(self.data.shard.storage_bytes()?, target_bytes)?, 4096)),
 		)?;
 		let extra = agree(
 			&mut lane,
@@ -374,7 +375,7 @@ impl LoadedMatchingResource {
 			rank_limit,
 			effective_capacity,
 		)?;
-		let mut temporary = agree(
+		let temporary = agree(
 			&mut lane,
 			environment
 				.resources
@@ -389,50 +390,13 @@ impl LoadedMatchingResource {
 					.map_err(|_| PersistenceError::Collective("persisted source alias"))
 			}),
 		)?;
-		let mut columns = agree(
-			&mut lane,
-			caught(|| super::reserve::<quest_qsvt::MatchingColumn>(data.records.len())),
-		)?;
-		let (snapshot, native_descriptor) = agree(
-			&mut lane,
-			caught(|| {
-				let snapshot = add(
-					mul(columns.capacity(), size_of::<quest_qsvt::MatchingColumn>())?,
-					size_of::<quest_qsvt::MatchingShard>(),
-				)?;
-				check_bytes(add(source, snapshot)?, limits.policy.max_bytes)?;
-				temporary.resize(add(
-					add(add(source, snapshot)?, target_bytes)?,
-					STACK_ALLOWANCE,
-				)?)?;
-				Ok((snapshot, add(add(snapshot, target_bytes)?, 4096)?))
-			}),
-		)?;
-		let extra = agree(&mut lane, caught(|| add(native_descriptor, native_scratch)))?;
-		let after = peak(
-			&mut lane,
-			environment,
-			rank,
-			parts,
-			extra,
-			rank_limit,
-			effective_capacity,
-		)?;
-		let shard = agree(
-			&mut lane,
-			caught(|| {
-				#[cfg(test)]
-				failure_tests::inject(rank);
-				columns.extend(data.records.iter().map(|r| r.column));
-				Ok(quest_qsvt::MatchingShard::from_parts(
-					data.header,
-					data.rank,
-					data.parts,
-					columns,
-					limits.policy,
-				)?)
-			}),
-		)?;
+		// The verified shard moves into native preparation; nothing is copied.
+		let super::Data {
+			shard,
+			reverse,
+			manifest_identity,
+			..
+		} = data;
 		let descriptor = agree(
 			&mut lane,
 			caught(|| {
@@ -441,8 +405,9 @@ impl LoadedMatchingResource {
 				)?)
 			}),
 		)?;
+		let local_records = shard.records().len();
 		#[cfg(test)]
-		failure_tests::converted();
+		failure_tests::moved();
 		drop(lane);
 		let prepared = environment
 			.prepare_matching_with_capacity(shard, count, targets, effective_capacity)
@@ -451,21 +416,20 @@ impl LoadedMatchingResource {
 		// mark. Native preparation audits its actual temporary/routing capacities too.
 		let resources = PersistedPreparationResources {
 			loaded_source_bytes: source,
-			snapshot_bytes: snapshot,
 			target_bytes,
 			control_stack_allowance: STACK_ALLOWANCE,
-			planned_rank_peak_bytes: before.max(after),
+			planned_rank_peak_bytes: before,
 			rank_peak_bytes: rank_cap,
 			node_peak_bytes: effective_capacity.node_budget.bytes(),
 			native_preparation_scratch_bytes: native_scratch,
 			constructor_work,
 			application_payload_bytes: application_payload,
-			local_records: data.records.len(),
-			manifest_sha256: data.manifest_identity,
+			local_records,
+			manifest_sha256: manifest_identity,
 			native_source_identity: descriptor.source_identity,
 			native_construction_identity: descriptor.construction_identity,
 		};
-		drop(data);
+		drop(reverse);
 		drop(temporary);
 		Ok((prepared, resources))
 	}

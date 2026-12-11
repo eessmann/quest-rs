@@ -101,9 +101,8 @@ fn transform_faults_reject_before_h_or_abort_after_emission() -> TestResult {
 				value: Complex64::new(1., 0.),
 			}))
 			.into_iter();
-		let (shard, edges, reverse, _) =
+		let (shard, reverse, _) =
 			produce_matching(&comm, 1, 1, entries, ProducerLimits::default())?.into_parts();
-		drop(edges);
 		drop(reverse);
 		let child = if mode == "childcap" && weight > 2.5 {
 			let probe = env.prepare_matching(shard.clone(), count, vec![0])?;

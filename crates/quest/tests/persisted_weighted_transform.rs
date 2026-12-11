@@ -22,12 +22,13 @@ use quest::{
 	collective::{CollectiveEnvironment, MpiRuntime},
 };
 use quest_qsvt::{
-	EncodingDescriptor, MatchingHeader, NumericalPolicy, ReplayEncoding, ReplayGate,
-	matching_resource::{MatchingResource, ResourceMatchingEncoding, ResourceMatchingRecord},
+	EncodingDescriptor, FrozenMatchingRecord, MatchingHeader, NumericalPolicy, ReplayEncoding,
+	ReplayGate,
+	matching_resource::{MatchingResource, ResourceMatchingEncoding},
 	portfolio::{PortfolioLimits, WeightedLcu},
 	replay_transform::{ReplayTransform, TransformSchedule},
 };
-use quest_qsvt_io::sharded_matching::{MatchingManifest, PersistedMatchingRecord};
+use quest_qsvt_io::sharded_matching::MatchingManifest;
 use std::path::Path;
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -183,7 +184,7 @@ fn distributed_consumer_readout_uses_matching_packets() -> Result {
 struct FullResource {
 	header: MatchingHeader,
 	id: u64,
-	records: Vec<ResourceMatchingRecord>,
+	records: Vec<FrozenMatchingRecord>,
 }
 impl MatchingResource for FullResource {
 	fn header(&self) -> MatchingHeader {
@@ -193,7 +194,7 @@ impl MatchingResource for FullResource {
 		self.id
 	}
 	fn retained_bytes(&self) -> quest_qsvt::Result<usize> {
-		Ok(self.records.capacity() * size_of::<ResourceMatchingRecord>() + size_of::<Self>())
+		Ok(self.records.capacity() * size_of::<FrozenMatchingRecord>() + size_of::<Self>())
 	}
 	fn query_work_bound(&self) -> usize {
 		64
@@ -206,21 +207,21 @@ impl MatchingResource for FullResource {
 		color: usize,
 		bound: Option<usize>,
 		reverse: bool,
-	) -> quest_qsvt::Result<Option<ResourceMatchingRecord>> {
+	) -> quest_qsvt::Result<Option<FrozenMatchingRecord>> {
 		let candidates = self.records.iter().filter(|r| {
-			r.column.color == color
+			r.column().color == color
 				&& bound.is_none_or(|b| {
 					if reverse {
-						r.column.source < b
+						r.column().source < b
 					} else {
-						r.column.source > b
+						r.column().source > b
 					}
 				})
 		});
 		Ok(if reverse {
-			candidates.max_by_key(|r| r.column.source)
+			candidates.max_by_key(|r| r.column().source)
 		} else {
-			candidates.min_by_key(|r| r.column.source)
+			candidates.min_by_key(|r| r.column().source)
 		}
 		.copied())
 	}
@@ -228,19 +229,19 @@ impl MatchingResource for FullResource {
 		&self,
 		color: usize,
 		source: usize,
-	) -> quest_qsvt::Result<Option<ResourceMatchingRecord>> {
+	) -> quest_qsvt::Result<Option<FrozenMatchingRecord>> {
 		Ok(self
 			.records
 			.iter()
-			.find(|r| r.column.color == color && r.column.source == source)
+			.find(|r| r.column().color == color && r.column().source == source)
 			.copied())
 	}
 	fn reverse(&self, color: usize, destination: usize) -> quest_qsvt::Result<Option<usize>> {
 		Ok(self
 			.records
 			.iter()
-			.find(|r| r.column.color == color && r.column.destination == destination)
-			.map(|r| r.column.source))
+			.find(|r| r.column().color == color && r.column().destination == destination)
+			.map(|r| r.column().source))
 	}
 }
 #[derive(Clone, Debug)]
@@ -273,14 +274,7 @@ fn oracle(directory: &Path, term: usize) -> Result<Oracle> {
 		manifest
 			.open_bucket(&path, bucket, io)?
 			.visit_records(false, |chunk| {
-				records.extend(chunk.iter().map(|r: &PersistedMatchingRecord| {
-					ResourceMatchingRecord {
-						column: r.column,
-						theta: r.theta,
-						phase_angle: r.phase_angle,
-						is_edge: r.is_edge,
-					}
-				}));
+				records.extend_from_slice(chunk);
 				Ok(())
 			})?;
 	}

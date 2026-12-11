@@ -115,8 +115,7 @@ fn actual_loader_capacity_rejects_before_next_stage()
 	)?;
 	let shard = MatchingShard::from_parts(
 		produced.shard().header(),
-		rank,
-		parts,
+		quest_qsvt::CyclicPartition::new(rank, parts)?,
 		produced.shard().records().to_vec(),
 		NumericalPolicy::default(),
 	)?;

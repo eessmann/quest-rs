@@ -91,7 +91,11 @@ fn compare_prepared_matching(environment: &Environment, edge: bool) -> googletes
 			Ok((
 				weight,
 				environment.prepare_matching(
-					MatchingShard::from_encoding(source, 0, 1, p)?,
+					MatchingShard::from_encoding(
+						source,
+						quest_qsvt::CyclicPartition::new(0, 1)?,
+						p,
+					)?,
 					count,
 					targets.clone(),
 				)?,
@@ -125,7 +129,11 @@ fn compare_prepared_matching(environment: &Environment, edge: bool) -> googletes
 			Ok((
 				weight,
 				environment.prepare_matching(
-					MatchingShard::from_encoding(source, 0, 1, p)?,
+					MatchingShard::from_encoding(
+						source,
+						quest_qsvt::CyclicPartition::new(0, 1)?,
+						p,
+					)?,
 					count,
 					targets.clone(),
 				)?,
@@ -216,7 +224,11 @@ fn independently_known_blocks_and_inverse(env: &Environment) -> googletest::Resu
 			terms.push((
 				weight,
 				env.prepare_matching(
-					MatchingShard::from_encoding(&model, 0, 1, p)?,
+					MatchingShard::from_encoding(
+						&model,
+						quest_qsvt::CyclicPartition::new(0, 1)?,
+						p,
+					)?,
 					count,
 					vec![0, 1],
 				)?,

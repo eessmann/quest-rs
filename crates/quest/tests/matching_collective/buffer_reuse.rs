@@ -40,8 +40,10 @@ fn distributed_matching_owns_and_accounts_partition_scratch() -> googletest::Res
 	let encoding = MatchingEncoding::from_sparse(&matrix, policy)?;
 	let shard = MatchingShard::from_encoding(
 		&encoding,
-		usize::try_from(comm.rank()?)?,
-		usize::try_from(comm.size()?)?,
+		quest_qsvt::CyclicPartition::new(
+			usize::try_from(comm.rank()?)?,
+			usize::try_from(comm.size()?)?,
+		)?,
 		policy,
 	)?;
 	let baseline = environment.view().allocated_bytes();
