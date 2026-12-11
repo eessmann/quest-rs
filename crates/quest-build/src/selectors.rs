@@ -144,7 +144,7 @@ impl Selectors {
 
 	/// Prefixes naming families of selectors, such as `CRAY`.
 	#[must_use]
-	pub fn families(&self) -> &[&'static str] {
+	pub const fn families(&self) -> &[&'static str] {
 		self.families
 	}
 

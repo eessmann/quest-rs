@@ -87,7 +87,7 @@ const LANGUAGE_ABI_PREFIXES: &[&str] = &[
 
 /// Native frontend flags, classified once at discovery.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct FrontendFlags(Vec<FrontendFlag>);
+pub struct FrontendFlags(Vec<FrontendFlag>);
 
 impl FrontendFlags {
 	/// Classify native compile flags.
@@ -128,7 +128,7 @@ impl FrontendFlags {
 		for flag in &self.0 {
 			match flag {
 				FrontendFlag::Target(value) => {
-					crate::probe::validate_compiler_target(target, value)?
+					crate::probe::validate_compiler_target(target, value)?;
 				}
 				FrontendFlag::Arch(value) => {
 					let expected = match target {
@@ -188,7 +188,7 @@ impl FrontendFlags {
 
 /// `CMake`-evaluated C++ header context, classified at discovery.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct HeaderContext {
+pub struct HeaderContext {
 	pub(crate) include_dirs: Vec<PathBuf>,
 	/// Evaluated compiler implicit system includes (including the C++ library).
 	pub(crate) implicit_include_dirs: Vec<PathBuf>,
@@ -396,7 +396,7 @@ mod tests {
 					"-arch".into(),
 					"arm64".into(),
 					"-isysroot".into(),
-					sdk_text.clone(),
+					sdk_text,
 					"-mmacosx-version-min=14.0".into(),
 				],
 				Expected::Rendered(&["-mmacosx-version-min=14.0"]),

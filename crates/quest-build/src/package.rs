@@ -411,9 +411,10 @@ mod tests {
 					.iter()
 					.position(|byte| *byte == b'=')
 					.unwrap_or(entry.len());
+				let (name, value) = entry.split_at(split);
 				(
-					OsString::from_vec(entry[..split].to_vec()),
-					OsString::from_vec(entry.get(split + 1..).unwrap_or_default().to_vec()),
+					OsString::from_vec(name.to_vec()),
+					OsString::from_vec(value.get(1..).unwrap_or_default().to_vec()),
 				)
 			})
 			.collect())

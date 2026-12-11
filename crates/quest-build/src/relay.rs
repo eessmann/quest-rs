@@ -21,7 +21,7 @@ const KEYS: &[&str] = &[MPI_ENABLED, SUBCOMMUNICATORS_ENABLED, RUNTIME_LINK_ARGS
 
 /// The capabilities and runtime link arguments `quest-sys` discovered.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Capabilities {
+pub struct Capabilities {
 	pub(crate) mpi_enabled: bool,
 	pub(crate) subcommunicators_enabled: bool,
 	pub(crate) runtime_link_args: Vec<String>,
@@ -117,16 +117,12 @@ impl Capabilities {
 }
 
 /// The helper's pure core: directives for a dependent's own targets.
-pub(crate) fn capability_directives(
-	lookup: impl FnMut(&str) -> Option<OsString>,
-) -> Result<Vec<String>> {
+pub fn capability_directives(lookup: impl FnMut(&str) -> Option<OsString>) -> Result<Vec<String>> {
 	Ok(Capabilities::read(lookup)?.directives())
 }
 
 /// `quest`'s pure core: its own directives, then the relayed metadata.
-pub(crate) fn relay_directives(
-	lookup: impl FnMut(&str) -> Option<OsString>,
-) -> Result<Vec<String>> {
+pub fn relay_directives(lookup: impl FnMut(&str) -> Option<OsString>) -> Result<Vec<String>> {
 	let capabilities = Capabilities::read(lookup)?;
 	let mut directives = capabilities.directives();
 	directives.extend(capabilities.metadata()?);
@@ -276,7 +272,7 @@ mod tests {
 	}
 
 	#[gtest]
-	fn malformed_or_incomplete_metadata_fails() -> googletest::Result<()> {
+	fn malformed_or_incomplete_metadata_fails() {
 		for entries in [
 			&[
 				("DEP_QUEST_RS_MPI_ENABLED", "yes"),
@@ -298,7 +294,6 @@ mod tests {
 				"admitted {entries:?}"
 			);
 		}
-		Ok(())
 	}
 
 	#[gtest]

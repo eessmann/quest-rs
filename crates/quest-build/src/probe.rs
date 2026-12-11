@@ -423,7 +423,7 @@ fn select_standard_library(target: &str, id: &str, libraries: &[PathBuf]) -> Res
 		.ok_or_else(|| invalid("CMake did not identify a supported C++ standard library"))
 }
 
-pub(crate) fn validate_compiler_target(target: &str, compiler: &str) -> Result<()> {
+pub fn validate_compiler_target(target: &str, compiler: &str) -> Result<()> {
 	let arch = target.split('-').next().unwrap_or_default();
 	let compiler_arch = compiler.split('-').next().unwrap_or_default();
 	let darwin = target.ends_with("-apple-darwin");

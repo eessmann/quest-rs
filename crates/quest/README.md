@@ -54,7 +54,7 @@ including the matching Rust linker and GPU checks.
 Cargo does not propagate a library build script's linker arguments into an
 arbitrarily distant executable. Every package with final executables that use
 this runtime, including through a wrapper library, must depend on `quest`
-directly and read its capability relay; it never discovers QuEST again:
+directly and read its capability relay; it never discovers `QuEST` again:
 
 ```toml
 [dependencies]

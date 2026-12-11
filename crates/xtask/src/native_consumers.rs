@@ -355,11 +355,55 @@ fn write_consumer_workspace(
 		},
 	)?;
 
-	let build_dependency = consumer_dependency(&quest_build, None)?;
+	write_consumer_packages(work, &quest, &quest_sys, &quest_build)?;
+
+	let direct = fs::read_to_string(
+		repository.join("docs/verification/fixtures/optimization-roadmap/native_deployment.rs"),
+	)?;
+	let anchor = "    drop(register);\n";
+	if direct.matches(anchor).count() != 1 {
+		return Err("native deployment fixture no longer has its expected register cleanup".into());
+	}
+	let direct = direct.replace(anchor, &format!("{DIRECT_CLONE_CHECK}{anchor}"));
+	let direct = direct.replace(
+        "    quest_sys::init_custom_quest_env(distributed, gpu, threads)?;\n",
+        "    quest_sys::init_custom_quest_env(distributed, gpu, threads)?;\n    println!(\"cuquantum={}\", quest_sys::get_quest_env()?.is_cu_quantum_enabled);\n",
+    );
+	write_file(&work.join("direct/src/main.rs"), &direct)?;
+	let native_modes = fs::read_to_string(
+		repository.join("docs/verification/fixtures/consolidation/native_modes.rs"),
+	)?;
+	let native_modes = native_modes.replace(
+        "    assert_eq!(environment.is_gpu_accelerated, gpu);\n",
+        "    println!(\"cuquantum={}\", environment.is_cu_quantum_enabled);\n    assert_eq!(environment.is_gpu_accelerated, gpu);\n",
+    );
+	write_file(&work.join("direct/src/bin/native-modes.rs"), &native_modes)?;
+	write_file(&work.join("facade/src/main.rs"), &facade_source("quest"))?;
+	write_file(
+		&work.join("wrapper/src/lib.rs"),
+		&facade_library_source("quest"),
+	)?;
+	write_file(
+		&work.join("wrapped/src/main.rs"),
+		"fn main() -> Result<(), Box<dyn std::error::Error>> { quest_consumer_wrapper::run() }\n",
+	)?;
+	write_file(&work.join("renamed/src/main.rs"), &facade_source("quantum"))?;
+	Ok(())
+}
+
+/// One package per consumer shape. Each final-target package reads the
+/// capability relay through its own direct dependency.
+fn write_consumer_packages(
+	work: &Path,
+	quest: &Path,
+	quest_sys: &Path,
+	quest_build: &Path,
+) -> Result<(), DynError> {
+	let build_dependency = consumer_dependency(quest_build, None)?;
 	let build_script =
 		"fn main() -> quest_build::Result<()> { quest_build::emit_native_capabilities() }\n";
-	let quest_dependency = consumer_dependency(&quest, Some("quest-rs"))?;
-	let quest_sys_dependency = consumer_dependency(&quest_sys, None)?;
+	let quest_dependency = consumer_dependency(quest, Some("quest-rs"))?;
+	let quest_sys_dependency = consumer_dependency(quest_sys, None)?;
 
 	write_package(
 		work,
@@ -400,42 +444,10 @@ fn write_consumer_workspace(
 	write_package(
 		work,
 		"renamed",
-		&[("quantum", consumer_dependency(&quest, Some("quest-rs"))?)],
+		&[("quantum", consumer_dependency(quest, Some("quest-rs"))?)],
 		Some(&build_dependency),
 		Some(build_script),
 	)?;
-
-	let direct = fs::read_to_string(
-		repository.join("docs/verification/fixtures/optimization-roadmap/native_deployment.rs"),
-	)?;
-	let anchor = "    drop(register);\n";
-	if direct.matches(anchor).count() != 1 {
-		return Err("native deployment fixture no longer has its expected register cleanup".into());
-	}
-	let direct = direct.replace(anchor, &format!("{DIRECT_CLONE_CHECK}{anchor}"));
-	let direct = direct.replace(
-        "    quest_sys::init_custom_quest_env(distributed, gpu, threads)?;\n",
-        "    quest_sys::init_custom_quest_env(distributed, gpu, threads)?;\n    println!(\"cuquantum={}\", quest_sys::get_quest_env()?.is_cu_quantum_enabled);\n",
-    );
-	write_file(&work.join("direct/src/main.rs"), &direct)?;
-	let native_modes = fs::read_to_string(
-		repository.join("docs/verification/fixtures/consolidation/native_modes.rs"),
-	)?;
-	let native_modes = native_modes.replace(
-        "    assert_eq!(environment.is_gpu_accelerated, gpu);\n",
-        "    println!(\"cuquantum={}\", environment.is_cu_quantum_enabled);\n    assert_eq!(environment.is_gpu_accelerated, gpu);\n",
-    );
-	write_file(&work.join("direct/src/bin/native-modes.rs"), &native_modes)?;
-	write_file(&work.join("facade/src/main.rs"), &facade_source("quest"))?;
-	write_file(
-		&work.join("wrapper/src/lib.rs"),
-		&facade_library_source("quest"),
-	)?;
-	write_file(
-		&work.join("wrapped/src/main.rs"),
-		"fn main() -> Result<(), Box<dyn std::error::Error>> { quest_consumer_wrapper::run() }\n",
-	)?;
-	write_file(&work.join("renamed/src/main.rs"), &facade_source("quantum"))?;
 	Ok(())
 }
 
