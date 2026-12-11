@@ -8,6 +8,9 @@ repository.workspace = true
 keywords = ["quantum", "simulation"]
 categories = ["science", "simulation"]
 build = "build.rs"
+# Links no native library: relays quest-sys's capabilities to dependents'
+# build scripts as DEP_QUEST_RS_* (ADR-0018).
+links = "quest-rs"
 
 [lib]
 name = "quest"

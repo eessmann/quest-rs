@@ -226,19 +226,32 @@ impl NativePackage {
 		self.mpi_enabled && self.subcommunicators_enabled
 	}
 
-	/// Emit a checked native capability cfg for this Cargo package and metadata
-	/// for immediate dependents of the `quest-sys` links package. Dependents
-	/// must emit their own cfg; Cargo does not propagate dependency cfg values.
-	pub fn emit_native_capability_cfg(&self) {
-		println!("cargo:rustc-check-cfg=cfg(quest_native_mpi)");
-		if self.supports_mpi_subcommunicators() {
-			println!("cargo:rustc-cfg=quest_native_mpi");
+	/// Publish this package's capabilities for `quest-sys`: the native
+	/// capability cfg and runtime link arguments for its own targets, and the
+	/// same facts as metadata under its `links` key, for `quest` to relay.
+	///
+	/// # Errors
+	/// Returns an error when a runtime option cannot be safely represented.
+	pub fn publish_native_capabilities(&self) -> Result<()> {
+		for directive in self.capability_publication()? {
+			println!("{directive}");
 		}
-		println!("cargo::metadata=mpi_enabled={}", u8::from(self.mpi_enabled));
-		println!(
-			"cargo::metadata=subcommunicators_enabled={}",
-			u8::from(self.subcommunicators_enabled)
-		);
+		Ok(())
+	}
+
+	pub(crate) fn capability_publication(&self) -> Result<Vec<String>> {
+		let capabilities = crate::relay::Capabilities {
+			mpi_enabled: self.mpi_enabled,
+			subcommunicators_enabled: self.subcommunicators_enabled,
+			runtime_link_args: runtime_options(
+				&self.target,
+				&self.link_options,
+				&self.runtime_library_dirs,
+			)?,
+		};
+		let mut directives = capabilities.directives();
+		directives.extend(capabilities.metadata()?);
+		Ok(directives)
 	}
 
 	/// Emit the ``CMake`` bridge archive and ordered native library requirements.
@@ -264,7 +277,7 @@ impl NativePackage {
 		for library in &self.link_libraries {
 			println!("cargo:rustc-link-lib={library}");
 		}
-		self.emit_runtime_paths()
+		Ok(())
 	}
 
 	pub(crate) fn validate_link_search(&self) -> Result<()> {
@@ -277,19 +290,6 @@ impl NativePackage {
 			.chain(self.link_search_dirs.iter().cloned())
 			.collect::<Vec<_>>();
 		validate_library_resolution(&directories, &self.exact_library_files)
-	}
-
-	/// Emit the non-library arguments needed by this final executable package.
-	///
-	/// # Errors
-	/// Returns an error when a runtime directory cannot be safely represented.
-	pub fn emit_runtime_paths(&self) -> Result<()> {
-		self.emit_cargo_input_metadata()?;
-		for option in runtime_options(&self.target, &self.link_options, &self.runtime_library_dirs)?
-		{
-			println!("cargo:rustc-link-arg={option}");
-		}
-		Ok(())
 	}
 }
 
@@ -461,6 +461,61 @@ mod tests {
 		command.env("CARGO_BUILD_JOBS", "7");
 		expected.insert("CARGO_BUILD_JOBS".into(), "7".into());
 		expect_eq!(spawned_environment(command)?, expected);
+		Ok(())
+	}
+
+	/// Cargo's view of `directives`: each metadata line becomes
+	/// `DEP_<links>_<KEY>` for immediate dependents, its value trimmed.
+	fn dependent_environment(links: &str, directives: &[String]) -> BTreeMap<String, OsString> {
+		let envify = |name: &str| name.to_uppercase().replace('-', "_");
+		directives
+			.iter()
+			.filter_map(|line| line.strip_prefix("cargo::metadata="))
+			.filter_map(|pair| pair.split_once('='))
+			.map(|(key, value)| {
+				(
+					format!("DEP_{}_{}", envify(links), envify(key)),
+					value.trim_end().into(),
+				)
+			})
+			.collect()
+	}
+
+	#[gtest]
+	fn published_capabilities_round_trip_through_the_relay_to_a_dependent() -> googletest::Result<()>
+	{
+		let fixture = tempfile::tempdir()?;
+		let mut package = fixture_package(crate::NativeBuildContext::capture(
+			fixture.path(),
+			"x86_64-unknown-linux-gnu",
+			"x86_64-unknown-linux-gnu",
+			false,
+		)?);
+		package.mpi_enabled = true;
+		package.subcommunicators_enabled = true;
+		package.link_options = vec!["-Wl,-rpath,/opt/mpi lib".into(), "-pthread".into()];
+		package.runtime_library_dirs = vec![PathBuf::from("/opt/QuEST install/lib")];
+		let expected = [
+			"cargo::rustc-check-cfg=cfg(quest_native_mpi)",
+			"cargo::rustc-cfg=quest_native_mpi",
+			"cargo::rustc-link-arg=-Wl,-rpath,/opt/mpi lib",
+			"cargo::rustc-link-arg=-pthread",
+			"cargo::rustc-link-arg=-Wl,--enable-new-dtags",
+			"cargo::rustc-link-arg=-Wl,-rpath,/opt/QuEST install/lib",
+		]
+		.map(str::to_owned)
+		.to_vec();
+
+		let published = package.capability_publication()?;
+		expect_eq!(&published[..expected.len()], expected.as_slice());
+		let quest = dependent_environment("QuEST", &published);
+		let relayed = crate::relay::relay_directives(|name| quest.get(name).cloned())?;
+		expect_eq!(&relayed[..expected.len()], expected.as_slice());
+		let dependent = dependent_environment("quest-rs", &relayed);
+		expect_eq!(
+			crate::relay::capability_directives(|name| dependent.get(name).cloned())?,
+			expected
+		);
 		Ok(())
 	}
 

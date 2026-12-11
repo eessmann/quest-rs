@@ -2,6 +2,10 @@
 
 //! CMake-owned native bridge compilation and evaluated installed-QuEST metadata.
 //!
+//! Only `quest-sys` and tooling discover installed `QuEST`. Every other build
+//! script reads the capability relay through a direct dependency on `quest`
+//! with [`emit_native_capabilities`], and never discovers again (ADR-0018).
+//!
 //! Final executables emit direct dependency RUNPATHs. Installed native libraries
 //! remain responsible for the runtime paths of their own dependencies.
 
@@ -10,6 +14,7 @@ mod hdf5;
 mod link;
 mod parser;
 mod probe;
+mod relay;
 mod selectors;
 pub use context::{NativeBuildContext, NativeBuildRequest};
 pub use hdf5::{SerialHdf5, discover_serial_hdf5, emit_serial_hdf5_runtime_paths};
@@ -20,6 +25,7 @@ pub use rsmpi::{MpiSelection, MpiSource, probe_rsmpi, verify_rsmpi_compatibility
 pub use selectors::Selectors;
 
 pub use package::{BridgeInputs, NativePackage};
+pub use relay::{emit_native_capabilities, relay_native_capabilities};
 
 use std::collections::BTreeMap;
 use std::env;
@@ -61,6 +67,9 @@ const REMOVED_QUEST_ENV_VARS: &[&str] = &["QUEST_DIR", "QuEST_DIR", "QuEST_ROOT"
 
 /// Discover installed `QuEST` in a Cargo build script's target and profile.
 ///
+/// For `quest-sys` only: dependents read the capability relay with
+/// [`emit_native_capabilities`] instead of discovering again.
+///
 /// # Errors
 /// Returns an error for missing Cargo context, unsupported overrides or packages.
 pub fn discover_from_env() -> Result<NativePackage> {
@@ -77,6 +86,8 @@ pub fn build_bridge(inputs: &BridgeInputs) -> Result<NativePackage> {
 
 /// Discover an installation for tooling without Cargo build-script variables.
 ///
+/// Build scripts never call this; dependents read the capability relay.
+///
 /// # Errors
 /// Returns an error for unsupported targets or failed package/ABI discovery.
 pub fn discover_for_tooling(
@@ -84,17 +95,6 @@ pub fn discover_for_tooling(
 	target: Option<&str>,
 ) -> Result<NativePackage> {
 	NativeBuildContext::for_tooling(work_directory, target)?.discover()
-}
-
-/// Emit evaluated final-link options and direct library RUNPATHs.
-///
-/// Call this from each final executable package's build script: Cargo does not
-/// propagate non-library link arguments through Rust library dependencies.
-///
-/// # Errors
-/// Returns an error when discovery or link argument validation fails.
-pub fn emit_final_target_runtime_paths() -> Result<()> {
-	discover_from_env()?.emit_runtime_paths()
 }
 
 pub(crate) fn reject_obsolete_environment(
