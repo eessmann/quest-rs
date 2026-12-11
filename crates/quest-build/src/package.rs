@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
+use std::process::Command;
 
 use crate::{Result, invalid, io, runtime_link_args};
 
@@ -158,6 +159,24 @@ impl NativePackage {
 	pub fn compiler_version(&self) -> &str {
 		&self.compiler_version
 	}
+	/// Start a rediscovery command: a child command from the captured native
+	/// context that pins the selectors which chose this package, so that a
+	/// discovery inside the child finds the same package.
+	///
+	/// `QUEST_ROOT` is pinned to the evaluated prefix, and `CXX` to the
+	/// evaluated compiler invocation unless the captured context selected a
+	/// compiler itself. Settings the caller adds afterwards survive.
+	#[must_use]
+	pub fn rediscovery_command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
+		let mut command = self.context.command(program);
+		command.env("QUEST_ROOT", &self.prefix);
+		// Preserve wrapper arguments and module dispatch the context selected.
+		if self.context.value("CXX").is_none() {
+			command.env("CXX", &self.compiler_invocation);
+		}
+		command
+	}
+
 	/// The finished, ordered argument list for a C/C++ frontend parsing the
 	/// installed `QuEST` headers exactly as the native build compiled them.
 	///
@@ -338,28 +357,16 @@ pub fn validate_library_resolution(
 mod tests {
 	use super::*;
 	use googletest::prelude::*;
+	use std::ffi::OsString;
 
-	#[gtest]
-	fn bridge_archive_directory_cannot_shadow_an_exact_native_library() -> googletest::Result<()> {
-		let fixture = tempfile::tempdir().or_fail()?;
-		let bridge = fixture.path().join("bridge");
-		let native = fixture.path().join("native");
-		fs::create_dir_all(&bridge).or_fail()?;
-		fs::create_dir_all(&native).or_fail()?;
-		fs::write(bridge.join("libsame.so"), "shadow").or_fail()?;
-		let library = native.join("libsame.so");
-		fs::write(&library, "selected").or_fail()?;
-		let mut package = NativePackage {
+	/// A package as discovery would evaluate it, without running `CMake`.
+	fn fixture_package(context: crate::NativeBuildContext) -> NativePackage {
+		NativePackage {
 			watched_inputs: BTreeSet::new(),
-			context: crate::NativeBuildContext::capture(
-				fixture.path(),
-				"x86_64-unknown-linux-gnu",
-				"x86_64-unknown-linux-gnu",
-				false,
-			)?,
-			target: "x86_64-unknown-linux-gnu".into(),
+			target: context.target().to_owned(),
 			profile: "Release".into(),
-			prefix: fixture.path().to_owned(),
+			context,
+			prefix: PathBuf::from("/opt/quest"),
 			version: "4.3.9".into(),
 			mpi_enabled: false,
 			subcommunicators_enabled: false,
@@ -375,20 +382,110 @@ mod tests {
 			compiler_id: String::new(),
 			compiler_version: String::new(),
 			headers: crate::parser::HeaderContext::default(),
-			library: library.clone(),
-			link_search_dirs: vec![native],
+			library: PathBuf::from("/opt/quest/lib/libQuEST.so"),
+			link_search_dirs: Vec::new(),
 			framework_search_dirs: Vec::new(),
 			link_libraries: Vec::new(),
 			link_options: Vec::new(),
 			runtime_library_dirs: Vec::new(),
-			bridge_archive: Some(bridge.join("libquest_bridge.a")),
+			bridge_archive: None,
 			build_directory: PathBuf::new(),
 			mpi_probe: PathBuf::new(),
-			exact_library_files: BTreeMap::from([(
-				"libsame.so".to_owned(),
-				library.canonicalize().or_fail()?,
-			)]),
-		};
+			exact_library_files: BTreeMap::new(),
+		}
+	}
+
+	/// The environment a spawned child actually receives.
+	#[cfg(unix)]
+	fn spawned_environment(
+		mut command: Command,
+	) -> googletest::Result<BTreeMap<OsString, OsString>> {
+		use std::os::unix::ffi::OsStringExt as _;
+		let output = crate::run(command.arg("-0"))?;
+		Ok(output
+			.stdout
+			.split(|byte| *byte == 0)
+			.filter(|entry| !entry.is_empty())
+			.map(|entry| {
+				let split = entry
+					.iter()
+					.position(|byte| *byte == b'=')
+					.unwrap_or(entry.len());
+				(
+					OsString::from_vec(entry[..split].to_vec()),
+					OsString::from_vec(entry.get(split + 1..).unwrap_or_default().to_vec()),
+				)
+			})
+			.collect())
+	}
+
+	#[cfg(unix)]
+	#[gtest]
+	fn rediscovery_command_carries_exactly_the_captured_environment_and_its_pins()
+	-> googletest::Result<()> {
+		let fixture = tempfile::tempdir()?;
+		let mut request = crate::NativeBuildContext::for_tooling(fixture.path(), None)?.request();
+		request.environment = BTreeMap::from([
+			("PATH".into(), std::env::var_os("PATH").or_fail()?),
+			(
+				"CMAKE_PREFIX_PATH".into(),
+				"/opt/mpi;/opt/other dependency".into(),
+			),
+			("LD_LIBRARY_PATH".into(), "/opt/module lib".into()),
+		]);
+		let mut package = fixture_package(request.clone().capture()?);
+		package.prefix = PathBuf::from("/opt/quest prefix");
+		package.compiler_invocation = PathBuf::from("/opt/toolchain/CC");
+		let mut expected = request.environment.clone();
+		expected.insert("QUEST_ROOT".into(), "/opt/quest prefix".into());
+		expected.insert("CXX".into(), "/opt/toolchain/CC".into());
+		expect_eq!(
+			spawned_environment(package.rediscovery_command("env"))?,
+			expected
+		);
+
+		// A compiler selected in the captured context is never replaced.
+		request
+			.environment
+			.insert("CXX".into(), "selected-c++ -DWRAPPER=1".into());
+		package.context = request.clone().capture()?;
+		let mut expected = request.environment.clone();
+		expected.insert("QUEST_ROOT".into(), "/opt/quest prefix".into());
+		expect_eq!(
+			spawned_environment(package.rediscovery_command("env"))?,
+			expected
+		);
+
+		// Settings the caller adds afterwards survive.
+		let mut command = package.rediscovery_command("env");
+		command.env("CARGO_BUILD_JOBS", "7");
+		expected.insert("CARGO_BUILD_JOBS".into(), "7".into());
+		expect_eq!(spawned_environment(command)?, expected);
+		Ok(())
+	}
+
+	#[gtest]
+	fn bridge_archive_directory_cannot_shadow_an_exact_native_library() -> googletest::Result<()> {
+		let fixture = tempfile::tempdir().or_fail()?;
+		let bridge = fixture.path().join("bridge");
+		let native = fixture.path().join("native");
+		fs::create_dir_all(&bridge).or_fail()?;
+		fs::create_dir_all(&native).or_fail()?;
+		fs::write(bridge.join("libsame.so"), "shadow").or_fail()?;
+		let library = native.join("libsame.so");
+		fs::write(&library, "selected").or_fail()?;
+		let mut package = fixture_package(crate::NativeBuildContext::capture(
+			fixture.path(),
+			"x86_64-unknown-linux-gnu",
+			"x86_64-unknown-linux-gnu",
+			false,
+		)?);
+		package.prefix = fixture.path().to_owned();
+		package.library.clone_from(&library);
+		package.link_search_dirs = vec![native];
+		package.bridge_archive = Some(bridge.join("libquest_bridge.a"));
+		package.exact_library_files =
+			BTreeMap::from([("libsame.so".to_owned(), library.canonicalize().or_fail()?)]);
 		expect_that!(package.validate_link_search().is_err(), eq(true));
 		package.bridge_archive = None;
 		package.validate_link_search().or_fail()?;

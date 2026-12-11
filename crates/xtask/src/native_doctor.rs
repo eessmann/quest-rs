@@ -138,10 +138,11 @@ const PROBE_MARKER: &str = "quest-native-doctor-result:";
 // Some dependency probes emit Cargo directives even outside a build script.
 // A child process keeps those diagnostics out of the public JSON document.
 fn probe(kind: &str, context: Option<&quest_build::NativeBuildContext>) -> Result<Value, DynError> {
-	let mut command = std::process::Command::new(env::current_exe()?);
-	if let Some(context) = context {
-		context.apply_environment(&mut command);
-	}
+	let program = env::current_exe()?;
+	let mut command = context.map_or_else(
+		|| std::process::Command::new(&program),
+		|context| context.command(&program),
+	);
 	let output = command.args(["__native-doctor-probe", kind]).output()?;
 	if !output.status.success() {
 		return Err(format!(

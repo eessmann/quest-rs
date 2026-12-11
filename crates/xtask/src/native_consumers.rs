@@ -64,9 +64,7 @@ pub fn run(
 
 	let manifest = work.join("Cargo.toml");
 	let target = work.join("target");
-	let mut lock = cargo_command(&work, package.prefix(), package.compiler_invocation());
-	context.apply_environment(&mut lock);
-	pin_native_environment(&mut lock, package.prefix(), package.compiler_invocation());
+	let mut lock = cargo_command(&context, |cargo| package.rediscovery_command(cargo), &work);
 	lock.args(["generate-lockfile", "--offline", "--manifest-path"])
 		.arg(&manifest);
 	run_logged(
@@ -75,9 +73,7 @@ pub fn run(
 		"consumer dependency locking",
 	)?;
 
-	let mut build = cargo_command(&work, package.prefix(), package.compiler_invocation());
-	context.apply_environment(&mut build);
-	pin_native_environment(&mut build, package.prefix(), package.compiler_invocation());
+	let mut build = cargo_command(&context, |cargo| package.rediscovery_command(cargo), &work);
 	build
 		.args([
 			"build",
@@ -304,31 +300,22 @@ fn write_toml(path: &Path, document: &impl serde::Serialize) -> Result<(), DynEr
 	write_file(path, &toml::to_string_pretty(document)?)
 }
 
-fn cargo_command(work: &Path, quest_prefix: &Path, compiler: &Path) -> Command {
-	let mut command = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+/// Cargo in the consumer workspace, started by `start` from the captured
+/// context: the native package's rediscovery command. Cargo and its job count
+/// are read from the captured context, never the live environment.
+fn cargo_command(
+	context: &quest_build::NativeBuildContext,
+	start: impl FnOnce(&OsStr) -> Command,
+	work: &Path,
+) -> Command {
+	let mut command = start(
+		context
+			.value("CARGO")
+			.unwrap_or_else(|| OsStr::new("cargo")),
+	);
 	command.current_dir(work);
-	pin_native_environment(&mut command, quest_prefix, compiler);
-	command
-		.env_remove("QUEST_DIR")
-		.env_remove("QuEST_ROOT")
-		.env_remove("QuEST_DIR")
-		.env_remove("QUEST_NATIVE_CONFIG")
-		.env_remove("QUEST_RUNTIME_LIBRARY_PATH");
-	if env::var_os("CARGO_BUILD_JOBS").is_none() {
+	if context.value("CARGO_BUILD_JOBS").is_none() {
 		command.env("CARGO_BUILD_JOBS", "4");
-	}
-	command
-}
-
-fn pin_native_environment<'a>(
-	command: &'a mut Command,
-	quest_prefix: &Path,
-	compiler: &Path,
-) -> &'a mut Command {
-	command.env("QUEST_ROOT", quest_prefix);
-	// Preserve wrapper arguments and module dispatch selected by the caller.
-	if env::var_os("CXX").is_none() {
-		command.env("CXX", compiler);
 	}
 	command
 }
@@ -1026,7 +1013,8 @@ mod tests {
 		use std::os::unix::fs::PermissionsExt as _;
 		const CHILD: &str = "QUEST_SELECTED_CARGO_CHILD";
 		if let Some(work) = env::var_os(CHILD) {
-			let output = cargo_command(Path::new(&work), Path::new("/opt/quest"), Path::new("c++"))
+			let context = quest_build::NativeBuildContext::for_tooling(Path::new(&work), None)?;
+			let output = cargo_command(&context, |cargo| context.command(cargo), Path::new(&work))
 				.arg("--version")
 				.output()?;
 			expect_eq!(output.status.code(), Some(42));
@@ -1389,35 +1377,37 @@ mod tests {
 		)
 	}
 
+	/// Regression for #3: the default survives because the command starts from
+	/// the captured context, and a captured value wins over it.
 	#[gtest]
-	fn native_pin_preserves_dependency_prefix_search_paths() {
-		let mut command = Command::new("true");
-		command.env("CMAKE_PREFIX_PATH", "/opt/mpi;/opt/other dependency");
-
-		pin_native_environment(
-			&mut command,
-			Path::new("/opt/quest"),
-			Path::new("/usr/bin/c++"),
-		);
-
-		expect_that!(
-			command.get_envs().any(|(name, value)| {
-				name == OsStr::new("CMAKE_PREFIX_PATH")
-					&& value == Some(OsStr::new("/opt/mpi;/opt/other dependency"))
-			}),
-			eq(true)
-		);
+	fn consumer_cargo_defaults_to_four_jobs_only_when_the_captured_context_lacks_them()
+	-> googletest::Result<()> {
+		let fixture = tempfile::tempdir().or_fail()?;
+		let mut request =
+			quest_build::NativeBuildContext::for_tooling(fixture.path(), None)?.request();
+		request.environment.remove(OsStr::new("CARGO_BUILD_JOBS"));
+		let without = request.clone().capture()?;
+		request
+			.environment
+			.insert("CARGO_BUILD_JOBS".into(), "11".into());
+		let with = request.capture()?;
+		for (context, expected) in [(&without, "4"), (&with, "11")] {
+			let command = cargo_command(context, |cargo| context.command(cargo), fixture.path());
+			let jobs = command
+				.get_envs()
+				.find(|(name, _)| *name == OsStr::new("CARGO_BUILD_JOBS"))
+				.and_then(|(_, value)| value);
+			expect_that!(jobs, some(eq(OsStr::new(expected))));
+		}
+		Ok(())
 	}
 
 	#[gtest]
 	fn consumer_build_uses_selected_cargo_without_a_rustup_toolchain_argument()
 	-> googletest::Result<()> {
 		let temporary = tempfile::tempdir().or_fail()?;
-		let mut command = cargo_command(
-			temporary.path(),
-			Path::new("/opt/quest"),
-			Path::new("/opt/clang++"),
-		);
+		let context = quest_build::NativeBuildContext::for_tooling(temporary.path(), None)?;
+		let mut command = cargo_command(&context, |cargo| context.command(cargo), temporary.path());
 		command.arg("build");
 		let arguments = command
 			.get_args()
@@ -1425,27 +1415,11 @@ mod tests {
 			.collect::<Vec<_>>();
 		expect_that!(
 			command.get_program(),
-			eq(env::var_os("CARGO")
-				.unwrap_or_else(|| "cargo".into())
-				.as_os_str())
+			eq(context
+				.value("CARGO")
+				.unwrap_or_else(|| OsStr::new("cargo")))
 		);
 		verify_that!(arguments, elements_are![eq("build")])
-	}
-
-	#[gtest]
-	fn consumer_compilation_preserves_module_loader_paths() {
-		let command = cargo_command(
-			Path::new("/tmp"),
-			Path::new("/opt/quest"),
-			Path::new("/opt/c++"),
-		);
-		for name in ["LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH"] {
-			expect_false!(
-				command
-					.get_envs()
-					.any(|(key, value)| key == OsStr::new(name) && value.is_none())
-			);
-		}
 	}
 
 	#[gtest]

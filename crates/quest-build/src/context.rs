@@ -192,18 +192,20 @@ impl NativeBuildContext {
 		}
 	}
 
-	pub(crate) fn value(&self, name: &str) -> Option<&std::ffi::OsStr> {
+	/// Read one variable of the captured environment, never the live one.
+	#[must_use]
+	pub fn value(&self, name: &str) -> Option<&std::ffi::OsStr> {
 		self.environment
 			.get(std::ffi::OsStr::new(name))
 			.map(OsString::as_os_str)
 	}
-	/// Apply the captured native environment to a child process.
-	pub fn apply_environment(&self, command: &mut Command) {
-		command.env_clear().envs(&self.environment);
-	}
-	pub(crate) fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
+
+	/// Start a child command from this context: the child's environment is
+	/// exactly the captured one, and settings added afterwards survive.
+	#[must_use]
+	pub fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
 		let mut command = Command::new(program);
-		self.apply_environment(&mut command);
+		command.env_clear().envs(&self.environment);
 		command
 	}
 	pub(crate) fn cmake(&self) -> PathBuf {
