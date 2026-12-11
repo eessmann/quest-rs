@@ -171,6 +171,16 @@ _Avoid_: temporal mass, mass (clashes with configuration mass scaling)
 How a **history**'s coordinates map to **slabs**, **temporal nodes**, their times and **quadrature weights**. A **stored history** and a **streamed history** with the same horizon, slab count, order and lifted dimension share one temporal layout.
 _Avoid_: semantics, semantic words, metadata
 
+## Amplitudes and observables
+
+**Amplitude recipe**:
+A vector of amplitudes over its own coordinates, read one entry at a time, that declares what one read costs and carries an identity derived from its data. A lift's initial state is one.
+_Avoid_: initial callback, scalar source, amplitude source
+
+**Coordinate observable**:
+A real value for each coordinate of a state, within a known range, that may select only some coordinates. It is read against the state's amplitudes, and it declares what one read costs and carries an identity derived from its data.
+_Avoid_: select callback, diagonal callback, query
+
 ## Preparation
 
 **Prepared owner**:
