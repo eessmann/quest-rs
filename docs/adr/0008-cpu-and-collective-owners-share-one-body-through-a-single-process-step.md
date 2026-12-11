@@ -18,6 +18,6 @@ So an owner that exists in both a CPU and a collective form is written once, gen
 - Protocol misuse aborts on both adapters, so CPU tests catch protocol bugs without MPI. Misuse means opening a step during another step's admission, including dropping an owner that admission consumed.
 - A failure inside the native effect differs by adapter. Under MPI it is a job abort. On a single process it is a returned `Err`, and the register is unspecified, because there are no peers to diverge.
 - Code that is identical on both adapters is tested once, on CPU. MPI tests cover only what the MPI adapter adds.
-- The first owners to collapse are the QSVT transform executor and the weighted matching sum. Whether other CPU/MPI twins collapse is decided in [CPU/MPI twins: go/no-go on one body through the single-process step](https://github.com/eessmann/quest-rs/issues/29).
+- The first owners to collapse are the QSVT transform executor and the weighted matching sum. The QSVT composites and the replay gate executor follow. Every other CPU/collective pair stays two adapters (ADR-0017).
 
 Decided in [Prepared source: one native transform executor](https://github.com/eessmann/quest-rs/issues/12).
