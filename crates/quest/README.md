@@ -52,18 +52,22 @@ the [Grace Hopper guide](../../docs/grace-hopper.md) for manual/Spack dependenci
 including the matching Rust linker and GPU checks.
 
 Cargo does not propagate a library build script's linker arguments into an
-arbitrarily distant executable. Every final executable that uses this runtime,
-including through a wrapper library, must also have:
+arbitrarily distant executable. Every package with final executables that use
+this runtime, including through a wrapper library, must depend on `quest`
+directly and read its capability relay; it never discovers `QuEST` again:
 
 ```toml
+[dependencies]
+quest = { package = "quest-rs", version = "0.1" }
+
 [build-dependencies]
 quest-build = "0.1"
 ```
 
 ```rust,ignore
-// build.rs -- select the same installed package as the native bridge
+// build.rs -- the package and runtime paths quest-sys built against
 fn main() -> Result<(), quest_build::BuildError> {
-    quest_build::emit_final_target_runtime_paths()
+    quest_build::emit_native_capabilities()
 }
 ```
 

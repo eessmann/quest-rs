@@ -176,34 +176,31 @@ impl NativeBuildContext {
 		crate::probe::discover_context(self, Some(inputs))
 	}
 
+	/// The QuEST/CMake selectors discovery in this context watches.
+	pub(crate) fn environment_watches(&self) -> Vec<String> {
+		crate::Selectors::quest_cmake(&self.target).watched(self)
+	}
+
 	pub(crate) fn emit_environment_watches(&self) {
-		crate::watch_environment();
-		for name in crate::compiler_override_variables(&self.target) {
-			println!("cargo:rerun-if-env-changed={name}");
-		}
-		for name in self
-			.environment
-			.keys()
-			.filter_map(|key| key.to_str())
-			.filter(|name| {
-				name.starts_with("CRAY") || name.starts_with("PE_") || name.starts_with("LMOD_")
-			}) {
+		for name in self.environment_watches() {
 			println!("cargo:rerun-if-env-changed={name}");
 		}
 	}
 
-	pub(crate) fn value(&self, name: &str) -> Option<&std::ffi::OsStr> {
+	/// Read one variable of the captured environment, never the live one.
+	#[must_use]
+	pub fn value(&self, name: &str) -> Option<&std::ffi::OsStr> {
 		self.environment
 			.get(std::ffi::OsStr::new(name))
 			.map(OsString::as_os_str)
 	}
-	/// Apply the captured native environment to a child process.
-	pub fn apply_environment(&self, command: &mut Command) {
-		command.env_clear().envs(&self.environment);
-	}
-	pub(crate) fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
+
+	/// Start a child command from this context: the child's environment is
+	/// exactly the captured one, and settings added afterwards survive.
+	#[must_use]
+	pub fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
 		let mut command = Command::new(program);
-		self.apply_environment(&mut command);
+		command.env_clear().envs(&self.environment);
 		command
 	}
 	pub(crate) fn cmake(&self) -> PathBuf {

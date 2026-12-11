@@ -103,12 +103,20 @@ libraries. The Rust build does not patch, copy or bundle installed libraries.
 
 ## Final executable build script
 
-Cargo propagates native library dependencies through Rust libraries, but it does
-not propagate arbitrary dependency build-script linker arguments to distant
-executables. Add this to the **final executable package**, including applications
-that reach QuEST through a wrapper Rust library:
+Only `quest-sys` discovers installed QuEST. It publishes its capabilities and
+runtime link arguments as Cargo metadata, and `quest` relays them under
+`links = "quest-rs"` ([ADR-0018](../../docs/adr/0018-dependents-read-a-capability-relay-through-quests-links-key-and-never-rediscover.md)).
+Cargo passes that metadata only to immediate dependents, `rustc-cfg` only to the
+emitting package, and link arguments only to the emitting package's own final
+targets. Give every package that builds final executables linking QuEST, or
+reads `cfg(quest_native_mpi)`, a **direct** dependency on `quest` and this build
+script, including applications that otherwise reach QuEST through a wrapper
+Rust library:
 
 ```toml
+[dependencies]
+quest = { package = "quest-rs", version = "0.1" }
+
 [build-dependencies]
 quest-build = "0.1"
 ```
@@ -116,13 +124,15 @@ quest-build = "0.1"
 ```rust,ignore
 // build.rs
 fn main() -> quest_build::Result<()> {
-    quest_build::emit_final_target_runtime_paths()
+    quest_build::emit_native_capabilities()
 }
 ```
 
-Despite its retained name, the helper emits both required evaluated native link
-options and direct-library runtime paths. It and `quest-sys` must use the same
-package selection and compiler configuration. Linux executables use ordinary
+The helper reads `DEP_QUEST_RS_*`, or `DEP_QUEST_*` for a direct `quest-sys`
+dependent, and emits the `quest_native_mpi` check-cfg and cfg, the evaluated
+native link options and the direct-library runtime paths. It never discovers,
+so every final target links the package `quest-sys` built against; without a
+direct `quest` dependency it fails and says so. Linux executables use ordinary
 `DT_RUNPATH`; Darwin executables receive one Mach-O `LC_RPATH` per absolute
 direct-library directory. Evaluated `.dylib` files retain their exact filename,
 and framework pairs preserve library order. The serial HDF5 helper selects

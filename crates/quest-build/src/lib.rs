@@ -2,21 +2,30 @@
 
 //! CMake-owned native bridge compilation and evaluated installed-QuEST metadata.
 //!
+//! Only `quest-sys` and tooling discover installed `QuEST`. Every other build
+//! script reads the capability relay through a direct dependency on `quest`
+//! with [`emit_native_capabilities`], and never discovers again (ADR-0018).
+//!
 //! Final executables emit direct dependency RUNPATHs. Installed native libraries
 //! remain responsible for the runtime paths of their own dependencies.
 
 mod context;
 mod hdf5;
 mod link;
+mod parser;
 mod probe;
+mod relay;
+mod selectors;
 pub use context::{NativeBuildContext, NativeBuildRequest};
 pub use hdf5::{SerialHdf5, discover_serial_hdf5, emit_serial_hdf5_runtime_paths};
 
 mod package;
 mod rsmpi;
 pub use rsmpi::{MpiSelection, MpiSource, probe_rsmpi, verify_rsmpi_compatibility};
+pub use selectors::Selectors;
 
-pub use package::{BridgeInputs, HeaderContext, NativePackage};
+pub use package::{BridgeInputs, NativePackage};
+pub use relay::{emit_native_capabilities, relay_native_capabilities};
 
 use std::collections::BTreeMap;
 use std::env;
@@ -54,10 +63,12 @@ pub enum BuildError {
 
 pub type Result<T> = std::result::Result<T, BuildError>;
 
-pub(crate) const QUEST_ENV_VARS: &[&str] = &["QUEST_ROOT"];
 const REMOVED_QUEST_ENV_VARS: &[&str] = &["QUEST_DIR", "QuEST_DIR", "QuEST_ROOT"];
 
 /// Discover installed `QuEST` in a Cargo build script's target and profile.
+///
+/// For `quest-sys` only: dependents read the capability relay with
+/// [`emit_native_capabilities`] instead of discovering again.
 ///
 /// # Errors
 /// Returns an error for missing Cargo context, unsupported overrides or packages.
@@ -75,6 +86,8 @@ pub fn build_bridge(inputs: &BridgeInputs) -> Result<NativePackage> {
 
 /// Discover an installation for tooling without Cargo build-script variables.
 ///
+/// Build scripts never call this; dependents read the capability relay.
+///
 /// # Errors
 /// Returns an error for unsupported targets or failed package/ABI discovery.
 pub fn discover_for_tooling(
@@ -82,17 +95,6 @@ pub fn discover_for_tooling(
 	target: Option<&str>,
 ) -> Result<NativePackage> {
 	NativeBuildContext::for_tooling(work_directory, target)?.discover()
-}
-
-/// Emit evaluated final-link options and direct library RUNPATHs.
-///
-/// Call this from each final executable package's build script: Cargo does not
-/// propagate non-library link arguments through Rust library dependencies.
-///
-/// # Errors
-/// Returns an error when discovery or link argument validation fails.
-pub fn emit_final_target_runtime_paths() -> Result<()> {
-	discover_from_env()?.emit_runtime_paths()
 }
 
 pub(crate) fn reject_obsolete_environment(
@@ -112,64 +114,6 @@ pub(crate) fn reject_obsolete_environment(
 	Ok(())
 }
 
-pub(crate) fn watch_environment() {
-	for name in QUEST_ENV_VARS
-		.iter()
-		.chain(REMOVED_QUEST_ENV_VARS)
-		.copied()
-		.chain([
-			"QUEST_NATIVE_CONFIG",
-			"QUEST_RUNTIME_LIBRARY_PATH",
-			"CMAKE_PREFIX_PATH",
-			"CMAKE",
-			"CMAKE_GENERATOR",
-			"CMAKE_TOOLCHAIN_FILE",
-			// CMake package dependencies and compiler lookup share this environment
-			// across discovery, bridge compilation, and final-target build scripts.
-			"CUDAToolkit_ROOT",
-			"CUDATOOLKIT_ROOT",
-			"CUDA_PATH",
-			"CUQUANTUM_ROOT",
-			"PATH",
-			"CXX",
-			"CXXFLAGS",
-			"CC",
-			"CFLAGS",
-			"CPATH",
-			"CPLUS_INCLUDE_PATH",
-			"C_INCLUDE_PATH",
-			"OBJC_INCLUDE_PATH",
-			"LIBRARY_PATH",
-			"COMPILER_PATH",
-			"GCC_EXEC_PREFIX",
-			"LDFLAGS",
-			"PE_ENV",
-			"LOADEDMODULES",
-			"LMOD_FAMILY_COMPILER",
-			"LMOD_FAMILY_MPI",
-			"CRAYPE_VERSION",
-			"CRAYPE_LINK_TYPE",
-			"CRAY_CPU_TARGET",
-			"CRAY_CPU_TARGETS",
-			"CRAY_LD_LIBRARY_PATH",
-			"CRAY_MPICH_DIR",
-			"CRAYPE_DIR",
-			"CRAY_CC",
-			"CRAY_CXX",
-			"CMAKE_BUILD_PARALLEL_LEVEL",
-			"NUM_JOBS",
-			"LD_LIBRARY_PATH",
-			"LD_PRELOAD",
-			"LD_AUDIT",
-			"SDKROOT",
-			"DYLD_LIBRARY_PATH",
-			"DYLD_FALLBACK_LIBRARY_PATH",
-			"DYLD_INSERT_LIBRARIES",
-		]) {
-		println!("cargo:rerun-if-env-changed={name}");
-	}
-}
-
 pub(crate) fn validate_target(host: &str, target: &str) -> Result<()> {
 	if host != target
 		|| !(target.ends_with("-linux-gnu")
@@ -185,7 +129,7 @@ pub(crate) fn validate_target(host: &str, target: &str) -> Result<()> {
 
 // Cargo/cc-specific spellings have no CMake meaning. Global compiler and search
 // environment variables are deliberately inherited by the one CMake project.
-fn compiler_override_variables(target: &str) -> Vec<String> {
+pub(crate) fn compiler_override_variables(target: &str) -> Vec<String> {
 	let target_underscores = target.replace(['-', '.'], "_");
 	let mut names = Vec::new();
 	for base in [

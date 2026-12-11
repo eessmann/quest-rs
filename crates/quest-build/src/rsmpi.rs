@@ -142,19 +142,7 @@ fn discovery_source(library: &build_probe_mpi::Library, wrapper: Option<&Path>) 
 /// Returns discovery, compilation, execution or MPI ABI/library mismatch errors.
 pub fn verify_rsmpi_compatibility(native: &NativePackage) -> Result<()> {
 	native.context.validate_current_environment()?;
-	for key in [
-		"MPICC",
-		"MPICH_CC",
-		"MPI_PKG_CONFIG",
-		"CRAY_MPICH_DIR",
-		"CC",
-		"CFLAGS",
-		"CPPFLAGS",
-		"BINDGEN_EXTRA_CLANG_ARGS",
-		"PKG_CONFIG",
-		"PKG_CONFIG_PATH",
-		"PKG_CONFIG_LIBDIR",
-	] {
+	for key in crate::Selectors::rsmpi_mpi().watched(&native.context) {
 		println!("cargo:rerun-if-env-changed={key}");
 	}
 	let selection = probe_rsmpi()?;
@@ -194,8 +182,17 @@ pub fn verify_rsmpi_compatibility(native: &NativePackage) -> Result<()> {
 	let compiler = builder
 		.try_get_compiler()
 		.map_err(|error| invalid(format!("rsmpi C compiler: {error}")))?;
-	let mut compile = compiler.to_command();
-	native.context.apply_environment(&mut compile);
+	// Start from the captured context, then apply the tool's own program,
+	// arguments and environment so that nothing clears them afterwards.
+	let tool = compiler.to_command();
+	let mut compile = native.context.command(tool.get_program());
+	compile.args(tool.get_args());
+	for (name, value) in tool.get_envs() {
+		match value {
+			Some(value) => compile.env(name, value),
+			None => compile.env_remove(name),
+		};
+	}
 	compile.arg(&source).arg("-o").arg(&executable);
 	for directory in &selection.library_dirs {
 		compile.arg("-L").arg(directory);

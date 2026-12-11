@@ -64,9 +64,7 @@ pub fn run(
 
 	let manifest = work.join("Cargo.toml");
 	let target = work.join("target");
-	let mut lock = cargo_command(&work, package.prefix(), package.compiler_invocation());
-	context.apply_environment(&mut lock);
-	pin_native_environment(&mut lock, package.prefix(), package.compiler_invocation());
+	let mut lock = cargo_command(&context, |cargo| package.rediscovery_command(cargo), &work);
 	lock.args(["generate-lockfile", "--offline", "--manifest-path"])
 		.arg(&manifest);
 	run_logged(
@@ -75,9 +73,7 @@ pub fn run(
 		"consumer dependency locking",
 	)?;
 
-	let mut build = cargo_command(&work, package.prefix(), package.compiler_invocation());
-	context.apply_environment(&mut build);
-	pin_native_environment(&mut build, package.prefix(), package.compiler_invocation());
+	let mut build = cargo_command(&context, |cargo| package.rediscovery_command(cargo), &work);
 	build
 		.args([
 			"build",
@@ -90,6 +86,7 @@ pub fn run(
 		.arg("--target-dir")
 		.arg(&target);
 	run_logged(&mut build, &work.join("build.log"), "consumer build")?;
+	check_only_quest_sys_discovers(&target)?;
 
 	check_executables(&work, &target, &package, backends, loader_isolated)?;
 
@@ -304,31 +301,22 @@ fn write_toml(path: &Path, document: &impl serde::Serialize) -> Result<(), DynEr
 	write_file(path, &toml::to_string_pretty(document)?)
 }
 
-fn cargo_command(work: &Path, quest_prefix: &Path, compiler: &Path) -> Command {
-	let mut command = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+/// Cargo in the consumer workspace, started by `start` from the captured
+/// context: the native package's rediscovery command. Cargo and its job count
+/// are read from the captured context, never the live environment.
+fn cargo_command(
+	context: &quest_build::NativeBuildContext,
+	start: impl FnOnce(&OsStr) -> Command,
+	work: &Path,
+) -> Command {
+	let mut command = start(
+		context
+			.value("CARGO")
+			.unwrap_or_else(|| OsStr::new("cargo")),
+	);
 	command.current_dir(work);
-	pin_native_environment(&mut command, quest_prefix, compiler);
-	command
-		.env_remove("QUEST_DIR")
-		.env_remove("QuEST_ROOT")
-		.env_remove("QuEST_DIR")
-		.env_remove("QUEST_NATIVE_CONFIG")
-		.env_remove("QUEST_RUNTIME_LIBRARY_PATH");
-	if env::var_os("CARGO_BUILD_JOBS").is_none() {
+	if context.value("CARGO_BUILD_JOBS").is_none() {
 		command.env("CARGO_BUILD_JOBS", "4");
-	}
-	command
-}
-
-fn pin_native_environment<'a>(
-	command: &'a mut Command,
-	quest_prefix: &Path,
-	compiler: &Path,
-) -> &'a mut Command {
-	command.env("QUEST_ROOT", quest_prefix);
-	// Preserve wrapper arguments and module dispatch selected by the caller.
-	if env::var_os("CXX").is_none() {
-		command.env("CXX", compiler);
 	}
 	command
 }
@@ -367,44 +355,7 @@ fn write_consumer_workspace(
 		},
 	)?;
 
-	let build_dependency = consumer_dependency(&quest_build, None)?;
-	let build_script =
-		"fn main() -> quest_build::Result<()> { quest_build::emit_final_target_runtime_paths() }\n";
-	let quest_dependency = consumer_dependency(&quest, Some("quest-rs"))?;
-	let quest_sys_dependency = consumer_dependency(&quest_sys, None)?;
-
-	write_package(
-		work,
-		"direct",
-		("quest-sys", quest_sys_dependency),
-		Some(&build_dependency),
-		Some(build_script),
-	)?;
-	write_package(
-		work,
-		"facade",
-		("quest", quest_dependency.clone()),
-		Some(&build_dependency),
-		Some(build_script),
-	)?;
-	write_package(work, "wrapper", ("quest", quest_dependency), None, None)?;
-	write_package(
-		work,
-		"wrapped",
-		(
-			"quest-consumer-wrapper",
-			consumer_dependency(Path::new("../wrapper"), None)?,
-		),
-		Some(&build_dependency),
-		Some(build_script),
-	)?;
-	write_package(
-		work,
-		"renamed",
-		("quantum", consumer_dependency(&quest, Some("quest-rs"))?),
-		Some(&build_dependency),
-		Some(build_script),
-	)?;
+	write_consumer_packages(work, &quest, &quest_sys, &quest_build)?;
 
 	let direct = fs::read_to_string(
 		repository.join("docs/verification/fixtures/optimization-roadmap/native_deployment.rs"),
@@ -440,10 +391,70 @@ fn write_consumer_workspace(
 	Ok(())
 }
 
+/// One package per consumer shape. Each final-target package reads the
+/// capability relay through its own direct dependency.
+fn write_consumer_packages(
+	work: &Path,
+	quest: &Path,
+	quest_sys: &Path,
+	quest_build: &Path,
+) -> Result<(), DynError> {
+	let build_dependency = consumer_dependency(quest_build, None)?;
+	let build_script =
+		"fn main() -> quest_build::Result<()> { quest_build::emit_native_capabilities() }\n";
+	let quest_dependency = consumer_dependency(quest, Some("quest-rs"))?;
+	let quest_sys_dependency = consumer_dependency(quest_sys, None)?;
+
+	write_package(
+		work,
+		"direct",
+		&[("quest-sys", quest_sys_dependency)],
+		Some(&build_dependency),
+		Some(build_script),
+	)?;
+	write_package(
+		work,
+		"facade",
+		&[("quest", quest_dependency.clone())],
+		Some(&build_dependency),
+		Some(build_script),
+	)?;
+	write_package(
+		work,
+		"wrapper",
+		&[("quest", quest_dependency.clone())],
+		None,
+		None,
+	)?;
+	// Cargo relays metadata only to immediate dependents: the wrapped consumer
+	// reads native capabilities through its own direct `quest` edge.
+	write_package(
+		work,
+		"wrapped",
+		&[
+			(
+				"quest-consumer-wrapper",
+				consumer_dependency(Path::new("../wrapper"), None)?,
+			),
+			("quest", quest_dependency),
+		],
+		Some(&build_dependency),
+		Some(build_script),
+	)?;
+	write_package(
+		work,
+		"renamed",
+		&[("quantum", consumer_dependency(quest, Some("quest-rs"))?)],
+		Some(&build_dependency),
+		Some(build_script),
+	)?;
+	Ok(())
+}
+
 fn write_package(
 	work: &Path,
 	name: &str,
-	dependency: (&str, ConsumerDependency),
+	dependencies: &[(&str, ConsumerDependency)],
 	build_dependency: Option<&ConsumerDependency>,
 	build_script: Option<&str>,
 ) -> Result<(), DynError> {
@@ -458,7 +469,10 @@ fn write_package(
 			edition: "2024",
 			publish: false,
 		}),
-		dependencies: std::collections::BTreeMap::from([(dependency.0.to_owned(), dependency.1)]),
+		dependencies: dependencies
+			.iter()
+			.map(|(name, dependency)| ((*name).to_owned(), dependency.clone()))
+			.collect(),
 		build_dependencies: build_dependency
 			.map(|dependency| ("quest-build".to_owned(), dependency.clone()))
 			.into_iter()
@@ -467,6 +481,60 @@ fn write_package(
 	write_toml(&work.join(name).join("Cargo.toml"), &manifest)?;
 	if let Some(build_script) = build_script {
 		write_file(&work.join(name).join("build.rs"), build_script)?;
+	}
+	Ok(())
+}
+
+/// Only quest-sys discovers: every other build script reads the capability
+/// relay, so no other package's `OUT_DIR` may hold a `quest-native` tree.
+fn check_only_quest_sys_discovers(target: &Path) -> Result<(), DynError> {
+	let build = target.join("debug/build");
+	let mut quest_sys = false;
+	let mut others = Vec::new();
+	for entry in fs::read_dir(&build).into_iter().flatten() {
+		let directory = entry?.path();
+		let name = directory
+			.file_name()
+			.and_then(OsStr::to_str)
+			.unwrap_or_default()
+			.to_owned();
+		// Cargo names each build-script directory `<package>-<hash>`, or in its
+		// newer layout nests `<hash>` directories under `<package>`.
+		let (package, trees) = if directory.join("out").is_dir() {
+			let package = name
+				.rsplit_once('-')
+				.filter(|(_, hash)| hash.chars().all(|digit| digit.is_ascii_hexdigit()))
+				.map_or(name.as_str(), |(package, _)| package)
+				.to_owned();
+			(package, vec![directory.join("out/quest-native")])
+		} else {
+			let trees = fs::read_dir(&directory)?
+				.map(|hash| hash.map(|hash| hash.path().join("out/quest-native")))
+				.collect::<Result<Vec<_>, _>>()?;
+			(name, trees)
+		};
+		for tree in trees.into_iter().filter(|tree| tree.is_dir()) {
+			if package == "quest-sys" {
+				quest_sys = true;
+			} else {
+				others.push(tree.display().to_string());
+			}
+		}
+	}
+	if !others.is_empty() {
+		return Err(format!(
+			"build scripts other than quest-sys ran CMake discovery: {}; inspect {}",
+			others.join(", "),
+			build.display()
+		)
+		.into());
+	}
+	if !quest_sys {
+		return Err(format!(
+			"quest-sys left no quest-native build tree in {}",
+			build.display()
+		)
+		.into());
 	}
 	Ok(())
 }
@@ -1026,7 +1094,8 @@ mod tests {
 		use std::os::unix::fs::PermissionsExt as _;
 		const CHILD: &str = "QUEST_SELECTED_CARGO_CHILD";
 		if let Some(work) = env::var_os(CHILD) {
-			let output = cargo_command(Path::new(&work), Path::new("/opt/quest"), Path::new("c++"))
+			let context = quest_build::NativeBuildContext::for_tooling(Path::new(&work), None)?;
+			let output = cargo_command(&context, |cargo| context.command(cargo), Path::new(&work))
 				.arg("--version")
 				.output()?;
 			expect_eq!(output.status.code(), Some(42));
@@ -1086,10 +1155,10 @@ mod tests {
 		write_package(
 			temporary.path(),
 			"renamed",
-			(
+			&[(
 				"quantum",
 				consumer_dependency(dependency, Some("quest-rs")).or_fail()?,
-			),
+			)],
 			None,
 			None,
 		)
@@ -1162,7 +1231,60 @@ mod tests {
 			contains_substring("environment.prepare(program.verify()?.lower()?.plan()?)")
 		);
 		expect_that!(wrapped, contains_substring("quest-consumer-wrapper"));
+		// Cargo relays metadata only to immediate dependents, so the wrapped
+		// consumer reads native capabilities through its own `quest` edge.
+		let wrapped: toml::Value = toml::from_str(&wrapped).or_fail()?;
+		expect_that!(
+			wrapped["dependencies"]["quest"]["package"].as_str(),
+			some(eq("quest-rs"))
+		);
+		for fixture_name in ["direct", "facade", "wrapped", "renamed"] {
+			let build =
+				fs::read_to_string(fixture.join(fixture_name).join("build.rs")).or_fail()?;
+			expect_that!(
+				build,
+				contains_substring("quest_build::emit_native_capabilities()")
+			);
+		}
 		verify_that!(renamed, contains_substring("package = \"quest-rs\""))
+	}
+
+	#[gtest]
+	fn only_quest_sys_build_scripts_hold_a_native_cmake_tree() -> googletest::Result<()> {
+		let temporary = tempfile::tempdir().or_fail()?;
+		let target = temporary.path();
+		let tree = |package: &str| {
+			target
+				.join("debug/build")
+				.join(package)
+				.join("out/quest-native")
+		};
+		expect_true!(check_only_quest_sys_discovers(target).is_err());
+		fs::create_dir_all(tree("quest-sys-0123456789abcdef")).or_fail()?;
+		fs::create_dir_all(target.join("debug/build/quest-rs-fedcba9876543210/out")).or_fail()?;
+		check_only_quest_sys_discovers(target).or_fail()?;
+		fs::create_dir_all(tree("quest-consumer-facade-0011223344556677")).or_fail()?;
+		let error = check_only_quest_sys_discovers(target).err().or_fail()?;
+		expect_that!(
+			error.to_string(),
+			contains_substring("quest-consumer-facade")
+		);
+
+		// Cargo's newer build-directory layout: build/<package>/<hash>/out.
+		let temporary = tempfile::tempdir().or_fail()?;
+		let target = temporary.path();
+		let tree = |package: &str| {
+			target
+				.join("debug/build")
+				.join(package)
+				.join("a07cf480b6da7d07/out/quest-native")
+		};
+		expect_true!(check_only_quest_sys_discovers(target).is_err());
+		fs::create_dir_all(tree("quest-sys")).or_fail()?;
+		check_only_quest_sys_discovers(target).or_fail()?;
+		fs::create_dir_all(tree("quest-rs")).or_fail()?;
+		let error = check_only_quest_sys_discovers(target).err().or_fail()?;
+		verify_that!(error.to_string(), contains_substring("quest-rs"))
 	}
 
 	#[gtest]
@@ -1389,35 +1511,37 @@ mod tests {
 		)
 	}
 
+	/// Regression for #3: the default survives because the command starts from
+	/// the captured context, and a captured value wins over it.
 	#[gtest]
-	fn native_pin_preserves_dependency_prefix_search_paths() {
-		let mut command = Command::new("true");
-		command.env("CMAKE_PREFIX_PATH", "/opt/mpi;/opt/other dependency");
-
-		pin_native_environment(
-			&mut command,
-			Path::new("/opt/quest"),
-			Path::new("/usr/bin/c++"),
-		);
-
-		expect_that!(
-			command.get_envs().any(|(name, value)| {
-				name == OsStr::new("CMAKE_PREFIX_PATH")
-					&& value == Some(OsStr::new("/opt/mpi;/opt/other dependency"))
-			}),
-			eq(true)
-		);
+	fn consumer_cargo_defaults_to_four_jobs_only_when_the_captured_context_lacks_them()
+	-> googletest::Result<()> {
+		let fixture = tempfile::tempdir().or_fail()?;
+		let mut request =
+			quest_build::NativeBuildContext::for_tooling(fixture.path(), None)?.request();
+		request.environment.remove(OsStr::new("CARGO_BUILD_JOBS"));
+		let without = request.clone().capture()?;
+		request
+			.environment
+			.insert("CARGO_BUILD_JOBS".into(), "11".into());
+		let with = request.capture()?;
+		for (context, expected) in [(&without, "4"), (&with, "11")] {
+			let command = cargo_command(context, |cargo| context.command(cargo), fixture.path());
+			let jobs = command
+				.get_envs()
+				.find(|(name, _)| *name == OsStr::new("CARGO_BUILD_JOBS"))
+				.and_then(|(_, value)| value);
+			expect_that!(jobs, some(eq(OsStr::new(expected))));
+		}
+		Ok(())
 	}
 
 	#[gtest]
 	fn consumer_build_uses_selected_cargo_without_a_rustup_toolchain_argument()
 	-> googletest::Result<()> {
 		let temporary = tempfile::tempdir().or_fail()?;
-		let mut command = cargo_command(
-			temporary.path(),
-			Path::new("/opt/quest"),
-			Path::new("/opt/clang++"),
-		);
+		let context = quest_build::NativeBuildContext::for_tooling(temporary.path(), None)?;
+		let mut command = cargo_command(&context, |cargo| context.command(cargo), temporary.path());
 		command.arg("build");
 		let arguments = command
 			.get_args()
@@ -1425,27 +1549,11 @@ mod tests {
 			.collect::<Vec<_>>();
 		expect_that!(
 			command.get_program(),
-			eq(env::var_os("CARGO")
-				.unwrap_or_else(|| "cargo".into())
-				.as_os_str())
+			eq(context
+				.value("CARGO")
+				.unwrap_or_else(|| OsStr::new("cargo")))
 		);
 		verify_that!(arguments, elements_are![eq("build")])
-	}
-
-	#[gtest]
-	fn consumer_compilation_preserves_module_loader_paths() {
-		let command = cargo_command(
-			Path::new("/tmp"),
-			Path::new("/opt/quest"),
-			Path::new("/opt/c++"),
-		);
-		for name in ["LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH"] {
-			expect_false!(
-				command
-					.get_envs()
-					.any(|(key, value)| key == OsStr::new(name) && value.is_none())
-			);
-		}
 	}
 
 	#[gtest]
