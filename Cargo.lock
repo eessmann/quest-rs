@@ -2783,6 +2783,7 @@ dependencies = [
  "cxx",
  "faer",
  "googletest",
+ "mpi",
  "ndarray 0.17.2",
  "num-complex",
  "quest-build",
@@ -2793,6 +2794,7 @@ dependencies = [
  "quest-qsvt-io",
  "quest-sys",
  "quest-test-support",
+ "rustix",
  "serde_json",
  "sha2",
  "thiserror 2.0.21",
@@ -2830,9 +2832,6 @@ dependencies = [
  "googletest",
  "mpi",
  "quest-build",
- "quest-test-support",
- "rustix",
- "serde_json",
  "thiserror 2.0.21",
 ]
 

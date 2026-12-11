@@ -7,10 +7,10 @@ use super::{
 	AdmittedTransform, Error, MassObservation, MissingTransform, Result, SuppliedTransform,
 	ValidatedTransform,
 };
-use crate::collective::{CollectiveEnvironment, CollectiveRegister, equal};
+use crate::collective::{
+	CollectiveEnvironment, CollectiveRegister, ExecutionContext, Operation, Sequence, Step,
+};
 use crate::{Complex64, error::BackendResult};
-use quest_sys::mpi::MpiCollectiveLane;
-use std::io::Write as _;
 mod payload;
 
 /// Supply an admitted transform before requesting native preparation.
@@ -53,22 +53,17 @@ impl<'env, 'comm, 'runtime> PreparationBuilder<'env, 'comm, 'runtime, SuppliedTr
 	/// dense operations that exceed the native communication buffer.
 	pub fn prepare(self) -> Result<PreparedTransform<'env, 'comm, 'runtime>> {
 		let env = self.environment;
-		let id = env.identifier();
-		let mut lane = env.begin(20, id, 0, 0)?;
-		compare(&mut lane, env, &self.transform.0, None)?;
-		agree(
-			&mut lane,
-			capacity(&self.transform.0, env.size()?).map_err(Error::from),
-		)?;
-		let admission = agree(
-			&mut lane,
-			AdmittedTransform::new(&env.resources, self.transform.0),
-		)?;
-		let inner = fatal(|| admission.materialize());
-		Ok(PreparedTransform {
-			environment: env,
-			inner,
-			id,
+		env.step(Operation::QsvtPrepareTransform, &[], |step| {
+			compare(step, env, &self.transform.0, None)?;
+			capacity(&self.transform.0, step.ranks())?;
+			let admission = AdmittedTransform::new(&env.resources, self.transform.0)?;
+			step.commit(admission, |admission, effect| {
+				Ok(PreparedTransform {
+					environment: env,
+					inner: admission.materialize()?,
+					id: effect.sequence(),
+				})
+			})
 		})
 	}
 	#[must_use]
@@ -85,7 +80,7 @@ impl<'env, 'comm, 'runtime> PreparationBuilder<'env, 'comm, 'runtime, SuppliedTr
 /// ```compile_fail
 /// # fn f(comm: &quest::collective::MpiCommunicator<'_>, transform: quest::qsvt::model::ValidatedTransform) -> Result<(), Box<dyn std::error::Error>> {
 /// let prepared = {
-///     let env = quest::collective::CollectiveEnvironment::builder(comm)?.build()?;
+///     let env = quest::collective::CollectiveEnvironment::builder(comm).build()?;
 ///     env.qsvt().transform(transform).prepare()?
 /// };
 /// let _ = prepared.transform();
@@ -94,30 +89,32 @@ impl<'env, 'comm, 'runtime> PreparationBuilder<'env, 'comm, 'runtime, SuppliedTr
 pub struct PreparedTransform<'env, 'comm, 'runtime> {
 	environment: &'env CollectiveEnvironment<'comm, 'runtime>,
 	inner: super::PreparedTransform<'env>,
-	id: u64,
+	id: Sequence,
 }
 impl<'env, 'comm, 'runtime> PreparedTransform<'env, 'comm, 'runtime> {
 	#[must_use]
 	pub const fn transform(&self) -> &ValidatedTransform {
 		self.inner.transform()
 	}
+	/// Which prepared transform runs on which register is a common input.
 	/// # Errors
 	/// Rejects inconsistent invocation identities or register admission on any rank.
 	pub fn run<'prepared, 'register>(
 		&'prepared mut self,
 		register: &'register mut CollectiveRegister<'env, 'comm, 'runtime>,
 	) -> Result<ExecutionResult<'prepared, 'register, 'env, 'comm, 'runtime>> {
-		let mut lane = self.environment.begin(21, self.id, register.id, 0)?;
-		let admission = agree(
-			&mut lane,
-			self.inner.admit_run(&register.inner).map_err(Error::from),
-		)?;
-		let mass = fatal(|| {
-			let result = self.inner.run_admitted(&mut register.inner, admission)?;
-			let mass = result.mass();
-			let _ = result.release();
-			Ok(mass)
-		});
+		let environment = self.environment;
+		let mass = environment.step(Operation::QsvtRun, &[], |step| {
+			step.require_equal(&self.id.get().to_le_bytes());
+			step.require_equal(&register.id.get().to_le_bytes());
+			let admission = self.inner.admit_run(&register.inner)?;
+			step.commit(admission, |admission, _| {
+				let result = self.inner.run_admitted(&mut register.inner, admission)?;
+				let mass = result.mass();
+				let _ = result.release();
+				Ok::<_, Error>(mass)
+			})
+		})?;
 		Ok(ExecutionResult {
 			register,
 			prepared: self,
@@ -155,24 +152,20 @@ impl<'prepared, 'register, 'env, 'comm, 'runtime>
 	pub fn condition(
 		self,
 	) -> Result<ConditionedResult<'prepared, 'register, 'env, 'comm, 'runtime>> {
-		let mut lane =
-			self.prepared
-				.environment
-				.begin(22, self.prepared.id, self.register.id, 0)?;
-		agree(
-			&mut lane,
-			if self.mass.retained() > 0.0 && self.mass.retained().is_finite() {
-				Ok(())
-			} else {
-				Err(Error::ZeroSuccess)
-			},
-		)?;
-		fatal(|| {
-			Ok(
-				quest_sys::set_qureg_to_renormalized(self.register.inner.pin())
-					.context("conditioning collective QSVT result")?,
-			)
-		});
+		let environment = self.prepared.environment;
+		let register = &mut *self.register;
+		environment.step(Operation::QsvtCondition, &[register.id], |step| {
+			step.require_equal(&self.prepared.id.get().to_le_bytes());
+			if !(self.mass.retained() > 0.0 && self.mass.retained().is_finite()) {
+				return Err(Error::ZeroSuccess);
+			}
+			step.commit((), |(), _| {
+				Ok::<_, Error>(
+					quest_sys::set_qureg_to_renormalized(register.inner.pin())
+						.context("conditioning collective QSVT result")?,
+				)
+			})
+		})?;
 		Ok(ConditionedResult { inner: self })
 	}
 }
@@ -235,34 +228,33 @@ impl<'env, 'comm, 'runtime> OverlapBuilder<'env, 'comm, 'runtime, SuppliedVector
 	/// Their complete storage is included in aggregate admission.
 	pub fn prepare(self) -> Result<PreparedOverlap<'env, 'comm, 'runtime>> {
 		let env = self.environment;
-		let id = env.identifier();
-		let mut lane = env.begin(23, id, 0, 0)?;
-		compare(
-			&mut lane,
-			env,
-			&self.transform,
-			Some((&self.input.0, &self.reference.0)),
-		)?;
-		let admission = (|| {
-			AdmittedOverlap::with_padding(
+		env.step(Operation::QsvtPrepareOverlap, &[], |step| {
+			compare(
+				step,
+				env,
+				&self.transform,
+				Some((&self.input.0, &self.reference.0)),
+			)?;
+			let admission = AdmittedOverlap::with_padding(
 				&env.resources,
 				self.transform,
 				&self.input.0,
 				&self.reference.0,
-				rank_bits(env.size()?)?,
-			)
-		})();
-		let admission = agree(&mut lane, admission)?;
-		Ok(PreparedOverlap {
-			environment: env,
-			id,
-			inner: fatal(|| admission.materialize()),
+				rank_bits(step.ranks())?,
+			)?;
+			step.commit(admission, |admission, effect| {
+				Ok(PreparedOverlap {
+					environment: env,
+					id: effect.sequence(),
+					inner: admission.materialize()?,
+				})
+			})
 		})
 	}
 }
 pub struct PreparedOverlap<'env, 'comm, 'runtime> {
 	environment: &'env CollectiveEnvironment<'comm, 'runtime>,
-	id: u64,
+	id: Sequence,
 	inner: super::PreparedOverlap<'env>,
 }
 impl PreparedOverlap<'_, '_, '_> {
@@ -273,13 +265,16 @@ impl PreparedOverlap<'_, '_, '_> {
 	/// # Errors
 	/// Rejects inconsistent invocation or changed admission before native entry.
 	pub fn run(&mut self) -> Result<super::OverlapObservation> {
-		let mut lane = self.environment.begin(24, self.id, 0, 0)?;
-		let admission = agree(&mut lane, self.inner.admit_run().map_err(Error::from))?;
-		Ok(fatal(|| self.inner.run_admitted(admission)))
+		let environment = self.environment;
+		environment.step(Operation::QsvtRunOverlap, &[self.id], |step| {
+			let admission = self.inner.admit_run()?;
+			step.commit(admission, |admission, _| self.inner.run_admitted(admission))
+		})
 	}
 }
+/// The transform (and vectors) are common inputs, compared by digest.
 fn compare(
-	lane: &mut MpiCollectiveLane<'_>,
+	step: &mut Step<'_, CollectiveEnvironment<'_, '_>>,
 	env: &CollectiveEnvironment<'_, '_>,
 	transform: &ValidatedTransform,
 	vectors: Option<(&[Complex64], &[Complex64])>,
@@ -289,59 +284,27 @@ fn compare(
 		.memory_budget()
 		.bytes()
 		.saturating_sub(env.resources.allocated_bytes());
-	let bytes = agree(
-		lane,
-		payload::encode(
-			transform,
-			vectors,
-			&env.resources,
-			limit,
-			if vectors.is_some() {
-				rank_bits(env.size()?)?
-			} else {
-				0
-			},
-		)
-		.map_err(Error::from),
+	let bytes = payload::encode(
+		transform,
+		vectors,
+		&env.resources,
+		limit,
+		if vectors.is_some() {
+			rank_bits(step.ranks())?
+		} else {
+			0
+		},
 	)?;
-	let _storage = agree(
-		lane,
-		env.resources.reserve(bytes.len()).map_err(Error::from),
-	)?;
-	Ok(equal(lane, &bytes)?)
-}
-fn agree<T>(lane: &mut MpiCollectiveLane<'_>, value: Result<T>) -> Result<T> {
-	if !lane
-		.all_agree(value.is_ok())
-		.context("agreeing QSVT collective admission")?
-	{
-		return Err(Error::Runtime(crate::Error::Value(
-			"collective QSVT admission rejected on one or more ranks",
-		)));
-	}
-	value
-}
-fn fatal<T>(operation: impl FnOnce() -> Result<T>) -> T {
-	std::panic::catch_unwind(std::panic::AssertUnwindSafe(operation))
-		.unwrap_or_else(|_| quest_sys::mpi::abort_job())
-		.unwrap_or_else(|error| {
-			let _ = writeln!(
-				std::io::stderr().lock(),
-				"collective QSVT native failure: {error}"
-			);
-			quest_sys::mpi::abort_job()
-		})
+	let _storage = env.resources.reserve(bytes.len())?;
+	step.require_equal(&bytes);
+	Ok(())
 }
 
-fn rank_bits(ranks: i32) -> crate::Result<usize> {
-	usize::try_from(
-		u32::try_from(ranks)
-			.map_err(|_| crate::Error::Overflow)?
-			.ilog2(),
-	)
-	.map_err(|_| crate::Error::Overflow)
+fn rank_bits(ranks: usize) -> crate::Result<usize> {
+	usize::try_from(ranks.checked_ilog2().ok_or(crate::Error::Overflow)?)
+		.map_err(|_| crate::Error::Overflow)
 }
-fn capacity(transform: &ValidatedTransform, ranks: i32) -> crate::Result<()> {
+fn capacity(transform: &ValidatedTransform, ranks: usize) -> crate::Result<()> {
 	let local = transform
 		.operands()
 		.num_qubits()

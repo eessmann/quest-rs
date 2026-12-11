@@ -1,7 +1,38 @@
-//! Fixed-size private-lane exchange windows. No rank buffers another rank's source.
+//! Fixed-size exchange windows inside the producer's collective step. No rank
+//! buffers another rank's source.
 use super::{ProducerLimits, ProducerStatistics};
-use crate::{Error, Result, error::BackendResult};
-use quest_sys::mpi::MpiCollectiveLane;
+use crate::{
+	Error, Result,
+	collective::{MpiCollectiveLane, MpiCommunicator, Step},
+};
+
+/// The producer's collective step behind one object-safe seam, so the router keeps
+/// a single lifetime.
+pub(super) trait Protocol {
+	/// End a phase: this rank's verdict, agreed by every rank.
+	fn vote(&mut self, local: Result<()>) -> Result<()>;
+	/// Whether `value` holds on every rank: one agreement.
+	fn all(&mut self, value: bool) -> Result<bool>;
+	/// One exchange. A failure inside it is a job abort.
+	fn transfer(
+		&mut self,
+		body: &mut dyn FnMut(&mut MpiCollectiveLane<'_>) -> Result<()>,
+	) -> Result<()>;
+}
+impl Protocol for Step<'_, MpiCommunicator<'_>> {
+	fn vote(&mut self, local: Result<()>) -> Result<()> {
+		self.agree(local)
+	}
+	fn all(&mut self, value: bool) -> Result<bool> {
+		Ok(self.agree_max(usize::from(!value))? == 0)
+	}
+	fn transfer(
+		&mut self,
+		body: &mut dyn FnMut(&mut MpiCollectiveLane<'_>) -> Result<()>,
+	) -> Result<()> {
+		self.exchange(|lane| body(lane))
+	}
+}
 
 pub(super) const WORDS: usize = 8;
 const BYTES: usize = WORDS * size_of::<u64>();
@@ -10,7 +41,7 @@ pub(super) struct Packet {
 	pub words: [u64; WORDS],
 }
 pub(super) struct Router<'a> {
-	pub lane: MpiCollectiveLane<'a>,
+	protocol: &'a mut dyn Protocol,
 	pub rank: usize,
 	pub parts: usize,
 	pub limits: ProducerLimits,
@@ -28,7 +59,7 @@ pub(super) fn numerical<T>(result: quest_numerics::Result<T>) -> Result<T> {
 }
 impl<'a> Router<'a> {
 	pub fn new(
-		lane: MpiCollectiveLane<'a>,
+		protocol: &'a mut dyn Protocol,
 		rank: usize,
 		parts: usize,
 		limits: ProducerLimits,
@@ -51,7 +82,7 @@ impl<'a> Router<'a> {
 			return Err(Error::Value("producer transport/storage admission"));
 		}
 		Ok(Self {
-			lane,
+			protocol,
 			rank,
 			parts,
 			limits,
@@ -62,22 +93,19 @@ impl<'a> Router<'a> {
 			retained,
 		})
 	}
+	/// End a phase. This rank's own error comes back unchanged; its peers receive
+	/// a rejection.
 	pub fn agree<T>(&mut self, result: Result<T>) -> Result<T> {
-		if !self
-			.lane
-			.all_agree(result.is_ok())
-			.context("agreeing sparse producer admission")?
-		{
-			return Err(result
-				.err()
-				.unwrap_or(Error::Value("another producer rank rejected admission")));
+		match result {
+			Ok(value) => self.protocol.vote(Ok(())).map(|()| value),
+			Err(error) => match self.protocol.vote(Err(error)) {
+				Err(error) => Err(error),
+				Ok(()) => Err(Error::Value("a failed producer vote was accepted")),
+			},
 		}
-		result
 	}
 	pub fn all(&mut self, value: bool) -> Result<bool> {
-		self.lane
-			.all_agree(value)
-			.context("coordinating sparse producer")
+		self.protocol.all(value)
 	}
 	pub fn work(&mut self, count: usize) -> Result<()> {
 		self.statistics.work = self
@@ -149,24 +177,30 @@ impl<'a> Router<'a> {
 	}
 	// Only scalar metadata is reduced. No coefficient collection is used.
 	pub fn reduce(&mut self, local: u64, merge: impl Fn(u64, u64) -> Result<u64>) -> Result<u64> {
-		let charged = self.work(self.parts);
-		self.agree(charged)?;
-		let mut result = 0;
-		for root in 0..self.parts {
-			let mut bytes = if root == self.rank {
-				local.to_le_bytes()
-			} else {
-				[0; 8]
-			};
-			self.lane
-				.broadcast_bytes(
+		// A failed charge is this rank's vote at the exchange's opening agreement.
+		self.work(self.parts)?;
+		let (rank, parts) = (self.rank, self.parts);
+		// Merge failures surface after the exchange, where they are rejections.
+		let mut result = Ok(0);
+		self.protocol.transfer(&mut |lane| {
+			for root in 0..parts {
+				let mut bytes = if root == rank {
+					local.to_le_bytes()
+				} else {
+					[0; 8]
+				};
+				lane.broadcast_bytes(
 					i32::try_from(root).map_err(|_| Error::Overflow)?,
 					&mut bytes,
-				)
-				.context("reducing producer metadata")?;
-			result = merge(result, u64::from_le_bytes(bytes))?;
-		}
-		Ok(result)
+				);
+				if let Ok(merged) = &result {
+					let merged = *merged;
+					result = merge(merged, u64::from_le_bytes(bytes));
+				}
+			}
+			Ok(())
+		})?;
+		result
 	}
 	pub fn sum(&mut self, local: usize) -> Result<usize> {
 		index(self.reduce(number(local)?, |a, b| {
@@ -193,29 +227,23 @@ impl<'a> Router<'a> {
 		mut reply: impl FnMut(&mut Self, [u64; WORDS]) -> Result<()>,
 	) -> Result<()> {
 		let mut input = input.into_iter();
+		// Local admission failures here are this rank's vote at the next agreement.
 		let requested = Workspace::requested_bytes(self.limits.batch_entries)?;
-		let admitted = self.admit_extra(requested);
-		self.agree(admitted)?;
-		let allocated = Workspace::new(self.limits.batch_entries);
-		let mut workspace = self.agree(allocated)?;
+		self.admit_extra(requested)?;
+		let mut workspace = Workspace::new(self.limits.batch_entries)?;
 		let actual = workspace.retained_bytes()?;
-		let retained = self.retain(actual);
-		self.agree(retained)?;
+		self.retain(actual)?;
 		let result = (|| {
 			loop {
 				workspace.batch.clear();
-				let filled = (|| {
-					for _ in 0..self.limits.batch_entries {
-						let Some(packet) = input.next() else { break };
-						let packet = packet?;
-						if packet.destination >= self.parts {
-							return Err(Error::Value("producer packet destination"));
-						}
-						workspace.batch.push(packet);
+				for _ in 0..self.limits.batch_entries {
+					let Some(packet) = input.next() else { break };
+					let packet = packet?;
+					if packet.destination >= self.parts {
+						return Err(Error::Value("producer packet destination"));
 					}
-					Ok(())
-				})();
-				self.agree(filled)?;
+					workspace.batch.push(packet);
+				}
 				if self.all(workspace.batch.is_empty())? {
 					return Ok(());
 				}
@@ -236,6 +264,10 @@ impl<'a> Router<'a> {
 		self.release(actual)?;
 		result
 	}
+	#[allow(
+		clippy::too_many_lines,
+		reason = "One window's three exchanges and their local handling stay in protocol order"
+	)]
 	fn window(
 		&mut self,
 		workspace: &mut Workspace,
@@ -261,7 +293,18 @@ impl<'a> Router<'a> {
 			length = length.checked_add(BYTES).ok_or(Error::Overflow)?;
 		}
 		let peer = i32::try_from(peer).map_err(|_| Error::Overflow)?;
-		let incoming = self.incoming_length(length, peer, offset, receive.len())?;
+		let incoming = if offset == 0 {
+			length
+		} else {
+			let bound = receive.len();
+			let mut incoming = 0;
+			self.protocol.transfer(&mut |lane| {
+				incoming = incoming_length(lane, length, peer, bound)?;
+				Ok(())
+			})?;
+			incoming
+		};
+		// A failed wire charge is this rank's vote at the next exchange's agreement.
 		self.charge_window(offset, length, incoming)?;
 		let received = if offset == 0 {
 			receive
@@ -270,18 +313,21 @@ impl<'a> Router<'a> {
 				.copy_from_slice(send.get(..length).ok_or(Error::Overflow)?);
 			length
 		} else {
-			self.lane
-				.send_receive_bytes(
+			let mut received = 0;
+			self.protocol.transfer(&mut |lane| {
+				received = lane.send_receive_bytes(
 					send.get(..length).ok_or(Error::Overflow)?,
 					peer,
 					30100,
 					receive,
-				)
-				.unwrap_or_else(|_| quest_sys::mpi::abort_job())
+				)?;
+				if received != incoming {
+					return Err(Error::Value("producer request window length"));
+				}
+				Ok(())
+			})?;
+			received
 		};
-		if received != incoming {
-			quest_sys::mpi::abort_job();
-		}
 		for (packet, out) in receive
 			.get(..received)
 			.ok_or(Error::Overflow)?
@@ -305,18 +351,21 @@ impl<'a> Router<'a> {
 				.copy_from_slice(response.get(..received).ok_or(Error::Overflow)?);
 			received
 		} else {
-			self.lane
-				.send_receive_bytes(
+			let mut answered = 0;
+			self.protocol.transfer(&mut |lane| {
+				answered = lane.send_receive_bytes(
 					response.get(..received).ok_or(Error::Overflow)?,
 					peer,
 					30101,
 					send,
-				)
-				.unwrap_or_else(|_| quest_sys::mpi::abort_job())
+				)?;
+				if answered != length {
+					return Err(Error::Value("producer response window length"));
+				}
+				Ok(())
+			})?;
+			answered
 		};
-		if answered != length {
-			quest_sys::mpi::abort_job();
-		}
 		for packet in send
 			.get(..answered)
 			.ok_or(Error::Overflow)?
@@ -332,50 +381,42 @@ impl<'a> Router<'a> {
 		Ok(())
 	}
 	fn charge_window(&mut self, offset: usize, length: usize, incoming: usize) -> Result<()> {
-		let charged = (|| {
-			let reserved = if offset == 0 {
-				0
-			} else {
-				length.checked_add(incoming).ok_or(Error::Overflow)?
-			};
-			let requested = self
-				.statistics
-				.sent_bytes
-				.checked_add(reserved)
-				.ok_or(Error::Overflow)?;
-			if requested > self.limits.max_communication_bytes {
-				return Err(Error::Value("sparse producer wire budget"));
-			}
-			self.work(self.limits.batch_entries)?;
-			self.statistics.sent_bytes = requested;
-			Ok(())
-		})();
-		self.agree(charged)
+		let reserved = if offset == 0 {
+			0
+		} else {
+			length.checked_add(incoming).ok_or(Error::Overflow)?
+		};
+		let requested = self
+			.statistics
+			.sent_bytes
+			.checked_add(reserved)
+			.ok_or(Error::Overflow)?;
+		if requested > self.limits.max_communication_bytes {
+			return Err(Error::Value("sparse producer wire budget"));
+		}
+		self.work(self.limits.batch_entries)?;
+		self.statistics.sent_bytes = requested;
+		Ok(())
 	}
-	fn incoming_length(
-		&mut self,
-		length: usize,
-		peer: i32,
-		offset: usize,
-		bound: usize,
-	) -> Result<usize> {
-		if offset == 0 {
-			return Ok(length);
-		}
-		let mut bytes = [0; 8];
-		let received = self
-			.lane
-			.send_receive_bytes(&number(length)?.to_le_bytes(), peer, 30102, &mut bytes)
-			.unwrap_or_else(|_| quest_sys::mpi::abort_job());
-		if received != bytes.len() {
-			quest_sys::mpi::abort_job();
-		}
-		let length = index(u64::from_le_bytes(bytes))?;
-		if length > bound || length.checked_rem(BYTES) != Some(0) {
-			quest_sys::mpi::abort_job();
-		}
-		Ok(length)
+}
+/// The peer's request length, inside the window's first exchange.
+fn incoming_length(
+	lane: &mut MpiCollectiveLane<'_>,
+	length: usize,
+	peer: i32,
+	bound: usize,
+) -> Result<usize> {
+	let mut bytes = [0; 8];
+	let received =
+		lane.send_receive_bytes(&number(length)?.to_le_bytes(), peer, 30102, &mut bytes)?;
+	if received != bytes.len() {
+		return Err(Error::Value("producer window length packet"));
 	}
+	let length = index(u64::from_le_bytes(bytes))?;
+	if length > bound || length.checked_rem(BYTES) != Some(0) {
+		return Err(Error::Value("producer window length bound"));
+	}
+	Ok(length)
 }
 struct Workspace {
 	batch: Vec<Packet>,

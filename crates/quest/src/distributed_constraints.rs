@@ -12,16 +12,19 @@
 	reason = "Matrix and partition extents are checked at admission; numerical binary64 arithmetic is checked for finiteness at phase boundaries"
 )]
 use crate::{
-	Error, MemoryBudget, Result,
-	collective::{CollectiveEnvironment, equal},
+	Error, Result,
+	collective::{
+		CollectiveEnvironment, ExecutionContext, MpiCollectiveLane, NodePlacement, Operation,
+		Sequence, Step,
+	},
 	environment::{Reservation, RuntimeResources},
 	values::reserve_vec,
 };
 use quest_numerics::constraint_chart::{CellInput, CellWhitening};
-use quest_sys::mpi::MpiCollectiveLane;
 use std::ops::Range;
 mod wire;
-use wire::{agree, fatal, reduce, scalar};
+use wire::{reduce, scalar};
+type ChartStep<'s, 'comm, 'runtime> = Step<'s, CollectiveEnvironment<'comm, 'runtime>>;
 /// Explicit binary64 pivot-norm decision band, in whitened absolute units.
 #[derive(Clone, Copy, Debug)]
 pub struct RankPolicy {
@@ -47,8 +50,6 @@ pub struct ConstraintLimits {
 	pub max_query_work: usize,
 	pub max_transport_bytes: usize,
 	pub max_local_bytes: usize,
-	pub ranks_per_node: usize,
-	pub node_budget: MemoryBudget,
 }
 impl Default for ConstraintLimits {
 	fn default() -> Self {
@@ -59,8 +60,6 @@ impl Default for ConstraintLimits {
 			max_query_work: 268_435_456,
 			max_transport_bytes: usize::MAX,
 			max_local_bytes: 268_435_456,
-			ranks_per_node: usize::MAX,
-			node_budget: MemoryBudget::new(usize::MAX),
 		}
 	}
 }
@@ -195,7 +194,7 @@ pub struct ConstraintLift<'env> {
 /// Immutable factors, distributed R rows and local Householder slices, tied to one environment.
 pub struct ConstraintChart<'env, 'comm, 'runtime> {
 	environment: &'env CollectiveEnvironment<'comm, 'runtime>,
-	id: u64,
+	id: Sequence,
 	rank: usize,
 	parts: usize,
 	total_cells: usize,
@@ -252,8 +251,9 @@ fn finite(v: &[f64]) -> Result<()> {
 		Err(Error::Value("nonfinite constraint arithmetic"))
 	}
 }
+/// Every rank must pass the same dimensions, limits and rank policy.
 fn metadata(
-	lane: &mut MpiCollectiveLane<'_>,
+	step: &mut ChartStep<'_, '_, '_>,
 	cells: usize,
 	d: usize,
 	m: usize,
@@ -270,22 +270,19 @@ fn metadata(
 		limits.max_query_work,
 		limits.max_transport_bytes,
 		limits.max_local_bytes,
-		limits.ranks_per_node,
-		limits.node_budget.bytes(),
 	] {
-		equal(
-			lane,
+		step.require_equal(
 			&u64::try_from(value)
 				.map_err(|_| Error::Overflow)?
 				.to_le_bytes(),
-		)?;
+		);
 	}
 	for value in [
 		policy.zero_at_most,
 		policy.nonzero_at_least,
 		policy.compatibility_tolerance,
 	] {
-		equal(lane, &value.to_bits().to_le_bytes())?;
+		step.require_equal(&value.to_bits().to_le_bytes());
 	}
 	Ok(())
 }
@@ -312,8 +309,6 @@ fn plan(
 		|| rank >= parts
 		|| n > limits.max_rows
 		|| m > limits.max_constraints
-		|| limits.ranks_per_node == 0
-		|| limits.ranks_per_node > parts
 		|| !policy.zero_at_most.is_finite()
 		|| !policy.nonzero_at_least.is_finite()
 		|| policy.zero_at_most < 0.
@@ -402,37 +397,23 @@ fn plan(
 		max_packet_bytes: 32,
 	})
 }
+/// The live peak on the most loaded rank must fit one rank's and one node's budget.
 fn capacity(
-	lane: &mut MpiCollectiveLane<'_>,
+	step: &mut ChartStep<'_, '_, '_>,
 	resources: &RuntimeResources,
 	extra: usize,
 	limits: ConstraintLimits,
-	parts: usize,
+	placement: NodePlacement,
 ) -> Result<()> {
-	let peak = agree(lane, add(resources.allocated_bytes(), extra))?;
-	let mut maximum = 0;
-	for peer in 0..parts {
-		let mut packet = u64::try_from(peak)
-			.map_err(|_| Error::Overflow)?
-			.to_le_bytes();
-		lane.broadcast_bytes(
-			i32::try_from(peer).map_err(|_| Error::Overflow)?,
-			&mut packet,
-		)
-		.map_err(|_| Error::Value("chart capacity transport"))?;
-		maximum =
-			maximum.max(usize::try_from(u64::from_le_bytes(packet)).map_err(|_| Error::Overflow)?);
+	let peak = add(resources.allocated_bytes(), extra)?;
+	let maximum = step.agree_max(peak)?;
+	if maximum > limits.max_local_bytes
+		|| mul(maximum, placement.ranks_per_node(step.ranks()))
+			.map_or(true, |v| v > placement.node_budget.bytes())
+	{
+		return Err(Error::Value("constraint live rank/node capacity"));
 	}
-	agree(
-		lane,
-		if maximum > limits.max_local_bytes
-			|| mul(maximum, limits.ranks_per_node).map_or(true, |v| v > limits.node_budget.bytes())
-		{
-			Err(Error::Value("constraint live rank/node capacity"))
-		} else {
-			Ok(())
-		},
-	)
+	Ok(())
 }
 impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 	/// Generate only this rank's complete cells, under collective admission before allocation.
@@ -450,48 +431,38 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 		total_cells: usize,
 		dimension: usize,
 		constraint_count: usize,
-		mut limits: ConstraintLimits,
+		limits: ConstraintLimits,
 		policy: RankPolicy,
 		mut mass_value: impl FnMut(usize, usize, usize) -> Result<f64>,
 		mut constraint_value: impl FnMut(usize, usize, usize) -> Result<f64>,
 	) -> Result<ChartOutcome<'_, 'comm, 'runtime>> {
-		let id = self.identifier();
-		let mut lane = self.begin(90, id, 0, 0)?;
-		let rank = usize::try_from(self.rank()?).map_err(|_| Error::Overflow)?;
-		let parts = usize::try_from(self.size()?).map_err(|_| Error::Overflow)?;
-		if limits.ranks_per_node == usize::MAX {
-			limits.ranks_per_node = parts;
-		}
-		metadata(
-			&mut lane,
-			total_cells,
-			dimension,
-			constraint_count,
-			limits,
-			policy,
-		)?;
-		let input_bytes = agree(
-			&mut lane,
-			(|| {
-				let local_cells = partition(total_cells, rank, parts).len();
-				add(
+		let placement = self.node_placement();
+		let shard = self.step(Operation::GenerateConstraintShard, &[], |step| {
+			let rank = step.rank();
+			let parts = step.ranks();
+			metadata(
+				step,
+				total_cells,
+				dimension,
+				constraint_count,
+				limits,
+				policy,
+			)?;
+			let local_cells = partition(total_cells, rank, parts).len();
+			let input_bytes = add(
+				mul(
 					mul(
-						mul(
-							local_cells,
-							add(
-								mul(dimension, dimension)?,
-								mul(dimension, constraint_count)?,
-							)?,
+						local_cells,
+						add(
+							mul(dimension, dimension)?,
+							mul(dimension, constraint_count)?,
 						)?,
-						8,
 					)?,
-					mul(local_cells, size_of::<CellInput>())?,
-				)
-			})(),
-		)?;
-		let resources = agree(
-			&mut lane,
-			plan(
+					8,
+				)?,
+				mul(local_cells, size_of::<CellInput>())?,
+			)?;
+			let resources = plan(
 				total_cells,
 				dimension,
 				constraint_count,
@@ -500,17 +471,15 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 				input_bytes,
 				limits,
 				policy,
-			),
-		)?;
-		capacity(
-			&mut lane,
-			&self.resources,
-			resources.construction_peak_bytes,
-			limits,
-			parts,
-		)?;
-		let input_reservation = agree(&mut lane, self.resources.reserve(input_bytes))?;
-		let generated = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+			)?;
+			capacity(
+				step,
+				&self.resources,
+				resources.construction_peak_bytes,
+				limits,
+				placement,
+			)?;
+			let input_reservation = self.resources.reserve(input_bytes)?;
 			let range = partition(total_cells, rank, parts);
 			let mut cells = reserve_vec(range.len())?;
 			for cell_id in range {
@@ -531,19 +500,19 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 					constraints_transpose: ct,
 				});
 			}
-			ConstraintShard::from_parts(
+			let shard = ConstraintShard::from_parts(
 				total_cells,
 				mul(total_cells, dimension)?,
 				constraint_count,
 				rank,
 				parts,
 				cells,
-			)
-		}))
-		.unwrap_or(Err(Error::Value("constraint source generator panicked")));
-		let shard = agree(&mut lane, generated)?;
-		drop(lane);
-		drop(input_reservation);
+			)?;
+			step.commit(shard, |shard, _| {
+				drop(input_reservation);
+				Ok::<_, Error>(shard)
+			})
+		})?;
 		self.prepare_constraint_chart(shard, limits, policy)
 	}
 	/// Import already-local blocks; source creation failures must be agreed by the caller.
@@ -556,51 +525,35 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 	pub fn prepare_constraint_chart(
 		&self,
 		shard: ConstraintShard,
-		mut limits: ConstraintLimits,
+		limits: ConstraintLimits,
 		policy: RankPolicy,
 	) -> Result<ChartOutcome<'_, 'comm, 'runtime>> {
-		let id = self.identifier();
-		let mut lane = self.begin(91, id, 0, 0)?;
-		let rank = usize::try_from(self.rank()?).map_err(|_| Error::Overflow)?;
-		let parts = usize::try_from(self.size()?).map_err(|_| Error::Overflow)?;
-		agree(
-			&mut lane,
-			if shard.rank == rank && shard.parts == parts {
-				Ok(())
-			} else {
-				Err(Error::Value("constraint communicator ownership"))
-			},
-		)?;
-		if limits.ranks_per_node == usize::MAX {
-			limits.ranks_per_node = parts;
-		}
-		metadata(
-			&mut lane,
-			shard.total_cells,
-			shard.dimension,
-			shard.columns,
-			limits,
-			policy,
-		)?;
-		let input_bytes = agree(
-			&mut lane,
-			(|| {
-				let mut bytes = mul(shard.cells.capacity(), size_of::<CellInput>())?;
-				for cell in &shard.cells {
-					bytes = add(
-						bytes,
-						mul(
-							add(cell.mass.capacity(), cell.constraints_transpose.capacity())?,
-							8,
-						)?,
-					)?;
-				}
-				Ok(bytes)
-			})(),
-		)?;
-		let resources = agree(
-			&mut lane,
-			plan(
+		let placement = self.node_placement();
+		self.step(Operation::PrepareConstraintChart, &[], |step| {
+			let rank = step.rank();
+			let parts = step.ranks();
+			if shard.rank != rank || shard.parts != parts {
+				return Err(Error::Value("constraint communicator ownership"));
+			}
+			metadata(
+				step,
+				shard.total_cells,
+				shard.dimension,
+				shard.columns,
+				limits,
+				policy,
+			)?;
+			let mut input_bytes = mul(shard.cells.capacity(), size_of::<CellInput>())?;
+			for cell in &shard.cells {
+				input_bytes = add(
+					input_bytes,
+					mul(
+						add(cell.mass.capacity(), cell.constraints_transpose.capacity())?,
+						8,
+					)?,
+				)?;
+			}
+			let resources = plan(
 				shard.total_cells,
 				shard.dimension,
 				shard.columns,
@@ -609,82 +562,77 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 				input_bytes,
 				limits,
 				policy,
-			),
-		)?;
-		capacity(
-			&mut lane,
-			&self.resources,
-			resources.construction_peak_bytes,
-			limits,
-			parts,
-		)?;
-		let reservation = agree(&mut lane, self.resources.reserve(resources.retained_bytes))?;
-		let temporary = agree(
-			&mut lane,
-			self.resources
-				.reserve(resources.construction_peak_bytes - resources.retained_bytes),
-		)?;
-		let rows = mul(shard.total_cells, shard.dimension)?;
-		let cell_range = partition(shard.total_cells, rank, parts);
-		let row_range =
-			mul(cell_range.start, shard.dimension)?..mul(cell_range.end, shard.dimension)?;
-		let (whitening, matrix, reflectors, pivots) = agree(
-			&mut lane,
-			(|| {
-				let mut whitening = reserve_vec(shard.cells.len())?;
-				let mut matrix = zeros(resources.local_matrix_entries)?;
-				let reflectors = zeros(resources.local_reflector_entries)?;
-				let mut pivots = reserve_vec(shard.columns)?;
-				pivots.extend(0..shard.columns);
-				let mut scratch = zeros(shard.dimension)?;
-				for (local_cell, cell) in shard.cells.into_iter().enumerate() {
-					let mut mass = reserve_vec(cell.mass.len())?;
-					mass.extend_from_slice(&cell.mass);
-					let w = numerical(CellWhitening::new(
-						cell.dimension,
-						mass,
-						limits.max_local_bytes,
-					))?;
-					for j in 0..shard.columns {
-						for i in 0..shard.dimension {
-							scratch[i] = cell.constraints_transpose[i * shard.columns + j];
-						}
-						numerical(w.force_to_coordinates(&mut scratch))?;
-						for i in 0..shard.dimension {
-							matrix[(local_cell * shard.dimension + i) * shard.columns + j] =
-								scratch[i];
-						}
+			)?;
+			capacity(
+				step,
+				&self.resources,
+				resources.construction_peak_bytes,
+				limits,
+				placement,
+			)?;
+			let reservation = self.resources.reserve(resources.retained_bytes)?;
+			let temporary = self
+				.resources
+				.reserve(resources.construction_peak_bytes - resources.retained_bytes)?;
+			let rows = mul(shard.total_cells, shard.dimension)?;
+			let cell_range = partition(shard.total_cells, rank, parts);
+			let row_range =
+				mul(cell_range.start, shard.dimension)?..mul(cell_range.end, shard.dimension)?;
+			let mut whitening = reserve_vec(shard.cells.len())?;
+			let mut matrix = zeros(resources.local_matrix_entries)?;
+			let reflectors = zeros(resources.local_reflector_entries)?;
+			let mut pivots = reserve_vec(shard.columns)?;
+			pivots.extend(0..shard.columns);
+			let mut scratch = zeros(shard.dimension)?;
+			let (total_cells, dimension, columns) =
+				(shard.total_cells, shard.dimension, shard.columns);
+			for (local_cell, cell) in shard.cells.into_iter().enumerate() {
+				let mut mass = reserve_vec(cell.mass.len())?;
+				mass.extend_from_slice(&cell.mass);
+				let w = numerical(CellWhitening::new(
+					cell.dimension,
+					mass,
+					limits.max_local_bytes,
+				))?;
+				for j in 0..columns {
+					for i in 0..dimension {
+						scratch[i] = cell.constraints_transpose[i * columns + j];
 					}
-					whitening.push(w);
+					numerical(w.force_to_coordinates(&mut scratch))?;
+					for i in 0..dimension {
+						matrix[(local_cell * dimension + i) * columns + j] = scratch[i];
+					}
 				}
-				Ok((whitening, matrix, reflectors, pivots))
-			})(),
-		)?;
-		let mut chart = ConstraintChart {
-			environment: self,
-			id,
-			rank,
-			parts,
-			total_cells: shard.total_cells,
-			dimension: shard.dimension,
-			rows,
-			columns: shard.columns,
-			row_range,
-			numerical_rank: 0,
-			minimum_accepted_norm: None,
-			maximum_discarded_norm: 0.,
-			pivots,
-			whitening,
-			matrix,
-			reflectors,
-			resources,
-			limits,
-			policy,
-			_reservation: reservation,
-		};
-		let outcome = chart.factor(&mut lane)?;
-		drop(temporary);
-		Ok(outcome.map_or_else(|| ChartOutcome::Prepared(chart), ChartOutcome::Ambiguous))
+				whitening.push(w);
+			}
+			let mut chart = ConstraintChart {
+				environment: self,
+				id: step.sequence(),
+				rank,
+				parts,
+				total_cells,
+				dimension,
+				rows,
+				columns,
+				row_range,
+				numerical_rank: 0,
+				minimum_accepted_norm: None,
+				maximum_discarded_norm: 0.,
+				pivots,
+				whitening,
+				matrix,
+				reflectors,
+				resources,
+				limits,
+				policy,
+				_reservation: reservation,
+			};
+			let outcome = chart.factor(step)?;
+			step.commit((chart, outcome), |(chart, outcome), _| {
+				drop(temporary);
+				Ok(outcome.map_or_else(|| ChartOutcome::Prepared(chart), ChartOutcome::Ambiguous))
+			})
+		})
 	}
 }
 impl<'env> ConstraintChart<'env, '_, '_> {
@@ -729,56 +677,62 @@ impl<'env> ConstraintChart<'env, '_, '_> {
 	const fn row_owner(&self, index: usize) -> usize {
 		owner(self.total_cells, index / self.dimension, self.parts)
 	}
-	fn get_row(&self, lane: &mut MpiCollectiveLane<'_>, values: &[f64], global: usize) -> f64 {
+	fn get_row(
+		&self,
+		lane: &mut MpiCollectiveLane<'_>,
+		values: &[f64],
+		global: usize,
+	) -> Result<f64> {
 		let value = if self.row_range.contains(&global) {
 			values[global - self.row_range.start]
 		} else {
 			0.
 		};
-		fatal(|| scalar(lane, self.rank, self.parts, self.row_owner(global), value))
+		scalar(lane, self.rank, self.parts, self.row_owner(global), value)
 	}
-	fn get_r(&self, lane: &mut MpiCollectiveLane<'_>, row: usize, col: usize) -> f64 {
+	fn get_r(&self, lane: &mut MpiCollectiveLane<'_>, row: usize, col: usize) -> Result<f64> {
 		let value = if self.row_range.contains(&row) {
 			self.matrix[(row - self.row_range.start) * self.columns + col]
 		} else {
 			0.
 		};
-		fatal(|| scalar(lane, self.rank, self.parts, self.row_owner(row), value))
+		scalar(lane, self.rank, self.parts, self.row_owner(row), value)
 	}
-	fn get_column(&self, lane: &mut MpiCollectiveLane<'_>, values: &[f64], col: usize) -> f64 {
+	fn get_column(
+		&self,
+		lane: &mut MpiCollectiveLane<'_>,
+		values: &[f64],
+		col: usize,
+	) -> Result<f64> {
 		let range = self.local_constraint_range();
 		let value = if range.contains(&col) {
 			values[col - range.start]
 		} else {
 			0.
 		};
-		fatal(|| {
-			scalar(
-				lane,
-				self.rank,
-				self.parts,
-				owner(self.columns, col, self.parts),
-				value,
-			)
-		})
-	}
-	fn sum(&self, lane: &mut MpiCollectiveLane<'_>, value: f64, norm: bool) -> Result<f64> {
-		let value = fatal(|| reduce(lane, self.rank, self.parts, value, norm));
-		agree(
+		scalar(
 			lane,
-			if value.is_finite() {
-				Ok(value)
-			} else {
-				Err(Error::Value("nonfinite distributed chart reduction"))
-			},
+			self.rank,
+			self.parts,
+			owner(self.columns, col, self.parts),
+			value,
 		)
+	}
+	/// A distributed sum or norm: an exchange, then an agreement on its finiteness.
+	fn sum(&self, step: &mut ChartStep<'_, '_, '_>, value: f64, norm: bool) -> Result<f64> {
+		let value = step.exchange(|lane| reduce(lane, self.rank, self.parts, value, norm))?;
+		step.agree(if value.is_finite() {
+			Ok(value)
+		} else {
+			Err(Error::Value("nonfinite distributed chart reduction"))
+		})
 	}
 	#[allow(
 		clippy::too_many_lines,
 		clippy::float_cmp,
 		reason = "Explicit distributed phases and exact residual-norm ties use original column IDs"
 	)]
-	fn factor(&mut self, lane: &mut MpiCollectiveLane<'_>) -> Result<Option<RankAmbiguity>> {
+	fn factor(&mut self, step: &mut ChartStep<'_, '_, '_>) -> Result<Option<RankAmbiguity>> {
 		let local = self.row_range.len();
 		let t = self.rows.min(self.columns);
 		for k in 0..t {
@@ -791,7 +745,7 @@ impl<'env> ConstraintChart<'env, '_, '_> {
 						norm = norm.hypot(self.matrix[i * self.columns + j]);
 					}
 				}
-				let norm = self.sum(lane, norm, true)?;
+				let norm = self.sum(step, norm, true)?;
 				if norm > best_norm || (norm == best_norm && self.pivots[j] < self.pivots[best]) {
 					best = j;
 					best_norm = norm;
@@ -820,7 +774,8 @@ impl<'env> ConstraintChart<'env, '_, '_> {
 			} else {
 				0.
 			};
-			let head = fatal(|| scalar(lane, self.rank, self.parts, self.row_owner(k), head));
+			let head =
+				step.exchange(|lane| scalar(lane, self.rank, self.parts, self.row_owner(k), head))?;
 			let sign = if head >= 0. { 1. } else { -1. };
 			let denom = (2. * (1. + (head / best_norm).abs())).sqrt();
 			for i in 0..local {
@@ -839,7 +794,7 @@ impl<'env> ConstraintChart<'env, '_, '_> {
 					dot = self.reflectors[k * local + i]
 						.mul_add(self.matrix[i * self.columns + j], dot);
 				}
-				let dot = self.sum(lane, dot, false)?;
+				let dot = self.sum(step, dot, false)?;
 				let mut column_finite = true;
 				for i in 0..local {
 					let value = (-2. * self.reflectors[k * local + i])
@@ -847,14 +802,9 @@ impl<'env> ConstraintChart<'env, '_, '_> {
 					self.matrix[i * self.columns + j] = value;
 					column_finite &= value.is_finite();
 				}
-				agree(
-					lane,
-					if column_finite {
-						Ok(())
-					} else {
-						Err(Error::Value("nonfinite QR column update"))
-					},
-				)?;
+				if !column_finite {
+					return Err(Error::Value("nonfinite QR column update"));
+				}
 			}
 			for i in 0..local {
 				let global = self.row_range.start + i;
@@ -874,145 +824,135 @@ impl<'env> ConstraintChart<'env, '_, '_> {
 	}
 	fn admit_query(
 		&self,
-		lane: &mut MpiCollectiveLane<'_>,
+		step: &mut ChartStep<'_, '_, '_>,
 		input: &[f64],
 		expected: usize,
 	) -> Result<Reservation<'env>> {
-		agree(
-			lane,
-			if input.len() == expected {
-				finite(input)
-			} else {
-				Err(Error::Value("constraint query local shape"))
-			},
-		)?;
+		if input.len() != expected {
+			return Err(Error::Value("constraint query local shape"));
+		}
+		finite(input)?;
 		capacity(
-			lane,
+			step,
 			&self.environment.resources,
 			self.resources.query_peak_bytes,
 			self.limits,
-			self.parts,
+			self.environment.node_placement(),
 		)?;
-		agree(
-			lane,
-			self.environment
-				.resources
-				.reserve(self.resources.query_peak_bytes),
-		)
+		self.environment
+			.resources
+			.reserve(self.resources.query_peak_bytes)
 	}
 	fn apply_q(
 		&self,
-		lane: &mut MpiCollectiveLane<'_>,
+		step: &mut ChartStep<'_, '_, '_>,
 		v: &mut [f64],
 		transpose: bool,
 	) -> Result<()> {
 		let local = self.row_range.len();
-		for step in 0..self.numerical_rank {
+		for index in 0..self.numerical_rank {
 			let k = if transpose {
-				step
+				index
 			} else {
-				self.numerical_rank - 1 - step
+				self.numerical_rank - 1 - index
 			};
 			let mut dot = 0.;
 			for (i, &x) in v.iter().enumerate() {
 				dot = self.reflectors[k * local + i].mul_add(x, dot);
 			}
-			let dot = self.sum(lane, dot, false)?;
+			let dot = self.sum(step, dot, false)?;
 			for (i, x) in v.iter_mut().enumerate() {
 				*x = (-2. * self.reflectors[k * local + i]).mul_add(dot, *x);
 			}
-			agree(lane, finite(v))?;
+			finite(v)?;
 		}
 		Ok(())
 	}
-	fn whiten(&self, lane: &mut MpiCollectiveLane<'_>, v: &mut [f64], operation: u8) -> Result<()> {
-		agree(
-			lane,
-			(|| {
-				for (cell, w) in v.chunks_exact_mut(self.dimension).zip(&self.whitening) {
-					numerical(match operation {
-						0 => w.velocity_to_coordinates(cell),
-						1 => w.coordinates_to_velocity(cell),
-						2 => w.force_to_coordinates(cell),
-						_ => w.coordinates_to_force(cell),
-					})?;
-				}
-				Ok(())
-			})(),
-		)
+	fn whiten(&self, v: &mut [f64], operation: u8) -> Result<()> {
+		for (cell, w) in v.chunks_exact_mut(self.dimension).zip(&self.whitening) {
+			numerical(match operation {
+				0 => w.velocity_to_coordinates(cell),
+				1 => w.coordinates_to_velocity(cell),
+				2 => w.force_to_coordinates(cell),
+				_ => w.coordinates_to_force(cell),
+			})?;
+		}
+		Ok(())
+	}
+	/// One chart query: a collective step that touches this chart.
+	fn query<U>(
+		&self,
+		operation: Operation,
+		body: impl FnOnce(&mut ChartStep<'_, '_, '_>) -> Result<U>,
+	) -> Result<U> {
+		self.environment.step(operation, &[self.id], |step| {
+			let value = body(step)?;
+			step.commit(value, |value, _| Ok(value))
+		})
 	}
 	/// u=L^-T Q [0; a], retaining every null coordinate.
 	/// # Errors
 	/// Rejects local input shape/nonfinite values or live storage admission before publishing output.
 	pub fn lift_null(&self, local_null: &[f64]) -> Result<ChartVector<'env>> {
-		let mut lane = self.environment.begin(92, self.id, 0, 0)?;
-		let reservation = self.admit_query(&mut lane, local_null, self.local_null_range().len())?;
-		let mut v = agree(&mut lane, zeros(self.row_range.len()))?;
-		for (global, x) in self.row_range.clone().zip(&mut v) {
-			if global >= self.numerical_rank {
-				*x = local_null[global - self.row_range.start.max(self.numerical_rank)];
+		self.query(Operation::ChartLiftNull, |step| {
+			let reservation = self.admit_query(step, local_null, self.local_null_range().len())?;
+			let mut v = zeros(self.row_range.len())?;
+			for (global, x) in self.row_range.clone().zip(&mut v) {
+				if global >= self.numerical_rank {
+					*x = local_null[global - self.row_range.start.max(self.numerical_rank)];
+				}
 			}
-		}
-		self.apply_q(&mut lane, &mut v, false)?;
-		self.whiten(&mut lane, &mut v, 1)?;
-		Ok(ChartVector {
-			values: v,
-			range: self.local_row_range(),
-			_reservation: reservation,
+			self.apply_q(step, &mut v, false)?;
+			self.whiten(&mut v, 1)?;
+			Ok(ChartVector {
+				values: v,
+				range: self.local_row_range(),
+				_reservation: reservation,
+			})
 		})
 	}
 	/// a=(Q^T L^T u)_tail.
 	/// # Errors
 	/// Rejects shape, arithmetic or live storage admission.
 	pub fn lower_velocity(&self, local_velocity: &[f64]) -> Result<ChartVector<'env>> {
-		let mut lane = self.environment.begin(92, self.id, 1, 0)?;
-		let reservation = self.admit_query(&mut lane, local_velocity, self.row_range.len())?;
-		let mut v = agree(
-			&mut lane,
-			(|| {
-				let mut v = reserve_vec(local_velocity.len())?;
-				v.extend_from_slice(local_velocity);
-				Ok(v)
-			})(),
-		)?;
-		self.whiten(&mut lane, &mut v, 0)?;
-		self.apply_q(&mut lane, &mut v, true)?;
-		let offset = self
-			.numerical_rank
-			.saturating_sub(self.row_range.start)
-			.min(v.len());
-		v.drain(..offset);
-		Ok(ChartVector {
-			values: v,
-			range: self.local_null_range(),
-			_reservation: reservation,
+		self.query(Operation::ChartLowerVelocity, |step| {
+			let reservation = self.admit_query(step, local_velocity, self.row_range.len())?;
+			let mut v = reserve_vec(local_velocity.len())?;
+			v.extend_from_slice(local_velocity);
+			self.whiten(&mut v, 0)?;
+			self.apply_q(step, &mut v, true)?;
+			let offset = self
+				.numerical_rank
+				.saturating_sub(self.row_range.start)
+				.min(v.len());
+			v.drain(..offset);
+			Ok(ChartVector {
+				values: v,
+				range: self.local_null_range(),
+				_reservation: reservation,
+			})
 		})
 	}
 	/// Reduced dual force (Q^T L^-1 f)_tail.
 	/// # Errors
 	/// Rejects input, arithmetic or resource admission.
 	pub fn project_force_to_null(&self, local_force: &[f64]) -> Result<ChartVector<'env>> {
-		let mut lane = self.environment.begin(92, self.id, 2, 0)?;
-		let reservation = self.admit_query(&mut lane, local_force, self.row_range.len())?;
-		let mut v = agree(
-			&mut lane,
-			(|| {
-				let mut v = reserve_vec(local_force.len())?;
-				v.extend_from_slice(local_force);
-				Ok(v)
-			})(),
-		)?;
-		self.whiten(&mut lane, &mut v, 2)?;
-		self.apply_q(&mut lane, &mut v, true)?;
-		let offset = self
-			.numerical_rank
-			.saturating_sub(self.row_range.start)
-			.min(v.len());
-		v.drain(..offset);
-		Ok(ChartVector {
-			values: v,
-			range: self.local_null_range(),
-			_reservation: reservation,
+		self.query(Operation::ChartProjectForceToNull, |step| {
+			let reservation = self.admit_query(step, local_force, self.row_range.len())?;
+			let mut v = reserve_vec(local_force.len())?;
+			v.extend_from_slice(local_force);
+			self.whiten(&mut v, 2)?;
+			self.apply_q(step, &mut v, true)?;
+			let offset = self
+				.numerical_rank
+				.saturating_sub(self.row_range.start)
+				.min(v.len());
+			v.drain(..offset);
+			Ok(ChartVector {
+				values: v,
+				range: self.local_null_range(),
+				_reservation: reservation,
+			})
 		})
 	}
 	/// Values for all original constraint IDs from the numerical factorization,
@@ -1020,90 +960,90 @@ impl<'env> ConstraintChart<'env, '_, '_> {
 	/// # Errors
 	/// Rejects shape, arithmetic and capacity before publishing local output.
 	pub fn constraint_values(&self, local_velocity: &[f64]) -> Result<ChartVector<'env>> {
-		let mut lane = self.environment.begin(92, self.id, 3, 0)?;
-		let reservation = self.admit_query(&mut lane, local_velocity, self.row_range.len())?;
-		let (mut v, mut g) = agree(
-			&mut lane,
-			(|| {
-				let mut v = reserve_vec(local_velocity.len())?;
-				v.extend_from_slice(local_velocity);
-				Ok((v, zeros(self.local_constraint_range().len())?))
-			})(),
-		)?;
-		self.whiten(&mut lane, &mut v, 0)?;
-		self.apply_q(&mut lane, &mut v, true)?;
-		let range = self.local_constraint_range();
-		for (j, &original) in self.pivots.iter().enumerate() {
-			let mut value = 0.;
-			for k in 0..self.numerical_rank {
-				let r = self.get_r(&mut lane, k, j);
-				let b = self.get_row(&mut lane, &v, k);
-				value = r.mul_add(b, value);
+		self.query(Operation::ChartConstraintValues, |step| {
+			let reservation = self.admit_query(step, local_velocity, self.row_range.len())?;
+			let mut v = reserve_vec(local_velocity.len())?;
+			v.extend_from_slice(local_velocity);
+			let mut g = zeros(self.local_constraint_range().len())?;
+			self.whiten(&mut v, 0)?;
+			self.apply_q(step, &mut v, true)?;
+			let range = self.local_constraint_range();
+			for (j, &original) in self.pivots.iter().enumerate() {
+				let value = step.exchange(|lane| {
+					let mut value = 0.;
+					for k in 0..self.numerical_rank {
+						let r = self.get_r(lane, k, j)?;
+						let b = self.get_row(lane, &v, k)?;
+						value = r.mul_add(b, value);
+					}
+					Ok::<_, Error>(value)
+				})?;
+				finite(&[value])?;
+				if range.contains(&original) {
+					g[original - range.start] = value;
+				}
 			}
-			agree(&mut lane, finite(&[value]))?;
-			if range.contains(&original) {
-				g[original - range.start] = value;
-			}
-		}
-		Ok(ChartVector {
-			values: g,
-			range,
-			_reservation: reservation,
+			Ok(ChartVector {
+				values: g,
+				range,
+				_reservation: reservation,
+			})
 		})
 	}
 	/// Solve all constraints, verifying dependent rows before returning a minimum mass norm lift.
 	/// # Errors
 	/// Rejects incompatible RHS, nonfinite arithmetic, input shape or capacity.
 	pub fn lift_constraints(&self, local_rhs: &[f64]) -> Result<ConstraintLift<'env>> {
-		let mut lane = self.environment.begin(92, self.id, 4, 0)?;
-		let reservation =
-			self.admit_query(&mut lane, local_rhs, self.local_constraint_range().len())?;
-		let mut b = agree(&mut lane, zeros(self.row_range.len()))?;
-		for k in 0..self.numerical_rank {
-			let mut value = self.get_column(&mut lane, local_rhs, self.pivots[k]);
-			for j in 0..k {
-				let r = self.get_r(&mut lane, j, k);
-				value = (-r).mul_add(self.get_row(&mut lane, &b, j), value);
-			}
-			value /= self.get_r(&mut lane, k, k);
-			agree(&mut lane, finite(&[value]))?;
-			if self.row_range.contains(&k) {
-				b[k - self.row_range.start] = value;
-			}
-		}
-		let mut residual = 0_f64;
-		let mut rhs_norm = 0_f64;
-		for (j, &original) in self.pivots.iter().enumerate() {
-			let mut predicted = 0.;
+		self.query(Operation::ChartLiftConstraints, |step| {
+			let reservation =
+				self.admit_query(step, local_rhs, self.local_constraint_range().len())?;
+			let mut b = zeros(self.row_range.len())?;
 			for k in 0..self.numerical_rank {
-				predicted = self
-					.get_r(&mut lane, k, j)
-					.mul_add(self.get_row(&mut lane, &b, k), predicted);
+				let value = step.exchange(|lane| {
+					let mut value = self.get_column(lane, local_rhs, self.pivots[k])?;
+					for j in 0..k {
+						let r = self.get_r(lane, j, k)?;
+						value = (-r).mul_add(self.get_row(lane, &b, j)?, value);
+					}
+					Ok::<_, Error>(value / self.get_r(lane, k, k)?)
+				})?;
+				finite(&[value])?;
+				if self.row_range.contains(&k) {
+					b[k - self.row_range.start] = value;
+				}
 			}
-			let rhs = self.get_column(&mut lane, local_rhs, original);
-			residual = residual.hypot(predicted - rhs);
-			rhs_norm = rhs_norm.hypot(rhs);
-		}
-		agree(
-			&mut lane,
-			if residual.is_finite()
+			let (residual, rhs_norm) = step.exchange(|lane| {
+				let mut residual = 0_f64;
+				let mut rhs_norm = 0_f64;
+				for (j, &original) in self.pivots.iter().enumerate() {
+					let mut predicted = 0.;
+					for k in 0..self.numerical_rank {
+						predicted = self
+							.get_r(lane, k, j)?
+							.mul_add(self.get_row(lane, &b, k)?, predicted);
+					}
+					let rhs = self.get_column(lane, local_rhs, original)?;
+					residual = residual.hypot(predicted - rhs);
+					rhs_norm = rhs_norm.hypot(rhs);
+				}
+				Ok::<_, Error>((residual, rhs_norm))
+			})?;
+			if !(residual.is_finite()
 				&& rhs_norm.is_finite()
-				&& residual / rhs_norm.max(1.) <= self.policy.compatibility_tolerance
+				&& residual / rhs_norm.max(1.) <= self.policy.compatibility_tolerance)
 			{
-				Ok(())
-			} else {
-				Err(Error::Value("incompatible constraint RHS"))
-			},
-		)?;
-		self.apply_q(&mut lane, &mut b, false)?;
-		self.whiten(&mut lane, &mut b, 1)?;
-		Ok(ConstraintLift {
-			velocity: ChartVector {
-				values: b,
-				range: self.local_row_range(),
-				_reservation: reservation,
-			},
-			compatibility_residual: residual,
+				return Err(Error::Value("incompatible constraint RHS"));
+			}
+			self.apply_q(step, &mut b, false)?;
+			self.whiten(&mut b, 1)?;
+			Ok(ConstraintLift {
+				velocity: ChartVector {
+					values: b,
+					range: self.local_row_range(),
+					_reservation: reservation,
+				},
+				compatibility_residual: residual,
+			})
 		})
 	}
 	/// Generic multiplier solve with dependent pivot multipliers fixed to zero.
@@ -1111,67 +1051,69 @@ impl<'env> ConstraintChart<'env, '_, '_> {
 	/// # Errors
 	/// Rejects shape/nonfinite arithmetic or live resource admission.
 	pub fn multipliers_from_force(&self, local_force: &[f64]) -> Result<MultiplierSolution<'env>> {
-		let mut lane = self.environment.begin(92, self.id, 5, 0)?;
-		let reservation = self.admit_query(&mut lane, local_force, self.row_range.len())?;
-		let (mut h, mut lambda) = agree(
-			&mut lane,
-			(|| {
-				let mut h = reserve_vec(local_force.len())?;
-				h.extend_from_slice(local_force);
-				Ok((h, zeros(self.local_constraint_range().len())?))
-			})(),
-		)?;
-		self.whiten(&mut lane, &mut h, 2)?;
-		self.apply_q(&mut lane, &mut h, true)?;
-		let range = self.local_constraint_range();
-		for k in (0..self.numerical_rank).rev() {
-			let mut value = self.get_row(&mut lane, &h, k);
-			for j in k + 1..self.numerical_rank {
-				value = (-self.get_r(&mut lane, k, j))
-					.mul_add(self.get_column(&mut lane, &lambda, self.pivots[j]), value);
+		self.query(Operation::ChartMultipliersFromForce, |step| {
+			let reservation = self.admit_query(step, local_force, self.row_range.len())?;
+			let mut h = reserve_vec(local_force.len())?;
+			h.extend_from_slice(local_force);
+			let mut lambda = zeros(self.local_constraint_range().len())?;
+			self.whiten(&mut h, 2)?;
+			self.apply_q(step, &mut h, true)?;
+			let range = self.local_constraint_range();
+			for k in (0..self.numerical_rank).rev() {
+				let value = step.exchange(|lane| {
+					let mut value = self.get_row(lane, &h, k)?;
+					for j in k + 1..self.numerical_rank {
+						value = (-self.get_r(lane, k, j)?)
+							.mul_add(self.get_column(lane, &lambda, self.pivots[j])?, value);
+					}
+					Ok::<_, Error>(value / self.get_r(lane, k, k)?)
+				})?;
+				finite(&[value])?;
+				let original = self.pivots[k];
+				if range.contains(&original) {
+					lambda[original - range.start] = value;
+				}
 			}
-			value /= self.get_r(&mut lane, k, k);
-			agree(&mut lane, finite(&[value]))?;
-			let original = self.pivots[k];
-			if range.contains(&original) {
-				lambda[original - range.start] = value;
-			}
-		}
-		Ok(MultiplierSolution {
-			values: ChartVector {
-				values: lambda,
-				range,
-				_reservation: reservation,
-			},
-			gauge: MultiplierGauge::PivotedDependentZero,
+			Ok(MultiplierSolution {
+				values: ChartVector {
+					values: lambda,
+					range,
+					_reservation: reservation,
+				},
+				gauge: MultiplierGauge::PivotedDependentZero,
+			})
 		})
 	}
 	/// C^T lambda using retained R and all original multiplier rows.
 	/// # Errors
 	/// Rejects local shape, arithmetic or capacity.
 	pub fn multiplier_force(&self, local_lambda: &[f64]) -> Result<ChartVector<'env>> {
-		let mut lane = self.environment.begin(92, self.id, 6, 0)?;
-		let reservation =
-			self.admit_query(&mut lane, local_lambda, self.local_constraint_range().len())?;
-		let mut v = agree(&mut lane, zeros(self.row_range.len()))?;
-		for k in 0..self.numerical_rank {
-			let mut value = 0.;
-			for (j, &original) in self.pivots.iter().enumerate() {
-				value = self
-					.get_r(&mut lane, k, j)
-					.mul_add(self.get_column(&mut lane, local_lambda, original), value);
+		self.query(Operation::ChartMultiplierForce, |step| {
+			let reservation =
+				self.admit_query(step, local_lambda, self.local_constraint_range().len())?;
+			let mut v = zeros(self.row_range.len())?;
+			for k in 0..self.numerical_rank {
+				let value = step.exchange(|lane| {
+					let mut value = 0.;
+					for (j, &original) in self.pivots.iter().enumerate() {
+						value = self
+							.get_r(lane, k, j)?
+							.mul_add(self.get_column(lane, local_lambda, original)?, value);
+					}
+					Ok::<_, Error>(value)
+				})?;
+				finite(&[value])?;
+				if self.row_range.contains(&k) {
+					v[k - self.row_range.start] = value;
+				}
 			}
-			agree(&mut lane, finite(&[value]))?;
-			if self.row_range.contains(&k) {
-				v[k - self.row_range.start] = value;
-			}
-		}
-		self.apply_q(&mut lane, &mut v, false)?;
-		self.whiten(&mut lane, &mut v, 3)?;
-		Ok(ChartVector {
-			values: v,
-			range: self.local_row_range(),
-			_reservation: reservation,
+			self.apply_q(step, &mut v, false)?;
+			self.whiten(&mut v, 3)?;
+			Ok(ChartVector {
+				values: v,
+				range: self.local_row_range(),
+				_reservation: reservation,
+			})
 		})
 	}
 }

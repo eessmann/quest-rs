@@ -167,7 +167,7 @@ void reset_owned(Native& value,
     unregister_resource(kind);
   } catch (...) {
     if (distributed_cleanup.load(std::memory_order_acquire)) {
-      mpi_abort_job();
+      mpi_abort_native_failure();
     }
     // Fail closed: preserve the native allocation and live count. No exception
     // may cross FFI or a noexcept owner destructor.
@@ -597,7 +597,7 @@ bool mpi_quest_can_initialize() noexcept {
     return !retired.load(std::memory_order_acquire) &&
            lifecycle == Lifecycle::Unattempted;
   } catch (...) {
-    mpi_abort_job();
+    mpi_abort_native_failure();
   }
 }
 
@@ -624,13 +624,13 @@ void mpi_init_quest(std::int64_t communicator,
         MPI_Comm_rank(comm, &native_rank) != MPI_SUCCESS ||
         MPI_Comm_size(comm, &native_size) != MPI_SUCCESS ||
         native_rank != rank || native_size != size)
-      mpi_abort_job();
+      mpi_abort_native_failure();
     distributed_cleanup.store(true, std::memory_order_release);
     try {
       ::initCustomMpiCommQuESTEnv(comm, gpu ? 1 : 0, threads ? 1 : 0);
       install_quest_input_error_handler();
     } catch (...) {
-      mpi_abort_job();
+      mpi_abort_native_failure();
     }
   });
 #else
@@ -666,7 +666,7 @@ void finalize_quest_env() {
   } catch (...) {
     lifecycle = Lifecycle::Failed;
     if (distributed_cleanup.load(std::memory_order_acquire)) {
-      mpi_abort_job();
+      mpi_abort_native_failure();
     }
     throw;
   }
@@ -680,7 +680,7 @@ void finalize_quest_env_on_drop() noexcept {
       finalize_quest_env();
     } catch (...) {
       if (distributed_cleanup.load(std::memory_order_acquire)) {
-        mpi_abort_job();
+        mpi_abort_native_failure();
       }
       // The owner is disappearing: unlike an explicit low-level finalization
       // rejection, this failure can never leave the runtime available for use.
@@ -690,7 +690,7 @@ void finalize_quest_env_on_drop() noexcept {
     }
   } catch (...) {
     if (distributed_cleanup.load(std::memory_order_acquire)) {
-      mpi_abort_job();
+      mpi_abort_native_failure();
     }
     // Do not touch mutex-protected state without its lock. The independent
     // latch still prevents initialization and subsequent native admission.

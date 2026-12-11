@@ -13,6 +13,8 @@ use quest_numerics::{
 mod memory;
 #[path = "matching_preprocess/portable.rs"]
 mod portable;
+#[path = "../examples/support/mpi.rs"]
+mod support;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 #[test]
 #[allow(
@@ -65,15 +67,15 @@ fn producer_starts_with_sharded_entries_and_closes_paths() -> TestResult {
 		return Ok(());
 	}
 	let runtime = MpiRuntime::initialize()?;
-	let mut world = runtime.world()?;
-	quest_test_support::mpi::assert_rank_count(world.size()?)?;
+	let world = runtime.world()?;
+	quest_test_support::mpi::assert_rank_count(world.size())?;
 	let comm = if std::env::var("QUEST_PREPROCESS_SPLIT").as_deref() == Ok("1") {
 		world.split_power_of_two(2)?
 	} else {
 		world.duplicate()?
 	};
-	let rank = usize::try_from(comm.rank()?)?;
-	let parts = usize::try_from(comm.size()?)?;
+	let rank = usize::try_from(comm.rank())?;
+	let parts = usize::try_from(comm.size())?;
 	let batch = std::env::var("QUEST_PREPROCESS_BATCH")?.parse::<usize>()?;
 	let limits = ProducerLimits {
 		batch_entries: batch,
@@ -235,7 +237,7 @@ fn producer_starts_with_sharded_entries_and_closes_paths() -> TestResult {
 	Ok(())
 }
 fn failures(
-	comm: &quest_sys::mpi::MpiCommunicator<'_>,
+	comm: &quest::collective::MpiCommunicator<'_>,
 	rank: usize,
 	limits: &ProducerLimits,
 ) -> TestResult {
@@ -307,7 +309,7 @@ fn failures(
 		};
 		assert!(produce_matching(comm, 2, 2, input, rejected).is_err());
 	}
-	if comm.size()? > 1 {
+	if comm.size() > 1 {
 		let input = if rank == 0 {
 			vec![Ok(SparseEntry { row: 1, ..entry })]
 		} else {
@@ -327,7 +329,7 @@ fn failures(
 			.is_err()
 		);
 	}
-	if comm.size()? > 1 {
+	if comm.size() > 1 {
 		let divergent = if rank == 0 {
 			ProducerLimits {
 				max_work: 1,
@@ -340,7 +342,10 @@ fn failures(
 	}
 	check_zero(comm, limits)
 }
-fn check_zero(comm: &quest_sys::mpi::MpiCommunicator<'_>, limits: &ProducerLimits) -> TestResult {
+fn check_zero(
+	comm: &quest::collective::MpiCommunicator<'_>,
+	limits: &ProducerLimits,
+) -> TestResult {
 	let zero = produce_matching(comm, 3, 7, std::iter::empty(), limits.clone())?;
 	assert_eq!(zero.shard().header().num_colors, 1);
 	assert_eq!(zero.shard().header().beta, 1.0);

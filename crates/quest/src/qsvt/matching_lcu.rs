@@ -5,7 +5,7 @@ use super::{
 	replay_native::ReplayGateExecutor,
 };
 use crate::{
-	Complex64, Environment, Error, MemoryBudget, QubitCount, Register, StateVector,
+	Complex64, Environment, Error, QubitCount, Register, StateVector,
 	environment::{Reservation, RuntimeResources},
 	values::reserve_vec,
 };
@@ -18,9 +18,9 @@ use quest_qsvt::{
 #[derive(Debug, Clone, Copy)]
 pub struct MatchingLcuLimits {
 	pub plan: LcuPlanLimits,
+	/// Each rank's live managed bytes. Under MPI the node budget comes from the
+	/// environment's node placement.
 	pub max_local_bytes: usize,
-	pub node_budget: MemoryBudget,
-	pub ranks_per_node: usize,
 	/// Maximum-rank metadata/map/compiled-comparison plus selector compile work; prior source/child phases are separate.
 	pub max_constructor_work: usize,
 	pub max_rank_work: usize,
@@ -36,8 +36,6 @@ impl Default for MatchingLcuLimits {
 		Self {
 			plan: LcuPlanLimits::default(),
 			max_local_bytes: 256 * 1024 * 1024,
-			node_budget: MemoryBudget::new(256 * 1024 * 1024),
-			ranks_per_node: 1,
 			max_constructor_work: 1_000_000_000,
 			max_rank_work: 1_000_000_000,
 			max_aggregate_work: 8_000_000_000,
@@ -65,19 +63,6 @@ pub struct MatchingLcuResources {
 	/// Not established by the indexed router/application payload model.
 	pub native_internal_wire_bytes: Option<usize>,
 }
-/// Composition-only comparison traffic, separate from child preparation and repeated execution.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct MatchingLcuPreparationCommunication {
-	/// Both immutable forward and adjoint streams, including Child events.
-	pub compiled_events: usize,
-	/// Raw input and compiled-stream equality calls (broadcast/all-agree), including validation agreement.
-	pub comparison_collective_calls: usize,
-	/// Raw input and compiled equality broadcasts, counting each nonroot recipient and length words.
-	/// Excludes all-agree, coordinator, MPI protocol and native-internal bytes.
-	pub aggregate_comparison_broadcast_payload_bytes: usize,
-	/// Conservative additional constructor scalar collective-call ceiling.
-	pub other_constructor_collective_calls_upper_bound: usize,
-}
 const STACK_ALLOWANCE: usize = 16 * 1024;
 fn add(a: usize, b: usize) -> crate::Result<usize> {
 	a.checked_add(b).ok_or(Error::Overflow)
@@ -85,26 +70,13 @@ fn add(a: usize, b: usize) -> crate::Result<usize> {
 fn mul(a: usize, b: usize) -> crate::Result<usize> {
 	a.checked_mul(b).ok_or(Error::Overflow)
 }
-fn checked_peak(
-	resources: &RuntimeResources,
-	limits: MatchingLcuLimits,
-	parts: usize,
-) -> crate::Result<usize> {
-	if limits.ranks_per_node == 0 || limits.ranks_per_node > parts {
-		return Err(Error::Value("LCU physical node placement"));
-	}
+/// This rank's live managed bytes, bounded by its own budget.
+fn checked_peak(resources: &RuntimeResources, limits: MatchingLcuLimits) -> crate::Result<usize> {
 	let peak = resources.allocated_bytes();
 	if peak > limits.max_local_bytes {
 		return Err(Error::Budget {
 			requested: peak,
 			available: limits.max_local_bytes,
-		});
-	}
-	let node = mul(peak, limits.ranks_per_node)?;
-	if node > limits.node_budget.bytes() {
-		return Err(Error::Budget {
-			requested: node,
-			available: limits.node_budget.bytes(),
 		});
 	}
 	Ok(peak)
@@ -263,13 +235,13 @@ impl Environment {
 			size_of::<PreparedMatchingLcu<'_>>(),
 		)?)?;
 		let mut plan_storage = self.resources.reserve(limits.plan.max_bytes)?;
-		checked_peak(&self.resources, limits, 1)?;
+		checked_peak(&self.resources, limits)?;
 		let targets = mapping(first.1.targets(), &selectors, count)?;
 		metadata.resize(add(
 			metadata.bytes(),
 			mul(targets.capacity(), size_of::<usize>())?,
 		)?)?;
-		checked_peak(&self.resources, limits, 1)?;
+		checked_peak(&self.resources, limits)?;
 		let mut descriptors = reserve_vec(terms.len())?;
 		for (weight, child) in &terms {
 			if !std::ptr::eq(child.resources(), &raw const self.resources)
@@ -308,7 +280,7 @@ impl Environment {
 			)?,
 			add(size_of::<PreparedMatchingLcu<'_>>(), STACK_ALLOWANCE)?,
 		)?)?;
-		checked_peak(&self.resources, limits, 1)?;
+		checked_peak(&self.resources, limits)?;
 		Ok(PreparedMatchingLcu {
 			resources: &self.resources,
 			terms,
@@ -370,7 +342,7 @@ impl<'env> PreparedMatchingLcu<'env> {
 		{
 			return Err(Error::Value("weighted matching register owner/width").into());
 		}
-		let peak = checked_peak(self.resources, self.limits, 1)?;
+		let peak = checked_peak(self.resources, self.limits)?;
 		let mut r = MatchingLcuResources {
 			managed_rank_peak_bytes: peak,
 			child_native_state_payload_bytes: mul(

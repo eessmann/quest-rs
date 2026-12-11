@@ -8,12 +8,12 @@ use super::{
 	policy::{self, Result},
 	runtime,
 };
+use quest::collective::MpiCommunicator;
 use quest::{
 	Complex64, QubitCount,
 	collective::{CollectiveEnvironment, CollectiveRegister},
 	qsvt::matching_lcu::collective::PreparedMatchingLcu,
 };
-use quest_sys::mpi::{MpiCommunicator, abort_job};
 use serde_json::{Value, json};
 use std::{path::Path, time::Instant};
 // Both ends of every XOR pair use this portable tag on the separate readout
@@ -49,8 +49,8 @@ pub fn decode_pair_packet(incoming: &[u8; 1024], received: usize) -> Result<Vec<
 }
 
 fn reduce(comm: &MpiCommunicator<'_>, local: [f64; 6]) -> Result<[f64; 6]> {
-	let rank = usize::try_from(comm.rank()?)?;
-	let parts = usize::try_from(comm.size()?)?;
+	let rank = usize::try_from(comm.rank())?;
+	let parts = usize::try_from(comm.size())?;
 	let mut total = [0.; 6];
 	for owner in 0..parts {
 		let mut frame = [0_u8; 48];
@@ -62,8 +62,7 @@ fn reduce(comm: &MpiCommunicator<'_>, local: [f64; 6]) -> Result<[f64; 6]> {
 					.copy_from_slice(&x.to_le_bytes());
 			}
 		}
-		comm.collective_lane()?
-			.broadcast_bytes(i32::try_from(owner)?, &mut frame)?;
+		super::coordination::broadcast(comm, i32::try_from(owner)?, &mut frame)?;
 		for (i, sum) in total.iter_mut().enumerate() {
 			*sum += f64::from_le_bytes(
 				frame
@@ -117,8 +116,8 @@ pub fn readout(
 	scale: f64,
 	adjoint: bool,
 ) -> Result<Value> {
-	let rank = usize::try_from(comm.rank()?)?;
-	let parts = usize::try_from(comm.size()?)?;
+	let rank = usize::try_from(comm.rank())?;
+	let parts = usize::try_from(comm.size())?;
 	let local = register.deployment().local_amplitudes();
 	let (work_floor, payload_floor) = runtime::local(comm, || {
 		readout_floor(
@@ -179,11 +178,14 @@ pub fn readout(
 					.ok_or("pair packet")?
 					.copy_from_slice(&z.im.to_le_bytes());
 			}
-			let received = comm.collective_lane()?.send_receive_bytes(
+			let peer = i32::try_from(rank ^ (parts / 2))?;
+			let received = comm.threaded().send_receive(
 				&outgoing,
-				i32::try_from(rank ^ (parts / 2))?,
+				peer,
 				READOUT_PAIR_TAG,
 				&mut incoming,
+				peer,
+				READOUT_PAIR_TAG,
 			)?;
 			sent += 1024;
 			partner = runtime::local(comm, || decode_pair_packet(&incoming, received))?;
@@ -241,11 +243,14 @@ fn telemetry(t: quest::qsvt::matching_lcu::telemetry::RoutingTelemetry) -> Value
 	let r = t.routing;
 	json!({"source_queries":t.source_queries,"child_events":t.child_events,"exact":t.exact,"routing":{"batches":r.batches,"local_pair_candidates":r.local_pair_candidates,"maximum_batch_pairs":r.maximum_batch_pairs,"maximum_routed_amplitudes":r.maximum_routed_amplitudes,"coordination_calls":r.coordination_calls,"indexed_reads":r.indexed_reads,"indexed_writes":r.indexed_writes,"sent_bytes":r.point_to_point_sent_bytes,"received_bytes":r.point_to_point_received_bytes},"excludes":["PREP","response/projectors","constructor/coordinator","native internal MPI","MPI protocol"]})
 }
+/// A failure past a stage's point of no return. While MPI is live, the panic hook
+/// turns this into a job abort with its log line.
+#[allow(
+	clippy::panic,
+	reason = "Under MPI the panic hook turns this panic into a logged job abort"
+)]
 fn fatal<T>(f: impl FnOnce() -> Result<T>) -> T {
-	match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
-		Ok(Ok(x)) => x,
-		_ => abort_job(),
-	}
+	f().unwrap_or_else(|error| panic!("unrecoverable distributed stage failure: {error}"))
 }
 fn handoff_output(
 	comm: &MpiCommunicator<'_>,
@@ -319,7 +324,7 @@ pub fn replay(
 	construction: &Value,
 ) -> Result<Value> {
 	let comm = env.communicator();
-	let parts = usize::try_from(comm.size()?)?;
+	let parts = usize::try_from(comm.size())?;
 	let phase_guard = env.reserve_external_bytes(policy::LOAD_BYTES)?;
 	let start = Instant::now();
 	let imported = runtime::local(comm, || phases::import(&source, directory))?;
@@ -330,7 +335,7 @@ pub fn replay(
 	let phase_import = runtime::finish(comm, start)?;
 	let start = Instant::now();
 	let mut prepared =
-		env.prepare_matching_lcu_transform(source, 4, imported.schedule, dynamic_limits(parts))?;
+		env.prepare_matching_lcu_transform(source, 4, imported.schedule, dynamic_limits())?;
 	let transform_construction = runtime::finish(comm, start)?;
 	let mut state = env.state_vector_local(QubitCount::new(10)?)?;
 	let mut calls = runtime::local(comm, || {
@@ -434,8 +439,6 @@ pub fn replay(
 	drop(phase_guard);
 	Ok(output)
 }
-const fn dynamic_limits(
-	parts: usize,
-) -> quest::qsvt::matching_lcu_transform::TransformExecutionLimits {
-	runtime::transform_limits(parts)
+const fn dynamic_limits() -> quest::qsvt::matching_lcu_transform::TransformExecutionLimits {
+	runtime::transform_limits()
 }

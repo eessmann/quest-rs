@@ -107,14 +107,14 @@ fn projected_temporal_composition_preserves_interference_scaling_and_rejects_bef
 		return Ok(());
 	}
 	let runtime = MpiRuntime::initialize()?;
-	let mut world = runtime.world()?;
-	quest_test_support::mpi::assert_rank_count(world.size()?)?;
+	let world = runtime.world()?;
+	quest_test_support::mpi::assert_rank_count(world.size())?;
 	let comm = if std::env::var("QUEST_TEMPORAL_OBSERVATION_SPLIT").as_deref() == Ok("1") {
 		world.split_power_of_two(2)?
 	} else {
 		world.duplicate()?
 	};
-	let env = CollectiveEnvironment::builder(&comm)?
+	let env = CollectiveEnvironment::builder(&comm)
 		.memory_budget(MemoryBudget::new(16 * 1024 * 1024))
 		.build()?;
 	let model = PhysicalSpace::box_mesh(2, 1, 1., 0.02, BoxBoundary::Cavity { lid_speed: 0. }, 1)?;
@@ -208,7 +208,7 @@ fn projected_temporal_composition_preserves_interference_scaling_and_rejects_bef
 			..Default::default()
 		},
 		TemporalReadoutLimits {
-			source_identity: if comm.rank()? == 0 { 0 } else { 7 },
+			source_identity: if comm.rank() == 0 { 0 } else { 7 },
 			..Default::default()
 		},
 	] {
@@ -381,7 +381,7 @@ fn projected_temporal_composition_preserves_interference_scaling_and_rejects_bef
 			.is_err()
 	);
 	assert!(state.total_probability()?.abs() < f64::MIN_POSITIVE);
-	if comm.size()? == 8 {
+	if comm.size() == 8 {
 		return Ok(());
 	}
 	// DG2 negative weight: native amplitudes must equal independent quadratic-in-time interpolation.

@@ -163,10 +163,7 @@ impl<'env> ReplayGateExecutor<'env> {
 #[cfg(all(feature = "mpi", quest_native_mpi))]
 mod collective {
 	use super::{Error, ReplayGate, ReplayGateExecutor, ReplayKind, Result};
-	use crate::{
-		collective::{CollectiveRegister, equal},
-		error::BackendResult,
-	};
+	use crate::collective::{CollectiveRegister, ExecutionContext, Operation};
 	/// Collective checked primitive executor. Every participant calls in the same order.
 	pub struct CollectiveReplayGateExecutor<'env> {
 		inner: ReplayGateExecutor<'env>,
@@ -175,56 +172,44 @@ mod collective {
 		/// # Errors
 		/// Collectively rejects unsupported deployment and scratch admission failure.
 		pub fn new(register: &CollectiveRegister<'env, '_, '_>) -> Result<Self> {
-			let mut lane = register.environment.begin(60, register.id, 0, 0)?;
-			let result = ReplayGateExecutor::new(&register.inner);
-			if !lane
-				.all_agree(result.is_ok())
-				.context("agreeing replay executor preparation")?
-			{
-				return Err(Error::Value("collective replay scratch admission"));
-			}
-			Ok(Self { inner: result? })
+			register
+				.environment
+				.step(Operation::ReplayExecutor, &[register.identity()], |step| {
+					let inner = ReplayGateExecutor::new(&register.inner)?;
+					step.commit(inner, |inner, _| Ok(Self { inner }))
+				})
 		}
 		/// # Errors
-		/// Collectively rejects primitive/identity mismatch before mutation. Native failure is fatal.
+		/// Collectively rejects primitive/identity mismatch before mutation. Native failure aborts.
 		pub fn apply(
 			&mut self,
 			register: &mut CollectiveRegister<'env, '_, '_>,
 			gate: ReplayGate,
 		) -> Result<()> {
-			let mut lane = register.environment.begin(61, register.id, 0, 0)?;
-			let (kind, angle) = match gate.kind {
-				ReplayKind::H => (0, 0),
-				ReplayKind::X => (1, 0),
-				ReplayKind::Ry(a) => (2, a.to_bits()),
-				ReplayKind::Phase(a) => (3, a.to_bits()),
-			};
-			let words = [
-				kind,
-				angle,
-				u64::try_from(gate.target.unwrap_or(usize::MAX)).map_err(|_| Error::Overflow)?,
-				u64::try_from(gate.control_mask).map_err(|_| Error::Overflow)?,
-				u64::try_from(gate.control_value).map_err(|_| Error::Overflow)?,
-			];
-			let mut payload = [0; 40];
-			for (word, bytes) in words.into_iter().zip(payload.as_chunks_mut::<8>().0) {
-				bytes.copy_from_slice(&word.to_le_bytes());
-			}
-			equal(&mut lane, &payload)?;
-			let result = self.inner.validate(&register.inner, gate);
-			if !lane
-				.all_agree(result.is_ok())
-				.context("agreeing replay primitive")?
-			{
-				return Err(Error::Value("collective replay primitive rejected"));
-			}
-			result?;
-			std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-				self.inner.apply(&mut register.inner, gate)
-			}))
-			.unwrap_or_else(|_| quest_sys::mpi::abort_job())
-			.unwrap_or_else(|_| quest_sys::mpi::abort_job());
-			Ok(())
+			let environment = register.environment;
+			environment.step(Operation::ReplayGate, &[register.identity()], |step| {
+				let (kind, angle) = match gate.kind {
+					ReplayKind::H => (0, 0),
+					ReplayKind::X => (1, 0),
+					ReplayKind::Ry(a) => (2, a.to_bits()),
+					ReplayKind::Phase(a) => (3, a.to_bits()),
+				};
+				let words = [
+					kind,
+					angle,
+					u64::try_from(gate.target.unwrap_or(usize::MAX))
+						.map_err(|_| Error::Overflow)?,
+					u64::try_from(gate.control_mask).map_err(|_| Error::Overflow)?,
+					u64::try_from(gate.control_value).map_err(|_| Error::Overflow)?,
+				];
+				let mut payload = [0; 40];
+				for (word, bytes) in words.into_iter().zip(payload.as_chunks_mut::<8>().0) {
+					bytes.copy_from_slice(&word.to_le_bytes());
+				}
+				step.require_equal(&payload);
+				self.inner.validate(&register.inner, gate)?;
+				step.commit((), |(), _| self.inner.apply(&mut register.inner, gate))
+			})
 		}
 	}
 }

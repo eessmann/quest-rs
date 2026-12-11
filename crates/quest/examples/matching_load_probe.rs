@@ -4,6 +4,9 @@
 	reason = "Bounded numerical probe compares every local state coordinate"
 )]
 #[cfg(all(feature = "qsvt-io", feature = "mpi", quest_native_mpi))]
+#[path = "support/mpi.rs"]
+mod coordination;
+#[cfg(all(feature = "qsvt-io", feature = "mpi", quest_native_mpi))]
 mod experiment {
 	use quest::{
 		Complex64, MemoryBudget, QubitCount,
@@ -37,7 +40,7 @@ mod experiment {
 	}
 	fn native(
 		loaded: Loaded,
-		comm: &quest_sys::mpi::MpiCommunicator<'_>,
+		comm: &quest::collective::MpiCommunicator<'_>,
 		max_bytes: usize,
 		work: usize,
 	) -> Result<Value> {
@@ -48,7 +51,7 @@ mod experiment {
 			.parse::<usize>()?;
 		let started = Instant::now();
 		let mut builder =
-			CollectiveEnvironment::builder(comm)?.memory_budget(MemoryBudget::new(max_bytes));
+			CollectiveEnvironment::builder(comm).memory_budget(MemoryBudget::new(max_bytes));
 		if threads > 1 {
 			builder = builder.with_multithreading();
 		}
@@ -155,13 +158,11 @@ mod experiment {
 			..PersistenceLimits::default()
 		};
 		let runtime = MpiRuntime::initialize()?;
-		let mut comm = runtime.world()?;
+		let comm = runtime.world()?;
 		let topology = comm.shared_memory_topology()?;
-		let rank = comm.rank()?;
-		let parts = comm.size()?;
-		if !comm.collective_lane()?.all_agree(true)? {
-			return Err("load start agreement".into());
-		}
+		let rank = comm.rank();
+		let parts = comm.size();
+		super::coordination::barrier(&comm)?;
 		let path = directory.join("manifest.json");
 		let loaded = if mode.as_deref() == Some("resource") {
 			Loaded::Resource(load_matching_resource(
@@ -202,18 +203,17 @@ mod experiment {
 		serde_json::to_writer_pretty(&mut file, &result)?;
 		file.write_all(b"\n")?;
 		file.sync_all()?;
-		if !comm.collective_lane()?.all_agree(true)? {
-			return Err("load completion agreement".into());
-		}
+		super::coordination::barrier(&comm)?;
 		Ok(())
 	}
 }
 #[cfg(all(feature = "qsvt-io", feature = "mpi", quest_native_mpi))]
-fn main() {
+fn main() -> std::process::ExitCode {
 	if let Err(error) = experiment::run() {
 		eprintln!("matching load probe failed: {error}");
-		quest_sys::mpi::abort_job();
+		return std::process::ExitCode::FAILURE;
 	}
+	std::process::ExitCode::SUCCESS
 }
 #[cfg(not(all(feature = "qsvt-io", feature = "mpi", quest_native_mpi)))]
 fn main() {

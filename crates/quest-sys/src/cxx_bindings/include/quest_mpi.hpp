@@ -15,7 +15,10 @@
 namespace quest_sys {
 // Minimal native lifecycle/handoff support. rsmpi owns every MPI runtime and
 // communicator and implements every communication operation.
+// Ends the job without logging: the Rust caller has already logged one line.
 [[noreturn]] void mpi_abort_job() noexcept;
+// Logs one line for a native failure, then ends the job.
+[[noreturn]] void mpi_abort_native_failure() noexcept;
 bool mpi_quest_is_quiescent() noexcept;
 #if QUEST_SYS_RSMPI_ENABLED
 bool mpi_available() noexcept;
@@ -30,6 +33,6 @@ void mpi_init_quest(std::int64_t communicator,
                     std::int32_t size,
                     bool gpu,
                     bool threads);
-void mpi_drop_quest() noexcept;
+void mpi_drop_quest();
 #endif
 }  // namespace quest_sys

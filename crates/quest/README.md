@@ -247,30 +247,53 @@ interpreter and existing C++ bridge keep their own documented allocation behavio
 
 ## Collective MPI ownership and execution
 
-The `collective` module is compiled only with Cargo feature `mpi` and an installed
-`QuEST::QuEST` target configured with both MPI and SUBCOMM. Default facade and
-pure compiler builds do not depend on rsmpi or its bindgen/libclang build chain.
-A Cargo feature selects the optional dependency; checked native configuration
-controls whether the API exists. No placeholder MPI API is emitted for other
-native configurations.
+`quest::collective` always compiles its step core: `Environment` runs
+context-generic step bodies through the identity adapter, so they build and test
+without MPI. The MPI owners compile only with Cargo feature `mpi` and an
+installed `QuEST::QuEST` target configured with both MPI and SUBCOMM. Default
+facade and pure compiler builds do not depend on rsmpi or its bindgen/libclang
+build chain. A Cargo feature selects the optional dependency; checked native
+configuration controls whether the MPI API exists.
 
 Use `quest::collective::MpiRuntime::initialize()` to own rsmpi's `Universe` with
-mandatory `MPI_THREAD_MULTIPLE`, borrow a world communicator (or split a subgroup),
-then call `CollectiveEnvironment::builder(&communicator)?.build()`. The builder
-supports named GPU/multithreading opt-ins and a per-rank memory budget. Set
-`MPICC` to the absolute wrapper for the same installed MPI implementation; the
-build compares actual loaded library identity, ABI layouts and version against
-the selected `QuEST::QuEST` target before accepting that pairing. The development
-MPICH installation additionally needs `MPICH_CC=/usr/bin/gcc` because its saved
-`gcc-13` executable is absent.
+mandatory `MPI_THREAD_MULTIPLE` on every rank; it also installs the panic hook.
+Borrow a world communicator (or split a subgroup), then call
+`CollectiveEnvironment::builder(&communicator).build()`. The builder supports
+named GPU/multithreading opt-ins, a per-rank memory budget and a
+`NodePlacement` (ranks per node and a node budget) that every node-peak
+admission reads. Set `MPICC` to the absolute wrapper for the same installed MPI
+implementation; the build compares actual loaded library identity, ABI layouts
+and version against the selected `QuEST::QuEST` target before accepting that
+pairing. The development MPICH installation additionally needs
+`MPICH_CC=/usr/bin/gcc` because its saved `gcc-13` executable is absent.
 
-Every rank in one subgroup calls collective operations in matching order.
+### Collective steps
+
+Every collective operation is one closure-scoped step:
+`context.step(Operation, &[resources], |step| { …; step.commit(admitted, |admitted, effect| …) })`.
+Admission ends phases with `agree` or `agree_max`, records common inputs with
+`require_equal`, and moves admission data in `exchange`. Only `commit` makes the
+token the closure must return, and the step cannot leave its closure.
+
+- Before the commit point, a failure on any rank is a rejection on every rank:
+  that rank gets its own error, its peers a `Rejection` naming the operation and
+  sequence number, and the communicator stays usable for the next step.
+- After the commit point, the native effect runs. A failure there, a panic
+  anywhere, a mismatched handshake, a different phase structure, or a step
+  opened during another step's admission aborts the job with one line:
+  `quest: job abort on rank R in Op #seq: cause`.
+- Dropping an environment, communicator or runtime is itself a step, so an
+  early drop on one rank aborts instead of hanging its peers.
+
+Every rank in one subgroup opens steps in matching order. Each communicator owns
+its sequence counter, and children from `duplicate`, `split` or
+`split_power_of_two` start their own. Application messages through
+`MpiThreadView` are outside any step and remain the application's to order.
+
 `state_vector`, `prepare`, and `CollectivePreparedProgram::run` share the
 local facade's resource accounting and execution implementation. Preparation
 compares complete canonical semantic bytes, including all complex matrix entries,
 ordered targets, signed controls, phases, nested oracle bodies and adjoints.
-Recoverable validation and budget failures are agreed before native work;
-a native failure after entry aborts the job when ordered cleanup is uncertain.
 Different subgroups can execute independent coherent schedules. Measurement,
 noise, reset, runtime inputs, dynamic control and distributed solve are rejected
 by this coherent collective interface. It accepts `Program<Executable>` and
@@ -282,9 +305,33 @@ one subgroup root. `probability`, `total_probability`, and the unnormalized
 gather. Native registers/prepared programs borrow their environment, which borrows
 the communicator, which borrows the MPI universe. Drop resources first, then the
 `QuEST` owner; application MPI remains usable until its universe is dropped.
-All owners stay on the initializing thread. Only borrowed `MpiThreadView` message
-views cross scoped threads, with rsmpi typed buffers and pure status snapshots.
-No owning rsmpi communicator can escape the universe lifetime through this API.
+
+### Communicators, views and lanes
+
+A communicator owns separate `QuEST`, coordination, transport and application
+contexts. `split(Some(color), key)` permits any positive group size;
+`split(None, key)` excludes a rank. `split_power_of_two(size)` creates equal
+consecutive groups. All owners stay on the initializing thread. `threaded()`
+lends a `Send + Sync` message view for scoped workers, with bounded byte
+send/receive/send-receive, portable tags `0..=32767`, rsmpi typed buffers and
+pure status snapshots. Views cannot free communicators or finalize MPI. No owning
+rsmpi communicator can escape the universe lifetime through this API.
+
+`MpiCollectiveLane` exists only inside a step's `exchange` or native effect.
+`send_receive_bytes_chunked` accepts logical byte slices larger than `i32::MAX`
+and exchanges frames bounded by that native count; peers must select each other,
+tags must match, and each send length must equal the peer's receive length.
+`broadcast_bytes` aborts when ranks disagree on the root or the length.
+
+The explicit `mpi_large_count` example allocates and touches one logical buffer
+per rank, verifies every rank/offset-dependent byte in both directions inside one
+step, and writes per-rank JSON receipts. For example, after building with
+`cargo rustc -p quest-rs --features mpi --example mpi_large_count -- -C opt-level=2`,
+run the executable with `2147483664 "$RECEIPTS" --require-multihost` under a
+bounded two-node MPI supervisor with one rank per node. This crosses the real
+`i32::MAX` boundary with a 17-byte tail. The Linux probe enforces an 8 GiB
+address-space cap and admits the allocation collectively. It verifies byte
+transport, not matching-kernel performance or beyond-memory capacity.
 
 `Register::environment()` now returns a read-only `EnvironmentView` exposing
 capabilities, memory budget and current allocation, shared by both owner kinds.

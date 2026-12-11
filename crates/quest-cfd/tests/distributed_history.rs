@@ -9,6 +9,8 @@
 	reason = "Bounded independent stored history and complete small native partition checks"
 )]
 use quest::collective::{CollectiveEnvironment, MpiRuntime};
+#[path = "../../quest/examples/support/mpi.rs"]
+mod support;
 use quest_cfd::{
 	CfdError,
 	classical_history::{ReferenceBudget, solve_reference},
@@ -105,16 +107,16 @@ fn streamed_inverse_preserves_physical_scaling_and_whole_native_register()
 		return Ok(());
 	}
 	let runtime = MpiRuntime::initialize()?;
-	let mut world = runtime.world()?;
-	quest_test_support::mpi::assert_rank_count(world.size()?)?;
+	let world = runtime.world()?;
+	quest_test_support::mpi::assert_rank_count(world.size())?;
 	let split = std::env::var("QUEST_CFD_MPI_SPLIT").as_deref() == Ok("1");
 	let comm = if split {
 		world.split_power_of_two(2)?
 	} else {
 		world.duplicate()?
 	};
-	let group = if split { world.rank()? / 2 } else { 0 };
-	let env = CollectiveEnvironment::builder(&comm)?
+	let group = if split { world.rank() / 2 } else { 0 };
+	let env = CollectiveEnvironment::builder(&comm)
 		.memory_budget(quest::MemoryBudget::new(16 * 1024 * 1024))
 		.build()?;
 	let recipe = TemporalHistoryRecipe::new(&Dynamics, 0.1, 1, 1, HistoryStreamLimits::default())?;
@@ -145,8 +147,8 @@ fn streamed_inverse_preserves_physical_scaling_and_whole_native_register()
 		return Err("unexpected zero".into());
 	};
 	assert!(prepared.report().projector_response_bound.is_some());
-	let parts = usize::try_from(comm.size()?)?;
-	let rank = usize::try_from(comm.rank()?)?;
+	let parts = usize::try_from(comm.size())?;
+	let rank = usize::try_from(comm.rank())?;
 	assert_eq!(
 		generated,
 		3usize.saturating_sub(rank * (8 / parts)).min(8 / parts)
@@ -173,7 +175,7 @@ fn streamed_inverse_preserves_physical_scaling_and_whole_native_register()
 			.abs()
 			< 1e-13
 	);
-	if comm.rank()? == 0 {
+	if comm.rank() == 0 {
 		println!(
 			"group={group} dimension={} degree={} alpha={} rhs_gates={} producer_edges={} success={} scale={} selected_mass={}",
 			report.history_dimension,
@@ -228,8 +230,8 @@ fn collective_history_admission_and_zero_rhs_do_not_mutate_state()
 	}
 	let runtime = MpiRuntime::initialize()?;
 	let comm = runtime.world()?;
-	quest_test_support::mpi::assert_rank_count(comm.size()?)?;
-	let env = CollectiveEnvironment::builder(&comm)?
+	quest_test_support::mpi::assert_rank_count(comm.size())?;
+	let env = CollectiveEnvironment::builder(&comm)
 		.memory_budget(quest::MemoryBudget::new(16 * 1024 * 1024))
 		.build()?;
 	let recipe = TemporalHistoryRecipe::new(&Dynamics, 0.1, 1, 1, HistoryStreamLimits::default())?;
@@ -241,7 +243,7 @@ fn collective_history_admission_and_zero_rhs_do_not_mutate_state()
 		},
 	)?;
 	let before = env.view().allocated_bytes();
-	let rank_bytes = usize::try_from(comm.rank()?)?
+	let rank_bytes = usize::try_from(comm.rank())?
 		.checked_add(1)
 		.and_then(|n| n.checked_mul(64))
 		.ok_or("external bytes")?;
@@ -250,10 +252,7 @@ fn collective_history_admission_and_zero_rhs_do_not_mutate_state()
 	assert_eq!(env.view().allocated_bytes(), before + rank_bytes);
 	drop(reservation);
 	assert_eq!(env.view().allocated_bytes(), before);
-	assert!(
-		env.reserve_external_bytes(if comm.rank()? == 0 { usize::MAX } else { 64 })
-			.is_err()
-	);
+	assert!(env.reserve_external_bytes(usize::MAX).is_err());
 	assert_eq!(env.view().allocated_bytes(), before);
 
 	for limits in [
@@ -279,7 +278,7 @@ fn collective_history_admission_and_zero_rhs_do_not_mutate_state()
 		prepare_history_inverse(
 			&env,
 			&recipe,
-			|_| if comm.rank().unwrap_or(0) == 0 {
+			|_| if comm.size() > 0 {
 				Err(CfdError::InvalidInput("injected initial error"))
 			} else {
 				Ok(1.0.into())
@@ -294,8 +293,8 @@ fn collective_history_admission_and_zero_rhs_do_not_mutate_state()
 	let grid = TemporalHistoryRecipe::new(
 		&Dynamics,
 		0.1,
-		if comm.rank()? == 0 { 2 } else { 3 },
-		if comm.rank()? == 0 { 2 } else { 1 },
+		if comm.rank() == 0 { 2 } else { 3 },
+		if comm.rank() == 0 { 2 } else { 1 },
 		HistoryStreamLimits::default(),
 	)?;
 	let mut queried = 0;
@@ -315,7 +314,7 @@ fn collective_history_admission_and_zero_rhs_do_not_mutate_state()
 		)
 		.is_err()
 	);
-	let no_query = comm.collective_lane()?.all_agree(queried == 0)?;
+	let no_query = support::all(&comm, queried == 0)?;
 	assert!(
 		no_query,
 		"different temporal grids with equal dimension must reject before RHS generation"
@@ -358,7 +357,7 @@ fn collective_history_admission_and_zero_rhs_do_not_mutate_state()
 	);
 	assert!(
 		inadmissible
-			.reduce_observable(&state, |_| if comm.rank().unwrap_or(0) == 0 {
+			.reduce_observable(&state, |_| if comm.size() > 0 {
 				Err(CfdError::InvalidInput("injected observable error"))
 			} else {
 				Ok((true, 1.0.into()))

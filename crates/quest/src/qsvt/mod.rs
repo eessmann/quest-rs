@@ -52,6 +52,12 @@ pub enum Error {
 	#[error("conditioning requires strictly positive finite retained mass")]
 	ZeroSuccess,
 }
+/// A collective step's rejection arrives through the runtime error it belongs to.
+impl From<crate::collective::Rejection> for Error {
+	fn from(rejection: crate::collective::Rejection) -> Self {
+		Self::Runtime(rejection.into())
+	}
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
 	InputProjection,

@@ -1,11 +1,10 @@
 //! Loader Rust payload boundaries; opaque IO/native/allocator costs are separate.
 use super::{
-	Data, LoadedMatching, PersistenceError, PersistenceLimits, ResourceLoadLimits, Result, agree,
-	word,
+	Data, LoadStep, LoadedMatching, PersistenceError, PersistenceLimits, ResourceLoadLimits,
+	Result, word,
 };
-use crate::{Error, collective::equal};
+use crate::Error;
 use quest_qsvt::matching_resource::ResourceMatchingRecord;
-use quest_sys::mpi::MpiCollectiveLane;
 /// Observed logical calls made while admitting the portable replay recipe.
 ///
 /// A forward lookup performed by `next_record` is included in `forward_calls`.
@@ -43,8 +42,6 @@ pub struct LoadStatistics {
 	pub admission: LoadDirectoryStatistics,
 }
 
-#[cfg(test)]
-pub(super) mod capacity_tests;
 fn fixed() -> Result<usize> {
 	[
 		16_384,
@@ -100,102 +97,92 @@ pub(super) fn admit(
 	}
 	Ok(())
 }
-pub(super) fn caught<T>(operation: impl FnOnce() -> Result<T>) -> Result<T> {
-	std::panic::catch_unwind(std::panic::AssertUnwindSafe(operation))
-		.unwrap_or(Err(PersistenceError::Collective("loader local panic")))
-}
 pub(super) fn start(
-	lane: &mut MpiCollectiveLane<'_>,
+	step: &mut LoadStep<'_, '_>,
 	rank: usize,
 	parts: usize,
 	l: PersistenceLimits,
 ) -> Result<()> {
-	let frame = agree(
-		lane,
-		caught(|| {
-			if !parts.is_power_of_two() || rank >= parts {
-				return Err(PersistenceError::Collective("loader communicator shape"));
-			}
-			admit(0, 0, l)?;
-			let floor = parts
-				.checked_mul(512)
-				.and_then(|n| n.checked_add(4096))
-				.and_then(|n| n.checked_add(l.io.max_manifest_bytes))
-				.ok_or(Error::Overflow)?;
-			if floor > l.replay.max_work {
-				return Err(PersistenceError::Collective("loader coordinator work"));
-			}
-			let words = [
-				1,
-				word(parts)?,
-				word(l.max_local_records)?,
-				word(l.max_bytes)?,
-				word(l.max_communication_bytes)?,
-				word(l.io.chunk_records)?,
-				word(l.io.max_buffer_bytes)?,
-				word(l.io.max_manifest_bytes)?,
-				word(l.io.max_buckets)?,
-				word(l.io.max_records)?,
-				l.io.max_file_bytes,
-				word(l.replay.max_bytes)?,
-				word(l.replay.max_queries)?,
-				word(l.replay.max_work)?,
-				word(l.replay.max_communication_bytes)?,
-				word(l.replay.max_gates)?,
-			];
-			let mut frame = [0u8; 128];
-			for (word, slot) in words.into_iter().zip(frame.as_chunks_mut::<8>().0) {
-				slot.copy_from_slice(&word.to_le_bytes());
-			}
-			Ok(frame)
-		}),
-	)?;
-	equal(lane, &frame)?;
+	let frame = (|| {
+		if !parts.is_power_of_two() || rank >= parts {
+			return Err(PersistenceError::Collective("loader communicator shape"));
+		}
+		admit(0, 0, l)?;
+		let floor = parts
+			.checked_mul(512)
+			.and_then(|n| n.checked_add(4096))
+			.and_then(|n| n.checked_add(l.io.max_manifest_bytes))
+			.ok_or(Error::Overflow)?;
+		if floor > l.replay.max_work {
+			return Err(PersistenceError::Collective("loader coordinator work"));
+		}
+		let words = [
+			1,
+			word(parts)?,
+			word(l.max_local_records)?,
+			word(l.max_bytes)?,
+			word(l.max_communication_bytes)?,
+			word(l.io.chunk_records)?,
+			word(l.io.max_buffer_bytes)?,
+			word(l.io.max_manifest_bytes)?,
+			word(l.io.max_buckets)?,
+			word(l.io.max_records)?,
+			l.io.max_file_bytes,
+			word(l.replay.max_bytes)?,
+			word(l.replay.max_queries)?,
+			word(l.replay.max_work)?,
+			word(l.replay.max_communication_bytes)?,
+			word(l.replay.max_gates)?,
+		];
+		let mut frame = [0u8; 128];
+		for (word, slot) in words.into_iter().zip(frame.as_chunks_mut::<8>().0) {
+			slot.copy_from_slice(&word.to_le_bytes());
+		}
+		Ok(frame)
+	})()?;
+	step.require_equal(&frame);
 	Ok(())
 }
 
 pub(super) fn start_resource(
-	lane: &mut MpiCollectiveLane<'_>,
+	step: &mut LoadStep<'_, '_>,
 	rank: usize,
 	parts: usize,
 	l: ResourceLoadLimits,
 ) -> Result<()> {
-	let frame = agree(
-		lane,
-		caught(|| {
-			if !parts.is_power_of_two() || rank >= parts {
-				return Err(PersistenceError::Collective("loader communicator shape"));
-			}
-			admit(0, 0, l)?;
-			let floor = parts
-				.checked_mul(512)
-				.and_then(|n| n.checked_add(4096))
-				.and_then(|n| n.checked_add(l.io.max_manifest_bytes))
-				.ok_or(Error::Overflow)?;
-			if floor > l.max_work {
-				return Err(PersistenceError::Collective("loader coordinator work"));
-			}
-			let words = [
-				2,
-				word(parts)?,
-				word(l.max_local_records)?,
-				word(l.max_bytes)?,
-				word(l.max_communication_bytes)?,
-				word(l.io.chunk_records)?,
-				word(l.io.max_buffer_bytes)?,
-				word(l.io.max_manifest_bytes)?,
-				word(l.io.max_buckets)?,
-				word(l.io.max_records)?,
-				l.io.max_file_bytes,
-				word(l.max_work)?,
-			];
-			let mut frame = [0u8; 96];
-			for (word, slot) in words.into_iter().zip(frame.as_chunks_mut::<8>().0) {
-				slot.copy_from_slice(&word.to_le_bytes());
-			}
-			Ok(frame)
-		}),
-	)?;
-	equal(lane, &frame)?;
+	let frame = (|| {
+		if !parts.is_power_of_two() || rank >= parts {
+			return Err(PersistenceError::Collective("loader communicator shape"));
+		}
+		admit(0, 0, l)?;
+		let floor = parts
+			.checked_mul(512)
+			.and_then(|n| n.checked_add(4096))
+			.and_then(|n| n.checked_add(l.io.max_manifest_bytes))
+			.ok_or(Error::Overflow)?;
+		if floor > l.max_work {
+			return Err(PersistenceError::Collective("loader coordinator work"));
+		}
+		let words = [
+			2,
+			word(parts)?,
+			word(l.max_local_records)?,
+			word(l.max_bytes)?,
+			word(l.max_communication_bytes)?,
+			word(l.io.chunk_records)?,
+			word(l.io.max_buffer_bytes)?,
+			word(l.io.max_manifest_bytes)?,
+			word(l.io.max_buckets)?,
+			word(l.io.max_records)?,
+			l.io.max_file_bytes,
+			word(l.max_work)?,
+		];
+		let mut frame = [0u8; 96];
+		for (word, slot) in words.into_iter().zip(frame.as_chunks_mut::<8>().0) {
+			slot.copy_from_slice(&word.to_le_bytes());
+		}
+		Ok(frame)
+	})()?;
+	step.require_equal(&frame);
 	Ok(())
 }

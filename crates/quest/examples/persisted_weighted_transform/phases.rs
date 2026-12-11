@@ -40,7 +40,7 @@ pub fn compile(
 	construction: &Value,
 ) -> Result<Value> {
 	let comm = env.communicator();
-	if comm.size()? != 1 {
+	if comm.size() != 1 {
 		return Err("compilation requires exactly one rank".into());
 	}
 	let guard = env.reserve_external_bytes(policy::COMPILE_BYTES)?;

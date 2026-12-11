@@ -9,6 +9,8 @@
 	clippy::panic_in_result_fn,
 	reason = "Fixed N4 persisted whole-U differential imports the consumer and keeps bounded independent reference storage only in tests"
 )]
+#[path = "../examples/support/mpi.rs"]
+mod coordination;
 #[path = "../examples/persisted_weighted_transform/execution.rs"]
 mod execution;
 #[path = "../examples/persisted_weighted_transform/phases.rs"]
@@ -121,18 +123,19 @@ fn distributed_consumer_readout_uses_matching_packets() -> Result {
 		return Ok(());
 	}
 	let runtime = MpiRuntime::initialize()?;
-	let mut world = runtime.world()?;
-	quest_test_support::mpi::assert_rank_count(world.size()?)?;
-	let mut comm = if std::env::var("QUEST_PERSISTED_READOUT_SPLIT").as_deref() == Ok("1") {
+	let world = runtime.world()?;
+	quest_test_support::mpi::assert_rank_count(world.size())?;
+	let comm = if std::env::var("QUEST_PERSISTED_READOUT_SPLIT").as_deref() == Ok("1") {
 		world.split_power_of_two(2)?
 	} else {
 		world.duplicate()?
 	};
 	let readout_comm = comm.duplicate()?;
-	let rank = usize::try_from(comm.rank()?)?;
-	let parts = usize::try_from(comm.size()?)?;
-	let env = CollectiveEnvironment::builder(&comm)?
+	let rank = usize::try_from(comm.rank())?;
+	let parts = usize::try_from(comm.size())?;
+	let env = CollectiveEnvironment::builder(&comm)
 		.memory_budget(MemoryBudget::new(policy::RANK_BYTES))
+		.node_placement(runtime::placement(parts))
 		.build()?;
 	let _guard = env.reserve_external_bytes(policy::READOUT_BYTES)?;
 	let mut state = env.state_vector_local(QubitCount::new(10)?)?;
@@ -309,10 +312,10 @@ fn oracle(directory: &Path, term: usize) -> Result<Oracle> {
 fn consumer_admission(
 	env: &CollectiveEnvironment<'_, '_>,
 	state: &quest::collective::CollectiveRegister<'_, '_, '_>,
-	comm: &quest_sys::mpi::MpiCommunicator<'_>,
+	comm: &quest::collective::MpiCommunicator<'_>,
 	directory: &Path,
 ) -> Result {
-	let rank = usize::try_from(comm.rank()?)?;
+	let rank = usize::try_from(comm.rank())?;
 	let before = state.read_local_amplitudes(0, state.deployment().local_amplitudes())?;
 	let bytes = env.view().allocated_bytes();
 	assert!(
@@ -443,17 +446,18 @@ fn immutable_persisted_three_term_cold_whole_u_and_literal_adjoint() -> Result {
 	let directory =
 		std::path::PathBuf::from(std::env::var("QUEST_PERSISTED_WEIGHTED_TEST_DIRECTORY")?);
 	let mpi = MpiRuntime::initialize()?;
-	let mut world = mpi.world()?;
-	quest_test_support::mpi::assert_rank_count(world.size()?)?;
+	let world = mpi.world()?;
+	quest_test_support::mpi::assert_rank_count(world.size())?;
 	let comm = if mode == "split" {
 		world.split_power_of_two(2)?
 	} else {
 		world.duplicate()?
 	};
-	let rank = usize::try_from(comm.rank()?)?;
-	let parts = usize::try_from(comm.size()?)?;
-	let env = CollectiveEnvironment::builder(&comm)?
+	let rank = usize::try_from(comm.rank())?;
+	let parts = usize::try_from(comm.size())?;
+	let env = CollectiveEnvironment::builder(&comm)
 		.memory_budget(MemoryBudget::new(policy::RANK_BYTES))
+		.node_placement(runtime::placement(parts))
 		.build()?;
 	if mode == "publish" {
 		runtime::publish(&env, &directory, 4)?;
@@ -488,7 +492,7 @@ fn immutable_persisted_three_term_cold_whole_u_and_literal_adjoint() -> Result {
 		},
 	)?;
 	let mut prepared =
-		env.prepare_matching_lcu_transform(source, 4, schedule, runtime::transform_limits(parts))?;
+		env.prepare_matching_lcu_transform(source, 4, schedule, runtime::transform_limits())?;
 	let mut state = env.state_vector_local(QubitCount::new(8)?)?;
 	let initial: Vec<_> = (0..256)
 		.map(|i| Complex64::new(f64::from(i % 13) - 6., f64::from(i % 7) - 3.))

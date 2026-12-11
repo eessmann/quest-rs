@@ -32,9 +32,9 @@ fn root_initialization_accounts_for_three_live_global_buffers() -> googletest::R
 	}
 	let runtime = MpiRuntime::initialize()?;
 	let comm = runtime.world()?;
-	quest_test_support::mpi::assert_rank_count(comm.size()?)?;
-	assert_eq!(comm.size()?, 4);
-	let rank = usize::try_from(comm.rank()?)?;
+	quest_test_support::mpi::assert_rank_count(comm.size())?;
+	assert_eq!(comm.size(), 4);
+	let rank = usize::try_from(comm.rank())?;
 	let count = QubitCount::new(20)?;
 	let entries = count.dimension();
 	let global_bytes = entries.checked_mul(16).ok_or(quest::Error::Overflow)?;
@@ -44,7 +44,7 @@ fn root_initialization_accounts_for_three_live_global_buffers() -> googletest::R
 	let budget = register_bytes
 		.checked_add(scratch_bytes)
 		.ok_or(quest::Error::Overflow)?;
-	let environment = CollectiveEnvironment::builder(&comm)?
+	let environment = CollectiveEnvironment::builder(&comm)
 		.memory_budget(MemoryBudget::new(budget))
 		.build()?;
 	let mut register = environment.state_vector_local(count)?;
@@ -61,9 +61,9 @@ fn root_initialization_accounts_for_three_live_global_buffers() -> googletest::R
 		*last = Complex64::new(0.0, 1.0);
 	}
 	let input = (rank == 0).then_some(source.as_slice());
-	// Only one non-root rank is short of the third global conversion buffer.
+	// Every rank is short of the third global conversion buffer.
 	// The old two-buffer charge fits and therefore incorrectly mutates every rank.
-	let external = environment.reserve_external_bytes(if rank == 1 { global_bytes } else { 0 })?;
+	let external = environment.reserve_external_bytes(global_bytes)?;
 	let retained = environment.view().allocated_bytes();
 	assert!(
 		register.init_pure_from_root(0, input).is_err(),

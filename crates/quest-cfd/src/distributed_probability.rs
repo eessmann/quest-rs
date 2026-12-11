@@ -5,12 +5,13 @@
 	clippy::suboptimal_flops,
 	reason = "Checked counts, finite scalar reductions and admitted fixed-size protocol frames"
 )]
-use super::{PreparedHistoryInverse, agree, capacity, common, native, plus, times};
+use super::{HistoryStep, PreparedHistoryInverse, capacity, common, native, plus, times};
 use crate::{
 	CfdError,
 	probability_observation::{DiagonalRange, HistoryProjection, SamplingPlan},
+	stage,
 };
-use quest::collective::CollectiveRegister;
+use quest::collective::{CollectiveRegister, Operation};
 /// Additional readout/callback payload admission; parent rank/node caps also apply.
 #[derive(Clone, Copy, Debug)]
 pub struct ProbabilityReadoutLimits {
@@ -90,31 +91,29 @@ pub struct RepeatedSamplingCost {
 	pub classical_selected_sample_work: u64,
 	pub quantum_measurements_executed: bool,
 }
-fn sums(
-	env: &quest::collective::CollectiveEnvironment<'_, '_>,
-	local: [f64; 5],
-) -> Result<[f64; 5], CfdError> {
-	let mut result = [0.; 5];
-	let mut lane = env.communicator().collective_lane().map_err(native)?;
-	for peer in 0..env.size().map_err(native)? {
-		let mut packet = [0; 40];
-		for (slot, x) in packet.as_chunks_mut::<8>().0.iter_mut().zip(local) {
-			slot.copy_from_slice(&x.to_le_bytes());
+/// Sums of every rank's moments: one exchange, then a finiteness check.
+fn sums(step: &mut HistoryStep<'_, '_, '_>, local: [f64; 5]) -> Result<[f64; 5], CfdError> {
+	let parts =
+		i32::try_from(step.ranks()).map_err(|_| CfdError::InvalidInput("probability ranks"))?;
+	let result = step.exchange(|lane| {
+		let mut result = [0.; 5];
+		for peer in 0..parts {
+			let mut packet = [0; 40];
+			for (slot, x) in packet.as_chunks_mut::<8>().0.iter_mut().zip(local) {
+				slot.copy_from_slice(&x.to_le_bytes());
+			}
+			lane.broadcast_bytes(peer, &mut packet);
+			for (slot, x) in packet.as_chunks::<8>().0.iter().zip(&mut result) {
+				*x += f64::from_le_bytes(*slot);
+			}
 		}
-		lane.broadcast_bytes(peer, &mut packet).map_err(native)?;
-		for (slot, x) in packet.as_chunks::<8>().0.iter().zip(&mut result) {
-			*x += f64::from_le_bytes(*slot);
-		}
+		Ok::<_, CfdError>(result)
+	})?;
+	if result.iter().all(|x| x.is_finite()) {
+		Ok(result)
+	} else {
+		Err(CfdError::InvalidInput("probability reduction overflow"))
 	}
-	drop(lane);
-	agree(
-		env,
-		if result.iter().all(|x| x.is_finite()) {
-			Ok(result)
-		} else {
-			Err(CfdError::InvalidInput("probability reduction overflow"))
-		},
-	)
 }
 fn hash(mut current: u64, word: u64) -> u64 {
 	for byte in word.to_le_bytes() {
@@ -152,95 +151,81 @@ impl PreparedHistoryInverse<'_, '_, '_> {
 		let started = std::time::Instant::now();
 		let env = self.environment;
 		let limits = request.limits;
-		self.admit_register(state)?;
+		self.admit_register(Operation::HistoryRegister, state)?;
 		let local = state.deployment().local_amplitudes();
 		let chunk = limits.chunk_amplitudes.min(local);
-		let parts = usize::try_from(env.size().map_err(native)?)
-			.map_err(|_| CfdError::InvalidInput("probability ranks"))?;
 		let word = |x: usize| {
 			u64::try_from(x).map_err(|_| CfdError::InvalidInput("probability metadata width"))
 		};
-		let words = agree(
-			env,
-			(|| {
-				Ok([
-					request.range.lower().to_bits(),
-					request.range.upper().to_bits(),
-					request.source_identity,
-					word(local)?,
-					word(chunk)?,
-					word(limits.max_work)?,
-					word(limits.max_transport_bytes)?,
-					word(limits.max_bytes)?,
-					word(limits.callback_retained_bytes)?,
-					word(limits.callback_query_bytes)?,
-					word(limits.callback_query_work)?,
-				])
-			})(),
-		)?;
-		common(env, &words)?;
-		let projection_words = match request.projection {
-			HistoryProjection::CoefficientProjection => Ok([0; 14]),
-			HistoryProjection::TemporalNode(node) => node.metadata_words(),
-		};
-		let projection_words = agree(env, projection_words)?;
-		common(env, &projection_words)?;
-		agree(
-			env,
+		let resources = stage(env, Operation::ProbabilityAdmit, |step| {
+			let parts = step.ranks();
+			let words = [
+				request.range.lower().to_bits(),
+				request.range.upper().to_bits(),
+				request.source_identity,
+				word(local)?,
+				word(chunk)?,
+				word(limits.max_work)?,
+				word(limits.max_transport_bytes)?,
+				word(limits.max_bytes)?,
+				word(limits.callback_retained_bytes)?,
+				word(limits.callback_query_bytes)?,
+				word(limits.callback_query_work)?,
+			];
+			common(step, &words);
+			let projection_words = match request.projection {
+				HistoryProjection::CoefficientProjection => [0; 14],
+				HistoryProjection::TemporalNode(node) => node.metadata_words()?,
+			};
+			common(step, &projection_words);
 			if chunk == 0
 				|| limits.callback_query_work == 0
 				|| request.source_identity == 0
 				|| matches!(request.projection,HistoryProjection::TemporalNode(node) if !node.matches(self.history_semantics))
 			{
-				Err(CfdError::InvalidInput(
+				return Err(CfdError::InvalidInput(
 					"probability projection, source or query policy",
-				))
-			} else {
-				Ok(())
-			},
-		)?;
-		let mut resources = agree(
-			env,
-			(|| {
-				let chunks = local.div_ceil(chunk);
-				let control = times(times(parts, parts)?, plus(8192, times(chunks, 2048)?)?)?;
-				let global = times(local, parts)?;
-				let callback_queries_bound = times(self.header.rows, 2)?;
-				let work_bound = plus(
-					plus(
-						times(times(global, 2)?, 128)?,
-						times(callback_queries_bound, limits.callback_query_work)?,
-					)?,
-					control,
-				)?;
-				let local_extra_bytes = plus(
-					plus(limits.callback_retained_bytes, limits.callback_query_bytes)?,
-					plus(
-						times(chunk, 32)?,
-						4096 + size_of::<ProbabilityObservation>(),
-					)?,
-				)?;
-				if work_bound > limits.max_work
-					|| control > limits.max_transport_bytes
-					|| local_extra_bytes > limits.max_bytes
-				{
-					return Err(CfdError::InvalidInput("probability readout budget"));
-				}
-				Ok(ProbabilityReadoutResources {
-					amplitude_passes: 2,
-					callback_queries_bound,
-					work_bound,
-					transport_byte_bound: control,
-					local_extra_bytes,
-					maximum_rank_envelope_bytes: 0,
-				})
-			})(),
-		)?;
-		resources.maximum_rank_envelope_bytes = capacity(
-			env,
-			plus(self.external_bytes, resources.local_extra_bytes),
-			&self.limits,
-		)?;
+				));
+			}
+			let chunks = local.div_ceil(chunk);
+			let control = times(times(parts, parts)?, plus(8192, times(chunks, 2048)?)?)?;
+			let global = times(local, parts)?;
+			let callback_queries_bound = times(self.header.rows, 2)?;
+			let work_bound = plus(
+				plus(
+					times(times(global, 2)?, 128)?,
+					times(callback_queries_bound, limits.callback_query_work)?,
+				)?,
+				control,
+			)?;
+			let local_extra_bytes = plus(
+				plus(limits.callback_retained_bytes, limits.callback_query_bytes)?,
+				plus(
+					times(chunk, 32)?,
+					4096 + size_of::<ProbabilityObservation>(),
+				)?,
+			)?;
+			if work_bound > limits.max_work
+				|| control > limits.max_transport_bytes
+				|| local_extra_bytes > limits.max_bytes
+			{
+				return Err(CfdError::InvalidInput("probability readout budget"));
+			}
+			let maximum_rank_envelope_bytes = capacity(
+				step,
+				env,
+				plus(self.external_bytes, local_extra_bytes),
+				&self.limits,
+			)?;
+			Ok(ProbabilityReadoutResources {
+				amplitude_passes: 2,
+				callback_queries_bound,
+				work_bound,
+				transport_byte_bound: control,
+				local_extra_bytes,
+				maximum_rank_envelope_bytes,
+			})
+		})?;
 		let _reservation = env
 			.reserve_external_bytes(resources.local_extra_bytes)
 			.map_err(native)?;
@@ -260,42 +245,79 @@ impl PreparedHistoryInverse<'_, '_, '_> {
 				let values = state
 					.read_local_amplitudes(offset, (local - offset).min(chunk))
 					.map_err(native)?;
-				agree(env,std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
-     for (index,z) in values.iter().enumerate(){
-      let mass=z.norm_sqr();let physical=plus(start,plus(offset,index)?)?;
-      if pass==0{own[0]+=mass;}
-      let logical=physical/2;
-      if physical%2==0&&logical<self.header.rows{
-       if pass==0{own[1]+=mass;}
-       if matches!(request.projection,HistoryProjection::TemporalNode(node) if !node.contains(logical)){continue;}
-       let (selected,value)=select(logical)?;
-       if !value.is_finite()||(selected&&!request.range.contains(value)){return Err(CfdError::InvalidInput("diagonal observation outside finite range"));}
-       digest=hash(hash(hash(digest,word(logical)?),u64::from(selected)),value.to_bits());
-       if selected{
-        if pass==0{own[2]+=mass;own[3]+=mass*value;own[4]+=mass*(value*value);}
-        else{let centered=value-mean;own[0]+=mass*(centered*centered);}
-       }
-      }
-     }
-     if own.iter().any(|x|!x.is_finite()){return Err(CfdError::InvalidInput("probability moments overflow"));}
-     Ok(())
-    })).unwrap_or(Err(CfdError::InvalidInput("probability callback panicked"))))?;
+				stage(env, Operation::ProbabilityChunk, |_| {
+					for (index, z) in values.iter().enumerate() {
+						let mass = z.norm_sqr();
+						let physical = plus(start, plus(offset, index)?)?;
+						if pass == 0 {
+							own[0] += mass;
+						}
+						let logical = physical / 2;
+						if physical % 2 == 0 && logical < self.header.rows {
+							if pass == 0 {
+								own[1] += mass;
+							}
+							if matches!(request.projection,HistoryProjection::TemporalNode(node) if !node.contains(logical))
+							{
+								continue;
+							}
+							let (selected, value) = select(logical)?;
+							if !value.is_finite() || (selected && !request.range.contains(value)) {
+								return Err(CfdError::InvalidInput(
+									"diagonal observation outside finite range",
+								));
+							}
+							digest = hash(
+								hash(hash(digest, word(logical)?), u64::from(selected)),
+								value.to_bits(),
+							);
+							if selected {
+								if pass == 0 {
+									own[2] += mass;
+									own[3] += mass * value;
+									own[4] += mass * (value * value);
+								} else {
+									let centered = value - mean;
+									own[0] += mass * (centered * centered);
+								}
+							}
+						}
+					}
+					if own.iter().any(|x| !x.is_finite()) {
+						return Err(CfdError::InvalidInput("probability moments overflow"));
+					}
+					Ok(())
+				})?;
 			}
 			if pass == 0 {
 				first_hash = digest;
-				global = sums(env, own)?;
+				global = stage(env, Operation::ProbabilitySums, |step| sums(step, own))?;
 			} else {
-				agree(
-					env,
-					if first_hash == digest {
-						Ok(())
-					} else {
-						Err(CfdError::InvalidInput(
+				variance = stage(env, Operation::ProbabilityReplay, |step| {
+					if first_hash != digest {
+						return Err(CfdError::InvalidInput(
 							"probability callback changed between passes",
-						))
-					},
-				)?;
-				variance = sums(env, own)?[0];
+						));
+					}
+					let variance = sums(step, own)?[0];
+					let scale = self.report.physical_rescaling;
+					let scaled_norm = global[2] * scale * scale;
+					let scaled_functional = global[3] * scale * scale;
+					let expectation = (global[2] > 0.).then(|| global[3] / global[2]);
+					let conditional_variance = (global[2] > 0.).then(|| variance / global[2]);
+					if global[0] <= 0.
+						|| ![scaled_norm, scaled_functional]
+							.iter()
+							.all(|x| x.is_finite())
+						|| expectation.is_some_and(|x| !x.is_finite())
+						|| conditional_variance.is_some_and(|x| !x.is_finite())
+					{
+						return Err(CfdError::InvalidInput(
+							"probability normalization or physical scaling overflow",
+						));
+					}
+					Ok(variance)
+				})?;
 			}
 		}
 		let scale = self.report.physical_rescaling;
@@ -303,22 +325,6 @@ impl PreparedHistoryInverse<'_, '_, '_> {
 		let scaled_functional = global[3] * scale * scale;
 		let expectation = (global[2] > 0.).then(|| global[3] / global[2]);
 		let conditional_variance = (global[2] > 0.).then(|| variance / global[2]);
-		agree(
-			env,
-			if global[0] <= 0.
-				|| ![scaled_norm, scaled_functional]
-					.iter()
-					.all(|x| x.is_finite())
-				|| expectation.is_some_and(|x| !x.is_finite())
-				|| conditional_variance.is_some_and(|x| !x.is_finite())
-			{
-				Err(CfdError::InvalidInput(
-					"probability normalization or physical scaling overflow",
-				))
-			} else {
-				Ok(())
-			},
-		)?;
 		Ok(ProbabilityObservation {
 			total_probability_mass: global[0],
 			inverse_success_probability: global[1] / global[0],

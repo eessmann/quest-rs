@@ -1,46 +1,38 @@
 //! Scalar collective directories; one requested record lives at a time.
-use super::{Data, PersistenceError, ResourceLoadLimits, Result, agree, index, reserve, word};
-use crate::{Error, qsvt::matching::preprocess::ReverseRecord};
+use super::{Data, LoadStep, PersistenceError, ResourceLoadLimits, Result, index, reserve, word};
+use crate::{Error, collective::MpiCollectiveLane, qsvt::matching::preprocess::ReverseRecord};
 use quest_qsvt::{
 	MatchingHeader, MatchingShard,
 	matching_resource::{MatchingResource, ResourceMatchingRecord},
 };
-use quest_sys::mpi::MpiCollectiveLane;
 use std::cell::{Cell, RefCell};
 
-pub(super) fn mpi<T>(result: quest_sys::QuestResult<T>) -> T {
-	result.unwrap_or_else(|_| quest_sys::mpi::abort_job())
-}
-pub(super) fn maximum(
-	lane: &mut MpiCollectiveLane<'_>,
-	rank: usize,
-	parts: usize,
-	value: usize,
-) -> Result<usize> {
-	let mut maximum = 0;
-	for peer in 0..parts {
-		let mut packet = if peer == rank { word(value)? } else { 0 }.to_le_bytes();
-		mpi(lane.broadcast_bytes(
-			i32::try_from(peer).map_err(|_| Error::Overflow)?,
-			&mut packet,
-		));
-		maximum = maximum.max(index(u64::from_le_bytes(packet))?);
-	}
-	Ok(maximum)
-}
+/// Every rank's record count and digest must sum to the header's: one exchange.
 pub(super) fn reduce_summary(
-	lane: &mut MpiCollectiveLane<'_>,
-	rank: usize,
-	parts: usize,
+	step: &mut LoadStep<'_, '_>,
 	records: &[ResourceMatchingRecord],
 	header: MatchingHeader,
 ) -> Result<()> {
+	let (rank, parts) = (step.rank(), step.ranks());
 	let mut own = 0u64;
 	for record in records {
 		own = own.wrapping_add(
 			MatchingShard::summarize_records(std::slice::from_ref(&record.column))?.1,
 		);
 	}
+	let (count, digest) = step.exchange(|lane| summary(lane, rank, parts, records.len(), own))?;
+	if count != header.record_count || digest != header.record_digest {
+		return Err(PersistenceError::Collective("restart payload integrity"));
+	}
+	Ok(())
+}
+fn summary(
+	lane: &mut MpiCollectiveLane<'_>,
+	rank: usize,
+	parts: usize,
+	records: usize,
+	own: u64,
+) -> Result<(usize, u64)> {
 	let mut count = 0usize;
 	let mut digest = 0u64;
 	for peer in 0..parts {
@@ -49,16 +41,16 @@ pub(super) fn reduce_summary(
 			packet
 				.get_mut(..8)
 				.ok_or(Error::Overflow)?
-				.copy_from_slice(&word(records.len())?.to_le_bytes());
+				.copy_from_slice(&word(records)?.to_le_bytes());
 			packet
 				.get_mut(8..)
 				.ok_or(Error::Overflow)?
 				.copy_from_slice(&own.to_le_bytes());
 		}
-		mpi(lane.broadcast_bytes(
+		lane.broadcast_bytes(
 			i32::try_from(peer).map_err(|_| Error::Overflow)?,
 			&mut packet,
-		));
+		);
 		count = count
 			.checked_add(index(u64::from_le_bytes(
 				packet
@@ -76,28 +68,20 @@ pub(super) fn reduce_summary(
 				.map_err(|_| Error::Overflow)?,
 		));
 	}
-	agree(
-		lane,
-		if count == header.record_count && digest == header.record_digest {
-			Ok(())
-		} else {
-			Err(PersistenceError::Collective("restart payload integrity"))
-		},
-	)
+	Ok((count, digest))
 }
 #[allow(
 	clippy::too_many_lines,
 	reason = "Scalar owner routing and collective closure validation form one protocol"
 )]
 pub(super) fn build_reverse(
-	lane: &mut MpiCollectiveLane<'_>,
-	rank: usize,
-	parts: usize,
+	step: &mut LoadStep<'_, '_>,
 	records: &[ResourceMatchingRecord],
 	record_capacity: usize,
 	header: MatchingHeader,
 	limits: ResourceLoadLimits,
 ) -> Result<(Vec<ReverseRecord>, u64)> {
+	let (rank, parts) = (step.rank(), step.ranks());
 	let wire = header
 		.record_count
 		.checked_mul(
@@ -109,30 +93,35 @@ pub(super) fn build_reverse(
 		)
 		.and_then(|n| n.checked_add(parts.checked_mul(8)?.checked_mul(parts.saturating_sub(1))?))
 		.ok_or(Error::Overflow)?;
-	agree(
-		lane,
-		if wire > limits.max_communication_bytes || header.record_count > limits.max_work {
-			Err(PersistenceError::Collective(
-				"reverse directory wire/work budget",
-			))
-		} else {
-			Ok(())
-		},
-	)?;
-	let mut reverse = agree(lane, reserve(records.len()))?;
-	#[cfg(test)]
-	agree(
-		lane,
-		super::loading::capacity_tests::inflate(&mut reverse, rank, "reverse"),
-	)?;
-	agree(
-		lane,
-		super::loading::caught(|| {
-			super::loading::admit(record_capacity, reverse.capacity(), limits)
-		}),
-	)?;
-	#[cfg(test)]
-	super::loading::capacity_tests::routing();
+	if wire > limits.max_communication_bytes || header.record_count > limits.max_work {
+		return Err(PersistenceError::Collective(
+			"reverse directory wire/work budget",
+		));
+	}
+	let mut reverse = reserve(records.len())?;
+	super::loading::admit(record_capacity, reverse.capacity(), limits)?;
+	let (mut valid, broadcasts) =
+		step.exchange(|lane| route_reverse(lane, rank, parts, records, &mut reverse))?;
+	reverse.sort_unstable_by_key(|r| (r.color, r.destination));
+	valid &= reverse.len() == records.len()
+		&& !reverse
+			.windows(2)
+			.any(|pair| matches!(pair,[a,b] if (a.color,a.destination)==(b.color,b.destination)));
+	if !valid {
+		return Err(PersistenceError::Collective(
+			"restart permutation is not closed/bijective",
+		));
+	}
+	Ok((reverse, broadcasts))
+}
+/// Route each record's inverse entry to its destination owner.
+fn route_reverse(
+	lane: &mut MpiCollectiveLane<'_>,
+	rank: usize,
+	parts: usize,
+	records: &[ResourceMatchingRecord],
+	reverse: &mut Vec<ReverseRecord>,
+) -> Result<(bool, u64)> {
 	let mut valid = true;
 	let mut broadcasts = 0u64;
 	for sender in 0..parts {
@@ -143,10 +132,10 @@ pub(super) fn build_reverse(
 		}
 		.to_le_bytes();
 		broadcasts = broadcasts.checked_add(1).ok_or(Error::Overflow)?;
-		mpi(lane.broadcast_bytes(
+		lane.broadcast_bytes(
 			i32::try_from(sender).map_err(|_| Error::Overflow)?,
 			&mut count,
-		));
+		);
 		for ordinal in 0..index(u64::from_le_bytes(count))? {
 			let mut owner = [0; 8];
 			let mut packet = [0; 24];
@@ -162,29 +151,29 @@ pub(super) fn build_reverse(
 				}
 			}
 			broadcasts = broadcasts.checked_add(1).ok_or(Error::Overflow)?;
-			mpi(lane.broadcast_bytes(
+			lane.broadcast_bytes(
 				i32::try_from(sender).map_err(|_| Error::Overflow)?,
 				&mut owner,
-			));
+			);
 			let receiver = index(u64::from_le_bytes(owner))?;
 			if receiver >= parts {
-				quest_sys::mpi::abort_job();
+				return Err(PersistenceError::Collective("reverse directory owner"));
 			}
 			if sender != receiver {
 				if rank == sender {
-					mpi(lane.send_bytes(
+					lane.send_bytes(
 						&packet,
 						i32::try_from(receiver).map_err(|_| Error::Overflow)?,
 						30220,
-					));
+					)?;
 				} else if rank == receiver {
-					let packet_length = mpi(lane.receive_bytes(
+					let packet_length = lane.receive_bytes(
 						&mut packet,
 						i32::try_from(sender).map_err(|_| Error::Overflow)?,
 						30220,
-					));
+					)?;
 					if packet_length != packet.len() {
-						quest_sys::mpi::abort_job();
+						return Err(PersistenceError::Collective("reverse directory packet"));
 					}
 				}
 			}
@@ -212,26 +201,13 @@ pub(super) fn build_reverse(
 			}
 		}
 	}
-	reverse.sort_unstable_by_key(|r| (r.color, r.destination));
-	valid &= reverse.len() == records.len()
-		&& !reverse
-			.windows(2)
-			.any(|pair| matches!(pair,[a,b] if (a.color,a.destination)==(b.color,b.destination)));
-	agree(
-		lane,
-		if valid {
-			Ok((reverse, broadcasts))
-		} else {
-			Err(PersistenceError::Collective(
-				"restart permutation is not closed/bijective",
-			))
-		},
-	)
+	Ok((valid, broadcasts))
 }
 
+/// The directory queries of one exchange or native effect, over its lane.
 pub(super) struct Directory<'a, 'lane> {
 	data: &'a Data,
-	lane: RefCell<MpiCollectiveLane<'lane>>,
+	lane: RefCell<&'a mut MpiCollectiveLane<'lane>>,
 	next_calls: Cell<u64>,
 	forward_calls: Cell<u64>,
 	reverse_calls: Cell<u64>,
@@ -246,7 +222,7 @@ impl std::fmt::Debug for Directory<'_, '_> {
 	}
 }
 impl<'a, 'lane> Directory<'a, 'lane> {
-	pub const fn new(data: &'a Data, lane: MpiCollectiveLane<'lane>) -> Self {
+	pub const fn new(data: &'a Data, lane: &'a mut MpiCollectiveLane<'lane>) -> Self {
 		Self {
 			data,
 			lane: RefCell::new(lane),
@@ -279,7 +255,7 @@ impl Directory<'_, '_> {
 	}
 	fn broadcast(&self, root: i32, packet: &mut [u8]) -> quest_qsvt::Result<()> {
 		Self::count(&self.broadcasts)?;
-		mpi(self.lane.borrow_mut().broadcast_bytes(root, packet));
+		self.lane.borrow_mut().broadcast_bytes(root, packet);
 		Ok(())
 	}
 }

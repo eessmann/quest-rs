@@ -78,6 +78,9 @@ pub enum Error {
 	Language(Box<quest_compile::LanguageError>),
 	#[error(transparent)]
 	StructuredExecution(Box<StructuredExecutionError>),
+	/// A collective step was rejected by another rank, or its common inputs differed.
+	#[error(transparent)]
+	Rejected(#[from] crate::collective::Rejection),
 }
 impl From<quest_compile::LanguageError> for Error {
 	fn from(error: quest_compile::LanguageError) -> Self {
@@ -149,7 +152,8 @@ impl Error {
 			Self::ConfigurationChanged
 			| Self::RegisterMismatch
 			| Self::Backend { .. }
-			| Self::Execution { .. } => (
+			| Self::Execution { .. }
+			| Self::Rejected(_) => (
 				Stage::Execution,
 				DiagnosticCause::Lifecycle {
 					reason: self.to_string(),

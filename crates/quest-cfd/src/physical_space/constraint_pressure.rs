@@ -6,9 +6,10 @@
 	reason = "Checked complete local ranges and collective admission bound indexed algebra"
 )]
 use super::PreparedBoxConstraints;
+use super::force_collective::{CfdStep, stage};
 use quest::{
 	Error, Result,
-	collective::{CollectiveEnvironment, CollectiveReservation},
+	collective::{CollectiveReservation, Operation},
 };
 use std::ops::Range;
 /// Combined live rank/node, total four-query work, and transport admission.
@@ -85,133 +86,52 @@ impl DistributedPhysicalPressure<'_> {
 		&self.values[self.normal_len..]
 	}
 }
-fn agree<T>(env: &CollectiveEnvironment<'_, '_>, value: Result<T>) -> Result<T> {
-	let mut lane = env
-		.communicator()
-		.collective_lane()
-		.map_err(|source| Error::Backend {
-			operation: "opening physical pressure agreement",
-			source,
-		})?;
-	if !lane
-		.all_agree(value.is_ok())
-		.map_err(|source| Error::Backend {
-			operation: "agreeing physical pressure admission",
-			source,
-		})? {
-		return Err(Error::Value("collective physical pressure rejected"));
-	}
-	value
-}
-fn common(env: &CollectiveEnvironment<'_, '_>, limits: DistributedPressureLimits) -> Result<()> {
-	let words = agree(
-		env,
-		(|| {
-			Ok([
-				u64::try_from(limits.max_local_bytes).map_err(|_| Error::Overflow)?,
-				u64::try_from(limits.max_node_bytes).map_err(|_| Error::Overflow)?,
-				u64::try_from(limits.ranks_per_node).map_err(|_| Error::Overflow)?,
-				u64::try_from(limits.max_work).map_err(|_| Error::Overflow)?,
-				u64::try_from(limits.max_transport_bytes).map_err(|_| Error::Overflow)?,
-				limits.relative_tolerance.to_bits(),
-			])
-		})(),
-	)?;
+/// The pressure policy is a common input.
+fn common(step: &mut CfdStep<'_, '_, '_>, limits: DistributedPressureLimits) -> Result<()> {
+	let words = [
+		u64::try_from(limits.max_local_bytes).map_err(|_| Error::Overflow)?,
+		u64::try_from(limits.max_node_bytes).map_err(|_| Error::Overflow)?,
+		u64::try_from(limits.ranks_per_node).map_err(|_| Error::Overflow)?,
+		u64::try_from(limits.max_work).map_err(|_| Error::Overflow)?,
+		u64::try_from(limits.max_transport_bytes).map_err(|_| Error::Overflow)?,
+		limits.relative_tolerance.to_bits(),
+	];
 	let mut local = [0; 48];
 	for (slot, word) in local.as_chunks_mut::<8>().0.iter_mut().zip(words) {
 		slot.copy_from_slice(&word.to_le_bytes());
 	}
-	let mut remote = local;
-	let mut lane = env
-		.communicator()
-		.collective_lane()
-		.map_err(|source| Error::Backend {
-			operation: "opening pressure metadata lane",
-			source,
-		})?;
-	lane.broadcast_bytes(0, &mut remote)
-		.map_err(|source| Error::Backend {
-			operation: "broadcasting pressure metadata",
-			source,
-		})?;
-	if !lane
-		.all_agree(local == remote)
-		.map_err(|source| Error::Backend {
-			operation: "agreeing pressure metadata",
-			source,
-		})? {
-		return Err(Error::Value("physical pressure metadata mismatch"));
-	}
+	step.require_equal(&local);
 	Ok(())
 }
-fn stats(env: &CollectiveEnvironment<'_, '_>, local: [f64; 5]) -> Result<[f64; 5]> {
-	agree(
-		env,
-		if local.iter().all(|v| v.is_finite()) {
-			Ok(())
-		} else {
-			Err(Error::Value("nonfinite pressure reduction"))
-		},
-	)?;
-	let mut result = [0.; 5];
-	let mut lane = env
-		.communicator()
-		.collective_lane()
-		.map_err(|source| Error::Backend {
-			operation: "opening pressure reduction",
-			source,
-		})?;
-	for peer in 0..env.size()? {
-		let mut frame = [0; 40];
-		for (slot, value) in frame.as_chunks_mut::<8>().0.iter_mut().zip(local) {
-			slot.copy_from_slice(&value.to_le_bytes());
-		}
-		lane.broadcast_bytes(peer, &mut frame)
-			.map_err(|source| Error::Backend {
-				operation: "reducing physical pressure",
-				source,
-			})?;
-		for (i, word) in frame.as_chunks::<8>().0.iter().enumerate() {
-			let value = f64::from_le_bytes(*word);
-			if i < 2 {
-				result[i] += value;
-			} else {
-				result[i] = result[i].max(value);
+/// Sums of the first two entries and maxima of the rest, over every rank: one exchange.
+fn stats(step: &mut CfdStep<'_, '_, '_>, local: [f64; 5]) -> Result<[f64; 5]> {
+	if !local.iter().all(|v| v.is_finite()) {
+		return Err(Error::Value("nonfinite pressure reduction"));
+	}
+	let parts = i32::try_from(step.ranks()).map_err(|_| Error::Overflow)?;
+	let result = step.exchange(|lane| {
+		let mut result = [0.; 5];
+		for peer in 0..parts {
+			let mut frame = [0; 40];
+			for (slot, value) in frame.as_chunks_mut::<8>().0.iter_mut().zip(local) {
+				slot.copy_from_slice(&value.to_le_bytes());
+			}
+			lane.broadcast_bytes(peer, &mut frame);
+			for (i, word) in frame.as_chunks::<8>().0.iter().enumerate() {
+				let value = f64::from_le_bytes(*word);
+				if i < 2 {
+					result[i] += value;
+				} else {
+					result[i] = result[i].max(value);
+				}
 			}
 		}
+		Ok::<_, Error>(result)
+	})?;
+	if !result.iter().all(|v| v.is_finite()) {
+		return Err(Error::Value("physical pressure reduction overflow"));
 	}
-	drop(lane);
-	agree(
-		env,
-		if result.iter().all(|v| v.is_finite()) {
-			Ok(result)
-		} else {
-			Err(Error::Value("physical pressure reduction overflow"))
-		},
-	)
-}
-fn maximum_bytes(env: &CollectiveEnvironment<'_, '_>, local: usize) -> Result<usize> {
-	let mut maximum = 0;
-	let mut lane = env
-		.communicator()
-		.collective_lane()
-		.map_err(|source| Error::Backend {
-			operation: "opening pressure capacity lane",
-			source,
-		})?;
-	for peer in 0..env.size()? {
-		let mut frame = u64::try_from(local)
-			.map_err(|_| Error::Overflow)?
-			.to_le_bytes();
-		lane.broadcast_bytes(peer, &mut frame)
-			.map_err(|source| Error::Backend {
-				operation: "reducing pressure capacity",
-				source,
-			})?;
-		maximum =
-			maximum.max(usize::try_from(u64::from_le_bytes(frame)).map_err(|_| Error::Overflow)?);
-	}
-	Ok(maximum)
+	Ok(result)
 }
 impl<'env> PreparedBoxConstraints<'_, 'env, '_, '_> {
 	/// Recover physical pressure from an arbitrary local broken momentum force.
@@ -237,117 +157,93 @@ impl<'env> PreparedBoxConstraints<'_, 'env, '_, '_> {
 		let env = self.environment();
 		let chart = self.chart();
 		let source = self.source();
-		common(env, limits)?;
-		let parts = usize::try_from(env.size()?).map_err(|_| Error::Overflow)?;
-		let per_node = if limits.ranks_per_node == usize::MAX {
-			parts
-		} else {
-			limits.ranks_per_node
-		};
 		let rows = chart.local_row_range();
 		let columns = chart.local_constraint_range();
-		agree(
-			env,
-			if local_force.len() == rows.len()
-				&& local_force.iter().all(|v| v.is_finite())
-				&& limits.relative_tolerance.is_finite()
-				&& limits.relative_tolerance >= 0.
-				&& per_node > 0
-				&& per_node <= parts
-			{
-				Ok(())
-			} else {
-				Err(Error::Value("physical pressure force/policy"))
-			},
-		)?;
 		let native = chart.resources();
-		let mut resources = agree(
-			env,
-			(|| {
-				let four_native_query_work =
-					native.query_work.checked_mul(4).ok_or(Error::Overflow)?;
-				let all_rows = source
-					.cell_count()
-					.checked_mul(source.local_velocity_dimension())
-					.ok_or(Error::Overflow)?;
-				let scalar_calls = all_rows
-					.checked_mul(source.local_velocity_dimension())
-					.and_then(|n| n.checked_add(source.constraint_count()))
-					.ok_or(Error::Overflow)?;
-				let control = parts
-					.checked_mul(parts)
-					.and_then(|n| n.checked_mul(1024))
-					.ok_or(Error::Overflow)?;
-				let source_work = scalar_calls
-					.checked_mul(super::BoxConstraintRecipe::scalar_query_work())
-					.and_then(|n| n.checked_add(control))
-					.ok_or(Error::Overflow)?;
-				let total_work = four_native_query_work
-					.checked_add(source_work)
-					.ok_or(Error::Overflow)?;
-				let total_transport_bytes = native
-					.query_transport_bytes
-					.checked_mul(4)
-					.and_then(|n| n.checked_add(control))
-					.ok_or(Error::Overflow)?;
-				let local_external_bytes = rows
-					.len()
-					.checked_add(columns.len())
-					.and_then(|n| n.checked_mul(8))
-					.and_then(|n| {
-						n.checked_add(size_of::<DistributedPhysicalPressure<'env>>() + 8192)
-					})
-					.ok_or(Error::Overflow)?;
-				let peak = native
-					.query_peak_bytes
-					.checked_mul(2)
-					.and_then(|n| n.checked_add(local_external_bytes))
-					.and_then(|n| n.checked_add(env.view().allocated_bytes()))
-					.ok_or(Error::Overflow)?;
-				if total_work > limits.max_work
-					|| total_transport_bytes > limits.max_transport_bytes
-				{
-					return Err(Error::Value("physical pressure work/transport budget"));
-				}
-				Ok(DistributedPressureResources {
+		let (resources, mut multipliers) = stage(env, Operation::PhysicalPressureAdmit, |step| {
+			common(step, limits)?;
+			let parts = step.ranks();
+			let per_node = if limits.ranks_per_node == usize::MAX {
+				parts
+			} else {
+				limits.ranks_per_node
+			};
+			if local_force.len() != rows.len()
+				|| !local_force.iter().all(|v| v.is_finite())
+				|| !limits.relative_tolerance.is_finite()
+				|| limits.relative_tolerance < 0.
+				|| per_node == 0
+				|| per_node > parts
+			{
+				return Err(Error::Value("physical pressure force/policy"));
+			}
+			let four_native_query_work = native.query_work.checked_mul(4).ok_or(Error::Overflow)?;
+			let all_rows = source
+				.cell_count()
+				.checked_mul(source.local_velocity_dimension())
+				.ok_or(Error::Overflow)?;
+			let scalar_calls = all_rows
+				.checked_mul(source.local_velocity_dimension())
+				.and_then(|n| n.checked_add(source.constraint_count()))
+				.ok_or(Error::Overflow)?;
+			let control = parts
+				.checked_mul(parts)
+				.and_then(|n| n.checked_mul(1024))
+				.ok_or(Error::Overflow)?;
+			let source_work = scalar_calls
+				.checked_mul(super::BoxConstraintRecipe::scalar_query_work())
+				.and_then(|n| n.checked_add(control))
+				.ok_or(Error::Overflow)?;
+			let total_work = four_native_query_work
+				.checked_add(source_work)
+				.ok_or(Error::Overflow)?;
+			let total_transport_bytes = native
+				.query_transport_bytes
+				.checked_mul(4)
+				.and_then(|n| n.checked_add(control))
+				.ok_or(Error::Overflow)?;
+			let local_external_bytes = rows
+				.len()
+				.checked_add(columns.len())
+				.and_then(|n| n.checked_mul(8))
+				.and_then(|n| n.checked_add(size_of::<DistributedPhysicalPressure<'env>>() + 8192))
+				.ok_or(Error::Overflow)?;
+			let peak = native
+				.query_peak_bytes
+				.checked_mul(2)
+				.and_then(|n| n.checked_add(local_external_bytes))
+				.and_then(|n| n.checked_add(env.view().allocated_bytes()))
+				.ok_or(Error::Overflow)?;
+			if total_work > limits.max_work || total_transport_bytes > limits.max_transport_bytes {
+				return Err(Error::Value("physical pressure work/transport budget"));
+			}
+			let maximum_rank_peak_bytes = step.agree_max(peak)?;
+			let node_peak_bytes = maximum_rank_peak_bytes
+				.checked_mul(per_node)
+				.ok_or(Error::Overflow)?;
+			if maximum_rank_peak_bytes > limits.max_local_bytes
+				|| node_peak_bytes > limits.max_node_bytes
+			{
+				return Err(Error::Value("physical pressure live rank/node budget"));
+			}
+			let mut multipliers = Vec::new();
+			multipliers
+				.try_reserve_exact(columns.len())
+				.map_err(|_| Error::Allocation)?;
+			Ok((
+				DistributedPressureResources {
 					four_native_query_work,
 					source_work,
 					total_work,
 					total_transport_bytes,
 					local_external_bytes,
-					maximum_rank_peak_bytes: peak,
-					node_peak_bytes: 0,
-				})
-			})(),
-		)?;
-		resources.maximum_rank_peak_bytes = maximum_bytes(env, resources.maximum_rank_peak_bytes)?;
-		resources.node_peak_bytes = agree(
-			env,
-			resources
-				.maximum_rank_peak_bytes
-				.checked_mul(per_node)
-				.ok_or(Error::Overflow),
-		)?;
-		agree(
-			env,
-			if resources.maximum_rank_peak_bytes <= limits.max_local_bytes
-				&& resources.node_peak_bytes <= limits.max_node_bytes
-			{
-				Ok(())
-			} else {
-				Err(Error::Value("physical pressure live rank/node budget"))
-			},
-		)?;
+					maximum_rank_peak_bytes,
+					node_peak_bytes,
+				},
+				multipliers,
+			))
+		})?;
 		let reservation = env.reserve_external_bytes(resources.local_external_bytes)?;
-		let mut multipliers = agree(
-			env,
-			(|| {
-				let mut v = Vec::new();
-				v.try_reserve_exact(columns.len())
-					.map_err(|_| Error::Allocation)?;
-				Ok(v)
-			})(),
-		)?;
 		let coordinates = chart.project_force_to_null(local_force)?;
 		let acceleration = chart.lift_null(coordinates.as_slice())?;
 		drop(coordinates);
@@ -365,36 +261,27 @@ impl<'env> PreparedBoxConstraints<'_, 'env, '_, '_> {
 			first[0] += lambda * weight;
 			first[1] += weight;
 		}
-		let first = stats(env, first)?;
-		let mean = first[0] / first[1];
-		agree(
-			env,
-			if first[1] > 0. && mean.is_finite() {
-				Ok(())
-			} else {
-				Err(Error::Value("physical pressure mean overflow"))
-			},
-		)?;
-		agree(
-			env,
-			(|| {
-				for (index, lambda) in multipliers.iter_mut().enumerate() {
-					*lambda += mean
-						* source
-							.pressure_gauge_coefficient(columns.start + index)
-							.map_err(|_| Error::Value("physical pressure gauge coefficient"))?;
-					if !lambda.is_finite() {
-						return Err(Error::Value("physical pressure gauge overflow"));
-					}
+		let (first, mean) = stage(env, Operation::PhysicalPressureMean, |step| {
+			let first = stats(step, first)?;
+			let mean = first[0] / first[1];
+			if !(first[1] > 0. && mean.is_finite()) {
+				return Err(Error::Value("physical pressure mean overflow"));
+			}
+			for (index, lambda) in multipliers.iter_mut().enumerate() {
+				*lambda += mean
+					* source
+						.pressure_gauge_coefficient(columns.start + index)
+						.map_err(|_| Error::Value("physical pressure gauge coefficient"))?;
+				if !lambda.is_finite() {
+					return Err(Error::Value("physical pressure gauge overflow"));
 				}
-				Ok(())
-			})(),
-		)?;
+			}
+			Ok((first, mean))
+		})?;
 		let constraint_force = chart.multiplier_force(&multipliers)?;
 		let local = source.local_velocity_dimension();
-		let final_stats = agree(
-			env,
-			(|| {
+		let (final_stats, relative_momentum, relative_gauge) =
+			stage(env, Operation::PhysicalPressureCheck, |step| {
 				let mut values = [0., 0., 0., 1., 1.];
 				for &lambda in &multipliers[normal_len..] {
 					values[0] += lambda * weight;
@@ -419,24 +306,18 @@ impl<'env> PreparedBoxConstraints<'_, 'env, '_, '_> {
 					values[2] = values[2].max(residual);
 					values[3] = values[3].max(force.abs());
 				}
-				Ok(values)
-			})(),
-		)?;
-		let final_stats = stats(env, final_stats)?;
-		let relative_momentum = final_stats[2] / final_stats[3];
-		let relative_gauge = (final_stats[0] / first[1]).abs() / final_stats[4];
-		agree(
-			env,
-			if relative_momentum <= limits.relative_tolerance
-				&& relative_gauge <= limits.relative_tolerance
-			{
-				Ok(())
-			} else {
-				Err(Error::Value(
-					"physical pressure momentum/gauge check failed",
-				))
-			},
-		)?;
+				let final_stats = stats(step, values)?;
+				let relative_momentum = final_stats[2] / final_stats[3];
+				let relative_gauge = (final_stats[0] / first[1]).abs() / final_stats[4];
+				if relative_momentum > limits.relative_tolerance
+					|| relative_gauge > limits.relative_tolerance
+				{
+					return Err(Error::Value(
+						"physical pressure momentum/gauge check failed",
+					));
+				}
+				Ok((final_stats, relative_momentum, relative_gauge))
+			})?;
 		drop(constraint_force);
 		drop(acceleration);
 		for lambda in &mut multipliers[normal_len..] {

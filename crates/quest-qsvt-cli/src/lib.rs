@@ -66,6 +66,13 @@ pub enum Error {
 		trace: Box<Self>,
 	},
 }
+/// A rejected collective step reports through the existing `quest::Error` variant.
+#[cfg(feature = "native")]
+impl From<quest::collective::Rejection> for Error {
+	fn from(rejection: quest::collective::Rejection) -> Self {
+		Self::Quest(rejection.into())
+	}
+}
 
 /// Command parser and application entrypoint, usable without installing a global error hook.
 #[derive(Debug, Parser)]

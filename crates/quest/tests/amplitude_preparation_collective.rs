@@ -1,6 +1,8 @@
 #![cfg(all(feature = "qsvt", feature = "mpi", quest_native_mpi))]
 use googletest::prelude::*;
-use quest::collective::{CollectiveEnvironment, MpiRuntime};
+use quest::collective::{CollectiveEnvironment, MpiRuntime, NodePlacement};
+#[path = "../examples/support/mpi.rs"]
+mod support;
 use quest::qsvt::amplitude_preparation::{
 	AmplitudeShard, DistributedPreparationLimits, PreparationOutcome,
 };
@@ -72,19 +74,19 @@ fn sharded_preparation_matches_complex_whole_unitary_and_adjoint() -> googletest
 		return Ok(());
 	}
 	let runtime = MpiRuntime::initialize()?;
-	let mut world = runtime.world()?;
-	quest_test_support::mpi::assert_rank_count(world.size()?)?;
+	let world = runtime.world()?;
+	quest_test_support::mpi::assert_rank_count(world.size())?;
 	let comm = if std::env::var("QUEST_PREPARATION_SPLIT").as_deref() == Ok("1") {
 		world.split_power_of_two(2)?
 	} else {
 		world.duplicate()?
 	};
 	{
-		let env = CollectiveEnvironment::builder(&comm)?.build()?;
-		let rank = usize::try_from(comm.rank()?)?;
-		let parts = usize::try_from(comm.size()?)?;
+		let env = CollectiveEnvironment::builder(&comm).build()?;
+		let rank = usize::try_from(comm.rank())?;
+		let parts = usize::try_from(comm.size())?;
 		let group = if std::env::var("QUEST_PREPARATION_SPLIT").as_deref() == Ok("1") {
-			usize::try_from(world.rank()?)?
+			usize::try_from(world.rank())?
 				.checked_div(2)
 				.ok_or(quest::Error::Overflow)?
 		} else {
@@ -240,19 +242,15 @@ fn distributed_preparation_admission_is_collective_and_preserves_live_state()
 	}
 	let runtime = MpiRuntime::initialize()?;
 	let comm = runtime.world()?;
-	quest_test_support::mpi::assert_rank_count(comm.size()?)?;
+	quest_test_support::mpi::assert_rank_count(comm.size())?;
 	{
-		let env = CollectiveEnvironment::builder(&comm)?.build()?;
-		let rank = usize::try_from(comm.rank()?)?;
-		let parts = usize::try_from(comm.size()?)?;
+		let env = CollectiveEnvironment::builder(&comm).build()?;
+		let rank = usize::try_from(comm.rank())?;
+		let parts = usize::try_from(comm.size())?;
 		let before = env.view().allocated_bytes();
 		expect_true!(
-			env.prepare_amplitudes_from_fn(13, DistributedPreparationLimits::default(), |index| {
-				if rank == 0 {
-					Err(quest::Error::Allocation)
-				} else {
-					rhs(index)
-				}
+			env.prepare_amplitudes_from_fn(13, DistributedPreparationLimits::default(), |_| {
+				Err(quest::Error::Allocation)
 			})
 			.is_err()
 		);
@@ -305,10 +303,6 @@ fn distributed_preparation_admission_is_collective_and_preserves_live_state()
 				chunk_elements: usize::MAX,
 				..default
 			},
-			DistributedPreparationLimits {
-				node_budget: quest::MemoryBudget::new(0),
-				..default
-			},
 		] {
 			expect_true!(
 				env.prepare_amplitudes(
@@ -321,7 +315,7 @@ fn distributed_preparation_admission_is_collective_and_preserves_live_state()
 		}
 		let start = rank.checked_mul(4).ok_or(quest::Error::Overflow)?;
 		let count = 13usize.saturating_sub(start).min(4);
-		let mut values = Vec::with_capacity(if rank == 0 { 1024 } else { count });
+		let mut values = Vec::with_capacity(1024);
 		for index in start..start.checked_add(count).ok_or(quest::Error::Overflow)? {
 			values.push(rhs(index)?);
 		}
@@ -403,57 +397,92 @@ fn distributed_preparation_admission_is_collective_and_preserves_live_state()
 			expect_eq!(state.read_local_amplitudes(0, local)?, original);
 		}
 		drop(state);
-		let PreparationOutcome::Prepared(probe) = env.prepare_amplitudes(
-			AmplitudeShard::from_fn(13, rank, parts, 1024, rhs)?,
-			default,
-		)?
-		else {
-			return Err(quest::Error::Value("unexpected zero").into());
-		};
-		let own_peak = probe.resources().construction_peak_bytes;
-		drop(probe);
-		let mut maximum = 0usize;
-		{
-			let mut lane = comm.collective_lane()?;
-			for peer in 0..comm.size()? {
-				let mut packet = u64::try_from(own_peak)?.to_le_bytes();
-				lane.broadcast_bytes(peer, &mut packet)?;
-				maximum = maximum.max(usize::try_from(u64::from_le_bytes(packet))?);
-			}
+		expect_eq!(env.view().allocated_bytes(), before);
+	}
+	Ok(())
+}
+/// Node placement is set once on the builder. A node budget that exactly admits
+/// construction rejects replay once a live state adds to every rank's peak. The
+/// budget comes from a probe launch, because an environment is built once per process.
+#[gtest]
+fn node_placement_admits_construction_then_rejects_replay_with_a_live_state()
+-> googletest::Result<()> {
+	const NAME: &str = "node_placement_admits_construction_then_rejects_replay_with_a_live_state";
+	if std::env::var("QUEST_PREPARATION_NODE").is_err() {
+		let witnesses = quest_test_support::witness::WitnessDirectory::new()?;
+		for phase in ["probe", "bounded"] {
+			let status =
+				quest_test_support::mpi::MpiTest::new(4, std::time::Duration::from_secs(60))?
+					.args(["--exact", NAME, "--nocapture", "--test-threads=1"])
+					.env("QUEST_PREPARATION_NODE", phase)
+					.env("QUEST_PREPARATION_NODE_WITNESSES", witnesses.path())
+					.status()?;
+			expect_true!(status.success());
 		}
-		let limits = DistributedPreparationLimits {
+		return Ok(());
+	}
+	let directory = std::path::PathBuf::from(
+		std::env::var_os("QUEST_PREPARATION_NODE_WITNESSES")
+			.ok_or_else(|| std::io::Error::other("missing node witness directory"))?,
+	);
+	let probe = std::env::var("QUEST_PREPARATION_NODE").as_deref() == Ok("probe");
+	let runtime = MpiRuntime::initialize()?;
+	let comm = runtime.world()?;
+	quest_test_support::mpi::assert_rank_count(comm.size())?;
+	let rank = usize::try_from(comm.rank())?;
+	let parts = usize::try_from(comm.size())?;
+	let placement = if probe {
+		NodePlacement::default()
+	} else {
+		let maximum: usize = std::fs::read_to_string(directory.join("maximum"))?
+			.trim()
+			.parse()?;
+		NodePlacement {
+			ranks_per_node: parts,
 			node_budget: quest::MemoryBudget::new(
 				maximum.checked_mul(parts).ok_or(quest::Error::Overflow)?,
 			),
-			..default
-		};
-		let PreparationOutcome::Prepared(mut prepared) =
-			env.prepare_amplitudes(AmplitudeShard::from_fn(13, rank, parts, 1024, rhs)?, limits)?
-		else {
-			return Err(quest::Error::Value("unexpected zero").into());
-		};
-		let mut state = env.state_vector_local(QubitCount::new(12)?)?;
-		state.init_zero()?;
-		let original = state.read_local_amplitudes(0, 16)?;
-		let bytes = env.view().allocated_bytes();
-		expect_true!(
-			prepared
-				.admit_apply(&state, &[0, 1, 2, 3], 0, 0, false)
-				.is_err()
-		);
-		expect_eq!(env.view().allocated_bytes(), bytes);
-		expect_eq!(state.read_local_amplitudes(0, 16)?, original);
-		expect_true!(
-			prepared
-				.apply(&mut state, &[0, 1, 2, 3], 0, 0, false)
-				.is_err()
-		);
-		expect_eq!(env.view().allocated_bytes(), bytes);
-		expect_eq!(state.read_local_amplitudes(0, 16)?, original);
-		drop(state);
-		drop(prepared);
-		expect_eq!(env.view().allocated_bytes(), before);
+		}
+	};
+	let env = CollectiveEnvironment::builder(&comm)
+		.node_placement(placement)
+		.build()?;
+	let PreparationOutcome::Prepared(mut prepared) = env.prepare_amplitudes(
+		AmplitudeShard::from_fn(13, rank, parts, 1024, rhs)?,
+		DistributedPreparationLimits::default(),
+	)?
+	else {
+		return Err(quest::Error::Value("unexpected zero").into());
+	};
+	if probe {
+		let maximum = support::maximum(&comm, prepared.resources().construction_peak_bytes)?;
+		if rank == 0 {
+			quest_test_support::witness::write(
+				&directory,
+				"maximum",
+				maximum.to_string().as_bytes(),
+			)?;
+		}
+		return Ok(());
 	}
+	let mut state = env.state_vector_local(QubitCount::new(12)?)?;
+	state.init_zero()?;
+	let original = state.read_local_amplitudes(0, 16)?;
+	let bytes = env.view().allocated_bytes();
+	expect_true!(
+		prepared
+			.admit_apply(&state, &[0, 1, 2, 3], 0, 0, false)
+			.is_err()
+	);
+	expect_eq!(env.view().allocated_bytes(), bytes);
+	expect_eq!(state.read_local_amplitudes(0, 16)?, original);
+	expect_true!(
+		prepared
+			.apply(&mut state, &[0, 1, 2, 3], 0, 0, false)
+			.is_err()
+	);
+	expect_eq!(env.view().allocated_bytes(), bytes);
+	expect_eq!(state.read_local_amplitudes(0, 16)?, original);
 	Ok(())
 }
 #[gtest]
@@ -497,10 +526,10 @@ fn distributed_preparation_aborts_after_visitor_emission_failure() -> googletest
 	}
 	let runtime = MpiRuntime::initialize()?;
 	let comm = runtime.world()?;
-	quest_test_support::mpi::assert_rank_count(comm.size()?)?;
-	let env = CollectiveEnvironment::builder(&comm)?.build()?;
-	let rank = usize::try_from(comm.rank()?)?;
-	let parts = usize::try_from(comm.size()?)?;
+	quest_test_support::mpi::assert_rank_count(comm.size())?;
+	let env = CollectiveEnvironment::builder(&comm).build()?;
+	let rank = usize::try_from(comm.rank())?;
+	let parts = usize::try_from(comm.size())?;
 	let PreparationOutcome::Prepared(mut prepared) = env.prepare_amplitudes(
 		AmplitudeShard::from_fn(13, rank, parts, 1024, rhs)?,
 		DistributedPreparationLimits::default(),
@@ -517,9 +546,7 @@ fn distributed_preparation_aborts_after_visitor_emission_failure() -> googletest
 		&format!("prepared-{rank}"),
 		b"prepared before visitor execution\n",
 	)?;
-	let mut lane = comm.collective_lane()?;
-	expect_true!(lane.all_agree(true)?);
-	drop(lane);
+	support::barrier(&comm)?;
 	let mut emitted = 0usize;
 	prepared.visit_mapped_gates(&[0, 1, 2, 3], 0, 0, false, &mut |_| {
 		emitted = emitted.saturating_add(1);

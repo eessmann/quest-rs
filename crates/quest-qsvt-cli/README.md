@@ -162,9 +162,10 @@ within a target. Offline construction, SVD and native execution are not moved
 onto workers. Native or MPI calls stay on the initializing caller thread.
 The default is one worker. `auto` resolves the OS-reported available local
 parallelism, and reports the resolved count. Distributed applications initialize
-MPI and admit `MPI_THREAD_MULTIPLE` before creating any workers; only rank zero
-resolves `auto` and owns the pool. Pool construction failures are agreed on all
-ranks before input or native execution. The pool drops before the communicator
+MPI, which requires `MPI_THREAD_MULTIPLE` on every rank, before creating any
+workers; only rank zero resolves `auto` and owns the pool. Pool construction is
+a collective step, so a failure is a rejection on every rank before input or
+native execution. The pool drops before the communicator
 and MPI runtime. Application totals include MPI admission and pool creation,
 also reported separately as `mpi_environment` and `worker_pool`.
 
@@ -187,8 +188,10 @@ explicit `MPICC` matching that package; the native build checks the loaded MPI
 ABI/library. All ranks must invoke a matching workflow. Rank zero reads the
 files and performs any requested binary64 synthesis and independent
 certification exactly once. A bounded wire carries the frozen controls/phases,
-complex matrix words, logical vectors, metadata and evidence. Every rank agrees
-on IO/admission/allocation status before broadcast or collective native entry.
+complex matrix words, logical vectors, metadata and evidence. Root IO, the
+broadcast's allocation admission, decoding and construction are collective
+steps, so a failure on any rank is a rejection on every rank before broadcast
+or collective native entry.
 Nonroot ranks do not read the input files or run synthesis.
 
 Distributed embedded execution appends initialized-zero high qubits to retain

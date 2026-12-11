@@ -9,7 +9,10 @@
 //! this API in matching order, with identical dimensions and logical limits.
 //! Numeric and caller-supplied scratch-store limits are independent; owned-buffer
 //! admission excludes caller inputs, allocator overhead and opaque MPI storage.
-use crate::{Error, error::BackendResult};
+use crate::{
+	Error,
+	collective::{MpiCommunicator, Operation, Step},
+};
 use quest_numerics::sparse_stream::{
 	MemoryOnly, RunStore, SparseEntry, StreamBuilder, StreamLimits,
 };
@@ -18,7 +21,6 @@ use std::ops::Mul;
 mod color;
 mod completion;
 mod transport;
-use quest_sys::mpi::MpiCommunicator;
 use transport::{Packet, Router, index, number, numerical};
 
 /// Independent local storage, endpoint, iteration and wire admission.
@@ -179,21 +181,21 @@ pub fn produce_matching_with_store<S: RunStore>(
 	limits: ProducerLimits,
 	store: S,
 ) -> crate::qsvt::Result<ProducedMatching> {
-	// Panics or a broken MPI transport cannot unwind safely past peers in a protocol.
-	std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-		produce(communicator, rows, cols, input, limits, store)
-	}))
-	.unwrap_or_else(|_| quest_sys::mpi::abort_job())
+	// One collective step: every phase, reduction and routing window is inside it.
+	communicator.step(Operation::ProduceMatching, &[], |step| {
+		let produced = produce(step, rows, cols, input, limits, store)?;
+		step.commit(produced, |produced, _| Ok(produced))
+	})
 }
 fn produce<S: RunStore>(
-	communicator: &MpiCommunicator<'_>,
+	step: &mut Step<'_, MpiCommunicator<'_>>,
 	rows: usize,
 	cols: usize,
 	input: impl IntoIterator<Item = quest_numerics::Result<SparseEntry>>,
 	limits: ProducerLimits,
 	store: S,
 ) -> crate::qsvt::Result<ProducedMatching> {
-	let mut router = initialize(communicator, rows, cols, limits)?;
+	let mut router = initialize(step, rows, cols, limits)?;
 	let mut edges = canonicalize(&mut router, rows, cols, input, store)?;
 	router.statistics.canonical_local_edges = edges.len();
 	router.statistics.global_edges = router.sum(edges.len())?;
@@ -285,18 +287,13 @@ fn produce<S: RunStore>(
 	})
 }
 fn initialize<'a>(
-	communicator: &'a MpiCommunicator<'_>,
+	step: &'a mut Step<'_, MpiCommunicator<'_>>,
 	rows: usize,
 	cols: usize,
 	limits: ProducerLimits,
 ) -> crate::Result<Router<'a>> {
-	let rank = usize::try_from(communicator.rank().context("reading producer rank")?)
-		.map_err(|_| Error::Overflow)?;
-	let parts = usize::try_from(communicator.size().context("reading producer size")?)
-		.map_err(|_| Error::Overflow)?;
-	let mut lane = communicator
-		.collective_lane()
-		.context("borrowing sparse producer lane")?;
+	let rank = step.rank();
+	let parts = step.ranks();
 	let admitted = rows > 0
 		&& cols > 0
 		&& parts.is_power_of_two()
@@ -305,10 +302,7 @@ fn initialize<'a>(
 			.checked_next_power_of_two()
 			.and_then(|n| n.checked_mul(2))
 			.is_some();
-	if !lane
-		.all_agree(admitted)
-		.context("admitting sparse dimensions")?
-	{
+	if !admitted {
 		return Err(Error::Value(
 			"producer requires positive dimensions and power-of-two ranks",
 		));
@@ -337,10 +331,9 @@ fn initialize<'a>(
 	for (value, chunk) in metadata.iter().zip(bytes.as_chunks_mut::<8>().0) {
 		chunk.copy_from_slice(&number(*value)?.to_le_bytes());
 	}
-	crate::collective::equal(&mut lane, &bytes)?;
-	let initialization = Router::new(lane, rank, parts, limits);
+	step.require_equal(&bytes);
 	// Admission before any exchange: Router::new is deterministic given admitted limits.
-	initialization
+	Router::new(step, rank, parts, limits)
 }
 #[allow(
 	clippy::indexing_slicing,

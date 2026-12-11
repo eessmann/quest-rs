@@ -5,6 +5,8 @@
 	clippy::panic_in_result_fn,
 	reason = "Small independent portable and native differential plus collective assertions"
 )]
+#[path = "../examples/support/mpi.rs"]
+mod support;
 use quest::{
 	Complex64, MemoryBudget, QubitCount,
 	collective::{CollectiveEnvironment, MpiRuntime},
@@ -23,7 +25,7 @@ use std::path::PathBuf;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 fn portable(
-	comm: &quest_sys::mpi::MpiCommunicator<'_>,
+	comm: &quest::collective::MpiCommunicator<'_>,
 	loaded: &LoadedMatching,
 	targets: &[usize],
 	mask: usize,
@@ -163,27 +165,24 @@ fn persisted_gate_replay_and_collective_restart() -> TestResult {
 		return Ok(());
 	}
 	let runtime = MpiRuntime::initialize()?;
-	let mut world = runtime.world()?;
-	quest_test_support::mpi::assert_rank_count(world.size()?)?;
+	let world = runtime.world()?;
+	quest_test_support::mpi::assert_rank_count(world.size())?;
 	let split = std::env::var("QUEST_RESOURCE_SPLIT")?.parse::<usize>()?;
 	let comm = if split == 1 {
 		world.split_power_of_two(2)?
 	} else {
 		world.duplicate()?
 	};
-	let rank = usize::try_from(comm.rank()?)?;
-	let parts = usize::try_from(comm.size()?)?;
+	let rank = usize::try_from(comm.rank())?;
+	let parts = usize::try_from(comm.size())?;
 	let mut directory = PathBuf::from(std::env::var("QUEST_RESOURCE_DIRECTORY")?);
 	if split == 1 {
-		directory = directory.join(format!("group-{}", usize::try_from(world.rank()?)? / 2));
+		directory = directory.join(format!("group-{}", usize::try_from(world.rank())? / 2));
 		if rank == 0 {
 			std::fs::create_dir(&directory)?;
 		}
 	}
-	{
-		let mut lane = comm.collective_lane()?;
-		assert!(lane.all_agree(true)?);
-	}
+	support::barrier(&comm)?;
 	let limits = PersistenceLimits {
 		io: quest_qsvt_io::sharded_matching::ShardIoLimits {
 			chunk_records: 2,
@@ -224,10 +223,7 @@ fn persisted_gate_replay_and_collective_restart() -> TestResult {
 		if rank == 0 {
 			std::fs::create_dir(&rejected)?;
 		}
-		{
-			let mut lane = comm.collective_lane()?;
-			assert!(lane.all_agree(true)?);
-		}
+		support::barrier(&comm)?;
 		let publication_scratch = 16
 			* (size_of::<quest_qsvt_io::sharded_matching::MatchingBucketReceipt>() + 64)
 			+ limits.io.max_buffer_bytes
@@ -313,7 +309,7 @@ fn persisted_gate_replay_and_collective_restart() -> TestResult {
 			assert!((matrix[(row, col)] - expected).norm() < 3e-12);
 		}
 	}
-	let environment = CollectiveEnvironment::builder(&comm)?
+	let environment = CollectiveEnvironment::builder(&comm)
 		.memory_budget(MemoryBudget::new(8_388_608))
 		.build()?;
 	let mut register = environment.state_vector_local(QubitCount::new(7)?)?;
@@ -449,27 +445,18 @@ fn persisted_gate_replay_and_collective_restart() -> TestResult {
 		} else {
 			None
 		};
-		{
-			let mut lane = comm.collective_lane()?;
-			assert!(lane.all_agree(true)?);
-		}
+		support::barrier(&comm)?;
 		assert!(load_matching(&comm, &path, &directory, limits).is_err());
 		assert!(load_matching_resource(&comm, &path, &directory, limits.into()).is_err());
 		if let Some(bytes) = original {
 			std::fs::write(&malformed, bytes)?;
 		}
-		{
-			let mut lane = comm.collective_lane()?;
-			assert!(lane.all_agree(true)?);
-		}
+		support::barrier(&comm)?;
 		if rank == 0 {
 			std::fs::remove_file(malformed)?;
 		}
 
-		{
-			let mut lane = comm.collective_lane()?;
-			assert!(lane.all_agree(true)?);
-		}
+		support::barrier(&comm)?;
 		assert!(load_matching(&comm, &path, &directory, limits).is_err());
 		assert!(load_matching_resource(&comm, &path, &directory, limits.into()).is_err());
 		let replayed = portable(&comm, &loaded, &targets, 1 << 6, 0, false)?;

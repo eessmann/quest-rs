@@ -11,7 +11,6 @@ use quest::collective::CollectiveEnvironment;
 ```"
 )]
 #![doc = include_str!("../README.md")]
-#[cfg(all(feature = "mpi", quest_native_mpi))]
 pub mod collective;
 #[cfg(any(test, all(feature = "mpi", quest_native_mpi)))]
 mod collective_admission;

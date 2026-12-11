@@ -2,9 +2,9 @@
 //! so all per-rank sends/receives contain at most 2B amplitude records even when
 //! coefficient or permutation ownership is maximally imbalanced.
 use super::{MatchingLayout, collective::get, staging::RoutingState};
-use crate::{Complex64, error::BackendResult, values::reserve_vec};
+use crate::collective::MpiCollectiveLane;
+use crate::{Complex64, values::reserve_vec};
 use quest_qsvt::MatchingShard;
-use quest_sys::mpi::MpiCollectiveLane;
 
 const PAIR_LIMIT: usize = 64;
 const PACKET_BYTES: usize = 40;
@@ -183,9 +183,7 @@ impl RoutingWorkspace {
 			.to_le_bytes();
 			let mut incoming = [0u8; 8];
 			let peer = i32::try_from(peer).map_err(|_| crate::Error::Overflow)?;
-			let received = lane
-				.send_receive_bytes(&count, peer, 3020, &mut incoming)
-				.context("exchanging matching batch counts")?;
+			let received = lane.send_receive_bytes(&count, peer, 3020, &mut incoming)?;
 			if received != incoming.len() {
 				return Err(crate::Error::Value("matching batch count payload"));
 			}
@@ -248,9 +246,7 @@ impl RoutingWorkspace {
 				.get_mut(frame.start.min(receive_len)..frame.end.min(receive_len))
 				.ok_or(crate::Error::Overflow)?;
 			let expected = receive.len();
-			let received = lane
-				.send_receive_bytes(send, peer, 3021, receive)
-				.context("exchanging matching amplitude batch")?;
+			let received = lane.send_receive_bytes(send, peer, 3021, receive)?;
 			if received != expected {
 				return Err(crate::Error::Value("matching batch amplitude payload"));
 			}
@@ -356,10 +352,13 @@ impl RoutingWorkspace {
 						}
 					}
 				}
-				if lane
-					.all_agree(self.bases.is_empty())
-					.context("checking matching owner batch")?
-				{
+				// Only the owner selects bases, so it alone decides whether the round runs.
+				let mut empty = [u8::from(self.bases.is_empty())];
+				lane.broadcast_bytes(
+					i32::try_from(owner).map_err(|_| crate::Error::Overflow)?,
+					&mut empty,
+				);
+				if empty == [1] {
 					continue;
 				}
 				self.coefficient_requests(execution, route)?;

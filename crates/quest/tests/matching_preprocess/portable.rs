@@ -5,11 +5,11 @@
 	clippy::panic_in_result_fn,
 	reason = "Independent cold numerical fixture is restricted to 128 amplitudes and 32 sparse records"
 )]
+use quest::collective::MpiCommunicator;
 use quest::qsvt::matching::preprocess::{ProducedMatching, ReplayEdge};
 use quest::{Complex64, MemoryBudget, QubitCount, collective::CollectiveEnvironment};
 use quest_compile::{Angle, Control, ControlState, Gate, QuantumRegionBuilder};
 use quest_qsvt::{MatchingColumn, MatchingHeader, NumericalPolicy, materialize_program};
-use quest_sys::mpi::MpiCommunicator;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 // Explicitly bounded post-production gathering is solely an independent cold test.
@@ -17,13 +17,12 @@ fn gather(
 	comm: &MpiCommunicator<'_>,
 	produced: &ProducedMatching,
 ) -> TestResult<(Vec<MatchingColumn>, Vec<ReplayEdge>)> {
-	let mut lane = comm.collective_lane()?;
-	let rank = usize::try_from(comm.rank()?)?;
+	let rank = usize::try_from(comm.rank())?;
 	let mut columns = Vec::new();
 	let mut edges = Vec::new();
-	for root in 0..comm.size()? {
+	for root in 0..comm.size() {
 		let mut count = u64::try_from(produced.shard().records().len())?.to_le_bytes();
-		lane.broadcast_bytes(root, &mut count)?;
+		super::support::broadcast(comm, root, &mut count)?;
 		let count = usize::try_from(u64::from_le_bytes(count))?;
 		assert!(count <= 32);
 		for i in 0..count {
@@ -45,7 +44,7 @@ fn gather(
 					bytes.copy_from_slice(&word.to_le_bytes());
 				}
 			}
-			lane.broadcast_bytes(root, &mut packet)?;
+			super::support::broadcast(comm, root, &mut packet)?;
 			let words = packet
 				.as_chunks::<8>()
 				.0
@@ -62,7 +61,7 @@ fn gather(
 			});
 		}
 		let mut count = u64::try_from(produced.edges().len())?.to_le_bytes();
-		lane.broadcast_bytes(root, &mut count)?;
+		super::support::broadcast(comm, root, &mut count)?;
 		let count = usize::try_from(u64::from_le_bytes(count))?;
 		assert!(count <= 16);
 		for i in 0..count {
@@ -84,7 +83,7 @@ fn gather(
 					bytes.copy_from_slice(&word.to_le_bytes());
 				}
 			}
-			lane.broadcast_bytes(root, &mut packet)?;
+			super::support::broadcast(comm, root, &mut packet)?;
 			let words = packet
 				.as_chunks::<8>()
 				.0
@@ -367,7 +366,7 @@ pub fn check(
 			(0..header.system_dimension()?).collect::<Vec<_>>()
 		);
 	}
-	let environment = CollectiveEnvironment::builder(comm)?
+	let environment = CollectiveEnvironment::builder(comm)
 		.memory_budget(MemoryBudget::new(4 * 1024 * 1024))
 		.build()?;
 	let targets = [2, 0, 4, 1, 5];

@@ -8,8 +8,7 @@ use super::{
 	AmplitudeShard, Level,
 	wire::{broadcast, float, put},
 };
-use crate::{Error, Result, error::BackendResult, values::reserve_vec};
-use quest_sys::mpi::MpiCollectiveLane;
+use crate::{Error, Result, collective::MpiCollectiveLane, values::reserve_vec};
 
 pub(super) fn zeroes(count: usize) -> Result<Vec<f64>> {
 	let mut result = reserve_vec(count)?;
@@ -103,16 +102,13 @@ pub(super) fn compile(
 				&packet,
 				i32::try_from(shard.rank - stride).map_err(|_| Error::Overflow)?,
 				3200,
-			)
-			.context("sending amplitude tree root")?;
+			)?;
 		} else if left {
-			let count = lane
-				.receive_bytes(
-					&mut packet,
-					i32::try_from(shard.rank + stride).map_err(|_| Error::Overflow)?,
-					3200,
-				)
-				.context("receiving amplitude tree root")?;
+			let count = lane.receive_bytes(
+				&mut packet,
+				i32::try_from(shard.rank + stride).map_err(|_| Error::Overflow)?,
+				3200,
+			)?;
 			if count != packet.len() {
 				return Err(Error::Value("amplitude root packet length"));
 			}
@@ -194,14 +190,12 @@ fn walsh(
 					put(send, 2 * offset, level.y[start + offset])?;
 					put(send, 2 * offset + 1, level.z[start + offset])?;
 				}
-				let received = lane
-					.send_receive_bytes(
-						&send[..bytes],
-						i32::try_from(peer).map_err(|_| Error::Overflow)?,
-						3201,
-						&mut receive[..bytes],
-					)
-					.context("exchanging amplitude Walsh butterfly")?;
+				let received = lane.send_receive_bytes(
+					&send[..bytes],
+					i32::try_from(peer).map_err(|_| Error::Overflow)?,
+					3201,
+					&mut receive[..bytes],
+				)?;
 				if received != bytes {
 					return Err(Error::Value("amplitude butterfly packet length"));
 				}

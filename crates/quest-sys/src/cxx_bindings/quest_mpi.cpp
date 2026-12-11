@@ -10,9 +10,7 @@
 
 namespace quest_sys {
 [[noreturn]] void mpi_abort_job() noexcept {
-  std::fputs(
-      "quest-sys: unrecoverable distributed MPI operation or cleanup failure\n",
-      stderr);
+  // Callers log their own single abort line first (ADR-0003).
 #if QUEST_SYS_MPI_ENABLED
   int initialized = 0;
   int finalized = 0;
@@ -22,6 +20,14 @@ namespace quest_sys {
     MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
 #endif
   std::abort();
+}
+
+[[noreturn]] void mpi_abort_native_failure() noexcept {
+  std::fputs(
+      "quest: job abort: unrecoverable native QuEST operation or cleanup "
+      "failure in an MPI job\n",
+      stderr);
+  mpi_abort_job();
 }
 
 #if QUEST_SYS_RSMPI_ENABLED
@@ -61,13 +67,11 @@ void mpi_validate_rsmpi_abi(rust::Slice<const std::size_t> layout,
 #endif
 }
 
-void mpi_drop_quest() noexcept {
-  try {
-    extern void finalize_quest_env();
-    finalize_quest_env();
-  } catch (...) {
-    mpi_abort_job();
-  }
+void mpi_drop_quest() {
+  // A rejected finalization (for example, a live native resource) is returned to
+  // the collective teardown step, whose native effect then aborts with its log line.
+  extern void finalize_quest_env();
+  finalize_quest_env();
 }
 #endif
 }  // namespace quest_sys

@@ -116,26 +116,10 @@ pub mod collective {
 		MatchingSchedule, MatchingShard, ProjectorLayout, QubitCount, Reservation, Result,
 		TransformStep,
 	};
-	use crate::{
-		collective::{CollectiveEnvironment, CollectiveRegister, equal},
-		error::BackendResult,
+	use crate::collective::{
+		CollectiveEnvironment, CollectiveRegister, ExecutionContext, Operation, Sequence,
 	};
-	use quest_sys::mpi::MpiCollectiveLane;
 
-	fn agree<T>(lane: &mut MpiCollectiveLane<'_>, value: Result<T>) -> Result<T> {
-		if !lane
-			.all_agree(value.is_ok())
-			.context("agreeing QSVT schedule admission")?
-		{
-			return Err(crate::Error::Value("collective QSVT schedule admission rejected").into());
-		}
-		value
-	}
-	fn fatal(operation: impl FnOnce() -> crate::Result<()>) {
-		std::panic::catch_unwind(std::panic::AssertUnwindSafe(operation))
-			.unwrap_or_else(|_| quest_sys::mpi::abort_job())
-			.unwrap_or_else(|_| quest_sys::mpi::abort_job());
-	}
 	fn step_payload(step: TransformStep) -> [u8; 32] {
 		let words = match step {
 			TransformStep::Hadamard => [0, 0, 0, 0],
@@ -163,7 +147,7 @@ pub mod collective {
 		schedule: MatchingSchedule,
 		layout: ProjectorLayout,
 		_reservation: Reservation<'env>,
-		id: u64,
+		id: Sequence,
 	}
 	impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 		/// Admit identical compact schedules and distinct owned coefficient shards.
@@ -178,46 +162,36 @@ pub mod collective {
 			response: usize,
 			schedule: MatchingSchedule,
 		) -> Result<PreparedMatchingTransform<'_, 'comm, 'runtime>> {
-			let id = self.identifier();
-			let mut lane = self.begin(50, id, 0, 0)?;
-			let layout = agree(
-				&mut lane,
-				(|| {
+			let (layout, reservation, id) =
+				self.step(Operation::PrepareMatchingTransform, &[], |step| {
 					if shard.header() != schedule.header() {
 						return Err(crate::Error::Value(
 							"QSVT schedule and matching source differ",
 						)
 						.into());
 					}
-					ProjectorLayout::new(shard.header(), count, &targets, response)
-						.map_err(Into::into)
-				})(),
-			)?;
-			let reservation = agree(
-				&mut lane,
-				layout
-					.bytes(&schedule)
-					.and_then(|bytes| self.resources.reserve(bytes).map_err(Into::into)),
-			)?;
-			let metadata = agree(
-				&mut lane,
-				(|| {
-					Ok([
+					let layout = ProjectorLayout::new(shard.header(), count, &targets, response)?;
+					let reservation = self.resources.reserve(layout.bytes(&schedule)?)?;
+					for word in [
 						u64::try_from(schedule.degree()).map_err(|_| crate::Error::Overflow)?,
 						u64::try_from(response).map_err(|_| crate::Error::Overflow)?,
 						schedule.conversion_roundoff_estimate().to_bits(),
 						u64::from(schedule.projector_response_bound().is_some()),
 						schedule.projector_response_bound().unwrap_or(0.0).to_bits(),
-					])
-				})(),
-			)?;
-			for word in metadata {
-				equal(&mut lane, &word.to_le_bytes())?;
-			}
-			schedule.visit_steps::<super::super::Error>(false, |step| {
-				equal(&mut lane, &step_payload(step)).map_err(Into::into)
-			})?;
-			drop(lane);
+					] {
+						step.require_equal(&word.to_le_bytes());
+					}
+					step.require_equal_with(|sink| {
+						schedule.visit_steps::<super::super::Error>(false, |event| {
+							sink.write_bytes(&step_payload(event));
+							Ok(())
+						})
+					})?;
+					step.commit((layout, reservation), |(layout, reservation), effect| {
+						Ok::<_, super::super::Error>((layout, reservation, effect.sequence()))
+					})
+				})?;
+			// The matching unitary is prepared by a step of its own.
 			let matching = self.prepare_matching(shard, count, targets)?;
 			Ok(PreparedMatchingTransform {
 				environment: self,
@@ -242,37 +216,35 @@ pub mod collective {
 			register: &mut CollectiveRegister<'_, '_, '_>,
 			adjoint: bool,
 		) -> Result<()> {
-			let mut lane = self
-				.environment
-				.begin(51, self.id, register.id, u64::from(adjoint))?;
-			agree(
-				&mut lane,
-				if std::ptr::eq(register.environment, self.environment)
-					&& register.num_qubits() == self.layout.0.count
-				{
-					Ok(())
-				} else {
-					Err(crate::Error::Value("QSVT register owner or width").into())
-				},
-			)?;
-			drop(lane);
-			self.schedule.visit_steps(adjoint, |step| {
-				if let TransformStep::Oracle { adjoint, response } = step {
-					self.matching.apply(
-						register,
-						adjoint,
-						self.layout.0.response_mask,
-						if response {
-							self.layout.0.response_mask
-						} else {
-							0
-						},
-					)
-				} else {
-					let _lane = self.environment.begin(52, self.id, register.id, 0)?;
-					fatal(|| self.layout.native_step(&mut register.inner, step));
-					Ok(())
+			let environment = self.environment;
+			environment.step(Operation::MatchingTransformApply, &[], |step| {
+				for word in [self.id.get(), register.identity().get(), u64::from(adjoint)] {
+					step.require_equal(&word.to_le_bytes());
 				}
+				if !std::ptr::eq(register.environment, self.environment)
+					|| register.num_qubits() != self.layout.0.count
+				{
+					return Err(crate::Error::Value("QSVT register owner or width").into());
+				}
+				// Each oracle query is a step nested in this native effect.
+				step.commit((), |(), _| {
+					self.schedule.visit_steps(adjoint, |event| {
+						if let TransformStep::Oracle { adjoint, response } = event {
+							self.matching.apply(
+								register,
+								adjoint,
+								self.layout.0.response_mask,
+								if response {
+									self.layout.0.response_mask
+								} else {
+									0
+								},
+							)
+						} else {
+							Ok(self.layout.native_step(&mut register.inner, event)?)
+						}
+					})
+				})
 			})
 		}
 	}

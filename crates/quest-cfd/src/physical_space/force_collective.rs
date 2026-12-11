@@ -7,9 +7,10 @@
 use super::{BoxForceRecipe, PreparedBoxConstraints};
 use quest::{
 	Error, Result,
-	collective::{CollectiveEnvironment, CollectiveReservation},
+	collective::{CollectiveEnvironment, CollectiveReservation, ExecutionContext, Operation, Step},
 	distributed_constraints::ChartVector,
 };
+pub(super) type CfdStep<'s, 'comm, 'runtime> = Step<'s, CollectiveEnvironment<'comm, 'runtime>>;
 use std::ops::Range;
 
 /// Admission of preparation and each complete collectively scheduled physical drift.
@@ -94,82 +95,28 @@ fn add(a: usize, b: usize) -> Result<usize> {
 fn mul(a: usize, b: usize) -> Result<usize> {
 	a.checked_mul(b).ok_or(Error::Overflow)
 }
-pub(super) fn agree<T>(env: &CollectiveEnvironment<'_, '_>, value: Result<T>) -> Result<T> {
-	let mut lane = env
-		.communicator()
-		.collective_lane()
-		.map_err(|source| Error::Backend {
-			operation: "opening full force agreement",
-			source,
-		})?;
-	if !lane
-		.all_agree(value.is_ok())
-		.map_err(|source| Error::Backend {
-			operation: "agreeing full force admission",
-			source,
-		})? {
-		return Err(Error::Value("collective full physical force rejected"));
-	}
-	value
+/// One collective step of admission only: its result is published at the commit point.
+pub(super) fn stage<T>(
+	env: &CollectiveEnvironment<'_, '_>,
+	operation: Operation,
+	admission: impl FnOnce(&mut CfdStep<'_, '_, '_>) -> Result<T>,
+) -> Result<T> {
+	env.step(operation, &[], |step| {
+		let value = admission(step)?;
+		step.commit(value, |value, _| Ok(value))
+	})
 }
-pub(super) fn common(env: &CollectiveEnvironment<'_, '_>, words: &[u64]) -> Result<()> {
-	agree(
-		env,
-		if words.len() <= 20 {
-			Ok(())
-		} else {
-			Err(Error::Value("physical force metadata frame capacity"))
-		},
-	)?;
+/// These words are a common input: every rank must pass the same.
+pub(super) fn common(step: &mut CfdStep<'_, '_, '_>, words: &[u64]) -> Result<()> {
+	if words.len() > 20 {
+		return Err(Error::Value("physical force metadata frame capacity"));
+	}
 	let mut frame = [0; 160];
 	for (chunk, word) in frame.as_chunks_mut::<8>().0.iter_mut().zip(words) {
 		chunk.copy_from_slice(&word.to_le_bytes());
 	}
-	let local = frame;
-	let mut lane = env
-		.communicator()
-		.collective_lane()
-		.map_err(|source| Error::Backend {
-			operation: "opening full force metadata",
-			source,
-		})?;
-	lane.broadcast_bytes(0, &mut frame)
-		.map_err(|source| Error::Backend {
-			operation: "broadcasting full force metadata",
-			source,
-		})?;
-	if !lane
-		.all_agree(local == frame)
-		.map_err(|source| Error::Backend {
-			operation: "agreeing full force metadata",
-			source,
-		})? {
-		return Err(Error::Value("physical force metadata mismatch"));
-	}
+	step.require_equal(&frame);
 	Ok(())
-}
-pub(super) fn maximum(env: &CollectiveEnvironment<'_, '_>, value: usize) -> Result<usize> {
-	let mut result = 0;
-	let mut lane = env
-		.communicator()
-		.collective_lane()
-		.map_err(|source| Error::Backend {
-			operation: "opening full force capacity",
-			source,
-		})?;
-	for peer in 0..env.size()? {
-		let mut frame = u64::try_from(value)
-			.map_err(|_| Error::Overflow)?
-			.to_le_bytes();
-		lane.broadcast_bytes(peer, &mut frame)
-			.map_err(|source| Error::Backend {
-				operation: "reducing full force capacity",
-				source,
-			})?;
-		result =
-			result.max(usize::try_from(u64::from_le_bytes(frame)).map_err(|_| Error::Overflow)?);
-	}
-	Ok(result)
 }
 pub(super) const fn owner(cells: usize, index: usize, parts: usize) -> usize {
 	let base = cells / parts;
@@ -192,31 +139,21 @@ const fn node_size(limits: DistributedForceLimits, parts: usize) -> Result<usize
 	}
 	Ok(count)
 }
+/// The most loaded rank's live peak, and its node's, must fit their budgets.
 pub(super) fn peak(
+	step: &mut CfdStep<'_, '_, '_>,
 	env: &CollectiveEnvironment<'_, '_>,
 	limits: DistributedForceLimits,
 	extra: usize,
 ) -> Result<(usize, usize)> {
-	let local = agree(env, add(env.view().allocated_bytes(), extra))?;
-	let rank = maximum(env, local)?;
-	let node = agree(
-		env,
-		mul(
-			rank,
-			node_size(
-				limits,
-				usize::try_from(env.size()?).map_err(|_| Error::Overflow)?,
-			)?,
-		),
-	)?;
-	agree(
-		env,
-		if rank <= limits.max_local_bytes && node <= limits.max_node_bytes {
-			Ok((rank, node))
-		} else {
-			Err(Error::Value("physical force live rank/node budget"))
-		},
-	)
+	let local = add(env.view().allocated_bytes(), extra)?;
+	let rank = step.agree_max(local)?;
+	let node = mul(rank, node_size(limits, step.ranks())?)?;
+	if rank <= limits.max_local_bytes && node <= limits.max_node_bytes {
+		Ok((rank, node))
+	} else {
+		Err(Error::Value("physical force live rank/node budget"))
+	}
 }
 impl<'source, 'env, 'comm, 'runtime> PreparedBoxConstraints<'source, 'env, 'comm, 'runtime> {
 	/// Bind a fixed numerical force source to this exact prepared constraint owner.
@@ -232,68 +169,51 @@ impl<'source, 'env, 'comm, 'runtime> PreparedBoxConstraints<'source, 'env, 'comm
 		limits: DistributedForceLimits,
 	) -> Result<PreparedBoxForce<'force, 'owner, 'source, 'env, 'comm, 'runtime>> {
 		let env = self.environment();
-		let parts = usize::try_from(env.size()?).map_err(|_| Error::Overflow)?;
-		agree(
-			env,
-			if parts.is_power_of_two() && std::ptr::eq(recipe.source(), self.source()) {
-				node_size(limits, parts).map(|_| ())
-			} else {
-				Err(Error::Value("physical force uses a different source owner"))
-			},
-		)?;
-		let parameters = recipe.parameters();
-		let source = self.source();
-		let words = agree(
-			env,
-			(|| {
-				Ok([
-					0x4346_4446_4f52_4301,
-					u64::try_from(source.dimension()).map_err(|_| Error::Overflow)?,
-					u64::try_from(source.order()).map_err(|_| Error::Overflow)?,
-					u64::try_from(source.cell_count()).map_err(|_| Error::Overflow)?,
-					source.extent().to_bits(),
-					u64::from(source.periodic()),
-					parameters[0].to_bits(),
-					parameters[1].to_bits(),
-					u64::try_from(limits.max_prepare_work).map_err(|_| Error::Overflow)?,
-					u64::try_from(limits.max_local_bytes).map_err(|_| Error::Overflow)?,
-					u64::try_from(limits.max_node_bytes).map_err(|_| Error::Overflow)?,
-					u64::try_from(limits.ranks_per_node).map_err(|_| Error::Overflow)?,
-					u64::try_from(limits.max_work).map_err(|_| Error::Overflow)?,
-					u64::try_from(limits.max_transport_bytes).map_err(|_| Error::Overflow)?,
-				])
-			})(),
-		)?;
-		common(env, &words)?;
-		let retained_bytes = agree(
-			env,
-			add(
+		let retained_bytes = stage(env, Operation::PhysicalForcePrepare, |step| {
+			let parts = step.ranks();
+			if !parts.is_power_of_two() || !std::ptr::eq(recipe.source(), self.source()) {
+				return Err(Error::Value("physical force uses a different source owner"));
+			}
+			node_size(limits, parts)?;
+			let parameters = recipe.parameters();
+			let source = self.source();
+			let words = [
+				0x4346_4446_4f52_4301,
+				u64::try_from(source.dimension()).map_err(|_| Error::Overflow)?,
+				u64::try_from(source.order()).map_err(|_| Error::Overflow)?,
+				u64::try_from(source.cell_count()).map_err(|_| Error::Overflow)?,
+				source.extent().to_bits(),
+				u64::from(source.periodic()),
+				parameters[0].to_bits(),
+				parameters[1].to_bits(),
+				u64::try_from(limits.max_prepare_work).map_err(|_| Error::Overflow)?,
+				u64::try_from(limits.max_local_bytes).map_err(|_| Error::Overflow)?,
+				u64::try_from(limits.max_node_bytes).map_err(|_| Error::Overflow)?,
+				u64::try_from(limits.ranks_per_node).map_err(|_| Error::Overflow)?,
+				u64::try_from(limits.max_work).map_err(|_| Error::Overflow)?,
+				u64::try_from(limits.max_transport_bytes).map_err(|_| Error::Overflow)?,
+			];
+			common(step, &words)?;
+			let retained_bytes = add(
 				recipe.source_bytes(),
 				size_of::<PreparedBoxForce<'force, 'owner, 'source, 'env, 'comm, 'runtime>>()
 					+ 1024,
-			),
-		)?;
-		let preparation_work = agree(
-			env,
-			add(
+			)?;
+			let preparation_work = add(
 				BoxForceRecipe::construction_work(),
 				mul(mul(parts, parts)?, 16384)?,
-			),
-		)?;
-		let preparation_transport = agree(env, mul(mul(parts, parts)?, 16384))?;
-		agree(
-			env,
-			if preparation_work <= limits.max_prepare_work
-				&& preparation_transport <= limits.max_transport_bytes
+			)?;
+			let preparation_transport = mul(mul(parts, parts)?, 16384)?;
+			if preparation_work > limits.max_prepare_work
+				|| preparation_transport > limits.max_transport_bytes
 			{
-				Ok(())
-			} else {
-				Err(Error::Value(
+				return Err(Error::Value(
 					"physical force preparation work/transport budget",
-				))
-			},
-		)?;
-		peak(env, limits, retained_bytes)?;
+				));
+			}
+			peak(step, env, limits, retained_bytes)?;
+			Ok(retained_bytes)
+		})?;
 		let reservation = env.reserve_external_bytes(retained_bytes)?;
 		Ok(PreparedBoxForce {
 			recipe,
@@ -342,7 +262,7 @@ impl<'env, 'comm, 'runtime> PreparedBoxForce<'_, '_, '_, 'env, 'comm, 'runtime> 
 			return Err(Error::Value("physical null coordinate index"));
 		}
 		let parts =
-			usize::try_from(self.prepared.environment().size()?).map_err(|_| Error::Overflow)?;
+			usize::try_from(self.prepared.environment().size()).map_err(|_| Error::Overflow)?;
 		let row = add(self.prepared.chart().numerical_rank(), coordinate)?;
 		let source = self.prepared.source();
 		i32::try_from(owner(
@@ -357,65 +277,61 @@ impl<'env, 'comm, 'runtime> PreparedBoxForce<'_, '_, '_, 'env, 'comm, 'runtime> 
 	/// # Errors
 	/// Collectively rejects complete work/transport or live rank/node capacity admission.
 	pub fn admit_drift(&self) -> Result<DistributedForceResources> {
-		self.resources_with_output(add(
+		stage(
+			self.prepared.environment(),
+			Operation::PhysicalForceAdmit,
+			|step| self.resources_with_output(step, self.drift_output_bytes()?),
+		)
+	}
+	fn drift_output_bytes(&self) -> Result<usize> {
+		add(
 			mul(self.prepared.chart().local_row_range().len(), 8)?,
 			size_of::<DistributedBoxDrift<'env>>(),
-		)?)
+		)
 	}
-	fn resources_with_output(&self, output_bytes: usize) -> Result<DistributedForceResources> {
+	fn resources_with_output(
+		&self,
+		step: &mut CfdStep<'_, '_, '_>,
+		output_bytes: usize,
+	) -> Result<DistributedForceResources> {
 		let env = self.prepared.environment();
 		let chart = self.prepared.chart();
 		let source = self.prepared.source();
-		let parts = usize::try_from(env.size()?).map_err(|_| Error::Overflow)?;
+		let parts = step.ranks();
 		let local = source.local_velocity_dimension();
 		let d = source.dimension();
 		let rounds = source.cell_count().div_ceil(parts);
 		let native = chart.resources();
-		let routes = agree(env, mul(mul(rounds, d + 1)?, parts - 1))?;
-		let control = agree(env, mul(mul(parts, parts)?, 16384))?;
-		let source_work = agree(
-			env,
-			(|| {
-				add(
-					add(
-						mul(rounds, BoxForceRecipe::cell_query_work())?,
-						mul(routes, 4096)?,
-					)?,
-					add(mul(mul(rounds, local)?, 1024)?, control)?,
-				)
-			})(),
-		)?;
-		let two_native_query_work = agree(env, mul(native.query_work, 2))?;
-		let total_work = agree(env, add(two_native_query_work, source_work))?;
-		let halo_transport_bytes = agree(env, mul(mul(routes, parts)?, 256))?;
-		let total_transport_bytes = agree(
-			env,
+		let routes = mul(mul(rounds, d + 1)?, parts - 1)?;
+		let control = mul(mul(parts, parts)?, 16384)?;
+		let source_work = add(
 			add(
-				add(mul(native.query_transport_bytes, 2)?, halo_transport_bytes)?,
-				control,
-			),
+				mul(rounds, BoxForceRecipe::cell_query_work())?,
+				mul(routes, 4096)?,
+			)?,
+			add(mul(mul(rounds, local)?, 1024)?, control)?,
 		)?;
-		agree(
-			env,
-			if total_work <= self.limits.max_work
-				&& total_transport_bytes <= self.limits.max_transport_bytes
-			{
-				Ok(())
-			} else {
-				Err(Error::Value(
-					"complete physical force work/transport budget",
-				))
-			},
+		let two_native_query_work = mul(native.query_work, 2)?;
+		let total_work = add(two_native_query_work, source_work)?;
+		let halo_transport_bytes = mul(mul(routes, parts)?, 256)?;
+		let total_transport_bytes = add(
+			add(mul(native.query_transport_bytes, 2)?, halo_transport_bytes)?,
+			control,
 		)?;
-		let local_query_scratch_bytes = agree(
-			env,
-			add(
-				mul(chart.local_null_range().len(), 8)?,
-				BoxForceRecipe::cell_scratch_bytes() + 8192,
-			),
+		if total_work > self.limits.max_work
+			|| total_transport_bytes > self.limits.max_transport_bytes
+		{
+			return Err(Error::Value(
+				"complete physical force work/transport budget",
+			));
+		}
+		let local_query_scratch_bytes = add(
+			mul(chart.local_null_range().len(), 8)?,
+			BoxForceRecipe::cell_scratch_bytes() + 8192,
 		)?;
 		let local_output_bytes = output_bytes;
 		let (maximum_rank_peak_bytes, node_peak_bytes) = peak(
+			step,
 			env,
 			self.limits,
 			add(
@@ -463,166 +379,144 @@ impl<'env, 'comm, 'runtime> PreparedBoxForce<'_, '_, '_, 'env, 'comm, 'runtime> 
 		let chart = self.prepared.chart();
 		let source = self.prepared.source();
 		let rows = chart.local_row_range();
-		let parts = usize::try_from(env.size()?).map_err(|_| Error::Overflow)?;
-		let rank = usize::try_from(env.rank()?).map_err(|_| Error::Overflow)?;
+		let parts = usize::try_from(env.size()).map_err(|_| Error::Overflow)?;
+		let rank = usize::try_from(env.rank()).map_err(|_| Error::Overflow)?;
 		let local = source.local_velocity_dimension();
 		let cells = source.cell_count();
 		let d = source.dimension();
 		let rounds = cells.div_ceil(parts);
-		agree(
-			env,
-			if parts.is_power_of_two()
-				&& local_null.len() == chart.local_null_range().len()
-				&& local_null.iter().all(|v| v.is_finite())
-			{
-				Ok(())
-			} else {
-				Err(Error::Value("physical force null input"))
-			},
-		)?;
-		common(
-			env,
-			&[
-				0x4346_4446_4f52_4302,
-				u64::try_from(cells).map_err(|_| Error::Overflow)?,
-				u64::try_from(local).map_err(|_| Error::Overflow)?,
-			],
-		)?;
-		self.admit_drift()?;
-		let mut force = agree(
-			env,
-			(|| {
-				let mut words = Vec::new();
-				words
+		let (mut force, local_output_bytes, resources) =
+			stage(env, Operation::PhysicalForceDrift, |step| {
+				if !parts.is_power_of_two()
+					|| local_null.len() != chart.local_null_range().len()
+					|| !local_null.iter().all(|v| v.is_finite())
+				{
+					return Err(Error::Value("physical force null input"));
+				}
+				common(
+					step,
+					&[
+						0x4346_4446_4f52_4302,
+						u64::try_from(cells).map_err(|_| Error::Overflow)?,
+						u64::try_from(local).map_err(|_| Error::Overflow)?,
+					],
+				)?;
+				self.resources_with_output(step, self.drift_output_bytes()?)?;
+				let mut force = Vec::new();
+				force
 					.try_reserve_exact(rows.len())
 					.map_err(|_| Error::Allocation)?;
-				words.resize(rows.len(), 0.);
-				Ok(words)
-			})(),
-		)?;
-		let local_output_bytes = agree(
-			env,
-			add(
-				mul(force.capacity(), 8)?,
-				size_of::<DistributedBoxDrift<'env>>(),
-			),
-		)?;
-		let resources = self.resources_with_output(local_output_bytes)?;
+				force.resize(rows.len(), 0.);
+				let local_output_bytes = add(
+					mul(force.capacity(), 8)?,
+					size_of::<DistributedBoxDrift<'env>>(),
+				)?;
+				let resources = self.resources_with_output(step, local_output_bytes)?;
+				Ok((force, local_output_bytes, resources))
+			})?;
 		let local_query_scratch_bytes = resources.local_query_scratch_bytes;
 		let output_reservation = env.reserve_external_bytes(local_output_bytes)?;
 		let scratch_reservation = env.reserve_external_bytes(local_query_scratch_bytes)?;
 		let velocity = chart.lift_null(local_null)?;
 		let start = rows.start / local;
 		let count = rows.len() / local;
-		let mut valid = true;
-		{
-			let mut lane =
-				env.communicator()
-					.collective_lane()
-					.map_err(|source| Error::Backend {
-						operation: "opening physical force halo",
-						source,
-					})?;
-			for round in 0..rounds {
-				let cell = (round < count).then_some(start + round);
-				let mut ids = [usize::MAX; 5];
-				let mut blocks = [[0.; 30]; 5];
-				if let Some(cell) = cell {
-					ids[0] = cell;
-					blocks[0][..local]
-						.copy_from_slice(&velocity.as_slice()[round * local..(round + 1) * local]);
-				}
-				for face in 0..=d {
-					let neighbour =
-						cell.and_then(|cell| source.partner(cell, face).map(|(other, _)| other));
-					if let Some(other) = neighbour {
-						ids[face + 1] = other;
-						if owner(cells, other, parts) == rank {
-							let offset = (other - start) * local;
-							blocks[face + 1][..local]
-								.copy_from_slice(&velocity.as_slice()[offset..offset + local]);
-						}
-					}
-					for xor in 1..parts {
-						let peer = rank ^ xor;
-						let wanted = neighbour.filter(|&other| owner(cells, other, parts) == peer);
-						let send = wanted
-							.map_or(u64::MAX, |cell| u64::try_from(cell).unwrap_or(u64::MAX))
-							.to_le_bytes();
-						let mut received = [0; 8];
-						let peer_i32 = i32::try_from(peer).map_err(|_| Error::Overflow)?;
-						let length = lane
-							.send_receive_bytes(&send, peer_i32, 117, &mut received)
-							.map_err(|source| Error::Backend {
-								operation: "requesting neighbour force coefficients",
-								source,
-							})?;
-						let requested = u64::from_le_bytes(received);
-						let requested_index = usize::try_from(requested).ok();
-						let request_valid = length == 8
-							&& (requested == u64::MAX
-								|| requested_index
-									.is_some_and(|i| i >= start && i < start + count));
-						valid &= request_valid;
-						let mut reply = [0; 248];
-						reply[..8].copy_from_slice(&received);
-						if request_valid
-							&& requested != u64::MAX
-							&& let Some(index) = requested_index
-						{
-							let offset = (index - start) * local;
-							for (slot, &value) in reply[8..]
-								.as_chunks_mut::<8>()
-								.0
-								.iter_mut()
-								.zip(&velocity.as_slice()[offset..offset + local])
-							{
-								slot.copy_from_slice(&value.to_le_bytes());
-							}
-						}
-						let mut answer = [0; 248];
-						let length = lane
-							.send_receive_bytes(&reply, peer_i32, 118, &mut answer)
-							.map_err(|source| Error::Backend {
-								operation: "exchanging neighbour force coefficients",
-								source,
-							})?;
-						let echoed = u64::from_le_bytes(
-							answer[..8].try_into().map_err(|_| Error::Overflow)?,
+		stage(env, Operation::PhysicalForceHalo, |step| {
+			let valid = step.exchange(|lane| {
+				let mut valid = true;
+				for round in 0..rounds {
+					let cell = (round < count).then_some(start + round);
+					let mut ids = [usize::MAX; 5];
+					let mut blocks = [[0.; 30]; 5];
+					if let Some(cell) = cell {
+						ids[0] = cell;
+						blocks[0][..local].copy_from_slice(
+							&velocity.as_slice()[round * local..(round + 1) * local],
 						);
-						valid &= length == 248 && echoed == u64::from_le_bytes(send);
-						for (index, word) in answer[8..].as_chunks::<8>().0.iter().enumerate() {
-							let value = f64::from_le_bytes(*word);
-							valid &= value.is_finite();
-							if wanted.is_some() {
-								blocks[face + 1][index] = value;
+					}
+					for face in 0..=d {
+						let neighbour = cell
+							.and_then(|cell| source.partner(cell, face).map(|(other, _)| other));
+						if let Some(other) = neighbour {
+							ids[face + 1] = other;
+							if owner(cells, other, parts) == rank {
+								let offset = (other - start) * local;
+								blocks[face + 1][..local]
+									.copy_from_slice(&velocity.as_slice()[offset..offset + local]);
+							}
+						}
+						for xor in 1..parts {
+							let peer = rank ^ xor;
+							let wanted =
+								neighbour.filter(|&other| owner(cells, other, parts) == peer);
+							let send = wanted
+								.map_or(u64::MAX, |cell| u64::try_from(cell).unwrap_or(u64::MAX))
+								.to_le_bytes();
+							let mut received = [0; 8];
+							let peer_i32 = i32::try_from(peer).map_err(|_| Error::Overflow)?;
+							let length =
+								lane.send_receive_bytes(&send, peer_i32, 117, &mut received)?;
+							let requested = u64::from_le_bytes(received);
+							let requested_index = usize::try_from(requested).ok();
+							let request_valid = length == 8
+								&& (requested == u64::MAX
+									|| requested_index
+										.is_some_and(|i| i >= start && i < start + count));
+							valid &= request_valid;
+							let mut reply = [0; 248];
+							reply[..8].copy_from_slice(&received);
+							if request_valid
+								&& requested != u64::MAX
+								&& let Some(index) = requested_index
+							{
+								let offset = (index - start) * local;
+								for (slot, &value) in reply[8..]
+									.as_chunks_mut::<8>()
+									.0
+									.iter_mut()
+									.zip(&velocity.as_slice()[offset..offset + local])
+								{
+									slot.copy_from_slice(&value.to_le_bytes());
+								}
+							}
+							let mut answer = [0; 248];
+							let length =
+								lane.send_receive_bytes(&reply, peer_i32, 118, &mut answer)?;
+							let echoed = u64::from_le_bytes(
+								answer[..8].try_into().map_err(|_| Error::Overflow)?,
+							);
+							valid &= length == 248 && echoed == u64::from_le_bytes(send);
+							for (index, word) in answer[8..].as_chunks::<8>().0.iter().enumerate() {
+								let value = f64::from_le_bytes(*word);
+								valid &= value.is_finite();
+								if wanted.is_some() {
+									blocks[face + 1][index] = value;
+								}
 							}
 						}
 					}
-				}
-				if let Some(cell) = cell {
-					let result = self.recipe.cell_force(cell, &mut |wanted| {
-						ids.iter()
-							.position(|&id| id == wanted)
-							.map(|slot| blocks[slot])
-							.ok_or(crate::CfdError::InvalidInput("missing complete force halo"))
-					});
-					match result {
-						Ok(words) => force[round * local..(round + 1) * local]
-							.copy_from_slice(&words[..local]),
-						Err(_) => valid = false,
+					if let Some(cell) = cell {
+						let result = self.recipe.cell_force(cell, &mut |wanted| {
+							ids.iter()
+								.position(|&id| id == wanted)
+								.map(|slot| blocks[slot])
+								.ok_or(crate::CfdError::InvalidInput("missing complete force halo"))
+						});
+						match result {
+							Ok(words) => force[round * local..(round + 1) * local]
+								.copy_from_slice(&words[..local]),
+							Err(_) => valid = false,
+						}
 					}
 				}
-			}
-			if !lane.all_agree(valid).map_err(|source| Error::Backend {
-				operation: "agreeing complete force halo/result",
-				source,
-			})? {
+				Ok::<_, Error>(valid)
+			})?;
+			if !valid {
 				return Err(Error::Value(
 					"invalid neighbour routing or complete physical force",
 				));
 			}
-		}
+			Ok(())
+		})?;
 		drop(velocity);
 		let drift = chart.project_force_to_null(&force)?;
 		drop(scratch_reservation);

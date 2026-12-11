@@ -43,14 +43,14 @@ fn implicit_physical_chart_matches_full_dense_projection() -> Result<(), Box<dyn
 		return Ok(());
 	}
 	let rt = MpiRuntime::initialize()?;
-	let mut world = rt.world()?;
-	quest_test_support::mpi::assert_rank_count(world.size()?)?;
+	let world = rt.world()?;
+	quest_test_support::mpi::assert_rank_count(world.size())?;
 	let comm = if std::env::var("QUEST_PHYSICAL_CHART_SPLIT").as_deref() == Ok("1") {
 		world.split_power_of_two(2)?
 	} else {
 		world.duplicate()?
 	};
-	let env = CollectiveEnvironment::builder(&comm)?.build()?;
+	let env = CollectiveEnvironment::builder(&comm).build()?;
 	for d in [2, 3] {
 		for p in [1, 2] {
 			for boundary in [BoxBoundary::Periodic, BoxBoundary::Cavity { lid_speed: 1. }] {
@@ -131,7 +131,7 @@ fn implicit_physical_chart_matches_full_dense_projection() -> Result<(), Box<dyn
 		2,
 		ConstraintRecipeLimits::default(),
 	)?;
-	let source = recipe.factory_source_costs(usize::try_from(env.size()?)?)?;
+	let source = recipe.factory_source_costs(usize::try_from(env.size())?)?;
 	let before = env.view().allocated_bytes();
 	assert!(
 		recipe
@@ -147,11 +147,11 @@ fn implicit_physical_chart_matches_full_dense_projection() -> Result<(), Box<dyn
 	);
 	assert_eq!(env.view().allocated_bytes(), before);
 	// One rank differs in geometry while all dimensions/counts agree.
-	if env.size()? > 1 {
+	if env.size() > 1 {
 		let mismatched = BoxConstraintRecipe::new(
 			2,
 			1,
-			if env.rank()? == 0 { 1. } else { 2. },
+			if env.rank() == 0 { 1. } else { 2. },
 			BoxBoundary::Periodic,
 			2,
 			ConstraintRecipeLimits::default(),

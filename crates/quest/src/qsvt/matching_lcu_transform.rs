@@ -6,7 +6,7 @@ use super::{
 	transform_execution::TransformLayout,
 };
 use crate::{
-	Environment, Error, MemoryBudget, Register, StateVector,
+	Environment, Error, Register, StateVector,
 	environment::{Reservation, RuntimeResources},
 };
 use quest_qsvt::{
@@ -29,9 +29,9 @@ pub struct TransformExecutionLimits {
 	pub max_constructor_work: usize,
 	/// Whole local validation work including the parts-dependent coordinator ceiling.
 	pub max_preflight_work: usize,
+	/// Each rank's live managed bytes. Under MPI the node budget comes from the
+	/// environment's node placement.
 	pub max_local_bytes: usize,
-	pub node_budget: MemoryBudget,
-	pub ranks_per_node: usize,
 	pub max_rank_work: usize,
 	pub max_aggregate_work: usize,
 	pub max_native_dispatches: usize,
@@ -47,8 +47,6 @@ impl Default for TransformExecutionLimits {
 			max_constructor_work: 1_000_000_000,
 			max_preflight_work: 1_000_000_000,
 			max_local_bytes: 256 * 1024 * 1024,
-			node_budget: MemoryBudget::new(256 * 1024 * 1024),
-			ranks_per_node: 1,
 			max_rank_work: 1_000_000_000,
 			max_aggregate_work: 8_000_000_000,
 			max_native_dispatches: 10_000_000,
@@ -97,16 +95,10 @@ fn counts(
 	}
 	Ok((steps, work))
 }
-fn peak(
-	resources: &RuntimeResources,
-	l: TransformExecutionLimits,
-	parts: usize,
-) -> crate::Result<usize> {
-	if l.ranks_per_node == 0 || l.ranks_per_node > parts {
-		return Err(Error::Value("transform node placement"));
-	}
+/// This rank's live managed bytes, bounded by its own budget.
+fn peak(resources: &RuntimeResources, l: TransformExecutionLimits) -> crate::Result<usize> {
 	let bytes = resources.allocated_bytes();
-	if bytes > l.max_local_bytes || mul(bytes, l.ranks_per_node)? > l.node_budget.bytes() {
+	if bytes > l.max_local_bytes {
 		return Err(Error::Value("transform live byte budget"));
 	}
 	Ok(bytes)
@@ -307,7 +299,7 @@ impl Environment {
 			size_of::<PreparedMatchingLcuTransform<'_>>(),
 		)?;
 		let mut reservation = self.resources.reserve(planned)?;
-		peak(&self.resources, limits, 1)?;
+		peak(&self.resources, limits)?;
 		let base = planned
 			.checked_sub(mul(
 				schedule.descriptor().layout.num_qubits,
@@ -329,14 +321,14 @@ impl Environment {
 				vectors = add(vectors, bytes)?;
 				remaining = remaining.checked_sub(1).ok_or(Error::Overflow)?;
 				reservation.resize(add(add(base, vectors)?, mul(remaining, one_vector)?)?)?;
-				peak(&self.resources, limits, 1)?;
+				peak(&self.resources, limits)?;
 				Ok(())
 			},
 		)?;
 		reservation
 			.resize(layout.bytes(&schedule, size_of::<PreparedMatchingLcuTransform<'_>>())?)?;
 		let executor = ReplayGateExecutor::with_resources(&self.resources, count)?;
-		peak(&self.resources, limits, 1)?;
+		peak(&self.resources, limits)?;
 		Ok(PreparedMatchingLcuTransform {
 			source,
 			schedule,
@@ -393,7 +385,7 @@ impl PreparedMatchingLcuTransform<'_> {
 			|g| self.executor.validate(register, g).map_err(Into::into),
 		)?;
 		Ok(TransformExecutionResources {
-			managed_rank_peak_bytes: peak(self.reservation.environment, self.limits, 1)?,
+			managed_rank_peak_bytes: peak(self.reservation.environment, self.limits)?,
 			..r
 		})
 	}
