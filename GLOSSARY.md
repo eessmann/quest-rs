@@ -128,8 +128,46 @@ A **physical model**'s **drift** written exactly as a polynomial in its coordina
 _Avoid_: polynomial model, snapshot
 
 **Classical reference**:
-A **physical model**'s **drift** integrated by classical RK4, together with the **case**'s observables. It is never evidence of quantum execution.
+A **physical model**'s **drift** integrated by classical RK4, together with the **case**'s observables. For a **sampled ensemble** it is the probability-weighted expectation over the ensemble's samples. It is never evidence of quantum execution.
 _Avoid_: reference run, baseline
+
+## Lifts
+
+**Lift**:
+A linear system over more coordinates that carries a **physical model**'s nonlinear ODE, so that a **history** can be built over it. There are exactly two: the **KvN lift** and the **Carleman lift**. Each transports an **initial ensemble**, and each reads its result out in its own way.
+_Avoid_: embedding, linearization
+
+**KvN lift**:
+The **lift** that transports a **sampled ensemble**'s density as a wavefunction on the ensemble's configuration grid (Koopman–von Neumann). It truncates nothing; its errors are the grid's resolution and the ensemble's regularization.
+_Avoid_: Koopman lift, configuration lift
+
+**Carleman lift**:
+The **lift** whose coordinates are the normalized monomials of the scaled physical state, up to a truncation order. The truncation makes it approximate. Its degree-one coordinates are the scaled physical coordinates.
+_Avoid_: Carleman embedding, hierarchy (for the lift itself)
+
+**Initial ensemble**:
+The probability distribution of initial physical states that a **lift** transports: a single point, or a **sampled ensemble**. A **case**'s initial state is its default centre.
+_Avoid_: initial condition, initial state (that is the case's point, or the lift's amplitude recipe)
+
+**Sampled ensemble**:
+An **initial ensemble** given by a compact bump around a centre, sampled with quadrature weights at the nodes of a configuration grid.
+_Avoid_: regularized state, bump (the bump is only its shape)
+
+**Ensemble expectation**:
+What a **KvN lift** reads out at a **temporal node**: a physical quantity's expectation over the transported ensemble, conditional on that node. It is not a trajectory value; the gap is the ensemble-to-trajectory bias.
+_Avoid_: physical observable (alone), mean (alone)
+
+**Moment recovery**:
+What a **Carleman lift** reads out at a **temporal node**: the physical coordinates from the degree-one coordinates and the second moments from the degree-two diagonal, with the scale undone. It always carries the truncation status. For a point it recovers the trajectory; for a **sampled ensemble**, the truncated ensemble moments.
+_Avoid_: reconstruction, recovery (alone)
+
+**Lifted reference**:
+A **lift**'s own linear system integrated classically by RK4 from its lifted initial state, read out at the horizon, and compared with the **classical reference** of the same **initial ensemble**. It measures the lift's error apart from any quantum solve. It is never evidence of quantum execution.
+_Avoid_: Carleman reference, transport comparison
+
+**Exact-zero trajectory**:
+An **initial ensemble** that is a point at zero under a **polynomial ODE** with no forcing. It stays at zero, so no normalized **history** exists and nothing is lifted.
+_Avoid_: zero RHS (that is the consequence, not the cause)
 
 ## Histories
 
