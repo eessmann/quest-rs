@@ -544,7 +544,7 @@ impl<'env> PreparedHistoryInverse<'env, '_, '_> {
 				joint_temporal_success_mass: mass,
 				joint_temporal_success_probability: mass / original.total_probability_mass,
 				temporal_success_given_inverse_logical: (inverse_mass > 0.)
-					.then(|| mass / inverse_mass),
+					.then_some(mass / inverse_mass),
 				weighted_first_moment: first,
 				weighted_second_moment: second,
 				conditional_expectation: expectation,

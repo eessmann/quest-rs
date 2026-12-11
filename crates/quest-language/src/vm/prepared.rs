@@ -62,7 +62,7 @@ impl PreparedDispatch {
 		})
 	}
 	#[must_use]
-	pub fn occurrences(&self) -> usize {
+	pub const fn occurrences(&self) -> usize {
 		self.requests.len()
 	}
 	#[must_use]

@@ -373,9 +373,7 @@ fn mixed_time_loads_extract_to_complete_shared_polynomial_drift()
 	let mut modes = vec![BoundaryTimeCoefficient::zero(&s)?; 2];
 	modes[1].body_force = s.chart()[s.dimension() - 1].clone();
 	let mut tau = vec![NaturalTractionTimeCoefficient::zero(&s)?; 2];
-	for v in &mut tau[1].values[0] {
-		*v = [0.2, -0.1, 0.];
-	}
+	tau[1].values[0].fill([0.2, -0.1, 0.]);
 	let flow =
 		PolynomialBoundary::with_natural_traction(&s, modes, tau, BoundaryLimits::default())?;
 	let ode = PolynomialOde::from_polynomial_boundary(&flow, BoundaryExtractionLimits::default())?;
