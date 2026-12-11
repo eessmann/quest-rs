@@ -36,6 +36,9 @@ use std::{
 
 /// Independent complete-construction ceilings. Arithmetic units are conservative
 /// elementary operations, not timings. Transport is global directed payload.
+///
+/// Node memory limits come from the environment's `NodePlacement`; the node disk
+/// ceiling stays here, because placement does not budget scratch disk.
 #[derive(Clone, Debug)]
 pub struct BoxKvnHistoryLimits {
 	pub max_dimension: usize,
@@ -46,14 +49,16 @@ pub struct BoxKvnHistoryLimits {
 	pub max_aggregate_work: usize,
 	pub max_transport_bytes: usize,
 	pub max_local_bytes: usize,
-	pub max_node_bytes: usize,
-	pub ranks_per_node: usize,
 	pub max_local_disk_bytes: usize,
 	pub max_global_disk_bytes: usize,
 	pub max_node_disk_bytes: usize,
 	/// Local scratch paths may differ; they are not physical source identities.
 	pub scratch_directory: PathBuf,
 	pub max_path_bytes: usize,
+}
+/// The node budget from the environment's `NodePlacement`.
+fn node_bytes(env: &CollectiveEnvironment<'_, '_>) -> usize {
+	env.node_placement().node_budget.bytes()
 }
 impl Default for BoxKvnHistoryLimits {
 	fn default() -> Self {
@@ -65,8 +70,6 @@ impl Default for BoxKvnHistoryLimits {
 			max_aggregate_work: 800_000_000_000,
 			max_transport_bytes: 100_000_000_000,
 			max_local_bytes: 512 * 1024 * 1024,
-			max_node_bytes: usize::MAX,
-			ranks_per_node: usize::MAX,
 			max_local_disk_bytes: 256 * 1024 * 1024,
 			max_global_disk_bytes: 1024 * 1024 * 1024,
 			max_node_disk_bytes: 1024 * 1024 * 1024,
@@ -276,15 +279,9 @@ impl<'a, 'env, 'comm, 'runtime> CollectiveDynamics<'a, 'env, 'comm, 'runtime> {
 		let (node, prepare_work, prepare_transport, own, longest) =
 			stage(env, Operation::BoxHistorySource, |step| {
 				let parts = step.ranks();
-				let node = if l.ranks_per_node == usize::MAX {
-					parts
-				} else {
-					l.ranks_per_node
-				};
+				let node = crate::node_limits(env, parts).0;
 				if !(std::ptr::eq(env, force.environment())
 					&& parts.is_power_of_two()
-					&& node > 0
-					&& node <= parts
 					&& grid.axes() == force.dimension()
 					&& grid.dimension() <= l.max_dimension
 					&& l.scratch_directory.capacity() <= l.max_path_bytes)
@@ -357,8 +354,6 @@ impl<'a, 'env, 'comm, 'runtime> CollectiveDynamics<'a, 'env, 'comm, 'runtime> {
 						word(l.max_aggregate_work)?,
 						word(l.max_transport_bytes)?,
 						word(l.max_local_bytes)?,
-						word(l.max_node_bytes)?,
-						word(l.ranks_per_node)?,
 						word(l.max_local_disk_bytes)?,
 						word(l.max_global_disk_bytes)?,
 						word(l.max_node_disk_bytes)?,
@@ -424,7 +419,7 @@ impl<'a, 'env, 'comm, 'runtime> CollectiveDynamics<'a, 'env, 'comm, 'runtime> {
 					add(l.scratch_directory.capacity(), 8192)?,
 				)?;
 				let planned = step.agree_max(add(env.view().allocated_bytes(), bytes)?)?;
-				if planned > l.max_local_bytes || mul(planned, node)? > l.max_node_bytes {
+				if planned > l.max_local_bytes || mul(planned, node)? > node_bytes(env) {
 					return Err(CfdError::InvalidInput("box history source capacity"));
 				}
 				let make = || {
@@ -444,7 +439,7 @@ impl<'a, 'env, 'comm, 'runtime> CollectiveDynamics<'a, 'env, 'comm, 'runtime> {
 					add(l.scratch_directory.capacity(), 8192)?,
 				)?;
 				let peak = step.agree_max(add(env.view().allocated_bytes(), retained)?)?;
-				if peak > l.max_local_bytes || mul(peak, node)? > l.max_node_bytes {
+				if peak > l.max_local_bytes || mul(peak, node)? > node_bytes(env) {
 					return Err(CfdError::InvalidInput("box history actual source capacity"));
 				}
 				Ok((entries, query_work, point, left, retained))
@@ -669,11 +664,7 @@ fn build_spool<'env>(
 	let mut store = FileRunStore::new(l.scratch_directory.clone());
 	let (parts, node, resources, spool_bytes) = stage(env, Operation::BoxHistorySpool, |step| {
 		let parts = step.ranks();
-		let node = if l.ranks_per_node == usize::MAX {
-			parts
-		} else {
-			l.ranks_per_node
-		};
+		let node = crate::node_limits(env, parts).0;
 		if range.end > n || range.start > range.end || n > l.max_dimension {
 			return Err(CfdError::InvalidInput("box history spool shape"));
 		}
@@ -729,7 +720,7 @@ fn build_spool<'env>(
 			)?;
 			let rank_peak = step.agree_max(local_peak)?;
 			let node_peak = mul(rank_peak, node)?;
-			if rank_peak > l.max_local_bytes || node_peak > l.max_node_bytes {
+			if rank_peak > l.max_local_bytes || node_peak > node_bytes(env) {
 				return Err(CfdError::InvalidInput("box history full query overlap"));
 			}
 			let writer = store.create().map_err(CfdError::from)?;
@@ -755,7 +746,7 @@ fn build_spool<'env>(
 		let row_force = source.force.admit_drift().map_err(native)?;
 		(rank_peak, node_peak) = stage(env, Operation::BoxHistorySpoolRowCapacity, |step| {
 			let row_peak = step.agree_max(row_force.maximum_rank_peak_bytes)?;
-			if row_peak > l.max_local_bytes || mul(row_peak, node)? > l.max_node_bytes {
+			if row_peak > l.max_local_bytes || mul(row_peak, node)? > node_bytes(env) {
 				return Err(CfdError::InvalidInput("box history actual row capacity"));
 			}
 			let rank_peak = rank_peak.max(row_peak);

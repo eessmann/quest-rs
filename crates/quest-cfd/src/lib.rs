@@ -52,6 +52,20 @@ pub(crate) fn stage<T>(
 	})
 }
 
+/// The environment's node placement for `ranks` ranks: how many share one node,
+/// capped at the communicator size, and the bytes that node may hold.
+#[cfg(feature = "distributed")]
+pub(crate) fn node_limits(
+	env: &quest::collective::CollectiveEnvironment<'_, '_>,
+	ranks: usize,
+) -> (usize, usize) {
+	let placement = env.node_placement();
+	(
+		placement.ranks_per_node(ranks),
+		placement.node_budget.bytes(),
+	)
+}
+
 /// A `quest` error, keeping a collective rejection as this crate's own.
 #[cfg(feature = "distributed")]
 #[allow(

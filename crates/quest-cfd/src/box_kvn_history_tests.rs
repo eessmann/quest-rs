@@ -152,8 +152,22 @@ fn complete_generated_history_has_no_independent_collective_readers()
 	} else {
 		world.duplicate()?
 	};
+	let resolved = std::env::var_os("QUEST_BOX_HISTORY_RESOLVED").is_some();
+	let higher_budget = std::env::var_os("QUEST_BOX_HISTORY_HIGH_BUDGET").is_some();
+	// One node placement bounds every node-wide admission of this run.
+	let node_bytes = if higher_budget {
+		2 * 1024 * 1024 * 1024
+	} else if resolved {
+		1024 * 1024 * 1024
+	} else {
+		usize::MAX
+	};
 	let env = CollectiveEnvironment::builder(&comm)
 		.memory_budget(quest::MemoryBudget::new(64 * 1024 * 1024))
+		.node_placement(quest::collective::NodePlacement {
+			ranks_per_node: usize::try_from(comm.size())?,
+			node_budget: quest::MemoryBudget::new(node_bytes),
+		})
 		.build()?;
 	let geometry = BoxConstraintRecipe::new(
 		2,
@@ -179,17 +193,9 @@ fn complete_generated_history_has_no_independent_collective_readers()
 		world.rank()
 	));
 	std::fs::create_dir(&directory)?;
-	let resolved = std::env::var_os("QUEST_BOX_HISTORY_RESOLVED").is_some();
-	let higher_budget = std::env::var_os("QUEST_BOX_HISTORY_HIGH_BUDGET").is_some();
 	let horizon = if resolved { 0.1 } else { 0.001 };
 	let tolerance = if resolved { 1e-6 } else { 0.03 };
 	let l = BoxKvnHistoryLimits {
-		max_node_bytes: if resolved {
-			1024 * 1024 * 1024
-		} else {
-			usize::MAX
-		},
-		ranks_per_node: parts,
 		scratch_directory: directory.clone(),
 		..Default::default()
 	};
@@ -426,14 +432,6 @@ fn complete_generated_history_has_no_independent_collective_readers()
 					} else {
 						512 * 1024 * 1024
 					},
-					max_node_bytes: if higher_budget {
-						2 * 1024 * 1024 * 1024
-					} else if resolved {
-						1024 * 1024 * 1024
-					} else {
-						usize::MAX
-					},
-					ranks_per_node: parts,
 					approximation_tolerance: tolerance,
 					max_degree: if resolved { 1023 } else { 2047 },
 					max_synthesis_bytes: if resolved {
@@ -849,9 +847,6 @@ fn complete_generated_history_has_no_independent_collective_readers()
 	let mut validation = l.clone();
 	validation.max_source_prepare_work = 0;
 	assert!(CollectiveDynamics::new(&env, &force, &grid, &validation).is_err());
-	let mut malformed = l.clone();
-	malformed.ranks_per_node = 0;
-	assert!(CollectiveDynamics::new(&env, &force, &grid, &malformed).is_err());
 	assert!(
 		TemporalHistoryRecipe::new(&source, f64::NAN, 1, 1, HistoryStreamLimits::default())
 			.is_err()
@@ -1067,6 +1062,10 @@ fn source_capacity_overflow_agrees_before_rank_broadcast() -> Result<(), Box<dyn
 	quest_test_support::mpi::assert_rank_count(comm.size())?;
 	let env = CollectiveEnvironment::builder(&comm)
 		.memory_budget(quest::MemoryBudget::new(usize::MAX))
+		.node_placement(quest::collective::NodePlacement {
+			ranks_per_node: 1,
+			node_budget: quest::MemoryBudget::new(usize::MAX),
+		})
 		.build()?;
 	let geometry = BoxConstraintRecipe::new(
 		2,
@@ -1093,8 +1092,6 @@ fn source_capacity_overflow_agrees_before_rank_broadcast() -> Result<(), Box<dyn
 		&f,
 		DistributedForceLimits {
 			max_local_bytes: usize::MAX,
-			max_node_bytes: usize::MAX,
-			ranks_per_node: 1,
 			..Default::default()
 		},
 	)?;
@@ -1105,8 +1102,6 @@ fn source_capacity_overflow_agrees_before_rank_broadcast() -> Result<(), Box<dyn
 	force.admit_drift()?;
 	let limits = BoxKvnHistoryLimits {
 		max_local_bytes: usize::MAX,
-		max_node_bytes: usize::MAX,
-		ranks_per_node: 1,
 		..Default::default()
 	};
 	assert!(CollectiveDynamics::new(&env, &force, &grid, &limits).is_err());

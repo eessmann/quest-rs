@@ -146,10 +146,6 @@ fn physical_pressure_sign_gauge_and_original_momentum() -> Result<(), Box<dyn st
 						max_local_bytes: receipt.maximum_rank_peak_bytes - 1,
 						..DistributedPressureLimits::default()
 					},
-					DistributedPressureLimits {
-						max_node_bytes: receipt.node_peak_bytes - 1,
-						..DistributedPressureLimits::default()
-					},
 				] {
 					assert!(prepared.recover_pressure(&force, limit).is_err());
 					assert_eq!(env.view().allocated_bytes(), retained);

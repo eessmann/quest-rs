@@ -13,11 +13,10 @@ use quest::{
 };
 use std::ops::Range;
 /// Combined live rank/node, total four-query work, and transport admission.
+/// Node limits come from the environment's `NodePlacement`.
 #[derive(Clone, Copy, Debug)]
 pub struct DistributedPressureLimits {
 	pub max_local_bytes: usize,
-	pub max_node_bytes: usize,
-	pub ranks_per_node: usize,
 	pub max_work: usize,
 	pub max_transport_bytes: usize,
 	pub relative_tolerance: f64,
@@ -26,8 +25,6 @@ impl Default for DistributedPressureLimits {
 	fn default() -> Self {
 		Self {
 			max_local_bytes: 268_435_456,
-			max_node_bytes: usize::MAX,
-			ranks_per_node: usize::MAX,
 			max_work: 1_000_000_000,
 			max_transport_bytes: usize::MAX,
 			relative_tolerance: 1e-8,
@@ -90,13 +87,11 @@ impl DistributedPhysicalPressure<'_> {
 fn common(step: &mut CfdStep<'_, '_, '_>, limits: DistributedPressureLimits) -> Result<()> {
 	let words = [
 		u64::try_from(limits.max_local_bytes).map_err(|_| Error::Overflow)?,
-		u64::try_from(limits.max_node_bytes).map_err(|_| Error::Overflow)?,
-		u64::try_from(limits.ranks_per_node).map_err(|_| Error::Overflow)?,
 		u64::try_from(limits.max_work).map_err(|_| Error::Overflow)?,
 		u64::try_from(limits.max_transport_bytes).map_err(|_| Error::Overflow)?,
 		limits.relative_tolerance.to_bits(),
 	];
-	let mut local = [0; 48];
+	let mut local = [0; 32];
 	for (slot, word) in local.as_chunks_mut::<8>().0.iter_mut().zip(words) {
 		slot.copy_from_slice(&word.to_le_bytes());
 	}
@@ -163,17 +158,11 @@ impl<'env> PreparedBoxConstraints<'_, 'env, '_, '_> {
 		let (resources, mut multipliers) = stage(env, Operation::PhysicalPressureAdmit, |step| {
 			common(step, limits)?;
 			let parts = step.ranks();
-			let per_node = if limits.ranks_per_node == usize::MAX {
-				parts
-			} else {
-				limits.ranks_per_node
-			};
+			let (per_node, node_budget) = crate::node_limits(env, parts);
 			if local_force.len() != rows.len()
 				|| !local_force.iter().all(|v| v.is_finite())
 				|| !limits.relative_tolerance.is_finite()
 				|| limits.relative_tolerance < 0.
-				|| per_node == 0
-				|| per_node > parts
 			{
 				return Err(Error::Value("physical pressure force/policy"));
 			}
@@ -221,9 +210,7 @@ impl<'env> PreparedBoxConstraints<'_, 'env, '_, '_> {
 			let node_peak_bytes = maximum_rank_peak_bytes
 				.checked_mul(per_node)
 				.ok_or(Error::Overflow)?;
-			if maximum_rank_peak_bytes > limits.max_local_bytes
-				|| node_peak_bytes > limits.max_node_bytes
-			{
+			if maximum_rank_peak_bytes > limits.max_local_bytes || node_peak_bytes > node_budget {
 				return Err(Error::Value("physical pressure live rank/node budget"));
 			}
 			let mut multipliers = Vec::new();

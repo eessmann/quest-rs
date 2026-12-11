@@ -46,13 +46,11 @@ pub use temporal_observation::{
 #[path = "distributed_history_factory_tests.rs"]
 mod factory_tests;
 
-/// Independent caller-declared initial recipe and stage budgets.
+/// Independent caller-declared initial recipe and stage budgets. Node limits come
+/// from the environment's `NodePlacement`.
 #[derive(Clone, Debug)]
 pub struct DistributedHistoryLimits {
 	pub max_local_bytes: usize,
-	pub max_node_bytes: usize,
-	/// Defaults conservatively to the full communicator on one node.
-	pub ranks_per_node: usize,
 	pub initial_retained_bytes: usize,
 	pub initial_query_bytes: usize,
 	pub initial_query_work: usize,
@@ -76,8 +74,6 @@ impl Default for DistributedHistoryLimits {
 	fn default() -> Self {
 		Self {
 			max_local_bytes: 512 * 1024 * 1024,
-			max_node_bytes: usize::MAX,
-			ranks_per_node: usize::MAX,
 			initial_retained_bytes: 0,
 			initial_query_bytes: 0,
 			initial_query_work: 1,
@@ -216,18 +212,9 @@ fn capacity(
 	l: &DistributedHistoryLimits,
 ) -> Result<usize, CfdError> {
 	let own = plus(env.view().memory_budget().bytes(), external?)?;
-	let parts = step.ranks();
-	let per_node = if l.ranks_per_node == usize::MAX {
-		parts
-	} else {
-		l.ranks_per_node
-	};
+	let (per_node, node_budget) = crate::node_limits(env, step.ranks());
 	let maximum = step.agree_max(own)?;
-	if per_node == 0
-		|| per_node > parts
-		|| maximum > l.max_local_bytes
-		|| times(maximum, per_node)? > l.max_node_bytes
-	{
+	if maximum > l.max_local_bytes || times(maximum, per_node)? > node_budget {
 		return Err(CfdError::InvalidInput(
 			"distributed history live rank/node capacity",
 		));
@@ -309,10 +296,6 @@ where
 					spectrum.upper().to_bits(),
 					u64::try_from(l.max_local_bytes)
 						.map_err(|_| CfdError::InvalidInput("history bytes"))?,
-					u64::try_from(l.max_node_bytes)
-						.map_err(|_| CfdError::InvalidInput("history bytes"))?,
-					u64::try_from(l.ranks_per_node)
-						.map_err(|_| CfdError::InvalidInput("history placement"))?,
 					u64::try_from(l.max_degree)
 						.map_err(|_| CfdError::InvalidInput("history degree"))?,
 					u64::try_from(l.readout_chunk_amplitudes)

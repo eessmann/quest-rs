@@ -378,11 +378,7 @@ impl<'env> PreparedHistoryInverse<'env, '_, '_> {
 				local_extra_bytes: overlap,
 				maximum_rank_envelope_bytes: 0,
 				maximum_node_envelope_bytes: 0,
-				ranks_per_node: if self.limits.ranks_per_node == usize::MAX {
-					parts
-				} else {
-					self.limits.ranks_per_node
-				},
+				ranks_per_node: crate::node_limits(env, parts).0,
 				previous_encoding_preparation_per_rank: source.preparation_work,
 				previous_encoding_preparation_aggregate: times(source.preparation_work, parts)?,
 				previous_observable_preparation_per_rank: plus(

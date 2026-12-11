@@ -49,6 +49,10 @@ fn full_five_coordinate_generated_kvn_reaches_distributed_history_inverse()
 	quest_test_support::mpi::assert_rank_count(comm.size())?;
 	let env = CollectiveEnvironment::builder(&comm)
 		.memory_budget(MemoryBudget::new(16 * 1024 * 1024))
+		.node_placement(quest::collective::NodePlacement {
+			node_budget: MemoryBudget::new(1024 * 1024 * 1024),
+			..Default::default()
+		})
 		.build()?;
 	let flow = PeriodicBdm1::assemble(0.01)?;
 	let ode = PolynomialOde::from_periodic_bdm1(
@@ -105,7 +109,6 @@ fn full_five_coordinate_generated_kvn_reaches_distributed_history_inverse()
 		&spectrum,
 		DistributedHistoryLimits {
 			max_local_bytes: 512 * 1024 * 1024,
-			max_node_bytes: 1024 * 1024 * 1024,
 			initial_retained_bytes: bump.retained_bytes(),
 			initial_query_bytes: bump.query_bytes(),
 			initial_query_work: bump.query_work(),

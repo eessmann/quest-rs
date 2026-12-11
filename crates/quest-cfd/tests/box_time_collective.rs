@@ -337,10 +337,6 @@ fn full_time_shards_collective_drift_pressure_and_failure_agreement()
 						..Default::default()
 					},
 					DistributedForceLimits {
-						max_node_bytes: 0,
-						..Default::default()
-					},
-					DistributedForceLimits {
 						max_transport_bytes: 0,
 						..Default::default()
 					},

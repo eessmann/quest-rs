@@ -14,13 +14,12 @@ pub(super) type CfdStep<'s, 'comm, 'runtime> = Step<'s, CollectiveEnvironment<'c
 use std::ops::Range;
 
 /// Admission of preparation and each complete collectively scheduled physical drift.
+/// Node limits come from the environment's `NodePlacement`.
 #[derive(Clone, Copy, Debug)]
 pub struct DistributedForceLimits {
 	/// Maximum-rank arithmetic ceiling, including replicated source construction.
 	pub max_prepare_work: usize,
 	pub max_local_bytes: usize,
-	pub max_node_bytes: usize,
-	pub ranks_per_node: usize,
 	/// Maximum-rank arithmetic ceiling per drift, not a rank-summed job budget.
 	pub max_work: usize,
 	/// Global directed payload ceiling per preparation or drift.
@@ -31,8 +30,6 @@ impl Default for DistributedForceLimits {
 		Self {
 			max_prepare_work: 200_000_000,
 			max_local_bytes: 268_435_456,
-			max_node_bytes: usize::MAX,
-			ranks_per_node: usize::MAX,
 			max_work: 1_000_000_000,
 			max_transport_bytes: usize::MAX,
 		}
@@ -128,17 +125,6 @@ pub(super) const fn owner(cells: usize, index: usize, parts: usize) -> usize {
 		rem + (index - large) / base
 	}
 }
-const fn node_size(limits: DistributedForceLimits, parts: usize) -> Result<usize> {
-	let count = if limits.ranks_per_node == usize::MAX {
-		parts
-	} else {
-		limits.ranks_per_node
-	};
-	if count == 0 || count > parts {
-		return Err(Error::Value("physical force ranks per node"));
-	}
-	Ok(count)
-}
 /// The most loaded rank's live peak, and its node's, must fit their budgets.
 pub(super) fn peak(
 	step: &mut CfdStep<'_, '_, '_>,
@@ -148,8 +134,9 @@ pub(super) fn peak(
 ) -> Result<(usize, usize)> {
 	let local = add(env.view().allocated_bytes(), extra)?;
 	let rank = step.agree_max(local)?;
-	let node = mul(rank, node_size(limits, step.ranks())?)?;
-	if rank <= limits.max_local_bytes && node <= limits.max_node_bytes {
+	let (per_node, node_budget) = crate::node_limits(env, step.ranks());
+	let node = mul(rank, per_node)?;
+	if rank <= limits.max_local_bytes && node <= node_budget {
 		Ok((rank, node))
 	} else {
 		Err(Error::Value("physical force live rank/node budget"))
@@ -174,7 +161,6 @@ impl<'source, 'env, 'comm, 'runtime> PreparedBoxConstraints<'source, 'env, 'comm
 			if !parts.is_power_of_two() || !std::ptr::eq(recipe.source(), self.source()) {
 				return Err(Error::Value("physical force uses a different source owner"));
 			}
-			node_size(limits, parts)?;
 			let parameters = recipe.parameters();
 			let source = self.source();
 			let words = [
@@ -188,8 +174,6 @@ impl<'source, 'env, 'comm, 'runtime> PreparedBoxConstraints<'source, 'env, 'comm
 				parameters[1].to_bits(),
 				u64::try_from(limits.max_prepare_work).map_err(|_| Error::Overflow)?,
 				u64::try_from(limits.max_local_bytes).map_err(|_| Error::Overflow)?,
-				u64::try_from(limits.max_node_bytes).map_err(|_| Error::Overflow)?,
-				u64::try_from(limits.ranks_per_node).map_err(|_| Error::Overflow)?,
 				u64::try_from(limits.max_work).map_err(|_| Error::Overflow)?,
 				u64::try_from(limits.max_transport_bytes).map_err(|_| Error::Overflow)?,
 			];
