@@ -6,6 +6,7 @@ Candidate generation and certification stay apart. A verifier re-derives its res
 - the stored history's global assembly checking the streamed history's row generation, including each side's own initial state (they share one temporal layout, ADR-0011);
 - symmetric vs stateless Carleman (they share only the readout layout: which coordinates are degree one and which are degree-two squares; each derives the full monomial order itself);
 - the direct matching kernel vs the native fused matching;
+- the direct matching kernel vs the matching gate stream (ADR-0015);
 - the step-wise transform reference vs the transform's gate lowering;
 - a physical model's drift, which the classical reference integrates, vs the polynomial ODE that lifts consume;
 - the BDM1 simplex box assembly vs the order-1 physical-space box assembly.

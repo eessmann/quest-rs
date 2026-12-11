@@ -14,5 +14,6 @@ The record digest in the matching header covers only the column's seven words. T
 
 - A record is 24 bytes larger than a bare column. Every shard carries the angles, including the shards that native execution owns and never replays.
 - The 1e-12 agreement check runs only where records are decoded. A record built in memory is consistent by construction.
+- Every path's encoding descriptor is derived from the matching header alone, so the angles never enter an identity. Decided in [Matching gate stream: one generator behind MatchingResource](https://github.com/eessmann/quest-rs/issues/13).
 
 Decided in [Frozen matching record: one record and manifest in quest-qsvt](https://github.com/eessmann/quest-rs/issues/8).
