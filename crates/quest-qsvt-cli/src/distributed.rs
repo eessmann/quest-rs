@@ -7,7 +7,7 @@ use crate::{
 use num_complex::Complex64 as C;
 use quest::{
 	QubitCount,
-	collective::{CollectiveEnvironment, MpiCommunicator, MpiRuntime},
+	collective::{CollectiveEnvironment, MpiCommunicator, MpiRuntime, Operation},
 };
 use quest_qsvt::{NumericalPolicy, ValidatedTransform};
 use quest_qsvt_io::{
@@ -17,16 +17,6 @@ use quest_qsvt_io::{
 use serde_json::{Value, json};
 use std::path::Path;
 
-macro_rules! mpi {
-	($expression:expr) => {
-		$expression.map_err(|source| {
-			Error::Quest(quest::Error::Backend {
-				operation: "coordinating application MPI",
-				source,
-			})
-		})
-	};
-}
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Workflow {
 	Embedded,
@@ -50,57 +40,50 @@ struct Request<'a> {
 	reference: Option<&'a Path>,
 	transform: &'a TransformArgs,
 }
-fn agree<T>(comm: &mut MpiCommunicator<'_>, result: Result<T>) -> Result<T> {
-	if mpi!(comm.all_agree(result.is_ok()))? {
-		result
-	} else {
-		result.and(Err(Error::Input(
-			"another rank rejected distributed application admission",
-		)))
-	}
+/// A step whose admission is all of its work: each rank's `Err` is its vote, and the
+/// admitted value is returned unchanged on every rank.
+fn stage<T>(
+	comm: &MpiCommunicator<'_>,
+	operation: Operation,
+	admission: impl FnOnce(usize, usize) -> Result<T>,
+) -> Result<T> {
+	comm.step(operation, &[], |step| {
+		let admitted = admission(step.rank(), step.ranks())?;
+		step.commit(admitted, |admitted, _| Ok(admitted))
+	})
 }
 
-// A live admitted runtime must exist before the factory can create any worker.
+// A live admitted runtime must exist before the factory can create any worker:
+// `MpiRuntime::initialize` already required `MPI_THREAD_MULTIPLE` on every rank.
 // Factory failure is agreed on every rank before cold input or native entry.
 fn root_resources<T>(
-	runtime: &MpiRuntime,
-	comm: &mut MpiCommunicator<'_>,
+	comm: &MpiCommunicator<'_>,
 	factory: impl FnOnce() -> Result<T>,
 ) -> Result<Option<T>> {
-	let supported = runtime.thread_multiple();
-	agree(
-		comm,
-		if supported {
-			Ok(())
+	stage(comm, Operation::CliWorkers, |rank, _| {
+		if rank == 0 {
+			factory().map(Some)
 		} else {
-			Err(Error::Input(
-				"MPI_THREAD_MULTIPLE is required before workers",
-			))
-		},
-	)?;
-	let result = if mpi!(comm.rank())? == 0 {
-		factory().map(Some)
-	} else {
-		Ok(None)
-	};
-	agree(comm, result)
+			Ok(None)
+		}
+	})
 }
 
 pub fn application(cli: crate::Cli, start: std::time::Instant) -> Result<Value> {
 	let (result, teardown_started) = {
 		let mpi_started = std::time::Instant::now();
-		let runtime = mpi!(MpiRuntime::initialize())?;
-		let mut comm = mpi!(runtime.world())?;
+		let runtime = MpiRuntime::initialize()?;
+		let comm = runtime.world()?;
 		let mpi_seconds = mpi_started.elapsed().as_secs_f64();
 		let pool_started = std::time::Instant::now();
-		let pool = root_resources(&runtime, &mut comm, || {
+		let pool = root_resources(&comm, || {
 			crate::workers::Pool::build(cli.workers, &cli.command)
 		})?
 		.unwrap_or_else(crate::workers::Pool::serial);
 		let pool_seconds = pool_started.elapsed().as_secs_f64();
 		// Declaration order keeps the owned pool inside the communicator/runtime scope.
 		let result = cli.run_scoped(&pool, |command, context| {
-			context.output_rank = mpi!(comm.rank())? == 0;
+			context.output_rank = comm.rank() == 0;
 			context
 				.timings
 				.insert("mpi_environment".into(), json!(mpi_seconds));
@@ -108,8 +91,8 @@ pub fn application(cli: crate::Cli, start: std::time::Instant) -> Result<Value> 
 				.timings
 				.insert("worker_pool".into(), json!(pool_seconds));
 			match command {
-				crate::Command::Embedded(args) => embedded(&args, context, &mut comm),
-				crate::Command::Overlap(args) => overlap(&args, context, &mut comm),
+				crate::Command::Embedded(args) => embedded(&args, context, &comm),
+				crate::Command::Overlap(args) => overlap(&args, context, &comm),
 				_ => Err(Error::Input("invalid distributed application")),
 			}
 		});
@@ -142,18 +125,21 @@ fn read(request: &Request<'_>, context: &mut Context<'_>) -> Result<FrozenInput>
 		evidence,
 	})
 }
-fn broadcast(comm: &mut MpiCommunicator<'_>, root: Option<Vec<u8>>) -> Result<Vec<u8>> {
-	let rank = mpi!(comm.rank())?;
-	let mut bytes = root.unwrap_or_default();
-	let mut length = u64::try_from(bytes.len())
-		.map_err(|_| Error::Budget("wire length"))?
-		.to_le_bytes();
-	mpi!(comm.broadcast_bytes(0, &mut length))?;
-	let length = agree(
-		comm,
-		usize::try_from(u64::from_le_bytes(length)).map_err(|_| Error::Budget("wire length")),
-	)?;
-	let allocation = (|| {
+/// The root's frozen payload reaches every rank: the length travels in an exchange,
+/// every rank admits its allocation, and the bounded chunks are the native effect.
+fn broadcast(comm: &MpiCommunicator<'_>, root: Option<Vec<u8>>) -> Result<Vec<u8>> {
+	comm.step(Operation::CliBroadcast, &[], |step| {
+		let rank = step.rank();
+		let mut bytes = root.unwrap_or_default();
+		let mut length = u64::try_from(bytes.len())
+			.map_err(|_| Error::Budget("wire length"))?
+			.to_le_bytes();
+		step.exchange(|lane| {
+			lane.broadcast_bytes(0, &mut length);
+			Ok::<_, Error>(())
+		})?;
+		let length = usize::try_from(u64::from_le_bytes(length))
+			.map_err(|_| Error::Budget("wire length"))?;
 		if length > IoPolicy::default().max_bytes {
 			return Err(Error::Budget("wire length"));
 		}
@@ -163,86 +149,82 @@ fn broadcast(comm: &mut MpiCommunicator<'_>, root: Option<Vec<u8>>) -> Result<Ve
 				.map_err(|_| Error::Budget("broadcast allocation"))?;
 			bytes.resize(length, 0);
 		}
-		Ok(())
-	})();
-	agree(comm, allocation)?;
-	for chunk in bytes.chunks_mut(1_048_576) {
-		mpi!(comm.broadcast_bytes(0, chunk))?;
-	}
-	Ok(bytes)
+		step.commit(bytes, |mut bytes, effect| {
+			let mut lane = effect.lane();
+			for chunk in bytes.chunks_mut(1_048_576) {
+				lane.broadcast_bytes(0, chunk);
+			}
+			Ok(bytes)
+		})
+	})
 }
 fn input(
-	comm: &mut MpiCommunicator<'_>,
+	comm: &MpiCommunicator<'_>,
 	request: &Request<'_>,
 	context: &mut Context<'_>,
 ) -> Result<FrozenInput> {
-	let root = if mpi!(comm.rank())? == 0 {
-		read(request, context)
-			.and_then(|input| wire::encode(&input))
-			.map(Some)
-	} else {
-		Ok(None)
-	};
-	let root = agree(comm, root)?;
+	let root = stage(comm, Operation::CliRead, |rank, _| {
+		if rank == 0 {
+			read(request, context)
+				.and_then(|input| wire::encode(&input))
+				.map(Some)
+		} else {
+			Ok(None)
+		}
+	})?;
 	let bytes = context.measure("frozen_broadcast", Stage::Construction, || {
 		broadcast(comm, root)
 	})?;
-	let decoded = agree(comm, wire::decode(&bytes))?;
-	agree(
-		comm,
+	stage(comm, Operation::CliDecode, |_, _| {
+		let decoded = wire::decode(&bytes)?;
 		if decoded.workflow == request.workflow {
 			Ok(decoded)
 		} else {
 			Err(Error::Input(
 				"MPI ranks selected different application workflows",
 			))
-		},
-	)
+		}
+	})
 }
 fn construct(
-	comm: &mut MpiCommunicator<'_>,
+	comm: &MpiCommunicator<'_>,
 	input: FrozenInput,
 	context: &mut Context<'_>,
 ) -> Result<(ValidatedTransform, Vec<C>, Vec<C>, Value)> {
-	let size = usize::try_from(mpi!(comm.size())?).map_err(|_| Error::Input("MPI size"))?;
-	let idle = if size.is_power_of_two() {
-		usize::try_from(size.ilog2()).map_err(|_| Error::Budget("MPI width"))
-	} else {
-		Err(Error::Input("MPI size must be a power of two"))
-	};
-	let idle = agree(comm, idle)?;
-	let result = context.measure("transform_construction", Stage::Construction, || {
-		crate::execution::transform(
-			crate::execution::encoding(&input.block)?,
-			input.route,
-			input.qsp,
-			if input.workflow == Workflow::Embedded {
-				idle
-			} else {
-				0
-			},
-		)
-	});
-	let transform = agree(comm, result)?;
-	agree(
-		comm,
+	stage(comm, Operation::CliConstruct, |_, size| {
+		let idle = if size.is_power_of_two() {
+			usize::try_from(size.ilog2()).map_err(|_| Error::Budget("MPI width"))?
+		} else {
+			return Err(Error::Input("MPI size must be a power of two"));
+		};
+		let transform = context.measure("transform_construction", Stage::Construction, || {
+			crate::execution::transform(
+				crate::execution::encoding(&input.block)?,
+				input.route,
+				input.qsp,
+				if input.workflow == Workflow::Embedded {
+					idle
+				} else {
+					0
+				},
+			)
+		})?;
 		if transform.input().logical_dimension() == input.input.len()
 			&& (input.workflow != Workflow::Overlap
 				|| transform.output().logical_dimension() == input.reference.len())
 		{
-			Ok(())
+			Ok((transform, input.input, input.reference, input.evidence))
 		} else {
 			Err(Error::Input(
 				"distributed logical input/reference dimension",
 			))
-		},
-	)?;
-	Ok((transform, input.input, input.reference, input.evidence))
+		}
+	})
 }
 fn embedded(
 	args: &EmbeddedArgs,
 	context: &mut Context<'_>,
-	comm: &mut MpiCommunicator<'_>,
+	comm: &MpiCommunicator<'_>,
 ) -> Result<Value> {
 	if args.output_state.is_some()
 		|| args.normalized_output_state.is_some()
@@ -270,7 +252,7 @@ fn embedded(
 fn overlap(
 	args: &OverlapArgs,
 	context: &mut Context<'_>,
-	comm: &mut MpiCommunicator<'_>,
+	comm: &MpiCommunicator<'_>,
 ) -> Result<Value> {
 	if args.matrix.is_some() || args.alpha.is_some() {
 		return Err(Error::Input(
@@ -294,10 +276,10 @@ fn overlap(
 fn run(
 	request: Request<'_>,
 	context: &mut Context<'_>,
-	comm: &mut MpiCommunicator<'_>,
+	comm: &MpiCommunicator<'_>,
 ) -> Result<Value> {
-	let rank = mpi!(comm.rank())?;
-	let size = mpi!(comm.size())?;
+	let rank = comm.rank();
+	let size = comm.size();
 	context.output_rank = rank == 0;
 	let input = input(comm, &request, context)?;
 	let (transform, input, reference, evidence) = construct(comm, input, context)?;
@@ -315,27 +297,28 @@ fn run(
 	Ok(report)
 }
 fn embedded_run(
-	comm: &mut MpiCommunicator<'_>,
+	comm: &MpiCommunicator<'_>,
 	transform: ValidatedTransform,
 	input: &[C],
 	report: &mut Value,
 	context: &mut Context<'_>,
 ) -> Result<()> {
 	let width = transform.operands().num_qubits();
-	let amplitudes = if mpi!(comm.rank())? == 0 {
-		context.measure("root_input_embedding", Stage::Construction, || {
-			let basis = transform
-				.input()
-				.materialize_isometry(width, NumericalPolicy::default())?;
-			crate::execution::product(basis.as_ref(), input).map(Some)
-		})
-	} else {
-		Ok(None)
-	};
-	let amplitudes = agree(comm, amplitudes)?;
-	let count = agree(comm, QubitCount::new(width).map_err(Error::from))?;
+	let (amplitudes, count) = stage(comm, Operation::CliEmbedding, |rank, _| {
+		let amplitudes = if rank == 0 {
+			context.measure("root_input_embedding", Stage::Construction, || {
+				let basis = transform
+					.input()
+					.materialize_isometry(width, NumericalPolicy::default())?;
+				crate::execution::product(basis.as_ref(), input).map(Some)
+			})?
+		} else {
+			None
+		};
+		Ok((amplitudes, QubitCount::new(width)?))
+	})?;
 	let environment = context.measure("environment", Stage::Preparation, || {
-		Ok(CollectiveEnvironment::builder(comm)?.build()?)
+		Ok(CollectiveEnvironment::builder(comm).build()?)
 	})?;
 	let (mut prepared, mut register) = context.measure(
 		"collective_admission_and_preparation",
@@ -363,7 +346,7 @@ fn overlap_run(
 	context: &mut Context<'_>,
 ) -> Result<()> {
 	let environment = context.measure("environment", Stage::Preparation, || {
-		Ok(CollectiveEnvironment::builder(comm)?.build()?)
+		Ok(CollectiveEnvironment::builder(comm).build()?)
 	})?;
 	let mut prepared = context.measure(
 		"collective_admission_and_preparation",
@@ -418,11 +401,11 @@ mod tests {
 			);
 			return Ok(());
 		}
-		let runtime = mpi!(MpiRuntime::initialize())?;
-		let mut comm = mpi!(runtime.world())?;
-		quest_test_support::mpi::assert_rank_count(mpi!(comm.size())?)?;
+		let runtime = MpiRuntime::initialize()?;
+		let comm = runtime.world()?;
+		quest_test_support::mpi::assert_rank_count(comm.size())?;
 		let mut spawned = 0_usize;
-		let pool = root_resources(&runtime, &mut comm, || {
+		let pool = root_resources(&comm, || {
 			Ok(rayon::ThreadPoolBuilder::new()
 				.num_threads(2)
 				.spawn_handler(|thread| {
@@ -436,7 +419,7 @@ mod tests {
 				})
 				.build()?)
 		})?;
-		if mpi!(comm.rank())? == 0 {
+		if comm.rank() == 0 {
 			expect_that!(spawned, eq(2));
 			expect_that!(
 				pool.as_ref().map(rayon::ThreadPool::current_num_threads),
@@ -449,7 +432,7 @@ mod tests {
 		drop(pool);
 		// An ordinary invalid worker scope fails only on root, then the same
 		// admission agreement releases every rank without entering native work.
-		let rejected = root_resources(&runtime, &mut comm, || {
+		let rejected = root_resources(&comm, || {
 			crate::workers::Pool::build(
 				crate::Workers::Count(
 					std::num::NonZeroUsize::new(2).ok_or(Error::Input("test count"))?,
@@ -460,8 +443,9 @@ mod tests {
 			)
 		});
 		expect_true!(rejected.is_err());
-		expect_true!(mpi!(comm.all_agree(true))?);
-		expect_true!(mpi!(runtime.is_active())?);
+		// The next step on the same communicator succeeds on every rank.
+		expect_true!(root_resources(&comm, || Ok(())).is_ok());
+		expect_true!(runtime.is_active()?);
 		Ok(())
 	}
 }

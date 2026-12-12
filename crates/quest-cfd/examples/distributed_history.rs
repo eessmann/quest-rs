@@ -52,7 +52,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 	}
 	let runtime = MpiRuntime::initialize()?;
 	let comm = runtime.world()?;
-	let env = CollectiveEnvironment::builder(&comm)?
+	let env = CollectiveEnvironment::builder(&comm)
 		.memory_budget(MemoryBudget::new(32 * 1024 * 1024))
 		.build()?;
 	let source_started = std::time::Instant::now();
@@ -112,7 +112,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 		limits,
 	)?;
 	let DistributedHistoryOutcome::Prepared(mut prepared) = outcome else {
-		if comm.rank()? == 0 {
+		if comm.rank() == 0 {
 			println!("zero RHS: no normalized state, inverse production or quantum mutation");
 		}
 		return Ok(());
@@ -147,7 +147,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 			quest_numerics::Complex64::new(hierarchy.scale(), 0.0),
 		))
 	})?;
-	if comm.rank()? == 0 {
+	if comm.rank() == 0 {
 		println!("physical/stateless source preparation seconds: {source_seconds}");
 		println!("stateless Carleman source: {:?}", hierarchy.resources());
 		println!(

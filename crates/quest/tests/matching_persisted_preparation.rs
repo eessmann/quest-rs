@@ -5,14 +5,13 @@
 	clippy::panic_in_result_fn,
 	reason = "Bounded independent whole-unitary reference and collective admission assertions"
 )]
+#[path = "../examples/support/mpi.rs"]
+mod support;
 use quest::{
 	Complex64, MemoryBudget, QubitCount,
 	collective::{CollectiveEnvironment, MpiRuntime},
 	qsvt::{
-		matching::{
-			collective::RoutingCapacity,
-			preprocess::{ProducerLimits, produce_matching},
-		},
+		matching::preprocess::{ProducerLimits, produce_matching},
 		persisted_matching::{
 			PersistedPreparationLimits, PersistenceLimits, load_matching, load_matching_resource,
 			publish_produced,
@@ -66,27 +65,24 @@ fn consuming_persisted_preparation_admits_ownership_and_whole_unitary() -> TestR
 		return Ok(());
 	}
 	let runtime = MpiRuntime::initialize()?;
-	let mut world = runtime.world()?;
-	quest_test_support::mpi::assert_rank_count(world.size()?)?;
+	let world = runtime.world()?;
+	quest_test_support::mpi::assert_rank_count(world.size())?;
 	let split = std::env::var("QUEST_PERSISTED_PREPARATION_SPLIT")? == "1";
 	let comm = if split {
 		world.split_power_of_two(2)?
 	} else {
 		world.duplicate()?
 	};
-	let rank = usize::try_from(comm.rank()?)?;
-	let parts = usize::try_from(comm.size()?)?;
+	let rank = usize::try_from(comm.rank())?;
+	let parts = usize::try_from(comm.size())?;
 	let mut directory = PathBuf::from(std::env::var("QUEST_PERSISTED_PREPARATION_DIRECTORY")?);
 	if split {
-		directory = directory.join(format!("group-{}", usize::try_from(world.rank()?)? / 2));
+		directory = directory.join(format!("group-{}", usize::try_from(world.rank())? / 2));
 		if rank == 0 {
 			std::fs::create_dir(&directory)?;
 		}
 	}
-	{
-		let mut lane = comm.collective_lane()?;
-		assert!(lane.all_agree(true)?);
-	}
+	support::barrier(&comm)?;
 	let entries = [
 		(0, 0, Complex64::new(1.0, 1.0)),
 		(0, 1, Complex64::new(-1.0, 0.0)),
@@ -122,8 +118,12 @@ fn consuming_persisted_preparation_admits_ownership_and_whole_unitary() -> TestR
 	let manifest_sha256 = published.semantic_sha256();
 	drop(published);
 	drop(produced);
-	let environment = CollectiveEnvironment::builder(&comm)?
+	let environment = CollectiveEnvironment::builder(&comm)
 		.memory_budget(MemoryBudget::new(2_097_152))
+		.node_placement(quest::collective::NodePlacement {
+			ranks_per_node: parts,
+			node_budget: MemoryBudget::new(16_777_216),
+		})
 		.build()?;
 	let mut register = environment.state_vector_local(QubitCount::new(7)?)?;
 	// Independent cold state/reference storage is tiny test-only data, outside the runtime owner model.
@@ -137,13 +137,7 @@ fn consuming_persisted_preparation_admits_ownership_and_whole_unitary() -> TestR
 	register.write_local_amplitudes(0, &state[start..start + local])?;
 	let initial = register.read_local_amplitudes(0, local)?;
 	let targets = vec![3, 0, 2, 1, 4];
-	let limits = PersistedPreparationLimits {
-		capacity: RoutingCapacity {
-			ranks_per_node: parts,
-			node_budget: MemoryBudget::new(16_777_216),
-		},
-		..PersistedPreparationLimits::default()
-	};
+	let limits = PersistedPreparationLimits::default();
 	// Caller loading allowance stays alive through every handoff; the bridge cannot silently transfer it.
 	let loading_guard = environment.reserve_external_bytes(
 		persistence.io.max_buffer_bytes + persistence.io.max_manifest_bytes + 16_384,

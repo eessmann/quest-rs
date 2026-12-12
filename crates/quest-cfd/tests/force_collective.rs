@@ -18,15 +18,81 @@ use quest_cfd::{
 	},
 	simplex::BoxBoundary,
 };
+#[path = "../../quest/examples/support/mpi.rs"]
+mod support;
+/// Test-side reference sum over application messages, outside any step.
 fn sum(env: &CollectiveEnvironment<'_, '_>, value: f64) -> Result<f64, Box<dyn std::error::Error>> {
-	let mut lane = env.communicator().collective_lane()?;
 	let mut result = 0.;
-	for peer in 0..env.size()? {
+	for peer in 0..env.size() {
 		let mut bytes = value.to_le_bytes();
-		lane.broadcast_bytes(peer, &mut bytes)?;
+		support::broadcast(env.communicator(), peer, &mut bytes)?;
 		result += f64::from_le_bytes(bytes);
 	}
 	Ok(result)
+}
+/// The environment's node placement bounds force preparation, drift and pressure
+/// recovery: an accounted external reservation that crosses one node's budget
+/// rejects each on every rank with no bytes retained, and releasing it admits them.
+#[test]
+fn node_placement_bounds_force_drift_and_pressure() -> Result<(), Box<dyn std::error::Error>> {
+	const NAME: &str = "node_placement_bounds_force_drift_and_pressure";
+	if std::env::var_os("QUEST_FORCE_PLACEMENT").is_none() {
+		for ranks in [2, 4] {
+			let status =
+				quest_test_support::mpi::MpiTest::new(ranks, std::time::Duration::from_secs(120))?
+					.args(["--exact", NAME, "--nocapture", "--test-threads=1"])
+					.env("QUEST_FORCE_PLACEMENT", "1")
+					.status()?;
+			assert!(status.success(), "force placement ranks={ranks}");
+		}
+		return Ok(());
+	}
+	let rt = MpiRuntime::initialize()?;
+	let comm = rt.world()?;
+	quest_test_support::mpi::assert_rank_count(comm.size())?;
+	let parts = usize::try_from(comm.size())?;
+	// Far above this test's own demand: only the reservation below crosses it.
+	let node_budget = 1_usize << 40;
+	let env = CollectiveEnvironment::builder(&comm)
+		.node_placement(quest::collective::NodePlacement {
+			ranks_per_node: parts,
+			node_budget: quest::MemoryBudget::new(node_budget),
+		})
+		.build()?;
+	let lid = BoxBoundary::Cavity { lid_speed: 0.7 };
+	let geometry = BoxConstraintRecipe::new(2, 2, 1.7, lid, 1, ConstraintRecipeLimits::default())?;
+	let force_source = BoxForceRecipe::new(&geometry, 0.023, 0.7, ForceRecipeLimits::default())?;
+	let BoxConstraintOutcome::Prepared(prepared) =
+		geometry.prepare_collective(&env, ConstraintLimits::default(), RankPolicy::default())?
+	else {
+		return Err("ambiguous complete box chart".into());
+	};
+	let state = vec![0.01; prepared.chart().local_null_range().len()];
+	let owner = prepared.prepare_force(&force_source, DistributedForceLimits::default())?;
+	let drift = owner.drift(&state)?;
+	let force = drift.local_force().to_vec();
+	drop(drift);
+	drop(prepared.recover_pressure(&force, DistributedPressureLimits::default())?);
+	let live = env.view().allocated_bytes();
+	// Each rank's accounted bytes now exceed its share of the node budget.
+	let reservation = env.reserve_external_bytes(node_budget / parts)?;
+	let reserved = env.view().allocated_bytes();
+	assert!(
+		prepared
+			.prepare_force(&force_source, DistributedForceLimits::default())
+			.is_err()
+	);
+	assert!(owner.drift(&state).is_err());
+	assert!(
+		prepared
+			.recover_pressure(&force, DistributedPressureLimits::default())
+			.is_err()
+	);
+	assert_eq!(env.view().allocated_bytes(), reserved);
+	drop(reservation);
+	assert_eq!(env.view().allocated_bytes(), live);
+	drop(owner.drift(&state)?);
+	Ok(())
 }
 #[test]
 fn generated_force_collective_matches_full_dense_state() -> Result<(), Box<dyn std::error::Error>> {
@@ -50,14 +116,14 @@ fn generated_force_collective_matches_full_dense_state() -> Result<(), Box<dyn s
 		return Ok(());
 	}
 	let rt = MpiRuntime::initialize()?;
-	let mut world = rt.world()?;
-	quest_test_support::mpi::assert_rank_count(world.size()?)?;
+	let world = rt.world()?;
+	quest_test_support::mpi::assert_rank_count(world.size())?;
 	let comm = if std::env::var("QUEST_FORCE_SPLIT").as_deref() == Ok("1") {
 		world.split_power_of_two(2)?
 	} else {
 		world.duplicate()?
 	};
-	let env = CollectiveEnvironment::builder(&comm)?.build()?;
+	let env = CollectiveEnvironment::builder(&comm).build()?;
 	for d in [2, 3] {
 		for p in [1, 2] {
 			for boundary in [
@@ -120,7 +186,7 @@ fn generated_force_collective_matches_full_dense_state() -> Result<(), Box<dyn s
 					2 * chart.resources().query_work
 				);
 				for coordinate in chart.local_null_range() {
-					assert_eq!(owner.coordinate_owner(coordinate)?, env.rank()?);
+					assert_eq!(owner.coordinate_owner(coordinate)?, env.rank());
 				}
 				assert!(owner.coordinate_owner(chart.nullity()).is_err());
 				let result = owner.drift(local_state.as_slice())?;
@@ -197,23 +263,12 @@ fn generated_force_collective_matches_full_dense_state() -> Result<(), Box<dyn s
 				drop(repeated);
 				drop(result);
 				assert_eq!(env.view().allocated_bytes(), force_live);
-				assert!(
-					owner
-						.drift(if env.rank()? == 0 {
-							&[f64::NAN]
-						} else {
-							local_state.as_slice()
-						})
-						.is_err()
-				);
+				// Every rank supplies the bad input; P1 owns the one-rank claim.
+				let not_finite = vec![f64::NAN; local_state.as_slice().len()];
+				assert!(owner.drift(&not_finite).is_err());
 				assert_eq!(env.view().allocated_bytes(), force_live);
 				let invalid_shape = vec![0.; local_state.as_slice().len() + 1];
-				let bad_shape = if env.rank()? == 0 {
-					&invalid_shape[..]
-				} else {
-					local_state.as_slice()
-				};
-				assert!(owner.drift(bad_shape).is_err());
+				assert!(owner.drift(&invalid_shape).is_err());
 				let huge = vec![1e300; local_state.as_slice().len()];
 				if chart.nullity() > 0 {
 					assert!(owner.drift(&huge).is_err());
@@ -239,19 +294,7 @@ fn generated_force_collective_matches_full_dense_state() -> Result<(), Box<dyn s
 						..DistributedForceLimits::default()
 					},
 					DistributedForceLimits {
-						max_node_bytes: resources.node_peak_bytes - 1,
-						..DistributedForceLimits::default()
-					},
-					DistributedForceLimits {
 						max_transport_bytes: 0,
-						..DistributedForceLimits::default()
-					},
-					DistributedForceLimits {
-						ranks_per_node: 0,
-						..DistributedForceLimits::default()
-					},
-					DistributedForceLimits {
-						max_node_bytes: 1,
 						..DistributedForceLimits::default()
 					},
 					DistributedForceLimits {
@@ -288,9 +331,9 @@ fn generated_force_collective_matches_full_dense_state() -> Result<(), Box<dyn s
 						.is_err()
 				);
 				assert_eq!(env.view().allocated_bytes(), retained);
-				if env.size()? > 1 {
+				if env.size() > 1 {
 					let mismatched = DistributedForceLimits {
-						max_work: if env.rank()? == 0 {
+						max_work: if env.rank() == 0 {
 							999_999_999
 						} else {
 							1_000_000_000
@@ -300,7 +343,7 @@ fn generated_force_collective_matches_full_dense_state() -> Result<(), Box<dyn s
 					assert!(prepared.prepare_force(&force_source, mismatched).is_err());
 					let mismatch = BoxForceRecipe::new(
 						&geometry,
-						if env.rank()? == 0 { 0.024 } else { 0.023 },
+						if env.rank() == 0 { 0.024 } else { 0.023 },
 						if boundary == BoxBoundary::Periodic {
 							0.
 						} else {

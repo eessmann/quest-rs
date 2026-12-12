@@ -99,18 +99,18 @@ fn generated_time_history_uses_every_exact_quadrature_time()
 		return Ok(());
 	}
 	let runtime = MpiRuntime::initialize()?;
-	let mut world = runtime.world()?;
-	quest_test_support::mpi::assert_rank_count(world.size()?)?;
+	let world = runtime.world()?;
+	quest_test_support::mpi::assert_rank_count(world.size())?;
 	let comm = if std::env::var("QUEST_TIME_HISTORY_SPLIT").as_deref() == Ok("1") {
 		world.split_power_of_two(2)?
 	} else {
 		world.duplicate()?
 	};
-	let env = CollectiveEnvironment::builder(&comm)?
+	let env = CollectiveEnvironment::builder(&comm)
 		.memory_budget(quest::MemoryBudget::new(64 * 1024 * 1024))
 		.build()?;
 	for periodic in [false, true] {
-		if periodic && env.size()? > 2 {
+		if periodic && env.size() > 2 {
 			continue;
 		}
 		let boundary = if periodic {
@@ -179,7 +179,7 @@ fn generated_time_history_uses_every_exact_quadrature_time()
 			}
 			let q = prepared.chart().lift_null(&e)?;
 			let mut full = vec![0.; geometry.cell_count() * n];
-			for peer in 0..env.size()? {
+			for peer in 0..env.size() {
 				let mut bounds = [0; 16];
 				bounds[..8].copy_from_slice(&u64::try_from(rows.start)?.to_le_bytes());
 				bounds[8..].copy_from_slice(&u64::try_from(rows.end)?.to_le_bytes());

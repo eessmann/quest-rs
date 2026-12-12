@@ -144,16 +144,30 @@ fn complete_generated_history_has_no_independent_collective_readers()
 		return Ok(());
 	}
 	let rt = MpiRuntime::initialize()?;
-	let mut world = rt.world()?;
-	quest_test_support::mpi::assert_rank_count(world.size()?)?;
+	let world = rt.world()?;
+	quest_test_support::mpi::assert_rank_count(world.size())?;
 	let split = std::env::var("QUEST_BOX_HISTORY_SPLIT").as_deref() == Ok("1");
 	let comm = if split {
 		world.split_power_of_two(2)?
 	} else {
 		world.duplicate()?
 	};
-	let env = CollectiveEnvironment::builder(&comm)?
+	let resolved = std::env::var_os("QUEST_BOX_HISTORY_RESOLVED").is_some();
+	let higher_budget = std::env::var_os("QUEST_BOX_HISTORY_HIGH_BUDGET").is_some();
+	// One node placement bounds every node-wide admission of this run.
+	let node_bytes = if higher_budget {
+		2 * 1024 * 1024 * 1024
+	} else if resolved {
+		1024 * 1024 * 1024
+	} else {
+		usize::MAX
+	};
+	let env = CollectiveEnvironment::builder(&comm)
 		.memory_budget(quest::MemoryBudget::new(64 * 1024 * 1024))
+		.node_placement(quest::collective::NodePlacement {
+			ranks_per_node: usize::try_from(comm.size())?,
+			node_budget: quest::MemoryBudget::new(node_bytes),
+		})
 		.build()?;
 	let geometry = BoxConstraintRecipe::new(
 		2,
@@ -171,25 +185,17 @@ fn complete_generated_history_has_no_independent_collective_readers()
 	let f = BoxForceRecipe::new(&geometry, 0., 0., ForceRecipeLimits::default())?;
 	let force = prepared.prepare_force(&f, DistributedForceLimits::default())?;
 	assert_eq!(force.dimension(), 5);
-	let rank = usize::try_from(env.rank()?)?;
-	let parts = usize::try_from(env.size()?)?;
+	let rank = usize::try_from(env.rank())?;
+	let parts = usize::try_from(env.size())?;
 	let directory = std::env::temp_dir().join(format!(
 		"quest-box-history-{}-{}",
 		std::process::id(),
-		world.rank()?
+		world.rank()
 	));
 	std::fs::create_dir(&directory)?;
-	let resolved = std::env::var_os("QUEST_BOX_HISTORY_RESOLVED").is_some();
-	let higher_budget = std::env::var_os("QUEST_BOX_HISTORY_HIGH_BUDGET").is_some();
 	let horizon = if resolved { 0.1 } else { 0.001 };
 	let tolerance = if resolved { 1e-6 } else { 0.03 };
 	let l = BoxKvnHistoryLimits {
-		max_node_bytes: if resolved {
-			1024 * 1024 * 1024
-		} else {
-			usize::MAX
-		},
-		ranks_per_node: parts,
 		scratch_directory: directory.clone(),
 		..Default::default()
 	};
@@ -207,7 +213,7 @@ fn complete_generated_history_has_no_independent_collective_readers()
 		}
 		let q = prepared.chart().lift_null(&e)?;
 		let mut full = vec![0.; geometry.cell_count() * geometry.local_velocity_dimension()];
-		for peer in 0..env.size()? {
+		for peer in 0..env.size() {
 			let mut bounds = [0; 16];
 			bounds[..8].copy_from_slice(&(rows.start as u64).to_le_bytes());
 			bounds[8..].copy_from_slice(&(rows.end as u64).to_le_bytes());
@@ -392,7 +398,7 @@ fn complete_generated_history_has_no_independent_collective_readers()
 					}
 				}
 				let mut global_squared = Interval::point(0.)?;
-				for peer in 0..env.size()? {
+				for peer in 0..env.size() {
 					let mut bytes = difference_squared.upper().to_le_bytes();
 					broadcast(&env, peer, &mut bytes)?;
 					global_squared =
@@ -426,14 +432,6 @@ fn complete_generated_history_has_no_independent_collective_readers()
 					} else {
 						512 * 1024 * 1024
 					},
-					max_node_bytes: if higher_budget {
-						2 * 1024 * 1024 * 1024
-					} else if resolved {
-						1024 * 1024 * 1024
-					} else {
-						usize::MAX
-					},
-					ranks_per_node: parts,
 					approximation_tolerance: tolerance,
 					max_degree: if resolved { 1023 } else { 2047 },
 					max_synthesis_bytes: if resolved {
@@ -842,32 +840,13 @@ fn complete_generated_history_has_no_independent_collective_readers()
 		assert!(CollectiveDynamics::new(&env, &force, &grid, &mismatch).is_err());
 	}
 	let mut missing = l.clone();
-	if rank == 0 {
-		missing.scratch_directory = directory.join("absent");
-	}
+	missing.scratch_directory = directory.join("absent");
 	assert!(build_spool(&env, &source, &recipe, range, &missing).is_err());
 	assert_eq!(source.calls.get(), 0);
-	// A one-owner write failure still completes exactly the current physics row.
-	WRITE_FAILURE_ROW.with(|row| row.set((rank == 0).then_some(0)));
-	assert!(
-		build_spool(
-			&env,
-			&source,
-			&recipe,
-			rank * recipe.dimension() / parts..(rank + 1) * recipe.dimension() / parts,
-			&l
-		)
-		.is_err()
-	);
-	WRITE_FAILURE_ROW.with(|row| row.set(None));
-	assert_eq!(source.calls.get(), 21);
 	assert_eq!(std::fs::read_dir(&directory)?.count(), 0);
 	let mut validation = l.clone();
 	validation.max_source_prepare_work = 0;
 	assert!(CollectiveDynamics::new(&env, &force, &grid, &validation).is_err());
-	let mut malformed = l.clone();
-	malformed.ranks_per_node = 0;
-	assert!(CollectiveDynamics::new(&env, &force, &grid, &malformed).is_err());
 	assert!(
 		TemporalHistoryRecipe::new(&source, f64::NAN, 1, 1, HistoryStreamLimits::default())
 			.is_err()
@@ -1080,9 +1059,13 @@ fn source_capacity_overflow_agrees_before_rank_broadcast() -> Result<(), Box<dyn
 	}
 	let rt = MpiRuntime::initialize()?;
 	let comm = rt.world()?;
-	quest_test_support::mpi::assert_rank_count(comm.size()?)?;
-	let env = CollectiveEnvironment::builder(&comm)?
+	quest_test_support::mpi::assert_rank_count(comm.size())?;
+	let env = CollectiveEnvironment::builder(&comm)
 		.memory_budget(quest::MemoryBudget::new(usize::MAX))
+		.node_placement(quest::collective::NodePlacement {
+			ranks_per_node: 1,
+			node_budget: quest::MemoryBudget::new(usize::MAX),
+		})
 		.build()?;
 	let geometry = BoxConstraintRecipe::new(
 		2,
@@ -1096,8 +1079,6 @@ fn source_capacity_overflow_agrees_before_rank_broadcast() -> Result<(), Box<dyn
 		&env,
 		ConstraintLimits {
 			max_local_bytes: usize::MAX,
-			node_budget: quest::MemoryBudget::new(usize::MAX),
-			ranks_per_node: 1,
 			..Default::default()
 		},
 		RankPolicy::default(),
@@ -1111,24 +1092,16 @@ fn source_capacity_overflow_agrees_before_rank_broadcast() -> Result<(), Box<dyn
 		&f,
 		DistributedForceLimits {
 			max_local_bytes: usize::MAX,
-			max_node_bytes: usize::MAX,
-			ranks_per_node: 1,
 			..Default::default()
 		},
 	)?;
 	let grid = ConfigurationGrid::uniform(1, -0.3, 0.3, 300, 1, 1024)?;
 	// Accounting-only reservation: no enormous vector/process allocation is made.
-	let external = if env.rank()? == 0 {
-		usize::MAX - env.view().allocated_bytes() - 32768
-	} else {
-		0
-	};
+	let external = usize::MAX - env.view().allocated_bytes() - 32768;
 	let guard = env.reserve_external_bytes(external)?;
 	force.admit_drift()?;
 	let limits = BoxKvnHistoryLimits {
 		max_local_bytes: usize::MAX,
-		max_node_bytes: usize::MAX,
-		ranks_per_node: 1,
 		..Default::default()
 	};
 	assert!(CollectiveDynamics::new(&env, &force, &grid, &limits).is_err());

@@ -69,14 +69,14 @@ fn probability_observation_preserves_all_branches_and_collective_admission()
 		return Ok(());
 	}
 	let rt = MpiRuntime::initialize()?;
-	let mut world = rt.world()?;
-	quest_test_support::mpi::assert_rank_count(world.size()?)?;
+	let world = rt.world()?;
+	quest_test_support::mpi::assert_rank_count(world.size())?;
 	let comm = if std::env::var("QUEST_PROBABILITY_SPLIT").as_deref() == Ok("1") {
 		world.split_power_of_two(2)?
 	} else {
 		world.duplicate()?
 	};
-	let env = CollectiveEnvironment::builder(&comm)?
+	let env = CollectiveEnvironment::builder(&comm)
 		.memory_budget(quest::MemoryBudget::new(16 * 1024 * 1024))
 		.build()?;
 	let history = TemporalHistoryRecipe::new(&Zero(3), 0.1, 1, 1, HistoryStreamLimits::default())?;
@@ -206,13 +206,13 @@ fn probability_observation_preserves_all_branches_and_collective_admission()
 			)
 			.is_err()
 	);
-	if env.size()? > 1 {
+	if env.size() > 1 {
 		assert!(
 			prepared
 				.reduce_probability_observable(
 					&state,
 					ProbabilityReadoutRequest {
-						source_identity: if env.rank()? == 0 { 1 } else { 2 },
+						source_identity: if env.rank() == 0 { 1 } else { 2 },
 						..request
 					},
 					select

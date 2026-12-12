@@ -1443,11 +1443,13 @@ version = "0.1.0"
 dependencies = [
  "cxx",
  "faer",
+ "mpi",
  "num-complex",
  "quest-build",
  "quest-compile",
  "quest-numerics",
  "quest-sys",
+ "sha2",
  "thiserror 2.0.21",
 ]
 

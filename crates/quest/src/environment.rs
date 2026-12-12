@@ -105,6 +105,7 @@ impl EnvironmentBuilder {
 		};
 		Ok(Environment {
 			resources: RuntimeResources::new_local(native, self.budget, self.gpu, self.threads),
+			steps: Cell::new(0),
 		})
 	}
 }
@@ -127,6 +128,8 @@ impl EnvironmentBuilder {
 /// ensure cleanup on process abort, forced termination, or [`std::mem::forget`].
 pub struct Environment {
 	pub(crate) resources: RuntimeResources,
+	/// The identity adapter's sequence counter: one step per call, as under MPI.
+	pub(crate) steps: Cell<u64>,
 }
 
 pub struct RuntimeResources {

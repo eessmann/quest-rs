@@ -6,7 +6,7 @@
 	clippy::suboptimal_flops,
 	reason = "Checked complete-cell ranges, finite fixed payloads and common collective schedules"
 )]
-use super::force_collective::{agree, common, maximum, owner, peak};
+use super::force_collective::{CfdStep, common, owner, peak, stage};
 use super::{
 	BoxConstraintRecipe, BoxForceRecipe, BoxTimeDataShard, DistributedForceLimits,
 	DistributedPhysicalPressure, DistributedPressureLimits, PreparedBoxConstraints,
@@ -14,7 +14,7 @@ use super::{
 };
 use quest::{
 	Error, Result,
-	collective::{CollectiveEnvironment, CollectiveReservation},
+	collective::{CollectiveEnvironment, CollectiveReservation, Operation},
 	distributed_constraints::ChartVector,
 };
 use std::ops::Range;
@@ -124,7 +124,7 @@ fn digest_word(hash: &mut u64, word: u64) {
 }
 // Fixed complete-cell halo. Every rank participates even when it owns no cell.
 fn halo(
-	env: &CollectiveEnvironment<'_, '_>,
+	step: &mut CfdStep<'_, '_, '_>,
 	source: &BoxConstraintRecipe,
 	range: Range<usize>,
 	words: &[f64],
@@ -132,102 +132,81 @@ fn halo(
 ) -> Result<()> {
 	let local = source.local_velocity_dimension();
 	let d = source.dimension();
-	let parts = usize::try_from(env.size()?).map_err(|_| Error::Overflow)?;
-	let rank = usize::try_from(env.rank()?).map_err(|_| Error::Overflow)?;
+	let parts = step.ranks();
+	let rank = step.rank();
 	let rounds = source.cell_count().div_ceil(parts);
-	agree(
-		env,
-		if parts.is_power_of_two() && words.len() == mul(range.len(), local)? {
-			Ok(())
-		} else {
-			Err(Error::Value("time halo shape"))
-		},
-	)?;
-	let mut valid = true;
-	let mut lane = env
-		.communicator()
-		.collective_lane()
-		.map_err(|source| Error::Backend {
-			operation: "time field halo",
-			source,
-		})?;
-	for round in 0..rounds {
-		let cell = (round < range.len()).then_some(range.start + round);
-		let mut ids = [usize::MAX; 5];
-		let mut blocks = [[0.; 30]; 5];
-		if let Some(cell) = cell {
-			ids[0] = cell;
-			blocks[0][..local].copy_from_slice(&words[round * local..(round + 1) * local]);
-		}
-		for face in 0..=d {
-			let neighbour = cell.and_then(|i| source.partner(i, face).map(|(other, _)| other));
-			if let Some(other) = neighbour {
-				ids[face + 1] = other;
-				if owner(source.cell_count(), other, parts) == rank {
-					let start = (other - range.start) * local;
-					blocks[face + 1][..local].copy_from_slice(&words[start..start + local]);
-				}
-			}
-			for xor in 1..parts {
-				let peer = rank ^ xor;
-				let wanted = neighbour.filter(|&i| owner(source.cell_count(), i, parts) == peer);
-				let send = wanted
-					.map_or(u64::MAX, |v| u64::try_from(v).unwrap_or(u64::MAX))
-					.to_le_bytes();
-				let mut received = [0; 8];
-				let peer = i32::try_from(peer).map_err(|_| Error::Overflow)?;
-				let len = lane
-					.send_receive_bytes(&send, peer, 121, &mut received)
-					.map_err(|source| Error::Backend {
-						operation: "time halo request",
-						source,
-					})?;
-				let requested = u64::from_le_bytes(received);
-				let index = usize::try_from(requested).ok();
-				let good = len == 8
-					&& (requested == u64::MAX || index.is_some_and(|i| range.contains(&i)));
-				valid &= good;
-				let mut reply = [0; 248];
-				reply[..8].copy_from_slice(&received);
-				if good
-					&& requested != u64::MAX
-					&& let Some(index) = index
-				{
-					let offset = (index - range.start) * local;
-					for (slot, &v) in reply[8..]
-						.as_chunks_mut::<8>()
-						.0
-						.iter_mut()
-						.zip(&words[offset..offset + local])
-					{
-						slot.copy_from_slice(&v.to_le_bytes());
-					}
-				}
-				let mut answer = [0; 248];
-				let len = lane
-					.send_receive_bytes(&reply, peer, 122, &mut answer)
-					.map_err(|source| Error::Backend {
-						operation: "time halo reply",
-						source,
-					})?;
-				valid &= len == 248 && answer[..8] == send;
-				for (i, b) in answer[8..].as_chunks::<8>().0.iter().enumerate() {
-					let v = f64::from_le_bytes(*b);
-					valid &= v.is_finite();
-					if wanted.is_some() {
-						blocks[face + 1][i] = v;
-					}
-				}
-			}
-		}
-		if let Some(cell) = cell {
-			valid &= visit(cell, &ids, &blocks).is_ok();
-		}
+	if !parts.is_power_of_two() || words.len() != mul(range.len(), local)? {
+		return Err(Error::Value("time halo shape"));
 	}
-	if !lane.all_agree(valid).map_err(|source| Error::Backend {
-		operation: "time halo completion",
-		source,
-	})? {
+	let valid = step.exchange(|lane| {
+		let mut valid = true;
+		for round in 0..rounds {
+			let cell = (round < range.len()).then_some(range.start + round);
+			let mut ids = [usize::MAX; 5];
+			let mut blocks = [[0.; 30]; 5];
+			if let Some(cell) = cell {
+				ids[0] = cell;
+				blocks[0][..local].copy_from_slice(&words[round * local..(round + 1) * local]);
+			}
+			for face in 0..=d {
+				let neighbour = cell.and_then(|i| source.partner(i, face).map(|(other, _)| other));
+				if let Some(other) = neighbour {
+					ids[face + 1] = other;
+					if owner(source.cell_count(), other, parts) == rank {
+						let start = (other - range.start) * local;
+						blocks[face + 1][..local].copy_from_slice(&words[start..start + local]);
+					}
+				}
+				for xor in 1..parts {
+					let peer = rank ^ xor;
+					let wanted =
+						neighbour.filter(|&i| owner(source.cell_count(), i, parts) == peer);
+					let send = wanted
+						.map_or(u64::MAX, |v| u64::try_from(v).unwrap_or(u64::MAX))
+						.to_le_bytes();
+					let mut received = [0; 8];
+					let peer = i32::try_from(peer).map_err(|_| Error::Overflow)?;
+					let len = lane.send_receive_bytes(&send, peer, 121, &mut received)?;
+					let requested = u64::from_le_bytes(received);
+					let index = usize::try_from(requested).ok();
+					let good = len == 8
+						&& (requested == u64::MAX || index.is_some_and(|i| range.contains(&i)));
+					valid &= good;
+					let mut reply = [0; 248];
+					reply[..8].copy_from_slice(&received);
+					if good
+						&& requested != u64::MAX
+						&& let Some(index) = index
+					{
+						let offset = (index - range.start) * local;
+						for (slot, &v) in reply[8..]
+							.as_chunks_mut::<8>()
+							.0
+							.iter_mut()
+							.zip(&words[offset..offset + local])
+						{
+							slot.copy_from_slice(&v.to_le_bytes());
+						}
+					}
+					let mut answer = [0; 248];
+					let len = lane.send_receive_bytes(&reply, peer, 122, &mut answer)?;
+					valid &= len == 248 && answer[..8] == send;
+					for (i, b) in answer[8..].as_chunks::<8>().0.iter().enumerate() {
+						let v = f64::from_le_bytes(*b);
+						valid &= v.is_finite();
+						if wanted.is_some() {
+							blocks[face + 1][i] = v;
+						}
+					}
+				}
+			}
+			if let Some(cell) = cell {
+				valid &= visit(cell, &ids, &blocks).is_ok();
+			}
+		}
+		Ok::<_, Error>(valid)
+	})?;
+	if !valid {
 		return Err(Error::Value(
 			"time coefficient halo or compatibility failure",
 		));
@@ -247,220 +226,221 @@ impl<'source, 'env, 'comm, 'runtime> PreparedBoxConstraints<'source, 'env, 'comm
 		let env = self.environment();
 		let rows = self.chart().local_row_range();
 		let n = self.source().local_velocity_dimension();
-		let parts = usize::try_from(env.size()?).map_err(|_| Error::Overflow)?;
 		let k = data.degree() + 1;
-		agree(
-			env,
-			if std::ptr::eq(data.source(), self.source())
-				&& data.cell_range() == (rows.start / n..rows.end / n)
-			{
-				Ok(())
-			} else {
-				Err(Error::Value("time source physical ownership"))
-			},
-		)?;
-		common(
-			env,
-			&[
-				0x5449_4d45_5052_4501,
-				u64::try_from(k).map_err(|_| Error::Overflow)?,
-				data.time_interval()[0].to_bits(),
-				data.time_interval()[1].to_bits(),
-				data.compatibility_tolerance().to_bits(),
-			],
-		)?;
-
-		let (bytes, prepare_work, transport, scratch) = agree(
-			env,
-			(|| {
-				let rounds = self.source().cell_count().div_ceil(parts);
-				let routes = mul(mul(rounds, self.source().dimension() + 1)?, parts - 1)?;
-				let controls = mul(mul(parts, parts)?, 65536)?;
-				let validation = mul(
-					k,
-					add(
-						mul(rounds, data.resources().cell_query_work)?,
-						add(mul(routes, 4096)?, controls)?,
-					)?,
-				)?;
-				let work = add(
-					add(
-						data.resources().prepare_work,
-						BoxForceRecipe::construction_work(),
-					)?,
-					validation,
-				)?;
-				let transport = mul(k, add(mul(mul(routes, parts)?, 256)?, controls)?)?;
-				let bytes = add(
-					data.resources().retained_bytes,
-					size_of::<PreparedTimeBoxForce<'_, '_, '_, '_, '_, '_, '_>>(),
-				)?;
-				let scratch = add(mul(rows.len(), 8)?, data.resources().query_scratch_bytes)?;
-				if work > limits.max_prepare_work || transport > limits.max_transport_bytes {
-					return Err(Error::Value("time preparation work/transport"));
+		let (bytes, prepare_work, transport, scratch) =
+			stage(env, Operation::PhysicalTimePrepare, |step| {
+				let parts = step.ranks();
+				if !std::ptr::eq(data.source(), self.source())
+					|| data.cell_range() != (rows.start / n..rows.end / n)
+				{
+					return Err(Error::Value("time source physical ownership"));
 				}
-				Ok((bytes, work, transport, scratch))
-			})(),
-		)?;
-		peak(env, limits, agree(env, add(bytes, scratch))?)?;
+				common(
+					step,
+					&[
+						0x5449_4d45_5052_4501,
+						u64::try_from(k).map_err(|_| Error::Overflow)?,
+						data.time_interval()[0].to_bits(),
+						data.time_interval()[1].to_bits(),
+						data.compatibility_tolerance().to_bits(),
+					],
+				)?;
+
+				let (bytes, prepare_work, transport, scratch) = (|| {
+					let rounds = self.source().cell_count().div_ceil(parts);
+					let routes = mul(mul(rounds, self.source().dimension() + 1)?, parts - 1)?;
+					let controls = mul(mul(parts, parts)?, 65536)?;
+					let validation = mul(
+						k,
+						add(
+							mul(rounds, data.resources().cell_query_work)?,
+							add(mul(routes, 4096)?, controls)?,
+						)?,
+					)?;
+					let work = add(
+						add(
+							data.resources().prepare_work,
+							BoxForceRecipe::construction_work(),
+						)?,
+						validation,
+					)?;
+					let transport = mul(k, add(mul(mul(routes, parts)?, 256)?, controls)?)?;
+					let bytes = add(
+						data.resources().retained_bytes,
+						size_of::<PreparedTimeBoxForce<'_, '_, '_, '_, '_, '_, '_>>(),
+					)?;
+					let scratch = add(mul(rows.len(), 8)?, data.resources().query_scratch_bytes)?;
+					if work > limits.max_prepare_work || transport > limits.max_transport_bytes {
+						return Err(Error::Value("time preparation work/transport"));
+					}
+					Ok((bytes, work, transport, scratch))
+				})()?;
+				peak(step, env, limits, add(bytes, scratch)?)?;
+				Ok((bytes, prepare_work, transport, scratch))
+			})?;
 		let reservation = env.reserve_external_bytes(bytes)?;
 		let base = self.prepare_force(recipe, limits)?;
 		let scratch_guard = env.reserve_external_bytes(scratch)?;
-		let mut words = agree(env, buffer(rows.len()))?;
-		let actual = agree(env, mul(words.capacity(), 8))?;
-		let extra = actual.saturating_sub(rows.len() * 8);
-		peak(env, limits, extra)?;
+		let (mut words, extra) = stage(env, Operation::PhysicalTimeBuffer, |step| {
+			let words = buffer(rows.len())?;
+			let actual = mul(words.capacity(), 8)?;
+			let extra = actual.saturating_sub(rows.len() * 8);
+			peak(step, env, limits, extra)?;
+			Ok((words, extra))
+		})?;
 		let actual_guard = env.reserve_external_bytes(extra)?;
-		let mut max_defect = 0_f64;
-		let mut local_flux = [0_f64; 9];
-		let mut hash = 0xcbf2_9ce4_8422_2325;
-		for (power, flux) in local_flux.iter_mut().enumerate().take(k) {
-			for cell in data.cell_range() {
-				let c = data
-					.coefficient(power, cell)
-					.ok_or(Error::Value("owned time coefficient"))?;
-				let offset = (cell - data.cell_range().start) * n;
-				words[offset..offset + n].copy_from_slice(&c.lifting[..n]);
-				for (face, prescribed) in c
-					.prescribed
-					.iter()
-					.enumerate()
-					.take(self.source().dimension() + 1)
-				{
-					if self
-						.source()
-						.facet_is_exterior(cell, face)
-						.map_err(native)?
-					{
-						let normal = self
-							.source()
-							.normal(cell % self.source().permutation_count(), face);
-						for mode in 0..self.source().facet_mode_count() {
-							let node = self
+		let (global_hash, global_defect, amplification, flux_defect, maximum_work, aggregate) =
+			stage(env, Operation::PhysicalTimeValidate, |step| {
+				let parts = step.ranks();
+				let mut max_defect = 0_f64;
+				let mut local_flux = [0_f64; 9];
+				let mut hash = 0xcbf2_9ce4_8422_2325;
+				for (power, flux) in local_flux.iter_mut().enumerate().take(k) {
+					for cell in data.cell_range() {
+						let c = data
+							.coefficient(power, cell)
+							.ok_or(Error::Value("owned time coefficient"))?;
+						let offset = (cell - data.cell_range().start) * n;
+						words[offset..offset + n].copy_from_slice(&c.lifting[..n]);
+						for (face, prescribed) in c
+							.prescribed
+							.iter()
+							.enumerate()
+							.take(self.source().dimension() + 1)
+						{
+							if self
 								.source()
-								.facet_velocity_node(face, mode)
-								.map_err(native)?;
-							let column = (cell * (self.source().dimension() + 1) + face)
-								* self.source().facet_mode_count()
-								+ mode;
-							let weight = self
-								.source()
-								.pressure_gauge_coefficient(column)
-								.map_err(native)?;
-							for (axis, &normal) in
-								normal.iter().enumerate().take(self.source().dimension())
+								.facet_is_exterior(cell, face)
+								.map_err(native)?
 							{
-								*flux += weight
-									* normal
-									* prescribed[axis * (n / self.source().dimension()) + node];
+								let normal = self
+									.source()
+									.normal(cell % self.source().permutation_count(), face);
+								for mode in 0..self.source().facet_mode_count() {
+									let node = self
+										.source()
+										.facet_velocity_node(face, mode)
+										.map_err(native)?;
+									let column = (cell * (self.source().dimension() + 1) + face)
+										* self.source().facet_mode_count()
+										+ mode;
+									let weight = self
+										.source()
+										.pressure_gauge_coefficient(column)
+										.map_err(native)?;
+									for (axis, &normal) in
+										normal.iter().enumerate().take(self.source().dimension())
+									{
+										*flux += weight
+											* normal
+											* prescribed
+												[axis * (n / self.source().dimension()) + node];
+									}
+								}
 							}
 						}
+						digest_word(&mut hash, u64::try_from(cell).map_err(|_| Error::Overflow)?);
+						for v in c
+							.lifting
+							.iter()
+							.chain(&c.body_force)
+							.chain(c.prescribed.iter().flatten())
+						{
+							digest_word(&mut hash, v.to_bits());
+						}
 					}
+					halo(
+						step,
+						self.source(),
+						data.cell_range(),
+						&words,
+						|cell, ids, blocks| {
+							let defect = data
+								.validate_cell(power, cell, &mut |other| {
+									ids.iter()
+										.position(|&id| id == other)
+										.map(|i| blocks[i])
+										.ok_or(crate::CfdError::InvalidInput("time lifting halo"))
+								})
+								.map_err(native)?;
+							max_defect = max_defect.max(defect);
+							Ok(())
+						},
+					)?;
 				}
-				digest_word(&mut hash, u64::try_from(cell).map_err(|_| Error::Overflow)?);
-				for v in c
-					.lifting
-					.iter()
-					.chain(&c.body_force)
-					.chain(c.prescribed.iter().flatten())
-				{
-					digest_word(&mut hash, v.to_bits());
+				let (mut global_hash, global_defect, global_flux) = step.exchange(|lane| {
+					let mut global_hash = 0xcbf2_9ce4_8422_2325;
+					let mut global_defect = 0_f64;
+					let mut global_flux = [0_f64; 9];
+					for peer in 0..i32::try_from(parts).map_err(|_| Error::Overflow)? {
+						let mut frame = [0; 88];
+						frame[..8].copy_from_slice(&hash.to_le_bytes());
+						frame[8..16].copy_from_slice(&max_defect.to_le_bytes());
+						for (slot, &flux) in frame[16..]
+							.as_chunks_mut::<8>()
+							.0
+							.iter_mut()
+							.zip(&local_flux)
+						{
+							slot.copy_from_slice(&flux.to_le_bytes());
+						}
+						lane.broadcast_bytes(peer, &mut frame);
+						digest_word(
+							&mut global_hash,
+							u64::from_le_bytes(frame[..8].try_into().map_err(|_| Error::Overflow)?),
+						);
+						global_defect = global_defect.max(f64::from_le_bytes(
+							frame[8..16].try_into().map_err(|_| Error::Overflow)?,
+						));
+						for (sum, word) in
+							global_flux.iter_mut().zip(frame[16..].as_chunks::<8>().0)
+						{
+							*sum += f64::from_le_bytes(*word);
+						}
+					}
+					Ok::<_, Error>((global_hash, global_defect, global_flux))
+				})?;
+				for word in [
+					u64::try_from(k).map_err(|_| Error::Overflow)?,
+					data.time_interval()[0].to_bits(),
+					data.time_interval()[1].to_bits(),
+				] {
+					digest_word(&mut global_hash, word);
 				}
-			}
-			halo(
-				env,
-				self.source(),
-				data.cell_range(),
-				&words,
-				|cell, ids, blocks| {
-					let defect = data
-						.validate_cell(power, cell, &mut |other| {
-							ids.iter()
-								.position(|&id| id == other)
-								.map(|i| blocks[i])
-								.ok_or(crate::CfdError::InvalidInput("time lifting halo"))
-						})
-						.map_err(native)?;
-					max_defect = max_defect.max(defect);
-					Ok(())
-				},
-			)?;
-		}
-		let mut global_hash = 0xcbf2_9ce4_8422_2325;
-		let mut global_defect = 0_f64;
-		let mut global_flux = [0_f64; 9];
-		{
-			let mut lane =
-				env.communicator()
-					.collective_lane()
-					.map_err(|source| Error::Backend {
-						operation: "time source identity",
-						source,
-					})?;
-			for peer in 0..env.size()? {
-				let mut frame = [0; 88];
-				frame[..8].copy_from_slice(&hash.to_le_bytes());
-				frame[8..16].copy_from_slice(&max_defect.to_le_bytes());
-				for (slot, &flux) in frame[16..]
-					.as_chunks_mut::<8>()
-					.0
-					.iter_mut()
-					.zip(&local_flux)
-				{
-					slot.copy_from_slice(&flux.to_le_bytes());
+				for word in base.semantic_words()? {
+					digest_word(&mut global_hash, word);
 				}
-				lane.broadcast_bytes(peer, &mut frame)
-					.map_err(|source| Error::Backend {
-						operation: "time source digest",
-						source,
-					})?;
-				digest_word(
-					&mut global_hash,
-					u64::from_le_bytes(frame[..8].try_into().map_err(|_| Error::Overflow)?),
-				);
-				global_defect = global_defect.max(f64::from_le_bytes(
-					frame[8..16].try_into().map_err(|_| Error::Overflow)?,
-				));
-				for (sum, word) in global_flux.iter_mut().zip(frame[16..].as_chunks::<8>().0) {
-					*sum += f64::from_le_bytes(*word);
-				}
-			}
-		}
-		for word in [
-			u64::try_from(k).map_err(|_| Error::Overflow)?,
-			data.time_interval()[0].to_bits(),
-			data.time_interval()[1].to_bits(),
-		] {
-			digest_word(&mut global_hash, word);
-		}
-		for word in base.semantic_words()? {
-			digest_word(&mut global_hash, word);
-		}
-		let (amplification, flux_defect) = agree(
-			env,
-			(|| {
-				let time = data.time_interval()[0]
-					.abs()
-					.max(data.time_interval()[1].abs());
-				let mut power = 1.;
-				let mut amplification = 0.;
-				for _ in 0..k {
-					amplification += power * global_defect;
-					power *= time;
-				}
-				let flux = global_flux
-					.iter()
-					.copied()
-					.map(f64::abs)
-					.fold(0_f64, f64::max);
-				if !amplification.is_finite() || global_flux.iter().any(|x| !x.is_finite()) {
-					return Err(Error::Value("time constraint interval/flux overflow"));
-				}
-				Ok((amplification, flux))
-			})(),
-		)?;
-		let maximum_work = maximum(env, prepare_work)?;
-		let aggregate = agree(env, mul(maximum_work, parts))?;
+				let (amplification, flux_defect) = (|| {
+					let time = data.time_interval()[0]
+						.abs()
+						.max(data.time_interval()[1].abs());
+					let mut power = 1.;
+					let mut amplification = 0.;
+					for _ in 0..k {
+						amplification += power * global_defect;
+						power *= time;
+					}
+					let flux = global_flux
+						.iter()
+						.copied()
+						.map(f64::abs)
+						.fold(0_f64, f64::max);
+					if !amplification.is_finite() || global_flux.iter().any(|x| !x.is_finite()) {
+						return Err(Error::Value("time constraint interval/flux overflow"));
+					}
+					Ok((amplification, flux))
+				})()?;
+				let maximum_work = step.agree_max(prepare_work)?;
+				let aggregate = mul(maximum_work, parts)?;
+				Ok((
+					global_hash,
+					global_defect,
+					amplification,
+					flux_defect,
+					maximum_work,
+					aggregate,
+				))
+			})?;
 		drop(words);
 		drop(actual_guard);
 		drop(scratch_guard);
@@ -520,64 +500,64 @@ impl<'env, 'comm, 'runtime> PreparedTimeBoxForce<'_, '_, '_, '_, 'env, 'comm, 'r
 	/// # Errors
 	/// Collectively rejects budgets, shape arithmetic and rank/node capacity.
 	pub fn admit_drift(&self) -> Result<DistributedTimeForceResources> {
-		let env = self.environment();
 		let base = self.base.admit_drift()?;
+		stage(self.environment(), Operation::PhysicalTimeAdmit, |step| {
+			self.drift_resources(step, base)
+		})
+	}
+	fn drift_resources(
+		&self,
+		step: &mut CfdStep<'_, '_, '_>,
+		base: super::DistributedForceResources,
+	) -> Result<DistributedTimeForceResources> {
+		let env = self.environment();
 		let rows = self.prepared.chart().local_row_range();
-		let parts = usize::try_from(env.size()?).map_err(|_| Error::Overflow)?;
-		let (work, aggregate, transport, output, scratch) = agree(
-			env,
-			(|| {
-				let rounds = self.data.source().cell_count().div_ceil(parts);
-				// Byte-wise state hashing plus rank-ordered digest broadcasts. Null
-				// ownership is a tail of the complete physical-row partition.
-				let maximum_rows = mul(rounds, self.data.source().local_velocity_dimension())?;
-				let digest_work = mul(add(add(maximum_rows, parts)?, 4)?, 128)?;
-				let controls = add(mul(mul(parts, parts)?, 65536)?, digest_work)?;
-				let work = add(
-					base.total_work,
-					add(
-						mul(mul(rounds, 3)?, self.data.resources().cell_query_work)?,
-						controls,
-					)?,
-				)?;
-				let aggregate = mul(work, parts)?;
-				let transport = add(base.total_transport_bytes, controls)?;
-				let output = add(
-					mul(rows.len(), 24)?,
-					size_of::<DistributedTimeBoxDrift<'env>>(),
-				)?;
-				let scratch = add(
-					mul(
-						add(rows.len(), self.prepared.chart().local_null_range().len())?,
-						8,
-					)?,
-					self.data.resources().query_scratch_bytes,
-				)?;
-				if work > self.limits.max_work || transport > self.limits.max_transport_bytes {
-					return Err(Error::Value("time drift work/transport"));
-				}
-				Ok((work, aggregate, transport, output, scratch))
-			})(),
-		)?;
+		let parts = step.ranks();
+		let (work, aggregate, transport, output, scratch) = (|| {
+			let rounds = self.data.source().cell_count().div_ceil(parts);
+			// Byte-wise state hashing plus rank-ordered digest broadcasts. Null
+			// ownership is a tail of the complete physical-row partition.
+			let maximum_rows = mul(rounds, self.data.source().local_velocity_dimension())?;
+			let digest_work = mul(add(add(maximum_rows, parts)?, 4)?, 128)?;
+			let controls = add(mul(mul(parts, parts)?, 65536)?, digest_work)?;
+			let work = add(
+				base.total_work,
+				add(
+					mul(mul(rounds, 3)?, self.data.resources().cell_query_work)?,
+					controls,
+				)?,
+			)?;
+			let aggregate = mul(work, parts)?;
+			let transport = add(base.total_transport_bytes, controls)?;
+			let output = add(
+				mul(rows.len(), 24)?,
+				size_of::<DistributedTimeBoxDrift<'env>>(),
+			)?;
+			let scratch = add(
+				mul(
+					add(rows.len(), self.prepared.chart().local_null_range().len())?,
+					8,
+				)?,
+				self.data.resources().query_scratch_bytes,
+			)?;
+			if work > self.limits.max_work || transport > self.limits.max_transport_bytes {
+				return Err(Error::Value("time drift work/transport"));
+			}
+			Ok((work, aggregate, transport, output, scratch))
+		})()?;
 		let native_resources = self.prepared.chart().resources();
-		let bytes = agree(
-			env,
-			add(
-				add(output, scratch)?,
-				mul(native_resources.query_peak_bytes, 2)?,
-			),
+		let bytes = add(
+			add(output, scratch)?,
+			mul(native_resources.query_peak_bytes, 2)?,
 		)?;
-		let (rank, node) = peak(env, self.limits, bytes)?;
+		let (rank, node) = peak(step, env, self.limits, bytes)?;
 		Ok(DistributedTimeForceResources {
 			maximum_rank_work: work,
 			aggregate_work_ceiling: aggregate,
 			global_transport_bytes: transport,
-			retained_source_bytes: agree(
-				env,
-				add(
-					self.data.resources().retained_bytes,
-					base.source_retained_bytes,
-				),
+			retained_source_bytes: add(
+				self.data.resources().retained_bytes,
+				base.source_retained_bytes,
 			)?,
 			local_output_bytes: output,
 			local_scratch_bytes: scratch,
@@ -594,66 +574,53 @@ impl<'env, 'comm, 'runtime> PreparedTimeBoxForce<'_, '_, '_, '_, 'env, 'comm, 'r
 		let source = self.data.source();
 		let n = source.local_velocity_dimension();
 		let rows = chart.local_row_range();
-		common(
-			env,
-			&[0x5449_4d45_4452_4901, self.source_id, time.to_bits()],
-		)?;
-		agree(
-			env,
-			if time.is_finite()
+		let base = self.base.admit_drift()?;
+		let (mut resources, query_identity) = stage(env, Operation::PhysicalTimeDrift, |step| {
+			common(
+				step,
+				&[0x5449_4d45_4452_4901, self.source_id, time.to_bits()],
+			)?;
+			if !(time.is_finite()
 				&& time >= self.data.time_interval()[0]
 				&& time <= self.data.time_interval()[1]
 				&& local_null.len() == chart.local_null_range().len()
-				&& local_null.iter().all(|x| x.is_finite())
+				&& local_null.iter().all(|x| x.is_finite()))
 			{
-				Ok(())
-			} else {
-				Err(Error::Value("time drift time/state"))
-			},
-		)?;
-		let mut resources = self.admit_drift()?;
-		let query_identity = self.query_identity(time, local_null)?;
+				return Err(Error::Value("time drift time/state"));
+			}
+			let resources = self.drift_resources(step, base)?;
+			let query_identity = self.query_identity(step, time, local_null)?;
+			Ok((resources, query_identity))
+		})?;
 		let guard = env.reserve_external_bytes(resources.local_output_bytes)?;
 		let scratch_guard = env.reserve_external_bytes(resources.local_scratch_bytes)?;
-		let (mut momentum, mut effective, mut derivative, mut velocity) = agree(
-			env,
-			(|| {
-				Ok((
-					buffer(rows.len())?,
-					buffer(rows.len())?,
-					buffer(rows.len())?,
-					buffer(rows.len())?,
-				))
-			})(),
-		)?;
-		let output = agree(
-			env,
-			add(
-				mul(
-					add(
-						add(momentum.capacity(), effective.capacity())?,
-						derivative.capacity(),
+		let (mut momentum, mut effective, mut derivative, mut velocity, output, extra) =
+			stage(env, Operation::PhysicalTimeBuffer, |step| {
+				let momentum = buffer(rows.len())?;
+				let effective = buffer(rows.len())?;
+				let derivative = buffer(rows.len())?;
+				let velocity = buffer(rows.len())?;
+				let output = add(
+					mul(
+						add(
+							add(momentum.capacity(), effective.capacity())?,
+							derivative.capacity(),
+						)?,
+						8,
 					)?,
-					8,
-				)?,
-				size_of::<DistributedTimeBoxDrift<'env>>(),
-			),
-		)?;
-		let scratch = agree(
-			env,
-			add(
-				mul(velocity.capacity(), 8)?,
-				self.data.resources().query_scratch_bytes,
-			),
-		)?;
-		let extra = agree(
-			env,
-			add(
-				output.saturating_sub(resources.local_output_bytes),
-				scratch.saturating_sub(resources.local_scratch_bytes),
-			),
-		)?;
-		peak(env, self.limits, extra)?;
+					size_of::<DistributedTimeBoxDrift<'env>>(),
+				)?;
+				let scratch = add(
+					mul(velocity.capacity(), 8)?,
+					self.data.resources().query_scratch_bytes,
+				)?;
+				let extra = add(
+					output.saturating_sub(resources.local_output_bytes),
+					scratch.saturating_sub(resources.local_scratch_bytes),
+				)?;
+				peak(step, env, self.limits, extra)?;
+				Ok((momentum, effective, derivative, velocity, output, extra))
+			})?;
 		let extra_guard = env.reserve_external_bytes(extra)?;
 		// Vec<f64> try_reserve_exact is accounted from actual capacities. Retain any
 		// extra output capacity in the final owner by replacing the planned guard.
@@ -661,59 +628,57 @@ impl<'env, 'comm, 'runtime> PreparedTimeBoxForce<'_, '_, '_, '_, 'env, 'comm, 'r
 		let guard = env.reserve_external_bytes(output)?;
 		resources.local_output_bytes = output;
 		let lifted = chart.lift_null(local_null)?;
-		agree(
-			env,
-			(|| {
-				for cell in self.data.cell_range() {
-					let data = self.data.evaluate_cell(time, cell).map_err(native)?;
-					let offset = (cell - self.data.cell_range().start) * n;
-					for i in 0..n {
-						velocity[offset + i] = lifted.as_slice()[offset + i] + data.lifting[i];
-						derivative[offset + i] = data.lifting_derivative[i];
-						if !velocity[offset + i].is_finite() {
-							return Err(Error::Value("time physical velocity overflow"));
-						}
-					}
-				}
-				Ok(())
-			})(),
-		)?;
-		halo(
-			env,
-			source,
-			self.data.cell_range(),
-			&velocity,
-			|cell, ids, blocks| {
+		stage(env, Operation::PhysicalTimeHalo, |step| {
+			for cell in self.data.cell_range() {
 				let data = self.data.evaluate_cell(time, cell).map_err(native)?;
-				let force = self
-					.recipe
-					.cell_force_with_data(
-						cell,
-						&mut |other| {
-							ids.iter()
-								.position(|&id| id == other)
-								.map(|i| blocks[i])
-								.ok_or(crate::CfdError::InvalidInput("physical time force halo"))
-						},
-						&data.prescribed,
-						&data.body_force,
-					)
-					.map_err(native)?;
 				let offset = (cell - self.data.cell_range().start) * n;
 				for i in 0..n {
-					momentum[offset + i] = force[i];
-					let mut load = 0.;
-					for (j, &derivative) in data.lifting_derivative.iter().enumerate().take(n) {
-						load += source.mass_value(cell, i, j).map_err(native)? * derivative;
-					}
-					effective[offset + i] = force[i] - load;
-					if !effective[offset + i].is_finite() {
-						return Err(Error::Value("time effective force overflow"));
+					velocity[offset + i] = lifted.as_slice()[offset + i] + data.lifting[i];
+					derivative[offset + i] = data.lifting_derivative[i];
+					if !velocity[offset + i].is_finite() {
+						return Err(Error::Value("time physical velocity overflow"));
 					}
 				}
-				Ok(())
-			},
-		)?;
+			}
+			halo(
+				step,
+				source,
+				self.data.cell_range(),
+				&velocity,
+				|cell, ids, blocks| {
+					let data = self.data.evaluate_cell(time, cell).map_err(native)?;
+					let force = self
+						.recipe
+						.cell_force_with_data(
+							cell,
+							&mut |other| {
+								ids.iter()
+									.position(|&id| id == other)
+									.map(|i| blocks[i])
+									.ok_or(crate::CfdError::InvalidInput(
+										"physical time force halo",
+									))
+							},
+							&data.prescribed,
+							&data.body_force,
+						)
+						.map_err(native)?;
+					let offset = (cell - self.data.cell_range().start) * n;
+					for i in 0..n {
+						momentum[offset + i] = force[i];
+						let mut load = 0.;
+						for (j, &derivative) in data.lifting_derivative.iter().enumerate().take(n) {
+							load += source.mass_value(cell, i, j).map_err(native)? * derivative;
+						}
+						effective[offset + i] = force[i] - load;
+						if !effective[offset + i].is_finite() {
+							return Err(Error::Value("time effective force overflow"));
+						}
+					}
+					Ok(())
+				},
+			)
+		})?;
 		drop(lifted);
 		drop(velocity);
 		drop(scratch_guard);
@@ -735,8 +700,12 @@ impl<'env, 'comm, 'runtime> PreparedTimeBoxForce<'_, '_, '_, '_, 'env, 'comm, 'r
 	}
 	// Noncryptographic provenance, not a numerical or collision-free certificate.
 	// Equivalent repeated queries have equal identities; no generation counter.
-	fn query_identity(&self, time: f64, local_null: &[f64]) -> Result<u64> {
-		let env = self.environment();
+	fn query_identity(
+		&self,
+		step: &mut CfdStep<'_, '_, '_>,
+		time: f64,
+		local_null: &[f64],
+	) -> Result<u64> {
 		let mut local = 0xcbf2_9ce4_8422_2325;
 		for value in local_null {
 			digest_word(&mut local, value.to_bits());
@@ -745,22 +714,15 @@ impl<'env, 'comm, 'runtime> PreparedTimeBoxForce<'_, '_, '_, '_, 'env, 'comm, 'r
 		for word in [self.source_id, time.to_bits()] {
 			digest_word(&mut global, word);
 		}
-		let mut lane = env
-			.communicator()
-			.collective_lane()
-			.map_err(|source| Error::Backend {
-				operation: "time drift query identity",
-				source,
-			})?;
-		for peer in 0..env.size()? {
-			let mut frame = local.to_le_bytes();
-			lane.broadcast_bytes(peer, &mut frame)
-				.map_err(|source| Error::Backend {
-					operation: "time drift state digest",
-					source,
-				})?;
-			digest_word(&mut global, u64::from_le_bytes(frame));
-		}
+		let parts = i32::try_from(step.ranks()).map_err(|_| Error::Overflow)?;
+		step.exchange(|lane| {
+			for peer in 0..parts {
+				let mut frame = local.to_le_bytes();
+				lane.broadcast_bytes(peer, &mut frame);
+				digest_word(&mut global, u64::from_le_bytes(frame));
+			}
+			Ok::<_, Error>(())
+		})?;
 		Ok(global)
 	}
 	/// Gauge-correct physical pressure plus original f-M(Q a_dot+ell_dot)-C^T lambda check.
@@ -776,32 +738,26 @@ impl<'env, 'comm, 'runtime> PreparedTimeBoxForce<'_, '_, '_, '_, 'env, 'comm, 'r
 		let chart = self.prepared.chart();
 		let rows = chart.local_row_range();
 		let native_resources = chart.resources();
-		common(
-			env,
-			&[
-				0x5449_4d45_5052_4501,
-				result.source_id,
-				result.time.to_bits(),
-				result.query_identity,
-			],
-		)?;
-		agree(
-			env,
-			if result.source_id == self.source_id
-				&& result.chart_identity == std::ptr::from_ref(self.prepared).addr()
-				&& result.range == rows
-			{
-				Ok(())
-			} else {
-				Err(Error::Value("time pressure source identity"))
-			},
-		)?;
-		let (bytes, work, transport) = agree(
-			env,
-			(|| {
-				let parts = usize::try_from(env.size()?).map_err(|_| Error::Overflow)?;
+		let (bytes, work, transport, reduced) =
+			stage(env, Operation::PhysicalTimePressureAdmit, |step| {
+				common(
+					step,
+					&[
+						0x5449_4d45_5052_4501,
+						result.source_id,
+						result.time.to_bits(),
+						result.query_identity,
+					],
+				)?;
+				if result.source_id != self.source_id
+					|| result.chart_identity != std::ptr::from_ref(self.prepared).addr()
+					|| result.range != rows
+				{
+					return Err(Error::Value("time pressure source identity"));
+				}
+				let parts = step.ranks();
 				let control = mul(mul(parts, parts)?, 65536)?;
-				let extra_work = add(
+				let work = add(
 					mul(native_resources.query_work, 2)?,
 					add(
 						mul(
@@ -818,16 +774,7 @@ impl<'env, 'comm, 'runtime> PreparedTimeBoxForce<'_, '_, '_, '_, 'env, 'comm, 'r
 					mul(chart.local_constraint_range().len(), 8)?,
 					mul(native_resources.query_peak_bytes, 2)?,
 				)?;
-				Ok((
-					bytes,
-					extra_work,
-					add(mul(native_resources.query_transport_bytes, 2)?, control)?,
-				))
-			})(),
-		)?;
-		let reduced = agree(
-			env,
-			(|| {
+				let transport = add(mul(native_resources.query_transport_bytes, 2)?, control)?;
 				let mut reduced = limits;
 				reduced.max_work = reduced
 					.max_work
@@ -837,16 +784,18 @@ impl<'env, 'comm, 'runtime> PreparedTimeBoxForce<'_, '_, '_, '_, 'env, 'comm, 'r
 					.max_transport_bytes
 					.checked_sub(transport)
 					.ok_or(Error::Value("original pressure transport"))?;
-				Ok(reduced)
-			})(),
-		)?;
-		peak(env, self.limits, bytes)?;
+				peak(step, env, self.limits, bytes)?;
+				Ok((bytes, work, transport, reduced))
+			})?;
 		let guard = env.reserve_external_bytes(bytes)?;
 		let pressure = self.prepared.recover_pressure(&result.effective, reduced)?;
-		let mut lambda = agree(env, buffer(chart.local_constraint_range().len()))?;
-		let actual = agree(env, mul(lambda.capacity(), 8))?;
-		let extra = actual.saturating_sub(chart.local_constraint_range().len() * 8);
-		peak(env, self.limits, extra)?;
+		let (mut lambda, extra) = stage(env, Operation::PhysicalTimeBuffer, |step| {
+			let lambda = buffer(chart.local_constraint_range().len())?;
+			let actual = mul(lambda.capacity(), 8)?;
+			let extra = actual.saturating_sub(chart.local_constraint_range().len() * 8);
+			peak(step, env, self.limits, extra)?;
+			Ok((lambda, extra))
+		})?;
 		let extra_guard = env.reserve_external_bytes(extra)?;
 		for (v, &a) in lambda.iter_mut().zip(
 			pressure
@@ -862,11 +811,10 @@ impl<'env, 'comm, 'runtime> PreparedTimeBoxForce<'_, '_, '_, '_, 'env, 'comm, 'r
 		let acceleration = chart.lift_null(result.as_slice())?;
 		let constraint = chart.multiplier_force(&lambda)?;
 		let n = self.data.source().local_velocity_dimension();
-		let mut residual = 0_f64;
-		let mut scale = 1_f64;
-		agree(
-			env,
-			(|| {
+		let (global_r, global_s, total_work, total_transport) =
+			stage(env, Operation::PhysicalTimePressureCheck, |step| {
+				let mut residual = 0_f64;
+				let mut scale = 1_f64;
 				for (i, &force) in result.momentum.iter().enumerate() {
 					let offset = (i / n) * n;
 					let cell = (rows.start + i) / n;
@@ -886,49 +834,31 @@ impl<'env, 'comm, 'runtime> PreparedTimeBoxForce<'_, '_, '_, '_, 'env, 'comm, 'r
 					residual = residual.max(r);
 					scale = scale.max(force.abs());
 				}
-				Ok(())
-			})(),
-		)?;
-		let mut global_r = 0_f64;
-		let mut global_s = 1_f64;
-		{
-			let mut lane =
-				env.communicator()
-					.collective_lane()
-					.map_err(|source| Error::Backend {
-						operation: "original pressure residual",
-						source,
-					})?;
-			for peer in 0..env.size()? {
-				let mut frame = [0; 16];
-				frame[..8].copy_from_slice(&residual.to_le_bytes());
-				frame[8..].copy_from_slice(&scale.to_le_bytes());
-				lane.broadcast_bytes(peer, &mut frame)
-					.map_err(|source| Error::Backend {
-						operation: "original pressure residual reduction",
-						source,
-					})?;
-				global_r = global_r.max(f64::from_le_bytes(
-					frame[..8].try_into().map_err(|_| Error::Overflow)?,
-				));
-				global_s = global_s.max(f64::from_le_bytes(
-					frame[8..].try_into().map_err(|_| Error::Overflow)?,
-				));
-			}
-		}
-		agree(
-			env,
-			if global_r / global_s <= limits.relative_tolerance {
-				Ok(())
-			} else {
-				Err(Error::Value("original momentum residual rejected"))
-			},
-		)?;
-		let total_work = agree(env, add(work, pressure.resources.total_work))?;
-		let total_transport = agree(
-			env,
-			add(transport, pressure.resources.total_transport_bytes),
-		)?;
+				let parts = i32::try_from(step.ranks()).map_err(|_| Error::Overflow)?;
+				let (global_r, global_s) = step.exchange(|lane| {
+					let mut global_r = 0_f64;
+					let mut global_s = 1_f64;
+					for peer in 0..parts {
+						let mut frame = [0; 16];
+						frame[..8].copy_from_slice(&residual.to_le_bytes());
+						frame[8..].copy_from_slice(&scale.to_le_bytes());
+						lane.broadcast_bytes(peer, &mut frame);
+						global_r = global_r.max(f64::from_le_bytes(
+							frame[..8].try_into().map_err(|_| Error::Overflow)?,
+						));
+						global_s = global_s.max(f64::from_le_bytes(
+							frame[8..].try_into().map_err(|_| Error::Overflow)?,
+						));
+					}
+					Ok::<_, Error>((global_r, global_s))
+				})?;
+				if global_r / global_s > limits.relative_tolerance {
+					return Err(Error::Value("original momentum residual rejected"));
+				}
+				let total_work = add(work, pressure.resources.total_work)?;
+				let total_transport = add(transport, pressure.resources.total_transport_bytes)?;
+				Ok((global_r, global_s, total_work, total_transport))
+			})?;
 		drop(constraint);
 		drop(acceleration);
 		drop(lambda);

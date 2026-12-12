@@ -46,9 +46,13 @@ fn full_five_coordinate_generated_kvn_reaches_distributed_history_inverse()
 	}
 	let runtime = MpiRuntime::initialize()?;
 	let comm = runtime.world()?;
-	quest_test_support::mpi::assert_rank_count(comm.size()?)?;
-	let env = CollectiveEnvironment::builder(&comm)?
+	quest_test_support::mpi::assert_rank_count(comm.size())?;
+	let env = CollectiveEnvironment::builder(&comm)
 		.memory_budget(MemoryBudget::new(16 * 1024 * 1024))
+		.node_placement(quest::collective::NodePlacement {
+			node_budget: MemoryBudget::new(1024 * 1024 * 1024),
+			..Default::default()
+		})
 		.build()?;
 	let flow = PeriodicBdm1::assemble(0.01)?;
 	let ode = PolynomialOde::from_periodic_bdm1(
@@ -105,7 +109,6 @@ fn full_five_coordinate_generated_kvn_reaches_distributed_history_inverse()
 		&spectrum,
 		DistributedHistoryLimits {
 			max_local_bytes: 512 * 1024 * 1024,
-			max_node_bytes: 1024 * 1024 * 1024,
 			initial_retained_bytes: bump.retained_bytes(),
 			initial_query_bytes: bump.query_bytes(),
 			initial_query_work: bump.query_work(),
@@ -171,7 +174,7 @@ fn full_five_coordinate_generated_kvn_reaches_distributed_history_inverse()
 			.is_some_and(|x| energy.range().contains(x))
 	);
 	assert!(observed.conditional_variance.is_some_and(|x| x >= 0.));
-	if comm.rank()? == 0 {
+	if comm.rank() == 0 {
 		println!(
 			"full KvN history={} grid={} physical=5 degree={} row_work={} peak={} mass_ratio={ratio}",
 			history.dimension(),

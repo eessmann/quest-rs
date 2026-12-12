@@ -27,8 +27,8 @@ fn children<'env, 'comm, 'runtime>(
 	environment: &'env CollectiveEnvironment<'comm, 'runtime>,
 ) -> TestResult<Vec<(Complex64, PreparedMatching<'env, 'comm, 'runtime>)>> {
 	let comm = environment.communicator();
-	let rank = usize::try_from(comm.rank()?)?;
-	let parts = usize::try_from(comm.size()?)?;
+	let rank = usize::try_from(comm.rank())?;
+	let parts = usize::try_from(comm.size())?;
 	let mut children = Vec::new();
 	for weight in [
 		Complex64::new(0.25, 0.0),
@@ -128,16 +128,20 @@ fn successful_apply_receipts_cover_every_child_and_source_query() -> TestResult 
 		return Ok(());
 	}
 	let runtime = MpiRuntime::initialize()?;
-	let mut world = runtime.world()?;
-	quest_test_support::mpi::assert_rank_count(world.size()?)?;
+	let world = runtime.world()?;
+	quest_test_support::mpi::assert_rank_count(world.size())?;
 	let comm = if std::env::var("QUEST_ROUTING_TELEMETRY_SPLIT")? == "1" {
 		world.split_power_of_two(2)?
 	} else {
 		world.duplicate()?
 	};
-	let parts = usize::try_from(comm.size()?)?;
-	let environment = CollectiveEnvironment::builder(&comm)?
+	let parts = usize::try_from(comm.size())?;
+	let environment = CollectiveEnvironment::builder(&comm)
 		.memory_budget(MemoryBudget::new(8_388_608))
+		.node_placement(quest::collective::NodePlacement {
+			ranks_per_node: usize::try_from(comm.size())?,
+			node_budget: MemoryBudget::new(67_108_864),
+		})
 		.build()?;
 	let limits = MatchingLcuLimits {
 		plan: quest_qsvt::portfolio::LcuPlanLimits {
@@ -145,8 +149,6 @@ fn successful_apply_receipts_cover_every_child_and_source_query() -> TestResult 
 			..Default::default()
 		},
 		max_local_bytes: 1_048_576,
-		ranks_per_node: parts,
-		node_budget: MemoryBudget::new(67_108_864),
 		..Default::default()
 	};
 	let mut manual = children(&environment)?;
@@ -231,8 +233,6 @@ fn successful_apply_receipts_cover_every_child_and_source_query() -> TestResult 
 		schedule,
 		TransformExecutionLimits {
 			max_local_bytes: 1_048_576,
-			ranks_per_node: parts,
-			node_budget: MemoryBudget::new(67_108_864),
 			..Default::default()
 		},
 	)?;
@@ -290,11 +290,7 @@ fn successful_apply_receipts_cover_every_child_and_source_query() -> TestResult 
 		source,
 		4,
 		schedule,
-		TransformExecutionLimits {
-			ranks_per_node: parts,
-			node_budget: MemoryBudget::new(67_108_864),
-			..Default::default()
-		},
+		TransformExecutionLimits::default(),
 	)?;
 	zero.apply(&mut register, false, 0, 0)?;
 	let empty = zero

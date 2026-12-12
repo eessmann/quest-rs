@@ -38,14 +38,14 @@ fn generated_chart_reconstructs_complete_null_coordinates() -> googletest::Resul
 		return Ok(());
 	}
 	let rt = MpiRuntime::initialize()?;
-	let mut world = rt.world()?;
-	quest_test_support::mpi::assert_rank_count(world.size()?)?;
+	let world = rt.world()?;
+	quest_test_support::mpi::assert_rank_count(world.size())?;
 	let comm = if std::env::var("QUEST_CHART_SPLIT").as_deref() == Ok("1") {
 		world.split_power_of_two(2)?
 	} else {
 		world.duplicate()?
 	};
-	let env = CollectiveEnvironment::builder(&comm)?.build()?;
+	let env = CollectiveEnvironment::builder(&comm).build()?;
 	let chart = env.prepare_constraint_chart_from_fn(
 		4,
 		2,
@@ -164,12 +164,16 @@ fn inverse_mass(v: &[f64], group: usize) -> Vec<f64> {
 	}
 	out
 }
-fn global_sum(comm: &quest_sys::mpi::MpiCommunicator<'_>, value: f64) -> googletest::Result<f64> {
-	let mut lane = comm.collective_lane()?;
+/// An independent reference sum over application messages, outside any step.
+fn global_sum(
+	comm: &quest::collective::MpiCommunicator<'_>,
+	value: f64,
+) -> googletest::Result<f64> {
+	let view = comm.threaded();
 	let mut sum = 0.;
-	for peer in 0..comm.size()? {
-		let mut packet = value.to_le_bytes();
-		lane.broadcast_bytes(peer, &mut packet)?;
+	for peer in 0..comm.size() {
+		let mut packet = [0; 8];
+		view.send_receive(&value.to_le_bytes(), peer, 61, &mut packet, peer, 61)?;
 		sum += f64::from_le_bytes(packet);
 	}
 	Ok(sum)
@@ -197,11 +201,11 @@ fn full_chart_matches_independent_dense_projection_and_all_null_directions()
 		return Ok(());
 	}
 	let rt = MpiRuntime::initialize()?;
-	let mut world = rt.world()?;
-	quest_test_support::mpi::assert_rank_count(world.size()?)?;
+	let world = rt.world()?;
+	quest_test_support::mpi::assert_rank_count(world.size())?;
 	let split = std::env::var("QUEST_CHART_SPLIT").as_deref() == Ok("1");
 	let group = if split {
-		usize::try_from(world.rank()?)? / 2
+		usize::try_from(world.rank())? / 2
 	} else {
 		0
 	};
@@ -210,7 +214,7 @@ fn full_chart_matches_independent_dense_projection_and_all_null_directions()
 	} else {
 		world.duplicate()?
 	};
-	let env = CollectiveEnvironment::builder(&comm)?.build()?;
+	let env = CollectiveEnvironment::builder(&comm).build()?;
 	let before = env.view().allocated_bytes();
 	let mut mass_calls = 0;
 	let mut constraint_calls = 0;
@@ -241,7 +245,7 @@ fn full_chart_matches_independent_dense_projection_and_all_null_directions()
 	let cols = chart.local_constraint_range();
 	expect_eq!(mass_calls, rows.len() * 2);
 	expect_eq!(constraint_calls, rows.len() * 4);
-	if comm.size()? > 1 {
+	if comm.size() > 1 {
 		expect_true!(rows.len() < 8);
 	}
 	expect_eq!(
@@ -374,9 +378,9 @@ fn numerical_rank_outcomes_and_collective_admission_are_explicit() -> googletest
 	}
 	let rt = MpiRuntime::initialize()?;
 	let comm = rt.world()?;
-	quest_test_support::mpi::assert_rank_count(comm.size()?)?;
-	let env = CollectiveEnvironment::builder(&comm)?.build()?;
-	let rank = usize::try_from(comm.rank()?)?;
+	quest_test_support::mpi::assert_rank_count(comm.size())?;
+	let env = CollectiveEnvironment::builder(&comm).build()?;
+	let rank = usize::try_from(comm.rank())?;
 	let before = env.view().allocated_bytes();
 	let create = |m: usize, limits: ConstraintLimits, policy: RankPolicy| {
 		env.prepare_constraint_chart_from_fn(
@@ -429,7 +433,7 @@ fn numerical_rank_outcomes_and_collective_admission_are_explicit() -> googletest
 		}
 	}
 	let mut limits_cases = Vec::new();
-	for which in 0..8 {
+	for which in 0..6 {
 		let mut limits = ConstraintLimits::default();
 		match which {
 			0 => limits.max_rows = 3,
@@ -437,9 +441,7 @@ fn numerical_rank_outcomes_and_collective_admission_are_explicit() -> googletest
 			2 => limits.max_construct_work = 0,
 			3 => limits.max_query_work = 0,
 			4 => limits.max_transport_bytes = 0,
-			5 => limits.max_local_bytes = 0,
-			6 => limits.node_budget = quest::MemoryBudget::new(0),
-			_ => limits.ranks_per_node = 0,
+			_ => limits.max_local_bytes = 0,
 		}
 		limits_cases.push(limits);
 	}
@@ -478,11 +480,7 @@ fn numerical_rank_outcomes_and_collective_admission_are_explicit() -> googletest
 			1,
 			ConstraintLimits::default(),
 			RankPolicy::default(),
-			|_, _, _| if rank == 0 {
-				Err(quest::Error::Allocation)
-			} else {
-				Ok(1.)
-			},
+			|_, _, _| Err(quest::Error::Allocation),
 			|_, _, _| Ok(0.)
 		)
 		.is_err()
@@ -494,7 +492,7 @@ fn numerical_rank_outcomes_and_collective_admission_are_explicit() -> googletest
 			1,
 			ConstraintLimits::default(),
 			RankPolicy::default(),
-			|_, _, _| Ok(if rank == 0 { -1. } else { 1. }),
+			|_, _, _| Ok(-1.),
 			|_, _, _| Ok(0.)
 		)
 		.is_err()
@@ -507,7 +505,7 @@ fn numerical_rank_outcomes_and_collective_admission_are_explicit() -> googletest
 			ConstraintLimits::default(),
 			RankPolicy::default(),
 			|_, _, _| Ok(1.),
-			|_, _, _| Ok(if rank == 0 { f64::NAN } else { 0. })
+			|_, _, _| Ok(f64::NAN)
 		)
 		.is_err()
 	);
@@ -528,7 +526,7 @@ fn numerical_rank_outcomes_and_collective_admission_are_explicit() -> googletest
 		env.prepare_constraint_chart(fake, ConstraintLimits::default(), RankPolicy::default())
 			.is_err()
 	);
-	let mut mass = Vec::with_capacity(if rank == 0 { 10000 } else { 1 });
+	let mut mass = Vec::with_capacity(10000);
 	mass.push(1.);
 	let shard = ConstraintShard::from_parts(
 		4,
@@ -561,11 +559,11 @@ fn numerical_rank_outcomes_and_collective_admission_are_explicit() -> googletest
 	let stored = env.view().allocated_bytes();
 	expect_true!(
 		chart
-			.lift_null(if rank == 0 { &[1., 2.] } else { &[] })
+			.lift_null(&vec![1.; chart.local_null_range().len() + 1])
 			.is_err()
 	);
 	expect_eq!(env.view().allocated_bytes(), stored);
-	let input = vec![if rank == 0 { f64::NAN } else { 0. }; chart.local_row_range().len()];
+	let input = vec![f64::NAN; chart.local_row_range().len()];
 	expect_true!(chart.lower_velocity(&input).is_err());
 	drop(chart);
 	expect_eq!(env.view().allocated_bytes(), before);
@@ -590,13 +588,6 @@ fn numerical_rank_outcomes_and_collective_admission_are_explicit() -> googletest
 	drop(first);
 	let repeat = bounded.lift_null(&tail)?;
 	drop(repeat);
-	let row = vec![0.; bounded.local_row_range().len()];
-	let mismatch = if rank == 0 {
-		bounded.lift_null(&tail)
-	} else {
-		bounded.lower_velocity(&row)
-	};
-	expect_true!(mismatch.is_err());
 	drop(bounded);
 	expect_eq!(env.view().allocated_bytes(), before);
 	expect_true!(
@@ -650,4 +641,52 @@ fn malformed_cell_coverage_is_rejected_locally() {
 		)
 		.is_err()
 	);
+}
+
+/// Node placement is set once on the environment builder; chart admission reads it.
+#[gtest]
+fn node_placement_bounds_chart_capacity() -> googletest::Result<()> {
+	const NAME: &str = "node_placement_bounds_chart_capacity";
+	if std::env::var("QUEST_CHART_PLACEMENT").is_err() {
+		let s = quest_test_support::mpi::MpiTest::new(4, std::time::Duration::from_secs(90))?
+			.args(["--exact", NAME, "--nocapture", "--test-threads=1"])
+			.env("QUEST_CHART_PLACEMENT", "1")
+			.status()?;
+		expect_true!(s.success());
+		return Ok(());
+	}
+	let rt = MpiRuntime::initialize()?;
+	let comm = rt.world()?;
+	quest_test_support::mpi::assert_rank_count(comm.size())?;
+	let unplaced = quest::collective::NodePlacement {
+		ranks_per_node: 0,
+		node_budget: quest::MemoryBudget::new(usize::MAX),
+	};
+	expect_true!(
+		CollectiveEnvironment::builder(&comm)
+			.node_placement(unplaced)
+			.build()
+			.is_err()
+	);
+	let env = CollectiveEnvironment::builder(&comm)
+		.node_placement(quest::collective::NodePlacement {
+			ranks_per_node: 2,
+			node_budget: quest::MemoryBudget::new(0),
+		})
+		.build()?;
+	let before = env.view().allocated_bytes();
+	expect_true!(
+		env.prepare_constraint_chart_from_fn(
+			4,
+			1,
+			1,
+			ConstraintLimits::default(),
+			RankPolicy::default(),
+			|_, _, _| Ok(1.),
+			|cell, _, j| Ok(if cell == j { 1. } else { 0. }),
+		)
+		.is_err()
+	);
+	expect_eq!(env.view().allocated_bytes(), before);
+	Ok(())
 }

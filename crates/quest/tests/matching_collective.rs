@@ -1,6 +1,8 @@
 #![cfg(all(feature = "qsvt", feature = "mpi", quest_native_mpi))]
 use googletest::prelude::*;
-use quest::collective::{CollectiveEnvironment, MpiRuntime};
+use quest::collective::{CollectiveEnvironment, MpiRuntime, NodePlacement};
+#[path = "../examples/support/mpi.rs"]
+mod support;
 use quest::{Complex64, MemoryBudget, QubitCount};
 use quest_compile::{Control, ControlState, QuantumRegionBuilder};
 use quest_numerics::{SparseFormat, SparseLimits, SparseMatrix};
@@ -34,37 +36,37 @@ fn collective_matching_shards_route_all_sectors_without_global_storage() -> goog
 		return Ok(());
 	}
 	let runtime = MpiRuntime::initialize()?;
-	let mut world = runtime.world()?;
-	quest_test_support::mpi::assert_rank_count(world.size()?)?;
+	let world = runtime.world()?;
+	quest_test_support::mpi::assert_rank_count(world.size())?;
 	{
 		let split = std::env::var("QUEST_MATCHING_SPLIT").as_deref() == Ok("1");
-		let comm = if split && world.size()? >= 4 {
+		let comm = if split && world.size() >= 4 {
 			world.split_power_of_two(2)?
 		} else {
 			world.duplicate()?
 		};
-		let environment = CollectiveEnvironment::builder(&comm)?
+		let environment = CollectiveEnvironment::builder(&comm)
 			.memory_budget(MemoryBudget::new(128 * 1024))
 			.build()?;
 		let sampled = environment.state_vector_local(QubitCount::new(4)?)?;
-		expect_eq!(sampled.deployment().is_distributed(), comm.size()? > 1);
+		expect_eq!(sampled.deployment().is_distributed(), comm.size() > 1);
 		expect_eq!(
 			sampled.deployment().host_array_bytes(),
 			sampled
 				.deployment()
 				.local_amplitudes()
-				.checked_mul(if comm.size()? > 1 { 32 } else { 16 })
+				.checked_mul(if comm.size() > 1 { 32 } else { 16 })
 				.ok_or(quest::Error::Overflow)?
 		);
 		expect_eq!(sampled.deployment().device_array_bytes(), 0);
 		drop(sampled);
-		if comm.size()? > 1 {
+		if comm.size() > 1 {
 			expect_true!(environment.state_vector(QubitCount::new(12)?).is_err());
 			let partitioned = environment.state_vector_local(QubitCount::new(12)?)?;
 			expect_eq!(
 				partitioned.deployment().local_amplitudes(),
 				4096usize
-					.checked_div(usize::try_from(comm.size()?)?)
+					.checked_div(usize::try_from(comm.size())?)
 					.ok_or(quest::Error::Overflow)?
 			);
 			drop(partitioned);
@@ -92,8 +94,8 @@ fn collective_matching_shards_route_all_sectors_without_global_storage() -> goog
 			record_count: summary.count,
 			record_digest: summary.digest,
 		};
-		let rank = usize::try_from(comm.rank()?)?;
-		let parts = usize::try_from(comm.size()?)?;
+		let rank = usize::try_from(comm.rank())?;
+		let parts = usize::try_from(comm.size())?;
 		let part = quest_qsvt::CyclicPartition::new(rank, parts)?;
 		let changed = positive
 			.into_iter()
@@ -143,8 +145,8 @@ fn collective_matching_shards_route_all_sectors_without_global_storage() -> goog
 			let shard = MatchingShard::from_encoding(
 				&encoding,
 				quest_qsvt::CyclicPartition::new(
-					usize::try_from(comm.rank()?)?,
-					usize::try_from(comm.size()?)?,
+					usize::try_from(comm.rank())?,
+					usize::try_from(comm.size())?,
 				)?,
 				policy,
 			)?;
@@ -168,25 +170,9 @@ fn collective_matching_shards_route_all_sectors_without_global_storage() -> goog
 			// This width exceeds the unchanged rank budget at every tested size.
 			expect_true!(wide.is_err());
 			expect_eq!(environment.view().allocated_bytes(), before_rejection);
-
-			expect_true!(
-				environment
-					.prepare_matching_with_capacity(
-						shard.clone(),
-						QubitCount::new(9)?,
-						targets.clone(),
-						quest::qsvt::matching::collective::RoutingCapacity {
-							ranks_per_node: usize::try_from(comm.size()?)?,
-							node_budget: MemoryBudget::new(0),
-						}
-					)
-					.is_err()
-			);
-			expect_eq!(environment.view().allocated_bytes(), before_rejection);
-			reject_live_node_peak(&environment, &comm, &shard, &targets)?;
 			let setup_start = std::time::Instant::now();
 			let mut prepared = environment.prepare_matching(shard, QubitCount::new(9)?, targets)?;
-			if comm.rank()? == 0 {
+			if comm.rank() == 0 {
 				eprintln!(
 					"matching setup_seconds={}",
 					setup_start.elapsed().as_secs_f64()
@@ -203,50 +189,100 @@ fn collective_matching_shards_route_all_sectors_without_global_storage() -> goog
 	Ok(())
 }
 
-fn reject_live_node_peak(
-	environment: &CollectiveEnvironment<'_, '_>,
-	comm: &quest_sys::mpi::MpiCommunicator<'_>,
-	shard: &MatchingShard,
-	targets: &[usize],
-) -> googletest::Result<()> {
-	let probe =
-		environment.prepare_matching(shard.clone(), QubitCount::new(9)?, targets.to_vec())?;
-	let local_peak = environment.view().allocated_bytes();
-	drop(probe);
-	// Permit the most heavily loaded rank's preparation, then add an input state.
-	let mut maximum_peak = local_peak;
-	let mut lane = comm.collective_lane()?;
-	for peer in 0..comm.size()? {
-		let mut bytes = u64::try_from(local_peak)?.to_le_bytes();
-		lane.broadcast_bytes(peer, &mut bytes)?;
-		maximum_peak = maximum_peak.max(usize::try_from(u64::from_le_bytes(bytes))?);
+/// Node placement is set once on the builder, so each node budget gets its own
+/// launch: zero rejects preparation; a budget measured by a probe launch admits
+/// preparation exactly and then rejects execution once a live input adds to the peak.
+#[gtest]
+fn node_placement_bounds_matching_preparation_and_live_peaks() -> googletest::Result<()> {
+	const NAME: &str = "node_placement_bounds_matching_preparation_and_live_peaks";
+	if std::env::var("QUEST_MATCHING_NODE").is_err() {
+		let witnesses = quest_test_support::witness::WitnessDirectory::new()?;
+		for phase in ["zero", "probe", "bounded"] {
+			let status =
+				quest_test_support::mpi::MpiTest::new(2, std::time::Duration::from_secs(60))?
+					.args(["--exact", NAME, "--nocapture", "--test-threads=1"])
+					.env("QUEST_MATCHING_NODE", phase)
+					.env("QUEST_MATCHING_NODE_WITNESSES", witnesses.path())
+					.status()?;
+			expect_true!(status.success());
+		}
+		return Ok(());
 	}
-	drop(lane);
-	let mut restricted = environment.prepare_matching_with_capacity(
-		shard.clone(),
-		QubitCount::new(9)?,
-		targets.to_vec(),
-		quest::qsvt::matching::collective::RoutingCapacity {
-			ranks_per_node: usize::try_from(comm.size()?)?,
-			node_budget: MemoryBudget::new(
-				maximum_peak
-					.checked_mul(usize::try_from(comm.size()?)?)
-					.ok_or(quest::Error::Overflow)?,
-			),
-		},
+	let phase = std::env::var("QUEST_MATCHING_NODE")?;
+	let directory = std::path::PathBuf::from(
+		std::env::var_os("QUEST_MATCHING_NODE_WITNESSES")
+			.ok_or_else(|| std::io::Error::other("missing node witness directory"))?,
+	);
+	let runtime = MpiRuntime::initialize()?;
+	let comm = runtime.world()?;
+	quest_test_support::mpi::assert_rank_count(comm.size())?;
+	let parts = usize::try_from(comm.size())?;
+	let node_budget = match phase.as_str() {
+		"zero" => 0,
+		"bounded" => std::fs::read_to_string(directory.join("maximum"))?
+			.trim()
+			.parse::<usize>()?
+			.checked_mul(parts)
+			.ok_or(quest::Error::Overflow)?,
+		_ => usize::MAX,
+	};
+	let environment = CollectiveEnvironment::builder(&comm)
+		.node_placement(NodePlacement {
+			ranks_per_node: parts,
+			node_budget: MemoryBudget::new(node_budget),
+		})
+		.build()?;
+	let policy = NumericalPolicy::default();
+	let matrix = SparseMatrix::from_triplets(
+		2,
+		3,
+		SparseFormat::Csr,
+		vec![
+			(0, 0, Complex64::new(1.0, 1.0)),
+			(0, 1, Complex64::new(-1.0, 0.0)),
+			(0, 2, Complex64::new(0.0, 2.0)),
+			(1, 0, Complex64::new(0.2, 0.0)),
+		],
+		SparseLimits::default(),
 	)?;
+	let encoding = MatchingEncoding::from_sparse(&matrix, policy)?;
+	let shard = MatchingShard::from_encoding(
+		&encoding,
+		quest_qsvt::CyclicPartition::new(usize::try_from(comm.rank())?, parts)?,
+		policy,
+	)?;
+	let targets = vec![2, 0, 4, 1, 5];
+	let before = environment.view().allocated_bytes();
+	let prepared = environment.prepare_matching(shard, QubitCount::new(9)?, targets);
+	if phase == "zero" {
+		expect_true!(prepared.is_err());
+		expect_eq!(environment.view().allocated_bytes(), before);
+		return Ok(());
+	}
+	let mut prepared = prepared?;
+	if phase == "probe" {
+		let maximum = support::maximum(&comm, environment.view().allocated_bytes())?;
+		if comm.rank() == 0 {
+			quest_test_support::witness::write(
+				&directory,
+				"maximum",
+				maximum.to_string().as_bytes(),
+			)?;
+		}
+		return Ok(());
+	}
 	let mut input = environment.state_vector_local(QubitCount::new(9)?)?;
 	input.init_zero()?;
-	expect_true!(restricted.admit_apply(&input, false, 0, 0).is_err());
-	expect_true!(restricted.apply(&mut input, false, 0, 0).is_err());
-	expect_true!(restricted.apply_scalar(&mut input, false, 0, 0).is_err());
+	expect_true!(prepared.admit_apply(&input, false, 0, 0).is_err());
+	expect_true!(prepared.apply(&mut input, false, 0, 0).is_err());
+	expect_true!(prepared.apply_scalar(&mut input, false, 0, 0).is_err());
 	let local_count = input.deployment().local_amplitudes();
 	for (index, value) in input
 		.read_local_amplitudes(0, local_count)?
 		.iter()
 		.enumerate()
 	{
-		let expected = if comm.rank()? == 0 && index == 0 {
+		let expected = if comm.rank() == 0 && index == 0 {
 			Complex64::new(1.0, 0.0)
 		} else {
 			Complex64::new(0.0, 0.0)
@@ -257,7 +293,7 @@ fn reject_live_node_peak(
 }
 
 fn report_times(
-	comm: &quest_sys::mpi::MpiCommunicator<'_>,
+	comm: &quest::collective::MpiCommunicator<'_>,
 	local_times: [f64; 2],
 	statistics: quest::qsvt::matching::collective::RoutingStatistics,
 ) -> googletest::Result<()> {
@@ -266,8 +302,7 @@ fn report_times(
 	let mut sum_received = 0u64;
 	let mut max_sent = 0u64;
 	let mut max_received = 0u64;
-	let mut lane = comm.collective_lane()?;
-	for peer in 0..comm.size()? {
+	for peer in 0..comm.size() {
 		let mut packet = [0u8; 32];
 		packet[..8].copy_from_slice(&local_times[0].to_le_bytes());
 		packet[8..16].copy_from_slice(&local_times[1].to_le_bytes());
@@ -276,7 +311,7 @@ fn report_times(
 		packet[24..].copy_from_slice(
 			&u64::try_from(statistics.point_to_point_received_bytes)?.to_le_bytes(),
 		);
-		lane.broadcast_bytes(peer, &mut packet)?;
+		support::broadcast(comm, peer, &mut packet)?;
 		max_times[0] = max_times[0].max(f64::from_le_bytes(packet[..8].try_into()?));
 		max_times[1] = max_times[1].max(f64::from_le_bytes(packet[8..16].try_into()?));
 		let sent = u64::from_le_bytes(packet[16..24].try_into()?);
@@ -288,12 +323,11 @@ fn report_times(
 		max_sent = max_sent.max(sent);
 		max_received = max_received.max(received);
 	}
-	drop(lane);
 	expect_eq!(sum_sent, sum_received);
-	if comm.rank()? == 0 {
+	if comm.rank() == 0 {
 		eprintln!(
 			"matching parts={} max_scalar_pair_seconds={} max_batch_pair_seconds={} total_sent_bytes={} total_received_bytes={} max_sent_bytes={} max_received_bytes={} rank0_stats={:?}",
-			comm.size()?,
+			comm.size(),
 			max_times[0],
 			max_times[1],
 			sum_sent,
@@ -309,7 +343,7 @@ fn report_times(
 
 fn exercise(
 	environment: &CollectiveEnvironment<'_, '_>,
-	comm: &quest_sys::mpi::MpiCommunicator<'_>,
+	comm: &quest::collective::MpiCommunicator<'_>,
 	prepared: &mut quest::qsvt::matching::collective::PreparedMatching<'_, '_, '_>,
 	unitary: &faer::Mat<Complex64>,
 	outer_value: usize,
@@ -350,7 +384,7 @@ fn exercise(
 		.first()
 		.copied()
 		.ok_or(quest::Error::Overflow)?;
-	let invalid_mask = if comm.rank()? == 0 {
+	let invalid_mask = if comm.rank() == 0 {
 		1 << flag_target
 	} else {
 		1 << 6
@@ -374,7 +408,7 @@ fn exercise(
 	expect_gt!(prepared.last_statistics().batches, 0);
 	expect_le!(
 		prepared.last_statistics().batches,
-		usize::try_from(comm.size()?)?.max(4)
+		usize::try_from(comm.size())?.max(4)
 	);
 	let flag = 1usize << flag_target;
 	let expected_candidates = if flag < local_count {
@@ -413,13 +447,13 @@ fn exercise(
 
 fn reject_malformed(
 	environment: &CollectiveEnvironment<'_, '_>,
-	comm: &quest_sys::mpi::MpiCommunicator<'_>,
+	comm: &quest::collective::MpiCommunicator<'_>,
 	shard: &MatchingShard,
 	targets: &[usize],
 	policy: NumericalPolicy,
 ) -> googletest::Result<()> {
 	let mut changed = shard.records().to_vec();
-	if comm.rank()? == 0
+	if comm.rank() == 0
 		&& let Some(first) = changed.first_mut()
 	{
 		// Negate the phase: e^{i(φ+π)} = -e^{iφ}.
@@ -466,7 +500,7 @@ fn reject_malformed(
 			.is_err()
 	);
 	let mut mismatched_header = shard.header();
-	if comm.rank()? == 0 {
+	if comm.rank() == 0 {
 		mismatched_header.source_identity ^= 1;
 	}
 	let mismatched = MatchingShard::from_parts(
@@ -475,7 +509,7 @@ fn reject_malformed(
 		shard.records().to_vec(),
 		policy,
 	)?;
-	if comm.size()? > 1 {
+	if comm.size() > 1 {
 		expect_true!(
 			environment
 				.prepare_matching(mismatched, QubitCount::new(9)?, targets.to_vec())
@@ -483,7 +517,7 @@ fn reject_malformed(
 		);
 	}
 	let mut malformed_records = shard.records().to_vec();
-	if comm.rank()? == 0
+	if comm.rank() == 0
 		&& let Some(first) = malformed_records.first_mut()
 	{
 		// A completion column may route anywhere in the system, so only the
@@ -504,7 +538,7 @@ fn reject_malformed(
 }
 
 fn rebind_summary(
-	comm: &quest_sys::mpi::MpiCommunicator<'_>,
+	comm: &quest::collective::MpiCommunicator<'_>,
 	shard: &MatchingShard,
 	policy: NumericalPolicy,
 ) -> googletest::Result<MatchingShard> {
@@ -512,12 +546,11 @@ fn rebind_summary(
 	let mut header = shard.header();
 	header.record_count = 0;
 	header.record_digest = 0;
-	let mut lane = comm.collective_lane()?;
-	for peer in 0..comm.size()? {
+	for peer in 0..comm.size() {
 		let mut packet = [0u8; 16];
 		packet[..8].copy_from_slice(&u64::try_from(own.count)?.to_le_bytes());
 		packet[8..].copy_from_slice(&own.digest.to_le_bytes());
-		lane.broadcast_bytes(peer, &mut packet)?;
+		support::broadcast(comm, peer, &mut packet)?;
 		header.record_count = header
 			.record_count
 			.checked_add(usize::try_from(u64::from_le_bytes(

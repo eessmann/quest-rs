@@ -1,30 +1,14 @@
-//! Collective complete-transform admission and fatal post-emission replay.
+//! Collective complete-transform admission and replay in one native effect.
 use super::{
 	Error, ReplayGateExecutor, Reservation, Result, TransformExecutionLimits,
 	TransformExecutionResources, TransformLayout, TransformSchedule, TransformStep, add, counts,
 	dryrun, mul, pattern_floor, peak, preflight_floor,
 };
+use crate::collective::{
+	CollectiveEnvironment, CollectiveRegister, ExecutionContext, Operation, Sequence,
+};
 use crate::qsvt::matching_lcu::collective::PreparedMatchingLcu;
 use crate::qsvt::matching_lcu::telemetry::RoutingTelemetry;
-use crate::{
-	collective::{CollectiveEnvironment, CollectiveRegister, equal},
-	error::BackendResult,
-};
-use quest_sys::mpi::MpiCollectiveLane;
-fn agree<T>(lane: &mut MpiCollectiveLane<'_>, result: Result<T>) -> Result<T> {
-	if !lane
-		.all_agree(result.is_ok())
-		.context("agreeing LCU transform admission")?
-	{
-		return Err(Error::Value("collective LCU transform admission").into());
-	}
-	result
-}
-fn fatal<T>(f: impl FnOnce() -> Result<T>) -> T {
-	std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
-		.unwrap_or_else(|_| quest_sys::mpi::abort_job())
-		.unwrap_or_else(|_| quest_sys::mpi::abort_job())
-}
 fn word(n: usize) -> crate::Result<u64> {
 	u64::try_from(n).map_err(|_| Error::Overflow)
 }
@@ -68,8 +52,6 @@ fn frame(
 		l.max_constructor_work,
 		l.max_preflight_work,
 		l.max_local_bytes,
-		l.node_budget.bytes(),
-		l.ranks_per_node,
 		l.max_rank_work,
 		l.max_aggregate_work,
 		l.max_native_dispatches,
@@ -120,43 +102,6 @@ fn frame(
 	}
 	Ok(b)
 }
-fn node_peak(
-	lane: &mut MpiCollectiveLane<'_>,
-	environment: &CollectiveEnvironment<'_, '_>,
-	l: TransformExecutionLimits,
-	parts: usize,
-) -> Result<usize> {
-	let own = agree(
-		lane,
-		peak(&environment.resources, l, parts).map_err(Into::into),
-	)?;
-	let mut maximum = own;
-	for peer in 0..parts {
-		let mut b = word(own)?.to_le_bytes();
-		lane.broadcast_bytes(i32::try_from(peer).map_err(|_| Error::Overflow)?, &mut b)
-			.context("admitting transform node peak")?;
-		maximum = maximum.max(usize::try_from(u64::from_le_bytes(b)).map_err(|_| Error::Overflow)?);
-	}
-	agree(
-		lane,
-		(|| -> Result<()> {
-			if mul(maximum, l.ranks_per_node)? > l.node_budget.bytes() {
-				return Err(Error::Value("transform maximum node byte budget").into());
-			}
-			Ok(())
-		})(),
-	)?;
-	Ok(own)
-}
-/// Constructor comparison only, excluding source construction and protocol/native wire.
-#[derive(Clone, Copy, Debug)]
-pub struct TransformPreparationCommunication {
-	pub compared_steps: usize,
-	pub comparison_collective_calls: usize,
-	pub aggregate_comparison_broadcast_payload_bytes: usize,
-	/// Additional scalar construction agreements/node-admission calls, excluding protocol/native internals.
-	pub other_constructor_collective_calls_upper_bound: usize,
-}
 /// One immutable schedule over K independently guarded sparse sources and native scratches.
 pub struct PreparedMatchingLcuTransform<'env, 'comm, 'runtime> {
 	environment: &'env CollectiveEnvironment<'comm, 'runtime>,
@@ -166,24 +111,20 @@ pub struct PreparedMatchingLcuTransform<'env, 'comm, 'runtime> {
 	executor: ReplayGateExecutor<'env>,
 	_reservation: Reservation<'env>,
 	limits: TransformExecutionLimits,
-	id: u64,
+	id: Sequence,
 	constructor_work: usize,
-	communication: TransformPreparationCommunication,
 	last_apply_telemetry: Option<RoutingTelemetry>,
-	#[cfg(test)]
-	test_preflight_failure: Option<bool>,
-	#[cfg(test)]
-	test_post_emission_failure: Option<bool>,
-	#[cfg(test)]
-	test_query_failure: Option<bool>,
 }
 impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 	/// Bind identical compiled descriptor/schedule contracts without gathering any child source.
+	///
+	/// One step of two phases: local admission with the raw frame and both compiled
+	/// streams as common inputs, then the node check on the maximum peak.
 	/// # Errors
 	/// Rejects any rank's owner, layout, work, compiled stream or simultaneous live bytes.
 	#[allow(
 		clippy::too_many_lines,
-		reason = "Collective construction keeps local validation/common agreement/compiled comparison in explicit protocol order"
+		reason = "Collective construction keeps local validation and common inputs in explicit order"
 	)]
 	pub fn prepare_matching_lcu_transform<'env>(
 		&'env self,
@@ -192,52 +133,36 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 		schedule: TransformSchedule,
 		limits: TransformExecutionLimits,
 	) -> Result<PreparedMatchingLcuTransform<'env, 'comm, 'runtime>> {
-		let id = self.identifier();
-		let mut lane = self.begin(0x4c54_4630, id, 0, 0)?;
-		let parts = usize::try_from(self.size()?).map_err(|_| Error::Overflow)?;
-		let (_, constructor_work) = agree(
-			&mut lane,
-			(|| -> Result<_> {
-				if !std::ptr::eq(source.environment(), self)
-					|| source.plan().descriptor() != schedule.descriptor()
-				{
-					return Err(Error::Value("LCU transform source contract").into());
-				}
-				counts(&schedule, limits, parts)
-			})(),
-		)?;
-		let planned = agree(
-			&mut lane,
-			TransformLayout::planned_bytes(
+		let placement = self.node_placement();
+		self.step(Operation::PrepareMatchingLcuTransform, &[], |step| {
+			let parts = step.ranks();
+			if !std::ptr::eq(source.environment(), self)
+				|| source.plan().descriptor() != schedule.descriptor()
+			{
+				return Err(Error::Value("LCU transform source contract").into());
+			}
+			step.require_equal(&source.identity().get().to_le_bytes());
+			let (_, constructor_work) = counts(&schedule, limits, parts)?;
+			let planned = TransformLayout::planned_bytes(
 				&schedule,
 				size_of::<PreparedMatchingLcuTransform<'_, '_, '_>>(),
-			),
-		)?;
-		let mut reservation = agree(
-			&mut lane,
-			self.resources.reserve(planned).map_err(Into::into),
-		)?;
-		node_peak(&mut lane, self, limits, parts)?;
-		let count = source.num_qubits();
-		let base = agree(
-			&mut lane,
-			planned
+			)?;
+			let mut reservation = self.resources.reserve(planned)?;
+			let mut rank_peak = peak(&self.resources, limits)?;
+			let count = source.num_qubits();
+			let base = planned
 				.checked_sub(mul(
 					schedule.descriptor().layout.num_qubits,
 					size_of::<[(usize, usize); 2]>(),
 				)?)
-				.ok_or(Error::Overflow)
-				.map_err(Into::into),
-		)?;
-		let mut vectors = 0;
-		let mut remaining = 2usize;
-		let one_vector = mul(
-			schedule.descriptor().layout.num_qubits,
-			size_of::<(usize, usize)>(),
-		)?;
-		let layout = agree(
-			&mut lane,
-			TransformLayout::new(
+				.ok_or(Error::Overflow)?;
+			let mut vectors = 0;
+			let mut remaining = 2usize;
+			let one_vector = mul(
+				schedule.descriptor().layout.num_qubits,
+				size_of::<(usize, usize)>(),
+			)?;
+			let layout = TransformLayout::new(
 				schedule.descriptor(),
 				count,
 				source.targets(),
@@ -246,80 +171,50 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 					vectors = add(vectors, bytes)?;
 					remaining = remaining.checked_sub(1).ok_or(Error::Overflow)?;
 					reservation.resize(add(add(base, vectors)?, mul(remaining, one_vector)?)?)?;
-					peak(&self.resources, limits, parts)?;
+					peak(&self.resources, limits)?;
 					Ok(())
 				},
-			),
-		)?;
-		agree(
-			&mut lane,
-			reservation
-				.resize(layout.bytes(
-					&schedule,
-					size_of::<PreparedMatchingLcuTransform<'_, '_, '_>>(),
-				)?)
-				.map_err(Into::into),
-		)?;
-		node_peak(&mut lane, self, limits, parts)?;
-		let executor = agree(
-			&mut lane,
-			ReplayGateExecutor::with_resources(&self.resources, count).map_err(Into::into),
-		)?;
-		node_peak(&mut lane, self, limits, parts)?;
-		// Caught complete immutable local validation before data-dependent comparison loops.
-		agree(
-			&mut lane,
-			std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
+			)?;
+			reservation.resize(layout.bytes(
+				&schedule,
+				size_of::<PreparedMatchingLcuTransform<'_, '_, '_>>(),
+			)?)?;
+			rank_peak = rank_peak.max(peak(&self.resources, limits)?);
+			let executor = ReplayGateExecutor::with_resources(&self.resources, count)?;
+			rank_peak = rank_peak.max(peak(&self.resources, limits)?);
+			// Complete immutable local validation before streaming the compiled steps.
+			for adjoint in [false, true] {
+				schedule.visit_steps(adjoint, |event| -> Result<()> {
+					let _ = payload(event);
+					Ok(())
+				})?;
+			}
+			step.require_equal(&frame(&source, response, &schedule, limits)?);
+			step.require_equal_with(|sink| -> Result<()> {
 				for adjoint in [false, true] {
-					schedule.visit_steps(adjoint, |step| -> Result<()> {
-						let _ = payload(step);
+					schedule.visit_steps(adjoint, |event| -> Result<()> {
+						sink.write_bytes(&payload(event));
 						Ok(())
 					})?;
 				}
 				Ok(())
-			}))
-			.unwrap_or_else(|_| {
-				Err(Error::Value("LCU transform compiled validation panic").into())
-			}),
-		)?;
-		let raw = agree(&mut lane, frame(&source, response, &schedule, limits))?;
-		equal(&mut lane, &raw)?;
-		let raw_len = raw.len();
-		drop(raw);
-		for adjoint in [false, true] {
-			schedule.visit_steps(adjoint, |step| -> Result<()> {
-				equal(&mut lane, &payload(step))?;
-				Ok(())
 			})?;
-		}
-		let steps = mul(add(mul(schedule.degree(), 4)?, 5)?, 2)?;
-		let communication = TransformPreparationCommunication {
-			compared_steps: steps,
-			other_constructor_collective_calls_upper_bound: mul(256, parts)?,
-			comparison_collective_calls: add(mul(steps, 4)?, 4)?,
-			aggregate_comparison_broadcast_payload_bytes: mul(
-				parts.checked_sub(1).ok_or(Error::Overflow)?,
-				add(add(raw_len, 8)?, mul(steps, 40)?)?,
-			)?,
-		};
-		Ok(PreparedMatchingLcuTransform {
-			environment: self,
-			source,
-			schedule,
-			layout,
-			executor,
-			_reservation: reservation,
-			limits,
-			id,
-			constructor_work,
-			communication,
-			last_apply_telemetry: None,
-			#[cfg(test)]
-			test_preflight_failure: None,
-			#[cfg(test)]
-			test_post_emission_failure: None,
-			#[cfg(test)]
-			test_query_failure: None,
+			let node_peak = step.agree_max(rank_peak)?;
+			placement.admit_node_peak(node_peak, parts)?;
+			step.commit((), |(), effect| {
+				Ok(PreparedMatchingLcuTransform {
+					environment: self,
+					source,
+					schedule,
+					layout,
+					executor,
+					_reservation: reservation,
+					limits,
+					id: effect.sequence(),
+					constructor_work,
+					last_apply_telemetry: None,
+				})
+			})
 		})
 	}
 }
@@ -344,9 +239,26 @@ impl PreparedMatchingLcuTransform<'_, '_, '_> {
 	pub const fn constructor_work(&self) -> usize {
 		self.constructor_work
 	}
-	#[must_use]
-	pub const fn constructor_communication(&self) -> TransformPreparationCommunication {
-		self.communication
+	/// Which transform runs on which register, in which direction and under which
+	/// controls, is a common input.
+	fn require_invocation(
+		&self,
+		step: &mut crate::collective::Step<'_, CollectiveEnvironment<'_, '_>>,
+		register: &CollectiveRegister<'_, '_, '_>,
+		adjoint: bool,
+		mask: usize,
+		value: usize,
+	) -> Result<()> {
+		for n in [
+			self.id.get(),
+			register.identity().get(),
+			u64::from(adjoint),
+			word(mask)?,
+			word(value)?,
+		] {
+			step.require_equal(&n.to_le_bytes());
+		}
+		Ok(())
 	}
 	fn admit_patterns(
 		&self,
@@ -355,26 +267,18 @@ impl PreparedMatchingLcuTransform<'_, '_, '_> {
 		mask: usize,
 		value: usize,
 	) -> Result<(TransformExecutionResources, [bool; 4])> {
-		let mut lane =
-			self.environment
-				.begin(0x4c54_4631, self.id, register.id, u64::from(adjoint))?;
-		agree(
-			&mut lane,
-			if !std::ptr::eq(register.environment, self.environment)
-				|| register.num_qubits() != self.layout.count
-			{
-				Err(Error::Value("LCU transform register owner/width").into())
-			} else {
-				Ok(())
-			},
-		)?;
-		for n in [mask, value] {
-			equal(&mut lane, &word(n)?.to_le_bytes())?;
-		}
-		let parts = register.deployment().nodes();
-		agree(
-			&mut lane,
-			(|| -> Result<()> {
+		let placement = self.environment.node_placement();
+		let (r, used) = self.environment.step(
+			Operation::MatchingLcuTransformAdmit,
+			&[],
+			|step| -> Result<_> {
+				if !std::ptr::eq(register.environment, self.environment)
+					|| register.num_qubits() != self.layout.count
+				{
+					return Err(Error::Value("LCU transform register owner/width").into());
+				}
+				self.require_invocation(step, register, adjoint, mask, value)?;
+				let parts = register.deployment().nodes();
 				self.layout.controls(mask, value)?;
 				preflight_floor(
 					&self.schedule,
@@ -383,14 +287,10 @@ impl PreparedMatchingLcuTransform<'_, '_, '_> {
 					parts,
 					pattern_floor(self.source.plan(), self.layout.count.get())?,
 				)?;
-				Ok(())
-			})(),
-		)?;
-		let peak = node_peak(&mut lane, self.environment, self.limits, parts)?;
-		let (mut r, used) = agree(
-			&mut lane,
-			std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-				dryrun(
+				let rank_peak = peak(&self.environment.resources, self.limits)?;
+				let node_peak = step.agree_max(rank_peak)?;
+				placement.admit_node_peak(node_peak, step.ranks())?;
+				let (mut r, used) = dryrun(
 					&self.schedule,
 					&self.layout,
 					self.limits,
@@ -401,12 +301,6 @@ impl PreparedMatchingLcuTransform<'_, '_, '_> {
 					value,
 					pattern_floor(self.source.plan(), self.layout.count.get())?,
 					|a, b| {
-						#[cfg(test)]
-						if a && b
-							&& let Some(panic) = self.test_preflight_failure
-						{
-							failure_tests::inject(panic)?;
-						}
 						let (m, v) = self.layout.query_controls(b, mask, value);
 						self.source.validate_apply_locally(register, a, m, v)
 					},
@@ -415,13 +309,12 @@ impl PreparedMatchingLcuTransform<'_, '_, '_> {
 							.validate(&register.inner, g)
 							.map_err(Into::into)
 					},
-				)
-			}))
-			.unwrap_or_else(|_| Err(Error::Value("LCU transform local admission panic").into())),
+				)?;
+				r.managed_rank_peak_bytes = rank_peak;
+				step.commit((r, used), |admitted, _| Ok(admitted))
+			},
 		)?;
-		r.managed_rank_peak_bytes = peak;
-		drop(lane);
-		// Common fixed pattern loop; parent coordination lane is absent at every source entry.
+		// Common fixed pattern loop: each source admission is a step of its own.
 		for (i, &used) in used.iter().enumerate() {
 			if used {
 				let (m, v) = self.layout.query_controls(i % 2 != 0, mask, value);
@@ -432,7 +325,7 @@ impl PreparedMatchingLcuTransform<'_, '_, '_> {
 	}
 	/// Complete common admission of every source query pattern and response/phase before H.
 	/// # Errors
-	/// Any rank's local failure/panic, source/node cap or aggregate budget rejects unchanged.
+	/// Any rank's local failure, source/node cap or aggregate budget rejects unchanged.
 	pub fn admit_apply(
 		&self,
 		register: &CollectiveRegister<'_, '_, '_>,
@@ -443,13 +336,10 @@ impl PreparedMatchingLcuTransform<'_, '_, '_> {
 		self.admit_patterns(register, adjoint, mask, value)
 			.map(|(r, _)| r)
 	}
-	/// Full transform or literal U†; every error/panic after emission aborts the MPI job.
+	/// Full transform or literal U†, in one native effect; every error or panic after
+	/// the commit point aborts the MPI job. Each source query is a nested step.
 	/// # Errors
-	/// Returns only whole-operation preflight failures; no recoverable modified-state return.
-	#[allow(
-		clippy::single_match_else,
-		reason = "Oracle steps release parent lanes; all nonoracle variants enter the same fatal guarded lane"
-	)]
+	/// Returns only whole-operation preflight rejections.
 	pub fn apply(
 		&mut self,
 		register: &mut CollectiveRegister<'_, '_, '_>,
@@ -459,64 +349,48 @@ impl PreparedMatchingLcuTransform<'_, '_, '_> {
 	) -> Result<TransformExecutionResources> {
 		self.last_apply_telemetry = None;
 		let r = self.admit_apply(register, adjoint, mask, value)?;
-		let mut telemetry = RoutingTelemetry::default();
-		#[cfg(test)]
-		let mut fault = self.test_post_emission_failure;
-		fatal(|| {
-			self.schedule.visit_steps(adjoint, |step| -> Result<()> {
-				match step {
-					TransformStep::Oracle { adjoint, response } => {
-						#[cfg(test)]
-						if let Some(panic) = self.test_query_failure {
-							use std::io::Write as _;
-							println!("LCU_TRANSFORM_LATE_QUERY_FAILURE");
-							let _ = std::io::stdout().flush();
-							failure_tests::inject(panic)?;
+		let environment = self.environment;
+		let telemetry = environment.step(Operation::MatchingLcuTransformApply, &[], |step| {
+			self.require_invocation(step, register, adjoint, mask, value)?;
+			step.commit((), |(), _| {
+				let mut telemetry = RoutingTelemetry::default();
+				let schedule = &self.schedule;
+				let layout = &self.layout;
+				let source = &mut self.source;
+				let executor = &mut self.executor;
+				schedule.visit_steps(adjoint, |event| -> Result<()> {
+					match event {
+						TransformStep::Oracle { adjoint, response } => {
+							let (m, v) = layout.query_controls(response, mask, value);
+							source.apply(register, adjoint, m, v)?;
+							telemetry.source(source.last_apply_telemetry().ok_or(Error::Value(
+								"successful LCU source omitted routing telemetry",
+							))?);
 						}
-						let (m, v) = self.layout.query_controls(response, mask, value);
-						self.source.apply(register, adjoint, m, v)?;
-						telemetry.source(self.source.last_apply_telemetry().ok_or(
-							Error::Value("successful LCU source omitted routing telemetry"),
-						)?);
-					}
-					_ => {
-						let _lane = self
-							.environment
-							.begin(0x4c54_4632, self.id, register.id, 0)?;
-						match step {
-							TransformStep::Projector {
-								left,
-								angle,
-								response,
-							} => self.layout.phase(
+						TransformStep::Projector {
+							left,
+							angle,
+							response,
+						} => {
+							layout.phase(
 								&mut register.inner,
 								left,
 								angle,
 								response,
 								mask,
 								value,
-							)?,
-							_ => self.layout.response_gates(step, mask, value, |g| {
-								self.executor
-									.apply(&mut register.inner, g)
-									.map_err(Into::into)
-							})?,
+							)?;
 						}
-						#[cfg(test)]
-						if let Some(panic) = fault.take() {
-							use std::io::Write as _;
-							println!("LCU_TRANSFORM_POST_EMISSION_FAILURE");
-							let _ = std::io::stdout().flush();
-							failure_tests::inject(panic)?;
-						}
+						_ => layout.response_gates(event, mask, value, |g| {
+							executor.apply(&mut register.inner, g).map_err(Into::into)
+						})?,
 					}
-				}
-				Ok(())
+					Ok(())
+				})?;
+				Ok::<_, crate::qsvt::Error>(telemetry)
 			})
-		});
+		})?;
 		self.last_apply_telemetry = Some(telemetry);
 		Ok(r)
 	}
 }
-#[cfg(test)]
-mod failure_tests;

@@ -5,12 +5,13 @@
 	reason = "Fixed N<=32, P<=8 and bounded packet/count declarations are admitted before numerical loops"
 )]
 use super::policy::{self, Result};
+use quest::collective::MpiCommunicator;
 use quest::{
 	Complex64, MemoryBudget, QubitCount,
-	collective::{CollectiveEnvironment, MpiRuntime},
+	collective::{CollectiveEnvironment, MpiRuntime, NodePlacement},
 	qsvt::{
 		matching::{
-			collective::{PreparedMatching, RoutingCapacity},
+			collective::PreparedMatching,
 			preprocess::{ProducerLimits, produce_matching},
 		},
 		matching_lcu::{MatchingLcuLimits, collective::PreparedMatchingLcu},
@@ -25,7 +26,6 @@ use quest_qsvt::{
 	state_preparation::PreparationLimits,
 };
 use quest_qsvt_io::sharded_matching::ShardIoLimits;
-use quest_sys::mpi::MpiCommunicator;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{path::Path, time::Instant};
@@ -58,10 +58,10 @@ fn stage_error(
 		Err(e) => e,
 	}
 }
+/// A consumer-local check every rank must pass, agreed over application messages.
 pub fn local<T>(comm: &MpiCommunicator<'_>, f: impl FnOnce() -> Result<T>) -> Result<T> {
-	let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
-		.unwrap_or_else(|_| Err("consumer local panic".into()));
-	if !comm.collective_lane()?.all_agree(result.is_ok())? {
+	let result = f();
+	if !super::coordination::all(comm, result.is_ok())? {
 		return Err(result
 			.err()
 			.unwrap_or_else(|| "another consumer owner failed".into()));
@@ -259,12 +259,12 @@ pub fn common(comm: &MpiCommunicator<'_>, bytes: &[u8]) -> Result<()> {
 		.copy_from_slice(bytes);
 	let original = expected;
 	let mut length = u64::try_from(bytes.len())?.to_le_bytes();
-	let mut lane = comm.collective_lane()?;
-	lane.broadcast_bytes(0, &mut length)?;
-	lane.broadcast_bytes(0, &mut expected)?;
-	if !lane
-		.all_agree(length == u64::try_from(bytes.len())?.to_le_bytes() && expected == original)?
-	{
+	super::coordination::broadcast(comm, 0, &mut length)?;
+	super::coordination::broadcast(comm, 0, &mut expected)?;
+	if !super::coordination::all(
+		comm,
+		length == u64::try_from(bytes.len())?.to_le_bytes() && expected == original,
+	)? {
 		return Err("consumer common metadata differs".into());
 	}
 	Ok(())
@@ -313,7 +313,14 @@ pub fn producer() -> ProducerLimits {
 	l.stream.max_runs = 1;
 	l
 }
-pub const fn bridge(parts: usize) -> PersistedPreparationLimits {
+/// Every rank of the communicator shares one node budget.
+pub const fn placement(parts: usize) -> NodePlacement {
+	NodePlacement {
+		ranks_per_node: parts,
+		node_budget: MemoryBudget::new(policy::NODE_BYTES),
+	}
+}
+pub const fn bridge() -> PersistedPreparationLimits {
 	PersistedPreparationLimits {
 		max_local_records: 64,
 		max_bytes: policy::RANK_BYTES,
@@ -322,13 +329,9 @@ pub const fn bridge(parts: usize) -> PersistedPreparationLimits {
 		policy: NumericalPolicy {
 			max_bytes: policy::BRIDGE_BYTES,
 		},
-		capacity: RoutingCapacity {
-			ranks_per_node: parts,
-			node_budget: MemoryBudget::new(policy::NODE_BYTES),
-		},
 	}
 }
-pub const fn lcu_limits(parts: usize) -> MatchingLcuLimits {
+pub const fn lcu_limits() -> MatchingLcuLimits {
 	MatchingLcuLimits {
 		plan: LcuPlanLimits {
 			max_terms: 3,
@@ -343,8 +346,6 @@ pub const fn lcu_limits(parts: usize) -> MatchingLcuLimits {
 			},
 		},
 		max_local_bytes: policy::RANK_BYTES,
-		node_budget: MemoryBudget::new(policy::NODE_BYTES),
-		ranks_per_node: parts,
 		max_constructor_work: 100_000_000,
 		max_rank_work: 1_000_000_000,
 		max_aggregate_work: 8_000_000_000,
@@ -353,7 +354,7 @@ pub const fn lcu_limits(parts: usize) -> MatchingLcuLimits {
 		max_control_calls: 1_000_000,
 	}
 }
-pub const fn transform_limits(parts: usize) -> TransformExecutionLimits {
+pub const fn transform_limits() -> TransformExecutionLimits {
 	TransformExecutionLimits {
 		max_degree: 81,
 		max_schedule_steps: 329,
@@ -361,8 +362,6 @@ pub const fn transform_limits(parts: usize) -> TransformExecutionLimits {
 		max_constructor_work: 100_000_000,
 		max_preflight_work: 1_000_000_000,
 		max_local_bytes: policy::RANK_BYTES,
-		node_budget: MemoryBudget::new(policy::NODE_BYTES),
-		ranks_per_node: parts,
 		max_rank_work: 8_000_000_000,
 		max_aggregate_work: 64_000_000_000,
 		max_native_dispatches: 1_000_000,
@@ -379,9 +378,9 @@ pub const fn transform_limits(parts: usize) -> TransformExecutionLimits {
 pub fn protocol_frame(n: usize, count: usize, parts: usize) -> Result<([u8; 1024], usize)> {
 	let p = producer();
 	let i = persistence();
-	let b = bridge(parts);
-	let l = lcu_limits(parts);
-	let t = transform_limits(parts);
+	let b = bridge();
+	let l = lcu_limits();
+	let t = transform_limits();
 	let mut frame = [0_u8; 1024];
 	let mut len = 0usize;
 	let mut word = |v: u64| -> Result<()> {
@@ -496,12 +495,10 @@ pub fn protocol_frame(n: usize, count: usize, parts: usize) -> Result<([u8; 1024
 	word(1)?;
 	word(1)?;
 	for value in [
-		b.capacity.ranks_per_node,
-		b.capacity.node_budget.bytes(),
-		l.ranks_per_node,
-		l.node_budget.bytes(),
-		t.ranks_per_node,
-		t.node_budget.bytes(),
+		placement(parts).ranks_per_node,
+		placement(parts).node_budget.bytes(),
+		l.max_local_bytes,
+		t.max_local_bytes,
 	] {
 		word(u64::try_from(value)?)?;
 	}
@@ -578,8 +575,8 @@ pub fn validate_header(h: quest_qsvt::MatchingHeader, n: usize) -> Result<()> {
 }
 pub fn publish(env: &CollectiveEnvironment<'_, '_>, directory: &Path, n: usize) -> Result<Value> {
 	let comm = env.communicator();
-	let rank = usize::try_from(comm.rank()?)?;
-	let parts = usize::try_from(comm.size()?)?;
+	let rank = usize::try_from(comm.rank())?;
+	let parts = usize::try_from(comm.size())?;
 	if parts != 8 {
 		return Err("publication requires exactly eight origin ranks".into());
 	}
@@ -668,7 +665,7 @@ pub fn children<'env, 'comm, 'runtime>(
 	Value,
 )> {
 	let comm = env.communicator();
-	let parts = usize::try_from(comm.size()?)?;
+	let parts = usize::try_from(comm.size())?;
 	let (mut children, mut receipts) = local(comm, || {
 		let mut c = Vec::new();
 		c.try_reserve_exact(3)?;
@@ -693,8 +690,7 @@ pub fn children<'env, 'comm, 'runtime>(
 			let start = Instant::now();
 			let (count, targets) =
 				local(comm, || Ok((QubitCount::new(count)?, policy::targets(n)?)))?;
-			let (prepared, r) =
-				loaded.into_prepared_matching(env, count, targets, bridge(parts))?;
+			let (prepared, r) = loaded.into_prepared_matching(env, count, targets, bridge())?;
 			drop(guard);
 			let preparation = finish(comm, start)?;
 			let receipt = local(comm, || {
@@ -725,14 +721,11 @@ pub fn lcu<'env, 'comm, 'runtime>(
 	n: usize,
 	count: usize,
 ) -> Result<(PreparedMatchingLcu<'env, 'comm, 'runtime>, Value)> {
-	let (parts, comm) = (
-		usize::try_from(env.communicator().size()?)?,
-		env.communicator(),
-	);
+	let comm = env.communicator();
 	let (children, child_receipts) = children(env, directory, n, count)?;
 	let start = Instant::now();
 	let selectors = local(comm, || Ok(vec![2, 3]))?;
-	let source = match env.prepare_matching_lcu(children, selectors, lcu_limits(parts)) {
+	let source = match env.prepare_matching_lcu(children, selectors, lcu_limits()) {
 		Ok(s) => s,
 		Err(e) => {
 			return Err(stage_error(comm, "LCU composition", &child_receipts, &e));
@@ -740,10 +733,9 @@ pub fn lcu<'env, 'comm, 'runtime>(
 	};
 	let stage = finish(comm, start)?;
 	let descriptor = source.plan().descriptor();
-	let communication = source.composition_communication();
 	let receipt = local(comm, || {
 		Ok(
-			json!({"children":child_receipts,"stage":stage,"normalization":descriptor.normalization,"source_identity":descriptor.source_identity,"construction_identity":descriptor.construction_identity,"compile_work":source.composition_compile_work(),"retained_accounted_bytes":source.retained_bytes()?,"normalization_roundoff":source.plan().resources().normalization_roundoff,"preparation_gates":source.plan().resources().preparation_gates,"primitive_gates":source.plan().resources().primitive_gates,"communication":{"compiled_events":communication.compiled_events,"comparison_collective_calls":communication.comparison_collective_calls,"comparison_broadcast_payload_bytes":communication.aggregate_comparison_broadcast_payload_bytes,"other_constructor_collective_calls_ceiling":communication.other_constructor_collective_calls_upper_bound}}),
+			json!({"children":child_receipts,"stage":stage,"normalization":descriptor.normalization,"source_identity":descriptor.source_identity,"construction_identity":descriptor.construction_identity,"compile_work":source.composition_compile_work(),"retained_accounted_bytes":source.retained_bytes()?,"normalization_roundoff":source.plan().resources().normalization_roundoff,"preparation_gates":source.plan().resources().preparation_gates,"primitive_gates":source.plan().resources().primitive_gates}),
 		)
 	})?;
 	Ok((source, receipt))
@@ -754,7 +746,7 @@ pub fn lcu<'env, 'comm, 'runtime>(
 )]
 pub fn run() -> Result<()> {
 	let runtime = MpiRuntime::initialize()?;
-	let mut world = runtime.world()?;
+	let world = runtime.world()?;
 	let args: Vec<_> = std::env::args().skip(1).take(3).collect();
 	let parsed = local(&world, || {
 		if args.len() != 2
@@ -773,17 +765,18 @@ pub fn run() -> Result<()> {
 		&world,
 		format!("{mode}:{}", args.get(1).ok_or("directory")?).as_bytes(),
 	)?;
-	let mut comm = if mode == "split" {
+	let comm = if mode == "split" {
 		world.split_power_of_two(2)?
 	} else {
 		world.duplicate()?
 	};
-	let rank = usize::try_from(comm.rank()?)?;
-	let parts = usize::try_from(comm.size()?)?;
+	let rank = usize::try_from(comm.rank())?;
+	let parts = usize::try_from(comm.size())?;
 	let readout_comm = comm.duplicate()?;
 	let directory = Path::new(args.get(1).ok_or("directory")?);
-	let env = CollectiveEnvironment::builder(&comm)?
+	let env = CollectiveEnvironment::builder(&comm)
 		.memory_budget(MemoryBudget::new(policy::RANK_BYTES))
+		.node_placement(placement(parts))
 		.build()?;
 	let io_guard = env.reserve_external_bytes(policy::READOUT_BYTES)?;
 	let mut phase = "initial admission";
@@ -853,7 +846,7 @@ pub fn run() -> Result<()> {
 	}
 
 	let row = local(&comm, || {
-		let mut row = json!({"schema":"quest-persisted-weighted-transform-row-v1","mode":mode,"world_rank":world.rank()?,"world_parts":world.size()?,"rank":rank,"parts":parts,"status":status,"phase":phase,"error":error,"stages":null,"result":null,"fixed":{"dimension":32,"origin_ranks":8,"buckets":8,"register_qubits":10,"targets":policy::targets(32)?,"selectors":[2,3],"response":4,"weights":policy::WEIGHTS,"rank_bytes":policy::RANK_BYTES,"node_bytes":policy::NODE_BYTES,"load_bytes":policy::LOAD_BYTES,"conversion_bytes":policy::BRIDGE_BYTES,"compile_bytes":policy::COMPILE_BYTES,"readout_bytes":policy::READOUT_BYTES,"readout_work":policy::READOUT_WORK,"reciprocal_tolerance":policy::TOLERANCE,"max_degree":policy::MAX_DEGREE,"direct_residual_target":1e-3,"relative_vector_target":2e-3},"claims":{"multihost_capacity":false,"uniform_native_error_known":false,"rigorous_inverse_certificate":false},"memory":memory()?,"environment_accounted_bytes":env.view().allocated_bytes()});
+		let mut row = json!({"schema":"quest-persisted-weighted-transform-row-v1","mode":mode,"world_rank":world.rank(),"world_parts":world.size(),"rank":rank,"parts":parts,"status":status,"phase":phase,"error":error,"stages":null,"result":null,"fixed":{"dimension":32,"origin_ranks":8,"buckets":8,"register_qubits":10,"targets":policy::targets(32)?,"selectors":[2,3],"response":4,"weights":policy::WEIGHTS,"rank_bytes":policy::RANK_BYTES,"node_bytes":policy::NODE_BYTES,"load_bytes":policy::LOAD_BYTES,"conversion_bytes":policy::BRIDGE_BYTES,"compile_bytes":policy::COMPILE_BYTES,"readout_bytes":policy::READOUT_BYTES,"readout_work":policy::READOUT_WORK,"reciprocal_tolerance":policy::TOLERANCE,"max_degree":policy::MAX_DEGREE,"direct_residual_target":1e-3,"relative_vector_target":2e-3},"claims":{"multihost_capacity":false,"uniform_native_error_known":false,"rigorous_inverse_certificate":false},"memory":memory()?,"environment_accounted_bytes":env.view().allocated_bytes()});
 		move_row_owners(&mut row, stages, payload)?;
 		Ok(row)
 	})?;
@@ -873,8 +866,8 @@ pub fn run() -> Result<()> {
 		Ok(usize::try_from(writer.position())?)
 	})?;
 	let bytes = buffer.get(..end).ok_or("receipt length")?;
-	let world_rank = world.rank()?;
-	let world_parts = world.size()?;
+	let world_rank = world.rank();
+	let world_parts = world.size();
 	let filename = format!("receipt-{mode}-world{world_parts}-rank{world_rank}.json");
 	let digest = local(&comm, || {
 		let path = directory.join(&filename);

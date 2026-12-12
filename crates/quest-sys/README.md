@@ -72,9 +72,14 @@ Generation requires libclang and the checked-in reviewed `generated_adapters.jso
 registry; missing registry data fails instead of recreating adapters from a
 coverage receipt. Consuming this crate does not require libclang.
 
-With the optional `mpi` feature, `quest_sys::mpi` owns an official rsmpi
-`Universe` and three rsmpi `SimpleCommunicator` contexts per communicator.
-The public module, CXX handoff and MPI tests additionally require the selected
+With the optional `mpi` feature, `quest_sys::mpi` exports only native FFI as
+safe functions: the job abort, the QuEST-on-communicator initialization and
+drop, the native lifecycle queries, the fatal error handler and the rsmpi ABI
+check, plus `ThreadShared`, which shares one rsmpi communicator between threads
+under `MPI_THREAD_MULTIPLE`. The MPI runtime, communicators, collective lane and
+every collective agreement live in `quest::collective`, which owns the
+collective step protocol.
+The module and CXX handoff additionally require the selected
 native package to enable MPI and subcommunicators: build scripts emit checked
 `quest_native_mpi`, and Rust uses `all(feature = "mpi", quest_native_mpi)`.
 A non-MPI native package hides the API and skips MPI compatibility witnesses.
@@ -94,65 +99,17 @@ rsmpi layout again before MPI initialization. Unset `MPI_PKG_CONFIG` and
 or its compiler environment; upstream MPI discovery does not track every such
 change. rsmpi's mpi-sys feature build requires libclang.
 
-`MpiRuntime::initialize()` uses rsmpi's `initialize_with_threading(Multiple)`
-and requires that support on every rank. It rejects an existing runtime or a
-repeat attempt. Runtime and communicator owners remain on the initializing
-thread. The rsmpi universe finalizes MPI only when its runtime owner drops,
-after every borrowed communicator has been destroyed.
-
-A communicator owns separate QuEST, coordination and application contexts.
-`split(Some(color), key)` permits any positive group size; `split(None, key)`
-excludes a rank. `split_power_of_two(size)` creates equal consecutive groups.
-`quest_environment()` admits a power-of-two group and returns a builder
-borrowing its communicator and admitted runtime. Named
-`with_gpu_acceleration()` / `with_multithreading()` options configure native
-execution; `build()` consumes the builder to initialize QuEST. The minimal C++
-handoff converts a borrowed MPI Fortran handle and retains QuEST's one-attempt
-lifecycle guard. QuEST duplicates that context and frees its duplicate on Drop,
-leaving the rsmpi-owned universe active.
-
-`collective_lane()` lends an exclusive ordered coordination lane while the
-environment lives. `threaded()` lends a `Send + Sync` message view for scoped
-workers, with bounded byte send/receive/send-receive and portable tags
-`0..=32767`. Views cannot free communicators or finalize MPI, and application
-messages do not acquire QuEST's lifecycle mutex. Typed slice methods use
-rsmpi's `Equivalence` datatype contract and return pure source/tag/count status
-snapshots. rsmpi's `SimpleCommunicator` does not borrow its `Universe`, and even
-a shared communicator exposes duplication into untracked owned handles; these
-wrappers therefore do not expose the full upstream communicator trait or raw
-handles. Callers must maintain matching
-collective/lifecycle order and configuration across ranks.
-
-`MpiCollectiveLane::send_receive_bytes_chunked` accepts logical byte slices
-larger than `i32::MAX` and exchanges frames bounded by that native count. All
-ranks participate in metadata admission: peers must select each other, tags
-must match, and each send length must equal the peer's receive length. The two
-directions may have unequal lengths or be empty. Invalid metadata returns on
-all ranks before receive buffers change. Callers admit buffer allocations
-collectively first; the method uses constant scratch storage. Native failures
-or unexpected receive counts after transport begins abort the job. Existing
-single-message methods retain their count limit.
-
-The explicit `mpi_large_count` example allocates and touches one logical buffer
-per rank, verifies every rank/offset-dependent byte in both directions, and
-writes per-rank JSON receipts. For example, after building with
-`cargo rustc -p quest-sys --features mpi --example mpi_large_count -- -C opt-level=2`,
-run the executable with `2147483664 "$RECEIPTS" --require-multihost` under a
-bounded two-node MPI supervisor with one rank per node. This crosses the real
-`i32::MAX` boundary with a 17-byte tail. The Linux probe enforces an 8 GiB
-address-space cap and collectively checks allocation admission. It verifies
-byte transport, not matching-kernel performance or beyond-memory capacity.
+The minimal C++ handoff converts a borrowed MPI Fortran handle and retains
+QuEST's one-attempt lifecycle guard. QuEST duplicates that context and frees its
+duplicate on drop, leaving the rsmpi-owned universe active. A native failure
+inside the bridge logs one line and aborts the job; the plain job abort is
+silent, because the collective step logs its own line first.
 
 rsmpi generally ignores MPI return codes and its destructors can panic.
-Consequently all exposed contexts retain MPI's fatal handler; ordinary
-collective preflight errors are agreed before rsmpi payload operations.
-Destruction contains upstream panics and aborts the MPI job on unrecoverable
-cleanup failure. Low-level resources must drop before the distributed
-environment guard. Ordinary local QuEST Drop retains retirement-and-continue
-behavior. High-level collective preparation/execution scheduling belongs in
-the facade.
+Consequently all exposed contexts retain MPI's fatal handler.
 
-MPI integration tests launch isolated one-, two- and four-process cases with
+The MPI integration tests and the `mpi_large_count` example moved to `quest`
+with the owners. They launch isolated one-, two- and four-process cases with
 `mpiexec -n` and `timeout` on PATH. The launcher must match the selected MPI
 implementation, with local sockets enabled. On the current MPICH installation,
 `MPICH_CC=/usr/bin/gcc` selects the available C compiler because its saved

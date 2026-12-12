@@ -45,14 +45,14 @@ fn full_time_shards_collective_drift_pressure_and_failure_agreement()
 		return Ok(());
 	}
 	let runtime = MpiRuntime::initialize()?;
-	let mut world = runtime.world()?;
-	quest_test_support::mpi::assert_rank_count(world.size()?)?;
+	let world = runtime.world()?;
+	quest_test_support::mpi::assert_rank_count(world.size())?;
 	let comm = if std::env::var("QUEST_TIME_SPLIT").as_deref() == Ok("1") {
 		world.split_power_of_two(2)?
 	} else {
 		world.duplicate()?
 	};
-	let env = CollectiveEnvironment::builder(&comm)?.build()?;
+	let env = CollectiveEnvironment::builder(&comm).build()?;
 	pressure_result_provenance(&env)?;
 	for d in [2, 3] {
 		for p in [1, 2] {
@@ -183,7 +183,7 @@ fn full_time_shards_collective_drift_pressure_and_failure_agreement()
 				let admitted = owner.admit_drift()?;
 				assert_eq!(
 					admitted.aggregate_work_ceiling,
-					admitted.maximum_rank_work * usize::try_from(env.size()?)?
+					admitted.maximum_rank_work * usize::try_from(env.size())?
 				);
 				assert!(owner.prepare_aggregate_work_ceiling >= owner.prepare_maximum_rank_work);
 				let bounded = PolynomialBoundary::new(&space, refs, BoundaryLimits::default())?;
@@ -225,36 +225,22 @@ fn full_time_shards_collective_drift_pressure_and_failure_agreement()
 					}
 					assert!(pressure.original_momentum_residual < 1e-7);
 				}
+				assert!(owner.drift_at(2., local_state.as_slice()).is_err());
 				assert!(
 					owner
-						.drift_at(
-							if env.rank()? == 0 { 2. } else { 0.2 },
-							local_state.as_slice()
-						)
+						.drift_at(0., &vec![f64::NAN; local_state.as_slice().len()])
 						.is_err()
 				);
-				assert!(
-					owner
-						.drift_at(
-							0.,
-							if env.rank()? == 0 {
-								&[f64::NAN]
-							} else {
-								local_state.as_slice()
-							}
-						)
-						.is_err()
-				);
-				if env.size()? > 1 {
+				if env.size() > 1 {
 					assert!(
 						owner
 							.drift_at(
-								if env.rank()? == 0 { 0.1 } else { 0.2 },
+								if env.rank() == 0 { 0.1 } else { 0.2 },
 								local_state.as_slice()
 							)
 							.is_err()
 					);
-					let degree = if env.rank()? == 0 { 0 } else { source.degree() };
+					let degree = if env.rank() == 0 { 0 } else { source.degree() };
 					let mut different = Vec::new();
 					for k in 0..=degree {
 						for cell in source.cell_range() {
@@ -311,8 +297,10 @@ fn full_time_shards_collective_drift_pressure_and_failure_agreement()
 						);
 					}
 				}
-				if env.rank()? == 0 {
-					malformed[0].lifting[0] += 0.2;
+				// Every rank that owns a coefficient malforms its first one; a rank may
+				// own none at 4 ranks.
+				if let Some(lifting) = malformed.first_mut().and_then(|c| c.lifting.first_mut()) {
+					*lifting += 0.2;
 				}
 				let bad = BoxTimeDataShard::new(
 					&geometry,
@@ -346,10 +334,6 @@ fn full_time_shards_collective_drift_pressure_and_failure_agreement()
 					},
 					DistributedForceLimits {
 						max_local_bytes: 0,
-						..Default::default()
-					},
-					DistributedForceLimits {
-						max_node_bytes: 0,
 						..Default::default()
 					},
 					DistributedForceLimits {
@@ -419,12 +403,12 @@ fn pressure_result_provenance(
 	let repeated = owner.drift_at(0.1, state.as_slice())?;
 	let different_time = owner.drift_at(0.2, state.as_slice())?;
 	let different_state = owner.drift_at(0.1, &opposite)?;
-	let rank = env.rank()?;
+	let rank = env.rank();
 	let choose = |other| {
 		if rank == 0 { &first } else { other }
 	};
 	owner.recover_pressure(choose(&repeated), DistributedPressureLimits::default())?;
-	if env.size()? > 1 {
+	if env.size() > 1 {
 		assert!(
 			owner
 				.recover_pressure(

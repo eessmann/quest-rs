@@ -1,5 +1,8 @@
 //! Fixed persisted sharded weighted inverse consumer; campaign release is external.
 #[cfg(all(feature = "qsvt-io", feature = "mpi", quest_native_mpi))]
+#[path = "support/mpi.rs"]
+mod coordination;
+#[cfg(all(feature = "qsvt-io", feature = "mpi", quest_native_mpi))]
 #[path = "persisted_weighted_transform/policy.rs"]
 mod policy;
 

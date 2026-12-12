@@ -31,7 +31,7 @@
 	not(all(feature = "mpi", quest_native_mpi)),
 	doc = "The MPI API is hidden without both the optional feature and native MPI/subcommunicator support.
 ```compile_fail
-use quest_sys::mpi::MpiRuntime;
+use quest_sys::mpi::abort_job;
 ```"
 )]
 

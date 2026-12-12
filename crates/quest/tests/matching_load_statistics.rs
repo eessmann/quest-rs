@@ -52,9 +52,9 @@ fn loader_reports_actual_phase_work_without_replicating_records() -> TestResult 
 	}
 	let runtime = MpiRuntime::initialize()?;
 	let world = runtime.world()?;
-	quest_test_support::mpi::assert_rank_count(world.size()?)?;
-	let rank = usize::try_from(world.rank()?)?;
-	let parts = usize::try_from(world.size()?)?;
+	quest_test_support::mpi::assert_rank_count(world.size())?;
+	let rank = usize::try_from(world.rank())?;
+	let parts = usize::try_from(world.size())?;
 	let directory = PathBuf::from(std::env::var("QUEST_LOAD_STATISTICS_DIRECTORY")?);
 	let mut entries = Vec::new();
 	for column in (rank..8).step_by(parts) {

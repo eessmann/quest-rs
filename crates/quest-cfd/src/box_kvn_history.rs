@@ -36,6 +36,9 @@ use std::{
 
 /// Independent complete-construction ceilings. Arithmetic units are conservative
 /// elementary operations, not timings. Transport is global directed payload.
+///
+/// Node memory limits come from the environment's `NodePlacement`; the node disk
+/// ceiling stays here, because placement does not budget scratch disk.
 #[derive(Clone, Debug)]
 pub struct BoxKvnHistoryLimits {
 	pub max_dimension: usize,
@@ -46,14 +49,16 @@ pub struct BoxKvnHistoryLimits {
 	pub max_aggregate_work: usize,
 	pub max_transport_bytes: usize,
 	pub max_local_bytes: usize,
-	pub max_node_bytes: usize,
-	pub ranks_per_node: usize,
 	pub max_local_disk_bytes: usize,
 	pub max_global_disk_bytes: usize,
 	pub max_node_disk_bytes: usize,
 	/// Local scratch paths may differ; they are not physical source identities.
 	pub scratch_directory: PathBuf,
 	pub max_path_bytes: usize,
+}
+/// The node budget from the environment's `NodePlacement`.
+const fn node_bytes(env: &CollectiveEnvironment<'_, '_>) -> usize {
+	env.node_placement().node_budget.bytes()
 }
 impl Default for BoxKvnHistoryLimits {
 	fn default() -> Self {
@@ -65,8 +70,6 @@ impl Default for BoxKvnHistoryLimits {
 			max_aggregate_work: 800_000_000_000,
 			max_transport_bytes: 100_000_000_000,
 			max_local_bytes: 512 * 1024 * 1024,
-			max_node_bytes: usize::MAX,
-			ranks_per_node: usize::MAX,
 			max_local_disk_bytes: 256 * 1024 * 1024,
 			max_global_disk_bytes: 1024 * 1024 * 1024,
 			max_node_disk_bytes: 1024 * 1024 * 1024,
@@ -104,13 +107,9 @@ pub struct BoxKvnHistoryPreparation<'env, 'comm, 'runtime> {
 	pub inverse: DistributedHistoryOutcome<'env, 'comm, 'runtime>,
 	pub construction: Option<BoxKvnHistoryResources>,
 }
-#[allow(
-	clippy::needless_pass_by_value,
-	reason = "map_err consumes backend errors"
-)]
-fn native(e: quest::Error) -> CfdError {
-	CfdError::Unsupported(e.to_string())
-}
+use crate::{from_quest as native, stage};
+use quest::collective::{Operation, Step};
+type HistoryStep<'s, 'comm, 'runtime> = Step<'s, CollectiveEnvironment<'comm, 'runtime>>;
 const fn overflow() -> CfdError {
 	CfdError::InvalidInput("box KvN history resource overflow")
 }
@@ -120,79 +119,15 @@ fn add(a: usize, b: usize) -> Result<usize, CfdError> {
 fn mul(a: usize, b: usize) -> Result<usize, CfdError> {
 	a.checked_mul(b).ok_or_else(overflow)
 }
-fn agree<T>(
-	env: &CollectiveEnvironment<'_, '_>,
-	value: Result<T, CfdError>,
-) -> Result<T, CfdError> {
-	let mut lane = env.communicator().collective_lane().map_err(|e| {
-		native(quest::Error::Backend {
-			operation: "opening box history agreement",
-			source: e,
-		})
-	})?;
-	if !lane.all_agree(value.is_ok()).map_err(|e| {
-		native(quest::Error::Backend {
-			operation: "agreeing box history stage",
-			source: e,
-		})
-	})? {
-		return Err(CfdError::InvalidInput(
-			"collective box history stage rejected",
-		));
+/// These bytes are a common input: every rank must pass the same.
+fn common(step: &mut HistoryStep<'_, '_, '_>, bytes: &[u8]) -> Result<(), CfdError> {
+	if bytes.len() > 256 {
+		return Err(CfdError::InvalidInput("box history common frame"));
 	}
-	value
-}
-fn broadcast(
-	env: &CollectiveEnvironment<'_, '_>,
-	peer: i32,
-	bytes: &mut [u8],
-) -> Result<(), CfdError> {
-	env.communicator()
-		.collective_lane()
-		.map_err(|e| {
-			native(quest::Error::Backend {
-				operation: "opening box history transport",
-				source: e,
-			})
-		})?
-		.broadcast_bytes(peer, bytes)
-		.map_err(|e| {
-			native(quest::Error::Backend {
-				operation: "broadcasting box history metadata/scalar",
-				source: e,
-			})
-		})
-}
-fn maximum(env: &CollectiveEnvironment<'_, '_>, x: usize) -> Result<usize, CfdError> {
-	let mut max = 0;
-	for peer in 0..env.size().map_err(native)? {
-		let mut bytes = u64::try_from(x).map_err(|_| overflow())?.to_le_bytes();
-		broadcast(env, peer, &mut bytes)?;
-		max = max.max(usize::try_from(u64::from_le_bytes(bytes)).map_err(|_| overflow())?);
-	}
-	Ok(max)
-}
-fn common(env: &CollectiveEnvironment<'_, '_>, bytes: &[u8]) -> Result<(), CfdError> {
-	agree(
-		env,
-		if bytes.len() <= 256 {
-			Ok(())
-		} else {
-			Err(CfdError::InvalidInput("box history common frame"))
-		},
-	)?;
 	let mut frame = [0; 256];
 	frame[..bytes.len()].copy_from_slice(bytes);
-	let local = frame;
-	broadcast(env, 0, &mut frame)?;
-	agree(
-		env,
-		if frame == local {
-			Ok(())
-		} else {
-			Err(CfdError::InvalidInput("box history semantics mismatch"))
-		},
-	)
+	step.require_equal(&frame);
+	Ok(())
 }
 fn words_bytes<const N: usize>(words: [u64; N]) -> Result<[u8; 256], CfdError> {
 	if N > 32 {
@@ -341,33 +276,21 @@ impl<'a, 'env, 'comm, 'runtime> CollectiveDynamics<'a, 'env, 'comm, 'runtime> {
 		grid: &'a ConfigurationGrid,
 		l: &BoxKvnHistoryLimits,
 	) -> Result<Self, CfdError> {
-		let parts = usize::try_from(env.size().map_err(native)?).map_err(|_| overflow())?;
-		let node = if l.ranks_per_node == usize::MAX {
-			parts
-		} else {
-			l.ranks_per_node
-		};
-		agree(
-			env,
-			if std::ptr::eq(env, force.environment())
-				&& parts.is_power_of_two()
-				&& node > 0
-				&& node <= parts
-				&& grid.axes() == force.dimension()
-				&& grid.dimension() <= l.max_dimension
-				&& l.scratch_directory.capacity() <= l.max_path_bytes
-			{
-				Ok(())
-			} else {
-				Err(CfdError::InvalidInput(
-					"box history full coordinates/owner/policy",
-				))
-			},
-		)?;
-		let prepare_work = agree(
-			env,
-			(|| {
-				let w = add(
+		let (node, prepare_work, prepare_transport, own, longest) =
+			stage(env, Operation::BoxHistorySource, |step| {
+				let parts = step.ranks();
+				let node = crate::node_limits(env, parts).0;
+				if !(std::ptr::eq(env, force.environment())
+					&& parts.is_power_of_two()
+					&& grid.axes() == force.dimension()
+					&& grid.dimension() <= l.max_dimension
+					&& l.scratch_directory.capacity() <= l.max_path_bytes)
+				{
+					return Err(CfdError::InvalidInput(
+						"box history full coordinates/owner/policy",
+					));
+				}
+				let prepare_work = add(
 					mul(
 						mul(grid.axis_dimension(), add(grid.axis_dimension(), 64)?)?,
 						64,
@@ -377,183 +300,150 @@ impl<'a, 'env, 'comm, 'runtime> CollectiveDynamics<'a, 'env, 'comm, 'runtime> {
 						mul(mul(parts, parts)?, 16384)?,
 					)?,
 				)?;
-				if w > l.max_source_prepare_work
-					|| w > l.max_rank_work
-					|| mul(w, parts)? > l.max_aggregate_work
+				if prepare_work > l.max_source_prepare_work
+					|| prepare_work > l.max_rank_work
+					|| mul(prepare_work, parts)? > l.max_aggregate_work
 				{
 					return Err(CfdError::InvalidInput("box history source validation work"));
 				}
-				Ok(w)
-			})(),
-		)?;
-		let prepare_transport = agree(
-			env,
-			mul(mul(parts, parts)?, mul(add(grid.axes(), 8)?, 4096)?),
-		)?;
-		agree(
-			env,
-			if prepare_transport <= l.max_transport_bytes {
-				Ok(())
-			} else {
-				Err(CfdError::InvalidInput(
-					"box history source validation transport",
-				))
-			},
-		)?;
-		// Hash every retained one-dimensional grid coefficient, never a tensor catalogue.
-		let mut hash = Sha256::new();
-		for w in force.semantic_words().map_err(native)? {
-			hash.update(w.to_le_bytes());
-		}
-		hash.update(words_bytes([
-			word(grid.axes())?,
-			word(grid.dimension())?,
-			word(grid.axis_dimension())?,
-		])?);
-		let mut longest = 0;
-		let valid = (|| {
-			for i in 0..grid.axis_dimension() {
-				let x = grid.axis_node(i).ok_or_else(overflow)?;
-				let w = grid.axis_weight(i).ok_or_else(overflow)?;
-				if !x.is_finite() || !w.is_finite() || w <= 0. {
-					return Err(CfdError::InvalidInput("box history grid coefficients"));
+				let prepare_transport = mul(mul(parts, parts)?, mul(add(grid.axes(), 8)?, 4096)?)?;
+				if prepare_transport > l.max_transport_bytes {
+					return Err(CfdError::InvalidInput(
+						"box history source validation transport",
+					));
 				}
-				hash.update(x.to_bits().to_le_bytes());
-				hash.update(w.to_bits().to_le_bytes());
-				let row = grid.axis_derivative_row(i).ok_or_else(overflow)?;
-				longest = longest.max(row.len());
-				hash.update((word(row.len())?).to_le_bytes());
-				for &(j, d) in row {
-					if j >= grid.axis_dimension() || !d.is_finite() {
-						return Err(CfdError::InvalidInput("box history grid derivative"));
+				// Hash every retained one-dimensional grid coefficient, never a tensor catalogue.
+				let mut hash = Sha256::new();
+				for w in force.semantic_words().map_err(native)? {
+					hash.update(w.to_le_bytes());
+				}
+				hash.update(words_bytes([
+					word(grid.axes())?,
+					word(grid.dimension())?,
+					word(grid.axis_dimension())?,
+				])?);
+				let mut longest = 0;
+				for i in 0..grid.axis_dimension() {
+					let x = grid.axis_node(i).ok_or_else(overflow)?;
+					let w = grid.axis_weight(i).ok_or_else(overflow)?;
+					if !x.is_finite() || !w.is_finite() || w <= 0. {
+						return Err(CfdError::InvalidInput("box history grid coefficients"));
 					}
-					hash.update((word(j)?).to_le_bytes());
-					hash.update(d.to_bits().to_le_bytes());
+					hash.update(x.to_bits().to_le_bytes());
+					hash.update(w.to_bits().to_le_bytes());
+					let row = grid.axis_derivative_row(i).ok_or_else(overflow)?;
+					longest = longest.max(row.len());
+					hash.update((word(row.len())?).to_le_bytes());
+					for &(j, d) in row {
+						if j >= grid.axis_dimension() || !d.is_finite() {
+							return Err(CfdError::InvalidInput("box history grid derivative"));
+						}
+						hash.update((word(j)?).to_le_bytes());
+						hash.update(d.to_bits().to_le_bytes());
+					}
 				}
-			}
-			Ok(())
-		})();
-		agree(env, valid)?;
-		let identity: [u8; 32] = hash.finalize().into();
-		common(env, &identity)?;
-		common(
-			env,
-			&words_bytes([
-				word(l.max_source_prepare_work)?,
-				word(l.max_dimension)?,
-				word(l.max_drift_calls)?,
-				word(l.max_rank_work)?,
-				word(l.max_aggregate_work)?,
-				word(l.max_transport_bytes)?,
-				word(l.max_local_bytes)?,
-				word(l.max_node_bytes)?,
-				word(l.ranks_per_node)?,
-				word(l.max_local_disk_bytes)?,
-				word(l.max_global_disk_bytes)?,
-				word(l.max_node_disk_bytes)?,
-				word(l.max_path_bytes)?,
-			])?,
-		)?;
-		// Independently verify the complete QR tail partition, including empty ranks.
-		let own = force.local_coordinate_range();
-		let mut cursor = 0;
-		for peer in 0..env.size().map_err(native)? {
-			let mut b = [0; 16];
-			b[..8].copy_from_slice(&(word(own.start)?).to_le_bytes());
-			b[8..].copy_from_slice(&(word(own.end)?).to_le_bytes());
-			broadcast(env, peer, &mut b)?;
-			let a = usize::try_from(u64::from_le_bytes(
-				b[..8].try_into().map_err(|_| overflow())?,
-			))
-			.map_err(|_| overflow())?;
-			let z = usize::try_from(u64::from_le_bytes(
-				b[8..].try_into().map_err(|_| overflow())?,
-			))
-			.map_err(|_| overflow())?;
-			agree(
-				env,
-				if a == cursor
-					&& a <= z
-					&& z <= force.dimension()
-					&& (a..z).all(|j| force.coordinate_owner(j).is_ok_and(|r| r == peer))
-				{
-					Ok(())
-				} else {
-					Err(CfdError::InvalidInput("box history null ownership"))
-				},
-			)?;
-			cursor = z;
-		}
-		agree(
-			env,
-			if cursor == force.dimension() {
-				Ok(())
-			} else {
-				Err(CfdError::InvalidInput("box history null coverage"))
-			},
-		)?;
-		let entries = agree(env, mul(grid.axes(), longest))?;
+				let identity: [u8; 32] = hash.finalize().into();
+				common(step, &identity)?;
+				common(
+					step,
+					&words_bytes([
+						word(l.max_source_prepare_work)?,
+						word(l.max_dimension)?,
+						word(l.max_drift_calls)?,
+						word(l.max_rank_work)?,
+						word(l.max_aggregate_work)?,
+						word(l.max_transport_bytes)?,
+						word(l.max_local_bytes)?,
+						word(l.max_local_disk_bytes)?,
+						word(l.max_global_disk_bytes)?,
+						word(l.max_node_disk_bytes)?,
+						word(l.max_path_bytes)?,
+					])?,
+				)?;
+				// Independently verify the complete QR tail partition, including empty ranks.
+				let own = force.local_coordinate_range();
+				let bounds = [word(own.start)?, word(own.end)?];
+				let peers = i32::try_from(parts).map_err(|_| overflow())?;
+				let announced = step.exchange(|lane| {
+					let mut announced = Vec::new();
+					announced
+						.try_reserve_exact(parts)
+						.map_err(|_| CfdError::InvalidInput("box history ownership frame"))?;
+					for peer in 0..peers {
+						let mut b = [0; 16];
+						b[..8].copy_from_slice(&bounds[0].to_le_bytes());
+						b[8..].copy_from_slice(&bounds[1].to_le_bytes());
+						lane.broadcast_bytes(peer, &mut b);
+						announced.push(b);
+					}
+					Ok::<_, CfdError>(announced)
+				})?;
+				let mut cursor = 0;
+				for (peer, b) in (0..peers).zip(announced) {
+					let a = usize::try_from(u64::from_le_bytes(
+						b[..8].try_into().map_err(|_| overflow())?,
+					))
+					.map_err(|_| overflow())?;
+					let z = usize::try_from(u64::from_le_bytes(
+						b[8..].try_into().map_err(|_| overflow())?,
+					))
+					.map_err(|_| overflow())?;
+					if !(a == cursor
+						&& a <= z
+						&& z <= force.dimension()
+						&& (a..z).all(|j| force.coordinate_owner(j).is_ok_and(|r| r == peer)))
+					{
+						return Err(CfdError::InvalidInput("box history null ownership"));
+					}
+					cursor = z;
+				}
+				if cursor != force.dimension() {
+					return Err(CfdError::InvalidInput("box history null coverage"));
+				}
+				Ok((node, prepare_work, prepare_transport, own, longest))
+			})?;
 		let f = force.admit_drift().map_err(native)?;
-		let query_work = agree(
-			env,
-			add(
-				mul(add(entries, 1)?, f.total_work)?,
-				mul(
-					add(entries, grid.axes())?,
-					add(mul(grid.axes(), 64)?, mul(mul(parts, parts)?, 4096)?)?,
-				)?,
-			),
-		)?;
-		let bytes = agree(
-			env,
-			(|| {
-				add(
+		let (entries, query_work, point, left, retained) =
+			stage(env, Operation::BoxHistoryCapacity, |step| {
+				let parts = step.ranks();
+				let entries = mul(grid.axes(), longest)?;
+				let query_work = add(
+					mul(add(entries, 1)?, f.total_work)?,
+					mul(
+						add(entries, grid.axes())?,
+						add(mul(grid.axes(), 64)?, mul(mul(parts, parts)?, 4096)?)?,
+					)?,
+				)?;
+				let bytes = add(
 					add(mul(own.len(), 16)?, grid.retained_bytes()?)?,
 					add(l.scratch_directory.capacity(), 8192)?,
-				)
-			})(),
-		)?;
-		let planned_local = agree(env, add(env.view().allocated_bytes(), bytes))?;
-		let planned = maximum(env, planned_local)?;
-		agree(
-			env,
-			if planned <= l.max_local_bytes && mul(planned, node)? <= l.max_node_bytes {
-				Ok(())
-			} else {
-				Err(CfdError::InvalidInput("box history source capacity"))
-			},
-		)?;
-		let make = || {
-			let mut v = Vec::new();
-			v.try_reserve_exact(own.len())
-				.map_err(|_| CfdError::InvalidInput("box history point allocation"))?;
-			v.resize(own.len(), 0.);
-			Ok(v)
-		};
-		let point = agree(env, make())?;
-		let left = agree(env, make())?;
-		let retained = agree(
-			env,
-			(|| {
-				add(
+				)?;
+				let planned = step.agree_max(add(env.view().allocated_bytes(), bytes)?)?;
+				if planned > l.max_local_bytes || mul(planned, node)? > node_bytes(env) {
+					return Err(CfdError::InvalidInput("box history source capacity"));
+				}
+				let make = || {
+					let mut v = Vec::new();
+					v.try_reserve_exact(own.len())
+						.map_err(|_| CfdError::InvalidInput("box history point allocation"))?;
+					v.resize(own.len(), 0.);
+					Ok::<_, CfdError>(v)
+				};
+				let point = make()?;
+				let left = make()?;
+				let retained = add(
 					add(
 						mul(add(point.capacity(), left.capacity())?, 8)?,
 						grid.retained_bytes()?,
 					)?,
 					add(l.scratch_directory.capacity(), 8192)?,
-				)
-			})(),
-		)?;
-		let local_peak = agree(env, add(env.view().allocated_bytes(), retained))?;
-		let peak = maximum(env, local_peak)?;
-		agree(
-			env,
-			if peak <= l.max_local_bytes && mul(peak, node)? <= l.max_node_bytes {
-				Ok(())
-			} else {
-				Err(CfdError::InvalidInput("box history actual source capacity"))
-			},
-		)?;
+				)?;
+				let peak = step.agree_max(add(env.view().allocated_bytes(), retained)?)?;
+				if peak > l.max_local_bytes || mul(peak, node)? > node_bytes(env) {
+					return Err(CfdError::InvalidInput("box history actual source capacity"));
+				}
+				Ok((entries, query_work, point, left, retained))
+			})?;
 		let reservation = env.reserve_external_bytes(retained).map_err(native)?;
 		Ok(Self {
 			env,
@@ -587,20 +477,25 @@ impl<'a, 'env, 'comm, 'runtime> CollectiveDynamics<'a, 'env, 'comm, 'runtime> {
 		}
 		Ok(())
 	}
-	fn scalar(&self, axis: usize, values: &[f64]) -> Result<f64, CfdError> {
+	/// One coordinate's value, from its owner: an exchange.
+	fn scalar(
+		&self,
+		step: &mut HistoryStep<'_, '_, '_>,
+		axis: usize,
+		values: &[f64],
+	) -> Result<f64, CfdError> {
 		let range = self.force.local_coordinate_range();
 		let value = if range.contains(&axis) {
 			values[axis - range.start]
 		} else {
 			0.
 		};
-		let mut b = value.to_le_bytes();
-		broadcast(
-			self.env,
-			self.force.coordinate_owner(axis).map_err(native)?,
-			&mut b,
-		)?;
-		let value = f64::from_le_bytes(b);
+		let owner = self.force.coordinate_owner(axis).map_err(native)?;
+		let value = step.exchange(|lane| {
+			let mut b = value.to_le_bytes();
+			lane.broadcast_bytes(owner, &mut b);
+			Ok::<_, CfdError>(f64::from_le_bytes(b))
+		})?;
 		if value.is_finite() {
 			Ok(value)
 		} else {
@@ -608,8 +503,11 @@ impl<'a, 'env, 'comm, 'runtime> CollectiveDynamics<'a, 'env, 'comm, 'runtime> {
 		}
 	}
 	fn drift(&self, time: f64, index: usize) -> Result<ForceResult<'env>, CfdError> {
-		agree(self.env, self.fill_point(index))?;
-		self.calls.set(add(self.calls.get(), 1)?);
+		stage(self.env, Operation::BoxHistoryPoint, |_| {
+			self.fill_point(index)?;
+			self.calls.set(add(self.calls.get(), 1)?);
+			Ok(())
+		})?;
 		self.force
 			.drift_at(time, &self.point.borrow())
 			.map_err(native)
@@ -645,34 +543,40 @@ impl HistoryRowDynamics for CollectiveDynamics<'_, '_, '_, '_> {
 		row: usize,
 		v: &mut dyn FnMut(usize, Complex64) -> Result<(), CfdError>,
 	) -> Result<(), CfdError> {
-		agree(self.env, self.source_entry(time, row).map(|_| ()))?;
+		stage(self.env, Operation::BoxHistoryRow, |_| {
+			self.source_entry(time, row).map(|_| ())
+		})?;
 		{
 			let left = self.drift(time, row)?;
 			self.left.borrow_mut().copy_from_slice(left.as_slice());
 		}
 		let mut stride = 1;
 		for axis in 0..self.grid.axes() {
-			let a = (row / stride) % self.grid.axis_dimension();
-			let wa = self.grid.axis_weight(a).ok_or_else(overflow)?;
-			let left = self.scalar(axis, &self.left.borrow())?;
-			for &(b, d) in self.grid.axis_derivative_row(a).ok_or_else(overflow)? {
+			let (a, wa, left, derivatives) =
+				stage(self.env, Operation::BoxHistoryScalar, |step| {
+					if axis > 0 {
+						stride = mul(stride, self.grid.axis_dimension())?;
+					}
+					let a = (row / stride) % self.grid.axis_dimension();
+					let wa = self.grid.axis_weight(a).ok_or_else(overflow)?;
+					let left = self.scalar(step, axis, &self.left.borrow())?;
+					let derivatives = self.grid.axis_derivative_row(a).ok_or_else(overflow)?;
+					Ok((a, wa, left, derivatives))
+				})?;
+			for &(b, d) in derivatives {
 				let column = row - a * stride + b * stride;
-				let right = {
-					let r = self.drift(time, column)?;
-					self.scalar(axis, r.as_slice())?
-				};
-				let wb = self.grid.axis_weight(b).ok_or_else(overflow)?;
-				let value = -0.5 * (left + right) * d * (wa / wb).sqrt();
-				agree(
-					self.env,
+				let r = self.drift(time, column)?;
+				stage(self.env, Operation::BoxHistoryEntry, |step| {
+					let right = self.scalar(step, axis, r.as_slice())?;
+					let wb = self.grid.axis_weight(b).ok_or_else(overflow)?;
+					let value = -0.5 * (left + right) * d * (wa / wb).sqrt();
 					if value.is_finite() {
 						v(column, Complex64::new(value, 0.))
 					} else {
 						Err(CfdError::InvalidInput("box history KvN arithmetic"))
-					},
-				)?;
+					}
+				})?;
 			}
-			stride = mul(stride, self.grid.axis_dimension())?;
 		}
 		Ok(())
 	}
@@ -742,21 +646,6 @@ impl Iterator for Spool<'_> {
 		}
 	}
 }
-fn write_entry(
-	store: &mut FileRunStore,
-	writer: &mut quest_qsvt_io::sparse_stream::FileRunWriter,
-	e: SparseEntry,
-) -> quest_numerics::Result<()> {
-	#[cfg(test)]
-	if WRITE_FAILURE_ROW.with(|row| row.get() == Some(e.row)) {
-		return Err(quest_numerics::Error::Domain(
-			"injected local spool write error",
-		));
-	}
-	store.write(writer, e)
-}
-#[cfg(test)]
-thread_local! { static WRITE_FAILURE_ROW: Cell<Option<usize>>=const{Cell::new(None)}; }
 #[allow(
 	clippy::too_many_lines,
 	reason = "Keep admission and complete row protocol together"
@@ -768,82 +657,76 @@ fn build_spool<'env>(
 	range: Range<usize>,
 	l: &BoxKvnHistoryLimits,
 ) -> Result<(Spool<'env>, BoxKvnHistoryResources), CfdError> {
-	let parts = usize::try_from(env.size().map_err(native)?).map_err(|_| overflow())?;
-	let node = if l.ranks_per_node == usize::MAX {
-		parts
-	} else {
-		l.ranks_per_node
-	};
 	let starting_calls = source.calls.get();
 	let n = recipe.dimension();
 	let slots = recipe.resources().maximum_row_entries;
 	let force = source.force.admit_drift().map_err(native)?;
-	let resources = agree(
-		env,
-		(|| {
-			if range.end > n || range.start > range.end || n > l.max_dimension {
-				return Err(CfdError::InvalidInput("box history spool shape"));
-			}
-			let calls = mul(n, add(source.entries, 1)?)?;
-			let work = add(
-				source.prepare_work,
-				add(
-					mul(n, add(source.query_work, mul(slots, 4096)?)?)?,
-					mul(mul(parts, parts)?, mul(n, 16384)?)?,
-				)?,
-			)?;
-			let transport = add(
-				source.prepare_transport,
-				add(
-					mul(calls, force.total_transport_bytes)?,
-					mul(
-						mul(n, add(source.entries, source.grid.axes())?)?,
-						mul(mul(parts, parts)?, 4096)?,
-					)?,
-				)?,
-			)?;
-			let local = mul(mul(range.len(), slots)?, 40)?;
-			let global = mul(mul(n, slots)?, 40)?;
-			let disk_node = mul(mul(n.div_ceil(parts), slots)?, mul(node, 40)?)?;
-			if calls > l.max_drift_calls
-				|| work > l.max_rank_work
-				|| mul(work, parts)? > l.max_aggregate_work
-				|| transport > l.max_transport_bytes
-				|| local > l.max_local_disk_bytes
-				|| global > l.max_global_disk_bytes
-				|| disk_node > l.max_node_disk_bytes
-			{
-				return Err(CfdError::InvalidInput(
-					"box history complete construction budget",
-				));
-			}
-			Ok((calls, work, transport, local, global, disk_node))
-		})(),
-	)?;
 	let mut store = FileRunStore::new(l.scratch_directory.clone());
-	let spool_bytes = agree(env, add(store.descriptor_bytes(), 8192))?;
+	let (parts, node, resources, spool_bytes) = stage(env, Operation::BoxHistorySpool, |step| {
+		let parts = step.ranks();
+		let node = crate::node_limits(env, parts).0;
+		if range.end > n || range.start > range.end || n > l.max_dimension {
+			return Err(CfdError::InvalidInput("box history spool shape"));
+		}
+		let calls = mul(n, add(source.entries, 1)?)?;
+		let work = add(
+			source.prepare_work,
+			add(
+				mul(n, add(source.query_work, mul(slots, 4096)?)?)?,
+				mul(mul(parts, parts)?, mul(n, 16384)?)?,
+			)?,
+		)?;
+		let transport = add(
+			source.prepare_transport,
+			add(
+				mul(calls, force.total_transport_bytes)?,
+				mul(
+					mul(n, add(source.entries, source.grid.axes())?)?,
+					mul(mul(parts, parts)?, 4096)?,
+				)?,
+			)?,
+		)?;
+		let local = mul(mul(range.len(), slots)?, 40)?;
+		let global = mul(mul(n, slots)?, 40)?;
+		let disk_node = mul(mul(n.div_ceil(parts), slots)?, mul(node, 40)?)?;
+		if calls > l.max_drift_calls
+			|| work > l.max_rank_work
+			|| mul(work, parts)? > l.max_aggregate_work
+			|| transport > l.max_transport_bytes
+			|| local > l.max_local_disk_bytes
+			|| global > l.max_global_disk_bytes
+			|| disk_node > l.max_node_disk_bytes
+		{
+			return Err(CfdError::InvalidInput(
+				"box history complete construction budget",
+			));
+		}
+		let spool_bytes = add(store.descriptor_bytes(), 8192)?;
+		Ok((
+			parts,
+			node,
+			(calls, work, transport, local, global, disk_node),
+			spool_bytes,
+		))
+	})?;
 	let reservation = env.reserve_external_bytes(spool_bytes).map_err(native)?;
 	// Force admission includes all previously live source, RHS and backend guards.
 	let force = source.force.admit_drift().map_err(native)?;
-	let local_peak = agree(
-		env,
-		add(
-			force.maximum_rank_peak_bytes,
-			recipe.resources().peak_managed_bytes,
-		),
-	)?;
-	let mut rank_peak = maximum(env, local_peak)?;
-	let mut node_peak = agree(env, mul(rank_peak, node))?;
-	agree(
-		env,
-		if rank_peak <= l.max_local_bytes && node_peak <= l.max_node_bytes {
-			Ok(())
-		} else {
-			Err(CfdError::InvalidInput("box history full query overlap"))
-		},
-	)?;
-	let mut writer = agree(env, store.create().map_err(CfdError::from))?;
-	let actual_file_bytes = agree(env, writer.retained_bytes().map_err(CfdError::from))?;
+	let (mut rank_peak, mut node_peak, mut writer, actual_file_bytes) =
+		stage(env, Operation::BoxHistorySpoolCapacity, |step| {
+			let local_peak = add(
+				force.maximum_rank_peak_bytes,
+				recipe.resources().peak_managed_bytes,
+			)?;
+			let rank_peak = step.agree_max(local_peak)?;
+			let node_peak = mul(rank_peak, node)?;
+			if rank_peak > l.max_local_bytes || node_peak > node_bytes(env) {
+				return Err(CfdError::InvalidInput("box history full query overlap"));
+			}
+			let writer = store.create().map_err(CfdError::from)?;
+			let actual_file_bytes = writer.retained_bytes().map_err(CfdError::from)?;
+			Ok((rank_peak, node_peak, writer, actual_file_bytes))
+		})?;
 	let file_reservation = env
 		.reserve_external_bytes(actual_file_bytes)
 		.map_err(native)?;
@@ -852,33 +735,38 @@ fn build_spool<'env>(
 	let mut count = 0;
 	for row in 0..n {
 		// Agree allocation before any rank can begin the next physical row.
-		let rows = agree(env, recipe.rows(row..row + 1))?;
-		let actual_row_bytes = agree(env, rows.retained_bytes())?;
+		let (rows, actual_row_bytes) = stage(env, Operation::BoxHistorySpoolRow, |_| {
+			let rows = recipe.rows(row..row + 1)?;
+			let actual_row_bytes = rows.retained_bytes()?;
+			Ok((rows, actual_row_bytes))
+		})?;
 		let held_row = env
 			.reserve_external_bytes(actual_row_bytes)
 			.map_err(native)?;
 		let row_force = source.force.admit_drift().map_err(native)?;
-		let row_peak = maximum(env, row_force.maximum_rank_peak_bytes)?;
-		rank_peak = rank_peak.max(row_peak);
-		node_peak = mul(rank_peak, node)?;
-		agree(
-			env,
-			if row_peak <= l.max_local_bytes && mul(row_peak, node)? <= l.max_node_bytes {
-				Ok(())
-			} else {
-				Err(CfdError::InvalidInput("box history actual row capacity"))
-			},
-		)?;
+		(rank_peak, node_peak) = stage(env, Operation::BoxHistorySpoolRowCapacity, |step| {
+			let row_peak = step.agree_max(row_force.maximum_rank_peak_bytes)?;
+			if row_peak > l.max_local_bytes || mul(row_peak, node)? > node_bytes(env) {
+				return Err(CfdError::InvalidInput("box history actual row capacity"));
+			}
+			let rank_peak = rank_peak.max(row_peak);
+			Ok((rank_peak, mul(rank_peak, node)?))
+		})?;
+		// Entries come from collective drifts, so every rank iterates the whole row.
+		// Local file failures are recorded and voted on once the row is complete.
 		let mut error = None;
 		for entry in rows {
 			match entry {
 				Ok(e) => {
 					if range.contains(&row) && error.is_none() {
-						if let Err(e) = write_entry(&mut store, &mut writer, e) {
-							error = Some(CfdError::from(e));
-						} else {
-							hash_entry(&mut hash, e)?;
-							count = add(count, 1)?;
+						let written = store
+							.write(&mut writer, e)
+							.map_err(CfdError::from)
+							.and_then(|()| hash_entry(&mut hash, e).map_err(CfdError::from))
+							.and_then(|()| add(count, 1));
+						match written {
+							Ok(next) => count = next,
+							Err(e) => error = Some(e),
 						}
 					}
 				}
@@ -890,10 +778,15 @@ fn build_spool<'env>(
 		}
 		drop(held_row);
 		// File failure never bypasses the current row's collective physics schedule.
-		agree(env, error.map_or(Ok(()), Err))?;
+		stage(env, Operation::BoxHistorySpoolRowCommit, |_| {
+			error.map_or(Ok(()), Err)
+		})?;
 	}
-	let file = agree(env, store.finish(writer).map_err(CfdError::from))?;
-	let reader = agree(env, store.open(&file).map_err(CfdError::from))?;
+	let (file, reader) = stage(env, Operation::BoxHistorySpoolFinish, |_| {
+		let file = store.finish(writer).map_err(CfdError::from)?;
+		let reader = store.open(&file).map_err(CfdError::from)?;
+		Ok((file, reader))
+	})?;
 	let digest: [u8; 32] = hash.finalize().into();
 	let mut identity = Sha256::new();
 	for w in source.force.semantic_words().map_err(native)? {
@@ -1053,8 +946,7 @@ fn prepare_force_history_inverse<'env, 'comm, 'runtime>(
 	source_limits: &BoxKvnHistoryLimits,
 	history_limits: DistributedHistoryLimits,
 ) -> Result<BoxKvnHistoryPreparation<'env, 'comm, 'runtime>, CfdError> {
-	agree(
-		env,
+	stage(env, Operation::BoxHistoryHorizon, |_| {
 		if force
 			.time_interval()
 			.is_none_or(|interval| interval[0] <= 0. && interval[1] >= horizon)
@@ -1064,11 +956,10 @@ fn prepare_force_history_inverse<'env, 'comm, 'runtime>(
 			Err(CfdError::InvalidInput(
 				"physical time source does not cover history horizon",
 			))
-		},
-	)?;
+		}
+	})?;
 	let source = CollectiveDynamics::new(env, force, grid, source_limits)?;
-	let recipe = agree(
-		env,
+	let recipe = stage(env, Operation::BoxHistoryRecipe, |_| {
 		TemporalHistoryRecipe::new(
 			&source,
 			horizon,
@@ -1079,8 +970,8 @@ fn prepare_force_history_inverse<'env, 'comm, 'runtime>(
 				max_bytes: source_limits.max_local_bytes,
 				max_work_per_visit: source_limits.max_rank_work,
 			},
-		),
-	)?;
+		)
+	})?;
 	let construction = Cell::new(None);
 	let inverse = prepare_history_inverse_from_factory(
 		env,
@@ -1098,6 +989,23 @@ fn prepare_force_history_inverse<'env, 'comm, 'runtime>(
 		inverse,
 		construction: construction.get(),
 	})
+}
+/// Test-side reference communication over application messages, outside any step.
+#[cfg(test)]
+fn broadcast(
+	env: &CollectiveEnvironment<'_, '_>,
+	root: i32,
+	bytes: &mut [u8],
+) -> Result<(), CfdError> {
+	let view = env.messages();
+	if env.rank() == root {
+		for peer in (0..env.size()).filter(|&peer| peer != root) {
+			view.send(bytes, peer, 32_002).map_err(native)?;
+		}
+	} else {
+		view.receive(bytes, root, 32_002).map_err(native)?;
+	}
+	Ok(())
 }
 #[cfg(test)]
 #[path = "box_kvn_history_tests.rs"]

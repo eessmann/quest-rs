@@ -1,5 +1,7 @@
 #![cfg(all(feature = "qsvt", feature = "mpi", quest_native_mpi))]
 use googletest::prelude::*;
+#[path = "../examples/support/mpi.rs"]
+mod support;
 use quest::collective::{CollectiveEnvironment, MpiRuntime};
 use quest::{Complex64, MemoryBudget, QubitCount};
 use quest_qsvt::{DenseEncodingBuilder, NumericalPolicy, TransformBuilder};
@@ -56,8 +58,8 @@ fn collective_compact_range_projection_and_descriptor_disagreement() -> googlete
 			};
 			let runtime = MpiRuntime::initialize()?;
 			let comm = runtime.world()?;
-			quest_test_support::mpi::assert_rank_count(comm.size()?)?;
-			let environment = CollectiveEnvironment::builder(&comm)?.build()?;
+			quest_test_support::mpi::assert_rank_count(comm.size())?;
+			let environment = CollectiveEnvironment::builder(&comm).build()?;
 			let build = |start| -> quest_qsvt::Result<_> {
 				let policy = NumericalPolicy::default();
 				let oracle =
@@ -82,7 +84,7 @@ fn collective_compact_range_projection_and_descriptor_disagreement() -> googlete
 					)
 					.build()
 			};
-			let mismatched = build(if comm.rank()? == 0 { 1 } else { 2 })?;
+			let mismatched = build(if comm.rank() == 0 { 1 } else { 2 })?;
 			expect_true!(environment.qsvt().transform(mismatched).prepare().is_err());
 			let transform = build(1)?;
 			let mut prepared = environment.qsvt().transform(transform).prepare()?;
@@ -106,10 +108,10 @@ fn collective_qsvt_mass_conditioning_and_complex_hadamard() -> googletest::Resul
 		"2",
 		|| {
 			let runtime = MpiRuntime::initialize()?;
-			let mut comm = runtime.world()?;
-			quest_test_support::mpi::assert_rank_count(comm.size()?)?;
+			let comm = runtime.world()?;
+			quest_test_support::mpi::assert_rank_count(comm.size())?;
 			{
-				let env = CollectiveEnvironment::builder(&comm)?.build()?;
+				let env = CollectiveEnvironment::builder(&comm).build()?;
 				let transform = transform(Complex64::new(0.3, 0.4))?;
 				let expected = transform.materialize_block()?[(0, 0)];
 				let mut register =
@@ -141,8 +143,8 @@ fn collective_qsvt_mass_conditioning_and_complex_hadamard() -> googletest::Resul
 					expect_eq!(env.view().allocated_bytes(), bytes);
 				}
 			}
-			expect_true!(comm.all_agree(true)?);
-			expect_true!(CollectiveEnvironment::builder(&comm)?.build().is_err());
+			support::barrier(&comm)?;
+			expect_true!(CollectiveEnvironment::builder(&comm).build().is_err());
 			expect_true!(runtime.is_active()?);
 			Ok(())
 		},
@@ -155,17 +157,17 @@ fn collective_qsvt_rejects_transform_vector_and_budget_disagreement() -> googlet
 		"2",
 		|| {
 			let runtime = MpiRuntime::initialize()?;
-			let mut comm = runtime.world()?;
-			quest_test_support::mpi::assert_rank_count(comm.size()?)?;
+			let comm = runtime.world()?;
+			quest_test_support::mpi::assert_rank_count(comm.size())?;
 			{
-				let env = CollectiveEnvironment::builder(&comm)?
-					.memory_budget(MemoryBudget::new(if comm.rank()? == 0 {
+				let env = CollectiveEnvironment::builder(&comm)
+					.memory_budget(MemoryBudget::new(if comm.rank() == 0 {
 						16_000
 					} else {
 						1_000_000
 					}))
 					.build()?;
-				let rank = env.rank()?;
+				let rank = env.rank();
 				expect_true!(
 					env.qsvt()
 						.transform(transform(Complex64::new(
@@ -211,7 +213,7 @@ fn collective_qsvt_rejects_transform_vector_and_budget_disagreement() -> googlet
 				);
 				expect_eq!(env.view().allocated_bytes(), 0);
 			}
-			expect_true!(comm.all_agree(true)?);
+			support::barrier(&comm)?;
 			Ok(())
 		},
 	)
@@ -223,12 +225,12 @@ fn collective_qsvt_subgroups_run_independent_transforms() -> googletest::Result<
 		"4",
 		|| {
 			let runtime = MpiRuntime::initialize()?;
-			let mut world = runtime.world()?;
-			quest_test_support::mpi::assert_rank_count(world.size()?)?;
-			let color = world.rank()? / 2;
-			let mut subgroup = world.split(Some(color), world.rank()?)?.unwrap();
+			let world = runtime.world()?;
+			quest_test_support::mpi::assert_rank_count(world.size())?;
+			let color = world.rank() / 2;
+			let subgroup = world.split(Some(color), world.rank())?.unwrap();
 			{
-				let env = CollectiveEnvironment::builder(&subgroup)?.build()?;
+				let env = CollectiveEnvironment::builder(&subgroup).build()?;
 				let t = transform(Complex64::new(if color == 0 { 0.3 } else { 0.6 }, 0.2))?;
 				let expected = t.materialize_block()?[(0, 0)];
 				let mut p = env
@@ -244,7 +246,7 @@ fn collective_qsvt_subgroups_run_independent_transforms() -> googletest::Result<
 					expect_that!(value.im, near(expected.im, 2e-12));
 				}
 			}
-			expect_true!(subgroup.all_agree(true)?);
+			support::barrier(&subgroup)?;
 			Ok(())
 		},
 	)
@@ -258,15 +260,15 @@ fn collective_qsvt_checks_projector_representation_and_dense_complex_projection(
 		|| {
 			use quest_qsvt::{EncodingBuilder, Left, LogicalSpace, Right};
 			let runtime = MpiRuntime::initialize()?;
-			let mut comm = runtime.world()?;
-			quest_test_support::mpi::assert_rank_count(comm.size()?)?;
+			let comm = runtime.world()?;
+			quest_test_support::mpi::assert_rank_count(comm.size())?;
 			{
-				let env = CollectiveEnvironment::builder(&comm)?.build()?;
+				let env = CollectiveEnvironment::builder(&comm).build()?;
 				let policy = NumericalPolicy::default();
 				let seed = transform(Complex64::new(0.3, 0.4))?;
 				let coordinate_basis =
 					faer::Mat::from_fn(2, 1, |r, _| Complex64::new(f64::from(r == 0), 0.));
-				let left = if env.rank()? == 0 {
+				let left = if env.rank() == 0 {
 					LogicalSpace::<Left>::coordinates(2, &[0], policy)?
 				} else {
 					LogicalSpace::<Left>::from_isometry(coordinate_basis.as_ref(), policy)?
@@ -330,7 +332,7 @@ fn collective_qsvt_checks_projector_representation_and_dense_complex_projection(
 				expect_that!(observed.overlap().re, near(target.re, 2e-12));
 				expect_that!(observed.overlap().im, near(target.im, 2e-12));
 			}
-			expect_true!(comm.all_agree(true)?);
+			support::barrier(&comm)?;
 			Ok(())
 		},
 	)

@@ -9,12 +9,13 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 fn worker(expected_ranks: i32) -> Result<()> {
 	let runtime = MpiRuntime::initialize()?;
-	let mut communicator = runtime.world()?;
-	if !communicator.all_agree(communicator.size()? == expected_ranks)? {
+	let communicator = runtime.world()?;
+	// The size is the same on every rank, so this check needs no agreement.
+	if communicator.size() != expected_ranks {
 		return Err("unexpected MPI rank count".into());
 	}
 	let correct = {
-		let environment = CollectiveEnvironment::builder(&communicator)?
+		let environment = CollectiveEnvironment::builder(&communicator)
 			.with_multithreading()
 			.build()?;
 		let program = Program::parse(
@@ -29,7 +30,7 @@ fn worker(expected_ranks: i32) -> Result<()> {
 		register.init_zero()?;
 		prepared.run(&mut register)?;
 		let deployment = register.deployment();
-		let rank = usize::try_from(communicator.rank()?)?;
+		let rank = usize::try_from(communicator.rank())?;
 		let ranks = usize::try_from(expected_ranks)?;
 		let local_count = 32 / ranks;
 		let local_state = register.read_local_amplitudes(0, local_count)?;
@@ -60,12 +61,15 @@ fn worker(expected_ranks: i32) -> Result<()> {
 			&& (norm - 1.0).abs() < 1e-13
 			&& forbidden_joint.abs() < 1e-13
 	};
-	if !communicator.all_agree(correct && runtime.is_active()?)? {
-		return Err("collective state or MPI lifetime check failed".into());
-	}
-	let rank = communicator.rank()?;
+	let active = runtime.is_active()?;
+	let rank = communicator.rank();
+	// Every rank drops its owners in the same order, which are collective steps
+	// themselves, before it reports its own verdict.
 	drop(communicator);
 	drop(runtime);
+	if !(correct && active) {
+		return Err("collective state or MPI lifetime check failed".into());
+	}
 	if !MpiRuntime::is_finalized() {
 		return Err("MPI runtime was not finalized by its owner".into());
 	}

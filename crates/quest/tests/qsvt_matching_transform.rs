@@ -172,8 +172,8 @@ fn matching_transform_collective_matches_portable_on_local_partitions() -> googl
 	}
 	let runtime = MpiRuntime::initialize()?;
 	let comm = runtime.world()?;
-	quest_test_support::mpi::assert_rank_count(comm.size()?)?;
-	let environment = CollectiveEnvironment::builder(&comm)?.build()?;
+	quest_test_support::mpi::assert_rank_count(comm.size())?;
+	let environment = CollectiveEnvironment::builder(&comm).build()?;
 	let policy = NumericalPolicy::default();
 	let encoding = source()?;
 	let width = encoding.num_qubits();
@@ -190,14 +190,14 @@ fn matching_transform_collective_matches_portable_on_local_partitions() -> googl
 	let bad_shard = MatchingShard::from_encoding(
 		&encoding,
 		quest_qsvt::CyclicPartition::new(
-			usize::try_from(comm.rank()?)?,
-			usize::try_from(comm.size()?)?,
+			usize::try_from(comm.rank())?,
+			usize::try_from(comm.size())?,
 		)?,
 		policy,
 	)?;
 	let mismatched = MatchingSchedule::from_parts(
 		bad_shard.header(),
-		vec![if comm.rank()? == 0 { 0.1 } else { 0.2 }],
+		vec![if comm.rank() == 0 { 0.1 } else { 0.2 }],
 		0.0,
 		policy,
 	)?;
@@ -221,8 +221,8 @@ fn matching_transform_collective_matches_portable_on_local_partitions() -> googl
 	let shard = MatchingShard::from_encoding(
 		&encoding,
 		quest_qsvt::CyclicPartition::new(
-			usize::try_from(comm.rank()?)?,
-			usize::try_from(comm.size()?)?,
+			usize::try_from(comm.rank())?,
+			usize::try_from(comm.size())?,
 		)?,
 		policy,
 	)?;

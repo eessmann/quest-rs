@@ -357,14 +357,14 @@ fn mpi_temporal_projection_preserves_whole_register_and_split_communicators()
 		return Ok(());
 	}
 	let runtime = quest::collective::MpiRuntime::initialize()?;
-	let mut world = runtime.world()?;
-	quest_test_support::mpi::assert_rank_count(world.size()?)?;
+	let world = runtime.world()?;
+	quest_test_support::mpi::assert_rank_count(world.size())?;
 	let comm = if std::env::var("QUEST_TEMPORAL_ENCODING_SPLIT").as_deref() == Ok("1") {
 		world.split_power_of_two(2)?
 	} else {
 		world.duplicate()?
 	};
-	let environment = quest::collective::CollectiveEnvironment::builder(&comm)?
+	let environment = quest::collective::CollectiveEnvironment::builder(&comm)
 		.memory_budget(quest::MemoryBudget::new(64 * 1024 * 1024))
 		.build()?;
 	let source = TemporalEncoding::new(

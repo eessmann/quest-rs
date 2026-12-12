@@ -76,11 +76,11 @@ fn native_unitary_controls_fit_mpi_target_bound_and_reject_evidence_disagreement
 	}
 	let runtime = MpiRuntime::initialize()?;
 	let comm = runtime.world()?;
-	quest_test_support::mpi::assert_rank_count(comm.size()?)?;
+	quest_test_support::mpi::assert_rank_count(comm.size())?;
 	{
-		let env = CollectiveEnvironment::builder(&comm)?.build()?;
+		let env = CollectiveEnvironment::builder(&comm).build()?;
 		let general = env.prepare(program(matrix(false, 1e-12)?, true, false)?);
-		if comm.size()? > 1 {
+		if comm.size() > 1 {
 			expect_true!(general.is_err());
 		} else {
 			expect_true!(general.is_ok());
@@ -88,7 +88,7 @@ fn native_unitary_controls_fit_mpi_target_bound_and_reject_evidence_disagreement
 		drop(general);
 		// Whole-fragment admission cannot grant individual matrix evidence.
 		let general_oracle = env.prepare(program(matrix(false, 1e-12)?, true, true)?);
-		if comm.size()? > 1 {
+		if comm.size() > 1 {
 			expect_true!(general_oracle.is_err());
 		} else {
 			expect_true!(general_oracle.is_ok());
@@ -133,13 +133,13 @@ fn native_unitary_controls_fit_mpi_target_bound_and_reject_evidence_disagreement
 			expect_true!(actual.sub(*expected).norm() < 1e-12);
 		}
 		expect_eq!(env.view().allocated_bytes(), bytes);
-		if comm.size()? > 1 {
+		if comm.size() > 1 {
 			for mode in [false, true] {
 				let before = env.view().allocated_bytes();
 				// Both schedules fit the partition. Identical entries differ only in attached
 				// admission mode or evidence tolerance, and must fail canonical agreement.
-				let admitted = mode || comm.rank()? != 0;
-				let tolerance = if mode && comm.rank()? == 0 {
+				let admitted = mode || comm.rank() != 0;
+				let tolerance = if mode && comm.rank() == 0 {
 					1e-10
 				} else {
 					1e-12

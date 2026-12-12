@@ -29,6 +29,54 @@ pub enum CfdError {
 	Assembly(&'static str),
 	#[error("case execution is unsupported: {0}")]
 	Unsupported(String),
+	/// A collective step was rejected by another rank, or its common inputs differed.
+	#[cfg(feature = "quantum")]
+	#[error(transparent)]
+	Rejected(#[from] quest::collective::Rejection),
+}
+
+/// One collective step of admission only: every rank's local `Result` is its vote,
+/// and the value is published at the commit point.
+#[cfg(feature = "distributed")]
+pub(crate) fn stage<T>(
+	env: &quest::collective::CollectiveEnvironment<'_, '_>,
+	operation: quest::collective::Operation,
+	admission: impl FnOnce(
+		&mut quest::collective::Step<'_, quest::collective::CollectiveEnvironment<'_, '_>>,
+	) -> Result<T, CfdError>,
+) -> Result<T, CfdError> {
+	use quest::collective::ExecutionContext as _;
+	env.step(operation, &[], |step| {
+		let value = admission(step)?;
+		step.commit(value, |value, _| Ok(value))
+	})
+}
+
+/// The environment's node placement for `ranks` ranks: how many share one node,
+/// capped at the communicator size, and the bytes that node may hold.
+#[cfg(feature = "distributed")]
+pub(crate) const fn node_limits(
+	env: &quest::collective::CollectiveEnvironment<'_, '_>,
+	ranks: usize,
+) -> (usize, usize) {
+	let placement = env.node_placement();
+	(
+		placement.ranks_per_node(ranks),
+		placement.node_budget.bytes(),
+	)
+}
+
+/// A `quest` error, keeping a collective rejection as this crate's own.
+#[cfg(feature = "distributed")]
+#[allow(
+	clippy::needless_pass_by_value,
+	reason = "map_err consumes backend errors"
+)]
+pub(crate) fn from_quest(error: quest::Error) -> CfdError {
+	match error {
+		quest::Error::Rejected(rejection) => CfdError::Rejected(rejection),
+		other => CfdError::Unsupported(other.to_string()),
+	}
 }
 pub mod cases;
 pub mod cavity_observations;

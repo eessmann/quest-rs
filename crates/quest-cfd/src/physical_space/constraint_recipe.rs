@@ -688,58 +688,42 @@ mod collective {
 			mut limits: ConstraintLimits,
 			policy: RankPolicy,
 		) -> Result<BoxConstraintOutcome<'source, 'env, 'comm, 'runtime>> {
-			let ranks = usize::try_from(env.size()?).map_err(|_| Error::Overflow)?;
-			let costs = self
-				.factory_source_costs(ranks)
-				.map_err(|_| Error::Overflow);
-			{
-				let mut lane =
-					env.communicator()
-						.collective_lane()
-						.map_err(|source| Error::Backend {
-							operation: "opening physical source agreement",
-							source,
-						})?;
-				let words = [
-					0x4346_4442_4f58_0001,
-					u64::try_from(self.dimension).unwrap_or(0),
-					u64::try_from(self.subdivisions).unwrap_or(0),
-					self.extent.to_bits(),
-					u64::from(self.periodic),
-					u64::try_from(self.order).unwrap_or(0),
-				];
-				let mut identity = [0; 48];
-				for (chunk, word) in identity.as_chunks_mut::<8>().0.iter_mut().zip(words) {
-					chunk.copy_from_slice(&word.to_le_bytes());
-				}
-				let local = identity;
-				lane.broadcast_bytes(0, &mut identity)
-					.map_err(|source| Error::Backend {
-						operation: "broadcasting physical source identity",
-						source,
-					})?;
-				let accepted = costs.as_ref().is_ok_and(|c| {
-					c.work_per_rank <= limits.max_construct_work
-						&& c.coordination_bytes <= limits.max_transport_bytes
-				});
-				if !lane
-					.all_agree(local == identity && accepted)
-					.map_err(|source| Error::Backend {
-						operation: "agreeing physical source admission",
-						source,
-					})? {
-					return Err(Error::Value("physical source identity or work admission"));
-				}
-			}
-			let costs = costs?;
-			limits.max_construct_work = limits
-				.max_construct_work
-				.checked_sub(costs.work_per_rank)
-				.ok_or(Error::Overflow)?;
-			limits.max_transport_bytes = limits
-				.max_transport_bytes
-				.checked_sub(costs.coordination_bytes)
-				.ok_or(Error::Overflow)?;
+			let costs = crate::physical_space::force_collective::stage(
+				env,
+				quest::collective::Operation::PhysicalSourcePrepare,
+				|step| {
+					let words = [
+						0x4346_4442_4f58_0001,
+						u64::try_from(self.dimension).unwrap_or(0),
+						u64::try_from(self.subdivisions).unwrap_or(0),
+						self.extent.to_bits(),
+						u64::from(self.periodic),
+						u64::try_from(self.order).unwrap_or(0),
+					];
+					let mut identity = [0; 48];
+					for (chunk, word) in identity.as_chunks_mut::<8>().0.iter_mut().zip(words) {
+						chunk.copy_from_slice(&word.to_le_bytes());
+					}
+					step.require_equal(&identity);
+					let costs = self
+						.factory_source_costs(step.ranks())
+						.map_err(|_| Error::Overflow)?;
+					if costs.work_per_rank > limits.max_construct_work
+						|| costs.coordination_bytes > limits.max_transport_bytes
+					{
+						return Err(Error::Value("physical source identity or work admission"));
+					}
+					limits.max_construct_work = limits
+						.max_construct_work
+						.checked_sub(costs.work_per_rank)
+						.ok_or(Error::Overflow)?;
+					limits.max_transport_bytes = limits
+						.max_transport_bytes
+						.checked_sub(costs.coordination_bytes)
+						.ok_or(Error::Overflow)?;
+					Ok(costs)
+				},
+			)?;
 			let reservation = env.reserve_external_bytes(costs.live_bytes)?;
 			let outcome = env.prepare_constraint_chart_from_fn(
 				self.cells,

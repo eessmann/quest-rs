@@ -36,11 +36,11 @@ fn collective_rejects_different_classical_results_and_step_counts() -> googletes
 		"2",
 		|| {
 			let runtime = MpiRuntime::initialize()?;
-			let mut comm = runtime.world()?;
-			quest_test_support::mpi::assert_rank_count(comm.size()?)?;
-			let different = comm.rank()? == 1;
+			let comm = runtime.world()?;
+			quest_test_support::mpi::assert_rank_count(comm.size())?;
+			let different = comm.rank() == 1;
 			{
-				let env = CollectiveEnvironment::builder(&comm)?.build()?;
+				let env = CollectiveEnvironment::builder(&comm).build()?;
 				for source in [
 					if different {
 						"qubit[2] q; h q[0]; output int result=2;"
@@ -80,7 +80,6 @@ fn collective_rejects_different_classical_results_and_step_counts() -> googletes
 					eq(7)
 				)?;
 			}
-			verify_that!(comm.all_agree(true)?, eq(true))?;
 			Ok(())
 		},
 	)
@@ -116,16 +115,16 @@ fn collective_prepared_bell_oracle_and_projection_preserve_mpi() -> googletest::
 		"2",
 		|| {
 			let runtime = MpiRuntime::initialize()?;
-			let mut comm = runtime.world()?;
-			quest_test_support::mpi::assert_rank_count(comm.size()?)?;
+			let comm = runtime.world()?;
+			quest_test_support::mpi::assert_rank_count(comm.size())?;
 			{
-				let env = CollectiveEnvironment::builder(&comm)?.build()?;
+				let env = CollectiveEnvironment::builder(&comm).build()?;
 				let mut register = env.state_vector(QubitCount::new(2)?)?;
 				let deployment = register.deployment();
 				expect_true!(deployment.is_distributed());
 				expect_false!(deployment.is_density_matrix());
-				expect_eq!(deployment.rank(), usize::try_from(env.rank()?)?);
-				expect_eq!(deployment.nodes(), usize::try_from(env.size()?)?);
+				expect_eq!(deployment.rank(), usize::try_from(env.rank())?);
+				expect_eq!(deployment.nodes(), usize::try_from(env.size())?);
 				expect_eq!(deployment.local_amplitudes(), 2);
 				expect_eq!(deployment.compiler_snapshot()?.nodes(), 2);
 				let mut prepared = env.prepare(
@@ -149,7 +148,7 @@ fn collective_prepared_bell_oracle_and_projection_preserve_mpi() -> googletest::
 					Complex64::new(0., 0.),
 					Complex64::new(0., 0.),
 				];
-				register.init_pure_from_root(0, (env.rank()? == 0).then_some(values.as_slice()))?;
+				register.init_pure_from_root(0, (env.rank() == 0).then_some(values.as_slice()))?;
 				let mut call = env.prepare(
 					quest::Program::from_bound_region((oracle(0.37)?).into_region())?
 						.verify()?
@@ -163,9 +162,8 @@ fn collective_prepared_bell_oracle_and_projection_preserve_mpi() -> googletest::
 					near(1., 1e-13)
 				)?;
 			}
-			verify_that!(comm.all_agree(true)?, eq(true))?;
 			verify_that!(
-				CollectiveEnvironment::builder(&comm)?.build().is_err(),
+				CollectiveEnvironment::builder(&comm).build().is_err(),
 				eq(true)
 			)?;
 			verify_that!(runtime.is_active()?, eq(true))?;
@@ -180,11 +178,11 @@ fn collective_mismatched_payload_and_preflight_recover_together() -> googletest:
 		"2",
 		|| {
 			let runtime = MpiRuntime::initialize()?;
-			let mut comm = runtime.world()?;
-			quest_test_support::mpi::assert_rank_count(comm.size()?)?;
-			let rank = comm.rank()?;
+			let comm = runtime.world()?;
+			quest_test_support::mpi::assert_rank_count(comm.size())?;
+			let rank = comm.rank();
 			{
-				let env = CollectiveEnvironment::builder(&comm)?.build()?;
+				let env = CollectiveEnvironment::builder(&comm).build()?;
 				verify_that!(
 					env.prepare(
 						quest::Program::from_bound_region(
@@ -227,24 +225,22 @@ fn collective_mismatched_payload_and_preflight_recover_together() -> googletest:
 				prepared.run(&mut register)?;
 				verify_that!(register.total_probability()?, near(1., 1e-13))?;
 			}
-			verify_that!(comm.all_agree(true)?, eq(true))?;
 			Ok(())
 		},
 	)
 }
 #[gtest]
-fn collective_budget_failure_on_one_rank_precedes_native_allocation() -> googletest::Result<()> {
+fn collective_budget_failure_precedes_native_allocation() -> googletest::Result<()> {
 	ranks(
-		"collective_budget_failure_on_one_rank_precedes_native_allocation",
+		"collective_budget_failure_precedes_native_allocation",
 		"2",
 		|| {
 			let runtime = MpiRuntime::initialize()?;
-			let mut comm = runtime.world()?;
-			quest_test_support::mpi::assert_rank_count(comm.size()?)?;
+			let comm = runtime.world()?;
+			quest_test_support::mpi::assert_rank_count(comm.size())?;
 			{
-				let budget = if comm.rank()? == 0 { 128 } else { 1_000_000 };
-				let env = CollectiveEnvironment::builder(&comm)?
-					.memory_budget(MemoryBudget::new(budget))
+				let env = CollectiveEnvironment::builder(&comm)
+					.memory_budget(MemoryBudget::new(128))
 					.build()?;
 				verify_that!(env.state_vector(QubitCount::new(4)?).is_err(), eq(true))?;
 				verify_that!(env.view().allocated_bytes(), eq(0))?;
@@ -260,7 +256,6 @@ fn collective_budget_failure_on_one_rank_precedes_native_allocation() -> googlet
 				)?;
 				verify_that!(env.view().allocated_bytes(), eq(0))?;
 			}
-			verify_that!(comm.all_agree(true)?, eq(true))?;
 			Ok(())
 		},
 	)
@@ -272,12 +267,12 @@ fn collective_subgroups_execute_independent_schedules() -> googletest::Result<()
 		"4",
 		|| {
 			let runtime = MpiRuntime::initialize()?;
-			let mut world = runtime.world()?;
-			quest_test_support::mpi::assert_rank_count(world.size()?)?;
-			let group = world.rank()? / 2;
-			let mut comm = world.split_power_of_two(2)?;
+			let world = runtime.world()?;
+			quest_test_support::mpi::assert_rank_count(world.size())?;
+			let group = world.rank() / 2;
+			let comm = world.split_power_of_two(2)?;
 			{
-				let env = CollectiveEnvironment::builder(&comm)?.build()?;
+				let env = CollectiveEnvironment::builder(&comm).build()?;
 				let mut register = env.state_vector(QubitCount::new(2)?)?;
 				register.init_zero()?;
 				if group == 0 {
@@ -307,8 +302,6 @@ fn collective_subgroups_execute_independent_schedules() -> googletest::Result<()
 					)?;
 				}
 			}
-			verify_that!(comm.all_agree(true)?, eq(true))?;
-			verify_that!(world.all_agree(true)?, eq(true))?;
 			Ok(())
 		},
 	)
@@ -385,11 +378,11 @@ fn collective_compares_full_semantics_and_prepared_identity() -> googletest::Res
 		"2",
 		|| {
 			let runtime = MpiRuntime::initialize()?;
-			let mut comm = runtime.world()?;
-			quest_test_support::mpi::assert_rank_count(comm.size()?)?;
-			let different = comm.rank()? == 1;
+			let comm = runtime.world()?;
+			quest_test_support::mpi::assert_rank_count(comm.size())?;
+			let different = comm.rank() == 1;
 			{
-				let env = CollectiveEnvironment::builder(&comm)?.build()?;
+				let env = CollectiveEnvironment::builder(&comm).build()?;
 				for case in 0..6 {
 					verify_that!(
 						env.prepare(
@@ -428,7 +421,6 @@ fn collective_compares_full_semantics_and_prepared_identity() -> googletest::Res
 				first.run(&mut register)?;
 				verify_that!(register.total_probability()?, near(1., 1e-13))?;
 			}
-			verify_that!(comm.all_agree(true)?, eq(true))?;
 			Ok(())
 		},
 	)
@@ -441,11 +433,11 @@ fn collective_rejects_different_cache_sharing_before_materialization() -> google
 		"2",
 		|| {
 			let runtime = MpiRuntime::initialize()?;
-			let mut comm = runtime.world()?;
-			quest_test_support::mpi::assert_rank_count(comm.size()?)?;
-			let shared = comm.rank()? == 0;
+			let comm = runtime.world()?;
+			quest_test_support::mpi::assert_rank_count(comm.size())?;
+			let shared = comm.rank() == 0;
 			{
-				let env = CollectiveEnvironment::builder(&comm)?.build()?;
+				let env = CollectiveEnvironment::builder(&comm).build()?;
 				let values = faer::Mat::from_fn(2, 2, |r, c| Complex64::new(f64::from(r != c), 0.));
 				let first = NumericalOperator::from_view(&values, MatrixPolicy::default())?;
 				let second = if shared {
@@ -500,7 +492,6 @@ fn collective_rejects_different_cache_sharing_before_materialization() -> google
 				prepared.run(&mut register)?;
 				verify_that!(register.total_probability()?, near(1., 1e-13))?;
 			}
-			verify_that!(comm.all_agree(true)?, eq(true))?;
 			Ok(())
 		},
 	)

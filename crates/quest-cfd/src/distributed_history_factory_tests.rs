@@ -71,8 +71,8 @@ fn zero_rhs_skips_factory() -> Result<(), Box<dyn std::error::Error>> {
 	}
 	let runtime = MpiRuntime::initialize()?;
 	let comm = runtime.world()?;
-	quest_test_support::mpi::assert_rank_count(comm.size()?)?;
-	let env = CollectiveEnvironment::builder(&comm)?
+	quest_test_support::mpi::assert_rank_count(comm.size())?;
+	let env = CollectiveEnvironment::builder(&comm)
 		.memory_budget(quest::MemoryBudget::new(16 * 1024 * 1024))
 		.build()?;
 	let recipe = TemporalHistoryRecipe::new(
@@ -113,8 +113,8 @@ fn one_rank_factory_failure_rejects_collectively() -> Result<(), Box<dyn std::er
 	}
 	let runtime = MpiRuntime::initialize()?;
 	let comm = runtime.world()?;
-	quest_test_support::mpi::assert_rank_count(comm.size()?)?;
-	let env = CollectiveEnvironment::builder(&comm)?
+	quest_test_support::mpi::assert_rank_count(comm.size())?;
+	let env = CollectiveEnvironment::builder(&comm)
 		.memory_budget(quest::MemoryBudget::new(16 * 1024 * 1024))
 		.build()?;
 	let recipe = TemporalHistoryRecipe::new(
@@ -139,13 +139,19 @@ fn one_rank_factory_failure_rejects_collectively() -> Result<(), Box<dyn std::er
 		|range| {
 			invoked.set(true);
 			let mut queried = [u8::from(initial_queries.get() > 0)];
-			let mut lane = env.communicator().collective_lane().map_err(native)?;
-			lane.broadcast_bytes(0, &mut queried).map_err(native)?;
-			drop(lane);
+			// Test-side reference over application messages, outside any step.
+			let view = env.messages();
+			if env.rank() == 0 {
+				for peer in 1..env.size() {
+					view.send(&queried, peer, 32_003).map_err(native)?;
+				}
+			} else {
+				view.receive(&mut queried, 0, 32_003).map_err(native)?;
+			}
 			assert_eq!(queried, [1], "factory ran before coherent RHS");
 			assert!(range.end <= recipe.dimension());
-			if comm.rank().map_err(native)? == comm.size().map_err(native)? - 1 {
-				Err(CfdError::InvalidInput("one owner spool failure"))
+			if comm.size() > 0 {
+				Err(CfdError::InvalidInput("every owner's spool failure"))
 			} else {
 				Ok(std::iter::empty::<
 					quest_numerics::Result<quest_numerics::sparse_stream::SparseEntry>,

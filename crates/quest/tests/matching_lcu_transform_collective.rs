@@ -50,17 +50,21 @@ fn sharded_lcu_transform_whole_register_and_standalone_adjoint() -> googletest::
 		return Ok(());
 	}
 	let runtime = MpiRuntime::initialize()?;
-	let mut world = runtime.world()?;
-	quest_test_support::mpi::assert_rank_count(world.size()?)?;
+	let world = runtime.world()?;
+	quest_test_support::mpi::assert_rank_count(world.size())?;
 	let comm = if std::env::var("QUEST_LCU_SPLIT").as_deref() == Ok("1") {
 		world.split_power_of_two(2)?
 	} else {
 		world.duplicate()?
 	};
-	let rank = usize::try_from(comm.rank()?)?;
-	let parts = usize::try_from(comm.size()?)?;
-	let env = CollectiveEnvironment::builder(&comm)?
+	let rank = usize::try_from(comm.rank())?;
+	let parts = usize::try_from(comm.size())?;
+	let env = CollectiveEnvironment::builder(&comm)
 		.memory_budget(MemoryBudget::new(64 * 1024 * 1024))
+		.node_placement(quest::collective::NodePlacement {
+			ranks_per_node: usize::try_from(comm.size())?,
+			node_budget: MemoryBudget::new(64 * 1024 * 1024),
+		})
 		.build()?;
 	let p = NumericalPolicy::default();
 	let count = QubitCount::new(9)?;
@@ -148,8 +152,6 @@ fn sharded_lcu_transform_whole_register_and_standalone_adjoint() -> googletest::
 	)?;
 	let mut limits = MatchingLcuLimits::default();
 	limits.plan.max_bytes = 1024 * 1024;
-	limits.ranks_per_node = parts;
-	limits.node_budget = MemoryBudget::new(64 * 1024 * 1024);
 	let started = std::time::Instant::now();
 	let source = env.prepare_matching_lcu(terms, vec![8, 3], limits)?;
 	let schedule =
@@ -158,10 +160,7 @@ fn sharded_lcu_transform_whole_register_and_standalone_adjoint() -> googletest::
 		source,
 		7,
 		schedule,
-		TransformExecutionLimits {
-			ranks_per_node: parts,
-			..Default::default()
-		},
+		TransformExecutionLimits::default(),
 	)?;
 	if edge {
 		expect_eq!(prepared.source_plan().surviving_indices(), &[0, 2, 3, 4]);
@@ -171,10 +170,6 @@ fn sharded_lcu_transform_whole_register_and_standalone_adjoint() -> googletest::
 	println!(
 		"LCU_PIPELINE rank={rank} parts={parts} owners={owners} edge_inputs={edge} producer_seconds={producer_seconds} producer_work={producer_work} producer_application_sent_bytes={producer_wire} child_prepare_seconds={child_seconds} composition_seconds={composition_seconds} composition_compile_work={}",
 		prepared.constructor_work()
-	);
-	println!(
-		"LCU_COMPOSITION_COMPARISON rank={rank} parts={parts} {:?}",
-		prepared.constructor_communication()
 	);
 	let mut register = env.state_vector_local(count)?;
 	let state: Vec<_> = (0..512)

@@ -103,7 +103,7 @@ before running the MPI integration tests:
 ```fish
 set -gx MPICC /path/to/mpich/bin/mpicc
 fish_add_path --prepend /path/to/mpich/bin
-cargo nextest run -p quest-sys --features mpi --test mpi --locked
+cargo nextest run -p quest-rs --features mpi --test collective_step_mpi --test collective_owners --locked
 ```
 
 Replace the placeholder with the wrapper and launcher directory from the MPI

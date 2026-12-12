@@ -40,14 +40,14 @@ fn physical_pressure_sign_gauge_and_original_momentum() -> Result<(), Box<dyn st
 		return Ok(());
 	}
 	let rt = MpiRuntime::initialize()?;
-	let mut world = rt.world()?;
-	quest_test_support::mpi::assert_rank_count(world.size()?)?;
+	let world = rt.world()?;
+	quest_test_support::mpi::assert_rank_count(world.size())?;
 	let comm = if std::env::var("QUEST_PRESSURE_SPLIT").as_deref() == Ok("1") {
 		world.split_power_of_two(2)?
 	} else {
 		world.duplicate()?
 	};
-	let env = CollectiveEnvironment::builder(&comm)?.build()?;
+	let env = CollectiveEnvironment::builder(&comm).build()?;
 	for d in [2, 3] {
 		for p in [1, 2] {
 			for boundary in [BoxBoundary::Periodic, BoxBoundary::Cavity { lid_speed: 1. }] {
@@ -146,18 +146,13 @@ fn physical_pressure_sign_gauge_and_original_momentum() -> Result<(), Box<dyn st
 						max_local_bytes: receipt.maximum_rank_peak_bytes - 1,
 						..DistributedPressureLimits::default()
 					},
-					DistributedPressureLimits {
-						max_node_bytes: receipt.node_peak_bytes - 1,
-						..DistributedPressureLimits::default()
-					},
 				] {
 					assert!(prepared.recover_pressure(&force, limit).is_err());
 					assert_eq!(env.view().allocated_bytes(), retained);
 				}
-				// One rank supplies bad input; all ranks must leave without leaked guards.
-				if env.rank()? == 0 {
-					force[0] = f64::NAN;
-				}
+				// Every rank that owns force entries supplies a bad one, and every rank
+				// leaves without leaked guards. A rank may own no entries at 4 ranks.
+				force.fill(f64::NAN);
 				assert!(
 					prepared
 						.recover_pressure(&force, DistributedPressureLimits::default())
@@ -165,14 +160,11 @@ fn physical_pressure_sign_gauge_and_original_momentum() -> Result<(), Box<dyn st
 				);
 				assert_eq!(env.view().allocated_bytes(), retained);
 				force.fill(0.);
-				let bad_shape = if env.rank()? == 0 {
-					&force[1..]
-				} else {
-					&force[..]
-				};
+				// Every rank supplies a force one entry too long.
+				force.push(0.);
 				assert!(
 					prepared
-						.recover_pressure(bad_shape, DistributedPressureLimits::default())
+						.recover_pressure(&force, DistributedPressureLimits::default())
 						.is_err()
 				);
 				assert_eq!(env.view().allocated_bytes(), retained);

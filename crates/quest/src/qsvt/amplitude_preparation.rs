@@ -3,8 +3,11 @@
 //! Only owned coefficient tables and bounded transport buffers persist. Scalar
 //! coefficient delivery is a charged baseline, not a logarithmic gate-count claim.
 use crate::{
-	Complex64, Error, MemoryBudget, Result,
-	collective::{CollectiveEnvironment, CollectiveRegister, equal},
+	Complex64, Error, Result,
+	collective::{
+		CollectiveEnvironment, CollectiveRegister, ExecutionContext, NodePlacement, Operation,
+		Sequence, Step,
+	},
 	environment::{Reservation, RuntimeResources},
 	error::BackendResult,
 	values::reserve_vec,
@@ -13,10 +16,10 @@ use quest_qsvt::{
 	ReplayGate,
 	state_preparation::{map_preparation_gate, visit_preparation_gates},
 };
-use quest_sys::mpi::MpiCollectiveLane;
 mod tree;
 mod wire;
-use wire::{agree, broadcast, fatal};
+use wire::broadcast;
+type AmplitudeStep<'s, 'comm, 'runtime> = Step<'s, CollectiveEnvironment<'comm, 'runtime>>;
 
 /// One disjoint contiguous partition of the declared padded input.
 /// Values contain only logical amplitudes in this partition; padding is implicit.
@@ -119,8 +122,6 @@ pub struct DistributedPreparationLimits {
 	pub max_transport_bytes: usize,
 	pub max_local_bytes: usize,
 	pub chunk_elements: usize,
-	pub ranks_per_node: usize,
-	pub node_budget: MemoryBudget,
 }
 impl Default for DistributedPreparationLimits {
 	fn default() -> Self {
@@ -133,8 +134,6 @@ impl Default for DistributedPreparationLimits {
 			max_transport_bytes: usize::MAX,
 			max_local_bytes: 268_435_456,
 			chunk_elements: 64,
-			ranks_per_node: usize::MAX,
-			node_budget: MemoryBudget::new(usize::MAX),
 		}
 	}
 }
@@ -206,7 +205,7 @@ pub enum PreparationOutcome<'env, 'comm, 'runtime> {
 /// Environment-bound immutable coefficient owner, norm, identity and reusable bounded buffers.
 pub struct PreparedAmplitudes<'env, 'comm, 'runtime> {
 	environment: &'env CollectiveEnvironment<'comm, 'runtime>,
-	id: u64,
+	id: Sequence,
 	logical: usize,
 	dimension: usize,
 	rank: usize,
@@ -232,62 +231,43 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 	pub fn prepare_amplitudes_from_fn(
 		&self,
 		logical: usize,
-		mut limits: DistributedPreparationLimits,
+		limits: DistributedPreparationLimits,
 		value: impl FnMut(usize) -> Result<Complex64>,
 	) -> Result<PreparationOutcome<'_, 'comm, 'runtime>> {
-		let id = self.identifier();
-		let mut lane = self.begin(83, id, 0, 0)?;
-		let parts = usize::try_from(self.size()?).map_err(|_| Error::Overflow)?;
-		let rank = usize::try_from(self.rank()?).map_err(|_| Error::Overflow)?;
-		if limits.ranks_per_node == usize::MAX {
-			limits.ranks_per_node = parts;
-		}
-		for word in [
-			logical,
-			limits.max_local_bytes,
-			limits.ranks_per_node,
-			limits.node_budget.bytes(),
-		] {
-			equal(
-				&mut lane,
-				&u64::try_from(word)
-					.map_err(|_| Error::Overflow)?
-					.to_le_bytes(),
+		let placement = self.node_placement();
+		let shard = self.step(Operation::GenerateAmplitudeShard, &[], |step| {
+			let parts = step.ranks();
+			let rank = step.rank();
+			for word in [logical, limits.max_local_bytes] {
+				step.require_equal(
+					&u64::try_from(word)
+						.map_err(|_| Error::Overflow)?
+						.to_le_bytes(),
+				);
+			}
+			let dimension = logical.checked_next_power_of_two().ok_or(Error::Overflow)?;
+			if self.resources.capabilities().gpu || dimension > limits.max_dimension {
+				return Err(Error::Value("amplitude input creation admission"));
+			}
+			let (_, count) = partition(logical, dimension, rank, parts)?;
+			let input_bytes = count
+				.checked_mul(size_of::<Complex64>())
+				.ok_or(Error::Overflow)?;
+			capacity(
+				step,
+				&self.resources,
+				input_bytes.checked_add(8192).ok_or(Error::Overflow)?,
+				limits,
+				placement,
 			)?;
-		}
-		let input_bytes = agree(
-			&mut lane,
-			(|| {
-				let dimension = logical.checked_next_power_of_two().ok_or(Error::Overflow)?;
-				if self.resources.capabilities().gpu
-					|| dimension > limits.max_dimension
-					|| limits.ranks_per_node == 0
-					|| limits.ranks_per_node > parts
-				{
-					return Err(Error::Value("amplitude input creation admission"));
-				}
-				let (_, count) = partition(logical, dimension, rank, parts)?;
-				count
-					.checked_mul(size_of::<Complex64>())
-					.ok_or(Error::Overflow)
-			})(),
-		)?;
-		capacity(
-			&mut lane,
-			&self.resources,
-			input_bytes.checked_add(8192).ok_or(Error::Overflow)?,
-			limits,
-			parts,
-		)?;
-		let input_storage = agree(&mut lane, self.resources.reserve(input_bytes))?;
-		let input = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-			AmplitudeShard::from_fn(logical, rank, parts, input_bytes, value)
-		}))
-		.unwrap_or(Err(Error::Value("amplitude input generator panicked")));
-		let shard = agree(&mut lane, input)?;
-		drop(lane);
-		// The next construction admission charges the consumed shard's actual capacity.
-		drop(input_storage);
+			let input_storage = self.resources.reserve(input_bytes)?;
+			let shard = AmplitudeShard::from_fn(logical, rank, parts, input_bytes, value)?;
+			// The next construction admission charges the consumed shard's actual capacity.
+			step.commit(shard, |shard, _| {
+				drop(input_storage);
+				Ok::<_, Error>(shard)
+			})
+		})?;
 		self.prepare_amplitudes(shard, limits)
 	}
 
@@ -298,156 +278,140 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 	/// Collectively rejects ownership/metadata, capacities, nonfinite input and allocation failures.
 	#[allow(
 		clippy::too_many_lines,
-		reason = "Collective construction agreements remain beside each protocol phase"
+		reason = "Collective construction admission remains beside each protocol phase"
 	)]
 	pub fn prepare_amplitudes(
 		&self,
 		shard: AmplitudeShard,
-		mut limits: DistributedPreparationLimits,
+		limits: DistributedPreparationLimits,
 	) -> Result<PreparationOutcome<'_, 'comm, 'runtime>> {
-		let id = self.identifier();
-		let mut lane = self.begin(80, id, 0, 0)?;
-		agree(
-			&mut lane,
-			(|| {
-				if self.resources.capabilities().gpu
-					|| shard.rank != usize::try_from(self.rank()?).map_err(|_| Error::Overflow)?
-					|| shard.parts != usize::try_from(self.size()?).map_err(|_| Error::Overflow)?
-				{
-					return Err(Error::Value("amplitude shard communicator/CPU ownership"));
-				}
-				partition(shard.logical, shard.dimension, shard.rank, shard.parts)?;
-				Ok(())
-			})(),
-		)?;
-		if limits.ranks_per_node == usize::MAX {
-			limits.ranks_per_node = shard.parts;
-		}
-		for word in [
-			shard.logical,
-			shard.dimension,
-			shard.parts,
-			limits.max_dimension,
-			limits.max_compile_work,
-			limits.max_gates,
-			limits.max_query_work,
-			limits.max_native_dispatches,
-			limits.max_transport_bytes,
-			limits.max_local_bytes,
-			limits.chunk_elements,
-			limits.ranks_per_node,
-			limits.node_budget.bytes(),
-		] {
-			equal(
-				&mut lane,
-				&u64::try_from(word)
-					.map_err(|_| Error::Overflow)?
-					.to_le_bytes(),
+		let placement = self.node_placement();
+		self.step(Operation::PrepareAmplitudes, &[], |step| {
+			if self.resources.capabilities().gpu
+				|| shard.rank != step.rank()
+				|| shard.parts != step.ranks()
+			{
+				return Err(Error::Value("amplitude shard communicator/CPU ownership"));
+			}
+			partition(shard.logical, shard.dimension, shard.rank, shard.parts)?;
+			for word in [
+				shard.logical,
+				shard.dimension,
+				shard.parts,
+				limits.max_dimension,
+				limits.max_compile_work,
+				limits.max_gates,
+				limits.max_query_work,
+				limits.max_native_dispatches,
+				limits.max_transport_bytes,
+				limits.max_local_bytes,
+				limits.chunk_elements,
+			] {
+				step.require_equal(
+					&u64::try_from(word)
+						.map_err(|_| Error::Overflow)?
+						.to_le_bytes(),
+				);
+			}
+			let resources = resource_plan(&shard, limits)?;
+			capacity(
+				step,
+				&self.resources,
+				resources.construction_peak_bytes,
+				limits,
+				placement,
 			)?;
-		}
-		let resources = agree(&mut lane, resource_plan(&shard, limits))?;
-		capacity(
-			&mut lane,
-			&self.resources,
-			resources.construction_peak_bytes,
-			limits,
-			shard.parts,
-		)?;
-		let reservation = agree(&mut lane, self.resources.reserve(resources.retained_bytes))?;
-		let temporary = agree(
-			&mut lane,
-			self.resources.reserve(
+			let reservation = self.resources.reserve(resources.retained_bytes)?;
+			let temporary = self.resources.reserve(
 				resources
 					.construction_peak_bytes
 					.checked_sub(resources.retained_bytes)
 					.ok_or(Error::Overflow)?,
-			),
-		)?;
-		let (mut levels, mut mass, mut phases, mut send, mut receive) = agree(
-			&mut lane,
-			(|| {
-				let qubits =
-					usize::try_from(shard.dimension.ilog2()).map_err(|_| Error::Overflow)?;
-				let mut levels = reserve_vec(qubits)?;
-				for depth in 0..qubits {
-					let count = Level::count(1usize << depth, shard.rank, shard.parts)?;
-					levels.push(Level {
-						y: tree::zeroes(count)?,
-						z: tree::zeroes(count)?,
-					});
-				}
-				let extent = shard
-					.dimension
-					.checked_div(shard.parts)
-					.ok_or(Error::Overflow)?;
-				let mass = tree::zeroes(extent.checked_mul(2).ok_or(Error::Overflow)?)?;
-				let phases = tree::zeroes(extent.checked_mul(2).ok_or(Error::Overflow)?)?;
-				let mut send = reserve_vec(resources.max_packet_bytes)?;
-				send.resize(resources.max_packet_bytes, 0);
-				let mut receive = reserve_vec(resources.max_packet_bytes)?;
-				receive.resize(resources.max_packet_bytes, 0);
-				Ok((levels, mass, phases, send, receive))
-			})(),
-		)?;
-		let fingerprint = agree(
-			&mut lane,
-			quest_sys::get_numerical_fingerprint().context("freezing amplitude environment"),
-		)?;
-		let (scale, source_identity) = tree::input_summary(&mut lane, &shard)?;
-		if scale == 0. {
-			return Ok(PreparationOutcome::Zero { source_identity });
-		}
-		let (norm, phase) = fatal(|| {
-			tree::compile(
-				&mut lane,
-				&shard,
-				scale,
-				&mut levels,
-				&mut mass,
-				&mut phases,
-				&mut send,
-				&mut receive,
-				limits.chunk_elements,
-			)
-		});
-		agree(
-			&mut lane,
-			if norm.is_finite()
+			)?;
+			let qubits = usize::try_from(shard.dimension.ilog2()).map_err(|_| Error::Overflow)?;
+			let mut levels = reserve_vec(qubits)?;
+			for depth in 0..qubits {
+				let count = Level::count(1usize << depth, shard.rank, shard.parts)?;
+				levels.push(Level {
+					y: tree::zeroes(count)?,
+					z: tree::zeroes(count)?,
+				});
+			}
+			let extent = shard
+				.dimension
+				.checked_div(shard.parts)
+				.ok_or(Error::Overflow)?;
+			let mut mass = tree::zeroes(extent.checked_mul(2).ok_or(Error::Overflow)?)?;
+			let mut phases = tree::zeroes(extent.checked_mul(2).ok_or(Error::Overflow)?)?;
+			let mut send = reserve_vec(resources.max_packet_bytes)?;
+			send.resize(resources.max_packet_bytes, 0);
+			let mut receive = reserve_vec(resources.max_packet_bytes)?;
+			receive.resize(resources.max_packet_bytes, 0);
+			let fingerprint =
+				quest_sys::get_numerical_fingerprint().context("freezing amplitude environment")?;
+			let (scale, source_identity) =
+				step.exchange(|lane| tree::input_summary(lane, &shard))?;
+			if scale == 0. {
+				return step.commit((), |(), _| Ok(PreparationOutcome::Zero { source_identity }));
+			}
+			let (norm, phase) = step.exchange(|lane| {
+				tree::compile(
+					lane,
+					&shard,
+					scale,
+					&mut levels,
+					&mut mass,
+					&mut phases,
+					&mut send,
+					&mut receive,
+					limits.chunk_elements,
+				)
+			})?;
+			if !(norm.is_finite()
 				&& norm > 0.
 				&& phase.is_finite()
 				&& levels
 					.iter()
 					.flat_map(|l| l.y.iter().chain(&l.z))
-					.all(|v| v.is_finite())
+					.all(|v| v.is_finite()))
 			{
-				Ok(())
-			} else {
-				Err(Error::Value("nonfinite preparation tree"))
-			},
-		)?;
-		let table_identity = tree::table_identity(&mut lane, &levels, shard.rank, shard.parts)?;
-		drop(mass);
-		drop(phases);
-		drop(shard.values);
-		drop(temporary);
-		Ok(PreparationOutcome::Prepared(PreparedAmplitudes {
-			environment: self,
-			id,
-			logical: shard.logical,
-			dimension: shard.dimension,
-			rank: shard.rank,
-			parts: shard.parts,
-			levels,
-			norm,
-			phase,
-			identity: [source_identity, table_identity],
-			resources,
-			limits,
-			fingerprint,
-			send,
-			receive,
-			_reservation: reservation,
-		}))
+				return Err(Error::Value("nonfinite preparation tree"));
+			}
+			let table_identity =
+				step.exchange(|lane| tree::table_identity(lane, &levels, shard.rank, shard.parts))?;
+			drop(mass);
+			drop(phases);
+			let AmplitudeShard {
+				logical,
+				dimension,
+				rank,
+				parts,
+				values,
+				..
+			} = shard;
+			drop(values);
+			step.commit((), |(), effect| {
+				drop(temporary);
+				Ok(PreparationOutcome::Prepared(PreparedAmplitudes {
+					environment: self,
+					id: effect.sequence(),
+					logical,
+					dimension,
+					rank,
+					parts,
+					levels,
+					norm,
+					phase,
+					identity: [source_identity, table_identity],
+					resources,
+					limits,
+					fingerprint,
+					send,
+					receive,
+					_reservation: reservation,
+				}))
+			})
+		})
 	}
 }
 #[allow(
@@ -460,11 +424,7 @@ fn resource_plan(
 ) -> Result<DistributedPreparationResources> {
 	let dimension = shard.dimension;
 	let qubits = usize::try_from(dimension.ilog2()).map_err(|_| Error::Overflow)?;
-	if dimension > limits.max_dimension
-		|| limits.chunk_elements == 0
-		|| limits.ranks_per_node == 0
-		|| limits.ranks_per_node > shard.parts
-	{
+	if dimension > limits.max_dimension || limits.chunk_elements == 0 {
 		return Err(Error::Value("amplitude capacity declaration"));
 	}
 	let packet = limits
@@ -564,41 +524,27 @@ fn resource_plan(
 		butterfly_messages,
 	})
 }
+/// The live peak on the most loaded rank must fit one rank's and one node's budget.
 fn capacity(
-	lane: &mut MpiCollectiveLane<'_>,
+	step: &mut AmplitudeStep<'_, '_, '_>,
 	resources: &RuntimeResources,
 	extra: usize,
 	limits: DistributedPreparationLimits,
-	parts: usize,
+	placement: NodePlacement,
 ) -> Result<()> {
-	let peak = agree(
-		lane,
-		resources
-			.allocated_bytes()
-			.checked_add(extra)
-			.ok_or(Error::Overflow),
-	)?;
-	let mut maximum = 0usize;
-	for peer in 0..parts {
-		let mut packet = u64::try_from(peak)
-			.map_err(|_| Error::Overflow)?
-			.to_le_bytes();
-		broadcast(lane, peer, &mut packet)?;
-		maximum =
-			maximum.max(usize::try_from(u64::from_le_bytes(packet)).map_err(|_| Error::Overflow)?);
+	let peak = resources
+		.allocated_bytes()
+		.checked_add(extra)
+		.ok_or(Error::Overflow)?;
+	let maximum = step.agree_max(peak)?;
+	if maximum > limits.max_local_bytes
+		|| maximum
+			.checked_mul(placement.ranks_per_node(step.ranks()))
+			.is_none_or(|n| n > placement.node_budget.bytes())
+	{
+		return Err(Error::Value("amplitude live rank/node capacity"));
 	}
-	agree(
-		lane,
-		if maximum > limits.max_local_bytes
-			|| maximum
-				.checked_mul(limits.ranks_per_node)
-				.is_none_or(|n| n > limits.node_budget.bytes())
-		{
-			Err(Error::Value("amplitude live rank/node capacity"))
-		} else {
-			Ok(())
-		},
-	)
+	Ok(())
 }
 impl PreparedAmplitudes<'_, '_, '_> {
 	#[must_use]
@@ -616,51 +562,45 @@ impl PreparedAmplitudes<'_, '_, '_> {
 	}
 	fn admit(
 		&self,
-		lane: &mut MpiCollectiveLane<'_>,
+		step: &mut AmplitudeStep<'_, '_, '_>,
 		targets: &[usize],
 		mask: usize,
 		value: usize,
 		adjoint: bool,
 		width: Option<usize>,
 	) -> Result<()> {
-		agree(
-			lane,
-			(|| {
-				if targets.len() != self.levels.len() || value & !mask != 0 {
-					return Err(Error::Value("amplitude replay operands"));
-				}
-				let mut occupied = mask;
-				for &target in targets {
-					let bit = 1usize
-						.checked_shl(u32::try_from(target).map_err(|_| Error::Overflow)?)
-						.ok_or(Error::Overflow)?;
-					if occupied & bit != 0 || width.is_some_and(|w| target >= w) {
-						return Err(Error::Value("amplitude replay overlap/width"));
-					}
-					occupied |= bit;
-				}
-				if width.is_some_and(|w| {
-					mask >= 1usize
-						.checked_shl(u32::try_from(w).unwrap_or(u32::MAX))
-						.unwrap_or(0)
-				}) {
-					return Err(Error::Value("amplitude replay control width"));
-				}
-				let fingerprint = quest_sys::get_numerical_fingerprint()
-					.context("checking amplitude replay environment")?;
-				if fingerprint != self.fingerprint {
-					return Err(Error::Value("amplitude environment changed"));
-				}
-				Ok(())
-			})(),
-		)?;
+		if targets.len() != self.levels.len() || value & !mask != 0 {
+			return Err(Error::Value("amplitude replay operands"));
+		}
+		let mut occupied = mask;
+		for &target in targets {
+			let bit = 1usize
+				.checked_shl(u32::try_from(target).map_err(|_| Error::Overflow)?)
+				.ok_or(Error::Overflow)?;
+			if occupied & bit != 0 || width.is_some_and(|w| target >= w) {
+				return Err(Error::Value("amplitude replay overlap/width"));
+			}
+			occupied |= bit;
+		}
+		if width.is_some_and(|w| {
+			mask >= 1usize
+				.checked_shl(u32::try_from(w).unwrap_or(u32::MAX))
+				.unwrap_or(0)
+		}) {
+			return Err(Error::Value("amplitude replay control width"));
+		}
+		let fingerprint = quest_sys::get_numerical_fingerprint()
+			.context("checking amplitude replay environment")?;
+		if fingerprint != self.fingerprint {
+			return Err(Error::Value("amplitude environment changed"));
+		}
 		for word in [
 			self.identity[0],
 			self.identity[1],
 			self.norm.to_bits(),
 			self.phase.to_bits(),
 		] {
-			equal(lane, &word.to_le_bytes())?;
+			step.require_equal(&word.to_le_bytes());
 		}
 		for word in [
 			self.logical,
@@ -669,33 +609,27 @@ impl PreparedAmplitudes<'_, '_, '_> {
 			value,
 			usize::from(adjoint),
 			width.unwrap_or(usize::MAX),
-		] {
-			equal(
-				lane,
+		]
+		.into_iter()
+		.chain(targets.iter().copied())
+		{
+			step.require_equal(
 				&u64::try_from(word)
 					.map_err(|_| Error::Overflow)?
 					.to_le_bytes(),
-			)?;
-		}
-		for &target in targets {
-			equal(
-				lane,
-				&u64::try_from(target)
-					.map_err(|_| Error::Overflow)?
-					.to_le_bytes(),
-			)?;
+			);
 		}
 		capacity(
-			lane,
+			step,
 			&self.environment.resources,
 			8192,
 			self.limits,
-			self.parts,
+			self.environment.node_placement(),
 		)
 	}
 	fn replay(
 		&mut self,
-		lane: &mut MpiCollectiveLane<'_>,
+		lane: &mut crate::collective::MpiCollectiveLane<'_>,
 		targets: &[usize],
 		mask: usize,
 		value: usize,
@@ -751,37 +685,32 @@ impl PreparedAmplitudes<'_, '_, '_> {
 		adjoint: bool,
 		visitor: &mut dyn FnMut(ReplayGate) -> quest_qsvt::Result<()>,
 	) -> Result<()> {
-		let mut lane = self.environment.begin(81, self.id, 0, 0)?;
-		self.admit(&mut lane, targets, mask, value, adjoint, None)?;
-		fatal(|| {
-			self.replay(&mut lane, targets, mask, value, adjoint, visitor)
-				.map_err(|_| Error::Value("amplitude visitor failed after replay entry"))
-		});
-		Ok(())
+		let environment = self.environment;
+		environment.step(Operation::AmplitudeVisit, &[self.id], |step| {
+			self.admit(step, targets, mask, value, adjoint, None)?;
+			step.commit((), |(), effect| {
+				self.replay(&mut effect.lane(), targets, mask, value, adjoint, visitor)
+					.map_err(|_| Error::Value("amplitude visitor failed after replay entry"))
+			})
+		})
 	}
 	fn native_executor<'register>(
 		&self,
-		lane: &mut MpiCollectiveLane<'_>,
+		step: &mut AmplitudeStep<'_, '_, '_>,
 		register: &CollectiveRegister<'register, '_, '_>,
 		targets: &[usize],
 		mask: usize,
 		value: usize,
 		adjoint: bool,
 	) -> Result<super::replay_native::ReplayGateExecutor<'register>> {
-		agree(
-			lane,
-			if std::ptr::eq(self.environment, register.environment) {
-				Ok(())
-			} else {
-				Err(Error::Value("amplitude register environment mismatch"))
-			},
-		)?;
-		let executor = agree(
-			lane,
-			super::replay_native::ReplayGateExecutor::new(&register.inner),
-		)?;
+		if !std::ptr::eq(self.environment, register.environment) {
+			return Err(Error::Value("amplitude register environment mismatch"));
+		}
+		step.require_equal(&self.id.get().to_le_bytes());
+		step.require_equal(&register.id.get().to_le_bytes());
+		let executor = super::replay_native::ReplayGateExecutor::new(&register.inner)?;
 		self.admit(
-			lane,
+			step,
 			targets,
 			mask,
 			value,
@@ -789,39 +718,28 @@ impl PreparedAmplitudes<'_, '_, '_> {
 			Some(register.num_qubits().get()),
 		)?;
 		let width = register.num_qubits().get();
-		agree(
-			lane,
-			(|| {
-				let dispatches = self
-					.resources
-					.elementary_gates
-					.checked_mul(
-						width
-							.checked_mul(2)
-							.and_then(|n| n.checked_add(1))
-							.ok_or(Error::Overflow)?,
-					)
-					.ok_or(Error::Overflow)?;
-				let work = self
-					.resources
-					.elementary_gates
-					.checked_mul(width.checked_add(1).ok_or(Error::Overflow)?)
-					.and_then(|n| n.checked_add(self.resources.query_work))
-					.ok_or(Error::Overflow)?;
-				if dispatches > self.limits.max_native_dispatches
-					|| work > self.limits.max_query_work
-				{
-					return Err(Error::Value("amplitude native replay work budget"));
-				}
-				Ok(())
-			})(),
-		)?;
-		agree(
-			lane,
-			crate::native_admission::admit_dense_partition(
-				register.deployment().local_amplitudes(),
-				1,
-			),
+		let dispatches = self
+			.resources
+			.elementary_gates
+			.checked_mul(
+				width
+					.checked_mul(2)
+					.and_then(|n| n.checked_add(1))
+					.ok_or(Error::Overflow)?,
+			)
+			.ok_or(Error::Overflow)?;
+		let work = self
+			.resources
+			.elementary_gates
+			.checked_mul(width.checked_add(1).ok_or(Error::Overflow)?)
+			.and_then(|n| n.checked_add(self.resources.query_work))
+			.ok_or(Error::Overflow)?;
+		if dispatches > self.limits.max_native_dispatches || work > self.limits.max_query_work {
+			return Err(Error::Value("amplitude native replay work budget"));
+		}
+		crate::native_admission::admit_dense_partition(
+			register.deployment().local_amplitudes(),
+			1,
 		)?;
 		Ok(executor)
 	}
@@ -841,9 +759,13 @@ impl PreparedAmplitudes<'_, '_, '_> {
 		value: usize,
 		adjoint: bool,
 	) -> Result<()> {
-		let mut lane = self.environment.begin(84, self.id, register.id, 0)?;
-		self.native_executor(&mut lane, register, targets, mask, value, adjoint)
-			.map(drop)
+		self.environment
+			.step(Operation::AmplitudeAdmitApply, &[], |step| {
+				let executor =
+					self.native_executor(step, register, targets, mask, value, adjoint)?;
+				drop(executor);
+				step.commit((), |(), _| Ok(()))
+			})
 	}
 
 	/// Replay a full coherent preparation or its adjoint using checked native primitives.
@@ -857,17 +779,24 @@ impl PreparedAmplitudes<'_, '_, '_> {
 		value: usize,
 		adjoint: bool,
 	) -> Result<()> {
-		let mut lane = self.environment.begin(82, self.id, register.id, 0)?;
-		let mut executor =
-			self.native_executor(&mut lane, register, targets, mask, value, adjoint)?;
-		fatal(|| {
-			self.replay(&mut lane, targets, mask, value, adjoint, &mut |gate| {
-				executor
-					.apply(&mut register.inner, gate)
-					.map_err(|_| quest_qsvt::Error::Encoding("native amplitude replay failed"))
+		let environment = self.environment;
+		environment.step(Operation::AmplitudeApply, &[], |step| {
+			let executor = self.native_executor(step, register, targets, mask, value, adjoint)?;
+			step.commit(executor, |mut executor, effect| {
+				self.replay(
+					&mut effect.lane(),
+					targets,
+					mask,
+					value,
+					adjoint,
+					&mut |gate| {
+						executor.apply(&mut register.inner, gate).map_err(|_| {
+							quest_qsvt::Error::Encoding("native amplitude replay failed")
+						})
+					},
+				)
+				.map_err(|_| Error::Value("amplitude native replay failed"))
 			})
-			.map_err(|_| Error::Value("amplitude native replay failed"))
-		});
-		Ok(())
+		})
 	}
 }

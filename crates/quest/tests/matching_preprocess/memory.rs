@@ -55,9 +55,9 @@ fn producer_budget_follows_live_buffers_and_preserves_collective_recovery() -> T
 	}
 	let runtime = MpiRuntime::initialize()?;
 	let comm = runtime.world()?;
-	quest_test_support::mpi::assert_rank_count(comm.size()?)?;
-	let parts = usize::try_from(comm.size()?)?;
-	let rank = usize::try_from(comm.rank()?)?;
+	quest_test_support::mpi::assert_rank_count(comm.size())?;
+	let parts = usize::try_from(comm.size())?;
+	let rank = usize::try_from(comm.rank())?;
 	let n = 256usize.checked_mul(parts).ok_or(quest::Error::Overflow)?;
 	let mut limits = ProducerLimits {
 		batch_entries: 4,

@@ -20,28 +20,30 @@ quest-numerics.workspace = true
 quest-sys.workspace = true
 cxx.workspace = true
 thiserror.workspace = true
+sha2.workspace = true
 quest-compile = { workspace = true, features = ["macros", "synthesis"] }
 num-complex = { workspace = true }
 faer = { workspace = true, features = ["std", "linalg"] }
 ndarray = { workspace = true, features = ["std"], optional = true }
 quest-qsvt = { workspace = true, optional = true }
 quest-qsvt-io = { workspace = true, optional = true }
+mpi = { workspace = true, optional = true }
 
 [dev-dependencies]
 quest-test-support.workspace = true
-sha2.workspace = true
 serde_json.workspace = true
 csv.workspace = true
 criterion.workspace = true
 googletest.workspace = true
 quest-qsp = { path = "../quest-qsp" }
 trybuild = { workspace = true }
+rustix = { workspace = true, features = ["process"] }
 
 [lints]
 workspace = true
 
 [features]
-mpi = ["quest-sys/mpi"]
+mpi = ["quest-sys/mpi", "dep:mpi"]
 serde = ["quest-compile/serde"]
 codespan-reporting = ["quest-compile/codespan-reporting"]
 workers = ["quest-compile/workers"]
@@ -61,6 +63,10 @@ required-features = ["qsvt"]
 [[example]]
 name = "optimize_workers"
 required-features = ["workers"]
+
+[[example]]
+name = "mpi_large_count"
+required-features = ["mpi"]
 
 [build-dependencies]
 quest-build = { workspace = true }

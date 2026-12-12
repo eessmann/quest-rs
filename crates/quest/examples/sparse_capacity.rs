@@ -9,6 +9,9 @@
 #[path = "sparse_capacity/admission.rs"]
 mod admission;
 #[cfg(all(feature = "qsvt-io", feature = "mpi", quest_native_mpi))]
+#[path = "support/mpi.rs"]
+mod coordination;
+#[cfg(all(feature = "qsvt-io", feature = "mpi", quest_native_mpi))]
 #[path = "sparse_capacity/support.rs"]
 mod support;
 #[cfg(all(feature = "qsvt-io", feature = "mpi", quest_native_mpi))]
@@ -16,12 +19,9 @@ mod experiment {
 	use super::admission::{Arguments, Mode, ProcessLimits};
 	use quest::{
 		Complex64, MemoryBudget, QubitCount,
-		collective::{CollectiveEnvironment, MpiRuntime},
+		collective::{CollectiveEnvironment, MpiRuntime, NodePlacement},
 		qsvt::{
-			matching::{
-				collective::RoutingCapacity,
-				preprocess::{ProducerLimits, produce_matching},
-			},
+			matching::preprocess::{ProducerLimits, produce_matching},
 			persisted_matching::{PersistenceLimits, load_matching_resource, publish_produced},
 		},
 	};
@@ -52,14 +52,14 @@ mod experiment {
 		))
 	}
 	fn node_envelope(
-		comm: &quest_sys::mpi::MpiCommunicator<'_>,
+		comm: &quest::collective::MpiCommunicator<'_>,
 		leader_rank: i32,
 		rank: usize,
 		parts: usize,
 		envelope: usize,
 	) -> Result<usize> {
 		let encoded = u64::try_from(envelope);
-		if !comm.collective_lane()?.all_agree(encoded.is_ok())? {
+		if !super::coordination::all(comm, encoded.is_ok())? {
 			return Err("rank envelope exceeds transport count width".into());
 		}
 		let encoded = encoded?;
@@ -71,8 +71,7 @@ mod experiment {
 				leader.copy_from_slice(&leader_rank.to_le_bytes());
 				value.copy_from_slice(&encoded.to_le_bytes());
 			}
-			comm.collective_lane()?
-				.broadcast_bytes(i32::try_from(root)?, &mut bytes)?;
+			super::coordination::broadcast(comm, i32::try_from(root)?, &mut bytes)?;
 			let (leader, value) = bytes.split_at(4);
 			if i32::from_le_bytes(leader.try_into()?) == leader_rank {
 				let incoming = usize::try_from(u64::from_le_bytes(value.try_into()?)).ok();
@@ -81,18 +80,15 @@ mod experiment {
 					.and_then(|(sum, value)| sum.checked_add(value));
 			}
 		}
-		if !comm.collective_lane()?.all_agree(total.is_some())? {
+		if !super::coordination::all(comm, total.is_some())? {
 			return Err("node rank-process envelope overflow".into());
 		}
 		Ok(total.ok_or("node envelope")?)
 	}
-	fn barrier(comm: &quest_sys::mpi::MpiCommunicator<'_>) -> Result {
-		if !comm.collective_lane()?.all_agree(true)? {
-			return Err("stage barrier".into());
-		}
-		Ok(())
+	fn barrier(comm: &quest::collective::MpiCommunicator<'_>) -> Result {
+		Ok(super::coordination::barrier(comm)?)
 	}
-	fn finish(comm: &quest_sys::mpi::MpiCommunicator<'_>, start: Instant) -> Result<Value> {
+	fn finish(comm: &quest::collective::MpiCommunicator<'_>, start: Instant) -> Result<Value> {
 		barrier(comm)?;
 		let seconds = start.elapsed().as_secs_f64();
 		let (rss, high, address, peak_address) = memory()?;
@@ -123,9 +119,9 @@ mod experiment {
 			return Err("OpenMP environment differs from requested thread/stack profile".into());
 		}
 		let runtime = MpiRuntime::initialize()?;
-		let mut comm = runtime.world()?;
-		let rank = usize::try_from(comm.rank()?)?;
-		let parts = usize::try_from(comm.size()?)?;
+		let comm = runtime.world()?;
+		let rank = usize::try_from(comm.rank())?;
+		let parts = usize::try_from(comm.size())?;
 		let topology = comm.shared_memory_topology()?;
 		let local_size = usize::try_from(topology.local_size)?;
 		let valid = n >= parts
@@ -137,7 +133,7 @@ mod experiment {
 			&& placement.is_none_or(|(nodes, per_node)| {
 				nodes.checked_mul(per_node) == Some(parts) && local_size == per_node
 			});
-		if !comm.collective_lane()?.all_agree(valid)? {
+		if !super::coordination::all(&comm, valid)? {
 			return Err("actual node placement envelope".into());
 		}
 		let mut pids = Vec::with_capacity(local_size.min(32));
@@ -148,8 +144,7 @@ mod experiment {
 				leader.copy_from_slice(&topology.leader_rank.to_le_bytes());
 				pid.copy_from_slice(&std::process::id().to_le_bytes());
 			}
-			comm.collective_lane()?
-				.broadcast_bytes(i32::try_from(root)?, &mut bytes)?;
+			super::coordination::broadcast(&comm, i32::try_from(root)?, &mut bytes)?;
 			let (leader, pid) = bytes.split_at(4);
 			if i32::from_le_bytes(leader.try_into()?) == topology.leader_rank {
 				pids.push(u32::from_le_bytes(pid.try_into()?));
@@ -167,7 +162,7 @@ mod experiment {
 		let baseline_threads = super::support::process_threads()?;
 		let mut stages = serde_json::Map::new();
 		let rank_envelope = args.rank_envelope(baseline.2, observed_limits);
-		if !comm.collective_lane()?.all_agree(rank_envelope.is_ok())? {
+		if !super::coordination::all(&comm, rank_envelope.is_ok())? {
 			return Err("MPI baseline, managed rank allowance and OpenMP stacks exceed process limit or overflow".into());
 		}
 		let rank_envelope = rank_envelope?;
@@ -194,10 +189,10 @@ mod experiment {
 			.checked_mul(256)
 			.and_then(|b| b.checked_div(parts))
 			.ok_or("native state envelope")?;
-		if !comm
-			.collective_lane()?
-			.all_agree(source_buffer_bytes <= rank_budget && native_minimum <= rank_budget)?
-		{
+		if !super::coordination::all(
+			&comm,
+			source_buffer_bytes <= rank_budget && native_minimum <= rank_budget,
+		)? {
 			return Err("source/state minimum exceeds managed rank allowance".into());
 		}
 		let source_started = Instant::now();
@@ -281,8 +276,14 @@ mod experiment {
 		stages.insert("load".into(), finish(&comm, start)?);
 		barrier(&comm)?;
 		let start = Instant::now();
-		let mut builder =
-			CollectiveEnvironment::builder(&comm)?.memory_budget(MemoryBudget::new(rank_budget));
+		// Node placement is common to every rank: the busiest node's rank count.
+		let ranks_per_node = super::coordination::maximum(&comm, local_size)?;
+		let mut builder = CollectiveEnvironment::builder(&comm)
+			.memory_budget(MemoryBudget::new(rank_budget))
+			.node_placement(NodePlacement {
+				ranks_per_node,
+				node_budget: MemoryBudget::new(node_budget),
+			});
 		if threads > 1 {
 			builder = builder.with_multithreading();
 		}
@@ -291,15 +292,7 @@ mod experiment {
 		let active = 1 + header.system_qubits + header.color_qubits;
 		let count = QubitCount::new(active + 1)?;
 		let mut register = env.state_vector_local(count)?;
-		let mut prepared = env.prepare_matching_with_capacity(
-			shard,
-			count,
-			(0..active).collect(),
-			RoutingCapacity {
-				ranks_per_node: local_size,
-				node_budget: MemoryBudget::new(node_budget),
-			},
-		)?;
+		let mut prepared = env.prepare_matching(shard, count, (0..active).collect())?;
 		let allocated = env.view().allocated_bytes();
 		let native_array_payload = super::support::native_array_payload(
 			register.deployment(),
@@ -310,7 +303,8 @@ mod experiment {
 			.ok_or("state width")?;
 		let local_amplitudes = register.deployment().local_amplitudes();
 		let native_register_multithreaded = register.deployment().is_multithreaded();
-		if !comm.collective_lane()?.all_agree(
+		if !super::coordination::all(
+			&comm,
 			native_environment_multithreaded == (threads > 1)
 				&& native_register_multithreaded == (threads > 1),
 		)? {

@@ -20,8 +20,8 @@ fn distributed_matching_owns_and_accounts_partition_scratch() -> googletest::Res
 	}
 	let runtime = MpiRuntime::initialize()?;
 	let comm = runtime.world()?;
-	quest_test_support::mpi::assert_rank_count(comm.size()?)?;
-	let environment = CollectiveEnvironment::builder(&comm)?
+	quest_test_support::mpi::assert_rank_count(comm.size())?;
+	let environment = CollectiveEnvironment::builder(&comm)
 		.memory_budget(MemoryBudget::new(8 * 1024 * 1024))
 		.build()?;
 	let matrix = SparseMatrix::from_triplets(
@@ -41,19 +41,19 @@ fn distributed_matching_owns_and_accounts_partition_scratch() -> googletest::Res
 	let shard = MatchingShard::from_encoding(
 		&encoding,
 		quest_qsvt::CyclicPartition::new(
-			usize::try_from(comm.rank()?)?,
-			usize::try_from(comm.size()?)?,
+			usize::try_from(comm.rank())?,
+			usize::try_from(comm.size())?,
 		)?,
 		policy,
 	)?;
 	let baseline = environment.view().allocated_bytes();
 	let small = environment.prepare_matching(shard.clone(), QubitCount::new(9)?, vec![0, 1, 5])?;
 	let deployment = small.scratch_deployment();
-	expect_eq!(deployment.is_distributed(), comm.size()? > 1);
+	expect_eq!(deployment.is_distributed(), comm.size() > 1);
 	expect_eq!(
 		deployment.local_amplitudes(),
 		512_usize
-			.checked_div(usize::try_from(comm.size()?)?)
+			.checked_div(usize::try_from(comm.size())?)
 			.ok_or_else(|| std::io::Error::other("MPI communicator has no ranks"))?
 	);
 
@@ -74,7 +74,7 @@ fn distributed_matching_owns_and_accounts_partition_scratch() -> googletest::Res
 
 fn exercise_distributed_color(
 	environment: &CollectiveEnvironment<'_, '_>,
-	comm: &quest_sys::mpi::MpiCommunicator<'_>,
+	comm: &quest::collective::MpiCommunicator<'_>,
 	encoding: &MatchingEncoding,
 	shard: &MatchingShard,
 	control: ControlState,
@@ -95,11 +95,11 @@ fn exercise_distributed_color(
 	let mut prepared = environment.prepare_matching(shard.clone(), QubitCount::new(6)?, targets)?;
 	let mut register = environment.state_vector_local(QubitCount::new(6)?)?;
 	let local = register.deployment().local_amplitudes();
-	let start = usize::try_from(comm.rank()?)?
+	let start = usize::try_from(comm.rank())?
 		.checked_mul(local)
 		.ok_or(quest::Error::Overflow)?;
 	let end = start.checked_add(local).ok_or(quest::Error::Overflow)?;
-	if comm.size()? > 1 {
+	if comm.size() > 1 {
 		expect_le!(local, 32); // color target 5 belongs to the distributed prefix.
 	}
 	let state: Vec<_> = (0..64)

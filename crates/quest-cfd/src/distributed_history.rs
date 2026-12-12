@@ -9,7 +9,7 @@
 	reason = "Checked dimensions, stage envelopes, fixed scalar packets and bounded local chunks"
 )]
 use crate::{
-	CfdError,
+	CfdError, stage,
 	stream_history::{HistoryRowDynamics, TemporalHistoryRecipe},
 };
 use quest::qsvt::{
@@ -22,8 +22,9 @@ use quest::qsvt::{
 };
 use quest::{
 	Complex64, QubitCount,
-	collective::{CollectiveEnvironment, CollectiveRegister},
+	collective::{CollectiveEnvironment, CollectiveRegister, ExecutionContext, Operation, Step},
 };
+type HistoryStep<'s, 'comm, 'runtime> = Step<'s, CollectiveEnvironment<'comm, 'runtime>>;
 use quest_qsvt::reciprocal::{ReciprocalPolynomial, SpectralBounds, SpectralEvidence};
 use quest_qsvt::replay_transform::MatchingSchedule;
 use quest_qsvt::{MatchingHeader, NumericalPolicy, StandardConvention};
@@ -45,13 +46,11 @@ pub use temporal_observation::{
 #[path = "distributed_history_factory_tests.rs"]
 mod factory_tests;
 
-/// Independent caller-declared initial recipe and stage budgets.
+/// Independent caller-declared initial recipe and stage budgets. Node limits come
+/// from the environment's `NodePlacement`.
 #[derive(Clone, Debug)]
 pub struct DistributedHistoryLimits {
 	pub max_local_bytes: usize,
-	pub max_node_bytes: usize,
-	/// Defaults conservatively to the full communicator on one node.
-	pub ranks_per_node: usize,
 	pub initial_retained_bytes: usize,
 	pub initial_query_bytes: usize,
 	pub initial_query_work: usize,
@@ -75,8 +74,6 @@ impl Default for DistributedHistoryLimits {
 	fn default() -> Self {
 		Self {
 			max_local_bytes: 512 * 1024 * 1024,
-			max_node_bytes: usize::MAX,
-			ranks_per_node: usize::MAX,
 			initial_retained_bytes: 0,
 			initial_query_bytes: 0,
 			initial_query_work: 1,
@@ -179,7 +176,16 @@ pub struct HistoryObservableReduction {
 	pub physical_linear_observable: Complex64,
 	pub readout_seconds: f64,
 }
-fn native(error: impl std::fmt::Display) -> CfdError {
+fn native(error: quest::Error) -> CfdError {
+	crate::from_quest(error)
+}
+fn qsvt(error: quest::qsvt::Error) -> CfdError {
+	match error {
+		quest::qsvt::Error::Runtime(error) => crate::from_quest(error),
+		other => CfdError::Unsupported(format!("collective history runtime: {other}")),
+	}
+}
+fn message(error: impl std::fmt::Display) -> CfdError {
 	CfdError::Unsupported(format!("collective history runtime: {error}"))
 }
 fn plus(a: usize, b: usize) -> Result<usize, CfdError> {
@@ -190,87 +196,30 @@ fn times(a: usize, b: usize) -> Result<usize, CfdError> {
 	a.checked_mul(b)
 		.ok_or(CfdError::InvalidInput("distributed history count overflow"))
 }
-fn agree<T>(
-	env: &CollectiveEnvironment<'_, '_>,
-	value: Result<T, CfdError>,
-) -> Result<T, CfdError> {
-	let ok = env
-		.communicator()
-		.collective_lane()
-		.map_err(native)?
-		.all_agree(value.is_ok())
-		.map_err(native)?;
-	if !ok {
-		return Err(value
-			.err()
-			.unwrap_or(CfdError::InvalidInput("peer history admission failed")));
-	}
-	value
-}
-fn common(env: &CollectiveEnvironment<'_, '_>, words: &[u64]) -> Result<(), CfdError> {
-	let mut lane = env.communicator().collective_lane().map_err(native)?;
-	for word in words {
-		let mut packet = word.to_le_bytes();
-		lane.broadcast_bytes(0, &mut packet).map_err(native)?;
-		if !lane
-			.all_agree(packet == word.to_le_bytes())
-			.map_err(native)?
-		{
-			return Err(CfdError::InvalidInput(
-				"inconsistent collective history metadata",
-			));
+/// These words are a common input: every rank must pass the same.
+fn common(step: &mut HistoryStep<'_, '_, '_>, words: &[u64]) {
+	step.require_equal_with(|sink| {
+		for word in words {
+			sink.write_bytes(&word.to_le_bytes());
 		}
-	}
-	Ok(())
+	});
 }
+/// The most loaded rank's live bytes must fit one rank's and one node's budget.
 fn capacity(
+	step: &mut HistoryStep<'_, '_, '_>,
 	env: &CollectiveEnvironment<'_, '_>,
 	external: Result<usize, CfdError>,
 	l: &DistributedHistoryLimits,
 ) -> Result<usize, CfdError> {
-	let own = agree(
-		env,
-		(|| plus(env.view().memory_budget().bytes(), external?))(),
-	)?;
-	let parts = usize::try_from(env.size().map_err(native)?)
-		.map_err(|_| CfdError::InvalidInput("history communicator size"))?;
-	let per_node = if l.ranks_per_node == usize::MAX {
-		parts
-	} else {
-		l.ranks_per_node
-	};
-	let mut maximum = 0;
-	{
-		let mut lane = env.communicator().collective_lane().map_err(native)?;
-		for peer in 0..parts {
-			let mut p = u64::try_from(own)
-				.map_err(|_| CfdError::InvalidInput("history byte width"))?
-				.to_le_bytes();
-			lane.broadcast_bytes(
-				i32::try_from(peer).map_err(|_| CfdError::InvalidInput("history peer"))?,
-				&mut p,
-			)
-			.map_err(native)?;
-			maximum = maximum.max(
-				usize::try_from(u64::from_le_bytes(p))
-					.map_err(|_| CfdError::InvalidInput("history byte width"))?,
-			);
-		}
+	let own = plus(env.view().memory_budget().bytes(), external?)?;
+	let (per_node, node_budget) = crate::node_limits(env, step.ranks());
+	let maximum = step.agree_max(own)?;
+	if maximum > l.max_local_bytes || times(maximum, per_node)? > node_budget {
+		return Err(CfdError::InvalidInput(
+			"distributed history live rank/node capacity",
+		));
 	}
-	agree(
-		env,
-		if per_node == 0
-			|| per_node > parts
-			|| maximum > l.max_local_bytes
-			|| times(maximum, per_node)? > l.max_node_bytes
-		{
-			Err(CfdError::InvalidInput(
-				"distributed history live rank/node capacity",
-			))
-		} else {
-			Ok(maximum)
-		},
-	)
+	Ok(maximum)
 }
 const fn evidence_bytes(e: &SpectralEvidence) -> usize {
 	match e {
@@ -332,46 +281,36 @@ where
 {
 	let mut timings = DistributedHistoryTimings::default();
 	let n = recipe.dimension();
-	let temporal_words = agree(env, recipe.semantic_words())?;
-	common(env, &temporal_words)?;
-	let parts = usize::try_from(env.size().map_err(native)?)
-		.map_err(|_| CfdError::InvalidInput("history communicator size"))?;
-	let rank = usize::try_from(env.rank().map_err(native)?)
-		.map_err(|_| CfdError::InvalidInput("history communicator rank"))?;
-	common(
-		env,
-		&[
-			u64::try_from(n).map_err(|_| CfdError::InvalidInput("history width"))?,
-			l.approximation_tolerance.to_bits(),
-			spectrum.lower().to_bits(),
-			spectrum.upper().to_bits(),
-			u64::try_from(l.max_local_bytes)
-				.map_err(|_| CfdError::InvalidInput("history bytes"))?,
-			u64::try_from(l.max_node_bytes).map_err(|_| CfdError::InvalidInput("history bytes"))?,
-			u64::try_from(l.ranks_per_node)
-				.map_err(|_| CfdError::InvalidInput("history placement"))?,
-			u64::try_from(l.max_degree).map_err(|_| CfdError::InvalidInput("history degree"))?,
-			u64::try_from(l.readout_chunk_amplitudes)
-				.map_err(|_| CfdError::InvalidInput("history readout"))?,
-			u64::from(l.certification.is_some()),
-		],
-	)?;
-	let recipe_bytes = agree(
-		env,
-		(|| {
-			plus(
+	let (recipe_bytes, mut peak, rank, parts, start, end) =
+		stage(env, Operation::HistoryAdmit, |step| {
+			let temporal_words = recipe.semantic_words()?;
+			common(step, &temporal_words);
+			let parts = step.ranks();
+			let rank = step.rank();
+			common(
+				step,
+				&[
+					u64::try_from(n).map_err(|_| CfdError::InvalidInput("history width"))?,
+					l.approximation_tolerance.to_bits(),
+					spectrum.lower().to_bits(),
+					spectrum.upper().to_bits(),
+					u64::try_from(l.max_local_bytes)
+						.map_err(|_| CfdError::InvalidInput("history bytes"))?,
+					u64::try_from(l.max_degree)
+						.map_err(|_| CfdError::InvalidInput("history degree"))?,
+					u64::try_from(l.readout_chunk_amplitudes)
+						.map_err(|_| CfdError::InvalidInput("history readout"))?,
+					u64::from(l.certification.is_some()),
+				],
+			);
+			let recipe_bytes = plus(
 				recipe.resources().peak_managed_bytes,
 				plus(
 					l.initial_retained_bytes,
 					plus(spectrum.retained_bytes()?, 8192)?,
 				)?,
-			)
-		})(),
-	)?;
-	let mut peak = capacity(env, plus(recipe_bytes, l.initial_query_bytes), &l)?;
-	agree(
-		env,
-		(|| {
+			)?;
+			let peak = capacity(step, env, plus(recipe_bytes, l.initial_query_bytes), &l)?;
 			if l.readout_chunk_amplitudes == 0
 				|| l.max_synthesis_bytes == 0
 				|| l.execution_amplitude_error
@@ -398,17 +337,13 @@ where
 			{
 				return Err(CfdError::InvalidInput("distributed RHS scalar query work"));
 			}
-			Ok(())
-		})(),
-	)?;
+			let start = times(rank, n)? / parts;
+			let end = times(plus(rank, 1)?, n)? / parts;
+			Ok((recipe_bytes, peak, rank, parts, start, end))
+		})?;
+	let _ = (rank, parts);
 	let native_cap = env.view().memory_budget().bytes();
 	l.preparation.max_local_bytes = l.preparation.max_local_bytes.min(native_cap);
-	l.preparation.ranks_per_node = if l.ranks_per_node == usize::MAX {
-		parts
-	} else {
-		l.ranks_per_node
-	};
-	l.preparation.node_budget = quest::MemoryBudget::new(l.max_node_bytes);
 	let source_reservation = env.reserve_external_bytes(recipe_bytes).map_err(native)?;
 	let started = std::time::Instant::now();
 	let rhs = match env
@@ -430,136 +365,114 @@ where
 	timings.rhs_compilation_seconds = started.elapsed().as_secs_f64();
 	let started = std::time::Instant::now();
 	let rhs_resources = rhs.resources();
-	let (start, end) = agree(
-		env,
-		(|| Ok((times(rank, n)? / parts, times(plus(rank, 1)?, n)? / parts)))(),
-	)?;
-	let mut rows = agree(env, source_factory(start..end))?;
-	// Catch caller row panics as iterator errors so producer agreement can stop all ranks.
-	let mut failed = false;
-	let entries = std::iter::from_fn(move || {
-		if failed {
-			return None;
-		}
-		match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rows.next())) {
-			Ok(Some(Ok(mut entry))) => {
-				std::mem::swap(&mut entry.row, &mut entry.column);
-				entry.value = entry.value.conj();
-				Some(Ok(entry))
-			}
-			Ok(Some(Err(_))) | Err(_) => {
-				failed = true;
-				Some(Err(quest_numerics::Error::Length(
-					"history row recipe failed",
-				)))
-			}
-			Ok(None) => None,
-		}
-	});
-	let recipe_peak = capacity(env, Ok(recipe_bytes), &l)?;
-	let remaining = agree(
-		env,
-		l.max_local_bytes
+	// The factory may run its own collective steps; its result is this rank's vote.
+	let rows = source_factory(start..end);
+	let (mut rows, remaining) = stage(env, Operation::HistorySource, |step| {
+		let rows = rows?;
+		let recipe_peak = capacity(step, env, Ok(recipe_bytes), &l)?;
+		let remaining = l
+			.max_local_bytes
 			.checked_sub(recipe_peak)
-			.ok_or(CfdError::InvalidInput("history producer remaining bytes")),
-	)?;
-	l.producer.max_bytes = l.producer.max_bytes.min(remaining);
-	peak = peak.max(capacity(env, plus(recipe_bytes, l.producer.max_bytes), &l)?);
+			.ok_or(CfdError::InvalidInput("history producer remaining bytes"))?;
+		l.producer.max_bytes = l.producer.max_bytes.min(remaining);
+		peak = peak.max(capacity(
+			step,
+			env,
+			plus(recipe_bytes, l.producer.max_bytes),
+			&l,
+		)?);
+		Ok((rows, remaining))
+	})?;
+	let entries = std::iter::from_fn(move || match rows.next() {
+		Some(Ok(mut entry)) => {
+			std::mem::swap(&mut entry.row, &mut entry.column);
+			entry.value = entry.value.conj();
+			Some(Ok(entry))
+		}
+		Some(Err(_)) => Some(Err(quest_numerics::Error::Length(
+			"history row recipe failed",
+		))),
+		None => None,
+	});
 	let owned_source =
-		produce_matching(env.communicator(), n, n, entries, l.producer.clone()).map_err(native)?;
+		produce_matching(env.communicator(), n, n, entries, l.producer.clone()).map_err(qsvt)?;
 	let (shard, reverse, producer) = owned_source.into_parts();
 	drop(reverse);
 	timings.streamed_preprocessing_seconds = started.elapsed().as_secs_f64();
-	let started = std::time::Instant::now();
 	let header = shard.header();
-	let source_bytes = agree(env, (|| plus(recipe_bytes, shard.storage_bytes()?))())?;
-	let source_peak = capacity(env, Ok(source_bytes), &l)?;
-	peak = peak.max(source_peak);
-	let polynomial_room = agree(
-		env,
-		l.max_local_bytes
-			.checked_sub(source_peak)
-			.ok_or(CfdError::InvalidInput("history polynomial remaining bytes")),
-	)?;
-	let polynomial = agree(
-		env,
-		ReciprocalPolynomial::geometric(
-			spectrum,
-			header.alpha,
-			l.approximation_tolerance,
-			l.max_degree,
-			policy(polynomial_room),
-		)
-		.map_err(CfdError::from),
-	)?;
-	timings.reciprocal_construction_seconds = started.elapsed().as_secs_f64();
-	let retained = agree(env, (|| plus(source_bytes, polynomial.retained_bytes()?))())?;
-	let cert_cap = l.certification.map_or(0, |p| p.max_bytes);
-	let scalar_envelope = agree(env, (|| plus(l.max_synthesis_bytes, times(cert_cap, 2)?))())?;
-	peak = peak.max(capacity(env, plus(retained, scalar_envelope), &l)?);
-	l.synthesis.limits.resources.max_peak_bytes = l
-		.synthesis
-		.limits
-		.resources
-		.max_peak_bytes
-		.min(l.max_synthesis_bytes);
-	let started = std::time::Instant::now();
-	let candidate = agree(
-		env,
-		polynomial.synthesize(l.synthesis).map_err(CfdError::from),
-	)?;
-	timings.phase_synthesis_seconds = started.elapsed().as_secs_f64();
-	let started = std::time::Instant::now();
-	let (phases, readout, bound, conversion) = if let Some(cp) = l.certification {
-		let certified = agree(
-			env,
-			quest_qsp::certification::CertificationBuilder::new()
-				.candidate(candidate)
-				.policy(cp)
-				.and_then(quest_qsp::certification::CertificationBuilder::certify)
-				.map_err(native),
-		)?;
-		let projector = agree(env, certified.certify_projector_phases(cp).map_err(native))?;
-		peak = peak.max(capacity(
-			env,
-			(|| {
-				plus(
-					retained,
-					plus(scalar_envelope, times(projector.values().len(), 8)?)?,
-				)
-			})(),
-			&l,
-		)?);
-		let phases = agree(
-			env,
-			(|| {
-				let mut v = Vec::new();
-				v.try_reserve_exact(projector.values().len())
+	let (source_bytes, schedule, count, report, targets) =
+		stage(env, Operation::HistoryPolynomial, |step| {
+			let started = std::time::Instant::now();
+			let source_bytes = plus(recipe_bytes, shard.storage_bytes()?)?;
+			let source_peak = capacity(step, env, Ok(source_bytes), &l)?;
+			peak = peak.max(source_peak);
+			let polynomial_room = l
+				.max_local_bytes
+				.checked_sub(source_peak)
+				.ok_or(CfdError::InvalidInput("history polynomial remaining bytes"))?;
+			let polynomial = ReciprocalPolynomial::geometric(
+				spectrum,
+				header.alpha,
+				l.approximation_tolerance,
+				l.max_degree,
+				policy(polynomial_room),
+			)?;
+			timings.reciprocal_construction_seconds = started.elapsed().as_secs_f64();
+			let retained = plus(source_bytes, polynomial.retained_bytes()?)?;
+			let cert_cap = l.certification.map_or(0, |p| p.max_bytes);
+			let scalar_envelope = plus(l.max_synthesis_bytes, times(cert_cap, 2)?)?;
+			peak = peak.max(capacity(step, env, plus(retained, scalar_envelope), &l)?);
+			l.synthesis.limits.resources.max_peak_bytes = l
+				.synthesis
+				.limits
+				.resources
+				.max_peak_bytes
+				.min(l.max_synthesis_bytes);
+			let started = std::time::Instant::now();
+			let candidate = polynomial.synthesize(l.synthesis)?;
+			timings.phase_synthesis_seconds = started.elapsed().as_secs_f64();
+			let started = std::time::Instant::now();
+			let (phases, readout, bound, conversion) = if let Some(cp) = l.certification {
+				let certified = quest_qsp::certification::CertificationBuilder::new()
+					.candidate(candidate)
+					.policy(cp)
+					.and_then(quest_qsp::certification::CertificationBuilder::certify)
+					.map_err(message)?;
+				let projector = certified.certify_projector_phases(cp).map_err(message)?;
+				peak = peak.max(capacity(
+					step,
+					env,
+					(|| {
+						plus(
+							retained,
+							plus(scalar_envelope, times(projector.values().len(), 8)?)?,
+						)
+					})(),
+					&l,
+				)?);
+				let mut phases = Vec::new();
+				phases
+					.try_reserve_exact(projector.values().len())
 					.map_err(|_| CfdError::InvalidInput("history phase allocation"))?;
-				v.extend_from_slice(projector.values());
-				Ok(v)
-			})(),
-		)?;
-		(
-			phases,
-			projector.readout_phase(),
-			Some(projector.response_bound().upper_f64()),
-			0.0,
-		)
-	} else {
-		peak = peak.max(capacity(
-			env,
-			(|| {
-				plus(
-					retained,
-					plus(scalar_envelope, times(candidate.phases().len(), 16)?)?,
+				phases.extend_from_slice(projector.values());
+				(
+					phases,
+					projector.readout_phase(),
+					Some(projector.response_bound().upper_f64()),
+					0.0,
 				)
-			})(),
-			&l,
-		)?);
-		agree(
-			env,
-			(|| {
+			} else {
+				peak = peak.max(capacity(
+					step,
+					env,
+					(|| {
+						plus(
+							retained,
+							plus(scalar_envelope, times(candidate.phases().len(), 16)?)?,
+						)
+					})(),
+					&l,
+				)?);
 				let sequence = candidate.phase_sequence();
 				let converted = quest_qsp::WxSymmetric::projector_phases(&sequence);
 				let degree = sequence.degree();
@@ -572,25 +485,14 @@ where
 					.try_reserve_exact(converted.values().len())
 					.map_err(|_| CfdError::InvalidInput("history phase allocation"))?;
 				phases.extend_from_slice(converted.values());
-				Ok((phases, readout, None, converted.roundoff_estimate()))
-			})(),
-		)?
-	};
-	timings.projector_certification_seconds = started.elapsed().as_secs_f64();
-	let schedule = agree(
-		env,
-		MatchingSchedule::from_parts(header, phases, readout, policy(remaining))
-			.map_err(CfdError::from),
-	)?;
-	let degree = schedule.degree();
-	let count = agree(
-		env,
-		(|| QubitCount::new(schedule.num_qubits()?).map_err(native))(),
-	)?;
-	let report = agree(
-		env,
-		(|| {
-			Ok(DistributedInverseReport {
+				(phases, readout, None, converted.roundoff_estimate())
+			};
+			timings.projector_certification_seconds = started.elapsed().as_secs_f64();
+			let schedule =
+				MatchingSchedule::from_parts(header, phases, readout, policy(remaining))?;
+			let degree = schedule.degree();
+			let count = QubitCount::new(schedule.num_qubits()?).map_err(native)?;
+			let report = DistributedInverseReport {
 				history_dimension: n,
 				qubits: count.get(),
 				polynomial_degree: degree,
@@ -617,40 +519,32 @@ where
 				managed_local_peak_bytes: peak,
 				source_identity: header.source_identity,
 				timings,
-			})
-		})(),
-	)?;
-	drop(polynomial);
-	let started = std::time::Instant::now();
-	let targets = agree(
-		env,
-		(|| {
+			};
 			let mut targets = Vec::new();
 			targets
 				.try_reserve_exact(header.num_qubits()?)
 				.map_err(|_| CfdError::InvalidInput("history target allocation"))?;
 			targets.extend(0..header.num_qubits()?);
-			Ok(targets)
-		})(),
-	)?;
+			Ok((source_bytes, schedule, count, report, targets))
+		})?;
+	let _ = source_bytes;
+	let started = std::time::Instant::now();
 	let transform = env
 		.prepare_matching_transform(shard, count, targets, header.num_qubits()?, schedule)
-		.map_err(native)?;
-	let owner_bytes = agree(
-		env,
-		(|| {
+		.map_err(qsvt)?;
+	let (owner_bytes, history_semantics) = stage(env, Operation::HistoryOwner, |_| {
+		let owner_bytes = plus(
+			size_of::<PreparedHistoryInverse<'_, '_, '_>>(),
 			plus(
-				size_of::<PreparedHistoryInverse<'_, '_, '_>>(),
-				plus(
-					evidence_bytes(&report.spectral_evidence),
-					transform.schedule().retained_bytes()?,
-				)?,
-			)
-		})(),
-	)?;
+				evidence_bytes(&report.spectral_evidence),
+				transform.schedule().retained_bytes()?,
+			)?,
+		)?;
+		Ok((owner_bytes, recipe.semantic_words()?))
+	})?;
 	let owner_reservation = env.reserve_external_bytes(owner_bytes).map_err(native)?;
 	let mut prepared = PreparedHistoryInverse {
-		history_semantics: recipe.semantic_words()?,
+		history_semantics,
 		environment: env,
 		transform,
 		rhs,
@@ -664,25 +558,24 @@ where
 	};
 	prepared.report.timings.native_preparation_seconds = started.elapsed().as_secs_f64();
 	// The complete native cap includes owned matching/preparation tables and local state.
-	prepared.external_bytes = agree(
-		env,
-		(|| {
+	let (external_bytes, live_peak) = stage(env, Operation::HistoryFinish, |step| {
+		let external_bytes = plus(
+			recipe_bytes,
 			plus(
-				recipe_bytes,
+				size_of::<PreparedHistoryInverse<'_, '_, '_>>(),
 				plus(
-					size_of::<PreparedHistoryInverse<'_, '_, '_>>(),
-					plus(
-						evidence_bytes(&prepared.report.spectral_evidence),
-						prepared.transform.schedule().retained_bytes()?,
-					)?,
+					evidence_bytes(&prepared.report.spectral_evidence),
+					prepared.transform.schedule().retained_bytes()?,
 				)?,
-			)
-		})(),
-	)?;
+			)?,
+		)?;
+		let live_peak = capacity(step, env, Ok(external_bytes), &prepared.limits)?;
+		Ok((external_bytes, live_peak))
+	})?;
+	prepared.external_bytes = external_bytes;
 	prepared.report.managed_external_retained_bytes = prepared.external_bytes;
-	prepared.report.managed_local_peak_bytes = prepared.report.managed_local_peak_bytes.max(
-		capacity(env, Ok(prepared.external_bytes), &prepared.limits)?,
-	);
+	prepared.report.managed_local_peak_bytes =
+		prepared.report.managed_local_peak_bytes.max(live_peak);
 	Ok(DistributedHistoryOutcome::Prepared(prepared))
 }
 impl PreparedHistoryInverse<'_, '_, '_> {
@@ -694,19 +587,34 @@ impl PreparedHistoryInverse<'_, '_, '_> {
 	pub const fn qubit_count(&self) -> QubitCount {
 		self.count
 	}
-	fn admit_register(&self, state: &CollectiveRegister<'_, '_, '_>) -> Result<(), CfdError> {
-		agree(
-			self.environment,
-			if std::ptr::eq(state.collective_environment(), self.environment)
-				&& state.num_qubits() == self.count
+	/// One step: the register's owner and width, live capacity, and the RHS targets.
+	fn admit_register(
+		&self,
+		operation: Operation,
+		state: &CollectiveRegister<'_, '_, '_>,
+	) -> Result<[usize; 64], CfdError> {
+		stage(self.environment, operation, |step| {
+			if !std::ptr::eq(state.collective_environment(), self.environment)
+				|| state.num_qubits() != self.count
 			{
-				Ok(())
-			} else {
-				Err(CfdError::InvalidInput("distributed history register width"))
-			},
-		)?;
-		capacity(self.environment, Ok(self.external_bytes), &self.limits)?;
-		Ok(())
+				return Err(CfdError::InvalidInput("distributed history register width"));
+			}
+			capacity(
+				step,
+				self.environment,
+				Ok(self.external_bytes),
+				&self.limits,
+			)?;
+			let mut targets = [0; 64];
+			for (i, t) in targets
+				.iter_mut()
+				.take(self.header.system_qubits)
+				.enumerate()
+			{
+				*t = plus(i, 1)?;
+			}
+			Ok(targets)
+		})
 	}
 	/// Prepare the RHS on system bits 1..q without touching signed inactive branches.
 	/// # Errors
@@ -718,15 +626,7 @@ impl PreparedHistoryInverse<'_, '_, '_> {
 		control_value: usize,
 		adjoint: bool,
 	) -> Result<(), CfdError> {
-		self.admit_register(state)?;
-		let mut targets = [0; 64];
-		for (i, t) in targets
-			.iter_mut()
-			.take(self.header.system_qubits)
-			.enumerate()
-		{
-			*t = plus(i, 1)?;
-		}
+		let targets = self.admit_register(Operation::HistoryRegister, state)?;
 		self.rhs
 			.apply(
 				state,
@@ -739,36 +639,28 @@ impl PreparedHistoryInverse<'_, '_, '_> {
 	}
 	/// Initialize a normalized pure RHS coherently; this is an explicit state replacement.
 	/// # Errors
-	/// Rejects register admission before initialization; later native failures are fatal runtime boundaries.
+	/// Rejects register admission before initialization; later failures abort the job.
 	pub fn initialize_rhs(
 		&mut self,
 		state: &mut CollectiveRegister<'_, '_, '_>,
 	) -> Result<(), CfdError> {
 		let started = std::time::Instant::now();
-		self.admit_register(state)?;
-		let mut targets = [0; 64];
-		for (i, t) in targets
-			.iter_mut()
-			.take(self.header.system_qubits)
-			.enumerate()
-		{
-			*t = plus(i, 1)?;
-		}
+		let targets = self.admit_register(Operation::HistoryRegister, state)?;
 		self.rhs
 			.admit_apply(state, &targets[..self.header.system_qubits], 0, 0, false)
 			.map_err(native)?;
-		state.init_zero().map_err(native)?;
-		// Preflight releases its temporary executor; after the explicit reset,
-		// any actual reallocation or replay-entry failure is a fatal MPI boundary.
-		match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-			self.prepare_rhs(state, 0, 0, false)
-		})) {
-			Ok(Ok(())) => {
-				self.report.timings.rhs_initialization_seconds = started.elapsed().as_secs_f64();
-				Ok(())
-			}
-			Ok(Err(_)) | Err(_) => quest::collective::abort_job(),
-		}
+		// The reset and the replay are one native effect: preflight released its
+		// temporary executor, and after the reset any failure (including a nested
+		// step's rejection) is a job abort.
+		let environment = self.environment;
+		environment.step(Operation::HistoryInitializeRhs, &[], |step| {
+			step.commit((), |(), _| {
+				state.init_zero().map_err(native)?;
+				self.prepare_rhs(state, 0, 0, false)
+			})
+		})?;
+		self.report.timings.rhs_initialization_seconds = started.elapsed().as_secs_f64();
+		Ok(())
 	}
 	/// Replay the complete inverse unitary or literal adjoint, retaining every failure/padding sector.
 	/// # Errors
@@ -778,9 +670,9 @@ impl PreparedHistoryInverse<'_, '_, '_> {
 		state: &mut CollectiveRegister<'_, '_, '_>,
 		adjoint: bool,
 	) -> Result<(), CfdError> {
-		self.admit_register(state)?;
+		self.admit_register(Operation::HistoryRegister, state)?;
 		let started = std::time::Instant::now();
-		self.transform.apply(state, adjoint).map_err(native)?;
+		self.transform.apply(state, adjoint).map_err(qsvt)?;
 		let elapsed = started.elapsed().as_secs_f64();
 		self.report.timings.last_inverse_seconds = elapsed;
 		self.report.timings.cumulative_inverse_seconds += elapsed;
@@ -807,112 +699,111 @@ impl PreparedHistoryInverse<'_, '_, '_> {
 		mut select: impl FnMut(usize) -> Result<(bool, Complex64), CfdError>,
 	) -> Result<HistoryObservableReduction, CfdError> {
 		let started = std::time::Instant::now();
-		self.admit_register(state)?;
 		let local = state.deployment().local_amplitudes();
 		let chunk = self.limits.readout_chunk_amplitudes.min(local);
-		common(
-			self.environment,
-			&[
-				u64::try_from(local).map_err(|_| CfdError::InvalidInput("history local width"))?,
-				u64::try_from(chunk).map_err(|_| CfdError::InvalidInput("history chunk"))?,
-			],
-		)?;
-		agree(
-			self.environment,
-			(|| {
-				if times(local, plus(self.limits.readout_query_work, 16)?)?
-					> self.limits.max_readout_work
-				{
-					Err(CfdError::InvalidInput("history readout query work"))
-				} else {
-					Ok(())
-				}
-			})(),
-		)?;
-		capacity(
-			self.environment,
-			(|| {
-				plus(
-					self.external_bytes,
-					plus(times(chunk, 32)?, self.limits.readout_query_bytes)?,
-				)
-			})(),
-			&self.limits,
-		)?;
+		stage(self.environment, Operation::HistoryReadoutAdmit, |step| {
+			if !std::ptr::eq(state.collective_environment(), self.environment)
+				|| state.num_qubits() != self.count
+			{
+				return Err(CfdError::InvalidInput("distributed history register width"));
+			}
+			capacity(
+				step,
+				self.environment,
+				Ok(self.external_bytes),
+				&self.limits,
+			)?;
+			common(
+				step,
+				&[
+					u64::try_from(local)
+						.map_err(|_| CfdError::InvalidInput("history local width"))?,
+					u64::try_from(chunk).map_err(|_| CfdError::InvalidInput("history chunk"))?,
+				],
+			);
+			if times(local, plus(self.limits.readout_query_work, 16)?)?
+				> self.limits.max_readout_work
+			{
+				return Err(CfdError::InvalidInput("history readout query work"));
+			}
+			capacity(
+				step,
+				self.environment,
+				(|| {
+					plus(
+						self.external_bytes,
+						plus(times(chunk, 32)?, self.limits.readout_query_bytes)?,
+					)
+				})(),
+				&self.limits,
+			)?;
+			Ok(())
+		})?;
 		let start = times(state.deployment().rank(), local)?;
 		let mut sums = [0.0; 5];
 		for offset in (0..local).step_by(chunk) {
 			let values = state
 				.read_local_amplitudes(offset, (local - offset).min(chunk))
 				.map_err(native)?;
-			agree(
-				self.environment,
-				std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-					for (i, z) in values.iter().enumerate() {
-						sums[0] += z.norm_sqr();
-						let physical = plus(start, plus(offset, i)?)?;
-						// Matching flag/color/response must be zero and logical padding excluded.
-						let logical = physical / 2;
-						if physical % 2 == 0 && logical < self.header.rows {
-							sums[1] += z.norm_sqr();
-							let (selected, weight) = select(logical)?;
-							if !weight.re.is_finite() || !weight.im.is_finite() {
-								return Err(CfdError::InvalidInput(
-									"nonfinite history observable weight",
-								));
-							}
-							if selected {
-								sums[2] += z.norm_sqr();
-								let observable = weight * z;
-								sums[3] += observable.re;
-								sums[4] += observable.im;
-							}
+			stage(self.environment, Operation::HistoryReadoutChunk, |_| {
+				for (i, z) in values.iter().enumerate() {
+					sums[0] += z.norm_sqr();
+					let physical = plus(start, plus(offset, i)?)?;
+					// Matching flag/color/response must be zero and logical padding excluded.
+					let logical = physical / 2;
+					if physical % 2 == 0 && logical < self.header.rows {
+						sums[1] += z.norm_sqr();
+						let (selected, weight) = select(logical)?;
+						if !weight.re.is_finite() || !weight.im.is_finite() {
+							return Err(CfdError::InvalidInput(
+								"nonfinite history observable weight",
+							));
+						}
+						if selected {
+							sums[2] += z.norm_sqr();
+							let observable = weight * z;
+							sums[3] += observable.re;
+							sums[4] += observable.im;
 						}
 					}
-					if sums.iter().any(|x| !x.is_finite()) {
-						return Err(CfdError::InvalidInput("nonfinite history readout"));
-					}
-					Ok(())
-				}))
-				.unwrap_or(Err(CfdError::InvalidInput(
-					"history observable callback panicked",
-				))),
-			)?;
+				}
+				if sums.iter().any(|x| !x.is_finite()) {
+					return Err(CfdError::InvalidInput("nonfinite history readout"));
+				}
+				Ok(())
+			})?;
 		}
 		let own = sums;
-		let mut global = [0.0; 5];
-		{
-			let mut lane = self
-				.environment
-				.communicator()
-				.collective_lane()
-				.map_err(native)?;
-			for peer in 0..self.environment.size().map_err(native)? {
-				let mut packet = [0; 40];
-				for (slot, value) in packet.as_chunks_mut::<8>().0.iter_mut().zip(own) {
-					slot.copy_from_slice(&value.to_le_bytes());
+		let global = stage(self.environment, Operation::HistoryReadout, |step| {
+			let parts =
+				i32::try_from(step.ranks()).map_err(|_| CfdError::InvalidInput("history peer"))?;
+			let global = step.exchange(|lane| {
+				let mut global = [0.0; 5];
+				for peer in 0..parts {
+					let mut packet = [0; 40];
+					for (slot, value) in packet.as_chunks_mut::<8>().0.iter_mut().zip(own) {
+						slot.copy_from_slice(&value.to_le_bytes());
+					}
+					lane.broadcast_bytes(peer, &mut packet);
+					for (slot, value) in packet.as_chunks::<8>().0.iter().zip(&mut global) {
+						*value += f64::from_le_bytes(*slot);
+					}
 				}
-				lane.broadcast_bytes(peer, &mut packet).map_err(native)?;
-				for (slot, value) in packet.as_chunks::<8>().0.iter().zip(&mut global) {
-					*value += f64::from_le_bytes(*slot);
-				}
+				Ok::<_, CfdError>(global)
+			})?;
+			let scale = self.report.physical_rescaling;
+			if global.iter().any(|x| !x.is_finite())
+				|| !(global[2] * scale * scale).is_finite()
+				|| !(global[3] * scale).is_finite()
+				|| !(global[4] * scale).is_finite()
+			{
+				return Err(CfdError::InvalidInput("history reduction overflow"));
 			}
-		}
+			Ok(global)
+		})?;
 		let scale = self.report.physical_rescaling;
 		let physical_squared_norm = global[2] * scale * scale;
 		let physical_observable = Complex64::new(global[3] * scale, global[4] * scale);
-		agree(
-			self.environment,
-			if global.iter().any(|x| !x.is_finite())
-				|| !physical_squared_norm.is_finite()
-				|| !physical_observable.re.is_finite()
-				|| !physical_observable.im.is_finite()
-			{
-				Err(CfdError::InvalidInput("history reduction overflow"))
-			} else {
-				Ok(())
-			},
-		)?;
 		Ok(HistoryObservableReduction {
 			total_probability: global[0],
 			inverse_success_probability: global[1],
