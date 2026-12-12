@@ -10,7 +10,7 @@ use quest::collective::MpiCommunicator;
 
 const TAG: i32 = 32_001;
 
-fn ring(comm: &MpiCommunicator<'_>, offset: i32) -> (i32, i32) {
+const fn ring(comm: &MpiCommunicator<'_>, offset: i32) -> (i32, i32) {
 	let size = comm.size();
 	let rank = comm.rank();
 	(

@@ -1,9 +1,6 @@
+// Relay quest-sys's discovered capabilities to this package's dependents;
+// never discover again (ADR-0018).
 fn main() -> Result<(), quest_build::BuildError> {
-	println!("cargo::rustc-check-cfg=cfg(quest_native_mpi)");
-	if std::env::var("DEP_QUEST_MPI_ENABLED").as_deref() == Ok("1")
-		&& std::env::var("DEP_QUEST_SUBCOMMUNICATORS_ENABLED").as_deref() == Ok("1")
-	{
-		println!("cargo::rustc-cfg=quest_native_mpi");
-	}
-	quest_build::emit_final_target_runtime_paths()
+	println!("cargo::rerun-if-changed=build.rs");
+	quest_build::relay_native_capabilities()
 }

@@ -1,12 +1,16 @@
 use googletest::prelude::*;
 use quest_numerics::{SparseLimits, SparseMatrix};
-use quest_qsvt::{MatchingEncoding, MatchingHeader, MatchingShard, NumericalPolicy};
+use quest_qsvt::{CyclicPartition, MatchingEncoding, MatchingShard, NumericalPolicy};
 use quest_qsvt_io::{
 	Complex64,
-	sharded_matching::{MatchingManifest, PersistedMatchingRecord, ShardIoLimits, write_bucket},
+	sharded_matching::{MatchingBucketReceipt, MatchingManifest, ShardIoLimits, write_bucket},
 };
 
-fn fixture() -> googletest::Result<(MatchingHeader, Vec<PersistedMatchingRecord>)> {
+fn part(index: usize, count: usize) -> googletest::Result<CyclicPartition> {
+	Ok(CyclicPartition::new(index, count)?)
+}
+
+fn shard(partition: CyclicPartition) -> googletest::Result<MatchingShard> {
 	let matrix = SparseMatrix::builder(4, 4)
 		.entries(
 			vec![Complex64::new(0.25, -0.5), Complex64::new(-0.75, 0.0)],
@@ -15,31 +19,20 @@ fn fixture() -> googletest::Result<(MatchingHeader, Vec<PersistedMatchingRecord>
 		)
 		.build(SparseLimits::default())?;
 	let encoding = MatchingEncoding::from_sparse(&matrix, NumericalPolicy::default())?;
-	let header = MatchingHeader::from_encoding(&encoding)?;
-	let shard = MatchingShard::from_encoding(&encoding, 0, 1, NumericalPolicy::default())?;
-	let records = shard
-		.records()
-		.iter()
-		.map(|&column| {
-			let edge = encoding
-				.matchings()
-				.get(column.color)
-				.and_then(|m| m.entry(column.source));
-			PersistedMatchingRecord {
-				column,
-				theta: edge.map_or(std::f64::consts::PI, |e| e.theta),
-				phase_angle: edge.map_or(0.0, |e| e.phase),
-				is_edge: edge.is_some(),
-			}
-		})
-		.collect();
-	Ok((header, records))
+	Ok(MatchingShard::from_encoding(
+		&encoding,
+		partition,
+		NumericalPolicy::default(),
+	)?)
+}
+fn fixture() -> googletest::Result<MatchingShard> {
+	shard(part(0, 1)?)
 }
 
 #[gtest]
-fn sharded_hdf5_roundtrip_preserves_frozen_angles_and_reverse_chunks() -> googletest::Result<()> {
+fn sharded_hdf5_roundtrip_preserves_frozen_records_and_reverse_chunks() -> googletest::Result<()> {
 	let directory = tempfile::tempdir()?;
-	let (header, records) = fixture()?;
+	let shard = fixture()?;
 	let limits = ShardIoLimits {
 		chunk_records: 1,
 		..Default::default()
@@ -48,20 +41,15 @@ fn sharded_hdf5_roundtrip_preserves_frozen_angles_and_reverse_chunks() -> google
 	for bucket in 0..2 {
 		receipts.push(write_bucket(
 			directory.path(),
-			header,
-			bucket,
-			2,
-			records
-				.iter()
-				.copied()
-				.filter(|r| r.column.source % 2 == bucket)
-				.map(Ok),
+			&shard,
+			part(bucket, 2)?,
 			limits,
 		)?);
 	}
-	let manifest = MatchingManifest::new(header, receipts, limits)?;
+	let manifest = MatchingManifest::new(shard.header(), receipts, limits)?;
 	manifest.publish(directory.path().join("manifest.json"), limits)?;
 	let manifest = MatchingManifest::open(directory.path().join("manifest.json"), limits)?;
+	verify_that!(manifest.header()?, eq(shard.header()))?;
 	for bucket in 0..2 {
 		let input = manifest.open_bucket(directory.path(), bucket, limits)?;
 		let mut actual = Vec::new();
@@ -69,11 +57,13 @@ fn sharded_hdf5_roundtrip_preserves_frozen_angles_and_reverse_chunks() -> google
 			actual.extend_from_slice(chunk);
 			Ok(())
 		})?;
-		let expected: Vec<_> = records
+		let expected: Vec<_> = shard
+			.records()
 			.iter()
 			.copied()
-			.filter(|r| r.column.source % 2 == bucket)
+			.filter(|r| r.column().source % 2 == bucket)
 			.collect();
+		verify_that!(expected.is_empty(), eq(false))?;
 		verify_that!(actual, eq(&expected))?;
 		let mut reversed = Vec::new();
 		input.visit_records(true, |chunk| {
@@ -89,38 +79,64 @@ fn sharded_hdf5_roundtrip_preserves_frozen_angles_and_reverse_chunks() -> google
 }
 
 #[gtest]
+fn shard_writer_rejects_a_bucket_partition_that_does_not_refine_the_shards()
+-> googletest::Result<()> {
+	let directory = tempfile::tempdir()?;
+	let even = shard(part(0, 2)?)?;
+	let limits = ShardIoLimits::default();
+	for bucket in [part(1, 2)?, part(0, 1)?, part(3, 4)?] {
+		let error = write_bucket(directory.path(), &even, bucket, limits)
+			.err()
+			.ok_or_else(|| std::io::Error::other("expected a partition rejection"))?;
+		verify_that!(error.to_string(), contains_substring("refine"))?;
+	}
+	verify_that!(std::fs::read_dir(directory.path())?.count(), eq(0))?;
+	let receipt = write_bucket(directory.path(), &even, part(2, 4)?, limits)?;
+	verify_that!(
+		receipt.records,
+		eq(even
+			.records()
+			.iter()
+			.filter(|r| r.column().source % 4 == 2)
+			.count())
+	)?;
+	Ok(())
+}
+
+#[gtest]
+fn bucket_receipt_round_trips_through_its_words_with_a_derived_file_name() -> googletest::Result<()>
+{
+	let directory = tempfile::tempdir()?;
+	let receipt = write_bucket(
+		directory.path(),
+		&fixture()?,
+		part(0, 1)?,
+		ShardIoLimits::default(),
+	)?;
+	let words = receipt.to_words()?;
+	verify_that!(MatchingBucketReceipt::from_words(words)?, eq(&receipt))?;
+	let mut third = words;
+	third[0] = 3;
+	third[1] = 4;
+	verify_that!(
+		MatchingBucketReceipt::from_words(third)?.file,
+		eq("matching-0000000000000003.h5")
+	)?;
+	Ok(())
+}
+
+#[gtest]
 fn sharded_manifest_rejects_incomplete_coverage_and_changed_files() -> googletest::Result<()> {
 	let directory = tempfile::tempdir()?;
-	let (header, records) = fixture()?;
+	let shard = fixture()?;
+	let header = shard.header();
 	let limits = ShardIoLimits::default();
-	let first = write_bucket(
-		directory.path(),
-		header,
-		0,
-		2,
-		records
-			.iter()
-			.copied()
-			.filter(|r| r.column.source % 2 == 0)
-			.map(Ok),
-		limits,
-	)?;
+	let first = write_bucket(directory.path(), &shard, part(0, 2)?, limits)?;
 	verify_that!(
 		MatchingManifest::new(header, vec![first.clone()], limits).is_err(),
 		eq(true)
 	)?;
-	let second = write_bucket(
-		directory.path(),
-		header,
-		1,
-		2,
-		records
-			.iter()
-			.copied()
-			.filter(|r| r.column.source % 2 == 1)
-			.map(Ok),
-		limits,
-	)?;
+	let second = write_bucket(directory.path(), &shard, part(1, 2)?, limits)?;
 	let manifest = MatchingManifest::new(header, vec![first, second], limits)?;
 	let receipt = manifest
 		.buckets()
@@ -135,44 +151,14 @@ fn sharded_manifest_rejects_incomplete_coverage_and_changed_files() -> googletes
 }
 
 #[gtest]
-fn shard_writer_rejects_wrong_owner_and_does_not_overwrite() -> googletest::Result<()> {
+fn shard_writer_does_not_overwrite_an_existing_bucket() -> googletest::Result<()> {
 	let directory = tempfile::tempdir()?;
-	let (header, records) = fixture()?;
-	let record = *records
-		.first()
-		.ok_or_else(|| std::io::Error::other("missing record"))?;
+	let shard = fixture()?;
 	let limits = ShardIoLimits::default();
-	verify_that!(
-		write_bucket(
-			directory.path(),
-			header,
-			(record.column.source ^ 1) % 2,
-			2,
-			[Ok(record)],
-			limits
-		)
-		.is_err(),
-		eq(true)
-	)?;
-	let receipt = write_bucket(
-		directory.path(),
-		header,
-		0,
-		1,
-		records.iter().copied().map(Ok),
-		limits,
-	)?;
+	let receipt = write_bucket(directory.path(), &shard, part(0, 1)?, limits)?;
 	let before = std::fs::read(directory.path().join(&receipt.file))?;
 	verify_that!(
-		write_bucket(
-			directory.path(),
-			header,
-			0,
-			1,
-			records.iter().copied().map(Ok),
-			limits
-		)
-		.is_err(),
+		write_bucket(directory.path(), &shard, part(0, 1)?, limits).is_err(),
 		eq(true)
 	)?;
 	verify_that!(
@@ -186,16 +172,10 @@ fn shard_writer_rejects_wrong_owner_and_does_not_overwrite() -> googletest::Resu
 #[gtest]
 fn opened_bucket_owns_snapshot_and_rejects_incompatible_repartition() -> googletest::Result<()> {
 	let directory = tempfile::tempdir()?;
-	let (header, records) = fixture()?;
+	let shard = fixture()?;
+	let header = shard.header();
 	let limits = ShardIoLimits::default();
-	let receipt = write_bucket(
-		directory.path(),
-		header,
-		0,
-		1,
-		records.iter().copied().map(Ok),
-		limits,
-	)?;
+	let receipt = write_bucket(directory.path(), &shard, part(0, 1)?, limits)?;
 	let path = directory.path().join(&receipt.file);
 	let manifest = MatchingManifest::new(header, vec![receipt], limits)?;
 	verify_that!(manifest.owned_buckets(0, 2).is_err(), eq(true))?;
@@ -206,82 +186,23 @@ fn opened_bucket_owns_snapshot_and_rejects_incompatible_repartition() -> googlet
 		actual.extend_from_slice(chunk);
 		Ok(())
 	})?;
-	verify_that!(actual, eq(&records))?;
+	verify_that!(actual, eq(shard.records()))?;
 	Ok(())
 }
 
 #[gtest]
-fn shard_admission_charges_chunk_buffers_and_frozen_angle_consistency() -> googletest::Result<()> {
+fn shard_writer_charges_chunk_buffers() -> googletest::Result<()> {
 	let directory = tempfile::tempdir()?;
-	let (header, records) = fixture()?;
+	let shard = fixture()?;
 	let tiny = ShardIoLimits {
 		max_buffer_bytes: 1,
 		..Default::default()
 	};
 	verify_that!(
-		write_bucket(
-			directory.path(),
-			header,
-			0,
-			1,
-			records.iter().copied().map(Ok),
-			tiny
-		)
-		.is_err(),
-		eq(true)
-	)?;
-	let mut bad = records;
-	let edge = bad
-		.iter_mut()
-		.find(|r| r.is_edge)
-		.ok_or_else(|| std::io::Error::other("missing edge"))?;
-	edge.theta = 0.125;
-	verify_that!(
-		write_bucket(
-			directory.path(),
-			header,
-			0,
-			1,
-			bad.into_iter().map(Ok),
-			ShardIoLimits::default()
-		)
-		.is_err(),
+		write_bucket(directory.path(), &shard, part(0, 1)?, tiny).is_err(),
 		eq(true)
 	)?;
 	verify_that!(std::fs::read_dir(directory.path())?.count(), eq(0))?;
-	Ok(())
-}
-
-#[cfg(target_os = "linux")]
-#[gtest]
-fn shard_writer_has_no_extra_descriptor_during_hdf5_writes() -> googletest::Result<()> {
-	use std::os::unix::fs::MetadataExt;
-	let directory = tempfile::tempdir()?;
-	let (header, records) = fixture()?;
-	let mut descriptor_counts = Vec::new();
-	write_bucket(
-		directory.path(),
-		header,
-		0,
-		1,
-		records.into_iter().map(|record| {
-			let metadata = std::fs::read_dir(directory.path())?
-				.next()
-				.ok_or_else(|| std::io::Error::other("missing temporary bucket"))??
-				.metadata()?;
-			let descriptors = std::fs::read_dir("/proc/self/fd")?
-				.filter_map(std::result::Result::ok)
-				.filter_map(|entry| std::fs::metadata(entry.path()).ok())
-				.filter(|target| target.dev() == metadata.dev() && target.ino() == metadata.ino())
-				.count();
-			descriptor_counts.push(descriptors);
-			Ok(record)
-		}),
-		ShardIoLimits::default(),
-	)?;
-	// A second descriptor retained by the path guard would still be open when
-	// that guard unlinks a rejected bucket, causing an NFS silly-rename.
-	verify_that!(descriptor_counts, each(eq(&1)))?;
 	Ok(())
 }
 
@@ -312,16 +233,10 @@ fn rejected_and_closed_snapshots_leave_no_temporary_files() -> googletest::Resul
 		return Ok(());
 	};
 	let directory = tempfile::tempdir()?;
-	let (header, records) = fixture()?;
+	let shard = fixture()?;
+	let header = shard.header();
 	let limits = ShardIoLimits::default();
-	let receipt = write_bucket(
-		directory.path(),
-		header,
-		0,
-		1,
-		records.into_iter().map(Ok),
-		limits,
-	)?;
+	let receipt = write_bucket(directory.path(), &shard, part(0, 1)?, limits)?;
 	let manifest = MatchingManifest::new(header, vec![receipt.clone()], limits)?;
 	let manifest_path = directory.path().join("manifest.json");
 	manifest.publish(&manifest_path, limits)?;
@@ -353,16 +268,10 @@ fn rejected_and_closed_snapshots_leave_no_temporary_files() -> googletest::Resul
 #[gtest]
 fn manifest_bucket_budget_precedes_decoding_an_excess_receipt() -> googletest::Result<()> {
 	let directory = tempfile::tempdir()?;
-	let (header, records) = fixture()?;
+	let shard = fixture()?;
+	let header = shard.header();
 	let limits = ShardIoLimits::default();
-	let receipt = write_bucket(
-		directory.path(),
-		header,
-		0,
-		1,
-		records.into_iter().map(Ok),
-		limits,
-	)?;
+	let receipt = write_bucket(directory.path(), &shard, part(0, 1)?, limits)?;
 	let manifest = MatchingManifest::new(header, vec![receipt], limits)?;
 	let mut json = serde_json::to_value(manifest)?;
 	json.get_mut("buckets")
@@ -390,16 +299,10 @@ fn manifest_bucket_budget_precedes_decoding_an_excess_receipt() -> googletest::R
 #[gtest]
 fn manifest_charges_encoded_and_decoded_storage_together() -> googletest::Result<()> {
 	let directory = tempfile::tempdir()?;
-	let (header, records) = fixture()?;
+	let shard = fixture()?;
+	let header = shard.header();
 	let limits = ShardIoLimits::default();
-	let receipt = write_bucket(
-		directory.path(),
-		header,
-		0,
-		1,
-		records.into_iter().map(Ok),
-		limits,
-	)?;
+	let receipt = write_bucket(directory.path(), &shard, part(0, 1)?, limits)?;
 	let manifest = MatchingManifest::new(header, vec![receipt], limits)?;
 	let path = directory.path().join("manifest.json");
 	let bytes = serde_json::to_vec(&manifest)?;
@@ -428,21 +331,14 @@ fn manifest_charges_encoded_and_decoded_storage_together() -> googletest::Result
 #[gtest]
 fn shard_file_admission_reserves_header_and_final_partial_chunk() -> googletest::Result<()> {
 	let directory = tempfile::tempdir()?;
-	let (header, records) = fixture()?;
+	let shard = fixture()?;
 	for max_file_bytes in [1, 65_536] {
 		let limits = ShardIoLimits {
 			max_file_bytes,
 			chunk_records: 4096,
 			..Default::default()
 		};
-		let result = write_bucket(
-			directory.path(),
-			header,
-			0,
-			1,
-			records.iter().copied().map(Ok),
-			limits,
-		);
+		let result = write_bucket(directory.path(), &shard, part(0, 1)?, limits);
 		let error = result
 			.err()
 			.ok_or_else(|| std::io::Error::other("expected file reservation rejection"))?;
@@ -458,16 +354,10 @@ fn shard_file_admission_reserves_header_and_final_partial_chunk() -> googletest:
 #[gtest]
 fn manifest_rejects_large_filename_before_copying_it() -> googletest::Result<()> {
 	let directory = tempfile::tempdir()?;
-	let (header, records) = fixture()?;
+	let shard = fixture()?;
+	let header = shard.header();
 	let limits = ShardIoLimits::default();
-	let receipt = write_bucket(
-		directory.path(),
-		header,
-		0,
-		1,
-		records.into_iter().map(Ok),
-		limits,
-	)?;
+	let receipt = write_bucket(directory.path(), &shard, part(0, 1)?, limits)?;
 	let manifest = MatchingManifest::new(header, vec![receipt], limits)?;
 	let mut json = serde_json::to_value(manifest)?;
 	json["buckets"][0]["file"] = serde_json::Value::String("x".repeat(64 * 1024));
@@ -483,16 +373,10 @@ fn manifest_rejects_large_filename_before_copying_it() -> googletest::Result<()>
 #[gtest]
 fn manifest_rejects_escaped_strings_before_serde_scratch_allocation() -> googletest::Result<()> {
 	let directory = tempfile::tempdir()?;
-	let (header, records) = fixture()?;
+	let shard = fixture()?;
+	let header = shard.header();
 	let limits = ShardIoLimits::default();
-	let receipt = write_bucket(
-		directory.path(),
-		header,
-		0,
-		1,
-		records.into_iter().map(Ok),
-		limits,
-	)?;
+	let receipt = write_bucket(directory.path(), &shard, part(0, 1)?, limits)?;
 	let manifest = MatchingManifest::new(header, vec![receipt], limits)?;
 	let json = serde_json::to_string(&manifest)?;
 	for mutated in [
@@ -519,16 +403,10 @@ fn manifest_rejects_escaped_strings_before_serde_scratch_allocation() -> googlet
 #[gtest]
 fn obsolete_additive_fnv_manifest_version_is_rejected() -> googletest::Result<()> {
 	let directory = tempfile::tempdir()?;
-	let (header, records) = fixture()?;
+	let shard = fixture()?;
+	let header = shard.header();
 	let limits = ShardIoLimits::default();
-	let bucket = write_bucket(
-		directory.path(),
-		header,
-		0,
-		1,
-		records.into_iter().map(Ok),
-		limits,
-	)?;
+	let bucket = write_bucket(directory.path(), &shard, part(0, 1)?, limits)?;
 	let manifest = MatchingManifest::new(header, vec![bucket], limits)?;
 	let path = directory.path().join("manifest.json");
 	manifest.publish(&path, limits)?;

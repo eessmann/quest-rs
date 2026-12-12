@@ -11,6 +11,7 @@ pub use pauli::{PauliDecomposition, PauliLimits, decompose_pauli};
 mod dense;
 mod encoding;
 mod matching;
+mod matching_record;
 pub mod matching_resource;
 mod matching_shard;
 mod record_fingerprint;
@@ -19,7 +20,10 @@ pub use record_fingerprint::{
 };
 mod materialize;
 mod matrix;
-pub use matching_shard::{MatchingColumn, MatchingHeader, MatchingShard};
+pub use matching_record::{
+	CyclicPartition, FrozenMatchingRecord, MatchingColumn, MatchingHeader, RecordCoverage,
+};
+pub use matching_shard::MatchingShard;
 mod owned_replay;
 mod replay;
 pub use owned_replay::{

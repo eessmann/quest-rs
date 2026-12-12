@@ -96,7 +96,7 @@ fn counts(
 	Ok((steps, work))
 }
 /// This rank's live managed bytes, bounded by its own budget.
-fn peak(resources: &RuntimeResources, l: TransformExecutionLimits) -> crate::Result<usize> {
+const fn peak(resources: &RuntimeResources, l: TransformExecutionLimits) -> crate::Result<usize> {
 	let bytes = resources.allocated_bytes();
 	if bytes > l.max_local_bytes {
 		return Err(Error::Value("transform live byte budget"));

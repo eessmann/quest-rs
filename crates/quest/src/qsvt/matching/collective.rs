@@ -11,7 +11,9 @@ use crate::{
 	},
 	environment::Reservation,
 };
-use quest_qsvt::{MatchingHeader, MatchingShard};
+use quest_qsvt::{
+	CyclicPartition, FrozenMatchingRecord, MatchingHeader, MatchingShard, RecordCoverage,
+};
 type MatchingStep<'s, 'comm, 'runtime> = Step<'s, CollectiveEnvironment<'comm, 'runtime>>;
 fn transfer(
 	lane: &mut MpiCollectiveLane<'_>,
@@ -64,29 +66,13 @@ fn manifest(
 	parts: usize,
 ) -> crate::Result<Vec<u8>> {
 	let mut payload = Vec::new();
-	for value in [
-		header.rows,
-		header.cols,
-		header.system_qubits,
-		header.color_qubits,
-		header.num_colors,
-		header.record_count,
-		layout.count.get(),
-		parts,
-	] {
-		payload.extend_from_slice(
-			&u64::try_from(value)
-				.map_err(|_| crate::Error::Overflow)?
-				.to_le_bytes(),
-		);
-	}
-	for value in [
-		header.beta.to_bits(),
-		header.alpha.to_bits(),
-		header.source_identity,
-		header.record_digest,
-	] {
+	let header = header.to_words().map_err(|_| crate::Error::Overflow)?;
+	let shape = [layout.count.get(), parts].map(u64::try_from);
+	for value in header {
 		payload.extend_from_slice(&value.to_le_bytes());
+	}
+	for value in shape {
+		payload.extend_from_slice(&value.map_err(|_| crate::Error::Overflow)?.to_le_bytes());
 	}
 	for &target in &layout.targets {
 		payload.extend_from_slice(
@@ -97,39 +83,42 @@ fn manifest(
 	}
 	Ok(payload)
 }
-/// Every rank's record count and digest must sum to the manifest's: one exchange.
-fn admit_payload(step: &mut MatchingStep<'_, '_, '_>, shard: &MatchingShard) -> crate::Result<()> {
-	let own = shard
-		.payload_summary()
-		.map_err(|_| crate::Error::Overflow)?;
-	let (count, digest) = step.exchange(|lane| {
-		let mut count = 0usize;
-		let mut digest = 0u64;
-		for peer in 0..shard.parts() {
-			let mut packet = [0u8; 16];
-			put(
-				&mut packet,
-				0,
-				u64::try_from(own.0).map_err(|_| crate::Error::Overflow)?,
-			)?;
-			put(&mut packet, 1, own.1)?;
-			lane.broadcast_bytes(
-				i32::try_from(peer).map_err(|_| crate::Error::Overflow)?,
-				&mut packet,
-			);
-			count = count
-				.checked_add(usize::try_from(get(&packet, 0)?).map_err(|_| crate::Error::Overflow)?)
-				.ok_or(crate::Error::Overflow)?;
-			digest = digest.wrapping_add(get(&packet, 1)?);
-		}
-		Ok::<_, crate::Error>((count, digest))
-	})?;
-	if count != shard.header().record_count || digest != shard.header().record_digest {
-		return Err(crate::Error::Value(
-			"matching payload differs from manifest",
-		));
+/// The sum of every rank's record coverage: one broadcast per rank, inside an
+/// exchange. Native preparation and persisted loading share this reduction.
+pub(crate) fn reduce_coverage(
+	lane: &mut MpiCollectiveLane<'_>,
+	partition: CyclicPartition,
+	own: RecordCoverage,
+) -> crate::Result<RecordCoverage> {
+	let mut total = RecordCoverage::default();
+	for peer in 0..partition.count() {
+		let mut packet = [0u8; 16];
+		put(
+			&mut packet,
+			0,
+			u64::try_from(own.count).map_err(|_| crate::Error::Overflow)?,
+		)?;
+		put(&mut packet, 1, own.digest)?;
+		lane.broadcast_bytes(
+			i32::try_from(peer).map_err(|_| crate::Error::Overflow)?,
+			&mut packet,
+		);
+		total = total
+			.combine(RecordCoverage {
+				count: usize::try_from(get(&packet, 0)?).map_err(|_| crate::Error::Overflow)?,
+				digest: get(&packet, 1)?,
+			})
+			.map_err(|_| crate::Error::Overflow)?;
 	}
-	Ok(())
+	Ok(total)
+}
+/// Every rank's records together must be exactly the ones the header describes.
+fn admit_coverage(step: &mut MatchingStep<'_, '_, '_>, shard: &MatchingShard) -> crate::Result<()> {
+	let own = shard.coverage().map_err(|_| crate::Error::Overflow)?;
+	let total = step.exchange(|lane| reduce_coverage(lane, shard.partition(), own))?;
+	total
+		.check(shard.header())
+		.map_err(|_| crate::Error::Value("matching payload differs from manifest"))
 }
 fn admit_validation_capacity(
 	step: &mut MatchingStep<'_, '_, '_>,
@@ -160,6 +149,10 @@ fn admit_validation_capacity(
 	}
 	admit_node_peak(step, peak, placement)
 }
+const fn record_key(record: &FrozenMatchingRecord) -> (usize, usize) {
+	let column = record.column();
+	(column.color, column.source)
+}
 // Only counts are broadcast. Completion columns travel directly to their
 // destination owner, which checks uniqueness and exact closure against its keys.
 fn admit_permutation(
@@ -170,7 +163,7 @@ fn admit_permutation(
 	count: QubitCount,
 	placement: NodePlacement,
 ) -> crate::Result<()> {
-	let parts = shard.parts();
+	let parts = shard.partition().count();
 	let mut incoming = crate::values::reserve_vec::<(usize, usize)>(shard.records().len())?;
 	admit_validation_capacity(
 		step,
@@ -202,8 +195,8 @@ fn route_completion(
 	shard: &MatchingShard,
 	incoming: &mut Vec<(usize, usize)>,
 ) -> crate::Result<bool> {
-	let rank = shard.rank();
-	let parts = shard.parts();
+	let rank = shard.partition().index();
+	let parts = shard.partition().count();
 	let mut valid = true;
 	for sender in 0..parts {
 		let mut count = u64::try_from(if sender == rank {
@@ -226,8 +219,9 @@ fn route_completion(
 					let record = shard
 						.records()
 						.get(index)
-						.ok_or(crate::Error::Value("matching shard record index"))?;
-					if record.destination.checked_rem(parts) == Some(receiver) {
+						.ok_or(crate::Error::Value("matching shard record index"))?
+						.column();
+					if shard.partition().owner(record.destination) == receiver {
 						put(&mut packet, 0, 1)?;
 						put(
 							&mut packet,
@@ -255,7 +249,7 @@ fn route_completion(
 					}
 					if shard
 						.records()
-						.binary_search_by_key(&key, |record| (record.color, record.source))
+						.binary_search_by_key(&key, record_key)
 						.is_err()
 					{
 						valid = false;
@@ -306,7 +300,8 @@ fn admit_peak(
 	count: QubitCount,
 	placement: NodePlacement,
 ) -> crate::Result<()> {
-	let scratch = preparation_scratch_bytes(count, shard.parts(), shard.records().len())?;
+	let scratch =
+		preparation_scratch_bytes(count, shard.partition().count(), shard.records().len())?;
 	let peak = resources
 		.allocated_bytes()
 		.checked_add(scratch)
@@ -388,15 +383,19 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 		let (shard, layout, reservation, routing, routing_reservation, id) =
 			self.step(Operation::PrepareMatching, &[], |step| {
 				if self.resources.capabilities().gpu
-					|| shard.rank() != step.rank()
-					|| shard.parts() != step.ranks()
+					|| shard.partition().index() != step.rank()
+					|| shard.partition().count() != step.ranks()
 				{
 					return Err(crate::Error::Value(
 						"matching shard ownership or CPU deployment",
 					));
 				}
 				let layout = MatchingLayout::new(shard.header(), count, targets)?;
-				step.require_equal(&manifest(shard.header(), &layout, shard.parts())?);
+				step.require_equal(&manifest(
+					shard.header(),
+					&layout,
+					shard.partition().count(),
+				)?);
 				let reservation = reserve_descriptor(&self.resources, &shard, &layout)?;
 				admit_peak(step, &self.resources, &shard, count, placement)?;
 				let mut validation = self.resources.reserve(
@@ -407,7 +406,7 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 						.and_then(|n| n.checked_add(quest_qsvt::RECORD_FINGERPRINT_SCRATCH_BYTES))
 						.ok_or(crate::Error::Overflow)?,
 				)?;
-				admit_payload(step, &shard)?;
+				admit_coverage(step, &shard)?;
 				admit_permutation(
 					step,
 					&shard,
@@ -422,7 +421,7 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 				routing
 					.retained_bytes()
 					.and_then(|bytes| routing_reservation.resize(bytes))?;
-				let state = owned_scratch_bytes(count, shard.parts())?;
+				let state = owned_scratch_bytes(count, shard.partition().count())?;
 				let actual_peak = self
 					.resources
 					.allocated_bytes()
@@ -671,7 +670,7 @@ impl<'env, 'comm, 'runtime> PreparedMatching<'env, 'comm, 'runtime> {
 	) -> crate::Result<super::MatchingExecutionCost> {
 		if !std::ptr::eq(register.environment, self.environment)
 			|| register.num_qubits() != self.layout.count
-			|| register.deployment().nodes() != self.shard.parts()
+			|| register.deployment().nodes() != self.shard.partition().count()
 		{
 			return Err(crate::Error::Value("matching register owner or deployment"));
 		}
@@ -687,7 +686,7 @@ impl<'env, 'comm, 'runtime> PreparedMatching<'env, 'comm, 'runtime> {
 		self.layout.controls(mask, value)?;
 		super::MatchingExecutionCost::admit(
 			self.layout.count.dimension(),
-			self.shard.parts(),
+			self.shard.partition().count(),
 			self.layout.flag()?,
 			self.layout.count.get(),
 			self.layout.header.color_qubits,
@@ -745,7 +744,7 @@ impl<'env, 'comm, 'runtime> PreparedMatching<'env, 'comm, 'runtime> {
 				self.admit_entry(step, register, adjoint, outer_mask, outer_value)?;
 				let cost = super::MatchingExecutionCost::admit(
 					self.layout.count.dimension(),
-					self.shard.parts(),
+					self.shard.partition().count(),
 					self.layout.flag()?,
 					self.layout.count.get(),
 					self.layout.header.color_qubits,
@@ -764,8 +763,8 @@ impl<'env, 'comm, 'runtime> PreparedMatching<'env, 'comm, 'runtime> {
 		outcomes: &[i32],
 		lane: &mut MpiCollectiveLane<'_>,
 	) -> crate::Result<()> {
-		let rank = self.shard.rank();
-		let parts = self.shard.parts();
+		let rank = self.shard.partition().index();
+		let parts = self.shard.partition().count();
 		let local = register.deployment().local_amplitudes();
 		self.layout
 			.hadamards(&mut register.inner, positions, outcomes)?;
@@ -781,7 +780,8 @@ impl<'env, 'comm, 'runtime> PreparedMatching<'env, 'comm, 'runtime> {
 			let column = if rank == processor {
 				Some(
 					self.shard
-						.column(color, system)
+						.record(color, system)
+						.map(|record| record.column())
 						.map_err(|_| crate::Error::Value("matching local coefficient"))?,
 				)
 			} else {

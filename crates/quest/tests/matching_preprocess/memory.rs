@@ -72,7 +72,7 @@ fn producer_budget_follows_live_buffers_and_preserves_collective_recovery() -> T
 	let reference = produce_matching(&comm, n, n, source(n, rank, parts), limits.clone())?;
 	let identity = reference.shard().header();
 	let columns = reference.shard().records().to_vec();
-	let edges = reference.edges().to_vec();
+
 	let inverse = reference.reverse().to_vec();
 	drop(reference);
 	// 160 KiB holds the real simultaneously live buffers, including old/new
@@ -83,7 +83,7 @@ fn producer_budget_follows_live_buffers_and_preserves_collective_recovery() -> T
 	assert!(bounded.retained_bytes()? < bounded.statistics().peak_managed_bytes);
 	assert_eq!(bounded.shard().header(), identity);
 	assert_eq!(bounded.shard().records(), columns);
-	assert_eq!(bounded.edges(), edges);
+
 	assert_eq!(bounded.reverse(), inverse);
 	drop(bounded);
 	let mut insufficient = limits.clone();

@@ -227,7 +227,7 @@ impl PreparedProgram<'_> {
 	}
 	/// Static built-in dispatch records resolved and lowered once during preparation.
 	#[must_use]
-	pub fn prepared_static_gates(&self) -> usize {
+	pub const fn prepared_static_gates(&self) -> usize {
 		self.static_gates.len()
 	}
 

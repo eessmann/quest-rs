@@ -23,7 +23,8 @@ fn prepared_matching_preserves_all_sectors_controls_spectators_and_adjoint()
 		SparseLimits::default(),
 	)?;
 	let encoding = MatchingEncoding::from_sparse(&matrix, policy)?;
-	let shard = MatchingShard::from_encoding(&encoding, 0, 1, policy)?;
+	let shard =
+		MatchingShard::from_encoding(&encoding, quest_qsvt::CyclicPartition::new(0, 1)?, policy)?;
 	let targets = vec![2, 0, 4, 1, 5];
 	let oracle = encoding.to_oracle(policy)?;
 	let environment = Environment::builder().build()?;

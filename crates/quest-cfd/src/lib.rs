@@ -55,7 +55,7 @@ pub(crate) fn stage<T>(
 /// The environment's node placement for `ranks` ranks: how many share one node,
 /// capped at the communicator size, and the bytes that node may hold.
 #[cfg(feature = "distributed")]
-pub(crate) fn node_limits(
+pub(crate) const fn node_limits(
 	env: &quest::collective::CollectiveEnvironment<'_, '_>,
 	ranks: usize,
 ) -> (usize, usize) {

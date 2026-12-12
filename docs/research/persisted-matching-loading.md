@@ -10,7 +10,7 @@ The loader admits the following conservative simultaneous Rust payload envelope,
 
 ```text
 max_manifest_bytes + max_buffer_bytes
-+ records.capacity() * sizeof(ResourceMatchingRecord)
++ records.capacity() * sizeof(FrozenMatchingRecord)
 + reverse.capacity() * sizeof(ReverseRecord)
 + 16 KiB control/stack allowance + 4096 bytes bookkeeping
 + sizeof(Data) + sizeof(LoadedMatching)
@@ -20,7 +20,7 @@ max_manifest_bytes + max_buffer_bytes
 
 The fixed allowances are models, not measurements of compiler stack or allocator overhead. Both declared IO envelopes remain charged even when some temporary owners have dropped. The requested reverse size is used before that allocation; its actual capacity replaces that prediction immediately after reserve. Record capacity is agreed before bucket IO/fill/sort, and reverse capacity is agreed before the first reverse-directory broadcast. Failed local reserve/admission/IO stages agree before peers advance. Loading does not mutate a quantum register.
 
-Adjacent IO guards reconcile manifest input capacity before resize/read. The bounded Serde visitor charges actual receipt-vector growth and String capacity before push/fill; it caches incremental charges rather than rescanning accumulated receipt owners. Manifest admission retains its existing `3 * input capacity + 8192 + sizeof(MatchingManifest)` scratch/error allowance, plus owned receipt/String payload. Typed chunk capacity is checked before dataset reads; actual returned disk-vector capacity is checked before conversion. The read-buffer envelope is `typed capacity * sizeof(PersistedMatchingRecord) + disk capacity * sizeof(DiskRecord) + 8192`. Existing schema, ASCII/escape, hash, ordering and file-size checks remain.
+Adjacent IO guards reconcile manifest input capacity before resize/read. The bounded Serde visitor charges actual receipt-vector growth and String capacity before push/fill; it caches incremental charges rather than rescanning accumulated receipt owners. Manifest admission retains its existing `3 * input capacity + 8192 + sizeof(MatchingManifest)` scratch/error allowance, plus owned receipt/String payload. Typed chunk capacity is checked before dataset reads; actual returned disk-vector capacity is checked before conversion. The read-buffer envelope is `typed capacity * sizeof(FrozenMatchingRecord) + disk capacity * sizeof(DiskRecord) + 8192`; the integrity pass hashes raw rows and checks their order with no typed buffer, and the read pass decodes each row once with `FrozenMatchingRecord::from_words`. Existing schema, ASCII/escape, hash, ordering and file-size checks remain.
 
 An allocator or native call can return a larger allocation before its actual capacity is inspectable. That temporary rejected allocation may exceed a modeled cap and is then dropped. These are downstream-work admission checks, not a hard allocator quota. HDF5 handles/caches, metadata discovery and returned header/owner metadata, filesystem/native/MPI internals, allocator overhead and process RSS are outside this Rust payload model. Disabling the raw-data chunk cache does not bound the HDF5 metadata cache. Use separate OS/process limits when those costs matter.
 

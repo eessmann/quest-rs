@@ -44,6 +44,8 @@ pub enum Error {
 	Qsp(#[from] quest_qsp::Error),
 	#[error(transparent)]
 	Io(#[from] std::io::Error),
+	#[error(transparent)]
+	Model(#[from] quest_qsvt::Error),
 	#[error("invalid scientific file: {0}")]
 	Format(&'static str),
 	#[error("IO resource limit: {0}")]

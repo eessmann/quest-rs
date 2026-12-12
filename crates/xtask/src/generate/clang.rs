@@ -60,7 +60,7 @@ pub fn collect_quest_api(package: &quest_build::NativePackage) -> Result<Vec<Api
 	// Do not mutate the process environment while other test threads may read it.
 	let clang = Clang::new().map_err(|error| format_libclang_error(&error))?;
 	let index = Index::new(&clang, false, false);
-	let args = clang_arguments(package, &include_root)?;
+	let args = clang_arguments(package)?;
 	let mut parser = index.parser(&quest_h);
 	parser.arguments(&args);
 
@@ -112,7 +112,7 @@ pub fn parser_diagnostics(
 	Ok(serde_json::json!({
 		"libclang_version": clang::get_version(),
 		"driver": clang_command(),
-		"arguments": clang_arguments(package, &package.prefix().join("include"))?,
+		"arguments": clang_arguments(package)?,
 		"parsed_declarations": items.len(),
 		"evidence": "Installed QuEST C++ headers parsed successfully; ordinary MPI bindgen has a separate C header context."
 	}))
@@ -131,10 +131,7 @@ pub fn format_libclang_error(error: &str) -> String {
 	)
 }
 
-fn clang_arguments(
-	package: &quest_build::NativePackage,
-	include_root: &Path,
-) -> Result<Vec<String>, DynError> {
+fn clang_arguments(package: &quest_build::NativePackage) -> Result<Vec<String>, DynError> {
 	// A libclang resource directory is compiler-specific. Refuse to silently
 	// combine an explicitly selected libclang with a different driver version.
 	let driver = clang_command();
@@ -159,41 +156,14 @@ fn clang_arguments(
 	{
 		return Err(format!("libclang and parser driver must come from the same LLVM major version; libclang={library_version}; driver={driver_version}; semantic major={driver_major:?}; macro probe stderr={}. Select matching LIBCLANG_PATH and CLANG.", String::from_utf8_lossy(&macros.stderr)).into());
 	}
-	let mut args = vec![
-		"-x".to_owned(),
-		"c++".to_owned(),
-		"-std=c++20".to_owned(),
-		format!("-I{}", include_root.display()),
-		format!("-I{}", include_root.join("quest/include").display()),
-	];
-	args.extend(header_context_arguments(
-		package.headers(),
-		package.compiler_arguments(),
-	));
-
+	// Only the parser's own language selection and resource directory are
+	// added; quest-build renders the native header context.
+	let mut args = vec!["-x".to_owned(), "c++".to_owned(), "-std=c++20".to_owned()];
 	if let Some(resource_dir) = clang_resource_dir() {
 		args.push("-resource-dir".to_owned());
 		args.push(resource_dir.display().to_string());
 	}
-
-	args.push("-target".to_owned());
-	args.push(package.target().to_owned());
-
-	if let Some(sdk_path) = parser_sysroot(package.headers(), macos_sdk_path) {
-		args.push("-isysroot".to_owned());
-		args.push(sdk_path.display().to_string());
-		let sdk_include = sdk_path.join("usr").join("include");
-		if sdk_include.is_dir() {
-			args.push("-isystem".to_owned());
-			args.push(sdk_include.display().to_string());
-		}
-		let sdk_frameworks = sdk_path.join("System").join("Library").join("Frameworks");
-		if sdk_frameworks.is_dir() {
-			args.push("-iframework".to_owned());
-			args.push(sdk_frameworks.display().to_string());
-		}
-	}
-
+	args.extend(package.parser_arguments());
 	Ok(args)
 }
 
@@ -225,28 +195,6 @@ fn manifest_canonical_type(ty: &str) -> String {
 	}
 }
 
-fn parser_sysroot(
-	headers: &quest_build::HeaderContext,
-	fallback: impl FnOnce() -> Option<PathBuf>,
-) -> Option<PathBuf> {
-	headers.sysroot.clone().or_else(fallback)
-}
-
-fn macos_sdk_path() -> Option<PathBuf> {
-	if !cfg!(target_os = "macos") {
-		return None;
-	}
-
-	let output = Command::new("xcrun").arg("--show-sdk-path").output().ok()?;
-	if !output.status.success() {
-		return None;
-	}
-
-	let text = String::from_utf8(output.stdout).ok()?;
-	let path = PathBuf::from(text.trim());
-	path.is_dir().then_some(path)
-}
-
 fn source_label(prefix: &Path) -> String {
 	for variable in QUEST_ENV_VARS {
 		if env::var_os(variable)
@@ -274,123 +222,6 @@ fn llvm_config_path(arg: &str) -> Option<PathBuf> {
 	}
 	let value = String::from_utf8(output.stdout).ok()?.trim().to_owned();
 	(!value.is_empty()).then_some(PathBuf::from(value))
-}
-
-fn header_context_arguments(
-	headers: &quest_build::HeaderContext,
-	compiler_arguments: &[String],
-) -> Vec<String> {
-	let mut arguments = Vec::new();
-	// CMAKE_CXX_COMPILER_ARG1 precedes the target's definitions and flags in
-	// the native invocation. Preserve that order for macro overrides and includes.
-	append_parser_flags(
-		&mut arguments,
-		compiler_arguments,
-		headers.sysroot.is_some(),
-	);
-	for include in &headers.include_dirs {
-		if !headers.system_include_dirs.contains(include) {
-			arguments.push(format!("-I{}", include.display()));
-		}
-	}
-	for include in &headers.system_include_dirs {
-		arguments.push("-isystem".to_owned());
-		arguments.push(include.display().to_string());
-	}
-	for include in &headers.implicit_include_dirs {
-		if !headers.system_include_dirs.contains(include) {
-			arguments.push("-isystem".to_owned());
-			arguments.push(include.display().to_string());
-		}
-	}
-	for definition in &headers.definitions {
-		if definition.starts_with("-D") {
-			arguments.push(definition.clone());
-		} else {
-			arguments.push(format!("-D{definition}"));
-		}
-	}
-	append_parser_flags(
-		&mut arguments,
-		&headers.frontend_flags,
-		headers.sysroot.is_some(),
-	);
-	arguments
-}
-
-fn append_parser_flags(arguments: &mut Vec<String>, flags: &[String], has_sysroot: bool) {
-	let mut flags = flags.iter();
-	while let Some(flag) = flags.next() {
-		match flag.as_str() {
-			"-arch" | "-target" | "--target" => {
-				flags.next();
-			}
-			"-isysroot" | "--sysroot" if has_sysroot => {
-				flags.next();
-			}
-			_ if (flag.starts_with("-isysroot=") || flag.starts_with("--sysroot="))
-				&& has_sysroot => {}
-			_ if flag.starts_with("--target=") => {}
-			"-D" | "-U" | "-I" | "-isystem" | "-iquote" | "-idirafter" | "-include"
-			| "-imacros" | "-F" | "-iframework" | "-isysroot" | "--sysroot" => {
-				arguments.push(flag.clone());
-				if let Some(value) = flags.next() {
-					arguments.push(value.clone());
-				}
-			}
-			// Translate only flags affecting the headers' language/ABI context.
-			// Native optimization, instrumentation and warning flags are irrelevant.
-			_ if parser_flag(flag) => arguments.push(flag.clone()),
-			_ => {}
-		}
-	}
-}
-
-fn parser_flag(flag: &str) -> bool {
-	matches!(
-		flag,
-		"-pthread"
-			| "-fopenmp"
-			| "-fopenmp-simd"
-			| "-fexceptions"
-			| "-fno-exceptions"
-			| "-frtti"
-			| "-fno-rtti"
-			| "-fpack-struct"
-			| "-fshort-enums"
-			| "-fshort-wchar"
-			| "-funsigned-char"
-			| "-fsigned-char"
-			| "-fPIC"
-			| "-fpic"
-			| "-fPIE"
-			| "-fpie"
-			| "-fms-extensions"
-			| "-fms-compatibility"
-			| "-nostdinc"
-			| "-nostdinc++"
-	) || [
-		"-D",
-		"-U",
-		"-I",
-		"-include",
-		"-imacros",
-		"-isystem",
-		"-iquote",
-		"-idirafter",
-		"-iframework",
-		"-F",
-		"-std=",
-		"-stdlib=",
-		"-fpack-struct=",
-		"-mmacosx-version-min=",
-		"-miphoneos-version-min=",
-		"-fopenmp=",
-		"--sysroot=",
-		"-isysroot=",
-	]
-	.iter()
-	.any(|prefix| flag.starts_with(prefix))
 }
 
 fn clang_resource_dir() -> Option<PathBuf> {
@@ -594,209 +425,6 @@ mod tests {
 				contains_substring("LIBCLANG_PATH"),
 				contains_substring("llvm-config")
 			)
-		)
-	}
-
-	#[gtest]
-	fn evaluated_header_context_is_forwarded_without_splitting_paths() -> googletest::Result<()> {
-		let headers = quest_build::HeaderContext {
-			include_dirs: vec![PathBuf::from("/opt/QuEST install/include")],
-			system_include_dirs: vec![PathBuf::from("/opt/MPI include")],
-			implicit_include_dirs: vec![PathBuf::from("/opt/LLVM include")],
-			definitions: vec!["QUEST_MPI=1".to_owned()],
-			frontend_flags: vec!["-pthread".to_owned()],
-			sysroot: Some(PathBuf::from("/opt/macOS SDK")),
-		};
-
-		verify_that!(
-			header_context_arguments(&headers, &[]),
-			elements_are![
-				eq("-I/opt/QuEST install/include"),
-				eq("-isystem"),
-				eq("/opt/MPI include"),
-				eq("-isystem"),
-				eq("/opt/LLVM include"),
-				eq("-DQUEST_MPI=1"),
-				eq("-pthread")
-			]
-		)
-	}
-
-	#[gtest]
-	fn compiler_arguments_precede_target_definitions_and_frontend_flags() -> googletest::Result<()>
-	{
-		let headers = quest_build::HeaderContext {
-			definitions: vec!["ABI_MODE=2".into()],
-			frontend_flags: ["-U", "ABI_MODE", "-DABI_MODE=3", "-DRESTORED=1"]
-				.map(str::to_owned)
-				.to_vec(),
-			..Default::default()
-		};
-		let compiler_arguments = ["-D", "ABI_MODE=1", "-U", "RESTORED"].map(str::to_owned);
-		verify_that!(
-			header_context_arguments(&headers, &compiler_arguments),
-			elements_are![
-				eq("-D"),
-				eq("ABI_MODE=1"),
-				eq("-U"),
-				eq("RESTORED"),
-				eq("-DABI_MODE=2"),
-				eq("-U"),
-				eq("ABI_MODE"),
-				eq("-DABI_MODE=3"),
-				eq("-DRESTORED=1")
-			]
-		)
-	}
-
-	#[gtest]
-	fn compiler_arguments_preserve_paired_paths_and_filter_codegen() -> googletest::Result<()> {
-		let compiler_arguments = [
-			"-O3",
-			"-march=native",
-			"-flto=auto",
-			"-Werror",
-			"-include",
-			"/opt/module headers/config.h",
-			"-imacros",
-			"/opt/module headers/defines.h",
-			"-isystem",
-			"/opt/module headers",
-			"-fno-exceptions",
-		]
-		.map(str::to_owned);
-		verify_that!(
-			header_context_arguments(&quest_build::HeaderContext::default(), &compiler_arguments),
-			elements_are![
-				eq("-include"),
-				eq("/opt/module headers/config.h"),
-				eq("-imacros"),
-				eq("/opt/module headers/defines.h"),
-				eq("-isystem"),
-				eq("/opt/module headers"),
-				eq("-fno-exceptions")
-			]
-		)
-	}
-
-	#[gtest]
-	fn native_codegen_flags_do_not_reach_the_parser() -> googletest::Result<()> {
-		let headers = quest_build::HeaderContext {
-			frontend_flags: vec![
-				"-O3",
-				"-march=native",
-				"-mtune=generic",
-				"-flto=auto",
-				"-fno-fat-lto-objects",
-				"-Werror",
-				"-fopenmp",
-				"-pthread",
-				"-fno-exceptions",
-				"-DABI_MODE=1",
-			]
-			.into_iter()
-			.map(str::to_owned)
-			.collect(),
-			..Default::default()
-		};
-		verify_that!(
-			header_context_arguments(&headers, &[]),
-			elements_are![
-				eq("-fopenmp"),
-				eq("-pthread"),
-				eq("-fno-exceptions"),
-				eq("-DABI_MODE=1")
-			]
-		)
-	}
-
-	#[gtest]
-	fn parser_preserves_paired_preprocessor_arguments() -> googletest::Result<()> {
-		let headers = quest_build::HeaderContext {
-			frontend_flags: [
-				"-include",
-				"/opt/module headers/config.h",
-				"-iquote",
-				"/opt/module headers",
-				"-U",
-				"OLD_ABI",
-				"-D",
-				"NEW_ABI=1",
-			]
-			.map(str::to_owned)
-			.to_vec(),
-			..Default::default()
-		};
-		verify_that!(
-			header_context_arguments(&headers, &[]),
-			elements_are![
-				eq("-include"),
-				eq("/opt/module headers/config.h"),
-				eq("-iquote"),
-				eq("/opt/module headers"),
-				eq("-U"),
-				eq("OLD_ABI"),
-				eq("-D"),
-				eq("NEW_ABI=1")
-			]
-		)
-	}
-
-	#[gtest]
-	fn parser_preserves_joined_forced_header_and_system_paths() -> googletest::Result<()> {
-		let headers = quest_build::HeaderContext {
-			frontend_flags: [
-				"-include/opt/module/config.h",
-				"-isystem/opt/module/include",
-				"-imacros/opt/module/defines.h",
-				"-fpack-struct",
-			]
-			.map(str::to_owned)
-			.to_vec(),
-			..Default::default()
-		};
-		verify_that!(
-			header_context_arguments(&headers, &[]),
-			elements_are![
-				eq("-include/opt/module/config.h"),
-				eq("-isystem/opt/module/include"),
-				eq("-imacros/opt/module/defines.h"),
-				eq("-fpack-struct")
-			]
-		)
-	}
-
-	#[gtest]
-	fn evaluated_sysroot_takes_precedence_over_fallback() -> googletest::Result<()> {
-		let headers = quest_build::HeaderContext {
-			sysroot: Some(PathBuf::from("/opt/evaluated SDK")),
-			..Default::default()
-		};
-		let mut fallback_called = false;
-		let sysroot = parser_sysroot(&headers, || {
-			fallback_called = true;
-			Some(PathBuf::from("/opt/ambient SDK"))
-		});
-		expect_that!(fallback_called, eq(false));
-		verify_that!(sysroot, some(eq(&PathBuf::from("/opt/evaluated SDK"))))
-	}
-
-	#[gtest]
-	fn evaluated_target_and_sysroot_are_not_repeated_from_cmake_flags() -> googletest::Result<()> {
-		let headers = quest_build::HeaderContext {
-			sysroot: Some(PathBuf::from("/opt/macOS SDK")),
-			frontend_flags: vec![
-				"-arch".into(),
-				"arm64".into(),
-				"-isysroot".into(),
-				"/opt/macOS SDK".into(),
-				"-mmacosx-version-min=14.0".into(),
-			],
-			..Default::default()
-		};
-		verify_that!(
-			header_context_arguments(&headers, &[]),
-			elements_are![eq("-mmacosx-version-min=14.0")]
 		)
 	}
 

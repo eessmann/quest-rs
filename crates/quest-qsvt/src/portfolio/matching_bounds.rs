@@ -6,17 +6,15 @@
 )]
 use super::{PortfolioLimits, PortfolioResources, WeightedLcu, add, admit, bits, count, hash, mul};
 use crate::{
-	Complex64, EncodingDescriptor, Error, MatchingColumn, MatchingEncoding, MatchingHeader,
-	MatchingShard, ReplayEncoding, ReplayGate, Result,
-	matching_resource::{
-		MatchingResource, ResourceMatchingEncoding, ResourceMatchingRecord, ResourceReplayLimits,
-	},
+	Complex64, EncodingDescriptor, Error, FrozenMatchingRecord, MatchingEncoding, MatchingHeader,
+	RecordCoverage, ReplayEncoding, ReplayGate, Result,
+	matching_resource::{MatchingResource, ResourceMatchingEncoding, ResourceReplayLimits},
 };
 use std::sync::Arc;
 #[derive(Debug)]
 struct ColorResource {
 	header: MatchingHeader,
-	records: Vec<ResourceMatchingRecord>,
+	records: Vec<FrozenMatchingRecord>,
 	identity: u64,
 }
 impl MatchingResource for ColorResource {
@@ -29,7 +27,7 @@ impl MatchingResource for ColorResource {
 	fn retained_bytes(&self) -> Result<usize> {
 		add(
 			size_of::<Self>(),
-			mul(self.records.capacity(), size_of::<ResourceMatchingRecord>())?,
+			mul(self.records.capacity(), size_of::<FrozenMatchingRecord>())?,
 		)
 	}
 	fn query_work_bound(&self) -> usize {
@@ -43,29 +41,29 @@ impl MatchingResource for ColorResource {
 		color: usize,
 		bound: Option<usize>,
 		reverse: bool,
-	) -> Result<Option<ResourceMatchingRecord>> {
+	) -> Result<Option<FrozenMatchingRecord>> {
 		if color != 0 {
 			return Ok(None);
 		}
 		let i = if reverse {
 			self.records
-				.partition_point(|r| bound.is_none_or(|b| r.column.source < b))
+				.partition_point(|r| bound.is_none_or(|b| r.column().source < b))
 				.checked_sub(1)
 		} else {
 			Some(
 				self.records
-					.partition_point(|r| bound.is_some_and(|b| r.column.source <= b)),
+					.partition_point(|r| bound.is_some_and(|b| r.column().source <= b)),
 			)
 		};
 		Ok(i.and_then(|i| self.records.get(i)).copied())
 	}
-	fn forward(&self, color: usize, source: usize) -> Result<Option<ResourceMatchingRecord>> {
+	fn forward(&self, color: usize, source: usize) -> Result<Option<FrozenMatchingRecord>> {
 		if color != 0 {
 			return Ok(None);
 		}
 		Ok(self
 			.records
-			.binary_search_by_key(&source, |r| r.column.source)
+			.binary_search_by_key(&source, |r| r.column().source)
 			.ok()
 			.and_then(|i| self.records.get(i))
 			.copied())
@@ -77,8 +75,8 @@ impl MatchingResource for ColorResource {
 		Ok(self
 			.records
 			.iter()
-			.find(|r| r.column.destination == destination)
-			.map(|r| r.column.source))
+			.find(|r| r.column().destination == destination)
+			.map(|r| r.column().source))
 	}
 }
 #[derive(Clone, Debug)]
@@ -113,7 +111,7 @@ impl PerMatchingBounds {
 		}
 		let peak = add(
 			base.retained_bytes()?,
-			add(mul(total, size_of::<ResourceMatchingRecord>() * 2)?, 4096)?,
+			add(mul(total, size_of::<FrozenMatchingRecord>() * 2)?, 4096)?,
 		)?;
 		if peak > l.max_bytes || total > l.max_table_entries {
 			return Err(Error::Budget("per-matching construction records"));
@@ -130,28 +128,26 @@ impl PerMatchingBounds {
 				continue;
 			}
 			let mut records = crate::matching::reserve(m.permutation().len())?;
+			let mut coverage = RecordCoverage::default();
 			for &(source, destination) in m.permutation() {
-				let edge = m.entry(source);
-				let ratio = edge.map_or(0.0, |e| e.magnitude / beta).clamp(0.0, 1.0);
-				records.push(ResourceMatchingRecord {
-					column: MatchingColumn {
-						color: 0,
-						source,
-						destination,
-						cosine: ratio,
-						sine: ratio.mul_add(-ratio, 1.0).max(0.0).sqrt(),
-						phase: edge.map_or(Complex64::new(1.0, 0.0), |e| {
-							Complex64::from_polar(1.0, e.phase)
-						}),
-					},
-					theta: 2.0 * ratio.acos(),
-					phase_angle: edge.map_or(0.0, |e| e.phase),
-					is_edge: edge.is_some(),
-				});
+				// Angles first: the column is derived from the rescaled rotation angle.
+				let record = match m.entry(source) {
+					Some(e) => {
+						let ratio = (e.magnitude / beta).clamp(0.0, 1.0);
+						FrozenMatchingRecord::edge(
+							0,
+							source,
+							destination,
+							2.0 * ratio.acos(),
+							e.phase,
+						)?
+					}
+					None => FrozenMatchingRecord::completion(0, source, destination),
+				};
+				coverage.add(&record)?;
+				records.push(record);
 			}
-			let columns: Vec<_> = records.iter().map(|r| r.column).collect();
-			let (record_count, record_digest) = MatchingShard::summarize_records(&columns)?;
-			drop(columns);
+			let (record_count, record_digest) = (coverage.count, coverage.digest);
 			let header = MatchingHeader {
 				rows: base.rows(),
 				cols: base.cols(),

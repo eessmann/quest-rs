@@ -2,86 +2,25 @@
 use super::{Data, LoadStep, PersistenceError, ResourceLoadLimits, Result, index, reserve, word};
 use crate::{Error, collective::MpiCollectiveLane, qsvt::matching::preprocess::ReverseRecord};
 use quest_qsvt::{
-	MatchingHeader, MatchingShard,
-	matching_resource::{MatchingResource, ResourceMatchingRecord},
+	CyclicPartition, FrozenMatchingRecord, MatchingHeader, MatchingShard,
+	matching_resource::MatchingResource,
 };
 use std::cell::{Cell, RefCell};
 
-/// Every rank's record count and digest must sum to the header's: one exchange.
-pub(super) fn reduce_summary(
-	step: &mut LoadStep<'_, '_>,
-	records: &[ResourceMatchingRecord],
-	header: MatchingHeader,
-) -> Result<()> {
-	let (rank, parts) = (step.rank(), step.ranks());
-	let mut own = 0u64;
-	for record in records {
-		own = own.wrapping_add(
-			MatchingShard::summarize_records(std::slice::from_ref(&record.column))?.1,
-		);
-	}
-	let (count, digest) = step.exchange(|lane| summary(lane, rank, parts, records.len(), own))?;
-	if count != header.record_count || digest != header.record_digest {
-		return Err(PersistenceError::Collective("restart payload integrity"));
-	}
-	Ok(())
-}
-fn summary(
-	lane: &mut MpiCollectiveLane<'_>,
-	rank: usize,
-	parts: usize,
-	records: usize,
-	own: u64,
-) -> Result<(usize, u64)> {
-	let mut count = 0usize;
-	let mut digest = 0u64;
-	for peer in 0..parts {
-		let mut packet = [0; 16];
-		if rank == peer {
-			packet
-				.get_mut(..8)
-				.ok_or(Error::Overflow)?
-				.copy_from_slice(&word(records)?.to_le_bytes());
-			packet
-				.get_mut(8..)
-				.ok_or(Error::Overflow)?
-				.copy_from_slice(&own.to_le_bytes());
-		}
-		lane.broadcast_bytes(
-			i32::try_from(peer).map_err(|_| Error::Overflow)?,
-			&mut packet,
-		);
-		count = count
-			.checked_add(index(u64::from_le_bytes(
-				packet
-					.get(..8)
-					.ok_or(Error::Overflow)?
-					.try_into()
-					.map_err(|_| Error::Overflow)?,
-			))?)
-			.ok_or(Error::Overflow)?;
-		digest = digest.wrapping_add(u64::from_le_bytes(
-			packet
-				.get(8..)
-				.ok_or(Error::Overflow)?
-				.try_into()
-				.map_err(|_| Error::Overflow)?,
-		));
-	}
-	Ok((count, digest))
-}
 #[allow(
 	clippy::too_many_lines,
 	reason = "Scalar owner routing and collective closure validation form one protocol"
 )]
 pub(super) fn build_reverse(
 	step: &mut LoadStep<'_, '_>,
-	records: &[ResourceMatchingRecord],
+	shard: &MatchingShard,
 	record_capacity: usize,
-	header: MatchingHeader,
 	limits: ResourceLoadLimits,
 ) -> Result<(Vec<ReverseRecord>, u64)> {
-	let (rank, parts) = (step.rank(), step.ranks());
+	let partition = shard.partition();
+	let parts = partition.count();
+	let records = shard.records();
+	let header = shard.header();
 	let wire = header
 		.record_count
 		.checked_mul(
@@ -101,7 +40,7 @@ pub(super) fn build_reverse(
 	let mut reverse = reserve(records.len())?;
 	super::loading::admit(record_capacity, reverse.capacity(), limits)?;
 	let (mut valid, broadcasts) =
-		step.exchange(|lane| route_reverse(lane, rank, parts, records, &mut reverse))?;
+		step.exchange(|lane| route_reverse(lane, partition, records, &mut reverse))?;
 	reverse.sort_unstable_by_key(|r| (r.color, r.destination));
 	valid &= reverse.len() == records.len()
 		&& !reverse
@@ -117,11 +56,11 @@ pub(super) fn build_reverse(
 /// Route each record's inverse entry to its destination owner.
 fn route_reverse(
 	lane: &mut MpiCollectiveLane<'_>,
-	rank: usize,
-	parts: usize,
-	records: &[ResourceMatchingRecord],
+	partition: CyclicPartition,
+	records: &[FrozenMatchingRecord],
 	reverse: &mut Vec<ReverseRecord>,
 ) -> Result<(bool, u64)> {
+	let (rank, parts) = (partition.index(), partition.count());
 	let mut valid = true;
 	let mut broadcasts = 0u64;
 	for sender in 0..parts {
@@ -140,9 +79,8 @@ fn route_reverse(
 			let mut owner = [0; 8];
 			let mut packet = [0; 24];
 			if rank == sender {
-				let c = records.get(ordinal).ok_or(Error::Overflow)?.column;
-				owner =
-					word(c.destination.checked_rem(parts).ok_or(Error::Overflow)?)?.to_le_bytes();
+				let c = records.get(ordinal).ok_or(Error::Overflow)?.column();
+				owner = word(partition.owner(c.destination))?.to_le_bytes();
 				for (value, bytes) in [word(c.color)?, word(c.destination)?, word(c.source)?]
 					.into_iter()
 					.zip(packet.as_chunks_mut::<8>().0)
@@ -185,7 +123,7 @@ fn route_reverse(
 				let source = index(u64::from_le_bytes(*fields.get(2).ok_or(Error::Overflow)?))?;
 				if records
 					.binary_search_by_key(&(color, destination), |r| {
-						(r.column.color, r.column.source)
+						(r.column().color, r.column().source)
 					})
 					.is_err()
 					|| reverse.len() == records.len()
@@ -216,8 +154,7 @@ pub(super) struct Directory<'a, 'lane> {
 impl std::fmt::Debug for Directory<'_, '_> {
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
 		f.debug_struct("CollectiveMatchingDirectory")
-			.field("rank", &self.data.rank)
-			.field("parts", &self.data.parts)
+			.field("partition", &self.data.shard.partition())
 			.finish_non_exhaustive()
 	}
 }
@@ -260,65 +197,37 @@ impl Directory<'_, '_> {
 	}
 }
 
-fn encode(record: Option<ResourceMatchingRecord>) -> quest_qsvt::Result<[u8; 88]> {
+/// A presence word followed by the record's ten canonical words.
+const PACKET_WORDS: usize = 11;
+fn encode(record: Option<FrozenMatchingRecord>) -> quest_qsvt::Result<[u8; 88]> {
+	let mut words = [0; PACKET_WORDS];
+	if let Some(record) = record {
+		let (presence, body) = words.split_at_mut(1);
+		presence.fill(1);
+		body.copy_from_slice(&record.to_words()?);
+	}
 	let mut packet = [0; 88];
-	if let Some(r) = record {
-		let c = r.column;
-		let words = [
-			1,
-			u64::try_from(c.color)
-				.map_err(|_| quest_qsvt::Error::Budget("resource record word"))?,
-			u64::try_from(c.source)
-				.map_err(|_| quest_qsvt::Error::Budget("resource record word"))?,
-			u64::try_from(c.destination)
-				.map_err(|_| quest_qsvt::Error::Budget("resource record word"))?,
-			c.cosine.to_bits(),
-			c.sine.to_bits(),
-			c.phase.re.to_bits(),
-			c.phase.im.to_bits(),
-			r.theta.to_bits(),
-			r.phase_angle.to_bits(),
-			u64::from(r.is_edge),
-		];
-		for (value, bytes) in words.into_iter().zip(packet.as_chunks_mut::<8>().0) {
-			bytes.copy_from_slice(&value.to_le_bytes());
-		}
+	for (bytes, word) in packet.as_chunks_mut::<8>().0.iter_mut().zip(words) {
+		*bytes = word.to_le_bytes();
 	}
 	Ok(packet)
 }
-fn decode(packet: [u8; 88]) -> quest_qsvt::Result<Option<ResourceMatchingRecord>> {
-	let words = packet.as_chunks::<8>().0;
-	let field = |index: usize| -> quest_qsvt::Result<u64> {
-		Ok(u64::from_le_bytes(*words.get(index).ok_or(
-			quest_qsvt::Error::Encoding("resource record packet"),
-		)?))
-	};
-	if field(0)? == 0 {
-		return Ok(None);
+/// The owner's record, decoded by the record's own definition (ADR-0002).
+fn decode(packet: [u8; 88]) -> quest_qsvt::Result<Option<FrozenMatchingRecord>> {
+	let mut words = [0; PACKET_WORDS];
+	for (word, bytes) in words.iter_mut().zip(packet.as_chunks::<8>().0) {
+		*word = u64::from_le_bytes(*bytes);
 	}
-	if field(0)? != 1 {
-		return Err(quest_qsvt::Error::Encoding("resource owner lookup failed"));
+	let [presence, body @ ..] = words;
+	match presence {
+		0 => Ok(None),
+		1 => FrozenMatchingRecord::from_words(body).map(Some),
+		_ => Err(quest_qsvt::Error::Encoding("resource owner lookup failed")),
 	}
-	let index = |i| -> quest_qsvt::Result<usize> {
-		usize::try_from(field(i)?).map_err(|_| quest_qsvt::Error::Budget("resource record index"))
-	};
-	Ok(Some(ResourceMatchingRecord {
-		column: quest_qsvt::MatchingColumn {
-			color: index(1)?,
-			source: index(2)?,
-			destination: index(3)?,
-			cosine: f64::from_bits(field(4)?),
-			sine: f64::from_bits(field(5)?),
-			phase: quest_qsvt::Complex64::new(f64::from_bits(field(6)?), f64::from_bits(field(7)?)),
-		},
-		theta: f64::from_bits(field(8)?),
-		phase_angle: f64::from_bits(field(9)?),
-		is_edge: field(10)? == 1,
-	}))
 }
 impl MatchingResource for Directory<'_, '_> {
 	fn header(&self) -> MatchingHeader {
-		self.data.header
+		self.data.shard.header()
 	}
 	fn frozen_identity(&self) -> u64 {
 		self.data.frozen_identity
@@ -337,32 +246,31 @@ impl MatchingResource for Directory<'_, '_> {
 		color: usize,
 		bound: Option<usize>,
 		reverse: bool,
-	) -> quest_qsvt::Result<Option<ResourceMatchingRecord>> {
+	) -> quest_qsvt::Result<Option<FrozenMatchingRecord>> {
 		Self::count(&self.next_calls)?;
+		let records = self.data.shard.records();
 		let candidate = if reverse {
-			self.data
-				.records
+			records
 				.partition_point(|r| {
-					r.column.color < color
-						|| (r.column.color == color && bound.is_none_or(|b| r.column.source < b))
+					let c = r.column();
+					c.color < color || (c.color == color && bound.is_none_or(|b| c.source < b))
 				})
 				.checked_sub(1)
-				.and_then(|i| self.data.records.get(i))
+				.and_then(|i| records.get(i))
 		} else {
-			self.data
-				.records
-				.get(self.data.records.partition_point(|r| {
-					r.column.color < color
-						|| (r.column.color == color && bound.is_some_and(|b| r.column.source <= b))
-				}))
+			records.get(records.partition_point(|r| {
+				let c = r.column();
+				c.color < color || (c.color == color && bound.is_some_and(|b| c.source <= b))
+			}))
 		};
 		let candidate = candidate
-			.filter(|r| r.column.color == color)
-			.map(|r| r.column.source);
+			.map(FrozenMatchingRecord::column)
+			.filter(|c| c.color == color)
+			.map(|c| c.source);
 		let mut selected = None;
-		for peer in 0..self.data.parts {
+		for peer in 0..self.data.shard.partition().count() {
 			let mut packet = [0; 16];
-			if self.data.rank == peer
+			if self.data.shard.partition().index() == peer
 				&& let Some(source) = candidate
 			{
 				packet
@@ -414,18 +322,17 @@ impl MatchingResource for Directory<'_, '_> {
 		&self,
 		color: usize,
 		source: usize,
-	) -> quest_qsvt::Result<Option<ResourceMatchingRecord>> {
+	) -> quest_qsvt::Result<Option<FrozenMatchingRecord>> {
 		Self::count(&self.forward_calls)?;
-		let owner = source
-			.checked_rem(self.data.parts)
-			.ok_or(quest_qsvt::Error::Encoding("resource ownership"))?;
-		let mut packet = if owner == self.data.rank {
-			let record = self
-				.data
-				.records
-				.binary_search_by_key(&(color, source), |r| (r.column.color, r.column.source))
+		let partition = self.data.shard.partition();
+		let owner = partition.owner(source);
+		let mut packet = if owner == partition.index() {
+			// An untouched column is absent here; the trait reports it as None.
+			let records = self.data.shard.records();
+			let record = records
+				.binary_search_by_key(&(color, source), |r| (r.column().color, r.column().source))
 				.ok()
-				.and_then(|i| self.data.records.get(i))
+				.and_then(|i| records.get(i))
 				.copied();
 			encode(record).unwrap_or_else(|_| {
 				let mut error = [0; 88];
@@ -445,11 +352,10 @@ impl MatchingResource for Directory<'_, '_> {
 	}
 	fn reverse(&self, color: usize, destination: usize) -> quest_qsvt::Result<Option<usize>> {
 		Self::count(&self.reverse_calls)?;
-		let owner = destination
-			.checked_rem(self.data.parts)
-			.ok_or(quest_qsvt::Error::Encoding("resource ownership"))?;
+		let partition = self.data.shard.partition();
+		let owner = partition.owner(destination);
 		let mut packet = [0; 16];
-		if owner == self.data.rank
+		if owner == partition.index()
 			&& let Some(record) = self
 				.data
 				.reverse

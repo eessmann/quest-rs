@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
+use std::process::Command;
 
 use crate::{Result, invalid, io, runtime_link_args};
 
@@ -9,19 +10,6 @@ use crate::{Result, invalid, io, runtime_link_args};
 pub struct BridgeInputs {
 	pub sources: Vec<PathBuf>,
 	pub include_directories: Vec<PathBuf>,
-}
-
-/// ``CMake``-evaluated C++ header context for binding generation.
-#[derive(Clone, Debug, Default)]
-pub struct HeaderContext {
-	pub include_dirs: Vec<PathBuf>,
-	/// Evaluated compiler implicit system includes (including the C++ library).
-	pub implicit_include_dirs: Vec<PathBuf>,
-	/// Evaluated Darwin SDK shared by ``CMake`` and binding generation.
-	pub sysroot: Option<PathBuf>,
-	pub system_include_dirs: Vec<PathBuf>,
-	pub definitions: Vec<String>,
-	pub frontend_flags: Vec<String>,
 }
 
 /// An installed package and its evaluated consumer requirements.
@@ -59,7 +47,7 @@ pub struct NativePackage {
 	pub(crate) cuquantum_enabled: bool,
 	pub(crate) compiler_id: String,
 	pub(crate) compiler_version: String,
-	pub(crate) headers: HeaderContext,
+	pub(crate) headers: crate::parser::HeaderContext,
 	pub(crate) library: PathBuf,
 	pub(crate) link_search_dirs: Vec<PathBuf>,
 	pub(crate) framework_search_dirs: Vec<PathBuf>,
@@ -171,10 +159,35 @@ impl NativePackage {
 	pub fn compiler_version(&self) -> &str {
 		&self.compiler_version
 	}
-	/// Read the evaluated `headers`.
+	/// Start a rediscovery command: a child command from the captured native
+	/// context that pins the selectors which chose this package, so that a
+	/// discovery inside the child finds the same package.
+	///
+	/// `QUEST_ROOT` is pinned to the evaluated prefix, and `CXX` to the
+	/// evaluated compiler invocation unless the captured context selected a
+	/// compiler itself. Settings the caller adds afterwards survive.
 	#[must_use]
-	pub const fn headers(&self) -> &HeaderContext {
-		&self.headers
+	pub fn rediscovery_command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
+		let mut command = self.context.command(program);
+		command.env("QUEST_ROOT", &self.prefix);
+		// Preserve wrapper arguments and module dispatch the context selected.
+		if self.context.value("CXX").is_none() {
+			command.env("CXX", &self.compiler_invocation);
+		}
+		command
+	}
+
+	/// The finished, ordered argument list for a C/C++ frontend parsing the
+	/// installed `QuEST` headers exactly as the native build compiled them.
+	///
+	/// In order: the `QuEST` include roots, the filtered compiler arguments,
+	/// includes, system and implicit includes, definitions, the filtered
+	/// frontend flags, `-target <triple>`, and the evaluated `-isysroot` with
+	/// its SDK include and framework directories. The parser adds only its own
+	/// language selection and resource directory.
+	#[must_use]
+	pub fn parser_arguments(&self) -> Vec<String> {
+		self.headers.parser_arguments(&self.prefix, &self.target)
 	}
 	/// Read the evaluated `library`.
 	#[must_use]
@@ -213,19 +226,32 @@ impl NativePackage {
 		self.mpi_enabled && self.subcommunicators_enabled
 	}
 
-	/// Emit a checked native capability cfg for this Cargo package and metadata
-	/// for immediate dependents of the `quest-sys` links package. Dependents
-	/// must emit their own cfg; Cargo does not propagate dependency cfg values.
-	pub fn emit_native_capability_cfg(&self) {
-		println!("cargo:rustc-check-cfg=cfg(quest_native_mpi)");
-		if self.supports_mpi_subcommunicators() {
-			println!("cargo:rustc-cfg=quest_native_mpi");
+	/// Publish this package's capabilities for `quest-sys`: the native
+	/// capability cfg and runtime link arguments for its own targets, and the
+	/// same facts as metadata under its `links` key, for `quest` to relay.
+	///
+	/// # Errors
+	/// Returns an error when a runtime option cannot be safely represented.
+	pub fn publish_native_capabilities(&self) -> Result<()> {
+		for directive in self.capability_publication()? {
+			println!("{directive}");
 		}
-		println!("cargo::metadata=mpi_enabled={}", u8::from(self.mpi_enabled));
-		println!(
-			"cargo::metadata=subcommunicators_enabled={}",
-			u8::from(self.subcommunicators_enabled)
-		);
+		Ok(())
+	}
+
+	pub(crate) fn capability_publication(&self) -> Result<Vec<String>> {
+		let capabilities = crate::relay::Capabilities {
+			mpi_enabled: self.mpi_enabled,
+			subcommunicators_enabled: self.subcommunicators_enabled,
+			runtime_link_args: runtime_options(
+				&self.target,
+				&self.link_options,
+				&self.runtime_library_dirs,
+			)?,
+		};
+		let mut directives = capabilities.directives();
+		directives.extend(capabilities.metadata()?);
+		Ok(directives)
 	}
 
 	/// Emit the ``CMake`` bridge archive and ordered native library requirements.
@@ -251,7 +277,7 @@ impl NativePackage {
 		for library in &self.link_libraries {
 			println!("cargo:rustc-link-lib={library}");
 		}
-		self.emit_runtime_paths()
+		Ok(())
 	}
 
 	pub(crate) fn validate_link_search(&self) -> Result<()> {
@@ -264,19 +290,6 @@ impl NativePackage {
 			.chain(self.link_search_dirs.iter().cloned())
 			.collect::<Vec<_>>();
 		validate_library_resolution(&directories, &self.exact_library_files)
-	}
-
-	/// Emit the non-library arguments needed by this final executable package.
-	///
-	/// # Errors
-	/// Returns an error when a runtime directory cannot be safely represented.
-	pub fn emit_runtime_paths(&self) -> Result<()> {
-		self.emit_cargo_input_metadata()?;
-		for option in runtime_options(&self.target, &self.link_options, &self.runtime_library_dirs)?
-		{
-			println!("cargo:rustc-link-arg={option}");
-		}
-		Ok(())
 	}
 }
 
@@ -344,28 +357,16 @@ pub fn validate_library_resolution(
 mod tests {
 	use super::*;
 	use googletest::prelude::*;
+	use std::ffi::OsString;
 
-	#[gtest]
-	fn bridge_archive_directory_cannot_shadow_an_exact_native_library() -> googletest::Result<()> {
-		let fixture = tempfile::tempdir().or_fail()?;
-		let bridge = fixture.path().join("bridge");
-		let native = fixture.path().join("native");
-		fs::create_dir_all(&bridge).or_fail()?;
-		fs::create_dir_all(&native).or_fail()?;
-		fs::write(bridge.join("libsame.so"), "shadow").or_fail()?;
-		let library = native.join("libsame.so");
-		fs::write(&library, "selected").or_fail()?;
-		let mut package = NativePackage {
+	/// A package as discovery would evaluate it, without running `CMake`.
+	fn fixture_package(context: crate::NativeBuildContext) -> NativePackage {
+		NativePackage {
 			watched_inputs: BTreeSet::new(),
-			context: crate::NativeBuildContext::capture(
-				fixture.path(),
-				"x86_64-unknown-linux-gnu",
-				"x86_64-unknown-linux-gnu",
-				false,
-			)?,
-			target: "x86_64-unknown-linux-gnu".into(),
+			target: context.target().to_owned(),
 			profile: "Release".into(),
-			prefix: fixture.path().to_owned(),
+			context,
+			prefix: PathBuf::from("/opt/quest"),
 			version: "4.3.9".into(),
 			mpi_enabled: false,
 			subcommunicators_enabled: false,
@@ -380,21 +381,167 @@ mod tests {
 			cuquantum_enabled: false,
 			compiler_id: String::new(),
 			compiler_version: String::new(),
-			headers: HeaderContext::default(),
-			library: library.clone(),
-			link_search_dirs: vec![native],
+			headers: crate::parser::HeaderContext::default(),
+			library: PathBuf::from("/opt/quest/lib/libQuEST.so"),
+			link_search_dirs: Vec::new(),
 			framework_search_dirs: Vec::new(),
 			link_libraries: Vec::new(),
 			link_options: Vec::new(),
 			runtime_library_dirs: Vec::new(),
-			bridge_archive: Some(bridge.join("libquest_bridge.a")),
+			bridge_archive: None,
 			build_directory: PathBuf::new(),
 			mpi_probe: PathBuf::new(),
-			exact_library_files: BTreeMap::from([(
-				"libsame.so".to_owned(),
-				library.canonicalize().or_fail()?,
-			)]),
-		};
+			exact_library_files: BTreeMap::new(),
+		}
+	}
+
+	/// The environment a spawned child actually receives.
+	#[cfg(unix)]
+	fn spawned_environment(
+		mut command: Command,
+	) -> googletest::Result<BTreeMap<OsString, OsString>> {
+		use std::os::unix::ffi::OsStringExt as _;
+		let output = crate::run(command.arg("-0"))?;
+		Ok(output
+			.stdout
+			.split(|byte| *byte == 0)
+			.filter(|entry| !entry.is_empty())
+			.map(|entry| {
+				let split = entry
+					.iter()
+					.position(|byte| *byte == b'=')
+					.unwrap_or(entry.len());
+				let (name, value) = entry.split_at(split);
+				(
+					OsString::from_vec(name.to_vec()),
+					OsString::from_vec(value.get(1..).unwrap_or_default().to_vec()),
+				)
+			})
+			.collect())
+	}
+
+	#[cfg(unix)]
+	#[gtest]
+	fn rediscovery_command_carries_exactly_the_captured_environment_and_its_pins()
+	-> googletest::Result<()> {
+		let fixture = tempfile::tempdir()?;
+		let mut request = crate::NativeBuildContext::for_tooling(fixture.path(), None)?.request();
+		request.environment = BTreeMap::from([
+			("PATH".into(), std::env::var_os("PATH").or_fail()?),
+			(
+				"CMAKE_PREFIX_PATH".into(),
+				"/opt/mpi;/opt/other dependency".into(),
+			),
+			("LD_LIBRARY_PATH".into(), "/opt/module lib".into()),
+		]);
+		let mut package = fixture_package(request.clone().capture()?);
+		package.prefix = PathBuf::from("/opt/quest prefix");
+		package.compiler_invocation = PathBuf::from("/opt/toolchain/CC");
+		let mut expected = request.environment.clone();
+		expected.insert("QUEST_ROOT".into(), "/opt/quest prefix".into());
+		expected.insert("CXX".into(), "/opt/toolchain/CC".into());
+		expect_eq!(
+			spawned_environment(package.rediscovery_command("env"))?,
+			expected
+		);
+
+		// A compiler selected in the captured context is never replaced.
+		request
+			.environment
+			.insert("CXX".into(), "selected-c++ -DWRAPPER=1".into());
+		package.context = request.clone().capture()?;
+		let mut expected = request.environment.clone();
+		expected.insert("QUEST_ROOT".into(), "/opt/quest prefix".into());
+		expect_eq!(
+			spawned_environment(package.rediscovery_command("env"))?,
+			expected
+		);
+
+		// Settings the caller adds afterwards survive.
+		let mut command = package.rediscovery_command("env");
+		command.env("CARGO_BUILD_JOBS", "7");
+		expected.insert("CARGO_BUILD_JOBS".into(), "7".into());
+		expect_eq!(spawned_environment(command)?, expected);
+		Ok(())
+	}
+
+	/// Cargo's view of `directives`: each metadata line becomes
+	/// `DEP_<links>_<KEY>` for immediate dependents, its value trimmed.
+	fn dependent_environment(links: &str, directives: &[String]) -> BTreeMap<String, OsString> {
+		let envify = |name: &str| name.to_uppercase().replace('-', "_");
+		directives
+			.iter()
+			.filter_map(|line| line.strip_prefix("cargo::metadata="))
+			.filter_map(|pair| pair.split_once('='))
+			.map(|(key, value)| {
+				(
+					format!("DEP_{}_{}", envify(links), envify(key)),
+					value.trim_end().into(),
+				)
+			})
+			.collect()
+	}
+
+	#[gtest]
+	fn published_capabilities_round_trip_through_the_relay_to_a_dependent() -> googletest::Result<()>
+	{
+		let fixture = tempfile::tempdir()?;
+		let mut package = fixture_package(crate::NativeBuildContext::capture(
+			fixture.path(),
+			"x86_64-unknown-linux-gnu",
+			"x86_64-unknown-linux-gnu",
+			false,
+		)?);
+		package.mpi_enabled = true;
+		package.subcommunicators_enabled = true;
+		package.link_options = vec!["-Wl,-rpath,/opt/mpi lib".into(), "-pthread".into()];
+		package.runtime_library_dirs = vec![PathBuf::from("/opt/QuEST install/lib")];
+		let expected = [
+			"cargo::rustc-check-cfg=cfg(quest_native_mpi)",
+			"cargo::rustc-cfg=quest_native_mpi",
+			"cargo::rustc-link-arg=-Wl,-rpath,/opt/mpi lib",
+			"cargo::rustc-link-arg=-pthread",
+			"cargo::rustc-link-arg=-Wl,--enable-new-dtags",
+			"cargo::rustc-link-arg=-Wl,-rpath,/opt/QuEST install/lib",
+		]
+		.map(str::to_owned)
+		.to_vec();
+
+		let published = package.capability_publication()?;
+		expect_eq!(&published[..expected.len()], expected.as_slice());
+		let quest = dependent_environment("QuEST", &published);
+		let relayed = crate::relay::relay_directives(|name| quest.get(name).cloned())?;
+		expect_eq!(&relayed[..expected.len()], expected.as_slice());
+		let dependent = dependent_environment("quest-rs", &relayed);
+		expect_eq!(
+			crate::relay::capability_directives(|name| dependent.get(name).cloned())?,
+			expected
+		);
+		Ok(())
+	}
+
+	#[gtest]
+	fn bridge_archive_directory_cannot_shadow_an_exact_native_library() -> googletest::Result<()> {
+		let fixture = tempfile::tempdir().or_fail()?;
+		let bridge = fixture.path().join("bridge");
+		let native = fixture.path().join("native");
+		fs::create_dir_all(&bridge).or_fail()?;
+		fs::create_dir_all(&native).or_fail()?;
+		fs::write(bridge.join("libsame.so"), "shadow").or_fail()?;
+		let library = native.join("libsame.so");
+		fs::write(&library, "selected").or_fail()?;
+		let mut package = fixture_package(crate::NativeBuildContext::capture(
+			fixture.path(),
+			"x86_64-unknown-linux-gnu",
+			"x86_64-unknown-linux-gnu",
+			false,
+		)?);
+		package.prefix = fixture.path().to_owned();
+		package.library.clone_from(&library);
+		package.link_search_dirs = vec![native];
+		package.bridge_archive = Some(bridge.join("libquest_bridge.a"));
+		package.exact_library_files =
+			BTreeMap::from([("libsame.so".to_owned(), library.canonicalize().or_fail()?)]);
 		expect_that!(package.validate_link_search().is_err(), eq(true));
 		package.bridge_archive = None;
 		package.validate_link_search().or_fail()?;

@@ -60,7 +60,7 @@ impl Workspace {
 			}
 			let system = layout.extract(basis, layout.system_range())?;
 			let color = layout.extract(basis, layout.color_range())?;
-			let column = shard.column(color, system)?;
+			let column = shard.record(color, system).map(|record| record.column())?;
 			let permuted = layout.replace_system(basis, column.destination)?;
 			let (source, destination) = if adjoint {
 				(permuted, basis)

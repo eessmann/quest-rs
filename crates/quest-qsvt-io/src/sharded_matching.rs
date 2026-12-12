@@ -5,12 +5,11 @@
 //! Collective ownership and permutation admission remains the runtime's job.
 use crate::{Error, Result};
 use hdf5_metno::{Dataset, File, H5Type, LinkType, plist::dataset_create::Layout};
-use quest_qsvt::{Complex64, MatchingColumn, MatchingHeader};
+use quest_qsvt::{CyclicPartition, FrozenMatchingRecord, MatchingHeader, MatchingShard};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
 	io::{Read, Write},
-	ops::{Mul, Sub},
 	path::{Component, Path},
 };
 
@@ -80,7 +79,7 @@ impl ShardIoLimits {
 	}
 	fn application_bytes(self) -> Result<usize> {
 		let record_bytes = size_of::<DiskRecord>()
-			.checked_add(size_of::<PersistedMatchingRecord>())
+			.checked_add(size_of::<FrozenMatchingRecord>())
 			.ok_or(Error::Budget("shard record bytes"))?;
 		self.chunk_records
 			.checked_mul(record_bytes)
@@ -109,64 +108,7 @@ impl ShardIoLimits {
 	}
 }
 
-/// Completed column with frozen angles; completion-only columns carry PI/0.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PersistedMatchingRecord {
-	pub column: MatchingColumn,
-	pub theta: f64,
-	pub phase_angle: f64,
-	pub is_edge: bool,
-}
-impl PersistedMatchingRecord {
-	fn validate(self, header: MatchingHeader, bucket: usize, buckets: usize) -> Result<()> {
-		let c = self.column;
-		let dimension = header
-			.system_dimension()
-			.map_err(|_| Error::Format("matching dimensions"))?;
-		if c.color >= header.num_colors
-			|| c.source >= dimension
-			|| c.destination >= dimension
-			|| c.source.checked_rem(buckets) != Some(bucket)
-			|| !c.cosine.is_finite()
-			|| !c.sine.is_finite()
-			|| c.cosine < 0.0
-			|| c.sine < 0.0
-			|| c.cosine
-				.mul_add(c.cosine, c.sine.mul(c.sine))
-				.sub(1.0)
-				.abs()
-				> 1e-12
-			|| !c.phase.re.is_finite()
-			|| !c.phase.im.is_finite()
-			|| c.phase.norm_sqr().sub(1.0).abs() > 1e-12
-			|| !self.theta.is_finite()
-			|| !self.phase_angle.is_finite()
-		{
-			return Err(Error::Format("invalid persisted matching column"));
-		}
-		if self.is_edge {
-			if c.source >= header.cols
-				|| c.destination >= header.rows
-				|| !(0.0..=std::f64::consts::PI).contains(&self.theta)
-				|| self.theta.mul(0.5).cos().sub(c.cosine).abs() > 1e-12
-				|| self.theta.mul(0.5).sin().sub(c.sine).abs() > 1e-12
-				|| self.phase_angle.cos().sub(c.phase.re).abs() > 1e-12
-				|| self.phase_angle.sin().sub(c.phase.im).abs() > 1e-12
-			{
-				return Err(Error::Format("frozen replay angles disagree with column"));
-			}
-		} else if c.cosine.to_bits() != 0.0_f64.to_bits()
-			|| c.sine.to_bits() != 1.0_f64.to_bits()
-			|| c.phase != Complex64::new(1.0, 0.0)
-			|| self.theta.to_bits() != std::f64::consts::PI.to_bits()
-			|| self.phase_angle.to_bits() != 0
-		{
-			return Err(Error::Format("noncanonical completion column"));
-		}
-		Ok(())
-	}
-}
-
+/// The HDF5 v2 row: a field-for-field mapping of a frozen matching record's words.
 #[derive(Clone, Copy, H5Type)]
 #[repr(C)]
 struct DiskRecord {
@@ -181,42 +123,38 @@ struct DiskRecord {
 	phase_angle: f64,
 	is_edge: u64,
 }
-impl TryFrom<PersistedMatchingRecord> for DiskRecord {
-	type Error = Error;
-	fn try_from(r: PersistedMatchingRecord) -> Result<Self> {
-		Ok(Self {
-			color: word(r.column.color)?,
-			source: word(r.column.source)?,
-			destination: word(r.column.destination)?,
-			cosine: r.column.cosine,
-			sine: r.column.sine,
-			phase_real: r.column.phase.re,
-			phase_imag: r.column.phase.im,
-			theta: r.theta,
-			phase_angle: r.phase_angle,
-			is_edge: u64::from(r.is_edge),
-		})
-	}
-}
-impl TryFrom<DiskRecord> for PersistedMatchingRecord {
-	type Error = Error;
-	fn try_from(r: DiskRecord) -> Result<Self> {
-		if r.is_edge > 1 {
-			return Err(Error::Format("invalid matching edge tag"));
+impl DiskRecord {
+	const fn from_words(w: [u64; 10]) -> Self {
+		Self {
+			color: w[0],
+			source: w[1],
+			destination: w[2],
+			cosine: f64::from_bits(w[3]),
+			sine: f64::from_bits(w[4]),
+			phase_real: f64::from_bits(w[5]),
+			phase_imag: f64::from_bits(w[6]),
+			theta: f64::from_bits(w[7]),
+			phase_angle: f64::from_bits(w[8]),
+			is_edge: w[9],
 		}
-		Ok(Self {
-			column: MatchingColumn {
-				color: index(r.color)?,
-				source: index(r.source)?,
-				destination: index(r.destination)?,
-				cosine: r.cosine,
-				sine: r.sine,
-				phase: Complex64::new(r.phase_real, r.phase_imag),
-			},
-			theta: r.theta,
-			phase_angle: r.phase_angle,
-			is_edge: r.is_edge == 1,
-		})
+	}
+	const fn to_words(self) -> [u64; 10] {
+		[
+			self.color,
+			self.source,
+			self.destination,
+			self.cosine.to_bits(),
+			self.sine.to_bits(),
+			self.phase_real.to_bits(),
+			self.phase_imag.to_bits(),
+			self.theta.to_bits(),
+			self.phase_angle.to_bits(),
+			self.is_edge,
+		]
+	}
+	/// Sort key read from the raw words, without decoding the row.
+	const fn key(self) -> (u64, u64) {
+		(self.color, self.source)
 	}
 }
 fn word(x: usize) -> Result<u64> {
@@ -225,79 +163,26 @@ fn word(x: usize) -> Result<u64> {
 fn index(x: u64) -> Result<usize> {
 	usize::try_from(x).map_err(|_| Error::Budget("shard native index representation"))
 }
-fn header_words(h: MatchingHeader) -> Result<[u64; HEADER_WORDS]> {
-	h.validate().map_err(|_| Error::Format("matching header"))?;
-	Ok([
-		word(h.rows)?,
-		word(h.cols)?,
-		word(h.system_qubits)?,
-		word(h.color_qubits)?,
-		word(h.num_colors)?,
-		h.beta.to_bits(),
-		h.alpha.to_bits(),
-		h.source_identity,
-		word(h.record_count)?,
-		h.record_digest,
-	])
-}
-fn from_header_words(w: [u64; HEADER_WORDS]) -> Result<MatchingHeader> {
-	let [
-		rows,
-		cols,
-		system,
-		color,
-		colors,
-		beta,
-		alpha,
-		identity,
-		count,
-		digest,
-	] = w;
-	let h = MatchingHeader {
-		rows: index(rows)?,
-		cols: index(cols)?,
-		system_qubits: index(system)?,
-		color_qubits: index(color)?,
-		num_colors: index(colors)?,
-		beta: f64::from_bits(beta),
-		alpha: f64::from_bits(alpha),
-		source_identity: identity,
-		record_count: index(count)?,
-		record_digest: digest,
-	};
-	h.validate().map_err(|_| Error::Format("matching header"))?;
-	Ok(h)
-}
-fn semantic_start(header: MatchingHeader, bucket: usize, buckets: usize) -> Result<Sha256> {
+fn semantic_start(header: MatchingHeader, bucket: CyclicPartition) -> Result<Sha256> {
 	let mut hash = Sha256::new();
 	hash.update(CONSTRUCTION.as_bytes());
-	for w in header_words(header)?
+	for w in header
+		.to_words()?
 		.into_iter()
-		.chain([word(bucket)?, word(buckets)?])
+		.chain([word(bucket.index())?, word(bucket.count())?])
 	{
 		hash.update(w.to_le_bytes());
 	}
 	Ok(hash)
 }
-fn hash_record(hash: &mut Sha256, r: DiskRecord) {
-	for w in [
-		r.color,
-		r.source,
-		r.destination,
-		r.cosine.to_bits(),
-		r.sine.to_bits(),
-		r.phase_real.to_bits(),
-		r.phase_imag.to_bits(),
-		r.theta.to_bits(),
-		r.phase_angle.to_bits(),
-		r.is_edge,
-	] {
+fn hash_words(hash: &mut Sha256, words: [u64; 10]) {
+	for w in words {
 		hash.update(w.to_le_bytes());
 	}
 }
 
 /// Immutable-file receipt. Byte hashes and semantic hashes serve distinct roles.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MatchingBucketReceipt {
 	pub bucket: usize,
@@ -307,6 +192,59 @@ pub struct MatchingBucketReceipt {
 	pub size_bytes: u64,
 	pub sha256: [u8; 32],
 	pub semantic_sha256: [u8; 32],
+}
+impl MatchingBucketReceipt {
+	/// Twelve words: bucket, buckets, records, size, then each SHA-256 as four
+	/// little-endian words. The file name is not encoded; it is derived.
+	/// # Errors
+	/// Rejects counts that do not fit a word.
+	pub fn to_words(&self) -> Result<[u64; 12]> {
+		let mut words = [0; 12];
+		let digests = self
+			.sha256
+			.as_chunks::<8>()
+			.0
+			.iter()
+			.chain(self.semantic_sha256.as_chunks::<8>().0);
+		for (slot, value) in words.iter_mut().zip(
+			[
+				word(self.bucket)?,
+				word(self.buckets)?,
+				word(self.records)?,
+				self.size_bytes,
+			]
+			.into_iter()
+			.chain(digests.map(|bytes| u64::from_le_bytes(*bytes))),
+		) {
+			*slot = value;
+		}
+		Ok(words)
+	}
+	/// Decode a receipt, deriving its file name from the bucket index.
+	/// # Errors
+	/// Rejects counts that do not fit a native index.
+	pub fn from_words(words: [u64; 12]) -> Result<Self> {
+		let [bucket, buckets, records, size_bytes, digests @ ..] = words;
+		let mut bytes = [0_u8; 64];
+		for (chunk, value) in bytes.as_chunks_mut::<8>().0.iter_mut().zip(digests) {
+			*chunk = value.to_le_bytes();
+		}
+		let (sha256, semantic_sha256) = bytes.split_at(32);
+		let bucket = index(bucket)?;
+		Ok(Self {
+			bucket,
+			buckets: index(buckets)?,
+			file: bucket_name(bucket),
+			records: index(records)?,
+			size_bytes,
+			sha256: sha256
+				.try_into()
+				.map_err(|_| Error::Format("receipt digest"))?,
+			semantic_sha256: semantic_sha256
+				.try_into()
+				.map_err(|_| Error::Format("receipt digest"))?,
+		})
+	}
 }
 
 /// Common bounded manifest. It can be shared; its large payloads remain sharded.
@@ -335,7 +273,7 @@ impl MatchingManifest {
 		let result = Self {
 			schema_version: VERSION,
 			construction: CONSTRUCTION.into(),
-			header: header_words(header)?,
+			header: header.to_words()?,
 			buckets,
 		};
 		result.validate(limits)?;
@@ -388,7 +326,7 @@ impl MatchingManifest {
 	/// # Errors
 	/// Rejects invalid or unrepresentable header fields.
 	pub fn header(&self) -> Result<MatchingHeader> {
-		from_header_words(self.header)
+		Ok(MatchingHeader::from_words(self.header)?)
 	}
 	#[must_use]
 	pub fn buckets(&self) -> &[MatchingBucketReceipt] {
@@ -542,36 +480,54 @@ fn bucket_name(bucket: usize) -> String {
 	format!("matching-{bucket:016x}.h5")
 }
 
-/// Write one sorted logical bucket with bounded application buffers.
-/// No global sparse matrix or complete rank payload is accepted by this API.
+/// Write the records one bucket of an admitted shard owns, with bounded
+/// application buffers. The shard's records are already valid and sorted, so
+/// the writer streams them without checking either again.
 /// # Errors
-/// Rejects unsorted/duplicate records, ownership, angle and budget failures.
+/// Rejects a bucket partition that does not refine the shard's, and budgets.
 /// Existing destinations are never replaced, including after a partial failure.
 pub fn write_bucket(
 	directory: impl AsRef<Path>,
+	shard: &MatchingShard,
+	bucket: CyclicPartition,
+	limits: ShardIoLimits,
+) -> Result<MatchingBucketReceipt> {
+	if !bucket.refines(shard.partition()) {
+		return Err(Error::Format(
+			"bucket partition does not refine the shard partition",
+		));
+	}
+	let rows = shard
+		.records()
+		.iter()
+		.filter(|record| bucket.owns(record.column().source))
+		.map(|record| Ok(DiskRecord::from_words(record.to_words()?)));
+	write_rows(directory.as_ref(), shard.header(), bucket, rows, limits)
+}
+/// Stream rows into a new immutable bucket file; the caller owns their validity.
+fn write_rows(
+	directory: &Path,
 	header: MatchingHeader,
-	bucket: usize,
-	buckets: usize,
-	records: impl IntoIterator<Item = Result<PersistedMatchingRecord>>,
+	bucket: CyclicPartition,
+	rows: impl IntoIterator<Item = Result<DiskRecord>>,
 	limits: ShardIoLimits,
 ) -> Result<MatchingBucketReceipt> {
 	limits.validate()?;
-	if !buckets.is_power_of_two() || buckets > limits.max_buckets || bucket >= buckets {
+	if bucket.count() > limits.max_buckets {
 		return Err(Error::Format("bucket ownership"));
 	}
 	limits.file_reservation(0)?;
-	let directory = directory.as_ref();
 	// HDF5 owns the only descriptor; the path guard drops after its handles.
 	let temporary = tempfile::NamedTempFile::new_in(directory)?.into_temp_path();
 	let file = File::create(&temporary)?;
 	file.new_dataset::<u64>()
 		.shape(HEADER_WORDS)
 		.create("header")?
-		.write_raw(&header_words(header)?)?;
+		.write_raw(&header.to_words()?)?;
 	file.new_dataset::<u64>()
 		.shape(2)
 		.create("owner")?
-		.write_raw(&[word(bucket)?, word(buckets)?])?;
+		.write_raw(&[word(bucket.index())?, word(bucket.count())?])?;
 	let dataset = file
 		.new_dataset::<DiskRecord>()
 		.shape((0..,))
@@ -582,25 +538,19 @@ pub fn write_bucket(
 	buffer
 		.try_reserve_exact(limits.chunk_records)
 		.map_err(|_| Error::Budget("shard write allocation"))?;
-	let mut hash = semantic_start(header, bucket, buckets)?;
+	let mut hash = semantic_start(header, bucket)?;
 	let mut count = 0usize;
-	let mut last = None;
-	for record in records {
-		let record = record?;
-		record.validate(header, bucket, buckets)?;
-		let key = (record.column.color, record.column.source);
-		if last.is_some_and(|previous| previous >= key) {
-			return Err(Error::Format("bucket records must be strictly sorted"));
-		}
-		last = Some(key);
+	for row in rows {
+		let row = row?;
+		#[cfg(test)]
+		capacity_tests::written(&temporary)?;
 		count = count.checked_add(1).ok_or(Error::Budget("shard count"))?;
-		if count > limits.max_records || count > header.record_count {
+		if count > limits.max_records {
 			return Err(Error::Budget("shard record count"));
 		}
 		limits.file_reservation(count)?;
-		let disk = DiskRecord::try_from(record)?;
-		hash_record(&mut hash, disk);
-		buffer.push(disk);
+		hash_words(&mut hash, row.to_words());
+		buffer.push(row);
 		if buffer.len() == limits.chunk_records {
 			append_chunk(&dataset, &buffer, count)?;
 			buffer.clear();
@@ -623,7 +573,7 @@ pub fn write_bucket(
 			"HDF5 allocation exceeded admitted reservation",
 		));
 	}
-	let file_name = bucket_name(bucket);
+	let file_name = bucket_name(bucket.index());
 	std::fs::OpenOptions::new()
 		.write(true)
 		.open(&temporary)?
@@ -632,8 +582,8 @@ pub fn write_bucket(
 		.persist_noclobber(directory.join(&file_name))
 		.map_err(|e| Error::Io(e.error))?;
 	Ok(MatchingBucketReceipt {
-		bucket,
-		buckets,
+		bucket: bucket.index(),
+		buckets: bucket.count(),
 		file: file_name,
 		records: count,
 		size_bytes,
@@ -689,9 +639,7 @@ pub struct MatchingBucketInput {
 	dataset: Dataset,
 	file: File,
 	_snapshot: tempfile::TempPath,
-	header: MatchingHeader,
-	bucket: usize,
-	buckets: usize,
+	bucket: CyclicPartition,
 	count: usize,
 	limits: ShardIoLimits,
 }
@@ -711,6 +659,7 @@ impl MatchingBucketInput {
 		) {
 			return Err(Error::Format("bucket must be a local filename"));
 		}
+		let bucket = CyclicPartition::new(receipt.bucket, receipt.buckets)?;
 		let source = std::fs::File::open(directory.join(&receipt.file))?;
 		if source.metadata()?.len() != receipt.size_bytes {
 			return Err(Error::Format("bucket size mismatch"));
@@ -745,8 +694,8 @@ impl MatchingBucketInput {
 		let owner_data = file.dataset("owner")?;
 		validate_dataset::<u64>(&header_data, HEADER_WORDS, limits)?;
 		validate_dataset::<u64>(&owner_data, 2, limits)?;
-		if header_data.read_raw::<u64>()? != header_words(header)?
-			|| owner_data.read_raw::<u64>()? != [word(receipt.bucket)?, word(receipt.buckets)?]
+		if header_data.read_raw::<u64>()? != header.to_words()?
+			|| owner_data.read_raw::<u64>()? != [word(bucket.index())?, word(bucket.count())?]
 		{
 			return Err(Error::Format("bucket header or ownership mismatch"));
 		}
@@ -759,22 +708,20 @@ impl MatchingBucketInput {
 			dataset,
 			file,
 			_snapshot: snapshot,
-			header,
-			bucket: receipt.bucket,
-			buckets: receipt.buckets,
+			bucket,
 			count: receipt.records,
 			limits,
 		};
-		let mut semantic = semantic_start(header, receipt.bucket, receipt.buckets)?;
+		// Integrity: hash the raw rows and check their order, without decoding.
+		let mut semantic = semantic_start(header, bucket)?;
 		let mut last = None;
-		input.visit_records(false, |records| {
-			for record in records {
-				let key = (record.column.color, record.column.source);
-				if last.is_some_and(|previous| previous >= key) {
+		input.visit_rows(false, 0, |rows| {
+			for row in rows {
+				if last.is_some_and(|previous| previous >= row.key()) {
 					return Err(Error::Format("unsorted bucket records"));
 				}
-				last = Some(key);
-				hash_record(&mut semantic, DiskRecord::try_from(*record)?);
+				last = Some(row.key());
+				hash_words(&mut semantic, row.to_words());
 			}
 			Ok(())
 		})?;
@@ -793,16 +740,17 @@ impl MatchingBucketInput {
 		self.count == 0
 	}
 	/// Visit at most `chunk_records` at once, in complete forward or reverse order.
-	/// This is record replay; gate decomposition and collective ordering remain
+	/// Each row is decoded once into a frozen matching record, which checks the
+	/// record's own invariants, and must belong to this bucket. Header ranges are
+	/// the shard's check. Gate decomposition and collective ordering remain
 	/// source-construction responsibilities.
 	/// # Errors
-	/// Propagates visitor, storage and typed record errors immediately.
+	/// Propagates visitor, storage, decode and ownership errors immediately.
 	pub fn visit_records(
 		&self,
 		reverse: bool,
-		mut visit: impl FnMut(&[PersistedMatchingRecord]) -> Result<()>,
+		mut visit: impl FnMut(&[FrozenMatchingRecord]) -> Result<()>,
 	) -> Result<()> {
-		let mut position = if reverse { self.count } else { 0 };
 		let mut buffer = Vec::new();
 		buffer
 			.try_reserve_exact(self.limits.chunk_records)
@@ -810,6 +758,31 @@ impl MatchingBucketInput {
 		#[cfg(test)]
 		capacity_tests::inflate(&mut buffer, "typed")?;
 		admit_read_buffers(buffer.capacity(), self.limits.chunk_records, self.limits)?;
+		self.visit_rows(reverse, buffer.capacity(), |rows| {
+			buffer.clear();
+			#[cfg(test)]
+			capacity_tests::fill();
+			for row in rows {
+				let record = FrozenMatchingRecord::from_words(row.to_words())?;
+				if !self.bucket.owns(record.column().source) {
+					return Err(Error::Format("bucket record ownership"));
+				}
+				buffer.push(record);
+			}
+			if reverse {
+				buffer.reverse();
+			}
+			visit(&buffer)
+		})
+	}
+	/// Read raw rows in bounded chunks, charging them beside `typed` decoded slots.
+	fn visit_rows(
+		&self,
+		reverse: bool,
+		typed: usize,
+		mut visit: impl FnMut(Vec<DiskRecord>) -> Result<()>,
+	) -> Result<()> {
+		let mut position = if reverse { self.count } else { 0 };
 		while if reverse {
 			position > 0
 		} else {
@@ -841,19 +814,8 @@ impl MatchingBucketInput {
 				capacity_tests::inflate(&mut values, "disk")?;
 				values
 			};
-			admit_read_buffers(buffer.capacity(), values.capacity(), self.limits)?;
-			buffer.clear();
-			#[cfg(test)]
-			capacity_tests::fill();
-			for value in values {
-				let record = PersistedMatchingRecord::try_from(value)?;
-				record.validate(self.header, self.bucket, self.buckets)?;
-				buffer.push(record);
-			}
-			if reverse {
-				buffer.reverse();
-			}
-			visit(&buffer)?;
+			admit_read_buffers(typed, values.capacity(), self.limits)?;
+			visit(values)?;
 			position = if reverse { start } else { end };
 		}
 		Ok(())
@@ -866,7 +828,7 @@ impl MatchingBucketInput {
 }
 fn admit_read_buffers(typed: usize, disk: usize, limits: ShardIoLimits) -> Result<()> {
 	let bytes = typed
-		.checked_mul(size_of::<PersistedMatchingRecord>())
+		.checked_mul(size_of::<FrozenMatchingRecord>())
 		.and_then(|n| n.checked_add(disk.checked_mul(size_of::<DiskRecord>())?))
 		.and_then(|n| n.checked_add(8192))
 		.ok_or(Error::Budget("shard actual read buffers"))?;

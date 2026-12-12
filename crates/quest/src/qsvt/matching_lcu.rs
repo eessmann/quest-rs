@@ -71,7 +71,10 @@ fn mul(a: usize, b: usize) -> crate::Result<usize> {
 	a.checked_mul(b).ok_or(Error::Overflow)
 }
 /// This rank's live managed bytes, bounded by its own budget.
-fn checked_peak(resources: &RuntimeResources, limits: MatchingLcuLimits) -> crate::Result<usize> {
+const fn checked_peak(
+	resources: &RuntimeResources,
+	limits: MatchingLcuLimits,
+) -> crate::Result<usize> {
 	let peak = resources.allocated_bytes();
 	if peak > limits.max_local_bytes {
 		return Err(Error::Budget {

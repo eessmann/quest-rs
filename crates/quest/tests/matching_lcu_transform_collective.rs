@@ -118,14 +118,13 @@ fn sharded_lcu_transform_whole_register_and_standalone_adjoint() -> googletest::
 		let start = std::time::Instant::now();
 		let produced = produce_matching(&comm, 2, 3, entries, ProducerLimits::default())?;
 		producer_seconds += start.elapsed().as_secs_f64();
-		let (shard, edges, reverse, stats) = produced.into_parts();
+		let (shard, reverse, stats) = produced.into_parts();
 		producer_work = producer_work
 			.checked_add(stats.work)
 			.ok_or(quest::Error::Overflow)?;
 		producer_wire = producer_wire
 			.checked_add(stats.sent_bytes)
 			.ok_or(quest::Error::Overflow)?;
-		drop(edges);
 		drop(reverse);
 		let start = std::time::Instant::now();
 		terms.push((weight, env.prepare_matching(shard, count, targets.clone())?));

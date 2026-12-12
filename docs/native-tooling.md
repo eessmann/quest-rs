@@ -13,10 +13,13 @@ export QUEST_ROOT=/path/to/quest-install
 cargo run --locked -p xtask -- native-doctor --json > native-doctor.json
 ```
 
-The receipt separates native context, CMake package and compiled ABI admission,
-binding parser, MPI selection, and serial HDF5 selection. It records the compiler
-invocation separately from its canonical executable, installed SDK capabilities,
-header search context, MPI discovery source, and parser configuration. Failed
+The receipt (`schema_version` 2) separates native context, CMake package and
+compiled ABI admission, binding parser, MPI selection, serial HDF5 selection and
+selectors. It records the compiler invocation separately from its canonical
+executable, installed SDK capabilities, the parser argument list, MPI discovery
+source, and parser configuration. The selectors stage reports every variable
+that QuEST/CMake, rsmpi MPI and serial HDF5 discovery watch, with its value in
+the captured native context rather than the live shell. Failed
 stages remain failures and dependent stages are marked skipped. A failed probe
 makes the command return a nonzero exit status while retaining the JSON receipt.
 Dependency probes run in child processes so Cargo directives printed by a native
@@ -64,9 +67,11 @@ target directory. Cargo configuration and `CARGO_TARGET_DIR` therefore apply,
 and concurrent invocations do not share a CMake cache. The temporary discovery
 directory is removed after the invocation.
 
-The parser receives the evaluated include paths, definitions, target, sysroot,
-and supported language/preprocessor/ABI flags. Native optimization,
-instrumentation and warning options are not forwarded wholesale to libclang.
+The parser receives the argument list `quest-build` renders from the evaluated
+include paths, definitions, target, sysroot, and supported
+language/preprocessor/ABI flags; it adds only `-x c++ -std=c++20` and its
+resource directory. Native optimization, instrumentation and warning options
+are not forwarded to libclang.
 Header parse errors and mismatched Clang/libclang versions are explicit failures.
 
 ## Check downstream consumers
@@ -77,7 +82,12 @@ cargo run --locked -p xtask -- check-native-consumers --backends cpu,omp --loade
 ```
 
 Both commands preserve the compiler module environment while generating the
-consumer lockfile and compiling. The default command also retains that environment
+consumer lockfile and compiling: Cargo starts from the captured native context
+with `QUEST_ROOT` and, unless the context selects one, `CXX` pinned to the
+discovered package, and `CARGO_BUILD_JOBS=4` unless the context sets it. After
+the build, the check requires that only `quest-sys`'s build script holds a
+`quest-native` CMake tree: every consumer reads the capability relay instead of
+discovering again. The default command also retains that environment
 when running the numerical consumers. This permits compilers and installed SDKs
 which depend on module-provided `LD_*` or `DYLD_*` variables.
 

@@ -61,14 +61,16 @@ fn matching_transform_native_matches_portable_with_padding_spectators_and_adjoin
 	let targets: Vec<_> = (1..=width).rev().collect();
 	let response = 0;
 	let environment = Environment::builder().build()?;
-	let shard = MatchingShard::from_encoding(&encoding, 0, 1, policy)?;
+	let shard =
+		MatchingShard::from_encoding(&encoding, quest_qsvt::CyclicPartition::new(0, 1)?, policy)?;
 	let schedule = MatchingSchedule::from_parts(shard.header(), vec![0.1], 0.0, policy)?;
 	expect_true!(
 		environment
 			.prepare_matching_transform(shard, count, targets.clone(), targets[0], schedule)
 			.is_err()
 	);
-	let shard = MatchingShard::from_encoding(&encoding, 0, 1, policy)?;
+	let shard =
+		MatchingShard::from_encoding(&encoding, quest_qsvt::CyclicPartition::new(0, 1)?, policy)?;
 	let mut wrong_source = shard.header();
 	wrong_source.source_identity ^= 1;
 	let schedule = MatchingSchedule::from_parts(wrong_source, vec![0.1], 0.0, policy)?;
@@ -108,7 +110,11 @@ fn matching_transform_native_matches_portable_with_padding_spectators_and_adjoin
 			.standard(sequence)
 			.build()?;
 		let unitary = materialize_program(portable.main(), policy)?;
-		let shard = MatchingShard::from_encoding(&encoding, 0, 1, policy)?;
+		let shard = MatchingShard::from_encoding(
+			&encoding,
+			quest_qsvt::CyclicPartition::new(0, 1)?,
+			policy,
+		)?;
 		let mut prepared = environment.prepare_matching_transform(
 			shard,
 			count,
@@ -183,8 +189,10 @@ fn matching_transform_collective_matches_portable_on_local_partitions() -> googl
 	let sequence = PhaseSequence::<WxSymmetric>::builder(vec![0.17, -0.23, -0.23, 0.17]).build()?;
 	let bad_shard = MatchingShard::from_encoding(
 		&encoding,
-		usize::try_from(comm.rank())?,
-		usize::try_from(comm.size())?,
+		quest_qsvt::CyclicPartition::new(
+			usize::try_from(comm.rank())?,
+			usize::try_from(comm.size())?,
+		)?,
 		policy,
 	)?;
 	let mismatched = MatchingSchedule::from_parts(
@@ -212,8 +220,10 @@ fn matching_transform_collective_matches_portable_on_local_partitions() -> googl
 	let unitary = materialize_program(portable.main(), policy)?;
 	let shard = MatchingShard::from_encoding(
 		&encoding,
-		usize::try_from(comm.rank())?,
-		usize::try_from(comm.size())?,
+		quest_qsvt::CyclicPartition::new(
+			usize::try_from(comm.rank())?,
+			usize::try_from(comm.size())?,
+		)?,
 		policy,
 	)?;
 	let schedule = transform.schedule(policy)?;

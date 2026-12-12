@@ -695,7 +695,7 @@ pub fn children<'env, 'comm, 'runtime>(
 			let preparation = finish(comm, start)?;
 			let receipt = local(comm, || {
 				Ok(
-					json!({"term":term,"header":h,"returned_source_bytes":returned_source_bytes,"manifest_semantic_sha256":r.manifest_sha256,"native_source_identity":r.native_source_identity,"native_construction_identity":r.native_construction_identity,"source_clone_bytes":r.snapshot_bytes,"actual_target_bytes":r.target_bytes,"native_preparation_scratch_allowance":r.native_preparation_scratch_bytes,"whole_rank_admitted_ceiling":r.rank_peak_bytes,"planned_whole_rank_peak":r.planned_rank_peak_bytes,"whole_node_admitted_ceiling":r.node_peak_bytes,"constructor_work":r.constructor_work,"application_payload_ceiling":r.application_payload_bytes,"load":load,"bridge":preparation}),
+					json!({"term":term,"header":h,"returned_source_bytes":returned_source_bytes,"manifest_semantic_sha256":r.manifest_sha256,"native_source_identity":r.native_source_identity,"native_construction_identity":r.native_construction_identity,"actual_target_bytes":r.target_bytes,"native_preparation_scratch_allowance":r.native_preparation_scratch_bytes,"whole_rank_admitted_ceiling":r.rank_peak_bytes,"planned_whole_rank_peak":r.planned_rank_peak_bytes,"whole_node_admitted_ceiling":r.node_peak_bytes,"constructor_work":r.constructor_work,"application_payload_ceiling":r.application_payload_bytes,"load":load,"bridge":preparation}),
 				)
 			})?;
 			receipts.push(receipt);

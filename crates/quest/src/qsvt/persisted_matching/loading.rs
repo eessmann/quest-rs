@@ -4,7 +4,7 @@ use super::{
 	Result, word,
 };
 use crate::Error;
-use quest_qsvt::matching_resource::ResourceMatchingRecord;
+use quest_qsvt::FrozenMatchingRecord;
 /// Observed logical calls made while admitting the portable replay recipe.
 ///
 /// A forward lookup performed by `next_record` is included in `forward_calls`.
@@ -64,7 +64,7 @@ pub(super) fn peak(
 ) -> Result<usize> {
 	let l = l.into();
 	let a = records
-		.checked_mul(size_of::<ResourceMatchingRecord>())
+		.checked_mul(size_of::<FrozenMatchingRecord>())
 		.ok_or(Error::Overflow)?;
 	let b = reverse
 		.checked_mul(size_of::<super::ReverseRecord>())

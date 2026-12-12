@@ -13,11 +13,9 @@ use crate::{
 	temporal_observation::TemporalInterpolation,
 };
 use quest_qsvt::{
-	Complex64, EncodingDescriptor, MatchingColumn, MatchingHeader, MatchingShard, ReplayEncoding,
+	EncodingDescriptor, FrozenMatchingRecord, MatchingHeader, RecordCoverage, ReplayEncoding,
 	ReplayGate,
-	matching_resource::{
-		MatchingResource, ResourceMatchingEncoding, ResourceMatchingRecord, ResourceReplayLimits,
-	},
+	matching_resource::{MatchingResource, ResourceMatchingEncoding, ResourceReplayLimits},
 };
 
 /// Classical construction and each complete replay have separate explicit caps.
@@ -61,9 +59,6 @@ struct Directory {
 	theta: [f64; 3],
 	phase: [f64; 3],
 	nodes: usize,
-	edge_cosine: [f64; 3],
-	edge_sine: [f64; 3],
-	edge_phase: [Complex64; 3],
 	frozen: u64,
 }
 const fn invalid() -> CfdError {
@@ -88,43 +83,34 @@ impl Directory {
 	fn active(&self, color: usize) -> bool {
 		color < self.nodes && self.weights[color] != 0.
 	}
-	fn record(&self, color: usize, source: usize) -> Option<ResourceMatchingRecord> {
+	/// The frozen record of one touched column, built from the colour's angles.
+	fn record(
+		&self,
+		color: usize,
+		source: usize,
+	) -> quest_qsvt::Result<Option<FrozenMatchingRecord>> {
 		if !self.active(color) {
-			return None;
+			return Ok(None);
 		}
 		let start = self.starts[color];
 		let n = self.header.rows;
-		if source >= start && source - start < n {
-			Some(ResourceMatchingRecord {
-				column: MatchingColumn {
-					color,
-					source,
-					destination: source - start,
-					cosine: self.edge_cosine[color],
-					sine: self.edge_sine[color],
-					phase: self.edge_phase[color],
-				},
-				theta: self.theta[color],
-				phase_angle: self.phase[color],
-				is_edge: true,
-			})
+		Ok(if source >= start && source - start < n {
+			Some(FrozenMatchingRecord::edge(
+				color,
+				source,
+				source - start,
+				self.theta[color],
+				self.phase[color],
+			)?)
 		} else if start > 0 && source < n {
-			Some(ResourceMatchingRecord {
-				column: MatchingColumn {
-					color,
-					source,
-					destination: start + source,
-					cosine: 0.,
-					sine: 1.,
-					phase: Complex64::new(1., 0.),
-				},
-				theta: std::f64::consts::PI,
-				phase_angle: 0.,
-				is_edge: false,
-			})
+			Some(FrozenMatchingRecord::completion(
+				color,
+				source,
+				start + source,
+			))
 		} else {
 			None
-		}
+		})
 	}
 }
 impl MatchingResource for Directory {
@@ -148,7 +134,7 @@ impl MatchingResource for Directory {
 		color: usize,
 		bound: Option<usize>,
 		reverse: bool,
-	) -> quest_qsvt::Result<Option<ResourceMatchingRecord>> {
+	) -> quest_qsvt::Result<Option<FrozenMatchingRecord>> {
 		if color >= self.header.num_colors {
 			return Err(quest_qsvt::Error::Encoding("temporal matching color"));
 		}
@@ -183,23 +169,23 @@ impl MatchingResource for Directory {
 					));
 			}
 		}
-		Ok(candidate.and_then(|i| self.record(color, i)))
+		candidate.map_or(Ok(None), |i| self.record(color, i))
 	}
 	fn forward(
 		&self,
 		color: usize,
 		source: usize,
-	) -> quest_qsvt::Result<Option<ResourceMatchingRecord>> {
+	) -> quest_qsvt::Result<Option<FrozenMatchingRecord>> {
 		if color >= self.header.num_colors || source >= self.header.system_dimension()? {
 			return Err(quest_qsvt::Error::Encoding("temporal forward index"));
 		}
-		Ok(self.record(color, source))
+		self.record(color, source)
 	}
 	fn reverse(&self, color: usize, destination: usize) -> quest_qsvt::Result<Option<usize>> {
 		// Every completion is an identity or a transposition, hence self-inverse.
 		Ok(self
 			.forward(color, destination)?
-			.map(|r| r.column.destination))
+			.map(|r| r.column().destination))
 	}
 }
 
@@ -298,15 +284,7 @@ impl TemporalEncoding {
 			record_digest: 0,
 		};
 		header.validate()?;
-		let mut edge_cosine = [0.; 3];
-		let mut edge_sine = [1.; 3];
-		let mut edge_phase = [Complex64::new(1., 0.); 3];
-		for a in 0..q {
-			if weights[a] != 0. {
-				(edge_sine[a], edge_cosine[a]) = (0.5 * theta[a]).sin_cos();
-				edge_phase[a] = Complex64::from_polar(1., phase[a]);
-			}
-		}
+
 		let mut directory = Directory {
 			header,
 			starts,
@@ -314,9 +292,6 @@ impl TemporalEncoding {
 			theta,
 			phase,
 			nodes: q,
-			edge_cosine,
-			edge_sine,
-			edge_phase,
 			frozen: 0,
 		};
 		// Same canonical row-major represented-matrix fingerprint as the stored baseline.
@@ -331,16 +306,15 @@ impl TemporalEncoding {
 			}
 		}
 		directory.header.source_identity = identity;
-		let mut digest = 0_u64;
+		let mut coverage = RecordCoverage::default();
 		for color in 0..q {
 			let mut previous = None;
 			while let Some(record) = directory.next_record(color, previous, false)? {
-				digest = digest.wrapping_add(
-					MatchingShard::summarize_records(std::slice::from_ref(&record.column))?.1,
-				);
-				previous = Some(record.column.source);
+				coverage.add(&record)?;
+				previous = Some(record.column().source);
 			}
 		}
+		let digest = coverage.digest;
 		directory.header.record_digest = digest;
 		let mut frozen = hash(0x5449_4d45_434f_4831, digest);
 		for a in 0..q {

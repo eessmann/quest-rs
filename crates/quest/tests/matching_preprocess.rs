@@ -107,20 +107,21 @@ fn producer_starts_with_sharded_entries_and_closes_paths() -> TestResult {
 	assert_eq!(result.statistics().global_edges, 4);
 	assert_eq!(result.shard().header().num_colors, 2);
 	assert_eq!(result.shard().header().beta, 4.0);
-	for edge in result.edges() {
-		assert_eq!(edge.column.checked_rem(parts), Some(rank));
+	for record in result.shard().records() {
+		assert_eq!(record.column().source.checked_rem(parts), Some(rank));
 	}
 	for inverse in result.reverse() {
 		assert_eq!(inverse.destination.checked_rem(parts), Some(rank));
 	}
-	assert_eq!(
-		result
-			.edges()
-			.iter()
-			.find(|e| e.row == 1 && e.column == 0)
-			.map(|e| e.value.re),
-		if rank == 0 { Some(1.0) } else { None }
-	);
+	// Entry (1, 0) = 1 under beta = 4 freezes a column with cosine 1/4 on its owner.
+	let entry = result
+		.shard()
+		.records()
+		.iter()
+		.find(|r| r.is_edge() && r.column().destination == 1 && r.column().source == 0)
+		.map(|r| r.column().cosine);
+	assert_eq!(entry.is_some(), rank == 0);
+	assert!(entry.is_none_or(|cosine| (cosine - 0.25).abs() < 1e-15));
 	// Conjugate sparse operators must not alias through commutative record hashes.
 	let mut identities = Vec::new();
 	for (imaginary, reverse) in [(1.0, false), (-1.0, false), (1.0, true)] {
@@ -180,7 +181,12 @@ fn producer_starts_with_sharded_entries_and_closes_paths() -> TestResult {
 	portable::check(
 		&comm,
 		&complex,
-		&[(0, 0, 0), (0, 1, 1), (0, 2, 2), (1, 0, 1)],
+		&[
+			(0, 0, 0, Complex64::new(1.0, 1.0)),
+			(0, 1, 1, Complex64::new(-1.0, 0.0)),
+			(0, 2, 2, Complex64::new(0.0, 2.0)),
+			(1, 0, 1, Complex64::new(0.2, 0.0)),
+		],
 	)?;
 	if rank == 0 {
 		println!(
@@ -212,7 +218,8 @@ fn producer_starts_with_sharded_entries_and_closes_paths() -> TestResult {
 		});
 	let paths = produce_matching(&comm, 5, 7, source, limits.clone())?;
 	assert_eq!(paths.shard().header().record_count, 5);
-	for column in paths.shard().records() {
+	for record in paths.shard().records() {
+		let column = record.column();
 		let expected = match column.source {
 			0 => 1,
 			1 => 2,
@@ -351,7 +358,7 @@ fn check_zero(
 	assert_eq!(zero.shard().header().beta, 1.0);
 	assert_eq!(zero.shard().header().alpha, 1.0);
 	assert_eq!(zero.shard().records(), []);
-	assert_eq!(zero.edges(), []);
+
 	assert_eq!(zero.reverse(), []);
 	Ok(())
 }

@@ -6,7 +6,9 @@ mod support;
 use quest::{Complex64, MemoryBudget, QubitCount};
 use quest_compile::{Control, ControlState, QuantumRegionBuilder};
 use quest_numerics::{SparseFormat, SparseLimits, SparseMatrix};
-use quest_qsvt::{MatchingEncoding, MatchingShard, NumericalPolicy, materialize_program};
+use quest_qsvt::{
+	FrozenMatchingRecord, MatchingEncoding, MatchingShard, NumericalPolicy, materialize_program,
+};
 use std::ops::{Div, Mul, Sub};
 
 #[path = "matching_collective/buffer_reuse.rs"]
@@ -72,17 +74,14 @@ fn collective_matching_shards_route_all_sectors_without_global_storage() -> goog
 		let policy = NumericalPolicy::default();
 		// A balanced sign flip formerly canceled in the additive FNV digest.
 		// Reject it before any native source/state mutation, including split lanes.
-		let positive: Vec<_> = (0..4)
-			.map(|source| quest_qsvt::MatchingColumn {
-				color: 0,
-				source,
-				destination: source ^ 1,
-				cosine: 1.0,
-				sine: 0.0,
-				phase: Complex64::new(0.0, 1.0),
-			})
-			.collect();
-		let summary = MatchingShard::summarize_records(&positive)?;
+		let quarter = std::f64::consts::FRAC_PI_2;
+		let positive = (0..4)
+			.map(|source| FrozenMatchingRecord::edge(0, source, source ^ 1, 0.0, quarter))
+			.collect::<quest_qsvt::Result<Vec<_>>>()?;
+		let mut summary = quest_qsvt::RecordCoverage::default();
+		for record in &positive {
+			summary.add(record)?;
+		}
 		let header = quest_qsvt::MatchingHeader {
 			rows: 4,
 			cols: 4,
@@ -92,21 +91,25 @@ fn collective_matching_shards_route_all_sectors_without_global_storage() -> goog
 			beta: 1.0,
 			alpha: 1.0,
 			source_identity: 42,
-			record_count: summary.0,
-			record_digest: summary.1,
+			record_count: summary.count,
+			record_digest: summary.digest,
 		};
 		let rank = usize::try_from(comm.rank())?;
 		let parts = usize::try_from(comm.size())?;
+		let part = quest_qsvt::CyclicPartition::new(rank, parts)?;
 		let changed = positive
 			.into_iter()
-			.filter(|c| c.source.checked_rem(parts) == Some(rank))
-			.map(|c| quest_qsvt::MatchingColumn {
-				phase: Complex64::new(0.0, -1.0),
-				..c
-			})
-			.collect();
+			.map(|r| r.column())
+			.filter(|c| part.owns(c.source))
+			.map(|c| FrozenMatchingRecord::edge(0, c.source, c.destination, 0.0, -quarter))
+			.collect::<quest_qsvt::Result<Vec<_>>>()?;
 		let baseline = environment.view().allocated_bytes();
-		let changed = MatchingShard::from_parts(header, rank, parts, changed, policy);
+		let changed = MatchingShard::from_parts(
+			header,
+			quest_qsvt::CyclicPartition::new(rank, parts)?,
+			changed,
+			policy,
+		);
 		if parts == 1 {
 			expect_true!(changed.is_err());
 		} else {
@@ -141,8 +144,10 @@ fn collective_matching_shards_route_all_sectors_without_global_storage() -> goog
 		] {
 			let shard = MatchingShard::from_encoding(
 				&encoding,
-				usize::try_from(comm.rank())?,
-				usize::try_from(comm.size())?,
+				quest_qsvt::CyclicPartition::new(
+					usize::try_from(comm.rank())?,
+					usize::try_from(comm.size())?,
+				)?,
 				policy,
 			)?;
 			let mut builder = QuantumRegionBuilder::new(9, 0)?;
@@ -241,8 +246,11 @@ fn node_placement_bounds_matching_preparation_and_live_peaks() -> googletest::Re
 		SparseLimits::default(),
 	)?;
 	let encoding = MatchingEncoding::from_sparse(&matrix, policy)?;
-	let shard =
-		MatchingShard::from_encoding(&encoding, usize::try_from(comm.rank())?, parts, policy)?;
+	let shard = MatchingShard::from_encoding(
+		&encoding,
+		quest_qsvt::CyclicPartition::new(usize::try_from(comm.rank())?, parts)?,
+		policy,
+	)?;
 	let targets = vec![2, 0, 4, 1, 5];
 	let before = environment.view().allocated_bytes();
 	let prepared = environment.prepare_matching(shard, QubitCount::new(9)?, targets);
@@ -448,22 +456,44 @@ fn reject_malformed(
 	if comm.rank() == 0
 		&& let Some(first) = changed.first_mut()
 	{
-		first.phase = first.phase.mul(-1.0);
+		// Negate the phase: e^{i(φ+π)} = -e^{iφ}.
+		let c = first.column();
+		*first = FrozenMatchingRecord::edge(
+			c.color,
+			c.source,
+			c.destination,
+			first.theta(),
+			first.phase_angle() + std::f64::consts::PI,
+		)?;
 	}
-	if shard.parts() == 1 {
-		expect_true!(MatchingShard::from_parts(shard.header(), 0, 1, changed, policy).is_err());
-		expect_true!(MatchingShard::from_parts(shard.header(), 0, 1, vec![], policy).is_err());
+	if shard.partition().count() == 1 {
+		expect_true!(
+			MatchingShard::from_parts(
+				shard.header(),
+				quest_qsvt::CyclicPartition::new(0, 1)?,
+				changed,
+				policy
+			)
+			.is_err()
+		);
+		expect_true!(
+			MatchingShard::from_parts(
+				shard.header(),
+				quest_qsvt::CyclicPartition::new(0, 1)?,
+				vec![],
+				policy
+			)
+			.is_err()
+		);
 		return Ok(());
 	}
-	let changed =
-		MatchingShard::from_parts(shard.header(), shard.rank(), shard.parts(), changed, policy)?;
+	let changed = MatchingShard::from_parts(shard.header(), shard.partition(), changed, policy)?;
 	expect_true!(
 		environment
 			.prepare_matching(changed, QubitCount::new(9)?, targets.to_vec())
 			.is_err()
 	);
-	let dropped =
-		MatchingShard::from_parts(shard.header(), shard.rank(), shard.parts(), vec![], policy)?;
+	let dropped = MatchingShard::from_parts(shard.header(), shard.partition(), vec![], policy)?;
 	expect_true!(
 		environment
 			.prepare_matching(dropped, QubitCount::new(9)?, targets.to_vec())
@@ -475,8 +505,7 @@ fn reject_malformed(
 	}
 	let mismatched = MatchingShard::from_parts(
 		mismatched_header,
-		shard.rank(),
-		shard.parts(),
+		shard.partition(),
 		shard.records().to_vec(),
 		policy,
 	)?;
@@ -491,15 +520,13 @@ fn reject_malformed(
 	if comm.rank() == 0
 		&& let Some(first) = malformed_records.first_mut()
 	{
-		first.destination = 3;
+		// A completion column may route anywhere in the system, so only the
+		// collective permutation check can reject this one.
+		let c = first.column();
+		*first = FrozenMatchingRecord::completion(c.color, c.source, 3);
 	}
-	let malformed = MatchingShard::from_parts(
-		shard.header(),
-		shard.rank(),
-		shard.parts(),
-		malformed_records,
-		policy,
-	)?;
+	let malformed =
+		MatchingShard::from_parts(shard.header(), shard.partition(), malformed_records, policy)?;
 	let malformed = rebind_summary(comm, &malformed, policy)?;
 	expect_true!(
 		environment
@@ -515,14 +542,14 @@ fn rebind_summary(
 	shard: &MatchingShard,
 	policy: NumericalPolicy,
 ) -> googletest::Result<MatchingShard> {
-	let own = shard.payload_summary()?;
+	let own = shard.coverage()?;
 	let mut header = shard.header();
 	header.record_count = 0;
 	header.record_digest = 0;
 	for peer in 0..comm.size() {
 		let mut packet = [0u8; 16];
-		packet[..8].copy_from_slice(&u64::try_from(own.0)?.to_le_bytes());
-		packet[8..].copy_from_slice(&own.1.to_le_bytes());
+		packet[..8].copy_from_slice(&u64::try_from(own.count)?.to_le_bytes());
+		packet[8..].copy_from_slice(&own.digest.to_le_bytes());
 		support::broadcast(comm, peer, &mut packet)?;
 		header.record_count = header
 			.record_count
@@ -536,8 +563,7 @@ fn rebind_summary(
 	}
 	Ok(MatchingShard::from_parts(
 		header,
-		shard.rank(),
-		shard.parts(),
+		shard.partition(),
 		shard.records().to_vec(),
 		policy,
 	)?)

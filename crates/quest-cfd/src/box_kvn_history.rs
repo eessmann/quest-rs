@@ -57,7 +57,7 @@ pub struct BoxKvnHistoryLimits {
 	pub max_path_bytes: usize,
 }
 /// The node budget from the environment's `NodePlacement`.
-fn node_bytes(env: &CollectiveEnvironment<'_, '_>) -> usize {
+const fn node_bytes(env: &CollectiveEnvironment<'_, '_>) -> usize {
 	env.node_placement().node_budget.bytes()
 }
 impl Default for BoxKvnHistoryLimits {

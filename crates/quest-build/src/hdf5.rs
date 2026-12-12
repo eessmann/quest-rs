@@ -81,13 +81,8 @@ pub fn emit_serial_hdf5_runtime_paths() -> Result<()> {
 }
 
 fn emit_runtime_paths(linux_defaults: &[(&str, &str)]) -> Result<()> {
-	for key in [
-		"HDF5_DIR",
-		"HDF5_VERSION",
-		"PKG_CONFIG",
-		"PKG_CONFIG_PATH",
-		"PKG_CONFIG_LIBDIR",
-	] {
+	// Serial HDF5 discovery reads the build script's own environment.
+	for key in crate::Selectors::serial_hdf5().names() {
 		println!("cargo::rerun-if-env-changed={key}");
 	}
 

@@ -74,7 +74,7 @@ fn main() -> Result<()> {
 		native.prefix().display(),
 		native.compiler().display()
 	);
-	native.emit_native_capability_cfg();
+	native.publish_native_capabilities()?;
 	if mpi_feature && mpi_enabled != native.supports_mpi_subcommunicators() {
 		return Err(BuildError::InvalidConfiguration(
 			"native MPI capabilities changed during bridge construction".into(),

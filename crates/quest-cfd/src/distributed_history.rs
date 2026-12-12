@@ -396,8 +396,7 @@ where
 	});
 	let owned_source =
 		produce_matching(env.communicator(), n, n, entries, l.producer.clone()).map_err(qsvt)?;
-	let (shard, edges, reverse, producer) = owned_source.into_parts();
-	drop(edges);
+	let (shard, reverse, producer) = owned_source.into_parts();
 	drop(reverse);
 	timings.streamed_preprocessing_seconds = started.elapsed().as_secs_f64();
 	let header = shard.header();

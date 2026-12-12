@@ -527,8 +527,11 @@ fn execute_native(
 		.build()
 		.map_err(native_error)?;
 	let count = quest::QubitCount::new(transform.num_qubits()).map_err(native_error)?;
-	let shard =
-		quest_qsvt::MatchingShard::from_encoding(transform.encoding(), 0, 1, native_policy)?;
+	let shard = quest_qsvt::MatchingShard::from_encoding(
+		transform.encoding(),
+		quest_qsvt::CyclicPartition::new(0, 1)?,
+		native_policy,
+	)?;
 	let width = transform.encoding().num_qubits();
 	let mut prepared = environment
 		.prepare_matching_transform(
