@@ -7,6 +7,7 @@
 //! A result exclusively borrows its register. Copying its mass observations
 //! cannot authorize conditioning after the register has been released.
 use crate::execution::PreparedRegion;
+use crate::preparation::{PreparationInputs, RegisterShape, RunToken};
 #[cfg(all(feature = "mpi", quest_native_mpi))]
 pub mod amplitude_preparation;
 #[cfg(all(feature = "mpi", quest_native_mpi))]
@@ -108,7 +109,12 @@ impl<'env> PreparationBuilder<'env, SuppliedTransform> {
 	/// # Errors
 	/// Rejects unsupported instructions, invalid projections and resource limits.
 	pub fn admit(self) -> Result<AdmittedTransform<'env>> {
-		AdmittedTransform::new(&self.environment.resources, self.transform.0)
+		let resources = &self.environment.resources;
+		AdmittedTransform::new(
+			resources,
+			self.transform.0,
+			&resources.preparation_inputs()?,
+		)
 	}
 	/// Allocate transactionally: failure drops every already transferred native object.
 	/// # Errors
@@ -140,12 +146,18 @@ impl<'env> AdmittedTransform<'env> {
 	pub fn prepare(self) -> Result<PreparedTransform<'env>> {
 		self.materialize()
 	}
+	/// Every part is admitted over one snapshot, and the main region's stamp must cover
+	/// the continuation's: the run then admits once, at the root.
 	fn new(
 		resources: &'env crate::environment::RuntimeResources,
 		transform: ValidatedTransform,
+		inputs: &PreparationInputs,
 	) -> Result<Self> {
-		let main = resources.admit_plan(plan(transform.main())?)?;
-		let continuation = AdmittedContinuation::new(resources, &transform, plan)?;
+		let main = resources.admit_plan(plan(transform.main())?, inputs)?;
+		let continuation = AdmittedContinuation::new(resources, &transform, inputs, plan)?;
+		if let Some(part) = continuation.program() {
+			main.stamp().covers(part.stamp())?;
+		}
 		let input = projection::AdmittedProjection::new(resources, transform.input())?;
 		let output = projection::AdmittedProjection::new(resources, transform.output())?;
 		let dispatches = dispatch_schedule(&main, &continuation, &input, &output, false)?;
@@ -204,7 +216,6 @@ fn dispatch_schedule(
 fn plan(program: &quest_compile::BoundRegion) -> crate::Result<quest_compile::RegionPlan> {
 	Ok(program.clone().plan()?)
 }
-type RunAdmission = (Vec<bool>, Option<Vec<bool>>);
 /// Environment-bound native matrices and scratch, reusable for successive states.
 ///
 /// ```compile_fail
@@ -237,22 +248,20 @@ impl<'env> PreparedTransform<'env> {
 		&'prepared mut self,
 		register: &'register mut Register<'env, StateVector>,
 	) -> Result<ExecutionResult<'prepared, 'register, 'env>> {
-		let admission = self.admit_run(register)?;
-		self.run_admitted(register, admission)
+		let token = self.admit_run(RegisterShape::of(register))?;
+		self.run_admitted(register, &token)
 	}
-	fn admit_run(&self, register: &Register<'_, StateVector>) -> crate::Result<RunAdmission> {
-		Ok((
-			self.main.admit_run(register)?,
-			self.continuation
-				.program()
-				.map(|p| p.admit_run(register))
-				.transpose()?,
-		))
+	/// One run admission for the owner tree: the main region's stamp covers the
+	/// continuation's, so its token serves both.
+	fn admit_run(&self, register: RegisterShape<'_>) -> crate::Result<RunToken<'env>> {
+		let stamp = self.main.stamp();
+		self.main
+			.admit_run(register, &stamp.environment().fingerprint()?)
 	}
 	fn run_admitted<'prepared, 'register>(
 		&'prepared mut self,
 		register: &'register mut Register<'env, StateVector>,
-		(main_bits, continuation_bits): RunAdmission,
+		token: &RunToken<'_>,
 	) -> Result<ExecutionResult<'prepared, 'register, 'env>> {
 		let initial = valid_mass(register.total_probability()?)?;
 		let mut completed = 0usize;
@@ -266,7 +275,7 @@ impl<'env> PreparedTransform<'env> {
 		)?;
 		completed = completed.saturating_add(1);
 		self.main
-			.run_admitted(register, main_bits)
+			.run_admitted(register, token)
 			.map_err(|source| at(Stage::Main, completed, source))?;
 		completed = completed.saturating_add(1);
 		let bridge = if let Some(projection) = self.continuation.bridge() {
@@ -283,9 +292,9 @@ impl<'env> PreparedTransform<'env> {
 		} else {
 			None
 		};
-		if let Some((program, bits)) = self.continuation.program_mut().zip(continuation_bits) {
+		if let Some(program) = self.continuation.program_mut() {
 			program
-				.run_admitted(register, bits)
+				.run_admitted(register, token)
 				.map_err(|source| at(Stage::Continuation, completed, source))?;
 			completed = completed.saturating_add(1);
 		}

@@ -1,109 +1,30 @@
 #[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
-use crate::oracle_execution::{OracleCache, OracleInventory};
+use crate::preparation::{
+	ChannelId, MatrixId, NumericalStamp, OracleId, Pools, PreparationInputs, RegisterShape,
+	Requests, ResetId, RunToken,
+};
 use crate::{Complex64, Error, Result};
 #[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
 use crate::{Outcome, QubitCount, environment::Reservation};
 use crate::{
 	error::BackendResult,
 	register::{Register, RegisterKind, matrix},
-	values::{bytes_for, reserve_vec},
+	values::reserve_vec,
 };
 use cxx::UniquePtr;
 use quest_compile::{
-	BoundGate,
+	BoundGate, Control, ControlState,
 	dispatch_recipe::{self, DispatchStep, MatrixRecipe, PrimitiveGate},
 };
 #[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
-use quest_compile::{Control, ControlState, Operation, RegionPlan};
-use std::collections::{BTreeMap, BTreeSet};
+use quest_compile::{Operation, RegionPlan, language::vm::QuantumControl};
 
-pub type MatrixCacheKey = (usize, Vec<bool>, [u64; 3]);
-
-pub fn matrix_cache_key(
-	matrix: &quest_compile::NumericalOperator,
-	controls: impl IntoIterator<Item = bool>,
-) -> MatrixCacheKey {
-	(
-		matrix.view().as_ptr().addr(),
-		controls.into_iter().collect(),
-		matrix.evidence_identity(),
-	)
-}
-
-/// One transactional native pool per prepared owner. Keys use retained immutable
-/// source identity, numerical evidence, and ordered signed-control profile.
-#[derive(Default)]
-pub struct MatrixPreparation {
-	matrices: Vec<NativeMatrix>,
-	indices: BTreeMap<MatrixCacheKey, usize>,
-}
-impl MatrixPreparation {
-	pub fn include(
-		&mut self,
-		matrix: &quest_compile::NumericalOperator,
-		controls: &[bool],
-	) -> Result<usize> {
-		let key = matrix_cache_key(matrix, controls.iter().copied());
-		if let Some(&index) = self.indices.get(&key) {
-			return Ok(index);
-		}
-		self.matrices
-			.try_reserve(1)
-			.map_err(|_| Error::Allocation)?;
-		// Publish only after both native variants have been created successfully.
-		let native = prepare_numerical(matrix, controls)?;
-		let index = self.matrices.len();
-		self.matrices.push(native);
-		self.indices.insert(key, index);
-		Ok(index)
-	}
-	pub fn finish(self) -> Vec<NativeMatrix> {
-		self.matrices
-	}
-}
-
-/// Size the native matrix and signed controls that materialization uses. One
-/// admission set spans ordinary payloads and every reachable oracle profile.
-pub fn admit_matrix(
-	matrix: &quest_compile::NumericalOperator,
-	controls: &[bool],
-	gpu: bool,
-	seen: &mut BTreeSet<MatrixCacheKey>,
-) -> Result<usize> {
-	let recipe = MatrixRecipe::new(matrix, controls)?;
-	let dimension = recipe.native_dimension();
-	let entries = crate::native_admission::matrix_elements(
-		if recipe.is_diagonal() {
-			crate::native_admission::MatrixKind::DiagMatr
-		} else {
-			crate::native_admission::MatrixKind::CompMatr
-		},
-		usize::try_from(dimension.ilog2()).map_err(|_| Error::Overflow)?,
-	)?;
-	let key_storage = controls
-		.len()
-		.checked_mul(size_of::<i32>().saturating_add(1))
-		.and_then(|n| {
-			n.checked_add(
-				const {
-					size_of::<MatrixCacheKey>()
-						+ 2 * size_of::<NativeMatrix>()
-						+ 12 * size_of::<usize>()
-						+ 256
-				},
-			)
-		})
-		.ok_or(Error::Overflow)?;
-	let bytes = bytes_for(entries, if gpu { 16 } else { 12 })?
-		.checked_add(matrix.bytes())
-		.and_then(|bytes| bytes.checked_add(key_storage))
-		.ok_or(Error::Overflow)?;
-	// Check recipe sizing even for aliases; an invalid resource never shortcuts admission.
-	if seen.insert(matrix_cache_key(matrix, controls.iter().copied())) {
-		Ok(bytes)
-	} else {
-		Ok(0)
-	}
+/// Each control's signed state, in order: the control profile of a matrix variant.
+pub fn control_profile(controls: &[Control]) -> Vec<bool> {
+	controls
+		.iter()
+		.map(|control| control.state() == ControlState::One)
+		.collect()
 }
 
 /// Numerical evidence must meet the frozen native validation threshold before allocation.
@@ -118,39 +39,12 @@ pub fn admit_native_unitary(matrix: &quest_compile::NumericalOperator, epsilon: 
 	}
 	Ok(())
 }
-#[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
-fn admit_operation_unitaries(operation: &Operation, epsilon: f64) -> Result<()> {
-	match operation {
-		Operation::Numerical { matrix, .. } => admit_native_unitary(matrix, epsilon),
-		Operation::Conditional { operation, .. } => admit_operation_unitaries(operation, epsilon),
-		_ => Ok(()),
-	}
-}
-
-pub fn kraus_bytes(kraus: &[quest_compile::NumericalOperator], gpu: bool) -> Result<usize> {
-	let dimension = kraus
-		.first()
-		.ok_or(Error::Value("empty Kraus channel"))?
-		.dimension()
-		.max(2);
-	let square = dimension.checked_mul(dimension).ok_or(Error::Overflow)?;
-	let count = square
-		.checked_mul(square)
-		.and_then(|n| n.checked_mul(if gpu { 8 } else { 4 }))
-		.and_then(|n| {
-			square
-				.checked_mul(kraus.len())
-				.and_then(|m| m.checked_mul(6))
-				.and_then(|m| n.checked_add(m))
-		})
-		.ok_or(Error::Overflow)?;
-	bytes_for(count, 1)
-}
 
 pub enum NativeMatrix {
 	Dense {
 		forward: UniquePtr<quest_sys::CompMatr>,
 		adjoint: UniquePtr<quest_sys::CompMatr>,
+		qubits: usize,
 	},
 	UnitaryDense {
 		forward: UniquePtr<quest_sys::CompMatr>,
@@ -161,6 +55,7 @@ pub enum NativeMatrix {
 	Diagonal {
 		forward: UniquePtr<quest_sys::DiagMatr>,
 		adjoint: UniquePtr<quest_sys::DiagMatr>,
+		qubits: usize,
 	},
 }
 pub struct NativeControls {
@@ -232,12 +127,13 @@ impl NativeControls {
 		Ok(())
 	}
 }
+/// One instruction with the ledger ids its requests returned, built in the walk.
 #[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
 enum PreparedOp {
 	Oracle {
-		body: usize,
+		body: OracleId,
 		targets: Vec<usize>,
-		controls: Vec<quest_compile::language::vm::QuantumControl>,
+		controls: Vec<QuantumControl>,
 		adjoint: bool,
 	},
 	Gate {
@@ -255,16 +151,16 @@ enum PreparedOp {
 	},
 	Barrier,
 	Numerical {
-		cache: usize,
+		cache: MatrixId,
 		targets: Vec<i32>,
 	},
 	Channel {
-		cache: usize,
+		cache: ChannelId,
 		targets: Vec<i32>,
 	},
 	Reset {
 		target: usize,
-		cache: usize,
+		cache: ResetId,
 	},
 	Conditional {
 		bit: usize,
@@ -277,372 +173,213 @@ enum PreparedOp {
 /// before an error; errors identify the completed instruction prefix.
 #[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
 pub struct PreparedRegion<'env> {
-	matrices: Vec<NativeMatrix>,
-	oracles: OracleCache,
-	channels: Vec<UniquePtr<quest_sys::KrausMap>>,
-	reservation: Reservation<'env>,
-	plan: RegionPlan,
+	pools: Pools,
 	operations: Vec<PreparedOp>,
-	fingerprint: quest_sys::NumericalFingerprint,
+	/// Retained scratch, charged in the ledger and cleared at the start of each run.
+	bits: Vec<bool>,
+	stamp: NumericalStamp<'env>,
+	_reservation: Reservation<'env>,
+	_plan: RegionPlan,
 }
 #[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
 impl crate::environment::RuntimeResources {
-	pub(crate) fn admit_plan(&self, plan: RegionPlan) -> Result<AdmittedPlan<'_>> {
+	/// Preparation admission: walk the plan once into ledger requests, building each
+	/// prepared op with its ids in place, then reserve what the ledger admitted.
+	/// `inputs` is the caller's one native read; nothing native is allocated here.
+	pub(crate) fn admit_plan(
+		&self,
+		plan: RegionPlan,
+		inputs: &PreparationInputs,
+	) -> Result<AdmittedPlan<'_>> {
 		QubitCount::new(plan.num_qubits())?;
-		let fingerprint =
-			quest_sys::get_numerical_fingerprint().context("checking numerical environment")?;
-		admit_fingerprint(&fingerprint)?;
-		let mut inventory = OracleInventory::with_budget(
-			self.memory_budget()
-				.bytes()
-				.saturating_sub(self.allocated_bytes()),
-		);
-		let mut seen_matrices = BTreeSet::new();
+		let mut requests = Requests::new(inputs, plan.num_qubits())?;
+		requests.fixed(
+			plan.instructions()
+				.len()
+				.checked_mul(
+					const {
+						size_of::<quest_compile::Instruction>()
+							+ size_of::<PreparedOp>()
+							+ size_of::<NativeMatrix>()
+							+ size_of::<UniquePtr<quest_sys::KrausMap>>()
+					},
+				)
+				.ok_or(Error::Overflow)?,
+		)?;
+		requests.fixed(plan.provenance().retained_bytes()?)?;
+		requests.scratch(plan.num_bits())?;
+		let mut operations = reserve_vec(plan.instructions().len())?;
 		for instruction in plan.instructions() {
-			inventory.include_operation(instruction.operation(), plan.num_qubits())?;
+			let source = instruction.source().map_or(0, |span| span.source().len());
+			requests.fixed(
+				instruction
+					.angle_target_storage_bytes()?
+					.checked_add(source)
+					.ok_or(Error::Overflow)?,
+			)?;
+			operations.push(walk(instruction.operation(), &mut requests)?);
 		}
-		inventory.admit_native_unitaries(fingerprint.validation_epsilon)?;
-		for instruction in plan.instructions() {
-			admit_operation_unitaries(instruction.operation(), fingerprint.validation_epsilon)?;
-		}
-		let mut required = plan
-			.instructions()
-			.len()
-			.checked_mul(
-				const {
-					std::mem::size_of::<quest_compile::Instruction>()
-						+ std::mem::size_of::<PreparedOp>()
-						+ std::mem::size_of::<NativeMatrix>()
-						+ std::mem::size_of::<UniquePtr<quest_sys::KrausMap>>()
-				},
-			)
-			.ok_or(Error::Overflow)?;
-		let provenance_bytes = plan.provenance().retained_bytes()?;
-		required = required
-			.checked_add(plan.num_bits())
-			.and_then(|bytes| bytes.checked_add(provenance_bytes))
-			.ok_or(Error::Overflow)?;
-		for instruction in plan.instructions() {
-			required = required
-				.checked_add(instruction.angle_target_storage_bytes()?)
-				.ok_or(Error::Overflow)?;
-			if let Some(span) = instruction.source() {
-				required = required
-					.checked_add(span.source().len())
-					.ok_or(Error::Overflow)?;
-			}
-			required = required
-				.checked_add(estimate(
-					instruction.operation(),
-					self.capabilities().gpu,
-					&mut seen_matrices,
-				)?)
-				.ok_or(Error::Overflow)?;
-		}
-		required = required
-			.checked_add(inventory.estimated_bytes(
-				plan.num_qubits(),
-				self.capabilities().gpu,
-				&mut seen_matrices,
-			)?)
-			.ok_or(Error::Overflow)?;
-		// Admission keys are temporary; the reserved key allowance also covers
-		// the materialization cache after this set is released.
-		drop(seen_matrices);
-		let reservation = self.reserve(required)?;
+		let mut bits = reserve_vec(plan.num_bits())?;
+		bits.resize(plan.num_bits(), false);
+		let admitted = requests.admit()?;
+		let reservation = self.reserve(admitted.bytes()?)?;
+		let stamp = NumericalStamp::new(self, plan.num_qubits(), &admitted, inputs);
 		Ok(AdmittedPlan {
 			plan,
-			fingerprint,
-			inventory,
+			operations,
+			bits,
+			admitted,
+			stamp,
 			reservation,
 		})
 	}
 }
+/// An admitted region: its prepared ops, ledger, stamp and reservation, and no
+/// native handle.
 #[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
 pub struct AdmittedPlan<'env> {
 	plan: RegionPlan,
-	fingerprint: quest_sys::NumericalFingerprint,
-	inventory: OracleInventory,
+	operations: Vec<PreparedOp>,
+	bits: Vec<bool>,
+	admitted: crate::preparation::Admitted,
+	stamp: NumericalStamp<'env>,
 	reservation: Reservation<'env>,
 }
 #[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
 impl<'env> AdmittedPlan<'env> {
 	#[cfg(feature = "qsvt")]
 	pub(crate) fn dispatch_scratch(&self) -> Result<Reservation<'_>> {
-		self.reservation
-			.environment
-			.reserve(self.inventory.dispatch_scratch_bytes()?)
+		self.stamp
+			.environment()
+			.reserve(self.admitted.dispatch_scratch_bytes())
 	}
 	#[cfg(feature = "qsvt")]
 	pub(crate) const fn plan(&self) -> &RegionPlan {
 		&self.plan
 	}
-
+	#[cfg(feature = "qsvt")]
+	pub(crate) const fn stamp(&self) -> &NumericalStamp<'env> {
+		&self.stamp
+	}
+	/// Only native allocation happens here: a collective caller runs it after its
+	/// commit point.
 	pub(crate) fn materialize(self) -> Result<PreparedRegion<'env>> {
-		let Self {
-			plan,
-			fingerprint,
-			inventory,
-			reservation,
-		} = self;
-		let mut matrices = MatrixPreparation::default();
-		let oracles = OracleCache::prepare(&inventory, plan.num_qubits(), &mut matrices)?;
-		let mut channels = reserve_vec(plan.instructions().len())?;
-		let mut operations = reserve_vec(plan.instructions().len())?;
-		for instruction in plan.instructions() {
-			operations.push(prepare_operation(
-				instruction.operation(),
-				&mut matrices,
-				&mut channels,
-				&inventory,
-			)?);
-		}
-		// Locals release native handles on any error before the prepared owner is published.
 		Ok(PreparedRegion {
-			matrices: matrices.finish(),
-			oracles,
-			channels,
-			reservation,
-			plan,
-			operations,
-			fingerprint,
+			pools: self.admitted.materialize()?,
+			operations: self.operations,
+			bits: self.bits,
+			stamp: self.stamp,
+			_reservation: self.reservation,
+			_plan: self.plan,
 		})
 	}
 }
 #[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
-impl PreparedRegion<'_> {
+impl<'env> PreparedRegion<'env> {
 	/// Distinct shared canonical oracle bodies retained in native preparation.
 	#[must_use]
 	#[cfg(all(feature = "mpi", quest_native_mpi))]
 	pub const fn prepared_oracle_bodies(&self) -> usize {
-		self.oracles.body_count()
+		self.pools.oracle_bodies()
 	}
-	pub(crate) fn admit_run<K: RegisterKind>(
+	#[cfg(feature = "qsvt")]
+	pub(crate) const fn stamp(&self) -> &NumericalStamp<'env> {
+		&self.stamp
+	}
+	/// Run admission, pure: the caller reads the current fingerprint.
+	pub(crate) fn admit_run(
 		&self,
-		register: &Register<'_, K>,
-	) -> Result<Vec<bool>> {
-		if !std::ptr::eq(register.resources(), self.reservation.environment)
-			|| register.num_qubits().get() != self.plan.num_qubits()
-		{
-			return Err(Error::RegisterMismatch);
-		}
-		if !register.is_density() && self.operations.iter().any(requires_density) {
-			return Err(Error::RegisterMismatch);
-		}
-		let fingerprint =
-			quest_sys::get_numerical_fingerprint().context("checking execution environment")?;
-		if fingerprint != self.fingerprint {
-			return Err(Error::ConfigurationChanged);
-		}
-		let mut bits = reserve_vec(self.plan.num_bits())?;
-		bits.resize(self.plan.num_bits(), false);
-		Ok(bits)
+		register: RegisterShape<'_>,
+		current: &quest_sys::NumericalFingerprint,
+	) -> Result<RunToken<'env>> {
+		self.stamp.admit_run(register, current)
 	}
+	/// Run with the token of this region's own run admission, or of the root that
+	/// covers it.
 	pub(crate) fn run_admitted<K: RegisterKind>(
 		&mut self,
 		register: &mut Register<'_, K>,
-		mut bits: Vec<bool>,
+		token: &RunToken<'_>,
 	) -> Result<()> {
+		debug_assert!(
+			self.stamp.accepts(token) && token.is_for(RegisterShape::of(register)),
+			"a region runs only on a register its run admission admitted"
+		);
+		self.bits.fill(false);
 		for (index, operation) in self.operations.iter().enumerate() {
-			execute(
-				operation,
-				register,
-				&mut bits,
-				&self.matrices,
-				&self.channels,
-				&mut self.oracles,
-			)
-			.map_err(|source| Error::Execution {
-				instruction: index,
-				completed: index,
-				source: Box::new(source),
+			execute(operation, register, &mut self.bits, &mut self.pools).map_err(|source| {
+				Error::Execution {
+					instruction: index,
+					completed: index,
+					source: Box::new(source),
+				}
 			})?;
 		}
 		Ok(())
 	}
 }
-pub const fn admit_fingerprint(fp: &quest_sys::NumericalFingerprint) -> Result<()> {
-	if !fp.underflow_control_supported
-		|| !fp.round_to_nearest
-		|| fp.flush_to_zero
-		|| fp.denormals_are_zero
-	{
-		return Err(Error::Unsupported(
-			"round-to-nearest with gradual underflow is required",
-		));
-	}
-	Ok(())
+/// The one walk: charge, request, build. Operand storage is charged once per
+/// instruction; `walk_native` charges what each prepared op adds.
+#[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
+fn walk(op: &Operation, requests: &mut Requests) -> Result<PreparedOp> {
+	requests.fixed(op.operand_storage_bytes()?)?;
+	walk_native(op, requests)
 }
 #[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
-fn requires_density(op: &PreparedOp) -> bool {
-	match op {
-		PreparedOp::Channel { .. } => true,
-		PreparedOp::Conditional { operation, .. } => requires_density(operation),
-		_ => false,
-	}
-}
-#[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
-fn estimate(
-	op: &Operation,
-	gpu: bool,
-	seen_matrices: &mut BTreeSet<MatrixCacheKey>,
-) -> Result<usize> {
-	op.operand_storage_bytes()?
-		.checked_add(estimate_native(op, gpu, seen_matrices)?)
-		.ok_or(Error::Overflow)
-}
-#[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
-fn estimate_native(
-	op: &Operation,
-	gpu: bool,
-	seen_matrices: &mut BTreeSet<MatrixCacheKey>,
-) -> Result<usize> {
-	let control_bytes = |count: usize| {
-		count
-			.checked_mul(const { 3 * std::mem::size_of::<i32>() + std::mem::size_of::<usize>() })
-			.ok_or(Error::Overflow)
-	};
-	let targets_bytes = |count: usize| {
-		count
-			.checked_mul(std::mem::size_of::<i32>())
-			.ok_or(Error::Overflow)
-	};
-	match op {
-		Operation::Oracle {
-			targets, controls, ..
-		} => control_bytes(controls.len())?
-			.checked_add(targets_bytes(targets.len())?)
-			.and_then(|n| n.checked_add(targets.len().checked_mul(size_of::<usize>())?))
-			.ok_or(Error::Overflow),
-		Operation::Gate {
-			targets, controls, ..
-		} => control_bytes(controls.len())?
-			.checked_add(targets_bytes(targets.len())?)
-			.and_then(|n| n.checked_add(4))
-			.ok_or(Error::Overflow),
-		Operation::GlobalPhase { controls, .. } => control_bytes(controls.len()),
-		Operation::Barrier { qubits } => targets_bytes(qubits.len()),
-		Operation::Numerical {
-			matrix, controls, ..
-		} => {
-			let width = matrix
-				.num_qubits()
-				.checked_add(controls.len())
-				.ok_or(Error::Overflow)?;
-			let targets = targets_bytes(width.max(1))?;
-			let profile = controls
-				.iter()
-				.map(|control| control.state() == ControlState::One)
-				.collect::<Vec<_>>();
-			admit_matrix(matrix, &profile, gpu, seen_matrices)?
-				.checked_add(targets)
-				.ok_or(Error::Overflow)
-		}
-		Operation::Channel { kraus, .. } => kraus_bytes(kraus, gpu),
-		Operation::Reset { .. } => bytes_for(256, 1),
-		Operation::Conditional { operation, .. } => estimate_native(operation, gpu, seen_matrices)?
-			.checked_add(std::mem::size_of::<PreparedOp>())
-			.ok_or(Error::Overflow),
-		Operation::Measure { .. } => Ok(0),
-	}
-}
 #[expect(
 	clippy::too_many_lines,
-	reason = "Preparation owns the transactional native allocation and cache publication for every operation"
+	reason = "One walk charges, requests and builds the prepared op for every operation kind"
 )]
-#[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
-fn prepare_operation(
-	op: &Operation,
-	matrices: &mut MatrixPreparation,
-	channels: &mut Vec<UniquePtr<quest_sys::KrausMap>>,
-	inventory: &OracleInventory,
-) -> Result<PreparedOp> {
+fn walk_native(op: &Operation, requests: &mut Requests) -> Result<PreparedOp> {
+	let control_bytes = |count: usize| {
+		count
+			.checked_mul(const { 3 * size_of::<i32>() + size_of::<usize>() })
+			.ok_or(Error::Overflow)
+	};
+	let target_bytes = |count: usize| count.checked_mul(size_of::<i32>()).ok_or(Error::Overflow);
+	let wires = |qubits: &[quest_compile::QubitId]| {
+		qubits
+			.iter()
+			.map(|q| i32::try_from(q.index()).map_err(|_| Error::Overflow))
+			.collect::<Result<Vec<_>>>()
+	};
 	match op {
 		Operation::Oracle {
 			fragment,
 			targets,
 			controls,
-		} => Ok(PreparedOp::Oracle {
-			body: inventory.index(fragment)?,
-			targets: targets.iter().map(|target| target.index()).collect(),
-			controls: controls
-				.iter()
-				.map(|control| quest_compile::language::vm::QuantumControl {
-					qubit: control.qubit().index(),
-					positive: control.state() == ControlState::One,
-				})
-				.collect(),
-			adjoint: fragment.is_adjoint(),
-		}),
-		Operation::Numerical {
-			matrix: numerical,
-			targets,
-			controls,
 		} => {
-			let profile = controls
-				.iter()
-				.map(|c| c.state() == ControlState::One)
-				.collect::<Vec<_>>();
-			let mut native_targets: Vec<i32> = targets
-				.iter()
-				.map(|q| i32::try_from(q.index()).map_err(|_| Error::Overflow))
-				.collect::<Result<_>>()?;
-			for control in controls.iter() {
-				native_targets
-					.push(i32::try_from(control.qubit().index()).map_err(|_| Error::Overflow)?);
-			}
-			if native_targets.is_empty() {
-				native_targets.push(0);
-			}
-			let index = matrices.include(numerical, &profile)?;
-			Ok(PreparedOp::Numerical {
-				cache: index,
-				targets: native_targets,
+			requests.fixed(
+				control_bytes(controls.len())?
+					.checked_add(target_bytes(targets.len())?)
+					.and_then(|n| n.checked_add(targets.len().checked_mul(size_of::<usize>())?))
+					.ok_or(Error::Overflow)?,
+			)?;
+			Ok(PreparedOp::Oracle {
+				body: requests.oracle(fragment, &control_profile(controls))?,
+				targets: targets.iter().map(|target| target.index()).collect(),
+				controls: controls
+					.iter()
+					.map(|control| QuantumControl {
+						qubit: control.qubit().index(),
+						positive: control.state() == ControlState::One,
+					})
+					.collect(),
+				adjoint: fragment.is_adjoint(),
 			})
 		}
-		Operation::Channel { kraus, targets } => {
-			let map = prepare_kraus(kraus)?;
-			let index = channels.len();
-			channels.push(map);
-			Ok(PreparedOp::Channel {
-				cache: index,
-				targets: if targets.is_empty() {
-					vec![0]
-				} else {
-					targets
-						.iter()
-						.map(|q| i32::try_from(q.index()).map_err(|_| Error::Overflow))
-						.collect::<Result<_>>()?
-				},
-			})
-		}
-		Operation::Reset { qubit } => {
-			let map = reset_channel()?;
-			let index = channels.len();
-			channels.push(map);
-			Ok(PreparedOp::Reset {
-				target: qubit.index(),
-				cache: index,
-			})
-		}
-		Operation::Conditional {
-			bit,
-			expected,
-			operation,
-		} => Ok(PreparedOp::Conditional {
-			bit: bit.index(),
-			expected: *expected,
-			operation: Box::new(prepare_operation(operation, matrices, channels, inventory)?),
-		}),
 		Operation::Gate {
 			gate,
 			targets,
 			controls,
 		} => {
-			let targets = targets
-				.iter()
-				.map(|q| i32::try_from(q.index()).map_err(|_| Error::Overflow))
-				.collect::<Result<Vec<_>>>()?;
+			requests.fixed(
+				control_bytes(controls.len())?
+					.checked_add(target_bytes(targets.len())?)
+					.and_then(|n| n.checked_add(4))
+					.ok_or(Error::Overflow)?,
+			)?;
+			let targets = wires(targets)?;
 			let controls = NativeControls::new(controls, targets.first().copied())?;
 			Ok(PreparedOp::Gate {
 				gate: gate.clone(),
@@ -650,15 +387,69 @@ fn prepare_operation(
 				controls,
 			})
 		}
-		Operation::GlobalPhase { radians, controls } => Ok(PreparedOp::GlobalPhase {
-			radians: *radians,
-			controls: NativeControls::new(controls, None)?,
+		Operation::GlobalPhase { radians, controls } => {
+			requests.fixed(control_bytes(controls.len())?)?;
+			Ok(PreparedOp::GlobalPhase {
+				radians: *radians,
+				controls: NativeControls::new(controls, None)?,
+			})
+		}
+		Operation::Barrier { qubits } => {
+			requests.fixed(target_bytes(qubits.len())?)?;
+			Ok(PreparedOp::Barrier)
+		}
+		Operation::Numerical {
+			matrix,
+			targets,
+			controls,
+		} => {
+			let width = matrix
+				.num_qubits()
+				.checked_add(controls.len())
+				.ok_or(Error::Overflow)?;
+			requests.fixed(target_bytes(width.max(1))?)?;
+			let cache = requests.matrix(matrix, &control_profile(controls))?;
+			let mut native_targets = wires(targets)?;
+			for control in controls.iter() {
+				native_targets
+					.push(i32::try_from(control.qubit().index()).map_err(|_| Error::Overflow)?);
+			}
+			if native_targets.is_empty() {
+				native_targets.push(0);
+			}
+			Ok(PreparedOp::Numerical {
+				cache,
+				targets: native_targets,
+			})
+		}
+		Operation::Channel { kraus, targets } => Ok(PreparedOp::Channel {
+			cache: requests.channel(kraus)?,
+			targets: if targets.is_empty() {
+				vec![0]
+			} else {
+				wires(targets)?
+			},
 		}),
+		Operation::Reset { qubit } => Ok(PreparedOp::Reset {
+			target: qubit.index(),
+			cache: requests.reset()?,
+		}),
+		Operation::Conditional {
+			bit,
+			expected,
+			operation,
+		} => {
+			requests.fixed(size_of::<PreparedOp>())?;
+			Ok(PreparedOp::Conditional {
+				bit: bit.index(),
+				expected: *expected,
+				operation: Box::new(walk_native(operation, requests)?),
+			})
+		}
 		Operation::Measure { qubit, bit } => Ok(PreparedOp::Measure {
 			qubit: qubit.index(),
 			bit: bit.index(),
 		}),
-		Operation::Barrier { .. } => Ok(PreparedOp::Barrier),
 	}
 }
 pub fn prepare_kraus(
@@ -711,11 +502,8 @@ pub fn prepare_numerical(
 ) -> Result<NativeMatrix> {
 	let recipe = MatrixRecipe::new(numerical, controls)?;
 	if recipe.uses_native_controls() {
-		admit_native_unitary(
-			numerical,
-			quest_sys::get_qu_est_validation_epsilon()
-				.context("checking unitary matrix validation")?,
-		)?;
+		// Preparation admission already held its unitary evidence to the snapshot's
+		// validation epsilon, and run admission holds the fingerprint unchanged.
 		let mut states = reserve_vec(controls.len())?;
 		states.extend(controls.iter().copied().map(i32::from));
 		return Ok(NativeMatrix::UnitaryDense {
@@ -732,7 +520,8 @@ pub fn prepare_numerical(
 			let v = recipe.value(row, row);
 			values.push(quest_sys::QuestComplex { re: v.re, im: v.im });
 		}
-		let width = i32::try_from(dim.ilog2()).map_err(|_| Error::Overflow)?;
+		let qubits = usize::try_from(dim.ilog2()).map_err(|_| Error::Overflow)?;
+		let width = i32::try_from(qubits).map_err(|_| Error::Overflow)?;
 		let mut forward =
 			quest_sys::create_diag_matr(width).context("allocating native diagonal")?;
 		quest_sys::set_diag_matr(forward.pin_mut(), &values)
@@ -748,7 +537,11 @@ pub fn prepare_numerical(
 			quest_sys::create_diag_matr(width).context("allocating diagonal adjoint")?;
 		quest_sys::set_diag_matr(adjoint.pin_mut(), &values)
 			.context("transferring diagonal adjoint")?;
-		return Ok(NativeMatrix::Diagonal { forward, adjoint });
+		return Ok(NativeMatrix::Diagonal {
+			forward,
+			adjoint,
+			qubits,
+		});
 	}
 	let mut extended = matrix(dim, dim)?;
 	for row in 0..dim {
@@ -759,6 +552,7 @@ pub fn prepare_numerical(
 	Ok(NativeMatrix::Dense {
 		forward: native_matrix(extended.as_ref())?,
 		adjoint: native_matrix(extended.as_ref().adjoint())?,
+		qubits: usize::try_from(dim.ilog2()).map_err(|_| Error::Overflow)?,
 	})
 }
 pub fn execute_matrix<K: RegisterKind>(
@@ -768,7 +562,14 @@ pub fn execute_matrix<K: RegisterKind>(
 	inverse: bool,
 ) -> Result<()> {
 	match matrix {
-		NativeMatrix::Dense { forward, adjoint } => {
+		NativeMatrix::Dense {
+			forward,
+			adjoint,
+			qubits,
+		} => {
+			if targets.len() != *qubits {
+				return Err(Error::Value("numerical operator target count"));
+			}
 			let (forward, adjoint) = if inverse {
 				(adjoint, forward)
 			} else {
@@ -820,7 +621,14 @@ pub fn execute_matrix<K: RegisterKind>(
 			}
 			.context("applying individually admitted controlled unitary")?;
 		}
-		NativeMatrix::Diagonal { forward, adjoint } => {
+		NativeMatrix::Diagonal {
+			forward,
+			adjoint,
+			qubits,
+		} => {
+			if targets.len() != *qubits {
+				return Err(Error::Value("diagonal operator target count"));
+			}
 			let (forward, adjoint) = if inverse {
 				(adjoint, forward)
 			} else {
@@ -870,9 +678,7 @@ fn execute<K: RegisterKind>(
 	op: &PreparedOp,
 	register: &mut Register<'_, K>,
 	bits: &mut [bool],
-	matrices: &[NativeMatrix],
-	channels: &[UniquePtr<quest_sys::KrausMap>],
-	oracles: &mut OracleCache,
+	pools: &mut Pools,
 ) -> Result<()> {
 	match op {
 		PreparedOp::Oracle {
@@ -880,31 +686,20 @@ fn execute<K: RegisterKind>(
 			targets,
 			controls,
 			adjoint,
-		} => oracles.run(*body, targets, controls, *adjoint, register, matrices),
-		PreparedOp::Numerical { cache, targets } => execute_matrix(
-			matrices
-				.get(*cache)
-				.ok_or(Error::Value("invalid prepared matrix cache"))?,
-			register,
-			targets,
-			false,
-		),
-		PreparedOp::Channel { cache, targets } => quest_sys::mix_kraus_map(
-			register.pin(),
-			targets,
-			channels
-				.get(*cache)
-				.ok_or(Error::Value("invalid prepared channel cache"))?,
-		)
-		.context("applying density channel"),
+		} => pools.run_oracle(*body, targets, controls, *adjoint, register),
+		PreparedOp::Numerical { cache, targets } => {
+			execute_matrix(pools.matrix(*cache)?, register, targets, false)
+		}
+		PreparedOp::Channel { cache, targets } => {
+			quest_sys::mix_kraus_map(register.pin(), targets, pools.channel(*cache)?)
+				.context("applying density channel")
+		}
 		PreparedOp::Reset { target, cache } => {
 			if register.is_density() {
 				quest_sys::mix_kraus_map(
 					register.pin(),
 					&[i32::try_from(*target).map_err(|_| Error::Overflow)?],
-					channels
-						.get(*cache)
-						.ok_or(Error::Value("invalid prepared channel cache"))?,
+					pools.reset(*cache)?,
 				)
 				.context("resetting density qubit")
 			} else {
@@ -920,7 +715,7 @@ fn execute<K: RegisterKind>(
 			operation,
 		} => {
 			if *bits.get(*bit).ok_or(Error::Value("invalid prepared bit"))? == *expected {
-				execute(operation, register, bits, matrices, channels, oracles)?;
+				execute(operation, register, bits, pools)?;
 			}
 			Ok(())
 		}
@@ -1067,129 +862,4 @@ fn apply_primitive<K: RegisterKind>(
 		),
 	};
 	result.context("applying standard gate")
-}
-
-#[cfg(all(test, any(feature = "qsvt", all(feature = "mpi", quest_native_mpi))))]
-mod matrix_budget_tests {
-	use super::{MatrixCacheKey, estimate};
-	use googletest::prelude::*;
-	use quest_compile::{
-		Control, ControlState, MatrixPolicy, NumericalOperator, Operation, QuantumRegionBuilder,
-	};
-	use std::collections::BTreeSet;
-
-	#[gtest]
-	fn conditional_numerical_occurrences_reuse_only_matching_control_profile()
-	-> googletest::Result<()> {
-		let builder = QuantumRegionBuilder::new(6, 1)?;
-		let targets = (0..5)
-			.map(|index| builder.qubit(index))
-			.collect::<Result<Vec<_>, _>>()?;
-		let control = builder.qubit(5)?;
-		let bit = builder.bit(0)?;
-		let matrix = faer::Mat::from_fn(32, 32, |row, col| {
-			crate::Complex64::new(f64::from(row == (col.wrapping_add(1) & 31)), 0.0)
-		});
-		let matrix = NumericalOperator::from_view(matrix.as_ref(), MatrixPolicy::default())?;
-		let wrapped = |state| Operation::Conditional {
-			bit,
-			expected: false,
-			operation: Box::new(Operation::Numerical {
-				matrix: matrix.clone(),
-				targets: targets.clone().into(),
-				controls: vec![Control::new(control, state)].into(),
-			}),
-		};
-		let mut seen = BTreeSet::<MatrixCacheKey>::new();
-		let first = estimate(&wrapped(ControlState::Zero), false, &mut seen)?;
-		let repeated = estimate(&wrapped(ControlState::Zero), false, &mut seen)?;
-		let other_profile = estimate(&wrapped(ControlState::One), false, &mut seen)?;
-		// A 64x64 dense native pair has at least 64^2 * 16 bytes of payload.
-		verify_that!(first, gt(65_536))?;
-		verify_that!(repeated, gt(100))?;
-		verify_that!(repeated, lt(1_000))?;
-		verify_that!(other_profile, gt(65_536))?;
-		Ok(())
-	}
-}
-
-#[cfg(test)]
-mod matrix_resource_tests {
-	use super::*;
-	use googletest::prelude::*;
-	use quest_compile::{MatrixPolicy, NumericalOperator};
-
-	#[gtest]
-	fn admission_uses_dispatch_recipe_and_exact_signed_alias_identity() -> googletest::Result<()> {
-		let source =
-			faer::Mat::from_fn(2, 2, |row, col| Complex64::new(f64::from(row != col), 0.0));
-		let matrix = NumericalOperator::from_view(&source, MatrixPolicy::default())?;
-		let clone = matrix.clone();
-		let independent = NumericalOperator::from_view(&source, MatrixPolicy::default())?;
-		let mut seen = BTreeSet::new();
-		let first = admit_matrix(&matrix, &[false, true], false, &mut seen)?;
-		let dimension = MatrixRecipe::new(&matrix, &[false, true])?.dimension();
-		expect_true!(
-			first >= bytes_for(dimension.checked_mul(dimension).ok_or(Error::Overflow)?, 12)?
-		);
-		expect_eq!(admit_matrix(&clone, &[false, true], false, &mut seen)?, 0);
-		expect_eq!(
-			admit_matrix(&clone, &[true, false], false, &mut seen)?,
-			first
-		);
-		expect_eq!(
-			admit_matrix(&independent, &[false, true], false, &mut seen)?,
-			first
-		);
-		let mut gpu_seen = BTreeSet::new();
-		expect_true!(admit_matrix(&matrix, &[false, true], true, &mut gpu_seen)? > first);
-		Ok(())
-	}
-
-	#[gtest]
-	fn scalar_native_embedding_and_overflow_precede_admission_publication() -> googletest::Result<()>
-	{
-		let source = faer::Mat::from_fn(1, 1, |_, _| Complex64::new(0.0, 1.0));
-		let scalar = NumericalOperator::from_view(&source, MatrixPolicy::default())?;
-		let mut seen = BTreeSet::new();
-		expect_eq!(MatrixRecipe::new(&scalar, &[])?.dimension(), 2);
-		expect_true!(admit_matrix(&scalar, &[], false, &mut seen)? >= bytes_for(2, 12)?);
-		let before = seen.len();
-		let controls = vec![false; usize::try_from(usize::BITS)?];
-		expect_true!(admit_matrix(&scalar, &controls, false, &mut seen).is_err());
-		expect_eq!(seen.len(), before);
-		Ok(())
-	}
-}
-
-#[cfg(test)]
-mod unitary_resource_tests {
-	use super::*;
-	use googletest::prelude::*;
-	#[gtest]
-	fn evidence_separates_native_cache_and_original_target_storage() -> googletest::Result<()> {
-		let values = faer::Mat::from_fn(2, 2, |r, c| Complex64::new(f64::from(r != c), 0.));
-		let general = quest_compile::NumericalOperator::from_view(
-			&values,
-			quest_compile::MatrixPolicy::default(),
-		)?;
-		let unitary =
-			general
-				.clone()
-				.admit_unitary(1e-12, quest_compile::MatrixPolicy::default(), 64)?;
-		expect_ne!(
-			matrix_cache_key(&general, [false, true, true]),
-			matrix_cache_key(&unitary, [false, true, true])
-		);
-		let mut seen = BTreeSet::new();
-		let general_bytes = admit_matrix(&general, &[false, true, true], false, &mut seen)?;
-		let unitary_bytes = admit_matrix(&unitary, &[false, true, true], false, &mut seen)?;
-		expect_gt!(unitary_bytes, 0);
-		expect_lt!(unitary_bytes.saturating_mul(2), general_bytes);
-		expect_eq!(
-			admit_matrix(&unitary.clone(), &[false, true, true], false, &mut seen)?,
-			0
-		);
-		Ok(())
-	}
 }

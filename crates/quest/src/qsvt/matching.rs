@@ -232,7 +232,7 @@ impl Environment {
 				.ok_or(crate::Error::Overflow)?,
 		)?;
 		let workspace = local_batch::Workspace::new()?;
-		workspacereservation.resize(workspace.retained_bytes()?)?;
+		workspacereservation.shrink_to(workspace.retained_bytes()?)?;
 		let scratch = self.resources.state_vector(count)?;
 		Ok(PreparedMatching {
 			scratch,

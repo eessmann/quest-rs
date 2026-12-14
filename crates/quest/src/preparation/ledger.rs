@@ -1,0 +1,1001 @@
+//! The ledger: requests in, typed ids out; pure admission; materialization that only
+//! allocates native handles (ADR-0014).
+use super::oracle::{OracleBodies, OracleCache};
+use crate::{
+	Error, Register, RegisterKind, Result,
+	environment::RuntimeResources,
+	error::BackendResult,
+	execution::{self, NativeMatrix},
+	values::{bytes_for, reserve_vec},
+};
+use cxx::UniquePtr;
+#[cfg(any(test, feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
+use quest_compile::OracleFragment;
+use quest_compile::{
+	Executable, NumericalOperator, Program, dispatch_recipe::MatrixRecipe,
+	language::vm::QuantumControl,
+};
+use std::{collections::BTreeMap, sync::Arc};
+
+/// What preparation admission reads from its environment: one snapshot, read once by
+/// the caller. A composite passes the same snapshot to every part, and a collective
+/// caller agrees the fingerprint across ranks before passing it on. The caller's
+/// reservation, not `available`, stays the final word on the budget.
+#[derive(Clone, Copy, Debug)]
+pub struct PreparationInputs {
+	pub(crate) fingerprint: quest_sys::NumericalFingerprint,
+	pub(crate) available: usize,
+	pub(crate) gpu: bool,
+}
+impl PreparationInputs {
+	/// The fingerprint as a common input, so collective ranks admit one snapshot.
+	#[cfg(all(feature = "mpi", quest_native_mpi))]
+	pub(crate) fn fingerprint_bytes(&self) -> Vec<u8> {
+		let fingerprint = &self.fingerprint;
+		let mut bytes = Vec::with_capacity(28);
+		bytes.extend_from_slice(&fingerprint.rounding_mode.to_le_bytes());
+		bytes.extend_from_slice(&fingerprint.simd_control.to_le_bytes());
+		bytes.extend_from_slice(&fingerprint.validation_epsilon.to_bits().to_le_bytes());
+		bytes.extend(
+			[
+				fingerprint.round_to_nearest,
+				fingerprint.flush_to_zero,
+				fingerprint.denormals_are_zero,
+				fingerprint.underflow_control_supported,
+			]
+			.map(u8::from),
+		);
+		bytes
+	}
+}
+impl RuntimeResources {
+	/// The one native read preparation admission needs.
+	pub(crate) fn preparation_inputs(&self) -> Result<PreparationInputs> {
+		Ok(PreparationInputs {
+			fingerprint: self.fingerprint()?,
+			available: self
+				.memory_budget()
+				.bytes()
+				.saturating_sub(self.allocated_bytes()),
+			gpu: self.capabilities().gpu,
+		})
+	}
+	/// The one native read run admission needs; only numerical stamps ask for it.
+	#[expect(
+		clippy::unused_self,
+		reason = "The fingerprint is read through the runtime owner that keeps QuEST initialized"
+	)]
+	pub(crate) fn fingerprint(&self) -> Result<quest_sys::NumericalFingerprint> {
+		quest_sys::get_numerical_fingerprint().context("reading the numerical environment")
+	}
+}
+/// Numerical policy comes first: an owner whose fingerprint is inadmissible never walks.
+pub const fn admit_fingerprint(fingerprint: &quest_sys::NumericalFingerprint) -> Result<()> {
+	if !fingerprint.underflow_control_supported
+		|| !fingerprint.round_to_nearest
+		|| fingerprint.flush_to_zero
+		|| fingerprint.denormals_are_zero
+	{
+		return Err(Error::Unsupported(
+			"round-to-nearest with gradual underflow is required",
+		));
+	}
+	Ok(())
+}
+
+/// The closed set of resource kinds. Pools are typed, so dispatch never downcasts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kind {
+	/// A native forward/adjoint pair, deduplicated by matrix and control profile.
+	MatrixVariant,
+	/// A native Kraus map, deduplicated by the channel's identity.
+	KrausChannel,
+	/// The owner's one native reset map.
+	ResetMap,
+	/// Shared oracle bodies with every control profile they are reached under.
+	OracleBodies,
+	/// Control and target buffers, oracle frames and retained run bits.
+	Scratch,
+	/// IR, source and provenance bytes, and per-instruction slots.
+	Fixed,
+}
+/// What one kind was charged: its deduplicated count and its bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Entry {
+	pub(crate) count: usize,
+	pub(crate) bytes: usize,
+}
+/// Every charge so far, by kind.
+#[derive(Clone, Debug, Default)]
+pub struct Estimate {
+	kinds: BTreeMap<Kind, Entry>,
+}
+impl Estimate {
+	pub(crate) fn kind(&self, kind: Kind) -> Entry {
+		self.kinds.get(&kind).copied().unwrap_or_default()
+	}
+	pub(crate) fn total(&self) -> Result<usize> {
+		self.kinds
+			.values()
+			.try_fold(0_usize, |sum, entry| sum.checked_add(entry.bytes))
+			.ok_or(Error::Overflow)
+	}
+}
+/// The running charge against one snapshot's available bytes.
+#[derive(Debug)]
+pub struct Budget {
+	available: usize,
+	estimate: Estimate,
+}
+impl Budget {
+	pub(crate) fn new(available: usize) -> Self {
+		Self {
+			available,
+			estimate: Estimate::default(),
+		}
+	}
+	/// Charge before allocating. A charge past `available` is preparation's budget error.
+	pub(crate) fn charge(&mut self, kind: Kind, count: usize, bytes: usize) -> Result<()> {
+		let total = self.total_with(bytes)?;
+		let entry = self.estimate.kinds.entry(kind).or_default();
+		*entry = Entry {
+			count: entry.count.checked_add(count).ok_or(Error::Overflow)?,
+			bytes: entry.bytes.checked_add(bytes).ok_or(Error::Overflow)?,
+		};
+		debug_assert_eq!(self.estimate.total().ok(), Some(total));
+		Ok(())
+	}
+	/// Check that `bytes` more would fit, without charging them: temporary storage.
+	pub(crate) fn total_with(&self, bytes: usize) -> Result<usize> {
+		let total = self
+			.estimate
+			.total()?
+			.checked_add(bytes)
+			.ok_or(Error::Overflow)?;
+		if total > self.available {
+			return Err(Error::Budget {
+				requested: total,
+				available: self.available,
+			});
+		}
+		Ok(total)
+	}
+	pub(crate) fn remaining(&self) -> Result<usize> {
+		Ok(self.available.saturating_sub(self.estimate.total()?))
+	}
+}
+
+/// A materialized matrix variant: forward and adjoint native matrices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MatrixId(usize);
+impl MatrixId {
+	pub(super) const fn index(self) -> usize {
+		self.0
+	}
+}
+/// A materialized Kraus map.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ChannelId(usize);
+/// The owner's one reset map, so the id carries no index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResetId(());
+/// A shared oracle body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct OracleId(usize);
+impl OracleId {
+	pub(super) const fn new(index: usize) -> Self {
+		Self(index)
+	}
+	pub(super) const fn index(self) -> usize {
+		self.0
+	}
+}
+
+/// The matrix-variant key: retained storage identity, ordered signed-control profile
+/// and numerical evidence.
+type MatrixKey = (usize, Vec<bool>, [u64; 3]);
+fn matrix_key(matrix: &NumericalOperator, profile: &[bool]) -> MatrixKey {
+	(
+		matrix.view().as_ptr().addr(),
+		profile.to_vec(),
+		matrix.evidence_identity(),
+	)
+}
+/// The matrix-variant kind: deduplication and the variants to materialize, in id order.
+#[derive(Default)]
+pub struct MatrixVariants {
+	variants: Vec<(NumericalOperator, Vec<bool>)>,
+	ids: BTreeMap<MatrixKey, MatrixId>,
+}
+impl MatrixVariants {
+	/// Unitary evidence and recipe sizing are checked even for a repeat: an invalid
+	/// request never shortcuts admission.
+	pub(super) fn request(
+		&mut self,
+		matrix: &NumericalOperator,
+		profile: &[bool],
+		inputs: &PreparationInputs,
+		budget: &mut Budget,
+	) -> Result<MatrixId> {
+		execution::admit_native_unitary(matrix, inputs.fingerprint.validation_epsilon)?;
+		let bytes = matrix_bytes(matrix, profile, inputs.gpu)?;
+		let key = matrix_key(matrix, profile);
+		if let Some(&id) = self.ids.get(&key) {
+			return Ok(id);
+		}
+		budget.charge(Kind::MatrixVariant, 1, bytes)?;
+		self.variants
+			.try_reserve(1)
+			.map_err(|_| Error::Allocation)?;
+		let id = MatrixId(self.variants.len());
+		self.variants.push((matrix.clone(), key.1.clone()));
+		self.ids.insert(key, id);
+		Ok(id)
+	}
+}
+/// Native forward and adjoint storage, staging and key allowance for one variant.
+fn matrix_bytes(matrix: &NumericalOperator, controls: &[bool], gpu: bool) -> Result<usize> {
+	let recipe = MatrixRecipe::new(matrix, controls)?;
+	let dimension = recipe.native_dimension();
+	let entries = crate::native_admission::matrix_elements(
+		if recipe.is_diagonal() {
+			crate::native_admission::MatrixKind::DiagMatr
+		} else {
+			crate::native_admission::MatrixKind::CompMatr
+		},
+		usize::try_from(dimension.ilog2()).map_err(|_| Error::Overflow)?,
+	)?;
+	let key_storage = controls
+		.len()
+		.checked_mul(size_of::<i32>().saturating_add(1))
+		.and_then(|n| {
+			n.checked_add(
+				const {
+					size_of::<MatrixKey>()
+						+ 2 * size_of::<NativeMatrix>()
+						+ 12 * size_of::<usize>()
+						+ 256
+				},
+			)
+		})
+		.ok_or(Error::Overflow)?;
+	bytes_for(entries, if gpu { 16 } else { 12 })?
+		.checked_add(matrix.bytes())
+		.and_then(|bytes| bytes.checked_add(key_storage))
+		.ok_or(Error::Overflow)
+}
+/// Native operators and superoperator, with their staging.
+fn kraus_bytes(kraus: &[NumericalOperator], gpu: bool) -> Result<usize> {
+	let dimension = kraus
+		.first()
+		.ok_or(Error::Value("empty Kraus channel"))?
+		.dimension()
+		.max(2);
+	let square = dimension.checked_mul(dimension).ok_or(Error::Overflow)?;
+	let count = square
+		.checked_mul(square)
+		.and_then(|n| n.checked_mul(if gpu { 8 } else { 4 }))
+		.and_then(|n| {
+			square
+				.checked_mul(kraus.len())
+				.and_then(|m| m.checked_mul(6))
+				.and_then(|m| n.checked_add(m))
+		})
+		.ok_or(Error::Overflow)?;
+	bytes_for(count, 1)
+}
+/// The reset map is one two-operator, one-qubit Kraus map.
+const RESET_BYTES: usize = 4096;
+
+/// Requests in, ids out. Every request is charged against the snapshot's available
+/// bytes as it is made, so the walk's own Rust allocations never outrun the budget.
+pub struct Requests {
+	inputs: PreparationInputs,
+	width: usize,
+	budget: Budget,
+	matrices: MatrixVariants,
+	channels: Vec<Arc<[NumericalOperator]>>,
+	channel_ids: BTreeMap<usize, ChannelId>,
+	reset: bool,
+	oracles: OracleBodies,
+}
+impl Requests {
+	/// Numerical policy is checked first.
+	pub(crate) fn new(inputs: &PreparationInputs, width: usize) -> Result<Self> {
+		admit_fingerprint(&inputs.fingerprint)?;
+		Ok(Self {
+			inputs: *inputs,
+			width,
+			budget: Budget::new(inputs.available),
+			matrices: MatrixVariants::default(),
+			channels: Vec::new(),
+			channel_ids: BTreeMap::new(),
+			reset: false,
+			oracles: OracleBodies::default(),
+		})
+	}
+	/// A native matrix variant for this control profile. Unitary evidence must meet the
+	/// snapshot's validation epsilon.
+	pub(crate) fn matrix(
+		&mut self,
+		matrix: &NumericalOperator,
+		profile: &[bool],
+	) -> Result<MatrixId> {
+		self.matrices
+			.request(matrix, profile, &self.inputs, &mut self.budget)
+	}
+	/// A native Kraus map, shared by every request of the same channel.
+	pub(crate) fn channel(&mut self, kraus: &Arc<[NumericalOperator]>) -> Result<ChannelId> {
+		let bytes = kraus_bytes(kraus, self.inputs.gpu)?;
+		let key = kraus.as_ptr().addr();
+		if let Some(&id) = self.channel_ids.get(&key) {
+			return Ok(id);
+		}
+		self.budget.charge(Kind::KrausChannel, 1, bytes)?;
+		self.channels
+			.try_reserve(1)
+			.map_err(|_| Error::Allocation)?;
+		let id = ChannelId(self.channels.len());
+		self.channels.push(Arc::clone(kraus));
+		self.channel_ids.insert(key, id);
+		Ok(id)
+	}
+	/// The owner's one reset map, however many resets ask for it.
+	pub(crate) fn reset(&mut self) -> Result<ResetId> {
+		if !self.reset {
+			self.budget.charge(Kind::ResetMap, 1, RESET_BYTES)?;
+			self.reset = true;
+		}
+		Ok(ResetId(()))
+	}
+	/// An oracle body reached under this control profile. Discovery records the body
+	/// and every profile it reaches through nested calls; its matrix variants are
+	/// requested at `admit`, once every profile is known.
+	#[cfg(any(test, feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
+	pub(crate) fn oracle(
+		&mut self,
+		fragment: &OracleFragment,
+		profile: &[bool],
+	) -> Result<OracleId> {
+		self.oracles
+			.include(fragment, profile, 1, self.width, &mut self.budget)
+	}
+	/// Every oracle body a structured program can reach, by capture: the body and
+	/// whether the capture is its adjoint. Unreachable captures get no entry.
+	pub(crate) fn structured_oracles(
+		&mut self,
+		plan: &Program<Executable>,
+	) -> Result<BTreeMap<usize, (OracleId, bool)>> {
+		self.oracles.structured(plan, &mut self.budget)?;
+		let mut ids = BTreeMap::new();
+		for (&capture, fragment) in plan.oracle_captures() {
+			if let Some(body) = self.oracles.index(fragment) {
+				ids.insert(capture, (body, fragment.is_adjoint()));
+			}
+		}
+		Ok(ids)
+	}
+	/// Control and target buffers, oracle frames and retained run bits.
+	pub(crate) fn scratch(&mut self, bytes: usize) -> Result<()> {
+		self.budget.charge(Kind::Scratch, 0, bytes)
+	}
+	/// IR, source and provenance bytes, and per-instruction slots.
+	pub(crate) fn fixed(&mut self, bytes: usize) -> Result<()> {
+		self.budget.charge(Kind::Fixed, 0, bytes)
+	}
+	/// Preparation admission, pure: expand each oracle body's matrix variants under
+	/// every profile it is reached by, and size its frames. It fails only on budget,
+	/// numerical policy, overflow or Rust allocation, and allocates nothing native.
+	pub(crate) fn admit(self) -> Result<Admitted> {
+		let Self {
+			inputs,
+			width,
+			mut budget,
+			mut matrices,
+			channels,
+			reset,
+			oracles,
+			..
+		} = self;
+		#[cfg(feature = "qsvt")]
+		let dispatch_scratch = oracles.dispatch_scratch_bytes()?;
+		let oracles = oracles.admit(width, &mut budget, |matrix, profile, budget| {
+			matrices.request(matrix, profile, &inputs, budget)
+		})?;
+		Ok(Admitted {
+			matrices: matrices.variants,
+			channels,
+			reset,
+			oracles,
+			estimate: budget.estimate,
+			#[cfg(feature = "qsvt")]
+			dispatch_scratch,
+		})
+	}
+}
+
+/// The admitted state: requests and their estimate, no native handles. The owner's
+/// admitted phase holds it beside the caller's reservation.
+pub struct Admitted {
+	matrices: Vec<(NumericalOperator, Vec<bool>)>,
+	channels: Vec<Arc<[NumericalOperator]>>,
+	reset: bool,
+	oracles: OracleCache,
+	estimate: Estimate,
+	#[cfg(feature = "qsvt")]
+	dispatch_scratch: usize,
+}
+impl Admitted {
+	/// What the caller reserves.
+	pub(crate) fn bytes(&self) -> Result<usize> {
+		self.estimate.total()
+	}
+	/// A density matrix is required exactly when a Kraus channel was requested.
+	pub(crate) const fn requires_density(&self) -> bool {
+		!self.channels.is_empty()
+	}
+	/// Transient scratch for counting the dispatch schedule of every retained profile.
+	#[cfg(feature = "qsvt")]
+	pub(crate) const fn dispatch_scratch_bytes(&self) -> usize {
+		self.dispatch_scratch
+	}
+	#[cfg(test)]
+	pub(crate) const fn estimate(&self) -> &Estimate {
+		&self.estimate
+	}
+	/// Allocate native handles, in id order, and nothing else. A collective caller runs
+	/// this after its commit point. Locals release every handle on a failure.
+	pub(crate) fn materialize(self) -> Result<Pools> {
+		let mut matrices = reserve_vec(self.matrices.len())?;
+		for (matrix, profile) in &self.matrices {
+			matrices.push(execution::prepare_numerical(matrix, profile)?);
+		}
+		let mut channels = reserve_vec(self.channels.len())?;
+		for kraus in &self.channels {
+			channels.push(execution::prepare_kraus(kraus)?);
+		}
+		let reset = if self.reset {
+			Some(execution::reset_channel()?)
+		} else {
+			None
+		};
+		let pools = Pools {
+			matrices,
+			channels,
+			reset,
+			oracles: self.oracles,
+		};
+		debug_assert!(
+			[
+				(Kind::MatrixVariant, pools.matrices.len()),
+				(Kind::KrausChannel, pools.channels.len()),
+				(Kind::ResetMap, usize::from(pools.reset.is_some())),
+			]
+			.into_iter()
+			.all(|(kind, count)| self.estimate.kind(kind).count == count),
+			"materialization must follow the admitted requests"
+		);
+		Ok(pools)
+	}
+}
+
+/// Materialized native handles, addressed by the ids the walk stored.
+pub struct Pools {
+	matrices: Vec<NativeMatrix>,
+	channels: Vec<UniquePtr<quest_sys::KrausMap>>,
+	reset: Option<UniquePtr<quest_sys::KrausMap>>,
+	oracles: OracleCache,
+}
+impl Pools {
+	pub(crate) fn matrix(&self, id: MatrixId) -> Result<&NativeMatrix> {
+		self.matrices
+			.get(id.0)
+			.ok_or(Error::Value("unmaterialized matrix variant"))
+	}
+	pub(crate) fn channel(&self, id: ChannelId) -> Result<&quest_sys::KrausMap> {
+		self.channels
+			.get(id.0)
+			.and_then(UniquePtr::as_ref)
+			.ok_or(Error::Value("unmaterialized Kraus channel"))
+	}
+	pub(crate) fn reset(&self, _: ResetId) -> Result<&quest_sys::KrausMap> {
+		self.reset
+			.as_ref()
+			.and_then(UniquePtr::as_ref)
+			.ok_or(Error::Value("unmaterialized reset map"))
+	}
+	/// Dispatch a shared oracle body through its reusable frames.
+	pub(crate) fn run_oracle<K: RegisterKind>(
+		&mut self,
+		body: OracleId,
+		targets: &[usize],
+		controls: &[QuantumControl],
+		adjoint: bool,
+		register: &mut Register<'_, K>,
+	) -> Result<()> {
+		self.oracles
+			.run(body, targets, controls, adjoint, register, &self.matrices)
+	}
+	/// Native forward/adjoint pairs shared by every request and oracle profile.
+	pub(crate) const fn matrix_variants(&self) -> usize {
+		self.matrices.len()
+	}
+	/// Distinct shared oracle bodies.
+	pub(crate) const fn oracle_bodies(&self) -> usize {
+		self.oracles.body_count()
+	}
+	/// Distinct matrix variants that oracle bodies use.
+	pub(crate) const fn oracle_matrix_variants(&self) -> usize {
+		self.oracles.matrix_count()
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::preparation::stamp::tests::fingerprint;
+	use googletest::prelude::*;
+	use quest_compile::{Control, ControlState, Gate, MatrixPolicy, QuantumRegionBuilder};
+
+	const fn inputs(available: usize) -> PreparationInputs {
+		PreparationInputs {
+			fingerprint: fingerprint(1e-12),
+			available,
+			gpu: false,
+		}
+	}
+	fn operator(
+		rows: usize,
+		value: impl Fn(usize, usize) -> f64,
+	) -> crate::Result<NumericalOperator> {
+		let matrix = faer::Mat::from_fn(rows, rows, |row, col| {
+			crate::Complex64::new(value(row, col), 0.0)
+		});
+		Ok(NumericalOperator::from_view(
+			matrix.as_ref(),
+			MatrixPolicy::default(),
+		)?)
+	}
+	fn swap() -> crate::Result<NumericalOperator> {
+		operator(2, |row, col| f64::from(row != col))
+	}
+
+	// ---- pure admission: no environment
+
+	#[gtest]
+	fn an_inadmissible_numerical_policy_is_rejected_before_any_request() {
+		let mut flushing = inputs(usize::MAX);
+		flushing.fingerprint.flush_to_zero = true;
+		expect_true!(matches!(
+			Requests::new(&flushing, 2),
+			Err(Error::Unsupported(_))
+		));
+	}
+
+	#[gtest]
+	fn unitary_evidence_past_the_snapshot_epsilon_is_rejected() -> googletest::Result<()> {
+		// Rows of norm sqrt(1 + 1e-16): unitary within 1e-6, not within 1e-12.
+		let skewed = operator(2, |row, col| match (row, col) {
+			(0, 0) | (1, 1) => 1.0,
+			(0, 1) => 1e-8,
+			_ => 0.0,
+		})?
+		.admit_unitary(1e-6, MatrixPolicy::default(), 64)?;
+		let mut requests = Requests::new(&inputs(usize::MAX), 2)?;
+		expect_true!(matches!(
+			requests.matrix(&skewed, &[]),
+			Err(Error::Value(_))
+		));
+		let mut tolerant = inputs(usize::MAX);
+		tolerant.fingerprint.validation_epsilon = 1e-6;
+		expect_true!(Requests::new(&tolerant, 2)?.matrix(&skewed, &[]).is_ok());
+		Ok(())
+	}
+
+	#[gtest]
+	fn a_request_past_the_available_budget_is_rejected_inside_the_walk() -> googletest::Result<()> {
+		let mut requests = Requests::new(&inputs(1000), 6)?;
+		requests.fixed(600)?;
+		expect_that!(
+			requests.scratch(401),
+			err(pat!(Error::Budget {
+				requested: eq(&1001),
+				available: eq(&1000),
+			}))
+		);
+		expect_true!(matches!(
+			requests.matrix(&swap()?, &[true, false]),
+			Err(Error::Budget { .. })
+		));
+		expect_eq!(requests.admit()?.bytes()?, 600);
+		Ok(())
+	}
+
+	#[gtest]
+	fn byte_count_overflow_is_rejected() -> googletest::Result<()> {
+		let mut requests = Requests::new(&inputs(usize::MAX), 2)?;
+		requests.scratch(usize::MAX)?;
+		expect_that!(requests.fixed(1), err(pat!(Error::Overflow)));
+		Ok(())
+	}
+
+	#[gtest]
+	fn oracle_discovery_and_retained_profiles_share_one_budget() -> googletest::Result<()> {
+		let body = oracle_body()?;
+		let mut requests = Requests::new(&inputs(700), 2)?;
+		requests.oracle(&body, &[])?;
+		expect_true!(matches!(
+			requests.oracle(&body, &[true]),
+			Err(Error::Budget { .. })
+		));
+		Ok(())
+	}
+
+	#[gtest]
+	fn profile_discovery_obeys_the_preparation_budget() -> googletest::Result<()> {
+		// Discovery runs under the remaining budget as its storage cap.
+		let mut requests = Requests::new(&inputs(1), 1)?;
+		expect_true!(requests.oracle(&oracle_body()?, &[]).is_err());
+		expect_eq!(requests.admit()?.bytes()?, 0);
+		Ok(())
+	}
+
+	// ---- the matrix-variant kind
+
+	#[gtest]
+	fn a_variant_is_one_matrix_under_one_exact_signed_profile() -> googletest::Result<()> {
+		let matrix = swap()?;
+		let mut requests = Requests::new(&inputs(usize::MAX), 3)?;
+		let first = requests.matrix(&matrix, &[false, true])?;
+		let charged = requests.budget.estimate.kind(Kind::MatrixVariant);
+		let dimension = MatrixRecipe::new(&matrix, &[false, true])?.dimension();
+		let square = dimension.checked_mul(dimension).ok_or(Error::Overflow)?;
+		expect_true!(charged.bytes >= bytes_for(square, 12)?);
+		// A clone shares the storage: the same variant, charged once.
+		expect_eq!(requests.matrix(&matrix.clone(), &[false, true])?, first);
+		expect_eq!(requests.budget.estimate.kind(Kind::MatrixVariant), charged);
+		// Another profile, or equal values in other storage, is another variant.
+		expect_ne!(requests.matrix(&matrix, &[true, false])?, first);
+		expect_ne!(requests.matrix(&swap()?, &[false, true])?, first);
+		expect_eq!(requests.budget.estimate.kind(Kind::MatrixVariant).count, 3);
+		let mut gpu = inputs(usize::MAX);
+		gpu.gpu = true;
+		let mut on_gpu = Requests::new(&gpu, 3)?;
+		on_gpu.matrix(&matrix, &[false, true])?;
+		expect_gt!(
+			on_gpu.budget.estimate.kind(Kind::MatrixVariant).bytes,
+			charged.bytes
+		);
+		Ok(())
+	}
+
+	#[gtest]
+	fn a_scalar_embeds_natively_and_an_oversized_profile_publishes_nothing()
+	-> googletest::Result<()> {
+		let scalar = operator(1, |_, _| 1.0)?;
+		let mut requests = Requests::new(&inputs(usize::MAX), 2)?;
+		requests.matrix(&scalar, &[])?;
+		expect_true!(requests.budget.estimate.kind(Kind::MatrixVariant).bytes >= bytes_for(2, 12)?);
+		let before = requests.budget.estimate.kind(Kind::MatrixVariant);
+		let controls = vec![false; usize::try_from(usize::BITS)?];
+		expect_true!(requests.matrix(&scalar, &controls).is_err());
+		expect_eq!(requests.budget.estimate.kind(Kind::MatrixVariant), before);
+		Ok(())
+	}
+
+	#[gtest]
+	fn unitary_evidence_is_its_own_cheaper_variant() -> googletest::Result<()> {
+		let general = swap()?;
+		let unitary = general
+			.clone()
+			.admit_unitary(1e-12, MatrixPolicy::default(), 64)?;
+		let profile = [false, true, true];
+		let mut requests = Requests::new(&inputs(usize::MAX), 4)?;
+		let general_id = requests.matrix(&general, &profile)?;
+		let general_bytes = requests.budget.estimate.kind(Kind::MatrixVariant).bytes;
+		let unitary_id = requests.matrix(&unitary, &profile)?;
+		let unitary_bytes = requests
+			.budget
+			.estimate
+			.kind(Kind::MatrixVariant)
+			.bytes
+			.checked_sub(general_bytes)
+			.ok_or(Error::Overflow)?;
+		expect_ne!(unitary_id, general_id);
+		expect_gt!(unitary_bytes, 0);
+		expect_lt!(unitary_bytes.saturating_mul(2), general_bytes);
+		expect_eq!(requests.matrix(&unitary.clone(), &profile)?, unitary_id);
+		Ok(())
+	}
+
+	#[gtest]
+	fn a_cloned_matrix_on_other_targets_is_one_variant() -> googletest::Result<()> {
+		// Targets are not part of the key: instructions on any wires share the variant.
+		let matrix = swap()?;
+		let mut requests = Requests::new(&inputs(usize::MAX), 6)?;
+		let ids = [
+			requests.matrix(&matrix, &[])?,
+			requests.matrix(&matrix.clone(), &[])?,
+			requests.matrix(&matrix, &[true])?,
+			requests.matrix(&matrix.clone(), &[true])?,
+		];
+		expect_eq!(ids[0], ids[1]);
+		expect_eq!(ids[2], ids[3]);
+		expect_ne!(ids[0], ids[2]);
+		expect_eq!(requests.budget.estimate.kind(Kind::MatrixVariant).count, 2);
+		Ok(())
+	}
+
+	#[gtest]
+	fn a_channel_is_one_map_and_the_reset_map_is_one_per_owner() -> googletest::Result<()> {
+		let kraus: Arc<[NumericalOperator]> = Arc::from(vec![swap()?]);
+		let mut requests = Requests::new(&inputs(usize::MAX), 2)?;
+		let first = requests.channel(&kraus)?;
+		expect_eq!(requests.channel(&Arc::clone(&kraus))?, first);
+		let other: Arc<[NumericalOperator]> = Arc::from(vec![swap()?]);
+		expect_ne!(requests.channel(&other)?, first);
+		requests.reset()?;
+		requests.reset()?;
+		let admitted = requests.admit()?;
+		expect_true!(admitted.requires_density());
+		expect_eq!(admitted.estimate().kind(Kind::KrausChannel).count, 2);
+		expect_eq!(admitted.estimate().kind(Kind::ResetMap).count, 1);
+		Ok(())
+	}
+
+	// ---- the property: estimate against materialization
+
+	/// A one-qubit oracle body with a gate and a numerical operation.
+	fn oracle_body() -> crate::Result<OracleFragment> {
+		let mut builder = QuantumRegionBuilder::new(1, 0)?;
+		builder.gate(Gate::X, &[builder.qubit(0)?], &[])?;
+		Ok(OracleFragment::builder(builder.finish()?.bind(&[])?)
+			.matrix_tolerance(1e-12)?
+			.build()?)
+	}
+	fn numerical_body(matrix: &NumericalOperator) -> crate::Result<OracleFragment> {
+		let mut builder = QuantumRegionBuilder::new(2, 0)?;
+		let (a, b) = (builder.qubit(0)?, builder.qubit(1)?);
+		builder.gate(Gate::H, &[a], &[])?;
+		builder.numerical(matrix.clone(), &[a], &[Control::new(b, ControlState::Zero)])?;
+		Ok(OracleFragment::builder(builder.finish()?.bind(&[])?)
+			.matrix_tolerance(1e-12)?
+			.build()?)
+	}
+	/// Calls the numerical body under a further control: nested profiles.
+	fn nested_body(inner: &OracleFragment) -> crate::Result<OracleFragment> {
+		let mut builder = QuantumRegionBuilder::new(3, 0)?;
+		let qubits = [builder.qubit(0)?, builder.qubit(1)?];
+		builder.oracle(
+			inner,
+			&qubits,
+			&[Control::new(builder.qubit(2)?, ControlState::One)],
+		)?;
+		Ok(OracleFragment::builder(builder.finish()?.bind(&[])?)
+			.matrix_tolerance(1e-12)?
+			.build()?)
+	}
+
+	struct Fixtures {
+		matrices: Vec<NumericalOperator>,
+		channels: Vec<Arc<[NumericalOperator]>>,
+		oracles: Vec<OracleFragment>,
+	}
+	fn fixtures() -> crate::Result<Fixtures> {
+		let hadamard = operator(2, |row, col| {
+			if row == 1 && col == 1 {
+				-std::f64::consts::FRAC_1_SQRT_2
+			} else {
+				std::f64::consts::FRAC_1_SQRT_2
+			}
+		})?;
+		let diagonal = operator(2, |row, col| if row == col { 1.0 } else { 0.0 })?;
+		let dense = operator(4, |row, col| f64::from(row == col ^ 3))?;
+		let unitary = swap()?.admit_unitary(1e-12, MatrixPolicy::default(), 64)?;
+		let half = std::f64::consts::FRAC_1_SQRT_2;
+		let dephasing: Arc<[NumericalOperator]> = Arc::from(vec![
+			operator(2, |row, col| if row == col { half } else { 0.0 })?,
+			operator(2, |row, col| match (row, col) {
+				(0, 0) => half,
+				(1, 1) => -half,
+				_ => 0.0,
+			})?,
+		]);
+		let swap_channel: Arc<[NumericalOperator]> =
+			Arc::from(vec![operator(4, |row, col| f64::from(row == col ^ 3))?]);
+		let numerical = numerical_body(&hadamard)?;
+		let nested = nested_body(&numerical)?;
+		Ok(Fixtures {
+			matrices: vec![hadamard, diagonal, dense, unitary],
+			channels: vec![dephasing, swap_channel],
+			oracles: vec![oracle_body()?, numerical, nested],
+		})
+	}
+
+	#[derive(Clone, Debug)]
+	enum Request {
+		Matrix(usize, Vec<bool>),
+		Channel(usize),
+		Reset,
+		Oracle(usize, Vec<bool>),
+		Scratch(usize),
+		Fixed(usize),
+	}
+	fn request() -> impl proptest::strategy::Strategy<Value = Request> {
+		use proptest::prelude::*;
+		let profile = || proptest::collection::vec(any::<bool>(), 0..=2);
+		prop_oneof![
+			(0..4_usize, profile()).prop_map(|(index, profile)| Request::Matrix(index, profile)),
+			(0..2_usize).prop_map(Request::Channel),
+			Just(Request::Reset),
+			(0..3_usize, profile()).prop_map(|(index, profile)| Request::Oracle(index, profile)),
+			(0..4096_usize).prop_map(Request::Scratch),
+			(0..4096_usize).prop_map(Request::Fixed),
+		]
+	}
+
+	/// `QuEST` 4.3's storage for one dense matrix: flat elements, row pointers, flags.
+	#[expect(
+		clippy::arithmetic_side_effects,
+		reason = "Layouts of the fixtures' one- and two-qubit handles cannot overflow"
+	)]
+	const fn comp_matr(qubits: usize) -> usize {
+		let rows = 1 << qubits;
+		rows * rows * 16 + rows * 8 + 64
+	}
+	#[expect(
+		clippy::arithmetic_side_effects,
+		reason = "Layouts of the fixtures' one- and two-qubit handles cannot overflow"
+	)]
+	const fn diag_matr(qubits: usize) -> usize {
+		(1 << qubits) * 16 + 64
+	}
+	/// Operators, each with row pointers, plus the superoperator.
+	#[expect(
+		clippy::arithmetic_side_effects,
+		reason = "Layouts of the fixtures' one- and two-qubit handles cannot overflow"
+	)]
+	const fn kraus_map(qubits: usize, operators: usize) -> usize {
+		let rows = 1 << qubits;
+		let superop = rows * rows;
+		operators * (rows * rows * 16 + rows * 8 + 8) + superop * superop * 16 + superop * 8 + 64
+	}
+	#[expect(
+		clippy::arithmetic_side_effects,
+		reason = "Layouts of the fixtures' one- and two-qubit handles cannot overflow"
+	)]
+	fn layout(handle: &NativeMatrix) -> usize {
+		match handle {
+			NativeMatrix::Dense { qubits, .. } => 2 * comp_matr(*qubits),
+			NativeMatrix::UnitaryDense {
+				states,
+				target_count,
+				..
+			} => 2 * comp_matr(*target_count) + states.len() * 4,
+			NativeMatrix::Diagonal { qubits, .. } => 2 * diag_matr(*qubits),
+		}
+	}
+	/// The handle has the shape the matrix variant's key asks for.
+	fn addresses(handle: &NativeMatrix, matrix: &NumericalOperator, profile: &[bool]) -> bool {
+		let Ok(recipe) = MatrixRecipe::new(matrix, profile) else {
+			return false;
+		};
+		let qubits = usize::try_from(recipe.dimension().ilog2()).unwrap_or(usize::MAX);
+		match handle {
+			NativeMatrix::UnitaryDense {
+				states,
+				target_count,
+				..
+			} => {
+				recipe.uses_native_controls()
+					&& *target_count == matrix.num_qubits()
+					&& states
+						.iter()
+						.copied()
+						.eq(profile.iter().copied().map(i32::from))
+			}
+			NativeMatrix::Diagonal { qubits: own, .. } => {
+				!recipe.uses_native_controls() && recipe.is_diagonal() && *own == qubits
+			}
+			NativeMatrix::Dense { qubits: own, .. } => {
+				!recipe.uses_native_controls() && !recipe.is_diagonal() && *own == qubits
+			}
+		}
+	}
+
+	/// Walk-drift, dedup and missing-kind checks: one walk of random requests over
+	/// every kind, pure admission, then materialization against the estimate. It
+	/// compares with `QuEST`'s storage layout; it does not verify that layout (ADR-0002).
+	#[gtest]
+	fn the_estimate_covers_every_materialized_handle_of_its_kind() -> googletest::Result<()> {
+		use proptest::test_runner::{Config, TestCaseError, TestRunner};
+		let _environment = crate::Environment::builder().build()?;
+		let fixtures = fixtures()?;
+		let mut runner = TestRunner::new(Config {
+			cases: 64,
+			..Config::default()
+		});
+		let outcome = runner.run(&proptest::collection::vec(request(), 0..32), |plan| {
+			let fail = |error: Error| TestCaseError::fail(error.to_string());
+			let mut requests = Requests::new(&inputs(usize::MAX), 6).map_err(fail)?;
+			let mut matrices = BTreeMap::<(usize, Vec<bool>), MatrixId>::new();
+			let mut channels = BTreeMap::<usize, ChannelId>::new();
+			for request in plan {
+				match request {
+					Request::Matrix(index, profile) => {
+						let matrix = &fixtures.matrices[index];
+						let id = requests.matrix(matrix, &profile).map_err(fail)?;
+						// Equal keys give equal ids.
+						if let Some(previous) = matrices.insert((index, profile), id) {
+							proptest::prop_assert_eq!(previous, id);
+						}
+					}
+					Request::Channel(index) => {
+						let id = requests.channel(&fixtures.channels[index]).map_err(fail)?;
+						if let Some(previous) = channels.insert(index, id) {
+							proptest::prop_assert_eq!(previous, id);
+						}
+					}
+					Request::Reset => {
+						requests.reset().map_err(fail)?;
+					}
+					Request::Oracle(index, profile) => {
+						requests
+							.oracle(&fixtures.oracles[index], &profile)
+							.map_err(fail)?;
+					}
+					Request::Scratch(bytes) => requests.scratch(bytes).map_err(fail)?,
+					Request::Fixed(bytes) => requests.fixed(bytes).map_err(fail)?,
+				}
+			}
+			// Different keys give different ids.
+			let distinct = matrices.values().collect::<std::collections::BTreeSet<_>>();
+			proptest::prop_assert_eq!(distinct.len(), matrices.len());
+			let admitted = requests.admit().map_err(fail)?;
+			let estimate = admitted.estimate().clone();
+			let pools = admitted.materialize().map_err(fail)?;
+			// Deduplicated counts match.
+			proptest::prop_assert_eq!(
+				estimate.kind(Kind::MatrixVariant).count,
+				pools.matrices.len()
+			);
+			proptest::prop_assert_eq!(
+				estimate.kind(Kind::KrausChannel).count,
+				pools.channels.len()
+			);
+			proptest::prop_assert_eq!(
+				estimate.kind(Kind::ResetMap).count,
+				usize::from(pools.reset.is_some())
+			);
+			// Each id addresses the handle for its key.
+			for ((index, profile), id) in &matrices {
+				let handle = pools.matrix(*id).map_err(fail)?;
+				proptest::prop_assert!(addresses(handle, &fixtures.matrices[*index], profile));
+			}
+			for id in channels.values() {
+				proptest::prop_assert!(pools.channel(*id).is_ok());
+			}
+			// Per kind, the estimate is at least the actual layout.
+			let matrices_actual = pools.matrices.iter().map(layout).sum::<usize>();
+			proptest::prop_assert!(estimate.kind(Kind::MatrixVariant).bytes >= matrices_actual);
+			let channels_actual = channels
+				.keys()
+				.map(|&index| {
+					let kraus = &fixtures.channels[index];
+					let qubits =
+						usize::try_from(kraus[0].dimension().max(2).ilog2()).unwrap_or(usize::MAX);
+					kraus_map(qubits, kraus.len())
+				})
+				.sum::<usize>();
+			proptest::prop_assert!(estimate.kind(Kind::KrausChannel).bytes >= channels_actual);
+			if pools.reset.is_some() {
+				proptest::prop_assert!(estimate.kind(Kind::ResetMap).bytes >= kraus_map(1, 2));
+			}
+			Ok(())
+		});
+		if let Err(failure) = outcome {
+			return fail!("{failure}");
+		}
+		Ok(())
+	}
+}

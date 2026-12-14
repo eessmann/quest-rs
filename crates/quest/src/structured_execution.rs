@@ -1,15 +1,17 @@
 //! Environment-bound preparation and native dispatch for structured SSA.
-use crate::oracle_execution::{OracleCache, OracleInventory};
+use crate::preparation::{
+	ChannelId, MatrixId, NumericalStamp, OracleId, Pools, RegisterShape, Requests, ResetId,
+	RunToken,
+};
 use crate::{
 	Environment, Error, Outcome, QubitCount, Register, RegisterKind, Result,
 	environment::Reservation,
 	error::{BackendResult, StructuredExecutionError},
-	execution::{NativeControls, admit_fingerprint, apply_gate, phase, reset_channel},
+	execution::{NativeControls, apply_gate, execute_matrix, phase},
 	values::reserve_vec,
 };
-use cxx::UniquePtr;
 use quest_compile::{
-	BoundGate, Executable, Program,
+	BoundGate, Executable, Program, QuantumPayload,
 	dispatch_recipe::{self, GateRecipe},
 	language::{
 		Adjoint, GateKind,
@@ -17,21 +19,36 @@ use quest_compile::{
 		vm::{self, GateRequest, QuantumBackend},
 	},
 };
+use std::collections::BTreeMap;
 
-/// A prepared structured interpreter. Native reset resources and scratch buffers
-/// are admitted before publication and dropped before the owning environment.
+/// A prepared structured interpreter, bound to its environment.
+///
+/// One ledger walk over payloads, reachable oracle captures, static gates and
+/// resets admits its native resources before any is allocated. They drop before
+/// the owning environment.
 pub struct PreparedProgram<'env> {
-	matrices: Vec<crate::execution::NativeMatrix>,
-	reset: Option<UniquePtr<quest_sys::KrausMap>>,
-	payloads: crate::payload_execution::PayloadCache,
-	static_gates: std::collections::BTreeMap<vm::DispatchId, StaticGate>,
-	oracles: OracleCache,
-	oracle_ids: std::collections::BTreeMap<usize, (usize, bool)>,
+	pools: Pools,
+	payloads: BTreeMap<usize, Payload>,
+	static_gates: BTreeMap<vm::DispatchId, StaticGate>,
+	oracle_ids: BTreeMap<usize, (OracleId, bool)>,
+	reset: Option<ResetId>,
 	controls: NativeControls,
 	targets: Vec<i32>,
-	reservation: Reservation<'env>,
+	stamp: NumericalStamp<'env>,
+	_reservation: Reservation<'env>,
 	plan: Program<Executable>,
-	fingerprint: quest_sys::NumericalFingerprint,
+}
+/// A numerical payload with the id of its native resource.
+enum Payload {
+	Matrix {
+		cache: MatrixId,
+		controls: usize,
+		width: usize,
+	},
+	Channel {
+		cache: ChannelId,
+		width: usize,
+	},
 }
 /// Results of independent zero-initialized executions, using the same result
 /// model as `run`. Keeping every run preserves feedback paths and step counts.
@@ -47,103 +64,80 @@ impl Environment {
 	/// Rejects native index, configuration and memory limits transactionally.
 	pub fn prepare(&self, plan: Program<Executable>) -> Result<PreparedProgram<'_>> {
 		QubitCount::new(plan.num_qubits())?;
-		let fingerprint =
-			quest_sys::get_numerical_fingerprint().context("checking structured environment")?;
-		admit_fingerprint(&fingerprint)?;
-		let reset_needed = plan
+		let inputs = self.resources.preparation_inputs()?;
+		let width = plan.num_qubits();
+		let mut requests = Requests::new(&inputs, width)?;
+		requests.fixed(
+			plan.resources()
+				.ir_bytes
+				.checked_add(plan.resources().source_bytes)
+				.ok_or(Error::Overflow)?,
+		)?;
+		requests.fixed(
+			plan.quantum_payloads()
+				.len()
+				.checked_mul(192)
+				.ok_or(Error::Overflow)?,
+		)?;
+		let mut payloads = BTreeMap::new();
+		for (&id, payload) in plan.quantum_payloads() {
+			let entry = match payload {
+				QuantumPayload::Matrix {
+					matrix,
+					control_states,
+				} => Payload::Matrix {
+					cache: requests.matrix(matrix, control_states)?,
+					controls: control_states.len(),
+					width: payload.num_wires(),
+				},
+				QuantumPayload::Channel { kraus } => Payload::Channel {
+					cache: requests.channel(kraus)?,
+					width: payload.num_wires(),
+				},
+			};
+			payloads.insert(id, entry);
+		}
+		requests.fixed(
+			plan.oracle_captures()
+				.len()
+				.checked_mul(128)
+				.ok_or(Error::Overflow)?,
+		)?;
+		let oracle_ids = requests.structured_oracles(&plan)?;
+		requests.fixed(static_storage(&plan)?)?;
+		let static_gates = plan
+			.dispatch()
+			.gates()
+			.map(|(id, request)| Ok((id, StaticGate::prepare(request, width)?)))
+			.collect::<Result<_>>()?;
+		let reset = if plan
 			.ssa()
 			.blocks()
 			.iter()
 			.flat_map(|block| &block.instructions)
-			.any(|instruction| matches!(instruction.kind, InstructionKind::Reset { .. }));
-		let scratch = plan.num_qubits().checked_mul(32).ok_or(Error::Overflow)?;
-		let inventory = OracleInventory::from_structured(
-			&plan,
-			self.resources
-				.memory_budget()
-				.bytes()
-				.saturating_sub(self.resources.allocated_bytes()),
-		)?;
-		inventory.admit_native_unitaries(fingerprint.validation_epsilon)?;
-		for payload in plan.quantum_payloads().values() {
-			if let quest_compile::QuantumPayload::Matrix { matrix, .. } = payload {
-				crate::execution::admit_native_unitary(matrix, fingerprint.validation_epsilon)?;
-			}
-		}
-		let mut seen_matrices = std::collections::BTreeSet::new();
-		let oracle_bytes = inventory
-			.estimated_bytes(
-				plan.num_qubits(),
-				self.resources.capabilities().gpu,
-				&mut seen_matrices,
-			)?
-			.checked_add(
-				plan.oracle_captures()
-					.len()
-					.checked_mul(128)
-					.ok_or(Error::Overflow)?,
-			)
-			.ok_or(Error::Overflow)?;
-		let static_bytes = static_storage(&plan)?;
-		let payload_bytes = crate::payload_execution::PayloadCache::estimated_bytes(
-			plan.quantum_payloads(),
-			self.resources.capabilities().gpu,
-			&mut seen_matrices,
-		)?;
-		let required = plan
-			.resources()
-			.ir_bytes
-			.checked_add(plan.resources().source_bytes)
-			.and_then(|n| n.checked_add(oracle_bytes))
-			.and_then(|n| n.checked_add(scratch))
-			.and_then(|n| n.checked_add(payload_bytes))
-			.and_then(|n| n.checked_add(static_bytes))
-			.and_then(|n| n.checked_add(if reset_needed { 4096 } else { 0 }))
-			.ok_or(Error::Overflow)?;
-		let reservation = self.resources.reserve(required)?;
-		let static_gates = plan
-			.dispatch()
-			.gates()
-			.map(|(id, request)| Ok((id, StaticGate::prepare(request, plan.num_qubits())?)))
-			.collect::<Result<_>>()?;
-		drop(seen_matrices);
-		let mut matrices = crate::execution::MatrixPreparation::default();
-		let payloads = crate::payload_execution::PayloadCache::prepare(
-			plan.quantum_payloads(),
-			&mut matrices,
-		)?;
-		let oracles = OracleCache::prepare(&inventory, plan.num_qubits(), &mut matrices)?;
-		// Unreachable captures remain owned by the source plan without native resources.
-		let oracle_ids = plan
-			.oracle_captures()
-			.iter()
-			.filter_map(|(id, fragment)| {
-				inventory
-					.index(fragment)
-					.ok()
-					.map(|index| (*id, (index, fragment.is_adjoint())))
-			})
-			.collect();
-		let capacity = plan.num_qubits();
-		let controls = NativeControls::with_capacity(capacity, false)?;
-		let targets = reserve_vec(capacity)?;
-		let reset = if reset_needed {
-			Some(reset_channel()?)
+			.any(|instruction| matches!(instruction.kind, InstructionKind::Reset { .. }))
+		{
+			Some(requests.reset()?)
 		} else {
 			None
 		};
+		requests.scratch(width.checked_mul(32).ok_or(Error::Overflow)?)?;
+		let controls = NativeControls::with_capacity(width, false)?;
+		let targets = reserve_vec(width)?;
+		let admitted = requests.admit()?;
+		let reservation = self.resources.reserve(admitted.bytes()?)?;
+		let stamp = NumericalStamp::new(&self.resources, width, &admitted, &inputs);
 		Ok(PreparedProgram {
-			matrices: matrices.finish(),
-			reset,
+			pools: admitted.materialize()?,
 			payloads,
 			static_gates,
-			oracles,
 			oracle_ids,
+			reset,
 			controls,
 			targets,
-			reservation,
+			stamp,
+			_reservation: reservation,
 			plan,
-			fingerprint,
 		})
 	}
 }
@@ -167,7 +161,7 @@ fn static_storage(plan: &Program<Executable>) -> Result<usize> {
 			total.checked_add(operands).ok_or(Error::Overflow)
 		})
 }
-impl PreparedProgram<'_> {
+impl<'env> PreparedProgram<'env> {
 	/// Seed the process RNG once and execute each shot from the zero state.
 	/// Inputs remain fixed across shots; runtime feedback is evaluated per shot.
 	///
@@ -185,12 +179,9 @@ impl PreparedProgram<'_> {
 				"sampling requires between 1 and 16 explicit RNG seeds",
 			));
 		}
-		let fingerprint =
-			quest_sys::get_numerical_fingerprint().context("checking sample environment")?;
-		if fingerprint != self.fingerprint {
-			return Err(Error::ConfigurationChanged);
-		}
-		let environment = self.reservation.environment;
+		let environment = self.stamp.environment();
+		// Once per batch, before any storage, seeding or register.
+		let token = self.stamp.admit_environment(&environment.fingerprint()?)?;
 		let bytes = crate::output_storage::estimated_bytes(self.plan.ssa())?
 			.checked_mul(shots.get())
 			.and_then(|n| {
@@ -207,17 +198,18 @@ impl PreparedProgram<'_> {
 		environment.admit_seed_storage()?;
 		quest_sys::set_qu_est_seeds(seeds).context("seeding sample batch")?;
 		let count = QubitCount::new(self.plan.num_qubits())?;
-		if self.payloads.requires_density() {
+		let limits = vm::InterpreterLimits::default();
+		if self.stamp.requires_density() {
 			let mut register = environment.density_matrix(count)?;
 			for _ in 0..shots.get() {
 				register.init_zero()?;
-				runs.push(self.run(&mut register, inputs)?);
+				runs.push(self.run_admitted(&mut register, inputs, limits, &token)?);
 			}
 		} else {
 			let mut register = environment.state_vector(count)?;
 			for _ in 0..shots.get() {
 				register.init_zero()?;
-				runs.push(self.run(&mut register, inputs)?);
+				runs.push(self.run_admitted(&mut register, inputs, limits, &token)?);
 			}
 		}
 		Ok(SampleResult {
@@ -234,17 +226,17 @@ impl PreparedProgram<'_> {
 	/// Distinct shared canonical oracle bodies retained in native preparation.
 	#[must_use]
 	pub const fn prepared_oracle_bodies(&self) -> usize {
-		self.oracles.body_count()
+		self.pools.oracle_bodies()
 	}
 	/// Distinct numerical/control variants used by reachable oracle bodies.
 	#[must_use]
 	pub const fn prepared_oracle_matrix_variants(&self) -> usize {
-		self.oracles.matrix_count()
+		self.pools.oracle_matrix_variants()
 	}
 	/// Native forward/adjoint pairs shared by payloads and reachable oracle bodies.
 	#[must_use]
 	pub const fn prepared_matrix_variants(&self) -> usize {
-		self.matrices.len()
+		self.pools.matrix_variants()
 	}
 	#[must_use]
 	pub const fn plan(&self) -> &Program<Executable> {
@@ -269,19 +261,26 @@ impl PreparedProgram<'_> {
 		&mut self,
 		register: &mut Register<'_, K>,
 		inputs: &vm::RunInputs,
-		mut limits: vm::InterpreterLimits,
+		limits: vm::InterpreterLimits,
 	) -> Result<vm::RunOutput> {
-		if !std::ptr::eq(register.resources(), self.reservation.environment)
-			|| register.num_qubits().get() != self.plan.num_qubits()
-			|| (!register.is_density() && self.payloads.requires_density())
-		{
-			return Err(Error::RegisterMismatch);
-		}
-		let fingerprint = quest_sys::get_numerical_fingerprint()
-			.context("checking structured execution environment")?;
-		if fingerprint != self.fingerprint {
-			return Err(Error::ConfigurationChanged);
-		}
+		let token = self.stamp.admit_run(
+			RegisterShape::of(register),
+			&self.stamp.environment().fingerprint()?,
+		)?;
+		self.run_admitted(register, inputs, limits, &token)
+	}
+	fn run_admitted<K: RegisterKind>(
+		&mut self,
+		register: &mut Register<'_, K>,
+		inputs: &vm::RunInputs,
+		mut limits: vm::InterpreterLimits,
+		token: &RunToken<'env>,
+	) -> Result<vm::RunOutput> {
+		debug_assert!(
+			self.stamp.accepts(token) && token.is_for(RegisterShape::of(register)),
+			"a program runs only on a register its run admission admitted"
+		);
+		let environment = self.stamp.environment();
 		// Limits are upper bounds. Programs with no calls need one frame, and
 		// the interpreter must share the environment's remaining memory budget.
 		if !self
@@ -295,20 +294,18 @@ impl PreparedProgram<'_> {
 			limits.call_frames = limits.call_frames.min(1);
 		}
 		limits.storage_bytes = limits.storage_bytes.min(
-			self.reservation
-				.environment
+			environment
 				.memory_budget()
 				.bytes()
-				.saturating_sub(self.reservation.environment.allocated_bytes()),
+				.saturating_sub(environment.allocated_bytes()),
 		);
-		let _run_storage = self.reservation.environment.reserve(limits.storage_bytes)?;
+		let _run_storage = environment.reserve(limits.storage_bytes)?;
 		let mut backend = Backend {
 			register,
-			reset: self.reset.as_ref(),
-			matrices: &self.matrices,
+			reset: self.reset,
+			pools: &mut self.pools,
 			payloads: &self.payloads,
 			static_gates: &self.static_gates,
-			oracles: &mut self.oracles,
 			oracle_ids: &self.oracle_ids,
 			controls: &mut self.controls,
 			targets: &mut self.targets,
@@ -350,14 +347,57 @@ fn runtime_diagnostic(
 }
 struct Backend<'a, 'env, K: RegisterKind> {
 	register: &'a mut Register<'env, K>,
-	reset: Option<&'a UniquePtr<quest_sys::KrausMap>>,
-	matrices: &'a [crate::execution::NativeMatrix],
-	payloads: &'a crate::payload_execution::PayloadCache,
-	static_gates: &'a std::collections::BTreeMap<vm::DispatchId, StaticGate>,
-	oracles: &'a mut OracleCache,
-	oracle_ids: &'a std::collections::BTreeMap<usize, (usize, bool)>,
+	reset: Option<ResetId>,
+	pools: &'a mut Pools,
+	payloads: &'a BTreeMap<usize, Payload>,
+	static_gates: &'a BTreeMap<vm::DispatchId, StaticGate>,
+	oracle_ids: &'a BTreeMap<usize, (OracleId, bool)>,
 	controls: &'a mut NativeControls,
 	targets: &'a mut Vec<i32>,
+}
+impl<K: RegisterKind> Backend<'_, '_, K> {
+	fn payload(&mut self, capture: usize, wires: &[usize]) -> Result<()> {
+		let entry = self
+			.payloads
+			.get(&capture)
+			.ok_or(Error::Value("unprepared numerical payload"))?;
+		let (width, controls) = match entry {
+			Payload::Matrix {
+				width, controls, ..
+			} => (*width, *controls),
+			Payload::Channel { width, .. } => (*width, 0),
+		};
+		if wires.len() != width || width.max(1) > self.targets.capacity() {
+			return Err(Error::Value("numerical payload wire arity"));
+		}
+		self.targets.clear();
+		// Native matrix recipes embed targets in low bits, controls in high bits.
+		for &wire in wires
+			.get(controls..)
+			.ok_or(Error::Overflow)?
+			.iter()
+			.chain(wires.get(..controls).ok_or(Error::Overflow)?)
+		{
+			self.targets.push(self.register.check_qubit(wire)?);
+		}
+		if self.targets.is_empty() {
+			self.targets.push(self.register.check_qubit(0)?);
+		}
+		match entry {
+			Payload::Matrix { cache, .. } => execute_matrix(
+				self.pools.matrix(*cache)?,
+				self.register,
+				self.targets,
+				false,
+			),
+			Payload::Channel { cache, .. } => quest_sys::mix_kraus_map(
+				self.register.pin(),
+				self.targets,
+				self.pools.channel(*cache)?,
+			)
+			.context("executing numerical channel"),
+		}
+	}
 }
 impl<K: RegisterKind> QuantumBackend for Backend<'_, '_, K> {
 	type Error = Error;
@@ -372,10 +412,7 @@ impl<K: RegisterKind> QuantumBackend for Backend<'_, '_, K> {
 		Ok(())
 	}
 	fn apply_payload(&mut self, capture: usize, wires: &[usize]) -> Option<Result<()>> {
-		Some(
-			self.payloads
-				.execute(capture, wires, self.register, self.targets, self.matrices),
-		)
+		Some(self.payload(capture, wires))
 	}
 	fn apply_oracle(&mut self, request: vm::OracleRequest<'_>) -> Option<Result<()>> {
 		Some((|| {
@@ -383,13 +420,12 @@ impl<K: RegisterKind> QuantumBackend for Backend<'_, '_, K> {
 				.oracle_ids
 				.get(&request.capture)
 				.ok_or(Error::Value("unprepared structured oracle"))?;
-			self.oracles.run(
+			self.pools.run_oracle(
 				body,
 				request.targets,
 				request.controls,
 				adjoint ^ request.adjoint,
 				self.register,
-				self.matrices,
 			)
 		})())
 	}
@@ -424,7 +460,7 @@ impl<K: RegisterKind> QuantumBackend for Backend<'_, '_, K> {
 			let reset = self
 				.reset
 				.ok_or(Error::Value("missing prepared reset map"))?;
-			quest_sys::mix_kraus_map(self.register.pin(), &[target], reset)
+			quest_sys::mix_kraus_map(self.register.pin(), &[target], self.pools.reset(reset)?)
 				.context("resetting structured density qubit")
 		} else {
 			if self.register.measure(qubit)? == Outcome::One {

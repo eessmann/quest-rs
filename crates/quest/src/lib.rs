@@ -20,9 +20,8 @@ mod environment;
 mod error;
 mod execution;
 pub mod native_admission;
-mod oracle_execution;
 mod output_storage;
-mod payload_execution;
+mod preparation;
 #[cfg(feature = "qsvt")]
 pub mod qsvt;
 mod register;

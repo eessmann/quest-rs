@@ -5,22 +5,44 @@ use super::{
 	Complex64, EncodingDescriptor, Error, LcuPlan, LcuStep, MatchingLcuLimits,
 	MatchingLcuResources, QubitCount, ReplayGateExecutor, ReplayKind, Reservation, Result,
 	STACK_ALLOWANCE, add, admit_cost, checked_peak, constructor_metadata_work, input_bytes,
-	mapping, mul, reserve_vec, selector_shape,
+	mapped_targets, mul, reserve_vec, selector_shape,
 };
 use crate::collective::{
 	CollectiveEnvironment, CollectiveRegister, ExecutionContext, Operation, Sequence, Step,
 };
 use crate::qsvt::matching::collective::PreparedMatching as Child;
+use crate::{environment::RuntimeResources, preparation::Measured};
 
 fn word(n: usize) -> crate::Result<u64> {
 	u64::try_from(n).map_err(|_| Error::Overflow)
 }
-fn frame(
+/// The raw input as one common-input frame: a measured entry of its own, charged at
+/// its exact encoded length before it is allocated.
+fn frame<'env>(
+	resources: &'env RuntimeResources,
 	terms: &[(Complex64, Child<'_, '_, '_>)],
 	selectors: &[usize],
 	limits: MatchingLcuLimits,
-) -> Result<Vec<u8>> {
-	let mut out = reserve_vec(add(mul(terms.len(), 1024)?, mul(selectors.len(), 8)?)?)?;
+) -> Result<Measured<'env, Vec<u8>>> {
+	// Seventeen limit words and the selectors, then per term its weight, widths,
+	// ten header words and its targets.
+	let words = terms
+		.iter()
+		.try_fold(add(17, selectors.len())?, |sum, (_, source)| {
+			add(sum, add(14, source.targets().len())?)
+		})?;
+	let bytes = mul(words, size_of::<u64>())?;
+	Ok(Measured::new(resources, bytes, || {
+		encode_frame(terms, selectors, limits, bytes)
+	})?)
+}
+fn encode_frame(
+	terms: &[(Complex64, Child<'_, '_, '_>)],
+	selectors: &[usize],
+	limits: MatchingLcuLimits,
+	bytes: usize,
+) -> crate::Result<Vec<u8>> {
+	let mut out = reserve_vec(bytes)?;
 	let mut push = |n: u64| out.extend_from_slice(&n.to_le_bytes());
 	for n in [
 		terms.len(),
@@ -148,7 +170,7 @@ pub struct PreparedMatchingLcu<'env, 'comm, 'runtime> {
 	environment: &'env CollectiveEnvironment<'comm, 'runtime>,
 	terms: Vec<(Complex64, Child<'env, 'comm, 'runtime>)>,
 	plan: LcuPlan,
-	targets: Vec<usize>,
+	targets: Measured<'env, Vec<usize>>,
 	count: QubitCount,
 	executor: ReplayGateExecutor<'env>,
 	metadata: Reservation<'env>,
@@ -203,13 +225,11 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 			)?;
 			let mut metadata = self.resources.reserve(bytes)?;
 			let mut plan_storage = self.resources.reserve(limits.plan.max_bytes)?;
-			let payload = frame(&terms, &selectors, limits)?;
-			metadata.resize(add(bytes, payload.capacity())?)?;
+			let payload = frame(&self.resources, &terms, &selectors, limits)?;
 			let mut peak = checked_peak(&self.resources, limits)?;
 			step.require_equal(&payload);
 			drop(payload);
-			let targets = mapping(first.1.targets(), &selectors, count)?;
-			metadata.resize(add(bytes, mul(targets.capacity(), size_of::<usize>())?)?)?;
+			let targets = mapped_targets(&self.resources, first.1.targets(), &selectors, count)?;
 			peak = peak.max(checked_peak(&self.resources, limits)?);
 			let mut descriptors = reserve_vec(terms.len())?;
 			for (weight, child) in &terms {
@@ -237,15 +257,12 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 			}
 			drop(selectors);
 			compiled_digest(step, &plan, &targets)?;
-			plan_storage.resize(plan.retained_bytes()?)?;
+			plan_storage.shrink_to(plan.retained_bytes()?)?;
 			let executor = ReplayGateExecutor::with_resources(&self.resources, count)?;
-			metadata.resize(add(
-				add(
-					mul(
-						terms.capacity(),
-						size_of::<(Complex64, Child<'_, '_, '_>)>(),
-					)?,
-					mul(targets.capacity(), size_of::<usize>())?,
+			metadata.shrink_to(add(
+				mul(
+					terms.capacity(),
+					size_of::<(Complex64, Child<'_, '_, '_>)>(),
 				)?,
 				add(
 					size_of::<PreparedMatchingLcu<'_, '_, '_>>(),
@@ -310,14 +327,18 @@ impl<'env, 'comm, 'runtime> PreparedMatchingLcu<'env, 'comm, 'runtime> {
 	pub fn targets(&self) -> &[usize] {
 		&self.targets
 	}
+	/// Metadata, PREP, target and executor charges: the wrapper's own Rust capacities.
+	fn wrapper_bytes(&self) -> Result<usize> {
+		Ok(add(
+			add(self.metadata.bytes(), self.plan_storage.bytes())?,
+			add(self.targets.bytes(), self.executor.retained_bytes())?,
+		)?)
+	}
 	/// Owned reservation model, with native allowances distinct from actual Rust capacities.
 	/// # Errors
 	/// Rejects count overflow.
 	pub fn retained_bytes(&self) -> Result<usize> {
-		let base = add(
-			add(self.metadata.bytes(), self.plan_storage.bytes())?,
-			self.executor.retained_bytes(),
-		)?;
+		let base = self.wrapper_bytes()?;
 		self.terms
 			.iter()
 			.try_fold(base, |sum, (_, c)| Ok(add(sum, c.retained_bytes()?)?))
@@ -350,10 +371,7 @@ impl<'env, 'comm, 'runtime> PreparedMatchingLcu<'env, 'comm, 'runtime> {
 					.terms
 					.iter()
 					.try_fold(0, |sum, (_, c)| add(sum, c.native_accounted_bytes()))?,
-				wrapper_accounted_rust_bytes: add(
-					add(self.metadata.bytes(), self.plan_storage.bytes())?,
-					self.executor.retained_bytes(),
-				)?,
+				wrapper_accounted_rust_bytes: self.wrapper_bytes()?,
 				// Parent agreements/frames plus child entry node/equality frames, modeled call ceiling.
 				control_calls: mul(256, mul(parts, add(self.terms.len(), 1)?)?)?,
 				..MatchingLcuResources::default()

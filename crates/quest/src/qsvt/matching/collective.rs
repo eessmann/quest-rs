@@ -132,7 +132,8 @@ fn admit_validation_capacity(
 	let bytes = incoming_capacity
 		.checked_mul(size_of::<(usize, usize)>())
 		.ok_or(crate::Error::Overflow)?;
-	validation.resize(bytes)?;
+	// The validation charge was taken before `incoming` was allocated, and covers it.
+	validation.shrink_to(bytes)?;
 	let baseline = resources
 		.allocated_bytes()
 		.checked_sub(validation.bytes())
@@ -420,7 +421,7 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 				let routing = RoutingWorkspace::new()?;
 				routing
 					.retained_bytes()
-					.and_then(|bytes| routing_reservation.resize(bytes))?;
+					.and_then(|bytes| routing_reservation.shrink_to(bytes))?;
 				let state = owned_scratch_bytes(count, shard.partition().count())?;
 				let actual_peak = self
 					.resources

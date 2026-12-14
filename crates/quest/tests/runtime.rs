@@ -598,13 +598,18 @@ fn scalar_numerical_operator_and_preparation_budget_have_checked_admission()
 }
 
 #[gtest]
-fn changed_numerical_policy_is_rejected_before_mutation_or_seeding() -> googletest::Result<()> {
+fn a_changed_fingerprint_rejects_sampling_before_seeding_or_any_register() -> googletest::Result<()>
+{
 	isolated(
-		"changed_numerical_policy_is_rejected_before_mutation_or_seeding",
+		"a_changed_fingerprint_rejects_sampling_before_seeding_or_any_register",
 		|| {
-			use quest::{Error, Gate, QuantumRegionBuilder, Shots};
-			let env = Environment::builder().build().or_fail()?;
-			let mut builder = QuantumRegionBuilder::new(1, 0).or_fail()?;
+			use quest::{Gate, QuantumRegionBuilder, Shots};
+			// The budget holds the prepared program, but not one 20-qubit register.
+			let env = Environment::builder()
+				.memory_budget(MemoryBudget::new(4 << 20))
+				.build()
+				.or_fail()?;
+			let mut builder = QuantumRegionBuilder::new(20, 0).or_fail()?;
 			let q = builder.qubit(0).or_fail()?;
 			builder.gate(Gate::X, &[q], &[]).or_fail()?;
 			let mut prepared = env
@@ -615,29 +620,28 @@ fn changed_numerical_policy_is_rejected_before_mutation_or_seeding() -> googlete
 						.plan()?,
 				)
 				.or_fail()?;
-			let mut register = env.state_vector(QubitCount::new(1).or_fail()?).or_fail()?;
+			let held = env.allocated_bytes();
+			let shots = Shots::new(2).or_fail()?;
 			let epsilon = quest_sys::get_qu_est_validation_epsilon().or_fail()?;
 			quest_sys::set_qu_est_validation_epsilon(epsilon * 2.).or_fail()?;
 			quest_sys::set_qu_est_seeds(&[31, 47]).or_fail()?;
 			let original_seeds = quest_sys::get_qu_est_seeds().or_fail()?;
 			expect_true!(matches!(
-				prepared.run(&mut register, &quest::RunInputs::default()),
-				Err(Error::ConfigurationChanged)
-			));
-			expect_that!(register.amplitude(0).or_fail()?, eq(Complex64::new(1., 0.)));
-			expect_true!(matches!(
-				prepared.sample_zeroed(
-					Shots::new(2).or_fail()?,
-					&[99],
-					&quest::RunInputs::default()
-				),
+				prepared.sample_zeroed(shots, &[99], &quest::RunInputs::default()),
 				Err(Error::ConfigurationChanged)
 			));
 			expect_that!(
 				quest_sys::get_qu_est_seeds().or_fail()?,
 				eq(&original_seeds)
 			);
+			expect_eq!(env.allocated_bytes(), held);
+			// Unchanged, the same batch reaches its register, which cannot fit: so the
+			// rejection above came before any register.
 			quest_sys::set_qu_est_validation_epsilon(epsilon).or_fail()?;
+			expect_true!(matches!(
+				prepared.sample_zeroed(shots, &[99], &quest::RunInputs::default()),
+				Err(Error::Budget { .. })
+			));
 			Ok(())
 		},
 	)

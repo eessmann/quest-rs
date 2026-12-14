@@ -53,7 +53,7 @@ impl<'env> ReplayGateExecutor<'env> {
 				.and_then(|n| sum.checked_add(n))
 				.ok_or(Error::Overflow)
 		})?;
-		reservation.resize(actual)?;
+		reservation.shrink_to(actual)?;
 		Ok(Self {
 			resources,
 			count,
