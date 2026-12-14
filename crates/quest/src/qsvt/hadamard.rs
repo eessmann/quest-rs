@@ -120,8 +120,9 @@ impl<'env> AdmittedOverlap<'env> {
 			inputs,
 		)
 	}
-	/// Every region is admitted over one snapshot, and the main region's stamp must
-	/// cover the continuation's: each run then admits once, at the root.
+	/// Every region is admitted over one fingerprint snapshot and against what the
+	/// reservations before it left. The main region's stamp must cover the
+	/// continuation's: each run then admits once, at the root.
 	pub(super) fn with_padding(
 		resources: &'env RuntimeResources,
 		transform: ValidatedTransform,
@@ -190,11 +191,14 @@ impl<'env> AdmittedOverlap<'env> {
 		let scratch = Register::<StateVector>::admit_allocation(resources, count)?;
 		let main = resources.admit_plan(
 			controlled_plan_padded(resources, transform.main(), width, padding)?,
-			inputs,
+			&inputs.remaining_in(resources),
 		)?;
-		let continuation = AdmittedContinuation::new(resources, &transform, inputs, |p| {
-			controlled_plan_padded(resources, p, width, padding)
-		})?;
+		let continuation = AdmittedContinuation::new(
+			resources,
+			&transform,
+			&inputs.remaining_in(resources),
+			|p| controlled_plan_padded(resources, p, width, padding),
+		)?;
 		if let Some(part) = continuation.program() {
 			main.stamp().covers(part.stamp())?;
 		}

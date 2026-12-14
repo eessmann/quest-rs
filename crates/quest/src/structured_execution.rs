@@ -41,12 +41,12 @@ pub struct PreparedProgram<'env> {
 /// A numerical payload with the id of its native resource.
 enum Payload {
 	Matrix {
-		cache: MatrixId,
+		variant: MatrixId,
 		controls: usize,
 		width: usize,
 	},
 	Channel {
-		cache: ChannelId,
+		channel: ChannelId,
 		width: usize,
 	},
 }
@@ -86,12 +86,12 @@ impl Environment {
 					matrix,
 					control_states,
 				} => Payload::Matrix {
-					cache: requests.matrix(matrix, control_states)?,
+					variant: requests.matrix(matrix, control_states)?,
 					controls: control_states.len(),
 					width: payload.num_wires(),
 				},
 				QuantumPayload::Channel { kraus } => Payload::Channel {
-					cache: requests.channel(kraus)?,
+					channel: requests.channel(kraus)?,
 					width: payload.num_wires(),
 				},
 			};
@@ -384,16 +384,16 @@ impl<K: RegisterKind> Backend<'_, '_, K> {
 			self.targets.push(self.register.check_qubit(0)?);
 		}
 		match entry {
-			Payload::Matrix { cache, .. } => execute_matrix(
-				self.pools.matrix(*cache)?,
+			Payload::Matrix { variant, .. } => execute_matrix(
+				self.pools.matrix(*variant)?,
 				self.register,
 				self.targets,
 				false,
 			),
-			Payload::Channel { cache, .. } => quest_sys::mix_kraus_map(
+			Payload::Channel { channel, .. } => quest_sys::mix_kraus_map(
 				self.register.pin(),
 				self.targets,
-				self.pools.channel(*cache)?,
+				self.pools.channel(*channel)?,
 			)
 			.context("executing numerical channel"),
 		}

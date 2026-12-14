@@ -28,6 +28,16 @@ pub struct PreparationInputs {
 	pub(crate) gpu: bool,
 }
 impl PreparationInputs {
+	/// The same fingerprint, with what the environment has left now. A composite
+	/// admits each part over this, after reserving the parts before it, so no part's
+	/// walk can allocate the bytes an earlier part already holds.
+	#[cfg(feature = "qsvt")]
+	pub(crate) const fn remaining_in(&self, resources: &RuntimeResources) -> Self {
+		Self {
+			available: available_bytes(resources),
+			..*self
+		}
+	}
 	/// The fingerprint as a common input, so collective ranks admit one snapshot.
 	#[cfg(all(feature = "mpi", quest_native_mpi))]
 	pub(crate) fn fingerprint_bytes(&self) -> Vec<u8> {
@@ -53,10 +63,7 @@ impl RuntimeResources {
 	pub(crate) fn preparation_inputs(&self) -> Result<PreparationInputs> {
 		Ok(PreparationInputs {
 			fingerprint: self.fingerprint()?,
-			available: self
-				.memory_budget()
-				.bytes()
-				.saturating_sub(self.allocated_bytes()),
+			available: available_bytes(self),
 			gpu: self.capabilities().gpu,
 		})
 	}
@@ -68,6 +75,12 @@ impl RuntimeResources {
 	pub(crate) fn fingerprint(&self) -> Result<quest_sys::NumericalFingerprint> {
 		quest_sys::get_numerical_fingerprint().context("reading the numerical environment")
 	}
+}
+const fn available_bytes(resources: &RuntimeResources) -> usize {
+	resources
+		.memory_budget()
+		.bytes()
+		.saturating_sub(resources.allocated_bytes())
 }
 /// Numerical policy comes first: an owner whose fingerprint is inadmissible never walks.
 pub const fn admit_fingerprint(fingerprint: &quest_sys::NumericalFingerprint) -> Result<()> {
@@ -374,6 +387,11 @@ impl Requests {
 			}
 		}
 		Ok(ids)
+	}
+	/// Every byte charged so far.
+	#[cfg(all(test, any(feature = "qsvt", all(feature = "mpi", quest_native_mpi))))]
+	pub(crate) fn charged(&self) -> Result<usize> {
+		self.budget.estimate.total()
 	}
 	/// Control and target buffers, oracle frames and retained run bits.
 	pub(crate) fn scratch(&mut self, bytes: usize) -> Result<()> {
@@ -834,45 +852,53 @@ mod tests {
 		]
 	}
 
-	/// `QuEST` 4.3's storage for one dense matrix: flat elements, row pointers, flags.
+	/// `QuEST` 4.3's storage for one dense matrix: flat elements, row pointers, flags,
+	/// and on a GPU a device copy of the elements.
 	#[expect(
 		clippy::arithmetic_side_effects,
 		reason = "Layouts of the fixtures' one- and two-qubit handles cannot overflow"
 	)]
-	const fn comp_matr(qubits: usize) -> usize {
+	const fn comp_matr(qubits: usize, gpu: bool) -> usize {
 		let rows = 1 << qubits;
-		rows * rows * 16 + rows * 8 + 64
+		let elements = rows * rows * 16;
+		elements + rows * 8 + 64 + if gpu { elements } else { 0 }
 	}
 	#[expect(
 		clippy::arithmetic_side_effects,
 		reason = "Layouts of the fixtures' one- and two-qubit handles cannot overflow"
 	)]
-	const fn diag_matr(qubits: usize) -> usize {
-		(1 << qubits) * 16 + 64
+	const fn diag_matr(qubits: usize, gpu: bool) -> usize {
+		let elements = (1 << qubits) * 16;
+		elements + 64 + if gpu { elements } else { 0 }
 	}
-	/// Operators, each with row pointers, plus the superoperator.
+	/// Operators, each with row pointers, plus the superoperator and its device copy.
 	#[expect(
 		clippy::arithmetic_side_effects,
 		reason = "Layouts of the fixtures' one- and two-qubit handles cannot overflow"
 	)]
-	const fn kraus_map(qubits: usize, operators: usize) -> usize {
+	const fn kraus_map(qubits: usize, operators: usize, gpu: bool) -> usize {
 		let rows = 1 << qubits;
 		let superop = rows * rows;
-		operators * (rows * rows * 16 + rows * 8 + 8) + superop * superop * 16 + superop * 8 + 64
+		let elements = superop * superop * 16;
+		operators * (rows * rows * 16 + rows * 8 + 8)
+			+ elements
+			+ superop * 8
+			+ 64
+			+ if gpu { elements } else { 0 }
 	}
 	#[expect(
 		clippy::arithmetic_side_effects,
 		reason = "Layouts of the fixtures' one- and two-qubit handles cannot overflow"
 	)]
-	fn layout(handle: &NativeMatrix) -> usize {
+	fn layout(handle: &NativeMatrix, gpu: bool) -> usize {
 		match handle {
-			NativeMatrix::Dense { qubits, .. } => 2 * comp_matr(*qubits),
+			NativeMatrix::Dense { qubits, .. } => 2 * comp_matr(*qubits, gpu),
 			NativeMatrix::UnitaryDense {
 				states,
 				target_count,
 				..
-			} => 2 * comp_matr(*target_count) + states.len() * 4,
-			NativeMatrix::Diagonal { qubits, .. } => 2 * diag_matr(*qubits),
+			} => 2 * comp_matr(*target_count, gpu) + states.len() * 4,
+			NativeMatrix::Diagonal { qubits, .. } => 2 * diag_matr(*qubits, gpu),
 		}
 	}
 	/// The handle has the shape the matrix variant's key asks for.
@@ -915,11 +941,19 @@ mod tests {
 			cases: 64,
 			..Config::default()
 		});
-		let outcome = runner.run(&proptest::collection::vec(request(), 0..32), |plan| {
+		let strategy = (
+			proptest::collection::vec(request(), 0..32),
+			proptest::bool::ANY,
+		);
+		let outcome = runner.run(&strategy, |(plan, gpu)| {
 			let fail = |error: Error| TestCaseError::fail(error.to_string());
-			let mut requests = Requests::new(&inputs(usize::MAX), 6).map_err(fail)?;
+			// The estimate allows for a device copy whenever the snapshot says GPU.
+			let mut snapshot = inputs(usize::MAX);
+			snapshot.gpu = gpu;
+			let mut requests = Requests::new(&snapshot, 6).map_err(fail)?;
 			let mut matrices = BTreeMap::<(usize, Vec<bool>), MatrixId>::new();
 			let mut channels = BTreeMap::<usize, ChannelId>::new();
+			let mut oracles = BTreeMap::<usize, OracleId>::new();
 			for request in plan {
 				match request {
 					Request::Matrix(index, profile) => {
@@ -940,9 +974,13 @@ mod tests {
 						requests.reset().map_err(fail)?;
 					}
 					Request::Oracle(index, profile) => {
-						requests
+						// One body per fragment, whatever profile reaches it.
+						let id = requests
 							.oracle(&fixtures.oracles[index], &profile)
 							.map_err(fail)?;
+						if let Some(previous) = oracles.insert(index, id) {
+							proptest::prop_assert_eq!(previous, id);
+						}
 					}
 					Request::Scratch(bytes) => requests.scratch(bytes).map_err(fail)?,
 					Request::Fixed(bytes) => requests.fixed(bytes).map_err(fail)?,
@@ -951,6 +989,8 @@ mod tests {
 			// Different keys give different ids.
 			let distinct = matrices.values().collect::<std::collections::BTreeSet<_>>();
 			proptest::prop_assert_eq!(distinct.len(), matrices.len());
+			let distinct = channels.values().collect::<std::collections::BTreeSet<_>>();
+			proptest::prop_assert_eq!(distinct.len(), channels.len());
 			let admitted = requests.admit().map_err(fail)?;
 			let estimate = admitted.estimate().clone();
 			let pools = admitted.materialize().map_err(fail)?;
@@ -976,7 +1016,11 @@ mod tests {
 				proptest::prop_assert!(pools.channel(*id).is_ok());
 			}
 			// Per kind, the estimate is at least the actual layout.
-			let matrices_actual = pools.matrices.iter().map(layout).sum::<usize>();
+			let matrices_actual = pools
+				.matrices
+				.iter()
+				.map(|handle| layout(handle, gpu))
+				.sum::<usize>();
 			proptest::prop_assert!(estimate.kind(Kind::MatrixVariant).bytes >= matrices_actual);
 			let channels_actual = channels
 				.keys()
@@ -984,12 +1028,12 @@ mod tests {
 					let kraus = &fixtures.channels[index];
 					let qubits =
 						usize::try_from(kraus[0].dimension().max(2).ilog2()).unwrap_or(usize::MAX);
-					kraus_map(qubits, kraus.len())
+					kraus_map(qubits, kraus.len(), gpu)
 				})
 				.sum::<usize>();
 			proptest::prop_assert!(estimate.kind(Kind::KrausChannel).bytes >= channels_actual);
 			if pools.reset.is_some() {
-				proptest::prop_assert!(estimate.kind(Kind::ResetMap).bytes >= kraus_map(1, 2));
+				proptest::prop_assert!(estimate.kind(Kind::ResetMap).bytes >= kraus_map(1, 2, gpu));
 			}
 			Ok(())
 		});

@@ -146,15 +146,22 @@ impl<'env> AdmittedTransform<'env> {
 	pub fn prepare(self) -> Result<PreparedTransform<'env>> {
 		self.materialize()
 	}
-	/// Every part is admitted over one snapshot, and the main region's stamp must cover
-	/// the continuation's: the run then admits once, at the root.
+	/// Every part is admitted over one fingerprint snapshot and against what the parts
+	/// before it left. The main region's stamp must cover the continuation's: the run
+	/// then admits once, at the root.
 	fn new(
 		resources: &'env crate::environment::RuntimeResources,
 		transform: ValidatedTransform,
 		inputs: &PreparationInputs,
 	) -> Result<Self> {
-		let main = resources.admit_plan(plan(transform.main())?, inputs)?;
-		let continuation = AdmittedContinuation::new(resources, &transform, inputs, plan)?;
+		let main =
+			resources.admit_plan(plan(transform.main())?, &inputs.remaining_in(resources))?;
+		let continuation = AdmittedContinuation::new(
+			resources,
+			&transform,
+			&inputs.remaining_in(resources),
+			plan,
+		)?;
 		if let Some(part) = continuation.program() {
 			main.stamp().covers(part.stamp())?;
 		}

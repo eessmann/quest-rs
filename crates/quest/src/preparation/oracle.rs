@@ -3,12 +3,14 @@
 use super::ledger::{Budget, Kind, MatrixId, OracleId};
 use crate::{
 	Error, Register, RegisterKind, Result,
-	execution::{NativeControls, NativeMatrix, apply_gate, control_profile, execute_matrix, phase},
+	execution::{
+		NativeControls, NativeMatrix, apply_gate, control_profile, execute_matrix, phase,
+		quantum_controls,
+	},
 	values::reserve_vec,
 };
 use quest_compile::{
-	BoundGate, Control, ControlState, Executable, NumericalOperator, Operation, OracleFragment,
-	Program,
+	BoundGate, Executable, NumericalOperator, Operation, OracleFragment, Program,
 	dispatch_recipe::{
 		OracleProfile, RecipeLimits, discover_oracle_profiles_with_limits,
 		oracle_profile_storage_bytes,
@@ -72,8 +74,8 @@ impl OracleBodies {
 			max_qubits,
 			RecipeLimits::default().with_storage_cap(budget.remaining()?),
 		)?;
-		let new_body_count = self.preflight_discovered(&discovered, max_qubits, budget)?;
-		// Discovery stays live while bodies and profiles are copied. The preflight
+		let new_body_count = self.admit_discovery(&discovered, max_qubits, budget)?;
+		// Discovery stays live while bodies and profiles are copied. Its admission
 		// covers their overlap, and the discovery drops after the loop.
 		self.bodies
 			.try_reserve(new_body_count)
@@ -112,8 +114,8 @@ impl OracleBodies {
 		self.index(fragment)
 			.ok_or(Error::Value("missing oracle body"))
 	}
-	/// Work and storage for publishing a discovery, checked before anything is copied.
-	fn preflight_discovered(
+	/// Work and storage for publishing a discovery, admitted before anything is copied.
+	fn admit_discovery(
 		&self,
 		discovered: &[OracleProfile],
 		max_qubits: usize,
@@ -379,11 +381,11 @@ impl OracleBodies {
 			} => OracleOp::Gate {
 				gate: gate.clone(),
 				targets: local(targets),
-				controls: local_controls(controls),
+				controls: quantum_controls(controls),
 			},
 			Operation::GlobalPhase { radians, controls } => OracleOp::Phase {
 				radians: *radians,
-				controls: local_controls(controls),
+				controls: quantum_controls(controls),
 			},
 			Operation::Oracle {
 				fragment,
@@ -394,7 +396,7 @@ impl OracleBodies {
 					.index(fragment)
 					.ok_or(Error::Value("missing oracle body"))?,
 				targets: local(targets),
-				controls: local_controls(controls),
+				controls: quantum_controls(controls),
 				adjoint: fragment.is_adjoint(),
 			},
 			Operation::Numerical {
@@ -429,7 +431,7 @@ impl OracleBodies {
 				OracleOp::Numerical {
 					variants,
 					targets: local(targets),
-					controls: local_controls(controls),
+					controls: quantum_controls(controls),
 				}
 			}
 			Operation::Barrier { .. } => OracleOp::Barrier,
@@ -442,15 +444,6 @@ fn profile_bytes(controls: &[bool]) -> Result<usize> {
 		.len()
 		.checked_add(PROFILE_BYTES)
 		.ok_or(Error::Overflow)
-}
-fn local_controls(controls: &[Control]) -> Vec<QuantumControl> {
-	controls
-		.iter()
-		.map(|control| QuantumControl {
-			qubit: control.qubit().index(),
-			positive: control.state() == ControlState::One,
-		})
-		.collect()
 }
 
 enum OracleOp {

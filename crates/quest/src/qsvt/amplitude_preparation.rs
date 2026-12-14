@@ -673,7 +673,8 @@ impl<'env> PreparedAmplitudes<'env, '_, '_> {
 	}
 	/// Collectively stream a bounded primitive replay from frozen distributed coefficients.
 	/// # Errors
-	/// Rejects metadata/layout/capacity before emission. Any subsequent visitor or transport failure aborts MPI.
+	/// Rejects a changed numerical configuration (`ConfigurationChanged`) and
+	/// metadata/layout/capacity before emission. Any subsequent visitor or transport failure aborts MPI.
 	pub fn visit_mapped_gates(
 		&mut self,
 		targets: &[usize],
@@ -754,7 +755,9 @@ impl<'env> PreparedAmplitudes<'env, '_, '_> {
 	/// Actual `apply` repeats admission, so callers must not introduce new resource
 	/// owners or change numerical settings between preflight and replay.
 	/// # Errors
-	/// Collectively rejects any native replay admission failure before mutation.
+	/// Collectively rejects any native replay admission failure before mutation: a
+	/// register of another environment (`RegisterMismatch`), a changed numerical
+	/// configuration (`ConfigurationChanged`), layout, capacity or replay work.
 	pub fn admit_apply(
 		&self,
 		register: &CollectiveRegister<'_, '_, '_>,
@@ -774,7 +777,9 @@ impl<'env> PreparedAmplitudes<'env, '_, '_> {
 
 	/// Replay a full coherent preparation or its adjoint using checked native primitives.
 	/// # Errors
-	/// Collectively rejects register/layout/budget mismatch before mutation; subsequent failure is fatal.
+	/// Collectively rejects, before mutation, a register of another environment
+	/// (`RegisterMismatch`), a changed numerical configuration (`ConfigurationChanged`)
+	/// and layout/budget mismatch; subsequent failure is fatal.
 	pub fn apply(
 		&mut self,
 		register: &mut CollectiveRegister<'_, '_, '_>,

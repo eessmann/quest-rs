@@ -12,18 +12,30 @@ use crate::{
 	values::reserve_vec,
 };
 use cxx::UniquePtr;
+use quest_compile::language::vm::QuantumControl;
 use quest_compile::{
 	BoundGate, Control, ControlState,
 	dispatch_recipe::{self, DispatchStep, MatrixRecipe, PrimitiveGate},
 };
 #[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
-use quest_compile::{Operation, RegionPlan, language::vm::QuantumControl};
+use quest_compile::{Operation, RegionPlan};
 
 /// Each control's signed state, in order: the control profile of a matrix variant.
 pub fn control_profile(controls: &[Control]) -> Vec<bool> {
 	controls
 		.iter()
 		.map(|control| control.state() == ControlState::One)
+		.collect()
+}
+
+/// Each control as the interpreter's signed control.
+pub fn quantum_controls(controls: &[Control]) -> Vec<QuantumControl> {
+	controls
+		.iter()
+		.map(|control| QuantumControl {
+			qubit: control.qubit().index(),
+			positive: control.state() == ControlState::One,
+		})
 		.collect()
 }
 
@@ -151,16 +163,16 @@ enum PreparedOp {
 	},
 	Barrier,
 	Numerical {
-		cache: MatrixId,
+		variant: MatrixId,
 		targets: Vec<i32>,
 	},
 	Channel {
-		cache: ChannelId,
+		channel: ChannelId,
 		targets: Vec<i32>,
 	},
 	Reset {
 		target: usize,
-		cache: ResetId,
+		map: ResetId,
 	},
 	Conditional {
 		bit: usize,
@@ -358,13 +370,7 @@ fn walk_native(op: &Operation, requests: &mut Requests) -> Result<PreparedOp> {
 			Ok(PreparedOp::Oracle {
 				body: requests.oracle(fragment, &control_profile(controls))?,
 				targets: targets.iter().map(|target| target.index()).collect(),
-				controls: controls
-					.iter()
-					.map(|control| QuantumControl {
-						qubit: control.qubit().index(),
-						positive: control.state() == ControlState::One,
-					})
-					.collect(),
+				controls: quantum_controls(controls),
 				adjoint: fragment.is_adjoint(),
 			})
 		}
@@ -408,7 +414,7 @@ fn walk_native(op: &Operation, requests: &mut Requests) -> Result<PreparedOp> {
 				.checked_add(controls.len())
 				.ok_or(Error::Overflow)?;
 			requests.fixed(target_bytes(width.max(1))?)?;
-			let cache = requests.matrix(matrix, &control_profile(controls))?;
+			let variant = requests.matrix(matrix, &control_profile(controls))?;
 			let mut native_targets = wires(targets)?;
 			for control in controls.iter() {
 				native_targets
@@ -418,21 +424,24 @@ fn walk_native(op: &Operation, requests: &mut Requests) -> Result<PreparedOp> {
 				native_targets.push(0);
 			}
 			Ok(PreparedOp::Numerical {
-				cache,
+				variant,
 				targets: native_targets,
 			})
 		}
-		Operation::Channel { kraus, targets } => Ok(PreparedOp::Channel {
-			cache: requests.channel(kraus)?,
-			targets: if targets.is_empty() {
-				vec![0]
-			} else {
-				wires(targets)?
-			},
-		}),
+		Operation::Channel { kraus, targets } => {
+			requests.fixed(target_bytes(targets.len().max(1))?)?;
+			Ok(PreparedOp::Channel {
+				channel: requests.channel(kraus)?,
+				targets: if targets.is_empty() {
+					vec![0]
+				} else {
+					wires(targets)?
+				},
+			})
+		}
 		Operation::Reset { qubit } => Ok(PreparedOp::Reset {
 			target: qubit.index(),
-			cache: requests.reset()?,
+			map: requests.reset()?,
 		}),
 		Operation::Conditional {
 			bit,
@@ -687,19 +696,19 @@ fn execute<K: RegisterKind>(
 			controls,
 			adjoint,
 		} => pools.run_oracle(*body, targets, controls, *adjoint, register),
-		PreparedOp::Numerical { cache, targets } => {
-			execute_matrix(pools.matrix(*cache)?, register, targets, false)
+		PreparedOp::Numerical { variant, targets } => {
+			execute_matrix(pools.matrix(*variant)?, register, targets, false)
 		}
-		PreparedOp::Channel { cache, targets } => {
-			quest_sys::mix_kraus_map(register.pin(), targets, pools.channel(*cache)?)
+		PreparedOp::Channel { channel, targets } => {
+			quest_sys::mix_kraus_map(register.pin(), targets, pools.channel(*channel)?)
 				.context("applying density channel")
 		}
-		PreparedOp::Reset { target, cache } => {
+		PreparedOp::Reset { target, map } => {
 			if register.is_density() {
 				quest_sys::mix_kraus_map(
 					register.pin(),
 					&[i32::try_from(*target).map_err(|_| Error::Overflow)?],
-					pools.reset(*cache)?,
+					pools.reset(*map)?,
 				)
 				.context("resetting density qubit")
 			} else {
@@ -862,4 +871,98 @@ fn apply_primitive<K: RegisterKind>(
 		),
 	};
 	result.context("applying standard gate")
+}
+
+#[cfg(all(test, any(feature = "qsvt", all(feature = "mpi", quest_native_mpi))))]
+mod walk_tests {
+	use super::*;
+	use crate::preparation::Requests;
+	use googletest::prelude::*;
+	use quest_compile::{MatrixPolicy, NumericalOperator, QuantumRegionBuilder};
+
+	fn cyclic_shift() -> crate::Result<NumericalOperator> {
+		let matrix = faer::Mat::from_fn(32, 32, |row, col| {
+			Complex64::new(f64::from(row == (col.wrapping_add(1) & 31)), 0.0)
+		});
+		Ok(NumericalOperator::from_view(
+			matrix.as_ref(),
+			MatrixPolicy::default(),
+		)?)
+	}
+
+	/// The walk charges a conditional's own slot, and its numerical operation shares
+	/// one variant only with occurrences under the same control profile.
+	#[gtest]
+	fn conditional_numerical_occurrences_reuse_only_matching_control_profile()
+	-> googletest::Result<()> {
+		let environment = crate::Environment::builder().build()?;
+		let inputs = environment.resources.preparation_inputs()?;
+		let builder = QuantumRegionBuilder::new(6, 1)?;
+		let targets = (0..5)
+			.map(|index| builder.qubit(index))
+			.collect::<std::result::Result<Vec<_>, _>>()?;
+		let control = builder.qubit(5)?;
+		let bit = builder.bit(0)?;
+		let matrix = cyclic_shift()?;
+		let wrapped = |state| Operation::Conditional {
+			bit,
+			expected: false,
+			operation: Box::new(Operation::Numerical {
+				matrix: matrix.clone(),
+				targets: targets.clone().into(),
+				controls: vec![Control::new(control, state)].into(),
+			}),
+		};
+		let mut requests = Requests::new(&inputs, 6)?;
+		let mut charge = |op: &Operation| -> crate::Result<usize> {
+			let before = requests.charged()?;
+			walk(op, &mut requests)?;
+			requests
+				.charged()?
+				.checked_sub(before)
+				.ok_or(Error::Overflow)
+		};
+		let first = charge(&wrapped(ControlState::Zero))?;
+		let repeated = charge(&wrapped(ControlState::Zero))?;
+		let other_profile = charge(&wrapped(ControlState::One))?;
+		// A 64x64 dense native pair has at least 64^2 * 16 bytes of payload; a repeat
+		// is charged only its own slot, operands and targets.
+		expect_that!(first, gt(65_536));
+		expect_that!(repeated, ge(size_of::<PreparedOp>()));
+		expect_that!(repeated, lt(1_000));
+		expect_that!(other_profile, gt(65_536));
+		Ok(())
+	}
+
+	/// A materialized variant is built for one target count and rejects any other.
+	#[gtest]
+	fn a_matrix_variant_rejects_a_target_count_it_was_not_built_for() -> googletest::Result<()> {
+		let environment = crate::Environment::builder().build()?;
+		let inputs = environment.resources.preparation_inputs()?;
+		let swap = faer::Mat::from_fn(2, 2, |row, col| Complex64::new(f64::from(row != col), 0.0));
+		let diagonal =
+			faer::Mat::from_fn(2, 2, |row, col| Complex64::new(f64::from(row == col), 0.0));
+		let mut requests = Requests::new(&inputs, 2)?;
+		let ids = [
+			requests.matrix(
+				&NumericalOperator::from_view(swap.as_ref(), MatrixPolicy::default())?,
+				&[],
+			)?,
+			requests.matrix(
+				&NumericalOperator::from_view(diagonal.as_ref(), MatrixPolicy::default())?,
+				&[],
+			)?,
+		];
+		let pools = requests.admit()?.materialize()?;
+		let mut register = environment.state_vector(QubitCount::new(2)?)?;
+		for id in ids {
+			let variant = pools.matrix(id)?;
+			expect_true!(matches!(
+				execute_matrix(variant, &mut register, &[0, 1], false),
+				Err(Error::Value(_))
+			));
+			expect_true!(execute_matrix(variant, &mut register, &[1], false).is_ok());
+		}
+		Ok(())
+	}
 }
