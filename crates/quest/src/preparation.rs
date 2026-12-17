@@ -1,0 +1,40 @@
+//! What every prepared owner shares (ADR-0005): its retained memory and its run identity.
+//!
+//! - **The ledger** lists a prepared owner's retained memory by resource kind. The
+//!   owner walks its plan once into [`Requests`] (ADR-0014). Each request returns a
+//!   typed id at once, so the walk builds the prepared ops with their ids in place.
+//!   [`Requests::admit`] is preparation admission: pure over one
+//!   [`PreparationInputs`] snapshot, it allocates nothing native. The caller reserves
+//!   [`Admitted::bytes`], and [`Admitted::materialize`] then only allocates native
+//!   handles into [`Pools`], in id order. A collective caller materializes after its
+//!   commit point.
+//! - **Measured entries** ([`Measured`]) cover Rust capacities known only once
+//!   allocated: charged at an upper bound, then only shrunk.
+//! - **The stamp** records what run admission compares: environment, width and
+//!   register kind ([`Stamp`](stamp::Stamp)), plus the frozen fingerprint for owners whose
+//!   resources passed numerical admission ([`NumericalStamp`]). Run admission is pure
+//!   and returns a [`RunToken`], which native effects require.
+//!
+//! Per-apply execution cost is not shared here (ADR-0005). Nothing in this module is
+//! public: it changes no public API. Outside `quest`, neither a run token nor a
+//! measured entry can even be named:
+//! ```compile_fail,E0603
+//! fn forge(token: quest::preparation::RunToken<'_>) {}
+//! ```
+//! ```compile_fail,E0603
+//! fn build(entry: quest::preparation::Measured<'_, Vec<u8>>) {}
+//! ```
+//! Inside `quest`, their fields are private to this module: a run token comes only from
+//! run admission, and a measured entry only from [`Measured::new`] with its value.
+mod ledger;
+#[cfg(any(test, feature = "qsvt"))]
+mod measured;
+mod oracle;
+mod stamp;
+
+#[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
+pub use ledger::{Admitted, PreparationInputs};
+pub use ledger::{ChannelId, MatrixId, OracleId, Pools, Requests, ResetId};
+#[cfg(feature = "qsvt")]
+pub use measured::Measured;
+pub use stamp::{NumericalStamp, RegisterShape, RunToken};

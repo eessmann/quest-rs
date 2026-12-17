@@ -5,9 +5,11 @@ use std::{fmt::Display, marker::PhantomData};
 
 pub mod sealed {
 	pub trait Sealed {}
-	/// Native access to a context's register, inside a native effect only.
+	/// Native access to a context's register, inside a native effect only, and the
+	/// shape run admission compares it by.
 	pub trait NativeRegister<'r> {
 		fn native(&mut self) -> &mut crate::Register<'r, crate::StateVector>;
+		fn shape(&self) -> crate::preparation::RegisterShape<'r>;
 	}
 }
 
@@ -38,6 +40,9 @@ impl sealed::Sealed for Environment {}
 impl<'r> sealed::NativeRegister<'r> for Register<'r, StateVector> {
 	fn native(&mut self) -> &mut Self {
 		self
+	}
+	fn shape(&self) -> crate::preparation::RegisterShape<'r> {
+		crate::preparation::RegisterShape::of(self)
 	}
 }
 

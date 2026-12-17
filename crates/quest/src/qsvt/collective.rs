@@ -8,7 +8,8 @@ use super::{
 	ValidatedTransform,
 };
 use crate::collective::{
-	CollectiveEnvironment, CollectiveRegister, ExecutionContext, Operation, Sequence, Step,
+	CollectiveEnvironment, CollectiveRegister, ExecutionContext, NativeRegister, Operation,
+	Sequence, Step,
 };
 use crate::{Complex64, error::BackendResult};
 mod payload;
@@ -56,7 +57,10 @@ impl<'env, 'comm, 'runtime> PreparationBuilder<'env, 'comm, 'runtime, SuppliedTr
 		env.step(Operation::QsvtPrepareTransform, &[], |step| {
 			compare(step, env, &self.transform.0, None)?;
 			capacity(&self.transform.0, step.ranks())?;
-			let admission = AdmittedTransform::new(&env.resources, self.transform.0)?;
+			// Every rank admits over one agreed fingerprint.
+			let inputs = env.resources.preparation_inputs()?;
+			step.require_equal(&inputs.fingerprint_bytes());
+			let admission = AdmittedTransform::new(&env.resources, self.transform.0, &inputs)?;
 			step.commit(admission, |admission, effect| {
 				Ok(PreparedTransform {
 					environment: env,
@@ -107,9 +111,9 @@ impl<'env, 'comm, 'runtime> PreparedTransform<'env, 'comm, 'runtime> {
 		let mass = environment.step(Operation::QsvtRun, &[], |step| {
 			step.require_equal(&self.id.get().to_le_bytes());
 			step.require_equal(&register.id.get().to_le_bytes());
-			let admission = self.inner.admit_run(&register.inner)?;
-			step.commit(admission, |admission, _| {
-				let result = self.inner.run_admitted(&mut register.inner, admission)?;
+			let token = self.inner.admit_run(register.shape())?;
+			step.commit(token, |token, _| {
+				let result = self.inner.run_admitted(&mut register.inner, &token)?;
 				let mass = result.mass();
 				let _ = result.release();
 				Ok::<_, Error>(mass)
@@ -235,12 +239,15 @@ impl<'env, 'comm, 'runtime> OverlapBuilder<'env, 'comm, 'runtime, SuppliedVector
 				&self.transform,
 				Some((&self.input.0, &self.reference.0)),
 			)?;
+			let inputs = env.resources.preparation_inputs()?;
+			step.require_equal(&inputs.fingerprint_bytes());
 			let admission = AdmittedOverlap::with_padding(
 				&env.resources,
 				self.transform,
 				&self.input.0,
 				&self.reference.0,
 				rank_bits(step.ranks())?,
+				&inputs,
 			)?;
 			step.commit(admission, |admission, effect| {
 				Ok(PreparedOverlap {
@@ -267,8 +274,8 @@ impl PreparedOverlap<'_, '_, '_> {
 	pub fn run(&mut self) -> Result<super::OverlapObservation> {
 		let environment = self.environment;
 		environment.step(Operation::QsvtRunOverlap, &[self.id], |step| {
-			let admission = self.inner.admit_run()?;
-			step.commit(admission, |admission, _| self.inner.run_admitted(admission))
+			let token = self.inner.admit_run()?;
+			step.commit(token, |token, _| self.inner.run_admitted(&token))
 		})
 	}
 }

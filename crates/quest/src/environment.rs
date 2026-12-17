@@ -333,25 +333,25 @@ pub struct Reservation<'a> {
 	pub(crate) environment: &'a RuntimeResources,
 	bytes: usize,
 }
-#[cfg(feature = "qsvt")]
+#[cfg(any(test, feature = "qsvt"))]
 impl Reservation<'_> {
 	pub(crate) const fn bytes(&self) -> usize {
 		self.bytes
 	}
-	/// Reconcile an admitted owner with its actual retained payload capacity.
-	pub(crate) fn resize(&mut self, bytes: usize) -> Result<()> {
-		let current = self.environment.allocated.get();
-		let total = current
-			.checked_sub(self.bytes)
-			.and_then(|n| n.checked_add(bytes))
-			.ok_or(Error::Overflow)?;
-		if total > self.environment.budget.bytes() {
-			return Err(Error::Budget {
-				requested: total,
-				available: self.environment.budget.bytes(),
-			});
-		}
-		self.environment.allocated.set(total);
+	/// Release what a retained value did not use. A charge never grows after its
+	/// allocation: growth is an error and leaves the charge unchanged.
+	pub(crate) fn shrink_to(&mut self, bytes: usize) -> Result<()> {
+		let released = self
+			.bytes
+			.checked_sub(bytes)
+			.ok_or(Error::Value("retained bytes grew past their reservation"))?;
+		self.environment.allocated.set(
+			self.environment
+				.allocated
+				.get()
+				.checked_sub(released)
+				.ok_or(Error::Overflow)?,
+		);
 		self.bytes = bytes;
 		Ok(())
 	}

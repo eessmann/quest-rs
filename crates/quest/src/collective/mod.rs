@@ -41,6 +41,9 @@ mod operation;
 mod step;
 
 pub use context::ExecutionContext;
+/// The shape of a context's register, for run admission (ADR-0008).
+#[cfg(all(feature = "qsvt", feature = "mpi", quest_native_mpi))]
+pub(crate) use context::sealed::NativeRegister;
 pub use operation::Operation;
 pub use step::{Committed, CommonInput, Effect, Step};
 pub(crate) use step::{StepContext, Transport};

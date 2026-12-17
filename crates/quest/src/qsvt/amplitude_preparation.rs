@@ -4,12 +4,13 @@
 //! coefficient delivery is a charged baseline, not a logarithmic gate-count claim.
 use crate::{
 	Complex64, Error, Result,
+	collective::NativeRegister,
 	collective::{
 		CollectiveEnvironment, CollectiveRegister, ExecutionContext, NodePlacement, Operation,
 		Sequence, Step,
 	},
 	environment::{Reservation, RuntimeResources},
-	error::BackendResult,
+	preparation::{NumericalStamp, RunToken},
 	values::reserve_vec,
 };
 use quest_qsvt::{
@@ -216,7 +217,8 @@ pub struct PreparedAmplitudes<'env, 'comm, 'runtime> {
 	identity: [u64; 2],
 	resources: DistributedPreparationResources,
 	limits: DistributedPreparationLimits,
-	fingerprint: quest_sys::NumericalFingerprint,
+	/// Environment, state vectors of any width, and the frozen fingerprint.
+	stamp: NumericalStamp<'env>,
 	send: Vec<u8>,
 	receive: Vec<u8>,
 	_reservation: Reservation<'env>,
@@ -347,8 +349,8 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 			send.resize(resources.max_packet_bytes, 0);
 			let mut receive = reserve_vec(resources.max_packet_bytes)?;
 			receive.resize(resources.max_packet_bytes, 0);
-			let fingerprint =
-				quest_sys::get_numerical_fingerprint().context("freezing amplitude environment")?;
+			let stamp =
+				NumericalStamp::any_width(&self.resources, &self.resources.preparation_inputs()?);
 			let (scale, source_identity) =
 				step.exchange(|lane| tree::input_summary(lane, &shard))?;
 			if scale == 0. {
@@ -405,7 +407,7 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 					identity: [source_identity, table_identity],
 					resources,
 					limits,
-					fingerprint,
+					stamp,
 					send,
 					receive,
 					_reservation: reservation,
@@ -546,7 +548,7 @@ fn capacity(
 	}
 	Ok(())
 }
-impl PreparedAmplitudes<'_, '_, '_> {
+impl<'env> PreparedAmplitudes<'env, '_, '_> {
 	#[must_use]
 	pub const fn norm(&self) -> f64 {
 		self.norm
@@ -588,11 +590,6 @@ impl PreparedAmplitudes<'_, '_, '_> {
 				.unwrap_or(0)
 		}) {
 			return Err(Error::Value("amplitude replay control width"));
-		}
-		let fingerprint = quest_sys::get_numerical_fingerprint()
-			.context("checking amplitude replay environment")?;
-		if fingerprint != self.fingerprint {
-			return Err(Error::Value("amplitude environment changed"));
 		}
 		for word in [
 			self.identity[0],
@@ -676,7 +673,8 @@ impl PreparedAmplitudes<'_, '_, '_> {
 	}
 	/// Collectively stream a bounded primitive replay from frozen distributed coefficients.
 	/// # Errors
-	/// Rejects metadata/layout/capacity before emission. Any subsequent visitor or transport failure aborts MPI.
+	/// Rejects a changed numerical configuration (`ConfigurationChanged`) and
+	/// metadata/layout/capacity before emission. Any subsequent visitor or transport failure aborts MPI.
 	pub fn visit_mapped_gates(
 		&mut self,
 		targets: &[usize],
@@ -687,6 +685,9 @@ impl PreparedAmplitudes<'_, '_, '_> {
 	) -> Result<()> {
 		let environment = self.environment;
 		environment.step(Operation::AmplitudeVisit, &[self.id], |step| {
+			// No register: the frozen fingerprint is the whole run admission.
+			self.stamp
+				.admit_environment(&self.stamp.environment().fingerprint()?)?;
 			self.admit(step, targets, mask, value, adjoint, None)?;
 			step.commit((), |(), effect| {
 				self.replay(&mut effect.lane(), targets, mask, value, adjoint, visitor)
@@ -694,6 +695,7 @@ impl PreparedAmplitudes<'_, '_, '_> {
 			})
 		})
 	}
+	/// Run admission against the register, then layout, capacity and replay work.
 	fn native_executor<'register>(
 		&self,
 		step: &mut AmplitudeStep<'_, '_, '_>,
@@ -702,10 +704,13 @@ impl PreparedAmplitudes<'_, '_, '_> {
 		mask: usize,
 		value: usize,
 		adjoint: bool,
-	) -> Result<super::replay_native::ReplayGateExecutor<'register>> {
-		if !std::ptr::eq(self.environment, register.environment) {
-			return Err(Error::Value("amplitude register environment mismatch"));
-		}
+	) -> Result<(
+		super::replay_native::ReplayGateExecutor<'register>,
+		RunToken<'env>,
+	)> {
+		let token = self
+			.stamp
+			.admit_run(register.shape(), &self.stamp.environment().fingerprint()?)?;
 		step.require_equal(&self.id.get().to_le_bytes());
 		step.require_equal(&register.id.get().to_le_bytes());
 		let executor = super::replay_native::ReplayGateExecutor::new(&register.inner)?;
@@ -741,7 +746,7 @@ impl PreparedAmplitudes<'_, '_, '_> {
 			register.deployment().local_amplitudes(),
 			1,
 		)?;
-		Ok(executor)
+		Ok((executor, token))
 	}
 	/// Collectively check complete native replay admission without changing state or coefficients.
 	///
@@ -750,7 +755,9 @@ impl PreparedAmplitudes<'_, '_, '_> {
 	/// Actual `apply` repeats admission, so callers must not introduce new resource
 	/// owners or change numerical settings between preflight and replay.
 	/// # Errors
-	/// Collectively rejects any native replay admission failure before mutation.
+	/// Collectively rejects any native replay admission failure before mutation: a
+	/// register of another environment (`RegisterMismatch`), a changed numerical
+	/// configuration (`ConfigurationChanged`), layout, capacity or replay work.
 	pub fn admit_apply(
 		&self,
 		register: &CollectiveRegister<'_, '_, '_>,
@@ -761,16 +768,18 @@ impl PreparedAmplitudes<'_, '_, '_> {
 	) -> Result<()> {
 		self.environment
 			.step(Operation::AmplitudeAdmitApply, &[], |step| {
-				let executor =
+				let admitted =
 					self.native_executor(step, register, targets, mask, value, adjoint)?;
-				drop(executor);
+				drop(admitted);
 				step.commit((), |(), _| Ok(()))
 			})
 	}
 
 	/// Replay a full coherent preparation or its adjoint using checked native primitives.
 	/// # Errors
-	/// Collectively rejects register/layout/budget mismatch before mutation; subsequent failure is fatal.
+	/// Collectively rejects, before mutation, a register of another environment
+	/// (`RegisterMismatch`), a changed numerical configuration (`ConfigurationChanged`)
+	/// and layout/budget mismatch; subsequent failure is fatal.
 	pub fn apply(
 		&mut self,
 		register: &mut CollectiveRegister<'_, '_, '_>,
@@ -781,8 +790,12 @@ impl PreparedAmplitudes<'_, '_, '_> {
 	) -> Result<()> {
 		let environment = self.environment;
 		environment.step(Operation::AmplitudeApply, &[], |step| {
-			let executor = self.native_executor(step, register, targets, mask, value, adjoint)?;
-			step.commit(executor, |mut executor, effect| {
+			let admitted = self.native_executor(step, register, targets, mask, value, adjoint)?;
+			step.commit(admitted, |(mut executor, token), effect| {
+				debug_assert!(
+					token.is_for(register.shape()),
+					"replay runs only on the register its run admission admitted"
+				);
 				self.replay(
 					&mut effect.lane(),
 					targets,

@@ -170,12 +170,13 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 				|bytes| {
 					vectors = add(vectors, bytes)?;
 					remaining = remaining.checked_sub(1).ok_or(Error::Overflow)?;
-					reservation.resize(add(add(base, vectors)?, mul(remaining, one_vector)?)?)?;
+					reservation
+						.shrink_to(add(add(base, vectors)?, mul(remaining, one_vector)?)?)?;
 					peak(&self.resources, limits)?;
 					Ok(())
 				},
 			)?;
-			reservation.resize(layout.bytes(
+			reservation.shrink_to(layout.bytes(
 				&schedule,
 				size_of::<PreparedMatchingLcuTransform<'_, '_, '_>>(),
 			)?)?;

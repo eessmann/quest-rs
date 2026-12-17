@@ -7,6 +7,7 @@ use super::{
 use crate::{
 	Complex64, Environment, Error, QubitCount, Register, StateVector,
 	environment::{Reservation, RuntimeResources},
+	preparation::Measured,
 	values::reserve_vec,
 };
 use quest_qsvt::{
@@ -178,8 +179,26 @@ fn input_bytes<T>(
 		add(owner_bytes, STACK_ALLOWANCE)?,
 	)
 }
-fn mapping(child: &[usize], selectors: &[usize], count: QubitCount) -> crate::Result<Vec<usize>> {
-	let mut out = reserve_vec(add(child.len(), selectors.len())?)?;
+/// The child targets then the selectors: a measured entry of its own, charged
+/// before its allocation.
+fn mapped_targets<'env>(
+	resources: &'env RuntimeResources,
+	child: &[usize],
+	selectors: &[usize],
+	count: QubitCount,
+) -> crate::Result<Measured<'env, Vec<usize>>> {
+	let length = add(child.len(), selectors.len())?;
+	Measured::new(resources, mul(length, size_of::<usize>())?, || {
+		mapping(child, selectors, count, length)
+	})
+}
+fn mapping(
+	child: &[usize],
+	selectors: &[usize],
+	count: QubitCount,
+	length: usize,
+) -> crate::Result<Vec<usize>> {
+	let mut out = reserve_vec(length)?;
 	out.extend_from_slice(child);
 	out.extend_from_slice(selectors);
 	let mut mask = 0usize;
@@ -200,7 +219,7 @@ pub struct PreparedMatchingLcu<'env> {
 	resources: &'env RuntimeResources,
 	terms: Vec<(Complex64, PreparedMatching<'env>)>,
 	plan: LcuPlan,
-	targets: Vec<usize>,
+	targets: Measured<'env, Vec<usize>>,
 	count: QubitCount,
 	executor: ReplayGateExecutor<'env>,
 	metadata: Reservation<'env>,
@@ -239,11 +258,7 @@ impl Environment {
 		)?)?;
 		let mut plan_storage = self.resources.reserve(limits.plan.max_bytes)?;
 		checked_peak(&self.resources, limits)?;
-		let targets = mapping(first.1.targets(), &selectors, count)?;
-		metadata.resize(add(
-			metadata.bytes(),
-			mul(targets.capacity(), size_of::<usize>())?,
-		)?)?;
+		let targets = mapped_targets(&self.resources, first.1.targets(), &selectors, count)?;
 		checked_peak(&self.resources, limits)?;
 		let mut descriptors = reserve_vec(terms.len())?;
 		for (weight, child) in &terms {
@@ -271,15 +286,12 @@ impl Environment {
 			return Err(Error::Value("weighted matching selector count").into());
 		}
 		drop(selectors);
-		plan_storage.resize(plan.retained_bytes()?)?;
+		plan_storage.shrink_to(plan.retained_bytes()?)?;
 		let executor = ReplayGateExecutor::with_resources(&self.resources, count)?;
-		metadata.resize(add(
-			add(
-				mul(
-					terms.capacity(),
-					size_of::<(Complex64, PreparedMatching<'_>)>(),
-				)?,
-				mul(targets.capacity(), size_of::<usize>())?,
+		metadata.shrink_to(add(
+			mul(
+				terms.capacity(),
+				size_of::<(Complex64, PreparedMatching<'_>)>(),
 			)?,
 			add(size_of::<PreparedMatchingLcu<'_>>(), STACK_ALLOWANCE)?,
 		)?)?;
@@ -318,14 +330,18 @@ impl<'env> PreparedMatchingLcu<'env> {
 	pub fn targets(&self) -> &[usize] {
 		&self.targets
 	}
+	/// Metadata, PREP, target and executor charges: the wrapper's own Rust capacities.
+	fn wrapper_bytes(&self) -> crate::Result<usize> {
+		add(
+			add(self.metadata.bytes(), self.plan_storage.bytes())?,
+			add(self.targets.bytes(), self.executor.retained_bytes())?,
+		)
+	}
 	/// Owned modeled payload including actual capacities and every native child guard.
 	/// # Errors
 	/// Rejects count overflow.
 	pub fn retained_bytes(&self) -> Result<usize> {
-		let base = add(
-			add(self.metadata.bytes(), self.plan_storage.bytes())?,
-			self.executor.retained_bytes(),
-		)?;
+		let base = self.wrapper_bytes()?;
 		self.terms.iter().try_fold(base, |sum, (_, child)| {
 			Ok(add(sum, child.retained_bytes()?)?)
 		})
@@ -355,10 +371,7 @@ impl<'env> PreparedMatchingLcu<'env> {
 			child_native_accounted_bytes: self.terms.iter().try_fold(0, |sum, (_, child)| {
 				add(sum, child.native_accounted_bytes())
 			})?,
-			wrapper_accounted_rust_bytes: add(
-				add(self.metadata.bytes(), self.plan_storage.bytes())?,
-				self.executor.retained_bytes(),
-			)?,
+			wrapper_accounted_rust_bytes: self.wrapper_bytes()?,
 			..MatchingLcuResources::default()
 		};
 		self.plan.visit_mapped_steps(

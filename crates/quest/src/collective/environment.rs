@@ -58,6 +58,7 @@ use crate::{
 	QubitCount, Register, Result, RunOutput, StateVector,
 	environment::{Reservation, RuntimeResources},
 	error::BackendResult,
+	preparation::RegisterShape,
 	values::reserve_vec,
 };
 use std::fmt::Display;
@@ -232,6 +233,9 @@ impl Sealed for CollectiveEnvironment<'_, '_> {}
 impl<'r> NativeRegister<'r> for CollectiveRegister<'r, '_, '_> {
 	fn native(&mut self) -> &mut Register<'r, StateVector> {
 		&mut self.inner
+	}
+	fn shape(&self) -> RegisterShape<'r> {
+		RegisterShape::of(&self.inner)
 	}
 }
 impl<'comm, 'runtime> ExecutionContext for CollectiveEnvironment<'comm, 'runtime> {
@@ -434,7 +438,10 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 			drop(output_storage);
 			drop(payload_storage);
 			drop(vm_storage);
-			let admission = self.resources.admit_plan(plan)?;
+			// Every rank admits over one agreed fingerprint.
+			let inputs = self.resources.preparation_inputs()?;
+			step.require_equal(&inputs.fingerprint_bytes());
+			let admission = self.resources.admit_plan(plan, &inputs)?;
 			step.commit(admission, |admission, effect| {
 				let inner = admission.materialize()?;
 				drop(region_storage);
@@ -732,10 +739,12 @@ impl CollectivePreparedProgram<'_, '_, '_> {
 		environment.step(Operation::Run, &[], |step| {
 			step.require_equal(&self.id.get().to_le_bytes());
 			step.require_equal(&register.id.get().to_le_bytes());
-			let bits = self.inner.admit_run(&register.inner)?;
+			let token = self
+				.inner
+				.admit_run(register.shape(), &environment.resources.fingerprint()?)?;
 			let output_storage = environment.resources.reserve(self.output_bytes)?;
-			step.commit((bits, output_storage), |(bits, _output_storage), _| {
-				self.inner.run_admitted(&mut register.inner, bits)?;
+			step.commit((token, output_storage), |(token, _output_storage), _| {
+				self.inner.run_admitted(&mut register.inner, &token)?;
 				Ok(self.output.clone())
 			})
 		})

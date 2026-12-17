@@ -320,13 +320,13 @@ impl Environment {
 			|bytes| {
 				vectors = add(vectors, bytes)?;
 				remaining = remaining.checked_sub(1).ok_or(Error::Overflow)?;
-				reservation.resize(add(add(base, vectors)?, mul(remaining, one_vector)?)?)?;
+				reservation.shrink_to(add(add(base, vectors)?, mul(remaining, one_vector)?)?)?;
 				peak(&self.resources, limits)?;
 				Ok(())
 			},
 		)?;
 		reservation
-			.resize(layout.bytes(&schedule, size_of::<PreparedMatchingLcuTransform<'_>>())?)?;
+			.shrink_to(layout.bytes(&schedule, size_of::<PreparedMatchingLcuTransform<'_>>())?)?;
 		let executor = ReplayGateExecutor::with_resources(&self.resources, count)?;
 		peak(&self.resources, limits)?;
 		Ok(PreparedMatchingLcuTransform {

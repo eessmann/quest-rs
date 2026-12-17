@@ -2786,6 +2786,7 @@ dependencies = [
  "mpi",
  "ndarray 0.17.2",
  "num-complex",
+ "proptest",
  "quest-build",
  "quest-compile",
  "quest-numerics",
