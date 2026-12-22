@@ -126,7 +126,7 @@ mod tests {
 			let receipt = arguments
 				.scaling_evidence(observed, observed, 128, 256)
 				.unwrap();
-			assert_eq!(receipt["schema_version"], 6);
+			assert_eq!(receipt["schema_version"], 8);
 			assert_eq!(receipt["evidence_kind"], "scaling-only");
 			assert_eq!(receipt["capacity_closed"], false);
 			assert!(receipt["whole_node_enforced_memory_cap_bytes"].is_null());
@@ -350,7 +350,7 @@ impl Arguments {
 		node_envelope: usize,
 	) -> Option<Value> {
 		(self.mode == Mode::Scaling).then(|| json!({
-			"schema_version":6,"evidence_kind":"scaling-only","capacity_closed":false,
+			"schema_version":8,"evidence_kind":"scaling-only","capacity_closed":false,
 			"capacity_status":"not assessed: no verified whole-node enforcement",
 			"process_address_space_limits_before":before.value(),
 			"process_address_space_limits_after":after.value(),

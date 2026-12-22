@@ -403,6 +403,11 @@ full matrix first and then discards it is insufficient.
 
 ### Task 7 — Bounded portable replay from distributed resources
 
+**Withdrawn.** [ADR-0015](../../docs/adr/0015-the-matching-gate-stream-has-one-generator-over-a-local-directory-that-marks-cycle-leaders.md)
+generates the matching gate stream from local directories only, and a loaded
+matching reaches execution through fused native preparation. The original task
+follows for reference.
+
 **Files:** Extend `crates/quest-qsvt/src/replay.rs`, `replay_transform.rs`,
 `crates/quest/src/qsvt/matching_transform.rs` and their tests. Proposed:
 `crates/quest/tests/sharded_replay.rs`.
@@ -475,8 +480,8 @@ with node count, principally in the measured loading stage. Profile that stage's
 work and communication before selecting an optimization or claiming a cause.
 The [phase measurements](../../docs/verification/2026-10-06-matching-load-phases.md)
 attribute about 95–98% of two-, four- and eight-node loading time to portable
-replay admission in the measured optimized probe. Native resource loading now
-has a separate checked entry point. Completed GNU/Cray comparisons preserve
+replay admission in the measured optimized probe. Loading no longer performs
+that admission. Completed GNU/Cray comparisons preserve
 forward-state hashes and roundtrip accuracy while reducing loading time.
 The [controlled-profile storage bound](../../docs/research/distributed-capacity-memory.md)
 shows that this particular two-register experiment cannot close the strict

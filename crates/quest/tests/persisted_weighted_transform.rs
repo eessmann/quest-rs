@@ -24,9 +24,8 @@ use quest::{
 	collective::{CollectiveEnvironment, MpiRuntime},
 };
 use quest_qsvt::{
-	EncodingDescriptor, FrozenMatchingRecord, MatchingHeader, NumericalPolicy, ReplayEncoding,
-	ReplayGate,
-	matching_resource::{MatchingResource, ResourceMatchingEncoding},
+	CyclicPartition, MatchingEncoding, MatchingShard, NumericalPolicy, ReplayEncoding,
+	matching_directory::{ReplayLimits, ShardDirectory},
 	portfolio::{PortfolioLimits, WeightedLcu},
 	replay_transform::{ReplayTransform, TransformSchedule},
 };
@@ -183,95 +182,11 @@ fn distributed_consumer_readout_uses_matching_packets() -> Result {
 	}
 	Ok(())
 }
-#[derive(Clone, Debug)]
-struct FullResource {
-	header: MatchingHeader,
-	id: u64,
-	records: Vec<FrozenMatchingRecord>,
-}
-impl MatchingResource for FullResource {
-	fn header(&self) -> MatchingHeader {
-		self.header
-	}
-	fn frozen_identity(&self) -> u64 {
-		self.id
-	}
-	fn retained_bytes(&self) -> quest_qsvt::Result<usize> {
-		Ok(self.records.capacity() * size_of::<FrozenMatchingRecord>() + size_of::<Self>())
-	}
-	fn query_work_bound(&self) -> usize {
-		64
-	}
-	fn query_communication_bound(&self) -> usize {
-		0
-	}
-	fn next_record(
-		&self,
-		color: usize,
-		bound: Option<usize>,
-		reverse: bool,
-	) -> quest_qsvt::Result<Option<FrozenMatchingRecord>> {
-		let candidates = self.records.iter().filter(|r| {
-			r.column().color == color
-				&& bound.is_none_or(|b| {
-					if reverse {
-						r.column().source < b
-					} else {
-						r.column().source > b
-					}
-				})
-		});
-		Ok(if reverse {
-			candidates.max_by_key(|r| r.column().source)
-		} else {
-			candidates.min_by_key(|r| r.column().source)
-		}
-		.copied())
-	}
-	fn forward(
-		&self,
-		color: usize,
-		source: usize,
-	) -> quest_qsvt::Result<Option<FrozenMatchingRecord>> {
-		Ok(self
-			.records
-			.iter()
-			.find(|r| r.column().color == color && r.column().source == source)
-			.copied())
-	}
-	fn reverse(&self, color: usize, destination: usize) -> quest_qsvt::Result<Option<usize>> {
-		Ok(self
-			.records
-			.iter()
-			.find(|r| r.column().color == color && r.column().destination == destination)
-			.map(|r| r.column().source))
-	}
-}
-#[derive(Clone, Debug)]
-struct Oracle {
-	resource: ResourceMatchingEncoding<FullResource>,
-	descriptor: EncodingDescriptor,
-}
-impl ReplayEncoding for Oracle {
-	fn descriptor(&self) -> quest_qsvt::Result<EncodingDescriptor> {
-		Ok(self.descriptor.clone())
-	}
-	fn retained_bytes(&self) -> quest_qsvt::Result<usize> {
-		self.resource.retained_bytes()
-	}
-	fn visit_replay(
-		&self,
-		adjoint: bool,
-		visitor: &mut dyn FnMut(ReplayGate) -> quest_qsvt::Result<()>,
-	) -> quest_qsvt::Result<()> {
-		self.resource.visit_replay(adjoint, visitor)
-	}
-}
-fn oracle(directory: &Path, term: usize) -> Result<Oracle> {
+/// The published records behind the portable stream, every bucket in one shard.
+fn oracle(directory: &Path, term: usize) -> Result<MatchingEncoding> {
 	let path = directory.join(format!("term-{term}"));
 	let io = runtime::persistence().io;
 	let manifest = MatchingManifest::open(path.join("manifest.json"), io)?;
-	let header = manifest.header()?;
 	let mut records = Vec::new();
 	for bucket in 0..8 {
 		manifest
@@ -282,26 +197,16 @@ fn oracle(directory: &Path, term: usize) -> Result<Oracle> {
 			})?;
 	}
 	assert_eq!(records.len(), 8);
-	let descriptor = EncodingDescriptor::from_matching_header(header)?;
-	let resource = ResourceMatchingEncoding::new(
-		FullResource {
-			header,
-			id: u64::from_le_bytes(manifest.semantic_sha256()[..8].try_into()?),
-			records,
-		},
-		runtime::persistence().replay,
+	let shard = MatchingShard::from_parts(
+		manifest.header()?,
+		CyclicPartition::new(0, 1)?,
+		records,
+		NumericalPolicy::default(),
 	)?;
-	// Resource admission independently validates the actual immutable colored records/angles.
-	// Native uses the header completion identity; the portable resource adds file provenance.
-	// This test adapter uses native completion metadata only after checking identical records.
-	assert_eq!(
-		resource.recipe().descriptor().source_identity,
-		descriptor.source_identity
-	);
-	Ok(Oracle {
-		resource,
-		descriptor,
-	})
+	Ok(MatchingEncoding::new(
+		ShardDirectory::new(shard)?,
+		ReplayLimits::default(),
+	)?)
 }
 fn consumer_admission(
 	env: &CollectiveEnvironment<'_, '_>,

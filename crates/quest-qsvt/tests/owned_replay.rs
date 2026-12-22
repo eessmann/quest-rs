@@ -3,10 +3,6 @@
 	clippy::indexing_slicing,
 	reason = "Small independent whole-unitary references"
 )]
-#[allow(
-	dead_code,
-	reason = "This target needs only the shared primitive interpreter"
-)]
 mod portfolio_support;
 use quest_qsp::{PhaseSequence, WxSymmetric};
 use quest_qsvt::{

@@ -1,30 +1,28 @@
-//! Collective publication, restart and gate replay from immutable matching resources.
+//! Collective publication and restart of immutable matching shards.
 //!
-//! Each participant retains only its source-owned columns and destination-owned
-//! inverse directory. Logical bucket ownership can change with communicator size.
+//! Each participant retains only its source-owned columns. Logical bucket
+//! ownership can change with communicator size.
 use super::matching::{
 	collective::reduce_coverage,
 	preprocess::{ProducedMatching, ReverseRecord},
 };
 use crate::{
 	Error,
-	collective::{CollectiveRegister, ExecutionContext, MpiCommunicator, Operation, Step},
+	collective::{MpiCommunicator, Operation, Step},
 };
 use quest_qsvt::{
 	CyclicPartition, FrozenMatchingRecord, MatchingHeader, MatchingShard, NumericalPolicy,
-	ReplayGate,
-	matching_resource::{AdmittedMatchingReplay, ResourceReplayLimits, ResourceReplayStatistics},
 };
 use quest_qsvt_io::sharded_matching::{
 	MatchingBucketReceipt, MatchingManifest, ShardIoLimits, write_bucket,
 };
 use std::{path::Path, sync::Arc};
-mod directory;
 mod loading;
 mod preparation;
-use directory::{Directory, build_reverse};
+mod reverse;
+use reverse::build_reverse;
 type LoadStep<'s, 'comm> = Step<'s, MpiCommunicator<'comm>>;
-pub use loading::{LoadDirectoryStatistics, LoadStatistics};
+pub use loading::LoadStatistics;
 pub use preparation::{PersistedPreparationLimits, PersistedPreparationResources};
 
 /// Typed persistence and collective admission failure; MPI corruption is fatal.
@@ -48,7 +46,7 @@ impl From<crate::collective::Rejection> for PersistenceError {
 pub type Result<T> = std::result::Result<T, PersistenceError>;
 /// Wire size of one bucket receipt: its twelve words.
 const RECEIPT_BYTES: usize = 96;
-/// Local storage, IO and transport admission; replay has independent work/gate limits.
+/// Local storage, IO, work and transport admission for publishing and loading.
 #[derive(Clone, Copy, Debug)]
 pub struct PersistenceLimits {
 	pub io: ShardIoLimits,
@@ -59,8 +57,8 @@ pub struct PersistenceLimits {
 	/// temporarily; this is not an allocator quota or an HDF5/MPI/RSS bound.
 	/// Publication has its separate producer/storage admission.
 	pub max_bytes: usize,
+	pub max_work: usize,
 	pub max_communication_bytes: usize,
-	pub replay: ResourceReplayLimits,
 }
 impl Default for PersistenceLimits {
 	fn default() -> Self {
@@ -68,35 +66,9 @@ impl Default for PersistenceLimits {
 			io: ShardIoLimits::default(),
 			max_local_records: 1_048_576,
 			max_bytes: 268_435_456,
+			max_work: 268_435_456,
 			max_communication_bytes: 1_073_741_824,
-			replay: ResourceReplayLimits::default(),
 		}
-	}
-}
-/// Limits for verified immutable resource loading, independent of gate replay.
-#[derive(Clone, Copy, Debug)]
-pub struct ResourceLoadLimits {
-	pub io: ShardIoLimits,
-	pub max_local_records: usize,
-	/// Explicit Rust payload envelope; native IO, allocator and MPI costs are separate.
-	pub max_bytes: usize,
-	pub max_work: usize,
-	pub max_communication_bytes: usize,
-}
-impl From<PersistenceLimits> for ResourceLoadLimits {
-	fn from(limits: PersistenceLimits) -> Self {
-		Self {
-			io: limits.io,
-			max_local_records: limits.max_local_records,
-			max_bytes: limits.max_bytes,
-			max_work: limits.replay.max_work,
-			max_communication_bytes: limits.max_communication_bytes,
-		}
-	}
-}
-impl Default for ResourceLoadLimits {
-	fn default() -> Self {
-		PersistenceLimits::default().into()
 	}
 }
 fn word(n: usize) -> Result<u64> {
@@ -105,12 +77,12 @@ fn word(n: usize) -> Result<u64> {
 fn index(n: u64) -> Result<usize> {
 	Ok(usize::try_from(n).map_err(|_| Error::Overflow)?)
 }
-fn common_resource(
+fn common(
 	step: &mut LoadStep<'_, '_>,
 	header: MatchingHeader,
 	parts: usize,
 	buckets: usize,
-	limits: ResourceLoadLimits,
+	limits: PersistenceLimits,
 ) -> Result<()> {
 	header.validate()?;
 	for value in header.to_words()? {
@@ -134,33 +106,10 @@ fn common_resource(
 	step.require_equal(&limits.io.max_file_bytes.to_le_bytes());
 	Ok(())
 }
-fn common(
-	step: &mut LoadStep<'_, '_>,
-	header: MatchingHeader,
-	parts: usize,
-	buckets: usize,
-	limits: PersistenceLimits,
-) -> Result<()> {
-	common_resource(step, header, parts, buckets, limits.into())?;
-	for value in [
-		limits.replay.max_bytes,
-		limits.replay.max_queries,
-		limits.replay.max_work,
-		limits.replay.max_communication_bytes,
-		limits.replay.max_gates,
-	] {
-		step.require_equal(&word(value)?.to_le_bytes());
-	}
-	Ok(())
-}
 
 fn retained(records: usize) -> Result<usize> {
 	Ok(records
-		.checked_mul(
-			size_of::<FrozenMatchingRecord>()
-				.checked_add(size_of::<ReverseRecord>())
-				.ok_or(Error::Overflow)?,
-		)
+		.checked_mul(size_of::<FrozenMatchingRecord>())
 		.and_then(|n| n.checked_add(4096))
 		.ok_or(Error::Overflow)?)
 }
@@ -220,7 +169,7 @@ pub fn publish_produced(
 			.and_then(|n| n.checked_add(limits.io.max_buffer_bytes))
 			.is_none_or(|n| n > limits.max_bytes)
 			|| metadata > limits.io.max_manifest_bytes
-			|| work > limits.replay.max_work
+			|| work > limits.max_work
 			|| buckets
 				.checked_mul(RECEIPT_BYTES)
 				.and_then(|n| n.checked_mul(parts.saturating_sub(1)))
@@ -284,35 +233,22 @@ pub fn publish_produced(
 #[derive(Debug)]
 struct Data {
 	shard: MatchingShard,
-	reverse: Vec<ReverseRecord>,
-	frozen_identity: u64,
 	manifest_identity: [u8; 32],
 	common_bytes: usize,
-	query_work: usize,
-	query_wire: usize,
 	load_statistics: LoadStatistics,
 }
-/// Verified source-owned columns and destination-owned inverse directory.
+/// This rank's verified matching shard.
 ///
 /// Loading checks coefficients, frozen angles, integrity and permutation closure.
-/// It does not admit or claim a portable gate recipe. Clones share immutable data;
-/// consuming native preparation still requires unique ownership on every rank.
-#[derive(Clone, Debug)]
-pub struct LoadedMatchingResource {
-	data: Arc<Data>,
-}
-
-/// Owns verified immutable local records and an admitted portable whole-unitary recipe.
-///
-/// Clones share the snapshot; source-file replacement cannot alter later replay.
+/// It reaches native execution only through [`Self::into_prepared_matching`], which
+/// requires unique ownership on every rank. Clones share immutable data, and
+/// replacing the source files cannot alter it.
 #[derive(Clone, Debug)]
 pub struct LoadedMatching {
 	data: Arc<Data>,
-	recipe: AdmittedMatchingReplay,
-	statistics: LoadStatistics,
 }
-impl LoadedMatchingResource {
-	/// Observed loading work; `replay_admitted` remains false for this resource.
+impl LoadedMatching {
+	/// Rank-local loading observations; see [`LoadStatistics`] for their scope.
 	#[must_use]
 	pub fn load_statistics(&self) -> LoadStatistics {
 		self.data.load_statistics
@@ -330,231 +266,11 @@ impl LoadedMatchingResource {
 	pub fn retained_bytes(&self) -> usize {
 		self.data.common_bytes
 	}
-
-	/// Collectively admit the portable forward/adjoint gate recipe and one replay.
-	///
-	/// The immutable source is shared with any existing aliases. No native state
-	/// changes, and no visitor runs during admission.
-	/// # Errors
-	/// Rejects communicator/source/limit mismatch and portable replay budgets.
-	pub fn admit_replay(
-		self,
-		communicator: &MpiCommunicator<'_>,
-		limits: ResourceReplayLimits,
-	) -> Result<LoadedMatching> {
-		let started = std::time::Instant::now();
-		communicator.step(Operation::AdmitMatchingReplay, &[], |step| {
-			if CyclicPartition::new(step.rank(), step.ranks()).ok()
-				!= Some(self.data.shard.partition())
-			{
-				return Err(PersistenceError::Collective("replay admission ownership"));
-			}
-			step.require_equal(&self.data.manifest_identity);
-			for value in [
-				limits.max_bytes,
-				limits.max_queries,
-				limits.max_work,
-				limits.max_communication_bytes,
-				limits.max_gates,
-			] {
-				step.require_equal(&word(value)?.to_le_bytes());
-			}
-			// Admission is common computation over collective directory queries, so its
-			// verdict is the same on every rank. It is returned from the exchange rather
-			// than raised in it, so a budget failure stays a rejection.
-			let (recipe, admission) = step.exchange(|lane| -> Result<_> {
-				let directory = Directory::new(&self.data, lane);
-				let recipe = AdmittedMatchingReplay::admit(&directory, limits);
-				Ok((recipe, directory.statistics()))
-			})?;
-			let recipe = recipe?;
-			let mut statistics = self.data.load_statistics;
-			statistics.admission = admission;
-			statistics.replay_admitted = true;
-			statistics.replay_admission = started.elapsed();
-			statistics.total = statistics
-				.total
-				.checked_add(statistics.replay_admission)
-				.ok_or(Error::Overflow)?;
-			step.commit((), |(), _| {
-				Ok(LoadedMatching {
-					data: self.data,
-					recipe,
-					statistics,
-				})
-			})
-		})
-	}
-}
-impl LoadedMatching {
-	/// Rank-local load timings and exact logical directory call counts.
-	///
-	/// Shared clones preserve these observations; subsequent gate replay does not
-	/// modify them. See [`LoadStatistics`] for timing and communication scope.
-	#[must_use]
-	pub const fn load_statistics(&self) -> LoadStatistics {
-		self.statistics
-	}
-	#[must_use]
-	pub fn header(&self) -> MatchingHeader {
-		self.data.shard.header()
-	}
-	/// This rank's verified shard; native preparation moves it rather than copying.
-	#[must_use]
-	pub fn shard(&self) -> &MatchingShard {
-		&self.data.shard
-	}
-	#[must_use]
-	pub const fn recipe(&self) -> &AdmittedMatchingReplay {
-		&self.recipe
-	}
-	#[must_use]
-	pub fn retained_bytes(&self) -> usize {
-		self.data.common_bytes
-	}
-
-	/// Collective portable gate replay. Every participant supplies the same layout.
-	/// Visitor failure/panic during emission is fatal; complete admission precedes it.
-	/// # Errors
-	/// Rejects communicator/layout/source metadata mismatch before emission.
-	pub fn visit_gates(
-		&self,
-		communicator: &MpiCommunicator<'_>,
-		targets: &[usize],
-		mask: usize,
-		value: usize,
-		adjoint: bool,
-		mut visitor: impl FnMut(ReplayGate) -> crate::Result<()>,
-	) -> Result<ResourceReplayStatistics> {
-		communicator.step(Operation::MatchingReplayVisit, &[], |step| {
-			self.admit_layout(step, targets, mask, value, adjoint, None)?;
-			step.commit((), |(), effect| {
-				let mut lane = effect.lane();
-				let directory = Directory::new(&self.data, &mut lane);
-				self.recipe.visit_mapped_gates(
-					&directory,
-					targets,
-					mask,
-					value,
-					adjoint,
-					|gate| {
-						visitor(gate)
-							.map_err(|_| quest_qsvt::Error::Encoding("resource visitor failed"))
-					},
-				)?;
-				Ok(self.recipe.statistics())
-			})
-		})
-	}
-	/// Execute actual gates on the distributed state with reused checked control scratch.
-	/// # Errors
-	/// Rejects layout, CPU deployment, ownership and scratch admission before mutation.
-	pub fn apply_native(
-		&self,
-		register: &mut CollectiveRegister<'_, '_, '_>,
-		targets: &[usize],
-		mask: usize,
-		value: usize,
-		adjoint: bool,
-	) -> Result<ResourceReplayStatistics> {
-		let environment = register.environment;
-		environment.step(
-			Operation::MatchingReplayApply,
-			&[register.identity()],
-			|step| {
-				step.require_equal(&self.data.frozen_identity.to_le_bytes());
-				self.admit_layout(
-					step,
-					targets,
-					mask,
-					value,
-					adjoint,
-					Some(register.num_qubits().get()),
-				)?;
-				let executor = super::replay_native::ReplayGateExecutor::new(&register.inner)?;
-				step.commit(executor, |mut executor, effect| {
-					let mut lane = effect.lane();
-					let directory = Directory::new(&self.data, &mut lane);
-					self.recipe.visit_mapped_gates(
-						&directory,
-						targets,
-						mask,
-						value,
-						adjoint,
-						|gate| {
-							executor.apply(&mut register.inner, gate).map_err(|_| {
-								quest_qsvt::Error::Encoding("native resource replay failed")
-							})
-						},
-					)?;
-					Ok(self.recipe.statistics())
-				})
-			},
-		)
-	}
-	#[allow(
-		clippy::too_many_arguments,
-		reason = "All physical layout and communicator operands require common admission"
-	)]
-	fn admit_layout<S: ?Sized>(
-		&self,
-		step: &mut Step<'_, S>,
-		targets: &[usize],
-		mask: usize,
-		value: usize,
-		adjoint: bool,
-		width: Option<usize>,
-	) -> Result<()> {
-		let (rank, parts) = (step.rank(), step.ranks());
-		let valid = (|| {
-			if CyclicPartition::new(rank, parts).ok() != Some(self.data.shard.partition())
-				|| targets.len() != self.data.shard.header().num_qubits()?
-				|| value & !mask != 0
-			{
-				return Err(PersistenceError::Collective(
-					"replay ownership/operand count",
-				));
-			}
-			let mut occupied = mask;
-			for &target in targets {
-				let bit = 1usize
-					.checked_shl(u32::try_from(target).map_err(|_| Error::Overflow)?)
-					.ok_or(Error::Overflow)?;
-				if occupied & bit != 0 || width.is_some_and(|w| target >= w) {
-					return Err(PersistenceError::Collective("replay operand overlap/width"));
-				}
-				occupied |= bit;
-			}
-			if width.is_some_and(|w| {
-				mask >= 1usize
-					.checked_shl(u32::try_from(w).unwrap_or(u32::MAX))
-					.unwrap_or(0)
-			}) {
-				return Err(PersistenceError::Collective("replay controls width"));
-			}
-			Ok(())
-		})();
-		valid?;
-		step.require_equal(&self.data.manifest_identity);
-		for value in [
-			word(targets.len())?,
-			word(mask)?,
-			word(value)?,
-			u64::from(adjoint),
-			word(width.unwrap_or(usize::MAX))?,
-		] {
-			step.require_equal(&value.to_le_bytes());
-		}
-		for &target in targets {
-			step.require_equal(&word(target)?.to_le_bytes());
-		}
-		Ok(())
-	}
 }
 
-/// Load owned buckets and verify source records and inverse permutation closure.
+/// Load owned buckets and verify source records and permutation closure.
 ///
-/// Portable gate admission is a separate [`LoadedMatchingResource::admit_replay`] operation.
+/// The reverse directory that proves closure is dropped before this returns.
 /// All metadata and owner failures reject collectively before any native state mutation.
 /// # Errors
 /// Rejects incompatible rank counts, missing/malformed resources and explicit budgets.
@@ -565,20 +281,20 @@ impl LoadedMatching {
 	clippy::too_many_lines,
 	reason = "Linear collective restart protocol keeps owner agreements beside IO stages"
 )]
-pub fn load_matching_resource(
+pub fn load_matching(
 	communicator: &MpiCommunicator<'_>,
 	manifest_path: impl AsRef<Path>,
 	directory: impl AsRef<Path>,
-	limits: ResourceLoadLimits,
-) -> Result<LoadedMatchingResource> {
+	limits: PersistenceLimits,
+) -> Result<LoadedMatching> {
 	let started = std::time::Instant::now();
-	communicator.step(Operation::LoadMatchingResource, &[], |step| {
+	communicator.step(Operation::LoadMatching, &[], |step| {
 		let mut statistics = LoadStatistics::default();
 		let (rank, parts) = (step.rank(), step.ranks());
-		loading::start_resource(step, rank, parts, limits)?;
+		loading::start(step, rank, parts, limits)?;
 		let manifest = MatchingManifest::open(manifest_path, limits.io)?;
 		let header = manifest.header()?;
-		common_resource(step, header, parts, manifest.buckets().len(), limits)?;
+		common(step, header, parts, manifest.buckets().len(), limits)?;
 		step.require_equal(&manifest.semantic_sha256());
 		let mut count = 0usize;
 		for bucket in manifest.owned_buckets(rank, parts)? {
@@ -653,74 +369,19 @@ pub fn load_matching_resource(
 		statistics.local_record_capacity = record_capacity;
 		statistics.local_reverse_capacity = reverse.capacity();
 		loading::admit(record_capacity, reverse.capacity(), limits)?;
-		let local_bytes = retained(record_capacity.max(reverse.capacity()))?;
-		let common_bytes = step.agree_max(local_bytes)?;
-		let max_records = step.agree_max(shard.records().len())?;
-		let query_work = parts
-			.checked_mul(32)
-			.and_then(|n| {
-				n.checked_add(
-					usize::try_from(max_records.max(1).ilog2())
-						.ok()?
-						.checked_add(1)?
-						.checked_mul(8)?,
-				)
-			})
-			.and_then(|n| n.checked_add(128))
-			.ok_or(Error::Overflow)?;
-		let query_wire = parts
-			.checked_mul(16)
-			.and_then(|n| n.checked_add(88))
-			.and_then(|n| n.checked_mul(parts.saturating_sub(1)))
-			.ok_or(Error::Overflow)?;
-		let manifest_identity = manifest.semantic_sha256();
-		let frozen_identity = u64::from_le_bytes(
-			manifest_identity
-				.get(..8)
-				.ok_or(Error::Overflow)?
-				.try_into()
-				.map_err(|_| Error::Overflow)?,
-		);
+		drop(reverse);
+		let common_bytes = step.agree_max(retained(record_capacity)?)?;
 		let mut data = Data {
 			shard,
-			reverse,
-			frozen_identity,
-			manifest_identity,
+			manifest_identity: manifest.semantic_sha256(),
 			common_bytes,
-			query_work,
-			query_wire,
 			load_statistics: statistics,
 		};
 		data.load_statistics.total = started.elapsed();
 		step.commit(data, |data, _| {
-			Ok(LoadedMatchingResource {
+			Ok(LoadedMatching {
 				data: Arc::new(data),
 			})
 		})
 	})
-}
-
-/// Load and fully admit a portable replay recipe, preserving the compatibility contract.
-///
-/// All persistence and replay limits are agreed before manifest IO. Native-only
-/// callers can use [`load_matching_resource`] without paying portable gate admission.
-/// # Errors
-/// Rejects collective metadata, malformed resources and loading/replay budgets.
-pub fn load_matching(
-	communicator: &MpiCommunicator<'_>,
-	manifest_path: impl AsRef<Path>,
-	directory: impl AsRef<Path>,
-	limits: PersistenceLimits,
-) -> Result<LoadedMatching> {
-	let started = std::time::Instant::now();
-	// Every persistence and replay limit is a common input before any manifest IO.
-	communicator.step(Operation::LoadMatching, &[], |step| {
-		let (rank, parts) = (step.rank(), step.ranks());
-		loading::start(step, rank, parts, limits)?;
-		step.commit((), |(), _| Ok::<_, PersistenceError>(()))
-	})?;
-	let resource = load_matching_resource(communicator, manifest_path, directory, limits.into())?;
-	let mut loaded = resource.admit_replay(communicator, limits.replay)?;
-	loaded.statistics.total = started.elapsed();
-	Ok(loaded)
 }

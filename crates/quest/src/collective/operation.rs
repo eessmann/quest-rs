@@ -94,10 +94,6 @@ operations! {
 	// quest::qsvt::persisted_matching
 	PublishMatching,
 	LoadMatching,
-	LoadMatchingResource,
-	AdmitMatchingReplay,
-	MatchingReplayVisit,
-	MatchingReplayApply,
 	PreparePersistedMatching,
 	// quest::qsvt::matching_lcu
 	PrepareMatchingLcu,

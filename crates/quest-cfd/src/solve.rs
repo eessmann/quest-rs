@@ -261,7 +261,7 @@ fn solve_with_spectrum(
 		)?,
 	)?;
 	drop(adjoint);
-	let source_bytes = add_bytes(history_bytes, encoding.resources().retained_bytes)?;
+	let source_bytes = add_bytes(history_bytes, encoding.statistics().retained_bytes)?;
 	let policy = stage_policy(budget.max_bytes, source_bytes)?;
 	let approximation_tolerance =
 		budget.relative_residual * (spectrum.lower() / spectrum.upper()) * 0.001;

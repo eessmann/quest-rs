@@ -1,5 +1,5 @@
 //! Consuming collectively admitted handoff to the existing fused native owner.
-use super::{LoadedMatching, LoadedMatchingResource, PersistenceError, Result};
+use super::{LoadedMatching, PersistenceError, Result};
 use crate::{
 	MemoryBudget, QubitCount,
 	collective::{CollectiveEnvironment, ExecutionContext, NodePlacement, Operation, Step},
@@ -30,7 +30,7 @@ impl Default for PersistedPreparationLimits {
 /// Successful handoff accounting; native allocation and wire scopes remain separate.
 #[derive(Clone, Copy, Debug)]
 pub struct PersistedPreparationResources {
-	/// The loaded shard and inverse directory; native preparation takes the shard.
+	/// The loaded shard, which native preparation takes.
 	pub loaded_source_bytes: usize,
 	pub target_bytes: usize,
 	pub control_stack_allowance: usize,
@@ -89,12 +89,8 @@ fn payload(records: usize, parts: usize) -> Result<usize> {
 	)
 }
 fn source_bytes(data: &super::Data) -> Result<usize> {
-	let shard = data.shard.storage_bytes()?;
 	let actual = add(
-		add(
-			shard,
-			mul(data.reverse.capacity(), size_of::<super::ReverseRecord>())?,
-		)?,
+		data.shard.storage_bytes()?,
 		add(size_of::<super::Data>(), mul(2, size_of::<usize>())?)?,
 	)?;
 	Ok(actual.max(data.common_bytes))
@@ -183,14 +179,14 @@ fn native_error(error: crate::qsvt::Error) -> PersistenceError {
 		_ => PersistenceError::Collective("native preparation failure"),
 	}
 }
-impl LoadedMatchingResource {
+impl LoadedMatching {
 	/// Consume an exclusively owned persisted snapshot into the existing CPU/MPI owner.
 	///
-	/// All ranks call in common order. Other resource or `LoadedMatching` aliases reject
-	/// collectively; a cloned scalar recipe is independent. Loading guards remain caller-owned
-	/// through this handoff. This method charges source, clone, target and native overlap
-	/// in addition to those guards; temporary duplication is deliberate. Release the
-	/// caller's guard only when its separately owned loading resources have dropped.
+	/// All ranks call in common order. Aliases reject collectively. Loading guards
+	/// remain caller-owned through this handoff. This method charges source, clone,
+	/// target and native overlap in addition to those guards; temporary duplication
+	/// is deliberate. Release the caller's guard only when its separately owned
+	/// loading resources have dropped.
 	/// Native MPI failure retains the underlying job-abort contract, not recoverability.
 	/// # Errors
 	/// Rejects aliases, mismatched source/layout/policy, caught conversion panic and
@@ -305,7 +301,6 @@ impl LoadedMatchingResource {
 			// The verified shard moves into native preparation; nothing is copied.
 			let super::Data {
 				shard,
-				reverse,
 				manifest_identity,
 				..
 			} = data;
@@ -327,42 +322,16 @@ impl LoadedMatchingResource {
 				native_source_identity: descriptor.source_identity,
 				native_construction_identity: descriptor.construction_identity,
 			};
-			step.commit(
-				(shard, effective, resources, reverse, temporary),
-				|admitted, _| Ok(admitted),
-			)
+			step.commit((shard, effective, resources, temporary), |admitted, _| {
+				Ok(admitted)
+			})
 		});
-		let (shard, effective, resources, reverse, temporary) = admitted?;
+		let (shard, effective, resources, temporary) = admitted?;
 		// Native preparation is a step of its own.
 		let prepared = environment
 			.prepare_matching_placed(shard, count, targets, effective)
 			.map_err(native_error)?;
-		drop(reverse);
 		drop(temporary);
 		Ok((prepared, resources))
-	}
-}
-
-impl LoadedMatching {
-	/// Consume the verified source into native execution, discarding its scalar replay recipe.
-	/// # Errors
-	/// Preserves the same ownership, metadata, byte and native admission checks as
-	/// [`LoadedMatchingResource::into_prepared_matching`].
-	pub fn into_prepared_matching<'env, 'comm, 'runtime>(
-		self,
-		environment: &'env CollectiveEnvironment<'comm, 'runtime>,
-		count: QubitCount,
-		targets: Vec<usize>,
-		limits: PersistedPreparationLimits,
-	) -> Result<(
-		PreparedMatching<'env, 'comm, 'runtime>,
-		PersistedPreparationResources,
-	)> {
-		LoadedMatchingResource { data: self.data }.into_prepared_matching(
-			environment,
-			count,
-			targets,
-			limits,
-		)
 	}
 }

@@ -1,8 +1,8 @@
 //! Compact owning source descriptions and whole-unitary lazy replay.
 use crate::matching::{admit, bit};
 use crate::{
-	Complex64, Error, LogicalSpace, MatchingEncoding, MatchingHeader, NumericalPolicy,
-	OracleFragment, ReplayGate, ReplayKind, Result, StructuredStencilEncoding, TensorShiftEncoding,
+	Complex64, Error, LogicalSpace, MatchingHeader, NumericalPolicy, OracleFragment, ReplayGate,
+	ReplayKind, Result, StructuredStencilEncoding, TensorShiftEncoding,
 };
 use std::ops::Range;
 
@@ -363,29 +363,6 @@ pub trait ReplayEncoding: Clone + std::fmt::Debug {
 		self.visit_replay(adjoint, &mut |gate| {
 			visitor(gate.mapped(targets, outer_mask, outer_value)?)
 		})
-	}
-}
-impl ReplayEncoding for MatchingEncoding {
-	fn descriptor(&self) -> Result<EncodingDescriptor> {
-		EncodingDescriptor::from_matching_header(MatchingHeader::from_encoding(self)?)
-	}
-	fn retained_bytes(&self) -> Result<usize> {
-		Ok(self.resources().retained_bytes)
-	}
-	fn apply_reference(
-		&self,
-		block: &mut [Complex64],
-		adjoint: bool,
-		policy: NumericalPolicy,
-	) -> Result<()> {
-		self.apply_reference(block, adjoint, policy)
-	}
-	fn visit_replay(
-		&self,
-		adjoint: bool,
-		visitor: &mut dyn FnMut(ReplayGate) -> Result<()>,
-	) -> Result<()> {
-		self.visit_gates(adjoint, visitor)
 	}
 }
 impl ReplayEncoding for TensorShiftEncoding {
