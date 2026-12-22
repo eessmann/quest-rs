@@ -9,7 +9,7 @@ use quest_qsp::certification::{
 	CertificationAttempt, CertificationBuilder, CertificationPolicy, CertifiedProjectorPhases,
 };
 use quest_qsvt::{
-	Complex64, MatchingEncoding, NumericalPolicy, ReplayEncoding, ShiftRegister,
+	Canonical, Complex64, MatchingEncoding, NumericalPolicy, ReplayEncoding, ShiftRegister,
 	TensorShiftEncoding,
 	reciprocal::{ReciprocalPolynomial, SpectralBounds, SpectralEvidence},
 	replay_transform::{ReplayTransform, TransformSchedule},
@@ -116,5 +116,27 @@ fn certified_transform_charges_the_certificate_storage_and_not_its_envelope()
 		certified.retained_bytes()? - uncertified.retained_bytes()?,
 		eq(kept)
 	);
+	Ok(())
+}
+
+// Catches ranks agreeing on a schedule whose response bound only some of them certified.
+#[gtest]
+fn a_certified_response_bound_is_part_of_the_canonical_schedule() -> googletest::Result<()> {
+	let bytes = |schedule: &TransformSchedule| {
+		let mut bytes = Vec::new();
+		schedule.encode(&mut |chunk: &[u8]| bytes.extend_from_slice(chunk));
+		bytes
+	};
+	let policy = NumericalPolicy::default();
+	let certificate = certificate()?;
+	let certified =
+		TransformSchedule::from_certified_projector(shift()?.descriptor()?, &certificate, policy)?;
+	let supplied = TransformSchedule::from_parts(
+		shift()?.descriptor()?,
+		certificate.values().to_vec(),
+		certificate.readout_phase(),
+		policy,
+	)?;
+	expect_true!(bytes(&certified) != bytes(&supplied));
 	Ok(())
 }
