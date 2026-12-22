@@ -6,20 +6,28 @@
 use super::{Result, matching::PreparedMatching};
 use crate::{Environment, QubitCount, Register, StateVector, environment::Reservation};
 use quest_qsvt::{
-	MatchingHeader, MatchingShard,
-	replay_transform::{MatchingSchedule, TransformStep},
+	EncodingDescriptor, MatchingHeader, MatchingShard,
+	replay_transform::{TransformSchedule, TransformStep},
 };
 
 struct ProjectorLayout(super::transform_execution::TransformLayout);
 impl ProjectorLayout {
+	/// The descriptor binds the header's shape, normalization, source and record
+	/// digest, so a schedule for any other matching is rejected here.
 	fn new(
 		header: MatchingHeader,
+		schedule: &TransformSchedule,
 		count: QubitCount,
 		targets: &[usize],
 		response: usize,
 	) -> crate::Result<Self> {
-		let descriptor = quest_qsvt::EncodingDescriptor::from_matching_header(header)
+		let descriptor = EncodingDescriptor::from_matching_header(header)
 			.map_err(|_| crate::Error::Value("invalid matching header"))?;
+		if descriptor != *schedule.descriptor() {
+			return Err(crate::Error::Value(
+				"QSVT schedule and matching source differ",
+			));
+		}
 		super::transform_execution::TransformLayout::new(
 			&descriptor,
 			count,
@@ -30,9 +38,8 @@ impl ProjectorLayout {
 		.map(Self)
 		.map_err(|_| crate::Error::Value("QSVT matching target layout"))
 	}
-	fn bytes(&self, schedule: &MatchingSchedule) -> Result<usize> {
-		self.0
-			.bytes(schedule.general_schedule(), size_of::<MatchingHeader>())
+	fn bytes(&self, schedule: &TransformSchedule) -> Result<usize> {
+		self.0.bytes(schedule, 0)
 	}
 	fn native_step(
 		&self,
@@ -45,7 +52,7 @@ impl ProjectorLayout {
 /// Owning QSVT schedule and matching resource tied to the allocating environment.
 pub struct PreparedMatchingTransform<'env> {
 	matching: PreparedMatching<'env>,
-	schedule: MatchingSchedule,
+	schedule: TransformSchedule,
 	layout: ProjectorLayout,
 	reservation: Reservation<'env>,
 }
@@ -60,12 +67,9 @@ impl Environment {
 		count: QubitCount,
 		targets: Vec<usize>,
 		response: usize,
-		schedule: MatchingSchedule,
+		schedule: TransformSchedule,
 	) -> Result<PreparedMatchingTransform<'_>> {
-		if shard.header() != schedule.header() {
-			return Err(crate::Error::Value("QSVT schedule and matching source differ").into());
-		}
-		let layout = ProjectorLayout::new(shard.header(), count, &targets, response)?;
+		let layout = ProjectorLayout::new(shard.header(), &schedule, count, &targets, response)?;
 		let reservation = self.resources.reserve(layout.bytes(&schedule)?)?;
 		let matching = self.prepare_matching(shard, count, targets)?;
 		Ok(PreparedMatchingTransform {
@@ -78,7 +82,7 @@ impl Environment {
 }
 impl PreparedMatchingTransform<'_> {
 	#[must_use]
-	pub const fn schedule(&self) -> &MatchingSchedule {
+	pub const fn schedule(&self) -> &TransformSchedule {
 		&self.schedule
 	}
 	/// Replay the whole transform or its adjoint, retaining all failure amplitudes.
@@ -113,7 +117,7 @@ impl PreparedMatchingTransform<'_> {
 #[cfg(all(feature = "mpi", quest_native_mpi))]
 pub mod collective {
 	use super::{
-		MatchingSchedule, MatchingShard, ProjectorLayout, QubitCount, Reservation, Result,
+		MatchingShard, ProjectorLayout, QubitCount, Reservation, Result, TransformSchedule,
 		TransformStep,
 	};
 	use crate::collective::{
@@ -144,7 +148,7 @@ pub mod collective {
 	pub struct PreparedMatchingTransform<'env, 'comm, 'runtime> {
 		environment: &'env CollectiveEnvironment<'comm, 'runtime>,
 		matching: crate::qsvt::matching::collective::PreparedMatching<'env, 'comm, 'runtime>,
-		schedule: MatchingSchedule,
+		schedule: TransformSchedule,
 		layout: ProjectorLayout,
 		_reservation: Reservation<'env>,
 		id: Sequence,
@@ -160,17 +164,12 @@ pub mod collective {
 			count: QubitCount,
 			targets: Vec<usize>,
 			response: usize,
-			schedule: MatchingSchedule,
+			schedule: TransformSchedule,
 		) -> Result<PreparedMatchingTransform<'_, 'comm, 'runtime>> {
 			let (layout, reservation, id) =
 				self.step(Operation::PrepareMatchingTransform, &[], |step| {
-					if shard.header() != schedule.header() {
-						return Err(crate::Error::Value(
-							"QSVT schedule and matching source differ",
-						)
-						.into());
-					}
-					let layout = ProjectorLayout::new(shard.header(), count, &targets, response)?;
+					let layout =
+						ProjectorLayout::new(shard.header(), &schedule, count, &targets, response)?;
 					let reservation = self.resources.reserve(layout.bytes(&schedule)?)?;
 					for word in [
 						u64::try_from(schedule.degree()).map_err(|_| crate::Error::Overflow)?,
@@ -205,7 +204,7 @@ pub mod collective {
 	}
 	impl PreparedMatchingTransform<'_, '_, '_> {
 		#[must_use]
-		pub const fn schedule(&self) -> &MatchingSchedule {
+		pub const fn schedule(&self) -> &TransformSchedule {
 			&self.schedule
 		}
 		/// Replay on native local partitions, preserving all successful and failure sectors.

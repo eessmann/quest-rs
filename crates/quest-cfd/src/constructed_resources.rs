@@ -587,16 +587,14 @@ fn inverse_cost(
 			max_bytes: available(l, polynomial_live)?,
 		},
 	)?;
-	let schedule = transform.schedule(NumericalPolicy {
-		max_bytes: available(l, polynomial_live)?,
-	})?;
+	let schedule = transform.schedule();
 	charge_peak(r, l, add(polynomial_live, transform.retained_bytes()?)?)?;
 	r.timings.synthesis_seconds = started.elapsed().as_secs_f64();
 	let started = Instant::now();
 	let mut oracle_calls = [0usize; 2];
 	let mut step_rejection = None;
 	for (index, adjoint) in [false, true].into_iter().enumerate() {
-		let outcome = transform.visit_steps::<quest_qsvt::Error>(adjoint, |step| {
+		let outcome = schedule.visit_steps::<quest_qsvt::Error>(adjoint, |step| {
 			if r.count_work >= l.max_count_work {
 				return Err(quest_qsvt::Error::Budget("inverse step-count allowance"));
 			}
@@ -632,7 +630,7 @@ fn inverse_cost(
 		spectral_lower: spectrum.lower(),
 		spectral_upper: spectrum.upper(),
 		spectral_evidence: format!("{:?}", spectrum.evidence()),
-		degree: transform.degree(),
+		degree: schedule.degree(),
 		reciprocal_scale: polynomial.scale(),
 		physical_rescaling: polynomial.physical_rescaling(rhs_norm)?,
 		polynomial_error_bound: polynomial.error_bound(),
@@ -644,7 +642,7 @@ fn inverse_cost(
 		conversion_roundoff_estimate: schedule.conversion_roundoff_estimate(),
 		phases: schedule.values().len(),
 		retained_bytes: transform.retained_bytes()?,
-		qubits: transform.num_qubits()?,
+		qubits: schedule.num_qubits()?,
 		oracle_calls_forward: *oracle_calls
 			.first()
 			.ok_or(CfdError::InvalidInput("forward query count"))?,

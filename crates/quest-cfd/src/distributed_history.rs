@@ -26,8 +26,8 @@ use quest::{
 };
 type HistoryStep<'s, 'comm, 'runtime> = Step<'s, CollectiveEnvironment<'comm, 'runtime>>;
 use quest_qsvt::reciprocal::{ReciprocalPolynomial, SpectralBounds, SpectralEvidence};
-use quest_qsvt::replay_transform::MatchingSchedule;
-use quest_qsvt::{MatchingHeader, NumericalPolicy, StandardConvention};
+use quest_qsvt::replay_transform::TransformSchedule;
+use quest_qsvt::{EncodingDescriptor, MatchingHeader, NumericalPolicy};
 
 #[path = "distributed_probability.rs"]
 mod probability;
@@ -432,7 +432,8 @@ where
 			let candidate = polynomial.synthesize(l.synthesis)?;
 			timings.phase_synthesis_seconds = started.elapsed().as_secs_f64();
 			let started = std::time::Instant::now();
-			let (phases, readout, bound, conversion) = if let Some(cp) = l.certification {
+			let descriptor = EncodingDescriptor::from_matching_header(header)?;
+			let schedule = if let Some(cp) = l.certification {
 				let certified = quest_qsp::certification::CertificationBuilder::new()
 					.candidate(candidate)
 					.policy(cp)
@@ -450,17 +451,11 @@ where
 					})(),
 					&l,
 				)?);
-				let mut phases = Vec::new();
-				phases
-					.try_reserve_exact(projector.values().len())
-					.map_err(|_| CfdError::InvalidInput("history phase allocation"))?;
-				phases.extend_from_slice(projector.values());
-				(
-					phases,
-					projector.readout_phase(),
-					Some(projector.response_bound().upper_f64()),
-					0.0,
-				)
+				TransformSchedule::from_certified_projector(
+					descriptor,
+					&projector,
+					policy(remaining),
+				)?
 			} else {
 				peak = peak.max(capacity(
 					step,
@@ -473,23 +468,14 @@ where
 					})(),
 					&l,
 				)?);
-				let sequence = candidate.phase_sequence();
-				let converted = quest_qsp::WxSymmetric::projector_phases(&sequence);
-				let degree = sequence.degree();
-				let readout = -f64::from(
-					u32::try_from(degree.saturating_sub(1) % 4)
-						.map_err(|_| CfdError::InvalidInput("history readout phase"))?,
-				) * std::f64::consts::PI;
-				let mut phases = Vec::new();
-				phases
-					.try_reserve_exact(converted.values().len())
-					.map_err(|_| CfdError::InvalidInput("history phase allocation"))?;
-				phases.extend_from_slice(converted.values());
-				(phases, readout, None, converted.roundoff_estimate())
+				TransformSchedule::from_phase_sequence(
+					descriptor,
+					candidate.phase_sequence(),
+					policy(remaining),
+				)?
 			};
+			let bound = schedule.projector_response_bound();
 			timings.projector_certification_seconds = started.elapsed().as_secs_f64();
-			let schedule =
-				MatchingSchedule::from_parts(header, phases, readout, policy(remaining))?;
 			let degree = schedule.degree();
 			let count = QubitCount::new(schedule.num_qubits()?).map_err(native)?;
 			let report = DistributedInverseReport {
@@ -508,7 +494,7 @@ where
 					_ => None,
 				},
 				execution_amplitude_error_premise: l.execution_amplitude_error,
-				conversion_roundoff_estimate: conversion,
+				conversion_roundoff_estimate: schedule.conversion_roundoff_estimate(),
 				rhs_norm: rhs.norm(),
 				physical_rescaling: polynomial.physical_rescaling(rhs.norm())?,
 				producer,
