@@ -1,6 +1,6 @@
 # Consuming persisted matching preparation
 
-The `quest-rs` `qsvt-io` + `mpi` endpoint `LoadedMatching::into_prepared_matching` collectively transfers an exclusively owned local persisted snapshot into the existing CPU/MPI `PreparedMatching` owner. It returns `(PreparedMatching, PersistedPreparationResources)`. The child borrows its environment; it retains nothing of the persisted source. This endpoint provides a safe handoff for the existing [distributed weighted matching](../verification/2026-10-06-distributed-weighted-matching.md) and [prepared LCU transform](prepared-lcu-transform.md) APIs. It does not add another execution backend, tensor implementation or complete matrix representation.
+The `quest-rs` `qsvt-io` + `mpi` endpoint `LoadedMatching::into_prepared_matching` collectively transfers an exclusively owned local persisted snapshot into the existing CPU/MPI `PreparedMatching` owner. It returns `(PreparedMatching, PersistedPreparationResources)`. The child borrows its environment; it owns the verified shard moved into it and keeps no handle on the loaded snapshot. This endpoint provides a safe handoff for the existing [distributed weighted matching](../verification/2026-10-06-distributed-weighted-matching.md) and [prepared LCU transform](prepared-lcu-transform.md) APIs. It does not add another execution backend, tensor implementation or complete matrix representation.
 
 ```rust,ignore
 let loaded = load_matching(comm, manifest_path, bucket_directory, io_limits)?;
