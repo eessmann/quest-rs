@@ -32,6 +32,9 @@ mod measured;
 mod oracle;
 mod stamp;
 
+/// The ledger property's fixtures and checks, for the region walk's own property.
+#[cfg(all(test, any(feature = "qsvt", all(feature = "mpi", quest_native_mpi))))]
+pub use ledger::tests as ledger_tests;
 #[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
 pub use ledger::{Admitted, PreparationInputs};
 pub use ledger::{ChannelId, MatrixId, OracleId, Pools, Requests, ResetId};
