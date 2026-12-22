@@ -230,8 +230,9 @@ flowchart LR
 
 **Files:** Extend [configuration](src/configuration.rs),
 [validation](src/validation.rs), [history](src/history.rs) and
-[CLI](src/main.rs). Proposed: `src/campaign.rs`, `tests/campaign.rs` and a
-workspace `docs/verification/fixtures/quest-cfd/refine.py` driver.
+[CLI](../quest-cfd-cli/src/main.rs). Proposed: `src/campaign.rs`,
+`tests/campaign.rs` and a workspace
+`docs/verification/fixtures/quest-cfd/refine.py` driver.
 
 **Interfaces:** Consume `ConfigurationGrid`, `HistorySystem`,
 `compare_full_dg_transport` and `SolveReport`. Produce versioned campaign records
@@ -422,7 +423,7 @@ while retaining only admitted chunks and owned source data per rank.
 
 ### Task 8 — Distributed CFD solve, RHS preparation and observables
 
-**Files:** Extend [solver](src/solve.rs), [CLI](src/main.rs),
+**Files:** Extend [solver](src/solve.rs), [CLI](../quest-cfd-cli/src/main.rs),
 [configuration observables](src/configuration.rs),
 `crates/quest/src/collective.rs` and native matching execution. Proposed:
 `src/observables.rs`, `tests/distributed_solve.rs`.
