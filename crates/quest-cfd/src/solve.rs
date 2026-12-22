@@ -8,7 +8,7 @@ use quest_numerics::{Complex64, SparseLimits};
 use quest_qsvt::{
 	MatchingEncoding, NumericalPolicy,
 	reciprocal::ReciprocalPolynomial,
-	replay_transform::MatchingTransform,
+	replay_transform::ReplayTransform,
 	state_preparation::{AmplitudePreparation, PreparationLimits},
 };
 
@@ -261,7 +261,7 @@ fn solve_with_spectrum(
 		)?,
 	)?;
 	drop(adjoint);
-	let source_bytes = add_bytes(history_bytes, encoding.resources().retained_bytes)?;
+	let source_bytes = add_bytes(history_bytes, encoding.statistics().retained_bytes)?;
 	let policy = stage_policy(budget.max_bytes, source_bytes)?;
 	let approximation_tolerance =
 		budget.relative_residual * (spectrum.lower() / spectrum.upper()) * 0.001;
@@ -327,7 +327,7 @@ fn solve_with_spectrum(
 	};
 	let transform_external = add_bytes(history_bytes, polynomial.retained_bytes()?)?;
 	let execution_policy = stage_policy(budget.max_bytes, transform_external)?;
-	let (transform, projector_response_bound) = if budget.certify {
+	let transform = if budget.certify {
 		let certificate = quest_qsp::certification::CertificationBuilder::new()
 			.candidate(frozen)
 			.policy(certification_policy)
@@ -354,18 +354,11 @@ fn solve_with_spectrum(
 			.certify_projector_phases(projector_policy)
 			.map_err(|e| CfdError::Unsupported(format!("projector certification failed: {e}")))?;
 		drop(certificate);
-		let bound = projector.response_bound().upper_f64();
-		(
-			MatchingTransform::from_certified_projector(encoding, projector, execution_policy)?,
-			Some(bound),
-		)
+		ReplayTransform::from_certified_projector(encoding, projector, execution_policy)?
 	} else {
 		let sequence = frozen.phase_sequence();
 		drop(frozen);
-		(
-			MatchingTransform::new(encoding, sequence, execution_policy)?,
-			None,
-		)
+		ReplayTransform::new(encoding, sequence, execution_policy)?
 	};
 	timings.certification_seconds = started.elapsed().as_secs_f64();
 	let started = std::time::Instant::now();
@@ -439,7 +432,16 @@ fn solve_with_spectrum(
 			.ok_or(CfdError::Assembly("empty coherent state"))? = Complex64::new(1.0, 0.0);
 		(state, preparation.norm())
 	} else {
-		transform.prepare_rhs(history.rhs(), execution_policy)?
+		// The schedule charges itself beside the state; the rest of the transform stays live.
+		let schedule = transform.schedule();
+		let source_bytes = transform
+			.retained_bytes()?
+			.checked_sub(schedule.retained_bytes()?)
+			.ok_or(CfdError::InvalidInput("transform byte accounting"))?;
+		schedule.input_state(
+			history.rhs(),
+			stage_policy(execution_policy.max_bytes, source_bytes)?,
+		)?
 	};
 	timings.rhs_preparation_seconds = started.elapsed().as_secs_f64();
 	let started = std::time::Instant::now();
@@ -485,7 +487,8 @@ fn solve_with_spectrum(
 	let started = std::time::Instant::now();
 	drop(preparation);
 	drop(preparation_targets);
-	let conversion_roundoff_estimate = transform.conversion_roundoff_estimate();
+	let conversion_roundoff_estimate = transform.schedule().conversion_roundoff_estimate();
+	let projector_response_bound = transform.schedule().projector_response_bound();
 	let decode_bytes = add_bytes(transform_external, transform.retained_bytes()?)?;
 	let decode_bytes = add_bytes(decode_bytes, buffer_bytes::<Complex64>(state.capacity())?)?;
 	remaining_bytes(
@@ -495,7 +498,7 @@ fn solve_with_spectrum(
 			buffer_bytes::<Complex64>(history.operator().rows())?,
 		)?,
 	)?;
-	let mut solution = transform.successful_amplitudes(&state)?;
+	let mut solution = transform.schedule().success_amplitudes(&state)?;
 	drop(state);
 	drop(transform);
 	let success_probability = solution.iter().map(Complex64::norm_sqr).sum::<f64>();
@@ -571,7 +574,7 @@ fn solve_with_spectrum(
 
 #[cfg(feature = "quantum")]
 fn execute_native(
-	transform: &MatchingTransform,
+	transform: &ReplayTransform<MatchingEncoding>,
 	state: &mut [Complex64],
 	policy: NumericalPolicy,
 	preparation: Option<(&AmplitudePreparation, &[usize])>,
@@ -588,7 +591,7 @@ fn execute_native(
 		.memory_budget(quest::MemoryBudget::new(native_policy.max_bytes))
 		.build()
 		.map_err(native_error)?;
-	let count = quest::QubitCount::new(transform.num_qubits()).map_err(native_error)?;
+	let count = quest::QubitCount::new(transform.schedule().num_qubits()?).map_err(native_error)?;
 	let shard = quest_qsvt::MatchingShard::from_encoding(
 		transform.encoding(),
 		quest_qsvt::CyclicPartition::new(0, 1)?,
@@ -601,7 +604,7 @@ fn execute_native(
 			count,
 			(0..width).collect(),
 			width,
-			transform.schedule(policy)?,
+			transform.schedule().clone(),
 		)
 		.map_err(|e| CfdError::Unsupported(format!("QuEST transform preparation failed: {e}")))?;
 	let mut register = environment.state_vector(count).map_err(native_error)?;
@@ -639,7 +642,7 @@ fn execute_native(
 }
 #[cfg(not(feature = "quantum"))]
 fn execute_native(
-	_transform: &MatchingTransform,
+	_transform: &ReplayTransform<MatchingEncoding>,
 	_state: &mut [Complex64],
 	_policy: NumericalPolicy,
 	_preparation: Option<(&AmplitudePreparation, &[usize])>,

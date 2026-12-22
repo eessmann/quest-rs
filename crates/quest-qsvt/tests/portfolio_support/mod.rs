@@ -4,8 +4,13 @@
 	clippy::panic_in_result_fn,
 	reason = "Independent finite bounded primitive state reference and full-sector assertions"
 )]
+#![allow(
+	dead_code,
+	reason = "Each including test crate uses only some of the harnesses"
+)]
 use quest_qsvt::{Complex64, ReplayEncoding, ReplayGate, ReplayKind};
-fn apply(state: &mut [Complex64], g: ReplayGate) -> quest_qsvt::Result<()> {
+/// Independent interpreter of one replay primitive on a whole register.
+pub fn apply(state: &mut [Complex64], g: ReplayGate) -> quest_qsvt::Result<()> {
 	assert_eq!(g.control_value & !g.control_mask, 0);
 	if let Some(t) = g.target {
 		assert_eq!(g.control_mask & (1 << t), 0);
@@ -41,6 +46,65 @@ fn apply(state: &mut [Complex64], g: ReplayGate) -> quest_qsvt::Result<()> {
 			}
 			ReplayKind::Phase(_) => {
 				return Err(quest_qsvt::Error::Encoding("reference phase branch"));
+			}
+		}
+	}
+	Ok(())
+}
+/// Applies the gate stream gate by gate to a dense state and compares it with
+/// a direct kernel that never emits a gate (ADR-0002). Covers both
+/// orientations, unmapped and with reversed targets under an outer control of
+/// either sign beside a spectator.
+pub fn stream_matches_reference<E: ReplayEncoding>(
+	source: &E,
+	reference: impl Fn(&mut [Complex64], bool) -> quest_qsvt::Result<()>,
+) -> quest_qsvt::Result<()> {
+	let width = source.descriptor()?.layout.num_qubits;
+	assert!(width <= 10);
+	let dimension = 1 << width;
+	// A fixed pseudorandom state: a 32-bit Weyl sequence, never zero.
+	let amplitude = |word: u32| {
+		let part = |x: u32| f64::from(x.wrapping_mul(0x9e37_79b9) >> 8) / 16_777_216.0 - 0.5;
+		Complex64::new(part(2 * word + 1), part(2 * word + 2))
+	};
+	let targets: Vec<_> = (2..width + 2).rev().collect();
+	let physical = |local: usize, low: usize| {
+		targets
+			.iter()
+			.enumerate()
+			.fold(low, |index, (bit, &target)| {
+				index | (((local >> bit) & 1) << target)
+			})
+	};
+	for adjoint in [false, true] {
+		let mut actual: Vec<_> = (0..).map(amplitude).take(dimension).collect();
+		let mut expected = actual.clone();
+		source.visit_replay(adjoint, &mut |gate| apply(&mut actual, gate))?;
+		reference(&mut expected, adjoint)?;
+		for (a, e) in actual.iter().zip(&expected) {
+			assert!((*a - *e).norm() < 1e-11, "adjoint={adjoint}: {a} != {e}");
+		}
+		for control in 0..2 {
+			let mut actual: Vec<_> = (0..).map(amplitude).take(4 * dimension).collect();
+			let mut expected = actual.clone();
+			for spectator in 0..2 {
+				let low = control | (spectator << 1);
+				let mut block: Vec<_> = (0..dimension)
+					.map(|local| expected[physical(local, low)])
+					.collect();
+				reference(&mut block, adjoint)?;
+				for (local, value) in block.into_iter().enumerate() {
+					expected[physical(local, low)] = value;
+				}
+			}
+			source.visit_mapped_replay(&targets, 1, control, adjoint, &mut |gate| {
+				apply(&mut actual, gate)
+			})?;
+			for (a, e) in actual.iter().zip(&expected) {
+				assert!(
+					(*a - *e).norm() < 1e-11,
+					"adjoint={adjoint} control={control}: {a} != {e}"
+				);
 			}
 		}
 	}

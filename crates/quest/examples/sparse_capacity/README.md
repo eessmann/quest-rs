@@ -44,7 +44,7 @@ Scaling mode observes the actual soft and hard `RLIMIT_AS` entries through
 MPI baseline address space, managed rank budget, and `(THREADS-1)*STACK_BYTES`.
 Unlimited is an observation, not a promise that allocations will succeed.
 
-Each `rank-N.json` has schema 6, `evidence_kind="scaling-only"` and
+Each `rank-N.json` has schema 8, `evidence_kind="scaling-only"` and
 `capacity_closed=false`, even if a finite process limit was observed. It retains
 the ordinary per-stage timings, communication counters, input hashes, local
 state counts, native array payloads, norm and bounded amplitude sample error.
@@ -79,9 +79,13 @@ sparse_capacity OUTPUT N REPETITIONS AS_CAP MANAGED_RANK_BYTES MANAGED_NODE_BYTE
 ```
 
 It requires equal, finite observed soft/hard `RLIMIT_AS` values equal to `AS_CAP`;
-unlimited or mismatched limits are rejected. Its receipt schemas and
-`process_address_space_cap_bytes` field remain unchanged. Placement-aware finite
-receipts remain schema 5. Existing capacity evidence still needs its separate
+unlimited or mismatched limits are rejected. Placement-aware finite receipts
+have schema 7. Schemas 7 and 8 succeed 5 and 6: they omit the portable replay
+bound, its admission counters and the loading route, because a loaded matching
+now reaches execution only through native preparation. The validators under
+`docs/verification/fixtures/sparse-capacity` and the finite-cap runner beside the
+scaling fixtures read the receipts recorded before that change.
+Existing capacity evidence still needs its separate
 whole-node enforcement and input-size checks; a finite rank limit alone is
 insufficient.
 

@@ -1,7 +1,7 @@
-//! Owned sparse matching shards; no shard retains its source matching plan.
+//! Owned sparse matching shards; no shard retains its source encoding.
 use crate::{
 	CyclicPartition, Error, FrozenMatchingRecord, MatchingEncoding, MatchingHeader,
-	NumericalPolicy, RecordCoverage, Result, matching_record::visit_records,
+	NumericalPolicy, RecordCoverage, Result,
 };
 
 /// The frozen matching records one part of a cyclic partition owns, with
@@ -17,45 +17,37 @@ pub struct MatchingShard {
 	records: Vec<FrozenMatchingRecord>,
 }
 impl MatchingShard {
-	/// Snapshot this partition from an existing plan, retaining no parent storage.
+	/// Copy one part's records out of an encoding, retaining none of its storage.
 	/// This is a preprocessing convenience; distributed applications distribute
-	/// these owned shards before releasing the complete source plan.
+	/// these owned shards before releasing the complete encoding.
 	/// # Errors
-	/// Rejects malformed source metadata and storage limits.
+	/// Rejects storage limits.
 	pub fn from_encoding(
 		encoding: &MatchingEncoding,
 		partition: CyclicPartition,
 		policy: NumericalPolicy,
 	) -> Result<Self> {
-		let count = encoding
-			.matchings()
-			.iter()
-			.map(|matching| {
-				matching
-					.permutation()
-					.iter()
-					.filter(|&&(source, _)| partition.owns(source))
-					.count()
-			})
-			.sum();
+		let owned = || {
+			encoding
+				.directory()
+				.shard()
+				.records()
+				.iter()
+				.filter(|record| partition.owns(record.column().source))
+		};
+		let count = owned().count();
 		let bytes = storage_bytes(count)?
 			.checked_add(crate::RECORD_FINGERPRINT_SCRATCH_BYTES)
 			.ok_or(Error::Budget("matching hash scratch"))?;
 		if bytes > policy.max_bytes {
 			return Err(Error::Budget("matching shard storage"));
 		}
-		let header = MatchingHeader::from_encoding(encoding)?;
 		let mut records = Vec::new();
 		records
 			.try_reserve_exact(count)
 			.map_err(|_| Error::Budget("matching shard allocation"))?;
-		visit_records(encoding, |record| {
-			if partition.owns(record.column().source) {
-				records.push(record);
-			}
-			Ok(())
-		})?;
-		Self::from_parts(header, partition, records, policy)
+		records.extend(owned());
+		Self::from_parts(encoding.header(), partition, records, policy)
 	}
 	/// Admit records this part owns: header ranges, ownership, duplicates and
 	/// counts. A single part also checks its coverage against the header;

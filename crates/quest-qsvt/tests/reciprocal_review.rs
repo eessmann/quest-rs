@@ -1,16 +1,14 @@
 use googletest::{expect_true, gtest};
 use quest_numerics::{SparseFormat, SparseLimits, SparseMatrix};
 use quest_qsp::{PhaseSequence, WxSymmetric};
-use quest_qsvt::{
-	Complex64, MatchingEncoding, NumericalPolicy, replay_transform::MatchingTransform,
-};
+use quest_qsvt::{Complex64, MatchingEncoding, NumericalPolicy, replay_transform::ReplayTransform};
 #[gtest]
 fn replay_rejects_nonfinite_amplitudes_generated_by_unitary_arithmetic() -> googletest::Result<()> {
 	let matrix =
 		SparseMatrix::from_triplets(1, 1, SparseFormat::Csr, vec![], SparseLimits::default())?;
 	let encoding = MatchingEncoding::from_sparse(&matrix, NumericalPolicy::default())?;
 	let sequence = PhaseSequence::<WxSymmetric>::builder(vec![0.0]).build()?;
-	let transform = MatchingTransform::new(encoding, sequence, NumericalPolicy::default())?;
+	let transform = ReplayTransform::new(encoding, sequence, NumericalPolicy::default())?;
 	let mut state = vec![Complex64::new(f64::MAX, 0.0); 4];
 	expect_true!(
 		transform
@@ -70,15 +68,15 @@ fn certified_schedule_uses_the_frozen_projector_payload() -> googletest::Result<
 		)?)
 		.certified_standard(portable_certificate)
 		.build()?;
-	let schedule = MatchingTransform::from_certified_projector(encoding, certificate, policy)?;
-	expect_true!(schedule.projector_certificate().is_some());
+	let transform = ReplayTransform::from_certified_projector(encoding, certificate, policy)?;
+	expect_true!(transform.projector_certificate().is_some());
 	let unitary = materialize_program(portable.main(), policy)?;
 	for col in 0..unitary.ncols() {
 		let mut state = vec![Complex64::new(0.0, 0.0); unitary.nrows()];
 		*state
 			.get_mut(col)
 			.ok_or(quest_qsvt::Error::Encoding("test state"))? = Complex64::new(1.0, 0.0);
-		schedule.apply_reference(&mut state, false, policy)?;
+		transform.apply_reference(&mut state, false, policy)?;
 		for (row, &value) in state.iter().enumerate() {
 			expect_true!(value.sub(unitary[(row, col)]).norm() < 1e-12);
 		}
@@ -193,38 +191,32 @@ fn reciprocal_storage_admission_includes_retained_spectral_provenance() -> googl
 }
 
 #[gtest]
-fn exported_matching_schedule_owns_only_phase_payload_and_scalar_header() -> googletest::Result<()>
-{
+fn matching_schedule_identifies_its_source_without_growing_with_it() -> googletest::Result<()> {
 	use googletest::{expect_that, matchers::eq};
-	let matrix = SparseMatrix::from_triplets(
-		1024,
-		1024,
-		SparseFormat::Csr,
-		vec![(999, 1, Complex64::new(1.0, 0.0))],
-		SparseLimits::default(),
-	)?;
-	let encoding = MatchingEncoding::from_sparse(&matrix, NumericalPolicy::default())?;
-	let identity = encoding.source_identity();
-	let transform = MatchingTransform::new(
-		encoding,
-		PhaseSequence::<WxSymmetric>::builder(vec![0.17, -0.2, 0.17]).build()?,
-		NumericalPolicy::default(),
-	)?;
-	let schedule = transform.schedule(NumericalPolicy { max_bytes: 512 })?;
-	expect_true!(schedule.retained_bytes()? < 512);
-	expect_that!(schedule.header().source_identity, eq(identity));
-	for adjoint in [false, true] {
-		let mut owned = Vec::new();
-		transform.visit_steps(adjoint, |step| {
-			owned.push(step);
-			Ok(())
-		})?;
-		let mut exported = Vec::new();
-		schedule.visit_steps(adjoint, |step| {
-			exported.push(step);
-			Ok::<(), quest_qsvt::Error>(())
-		})?;
-		expect_that!(exported, eq(&owned));
+	let policy = NumericalPolicy::default();
+	let mut sizes = Vec::new();
+	for (dimension, entries) in [(1024, 1), (4096, 64)] {
+		let matrix = SparseMatrix::from_triplets(
+			dimension,
+			dimension,
+			SparseFormat::Csr,
+			(0..entries)
+				.map(|i| (i, i, Complex64::new(1.0, 0.0)))
+				.collect(),
+			SparseLimits::default(),
+		)?;
+		let encoding = MatchingEncoding::from_sparse(&matrix, policy)?;
+		let identity = encoding.source_identity();
+		let transform = ReplayTransform::new(
+			encoding,
+			PhaseSequence::<WxSymmetric>::builder(vec![0.17, -0.2, 0.17]).build()?,
+			policy,
+		)?;
+		let schedule = transform.schedule();
+		expect_that!(schedule.descriptor().source_identity, eq(identity));
+		sizes.push(schedule.retained_bytes()?);
 	}
+	expect_that!(sizes.first(), eq(sizes.last()));
+	expect_true!(sizes.iter().all(|&bytes| bytes < 512));
 	Ok(())
 }

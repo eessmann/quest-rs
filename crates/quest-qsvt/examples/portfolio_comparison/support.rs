@@ -202,7 +202,6 @@ pub fn run() -> Result<Campaign> {
 	let base = MatchingEncoding::from_sparse(&matrix, NumericalPolicy::default())?;
 	let elapsed = started.elapsed().as_secs_f64();
 	let base_seconds = elapsed;
-	let costs = base.resources();
 	let prep = 2 * usize::try_from(base.num_colors().ilog2())
 		.map_err(|_| Error::Budget("fixture matching colors"))?;
 	campaign.receipts.push(receipt(
@@ -211,7 +210,7 @@ pub fn run() -> Result<Campaign> {
 		elapsed,
 		None,
 		prep,
-		costs.construction_peak_bytes,
+		MatchingEncoding::construction_peak_bytes(&matrix)?,
 	)?);
 	let started = Instant::now();
 	let weighted = PerMatchingBounds::new(&base, limits)?;

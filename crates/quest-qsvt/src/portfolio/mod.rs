@@ -40,10 +40,8 @@ pub struct PortfolioResources {
 	pub elementary_gates: usize,
 	/// Named QROM queries or child SELECT calls in one replay (not T gates).
 	pub oracle_queries: usize,
-	/// Underlying resource-directory lookups in one replay, when known.
+	/// Matching-directory lookups admission performs plus those of one replay.
 	pub directory_queries: usize,
-	/// Integrity and dry-run directory lookups performed during construction.
-	pub admission_queries: usize,
 	pub table_entries: usize,
 	pub precision_bits: usize,
 	pub workspace_qubits: usize,

@@ -1,87 +1,19 @@
-//! Stored-matching per-color rescaling through immutable resource columns.
+//! Stored-matching per-color rescaling through one matching directory per color.
 #![allow(
 	clippy::arithmetic_side_effects,
-	clippy::indexing_slicing,
-	reason = "Explicit per-color records and simultaneous retained storage are bounded"
+	reason = "Bounded per-color angle rescaling and fixed record storage factors"
 )]
 use super::{PortfolioLimits, PortfolioResources, WeightedLcu, add, admit, bits, count, hash, mul};
 use crate::{
-	Complex64, EncodingDescriptor, Error, FrozenMatchingRecord, MatchingEncoding, MatchingHeader,
-	RecordCoverage, ReplayEncoding, ReplayGate, Result,
-	matching_resource::{MatchingResource, ResourceMatchingEncoding, ResourceReplayLimits},
+	Complex64, CyclicPartition, EncodingDescriptor, Error, FrozenMatchingRecord, MatchingEncoding,
+	MatchingHeader, MatchingShard, NumericalPolicy, RecordCoverage, ReplayEncoding, ReplayGate,
+	Result,
+	matching_directory::{ReplayLimits, ShardDirectory},
 };
 use std::sync::Arc;
-#[derive(Debug)]
-struct ColorResource {
-	header: MatchingHeader,
-	records: Vec<FrozenMatchingRecord>,
-	identity: u64,
-}
-impl MatchingResource for ColorResource {
-	fn header(&self) -> MatchingHeader {
-		self.header
-	}
-	fn frozen_identity(&self) -> u64 {
-		self.identity
-	}
-	fn retained_bytes(&self) -> Result<usize> {
-		add(
-			size_of::<Self>(),
-			mul(self.records.capacity(), size_of::<FrozenMatchingRecord>())?,
-		)
-	}
-	fn query_work_bound(&self) -> usize {
-		self.records.len().saturating_add(4)
-	}
-	fn query_communication_bound(&self) -> usize {
-		0
-	}
-	fn next_record(
-		&self,
-		color: usize,
-		bound: Option<usize>,
-		reverse: bool,
-	) -> Result<Option<FrozenMatchingRecord>> {
-		if color != 0 {
-			return Ok(None);
-		}
-		let i = if reverse {
-			self.records
-				.partition_point(|r| bound.is_none_or(|b| r.column().source < b))
-				.checked_sub(1)
-		} else {
-			Some(
-				self.records
-					.partition_point(|r| bound.is_some_and(|b| r.column().source <= b)),
-			)
-		};
-		Ok(i.and_then(|i| self.records.get(i)).copied())
-	}
-	fn forward(&self, color: usize, source: usize) -> Result<Option<FrozenMatchingRecord>> {
-		if color != 0 {
-			return Ok(None);
-		}
-		Ok(self
-			.records
-			.binary_search_by_key(&source, |r| r.column().source)
-			.ok()
-			.and_then(|i| self.records.get(i))
-			.copied())
-	}
-	fn reverse(&self, color: usize, destination: usize) -> Result<Option<usize>> {
-		if color != 0 {
-			return Ok(None);
-		}
-		Ok(self
-			.records
-			.iter()
-			.find(|r| r.column().destination == destination)
-			.map(|r| r.column().source))
-	}
-}
 #[derive(Clone, Debug)]
 enum Source {
-	Weighted(WeightedLcu<ResourceMatchingEncoding<ColorResource>>),
+	Weighted(WeightedLcu<MatchingEncoding>),
 	Zero(MatchingEncoding),
 }
 #[derive(Debug)]
@@ -91,120 +23,120 @@ struct Data {
 	resources: PortfolioResources,
 	bounds: Vec<f64>,
 }
+/// The entry's share of the common bound, or `None` for a completion column. An
+/// angle of π leaves nothing in the success sector: the entry is an explicit zero.
+fn share(record: &FrozenMatchingRecord) -> Option<f64> {
+	record.is_edge().then(|| {
+		if record.theta() < std::f64::consts::PI {
+			record.column().cosine
+		} else {
+			0.0
+		}
+	})
+}
+/// One color of an encoding, rescaled from the common bound to its own largest
+/// entry, `scale` of the common one.
+fn rescale(
+	base: MatchingHeader,
+	color: usize,
+	records: &[FrozenMatchingRecord],
+	scale: f64,
+	policy: NumericalPolicy,
+) -> Result<ShardDirectory> {
+	let mut rescaled = crate::matching::reserve(records.len())?;
+	let mut coverage = RecordCoverage::default();
+	for record in records {
+		let column = record.column();
+		// Angles first: the column is derived from the rescaled rotation angle.
+		let record = match share(record) {
+			Some(share) => FrozenMatchingRecord::edge(
+				0,
+				column.source,
+				column.destination,
+				2.0 * (share / scale).clamp(0.0, 1.0).acos(),
+				record.phase_angle(),
+			)?,
+			None => FrozenMatchingRecord::completion(0, column.source, column.destination),
+		};
+		coverage.add(&record)?;
+		rescaled.push(record);
+	}
+	let beta = base.beta * scale;
+	let header = MatchingHeader {
+		color_qubits: 0,
+		num_colors: 1,
+		beta,
+		alpha: beta,
+		source_identity: hash([
+			base.source_identity,
+			u64::try_from(color).map_err(|_| Error::Budget("matching color identity"))?,
+		]),
+		record_count: coverage.count,
+		record_digest: coverage.digest,
+		..base
+	};
+	ShardDirectory::new(MatchingShard::from_parts(
+		header,
+		CyclicPartition::new(0, 1)?,
+		rescaled,
+		policy,
+	)?)
+}
 /// Stored-matching LCU with alpha equal to the sum of each color's maximum magnitude.
 ///
-/// This bounded local baseline derives independent owning records; it does not
-/// change producer/persisted resource normalizations or require those interfaces.
+/// Magnitudes are read back from the frozen angles, so they carry the parent's
+/// binary64 rounding. The bounded local baseline derives independent owning
+/// records; it does not change producer/persisted normalizations.
 #[derive(Clone, Debug)]
 pub struct PerMatchingBounds(Arc<Data>);
 impl PerMatchingBounds {
 	/// # Errors
 	/// Rejects retained parent/child records, preparation, query and work budgets.
-	#[allow(
-		clippy::too_many_lines,
-		reason = "Ordered per-color rescaling bounds parent, independent records and child query construction together"
-	)]
 	pub fn new(base: &MatchingEncoding, l: PortfolioLimits) -> Result<Self> {
-		let mut total = 0;
-		for m in base.matchings() {
-			total = add(total, m.permutation().len())?;
-		}
+		let records = base.directory().shard().records();
 		let peak = add(
 			base.retained_bytes()?,
-			add(mul(total, size_of::<FrozenMatchingRecord>() * 2)?, 4096)?,
+			add(
+				mul(records.len(), size_of::<FrozenMatchingRecord>() * 2)?,
+				4096,
+			)?,
 		)?;
-		if peak > l.max_bytes || total > l.max_table_entries {
+		if peak > l.max_bytes || records.len() > l.max_table_entries {
 			return Err(Error::Budget("per-matching construction records"));
 		}
-		let mut terms = crate::matching::reserve(base.matchings().len())?;
-		let mut bounds = crate::matching::reserve(base.matchings().len())?;
-		let mut query_work = 0;
-		let mut query_count = 0;
-		let mut replay_queries = 0;
+		let mut terms = crate::matching::reserve(base.num_colors())?;
+		let mut bounds = crate::matching::reserve(base.num_colors())?;
+		let mut directory_work = 0;
+		let mut directory_queries = 0;
 		let mut bytes = base.retained_bytes()?;
-		for (color, m) in base.matchings().iter().enumerate() {
-			let beta = m.edges().iter().fold(0.0_f64, |b, e| b.max(e.magnitude));
-			if beta == 0.0 {
+		for records in records.chunk_by(|a, b| a.column().color == b.column().color) {
+			let color = records.first().map_or(0, |record| record.column().color);
+			let scale = records.iter().filter_map(share).fold(0.0_f64, f64::max);
+			if scale == 0.0 {
 				continue;
 			}
-			let mut records = crate::matching::reserve(m.permutation().len())?;
-			let mut coverage = RecordCoverage::default();
-			for &(source, destination) in m.permutation() {
-				// Angles first: the column is derived from the rescaled rotation angle.
-				let record = match m.entry(source) {
-					Some(e) => {
-						let ratio = (e.magnitude / beta).clamp(0.0, 1.0);
-						FrozenMatchingRecord::edge(
-							0,
-							source,
-							destination,
-							2.0 * ratio.acos(),
-							e.phase,
-						)?
-					}
-					None => FrozenMatchingRecord::completion(0, source, destination),
-				};
-				coverage.add(&record)?;
-				records.push(record);
-			}
-			let (record_count, record_digest) = (coverage.count, coverage.digest);
-			let header = MatchingHeader {
-				rows: base.rows(),
-				cols: base.cols(),
-				system_qubits: base.system_qubits(),
-				color_qubits: 0,
-				num_colors: 1,
-				beta,
-				alpha: beta,
-				source_identity: hash([
-					base.source_identity(),
-					u64::try_from(color).map_err(|_| Error::Budget("matching color identity"))?,
-				]),
-				record_count,
-				record_digest,
-			};
-			let resource = ColorResource {
-				header,
-				records,
-				identity: hash([record_digest, beta.to_bits()]),
-			};
-			let source = ResourceMatchingEncoding::new(
-				resource,
-				ResourceReplayLimits {
-					max_bytes: l.max_bytes.saturating_sub(bytes),
-					max_work: l.max_compile_work.saturating_sub(query_work),
+			let max_bytes = l.max_bytes.saturating_sub(bytes);
+			let source = MatchingEncoding::new(
+				rescale(
+					base.header(),
+					color,
+					records,
+					scale,
+					NumericalPolicy { max_bytes },
+				)?,
+				ReplayLimits {
+					max_bytes,
+					max_work: l.max_compile_work.saturating_sub(directory_work),
 					max_queries: l.max_compile_work,
 					max_gates: l.max_gates,
-					max_communication_bytes: 0,
 				},
 			)?;
-			// Two record traversals, cycle validation for each vertex, and one pivot walk.
-			let mut actual_queries = add(mul(m.permutation().len(), 5)?, 2)?;
-			for cycle in m.cycles() {
-				actual_queries = add(
-					actual_queries,
-					mul(mul(cycle.len(), cycle.len().saturating_sub(1))?, 2)?,
-				)?;
-			}
-			let extra_work = add(
-				mul(actual_queries, add(m.permutation().len(), 4)?)?,
-				source.recipe().statistics().gates,
-			)?;
-			query_work = add(
-				query_work,
-				add(source.recipe().statistics().work, extra_work)?,
-			)?;
-			replay_queries = add(replay_queries, actual_queries)?;
-			if query_work > l.max_compile_work {
-				return Err(Error::Budget("per-matching directory construction work"));
-			}
-			query_count = add(
-				query_count,
-				add(source.recipe().statistics().queries, actual_queries)?,
-			)?;
-			bytes = add(bytes, source.retained_bytes()?)?;
+			let statistics = source.statistics();
+			directory_work = add(directory_work, statistics.work)?;
+			directory_queries = add(directory_queries, statistics.queries)?;
+			bytes = add(bytes, statistics.retained_bytes)?;
+			bounds.push(source.beta());
 			terms.push((Complex64::new(1.0, 0.0), source));
-			bounds.push(beta);
 		}
 		let (source, mut descriptor, mut resources) = if terms.is_empty() {
 			let resources = PortfolioResources {
@@ -219,7 +151,7 @@ impl PerMatchingBounds {
 				terms,
 				PortfolioLimits {
 					max_bytes: l.max_bytes.saturating_sub(base.retained_bytes()?),
-					max_compile_work: l.max_compile_work.saturating_sub(query_work),
+					max_compile_work: l.max_compile_work.saturating_sub(directory_work),
 					..l
 				},
 			)?;
@@ -231,10 +163,9 @@ impl PerMatchingBounds {
 		descriptor.construction_identity =
 			hash([descriptor.construction_identity, 0x5045_5243_4f4c_4f52]);
 		descriptor.validate()?;
-		resources.directory_queries = replay_queries;
-		resources.admission_queries = query_count;
-		resources.compile_work = add(resources.compile_work, query_work)?;
-		resources.table_entries = add(resources.table_entries, total)?;
+		resources.directory_queries = directory_queries;
+		resources.compile_work = add(resources.compile_work, directory_work)?;
+		resources.table_entries = add(resources.table_entries, records.len())?;
 		resources.retained_bytes = add(
 			resources.retained_bytes,
 			add(

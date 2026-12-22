@@ -1,4 +1,4 @@
-//! Reload immutable resources and optionally compare native execution paths.
+//! Reload an immutable matching and optionally execute it natively.
 #![allow(
 	clippy::arithmetic_side_effects,
 	reason = "Bounded numerical probe compares every local state coordinate"
@@ -12,39 +12,21 @@ mod experiment {
 		Complex64, MemoryBudget, QubitCount,
 		collective::{CollectiveEnvironment, MpiRuntime},
 		qsvt::persisted_matching::{
-			LoadStatistics, LoadedMatching, LoadedMatchingResource, PersistedPreparationLimits,
-			PersistenceLimits, load_matching, load_matching_resource,
+			LoadedMatching, PersistedPreparationLimits, PersistenceLimits, load_matching,
 		},
 	};
-	use quest_qsvt::{MatchingHeader, matching_resource::ResourceReplayLimits};
 	use serde_json::{Value, json};
 	use sha2::{Digest, Sha256};
 	use std::fmt::Write as _;
 	use std::{fs::OpenOptions, io::Write, path::PathBuf, time::Instant};
 	type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
-	#[allow(
-		clippy::large_enum_variant,
-		reason = "The probe holds one bounded owner on its stack and adds no heap allocation"
-	)]
-	enum Loaded {
-		Legacy(LoadedMatching),
-		Resource(LoadedMatchingResource),
-	}
-	impl Loaded {
-		fn details(&self) -> (LoadStatistics, MatchingHeader, usize) {
-			match self {
-				Self::Legacy(x) => (x.load_statistics(), x.header(), x.retained_bytes()),
-				Self::Resource(x) => (x.load_statistics(), x.header(), x.retained_bytes()),
-			}
-		}
-	}
 	fn native(
-		loaded: Loaded,
+		loaded: LoadedMatching,
 		comm: &quest::collective::MpiCommunicator<'_>,
 		max_bytes: usize,
 		work: usize,
 	) -> Result<Value> {
-		let count = QubitCount::new(loaded.details().1.num_qubits()?)?;
+		let count = QubitCount::new(loaded.header().num_qubits()?)?;
 		let targets = (0..count.get()).collect();
 		let threads = std::env::var("OMP_NUM_THREADS")
 			.unwrap_or_else(|_| "1".into())
@@ -65,12 +47,8 @@ mod experiment {
 			policy: quest_qsvt::NumericalPolicy { max_bytes },
 			..PersistedPreparationLimits::default()
 		};
-		let (mut prepared, receipt) = match loaded {
-			Loaded::Legacy(x) => x.into_prepared_matching(&environment, count, targets, limits)?,
-			Loaded::Resource(x) => {
-				x.into_prepared_matching(&environment, count, targets, limits)?
-			}
-		};
+		let (mut prepared, receipt) =
+			loaded.into_prepared_matching(&environment, count, targets, limits)?;
 		let preparation_seconds = started.elapsed().as_secs_f64();
 		let mut register = environment.state_vector_local(count)?;
 		register.init_plus()?;
@@ -127,33 +105,21 @@ mod experiment {
 			.next()
 			.ok_or("managed payload budget in bytes")?
 			.parse::<usize>()?;
-		let work = args
-			.next()
-			.ok_or("query/work/wire/gate limit")?
-			.parse::<usize>()?;
-		// Omitting the mode preserves the original reload-only diagnostic.
+		let work = args.next().ok_or("work/wire limit")?.parse::<usize>()?;
+		// Omitting the mode only reloads.
 		let mode = args.next();
 		if args.next().is_some()
 			|| max_bytes == 0
 			|| work == 0
-			|| mode
-				.as_deref()
-				.is_some_and(|m| !matches!(m, "legacy" | "resource"))
+			|| mode.as_deref().is_some_and(|m| m != "native")
 		{
 			return Err(
-				"usage: matching_load_probe INPUT OUTPUT MAX_BYTES WORK_LIMIT [legacy|resource]"
-					.into(),
+				"usage: matching_load_probe INPUT OUTPUT MAX_BYTES WORK_LIMIT [native]".into(),
 			);
 		}
 		let limits = PersistenceLimits {
 			max_bytes,
-			replay: ResourceReplayLimits {
-				max_bytes,
-				max_queries: work,
-				max_work: work,
-				max_communication_bytes: work,
-				max_gates: work,
-			},
+			max_work: work,
 			max_communication_bytes: work,
 			..PersistenceLimits::default()
 		};
@@ -164,37 +130,30 @@ mod experiment {
 		let parts = comm.size();
 		super::coordination::barrier(&comm)?;
 		let path = directory.join("manifest.json");
-		let loaded = if mode.as_deref() == Some("resource") {
-			Loaded::Resource(load_matching_resource(
-				&comm,
-				path,
-				&directory,
-				limits.into(),
-			)?)
-		} else {
-			Loaded::Legacy(load_matching(&comm, path, &directory, limits)?)
-		};
-		let (stats, header, retained) = loaded.details();
+		let loaded = load_matching(&comm, path, &directory, limits)?;
+		let (stats, header, retained) = (
+			loaded.load_statistics(),
+			loaded.header(),
+			loaded.retained_bytes(),
+		);
 		let native = if mode.is_some() {
 			Some(native(loaded, &comm, max_bytes, work)?)
 		} else {
 			None
 		};
 		let result = json!({
-			"schema_version":2,"mode":mode.unwrap_or_else(||"legacy-load-only".into()),
+			"schema_version":3,"mode":mode.unwrap_or_else(||"load-only".into()),
 			"rank":rank,"ranks":parts,"processor_name":topology.processor_name,
 			"shared_memory_local_size":topology.local_size,"dimension":header.rows,"records":header.record_count,
 			"source_identity":header.source_identity,"record_digest":header.record_digest,
-			"managed_payload_budget_bytes":max_bytes,"query_work_wire_gate_limit":work,
+			"managed_payload_budget_bytes":max_bytes,"work_wire_limit":work,
 			"retained_payload_bound_bytes":retained,"local_records":stats.local_records,
 			"local_reverse_records":stats.local_reverse_records,"local_record_capacity":stats.local_record_capacity,
-			"local_reverse_capacity":stats.local_reverse_capacity,"replay_admitted":stats.replay_admitted,
+			"local_reverse_capacity":stats.local_reverse_capacity,
 			"seconds": {"manifest_and_admission":stats.manifest_and_admission.as_secs_f64(),
 				"read_validate":stats.read_validate.as_secs_f64(),"reverse_directory":stats.reverse_directory.as_secs_f64(),
-				"replay_admission":stats.replay_admission.as_secs_f64(),"total":stats.total.as_secs_f64()},
-			"reverse_broadcasts":stats.reverse_broadcasts,"admission":{
-				"next_record_calls":stats.admission.next_record_calls,"forward_calls":stats.admission.forward_calls,
-				"reverse_calls":stats.admission.reverse_calls,"broadcasts":stats.admission.broadcasts},"native":native,
+				"total":stats.total.as_secs_f64()},
+			"reverse_broadcasts":stats.reverse_broadcasts,"native":native,
 		});
 		let mut file = OpenOptions::new()
 			.write(true)

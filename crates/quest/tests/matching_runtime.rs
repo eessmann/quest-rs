@@ -3,7 +3,9 @@ use googletest::prelude::*;
 use quest::{Complex64, Environment, QubitCount};
 use quest_compile::{Control, ControlState, QuantumRegionBuilder};
 use quest_numerics::{SparseFormat, SparseLimits, SparseMatrix};
-use quest_qsvt::{MatchingEncoding, MatchingShard, NumericalPolicy, materialize_program};
+use quest_qsvt::{
+	MatchingEncoding, MatchingShard, NumericalPolicy, ReplayEncoding, materialize_program,
+};
 use std::ops::{Div, Mul, Sub};
 
 #[gtest]
@@ -26,7 +28,7 @@ fn prepared_matching_preserves_all_sectors_controls_spectators_and_adjoint()
 	let shard =
 		MatchingShard::from_encoding(&encoding, quest_qsvt::CyclicPartition::new(0, 1)?, policy)?;
 	let targets = vec![2, 0, 4, 1, 5];
-	let oracle = encoding.to_oracle(policy)?;
+	let oracle = encoding.replay_oracle(policy)?;
 	let environment = Environment::builder().build()?;
 	let mut prepared = environment.prepare_matching(shard, QubitCount::new(7)?, targets.clone())?;
 	let mut register = environment.state_vector(QubitCount::new(7)?)?;

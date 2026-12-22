@@ -9,9 +9,9 @@ use quest::{Complex64, Environment, QubitCount};
 use quest_numerics::{SparseFormat, SparseLimits, SparseMatrix};
 use quest_qsp::{PhaseSequence, WxSymmetric};
 use quest_qsvt::{
-	MatchingEncoding, MatchingShard, NumericalPolicy, OperandLayout, TransformBuilder,
-	materialize_program,
-	replay_transform::{MatchingSchedule, MatchingTransform},
+	EncodingDescriptor, MatchingEncoding, MatchingHeader, MatchingShard, NumericalPolicy,
+	OperandLayout, TransformBuilder, materialize_program,
+	replay_transform::{ReplayTransform, TransformSchedule},
 };
 
 fn source() -> quest_qsvt::Result<MatchingEncoding> {
@@ -27,6 +27,14 @@ fn source() -> quest_qsvt::Result<MatchingEncoding> {
 		SparseLimits::default(),
 	)?;
 	MatchingEncoding::from_sparse(&matrix, NumericalPolicy::default())
+}
+fn supplied(header: MatchingHeader, phase: f64) -> quest_qsvt::Result<TransformSchedule> {
+	TransformSchedule::from_parts(
+		EncodingDescriptor::from_matching_header(header)?,
+		vec![phase],
+		0.0,
+		NumericalPolicy::default(),
+	)
 }
 fn initial(count: usize) -> Vec<Complex64> {
 	let mut values: Vec<_> = (0..count)
@@ -63,7 +71,7 @@ fn matching_transform_native_matches_portable_with_padding_spectators_and_adjoin
 	let environment = Environment::builder().build()?;
 	let shard =
 		MatchingShard::from_encoding(&encoding, quest_qsvt::CyclicPartition::new(0, 1)?, policy)?;
-	let schedule = MatchingSchedule::from_parts(shard.header(), vec![0.1], 0.0, policy)?;
+	let schedule = supplied(shard.header(), 0.1)?;
 	expect_true!(
 		environment
 			.prepare_matching_transform(shard, count, targets.clone(), targets[0], schedule)
@@ -71,14 +79,37 @@ fn matching_transform_native_matches_portable_with_padding_spectators_and_adjoin
 	);
 	let shard =
 		MatchingShard::from_encoding(&encoding, quest_qsvt::CyclicPartition::new(0, 1)?, policy)?;
-	let mut wrong_source = shard.header();
-	wrong_source.source_identity ^= 1;
-	let schedule = MatchingSchedule::from_parts(wrong_source, vec![0.1], 0.0, policy)?;
-	expect_true!(
-		environment
-			.prepare_matching_transform(shard, count, targets, response, schedule)
-			.is_err()
-	);
+	let header = shard.header();
+	drop(shard);
+	for changed in [
+		MatchingHeader {
+			source_identity: header.source_identity ^ 1,
+			..header
+		},
+		MatchingHeader {
+			record_digest: header.record_digest ^ 1,
+			..header
+		},
+	] {
+		let shard = MatchingShard::from_encoding(
+			&encoding,
+			quest_qsvt::CyclicPartition::new(0, 1)?,
+			policy,
+		)?;
+		let bytes = environment.allocated_bytes();
+		expect_true!(
+			environment
+				.prepare_matching_transform(
+					shard,
+					count,
+					targets.clone(),
+					response,
+					supplied(changed, 0.1)?
+				)
+				.is_err()
+		);
+		expect_eq!(environment.allocated_bytes(), bytes);
+	}
 	for (case, phases) in [
 		vec![0.17],
 		vec![0.23, 0.23],
@@ -98,7 +129,7 @@ fn matching_transform_native_matches_portable_with_padding_spectators_and_adjoin
 			(1..=width).rev().collect()
 		};
 		let sequence = PhaseSequence::<WxSymmetric>::builder(phases).build()?;
-		let transform = MatchingTransform::new(encoding.clone(), sequence.clone(), policy)?;
+		let transform = ReplayTransform::new(encoding.clone(), sequence.clone(), policy)?;
 		let portable = TransformBuilder::new()
 			.encoding(encoding.projected_encoding(policy)?)
 			.operands(OperandLayout::new(
@@ -120,7 +151,7 @@ fn matching_transform_native_matches_portable_with_padding_spectators_and_adjoin
 			count,
 			targets.clone(),
 			response,
-			transform.schedule(policy)?,
+			transform.schedule().clone(),
 		)?;
 		let mut register = environment.state_vector(count)?;
 		let state = initial(count.dimension());
@@ -195,18 +226,13 @@ fn matching_transform_collective_matches_portable_on_local_partitions() -> googl
 		)?,
 		policy,
 	)?;
-	let mismatched = MatchingSchedule::from_parts(
-		bad_shard.header(),
-		vec![if comm.rank() == 0 { 0.1 } else { 0.2 }],
-		0.0,
-		policy,
-	)?;
+	let mismatched = supplied(bad_shard.header(), if comm.rank() == 0 { 0.1 } else { 0.2 })?;
 	expect_true!(
 		environment
 			.prepare_matching_transform(bad_shard, count, targets.clone(), response, mismatched)
 			.is_err()
 	);
-	let transform = MatchingTransform::new(encoding.clone(), sequence.clone(), policy)?;
+	let transform = ReplayTransform::new(encoding.clone(), sequence.clone(), policy)?;
 	let portable = TransformBuilder::new()
 		.encoding(encoding.projected_encoding(policy)?)
 		.operands(OperandLayout::new(
@@ -226,7 +252,7 @@ fn matching_transform_collective_matches_portable_on_local_partitions() -> googl
 		)?,
 		policy,
 	)?;
-	let schedule = transform.schedule(policy)?;
+	let schedule = transform.schedule().clone();
 	drop(transform);
 	drop(encoding);
 	let mut prepared = environment.prepare_matching_transform(
