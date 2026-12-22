@@ -58,7 +58,7 @@ fn explicit_sparse_access_lookup_value_unlookup_extracts_quantized_complex_matri
 	for j in 0..2 {
 		let mut state = vec![Complex64::default(); 1 << d.layout.num_qubits];
 		state[r.coordinate_at(j).unwrap()] = 1.0.into();
-		source.apply_reference(&mut state, false, 4_000_000)?;
+		source.apply_reference(&mut state, false, NumericalPolicy::default())?;
 		for i in 0..2 {
 			let expected = match (i, j) {
 				(0, 0) => Complex64::new(1.0, 0.0),
@@ -73,6 +73,44 @@ fn explicit_sparse_access_lookup_value_unlookup_extracts_quantized_complex_matri
 	}
 	googletest::expect_eq!(source.resources().oracle_queries, 4);
 	googletest::expect_eq!(source.resources().precision_bits, 2);
+	Ok(())
+}
+// ADR-0002: the direct table kernel and the QROM gate stream check each other,
+// including dirty lookup registers and values outside the rotation table.
+#[googletest::gtest]
+fn direct_sparse_access_reference_matches_its_gates_on_dirty_workspace() -> googletest::Result<()> {
+	let matrix = quest_numerics::SparseMatrix::from_triplets(
+		2,
+		2,
+		quest_numerics::SparseFormat::Csr,
+		vec![
+			(0, 0, Complex64::new(1.0, 0.0)),
+			(0, 1, Complex64::new(0.0, 0.5)),
+			(1, 0, Complex64::new(-0.5, 0.0)),
+		],
+		quest_numerics::SparseLimits::default(),
+	)?;
+	let source = SparseAccessEncoding::new(&matrix, 2, PortfolioLimits::default())?;
+	let initial: Vec<_> = (0..1_usize << source.descriptor()?.layout.num_qubits)
+		.map(|i| {
+			let x = f64::from(u32::try_from(i).unwrap_or(0));
+			Complex64::new((0.17 * x).sin(), (0.13 * x).cos())
+		})
+		.collect();
+	for adjoint in [false, true] {
+		let mut direct = initial.clone();
+		source.apply_reference(&mut direct, adjoint, NumericalPolicy::default())?;
+		let mut gates = initial.clone();
+		source.visit_replay(adjoint, &mut |gate| {
+			portfolio_support::apply(&mut gates, gate)
+		})?;
+		googletest::expect_true!(
+			direct
+				.iter()
+				.zip(&gates)
+				.all(|(a, b)| (*a - *b).norm() < 1e-12)
+		);
+	}
 	Ok(())
 }
 #[googletest::gtest]

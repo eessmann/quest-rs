@@ -408,7 +408,7 @@ full matrix first and then discards it is insufficient.
 `crates/quest/tests/sharded_replay.rs`.
 
 **Interfaces:** Consume immutable shard resources and source-bound
-`MatchingSchedule`; emit bounded ordered gate chunks in forward and reverse
+`TransformSchedule`; emit bounded ordered gate chunks in forward and reverse
 order. Preserve compatibility with existing `OracleFragment` callers.
 
 - [ ] Specify replay order, checkpoint/chunk identity, reverse traversal and

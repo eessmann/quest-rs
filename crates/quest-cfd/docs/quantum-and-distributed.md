@@ -121,7 +121,9 @@ The owning encoding stores coefficients, touched permutations, source metadata, 
 
 `LogicalSpace::constrained_range` represents fixed ancilla bits plus a range in packed free-bit coordinates. Free physical bits in ascending order determine the logical coordinate order. This expresses flag/color success and unpadded ranges without a projector table of length $2^Q$.
 
-[`MatchingTransform`](../../quest-qsvt/src/replay_transform.rs) owns the encoding and actual projector-phase payload. Its exported `MatchingSchedule` retains scalar source metadata, phases, readout, and optional response evidence without retaining the full coefficient source. Semantic steps are visited lazily. Native execution consumes that schedule with an owned matching shard. Construction from arbitrary phases makes no certification claim; `from_certified_projector` preserves the exact admitted phase values and readout covered by the supplied certificate.
+[`ReplayTransform`](../../quest-qsvt/src/replay_transform.rs) owns the encoding and actual projector-phase payload. It lends its `TransformSchedule`, which retains the encoding's scalar descriptor, phases, readout, conversion roundoff, and optional response bound without retaining the full coefficient source. Semantic steps are visited lazily. Native execution consumes a copy of that schedule with an owned matching shard, and rejects a schedule whose descriptor differs from the one the shard's header gives. Construction from arbitrary phases makes no certification claim; `from_certified_projector` preserves the exact admitted phase values and readout covered by the supplied certificate, and charges what that certificate keeps rather than its verification peak.
+
+The scalar reference walks the schedule's steps over the encoding's direct kernel and never lowers to gates, so it checks the gate lowering independently. `TransformSchedule::input_state` and `success_amplitudes` place the input in the success sector and read the result from it.
 
 The transform adds one response qubit to the matching encoding. Thus its total width is $Q=n+\ell+2$; the 17-qubit smoke receipt includes that response ancilla.
 

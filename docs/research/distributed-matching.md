@@ -3,7 +3,8 @@
 The reusable entry points are
 `CollectiveEnvironment::prepare_matching` and
 `CollectiveEnvironment::prepare_matching_transform`. They accept an owned
-`MatchingShard`; the transform additionally accepts a compact `MatchingSchedule`.
+`MatchingShard`; the transform additionally accepts a compact `TransformSchedule`
+whose descriptor equals `EncodingDescriptor::from_matching_header(shard.header())`.
 Neither prepared object retains a complete sparse matrix or portable gate stream.
 
 ## Source preparation

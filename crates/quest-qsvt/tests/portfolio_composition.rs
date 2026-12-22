@@ -49,7 +49,7 @@ fn paired_complex_coefficient_signs_change_lcu_operator_identity() -> googletest
 		quest_qsp::PhaseSequence::<quest_qsp::WxSymmetric>::builder(vec![0., 0.]).build()?,
 		policy,
 	)?;
-	let schedule = transform.schedule(policy)?;
+	let schedule = transform.schedule().clone();
 	googletest::expect_true!(
 		quest_qsvt::replay_transform::ReplayTransform::from_schedule(negative, schedule, policy)
 			.is_err()

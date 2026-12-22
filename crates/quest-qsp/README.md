@@ -203,6 +203,8 @@ and separately bounds the full matrix unitarity defect. The result retains the
 immutable actual angles, readout bits, original candidate, domain, norm and
 convention. It does not inherit the source sequence's response certificate.
 Consumers must emit `values()` and `readout_phase()` from this same result.
+`retained_bytes()` counts what the result keeps; each attempt's
+`modeled_peak_bytes()` also covers verifier memory that is freed before it returns.
 
 The recurrence follows [Laneve, section 5](https://arxiv.org/html/2503.03026v2#S5)
 and [Ni and Ying, section 2.4](https://arxiv.org/html/2410.06409v2#S2.SS4).
