@@ -6,6 +6,7 @@
 use quest_cfd::{
 	history::HistorySystem,
 	history_spectrum::{ReferenceSpectrumBudget, reference_spectrum},
+	physical_model::PhysicalModel,
 	temporal_layout::{TemporalGrid, TemporalOrder},
 };
 use quest_numerics::{Complex64, SparseFormat, SparseLimits, SparseMatrix};
@@ -80,7 +81,9 @@ fn known_constant_singular_value_and_complete_burgers_window()
 	assert!(b.lower() > 0.49);
 	let model = BurgersDg::new(4, 1, 0.1)?;
 	let initial = model.initial_state(0.01)?;
-	let ode = model.polynomial_ode();
+	let ode = model
+		.polynomial_ode(mathcore::multivariate::PolynomialLimits::default())?
+		.ode;
 	let scale = ode
 		.experimental_scaling(&initial, 0.1)?
 		.scale

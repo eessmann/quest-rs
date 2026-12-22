@@ -6,8 +6,8 @@
 	reason = "Admitted dimensions and finite interval arithmetic bound scalar observation formulas"
 )]
 use crate::{
-	CfdError, PeriodicBdm1, configuration::ConfigurationGrid, kvn_recipe::KvnRecipeLimits,
-	physical_space::PhysicalSpace, temporal_layout::TemporalNode,
+	CfdError, configuration::ConfigurationGrid, kvn_recipe::KvnRecipeLimits,
+	physical_model::PhysicalModel, temporal_layout::TemporalNode,
 };
 use quest_numerics::Interval;
 /// Supplied finite closed range of a real diagonal observable, checked on queried values.
@@ -175,10 +175,38 @@ pub enum HistoryProjection {
 	CoefficientProjection,
 	TemporalNode(TemporalNode),
 }
+/// Compare the model's energy with `1/2 sum a_i²` at zero, on every axis and at one dense state,
+/// so that a lifting, another scale or a coupled chart is caught.
+fn check_orthonormal_energy(model: &dyn PhysicalModel) -> Result<(), CfdError> {
+	let mut state = vec![0.; model.dimension()];
+	let check = |state: &[f64], expected: f64| {
+		if (model.energy(state)? - expected).abs() > 1e-9 * expected.max(1.) {
+			return Err(CfdError::InvalidInput(
+				"model energy is not half the squared coordinate norm",
+			));
+		}
+		Ok(())
+	};
+	check(&state, 0.)?;
+	for axis in 0..state.len() {
+		state[axis] = 1.;
+		check(&state, 0.5)?;
+		state[axis] = 0.;
+	}
+	let mut value = 1.;
+	let mut expected = 0.;
+	for coordinate in &mut state {
+		*coordinate = value;
+		expected += 0.5 * value * value;
+		value = (value * 1.7 + 0.3) % 1. + 0.1;
+	}
+	check(&state, expected)
+}
 /// Full-coordinate chart kinetic energy `1/2 sum a_i²` at a configuration node.
 ///
 /// This diagonal represents a conditional `KvN` ensemble expectation, not energy of its mean.
-/// Numerical chart whitening is inherited; no affine boundary lifting is assumed.
+/// It holds for the mass-orthonormal charts whose energy has no boundary lifting and no other
+/// scale, which the constructor checks.
 pub struct KvnKineticEnergy<'a> {
 	grid: &'a ConfigurationGrid,
 	range: DiagonalRange,
@@ -187,30 +215,16 @@ pub struct KvnKineticEnergy<'a> {
 	construction_work: usize,
 }
 impl<'a> KvnKineticEnergy<'a> {
+	/// Observe `model`'s energy on a configuration grid over all its coordinates.
 	/// # Errors
-	/// Rejects missing coordinates, nonfinite range and declared storage/work limits.
-	pub fn periodic_bdm1(
+	/// Rejects missing coordinates, nonfinite range, declared storage/work limits, and a model
+	/// whose energy is not `1/2 sum a_i²`.
+	pub fn new(
 		grid: &'a ConfigurationGrid,
-		model: &PeriodicBdm1,
+		model: &dyn PhysicalModel,
 		limits: KvnRecipeLimits,
 	) -> Result<Self, CfdError> {
-		Self::new(grid, model.dimension(), limits)
-	}
-	/// Homogeneous full box chart; prescribed tangential cavity data do not add a normal lift.
-	/// # Errors
-	/// Rejects missing coordinates, nonfinite range and declared storage/work limits.
-	pub fn box_space(
-		grid: &'a ConfigurationGrid,
-		model: &PhysicalSpace,
-		limits: KvnRecipeLimits,
-	) -> Result<Self, CfdError> {
-		Self::new(grid, model.dimension(), limits)
-	}
-	fn new(
-		grid: &'a ConfigurationGrid,
-		dimension: usize,
-		limits: KvnRecipeLimits,
-	) -> Result<Self, CfdError> {
+		let dimension = model.dimension();
 		let retained_bytes = grid
 			.retained_bytes()?
 			.checked_add(size_of::<Self>())
@@ -234,6 +248,7 @@ impl<'a> KvnKineticEnergy<'a> {
 				"full-coordinate energy recipe admission",
 			));
 		}
+		check_orthonormal_energy(model)?;
 		// Monotone identical nonnegative multiply/add order bounds every rounded node value.
 		let mut extreme = 0_f64;
 		for i in 0..grid.axis_dimension() {

@@ -6,6 +6,7 @@
 use quest_cfd::{
 	classical_history::{ReferenceBudget, solve_reference},
 	history::HistorySystem,
+	physical_model::PhysicalModel,
 	temporal_layout::{TemporalGrid, TemporalOrder},
 };
 use quest_numerics::{Complex64, SparseFormat, SparseLimits, SparseMatrix};
@@ -61,7 +62,9 @@ fn burgers_history_refines_time_at_fixed_full_physical_and_lift_dimensions()
 	};
 	let model = BurgersDg::new(4, 1, 0.1)?;
 	let initial = model.initial_state(0.01)?;
-	let ode = model.polynomial_ode();
+	let ode = model
+		.polynomial_ode(mathcore::multivariate::PolynomialLimits::default())?
+		.ode;
 	let scale = ode
 		.experimental_scaling(&initial, 0.1)?
 		.scale

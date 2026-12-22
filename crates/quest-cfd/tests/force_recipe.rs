@@ -6,6 +6,8 @@
 	reason = "Bounded independent full-force comparisons and implicit large-grid probes"
 )]
 use quest_cfd::{
+	box_geometry::BoxGeometry,
+	physical_model::PhysicalModel,
 	physical_space::{
 		BoxConstraintRecipe, BoxForceRecipe, ConstraintRecipeLimits, ForceRecipeLimits,
 		PhysicalSpace,
@@ -22,26 +24,19 @@ fn generated_complete_cell_force_matches_independent_dense_chart() {
 				BoxBoundary::Cavity { lid_speed: 0.7 },
 			] {
 				let geometry = BoxConstraintRecipe::new(
-					d,
-					1,
-					1.7,
-					boundary,
+					BoxGeometry::new(d, 1, 1.7, boundary).unwrap(),
 					p,
 					ConstraintRecipeLimits::default(),
 				)
 				.unwrap();
-				let dense = PhysicalSpace::box_mesh(d, 1, 1.7, 0.023, boundary, p).unwrap();
-				let recipe = BoxForceRecipe::new(
-					&geometry,
+				let dense = PhysicalSpace::box_mesh(
+					BoxGeometry::new(d, 1, 1.7, boundary).unwrap(),
 					0.023,
-					if boundary == BoxBoundary::Periodic {
-						0.
-					} else {
-						0.7
-					},
-					ForceRecipeLimits::default(),
+					p,
 				)
 				.unwrap();
+				let recipe =
+					BoxForceRecipe::new(&geometry, 0.023, ForceRecipeLimits::default()).unwrap();
 				let state = (0..dense.dimension())
 					.map(|i| 0.02 * f64::from(u32::try_from(i + 1).unwrap()).sin())
 					.collect::<Vec<_>>();
@@ -86,17 +81,18 @@ fn generated_complete_cell_force_matches_independent_dense_chart() {
 #[test]
 fn broken_state_viscosity_and_boundary_load_are_not_chart_assumptions() {
 	let geometry = BoxConstraintRecipe::new(
-		2,
-		2,
-		1.3,
-		BoxBoundary::Cavity { lid_speed: 0.4 },
+		BoxGeometry::new(2, 2, 1.3, BoxBoundary::Cavity { lid_speed: 0.4 }).unwrap(),
 		2,
 		ConstraintRecipeLimits::default(),
 	)
 	.unwrap();
-	let dense = PhysicalSpace::box_mesh(2, 2, 1.3, 0.01, BoxBoundary::Cavity { lid_speed: 0.4 }, 2)
-		.unwrap();
-	let recipe = BoxForceRecipe::new(&geometry, 0.01, 0.4, ForceRecipeLimits::default()).unwrap();
+	let dense = PhysicalSpace::box_mesh(
+		BoxGeometry::new(2, 2, 1.3, BoxBoundary::Cavity { lid_speed: 0.4 }).unwrap(),
+		0.01,
+		2,
+	)
+	.unwrap();
+	let recipe = BoxForceRecipe::new(&geometry, 0.01, ForceRecipeLimits::default()).unwrap();
 	let size = geometry.cell_count() * geometry.local_velocity_dimension();
 	let positive = (0..size)
 		.map(|i| 0.03 * f64::from(u32::try_from(i + 3).unwrap()).cos())
@@ -138,28 +134,22 @@ fn broken_state_viscosity_and_boundary_load_are_not_chart_assumptions() {
 #[test]
 fn fixed_source_storage_and_admission_before_any_callback() {
 	let geometry = BoxConstraintRecipe::new(
-		3,
-		1000,
-		1.,
-		BoxBoundary::Periodic,
+		BoxGeometry::new(3, 1000, 1., BoxBoundary::Periodic).unwrap(),
 		2,
 		ConstraintRecipeLimits::default(),
 	)
 	.unwrap();
 	let small = BoxConstraintRecipe::new(
-		3,
-		1,
-		1.,
-		BoxBoundary::Periodic,
+		BoxGeometry::new(3, 1, 1., BoxBoundary::Periodic).unwrap(),
 		2,
 		ConstraintRecipeLimits::default(),
 	)
 	.unwrap();
 	let limits = ForceRecipeLimits::default();
-	let recipe = BoxForceRecipe::new(&geometry, 0.01, 0., limits).unwrap();
+	let recipe = BoxForceRecipe::new(&geometry, 0.01, limits).unwrap();
 	assert_eq!(
 		recipe.source_bytes(),
-		BoxForceRecipe::new(&small, 0.01, 0., limits)
+		BoxForceRecipe::new(&small, 0.01, limits)
 			.unwrap()
 			.source_bytes()
 	);
@@ -181,7 +171,7 @@ fn fixed_source_storage_and_admission_before_any_callback() {
 		.unwrap();
 	assert!(words.iter().all(|v| *v == 0.));
 	assert_eq!(calls, 5);
-	assert!(BoxForceRecipe::new(&small, -1., 0., limits).is_err());
+	assert!(BoxForceRecipe::new(&small, -1., limits).is_err());
 	for tight in [
 		ForceRecipeLimits {
 			max_source_bytes: 1,
@@ -200,7 +190,7 @@ fn fixed_source_storage_and_admission_before_any_callback() {
 			..limits
 		},
 	] {
-		assert!(BoxForceRecipe::new(&small, 0.01, 0., tight).is_err());
+		assert!(BoxForceRecipe::new(&small, 0.01, tight).is_err());
 	}
 	assert!(recipe.cell_force(0, &mut |_| Ok([f64::NAN; 30])).is_err());
 }

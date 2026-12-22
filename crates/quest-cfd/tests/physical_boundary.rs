@@ -7,7 +7,9 @@
 )]
 use quest_cfd::{
 	CfdError,
+	box_geometry::BoxGeometry,
 	carleman_recipe::{CarlemanRecipeLimits, StatelessCarleman},
+	physical_model::PhysicalModel,
 	physical_space::{BoundaryLimits, BoundaryTimeCoefficient, PhysicalSpace, PolynomialBoundary},
 	simplex::BoxBoundary,
 	stream_history::{HistoryStreamLimits, TemporalHistoryRecipe},
@@ -23,7 +25,11 @@ fn full_polynomial_time_extraction_matches_direct_drift_and_temporal_quadrature(
 -> Result<(), Box<dyn std::error::Error>> {
 	use mathcore::multivariate::PolynomialLimits;
 	use quest_cfd::{physical_space::BoundaryExtractionLimits, polynomial::PolynomialOde};
-	let space = PhysicalSpace::box_mesh(2, 1, 1., 0.02, BoxBoundary::Cavity { lid_speed: 0. }, 2)?;
+	let space = PhysicalSpace::box_mesh(
+		BoxGeometry::new(2, 1, 1., BoxBoundary::Cavity { lid_speed: 0. })?,
+		0.02,
+		2,
+	)?;
 	let mut modes = vec![BoundaryTimeCoefficient::zero(&space)?; 4];
 	for (k, c) in modes.iter_mut().enumerate() {
 		if k > 0 {
@@ -139,7 +145,8 @@ fn full_polynomial_time_extraction_matches_direct_drift_and_temporal_quadrature(
 fn periodic_time_body_source_and_last_complete_coordinate_are_preserved()
 -> Result<(), Box<dyn std::error::Error>> {
 	use quest_cfd::{physical_space::BoundaryExtractionLimits, polynomial::PolynomialOde};
-	let space = PhysicalSpace::box_mesh(3, 1, 1., 0.01, BoxBoundary::Periodic, 2)?;
+	let space =
+		PhysicalSpace::box_mesh(BoxGeometry::new(3, 1, 1., BoxBoundary::Periodic)?, 0.01, 2)?;
 	assert_eq!(space.dimension(), 85);
 	let last = space.dimension() - 1;
 	let mut data = vec![BoundaryTimeCoefficient::zero(&space)?; 4];
@@ -199,11 +206,8 @@ fn complete_time_lifting_retains_original_momentum_and_nonzero_normal_boundary_w
 	for dimension in [2, 3] {
 		for order in [1, 2] {
 			let space = PhysicalSpace::box_mesh(
-				dimension,
-				1,
-				1.,
+				BoxGeometry::new(dimension, 1, 1., BoxBoundary::Cavity { lid_speed: 0. })?,
 				0.,
-				BoxBoundary::Cavity { lid_speed: 0. },
 				order,
 			)?;
 			let mut mode = linear_mode(&space)?;
@@ -251,8 +255,11 @@ fn polynomial_lid_body_force_and_lifting_derivative_match_independent_complete_a
 -> Result<(), Box<dyn std::error::Error>> {
 	for d in [2, 3] {
 		for p in [1, 2] {
-			let space =
-				PhysicalSpace::box_mesh(d, 1, 1., 0.02, BoxBoundary::Cavity { lid_speed: 9. }, p)?;
+			let space = PhysicalSpace::box_mesh(
+				BoxGeometry::new(d, 1, 1., BoxBoundary::Cavity { lid_speed: 9. })?,
+				0.02,
+				p,
+			)?;
 			let layout = space.boundary_facets()?;
 			let mut modes = Vec::new();
 			for k in 0..3 {
@@ -278,13 +285,15 @@ fn polynomial_lid_body_force_and_lifting_derivative_match_independent_complete_a
 				.collect::<Vec<_>>();
 			for t in [0., 0.25, 0.5, 1.] {
 				let reference = PhysicalSpace::box_mesh(
-					d,
-					1,
-					1.,
+					BoxGeometry::new(
+						d,
+						1,
+						1.,
+						BoxBoundary::Cavity {
+							lid_speed: 0.4 + 0.3 * t + 0.2 * t * t,
+						},
+					)?,
 					0.02,
-					BoxBoundary::Cavity {
-						lid_speed: 0.4 + 0.3 * t + 0.2 * t * t,
-					},
 					p,
 				)?;
 				let mut shifted = state.clone();
@@ -327,7 +336,11 @@ fn polynomial_lid_body_force_and_lifting_derivative_match_independent_complete_a
 )]
 fn boundary_rejects_incompatible_data_and_resources_without_projection()
 -> Result<(), Box<dyn std::error::Error>> {
-	let space = PhysicalSpace::box_mesh(2, 1, 1., 0.01, BoxBoundary::Cavity { lid_speed: 0. }, 2)?;
+	let space = PhysicalSpace::box_mesh(
+		BoxGeometry::new(2, 1, 1., BoxBoundary::Cavity { lid_speed: 0. })?,
+		0.01,
+		2,
+	)?;
 	let mut c = linear_mode(&space)?;
 	c.prescribed[0][0][0] += 0.5;
 	assert!(PolynomialBoundary::new(&space, vec![c], BoundaryLimits::default()).is_err());

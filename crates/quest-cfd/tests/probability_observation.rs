@@ -5,9 +5,11 @@
 	reason = "Independent finite-distribution and analytic sampling checks"
 )]
 use quest_cfd::{
-	PeriodicBdm1,
+	CfdError, PeriodicBdm1,
+	box_geometry::BoxGeometry,
 	configuration::ConfigurationGrid,
 	kvn_recipe::KvnRecipeLimits,
+	physical_model::PhysicalModel,
 	probability_observation::{DiagonalRange, KvnKineticEnergy, SamplingRequest, plan_sampling},
 };
 #[test]
@@ -96,7 +98,7 @@ fn kinetic_energy_uses_every_mass_orthonormal_coordinate() -> Result<(), Box<dyn
 {
 	let flow = PeriodicBdm1::assemble(0.01)?;
 	let grid = ConfigurationGrid::uniform(5, -0.3, 0.4, 1, 2, 1024)?;
-	let energy = KvnKineticEnergy::periodic_bdm1(&grid, &flow, KvnRecipeLimits::default())?;
+	let energy = KvnKineticEnergy::new(&grid, &flow, KvnRecipeLimits::default())?;
 	for i in 0..grid.dimension() {
 		let point = grid.point(i).ok_or("point")?;
 		let expected = flow.energy(&point)?;
@@ -105,9 +107,9 @@ fn kinetic_energy_uses_every_mass_orthonormal_coordinate() -> Result<(), Box<dyn
 	}
 	assert!(energy.value(grid.dimension()).is_err());
 	let smaller = ConfigurationGrid::uniform(4, -1., 1., 1, 1, 1024)?;
-	assert!(KvnKineticEnergy::periodic_bdm1(&smaller, &flow, KvnRecipeLimits::default()).is_err());
+	assert!(KvnKineticEnergy::new(&smaller, &flow, KvnRecipeLimits::default()).is_err());
 	assert!(
-		KvnKineticEnergy::periodic_bdm1(
+		KvnKineticEnergy::new(
 			&grid,
 			&flow,
 			KvnRecipeLimits {
@@ -118,7 +120,7 @@ fn kinetic_energy_uses_every_mass_orthonormal_coordinate() -> Result<(), Box<dyn
 		.is_err()
 	);
 	assert!(
-		KvnKineticEnergy::periodic_bdm1(
+		KvnKineticEnergy::new(
 			&grid,
 			&flow,
 			KvnRecipeLimits {
@@ -135,18 +137,44 @@ fn kinetic_energy_uses_every_mass_orthonormal_coordinate() -> Result<(), Box<dyn
 fn box_energy_is_integrated_energy_without_dividing_by_volume()
 -> Result<(), Box<dyn std::error::Error>> {
 	let model = quest_cfd::physical_space::PhysicalSpace::box_mesh(
-		2,
-		1,
-		2.,
+		BoxGeometry::new(2, 1, 2., quest_cfd::simplex::BoxBoundary::Periodic)?,
 		0.1,
-		quest_cfd::simplex::BoxBoundary::Periodic,
 		2,
 	)?;
 	let grid = ConfigurationGrid::uniform(model.dimension(), -0.2, 0.3, 1, 1, 2048)?;
-	let energy = KvnKineticEnergy::box_space(&grid, &model, KvnRecipeLimits::default())?;
+	let energy = KvnKineticEnergy::new(&grid, &model, KvnRecipeLimits::default())?;
 	for i in 0..grid.dimension() {
 		let point = grid.point(i).ok_or("point")?;
 		assert!((model.energy(&point)? - energy.value(i)?).abs() < 1e-12);
+	}
+	Ok(())
+}
+
+#[test]
+fn a_model_with_another_energy_is_rejected() -> Result<(), Box<dyn std::error::Error>> {
+	use quest_cfd::{
+		burgers::BurgersDg,
+		cylinder::{CylinderFlow, CylinderMesh},
+		kdv::KdvDg,
+	};
+	let limits = KvnRecipeLimits {
+		max_dimension: usize::MAX,
+		..KvnRecipeLimits::default()
+	};
+	let rejection = |model: &dyn PhysicalModel| -> Result<Option<String>, CfdError> {
+		let grid = ConfigurationGrid::uniform(model.dimension(), -1., 1., 1, 1, 1 << 27)?;
+		Ok(KvnKineticEnergy::new(&grid, model, limits)
+			.err()
+			.map(|error| error.to_string()))
+	};
+	assert_eq!(rejection(&BurgersDg::new(4, 1, 0.1)?)?, None);
+	// KdV's energy has no factor one half; the cylinder's includes its normal lifting.
+	let models: [&dyn PhysicalModel; 2] = [
+		&KdvDg::new(2, 2)?,
+		&CylinderFlow::new(100, CylinderMesh::default())?.model,
+	];
+	for model in models {
+		assert!(rejection(model)?.is_some_and(|reason| reason.contains("energy is not")));
 	}
 	Ok(())
 }

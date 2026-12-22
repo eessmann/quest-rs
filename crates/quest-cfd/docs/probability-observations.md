@@ -57,22 +57,22 @@ conditional expectation does not multiply by it. Likewise, a coefficient project
 is not a time-integrated observable average. Prepared owners retain and charge
 their history's temporal layout, and reject a node of any other layout.
 
-`KvnKineticEnergy::periodic_bdm1` and `box_space` require one configuration axis
-for every independent coordinate of the supplied complete mass-orthonormal chart.
-They return the diagonal `g(a)=0.5*sum_i a_i²`, with fixed scalar scratch and no
+`KvnKineticEnergy::new` requires one configuration axis for every independent
+coordinate of the supplied physical model. It rejects a model whose energy is not
+half the sum of its squared coordinates, such as one with an affine velocity lift.
+It returns the diagonal `g(a)=0.5*sum_i a_i²`, with fixed scalar scratch and no
 configuration-wide table. This is integrated kinetic energy, not volume-normalized
 mean energy. The resulting readout is the **conditional KvN ensemble expectation**
 of kinetic energy, not the kinetic energy of the ensemble mean or a deterministic
-trajectory. The constructors inherit numerical chart whitening and assume no
-additional affine velocity lift. All actual axis nodes are inspected to bound
+trajectory. The constructor inherits numerical chart whitening. All actual axis nodes are inspected to bound
 rounded scalar evaluations; retained grid bytes, construction and per-query work
-are declared. They do not account for arbitrary curved or lifted physical models.
+are declared.
 
 A typical consumer constructs the energy recipe before discarding its bounded
 physical reference, selects an exact temporal node, and supplies:
 
 ```rust,ignore
-let energy = KvnKineticEnergy::periodic_bdm1(&grid, &flow, recipe_limits)?;
+let energy = KvnKineticEnergy::new(&grid, &flow, recipe_limits)?;
 let node = history.layout().final_node();
 let request = ProbabilityReadoutRequest {
     range: energy.range(),

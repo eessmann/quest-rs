@@ -1,4 +1,5 @@
 use super::{CfdError, PhysicalSpace, dot, mass_apply};
+use crate::physical_model::PhysicalModel;
 /// Closed-domain mixed-system recovery with the volume-weighted pressure gauge fixed.
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct PhysicalPressureRecovery {

@@ -10,6 +10,7 @@ use quest_cfd::{
 	PeriodicBdm1,
 	configuration::ConfigurationGrid,
 	history::HistorySystem,
+	physical_model::PhysicalModel,
 	temporal_layout::{TemporalGrid, TemporalOrder},
 };
 

@@ -4,10 +4,18 @@
 	clippy::indexing_slicing,
 	reason = "Bounded independent complete-space rank, conservation and physical refinement references use indexed arithmetic"
 )]
-use quest_cfd::{physical_space::PhysicalSpace, simplex::BoxBoundary};
+use quest_cfd::{
+	box_geometry::BoxGeometry, physical_model::PhysicalModel, physical_space::PhysicalSpace,
+	simplex::BoxBoundary,
+};
 #[test]
 fn periodic_two_triangle_bdm2_retains_ten_independent_modes() {
-	let space = PhysicalSpace::box_mesh(2, 1, 1., 0., BoxBoundary::Periodic, 2).unwrap();
+	let space = PhysicalSpace::box_mesh(
+		BoxGeometry::new(2, 1, 1., BoxBoundary::Periodic).unwrap(),
+		0.,
+		2,
+	)
+	.unwrap();
 	let evidence = space.diagnostics();
 	assert_eq!(evidence.local_velocity_dimension, 24);
 	assert_eq!(evidence.constraint_rank, 14);
@@ -18,8 +26,12 @@ fn periodic_two_triangle_bdm2_retains_ten_independent_modes() {
 #[test]
 fn complete_bdm2_convection_is_nonzero_and_energy_conserving_in_2d_and_3d() {
 	for dimension in [2, 3] {
-		let space =
-			PhysicalSpace::box_mesh(dimension, 1, 1., 0., BoxBoundary::Periodic, 2).unwrap();
+		let space = PhysicalSpace::box_mesh(
+			BoxGeometry::new(dimension, 1, 1., BoxBoundary::Periodic).unwrap(),
+			0.,
+			2,
+		)
+		.unwrap();
 		let state = (0..space.dimension())
 			.map(|i| 0.03 * f64::from(u32::try_from(i + 1).unwrap()).sin())
 			.collect::<Vec<_>>();
@@ -40,8 +52,12 @@ fn complete_bdm2_convection_is_nonzero_and_energy_conserving_in_2d_and_3d() {
 #[test]
 fn pressure_has_weighted_gauge_and_recovers_complete_momentum() {
 	for dimension in [2, 3] {
-		let space =
-			PhysicalSpace::box_mesh(dimension, 1, 1., 0.01, BoxBoundary::Periodic, 2).unwrap();
+		let space = PhysicalSpace::box_mesh(
+			BoxGeometry::new(dimension, 1, 1., BoxBoundary::Periodic).unwrap(),
+			0.01,
+			2,
+		)
+		.unwrap();
 		let state = (0..space.dimension())
 			.map(|i| 0.02 * f64::from(u32::try_from(i + 1).unwrap()).cos())
 			.collect::<Vec<_>>();
@@ -62,9 +78,17 @@ fn pressure_has_weighted_gauge_and_recovers_complete_momentum() {
 fn complete_p1_matches_independent_existing_assembly_and_pressure() {
 	for dimension in [2, 3] {
 		for boundary in [BoxBoundary::Periodic, BoxBoundary::Cavity { lid_speed: 1. }] {
-			let old =
-				quest_cfd::simplex::SimplexBdm::box_mesh(dimension, 1, 1., 0.03, boundary).unwrap();
-			let new = PhysicalSpace::box_mesh(dimension, 1, 1., 0.03, boundary, 1).unwrap();
+			let old = quest_cfd::simplex::SimplexBdm::box_mesh(
+				BoxGeometry::new(dimension, 1, 1., boundary).unwrap(),
+				0.03,
+			)
+			.unwrap();
+			let new = PhysicalSpace::box_mesh(
+				BoxGeometry::new(dimension, 1, 1., boundary).unwrap(),
+				0.03,
+				1,
+			)
+			.unwrap();
 			let state = (0..old.dimension())
 				.map(|i| 0.02 * f64::from(u32::try_from(i + 1).unwrap()).sin())
 				.collect::<Vec<_>>();
@@ -96,10 +120,18 @@ fn complete_p1_matches_independent_existing_assembly_and_pressure() {
 #[test]
 fn quadratic_direct_advective_form_and_sip_dissipation_agree() {
 	for dimension in [2, 3] {
-		let inviscid =
-			PhysicalSpace::box_mesh(dimension, 1, 1., 0., BoxBoundary::Periodic, 2).unwrap();
-		let viscous =
-			PhysicalSpace::box_mesh(dimension, 1, 1., 0.01, BoxBoundary::Periodic, 2).unwrap();
+		let inviscid = PhysicalSpace::box_mesh(
+			BoxGeometry::new(dimension, 1, 1., BoxBoundary::Periodic).unwrap(),
+			0.,
+			2,
+		)
+		.unwrap();
+		let viscous = PhysicalSpace::box_mesh(
+			BoxGeometry::new(dimension, 1, 1., BoxBoundary::Periodic).unwrap(),
+			0.01,
+			2,
+		)
+		.unwrap();
 		if dimension == 3 {
 			assert_eq!(inviscid.diagnostics().local_velocity_dimension, 180);
 			assert_eq!(inviscid.diagnostics().constraint_rank, 95);
@@ -139,9 +171,12 @@ fn physical_h_and_p_refinement_improve_periodic_manufactured_projection() {
 			if dimension == 3 && cells > 1 && order == 2 {
 				continue;
 			}
-			let space =
-				PhysicalSpace::box_mesh(dimension, cells, 1., 0., BoxBoundary::Periodic, order)
-					.unwrap();
+			let space = PhysicalSpace::box_mesh(
+				BoxGeometry::new(dimension, cells, 1., BoxBoundary::Periodic).unwrap(),
+				0.,
+				order,
+			)
+			.unwrap();
 			let state = space.project_velocity(exact).unwrap();
 			let error = space.velocity_error_l2(&state, exact).unwrap();
 			eprintln!("projection d={dimension} n={cells} p={order} error={error:.12e}");
@@ -158,16 +193,39 @@ fn physical_h_and_p_refinement_improve_periodic_manufactured_projection() {
 }
 #[test]
 fn reference_admission_and_rk4_refinement_are_explicit() {
-	assert!(PhysicalSpace::box_mesh(3, 2, 1., 0., BoxBoundary::Periodic, 2).is_err());
-	assert!(PhysicalSpace::box_mesh(2, u32::MAX, 1., 0., BoxBoundary::Periodic, 2).is_err());
-	let space = PhysicalSpace::box_mesh(2, 1, 1., 0., BoxBoundary::Periodic, 2).unwrap();
+	assert!(
+		PhysicalSpace::box_mesh(
+			BoxGeometry::new(3, 2, 1., BoxBoundary::Periodic).unwrap(),
+			0.,
+			2
+		)
+		.is_err()
+	);
+	assert!(
+		PhysicalSpace::box_mesh(
+			BoxGeometry::new(2, u32::MAX, 1., BoxBoundary::Periodic).unwrap(),
+			0.,
+			2
+		)
+		.is_err()
+	);
+	let space = PhysicalSpace::box_mesh(
+		BoxGeometry::new(2, 1, 1., BoxBoundary::Periodic).unwrap(),
+		0.,
+		2,
+	)
+	.unwrap();
 	let state = (0..space.dimension())
 		.map(|i| 0.1 * f64::from(u32::try_from(i + 1).unwrap()).sin())
 		.collect::<Vec<_>>();
-	let reference = space.integrate_rk4(&state, 0.2, 128).unwrap();
+	let reference = space
+		.integrate(&state, 0.2 / 128., 128, usize::MAX)
+		.unwrap();
 	let mut errors = Vec::new();
-	for steps in [2, 4, 8] {
-		let result = space.integrate_rk4(&state, 0.2, steps).unwrap();
+	for steps in [2_u32, 4, 8] {
+		let result = space
+			.integrate(&state, 0.2 / f64::from(steps), steps, usize::MAX)
+			.unwrap();
 		errors.push(
 			result
 				.iter()
@@ -179,7 +237,6 @@ fn reference_admission_and_rk4_refinement_are_explicit() {
 	}
 	assert!(errors[1] < 0.1 * errors[0]);
 	assert!(errors[2] < 0.1 * errors[1]);
-	assert!(space.integrate_rk4(&state, 1., usize::MAX).is_err());
 	assert!(space.coordinates(&[1.; 23]).is_err());
 }
 
@@ -187,11 +244,8 @@ fn reference_admission_and_rk4_refinement_are_explicit() {
 fn quadratic_cavity_lid_forces_the_complete_space_and_recovers_pressure() {
 	for dimension in [2, 3] {
 		let space = PhysicalSpace::box_mesh(
-			dimension,
-			1,
-			1.,
+			BoxGeometry::new(dimension, 1, 1., BoxBoundary::Cavity { lid_speed: 1. }).unwrap(),
 			0.01,
-			BoxBoundary::Cavity { lid_speed: 1. },
 			2,
 		)
 		.unwrap();
@@ -199,7 +253,7 @@ fn quadratic_cavity_lid_forces_the_complete_space_and_recovers_pressure() {
 		let rest = vec![0.; space.dimension()];
 		let force = space.drift(&rest).unwrap();
 		assert!(force.iter().map(|x| x * x).sum::<f64>() > 1e-4);
-		let advanced = space.integrate_rk4(&rest, 0.001, 2).unwrap();
+		let advanced = space.integrate(&rest, 0.0005, 2, usize::MAX).unwrap();
 		assert!(space.energy(&advanced).unwrap() > 1e-9);
 		assert!(space.gradient_dissipation(&advanced).unwrap() > 0.);
 		assert!(

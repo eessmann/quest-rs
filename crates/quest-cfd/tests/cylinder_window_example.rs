@@ -7,6 +7,7 @@
 #[path = "../examples/cylinder_window.rs"]
 mod window;
 use clap::Parser;
+use quest_cfd::cases::{CaseId, CaseObservables, CaseRequest, ReferenceRequest};
 use window::{Options, admit, experiment};
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 fn options(extra: &[&str]) -> Result<Options> {
@@ -80,8 +81,17 @@ fn tiny_trace_advances_one_state_and_includes_unaligned_stride_endpoint() -> Res
 		assert!((sample.time - expected_time).abs() < 1e-20);
 	}
 	assert_eq!(progress.completed_steps, 5);
-	let reference = quest_cfd::cylinder::reference("shedding2d", 100, 4, 1, 1)?;
-	let expected = reference.reference(o.dt, o.steps)?;
+	let reference = CaseRequest::new(CaseId::Shedding2d)
+		.admit()?
+		.assemble()?
+		.reference(ReferenceRequest {
+			dt: o.dt,
+			steps: o.steps,
+			max_work: ReferenceRequest::DEFAULT_MAX_WORK,
+		})?;
+	let CaseObservables::Cylinder(expected) = reference.observables else {
+		return Err("a shedding case observes a cylinder".into());
+	};
 	let last = result.trace.last().ok_or("missing trace endpoint")?;
 	assert!((last.drag - expected.drag_coefficient).abs() < 1e-10);
 	assert!((last.lift - expected.lift_coefficient).abs() < 1e-10);

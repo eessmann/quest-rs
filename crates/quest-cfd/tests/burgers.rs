@@ -4,7 +4,8 @@
 	clippy::indexing_slicing,
 	reason = "Bounded independent flux, viscosity and convergence references use direct indexed arithmetic; construction failures fail the test"
 )]
-use quest_cfd::burgers::BurgersDg;
+use mathcore::multivariate::PolynomialLimits;
+use quest_cfd::{burgers::BurgersDg, physical_model::PhysicalModel};
 #[test]
 fn full_dg1_burgers_retains_eight_modes_and_conserves_convective_energy() {
 	let dg = BurgersDg::new(4, 1, 0.).unwrap();
@@ -29,15 +30,16 @@ fn polynomial_matches_independent_split_flux_and_sip_in_both_orders() {
 		let state = (0..model.dimension())
 			.map(|i| f64::from(u32::try_from(i).unwrap() + 1).sin() * 0.03)
 			.collect::<Vec<_>>();
-		let compiled = model.drift(&state).unwrap();
-		let direct = model.direct_drift(&state).unwrap();
+		let ode = model
+			.polynomial_ode(PolynomialLimits::default())
+			.unwrap()
+			.ode;
+		let compiled = ode.drift(0., &state).unwrap();
+		let direct = model.drift(&state).unwrap();
 		for (a, b) in compiled.iter().zip(direct) {
 			assert!((a - b).abs() < 1e-12);
 		}
-		let jac = model
-			.polynomial_ode()
-			.jacobian(0., &vec![0.; model.dimension()])
-			.unwrap();
+		let jac = ode.jacobian(0., &vec![0.; model.dimension()]).unwrap();
 		for i in 0..model.dimension() {
 			for j in 0..model.dimension() {
 				assert!((jac[i][j] - jac[j][i]).abs() < 1e-12);
@@ -83,8 +85,7 @@ fn cole_hopf_space_order_and_time_refinement_are_independent() {
 		let model = BurgersDg::new(cells, p, 0.1).unwrap();
 		let initial = model.initial_state(0.01).unwrap();
 		let result = model
-			.polynomial_ode()
-			.integrate_rk4(&initial, 0.00005, 2000)
+			.integrate(&initial, 0.00005, 2000, usize::MAX)
 			.unwrap();
 		let error = model.l2_error(&result, 0.1, 0.01).unwrap();
 		eprintln!("Burgers cells={cells} p={p} error={error}");
@@ -93,13 +94,14 @@ fn cole_hopf_space_order_and_time_refinement_are_independent() {
 	assert!(errors[1] < errors[0] / 3.);
 	assert!(errors[2] < errors[0] / 5.);
 	let model = BurgersDg::new(4, 1, 0.1).unwrap();
-	let ode = model.polynomial_ode();
 	let initial = model.initial_state(0.01).unwrap();
-	let reference = ode.integrate_rk4(&initial, 0.00005, 2000).unwrap();
+	let reference = model
+		.integrate(&initial, 0.00005, 2000, usize::MAX)
+		.unwrap();
 	let mut temporal = Vec::new();
 	for steps in [8u32, 16, 32] {
-		let state = ode
-			.integrate_rk4(&initial, 0.1 / f64::from(steps), steps)
+		let state = model
+			.integrate(&initial, 0.1 / f64::from(steps), steps, usize::MAX)
 			.unwrap();
 		let error = state
 			.iter()

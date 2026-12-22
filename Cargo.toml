@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/vendor/mathcore", "crates/quest", "crates/quest-sys", "crates/quest-build", "crates/quest-test-support", "crates/quest-compile", "crates/quest-symbolic", "crates/quest-macros", "crates/xtask", "crates/quest-language", "crates/quest-qasm", "crates/quest-math", "crates/quest-synthesis", "crates/quest-optimizer-protocol", "crates/quest-optimizer-worker", "crates/quest-optimizer-client", "crates/quest-numerics", "crates/quest-polynomial", "crates/quest-qsp", "crates/quest-qsvt", "crates/quest-qsvt-io", "crates/quest-qsvt-cli", "crates/quest-cfd"]
+members = ["crates/vendor/mathcore", "crates/quest", "crates/quest-sys", "crates/quest-build", "crates/quest-test-support", "crates/quest-compile", "crates/quest-symbolic", "crates/quest-macros", "crates/xtask", "crates/quest-language", "crates/quest-qasm", "crates/quest-math", "crates/quest-synthesis", "crates/quest-optimizer-protocol", "crates/quest-optimizer-worker", "crates/quest-optimizer-client", "crates/quest-numerics", "crates/quest-polynomial", "crates/quest-qsp", "crates/quest-qsvt", "crates/quest-qsvt-io", "crates/quest-qsvt-cli", "crates/quest-cfd", "crates/quest-cfd-cli"]
 default-members = ["crates/quest"]
 
 [workspace.package]
@@ -42,6 +42,7 @@ quest-language = { path = "crates/quest-language", version = "0.1" }
 color-eyre = { version = "0.6.5", default-features = false }
 quest-sys = { path = "crates/quest-sys", version = "0.2" }
 quest-build = { path = "crates/quest-build", version = "0.1" }
+quest-cfd = { path = "crates/quest-cfd", version = "0.1" }
 quest-test-support = { path = "crates/quest-test-support", version = "0.1" }
 build-probe-mpi = "=0.1.6"
 cc = "1"

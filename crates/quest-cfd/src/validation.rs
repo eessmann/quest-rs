@@ -4,9 +4,10 @@
 	reason = "Bounded reference integration checks finite results and reports its numerical errors"
 )]
 use crate::{
-	CfdError, PeriodicBdm1,
+	CfdError,
 	configuration::{ConfigurationGrid, ConfigurationObservables},
 	configuration_diagnostics::{ConcentrationDiagnostic, concentration},
+	physical_model::PhysicalModel,
 };
 use quest_numerics::{Complex64, SparseLimits, SparseMatrix};
 
@@ -66,27 +67,27 @@ fn step(
 	}
 	Ok(result)
 }
-/// Compare transported observables with an ensemble of full five-coordinate DG trajectories.
+/// Compare transported observables with an ensemble of full-coordinate DG trajectories.
 ///
 /// Classical RK4 is used only for the two independent validation references. The
 /// quantum workflow still assembles and solves one complete global history.
 /// # Errors
 /// Rejects malformed time/state dimensions, resource limits or integration failures.
 pub fn compare_full_dg_transport(
-	flow: &PeriodicBdm1,
+	model: &dyn PhysicalModel,
 	grid: &ConfigurationGrid,
 	initial: &[Complex64],
 	horizon: f64,
 	steps: u32,
 	limits: SparseLimits,
 ) -> Result<TransportComparison, CfdError> {
-	if !horizon.is_finite() || horizon <= 0.0 || steps == 0 || grid.axes() != flow.dimension() {
+	if !horizon.is_finite() || horizon <= 0.0 || steps == 0 || grid.axes() != model.dimension() {
 		return Err(CfdError::InvalidInput(
 			"invalid full-DG transport validation inputs",
 		));
 	}
-	let initial_observables = grid.observables(initial, |a| flow.energy(a))?;
-	let generator = grid.generator(flow, limits)?;
+	let initial_observables = grid.observables(initial, |a| model.energy(a))?;
+	let generator = grid.generator(model, limits)?;
 	let bytes = grid
 		.dimension()
 		.checked_mul(size_of::<Complex64>())
@@ -109,8 +110,8 @@ pub fn compare_full_dg_transport(
 	for _ in 0..steps {
 		lifted = step(&generator, &lifted, dt, limits)?;
 	}
-	let lifted_observables = grid.observables(&lifted, |a| flow.energy(a))?;
-	let mut means = vec![0.0; flow.dimension()];
+	let lifted_observables = grid.observables(&lifted, |a| model.energy(a))?;
+	let mut means = vec![0.0; model.dimension()];
 	let mut energy = 0.0;
 	for (index, amplitude) in initial.iter().enumerate() {
 		let probability = amplitude.norm_sqr() / initial_observables.probability;
@@ -120,15 +121,11 @@ pub fn compare_full_dg_transport(
 		let point = grid
 			.point(index)
 			.ok_or(CfdError::Assembly("trajectory tensor index"))?;
-		let final_state = flow.integrate_rk4(
-			&point,
-			dt,
-			usize::try_from(steps).map_err(|_| CfdError::InvalidInput("trajectory step count"))?,
-		)?;
+		let final_state = model.integrate(&point, dt, steps, limits.max_work)?;
 		for (mean, value) in means.iter_mut().zip(&final_state) {
 			*mean += probability * value;
 		}
-		energy = probability.mul_add(flow.energy(&final_state)?, energy);
+		energy = probability.mul_add(model.energy(&final_state)?, energy);
 	}
 	let coordinate_mean_error = means
 		.iter()
@@ -139,5 +136,5 @@ pub fn compare_full_dg_transport(
 		(lifted_observables.probability - initial_observables.probability).abs();
 	let initial_concentration = concentration(grid, initial, None)?;
 	let final_concentration = concentration(grid, &lifted, None)?;
-	Ok(TransportComparison {method:"classical full-DG trajectory ensemble versus classical full-coordinate KvN semidiscretization; no quantum execution".to_owned(),retained_coordinates:flow.dimension(),configuration_dimension:grid.dimension(),horizon,initial:initial_observables,lifted:lifted_observables,trajectory_mean_coordinates:means,trajectory_mean_kinetic_energy:energy,coordinate_mean_error,energy_error,probability_drift,initial_concentration,final_concentration})
+	Ok(TransportComparison {method:"classical full-DG trajectory ensemble versus classical full-coordinate KvN semidiscretization; no quantum execution".to_owned(),retained_coordinates:model.dimension(),configuration_dimension:grid.dimension(),horizon,initial:initial_observables,lifted:lifted_observables,trajectory_mean_coordinates:means,trajectory_mean_kinetic_energy:energy,coordinate_mean_error,energy_error,probability_drift,initial_concentration,final_concentration})
 }

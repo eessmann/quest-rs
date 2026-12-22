@@ -20,6 +20,8 @@ JSON_DEPTH_LIMIT = 16
 SOURCES = ("crates/quest-cfd/examples/cylinder_window.rs", "crates/quest-cfd/src/cylinder.rs",
            "crates/quest-cfd/src/observations.rs", "crates/quest-cfd/src/simplex.rs",
            "crates/quest-cfd/src/bdm.rs", "crates/quest-cfd/src/cases.rs",
+           "crates/quest-cfd/src/cases/contract.rs", "crates/quest-cfd/src/physical_model.rs",
+           "crates/quest-cfd/src/reference_rk4.rs",
            "crates/quest-cfd/src/lib.rs", "crates/quest-cfd/Cargo.toml", "Cargo.toml",
            "crates/quest-cfd/cases/shedding2d.json", "Cargo.lock")
 

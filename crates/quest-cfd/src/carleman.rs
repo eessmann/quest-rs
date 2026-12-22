@@ -514,29 +514,17 @@ impl SymmetricCarleman {
 		dt: f64,
 		steps: u32,
 	) -> Result<Vec<f64>, CfdError> {
-		if !dt.is_finite() || dt <= 0. || steps > 1_000_000 {
-			return Err(CfdError::InvalidInput("invalid Carleman reference step"));
-		}
-		let mut state = self.lift(initial)?;
-		for step in 0..steps {
-			let time = f64::from(step) * dt;
-			let k1 = self.drift(time, &state)?;
-			let shift = |k: &[f64], c: f64| {
-				state
-					.iter()
-					.zip(k)
-					.map(|(a, b)| a + c * dt * b)
-					.collect::<Vec<_>>()
-			};
-			let k2 = self.drift(time + 0.5 * dt, &shift(&k1, 0.5))?;
-			let k3 = self.drift(time + 0.5 * dt, &shift(&k2, 0.5))?;
-			let k4 = self.drift(time + dt, &shift(&k3, 1.))?;
-			for i in 0..state.len() {
-				state[i] += dt * (k1[i] + 2. * k2[i] + 2. * k3[i] + k4[i]) / 6.;
-			}
-		}
-		self.recover(&state)?;
-		Ok(state)
+		let attempt = crate::reference_rk4::integrate(
+			self.lift(initial)?,
+			dt,
+			steps,
+			usize::MAX,
+			|time, state| self.drift(time, state),
+			|_, _, _| Ok(()),
+		);
+		attempt.outcome?;
+		self.recover(&attempt.state)?;
+		Ok(attempt.state)
 	}
 
 	/// Physical ODE residual induced by an arbitrary truncated hierarchy state.

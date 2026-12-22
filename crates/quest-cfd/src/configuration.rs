@@ -11,7 +11,7 @@
 	reason = "Bounded tensor indices and explicit DG formulas are validated before assembly"
 )]
 
-use crate::{CfdError, PeriodicBdm1};
+use crate::{CfdError, physical_model::PhysicalModel};
 use quest_numerics::{Complex64, SparseFormat, SparseLimits, SparseMatrix};
 
 /// Reference Gauss-Lobatto nodal elements. The diagonal mass is quadrature mass.
@@ -244,16 +244,16 @@ impl ConfigurationGrid {
 		}
 		Some(weight)
 	}
-	/// Mass-scaled skew-adjoint `KvN` generator for the entire five-dimensional fixture.
+	/// Mass-scaled skew-adjoint `KvN` generator over every coordinate of a physical model.
 	///
 	/// # Errors
 	/// Rejects dimension mismatch, drift failures and sparse resource limits.
 	pub fn generator(
 		&self,
-		flow: &PeriodicBdm1,
+		model: &dyn PhysicalModel,
 		limits: SparseLimits,
 	) -> Result<SparseMatrix, CfdError> {
-		self.generator_from(flow.dimension(), |point| flow.drift(point), limits)
+		self.generator_from(model.dimension(), |point| model.drift(point), limits)
 	}
 	/// Assemble `W^(1/2) [-1/2 sum(F D + D F)] W^(-1/2)`.
 	///

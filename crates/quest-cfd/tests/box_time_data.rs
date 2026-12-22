@@ -7,6 +7,8 @@
 	reason = "Tiny complete independent physical references"
 )]
 use quest_cfd::{
+	box_geometry::BoxGeometry,
+	physical_model::PhysicalModel,
 	physical_space::{
 		BoundaryLimits, BoundaryTimeCoefficient, BoxConstraintRecipe, BoxForceRecipe,
 		BoxTimeCoefficient, BoxTimeDataLimits, BoxTimeDataShard, ConstraintRecipeLimits,
@@ -20,10 +22,15 @@ fn complete_time_source_and_force_match_independent_boundary_reference() {
 	for d in [2, 3] {
 		for p in [1, 2] {
 			let boundary = BoxBoundary::Cavity { lid_speed: 0. };
-			let geo =
-				BoxConstraintRecipe::new(d, 1, 1., boundary, p, ConstraintRecipeLimits::default())
+			let geo = BoxConstraintRecipe::new(
+				BoxGeometry::new(d, 1, 1., boundary).unwrap(),
+				p,
+				ConstraintRecipeLimits::default(),
+			)
+			.unwrap();
+			let space =
+				PhysicalSpace::box_mesh(BoxGeometry::new(d, 1, 1., boundary).unwrap(), 0.03, p)
 					.unwrap();
-			let space = PhysicalSpace::box_mesh(d, 1, 1., 0.03, boundary, p).unwrap();
 			let n = geo.local_velocity_dimension();
 			let scalar = n / d;
 			let cells = geo.cell_count();
@@ -91,7 +98,7 @@ fn complete_time_source_and_force_match_independent_boundary_reference() {
 			}
 			let bounded =
 				PolynomialBoundary::new(&space, reference, BoundaryLimits::default()).unwrap();
-			let recipe = BoxForceRecipe::new(&geo, 0.03, 0., ForceRecipeLimits::default()).unwrap();
+			let recipe = BoxForceRecipe::new(&geo, 0.03, ForceRecipeLimits::default()).unwrap();
 			let state = (0..space.dimension())
 				.map(|i| 0.007 * f64::from(u32::try_from(i + 1).unwrap()).sin())
 				.collect::<Vec<_>>();
@@ -138,10 +145,7 @@ fn complete_time_source_and_force_match_independent_boundary_reference() {
 #[test]
 fn source_checks_capacity_inactive_slots_and_time_domain() {
 	let geo = BoxConstraintRecipe::new(
-		2,
-		1,
-		1.,
-		BoxBoundary::Periodic,
+		BoxGeometry::new(2, 1, 1., BoxBoundary::Periodic).unwrap(),
 		1,
 		ConstraintRecipeLimits::default(),
 	)
@@ -184,10 +188,7 @@ fn source_checks_capacity_inactive_slots_and_time_domain() {
 #[test]
 fn full_constraint_validation_rejects_divergence_and_normal_mismatch() {
 	let geo = BoxConstraintRecipe::new(
-		2,
-		1,
-		1.,
-		BoxBoundary::Cavity { lid_speed: 0. },
+		BoxGeometry::new(2, 1, 1., BoxBoundary::Cavity { lid_speed: 0. }).unwrap(),
 		2,
 		ConstraintRecipeLimits::default(),
 	)
@@ -225,10 +226,7 @@ fn full_constraint_validation_rejects_divergence_and_normal_mismatch() {
 #[test]
 fn degree_eight_owned_subrange_and_empty_shard_keep_complete_modes() {
 	let geo = BoxConstraintRecipe::new(
-		2,
-		1,
-		1.,
-		BoxBoundary::Periodic,
+		BoxGeometry::new(2, 1, 1., BoxBoundary::Periodic).unwrap(),
 		1,
 		ConstraintRecipeLimits::default(),
 	)

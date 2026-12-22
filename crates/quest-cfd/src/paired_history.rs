@@ -13,14 +13,15 @@ use crate::{
 	configuration::ConfigurationGrid,
 	history::{HistoryDynamics, HistorySystem},
 	kvn_recipe::{KvnHistoryRecipe, KvnRecipeLimits},
-	polynomial::PolynomialOde,
+	physical_model::PhysicalModel,
+	polynomial::{PolynomialEvidence, PolynomialProduct},
 	stream_history::HistoryRowDynamics,
 	temporal_layout::{TemporalGrid, TemporalLayout, TemporalOrder},
 	temporal_observation::{TemporalInterpolation, TemporalInterpolationLimits},
 };
 use quest_numerics::{Complex64, SparseLimits};
 use serde::{Deserialize, Serialize};
-use std::{sync::Arc, time::Instant};
+use std::time::Instant;
 const BYTES: usize = 268_435_456;
 const WORK: usize = 10_000_000_000;
 const CONSTRUCTOR: usize = 8 * 1024 * 1024;
@@ -359,15 +360,16 @@ impl<D: HistoryRowDynamics> HistoryDynamics for StoredAdapter<'_, D> {
 fn reference_observations(
 	model: &PeriodicBdm1,
 	e: &Ensemble,
-	steps: usize,
+	steps: u32,
+	max_work: usize,
 ) -> Result<Vec<PairedObservation>, CfdError> {
 	let mut means = [[0.; 5]; 2];
 	let mut energies = [0.; 2];
-	let dt = T / real(steps)?;
+	let dt = T / f64::from(steps);
 	for (i, &p) in e.probabilities.iter().enumerate() {
 		let point = e.grid.point(i).ok_or_else(invalid)?;
-		let middle = model.integrate_rk4(&point, dt, steps / 4)?;
-		let end = model.integrate_rk4(&middle, dt, 3 * steps / 4)?;
+		let middle = model.integrate(&point, dt, steps / 4, max_work)?;
+		let end = model.integrate(&middle, dt, 3 * steps / 4, max_work)?;
 		for (k, state) in [&middle, &end].iter().enumerate() {
 			for (&x, m) in state.iter().zip(&mut means[k]) {
 				*m += p * x;
@@ -663,7 +665,12 @@ pub fn run_paired_history_row(
 	};
 	match request {
 		PairedHistoryRequest::EnsembleReference { steps } => {
-			result.observations = reference_observations(&model, &ensemble, steps)?;
+			result.observations = reference_observations(
+				&model,
+				&ensemble,
+				u32::try_from(steps).map_err(|_| invalid())?,
+				limits.max_physical_work,
+			)?;
 			result.physical_drift_calls = 4 * 243 * steps;
 			result.physical_reference_work =
 				result.physical_drift_calls * 100_000 + 243 * steps * 1024;
@@ -675,20 +682,22 @@ pub fn run_paired_history_row(
 		} => {
 			let grid = grid(slabs, temporal_order)?;
 			result.history_assembly_work_allowance = 1_000_000_000;
-			let snapshot = PolynomialOde::from_periodic_bdm1(
-				&model,
-				mathcore::multivariate::PolynomialLimits {
-					max_variables: 6,
-					max_terms: 256,
-					max_degree: 4,
-					max_coefficient_bits: 256,
-					max_bytes: 1024 * 1024,
-					max_work: 1_000_000,
-				},
-			)?;
-			result.extraction_probe_error = Some(snapshot.evidence.independent_probe_max_error);
-			result.physical_drift_calls = snapshot.evidence.residual_evaluations;
-			let ode = Arc::new(snapshot.dynamics);
+			let PolynomialProduct {
+				ode,
+				evidence: PolynomialEvidence::Extracted(evidence),
+			} = model.polynomial_ode(mathcore::multivariate::PolynomialLimits {
+				max_variables: 6,
+				max_terms: 256,
+				max_degree: 4,
+				max_coefficient_bits: 256,
+				max_bytes: 1024 * 1024,
+				max_work: 1_000_000,
+			})?
+			else {
+				return Err(invalid());
+			};
+			result.extraction_probe_error = Some(evidence.independent_probe_max_error);
+			result.physical_drift_calls = evidence.drift_evaluations;
 			if add(
 				add(model.retained_bytes()?, ensemble.retained_bytes()?)?,
 				ode.retained_bytes(),
@@ -816,13 +825,9 @@ mod tests {
 		ensemble.probabilities.fill(0.);
 		ensemble.probabilities[0] = 0.5;
 		ensemble.probabilities[242] = 0.5;
-		let ode = Arc::new(
-			PolynomialOde::from_periodic_bdm1(
-				&model,
-				mathcore::multivariate::PolynomialLimits::default(),
-			)?
-			.dynamics,
-		);
+		let ode = model
+			.polynomial_ode(mathcore::multivariate::PolynomialLimits::default())?
+			.ode;
 		let h = SymmetricCarleman::new(ode, 2, 1., CarlemanLimits::default())?;
 		let initial = moments(&h, &ensemble)?;
 		let (mean, energy, imag) = hierarchy_observation(&h, &initial)?;

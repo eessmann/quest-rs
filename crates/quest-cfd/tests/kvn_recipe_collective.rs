@@ -18,7 +18,7 @@ use quest_cfd::{
 		DistributedHistoryLimits, DistributedHistoryOutcome, prepare_history_inverse,
 	},
 	kvn_recipe::{CompactBumpRecipe, KvnHistoryRecipe, KvnRecipeLimits},
-	polynomial::PolynomialOde,
+	physical_model::PhysicalModel,
 	stream_history::{HistoryRowDynamics, HistoryStreamLimits, TemporalHistoryRecipe},
 	temporal_layout::{TemporalGrid, TemporalOrder},
 };
@@ -56,13 +56,11 @@ fn full_five_coordinate_generated_kvn_reaches_distributed_history_inverse()
 		})
 		.build()?;
 	let flow = PeriodicBdm1::assemble(0.01)?;
-	let ode = PolynomialOde::from_periodic_bdm1(
-		&flow,
-		mathcore::multivariate::PolynomialLimits::default(),
-	)?
-	.dynamics;
+	let ode = flow
+		.polynomial_ode(mathcore::multivariate::PolynomialLimits::default())?
+		.ode;
 	let grid = ConfigurationGrid::uniform(5, -0.3, 0.3, 1, 2, 243)?;
-	let energy = quest_cfd::probability_observation::KvnKineticEnergy::periodic_bdm1(
+	let energy = quest_cfd::probability_observation::KvnKineticEnergy::new(
 		&grid,
 		&flow,
 		KvnRecipeLimits::default(),

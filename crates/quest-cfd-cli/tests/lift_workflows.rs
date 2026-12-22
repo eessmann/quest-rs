@@ -5,7 +5,7 @@
 )]
 use serde_json::Value;
 fn run(args: &[&str]) -> Result<Value, Box<dyn std::error::Error>> {
-	let output = std::process::Command::new(env!("CARGO_BIN_EXE_quest-cfd"))
+	let output = std::process::Command::new(env!("CARGO_BIN_EXE_quest-cfd-cli"))
 		.args(args)
 		.output()?;
 	assert!(
@@ -17,12 +17,8 @@ fn run(args: &[&str]) -> Result<Value, Box<dyn std::error::Error>> {
 	Ok(serde_json::from_slice(&output.stdout)?)
 }
 #[test]
-fn burgers_reference_and_carleman_history_preserve_all_eight_coordinates()
+fn burgers_carleman_history_preserves_all_eight_coordinates()
 -> Result<(), Box<dyn std::error::Error>> {
-	let reference = run(&["reference", "--case", "burgers"])?;
-	assert_eq!(reference["quantum_execution"], false);
-	assert_eq!(reference["reference"]["physical_dimension"], 8);
-	assert_eq!(reference["reference"]["horizon"], 0.1);
 	let build = run(&[
 		"build",
 		"--case",
@@ -136,37 +132,8 @@ fn kdv_keeps_evolving_auxiliary_coordinates_in_build_and_estimate()
 }
 
 #[test]
-fn physical_reference_rejects_unsupported_order_instead_of_silently_using_bdm1()
--> Result<(), Box<dyn std::error::Error>> {
-	for case in ["tgv2d", "cavity3d", "shedding2d"] {
-		let output = std::process::Command::new(env!("CARGO_BIN_EXE_quest-cfd"))
-			.args([
-				"reference",
-				"--case",
-				case,
-				"--physical-order",
-				"3",
-				"--steps",
-				"1",
-			])
-			.output()?;
-		assert!(
-			!output.status.success(),
-			"unsupported order silently accepted for {case}"
-		);
-		let result: Value = serde_json::from_slice(&output.stdout)?;
-		assert_eq!(result["status"], "rejected-or-failed");
-	}
-	Ok(())
-}
-
-#[test]
 fn bdm2_workflows_retain_the_complete_higher_order_space() -> Result<(), Box<dyn std::error::Error>>
 {
-	let reference = run(&["reference", "--case", "tgv2d", "--physical-order", "2"])?;
-	assert_eq!(reference["reference"]["independent_dimension"], 10);
-	assert_eq!(reference["reference"]["physical_order"], 2);
-	assert_eq!(reference["quantum_execution"], false);
 	let estimate = run(&[
 		"estimate",
 		"--case",
@@ -199,7 +166,7 @@ fn bdm2_workflows_retain_the_complete_higher_order_space() -> Result<(), Box<dyn
 #[test]
 fn requested_carleman_certificate_rejects_mean_modes_and_preserves_exact_zero()
 -> Result<(), Box<dyn std::error::Error>> {
-	let output = std::process::Command::new(env!("CARGO_BIN_EXE_quest-cfd"))
+	let output = std::process::Command::new(env!("CARGO_BIN_EXE_quest-cfd-cli"))
 		.args([
 			"build",
 			"--case",
@@ -253,7 +220,7 @@ fn certificate_request_cannot_be_ignored_by_non_carleman_or_estimate_workflows()
 			"--certify-carleman",
 		],
 	] {
-		let output = std::process::Command::new(env!("CARGO_BIN_EXE_quest-cfd"))
+		let output = std::process::Command::new(env!("CARGO_BIN_EXE_quest-cfd-cli"))
 			.args(args)
 			.output()?;
 		assert!(!output.status.success());

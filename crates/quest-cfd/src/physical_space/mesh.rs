@@ -4,6 +4,7 @@
 	reason = "Admission formulas use the documented d,p,C,N,R finite-element counts"
 )]
 use super::{BoxBoundary, Cell, CfdError, Face, FacetSample, PhysicalSpace, VolumeSample};
+use crate::physical_model::PhysicalModel;
 
 const BASIS_BYTES: usize = 80 * 1024 * 1024;
 pub(super) const fn invalid() -> CfdError {

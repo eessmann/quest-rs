@@ -13,6 +13,7 @@ use crate::{
 	CfdError,
 	configuration::ConfigurationGrid,
 	kvn_recipe::KvnRecipeLimits,
+	physical_model::PhysicalModel,
 	physical_space::{BoxBoundarySide, PhysicalSpace, PolynomialBoundary},
 	probability_observation::DiagonalRange,
 	simplex::SimplexBdm,

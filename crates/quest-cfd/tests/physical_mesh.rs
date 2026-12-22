@@ -3,8 +3,9 @@
 	clippy::panic_in_result_fn,
 	reason = "Independent numerical fixture assertions fail tests directly"
 )]
-use quest_cfd::physical_space::{
-	AffineMeshView, DirichletFacet, PhysicalMeshLimits, PhysicalSpace,
+use quest_cfd::{
+	physical_model::PhysicalModel,
+	physical_space::{AffineMeshView, DirichletFacet, PhysicalMeshLimits, PhysicalSpace},
 };
 
 #[test]

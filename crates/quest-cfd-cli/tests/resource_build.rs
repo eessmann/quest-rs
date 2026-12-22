@@ -5,7 +5,7 @@
 )]
 use serde_json::Value;
 fn run(arguments: &[&str]) -> Result<Value, Box<dyn std::error::Error>> {
-	let output = std::process::Command::new(env!("CARGO_BIN_EXE_quest-cfd"))
+	let output = std::process::Command::new(env!("CARGO_BIN_EXE_quest-cfd-cli"))
 		.args(arguments)
 		.output()?;
 	assert!(

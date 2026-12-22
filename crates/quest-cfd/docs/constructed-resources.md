@@ -10,10 +10,10 @@ the generic auxiliary-qubit allowance for these constructed cases. The existing
 of 16 is caller supplied and is not a constructed encoding resource count.
 
 ```sh
-cargo run -p quest-cfd -- resource-build --case smoke \
+cargo run -p quest-cfd-cli -- resource-build --case smoke \
   --configuration-cells 1 --configuration-order 2 --slabs 1 \
   --horizon 0.001 --count-work 20000000
-cargo run -p quest-cfd -- resource-build --case smoke \
+cargo run -p quest-cfd-cli -- resource-build --case smoke \
   --configuration-cells 1 --configuration-order 1 --slabs 1 \
   --horizon 0.001 --inverse-plan --sample-error 0.05 \
   --joint-success-lower-bound 0.001 \

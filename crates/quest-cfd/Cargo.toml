@@ -15,7 +15,6 @@ thiserror.workspace = true
 quest-numerics.workspace = true
 quest-qsvt = { workspace = true, features = ["certification"] }
 quest-qsp = { workspace = true, features = ["certification"] }
-clap = { workspace = true, features = ["derive"] }
 
 sha2 = { workspace = true, optional = true }
 quest-qsvt-io = { workspace = true, optional = true }
@@ -37,5 +36,6 @@ name = "distributed_history"
 required-features = ["distributed"]
 
 [dev-dependencies]
+clap = { workspace = true, features = ["derive"] }
 quest-test-support.workspace = true
 sha2.workspace = true

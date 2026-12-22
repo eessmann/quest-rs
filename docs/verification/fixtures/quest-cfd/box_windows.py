@@ -60,10 +60,9 @@ def validate(spec, result):
     obs = report.get("reference")
     if not isinstance(obs, dict):
         raise ValueError("missing physical observations")
-    # HigherOrderSnapshot uses serde(flatten), retaining observations here.
     order = spec["order"]
     expected_method = f"classical RK4 of the complete BDM{order}/P{order - 1} DG ODE"
-    if obs.get("physical_order", 1) != order or obs.get("method") != expected_method:
+    if obs.get("physical_order") != order or obs.get("method") != expected_method:
         raise ValueError("incorrect physical order or reference method")
     if obs.get("case") != spec["case"] or obs.get("reynolds") != spec["reynolds"]:
         raise ValueError("wrong case or Reynolds convention")
@@ -74,13 +73,12 @@ def validate(spec, result):
     dimension = obs.get("independent_dimension")
     if type(dimension) is not int or dimension <= 0:
         raise ValueError("missing complete coordinate count")
-    if "max_classical_work" in spec:
-        work = obs.get("integration_modeled_work")
-        if (obs.get("integration_work_limit") != spec["max_classical_work"]
-                or type(work) is not int or not 0 < work <= spec["max_classical_work"]):
-            raise ValueError("missing or violated explicit integration-work allowance")
+    work = obs.get("integration_modeled_work")
+    limit = spec.get("max_classical_work", 1_000_000_000)
+    if obs.get("integration_work_limit") != limit or type(work) is not int or not 0 < work <= limit:
+        raise ValueError("missing or violated integration-work limit")
     keys = ("mean_kinetic_energy", "mean_enstrophy", "mean_gradient_dissipation",
-            "steady_residual_l2")
+            "drift_l2")
     if any(type(obs.get(k)) not in (float, int) or obs[k] < 0 for k in keys):
         raise ValueError("missing or invalid physical diagnostics")
     pressure = obs.get("pressure")
@@ -158,7 +156,7 @@ def main():
         arguments = ["reference", "--case", spec["case"], "--reynolds", str(spec["reynolds"]),
                      "--mesh", str(spec["mesh"]), "--physical-order", str(spec["order"]),
                      "--dt", str(spec["dt"]), "--steps", str(spec["steps"])]
-        if spec["order"] == 2 and args.max_classical_work is not None:
+        if args.max_classical_work is not None:
             arguments += ["--max-classical-work", str(args.max_classical_work)]
             spec = {**spec, "max_classical_work": args.max_classical_work}
         record = {**spec, "execution": collect(binary, arguments, args.cap_mib * 1024**2,
