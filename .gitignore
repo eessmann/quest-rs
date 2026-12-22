@@ -29,5 +29,7 @@ target/
 
 # Project-owned Nix development environment
 .devenv*
+/.claude/settings.json
+/.mcp.json
 result
 result-*

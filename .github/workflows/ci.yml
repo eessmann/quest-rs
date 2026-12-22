@@ -43,11 +43,12 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/devenv
-      - run: cargo nextest run --workspace --all-features --profile ci --locked
-      - run: cargo test --doc --workspace --all-features --locked
-      - name: Release-scale QSP tests
-        run: cargo nextest run -p quest-qsp --all-features --release --run-ignored only --profile ci --locked
-      - run: cargo run --locked -p quest-rs --example minimal
+      # Runs enterTest from devenv.nix: the all-feature build, tests, doctests,
+      # release-scale QSP tests and the minimal native example.
+      - run: devenv test
+        shell: bash
+        env:
+          NEXTEST_PROFILE: ci
       - name: Disk use
         if: always()
         shell: bash
