@@ -916,10 +916,20 @@ fn nonlinear_generated_history_inverse() -> Result<(), Box<dyn std::error::Error
 }
 
 #[test]
-#[ignore = "Explicit fixed-budget T=.1 resolved nonlinear1/2rank inverse trial"]
-fn resolved_nonlinear_generated_history_inverse() -> Result<(), Box<dyn std::error::Error>> {
+#[ignore = "Explicit fixed-budget T=.1 resolved nonlinear1/2rank certificate rejection"]
+fn resolved_nonlinear_generated_history_inverse_rejects_the_fixed_certificate_budget()
+-> Result<(), Box<dyn std::error::Error>> {
 	if std::env::var_os("QUEST_BOX_HISTORY_CHILD").is_some() {
-		return complete_generated_history_has_no_independent_collective_readers();
+		// The projector certificate models 85,497,616 bytes at its first
+		// precision, above the 64 MiB cap; the higher-budget trial admits it.
+		let error = complete_generated_history_has_no_independent_collective_readers()
+			.err()
+			.ok_or("fixed 64 MiB certificate budget was unexpectedly admitted")?;
+		assert_eq!(
+			error.to_string(),
+			"case execution is unsupported: collective history runtime: certification resource budget: modeled verification memory"
+		);
+		return Ok(());
 	}
 	for ranks in [1, 2] {
 		let status = quest_test_support::mpi::MpiTest::new(
@@ -928,7 +938,7 @@ fn resolved_nonlinear_generated_history_inverse() -> Result<(), Box<dyn std::err
 		)?
 		.args([
 			"--exact",
-			"box_kvn_history::tests::resolved_nonlinear_generated_history_inverse",
+			"box_kvn_history::tests::resolved_nonlinear_generated_history_inverse_rejects_the_fixed_certificate_budget",
 			"--ignored",
 			"--nocapture",
 			"--test-threads=1",
@@ -939,7 +949,7 @@ fn resolved_nonlinear_generated_history_inverse() -> Result<(), Box<dyn std::err
 		.status()?;
 		assert!(
 			status.success(),
-			"fixed resolved inverse ranks={ranks} failed/timed out; budgets will not be relaxed"
+			"fixed-budget certificate rejection ranks={ranks} failed/timed out; budgets will not be relaxed"
 		);
 	}
 	Ok(())

@@ -64,13 +64,10 @@ pub fn run(
 
 	let manifest = work.join("Cargo.toml");
 	let target = work.join("target");
-	let mut lock = cargo_command(&context, |cargo| package.rediscovery_command(cargo), &work);
-	lock.args(["generate-lockfile", "--offline", "--manifest-path"])
-		.arg(&manifest);
-	run_logged(
-		&mut lock,
-		&work.join("lock.log"),
-		"consumer dependency locking",
+	lock_consumer_dependencies(
+		cargo_command(&context, |cargo| package.rediscovery_command(cargo), &work),
+		&repository,
+		&work,
 	)?;
 
 	let mut build = cargo_command(&context, |cargo| package.rediscovery_command(cargo), &work);
@@ -319,6 +316,32 @@ fn cargo_command(
 		command.env("CARGO_BUILD_JOBS", "4");
 	}
 	command
+}
+
+/// Lock the consumer workspace to the repository's own dependency versions.
+///
+/// A fresh offline resolution rejects every version yanked upstream, even one
+/// the repository lockfile still pins and Cargo has cached. Starting from that
+/// lockfile keeps its pins: `cargo update --workspace` only adds the consumer
+/// packages and drops what they do not use.
+fn lock_consumer_dependencies(
+	mut cargo: Command,
+	repository: &Path,
+	work: &Path,
+) -> Result<(), DynError> {
+	// Write the contents: copying a read-only checkout would keep its mode.
+	write_file(
+		&work.join("Cargo.lock"),
+		&fs::read_to_string(repository.join("Cargo.lock"))?,
+	)?;
+	cargo
+		.args(["update", "--workspace", "--offline", "--manifest-path"])
+		.arg(work.join("Cargo.toml"));
+	run_logged(
+		&mut cargo,
+		&work.join("lock.log"),
+		"consumer dependency locking",
+	)
 }
 
 fn write_consumer_workspace(
@@ -1123,6 +1146,78 @@ mod tests {
 			"{} {}",
 			String::from_utf8_lossy(&output.stdout),
 			String::from_utf8_lossy(&output.stderr)
+		);
+		Ok(())
+	}
+
+	/// A registry whose only `leaf` release is yanked after the repository
+	/// locked it, as crates.io did to `private-gemm-x86` 0.1.20.
+	#[gtest]
+	fn consumer_locking_keeps_a_repository_pin_yanked_upstream() -> googletest::Result<()> {
+		const CHECKSUM: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+		let fixture = tempfile::tempdir()?;
+		let root = fixture.path();
+		let registry = root.join("registry");
+		write_file(
+			&registry.join("index/le/af/leaf"),
+			&format!(
+				"{{\"name\":\"leaf\",\"vers\":\"0.1.0\",\"deps\":[],\"cksum\":\"{CHECKSUM}\",\"features\":{{}},\"yanked\":true}}\n"
+			),
+		)
+		.or_fail()?;
+		write_file(&registry.join("leaf-0.1.0.crate"), "").or_fail()?;
+		write_file(
+			&root.join("cargo-home/config.toml"),
+			&format!(
+				"[source.crates-io]\nreplace-with = 'fixture'\n[source.fixture]\nlocal-registry = '{}'\n",
+				registry.display()
+			),
+		)
+		.or_fail()?;
+		let repository = root.join("repository");
+		write_file(
+			&repository.join("Cargo.lock"),
+			&format!(
+				"version = 4\n\n[[package]]\nname = \"leaf\"\nversion = \"0.1.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"{CHECKSUM}\"\n"
+			),
+		)
+		.or_fail()?;
+		let work = root.join("work");
+		write_file(
+			&work.join("Cargo.toml"),
+			"[package]\nname = 'consumer'\nversion = '0.0.0'\nedition = '2024'\n[dependencies]\nleaf = '0.1'\n",
+		)
+		.or_fail()?;
+		write_file(&work.join("src/lib.rs"), "").or_fail()?;
+		let cargo = || {
+			let mut command = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+			command
+				.current_dir(&work)
+				.env("CARGO_HOME", root.join("cargo-home"));
+			command
+		};
+
+		// The premise: resolving afresh cannot select the yanked release.
+		let fresh = cargo().args(["generate-lockfile", "--offline"]).output()?;
+		expect_false!(fresh.status.success());
+		expect_that!(
+			String::from_utf8_lossy(&fresh.stderr),
+			contains_substring("yanked")
+		);
+
+		lock_consumer_dependencies(cargo(), &repository, &work).or_fail()?;
+		let locked = cargo()
+			.args(["metadata", "--locked", "--offline", "--format-version", "1"])
+			.output()?;
+		let lock = fs::read_to_string(work.join("Cargo.lock"))?;
+		expect_that!(lock, contains_substring("name = \"consumer\""));
+		expect_that!(
+			lock,
+			contains_substring("name = \"leaf\"\nversion = \"0.1.0\"")
+		);
+		expect_that!(
+			String::from_utf8_lossy(&locked.stderr),
+			not(contains_substring("needs to be updated"))
 		);
 		Ok(())
 	}
