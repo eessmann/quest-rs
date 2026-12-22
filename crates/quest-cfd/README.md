@@ -112,17 +112,18 @@ It is a sparse-operator demonstration, separate from the physical CFD histories.
 ## Workflows
 
 ```sh
-cargo run --release -p quest-cfd -- reference --case smoke
-cargo run --release -p quest-cfd -- build --case smoke
-cargo run --release -p quest-cfd -- solve --case smoke
-cargo run --release -p quest-cfd --features quantum -- solve --case smoke --backend quest-cpu
-cargo run --release -p quest-cfd -- estimate --case tgv3d --mesh 100
-cargo run --release -p quest-cfd -- estimate --case shedding3d --reynolds 300
-cargo run --release -p quest-cfd -- reference --case burgers --lift carleman --carleman-order 3
-cargo run --release -p quest-cfd -- reference --case kdv --lift carleman --carleman-order 3
-cargo run --release -p quest-cfd -- reference --case tgv2d --physical-order 2
+cargo run --release -p quest-cfd-cli -- reference --case smoke
+cargo run --release -p quest-cfd-cli -- build --case smoke
+cargo run --release -p quest-cfd-cli -- solve --case smoke
+cargo run --release -p quest-cfd-cli --features quantum -- solve --case smoke --backend quest-cpu
+cargo run --release -p quest-cfd-cli -- estimate --case tgv3d --mesh 100
+cargo run --release -p quest-cfd-cli -- reference --case burgers --lift carleman --carleman-order 3
+cargo run --release -p quest-cfd-cli -- reference --case kdv --lift carleman --carleman-order 3
+cargo run --release -p quest-cfd-cli -- reference --case tgv2d --physical-order 2
 ```
 
+The [`quest-cfd-cli`](../quest-cfd-cli/README.md) binary holds these commands.
+Each case takes only its own parameters, and any other flag is rejected by name.
 Run `--help` on a subcommand for independent physical/configuration/temporal
 resolution, regularization and resource limits. CLI output is JSON. Rejected or
 failed requests return a nonzero exit status and cannot be mistaken for a
@@ -158,7 +159,32 @@ has a zero derivative and is unsuitable as nontrivial transport validation.
 
 ## Physical cases and current execution coverage
 
-Frozen contracts are in [cases](cases). The reference backend uses bounded dense
+`quest_cfd::cases` is the case catalogue. A `CaseRequest` names a case and any
+parameters; `admit` checks them all and fills in the defaults before anything is
+assembled; `assemble` builds the physical model and its initial state. The
+result integrates its drift classically (`Case::reference`) or gives it as a
+polynomial ODE to a lift (`Case::polynomial_ode`):
+
+```rust
+use quest_cfd::cases::{CaseId, CaseRequest};
+
+let admitted = CaseRequest { order: Some(2), ..CaseRequest::new(CaseId::Tgv2d) }.admit()?;
+let case = admitted.assemble()?;
+let reference = case.reference(admitted.reference_defaults())?;
+```
+
+| Case | Parameters | Orders |
+| --- | --- | --- |
+| `smoke` | any positive Reynolds number (100) | 1 |
+| `burgers` | cells (4), amplitude (0.01) | 1, 2 |
+| `kdv`, `airy` | cells (4), amplitude (0.05) | 2, 3 |
+| `tgv2d`, `tgv3d`, `cavity2d`, `cavity3d` | frozen Reynolds number (100), mesh (1) | 1, 2 |
+| `shedding2d` | frozen Reynolds number (100), cylinder sectors (4) and layers (1) | 1 |
+
+Every reference admits its modeled integration work first, by default at most
+10⁹ units.
+
+The benchmark contracts are in [cases](cases). The reference backend uses bounded dense
 constraint elimination and sparse lift/history assembly. Refining the physical
 mesh beyond its admitted dense chart budget is rejected before construction.
 
@@ -169,7 +195,7 @@ mesh beyond its admitted dense chart budget is rejected before construction.
 | 2D cavity | Re100, Re1000 | Full triangular BDM1/BDM2, weak tangential lid, profiles |
 | 3D cavity | Re100, Re1000 | Full tetrahedral BDM1/BDM2, stationary side/end walls, probes |
 | DFG 2D-2 cylinder | Re100 | Legacy polygonal BDM1 trajectory; complete P2 snapshot and bounded short evolution with retained temporal accuracy failure |
-| 3D stationary wake | Re300, periodic span 4D | Topological full-resource estimate; execution rejected until the published Neumann far-field and convective outlet are supported |
+| 3D stationary wake | Re300, periodic span 4D | Benchmark contract only; the catalogue rejects it until the published Neumann far-field and convective outlet are supported |
 | Viscous Burgers | ν=0.1, T=0.1 | Complete scalar DG, Cole–Hopf reference and Carleman order refinement |
 | KdV | Periodic [0,2π], T=0.1 | Fu–Shu doubled DG field; all auxiliary coordinates retained |
 

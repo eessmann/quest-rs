@@ -39,7 +39,7 @@ $$
 \qquad \nu=\mathrm{Re}^{-1}.
 $$
 
-Some case manifests retain geometry coordinates whose unit length differs from $L_{\rm ref}$, for example a cylinder of diameter 0.1 in the declared channel coordinates. In those stored coordinates the viscosity coefficient is evaluated as $U_{\rm ref}L_{\rm ref}/\mathrm{Re}$; it becomes $\mathrm{Re}^{-1}$ when both reference scales equal one. Consequently the reference length in a manifest matters: an inverse wave number, cavity width and cylinder diameter are different conventions. The current physical references have no volumetric body force. Moving lids and prescribed inlet velocities act through boundary terms.
+Some benchmark contracts retain geometry coordinates whose unit length differs from $L_{\rm ref}$, for example a cylinder of diameter 0.1 in the declared channel coordinates. In those stored coordinates the viscosity coefficient is evaluated as $U_{\rm ref}L_{\rm ref}/\mathrm{Re}$; it becomes $\mathrm{Re}^{-1}$ when both reference scales equal one. Consequently the reference length in a contract matters: an inverse wave number, cavity width and cylinder diameter are different conventions. The current physical references have no volumetric body force. Moving lids and prescribed inlet velocities act through boundary terms.
 
 On each simplex $K$, BDM1 velocity is $[\mathcal P_1(K)]^d$, and P0 pressure is constant. There are six local velocity coefficients per triangle and twelve per tetrahedron. Their normal traces are affine on edges or triangular facets. Matching the normal trace at every facet vertex therefore matches the complete trace polynomial. Tangential traces remain discontinuous and are treated by DG terms.
 

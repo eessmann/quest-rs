@@ -142,18 +142,18 @@ viscosity `0.1`, Cole–Hopf parameter `0.01`, horizon `0.1`, and two DG1 time
 slabs. All eight physical coordinates are retained. Run from the repository root:
 
 ```sh
-cargo run -p quest-cfd -- reference --case burgers
-cargo run -p quest-cfd -- build --case burgers --lift carleman --carleman-order 2
-cargo run -p quest-cfd -- estimate --case burgers --lift carleman --carleman-order 4
-cargo run -p quest-cfd -- reference --case burgers --cells 8
-cargo run -p quest-cfd -- reference --case burgers --physical-order 2
-cargo run -p quest-cfd -- build --case burgers --lift carleman --carleman-order 3 --time-cells 4
+cargo run -p quest-cfd-cli -- reference --case burgers
+cargo run -p quest-cfd-cli -- build --case burgers --lift carleman --carleman-order 2
+cargo run -p quest-cfd-cli -- estimate --case burgers --lift carleman --carleman-order 4
+cargo run -p quest-cfd-cli -- reference --case burgers --cells 8
+cargo run -p quest-cfd-cli -- reference --case burgers --physical-order 2
+cargo run -p quest-cfd-cli -- build --case burgers --lift carleman --carleman-order 3 --time-cells 4
 ```
 
 A deliberately shorter circuit experiment can be admitted independently:
 
 ```sh
-cargo run -p quest-cfd --features quantum -- solve --case burgers \
+cargo run -p quest-cfd-cli --features quantum -- solve --case burgers \
   --lift carleman --carleman-order 2 --horizon 0.001 --time-cells 1 \
   --max-degree 8191 --no-certify --backend quest-cpu
 ```

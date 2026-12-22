@@ -24,4 +24,3 @@ quest-build.workspace = true
 
 [features]
 quantum = ["dep:quest", "quest-cfd/quantum"]
-distributed = ["quantum", "quest/mpi", "quest-cfd/distributed"]
