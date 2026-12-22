@@ -6,6 +6,7 @@
 	reason = "Independent complete multiplier gauge null-vector check"
 )]
 use quest_cfd::{
+	box_geometry::BoxGeometry,
 	physical_space::{BoxConstraintRecipe, ConstraintRecipeLimits},
 	simplex::BoxBoundary,
 };
@@ -16,10 +17,7 @@ fn pressure_mean_gauge_vector_preserves_every_original_momentum_coefficient()
 		for p in [1, 2] {
 			for boundary in [BoxBoundary::Periodic, BoxBoundary::Cavity { lid_speed: 1. }] {
 				let source = BoxConstraintRecipe::new(
-					d,
-					1,
-					2.,
-					boundary,
+					BoxGeometry::new(d, 1, 2., boundary)?,
 					p,
 					ConstraintRecipeLimits::default(),
 				)?;

@@ -6,7 +6,7 @@
 	reason = "Admission bounds all complete physical arrays and finite quadrature arithmetic"
 )]
 use super::{PhysicalSpace, Point, basis::facet_nodes, dot, mass_apply, reserved};
-use crate::CfdError;
+use crate::{CfdError, physical_model::PhysicalModel};
 
 const fn invalid() -> CfdError {
 	CfdError::InvalidInput("polynomial physical boundary shape/constraint/resource failure")
@@ -119,7 +119,7 @@ pub struct BoundaryResources {
 #[derive(Clone, Copy, Debug)]
 pub struct BoundaryExtractionLimits {
 	pub polynomial: mathcore::multivariate::PolynomialLimits,
-	pub max_residual_evaluations: usize,
+	pub max_drift_evaluations: usize,
 	pub max_work: usize,
 	/// Includes borrowed physical source, joint snapshot and transformed output.
 	pub max_bytes: usize,
@@ -128,7 +128,7 @@ impl Default for BoundaryExtractionLimits {
 	fn default() -> Self {
 		Self {
 			polynomial: mathcore::multivariate::PolynomialLimits::default(),
-			max_residual_evaluations: 10000,
+			max_drift_evaluations: 10000,
 			max_work: usize::try_from(10_000_000_000_u64).unwrap_or(usize::MAX),
 			max_bytes: 512 * 1024 * 1024,
 		}
@@ -549,7 +549,7 @@ impl<'space> PolynomialBoundary<'space> {
 		})
 	}
 	#[must_use]
-	pub const fn dimension(&self) -> usize {
+	pub fn dimension(&self) -> usize {
 		self.space.dimension()
 	}
 	#[must_use]
@@ -1095,7 +1095,7 @@ impl crate::polynomial::PolynomialOde {
 			problem.resources.peak_bytes,
 			mul(limits.polynomial.max_bytes, 4)?,
 		)?;
-		if queries > limits.max_residual_evaluations
+		if queries > limits.max_drift_evaluations
 			|| work > limits.max_work
 			|| bytes > limits.max_bytes
 			|| terms > limits.polynomial.max_terms
@@ -1186,8 +1186,7 @@ impl crate::polynomial::PolynomialOde {
 					.independent_probe_scaled_error
 					.max(error / a.abs().max(1.));
 			}
-			snapshot.evidence.residual_evaluations =
-				add(snapshot.evidence.residual_evaluations, 1)?;
+			snapshot.evidence.drift_evaluations = add(snapshot.evidence.drift_evaluations, 1)?;
 		}
 		if snapshot.evidence.independent_probe_scaled_error > 2e-9 {
 			return Err(CfdError::Assembly(

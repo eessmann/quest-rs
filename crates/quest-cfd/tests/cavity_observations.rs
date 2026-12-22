@@ -4,7 +4,11 @@
 	clippy::panic_in_result_fn,
 	reason = "Assertions on fixed independent reflected velocity fields test component parity and sampled statistics"
 )]
-use quest_cfd::{CfdError, cavity_observations::cavity_3d_probes};
+use quest_cfd::{
+	CfdError,
+	cases::{CaseId, CaseObservables, CaseRequest, ReferenceRequest},
+	cavity_observations::cavity_3d_probes,
+};
 
 #[test]
 fn reflection_uses_vector_parity_and_records_both_secondary_planes() -> Result<(), CfdError> {
@@ -45,21 +49,30 @@ fn malformed_and_nonfinite_samples_reject() {
 
 #[test]
 fn complete_cavity_references_expose_diagnostics_at_both_orders() -> Result<(), CfdError> {
-	let base = quest_cfd::cases::box_reference("cavity3d", 100, 1)?;
-	let snapshot = base.reference(0.0001, 2)?;
-	let diagnostics = snapshot
-		.cavity_3d
-		.ok_or(CfdError::Assembly("missing cavity probes"))?;
-	assert_eq!(diagnostics.sample_queries, 810);
-	assert!(diagnostics.sampled_spanwise_velocity_rms.is_finite());
-	let high = quest_cfd::cases_high_order::box_reference("cavity3d", 100, 1, 2)?;
-	let snapshot = high.reference(0.0001, 2)?;
-	assert_eq!(
-		snapshot.observables.independent_dimension,
-		high.model.dimension()
-	);
-	assert!(snapshot.observables.cavity_3d.is_some());
-	let planar = quest_cfd::cases::box_reference("cavity2d", 100, 1)?.reference(0.0001, 2)?;
-	assert!(planar.cavity_3d.is_none());
+	let observe = |id, order| -> Result<_, CfdError> {
+		let reference = CaseRequest {
+			order: Some(order),
+			..CaseRequest::new(id)
+		}
+		.admit()?
+		.assemble()?
+		.reference(ReferenceRequest {
+			dt: 0.0001,
+			steps: 2,
+			max_work: ReferenceRequest::DEFAULT_MAX_WORK,
+		})?;
+		match reference.observables {
+			CaseObservables::Box(observables) => Ok(observables),
+			_ => Err(CfdError::Assembly("a cavity is a box")),
+		}
+	};
+	for order in [1, 2] {
+		let diagnostics = observe(CaseId::Cavity3d, order)?
+			.cavity_3d
+			.ok_or(CfdError::Assembly("missing cavity probes"))?;
+		assert_eq!(diagnostics.sample_queries, 810);
+		assert!(diagnostics.sampled_spanwise_velocity_rms.is_finite());
+		assert!(observe(CaseId::Cavity2d, order)?.cavity_3d.is_none());
+	}
 	Ok(())
 }

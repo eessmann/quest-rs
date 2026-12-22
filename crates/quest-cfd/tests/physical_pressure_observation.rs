@@ -7,6 +7,8 @@
 )]
 use quest_cfd::{
 	CfdError,
+	box_geometry::BoxGeometry,
+	physical_model::PhysicalModel,
 	physical_observation::{
 		PhysicalObservableKind, PhysicalObservableLimits, PreparedPhysicalObservable,
 	},
@@ -17,9 +19,14 @@ use quest_cfd::{
 	simplex::{BoxBoundary, PressureProbeLimits},
 };
 
+fn no_slip_box(dimension: usize, viscosity: f64, order: usize) -> Result<PhysicalSpace, CfdError> {
+	let geometry = BoxGeometry::new(dimension, 1, 1., BoxBoundary::Cavity { lid_speed: 0. })?;
+	PhysicalSpace::box_mesh(geometry, viscosity, order)
+}
+
 #[test]
 fn complete_box_pressure_capture_is_supported() -> Result<(), CfdError> {
-	let model = PhysicalSpace::box_mesh(2, 1, 1., 0.02, BoxBoundary::Cavity { lid_speed: 0. }, 2)?;
+	let model = no_slip_box(2, 0.02, 2)?;
 	let prepared = PreparedPhysicalObservable::box_space(
 		&model,
 		PhysicalObservableKind::PressureDifference {
@@ -35,7 +42,7 @@ fn complete_box_pressure_capture_is_supported() -> Result<(), CfdError> {
 
 #[test]
 fn query_and_fixed_time_capture_failures_are_explicit() -> Result<(), CfdError> {
-	let space = PhysicalSpace::box_mesh(2, 1, 1., 0.03, BoxBoundary::Cavity { lid_speed: 0. }, 2)?;
+	let space = no_slip_box(2, 0.03, 2)?;
 	let problem = manufactured(&space, 0.7)?;
 	let state = vec![0.; space.dimension()];
 	let pressure = vec![vec![0.; 3]; space.cell_count()];
@@ -91,7 +98,7 @@ fn query_and_fixed_time_capture_failures_are_explicit() -> Result<(), CfdError> 
 
 #[test]
 fn pressure_traction_shapes_sides_and_full_3d_capacity_are_checked() -> Result<(), CfdError> {
-	let space = PhysicalSpace::box_mesh(2, 1, 1., 0.03, BoxBoundary::Cavity { lid_speed: 0. }, 2)?;
+	let space = no_slip_box(2, 0.03, 2)?;
 	let problem = manufactured(&space, 0.7)?;
 	let state = vec![0.; space.dimension()];
 	let pressure = vec![vec![0.; 3]; space.cell_count()];
@@ -154,7 +161,8 @@ fn pressure_traction_shapes_sides_and_full_3d_capacity_are_checked() -> Result<(
 			.is_err()
 	);
 	assert!(BoxBoundarySide::from_label("wall").is_err());
-	let periodic = PhysicalSpace::box_mesh(2, 1, 1., 0.03, BoxBoundary::Periodic, 2)?;
+	let periodic =
+		PhysicalSpace::box_mesh(BoxGeometry::new(2, 1, 1., BoxBoundary::Periodic)?, 0.03, 2)?;
 	let periodic_p = vec![vec![0.; 3]; periodic.cell_count()];
 	assert!(
 		periodic
@@ -167,7 +175,7 @@ fn pressure_traction_shapes_sides_and_full_3d_capacity_are_checked() -> Result<(
 	);
 	// A complete 3D P2 owner remains 49-dimensional even when default cubic capture
 	// admission rejects its thousands of pressure solves. No reduced fallback.
-	let full = PhysicalSpace::box_mesh(3, 1, 1., 0.03, BoxBoundary::Cavity { lid_speed: 0. }, 2)?;
+	let full = no_slip_box(3, 0.03, 2)?;
 	assert_eq!(full.dimension(), 49);
 	let mut complete_state = vec![0.; full.dimension()];
 	complete_state[48] = 0.04;
@@ -204,11 +212,8 @@ fn p0_p1_incident_pressure_and_physical_side_force_are_exact() -> Result<(), Cfd
 		for order in [1, 2] {
 			let extent = 1.7;
 			let space = PhysicalSpace::box_mesh(
-				dimension,
-				1,
-				extent,
+				BoxGeometry::new(dimension, 1, extent, BoxBoundary::Cavity { lid_speed: 0. })?,
 				0.03,
-				BoxBoundary::Cavity { lid_speed: 0. },
 				order,
 			)?;
 			let nodes = space.velocity_nodes()?;
@@ -338,14 +343,7 @@ fn timed_lifting_pressure_and_viscous_traction_use_original_acceleration() -> Re
 	for dimension in [2, 3] {
 		for order in [1, 2] {
 			let viscosity = 0.03;
-			let space = PhysicalSpace::box_mesh(
-				dimension,
-				1,
-				1.,
-				viscosity,
-				BoxBoundary::Cavity { lid_speed: 0. },
-				order,
-			)?;
+			let space = no_slip_box(dimension, viscosity, order)?;
 			let kappa = if order == 2 { 0.7 } else { 0. };
 			let problem = manufactured(&space, kappa)?;
 			let state = vec![0.; space.dimension()];
@@ -381,14 +379,7 @@ fn timed_lifting_pressure_and_viscous_traction_use_original_acceleration() -> Re
 fn autonomous_and_fixed_time_captures_preserve_full_coordinates_and_provenance()
 -> Result<(), CfdError> {
 	for (dimension, order) in [(2, 1), (2, 2), (3, 1)] {
-		let space = PhysicalSpace::box_mesh(
-			dimension,
-			1,
-			1.,
-			0.03,
-			BoxBoundary::Cavity { lid_speed: 0. },
-			order,
-		)?;
+		let space = no_slip_box(dimension, 0.03, order)?;
 		let problem = manufactured(&space, if order == 2 { 0.7 } else { 0. })?;
 		for kind in [
 			PhysicalObservableKind::PressureDifference {

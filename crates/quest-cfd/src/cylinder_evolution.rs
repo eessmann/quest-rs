@@ -5,6 +5,7 @@ use super::{
 };
 use crate::{
 	CfdError,
+	physical_model::PhysicalModel,
 	reference_rk4::{self, Rk4Progress},
 };
 use serde::{Deserialize, Serialize};
@@ -102,7 +103,7 @@ impl PreparedCylinderPhysical<'_> {
 				|| self.source.geometry.cells.len() != 16
 				|| initial.len() != m
 				|| initial.iter().any(|x| !x.is_finite())
-				|| END > self.source.manifest.time_window[1]
+				|| END > self.source.contract.time_window[1]
 			{
 				return Err(invalid());
 			}

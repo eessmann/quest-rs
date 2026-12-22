@@ -61,7 +61,6 @@ struct Facet {
 pub struct BoxForceRecipe<'source> {
 	source: &'source BoxConstraintRecipe,
 	viscosity: f64,
-	lid_speed: f64,
 	volume: Vec<Volume>,
 	facets: Vec<Facet>,
 	volume_count: usize,
@@ -138,9 +137,9 @@ fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
 }
 impl<'source> BoxForceRecipe<'source> {
 	/// Prepare a complete numerical force source with fixed storage independent of cell count.
-	/// `lid_speed` specifies the y=L tangential x velocity in either dimension.
+	/// The constraint source's admitted box gives the y=L tangential x velocity.
 	/// # Errors
-	/// Rejects invalid viscosity/lid, fixed construction/query/storage budgets,
+	/// Rejects an invalid viscosity, fixed construction/query/storage budgets,
 	/// failed `MathCore` basis preparation or nonrepresentable scaled tables.
 	#[allow(
 		clippy::too_many_lines,
@@ -149,14 +148,9 @@ impl<'source> BoxForceRecipe<'source> {
 	pub fn new(
 		source: &'source BoxConstraintRecipe,
 		viscosity: f64,
-		lid_speed: f64,
 		limits: ForceRecipeLimits,
 	) -> Result<Self, CfdError> {
-		if !viscosity.is_finite()
-			|| viscosity < 0.
-			|| !lid_speed.is_finite()
-			|| (source.periodic() && lid_speed != 0.)
-		{
+		if !viscosity.is_finite() || viscosity < 0. {
 			return Err(invalid("invalid implicit physical force parameters"));
 		}
 		let d = source.dimension();
@@ -178,7 +172,6 @@ impl<'source> BoxForceRecipe<'source> {
 		let mut out = Self {
 			source,
 			viscosity,
-			lid_speed,
 			volume: reserved(source.permutation_count() * volume_count)?,
 			facets: reserved(source.permutation_count() * (d + 1) * facet_count)?,
 			volume_count,
@@ -298,7 +291,7 @@ impl<'source> BoxForceRecipe<'source> {
 	}
 	#[cfg(feature = "distributed")]
 	pub(super) const fn parameters(&self) -> [f64; 2] {
-		[self.viscosity, self.lid_speed]
+		[self.viscosity, self.source.lid_speed()]
 	}
 	/// Evaluate every force coefficient of one owned cell, fetching at most d+2 full cells.
 	/// Fetch must observe one immutable physical state across repeated cell IDs.
@@ -326,7 +319,7 @@ impl<'source> BoxForceRecipe<'source> {
 					> 0.5
 			{
 				for mode in 0..self.source.facet_mode_count() {
-					row[self.source.facet_velocity_node(face, mode)?] = self.lid_speed;
+					row[self.source.facet_velocity_node(face, mode)?] = self.source.lid_speed();
 				}
 			}
 		}

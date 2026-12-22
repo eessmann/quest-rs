@@ -4,30 +4,35 @@
 	clippy::indexing_slicing,
 	clippy::suboptimal_flops
 )]
+use quest_cfd::{box_geometry::BoxGeometry, physical_model::PhysicalModel};
 
 #[test]
 fn periodic_refinement_retains_every_bdm1_degree() {
+	use quest_cfd::simplex::{BoxBoundary, SimplexBdm};
 	// N triangles: periodic BDM1 has 3N global H(div) coefficients and N-1 divergence constraints.
-	assert_eq!(
-		quest_cfd::simplex::box_chart_dimension(2, 1, true).unwrap(),
-		5
-	);
-	assert_eq!(
-		quest_cfd::simplex::box_chart_dimension(2, 2, true).unwrap(),
-		17
-	);
+	let independent = |dimension, subdivisions| {
+		SimplexBdm::box_mesh(
+			BoxGeometry::new(dimension, subdivisions, 1., BoxBoundary::Periodic).unwrap(),
+			0.,
+		)
+		.unwrap()
+		.dimension()
+	};
+	assert_eq!(independent(2, 1), 5);
+	assert_eq!(independent(2, 2), 17);
 	// Six tetrahedra, 12 periodically identified triangular facets * 3 traces - (6-1).
-	assert_eq!(
-		quest_cfd::simplex::box_chart_dimension(3, 1, true).unwrap(),
-		31
-	);
+	assert_eq!(independent(3, 1), 31);
 }
 
 #[test]
 fn full_3d_convection_and_sip_obey_energy_and_continuity() {
 	use quest_cfd::simplex::{BoxBoundary, SimplexBdm};
 	for dimension in [2, 3] {
-		let model = SimplexBdm::box_mesh(dimension, 1, 1., 0., BoxBoundary::Periodic).unwrap();
+		let model = SimplexBdm::box_mesh(
+			BoxGeometry::new(dimension, 1, 1., BoxBoundary::Periodic).unwrap(),
+			0.,
+		)
+		.unwrap();
 		let state: Vec<_> = (0..model.dimension())
 			.map(|i| {
 				if i % 3 == 0 {
@@ -51,7 +56,11 @@ fn full_3d_convection_and_sip_obey_energy_and_continuity() {
 				< 1e-10
 		);
 		assert!(model.divergence_residual(&state).unwrap() < 1e-10);
-		let viscous = SimplexBdm::box_mesh(dimension, 1, 1., 0.01, BoxBoundary::Periodic).unwrap();
+		let viscous = SimplexBdm::box_mesh(
+			BoxGeometry::new(dimension, 1, 1., BoxBoundary::Periodic).unwrap(),
+			0.01,
+		)
+		.unwrap();
 		assert!(
 			state
 				.iter()
@@ -77,11 +86,8 @@ fn moving_lid_drives_complete_2d_and_3d_cavity_from_rest() {
 	use quest_cfd::simplex::{BoxBoundary, SimplexBdm};
 	for dimension in [2, 3] {
 		let model = SimplexBdm::box_mesh(
-			dimension,
-			1,
-			1.,
+			BoxGeometry::new(dimension, 1, 1., BoxBoundary::Cavity { lid_speed: 1. }).unwrap(),
 			0.01,
-			BoxBoundary::Cavity { lid_speed: 1. },
 		)
 		.unwrap();
 		let initial = vec![0.; model.dimension()];
@@ -94,7 +100,7 @@ fn moving_lid_drives_complete_2d_and_3d_cavity_from_rest() {
 				.sum::<f64>()
 				> 1e-5
 		);
-		let end = model.integrate_rk4(&initial, 0.001, 5).unwrap();
+		let end = model.integrate(&initial, 0.001, 5, usize::MAX).unwrap();
 		assert!(model.energy(&end).unwrap() > 1e-10);
 		assert!(model.divergence_residual(&end).unwrap() < 1e-10);
 	}
@@ -103,9 +109,21 @@ fn moving_lid_drives_complete_2d_and_3d_cavity_from_rest() {
 #[test]
 fn box_mesh_rejects_unbudgeted_full_spaces_instead_of_reducing_them() {
 	use quest_cfd::simplex::{BoxBoundary, SimplexBdm};
-	assert!(SimplexBdm::box_mesh(3, 3, 1., 0.01, BoxBoundary::Periodic).is_err());
-	assert!(SimplexBdm::box_mesh(4, 1, 1., 0.01, BoxBoundary::Periodic).is_err());
-	assert!(SimplexBdm::box_mesh(2, u32::MAX, 1., 0.01, BoxBoundary::Periodic).is_err());
+	assert!(
+		SimplexBdm::box_mesh(
+			BoxGeometry::new(3, 3, 1., BoxBoundary::Periodic).unwrap(),
+			0.01
+		)
+		.is_err()
+	);
+	assert!(BoxGeometry::new(4, 1, 1., BoxBoundary::Periodic).is_err());
+	assert!(
+		SimplexBdm::box_mesh(
+			BoxGeometry::new(2, u32::MAX, 1., BoxBoundary::Periodic).unwrap(),
+			0.01
+		)
+		.is_err()
+	);
 }
 
 #[test]
@@ -113,7 +131,9 @@ fn full_simplex_pressure_recovery_closes_momentum_and_gauge() {
 	use quest_cfd::simplex::{BoxBoundary, SimplexBdm};
 	for dimension in [2, 3] {
 		for boundary in [BoxBoundary::Periodic, BoxBoundary::Cavity { lid_speed: 1. }] {
-			let model = SimplexBdm::box_mesh(dimension, 1, 1., 0.01, boundary).unwrap();
+			let model =
+				SimplexBdm::box_mesh(BoxGeometry::new(dimension, 1, 1., boundary).unwrap(), 0.01)
+					.unwrap();
 			let state = vec![0.1; model.dimension()];
 			let p = model.reconstruct_pressure(&state).unwrap();
 			assert!(
@@ -132,8 +152,11 @@ fn taylor_green_projection_converges_under_independent_mesh_refinement() {
 	let field = |p: [f64; 3]| [p[0].sin() * p[1].cos(), -p[0].cos() * p[1].sin(), 0.];
 	let mut errors = Vec::new();
 	for n in [2, 4, 8] {
-		let model =
-			SimplexBdm::box_mesh(2, n, std::f64::consts::TAU, 0.01, BoxBoundary::Periodic).unwrap();
+		let model = SimplexBdm::box_mesh(
+			BoxGeometry::new(2, n, std::f64::consts::TAU, BoxBoundary::Periodic).unwrap(),
+			0.01,
+		)
+		.unwrap();
 		let state = model.project_velocity(field).unwrap();
 		let error = model.velocity_error_l2(&state, field).unwrap();
 		errors.push(error);
@@ -146,7 +169,11 @@ fn taylor_green_projection_converges_under_independent_mesh_refinement() {
 #[test]
 fn physical_probes_and_enstrophy_recover_uniform_flow() {
 	use quest_cfd::simplex::{BoxBoundary, SimplexBdm};
-	let model = SimplexBdm::box_mesh(3, 1, 2., 0., BoxBoundary::Periodic).unwrap();
+	let model = SimplexBdm::box_mesh(
+		BoxGeometry::new(3, 1, 2., BoxBoundary::Periodic).unwrap(),
+		0.,
+	)
+	.unwrap();
 	let state = model.project_velocity(|_| [1., -2., 3.]).unwrap();
 	let u = model.sample_velocity(&state, [0.7, 0.9, 1.1]).unwrap();
 	for (actual, expected) in u.iter().zip([1., -2., 3.]) {
@@ -154,31 +181,4 @@ fn physical_probes_and_enstrophy_recover_uniform_flow() {
 	}
 	assert!(model.enstrophy(&state).unwrap() < 1e-20);
 	assert!(model.sample_velocity(&state, [3., 0., 0.]).is_err());
-}
-
-#[test]
-fn topology_formula_matches_every_small_box_chart() {
-	use quest_cfd::simplex::{BoxBoundary, SimplexBdm, box_chart_dimensions};
-	for dimension in [2, 3] {
-		for periodic in [false, true] {
-			let model = SimplexBdm::box_mesh(
-				dimension,
-				1,
-				1.,
-				0.,
-				if periodic {
-					BoxBoundary::Periodic
-				} else {
-					BoxBoundary::Cavity { lid_speed: 0. }
-				},
-			)
-			.unwrap();
-			let (local, rank) = box_chart_dimensions(dimension, 1, periodic).unwrap();
-			assert_eq!(local, model.diagnostics().local_velocity_dimension);
-			assert_eq!(rank, model.diagnostics().constraint_rank);
-		}
-	}
-	let (local, rank) = box_chart_dimensions(3, 100, true).unwrap();
-	assert_eq!(local, 72_000_000);
-	assert_eq!(local - rank, 30_000_001);
 }

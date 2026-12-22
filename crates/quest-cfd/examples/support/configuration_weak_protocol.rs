@@ -261,7 +261,7 @@ struct Evidence {
 	extraction_probe_error: f64,
 	extraction_scaled_error: f64,
 	coefficient_roundoff_estimate: f64,
-	residual_evaluations: usize,
+	drift_evaluations: usize,
 	resources: Resources,
 }
 #[derive(Serialize)]
@@ -668,7 +668,7 @@ fn execute(out: &mut Output) -> Result<(), CfdError> {
 		extraction_probe_error: evidence.independent_probe_max_error,
 		extraction_scaled_error: evidence.independent_probe_scaled_error,
 		coefficient_roundoff_estimate: evidence.coefficient_roundoff_scale_estimate,
-		residual_evaluations: evidence.residual_evaluations,
+		drift_evaluations: evidence.drift_evaluations,
 		resources: source.resources().into(),
 	});
 	out.phase = "state construction";
