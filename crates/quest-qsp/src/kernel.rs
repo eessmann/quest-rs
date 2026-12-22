@@ -43,6 +43,16 @@ fn control(value: Complex64) -> Result<Control> {
 	let real = value.re / scale;
 	let imag = value.im / scale;
 	let one = 1.0 / scale;
+	if scale <= 1.0 {
+		// 1/sqrt(1+m) rounds the same way for almost every small m, and the bias
+		// accumulates linearly with degree. Form the small deficit from 1 instead.
+		let magnitude = real.mul_add(real, imag * imag);
+		let root = (1.0 + magnitude).sqrt();
+		let cosine = 1.0 - magnitude / (root * (1.0 + root));
+		let diagonal = Complex64::new(cosine, 0.0);
+		let off = Complex64::new(real * cosine, imag * cosine);
+		return Ok([[diagonal, off], [off.conj().neg(), diagonal]]);
+	}
 	let norm = one.hypot(real).hypot(imag);
 	let diagonal = Complex64::new(one / norm, 0.0);
 	let off = Complex64::new(real / norm, imag / norm);
@@ -759,6 +769,54 @@ fn children(
 	// Sibling allocation/planning order is fixed before FFT parallel dispatch.
 	// Reuse one cache instead of retaining extra tree-worker caches.
 	Ok((product_tree(left, work)?, product_tree(right, work)?))
+}
+
+#[cfg(test)]
+mod control_tests {
+	use super::*;
+
+	/// Every normalized factor of a long product must round without a shared
+	/// sign: a bias of half an ulp per factor reaches 5.5e-11 at degree 1e6.
+	#[test]
+	fn small_reflection_normalization_error_does_not_accumulate() -> googletest::Result<()> {
+		const COUNT: u32 = 1 << 17;
+		let mut accumulated = 0.0_f64;
+		for index in 1..=COUNT {
+			// Magnitudes up to 2e-7 as in the degree-1e6 random family, where
+			// 1+|gamma|^2 is only a few hundred ulps above one.
+			let fraction = f64::from(index) / f64::from(COUNT);
+			let value = Complex64::new(1.6e-7 * fraction, -1.2e-7 * fraction);
+			let magnitude = value.norm_sqr();
+			// The omitted series term is below 1e-41.
+			let deficit = magnitude.mul_add(-0.375 * magnitude, 0.5 * magnitude);
+			let [[diagonal, _], _] = control(value)?;
+			// Exact subtraction: the diagonal lies within a factor two of one.
+			accumulated += (1.0 - diagonal.re) - deficit;
+		}
+		// Unbiased rounding gives about 1e-14; half an ulp each gives 7e-12.
+		googletest::verify_that!(accumulated.abs(), googletest::matchers::lt(1e-13))
+	}
+
+	#[test]
+	fn normalization_branches_agree_and_stay_unitary() -> googletest::Result<()> {
+		for value in [
+			Complex64::new(0.0, 0.0),
+			Complex64::new(1e-200, -1e-200),
+			Complex64::new(0.3, -0.4),
+			Complex64::new(1.0, 1.0),
+			Complex64::new(1.0 + f64::EPSILON, -1.0),
+			Complex64::new(1e200, -1e200),
+		] {
+			let [[diagonal, off], [lower, last]] = control(value)?;
+			googletest::verify_that!(
+				diagonal.norm_sqr() + off.norm_sqr(),
+				googletest::matchers::near(1.0, 1e-15)
+			)?;
+			googletest::verify_that!(lower, googletest::matchers::eq(off.conj().neg()))?;
+			googletest::verify_that!(last, googletest::matchers::eq(diagonal))?;
+		}
+		Ok(())
+	}
 }
 
 #[cfg(all(test, feature = "rayon"))]
