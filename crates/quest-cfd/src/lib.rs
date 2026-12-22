@@ -117,6 +117,7 @@ pub mod carleman_certificate;
 
 pub mod carleman_recipe;
 
+pub mod coordinate_values;
 pub mod kvn_recipe;
 
 pub mod probability_observation;

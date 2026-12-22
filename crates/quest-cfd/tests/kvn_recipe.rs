@@ -219,7 +219,7 @@ fn arbitrary_tensor_rows_require_only_local_scratch_and_errors_propagate()
 #[test]
 fn scalar_bump_matches_normalized_reference_and_rejects_empty_support_and_capacity()
 -> Result<(), Box<dyn std::error::Error>> {
-	use quest_cfd::kvn_recipe::CompactBumpRecipe;
+	use quest_cfd::{coordinate_values::AmplitudeRecipe, kvn_recipe::CompactBumpRecipe};
 	let grid = ConfigurationGrid::uniform(5, -1., 1., 2, 2, 10_000)?;
 	let bump = CompactBumpRecipe::new(&grid, vec![0.1; 5], 0.8, KvnRecipeLimits::default())?;
 	let reference = grid.initial_bump(&[0.1; 5], 0.8)?;

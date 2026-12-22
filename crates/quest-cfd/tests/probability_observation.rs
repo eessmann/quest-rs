@@ -8,6 +8,7 @@ use quest_cfd::{
 	CfdError, PeriodicBdm1,
 	box_geometry::BoxGeometry,
 	configuration::ConfigurationGrid,
+	coordinate_values::CoordinateObservable,
 	kvn_recipe::KvnRecipeLimits,
 	physical_model::PhysicalModel,
 	probability_observation::{DiagonalRange, KvnKineticEnergy, SamplingRequest, plan_sampling},
@@ -17,7 +18,6 @@ fn sampling_plan_reserves_both_conditional_mean_and_postselection_tails()
 -> Result<(), Box<dyn std::error::Error>> {
 	let range = DiagonalRange::new(-2., 3.)?;
 	let request = SamplingRequest {
-		range,
 		absolute_error: 0.1,
 		failure_probability: 0.01,
 		joint_success_lower_bound: 0.125,
@@ -27,7 +27,7 @@ fn sampling_plan_reserves_both_conditional_mean_and_postselection_tails()
 		max_provenance_bytes: 4096,
 		systematic_bias_bound: None,
 	};
-	let plan = plan_sampling(request)?;
+	let plan = plan_sampling(&request, range)?;
 	assert!(f64::from(u32::try_from(plan.selected_shots)?) >= 25. / 0.02 * (400_f64).ln());
 	assert!(
 		0.125 * f64::from(u32::try_from(plan.attempted_shots)?)
@@ -37,56 +37,76 @@ fn sampling_plan_reserves_both_conditional_mean_and_postselection_tails()
 	assert!(plan.total_error_bound.is_none());
 	assert!(!plan.quantum_measurements_executed);
 	assert!(
-		plan_sampling(SamplingRequest {
-			max_selected_shots: plan.selected_shots - 1,
-			..request
-		})
+		plan_sampling(
+			&SamplingRequest {
+				max_selected_shots: plan.selected_shots - 1,
+				..request
+			},
+			range
+		)
 		.is_err()
 	);
 	assert!(
-		plan_sampling(SamplingRequest {
-			max_attempted_shots: plan.attempted_shots - 1,
-			..request
-		})
+		plan_sampling(
+			&SamplingRequest {
+				max_attempted_shots: plan.attempted_shots - 1,
+				..request
+			},
+			range
+		)
 		.is_err()
 	);
 	for p in [0., -1., 1.01, f64::NAN] {
 		assert!(
-			plan_sampling(SamplingRequest {
-				joint_success_lower_bound: p,
-				..request
-			})
+			plan_sampling(
+				&SamplingRequest {
+					joint_success_lower_bound: p,
+					..request
+				},
+				range
+			)
 			.is_err()
 		);
 	}
 	assert!(
-		plan_sampling(SamplingRequest {
-			success_bound_provenance: " ",
-			..request
-		})
+		plan_sampling(
+			&SamplingRequest {
+				success_bound_provenance: " ",
+				..request
+			},
+			range
+		)
 		.is_err()
 	);
 	assert!(
-		plan_sampling(SamplingRequest {
-			absolute_error: f64::MIN_POSITIVE,
-			..request
-		})
+		plan_sampling(
+			&SamplingRequest {
+				absolute_error: f64::MIN_POSITIVE,
+				..request
+			},
+			range
+		)
 		.is_err()
 	);
 	assert!(DiagonalRange::new(2., 1.).is_err());
 	assert!(DiagonalRange::new(0., f64::INFINITY).is_err());
-	let constant = plan_sampling(SamplingRequest {
-		range: DiagonalRange::new(3., 3.)?,
-		systematic_bias_bound: Some(0.2),
-		..request
-	})?;
+	let three = DiagonalRange::new(3., 3.)?;
+	let constant = plan_sampling(
+		&SamplingRequest {
+			systematic_bias_bound: Some(0.2),
+			..request
+		},
+		three,
+	)?;
 	assert_eq!(constant.selected_shots, 1);
 	for absolute_error in [f64::MIN_POSITIVE, f64::from_bits(1)] {
-		let tiny = plan_sampling(SamplingRequest {
-			range: DiagonalRange::new(3., 3.)?,
-			absolute_error,
-			..request
-		})?;
+		let tiny = plan_sampling(
+			&SamplingRequest {
+				absolute_error,
+				..request
+			},
+			three,
+		)?;
 		assert_eq!(tiny.selected_shots, 1);
 	}
 
@@ -102,8 +122,9 @@ fn kinetic_energy_uses_every_mass_orthonormal_coordinate() -> Result<(), Box<dyn
 	for i in 0..grid.dimension() {
 		let point = grid.point(i).ok_or("point")?;
 		let expected = flow.energy(&point)?;
-		assert!((energy.value(i)? - expected).abs() < 1e-12);
-		assert!(energy.range().contains(energy.value(i)?));
+		let value = energy.value(i)?.ok_or("every node is selected")?;
+		assert!((value - expected).abs() < 1e-12);
+		assert!(energy.range().contains(value));
 	}
 	assert!(energy.value(grid.dimension()).is_err());
 	let smaller = ConfigurationGrid::uniform(4, -1., 1., 1, 1, 1024)?;
@@ -145,7 +166,8 @@ fn box_energy_is_integrated_energy_without_dividing_by_volume()
 	let energy = KvnKineticEnergy::new(&grid, &model, KvnRecipeLimits::default())?;
 	for i in 0..grid.dimension() {
 		let point = grid.point(i).ok_or("point")?;
-		assert!((model.energy(&point)? - energy.value(i)?).abs() < 1e-12);
+		let value = energy.value(i)?.ok_or("every node is selected")?;
+		assert!((model.energy(&point)? - value).abs() < 1e-12);
 	}
 	Ok(())
 }

@@ -11,7 +11,11 @@
 	reason = "Bounded tensor indices and explicit DG formulas are validated before assembly"
 )]
 
-use crate::{CfdError, physical_model::PhysicalModel};
+use crate::{
+	CfdError,
+	coordinate_values::{DataIdentity, count_word},
+	physical_model::PhysicalModel,
+};
 use quest_numerics::{Complex64, SparseFormat, SparseLimits, SparseMatrix};
 
 /// Reference Gauss-Lobatto nodal elements. The diagonal mass is quadrature mass.
@@ -182,6 +186,18 @@ impl ConfigurationGrid {
 				))?;
 		}
 		Ok(bytes)
+	}
+	/// Hashes the axes, bounds, cells and nodes per axis, which determine every node, weight and
+	/// derivative entry.
+	#[must_use]
+	pub fn identity(&self) -> DataIdentity {
+		DataIdentity::hasher("configuration-grid")
+			.word(count_word(self.axes))
+			.word(self.lower.to_bits())
+			.word(self.upper.to_bits())
+			.word(count_word(self.cells))
+			.word(count_word(self.axis_dimension()))
+			.finish()
 	}
 	/// Number of retained independent physical coordinates.
 	#[must_use]

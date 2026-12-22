@@ -11,6 +11,7 @@ use crate::{
 	carleman::{CarlemanLimits, SymmetricCarleman},
 	classical_history::{ReferenceBudget, solve_reference},
 	configuration::ConfigurationGrid,
+	coordinate_values::StoredAmplitudes,
 	history::{HistoryDynamics, HistorySystem},
 	kvn_recipe::{KvnHistoryRecipe, KvnRecipeLimits},
 	physical_model::PhysicalModel,
@@ -557,25 +558,21 @@ fn history_observations<D: HistoryRowDynamics>(
 		},
 	)?;
 	let peak = add(reference.modeled_peak_bytes, external)?.max(assembly_peak);
+	let solution = StoredAmplitudes::new(&reference.solution);
 	let mut out = Vec::new();
 	out.try_reserve_exact(2).map_err(|_| invalid())?;
 	for (slab, fraction) in [(0, real(layout.slabs())? / 4.), (layout.slabs() - 1, 1.)] {
 		let interpolation = TemporalInterpolation::new(
 			history.layout().interpolation(slab, fraction)?,
 			TemporalInterpolationLimits {
-				amplitude_source_retained_bytes: add(
-					external,
-					add(history.retained_bytes()?, payload(&reference.solution)?)?,
-				)?,
+				external_retained_bytes: add(external, history.retained_bytes()?)?,
 				max_bytes: limits.max_bytes,
 				..Default::default()
 			},
 		)?;
 		let mut amplitudes = buffer(d.dimension(), Complex64::new(0., 0.))?;
 		for (i, v) in amplitudes.iter_mut().enumerate() {
-			*v = interpolation.amplitude(i, |index| {
-				reference.solution.get(index).copied().ok_or_else(invalid)
-			})?;
+			*v = interpolation.amplitude(i, &solution)?;
 		}
 		let (mean, energy, imag, probability) = if let ObservationSource::Carleman(h) = observation
 		{
