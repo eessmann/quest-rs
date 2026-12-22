@@ -592,6 +592,7 @@ impl BoxConstraintRecipe {
 	pub const fn lid_speed(&self) -> f64 {
 		self.lid_speed
 	}
+	#[cfg(feature = "distributed")]
 	pub(super) const fn periodic(&self) -> bool {
 		self.periodic
 	}

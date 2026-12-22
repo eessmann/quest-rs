@@ -63,7 +63,7 @@ pub struct SheddingStatistics {
 ///
 /// A returned rate measures upward mean crossings. It is not proof of stationarity,
 /// a fundamental spectral frequency, absence of aliasing, or a converged benchmark.
-/// The caller must separately enforce its manifest's observation window and units.
+/// The caller must separately enforce its benchmark contract's observation window and units.
 /// # Errors
 /// Rejects invalid policy/units, unordered or nonfinite samples, work/storage limits
 /// and nonrepresentable moment arithmetic. Retains only O(1) additional storage.

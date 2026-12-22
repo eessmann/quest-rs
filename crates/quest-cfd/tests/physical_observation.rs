@@ -144,7 +144,8 @@ fn full_configuration_recipe_matches_physical_field_and_rejects_missing_coordina
 }
 #[test]
 fn pressure_difference_and_solid_force_preserve_original_gauge_and_sign() -> Result<(), CfdError> {
-	let case = quest_cfd::cylinder::reference("shedding2d", 100, 4, 1, 1)?;
+	let case =
+		quest_cfd::cylinder::CylinderFlow::new(100, quest_cfd::cylinder::CylinderMesh::default())?;
 	let model = &case.model;
 	let first = [0.15, 0.2, 0.];
 	let second = [0.25, 0.2, 0.];

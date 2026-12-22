@@ -10,7 +10,7 @@ mod evolution;
 pub use crate::reference_rk4::Rk4Progress;
 use crate::{
 	CfdError,
-	cases::{CaseManifest, manifest},
+	cases::{BenchmarkContract, CaseId},
 	cylinder::{ExplicitGeometryEvidence, PlanarMesh, explicit_planar},
 	physical_model::PhysicalModel,
 	physical_space::{
@@ -114,7 +114,7 @@ pub struct CylinderPhysicalSource {
 	geometry: PlanarMesh,
 	evidence: ExplicitGeometryEvidence,
 	fingerprint: u64,
-	manifest: CaseManifest,
+	contract: BenchmarkContract,
 	reynolds: u32,
 	limits: CylinderPhysicalLimits,
 	resources: CylinderWorkflowResources,
@@ -217,9 +217,12 @@ fn geometry_bytes(g: &PlanarMesh) -> Result<usize, CfdError> {
 	}
 	Ok(bytes)
 }
-fn manifest_bytes(m: &CaseManifest) -> Result<usize, CfdError> {
-	let mut bytes = add(size_of::<CaseManifest>(), mul(m.reynolds.capacity(), 4)?)?;
-	for text in [&m.id, &m.geometry, &m.initial_condition, &m.provenance] {
+fn contract_bytes(m: &BenchmarkContract) -> Result<usize, CfdError> {
+	let mut bytes = add(
+		size_of::<BenchmarkContract>(),
+		mul(m.reynolds.capacity(), 4)?,
+	)?;
+	for text in [&m.geometry, &m.initial_condition, &m.provenance] {
 		bytes = add(bytes, text.capacity())?;
 	}
 	for table in [&m.boundaries, &m.observables] {
@@ -314,11 +317,11 @@ impl CylinderPhysicalSource {
 				work,
 				add(SOURCE_RESERVE, limits.mesh.external_retained_bytes)?,
 			)?;
-			let manifest = manifest("shedding2d")?;
-			let viscosity = manifest.viscosity(reynolds)?;
+			let contract = BenchmarkContract::of(CaseId::Shedding2d)?;
+			let viscosity = contract.viscosity(reynolds)?;
 			let (geometry, evidence) = explicit_planar(angular, layers)?;
 			let owner = add(
-				add(geometry_bytes(&geometry)?, manifest_bytes(&manifest)?)?,
+				add(geometry_bytes(&geometry)?, contract_bytes(&contract)?)?,
 				add(size_of::<Self>(), size_of::<PreparedCylinderPhysical<'_>>())?,
 			)?;
 			let adapters = add(
@@ -406,7 +409,7 @@ impl CylinderPhysicalSource {
 				geometry,
 				evidence,
 				fingerprint,
-				manifest,
+				contract,
 				reynolds,
 				limits,
 				resources: resources.clone(),
@@ -555,8 +558,8 @@ impl PreparedCylinderPhysical<'_> {
 		time: f64,
 	) -> Result<CylinderPhysicalSnapshot, CfdError> {
 		if !time.is_finite()
-			|| time < self.source.manifest.time_window[0]
-			|| time > self.source.manifest.time_window[1]
+			|| time < self.source.contract.time_window[0]
+			|| time > self.source.contract.time_window[1]
 			|| state.len() != self.source.model.dimension()
 			|| state.iter().any(|x| !x.is_finite())
 		{
@@ -605,7 +608,7 @@ impl PreparedCylinderPhysical<'_> {
 			&[[0.15, 0.2, 0.], [0.25, 0.2, 0.]],
 		)?;
 		let normalization =
-			self.source.manifest.reference_velocity.powi(2) * self.source.manifest.reference_length;
+			self.source.contract.reference_velocity.powi(2) * self.source.contract.reference_length;
 		let drag = 2. * cylinder_force[0] / normalization;
 		let lift = 2. * cylinder_force[1] / normalization;
 		let difference = probes[0] - probes[1];

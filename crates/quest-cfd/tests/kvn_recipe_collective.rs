@@ -59,7 +59,7 @@ fn full_five_coordinate_generated_kvn_reaches_distributed_history_inverse()
 		.polynomial_ode(mathcore::multivariate::PolynomialLimits::default())?
 		.ode;
 	let grid = ConfigurationGrid::uniform(5, -0.3, 0.3, 1, 2, 243)?;
-	let energy = quest_cfd::probability_observation::KvnKineticEnergy::periodic_bdm1(
+	let energy = quest_cfd::probability_observation::KvnKineticEnergy::new(
 		&grid,
 		&flow,
 		KvnRecipeLimits::default(),

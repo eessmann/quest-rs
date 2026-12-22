@@ -26,31 +26,6 @@ pub enum KdvMode {
 	/// `u_t+u_xxx=0`, `phi_t-phi_xxx=0`, solely for a separate analytic validation.
 	LinearAiry,
 }
-/// Frozen physical demonstration, independent of time/lift refinement.
-#[derive(Clone, Debug, serde::Serialize)]
-pub struct KdvManifest {
-	/// Periodic physical interval.
-	pub domain: [f64; 2],
-	/// Explicit PDE and boundary definition.
-	pub definition: String,
-	/// Complete physical DG cell count.
-	pub cells: u32,
-	/// Physical DG polynomial degree.
-	pub order: usize,
-	/// Initial u amplitude; phi is initially zero.
-	pub amplitude: f64,
-	/// Physical final time.
-	pub horizon: f64,
-	/// Initial temporal DG cells.
-	pub temporal_cells: usize,
-	/// Initial temporal DG degree.
-	pub temporal_order: usize,
-}
-/// The approved complete `KdV` demonstration.
-#[must_use]
-pub fn manifest() -> KdvManifest {
-	KdvManifest{domain:[0.,std::f64::consts::TAU],definition:"u_t+6u u_x+u_xxx=0; phi_t-phi_xxx=0; periodic; u0=0.05cos(x), phi0=0; all auxiliary DG coordinates evolve".into(),cells:4,order:2,amplitude:0.05,horizon:0.1,temporal_cells:2,temporal_order:1}
-}
 /// Aggregate construction admission, including raw terms, exact forms and prepared kernels.
 #[derive(Clone, Copy, Debug)]
 pub struct KdvLimits {
@@ -441,6 +416,11 @@ impl KdvDg {
 	pub fn field_dimension(&self) -> usize {
 		self.dimension() / 2
 	}
+	/// Physical DG cells.
+	#[must_use]
+	pub const fn cells(&self) -> u32 {
+		self.cells
+	}
 	/// Physical DG degree.
 	#[must_use]
 	pub const fn order(&self) -> usize {
@@ -684,67 +664,5 @@ impl PhysicalModel for KdvDg {
 				status: "MathCore exact polynomial forms with recorded Fu-Shu quadrature coefficients; both fields retained",
 			},
 		})
-	}
-}
-/// Executed complete-state classical reference; this is not quantum execution.
-#[derive(Clone, Debug, serde::Serialize)]
-pub struct KdvReference {
-	/// Complete evolving coordinate count, including phi.
-	pub dimension: usize,
-	/// Physical cell count.
-	pub cells: u32,
-	/// Physical polynomial degree.
-	pub order: usize,
-	/// Explicit equation selection.
-	pub mode: KdvMode,
-	/// Final physical time.
-	pub horizon: f64,
-	/// Actual number of classical RK4 steps.
-	pub steps: u32,
-	/// All final physical and auxiliary coordinates, ordered [u,phi].
-	pub state: Vec<f64>,
-	/// Analytic Airy physical error, unavailable for nonlinear `KdV`.
-	pub airy_l2_error: Option<f64>,
-	/// Auxiliary field norm, which is never silently set to zero.
-	pub auxiliary_l2_norm: f64,
-	/// Initial combined squared L2 norm.
-	pub initial_energy: f64,
-	/// Final combined squared L2 norm; RK4 does not conserve this exactly.
-	pub final_energy: f64,
-	/// Initial physical and auxiliary integrals.
-	pub initial_masses: [f64; 2],
-	/// Final physical and auxiliary integrals.
-	pub final_masses: [f64; 2],
-	/// Explicit execution and analytic-reference status.
-	pub status: String,
-}
-impl KdvDg {
-	/// Execute the full reference with explicit energy/mean and auxiliary diagnostics.
-	/// # Errors
-	/// Rejects invalid parameters, unadmitted integration and numerical overflow.
-	pub fn classical_reference(
-		&self,
-		amplitude: f64,
-		horizon: f64,
-		steps: u32,
-	) -> Result<KdvReference, CfdError> {
-		if !horizon.is_finite() || horizon <= 0. || steps == 0 {
-			return Err(CfdError::InvalidInput(
-				"invalid KdV reference horizon/steps",
-			));
-		}
-		let initial = self.initial_state(amplitude)?;
-		let initial_energy = self.energy(&initial)?;
-		let initial_masses = self.field_masses(&initial)?;
-		let state = self.integrate(&initial, horizon / f64::from(steps), steps, 1_000_000_000)?;
-		let final_energy = self.energy(&state)?;
-		let final_masses = self.field_masses(&state)?;
-		let auxiliary_l2_norm = self.auxiliary_norm(&state)?;
-		let airy_l2_error = if self.mode == KdvMode::LinearAiry {
-			Some(self.airy_l2_error(&state, horizon, amplitude)?)
-		} else {
-			None
-		};
-		Ok(KdvReference{dimension:self.dimension(),cells:self.cells,order:self.order,mode:self.mode,horizon,steps,state,airy_l2_error,auxiliary_l2_norm,initial_energy,final_energy,initial_masses,final_masses,status:"executed classical complete doubled-field DG reference; no quantum execution; analytic Airy comparison only in LinearAiry mode".into()})
 	}
 }

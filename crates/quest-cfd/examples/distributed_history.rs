@@ -5,12 +5,11 @@ use quest::{
 	collective::{CollectiveEnvironment, MpiRuntime},
 };
 use quest_cfd::{
-	burgers::BurgersDg,
 	carleman_recipe::{CarlemanRecipeLimits, StatelessCarleman},
+	cases::{CaseId, CaseRequest},
 	distributed_history::{
 		DistributedHistoryLimits, DistributedHistoryOutcome, prepare_history_inverse,
 	},
-	physical_model::PhysicalModel,
 	stream_history::{HistoryStreamLimits, TemporalHistoryRecipe},
 };
 use quest_qsvt::reciprocal::{SpectralBounds, SpectralEvidence};
@@ -57,17 +56,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 		.memory_budget(MemoryBudget::new(32 * 1024 * 1024))
 		.build()?;
 	let source_started = std::time::Instant::now();
-	let physical = BurgersDg::new(args.physical_cells, 1, 0.1)?;
-	let initial = physical.initial_state(0.001)?;
+	let case = CaseRequest {
+		cells: Some(args.physical_cells),
+		amplitude: Some(0.001),
+		..CaseRequest::new(CaseId::Burgers)
+	}
+	.admit()?
+	.assemble()?;
+	let initial = case.initial_state().to_vec();
 	let hierarchy = StatelessCarleman::new(
-		physical
-			.polynomial_ode(mathcore::multivariate::PolynomialLimits::default())?
+		case.polynomial_ode(mathcore::multivariate::PolynomialLimits::default())?
 			.ode,
 		args.lift_order,
 		0.1,
 		CarlemanRecipeLimits::default(),
 	)?;
-	drop(physical);
+	drop(case);
 	let recipe = TemporalHistoryRecipe::new(
 		&hierarchy,
 		args.horizon,

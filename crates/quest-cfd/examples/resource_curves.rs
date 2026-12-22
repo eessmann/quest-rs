@@ -1,7 +1,8 @@
 //! Constructed five-coordinate CFD source costs; no state or dense unitary execution.
 use quest_cfd::{
-	CfdError, PeriodicBdm1,
+	CfdError,
 	carleman::{CarlemanLimits, SymmetricCarleman},
+	cases::{Case, CaseId, CaseRequest},
 	configuration::ConfigurationGrid,
 	constructed_resources::{
 		ConstructedResourceLimits, InverseResourceRequest, ObservationResourceRequest,
@@ -9,12 +10,16 @@ use quest_cfd::{
 	},
 	history::HistorySystem,
 	kvn_recipe::KvnRecipeLimits,
-	physical_model::PhysicalModel,
 	probability_observation::{DiagonalRange, KvnKineticEnergy, SamplingRequest},
 };
 use quest_numerics::{Complex64, SparseLimits};
 use serde_json::{Value, json};
 use std::time::Instant;
+/// The point both lifts start from, close enough to rest for the coarse configuration grid.
+const CENTER: [f64; 5] = [0.04, -0.03, 0.02, 0.05, -0.01];
+fn smoke() -> Result<Case, CfdError> {
+	CaseRequest::new(CaseId::Smoke).admit()?.assemble()
+}
 const fn sampling(range: DiagonalRange) -> SamplingRequest<'static> {
 	SamplingRequest {
 		range,
@@ -36,12 +41,13 @@ fn kvn(
 	inverse: bool,
 ) -> Result<Value, CfdError> {
 	let started = Instant::now();
-	let model = PeriodicBdm1::assemble(0.01)?;
+	let case = smoke()?;
+	let model = case.model();
 	let physical = model.dimension();
 	let grid = ConfigurationGrid::uniform(physical, -0.3, 0.3, 1, order, 4096)?;
-	let generator = grid.generator(&model, SparseLimits::default())?;
+	let generator = grid.generator(model, SparseLimits::default())?;
 	let generator_nonzeros = generator.nnz();
-	let initial = grid.initial_bump(&[0.04, -0.03, 0.02, 0.05, -0.01], 0.55)?;
+	let initial = grid.initial_bump(&CENTER, 0.55)?;
 	let history = HistorySystem::assemble(
 		&generator,
 		&initial,
@@ -50,10 +56,10 @@ fn kvn(
 		time_order,
 		SparseLimits::default(),
 	)?;
-	let energy = KvnKineticEnergy::periodic_bdm1(&grid, &model, KvnRecipeLimits::default())?;
+	let energy = KvnKineticEnergy::new(&grid, model, KvnRecipeLimits::default())?;
 	drop(initial);
 	drop(generator);
-	drop(model);
+	drop(case);
 	let build_seconds = started.elapsed().as_secs_f64();
 	let first_final = history
 		.operator()
@@ -93,14 +99,14 @@ fn carleman(
 	inverse: bool,
 ) -> Result<Value, CfdError> {
 	let started = Instant::now();
-	let model = PeriodicBdm1::assemble(0.01)?;
-	let physical = model.dimension();
-	let ode = model
+	let case = smoke()?;
+	let physical = case.model().dimension();
+	let ode = case
 		.polynomial_ode(mathcore::multivariate::PolynomialLimits::default())?
 		.ode;
 	let hierarchy = SymmetricCarleman::new(ode, 2, 0.2, CarlemanLimits::default())?;
 	let initial = hierarchy
-		.lift(&[0.04, -0.03, 0.02, 0.05, -0.01])?
+		.lift(&CENTER)?
 		.into_iter()
 		.map(|x| Complex64::new(x, 0.))
 		.collect::<Vec<_>>();
@@ -115,7 +121,7 @@ fn carleman(
 	let lifted = hierarchy.dimension();
 	drop(initial);
 	drop(hierarchy);
-	drop(model);
+	drop(case);
 	let build_seconds = started.elapsed().as_secs_f64();
 	let first_final = history
 		.operator()

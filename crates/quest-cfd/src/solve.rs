@@ -13,19 +13,81 @@ use quest_qsvt::{
 };
 
 /// Explicit simulator selection. Native execution requires the `quantum` feature.
-#[derive(Clone, Copy, Debug, Default, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SolveBackend {
 	#[default]
 	ScalarReference,
 	QuestCpu,
 }
 
+impl SolveBackend {
+	/// Every backend.
+	pub const ALL: [Self; 2] = [Self::ScalarReference, Self::QuestCpu];
+
+	/// The backend's command-line name.
+	#[must_use]
+	pub const fn name(self) -> &'static str {
+		match self {
+			Self::ScalarReference => "scalar-reference",
+			Self::QuestCpu => "quest-cpu",
+		}
+	}
+}
+
+impl std::fmt::Display for SolveBackend {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.pad(self.name())
+	}
+}
+
+impl std::str::FromStr for SolveBackend {
+	type Err = CfdError;
+
+	fn from_str(name: &str) -> Result<Self, CfdError> {
+		Self::ALL
+			.into_iter()
+			.find(|backend| backend.name() == name)
+			.ok_or_else(|| CfdError::Unsupported(format!("unknown solve backend {name}")))
+	}
+}
+
 /// Coherent loading and classical simulator initialization carry different costs.
-#[derive(Clone, Copy, Debug, Default, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RhsPreparation {
 	#[default]
 	Coherent,
 	SimulatorInitialization,
+}
+
+impl RhsPreparation {
+	/// Every preparation.
+	pub const ALL: [Self; 2] = [Self::Coherent, Self::SimulatorInitialization];
+
+	/// The preparation's command-line name.
+	#[must_use]
+	pub const fn name(self) -> &'static str {
+		match self {
+			Self::Coherent => "coherent",
+			Self::SimulatorInitialization => "simulator-initialization",
+		}
+	}
+}
+
+impl std::fmt::Display for RhsPreparation {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.pad(self.name())
+	}
+}
+
+impl std::str::FromStr for RhsPreparation {
+	type Err = CfdError;
+
+	fn from_str(name: &str) -> Result<Self, CfdError> {
+		Self::ALL
+			.into_iter()
+			.find(|preparation| preparation.name() == name)
+			.ok_or_else(|| CfdError::Unsupported(format!("unknown RHS preparation {name}")))
+	}
 }
 
 /// Independent admission limits and accuracy requirement for a circuit experiment.

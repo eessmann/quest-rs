@@ -8,8 +8,8 @@
 use clap::Parser;
 use quest_cfd::{
 	CfdError,
-	cases::{CaseManifest, manifest},
-	cylinder,
+	cases::{BenchmarkContract, CaseId},
+	cylinder::{CylinderFlow, CylinderMesh},
 	observations::{ForceSample, SheddingPolicy, SheddingStatistics, analyze_shedding},
 	physical_model::PhysicalModel,
 };
@@ -104,7 +104,7 @@ fn step_at(time: f64, dt: f64, steps: u32) -> Result<u32, CfdError> {
 	reason = "Exact frozen contract identity; linear complete preflight keeps work and storage admission together"
 )]
 pub(crate) fn admit(o: &Options) -> Result<Admission, CfdError> {
-	let case = manifest("shedding2d")?;
+	let case = BenchmarkContract::of(CaseId::Shedding2d)?;
 	case.viscosity(o.reynolds)?;
 	let end = o.dt * f64::from(o.steps);
 	if !o.dt.is_finite()
@@ -221,7 +221,7 @@ pub(crate) struct Progress {
 #[derive(serde::Serialize)]
 pub(crate) struct WindowResult {
 	pub(crate) admission: Admission,
-	manifest: CaseManifest,
+	manifest: BenchmarkContract,
 	independent_dimension: usize,
 	local_velocity_dimension: usize,
 	constraint_rank: usize,
@@ -259,14 +259,14 @@ pub(crate) fn experiment(o: &Options, progress: &mut Progress) -> Result<WindowR
 	}
 	admission.trace_bytes = actual_trace_bytes;
 	admission.peak_managed_upper_bound_bytes = actual_peak;
-	let reference = cylinder::reference(
-		"shedding2d",
+	let flow = CylinderFlow::new(
 		o.reynolds,
-		o.angular_sectors,
-		o.radial_layers,
-		1,
+		CylinderMesh {
+			sectors: o.angular_sectors,
+			layers: o.radial_layers,
+		},
 	)?;
-	let mut state = reference.initial_state.clone();
+	let mut state = flow.initial_state.clone();
 	let step_work = usize::try_from(admission.integration_work / u64::from(o.steps))
 		.map_err(|_| invalid("step work overflow"))?;
 	let mut momentum = 0_f64;
@@ -274,7 +274,7 @@ pub(crate) fn experiment(o: &Options, progress: &mut Progress) -> Result<WindowR
 	let mut boundary = 0_f64;
 	for step in 0..=o.steps {
 		if step > 0 {
-			state = reference.model.integrate(&state, o.dt, 1, step_work)?;
+			state = flow.model.integrate(&state, o.dt, 1, step_work)?;
 		}
 		progress.completed_steps = step;
 		progress.time = o.dt * f64::from(step);
@@ -288,7 +288,7 @@ pub(crate) fn experiment(o: &Options, progress: &mut Progress) -> Result<WindowR
 		if step < first || step > last || ((step - first) % o.stride != 0 && step != last) {
 			continue;
 		}
-		let s = reference.snapshot_at(&state, progress.time)?;
+		let s = flow.snapshot_at(&state, progress.time)?;
 		let residuals = [
 			s.pressure.momentum_residual,
 			s.pressure.continuity_residual,
@@ -315,7 +315,7 @@ pub(crate) fn experiment(o: &Options, progress: &mut Progress) -> Result<WindowR
 		continuity = continuity.max(s.pressure.continuity_residual);
 		boundary = boundary.max(s.boundary_residual);
 		trace.push(ForceSample {
-			time: s.time,
+			time: progress.time,
 			drag: s.drag_coefficient,
 			lift: s.lift_coefficient,
 			pressure_difference: s.pressure_difference,
@@ -327,8 +327,8 @@ pub(crate) fn experiment(o: &Options, progress: &mut Progress) -> Result<WindowR
 	}
 	let statistics = analyze_shedding(
 		&trace,
-		reference.manifest.reference_length,
-		reference.manifest.reference_velocity,
+		flow.contract.reference_length,
+		flow.contract.reference_velocity,
 		SheddingPolicy {
 			minimum_cycles: o.minimum_cycles,
 			minimum_samples_per_cycle: o.minimum_samples_per_cycle,
@@ -341,12 +341,12 @@ pub(crate) fn experiment(o: &Options, progress: &mut Progress) -> Result<WindowR
 	)?;
 	Ok(WindowResult {
 		admission,
-		independent_dimension: reference.model.dimension(),
-		local_velocity_dimension: reference.model.diagnostics().local_velocity_dimension,
-		constraint_rank: reference.model.diagnostics().constraint_rank,
-		cylinder_segments: reference.cylinder_segments,
-		maximum_geometry_deviation: reference.maximum_geometry_deviation,
-		manifest: reference.manifest,
+		independent_dimension: flow.model.dimension(),
+		local_velocity_dimension: flow.model.diagnostics().local_velocity_dimension,
+		constraint_rank: flow.model.diagnostics().constraint_rank,
+		cylinder_segments: flow.cylinder_segments,
+		maximum_geometry_deviation: flow.maximum_geometry_deviation,
+		manifest: flow.contract,
 		pressure_convention: "p(front)-p(back); probes (0.15,0.2),(0.25,0.2); arithmetic mean of incident fluid P0 traces; natural-outflow pressure level",
 		force_convention: "full pressure plus unsymmetrized viscous traction; Cd/Cl=2F/(rho*U_mean^2*D), rho=1,U_mean=1,D=0.1",
 		maximum_momentum_residual: momentum,

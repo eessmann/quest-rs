@@ -18,45 +18,6 @@ use mathcore::{
 };
 use std::sync::Arc;
 
-/// Frozen one-dimensional physical demonstration, separate from lift/time refinements.
-#[derive(Clone, Debug, serde::Serialize)]
-pub struct BurgersManifest {
-	/// Physical interval.
-	pub domain: [f64; 2],
-	/// Homogeneous essential boundary values.
-	pub boundary: String,
-	/// Kinematic viscosity.
-	pub viscosity: f64,
-	/// Physical final time.
-	pub horizon: f64,
-	/// Default full DG cell count.
-	pub cells: u32,
-	/// Default physical DG degree.
-	pub order: usize,
-	/// Cole-Hopf heat-potential amplitude, not a reduced modal amplitude.
-	pub amplitude: f64,
-	/// Initial number of temporal DG elements for quantum-history studies.
-	pub temporal_cells: usize,
-	/// Initial temporal DG degree.
-	pub temporal_order: usize,
-}
-/// The approved frozen Burgers contract.
-#[must_use]
-pub fn manifest() -> BurgersManifest {
-	BurgersManifest {
-		domain: [0., 1.],
-		boundary: "zero Dirichlet, imposed through entropy-conservative boundary flux and SIP"
-			.into(),
-		viscosity: 0.1,
-		horizon: 0.1,
-		cells: 4,
-		order: 1,
-		amplitude: 0.01,
-		temporal_cells: 2,
-		temporal_order: 1,
-	}
-}
-
 /// Complete mass-weighted nodal DG state, with no removed physical coordinates.
 #[derive(Clone, Debug)]
 pub struct BurgersDg {
@@ -270,6 +231,11 @@ impl BurgersDg {
 			ode,
 		})
 	}
+	/// Physical DG cells.
+	#[must_use]
+	pub const fn cells(&self) -> u32 {
+		self.cells
+	}
 	/// Physical polynomial degree.
 	#[must_use]
 	pub const fn order(&self) -> usize {
@@ -418,68 +384,6 @@ impl PhysicalModel for BurgersDg {
 			evidence: PolynomialEvidence::Recorded {
 				status: "MathCore exact polynomial forms with recorded quadrature coefficients",
 			},
-		})
-	}
-}
-
-/// Executed full-coordinate classical reference, explicitly separate from a quantum solve.
-#[derive(Clone, Debug, serde::Serialize)]
-pub struct BurgersReference {
-	/// Number of full physical mass coordinates.
-	pub physical_dimension: usize,
-	/// Physical DG cells.
-	pub cells: u32,
-	/// Physical DG degree.
-	pub order: usize,
-	/// Viscosity used by the assembled ODE.
-	pub viscosity: f64,
-	/// Final physical time.
-	pub horizon: f64,
-	/// Number of actual RK4 steps.
-	pub steps: u32,
-	/// All final physical mass coordinates.
-	pub state: Vec<f64>,
-	/// Initial quadrature energy.
-	pub initial_energy: f64,
-	/// Final quadrature energy.
-	pub final_energy: f64,
-	/// Independently integrated physical velocity error.
-	pub cole_hopf_l2_error: f64,
-	/// Honest execution status.
-	pub status: String,
-}
-impl BurgersDg {
-	/// Execute a bounded full DG reference and compare against the analytic Cole-Hopf field.
-	/// # Errors
-	/// Rejects invalid parameters, more than one million steps and unstable numerical overflow.
-	pub fn classical_reference(
-		&self,
-		amplitude: f64,
-		horizon: f64,
-		steps: u32,
-	) -> Result<BurgersReference, CfdError> {
-		if !horizon.is_finite() || horizon <= 0. || steps == 0 || steps > 1_000_000 {
-			return Err(CfdError::InvalidInput(
-				"invalid Burgers reference horizon/step budget",
-			));
-		}
-		let initial = self.initial_state(amplitude)?;
-		let initial_energy = self.energy(&initial)?;
-		let state = self.integrate(&initial, horizon / f64::from(steps), steps, 1_000_000_000)?;
-		let final_energy = self.energy(&state)?;
-		let cole_hopf_l2_error = self.l2_error(&state, horizon, amplitude)?;
-		Ok(BurgersReference {
-			physical_dimension: self.dimension(),
-			cells: self.cells,
-			order: self.order,
-			viscosity: self.viscosity,
-			horizon,
-			steps,
-			state,
-			initial_energy,
-			final_energy,
-			cole_hopf_l2_error,
-			status: "executed classical full-coordinate DG reference; no quantum execution".into(),
 		})
 	}
 }
