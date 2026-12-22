@@ -2,15 +2,10 @@
 #![allow(
 	clippy::arithmetic_side_effects,
 	clippy::indexing_slicing,
-	clippy::suboptimal_flops,
-	reason = "Admitted history extents and fixed DG1/DG2 arrays bound interpolation arithmetic"
+	reason = "The admitted layout bounds every history index of an interpolation"
 )]
-use crate::{
-	CfdError,
-	probability_observation::TemporalNodeSide,
-	stream_history::{HistoryRowDynamics, TemporalHistoryRecipe},
-};
-use quest_numerics::{Complex64, Interval};
+use crate::{CfdError, temporal_layout::InterpolationWeights};
+use quest_numerics::Complex64;
 
 /// Per-coordinate reference query admission. Caller callback costs are declarations.
 #[derive(Clone, Copy, Debug)]
@@ -50,62 +45,21 @@ pub struct TemporalInterpolationResources {
 /// normalization; this scalar reference does not perform coherent time projection.
 #[derive(Clone, Debug)]
 pub struct TemporalInterpolation {
-	semantics: [u64; 11],
-	slab: usize,
-	n: usize,
-	q: usize,
-	history: usize,
-	weights: [f64; 3],
-	time: f64,
-	side: TemporalNodeSide,
-	norm_upper: f64,
+	weights: InterpolationWeights,
 	resources: TemporalInterpolationResources,
 }
 const fn invalid() -> CfdError {
-	CfdError::InvalidInput("temporal interpolation admission/index/overflow")
+	CfdError::InvalidInput("temporal interpolation admission, index or amplitude")
 }
 impl TemporalInterpolation {
-	/// Select a fraction in [0,1] of an explicit slab. At a shared boundary,
-	/// `(slab,1)` and `(slab+1,0)` retain the two distinct DG traces.
+	/// Admit reading the history amplitudes these weights combine.
 	/// # Errors
-	/// Rejects unsupported metadata, invalid slab/fraction and byte/work budgets.
-	#[allow(
-		clippy::cast_precision_loss,
-		clippy::as_conversions,
-		clippy::float_cmp,
-		reason = "History slabs are bounded at 2^53; exact endpoint equality determines the one-sided trace"
-	)]
-	pub fn new<D: HistoryRowDynamics>(
-		history: &TemporalHistoryRecipe<'_, D>,
-		slab: usize,
-		fraction: f64,
+	/// Rejects a history dimension or byte/work costs beyond the budgets.
+	pub fn new(
+		weights: InterpolationWeights,
 		limits: TemporalInterpolationLimits,
 	) -> Result<Self, CfdError> {
-		let semantics = history.semantic_words()?;
-		let cv = |i: usize| usize::try_from(semantics[i]).map_err(|_| invalid());
-		let (cells, order, n, q, total) = (cv(3)?, cv(4)?, cv(5)?, cv(6)?, cv(9)?);
-		if slab >= cells
-			|| !fraction.is_finite()
-			|| !(0. ..=1.).contains(&fraction)
-			|| total > limits.max_dimension
-			|| !matches!((order, q), (1, 2) | (2, 3))
-		{
-			return Err(invalid());
-		}
-		let weights = if order == 1 {
-			[1. - fraction, fraction, 0.]
-		} else {
-			[
-				(1. - fraction) * (1. - 2. * fraction),
-				4. * fraction * (1. - fraction),
-				fraction * (2. * fraction - 1.),
-			]
-		};
-		let mut norm = Interval::point(0.)?;
-		for &w in &weights[..q] {
-			norm = norm.checked_add(Interval::point(w)?.square()?)?;
-		}
-		let norm_upper = norm.sqrt()?.upper();
+		let amplitude_queries = weights.weights().len();
 		let retained_bytes = size_of::<Self>();
 		let query_peak_bytes = retained_bytes
 			.checked_add(limits.amplitude_source_retained_bytes)
@@ -115,79 +69,28 @@ impl TemporalInterpolation {
 		let query_work = limits
 			.amplitude_query_work
 			.checked_add(64)
-			.and_then(|v| v.checked_mul(q))
+			.and_then(|v| v.checked_mul(amplitude_queries))
 			.and_then(|v| v.checked_add(64))
 			.ok_or_else(invalid)?;
-		let time = f64::from_bits(semantics[2]) * ((slab as f64) + fraction);
-		if !time.is_finite()
-			|| !norm_upper.is_finite()
+		if weights.layout().dimension() > limits.max_dimension
 			|| query_peak_bytes > limits.max_bytes
 			|| query_work > limits.max_query_work
 		{
 			return Err(invalid());
 		}
 		Ok(Self {
-			semantics,
-			slab,
-			n,
-			q,
-			history: total,
 			weights,
-			time,
-			side: if fraction == 0. {
-				TemporalNodeSide::SlabLeft
-			} else if fraction == 1. {
-				TemporalNodeSide::SlabRight
-			} else {
-				TemporalNodeSide::Interior
-			},
-			norm_upper,
 			resources: TemporalInterpolationResources {
 				retained_bytes,
 				query_peak_bytes,
 				query_work,
-				amplitude_queries: q,
+				amplitude_queries,
 			},
 		})
 	}
 	#[must_use]
-	pub const fn configuration_dimension(&self) -> usize {
-		self.n
-	}
-	#[must_use]
-	pub const fn history_dimension(&self) -> usize {
-		self.history
-	}
-	#[must_use]
-	pub const fn slab(&self) -> usize {
-		self.slab
-	}
-	#[must_use]
-	pub const fn node_count(&self) -> usize {
-		self.q
-	}
-	#[must_use]
-	pub fn weights(&self) -> &[f64] {
-		&self.weights[..self.q]
-	}
-	#[must_use]
-	pub const fn semantic_words(&self) -> [u64; 11] {
-		self.semantics
-	}
-	#[must_use]
-	pub const fn physical_time(&self) -> f64 {
-		self.time
-	}
-	#[must_use]
-	pub const fn side(&self) -> TemporalNodeSide {
-		self.side
-	}
-	/// Upper bound on amplification of whole-history amplitude l2 error by the
-	/// stored interpolation map. It excludes interpolation consistency and floating
-	/// evaluation error; conditional observable normalization can amplify further.
-	#[must_use]
-	pub const fn norm_upper_bound(&self) -> f64 {
-		self.norm_upper
+	pub const fn weights(&self) -> &InterpolationWeights {
+		&self.weights
 	}
 	#[must_use]
 	pub const fn resources(&self) -> TemporalInterpolationResources {
@@ -195,18 +98,13 @@ impl TemporalInterpolation {
 	}
 	/// Logical column of the original history, without encoding or flag qubits.
 	/// # Errors
-	/// Rejects out-of-range configuration/node indices and integer overflow.
+	/// Rejects configuration indices and nodes outside the layout.
 	pub fn history_index(&self, configuration: usize, node: usize) -> Result<usize, CfdError> {
-		if configuration >= self.n || node >= self.q {
+		let layout = self.weights.layout();
+		if configuration >= layout.configuration_dimension() {
 			return Err(invalid());
 		}
-		self.slab
-			.checked_mul(self.q)
-			.and_then(|v| v.checked_add(node))
-			.and_then(|v| v.checked_mul(self.n))
-			.and_then(|v| v.checked_add(configuration))
-			.filter(|&v| v < self.history)
-			.ok_or_else(invalid)
+		Ok(layout.node(self.weights.slab(), node)?.node_block().start + configuration)
 	}
 	/// Recover one physical configuration amplitude from physical history amplitudes.
 	/// Apply the inverse's physical scaling before or after this linear map, exactly
@@ -219,14 +117,13 @@ impl TemporalInterpolation {
 		configuration: usize,
 		mut query: impl FnMut(usize) -> Result<Complex64, CfdError>,
 	) -> Result<Complex64, CfdError> {
-		self.history_index(configuration, 0)?;
 		let mut sum = Complex64::new(0., 0.);
-		for node in 0..self.q {
+		for (node, &weight) in self.weights.weights().iter().enumerate() {
 			let value = query(self.history_index(configuration, node)?)?;
 			if !value.re.is_finite() || !value.im.is_finite() {
 				return Err(invalid());
 			}
-			sum += value * self.weights[node];
+			sum += value * weight;
 		}
 		if !sum.re.is_finite() || !sum.im.is_finite() {
 			return Err(invalid());

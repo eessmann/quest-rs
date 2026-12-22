@@ -16,14 +16,14 @@ def completed(request):
     history = request.get("History")
     lift = history["lift"] if history else None
     n = 243 if lift == "Kvn" else ({2: 20, 3: 55, 4: 125}[lift["Carleman"]["order"]] if history else None)
-    row = {"schema": "quest-cfd-paired-history-row-v1", "request": request,
+    row = {"schema": "quest-cfd-paired-history-row-v2", "request": request,
            "physical_dimension": 5,
-           "history_dimension": n * history["time_cells"] * (history["time_order"] + 1) if history else None,
+           "history_dimension": n * history["slabs"] * (history["temporal_order"] + 1) if history else None,
            "initial": {"sample_count": 243, "support_count": 243,
                        "identity": "fnv1a64:0123456789abcdef", "coordinate_mean": [0.] * 5,
                        "covariance_trace": .1, "energy": .05, "probability": 1.,
                        "outer_occupation": .2, "scale": 1., "moment_reconstruction_error": 1e-15 if history and lift != "Kvn" else None},
-           "observations": [{"time": t, "slab": (0 if t < .01 else history["time_cells"] - 1) if history else None,
+           "observations": [{"time": t, "slab": (0 if t < .01 else history["slabs"] - 1) if history else None,
                              "side": ("Interior" if t < .01 else "SlabRight") if history else "classical physical time",
                              "coordinate_mean": [0.] * 5, "energy": .05,
                              "probability": 1. if history and lift == "Kvn" else None,
@@ -134,7 +134,7 @@ class PairedValidation(unittest.TestCase):
 
     def test_request_types_rejections_and_common_identity(self):
         for request in [{"EnsembleReference": {"steps": 256.}},
-                        {"History": {"lift": "Kvn", "time_cells": True, "time_order": 1}}]:
+                        {"History": {"lift": "Kvn", "slabs": True, "temporal_order": 1}}]:
             with self.assertRaises(ValueError):
                 runner.dimension(request)
         req = list(runner.requests())[2]

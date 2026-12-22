@@ -92,16 +92,16 @@ separate. The matching directory is local, but native MPI statevector gates stil
 communicate. Native execution and application transport have separate admission
 and accounting.
 
-Given an already admitted `TemporalHistoryRecipe`, construction is:
+Given the temporal layout of an already admitted stored or streamed history,
+construction is:
 
 ```rust,ignore
 use quest_cfd::temporal_observation::{TemporalInterpolation, TemporalInterpolationLimits};
 use quest_cfd::temporal_encoding::{TemporalEncoding, TemporalEncodingLimits};
 use quest_qsvt::ReplayEncoding;
 
-let interpolation = TemporalInterpolation::new(
-    &history, 0, 0.25, TemporalInterpolationLimits::default(),
-)?;
+let weights = history.layout().interpolation(0, 0.25)?;
+let interpolation = TemporalInterpolation::new(weights, TemporalInterpolationLimits::default())?;
 let temporal = TemporalEncoding::new(&interpolation, TemporalEncodingLimits::default())?;
 let descriptor = temporal.descriptor()?;
 // Supply validated operand mapping, controls and a separately admitted executor.

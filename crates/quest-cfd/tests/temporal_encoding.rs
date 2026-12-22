@@ -10,6 +10,7 @@ use quest_cfd::{
 	CfdError,
 	stream_history::{HistoryRowDynamics, HistoryStreamLimits, TemporalHistoryRecipe},
 	temporal_encoding::{TemporalEncoding, TemporalEncodingLimits},
+	temporal_layout::{TemporalGrid, TemporalNodeSide, TemporalOrder},
 	temporal_observation::{TemporalInterpolation, TemporalInterpolationLimits},
 };
 use quest_numerics::{Complex64, SparseFormat, SparseLimits, SparseMatrix};
@@ -50,12 +51,13 @@ fn interpolation(
 	fraction: f64,
 ) -> Result<TemporalInterpolation, CfdError> {
 	let source = Zero(n);
-	let history =
-		TemporalHistoryRecipe::new(&source, 0.1, 2, order, HistoryStreamLimits::default())?;
+	let history = TemporalHistoryRecipe::new(
+		&source,
+		&TemporalGrid::new(0.1, 2, TemporalOrder::try_from(order)?)?,
+		HistoryStreamLimits::default(),
+	)?;
 	TemporalInterpolation::new(
-		&history,
-		slab,
-		fraction,
+		history.layout().interpolation(slab, fraction)?,
 		TemporalInterpolationLimits::default(),
 	)
 }
@@ -175,15 +177,9 @@ fn time_recipe_storage_is_constant_and_zero_weights_keep_dummy_failure_sectors()
 	assert_eq!(small.retained_bytes()?, large.retained_bytes()?);
 	assert!(large.retained_bytes()? < 16_384);
 	assert_eq!(small.slab(), 0);
-	assert_eq!(
-		small.side(),
-		quest_cfd::probability_observation::TemporalNodeSide::SlabLeft
-	);
+	assert_eq!(small.side(), TemporalNodeSide::SlabLeft);
 	assert_eq!(large.slab(), 1);
-	assert_eq!(
-		large.side(),
-		quest_cfd::probability_observation::TemporalNodeSide::Interior
-	);
+	assert_eq!(large.side(), TemporalNodeSide::Interior);
 	let left_trace = TemporalEncoding::new(
 		&interpolation(2, 1, 0, 1.)?,
 		TemporalEncodingLimits::default(),
@@ -196,14 +192,8 @@ fn time_recipe_storage_is_constant_and_zero_weights_keep_dummy_failure_sectors()
 		left_trace.physical_time().to_bits(),
 		right_trace.physical_time().to_bits()
 	);
-	assert_eq!(
-		left_trace.side(),
-		quest_cfd::probability_observation::TemporalNodeSide::SlabRight
-	);
-	assert_eq!(
-		right_trace.side(),
-		quest_cfd::probability_observation::TemporalNodeSide::SlabLeft
-	);
+	assert_eq!(left_trace.side(), TemporalNodeSide::SlabRight);
+	assert_eq!(right_trace.side(), TemporalNodeSide::SlabLeft);
 	assert_ne!(
 		left_trace.descriptor()?.source_identity,
 		right_trace.descriptor()?.source_identity

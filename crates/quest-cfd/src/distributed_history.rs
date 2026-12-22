@@ -11,6 +11,7 @@
 use crate::{
 	CfdError, stage,
 	stream_history::{HistoryRowDynamics, TemporalHistoryRecipe},
+	temporal_layout::TemporalLayout,
 };
 use quest::qsvt::{
 	amplitude_preparation::{
@@ -153,7 +154,7 @@ pub enum DistributedHistoryOutcome<'env, 'comm, 'runtime> {
 }
 /// Reusable native whole-unitary schedule and disjoint coherent RHS tables.
 pub struct PreparedHistoryInverse<'env, 'comm, 'runtime> {
-	history_semantics: [u64; 11],
+	layout: TemporalLayout,
 	environment: &'env CollectiveEnvironment<'comm, 'runtime>,
 	transform: PreparedMatchingTransform<'env, 'comm, 'runtime>,
 	rhs: PreparedAmplitudes<'env, 'comm, 'runtime>,
@@ -283,8 +284,8 @@ where
 	let n = recipe.dimension();
 	let (recipe_bytes, mut peak, rank, parts, start, end) =
 		stage(env, Operation::HistoryAdmit, |step| {
-			let temporal_words = recipe.semantic_words()?;
-			common(step, &temporal_words);
+			let recipe_words = recipe.agreement_words()?;
+			common(step, &recipe_words);
 			let parts = step.ranks();
 			let rank = step.rank();
 			common(
@@ -532,19 +533,18 @@ where
 	let transform = env
 		.prepare_matching_transform(shard, count, targets, header.num_qubits()?, schedule)
 		.map_err(qsvt)?;
-	let (owner_bytes, history_semantics) = stage(env, Operation::HistoryOwner, |_| {
-		let owner_bytes = plus(
+	let owner_bytes = stage(env, Operation::HistoryOwner, |_| {
+		plus(
 			size_of::<PreparedHistoryInverse<'_, '_, '_>>(),
 			plus(
 				evidence_bytes(&report.spectral_evidence),
 				transform.schedule().retained_bytes()?,
 			)?,
-		)?;
-		Ok((owner_bytes, recipe.semantic_words()?))
+		)
 	})?;
 	let owner_reservation = env.reserve_external_bytes(owner_bytes).map_err(native)?;
 	let mut prepared = PreparedHistoryInverse {
-		history_semantics,
+		layout: recipe.layout(),
 		environment: env,
 		transform,
 		rhs,
@@ -582,6 +582,11 @@ impl PreparedHistoryInverse<'_, '_, '_> {
 	#[must_use]
 	pub const fn report(&self) -> &DistributedInverseReport {
 		&self.report
+	}
+	/// The layout of the histories this inverse prepares; readouts reject any other.
+	#[must_use]
+	pub const fn layout(&self) -> TemporalLayout {
+		self.layout
 	}
 	#[must_use]
 	pub const fn qubit_count(&self) -> QubitCount {

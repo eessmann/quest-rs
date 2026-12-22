@@ -4,6 +4,7 @@
 	reason = "Bounded independent collective assertions and child exit checks"
 )]
 use super::*;
+use crate::temporal_layout::{TemporalGrid, TemporalOrder};
 use quest::collective::MpiRuntime;
 use std::cell::Cell;
 
@@ -77,9 +78,7 @@ fn zero_rhs_skips_factory() -> Result<(), Box<dyn std::error::Error>> {
 		.build()?;
 	let recipe = TemporalHistoryRecipe::new(
 		&ZeroDynamics,
-		0.1,
-		1,
-		1,
+		&TemporalGrid::new(0.1, 1, TemporalOrder::Dg1)?,
 		crate::stream_history::HistoryStreamLimits::default(),
 	)?;
 	let before = env.view().allocated_bytes();
@@ -119,9 +118,7 @@ fn one_rank_factory_failure_rejects_collectively() -> Result<(), Box<dyn std::er
 		.build()?;
 	let recipe = TemporalHistoryRecipe::new(
 		&ZeroDynamics,
-		0.1,
-		1,
-		1,
+		&TemporalGrid::new(0.1, 1, TemporalOrder::Dg1)?,
 		crate::stream_history::HistoryStreamLimits::default(),
 	)?;
 	let before = env.view().allocated_bytes();

@@ -23,7 +23,7 @@ LIMITS = {"max_bytes": 268435456, "max_work": 10000000000,
 ADDRESS_SPACE_BYTES = 512 * 1024**2
 OUTPUT_BYTES = 4 * 1024**2
 TIMEOUT_SECONDS = 180
-SCHEMA = "quest-cfd-paired-history-row-v1"
+SCHEMA = "quest-cfd-paired-history-row-v2"
 TRUNCATION = "ensemble hierarchy truncation unverified; compare independent order differences, not a single-trajectory certificate"
 FIXTURE = {"physical_source": "periodic unit-square two-triangle BDM1/P0",
            "viscosity": .01, "physical_dimension": 5, "horizon": .01,
@@ -38,8 +38,8 @@ def requests():
     yield {"EnsembleReference": {"steps": 256}}
     yield {"EnsembleReference": {"steps": 512}}
     for lift in ["Kvn", *({"Carleman": {"order": r}} for r in (2, 3, 4))]:
-        for cells, order in [(1, 1), (2, 1), (1, 2)]:
-            yield {"History": {"lift": lift, "time_cells": cells, "time_order": order}}
+        for slabs, order in [(1, 1), (2, 1), (1, 2)]:
+            yield {"History": {"lift": lift, "slabs": slabs, "temporal_order": order}}
 
 
 def shape(value, keys):
@@ -80,7 +80,7 @@ def dimension(request):
     history = request["History"]
     lift = history["lift"]
     n = 243 if lift == "Kvn" else {2: 20, 3: 55, 4: 125}[lift["Carleman"]["order"]]
-    return n * history["time_cells"] * (history["time_order"] + 1)
+    return n * history["slabs"] * (history["temporal_order"] + 1)
 
 
 def request_key(request):
@@ -201,7 +201,7 @@ def validate(request, collected):
         number(observation["energy"], None if carleman else 0)
         number(observation["imaginary_residue"], 0)
         if history:
-            expected_slab = 0 if index == 0 else history["time_cells"] - 1
+            expected_slab = 0 if index == 0 else history["slabs"] - 1
             if type(observation["slab"]) is not int or observation["slab"] != expected_slab or observation["side"] != ("Interior", "SlabRight")[index]:
                 raise ValueError("wrong interpolation slab or trace side")
             if number(observation["interpolation_norm_upper"], 0) == 0:

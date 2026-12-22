@@ -11,6 +11,7 @@ use quest_cfd::{
 		DistributedHistoryLimits, DistributedHistoryOutcome, prepare_history_inverse,
 	},
 	stream_history::{HistoryStreamLimits, TemporalHistoryRecipe},
+	temporal_layout::{TemporalGrid, TemporalOrder},
 };
 use quest_qsvt::reciprocal::{SpectralBounds, SpectralEvidence};
 #[derive(Parser)]
@@ -20,7 +21,7 @@ struct Args {
 	#[arg(long, default_value_t = 1)]
 	lift_order: usize,
 	#[arg(long, default_value_t = 1)]
-	time_cells: usize,
+	slabs: usize,
 	#[arg(long, default_value_t = 1)]
 	temporal_order: usize,
 	#[arg(long, default_value_t = 0.01)]
@@ -74,9 +75,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 	drop(case);
 	let recipe = TemporalHistoryRecipe::new(
 		&hierarchy,
-		args.horizon,
-		args.time_cells,
-		args.temporal_order,
+		&TemporalGrid::new(
+			args.horizon,
+			args.slabs,
+			TemporalOrder::try_from(args.temporal_order)?,
+		)?,
 		HistoryStreamLimits::default(),
 	)?;
 	let source_seconds = source_started.elapsed().as_secs_f64();
@@ -132,25 +135,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 			prepared.apply_inverse(&mut state, true)?;
 		}
 	}
-	let final_block = args
-		.time_cells
-		.checked_mul(
-			args.temporal_order
-				.checked_add(1)
-				.ok_or("temporal order overflow")?,
-		)
-		.and_then(|v| v.checked_sub(1))
-		.ok_or("time selection overflow")?;
+	let final_node = recipe.layout().final_node();
 	let reduction = prepared.reduce_observable(&state, |index| {
-		let row = index
-			.checked_rem(hierarchy.dimension())
-			.ok_or(quest_cfd::CfdError::InvalidInput("lift dimension"))?;
-		let degree_one = row < hierarchy.physical_dimension();
-		let block = index
-			.checked_div(hierarchy.dimension())
-			.ok_or(quest_cfd::CfdError::InvalidInput("lift dimension"))?;
+		let degree_one = final_node
+			.configuration_index(index)
+			.is_some_and(|monomial| monomial < hierarchy.physical_dimension());
 		Ok((
-			block == final_block && degree_one,
+			degree_one,
 			quest_numerics::Complex64::new(hierarchy.scale(), 0.0),
 		))
 	})?;

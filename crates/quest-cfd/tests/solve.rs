@@ -11,12 +11,18 @@ fn qsvt_solves_causal_history_with_physical_scale_and_success_mass()
 	use quest_cfd::{
 		history::HistorySystem,
 		solve::{SolveBudget, solve_history},
+		temporal_layout::{TemporalGrid, TemporalOrder},
 	};
 	use quest_numerics::{Complex64, SparseFormat, SparseMatrix};
 	let zero =
 		SparseMatrix::from_triplets(2, 2, SparseFormat::Csr, Vec::new(), Default::default())?;
 	let initial = vec![Complex64::new(1.0, 0.0), Complex64::new(0.0, 2.0)];
-	let history = HistorySystem::assemble(&zero, &initial, 0.1, 1, 1, Default::default())?;
+	let history = HistorySystem::assemble(
+		&zero,
+		&initial,
+		&TemporalGrid::new(0.1, 1, TemporalOrder::Dg1)?,
+		Default::default(),
+	)?;
 	let result = solve_history(
 		&history,
 		SolveBudget {
@@ -43,6 +49,7 @@ fn native_qsvt_history_matches_physical_constant_reference()
 	use quest_cfd::{
 		history::HistorySystem,
 		solve::{SolveBackend, SolveBudget, solve_history_with_backend},
+		temporal_layout::{TemporalGrid, TemporalOrder},
 	};
 	use quest_numerics::{Complex64, SparseFormat, SparseLimits, SparseMatrix};
 	const NAME: &str = "native_qsvt_history_matches_physical_constant_reference";
@@ -57,7 +64,12 @@ fn native_qsvt_history_matches_physical_constant_reference()
 	let zero =
 		SparseMatrix::from_triplets(2, 2, SparseFormat::Csr, Vec::new(), SparseLimits::default())?;
 	let initial = vec![Complex64::new(1.0, 0.0), Complex64::new(0.0, 2.0)];
-	let history = HistorySystem::assemble(&zero, &initial, 0.1, 1, 1, SparseLimits::default())?;
+	let history = HistorySystem::assemble(
+		&zero,
+		&initial,
+		&TemporalGrid::new(0.1, 1, TemporalOrder::Dg1)?,
+		SparseLimits::default(),
+	)?;
 	let result =
 		solve_history_with_backend(&history, SolveBudget::default(), SolveBackend::QuestCpu)?;
 	assert!(result.relative_residual < 0.01);
@@ -76,15 +88,14 @@ fn caller_memory_budget_reaches_certification_before_transform_construction()
 	use quest_cfd::{
 		history::HistorySystem,
 		solve::{SolveBudget, solve_history},
+		temporal_layout::{TemporalGrid, TemporalOrder},
 	};
 	use quest_numerics::{Complex64, SparseFormat, SparseMatrix};
 	let zero = SparseMatrix::from_triplets(2, 2, SparseFormat::Csr, vec![], Default::default())?;
 	let history = HistorySystem::assemble(
 		&zero,
 		&[Complex64::new(1.0, 0.0), Complex64::new(0.0, 2.0)],
-		0.1,
-		1,
-		1,
+		&TemporalGrid::new(0.1, 1, TemporalOrder::Dg1)?,
 		Default::default(),
 	)?;
 	let error = solve_history(

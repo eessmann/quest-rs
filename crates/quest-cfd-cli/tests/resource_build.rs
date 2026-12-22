@@ -27,7 +27,7 @@ fn real_smoke_resources_preserve_five_coordinates_and_budget_rejection()
 		"1",
 		"--configuration-order",
 		"1",
-		"--time-cells",
+		"--slabs",
 		"1",
 		"--horizon",
 		"0.001",

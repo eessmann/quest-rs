@@ -13,8 +13,8 @@ fn complete_ensemble_moments_are_not_a_center_trajectory() -> Result<(), Box<dyn
 	let row = run_paired_history_row(
 		PairedHistoryRequest::History {
 			lift: PairedLift::Carleman { order: 2 },
-			time_cells: 1,
-			time_order: 1,
+			slabs: 1,
+			temporal_order: 1,
 		},
 		PairedHistoryLimits::default(),
 	)?;
@@ -38,8 +38,8 @@ fn complete_ensemble_moments_are_not_a_center_trajectory() -> Result<(), Box<dyn
 fn fixed_reference_budgets_and_unsupported_rows_reject() {
 	let request = PairedHistoryRequest::History {
 		lift: PairedLift::Carleman { order: 2 },
-		time_cells: 1,
-		time_order: 1,
+		slabs: 1,
+		temporal_order: 1,
 	};
 	for limits in [
 		PairedHistoryLimits {
@@ -53,13 +53,13 @@ fn fixed_reference_budgets_and_unsupported_rows_reject() {
 	] {
 		assert!(run_paired_history_row(request, limits).is_err());
 	}
-	for (order, cells, time_order) in [(1, 1, 1), (5, 1, 1), (2, 3, 1), (2, 2, 2)] {
+	for (order, slabs, temporal_order) in [(1, 1, 1), (5, 1, 1), (2, 3, 1), (2, 2, 2)] {
 		assert!(
 			run_paired_history_row(
 				PairedHistoryRequest::History {
 					lift: PairedLift::Carleman { order },
-					time_cells: cells,
-					time_order,
+					slabs,
+					temporal_order,
 				},
 				PairedHistoryLimits::default(),
 			)
@@ -71,9 +71,9 @@ fn fixed_reference_budgets_and_unsupported_rows_reject() {
 #[test]
 fn fixed_fixture_rejects_silently_ignored_physics_and_scale() {
 	for input in [
-		r#"{"History":{"lift":"Kvn","time_cells":1,"time_order":1,"viscosity":2.0}}"#,
-		r#"{"History":{"lift":"Kvn","time_cells":1,"time_order":1,"mesh":4}}"#,
-		r#"{"History":{"lift":{"Carleman":{"order":2,"scale":99.0}},"time_cells":1,"time_order":1}}"#,
+		r#"{"History":{"lift":"Kvn","slabs":1,"temporal_order":1,"viscosity":2.0}}"#,
+		r#"{"History":{"lift":"Kvn","slabs":1,"temporal_order":1,"mesh":4}}"#,
+		r#"{"History":{"lift":{"Carleman":{"order":2,"scale":99.0}},"slabs":1,"temporal_order":1}}"#,
 		r#"{"EnsembleReference":{"steps":256,"initial_center":[0,0,0,0,0]}}"#,
 	] {
 		assert!(serde_json::from_str::<PairedHistoryRequest>(input).is_err());
@@ -85,8 +85,8 @@ fn full_kvn_row_charges_diagnostic_and_distinct_assembly_work()
 -> Result<(), Box<dyn std::error::Error>> {
 	let request = PairedHistoryRequest::History {
 		lift: PairedLift::Kvn,
-		time_cells: 1,
-		time_order: 1,
+		slabs: 1,
+		temporal_order: 1,
 	};
 	let row = run_paired_history_row(request, PairedHistoryLimits::default())?;
 	assert_eq!(row.physical_dimension, 5);

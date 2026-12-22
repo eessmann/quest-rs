@@ -13,6 +13,7 @@ use quest_cfd::{
 	physical_space::{BoundaryLimits, BoundaryTimeCoefficient, PhysicalSpace, PolynomialBoundary},
 	simplex::BoxBoundary,
 	stream_history::{HistoryStreamLimits, TemporalHistoryRecipe},
+	temporal_layout::{TemporalGrid, TemporalOrder},
 };
 
 #[test]
@@ -77,11 +78,18 @@ fn full_polynomial_time_extraction_matches_direct_drift_and_temporal_quadrature(
 		CarlemanRecipeLimits::default(),
 	)?;
 	for (order, times, masses) in [
-		(1, vec![0., 0.3], vec![0.15, 0.15]),
-		(2, vec![0., 0.15, 0.3], vec![0.05, 0.2, 0.05]),
+		(TemporalOrder::Dg1, vec![0., 0.3], vec![0.15, 0.15]),
+		(
+			TemporalOrder::Dg2,
+			vec![0., 0.15, 0.3],
+			vec![0.05, 0.2, 0.05],
+		),
 	] {
-		let history =
-			TemporalHistoryRecipe::new(&hierarchy, 0.3, 1, order, HistoryStreamLimits::default())?;
+		let history = TemporalHistoryRecipe::new(
+			&hierarchy,
+			&TemporalGrid::new(0.3, 1, order)?,
+			HistoryStreamLimits::default(),
+		)?;
 		for (a, (&time, &mass)) in times.iter().zip(&masses).enumerate() {
 			let direct = problem.drift(time, &vec![0.; space.dimension()])?;
 			for (axis, value) in direct.iter().enumerate() {

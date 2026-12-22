@@ -6,7 +6,7 @@ The source identity is a nonzero caller provenance premise binding the physical 
 
 ## Admission and mutation boundary
 
-Before any register mutation, every participant agrees the history semantics, source identities, physical scale, temporal construction identity, widths, limits, ranges and callback costs. The temporal system mask must equal the parent's system mask; existing inverse work bits must be sufficient for every temporal flag/color bit. Unsupported layouts and GPU execution reject. No extra register is silently allocated.
+Before any register mutation, every participant agrees the history's temporal layout, source identities, physical scale, temporal construction identity, widths, limits, ranges and callback costs. The temporal system mask must equal the parent's system mask; existing inverse work bits must be sufficient for every temporal flag/color bit. Unsupported layouts and GPU execution reject. No extra register is silently allocated.
 
 A two-pass bounded probability reduction validates every typed configuration observable value, even on zero-amplitude coordinates, along with its finite range and readout capacity. This also rejects a zero-norm original input. The temporal gate executor is allocated, and the complete replay is scanned for valid targets, signed controls, angles and admitted gate count. Owned/borrowed recipe payload and overlapping readout storage are admitted and reserved throughout the operation. A separate bounded scan records original workspace-failure and clean-system-padding mass. No full state, observable table or gate array is collected.
 

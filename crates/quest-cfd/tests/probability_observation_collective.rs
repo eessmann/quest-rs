@@ -13,8 +13,9 @@ use quest_cfd::{
 		DistributedHistoryLimits, DistributedHistoryOutcome, ProbabilityReadoutLimits,
 		ProbabilityReadoutRequest, prepare_history_inverse,
 	},
-	probability_observation::{DiagonalRange, HistoryProjection, TemporalNodeSelection},
+	probability_observation::{DiagonalRange, HistoryProjection},
 	stream_history::{HistoryRowDynamics, HistoryStreamLimits, TemporalHistoryRecipe},
+	temporal_layout::{TemporalGrid, TemporalOrder},
 };
 use quest_numerics::Complex64;
 struct Zero(usize);
@@ -79,7 +80,11 @@ fn probability_observation_preserves_all_branches_and_collective_admission()
 	let env = CollectiveEnvironment::builder(&comm)
 		.memory_budget(quest::MemoryBudget::new(16 * 1024 * 1024))
 		.build()?;
-	let history = TemporalHistoryRecipe::new(&Zero(3), 0.1, 1, 1, HistoryStreamLimits::default())?;
+	let history = TemporalHistoryRecipe::new(
+		&Zero(3),
+		&TemporalGrid::new(0.1, 1, TemporalOrder::Dg1)?,
+		HistoryStreamLimits::default(),
+	)?;
 	let spectral = quest_qsvt::reciprocal::SpectralBounds::new(
 		0.5,
 		1.,
@@ -124,7 +129,8 @@ fn probability_observation_preserves_all_branches_and_collective_admission()
 		})
 		.collect::<Vec<_>>();
 	state.write_local_amplitudes(0, &values)?;
-	let node = TemporalNodeSelection::new(&history, 0, 1)?;
+	let node = history.layout().node(0, 1)?;
+	assert_eq!(node.layout(), prepared.layout());
 	let request = ProbabilityReadoutRequest {
 		range: DiagonalRange::new(1., 3.)?,
 		projection: HistoryProjection::TemporalNode(node),
@@ -191,15 +197,18 @@ fn probability_observation_preserves_all_branches_and_collective_admission()
 			})
 			.is_err()
 	);
-	let wrong = TemporalHistoryRecipe::new(&Zero(2), 0.1, 1, 2, HistoryStreamLimits::default())?;
+	let wrong = TemporalHistoryRecipe::new(
+		&Zero(2),
+		&TemporalGrid::new(0.1, 1, TemporalOrder::Dg2)?,
+		HistoryStreamLimits::default(),
+	)?;
+	assert_ne!(wrong.layout(), prepared.layout());
 	assert!(
 		prepared
 			.reduce_probability_observable(
 				&state,
 				ProbabilityReadoutRequest {
-					projection: HistoryProjection::TemporalNode(TemporalNodeSelection::new(
-						&wrong, 0, 1
-					)?),
+					projection: HistoryProjection::TemporalNode(wrong.layout().node(0, 1)?),
 					..request
 				},
 				select

@@ -30,7 +30,8 @@ The source implements `HistoryRowDynamics`, so the same causal DG1/DG2 `Temporal
 
 ```rust
 let hierarchy = StatelessCarleman::new(physical_ode, order, scale, limits)?;
-let history = TemporalHistoryRecipe::new(&hierarchy, horizon, slabs, temporal_order, history_limits)?;
+let grid = TemporalGrid::new(horizon, slabs, temporal_order)?;
+let history = TemporalHistoryRecipe::new(&hierarchy, &grid, history_limits)?;
 let rows = history.rows(owned_history_rows)?;
 let rhs = history.rhs_value(global_row, |i| {
     Ok(hierarchy.lift_entry(i, &complete_physical_initial_state)?.into())

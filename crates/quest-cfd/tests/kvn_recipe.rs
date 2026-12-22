@@ -13,6 +13,7 @@ use quest_cfd::{
 	physical_model::PhysicalModel,
 	polynomial::PolynomialOde,
 	stream_history::HistoryRowDynamics,
+	temporal_layout::{TemporalGrid, TemporalOrder},
 };
 use quest_numerics::{Complex64, SparseFormat, SparseLimits, SparseMatrix};
 #[test]
@@ -121,20 +122,17 @@ fn time_dependent_forcing_is_in_drift_and_generated_history_matches_stored()
 	let generator = grid.generator(&flow, SparseLimits::default())?;
 	let recipe = KvnHistoryRecipe::new(&grid, &ode, KvnRecipeLimits::default())?;
 	let initial = vec![Complex64::new(0.1, 0.2); grid.dimension()];
-	for order in [1, 2] {
+	for order in [TemporalOrder::Dg1, TemporalOrder::Dg2] {
+		let temporal_grid = TemporalGrid::new(0.01, 2, order)?;
 		let stored = HistorySystem::assemble(
 			&generator,
 			&initial,
-			0.01,
-			2,
-			order,
+			&temporal_grid,
 			SparseLimits::default(),
 		)?;
 		let history = TemporalHistoryRecipe::new(
 			&recipe,
-			0.01,
-			2,
-			order,
+			&temporal_grid,
 			HistoryStreamLimits {
 				max_work_per_visit: 2_000_000_000,
 				..HistoryStreamLimits::default()

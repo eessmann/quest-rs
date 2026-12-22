@@ -15,7 +15,8 @@ use crate::{
 	kvn_recipe::{KvnHistoryRecipe, KvnRecipeLimits},
 	physical_model::PhysicalModel,
 	polynomial::{PolynomialEvidence, PolynomialProduct},
-	stream_history::{HistoryRowDynamics, HistoryStreamLimits, TemporalHistoryRecipe},
+	stream_history::HistoryRowDynamics,
+	temporal_layout::{TemporalGrid, TemporalLayout, TemporalOrder},
 	temporal_observation::{TemporalInterpolation, TemporalInterpolationLimits},
 };
 use quest_numerics::{Complex64, SparseLimits};
@@ -65,8 +66,8 @@ pub enum PairedHistoryRequest {
 	},
 	History {
 		lift: PairedLift,
-		time_cells: usize,
-		time_order: usize,
+		slabs: usize,
+		temporal_order: usize,
 	},
 }
 /// Component caps may be lowered; raising the frozen hard ceilings rejects.
@@ -141,6 +142,9 @@ pub struct PairedHistoryRow {
 	pub convergence_certified: bool,
 	pub truncation_evidence: &'static str,
 }
+fn grid(slabs: usize, temporal_order: usize) -> Result<TemporalGrid, CfdError> {
+	TemporalGrid::new(T, slabs, TemporalOrder::try_from(temporal_order)?)
+}
 fn check_request(
 	request: PairedHistoryRequest,
 	limits: PairedHistoryLimits,
@@ -169,10 +173,10 @@ fn check_request(
 		}
 		PairedHistoryRequest::History {
 			lift,
-			time_cells,
-			time_order,
+			slabs,
+			temporal_order,
 		} => {
-			if ![(1, 1), (2, 1), (1, 2)].contains(&(time_cells, time_order)) {
+			if ![(1, 1), (2, 1), (1, 2)].contains(&(slabs, temporal_order)) {
 				return Err(invalid());
 			}
 			let n = match lift {
@@ -182,7 +186,7 @@ fn check_request(
 				PairedLift::Carleman { order: 4 } => 125,
 				PairedLift::Carleman { .. } => return Err(invalid()),
 			};
-			let total = mul(mul(n, time_cells)?, time_order + 1)?;
+			let total = TemporalLayout::new(&grid(slabs, temporal_order)?, n)?.dimension();
 			if limits.max_drift_calls < 2048 || limits.max_physical_work < 204_800_000 {
 				return Err(invalid());
 			}
@@ -465,14 +469,16 @@ fn nonlinear_action(
 }
 fn source_work<D: HistoryRowDynamics>(
 	d: &D,
-	cells: usize,
-	order: usize,
+	grid: &TemporalGrid,
 	initial_work: usize,
 	limits: PairedHistoryLimits,
 ) -> Result<usize, CfdError> {
-	let nodes = mul(cells, order + 1)?;
-	let rows = mul(mul(mul(nodes, d.dimension())?, 2)?, d.row_query_work())?;
-	let readout = mul(mul(2, d.dimension())?, mul(order + 2, 512)?)?;
+	let layout = TemporalLayout::new(grid, d.dimension())?;
+	let rows = mul(mul(layout.dimension(), 2)?, d.row_query_work())?;
+	let readout = mul(
+		mul(2, d.dimension())?,
+		mul(layout.nodes_per_slab() + 1, 512)?,
+	)?;
 	let work = add(add(rows, readout)?, initial_work)?;
 	if work > limits.max_source_work {
 		return Err(invalid());
@@ -489,12 +495,12 @@ fn history_observations<D: HistoryRowDynamics>(
 	initial: &[Complex64],
 	e: &Ensemble,
 	observation: ObservationSource<'_>,
-	temporal: (usize, usize),
+	grid: &TemporalGrid,
 	limits: PairedHistoryLimits,
 	initial_work: usize,
 ) -> Result<(Vec<PairedObservation>, f64, usize, usize, usize), CfdError> {
-	let (cells, order) = temporal;
-	let query_work = source_work(d, cells, order, initial_work, limits)?;
+	let layout = TemporalLayout::new(grid, d.dimension())?;
+	let query_work = source_work(d, grid, initial_work, limits)?;
 	// Constructor envelope bounds fixed source owners. Charge hierarchy/grid/ODE again
 	// conservatively rather than subtract shared Arc contents from their public receipts.
 	let external = add(
@@ -514,11 +520,10 @@ fn history_observations<D: HistoryRowDynamics>(
 	// Reserve the complete duplicate-triplet construction, not just the final CSR.
 	// 512 bytes/contribution covers simultaneous COO, sort, compressed arrays and
 	// iterator/index scratch; the nested constructor repeats the fixed envelope.
-	let temporal_nodes = mul(cells, order + 1)?;
-	let total = mul(d.dimension(), temporal_nodes)?;
+	let total = layout.dimension();
 	let entries = add(
-		mul(total, order + 2)?,
-		mul(temporal_nodes, mul(d.dimension(), d.max_row_entries())?)?,
+		mul(total, layout.nodes_per_slab() + 1)?,
+		mul(total, d.max_row_entries())?,
 	)?;
 	let assembly_peak = add(
 		add(external, CONSTRUCTOR)?,
@@ -534,9 +539,7 @@ fn history_observations<D: HistoryRowDynamics>(
 	let history = HistorySystem::assemble_dynamics(
 		&adapter,
 		initial,
-		T,
-		cells,
-		order,
+		grid,
 		SparseLimits {
 			max_dimension: 972,
 			max_entries: 200_000,
@@ -554,24 +557,11 @@ fn history_observations<D: HistoryRowDynamics>(
 		},
 	)?;
 	let peak = add(reference.modeled_peak_bytes, external)?.max(assembly_peak);
-	let recipe = TemporalHistoryRecipe::new(
-		d,
-		T,
-		cells,
-		order,
-		HistoryStreamLimits {
-			max_dimension: 972,
-			max_bytes: limits.max_bytes,
-			..Default::default()
-		},
-	)?;
 	let mut out = Vec::new();
 	out.try_reserve_exact(2).map_err(|_| invalid())?;
-	for (slab, fraction) in [(0, real(cells)? / 4.), (cells - 1, 1.)] {
+	for (slab, fraction) in [(0, real(layout.slabs())? / 4.), (layout.slabs() - 1, 1.)] {
 		let interpolation = TemporalInterpolation::new(
-			&recipe,
-			slab,
-			fraction,
+			history.layout().interpolation(slab, fraction)?,
 			TemporalInterpolationLimits {
 				amplitude_source_retained_bytes: add(
 					external,
@@ -603,15 +593,16 @@ fn history_observations<D: HistoryRowDynamics>(
 				Some(o.probability),
 			)
 		};
+		let weights = interpolation.weights();
 		out.push(PairedObservation {
-			time: interpolation.physical_time(),
+			time: weights.time(),
 			slab: Some(slab),
-			side: format!("{:?}", interpolation.side()),
+			side: format!("{:?}", weights.side()),
 			coordinate_mean: mean,
 			energy,
 			probability,
 			imaginary_residue: imag,
-			interpolation_norm_upper: Some(interpolation.norm_upper_bound()),
+			interpolation_norm_upper: Some(weights.norm_upper_bound()),
 		});
 	}
 	Ok((
@@ -639,7 +630,7 @@ pub fn run_paired_history_row(
 		return Err(invalid());
 	}
 	let mut result = PairedHistoryRow {
-		schema: "quest-cfd-paired-history-row-v1",
+		schema: "quest-cfd-paired-history-row-v2",
 		request,
 		physical_dimension: 5,
 		history_dimension: dimension,
@@ -686,9 +677,10 @@ pub fn run_paired_history_row(
 		}
 		PairedHistoryRequest::History {
 			lift,
-			time_cells,
-			time_order,
+			slabs,
+			temporal_order,
 		} => {
+			let grid = grid(slabs, temporal_order)?;
 			result.history_assembly_work_allowance = 1_000_000_000;
 			let PolynomialProduct {
 				ode,
@@ -718,7 +710,7 @@ pub fn run_paired_history_row(
 					let recipe =
 						KvnHistoryRecipe::new(&ensemble.grid, &ode, KvnRecipeLimits::default())?;
 					let (_, _, diagnostic_work) = nonlinear_action_work(&ensemble.grid)?;
-					source_work(&recipe, time_cells, time_order, diagnostic_work, limits)?;
+					source_work(&recipe, &grid, diagnostic_work, limits)?;
 					result.nonlinear_initial_action =
 						Some(nonlinear_action(&ensemble, &model, limits)?);
 					if result.nonlinear_initial_action.is_none_or(|x| x <= 1e-12) {
@@ -730,7 +722,7 @@ pub fn run_paired_history_row(
 						&ensemble.amplitudes,
 						&ensemble,
 						ObservationSource::Kvn(&model),
-						(time_cells, time_order),
+						&grid,
 						limits,
 						diagnostic_work,
 					)?
@@ -752,7 +744,7 @@ pub fn run_paired_history_row(
 						mul(243, hierarchy.dimension())?,
 						add(256, mul(160, order)?)?,
 					)?;
-					source_work(&hierarchy, time_cells, time_order, moment_work, limits)?;
+					source_work(&hierarchy, &grid, moment_work, limits)?;
 					let initial = moments(&hierarchy, &ensemble)?;
 					if add(
 						add(
@@ -776,7 +768,7 @@ pub fn run_paired_history_row(
 						&initial,
 						&ensemble,
 						ObservationSource::Carleman(&hierarchy),
-						(time_cells, time_order),
+						&grid,
 						limits,
 						moment_work,
 					)?
@@ -858,13 +850,13 @@ mod tests {
 			(PairedLift::Carleman { order: 3 }, [110, 220, 165]),
 			(PairedLift::Carleman { order: 4 }, [250, 500, 375]),
 		] {
-			for ((time_cells, time_order), n) in [(1, 1), (2, 1), (1, 2)].into_iter().zip(sizes) {
+			for ((slabs, temporal_order), n) in [(1, 1), (2, 1), (1, 2)].into_iter().zip(sizes) {
 				assert_eq!(
 					check_request(
 						PairedHistoryRequest::History {
 							lift,
-							time_cells,
-							time_order
+							slabs,
+							temporal_order
 						},
 						PairedHistoryLimits::default()
 					)?,
@@ -886,8 +878,8 @@ mod tests {
 			check_request(
 				PairedHistoryRequest::History {
 					lift: PairedLift::Kvn,
-					time_cells: 2,
-					time_order: 1
+					slabs: 2,
+					temporal_order: 1
 				},
 				PairedHistoryLimits {
 					max_work: 7_346_640_383,

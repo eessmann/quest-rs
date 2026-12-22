@@ -147,14 +147,14 @@ cargo run -p quest-cfd-cli -- build --case burgers --lift carleman --carleman-or
 cargo run -p quest-cfd-cli -- estimate --case burgers --lift carleman --carleman-order 4
 cargo run -p quest-cfd-cli -- reference --case burgers --cells 8
 cargo run -p quest-cfd-cli -- reference --case burgers --physical-order 2
-cargo run -p quest-cfd-cli -- build --case burgers --lift carleman --carleman-order 3 --time-cells 4
+cargo run -p quest-cfd-cli -- build --case burgers --lift carleman --carleman-order 3 --slabs 4
 ```
 
 A deliberately shorter circuit experiment can be admitted independently:
 
 ```sh
 cargo run -p quest-cfd-cli --features quantum -- solve --case burgers \
-  --lift carleman --carleman-order 2 --horizon 0.001 --time-cells 1 \
+  --lift carleman --carleman-order 2 --horizon 0.001 --slabs 1 \
   --max-degree 8191 --no-certify --backend quest-cpu
 ```
 
@@ -177,9 +177,9 @@ a complete RHS.
 
 ```rust,ignore
 use quest_cfd::stream_history::{HistoryStreamLimits, TemporalHistoryRecipe};
-let history = TemporalHistoryRecipe::new(
-    &hierarchy, horizon, time_cells, time_order, HistoryStreamLimits::default(),
-)?;
+use quest_cfd::temporal_layout::{TemporalGrid, TemporalOrder};
+let grid = TemporalGrid::new(horizon, slabs, TemporalOrder::Dg2)?;
+let history = TemporalHistoryRecipe::new(&hierarchy, &grid, HistoryStreamLimits::default())?;
 let local_coo = history.rows(first_owned_row..last_owned_row)?;
 // Feed the iterator directly into the distributed sparse producer. For the
 // reciprocal convention, transpose indices and conjugate values to encode H†.

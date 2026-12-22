@@ -37,7 +37,7 @@ The larger full 3D p2 and cylinder-pressure test fixtures explicitly raise the p
 
 ## Recovering amplitudes at a non-nodal physical time
 
-`TemporalInterpolation::new(history, slab, fraction, limits)` selects a fraction `s` of an explicit slab. It implements the stored nodal Lagrange map
+`history.layout().interpolation(slab, fraction)` selects a fraction `s` of an explicit slab, and `TemporalInterpolation::new(weights, limits)` admits reading the amplitudes those weights combine. Together they implement the stored nodal Lagrange map
 
 ```
 DG1: w = [1-s, s]
@@ -45,7 +45,7 @@ DG2: w = [(1-s)(1-2s), 4s(1-s), s(2s-1)]
 psi_i(t) = sum_a w_a psi[(slab*q+a)*m+i].
 ```
 
-The explicit slab distinguishes the two DG traces at a shared endpoint: `(slab,1)` and `(slab+1,0)` have the same physical time and different coefficients. The API exposes the endpoint side and full history semantics. It never silently averages the traces.
+The explicit slab distinguishes the two DG traces at a shared endpoint: `(slab,1)` and `(slab+1,0)` have the same physical time and different coefficients. The weights expose their side and the history's whole temporal layout. It never silently averages the traces.
 
 The scalar `amplitude` method is a bounded classical/reference query. It queries all temporal coefficients, preserves their complex phases and therefore their interference, and rejects nonfinite results. For example, opposite midpoint amplitudes cancel even though a probability mixture would remain nonzero. Apply the inverse's physical amplitude scale exactly once, before or after this linear map. Probabilities from separate time coefficients cannot reconstruct this interference.
 
