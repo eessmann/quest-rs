@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  # These crates need an installed QuEST, serial HDF5 or libclang to build or
+  # test. Everything else is covered with default features, including new crates.
+  NATIVE_FREE: >-
+    --workspace
+    --exclude quest-rs
+    --exclude quest-sys
+    --exclude quest-qsp
+    --exclude quest-qsvt-io
+    --exclude quest-qsvt-cli
+    --exclude xtask
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Installs the toolchain named in rust-toolchain.toml.
+      - run: rustup toolchain install && rustc -Vv
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy $NATIVE_FREE --all-targets --locked -- -D warnings
+      # Only the tests of quest-qsp need HDF5, so its library is still linted.
+      - run: cargo clippy -p quest-qsp --lib --locked -- -D warnings
+
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install && rustc -Vv
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        with:
+          tool: nextest@0.9.154
+      - run: cargo nextest run $NATIVE_FREE --profile ci --locked
+      - run: cargo test --doc $NATIVE_FREE --locked
