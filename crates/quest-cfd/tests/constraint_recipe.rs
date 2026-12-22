@@ -7,6 +7,7 @@
 	reason = "Bounded independent dense constraint references use indexed arithmetic and exactly representable fixture counts"
 )]
 use quest_cfd::{
+	physical_model::PhysicalModel,
 	physical_space::{BoxConstraintRecipe, ConstraintRecipeLimits, PhysicalSpace},
 	simplex::BoxBoundary,
 };

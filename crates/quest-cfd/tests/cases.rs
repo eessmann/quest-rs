@@ -4,6 +4,8 @@
 	clippy::indexing_slicing,
 	clippy::suboptimal_flops
 )]
+use quest_cfd::physical_model::PhysicalModel;
+
 #[test]
 fn every_requested_physical_case_family_is_available() {
 	let names = quest_cfd::cases::family_names();

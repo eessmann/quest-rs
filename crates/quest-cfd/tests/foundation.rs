@@ -4,6 +4,8 @@
 	clippy::indexing_slicing,
 	clippy::suboptimal_flops
 )]
+use quest_cfd::physical_model::PhysicalModel;
+
 #[test]
 fn full_bdm_chart_has_exactly_five_independent_modes() {
 	let model = quest_cfd::PeriodicBdm1::assemble(0.0).unwrap();
@@ -79,16 +81,15 @@ fn invalid_inputs_and_nonconforming_velocities_are_rejected() {
 			.coordinates(&[1., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.])
 			.is_err()
 	);
-	assert!(model.integrate_rk4(&[0.; 5], 0., 1).is_err());
 }
 
 #[test]
 fn classical_reference_converges_under_time_refinement() {
 	let model = quest_cfd::PeriodicBdm1::assemble(0.001).unwrap();
 	let initial = [0.7, -0.4, 0.9, 0.3, -0.2];
-	let coarse = model.integrate_rk4(&initial, 0.01, 10).unwrap();
-	let medium = model.integrate_rk4(&initial, 0.005, 20).unwrap();
-	let fine = model.integrate_rk4(&initial, 0.0025, 40).unwrap();
+	let coarse = model.integrate(&initial, 0.01, 10, usize::MAX).unwrap();
+	let medium = model.integrate(&initial, 0.005, 20, usize::MAX).unwrap();
+	let fine = model.integrate(&initial, 0.0025, 40, usize::MAX).unwrap();
 	let distance = |a: &[f64], b: &[f64]| {
 		a.iter()
 			.zip(b)

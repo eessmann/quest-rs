@@ -5,7 +5,11 @@
 	clippy::suboptimal_flops,
 	reason = "Checked DG2/DG3 sizes bound modal indices and explicit quadrature formulas"
 )]
-use crate::{CfdError, polynomial::PolynomialOde};
+use crate::{
+	CfdError,
+	physical_model::PhysicalModel,
+	polynomial::{PolynomialEvidence, PolynomialOde, PolynomialProduct},
+};
 use mathcore::{
 	RBig,
 	arithmetic::ExactConstant,
@@ -432,11 +436,6 @@ impl KdvDg {
 			ode,
 		})
 	}
-	/// Complete dimension including the auxiliary field.
-	#[must_use]
-	pub fn dimension(&self) -> usize {
-		self.ode.dimension()
-	}
 	/// Number of physical u coordinates (the auxiliary block has the same size).
 	#[must_use]
 	pub fn field_dimension(&self) -> usize {
@@ -452,27 +451,129 @@ impl KdvDg {
 	pub const fn mode(&self) -> KdvMode {
 		self.mode
 	}
-	/// Full exact coefficient records and lowered numerical kernels.
-	#[must_use]
-	pub fn polynomial_ode(&self) -> Arc<PolynomialOde> {
-		Arc::clone(&self.ode)
-	}
 	fn validate(&self, state: &[f64]) -> Result<(), CfdError> {
 		if state.len() != self.dimension() || state.iter().any(|v| !v.is_finite()) {
 			return Err(CfdError::InvalidInput("invalid full KdV state"));
 		}
 		Ok(())
 	}
-	/// Evaluate the directly assembled polynomial dynamics.
+	/// L2 project both full fields using eight-point Gauss quadrature in every cell.
 	/// # Errors
-	/// Rejects malformed states and numerical overflow.
-	pub fn drift(&self, state: &[f64]) -> Result<Vec<f64>, CfdError> {
-		self.ode.drift(0., state)
+	/// Rejects nonfinite field values, allocation failure and coefficient overflow.
+	pub fn project_fields(
+		&self,
+		physical: impl Fn(f64) -> f64,
+		auxiliary: impl Fn(f64) -> f64,
+	) -> Result<Vec<f64>, CfdError> {
+		let mut output = zeros(self.dimension())?;
+		let size = self.element.size;
+		let field_size = self.field_dimension();
+		for cell in 0..self.cells {
+			let cell_index =
+				usize::try_from(cell).map_err(|_| CfdError::InvalidInput("KdV projection cell"))?;
+			for point in &self.element.quadrature {
+				let x = self.element.h * (f64::from(cell) + f64::midpoint(point.xi, 1.));
+				let values = [physical(x), auxiliary(x)];
+				if values.iter().any(|v| !v.is_finite()) {
+					return Err(CfdError::InvalidInput("nonfinite KdV projection field"));
+				}
+				for field in 0..2 {
+					for mode in 0..size {
+						output[field * field_size + cell_index * size + mode] +=
+							point.weight * values[field] * point.basis[mode][0];
+					}
+				}
+			}
+		}
+		self.validate(&output)?;
+		Ok(output)
 	}
-	/// Independent physical quadrature and numerical-flux evaluation, without extracted coefficients.
+	/// Project amplitude*cos(x) and an exactly zero auxiliary initial field.
 	/// # Errors
-	/// Rejects malformed states, allocation failure and numerical overflow.
-	pub fn direct_drift(&self, state: &[f64]) -> Result<Vec<f64>, CfdError> {
+	/// Rejects nonfinite amplitude and numerical overflow.
+	pub fn initial_state(&self, amplitude: f64) -> Result<Vec<f64>, CfdError> {
+		if !amplitude.is_finite() {
+			return Err(CfdError::InvalidInput("nonfinite KdV amplitude"));
+		}
+		self.project_fields(|x| amplitude * x.cos(), |_| 0.)
+	}
+	/// Physical and auxiliary squared L2 norms (no factor one half).
+	/// # Errors
+	/// Rejects malformed states and norm overflow.
+	pub fn field_energies(&self, state: &[f64]) -> Result<[f64; 2], CfdError> {
+		self.validate(state)?;
+		let split = self.field_dimension();
+		let result = [
+			state[..split].iter().map(|v| v * v).sum::<f64>(),
+			state[split..].iter().map(|v| v * v).sum::<f64>(),
+		];
+		if result.iter().any(|v| !v.is_finite()) {
+			return Err(CfdError::InvalidInput("KdV energy overflow"));
+		}
+		Ok(result)
+	}
+	/// Auxiliary-field L2 norm, reported rather than discarded.
+	/// # Errors
+	/// Rejects invalid states and norm overflow.
+	pub fn auxiliary_norm(&self, state: &[f64]) -> Result<f64, CfdError> {
+		Ok(self.field_energies(state)?[1].sqrt())
+	}
+	/// Integrals of both fields, using their retained constant cell modes.
+	/// # Errors
+	/// Rejects malformed states and sum overflow.
+	pub fn field_masses(&self, state: &[f64]) -> Result<[f64; 2], CfdError> {
+		self.validate(state)?;
+		let mut masses = [0.; 2];
+		for (field, mass) in masses.iter_mut().enumerate() {
+			*mass = state[field * self.field_dimension()..(field + 1) * self.field_dimension()]
+				.iter()
+				.step_by(self.element.size)
+				.sum::<f64>()
+				* self.element.h.sqrt();
+		}
+		if masses.iter().any(|v| !v.is_finite()) {
+			return Err(CfdError::InvalidInput("KdV mass overflow"));
+		}
+		Ok(masses)
+	}
+	/// Independent physical L2 error against the positive-direction Airy phase cos(x+t).
+	/// # Errors
+	/// Rejects use on nonlinear `KdV`, invalid time/amplitude or malformed states.
+	pub fn airy_l2_error(&self, state: &[f64], time: f64, amplitude: f64) -> Result<f64, CfdError> {
+		self.validate(state)?;
+		if self.mode != KdvMode::LinearAiry
+			|| !time.is_finite()
+			|| time < 0.
+			|| !amplitude.is_finite()
+		{
+			return Err(CfdError::InvalidInput(
+				"Airy error requires linear Airy mode and finite nonnegative time",
+			));
+		}
+		let mut error = 0.;
+		for cell in 0..self.cells {
+			let index =
+				usize::try_from(cell).map_err(|_| CfdError::InvalidInput("Airy error cell"))?;
+			for point in &self.element.quadrature {
+				let x = self.element.h * (f64::from(cell) + f64::midpoint(point.xi, 1.));
+				let value = (0..self.element.size)
+					.map(|i| state[index * self.element.size + i] * point.basis[i][0])
+					.sum::<f64>();
+				error += point.weight * (value - amplitude * (x + time).cos()).powi(2);
+			}
+		}
+		if !error.is_finite() {
+			return Err(CfdError::InvalidInput("Airy error overflow"));
+		}
+		Ok(error.sqrt())
+	}
+}
+impl PhysicalModel for KdvDg {
+	fn dimension(&self) -> usize {
+		self.ode.dimension()
+	}
+	/// Physical quadrature and numerical fluxes, evaluated without the recorded coefficients.
+	fn drift(&self, state: &[f64]) -> Result<Vec<f64>, CfdError> {
 		self.validate(state)?;
 		let count = usize::try_from(self.cells)
 			.map_err(|_| CfdError::InvalidInput("KdV cell conversion"))?;
@@ -554,69 +655,12 @@ impl KdvDg {
 			}
 		}
 		if output.iter().any(|v| !v.is_finite()) {
-			return Err(CfdError::Assembly("KdV direct residual overflow"));
+			return Err(CfdError::Assembly("KdV drift overflow"));
 		}
 		Ok(output)
-	}
-	/// L2 project both full fields using eight-point Gauss quadrature in every cell.
-	/// # Errors
-	/// Rejects nonfinite field values, allocation failure and coefficient overflow.
-	pub fn project_fields(
-		&self,
-		physical: impl Fn(f64) -> f64,
-		auxiliary: impl Fn(f64) -> f64,
-	) -> Result<Vec<f64>, CfdError> {
-		let mut output = zeros(self.dimension())?;
-		let size = self.element.size;
-		let field_size = self.field_dimension();
-		for cell in 0..self.cells {
-			let cell_index =
-				usize::try_from(cell).map_err(|_| CfdError::InvalidInput("KdV projection cell"))?;
-			for point in &self.element.quadrature {
-				let x = self.element.h * (f64::from(cell) + f64::midpoint(point.xi, 1.));
-				let values = [physical(x), auxiliary(x)];
-				if values.iter().any(|v| !v.is_finite()) {
-					return Err(CfdError::InvalidInput("nonfinite KdV projection field"));
-				}
-				for field in 0..2 {
-					for mode in 0..size {
-						output[field * field_size + cell_index * size + mode] +=
-							point.weight * values[field] * point.basis[mode][0];
-					}
-				}
-			}
-		}
-		self.validate(&output)?;
-		Ok(output)
-	}
-	/// Project amplitude*cos(x) and an exactly zero auxiliary initial field.
-	/// # Errors
-	/// Rejects nonfinite amplitude and numerical overflow.
-	pub fn initial_state(&self, amplitude: f64) -> Result<Vec<f64>, CfdError> {
-		if !amplitude.is_finite() {
-			return Err(CfdError::InvalidInput("nonfinite KdV amplitude"));
-		}
-		self.project_fields(|x| amplitude * x.cos(), |_| 0.)
-	}
-	/// Physical and auxiliary squared L2 norms (no factor one half).
-	/// # Errors
-	/// Rejects malformed states and norm overflow.
-	pub fn field_energies(&self, state: &[f64]) -> Result<[f64; 2], CfdError> {
-		self.validate(state)?;
-		let split = self.field_dimension();
-		let result = [
-			state[..split].iter().map(|v| v * v).sum::<f64>(),
-			state[split..].iter().map(|v| v * v).sum::<f64>(),
-		];
-		if result.iter().any(|v| !v.is_finite()) {
-			return Err(CfdError::InvalidInput("KdV energy overflow"));
-		}
-		Ok(result)
 	}
 	/// Conserved semidiscrete combined squared L2 norm; either field alone can exchange energy.
-	/// # Errors
-	/// Rejects malformed states or total-energy overflow.
-	pub fn energy(&self, state: &[f64]) -> Result<f64, CfdError> {
+	fn energy(&self, state: &[f64]) -> Result<f64, CfdError> {
 		let energies = self.field_energies(state)?;
 		let total = energies[0] + energies[1];
 		if !total.is_finite() {
@@ -624,60 +668,22 @@ impl KdvDg {
 		}
 		Ok(total)
 	}
-	/// Auxiliary-field L2 norm, reported rather than discarded.
-	/// # Errors
-	/// Rejects invalid states and norm overflow.
-	pub fn auxiliary_norm(&self, state: &[f64]) -> Result<f64, CfdError> {
-		Ok(self.field_energies(state)?[1].sqrt())
+	fn accept(&self, state: &[f64]) -> Result<(), CfdError> {
+		self.validate(state)
 	}
-	/// Integrals of both fields, using their retained constant cell modes.
-	/// # Errors
-	/// Rejects malformed states and sum overflow.
-	pub fn field_masses(&self, state: &[f64]) -> Result<[f64; 2], CfdError> {
-		self.validate(state)?;
-		let mut masses = [0.; 2];
-		for (field, mass) in masses.iter_mut().enumerate() {
-			*mass = state[field * self.field_dimension()..(field + 1) * self.field_dimension()]
-				.iter()
-				.step_by(self.element.size)
-				.sum::<f64>()
-				* self.element.h.sqrt();
-		}
-		if masses.iter().any(|v| !v.is_finite()) {
-			return Err(CfdError::InvalidInput("KdV mass overflow"));
-		}
-		Ok(masses)
+	fn work_per_step(&self) -> Result<usize, CfdError> {
+		self.dimension()
+			.checked_mul(self.element.size * 40 + 32)
+			.ok_or(CfdError::InvalidInput("KdV integration work overflow"))
 	}
-	/// Independent physical L2 error against the positive-direction Airy phase cos(x+t).
-	/// # Errors
-	/// Rejects use on nonlinear `KdV`, invalid time/amplitude or malformed states.
-	pub fn airy_l2_error(&self, state: &[f64], time: f64, amplitude: f64) -> Result<f64, CfdError> {
-		self.validate(state)?;
-		if self.mode != KdvMode::LinearAiry
-			|| !time.is_finite()
-			|| time < 0.
-			|| !amplitude.is_finite()
-		{
-			return Err(CfdError::InvalidInput(
-				"Airy error requires linear Airy mode and finite nonnegative time",
-			));
-		}
-		let mut error = 0.;
-		for cell in 0..self.cells {
-			let index =
-				usize::try_from(cell).map_err(|_| CfdError::InvalidInput("Airy error cell"))?;
-			for point in &self.element.quadrature {
-				let x = self.element.h * (f64::from(cell) + f64::midpoint(point.xi, 1.));
-				let value = (0..self.element.size)
-					.map(|i| state[index * self.element.size + i] * point.basis[i][0])
-					.sum::<f64>();
-				error += point.weight * (value - amplitude * (x + time).cos()).powi(2);
-			}
-		}
-		if !error.is_finite() {
-			return Err(CfdError::InvalidInput("Airy error overflow"));
-		}
-		Ok(error.sqrt())
+	/// The ODE recorded at assembly, which admitted its own coefficient limits.
+	fn polynomial_ode(&self, _: PolynomialLimits) -> Result<PolynomialProduct, CfdError> {
+		Ok(PolynomialProduct {
+			ode: Arc::clone(&self.ode),
+			evidence: PolynomialEvidence::Recorded {
+				status: "MathCore exact polynomial forms with recorded Fu-Shu quadrature coefficients; both fields retained",
+			},
+		})
 	}
 }
 /// Executed complete-state classical reference; this is not quantum execution.
@@ -713,49 +719,6 @@ pub struct KdvReference {
 	pub status: String,
 }
 impl KdvDg {
-	/// Integrate the independently evaluated full DG flux residual with classical RK4.
-	/// # Errors
-	/// Rejects invalid steps/state, more than one million steps, more than one billion
-	/// modeled scalar operations, allocation failures, and numerical overflow.
-	pub fn integrate_rk4(
-		&self,
-		initial: &[f64],
-		dt: f64,
-		steps: u32,
-	) -> Result<Vec<f64>, CfdError> {
-		self.validate(initial)?;
-		let work = usize::try_from(steps)
-			.ok()
-			.and_then(|n| n.checked_mul(self.dimension()))
-			.and_then(|n| n.checked_mul(self.element.size * 40 + 32));
-		if !dt.is_finite()
-			|| dt <= 0.
-			|| steps > 1_000_000
-			|| work.is_none_or(|n| n > 1_000_000_000)
-		{
-			return Err(CfdError::InvalidInput(
-				"KdV classical integration exceeds step/work admission",
-			));
-		}
-		let mut state = reserved(self.dimension())?;
-		state.extend_from_slice(initial);
-		for _ in 0..steps {
-			let k1 = self.direct_drift(&state)?;
-			let shift = |slope: &[f64], factor: f64| -> Result<Vec<f64>, CfdError> {
-				let mut next = reserved(state.len())?;
-				next.extend(state.iter().zip(slope).map(|(a, b)| a + factor * dt * b));
-				Ok(next)
-			};
-			let k2 = self.direct_drift(&shift(&k1, 0.5)?)?;
-			let k3 = self.direct_drift(&shift(&k2, 0.5)?)?;
-			let k4 = self.direct_drift(&shift(&k3, 1.)?)?;
-			for i in 0..state.len() {
-				state[i] += dt * (k1[i] + 2. * k2[i] + 2. * k3[i] + k4[i]) / 6.;
-			}
-		}
-		self.validate(&state)?;
-		Ok(state)
-	}
 	/// Execute the full reference with explicit energy/mean and auxiliary diagnostics.
 	/// # Errors
 	/// Rejects invalid parameters, unadmitted integration and numerical overflow.
@@ -773,7 +736,7 @@ impl KdvDg {
 		let initial = self.initial_state(amplitude)?;
 		let initial_energy = self.energy(&initial)?;
 		let initial_masses = self.field_masses(&initial)?;
-		let state = self.integrate_rk4(&initial, horizon / f64::from(steps), steps)?;
+		let state = self.integrate(&initial, horizon / f64::from(steps), steps, 1_000_000_000)?;
 		let final_energy = self.energy(&state)?;
 		let final_masses = self.field_masses(&state)?;
 		let auxiliary_l2_norm = self.auxiliary_norm(&state)?;

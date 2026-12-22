@@ -11,6 +11,7 @@ use quest_cfd::{
 	cases::{CaseManifest, manifest},
 	cylinder,
 	observations::{ForceSample, SheddingPolicy, SheddingStatistics, analyze_shedding},
+	physical_model::PhysicalModel,
 };
 
 #[derive(Clone, Debug, Parser, serde::Serialize)]
@@ -266,12 +267,14 @@ pub(crate) fn experiment(o: &Options, progress: &mut Progress) -> Result<WindowR
 		1,
 	)?;
 	let mut state = reference.initial_state.clone();
+	let step_work = usize::try_from(admission.integration_work / u64::from(o.steps))
+		.map_err(|_| invalid("step work overflow"))?;
 	let mut momentum = 0_f64;
 	let mut continuity = 0_f64;
 	let mut boundary = 0_f64;
 	for step in 0..=o.steps {
 		if step > 0 {
-			state = reference.model.integrate_rk4(&state, o.dt, 1)?;
+			state = reference.model.integrate(&state, o.dt, 1, step_work)?;
 		}
 		progress.completed_steps = step;
 		progress.time = o.dt * f64::from(step);

@@ -7,6 +7,7 @@
 	reason = "Tiny complete independent physical references"
 )]
 use quest_cfd::{
+	physical_model::PhysicalModel,
 	physical_space::{
 		BoundaryLimits, BoundaryTimeCoefficient, BoxConstraintRecipe, BoxForceRecipe,
 		BoxTimeCoefficient, BoxTimeDataLimits, BoxTimeDataShard, ConstraintRecipeLimits,

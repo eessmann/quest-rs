@@ -1,6 +1,6 @@
 //! Frozen physical benchmark contracts, independent of execution admission.
 
-use crate::CfdError;
+use crate::{CfdError, physical_model::PhysicalModel};
 
 /// A benchmark family; each Reynolds entry denotes a separate configuration.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -244,11 +244,9 @@ impl BoxReference {
 				"reference time exceeds frozen case window",
 			));
 		}
-		let state = self.model.integrate_rk4(
-			&self.initial_state,
-			dt,
-			usize::try_from(steps).map_err(|_| CfdError::InvalidInput("step count overflow"))?,
-		)?;
+		let state = self
+			.model
+			.integrate(&self.initial_state, dt, steps, 1_000_000_000)?;
 		let extent = if self.manifest.id.starts_with("tgv") {
 			std::f64::consts::TAU
 		} else {

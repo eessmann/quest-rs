@@ -13,6 +13,7 @@ use super::*;
 const RESIDUAL_TARGET: f64 = 1e-2;
 use crate::{
 	history::HistorySystem,
+	physical_model::PhysicalModel,
 	physical_space::{
 		BoxConstraintOutcome, BoxConstraintRecipe, BoxForceRecipe, ConstraintRecipeLimits,
 		DistributedForceLimits, ForceRecipeLimits, PhysicalSpace,

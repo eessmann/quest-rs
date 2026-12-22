@@ -19,6 +19,7 @@ use quest_cfd::{
 	},
 	history::HistorySystem,
 	kdv::KdvDg,
+	physical_model::PhysicalModel,
 	physical_space::PhysicalSpace,
 	polynomial::{PolynomialOde, ScalingEvidence},
 	probability_observation::{DiagonalRange, SamplingRequest},
@@ -235,6 +236,15 @@ enum Physical {
 	Higher(Box<PhysicalSpace>),
 }
 impl Physical {
+	fn model(&self) -> &dyn PhysicalModel {
+		match self {
+			Self::Burgers(m) => m.as_ref(),
+			Self::Kdv(m) => m.as_ref(),
+			Self::Smoke(m) => m.as_ref(),
+			Self::General(m) => m.as_ref(),
+			Self::Higher(m) => m.as_ref(),
+		}
+	}
 	fn dimension(&self) -> usize {
 		match self {
 			Self::Burgers(m) => m.dimension(),
@@ -389,11 +399,7 @@ fn reference(
 		let Physical::Smoke(model) = model else {
 			return Err(CfdError::Assembly("smoke dispatch"));
 		};
-		let state = model.integrate_rk4(
-			&initial,
-			dt,
-			usize::try_from(steps).map_err(|_| CfdError::InvalidInput("step count"))?,
-		)?;
+		let state = model.integrate(&initial, dt, steps, 1_000_000_000)?;
 		json!({"case":"smoke","time":dt*f64::from(steps),"diagnostics":model.diagnostics(),"energy":model.energy(&state)?,"pressure":model.reconstruct_pressure(&state)?,"full_coordinates":state})
 	} else if case.case.starts_with("shedding") {
 		json!(
@@ -472,25 +478,9 @@ fn reference_carleman(
 	)?;
 	let lifted = hierarchy.integrate_rk4(&initial, dt, steps)?;
 	let recovered = hierarchy.recover(&lifted)?;
-	let reference = match &model {
-		Physical::Smoke(m) => m.integrate_rk4(
-			&initial,
-			dt,
-			usize::try_from(steps).map_err(|_| CfdError::InvalidInput("step count"))?,
-		)?,
-		Physical::General(m) => m.integrate_rk4(
-			&initial,
-			dt,
-			usize::try_from(steps).map_err(|_| CfdError::InvalidInput("step count"))?,
-		)?,
-		Physical::Higher(m) => m.integrate_rk4(
-			&initial,
-			horizon,
-			usize::try_from(steps).map_err(|_| CfdError::InvalidInput("step count"))?,
-		)?,
-		Physical::Burgers(m) => m.polynomial_ode().integrate_rk4(&initial, dt, steps)?,
-		Physical::Kdv(m) => m.integrate_rk4(&initial, dt, steps)?,
-	};
+	let reference = model
+		.model()
+		.integrate(&initial, dt, steps, 1_000_000_000)?;
 	let error = recovered
 		.iter()
 		.zip(&reference)
@@ -566,29 +556,8 @@ fn polynomial_model(
 		max_bytes,
 		..PolynomialLimits::default()
 	};
-	let result = match model {
-		Physical::Kdv(model) => (
-			model.polynomial_ode(),
-			json!({"status":"MathCore exact polynomial forms with recorded Fu-Shu quadrature coefficients; both fields retained"}),
-		),
-		Physical::Burgers(model) => (
-			model.polynomial_ode(),
-			json!({"status":"MathCore exact polynomial forms with recorded quadrature coefficients"}),
-		),
-		Physical::Smoke(model) => {
-			let snapshot = PolynomialOde::from_periodic_bdm1(model, polynomial_limits)?;
-			(Arc::new(snapshot.dynamics), json!(snapshot.evidence))
-		}
-		Physical::Higher(model) => {
-			let snapshot = PolynomialOde::from_physical_space(model, polynomial_limits)?;
-			(Arc::new(snapshot.dynamics), json!(snapshot.evidence))
-		}
-		Physical::General(model) => {
-			let snapshot = PolynomialOde::from_simplex_bdm1(model, polynomial_limits)?;
-			(Arc::new(snapshot.dynamics), json!(snapshot.evidence))
-		}
-	};
-	Ok(result)
+	let product = model.model().polynomial_ode(polynomial_limits)?;
+	Ok((product.ode, json!(product.evidence)))
 }
 fn build_carleman(
 	model: Physical,

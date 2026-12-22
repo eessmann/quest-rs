@@ -12,6 +12,7 @@ use quest::{
 	distributed_constraints::{ConstraintLimits, RankPolicy},
 };
 use quest_cfd::{
+	physical_model::PhysicalModel,
 	physical_space::{
 		BoxConstraintOutcome, BoxConstraintRecipe, ConstraintRecipeLimits,
 		DistributedPressureLimits, PhysicalSpace,

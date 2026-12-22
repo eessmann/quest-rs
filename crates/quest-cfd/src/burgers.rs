@@ -5,7 +5,11 @@
 	clippy::suboptimal_flops,
 	reason = "Admitted DG1/DG2 indices and independently tested quadrature formulas"
 )]
-use crate::{CfdError, polynomial::PolynomialOde};
+use crate::{
+	CfdError,
+	physical_model::PhysicalModel,
+	polynomial::{PolynomialEvidence, PolynomialOde, PolynomialProduct},
+};
 use mathcore::{
 	RBig,
 	arithmetic::ExactConstant,
@@ -266,31 +270,83 @@ impl BurgersDg {
 			ode,
 		})
 	}
-	/// Full physical coefficient count, including boundary traces.
-	#[must_use]
-	pub const fn dimension(&self) -> usize {
-		self.mass_roots.len()
-	}
 	/// Physical polynomial degree.
 	#[must_use]
 	pub const fn order(&self) -> usize {
 		self.order
 	}
-	/// Shared exact equations and numerical kernels used by all lifts.
-	#[must_use]
-	pub fn polynomial_ode(&self) -> Arc<PolynomialOde> {
-		Arc::clone(&self.ode)
-	}
-	/// Evaluate the lowered complete DG polynomial.
+	/// Smooth exact Cole-Hopf solution with heat potential 1+epsilon exp(-nu pi²t) cos(pi x).
 	/// # Errors
-	/// Rejects invalid states and numerical overflow.
-	pub fn drift(&self, state: &[f64]) -> Result<Vec<f64>, CfdError> {
-		self.ode.drift(0., state)
+	/// Rejects nonpositive viscosity, invalid amplitude/time or points outside [0,1].
+	pub fn cole_hopf(&self, time: f64, x: f64, amplitude: f64) -> Result<f64, CfdError> {
+		if !time.is_finite()
+			|| time < 0.
+			|| !x.is_finite()
+			|| !(0.0..=1.0).contains(&x)
+			|| !amplitude.is_finite()
+			|| amplitude.abs() >= 1.
+			|| self.viscosity <= 0.
+		{
+			return Err(CfdError::InvalidInput("invalid Cole-Hopf reference"));
+		}
+		let pi = std::f64::consts::PI;
+		let a = amplitude * (-self.viscosity * pi * pi * time).exp();
+		Ok(2. * self.viscosity * pi * a * (pi * x).sin() / (1. + a * (pi * x).cos()))
 	}
-	/// Independently evaluate split flux and SIP residuals without coefficient extraction.
+	/// Interpolate the full initial Cole-Hopf field at every DG node and apply mass weighting.
 	/// # Errors
-	/// Rejects invalid states and numerical overflow.
-	pub fn direct_drift(&self, state: &[f64]) -> Result<Vec<f64>, CfdError> {
+	/// Rejects invalid Cole-Hopf parameters.
+	pub fn initial_state(&self, amplitude: f64) -> Result<Vec<f64>, CfdError> {
+		let q = self.nodes.len();
+		let mut state = Vec::new();
+		for cell in 0..self.cells {
+			for a in 0..q {
+				let x =
+					(f64::from(cell) + f64::midpoint(self.nodes[a], 1.)) / f64::from(self.cells);
+				state.push(self.cole_hopf(0., x, amplitude)? * self.mass_roots[state.len()]);
+			}
+		}
+		Ok(state)
+	}
+	/// Independent Gauss integration of physical velocity error against Cole-Hopf.
+	/// # Errors
+	/// Rejects invalid states or reference parameters.
+	pub fn l2_error(&self, state: &[f64], time: f64, amplitude: f64) -> Result<f64, CfdError> {
+		self.energy(state)?;
+		let q = self.nodes.len();
+		let h = 1. / f64::from(self.cells);
+		let mut error = 0.;
+		for cell in 0..self.cells {
+			let c = usize::try_from(cell).map_err(|_| CfdError::InvalidInput("cell index"))?;
+			for (xi, w) in [
+				(-0.861_136_311_594_052_6, 0.347_854_845_137_453_85),
+				(-0.339_981_043_584_856_3, 0.652_145_154_862_546_1),
+				(0.339_981_043_584_856_3, 0.652_145_154_862_546_1),
+				(0.861_136_311_594_052_6, 0.347_854_845_137_453_85),
+			] {
+				let value = (0..q)
+					.map(|i| {
+						let basis = (0..q)
+							.filter(|&j| j != i)
+							.map(|j| (xi - self.nodes[j]) / (self.nodes[i] - self.nodes[j]))
+							.product::<f64>();
+						basis * state[c * q + i] / self.mass_roots[c * q + i]
+					})
+					.sum::<f64>();
+				let x = h * (f64::from(cell) + f64::midpoint(xi, 1.));
+				error += 0.5 * h * w * (value - self.cole_hopf(time, x, amplitude)?).powi(2);
+			}
+		}
+		Ok(error.sqrt())
+	}
+}
+
+impl PhysicalModel for BurgersDg {
+	fn dimension(&self) -> usize {
+		self.mass_roots.len()
+	}
+	/// Split flux and SIP diffusion, evaluated without the recorded coefficients.
+	fn drift(&self, state: &[f64]) -> Result<Vec<f64>, CfdError> {
 		if state.len() != self.dimension() || state.iter().any(|v| !v.is_finite()) {
 			return Err(CfdError::InvalidInput("invalid Burgers mass coordinates"));
 		}
@@ -334,47 +390,12 @@ impl BurgersDg {
 						.sum::<f64>();
 		}
 		if result.iter().any(|v| !v.is_finite()) {
-			return Err(CfdError::InvalidInput("Burgers residual overflow"));
+			return Err(CfdError::InvalidInput("Burgers drift overflow"));
 		}
 		Ok(result)
 	}
-	/// Smooth exact Cole-Hopf solution with heat potential 1+epsilon exp(-nu pi²t) cos(pi x).
-	/// # Errors
-	/// Rejects nonpositive viscosity, invalid amplitude/time or points outside [0,1].
-	pub fn cole_hopf(&self, time: f64, x: f64, amplitude: f64) -> Result<f64, CfdError> {
-		if !time.is_finite()
-			|| time < 0.
-			|| !x.is_finite()
-			|| !(0.0..=1.0).contains(&x)
-			|| !amplitude.is_finite()
-			|| amplitude.abs() >= 1.
-			|| self.viscosity <= 0.
-		{
-			return Err(CfdError::InvalidInput("invalid Cole-Hopf reference"));
-		}
-		let pi = std::f64::consts::PI;
-		let a = amplitude * (-self.viscosity * pi * pi * time).exp();
-		Ok(2. * self.viscosity * pi * a * (pi * x).sin() / (1. + a * (pi * x).cos()))
-	}
-	/// Interpolate the full initial Cole-Hopf field at every DG node and apply mass weighting.
-	/// # Errors
-	/// Rejects invalid Cole-Hopf parameters.
-	pub fn initial_state(&self, amplitude: f64) -> Result<Vec<f64>, CfdError> {
-		let q = self.nodes.len();
-		let mut state = Vec::new();
-		for cell in 0..self.cells {
-			for a in 0..q {
-				let x =
-					(f64::from(cell) + f64::midpoint(self.nodes[a], 1.)) / f64::from(self.cells);
-				state.push(self.cole_hopf(0., x, amplitude)? * self.mass_roots[state.len()]);
-			}
-		}
-		Ok(state)
-	}
 	/// Quadrature kinetic energy in the complete mass coordinates.
-	/// # Errors
-	/// Rejects malformed/nonfinite states or energy overflow.
-	pub fn energy(&self, state: &[f64]) -> Result<f64, CfdError> {
+	fn energy(&self, state: &[f64]) -> Result<f64, CfdError> {
 		if state.len() != self.dimension() || state.iter().any(|v| !v.is_finite()) {
 			return Err(CfdError::InvalidInput("invalid Burgers energy state"));
 		}
@@ -384,36 +405,20 @@ impl BurgersDg {
 		}
 		Ok(energy)
 	}
-	/// Independent Gauss integration of physical velocity error against Cole-Hopf.
-	/// # Errors
-	/// Rejects invalid states or reference parameters.
-	pub fn l2_error(&self, state: &[f64], time: f64, amplitude: f64) -> Result<f64, CfdError> {
-		self.energy(state)?;
-		let q = self.nodes.len();
-		let h = 1. / f64::from(self.cells);
-		let mut error = 0.;
-		for cell in 0..self.cells {
-			let c = usize::try_from(cell).map_err(|_| CfdError::InvalidInput("cell index"))?;
-			for (xi, w) in [
-				(-0.861_136_311_594_052_6, 0.347_854_845_137_453_85),
-				(-0.339_981_043_584_856_3, 0.652_145_154_862_546_1),
-				(0.339_981_043_584_856_3, 0.652_145_154_862_546_1),
-				(0.861_136_311_594_052_6, 0.347_854_845_137_453_85),
-			] {
-				let value = (0..q)
-					.map(|i| {
-						let basis = (0..q)
-							.filter(|&j| j != i)
-							.map(|j| (xi - self.nodes[j]) / (self.nodes[i] - self.nodes[j]))
-							.product::<f64>();
-						basis * state[c * q + i] / self.mass_roots[c * q + i]
-					})
-					.sum::<f64>();
-				let x = h * (f64::from(cell) + f64::midpoint(xi, 1.));
-				error += 0.5 * h * w * (value - self.cole_hopf(time, x, amplitude)?).powi(2);
-			}
-		}
-		Ok(error.sqrt())
+	/// Four drift calls: one dense stiffness row, a cell of volume fluxes and two facet fluxes
+	/// per coordinate.
+	fn work_per_step(&self) -> Result<usize, CfdError> {
+		let dimension = self.dimension();
+		Ok(4 * dimension * (2 * dimension + 12 * self.nodes.len() + 32))
+	}
+	/// The ODE recorded at assembly, which admitted its own coefficient limits.
+	fn polynomial_ode(&self, _: PolynomialLimits) -> Result<PolynomialProduct, CfdError> {
+		Ok(PolynomialProduct {
+			ode: Arc::clone(&self.ode),
+			evidence: PolynomialEvidence::Recorded {
+				status: "MathCore exact polynomial forms with recorded quadrature coefficients",
+			},
+		})
 	}
 }
 
@@ -460,9 +465,7 @@ impl BurgersDg {
 		}
 		let initial = self.initial_state(amplitude)?;
 		let initial_energy = self.energy(&initial)?;
-		let state = self
-			.ode
-			.integrate_rk4(&initial, horizon / f64::from(steps), steps)?;
+		let state = self.integrate(&initial, horizon / f64::from(steps), steps, 1_000_000_000)?;
 		let final_energy = self.energy(&state)?;
 		let cole_hopf_l2_error = self.l2_error(&state, horizon, amplitude)?;
 		Ok(BurgersReference {

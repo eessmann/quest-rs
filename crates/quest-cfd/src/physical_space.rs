@@ -435,11 +435,6 @@ impl PhysicalSpace {
 		space.boundary_force = boundary_force;
 		Ok(space)
 	}
-	/// Complete independent physical dimension.
-	#[must_use]
-	pub const fn dimension(&self) -> usize {
-		self.chart.len()
-	}
 	/// Spatial dimension.
 	#[must_use]
 	pub const fn physical_dimension(&self) -> usize {

@@ -9,7 +9,11 @@ use mathcore::{
 	exact::{Owner, Symbol},
 	multivariate::{PolynomialLimits, SparsePolynomial},
 };
-use quest_cfd::polynomial::PolynomialOde;
+use quest_cfd::{
+	physical_model::PhysicalModel,
+	polynomial::{PolynomialEvidence, PolynomialOde, SnapshotEvidence},
+};
+use std::sync::Arc;
 #[test]
 fn shared_exact_forms_extract_complete_time_dependent_quadratic_drift() {
 	let symbols = vec![
@@ -152,18 +156,25 @@ fn polynomial_lifting_includes_its_time_derivative() {
 	assert!((shifted.drift(0.3, &[0.2]).unwrap()[0] + 1.25).abs() < 1e-14);
 	assert!((shifted.jacobian(0.3, &[0.2]).unwrap()[0][0]).abs() < 1e-14);
 }
+fn extracted(model: &dyn PhysicalModel) -> (Arc<PolynomialOde>, SnapshotEvidence) {
+	let product = model.polynomial_ode(PolynomialLimits::default()).unwrap();
+	let PolynomialEvidence::Extracted(evidence) = product.evidence else {
+		unreachable!("BDM models record no coefficients");
+	};
+	(product.ode, evidence)
+}
 #[test]
 fn periodic_bdm_snapshot_retains_every_coordinate_and_reports_rounding() {
 	let model = quest_cfd::PeriodicBdm1::assemble(0.01).unwrap();
-	let snapshot = PolynomialOde::from_periodic_bdm1(&model, PolynomialLimits::default()).unwrap();
-	assert_eq!(snapshot.dynamics.dimension(), 5);
-	assert_eq!(snapshot.evidence.physical_dimension, 5);
-	assert!(snapshot.evidence.independent_probe_scaled_error < 1e-12);
-	assert!(snapshot.evidence.coefficient_roundoff_scale_estimate > 0.);
+	let (ode, evidence) = extracted(&model);
+	assert_eq!(ode.dimension(), 5);
+	assert_eq!(evidence.physical_dimension, 5);
+	assert!(evidence.independent_probe_scaled_error < 1e-12);
+	assert!(evidence.coefficient_roundoff_scale_estimate > 0.);
 	let state = [0.013, -0.071, 0.027, 0.052, -0.011];
 	let direct = model.drift(&state).unwrap();
-	let extracted = snapshot.dynamics.drift(0., &state).unwrap();
-	for (a, b) in direct.iter().zip(extracted) {
+	let polynomial = ode.drift(0., &state).unwrap();
+	for (a, b) in direct.iter().zip(polynomial) {
 		assert!((a - b).abs() < 1e-12);
 	}
 }
@@ -172,10 +183,10 @@ fn simplex_cavity_snapshot_keeps_stationary_boundary_forcing() {
 	use quest_cfd::simplex::{BoxBoundary, SimplexBdm};
 	let model =
 		SimplexBdm::box_mesh(2, 2, 1., 0.01, BoxBoundary::Cavity { lid_speed: 1. }).unwrap();
-	let snapshot = PolynomialOde::from_simplex_bdm1(&model, PolynomialLimits::default()).unwrap();
-	assert_eq!(snapshot.dynamics.dimension(), model.dimension());
-	assert!(!snapshot.dynamics.source_identically_zero());
-	assert!(snapshot.evidence.independent_probe_scaled_error < 1e-11);
+	let (ode, evidence) = extracted(&model);
+	assert_eq!(ode.dimension(), model.dimension());
+	assert!(!ode.source_identically_zero());
+	assert!(evidence.independent_probe_scaled_error < 1e-11);
 }
 #[test]
 fn owned_equation_capacity_is_admitted_before_lowering() {

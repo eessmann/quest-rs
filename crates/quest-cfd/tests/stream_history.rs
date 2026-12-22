@@ -8,6 +8,7 @@
 use quest_cfd::{
 	CfdError,
 	history::{HistoryDynamics, HistorySystem},
+	physical_model::PhysicalModel,
 	stream_history::{HistoryRowDynamics, HistoryStreamLimits, TemporalHistoryRecipe},
 };
 use quest_numerics::{Complex64, SparseFormat, SparseLimits, SparseMatrix};
@@ -180,8 +181,14 @@ fn complete_burgers_hierarchy_stream_matches_materialized_history()
 	};
 	let physical = BurgersDg::new(4, 1, 0.1)?;
 	let initial = physical.initial_state(0.01)?;
-	let hierarchy =
-		SymmetricCarleman::new(physical.polynomial_ode(), 2, 0.1, CarlemanLimits::default())?;
+	let hierarchy = SymmetricCarleman::new(
+		physical
+			.polynomial_ode(mathcore::multivariate::PolynomialLimits::default())?
+			.ode,
+		2,
+		0.1,
+		CarlemanLimits::default(),
+	)?;
 	let lifted = hierarchy
 		.lift(&initial)?
 		.into_iter()

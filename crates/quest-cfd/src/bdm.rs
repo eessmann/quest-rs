@@ -6,7 +6,10 @@
 	clippy::manual_midpoint
 )]
 
-use crate::CfdError;
+use crate::{
+	CfdError,
+	physical_model::{PhysicalModel, bdm_work_per_step},
+};
 
 type Coefficients = [f64; 12];
 type Matrix = [[f64; 12]; 12];
@@ -327,12 +330,6 @@ impl PeriodicBdm1 {
 		})
 	}
 
-	/// The complete independent dimension, never a reduced-model dimension.
-	#[must_use]
-	pub const fn dimension(&self) -> usize {
-		self.chart.len()
-	}
-
 	/// Rank, constraint and mass certificates.
 	#[must_use]
 	pub const fn diagnostics(&self) -> &AssemblyDiagnostics {
@@ -426,33 +423,6 @@ impl PeriodicBdm1 {
 		std::array::from_fn(|i| -convection[i] - self.viscosity * diffusion[i])
 	}
 
-	/// Evaluate the complete quadratic incompressible DG ODE in mass coordinates.
-	///
-	/// # Errors
-	/// Rejects malformed states or numerical overflow.
-	pub fn drift(&self, state: &[f64]) -> Result<Vec<f64>, CfdError> {
-		let c = self.coefficients(state)?;
-		let force = self.force(&c);
-		let drift: Vec<_> = self.chart.iter().map(|q| dot(q, &force)).collect();
-		if drift.iter().any(|x| !x.is_finite()) {
-			return Err(CfdError::InvalidInput("drift overflow"));
-		}
-		Ok(drift)
-	}
-
-	/// DG kinetic energy, including both constant mean-flow modes.
-	///
-	/// # Errors
-	/// Rejects malformed states.
-	pub fn energy(&self, state: &[f64]) -> Result<f64, CfdError> {
-		self.coefficients(state)?;
-		let energy = 0.5 * dot(state, state);
-		if !energy.is_finite() {
-			return Err(CfdError::InvalidInput("energy overflow"));
-		}
-		Ok(energy)
-	}
-
 	/// Recover the pressure and hybrid normal forces from the full momentum equations.
 	///
 	/// # Errors
@@ -493,42 +463,37 @@ impl PeriodicBdm1 {
 			continuity_residual,
 		})
 	}
+}
 
-	/// Classical same-model RK4 reference; this is not quantum execution.
-	///
-	/// # Errors
-	/// Rejects nonpositive/nonfinite time steps, malformed states or overflow.
-	pub fn integrate_rk4(
-		&self,
-		initial: &[f64],
-		dt: f64,
-		steps: usize,
-	) -> Result<Vec<f64>, CfdError> {
-		if !dt.is_finite() || dt <= 0. {
-			return Err(CfdError::InvalidInput(
-				"time step must be positive and finite",
-			));
+impl PhysicalModel for PeriodicBdm1 {
+	fn dimension(&self) -> usize {
+		self.chart.len()
+	}
+	/// The complete quadratic incompressible DG ODE in mass coordinates.
+	fn drift(&self, state: &[f64]) -> Result<Vec<f64>, CfdError> {
+		let c = self.coefficients(state)?;
+		let force = self.force(&c);
+		let drift: Vec<_> = self.chart.iter().map(|q| dot(q, &force)).collect();
+		if drift.iter().any(|x| !x.is_finite()) {
+			return Err(CfdError::InvalidInput("drift overflow"));
 		}
-		self.coefficients(initial)?;
-		let mut state = initial.to_vec();
-		for _ in 0..steps {
-			let k1 = self.drift(&state)?;
-			let shifted = |k: &[f64], factor: f64| {
-				state
-					.iter()
-					.zip(k)
-					.map(|(s, v)| s + factor * dt * v)
-					.collect::<Vec<_>>()
-			};
-			let k2 = self.drift(&shifted(&k1, 0.5))?;
-			let k3 = self.drift(&shifted(&k2, 0.5))?;
-			let k4 = self.drift(&shifted(&k3, 1.))?;
-			for i in 0..state.len() {
-				state[i] += dt * (k1[i] + 2. * k2[i] + 2. * k3[i] + k4[i]) / 6.;
-			}
-			self.coefficients(&state)?;
+		Ok(drift)
+	}
+	/// DG kinetic energy, including both constant mean-flow modes.
+	fn energy(&self, state: &[f64]) -> Result<f64, CfdError> {
+		self.coefficients(state)?;
+		let energy = 0.5 * dot(state, state);
+		if !energy.is_finite() {
+			return Err(CfdError::InvalidInput("energy overflow"));
 		}
-		Ok(state)
+		Ok(energy)
+	}
+	fn accept(&self, state: &[f64]) -> Result<(), CfdError> {
+		self.coefficients(state).map(drop)
+	}
+	fn work_per_step(&self) -> Result<usize, CfdError> {
+		// Two cells of three volume samples and three faces of two samples, six coefficients per cell.
+		bdm_work_per_step(self.diagnostics.local_velocity_dimension, 12, 6)
 	}
 }
 

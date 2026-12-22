@@ -9,6 +9,7 @@ use crate::{
 	CfdError, PeriodicBdm1,
 	configuration::ConfigurationGrid,
 	kvn_recipe::KvnRecipeLimits,
+	physical_model::PhysicalModel,
 	physical_space::PhysicalSpace,
 	stream_history::{HistoryRowDynamics, TemporalHistoryRecipe},
 };

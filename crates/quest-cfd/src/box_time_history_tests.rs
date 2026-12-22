@@ -11,6 +11,7 @@
 use super::*;
 use crate::{
 	history::{HistoryDynamics, HistorySystem},
+	physical_model::PhysicalModel,
 	physical_space::{
 		BoundaryLimits, BoundaryTimeCoefficient, BoxConstraintOutcome, BoxConstraintRecipe,
 		BoxForceRecipe, BoxTimeCoefficient, BoxTimeDataLimits, BoxTimeDataShard,

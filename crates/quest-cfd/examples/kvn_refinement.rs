@@ -6,7 +6,8 @@
 use clap::Parser;
 use quest_cfd::{
 	CfdError, PeriodicBdm1, configuration::ConfigurationGrid,
-	configuration_diagnostics::regularization_resolution, validation::compare_full_dg_transport,
+	configuration_diagnostics::regularization_resolution, physical_model::PhysicalModel,
+	validation::compare_full_dg_transport,
 };
 use quest_numerics::SparseLimits;
 use serde_json::json;
@@ -62,11 +63,8 @@ fn experiment(o: &Options) -> Result<serde_json::Value, CfdError> {
 			max_work: o.max_work,
 		},
 	)?;
-	let deterministic = flow.integrate_rk4(
-		&center,
-		o.horizon / f64::from(o.steps),
-		usize::try_from(o.steps).map_err(|_| CfdError::InvalidInput("step index overflow"))?,
-	)?;
+	let deterministic =
+		flow.integrate(&center, o.horizon / f64::from(o.steps), o.steps, o.max_work)?;
 	let deterministic_energy = flow.energy(&deterministic)?;
 	let initial_regularization_mean_bias = comparison
 		.initial

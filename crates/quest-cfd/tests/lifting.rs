@@ -3,7 +3,10 @@
 	clippy::arithmetic_side_effects,
 	clippy::indexing_slicing
 )]
-use quest_cfd::simplex::{BoundaryFacet, SimplexBdm};
+use quest_cfd::{
+	physical_model::PhysicalModel,
+	simplex::{BoundaryFacet, SimplexBdm},
+};
 #[test]
 fn inhomogeneous_normal_lifting_preserves_exact_uniform_channel_flow() {
 	let vertices = [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]];

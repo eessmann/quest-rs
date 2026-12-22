@@ -12,6 +12,7 @@ use crate::{
 	CfdError,
 	cases::{CaseManifest, manifest},
 	cylinder::{ExplicitGeometryEvidence, PlanarMesh, explicit_planar},
+	physical_model::PhysicalModel,
 	physical_space::{
 		BoundaryLimits, BoundaryTimeCoefficient, CanonicalLiftingLimits, ExteriorCondition,
 		ExteriorFacet, GeneralPressureRecovery, MechanicalTractionLimits, MixedAffineMeshView,

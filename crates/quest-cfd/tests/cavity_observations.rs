@@ -4,7 +4,7 @@
 	clippy::panic_in_result_fn,
 	reason = "Assertions on fixed independent reflected velocity fields test component parity and sampled statistics"
 )]
-use quest_cfd::{CfdError, cavity_observations::cavity_3d_probes};
+use quest_cfd::{CfdError, cavity_observations::cavity_3d_probes, physical_model::PhysicalModel};
 
 #[test]
 fn reflection_uses_vector_parity_and_records_both_secondary_planes() -> Result<(), CfdError> {

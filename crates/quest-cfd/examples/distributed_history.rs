@@ -10,6 +10,7 @@ use quest_cfd::{
 	distributed_history::{
 		DistributedHistoryLimits, DistributedHistoryOutcome, prepare_history_inverse,
 	},
+	physical_model::PhysicalModel,
 	stream_history::{HistoryStreamLimits, TemporalHistoryRecipe},
 };
 use quest_qsvt::reciprocal::{SpectralBounds, SpectralEvidence};
@@ -59,7 +60,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 	let physical = BurgersDg::new(args.physical_cells, 1, 0.1)?;
 	let initial = physical.initial_state(0.001)?;
 	let hierarchy = StatelessCarleman::new(
-		physical.polynomial_ode(),
+		physical
+			.polynomial_ode(mathcore::multivariate::PolynomialLimits::default())?
+			.ode,
 		args.lift_order,
 		0.1,
 		CarlemanRecipeLimits::default(),

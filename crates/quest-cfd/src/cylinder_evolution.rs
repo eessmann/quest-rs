@@ -5,6 +5,7 @@ use super::{
 };
 use crate::{
 	CfdError,
+	physical_model::PhysicalModel,
 	reference_rk4::{self, Rk4Progress},
 };
 use serde::{Deserialize, Serialize};

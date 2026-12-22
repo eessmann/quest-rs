@@ -4,7 +4,9 @@
 	clippy::indexing_slicing,
 	reason = "Bounded independent complete-space rank, conservation and physical refinement references use indexed arithmetic"
 )]
-use quest_cfd::{physical_space::PhysicalSpace, simplex::BoxBoundary};
+use quest_cfd::{
+	physical_model::PhysicalModel, physical_space::PhysicalSpace, simplex::BoxBoundary,
+};
 #[test]
 fn periodic_two_triangle_bdm2_retains_ten_independent_modes() {
 	let space = PhysicalSpace::box_mesh(2, 1, 1., 0., BoxBoundary::Periodic, 2).unwrap();
@@ -164,10 +166,14 @@ fn reference_admission_and_rk4_refinement_are_explicit() {
 	let state = (0..space.dimension())
 		.map(|i| 0.1 * f64::from(u32::try_from(i + 1).unwrap()).sin())
 		.collect::<Vec<_>>();
-	let reference = space.integrate_rk4(&state, 0.2, 128).unwrap();
+	let reference = space
+		.integrate(&state, 0.2 / 128., 128, usize::MAX)
+		.unwrap();
 	let mut errors = Vec::new();
-	for steps in [2, 4, 8] {
-		let result = space.integrate_rk4(&state, 0.2, steps).unwrap();
+	for steps in [2_u32, 4, 8] {
+		let result = space
+			.integrate(&state, 0.2 / f64::from(steps), steps, usize::MAX)
+			.unwrap();
 		errors.push(
 			result
 				.iter()
@@ -179,7 +185,6 @@ fn reference_admission_and_rk4_refinement_are_explicit() {
 	}
 	assert!(errors[1] < 0.1 * errors[0]);
 	assert!(errors[2] < 0.1 * errors[1]);
-	assert!(space.integrate_rk4(&state, 1., usize::MAX).is_err());
 	assert!(space.coordinates(&[1.; 23]).is_err());
 }
 
@@ -199,7 +204,7 @@ fn quadratic_cavity_lid_forces_the_complete_space_and_recovers_pressure() {
 		let rest = vec![0.; space.dimension()];
 		let force = space.drift(&rest).unwrap();
 		assert!(force.iter().map(|x| x * x).sum::<f64>() > 1e-4);
-		let advanced = space.integrate_rk4(&rest, 0.001, 2).unwrap();
+		let advanced = space.integrate(&rest, 0.0005, 2, usize::MAX).unwrap();
 		assert!(space.energy(&advanced).unwrap() > 1e-9);
 		assert!(space.gradient_dissipation(&advanced).unwrap() > 0.);
 		assert!(

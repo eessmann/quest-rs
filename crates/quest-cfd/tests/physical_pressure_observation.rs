@@ -7,6 +7,7 @@
 )]
 use quest_cfd::{
 	CfdError,
+	physical_model::PhysicalModel,
 	physical_observation::{
 		PhysicalObservableKind, PhysicalObservableLimits, PreparedPhysicalObservable,
 	},

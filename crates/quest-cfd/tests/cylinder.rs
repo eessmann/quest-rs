@@ -1,4 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+use quest_cfd::physical_model::PhysicalModel;
+
 #[test]
 fn dfg_channel_assembles_nonzero_lift_and_balanced_open_flux() {
 	let reference = quest_cfd::cylinder::reference("shedding2d", 100, 4, 1, 1).unwrap();

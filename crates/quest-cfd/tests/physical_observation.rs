@@ -9,6 +9,7 @@ use quest_cfd::{
 	CfdError,
 	configuration::ConfigurationGrid,
 	kvn_recipe::KvnRecipeLimits,
+	physical_model::PhysicalModel,
 	physical_observation::{
 		PhysicalObservableKind, PhysicalObservableLimits, PreparedPhysicalObservable,
 	},

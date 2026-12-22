@@ -4,6 +4,7 @@
 	clippy::indexing_slicing,
 	clippy::suboptimal_flops
 )]
+use quest_cfd::physical_model::PhysicalModel;
 
 #[test]
 fn periodic_refinement_retains_every_bdm1_degree() {
@@ -94,7 +95,7 @@ fn moving_lid_drives_complete_2d_and_3d_cavity_from_rest() {
 				.sum::<f64>()
 				> 1e-5
 		);
-		let end = model.integrate_rk4(&initial, 0.001, 5).unwrap();
+		let end = model.integrate(&initial, 0.001, 5, usize::MAX).unwrap();
 		assert!(model.energy(&end).unwrap() > 1e-10);
 		assert!(model.divergence_residual(&end).unwrap() < 1e-10);
 	}

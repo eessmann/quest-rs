@@ -9,12 +9,12 @@ use quest_cfd::{
 	},
 	history::HistorySystem,
 	kvn_recipe::KvnRecipeLimits,
-	polynomial::PolynomialOde,
+	physical_model::PhysicalModel,
 	probability_observation::{DiagonalRange, KvnKineticEnergy, SamplingRequest},
 };
 use quest_numerics::{Complex64, SparseLimits};
 use serde_json::{Value, json};
-use std::{sync::Arc, time::Instant};
+use std::time::Instant;
 const fn sampling(range: DiagonalRange) -> SamplingRequest<'static> {
 	SamplingRequest {
 		range,
@@ -95,13 +95,9 @@ fn carleman(
 	let started = Instant::now();
 	let model = PeriodicBdm1::assemble(0.01)?;
 	let physical = model.dimension();
-	let ode = Arc::new(
-		PolynomialOde::from_periodic_bdm1(
-			&model,
-			mathcore::multivariate::PolynomialLimits::default(),
-		)?
-		.dynamics,
-	);
+	let ode = model
+		.polynomial_ode(mathcore::multivariate::PolynomialLimits::default())?
+		.ode;
 	let hierarchy = SymmetricCarleman::new(ode, 2, 0.2, CarlemanLimits::default())?;
 	let initial = hierarchy
 		.lift(&[0.04, -0.03, 0.02, 0.05, -0.01])?

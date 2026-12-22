@@ -19,6 +19,7 @@ use quest_cfd::{
 		prepare_history_inverse,
 	},
 	kvn_recipe::KvnRecipeLimits,
+	physical_model::PhysicalModel,
 	physical_observation::{
 		PhysicalObservableKind, PhysicalObservableLimits, PreparedPhysicalObservable,
 	},

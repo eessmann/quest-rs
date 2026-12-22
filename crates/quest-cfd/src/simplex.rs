@@ -9,7 +9,10 @@
 	clippy::manual_midpoint
 )]
 
-use crate::{AssemblyDiagnostics, CfdError};
+use crate::{
+	AssemblyDiagnostics, CfdError,
+	physical_model::{PhysicalModel, bdm_work_per_step},
+};
 use std::collections::BTreeMap;
 
 type Point = [f64; 3];
@@ -659,11 +662,6 @@ impl SimplexBdm {
 	pub const fn physical_dimension(&self) -> usize {
 		self.dimension
 	}
-	/// Full independent physical ODE dimension.
-	#[must_use]
-	pub const fn dimension(&self) -> usize {
-		self.chart.len()
-	}
 	/// Complete assembly certificate.
 	#[must_use]
 	pub const fn diagnostics(&self) -> &AssemblyDiagnostics {
@@ -750,14 +748,6 @@ impl SimplexBdm {
 			return Err(CfdError::InvalidInput("projected velocity overflow"));
 		}
 		Ok(state)
-	}
-
-	/// Complete nonlinear conservative central-flux convection plus SIP viscosity and lid forcing.
-	///
-	/// # Errors
-	/// Rejects malformed states or nonfinite drift values.
-	pub fn drift(&self, state: &[f64]) -> Result<Vec<f64>, CfdError> {
-		self.drift_with_boundary_scale(state, 1., 0.)
 	}
 
 	/// Evaluate `a' = Q^T (r(Qa+g l,g) - M l g')`.
@@ -887,19 +877,6 @@ impl SimplexBdm {
 		force
 	}
 
-	/// Integrated kinetic energy, not divided by domain volume.
-	///
-	/// # Errors
-	/// Rejects malformed states or nonfinite energy.
-	pub fn energy(&self, state: &[f64]) -> Result<f64, CfdError> {
-		let c = self.coefficients(state)?;
-		let energy = 0.5 * dot(&c, &mass_apply(&self.cells, self.dimension, &c));
-		if !energy.is_finite() {
-			return Err(CfdError::InvalidInput("simplex energy overflow"));
-		}
-		Ok(energy)
-	}
-
 	/// Maximum pointwise cell divergence of a complete chart velocity.
 	///
 	/// # Errors
@@ -921,40 +898,36 @@ impl SimplexBdm {
 			})
 			.fold(0., f64::max))
 	}
+}
 
-	/// Classical RK4 reference for this exact complete physical DG ODE.
-	///
-	/// # Errors
-	/// Rejects invalid states, time steps or overflow during integration.
-	pub fn integrate_rk4(
-		&self,
-		initial: &[f64],
-		dt: f64,
-		steps: usize,
-	) -> Result<Vec<f64>, CfdError> {
-		if !dt.is_finite() || dt <= 0. {
-			return Err(CfdError::InvalidInput("invalid reference time step"));
+impl PhysicalModel for SimplexBdm {
+	fn dimension(&self) -> usize {
+		self.chart.len()
+	}
+	/// Complete nonlinear conservative central-flux convection plus SIP viscosity and lid forcing.
+	fn drift(&self, state: &[f64]) -> Result<Vec<f64>, CfdError> {
+		self.drift_with_boundary_scale(state, 1., 0.)
+	}
+	/// Integrated kinetic energy, not divided by domain volume.
+	fn energy(&self, state: &[f64]) -> Result<f64, CfdError> {
+		let c = self.coefficients(state)?;
+		let energy = 0.5 * dot(&c, &mass_apply(&self.cells, self.dimension, &c));
+		if !energy.is_finite() {
+			return Err(CfdError::InvalidInput("simplex energy overflow"));
 		}
-		self.coefficients(initial)?;
-		let mut state = initial.to_vec();
-		for _ in 0..steps {
-			let k1 = self.drift(&state)?;
-			let shifted = |k: &[f64], f: f64| {
-				state
-					.iter()
-					.zip(k)
-					.map(|(s, k)| s + dt * f * k)
-					.collect::<Vec<_>>()
-			};
-			let k2 = self.drift(&shifted(&k1, 0.5))?;
-			let k3 = self.drift(&shifted(&k2, 0.5))?;
-			let k4 = self.drift(&shifted(&k3, 1.))?;
-			for i in 0..state.len() {
-				state[i] += dt * (k1[i] + 2. * k2[i] + 2. * k3[i] + k4[i]) / 6.;
-			}
-			self.coefficients(&state)?;
-		}
-		Ok(state)
+		Ok(energy)
+	}
+	fn accept(&self, state: &[f64]) -> Result<(), CfdError> {
+		self.coefficients(state).map(drop)
+	}
+	fn work_per_step(&self) -> Result<usize, CfdError> {
+		let samples = self.cells.len() * volume_quadrature(self.dimension).len()
+			+ self.faces.len() * face_quadrature(self.dimension).len();
+		bdm_work_per_step(
+			self.diagnostics.local_velocity_dimension,
+			samples,
+			self.dimension * (self.dimension + 1),
+		)
 	}
 }
 

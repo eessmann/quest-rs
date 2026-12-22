@@ -8,6 +8,7 @@
 use quest_cfd::{
 	CfdError,
 	carleman_recipe::{CarlemanRecipeLimits, StatelessCarleman},
+	physical_model::PhysicalModel,
 	physical_space::{BoundaryLimits, BoundaryTimeCoefficient, PhysicalSpace, PolynomialBoundary},
 	simplex::BoxBoundary,
 	stream_history::{HistoryStreamLimits, TemporalHistoryRecipe},

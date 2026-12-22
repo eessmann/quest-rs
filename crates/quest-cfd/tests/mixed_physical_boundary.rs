@@ -6,10 +6,13 @@
 	clippy::suboptimal_flops,
 	reason = "Bounded manufactured fixture algebra and test assertions"
 )]
-use quest_cfd::physical_space::{
-	BoundaryLimits, BoundaryTimeCoefficient, ExteriorCondition, ExteriorFacet, MixedAffineMeshView,
-	NaturalTractionTimeCoefficient, PhysicalMeshLimits, PhysicalSpace, PolynomialBoundary,
-	PressureNormalization,
+use quest_cfd::{
+	physical_model::PhysicalModel,
+	physical_space::{
+		BoundaryLimits, BoundaryTimeCoefficient, ExteriorCondition, ExteriorFacet,
+		MixedAffineMeshView, NaturalTractionTimeCoefficient, PhysicalMeshLimits, PhysicalSpace,
+		PolynomialBoundary, PressureNormalization,
+	},
 };
 fn space(d: usize, p: usize) -> Result<PhysicalSpace, quest_cfd::CfdError> {
 	space_with_limits(d, p, PhysicalMeshLimits::default())

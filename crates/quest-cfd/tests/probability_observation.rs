@@ -8,6 +8,7 @@ use quest_cfd::{
 	CfdError, PeriodicBdm1,
 	configuration::ConfigurationGrid,
 	kvn_recipe::KvnRecipeLimits,
+	physical_model::PhysicalModel,
 	probability_observation::{
 		DiagonalRange, KvnKineticEnergy, SamplingRequest, TemporalNodeSelection, TemporalNodeSide,
 		plan_sampling,

@@ -5,7 +5,6 @@
 //! the words do not depend on the platform's `libm`.
 #![allow(
 	clippy::arithmetic_side_effects,
-	clippy::indexing_slicing,
 	clippy::panic_in_result_fn,
 	clippy::suboptimal_flops,
 	reason = "Bit-exact comparison against recorded trajectories on small fixed models"
@@ -15,6 +14,7 @@ use quest_cfd::{
 	burgers::BurgersDg,
 	carleman::{CarlemanLimits, SymmetricCarleman},
 	kdv::KdvDg,
+	physical_model::PhysicalModel,
 	physical_space::PhysicalSpace,
 	simplex::{BoxBoundary, SimplexBdm},
 };
@@ -41,7 +41,7 @@ fn assert_words(name: &str, actual: &[f64], golden: &[u64]) {
 #[test]
 fn periodic_bdm1_reproduces_its_recorded_trajectory() -> Result<(), CfdError> {
 	let model = PeriodicBdm1::assemble(0.01)?;
-	let end = model.integrate_rk4(&state(model.dimension())?, DT, 4)?;
+	let end = model.integrate(&state(model.dimension())?, DT, STEPS, usize::MAX)?;
 	assert_words("periodic BDM1", &end, &PERIODIC_BDM1);
 	Ok(())
 }
@@ -49,22 +49,22 @@ fn periodic_bdm1_reproduces_its_recorded_trajectory() -> Result<(), CfdError> {
 #[test]
 fn simplex_bdm_reproduces_its_recorded_trajectories() -> Result<(), CfdError> {
 	let periodic = SimplexBdm::box_mesh(2, 1, 1., 0.01, BoxBoundary::Periodic)?;
-	let end = periodic.integrate_rk4(&state(periodic.dimension())?, DT, 4)?;
+	let end = periodic.integrate(&state(periodic.dimension())?, DT, STEPS, usize::MAX)?;
 	assert_words("periodic simplex box", &end, &SIMPLEX_PERIODIC);
 	let cavity = SimplexBdm::box_mesh(3, 1, 1., 0.01, BoxBoundary::Cavity { lid_speed: 1. })?;
-	let end = cavity.integrate_rk4(&vec![0.; cavity.dimension()], DT, 4)?;
+	let end = cavity.integrate(&vec![0.; cavity.dimension()], DT, STEPS, usize::MAX)?;
 	assert_words("simplex cavity", &end, &SIMPLEX_CAVITY);
 	Ok(())
 }
 
 #[test]
 fn physical_space_reproduces_its_recorded_trajectories() -> Result<(), CfdError> {
-	// Four steps make the old `duration / steps` exactly DT.
+	// Recorded with `dt = duration / steps`, which four steps make exactly DT.
 	let periodic = PhysicalSpace::box_mesh(2, 1, 1., 0.01, BoxBoundary::Periodic, 2)?;
-	let end = periodic.integrate_rk4(&state(periodic.dimension())?, DT * f64::from(STEPS), 4)?;
+	let end = periodic.integrate(&state(periodic.dimension())?, DT, STEPS, usize::MAX)?;
 	assert_words("periodic physical space", &end, &PHYSICAL_PERIODIC);
 	let cavity = PhysicalSpace::box_mesh(2, 1, 1., 0.01, BoxBoundary::Cavity { lid_speed: 1. }, 2)?;
-	let end = cavity.integrate_rk4(&vec![0.; cavity.dimension()], DT * f64::from(STEPS), 4)?;
+	let end = cavity.integrate(&vec![0.; cavity.dimension()], DT, STEPS, usize::MAX)?;
 	assert_words("physical space cavity", &end, &PHYSICAL_CAVITY);
 	Ok(())
 }
@@ -72,34 +72,19 @@ fn physical_space_reproduces_its_recorded_trajectories() -> Result<(), CfdError>
 #[test]
 fn kdv_reproduces_its_recorded_trajectories() -> Result<(), CfdError> {
 	let nonlinear = KdvDg::new(3, 2)?;
-	let end = nonlinear.integrate_rk4(&state(nonlinear.dimension())?, DT, STEPS)?;
+	let end = nonlinear.integrate(&state(nonlinear.dimension())?, DT, STEPS, usize::MAX)?;
 	assert_words("KdV", &end, &KDV);
 	let airy = KdvDg::linear_airy(3, 2)?;
-	let end = airy.integrate_rk4(&state(airy.dimension())?, DT, STEPS)?;
+	let end = airy.integrate(&state(airy.dimension())?, DT, STEPS, usize::MAX)?;
 	assert_words("Airy", &end, &AIRY);
 	Ok(())
 }
 
-/// Burgers had no RK4 of its own drift, so this is the shared loop written out over it.
+/// Burgers had no RK4 of its own drift; its words came from the shared loop written out over it.
 #[test]
 fn burgers_drift_reproduces_its_recorded_trajectory() -> Result<(), CfdError> {
 	let model = BurgersDg::new(4, 1, 0.1)?;
-	let mut end = state(model.dimension())?;
-	for _ in 0..STEPS {
-		let shifted = |slope: &[f64], factor: f64| -> Vec<f64> {
-			end.iter()
-				.zip(slope)
-				.map(|(x, k)| x + factor * DT * k)
-				.collect()
-		};
-		let k1 = model.direct_drift(&end)?;
-		let k2 = model.direct_drift(&shifted(&k1, 0.5))?;
-		let k3 = model.direct_drift(&shifted(&k2, 0.5))?;
-		let k4 = model.direct_drift(&shifted(&k3, 1.))?;
-		for i in 0..end.len() {
-			end[i] += DT * (k1[i] + 2. * k2[i] + 2. * k3[i] + k4[i]) / 6.;
-		}
-	}
+	let end = model.integrate(&state(model.dimension())?, DT, STEPS, usize::MAX)?;
 	assert_words("Burgers drift", &end, &BURGERS_DRIFT);
 	Ok(())
 }
@@ -108,7 +93,9 @@ fn burgers_drift_reproduces_its_recorded_trajectory() -> Result<(), CfdError> {
 fn polynomial_and_carleman_loops_reproduce_their_recorded_trajectories() -> Result<(), CfdError> {
 	let model = BurgersDg::new(2, 1, 0.1)?;
 	let initial = state(model.dimension())?;
-	let ode = model.polynomial_ode();
+	let ode = model
+		.polynomial_ode(mathcore::multivariate::PolynomialLimits::default())?
+		.ode;
 	let end = ode.integrate_rk4(&initial, DT, STEPS)?;
 	assert_words("Burgers polynomial ODE", &end, &BURGERS_POLYNOMIAL);
 	let hierarchy = SymmetricCarleman::new(ode, 2, 0.5, CarlemanLimits::default())?;

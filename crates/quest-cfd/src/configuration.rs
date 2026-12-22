@@ -11,7 +11,7 @@
 	reason = "Bounded tensor indices and explicit DG formulas are validated before assembly"
 )]
 
-use crate::{CfdError, PeriodicBdm1};
+use crate::{CfdError, PeriodicBdm1, physical_model::PhysicalModel};
 use quest_numerics::{Complex64, SparseFormat, SparseLimits, SparseMatrix};
 
 /// Reference Gauss-Lobatto nodal elements. The diagonal mass is quadrature mass.

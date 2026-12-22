@@ -7,6 +7,7 @@
 use crate::{
 	CfdError,
 	cases::{self, CaseManifest, ReferenceSnapshot},
+	physical_model::PhysicalModel,
 	physical_space::{PhysicalPressureRecovery, PhysicalSpace},
 	simplex::BoxBoundary,
 };
@@ -102,13 +103,14 @@ impl HigherOrderBoxReference {
 		}
 		let step_count =
 			usize::try_from(steps).map_err(|_| CfdError::InvalidInput("step count overflow"))?;
-		let integration_modeled_work = self.model.integration_work_bound(step_count)?;
-		let state = self.model.integrate_rk4_with_work_limit(
-			&self.initial_state,
-			time,
-			step_count,
-			max_work,
-		)?;
+		let integration_modeled_work = self
+			.model
+			.work_per_step()?
+			.checked_mul(step_count)
+			.ok_or(CfdError::InvalidInput("work"))?;
+		let state = self
+			.model
+			.integrate(&self.initial_state, dt, steps, max_work)?;
 		let extent = if self.manifest.id.starts_with("tgv") {
 			std::f64::consts::TAU
 		} else {

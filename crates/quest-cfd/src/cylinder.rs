@@ -11,6 +11,7 @@
 use crate::{
 	CfdError,
 	cases::{CaseManifest, manifest},
+	physical_model::PhysicalModel,
 	simplex::{BoundaryFacet, PeriodicFacets, SimplexBdm, SimplexPressureRecovery},
 };
 
@@ -304,11 +305,9 @@ impl CylinderReference {
 				"cylinder reference time exceeds frozen window",
 			));
 		}
-		let state = self.model.integrate_rk4(
-			&self.initial_state,
-			dt,
-			usize::try_from(steps).map_err(|_| CfdError::InvalidInput("step count overflow"))?,
-		)?;
+		let state = self
+			.model
+			.integrate(&self.initial_state, dt, steps, 1_000_000_000)?;
 		let mut snapshot = self.snapshot_at(&state, time)?;
 		snapshot.method =
 			"classical RK4; full BDM1/P0 on an explicitly polygonal cylinder mesh".into();

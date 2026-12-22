@@ -7,6 +7,7 @@ use crate::{
 	CfdError, PeriodicBdm1,
 	configuration::{ConfigurationGrid, ConfigurationObservables},
 	configuration_diagnostics::{ConcentrationDiagnostic, concentration},
+	physical_model::PhysicalModel,
 };
 use quest_numerics::{Complex64, SparseLimits, SparseMatrix};
 
@@ -120,11 +121,7 @@ pub fn compare_full_dg_transport(
 		let point = grid
 			.point(index)
 			.ok_or(CfdError::Assembly("trajectory tensor index"))?;
-		let final_state = flow.integrate_rk4(
-			&point,
-			dt,
-			usize::try_from(steps).map_err(|_| CfdError::InvalidInput("trajectory step count"))?,
-		)?;
+		let final_state = flow.integrate(&point, dt, steps, limits.max_work)?;
 		for (mean, value) in means.iter_mut().zip(&final_state) {
 			*mean += probability * value;
 		}

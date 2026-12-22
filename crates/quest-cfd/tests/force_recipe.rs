@@ -6,6 +6,7 @@
 	reason = "Bounded independent full-force comparisons and implicit large-grid probes"
 )]
 use quest_cfd::{
+	physical_model::PhysicalModel,
 	physical_space::{
 		BoxConstraintRecipe, BoxForceRecipe, ConstraintRecipeLimits, ForceRecipeLimits,
 		PhysicalSpace,

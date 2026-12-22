@@ -29,6 +29,9 @@ pub enum CfdError {
 	Assembly(&'static str),
 	#[error("case execution is unsupported: {0}")]
 	Unsupported(String),
+	/// A classical integration stopped before its last step.
+	#[error(transparent)]
+	Integration(Box<physical_model::IntegrationFailure>),
 	/// A collective step was rejected by another rank, or its common inputs differed.
 	#[cfg(feature = "quantum")]
 	#[error(transparent)]
@@ -96,6 +99,7 @@ pub mod classical_history;
 
 pub mod kdv;
 
+pub mod physical_model;
 pub mod physical_space;
 
 pub mod stream_history;
