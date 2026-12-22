@@ -1,4 +1,4 @@
-{ pkgs, lib, config, inputs, ... }:
+{ pkgs, lib, inputs, ... }:
 let
   nativeStdenv = if pkgs.stdenv.hostPlatform.isDarwin then pkgs.llvmPackages.stdenv else pkgs.stdenv;
   mpi = pkgs.mpich;
@@ -54,7 +54,7 @@ in
     export PATH="${lib.getBin mpi}/bin:$PATH"
   '';
   outputs.quest = quest;
-  # Generates .claude/settings.json and .mcp.json on shell entry.
+  # Generates .claude/settings.json on shell entry. MCP servers are in .mcp.json.
   claude.code = {
     enable = true;
     hooks.rustfmt = {
@@ -62,12 +62,6 @@ in
       hookType = "PostToolUse";
       matcher = "^(Edit|MultiEdit|Write)$";
       command = ''cd "$DEVENV_ROOT" && cargo fmt --all'';
-    };
-    mcpServers.devenv = {
-      type = "stdio";
-      command = "devenv";
-      args = [ "mcp" ];
-      env.DEVENV_ROOT = config.devenv.root;
     };
   };
   enterTest = lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
