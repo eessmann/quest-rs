@@ -8,20 +8,22 @@
 use super::{HistoryStep, PreparedHistoryInverse, capacity, common, native, plus, times};
 use crate::{
 	CfdError,
+	coordinate_values::{
+		CoordinateObservable, DataIdentity, FNV1A_START, ObservableDeclaration, QueryCosts,
+		count_word, fnv1a,
+	},
 	probability_observation::{DiagonalRange, HistoryProjection, SamplingPlan},
 	stage,
 };
 use quest::collective::{CollectiveRegister, Operation};
-/// Additional readout/callback payload admission; parent rank/node caps also apply.
+/// Budgets for one readout, the observable's declared costs included; parent rank/node caps also
+/// apply.
 #[derive(Clone, Copy, Debug)]
 pub struct ProbabilityReadoutLimits {
 	pub chunk_amplitudes: usize,
 	pub max_work: usize,
 	pub max_transport_bytes: usize,
 	pub max_bytes: usize,
-	pub callback_retained_bytes: usize,
-	pub callback_query_bytes: usize,
-	pub callback_query_work: usize,
 }
 impl Default for ProbabilityReadoutLimits {
 	fn default() -> Self {
@@ -30,26 +32,20 @@ impl Default for ProbabilityReadoutLimits {
 			max_work: 100_000_000,
 			max_transport_bytes: 100_000_000,
 			max_bytes: 64 * 1024 * 1024,
-			callback_retained_bytes: 0,
-			callback_query_bytes: 0,
-			callback_query_work: 1,
 		}
 	}
 }
-/// Same source identity, range, projection and declarations must be supplied on every rank.
-/// The callback must be deterministic and pure, and must not perform collectives.
+/// Which nodes to read, within which budgets. Every rank must pass the same.
 #[derive(Clone, Copy, Debug)]
 pub struct ProbabilityReadoutRequest {
-	pub range: DiagonalRange,
 	pub projection: HistoryProjection,
-	pub source_identity: u64,
 	pub limits: ProbabilityReadoutLimits,
 }
 /// Conservative global scalar-work/transport bounds and additional rank payload.
 #[derive(Clone, Copy, Debug, serde::Serialize)]
 pub struct ProbabilityReadoutResources {
 	pub amplitude_passes: usize,
-	pub callback_queries_bound: usize,
+	pub observable_queries_bound: usize,
 	pub work_bound: usize,
 	pub transport_byte_bound: usize,
 	pub local_extra_bytes: usize,
@@ -75,7 +71,7 @@ pub struct ProbabilityObservation {
 	pub physical_scaled_quadratic_functional: f64,
 	pub projection: HistoryProjection,
 	pub range: DiagonalRange,
-	pub source_identity: u64,
+	pub observable_identity: DataIdentity,
 	pub resources: ProbabilityReadoutResources,
 	pub readout_seconds: f64,
 }
@@ -87,6 +83,7 @@ pub struct RepeatedSamplingCost {
 	pub state_preparation_elementary_gates: u64,
 	pub inverse_matching_oracle_calls: u64,
 	pub measured_register_bits: u64,
+	pub observable_identity: DataIdentity,
 	pub classical_attempt_selection_work: u64,
 	pub classical_selected_sample_work: u64,
 	pub quantum_measurements_executed: bool,
@@ -115,11 +112,15 @@ fn sums(step: &mut HistoryStep<'_, '_, '_>, local: [f64; 5]) -> Result<[f64; 5],
 		Err(CfdError::InvalidInput("probability reduction overflow"))
 	}
 }
-fn hash(mut current: u64, word: u64) -> u64 {
-	for byte in word.to_le_bytes() {
-		current = (current ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
-	}
-	current
+/// What one readout holds beside the prepared inverse: the observable, one chunk and the report.
+pub(super) fn readout_bytes(chunk: usize, observable: QueryCosts) -> Result<usize, CfdError> {
+	plus(
+		observable.live_bytes()?,
+		plus(
+			times(chunk, 32)?,
+			4096 + size_of::<ProbabilityObservation>(),
+		)?,
+	)
 }
 impl PreparedHistoryInverse<'_, '_, '_> {
 	/// Conditional diagonal expectations from successful logical amplitudes, in bounded chunks.
@@ -127,17 +128,17 @@ impl PreparedHistoryInverse<'_, '_, '_> {
 	/// Generic coefficient projections do not describe a physical time. A temporal-node
 	/// descriptor must match this prepared history exactly and denotes its specified
 	/// one-sided nodal trace; arbitrary-time interference is not reconstructed here.
-	/// The callback runs twice on each successful logical index in that projection,
-	/// including zero amplitudes. It returns (selected,value), and must be pure/deterministic,
-	/// carry the declared common source identity, and never perform MPI operations.
-	/// A replay digest checks consistency but does not prove callback semantics.
+	/// The observable is queried twice at each successful logical index in that projection,
+	/// including zero amplitudes, by the index within its node block. A replay digest checks
+	/// that both passes read the same values, but does not prove what they mean.
 	///
 	/// Sampling probabilities are simulator observations only. Physical rescaling assumes
 	/// the supplied register is the corresponding inverse output; this method cannot prove
 	/// that state provenance. No measurement, projection or register mutation occurs.
 	/// # Errors
-	/// Collectively rejects incompatible metadata, budget/callback/range failures, zero
-	/// whole-state norm, replay mismatch and nonfinite moments or physical rescaling.
+	/// Collectively rejects incompatible metadata, an observable of another dimension or one
+	/// that differs by rank, budget/observable/range failures, zero whole-state norm, replay
+	/// mismatch and nonfinite moments or physical rescaling.
 	#[allow(
 		clippy::too_many_lines,
 		reason = "Keep two admitted read passes and collective failure ordering visible"
@@ -146,7 +147,7 @@ impl PreparedHistoryInverse<'_, '_, '_> {
 		&self,
 		state: &CollectiveRegister<'_, '_, '_>,
 		request: ProbabilityReadoutRequest,
-		select: impl Fn(usize) -> Result<(bool, f64), CfdError>,
+		observable: &(impl CoordinateObservable + ?Sized),
 	) -> Result<ProbabilityObservation, CfdError> {
 		let started = std::time::Instant::now();
 		let env = self.environment;
@@ -154,64 +155,38 @@ impl PreparedHistoryInverse<'_, '_, '_> {
 		self.admit_register(Operation::HistoryRegister, state)?;
 		let local = state.deployment().local_amplitudes();
 		let chunk = limits.chunk_amplitudes.min(local);
-		let word = |x: usize| {
-			u64::try_from(x).map_err(|_| CfdError::InvalidInput("probability metadata width"))
-		};
-		let resources = stage(env, Operation::ProbabilityAdmit, |step| {
+		let (declared, resources) = stage(env, Operation::ProbabilityAdmit, |step| {
 			let parts = step.ranks();
-			let words = [
-				request.range.lower().to_bits(),
-				request.range.upper().to_bits(),
-				request.source_identity,
-				word(local)?,
-				word(chunk)?,
-				word(limits.max_work)?,
-				word(limits.max_transport_bytes)?,
-				word(limits.max_bytes)?,
-				word(limits.callback_retained_bytes)?,
-				word(limits.callback_query_bytes)?,
-				word(limits.callback_query_work)?,
-			];
-			common(step, &words);
-			let projection_words = match request.projection {
-				HistoryProjection::CoefficientProjection => [0; 11],
-				HistoryProjection::TemporalNode(node) => {
-					let mut words = [0; 11];
-					words[0] = 1;
-					words[1] = word(node.slab())?;
-					words[2] = word(node.node())?;
-					words[3..].copy_from_slice(&node.layout().words());
-					words
-				}
-			};
-			common(step, &projection_words);
-			if chunk == 0
-				|| limits.callback_query_work == 0
-				|| request.source_identity == 0
-				|| matches!(request.projection,HistoryProjection::TemporalNode(node) if node.layout() != self.layout)
-			{
-				return Err(CfdError::InvalidInput(
-					"probability projection, source or query policy",
-				));
+			request.projection.admit(&self.layout)?;
+			let declared =
+				ObservableDeclaration::admit(observable, self.layout.configuration_dimension())?;
+			common(
+				step,
+				&[
+					count_word(local),
+					count_word(chunk),
+					count_word(limits.max_work),
+					count_word(limits.max_transport_bytes),
+					count_word(limits.max_bytes),
+				],
+			);
+			common(step, &request.projection.words());
+			common(step, &declared.words());
+			if chunk == 0 {
+				return Err(CfdError::InvalidInput("probability readout chunk"));
 			}
 			let chunks = local.div_ceil(chunk);
 			let control = times(times(parts, parts)?, plus(8192, times(chunks, 2048)?)?)?;
 			let global = times(local, parts)?;
-			let callback_queries_bound = times(self.header.rows, 2)?;
+			let observable_queries_bound = times(self.header.rows, 2)?;
 			let work_bound = plus(
 				plus(
 					times(times(global, 2)?, 128)?,
-					times(callback_queries_bound, limits.callback_query_work)?,
+					times(observable_queries_bound, declared.costs.query_work)?,
 				)?,
 				control,
 			)?;
-			let local_extra_bytes = plus(
-				plus(limits.callback_retained_bytes, limits.callback_query_bytes)?,
-				plus(
-					times(chunk, 32)?,
-					4096 + size_of::<ProbabilityObservation>(),
-				)?,
-			)?;
+			let local_extra_bytes = readout_bytes(chunk, declared.costs)?;
 			if work_bound > limits.max_work
 				|| control > limits.max_transport_bytes
 				|| local_extra_bytes > limits.max_bytes
@@ -224,14 +199,17 @@ impl PreparedHistoryInverse<'_, '_, '_> {
 				plus(self.external_bytes, local_extra_bytes),
 				&self.limits,
 			)?;
-			Ok(ProbabilityReadoutResources {
-				amplitude_passes: 2,
-				callback_queries_bound,
-				work_bound,
-				transport_byte_bound: control,
-				local_extra_bytes,
-				maximum_rank_envelope_bytes,
-			})
+			Ok((
+				declared,
+				ProbabilityReadoutResources {
+					amplitude_passes: 2,
+					observable_queries_bound,
+					work_bound,
+					transport_byte_bound: control,
+					local_extra_bytes,
+					maximum_rank_envelope_bytes,
+				},
+			))
 		})?;
 		let _reservation = env
 			.reserve_external_bytes(resources.local_extra_bytes)
@@ -242,7 +220,7 @@ impl PreparedHistoryInverse<'_, '_, '_> {
 		let mut variance = 0.;
 		for pass in 0..2 {
 			let mut own = [0.; 5];
-			let mut digest = 0xcbf2_9ce4_8422_2325;
+			let mut digest = FNV1A_START;
 			let mean = if global[2] > 0. {
 				global[3] / global[2]
 			} else {
@@ -264,21 +242,21 @@ impl PreparedHistoryInverse<'_, '_, '_> {
 							if pass == 0 {
 								own[1] += mass;
 							}
-							if matches!(request.projection,HistoryProjection::TemporalNode(node) if !node.contains(logical))
-							{
+							let Some(coordinate) = request
+								.projection
+								.configuration_index(&self.layout, logical)?
+							else {
 								continue;
+							};
+							let selected = declared.value(observable, coordinate)?;
+							for word in [
+								count_word(logical),
+								u64::from(selected.is_some()),
+								selected.unwrap_or_default().to_bits(),
+							] {
+								digest = fnv1a(digest, word);
 							}
-							let (selected, value) = select(logical)?;
-							if !value.is_finite() || (selected && !request.range.contains(value)) {
-								return Err(CfdError::InvalidInput(
-									"diagonal observation outside finite range",
-								));
-							}
-							digest = hash(
-								hash(hash(digest, word(logical)?), u64::from(selected)),
-								value.to_bits(),
-							);
-							if selected {
+							if let Some(value) = selected {
 								if pass == 0 {
 									own[2] += mass;
 									own[3] += mass * value;
@@ -303,7 +281,7 @@ impl PreparedHistoryInverse<'_, '_, '_> {
 				variance = stage(env, Operation::ProbabilityReplay, |step| {
 					if first_hash != digest {
 						return Err(CfdError::InvalidInput(
-							"probability callback changed between passes",
+							"probability observable changed between passes",
 						));
 					}
 					let variance = sums(step, own)?[0];
@@ -345,28 +323,28 @@ impl PreparedHistoryInverse<'_, '_, '_> {
 			physical_selected_squared_norm: scaled_norm,
 			physical_scaled_quadratic_functional: scaled_functional,
 			projection: request.projection,
-			range: request.range,
-			source_identity: request.source_identity,
+			range: declared.range,
+			observable_identity: declared.identity,
 			resources,
 			readout_seconds: started.elapsed().as_secs_f64(),
 		})
 	}
 	/// Count fresh coherent preparation and complete inverse repetitions for a sampling plan.
 	/// The pure planner's caller probability/range premises and i.i.d. contract still apply.
-	/// This does not bind or verify those premises to this source. Source evaluation work is
-	/// caller-declared: selection/decoding is charged on every attempt, and observable
-	/// evaluation on the first N selected outcomes; all trials measure flags.
+	/// This does not bind or verify those premises to this source. Every attempt measures flags,
+	/// and is charged [`SHOT_DECODE_WORK`](crate::probability_observation::SHOT_DECODE_WORK) and
+	/// the observable's selection work. The first N selected outcomes are charged its whole
+	/// query work.
 	/// # Errors
-	/// Rejects integer overflow or an absent selected-observable work declaration.
+	/// Rejects an observable of another dimension and integer overflow.
 	pub fn sampling_cost(
 		&self,
 		plan: &SamplingPlan<'_>,
-		selection_query_work: u64,
-		sample_query_work: u64,
+		observable: &(impl CoordinateObservable + ?Sized),
 	) -> Result<RepeatedSamplingCost, CfdError> {
-		if sample_query_work == 0 || selection_query_work == 0 {
-			return Err(CfdError::InvalidInput("sampling callback work"));
-		}
+		let declared =
+			ObservableDeclaration::admit(observable, self.layout.configuration_dimension())?;
+		let [attempt_work, selected_work] = plan.classical_work(&declared)?;
 		let cv = |x| u64::try_from(x).map_err(|_| CfdError::InvalidInput("sampling cost count"));
 		let mul = |a: u64, b: u64| {
 			a.checked_mul(b)
@@ -384,8 +362,9 @@ impl PreparedHistoryInverse<'_, '_, '_> {
 				mul(2, cv(self.report.polynomial_degree)?)?,
 			)?,
 			measured_register_bits: mul(plan.attempted_shots, cv(self.report.qubits)?)?,
-			classical_attempt_selection_work: mul(plan.attempted_shots, selection_query_work)?,
-			classical_selected_sample_work: mul(plan.selected_shots, sample_query_work)?,
+			observable_identity: declared.identity,
+			classical_attempt_selection_work: attempt_work,
+			classical_selected_sample_work: selected_work,
 			quantum_measurements_executed: false,
 		})
 	}

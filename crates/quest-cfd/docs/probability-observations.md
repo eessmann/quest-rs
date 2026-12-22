@@ -3,8 +3,8 @@
 `PreparedHistoryInverse::reduce_probability_observable` reads the rank-owned
 native register in admitted chunks. It retains every failure, color, response,
 control and padding amplitude. Only successful logical history amplitudes reach
-the scalar observable callback. The existing linear Carleman readout remains
-available as `reduce_observable`.
+the coordinate observable. `reduce_observable` reads a linear functional of the
+same amplitudes instead.
 
 For returned native amplitudes `z`, selected logical coordinates `S`, diagonal
 values `g_i`, and inverse physical scale `s=||b||/(c alpha)`, the new report records
@@ -30,12 +30,19 @@ These are binary64 simulator reductions, not certified numerical error bounds.
 Physical scaling assumes the supplied register is the relevant inverse output;
 the reducer does not establish that provenance for arbitrary caller-written states.
 
-The callback is a pure deterministic `Fn(index) -> (selected, real_value)` with an
-explicit common source identity. It must never call MPI. Both passes query it
-in the same order, including zero-amplitude successful coordinates. An allocation-free
-replay digest detects changes; that digest does not prove callback semantics.
-Finite range checks apply to every selected value. Rank-local callback failures
-or panics agree at the next common chunk boundary before any rank advances.
+The observable is any
+[`CoordinateObservable`](../src/coordinate_values.rs): a real value, or `None` for an
+unselected coordinate, at each coordinate of one temporal node block. The reducer maps
+each history index through the temporal layout, so an observable never sees one. It
+declares its range, its query costs and the part of its query work that decides
+selection, and derives an identity from its data. Each call admits those declarations,
+and every rank must pass the same ones. The report echoes the identity.
+
+An observable must be deterministic and must never call MPI. Both passes query it in
+the same order, including zero-amplitude successful coordinates. An allocation-free
+replay digest detects changes, but does not prove what the values mean. Every selected
+value must lie in the declared range. One rank's error agrees at the next common chunk
+boundary before any rank advances; a panic aborts the MPI job.
 
 ## Physical time and full-coordinate kinetic energy
 
@@ -65,30 +72,19 @@ configuration-wide table. This is integrated kinetic energy, not volume-normaliz
 mean energy. The resulting readout is the **conditional KvN ensemble expectation**
 of kinetic energy, not the kinetic energy of the ensemble mean or a deterministic
 trajectory. The constructor inherits numerical chart whitening. All actual axis nodes are inspected to bound
-rounded scalar evaluations; retained grid bytes, construction and per-query work
-are declared.
+rounded scalar evaluations. Construction work is admitted by the constructor, and
+retained grid bytes and per-query work are declared as `QueryCosts`.
 
-A typical consumer constructs the energy recipe before discarding its bounded
-physical reference, selects an exact temporal node, and supplies:
+A typical consumer constructs the energy before discarding its bounded physical
+reference, selects an exact temporal node, and supplies:
 
 ```rust,ignore
 let energy = KvnKineticEnergy::new(&grid, &flow, recipe_limits)?;
-let node = history.layout().final_node();
 let request = ProbabilityReadoutRequest {
-    range: energy.range(),
-    projection: HistoryProjection::TemporalNode(node),
-    source_identity: declared_energy_source_identity,
-    limits: ProbabilityReadoutLimits {
-        callback_retained_bytes: energy.retained_bytes(),
-        callback_query_work: energy.query_work(),
-        ..Default::default()
-    },
+    projection: HistoryProjection::TemporalNode(history.layout().final_node()),
+    limits: ProbabilityReadoutLimits::default(),
 };
-let observed = prepared.reduce_probability_observable(&state, request, |i| {
-    let configuration = node.configuration_index(i)
-        .ok_or(CfdError::InvalidInput("expected selected time node"))?;
-    Ok((true, energy.value(configuration)?))
-})?;
+let observed = prepared.reduce_probability_observable(&state, request, &energy)?;
 ```
 
 The complete nonlinear five-coordinate `kvn_recipe_collective` test uses this
@@ -97,7 +93,8 @@ and observable-semantics test, not resolved PDE or distribution convergence.
 
 ## Conditional sampling estimate
 
-`plan_sampling` requires a finite observable range `[A,B]`, statistical absolute
+`plan_sampling(&request, range)` requires a finite observable range `[A,B]`, which a
+caller with an observable takes from `observable.range()`, statistical absolute
 error `epsilon>0`, failure probability `0<delta<1`, and a strictly positive
 caller-supported lower bound `p_min` on the **joint** inverse and selected-projector
 success probability. Nonempty evidence provenance is mandatory. The planner never
@@ -149,9 +146,9 @@ amplitude-error bound alone cannot serve as that bias bound.
 
 `sampling_cost` reports one fresh coherent preparation and complete inverse per
 attempt, the existing preparation elementary-gate count multiplied by attempts,
-`2*degree` matching-oracle calls per attempt, measured register bits, declared
-selection/decoding work on **every attempt**, and separately declared classical
-observable work on the first N selected outcomes. These are estimates of repeated
+`2*degree` matching-oracle calls per attempt, and measured register bits. It reads the
+classical work from the observable: decoding plus `selection_work` on **every attempt**,
+and the whole `query_work` on the first N selected outcomes. These are estimates of repeated
 circuits, not actual measurement records or free oracle calls. Matching-oracle
 execution/compilation has its own resource receipt; it is not an elementary gate.
 Thus the returned counters do not establish complete elementary-gate or end-to-end
@@ -159,8 +156,8 @@ CFD sampling costs. The pure planner alone counts shots, not gates.
 
 ## Admission and limits of this substage
 
-Readout preflights both full amplitude passes, conservative callback queries and
-all fixed/control reductions. It charges callback retained bytes/scratch, two
+Readout preflights both full amplitude passes, conservative observable queries and
+all fixed/control reductions. It charges the observable's retained and query bytes, two
 chunk buffers and fixed scalar scratch before native reads; the existing complete
 native-cap plus external-owner rank/node admission remains in force. A temporary
 external reservation protects this payload during both passes. Transport bounds
@@ -168,7 +165,7 @@ cover logical control packets, not MPI internal protocol or allocator metadata.
 No global state, diagonal table or sampled-outcome array is allocated.
 
 Focused tests cover known finite distributions with nonzero failure/padding/control
-branches, rescaled unnormalized registers, changed callbacks, rejected range/source/
+branches, rescaled unnormalized registers, changing observables, rejected range/identity/
 time semantics and one-less work/transport/byte budgets at MPI 1/2/4 and split
 communicators. Independent full-chart energy evaluations cover both the five-coordinate
 periodic fixture and a full BDM2 box. This closes a diagonal KvN observation and

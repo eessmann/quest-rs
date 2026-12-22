@@ -56,7 +56,6 @@ pub(crate) const fn count_word(count: usize) -> u64 {
 pub struct DataIdentity(NonZeroU64);
 impl DataIdentity {
 	/// Start hashing one type's data. The tag separates types whose data are the same numbers.
-	#[must_use]
 	pub fn hasher(tag: &str) -> DataIdentityHasher {
 		DataIdentityHasher(FNV1A_START).words(tag.bytes().map(u64::from))
 	}
@@ -97,8 +96,8 @@ impl DataIdentityHasher {
 
 /// A vector of amplitudes over its own coordinates, read one entry at a time.
 ///
-/// A recipe must be deterministic and must not communicate. Consumers reject its errors, its
-/// panics and its non-finite amplitudes.
+/// A recipe must be deterministic and must not communicate. Consumers reject its errors and its
+/// non-finite amplitudes. A panic aborts a live MPI job, as any panic does (ADR-0003).
 pub trait AmplitudeRecipe {
 	/// How many coordinates it has.
 	fn dimension(&self) -> usize;
@@ -112,8 +111,8 @@ pub trait AmplitudeRecipe {
 /// A real value for each coordinate of a state, within a known range. It may select only some
 /// coordinates.
 ///
-/// An observable must be deterministic and must not communicate. Consumers reject its errors, its
-/// panics and any value outside its range.
+/// An observable must be deterministic and must not communicate. Consumers reject its errors and
+/// any value outside its range. A panic aborts a live MPI job, as any panic does (ADR-0003).
 pub trait CoordinateObservable {
 	/// How many coordinates it has.
 	fn dimension(&self) -> usize;

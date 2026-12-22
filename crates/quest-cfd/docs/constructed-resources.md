@@ -27,15 +27,15 @@ reciprocal polynomial, synthesizes binary64 QSP phases and counts the actual
 inverse schedule. It does not execute that schedule. `--sample-error` requires an
 explicit joint inverse/selection success lower bound and its provenance. The CLI
 observable is a bounded conditional basis-coordinate population, not physical
-velocity reconstruction. The library accepts a supplied deterministic scalar
-selection/diagonal callback with explicit work, retained bytes and scratch bytes.
-The callback is streamed twice for finite range and repeat-digest checks; no
-observable table is allocated. Future statistical claims still depend on the
+velocity reconstruction. The library accepts any deterministic coordinate observable,
+with the temporal nodes to read it at, and takes its range, work and bytes from its own
+declarations. The observable is streamed twice for range and repeat-digest checks; no
+observable table is allocated. The report echoes its identity. Future statistical claims still depend on the
 caller hypotheses documented in [probability observations](probability-observations.md).
 
 Each attempted shot is charged a fresh coherent RHS preparation, an inverse,
-register measurement and selection query. Only selected shots incur the
-observable query work. Shot counts use the outward conditional Hoeffding/Chernoff
+register measurement, decoding and the observable's selection work. Only selected
+shots incur its whole query work. Shot counts use the outward conditional Hoeffding/Chernoff
 planner. A simulator success estimate cannot establish the supplied lower bound.
 Unknown systematic bias, encoding error, coherent RHS preparation error,
 projector-response error and execution-amplitude error remain unavailable, rather
@@ -113,8 +113,8 @@ resource reporter. Only an independent N=4 test extracts the H† block from a
 16-amplitude reference.
 
 `max_bytes` admits the whole live managed numerical payload of the borrowed
-history, declared external and callback owners, source/preparation resources,
-and constructor/synthesis envelopes. Callback scratch is admitted even if the
+history, declared external and observable owners, source/preparation resources,
+and constructor/synthesis envelopes. Observable query bytes are admitted even if the
 optional inverse later fails. The zero-RHS library path also admits already live
 payload, then skips every circuit constructor. Output strings/JSON, allocator
 bookkeeping, opaque backend storage, RSS and preceding history-build peaks are

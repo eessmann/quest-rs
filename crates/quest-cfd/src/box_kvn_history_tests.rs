@@ -13,12 +13,14 @@ use super::*;
 const RESIDUAL_TARGET: f64 = 1e-2;
 use crate::{
 	box_geometry::BoxGeometry,
+	coordinate_values::{ConstantObservable, StoredAmplitudes},
 	history::HistorySystem,
 	physical_model::PhysicalModel,
 	physical_space::{
 		BoxConstraintOutcome, BoxConstraintRecipe, BoxForceRecipe, ConstraintRecipeLimits,
 		DistributedForceLimits, ForceRecipeLimits, PhysicalSpace,
 	},
+	probability_observation::HistoryProjection,
 	simplex::BoxBoundary,
 	temporal_layout::TemporalOrder,
 };
@@ -422,7 +424,7 @@ fn complete_generated_history_has_no_independent_collective_readers()
 				&force,
 				&grid,
 				&TemporalGrid::new(horizon, 1, TemporalOrder::Dg1)?,
-				|i| bump.amplitude(i),
+				&bump,
 				&spectrum,
 				&l,
 				DistributedHistoryLimits {
@@ -464,9 +466,6 @@ fn complete_generated_history_has_no_independent_collective_readers()
 						},
 						..Default::default()
 					},
-					initial_retained_bytes: bump.retained_bytes(),
-					initial_query_bytes: bump.query_bytes(),
-					initial_query_work: bump.query_work(),
 					..Default::default()
 				},
 			)?;
@@ -496,8 +495,11 @@ fn complete_generated_history_has_no_independent_collective_readers()
 			let mut state = env.state_vector_local(inverse.qubit_count())?;
 			inverse.initialize_rhs(&mut state)?;
 			inverse.apply_inverse(&mut state, false)?;
-			let readout =
-				inverse.reduce_observable(&state, |_| Ok((true, Complex64::new(1., 0.))))?;
+			let readout = inverse.reduce_observable(
+				&state,
+				HistoryProjection::CoefficientProjection,
+				&ConstantObservable::new(grid.dimension(), 1.)?,
+			)?;
 			let norm = reference
 				.solution
 				.iter()
@@ -849,7 +851,7 @@ fn complete_generated_history_has_no_independent_collective_readers()
 		&force,
 		&grid,
 		&TemporalGrid::new(0.001, 1, TemporalOrder::Dg1)?,
-		|_| Ok(Complex64::new(0., 0.)),
+		&StoredAmplitudes::new(&vec![Complex64::new(0., 0.); grid.dimension()]),
 		&spectral,
 		&l,
 		DistributedHistoryLimits {

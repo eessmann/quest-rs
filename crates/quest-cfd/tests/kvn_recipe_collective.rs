@@ -12,17 +12,19 @@ use quest::{
 	collective::{CollectiveEnvironment, MpiRuntime},
 };
 use quest_cfd::{
-	CfdError, PeriodicBdm1,
+	PeriodicBdm1,
 	configuration::ConfigurationGrid,
+	coordinate_values::{AmplitudeRecipe, ConstantObservable, CoordinateObservable},
 	distributed_history::{
-		DistributedHistoryLimits, DistributedHistoryOutcome, prepare_history_inverse,
+		DistributedHistoryLimits, DistributedHistoryOutcome, ProbabilityReadoutLimits,
+		ProbabilityReadoutRequest, prepare_history_inverse,
 	},
 	kvn_recipe::{CompactBumpRecipe, KvnHistoryRecipe, KvnRecipeLimits},
 	physical_model::PhysicalModel,
+	probability_observation::{HistoryProjection, KvnKineticEnergy},
 	stream_history::{HistoryRowDynamics, HistoryStreamLimits, TemporalHistoryRecipe},
 	temporal_layout::{TemporalGrid, TemporalOrder},
 };
-use quest_numerics::Complex64;
 use quest_qsvt::reciprocal::{SpectralBounds, SpectralEvidence};
 #[test]
 fn full_five_coordinate_generated_kvn_reaches_distributed_history_inverse()
@@ -60,11 +62,7 @@ fn full_five_coordinate_generated_kvn_reaches_distributed_history_inverse()
 		.polynomial_ode(mathcore::multivariate::PolynomialLimits::default())?
 		.ode;
 	let grid = ConfigurationGrid::uniform(5, -0.3, 0.3, 1, 2, 243)?;
-	let energy = quest_cfd::probability_observation::KvnKineticEnergy::new(
-		&grid,
-		&flow,
-		KvnRecipeLimits::default(),
-	)?;
+	let energy = KvnKineticEnergy::new(&grid, &flow, KvnRecipeLimits::default())?;
 	drop(flow);
 	let dynamics = KvnHistoryRecipe::new(&grid, &ode, KvnRecipeLimits::default())?;
 	let bump = CompactBumpRecipe::new(&grid, vec![0.; 5], 0.25, KvnRecipeLimits::default())?;
@@ -82,7 +80,7 @@ fn full_five_coordinate_generated_kvn_reaches_distributed_history_inverse()
 	// skew L has Hermitian part I/2; an induced-norm bound is 1 + dt*max_row_sum(L)/2.
 	let diagnostic_work = grid
 		.dimension()
-		.checked_mul(dynamics.row_query_work() + bump.query_work())
+		.checked_mul(dynamics.row_query_work() + bump.costs().query_work)
 		.ok_or("diagnostic work overflow")?;
 	assert!(diagnostic_work < 2_000_000_000);
 	let mut largest = 0_f64;
@@ -102,13 +100,10 @@ fn full_five_coordinate_generated_kvn_reaches_distributed_history_inverse()
 	let outcome = prepare_history_inverse(
 		&env,
 		&history,
-		|i| bump.amplitude(i),
+		&bump,
 		&spectrum,
 		DistributedHistoryLimits {
 			max_local_bytes: 512 * 1024 * 1024,
-			initial_retained_bytes: bump.retained_bytes(),
-			initial_query_bytes: bump.query_bytes(),
-			initial_query_work: bump.query_work(),
 			max_rhs_query_work: 2_000_000_000,
 			approximation_tolerance: 1e-3,
 			producer: quest::qsvt::matching::preprocess::ProducerLimits {
@@ -129,9 +124,12 @@ fn full_five_coordinate_generated_kvn_reaches_distributed_history_inverse()
 	let mut state = env.state_vector_local(prepared.qubit_count())?;
 	prepared.initialize_rhs(&mut state)?;
 	prepared.apply_inverse(&mut state, false)?;
-	let node = history.layout().final_node();
-	let final_mass =
-		prepared.reduce_observable(&state, |i| Ok((node.contains(i), Complex64::new(0., 0.))))?;
+	let last = HistoryProjection::TemporalNode(history.layout().final_node());
+	let final_mass = prepared.reduce_observable(
+		&state,
+		last,
+		&ConstantObservable::new(grid.dimension(), 1.)?,
+	)?;
 	assert!((final_mass.total_probability - 1.).abs() < 1e-9);
 	// Continuum skew transport preserves mass. For this tiny time window, the
 	// DG1 endpoint contraction plus 1e-3 inverse approximation is below this margin.
@@ -141,25 +139,11 @@ fn full_five_coordinate_generated_kvn_reaches_distributed_history_inverse()
 	// Probability readout observes the right nodal trace of this actual full nonlinear KvN inverse.
 	let observed = prepared.reduce_probability_observable(
 		&state,
-		quest_cfd::distributed_history::ProbabilityReadoutRequest {
-			range: energy.range(),
-			projection: quest_cfd::probability_observation::HistoryProjection::TemporalNode(node),
-			source_identity: 0x4b56_4e45_4e45_5247,
-			limits: quest_cfd::distributed_history::ProbabilityReadoutLimits {
-				callback_retained_bytes: energy.retained_bytes(),
-				callback_query_work: energy.query_work(),
-				..Default::default()
-			},
+		ProbabilityReadoutRequest {
+			projection: last,
+			limits: ProbabilityReadoutLimits::default(),
 		},
-		|i| {
-			Ok((
-				true,
-				energy.value(
-					node.configuration_index(i)
-						.ok_or(CfdError::InvalidInput("energy node selection"))?,
-				)?,
-			))
-		},
+		&energy,
 	)?;
 	assert!(
 		(observed.physical_selected_squared_norm - final_mass.physical_selected_squared_norm).abs()

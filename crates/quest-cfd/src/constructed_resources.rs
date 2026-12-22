@@ -65,8 +65,9 @@ impl Default for InverseResourceRequest {
 		}
 	}
 }
-/// One coordinate observable read at the selected temporal nodes, plus conditional sampling
-/// premises. Its declared payload adds to `limits.external_retained_bytes`; future measurement
+/// One coordinate observable at the selected temporal nodes, plus conditional sampling premises.
+///
+/// The observable's declared payload adds to `limits.external_retained_bytes`; future measurement
 /// premises remain caller evidence.
 pub struct ObservationResourceRequest<'a> {
 	pub sampling: SamplingRequest<'a>,
@@ -383,8 +384,7 @@ pub fn constructed_history_resources(
 		.transpose()?;
 	let observation_costs = observation
 		.as_ref()
-		.map(|(_, declared)| declared.costs)
-		.unwrap_or_default();
+		.map_or_default(|(_, declared)| declared.costs);
 	let observation_retained = observation_costs.retained_bytes;
 	let observation_scratch = observation_costs.query_bytes;
 	let external = add(

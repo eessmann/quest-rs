@@ -84,7 +84,7 @@ impl<F: Fn(usize) -> Result<Complex64, CfdError>> TestRecipe<F> {
 		self.costs = costs;
 		self
 	}
-	pub fn queries(&self) -> usize {
+	pub const fn queries(&self) -> usize {
 		self.queries.get()
 	}
 }
@@ -132,7 +132,7 @@ impl<F: Fn(usize) -> Result<Option<f64>, CfdError>> TestObservable<F> {
 		self.costs = costs;
 		self
 	}
-	pub fn queries(&self) -> usize {
+	pub const fn queries(&self) -> usize {
 		self.queries.get()
 	}
 }

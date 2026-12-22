@@ -21,8 +21,10 @@ traces.
 `TemporalInterpolation` in [temporal_observation.rs](../src/temporal_observation.rs)
 provides admitted DG1/DG2 weights, logical column indices, a scalar reference
 evaluation and an outward bound on their Euclidean norm. Its per-coordinate
-reference query reads two or three complex amplitudes, respecting declared
-callback work and storage. This scalar query alone is not a coherent circuit.
+reference query reads two or three complex amplitudes from the amplitude recipe
+passed to that call, usually `StoredAmplitudes` over a whole history. Each call
+admits the recipe's declared costs on top of the interpolation's own, within the
+limits given to `new`. This scalar query alone is not a coherent circuit.
 
 ## Rectangular coherent map
 
