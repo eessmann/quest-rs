@@ -17,7 +17,7 @@ The example accepts exactly one typed request, for example:
 
 ```sh
 target/release/examples/paired_history --request-json \
-  '{"History":{"lift":{"Carleman":{"order":2}},"time_cells":1,"time_order":1}}'
+  '{"History":{"lift":{"Carleman":{"order":2}},"slabs":1,"temporal_order":1}}'
 ```
 
 Unknown physical, mesh or scale fields reject. The subprocess runner freezes all 14 requests, binds the executable/source and common ensemble identities, and preserves successful, rejected, timed-out and malformed-output rows. A successful standalone example is not evidence that OS caps were applied; the runner supplies those controls.

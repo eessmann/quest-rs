@@ -6,11 +6,8 @@
 	reason = "Admitted dimensions and finite interval arithmetic bound scalar observation formulas"
 )]
 use crate::{
-	CfdError,
-	configuration::ConfigurationGrid,
-	kvn_recipe::KvnRecipeLimits,
-	physical_model::PhysicalModel,
-	stream_history::{HistoryRowDynamics, TemporalHistoryRecipe},
+	CfdError, configuration::ConfigurationGrid, kvn_recipe::KvnRecipeLimits,
+	physical_model::PhysicalModel, temporal_layout::TemporalNode,
 };
 use quest_numerics::Interval;
 /// Supplied finite closed range of a real diagonal observable, checked on queried values.
@@ -172,145 +169,11 @@ pub fn plan_sampling(request: SamplingRequest<'_>) -> Result<SamplingPlan<'_>, C
 		quantum_measurements_executed: false,
 	})
 }
-/// DG nodes on neighboring slabs at the same time represent different one-sided traces.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
-pub enum TemporalNodeSide {
-	SlabLeft,
-	Interior,
-	SlabRight,
-}
-/// Proven nodal block of this history basis, not an arbitrary modal coefficient slice.
-///
-/// Its coefficients are configuration-mass-scaled amplitudes without temporal mass scaling.
-/// Quadrature weight is reported separately; an instantaneous expectation does not multiply it.
-#[derive(Clone, Copy, Debug, serde::Serialize)]
-pub struct TemporalNodeSelection {
-	semantics: [u64; 11],
-	start: usize,
-	end: usize,
-	slab: usize,
-	node: usize,
-	time: f64,
-	quadrature_weight: f64,
-	side: TemporalNodeSide,
-}
-impl TemporalNodeSelection {
-	/// # Errors
-	/// Rejects out-of-range slabs/nodes and nonrepresentable temporal metadata.
-	#[allow(
-		clippy::cast_precision_loss,
-		clippy::as_conversions,
-		reason = "History construction bounds slab indices at 2^53; fixed node indices are at most two"
-	)]
-	pub fn new<D: HistoryRowDynamics>(
-		history: &TemporalHistoryRecipe<'_, D>,
-		slab: usize,
-		node: usize,
-	) -> Result<Self, CfdError> {
-		let semantics = history.semantic_words()?;
-		let cv = |i: usize| {
-			usize::try_from(semantics[i])
-				.map_err(|_| CfdError::InvalidInput("temporal observation metadata"))
-		};
-		let (cells, order, n, q) = (cv(3)?, cv(4)?, cv(5)?, cv(6)?);
-		if slab >= cells || node >= q {
-			return Err(CfdError::InvalidInput("temporal observation node"));
-		}
-		let dt = f64::from_bits(semantics[2]);
-		let fraction = if order == 1 {
-			node as f64
-		} else {
-			0.5 * (node as f64)
-		};
-		let time = dt * ((slab as f64) + fraction);
-		let weight = if order == 1 {
-			1.
-		} else if node == 1 {
-			4. / 3.
-		} else {
-			1. / 3.
-		};
-		let start = slab
-			.checked_mul(q)
-			.and_then(|x| x.checked_add(node))
-			.and_then(|x| x.checked_mul(n))
-			.ok_or(CfdError::InvalidInput("temporal observation range"))?;
-		let end = start
-			.checked_add(n)
-			.ok_or(CfdError::InvalidInput("temporal observation range"))?;
-		if !time.is_finite() {
-			return Err(CfdError::InvalidInput("temporal observation time"));
-		}
-		Ok(Self {
-			semantics,
-			start,
-			end,
-			slab,
-			node,
-			time,
-			quadrature_weight: 0.5 * dt * weight,
-			side: if node == 0 {
-				TemporalNodeSide::SlabLeft
-			} else if node == q - 1 {
-				TemporalNodeSide::SlabRight
-			} else {
-				TemporalNodeSide::Interior
-			},
-		})
-	}
-	#[must_use]
-	pub const fn contains(self, index: usize) -> bool {
-		index >= self.start && index < self.end
-	}
-	#[must_use]
-	pub const fn time(self) -> f64 {
-		self.time
-	}
-	#[must_use]
-	pub const fn slab(self) -> usize {
-		self.slab
-	}
-	#[must_use]
-	pub const fn node(self) -> usize {
-		self.node
-	}
-	#[must_use]
-	pub const fn side(self) -> TemporalNodeSide {
-		self.side
-	}
-	#[must_use]
-	pub const fn quadrature_weight(self) -> f64 {
-		self.quadrature_weight
-	}
-	#[must_use]
-	pub const fn configuration_index(self, index: usize) -> Option<usize> {
-		if self.contains(index) {
-			Some(index - self.start)
-		} else {
-			None
-		}
-	}
-	#[cfg(feature = "distributed")]
-	pub(crate) fn metadata_words(self) -> Result<[u64; 14], CfdError> {
-		let mut words = [0; 14];
-		words[0] = 1;
-		words[1] =
-			u64::try_from(self.slab).map_err(|_| CfdError::InvalidInput("temporal slab width"))?;
-		words[2] =
-			u64::try_from(self.node).map_err(|_| CfdError::InvalidInput("temporal node width"))?;
-		words[3..].copy_from_slice(&self.semantics);
-		Ok(words)
-	}
-	#[cfg(feature = "distributed")]
-	pub(crate) fn matches(self, words: [u64; 11]) -> bool {
-		self.semantics == words
-	}
-}
 /// Generic coefficient projections have no physical-time interpretation.
 #[derive(Clone, Copy, Debug, serde::Serialize)]
 pub enum HistoryProjection {
 	CoefficientProjection,
-	TemporalNode(TemporalNodeSelection),
+	TemporalNode(TemporalNode),
 }
 /// Compare the model's energy with `1/2 sum a_i²` at zero, on every axis and at one dense state,
 /// so that a lifting, another scale or a coupled chart is caught.

@@ -9,6 +9,7 @@
 use quest_cfd::{
 	CfdError,
 	history::{HistoryDynamics, HistorySystem},
+	temporal_layout::{TemporalGrid, TemporalOrder},
 };
 use quest_numerics::Complex64;
 
@@ -47,16 +48,17 @@ fn manufactured_nonautonomous_history_samples_source_at_every_dg_node()
 		let history = HistorySystem::assemble_dynamics(
 			&Manufactured,
 			&[1.0.into(), 2.0.into()],
-			0.1,
-			2,
-			order,
+			&TemporalGrid::new(0.1, 2, TemporalOrder::try_from(order)?)?,
 			Default::default(),
 		)?;
-		let expected: Vec<_> = history
-			.times()
-			.iter()
-			.flat_map(|t| [Complex64::from(1.0 + t), Complex64::from(2.0 - t)])
-			.collect();
+		let layout = history.layout();
+		let mut expected = Vec::new();
+		for slab in 0..layout.slabs() {
+			for node in 0..layout.nodes_per_slab() {
+				let t = layout.node(slab, node)?.time();
+				expected.extend([Complex64::from(1.0 + t), Complex64::from(2.0 - t)]);
+			}
+		}
 		let applied = history.operator().matvec(&expected, Default::default())?;
 		let error = applied
 			.iter()
@@ -86,9 +88,7 @@ fn temporal_dg2_supplies_nonnormal_bounds_without_svd() -> Result<(), Box<dyn st
 	let history = HistorySystem::assemble(
 		&generator,
 		&[1.0.into(), 0.0.into()],
-		0.02,
-		2,
-		2,
+		&TemporalGrid::new(0.02, 2, TemporalOrder::Dg2)?,
 		Default::default(),
 	)?;
 	let bounds = history.spectral_bounds(Default::default())?;
@@ -170,20 +170,20 @@ impl HistoryDynamics for InvalidRecipe {
 }
 
 #[test]
-fn history_rejects_nonfinite_sources_and_underdeclared_recipes() {
+fn history_rejects_nonfinite_sources_and_underdeclared_recipes() -> Result<(), CfdError> {
+	let grid = TemporalGrid::new(0.1, 2, TemporalOrder::Dg2)?;
 	for bad_source in [true, false] {
 		assert!(
 			HistorySystem::assemble_dynamics(
 				&InvalidRecipe { bad_source },
 				&[0.0.into()],
-				0.1,
-				2,
-				2,
+				&grid,
 				Default::default()
 			)
 			.is_err()
 		);
 	}
+	Ok(())
 }
 
 #[test]
@@ -201,8 +201,12 @@ fn dg1_coercivity_preserves_stiff_dissipation() -> Result<(), Box<dyn std::error
 		],
 		Default::default(),
 	)?;
-	let history =
-		HistorySystem::assemble(&g, &[1.0.into(), 0.0.into()], 0.1, 2, 1, Default::default())?;
+	let history = HistorySystem::assemble(
+		&g,
+		&[1.0.into(), 0.0.into()],
+		&TemporalGrid::new(0.1, 2, TemporalOrder::Dg1)?,
+		Default::default(),
+	)?;
 	let bounds = history.spectral_bounds(Default::default())?;
 	assert!(bounds.lower() > 0.1);
 	Ok(())

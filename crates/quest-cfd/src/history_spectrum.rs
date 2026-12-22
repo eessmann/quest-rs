@@ -253,7 +253,7 @@ pub fn reference_spectrum(
 	let report = ReferenceSpectrumReport {
 		status: "bounded classical spectral certificate for the stored history; no quantum execution",
 		history_dimension: n,
-		temporal_order: history.temporal_order(),
+		temporal_order: history.layout().order().degree(),
 		residual_norm_upper: rho,
 		inverse_candidate_norm_upper: chi,
 		spectral_lower: lower,
