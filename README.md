@@ -32,7 +32,8 @@ commands and repository conventions.
 | [`quest-qsvt`](crates/quest-qsvt/README.md) | Native-independent encodings, projectors, transforms and analysis |
 | [`quest-qsvt-io`](crates/quest-qsvt-io/README.md) | JSON, PennyLane catalogs, and serial HDF5 interchange |
 | [`quest-qsvt-cli`](crates/quest-qsvt-cli/README.md) | Synthesis, inverse catalogs, solve, embedded and overlap applications |
-| [`quest-cfd`](crates/quest-cfd/README.md) | Full-coordinate DG, KvN/Carleman global histories, nonlinear demonstrations and resource experiments |
+| [`quest-cfd`](crates/quest-cfd/README.md) | Case catalogue, full-coordinate DG, KvN/Carleman global histories, nonlinear demonstrations and resource experiments |
+| [`quest-cfd-cli`](crates/quest-cfd-cli/README.md) | Classical references, history construction and solves, and resource estimates for the catalogue's cases |
 
 The [shared algebra architecture](docs/research/shared-algebra.md) explains
 MathCore ownership, exactness versus ordered numerical evaluation, migrated

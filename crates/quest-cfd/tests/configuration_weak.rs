@@ -8,6 +8,7 @@
 use quest_cfd::{
 	configuration::ConfigurationGrid,
 	configuration_weak::{PeriodicWeakSource, WeakLimits, WeakRequest},
+	physical_model::PhysicalModel,
 };
 use quest_numerics::Complex64;
 

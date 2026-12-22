@@ -38,6 +38,9 @@ fn valid(values: &[f64], dimension: usize) -> Result<(), CfdError> {
 	}
 }
 /// Callers own source/query accounting; this private helper audits all retained vector capacities.
+///
+/// The observer sees each finite candidate before it becomes the accepted state, so a failing
+/// observer rejects its step: the state and the completed count stay at the step before.
 #[allow(
 	clippy::too_many_lines,
 	clippy::arithmetic_side_effects,
@@ -121,16 +124,16 @@ pub fn integrate(
 			if !accepted_time.is_finite() {
 				return Err(invalid());
 			}
-			std::mem::swap(&mut state, &mut candidate);
 			drop(k1);
 			drop(k2);
 			drop(k3);
 			drop(k4);
+			progress.failure_phase = Some("step observer");
+			progress.observer_calls_attempted += 1;
+			observer(step + 1, accepted_time, &candidate)?;
+			std::mem::swap(&mut state, &mut candidate);
 			progress.completed_steps = step + 1;
 			progress.accepted_time = accepted_time;
-			progress.failure_phase = Some("accepted-step observer");
-			progress.observer_calls_attempted += 1;
-			observer(step + 1, accepted_time, &state)?;
 		}
 		progress.attempted_step = None;
 		progress.failure_phase = None;
@@ -206,12 +209,9 @@ mod tests {
 			|_, _, _| Err(crate::CfdError::InvalidInput("injected observer")),
 		);
 		assert!(observed.outcome.is_err());
-		assert_eq!(observed.progress.completed_steps, 1);
-		assert_eq!(
-			observed.progress.failure_phase,
-			Some("accepted-step observer")
-		);
-		assert!((observed.state[0] - 2.1).abs() < 1e-14);
+		assert_eq!(observed.progress.completed_steps, 0);
+		assert_eq!(observed.progress.failure_phase, Some("step observer"));
+		assert_eq!(observed.state, vec![2.]);
 		let tight = integrate(
 			vec![2.],
 			0.1,
@@ -256,11 +256,18 @@ mod tests {
 	#[test]
 	fn polynomial_lifting_derivative_is_part_of_the_integrated_dynamics()
 	-> Result<(), crate::CfdError> {
-		use crate::physical_space::{
-			BoundaryLimits, BoundaryTimeCoefficient, PhysicalSpace, PolynomialBoundary,
+		use crate::{
+			box_geometry::BoxGeometry,
+			physical_model::PhysicalModel as _,
+			physical_space::{
+				BoundaryLimits, BoundaryTimeCoefficient, PhysicalSpace, PolynomialBoundary,
+			},
 		};
-		let space =
-			PhysicalSpace::box_mesh(2, 1, 1., 0.02, crate::simplex::BoxBoundary::Periodic, 1)?;
+		let space = PhysicalSpace::box_mesh(
+			BoxGeometry::new(2, 1, 1., crate::simplex::BoxBoundary::Periodic)?,
+			0.02,
+			1,
+		)?;
 		let mut modes = vec![BoundaryTimeCoefficient::zero(&space)?; 2];
 		for block in modes[1].lifting.chunks_mut(6) {
 			block[..3].fill(1.);

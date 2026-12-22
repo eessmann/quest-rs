@@ -6,8 +6,11 @@
 	clippy::suboptimal_flops,
 	reason = "Bounded independent one-simplex fixture algebra and assertions"
 )]
-use quest_cfd::physical_space::{
-	ExteriorCondition, ExteriorFacet, MixedAffineMeshView, PhysicalMeshLimits, PhysicalSpace,
+use quest_cfd::{
+	physical_model::PhysicalModel,
+	physical_space::{
+		ExteriorCondition, ExteriorFacet, MixedAffineMeshView, PhysicalMeshLimits, PhysicalSpace,
+	},
 };
 fn simplex(d: usize, p: usize, nu: f64) -> Result<PhysicalSpace, quest_cfd::CfdError> {
 	let v = [[0., 0., 0.], [2., 0., 0.], [0., 1., 0.], [0., 0., 1.]];

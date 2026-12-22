@@ -1,5 +1,8 @@
 use super::{PhysicalSpace, Point, dot, mass_apply};
-use crate::CfdError;
+use crate::{
+	CfdError,
+	physical_model::{PhysicalModel, bdm_work_per_step},
+};
 impl PhysicalSpace {
 	pub(super) fn assemble_viscosity(&self) -> (Vec<Vec<f64>>, Vec<f64>) {
 		let scalar = self.basis.nodes.len();
@@ -236,22 +239,6 @@ impl PhysicalSpace {
 		}
 		Ok(state)
 	}
-	/// Complete central-conservative DG convection plus SIP viscosity and tangential boundary data.
-	/// # Errors
-	/// Rejects malformed states, arithmetic overflow and failed force evaluation.
-	pub fn drift(&self, state: &[f64]) -> Result<Vec<f64>, CfdError> {
-		let coefficients = self.coefficients(state)?;
-		let force = self.force(&coefficients, false)?;
-		let result = self
-			.chart
-			.iter()
-			.map(|q| dot(q, &force))
-			.collect::<Vec<_>>();
-		if result.iter().any(|v| !v.is_finite()) {
-			return Err(CfdError::InvalidInput("full physical drift overflow"));
-		}
-		Ok(result)
-	}
 	/// Independent advective-volume formulation with central trace corrections on the full kernel.
 	/// # Errors
 	/// Rejects malformed states or numerical overflow.
@@ -267,13 +254,6 @@ impl PhysicalSpace {
 			return Err(CfdError::InvalidInput("advective physical drift overflow"));
 		}
 		Ok(result)
-	}
-	/// Integrated kinetic energy of the complete physical velocity.
-	/// # Errors
-	/// Rejects malformed state or numerical overflow.
-	pub fn energy(&self, state: &[f64]) -> Result<f64, CfdError> {
-		let coefficients = self.coefficients(state)?;
-		self.energy_from_coefficients(&coefficients)
 	}
 	pub(super) fn energy_from_coefficients(&self, coefficients: &[f64]) -> Result<f64, CfdError> {
 		let mass = mass_apply(&self.cells, self.dimension, &self.basis, coefficients);
@@ -380,5 +360,42 @@ impl PhysicalSpace {
 			}
 		}
 		Ok(residual)
+	}
+}
+
+impl PhysicalModel for PhysicalSpace {
+	fn dimension(&self) -> usize {
+		self.chart.len()
+	}
+	/// Complete central-conservative DG convection plus SIP viscosity and tangential boundary data.
+	fn drift(&self, state: &[f64]) -> Result<Vec<f64>, CfdError> {
+		let coefficients = self.coefficients(state)?;
+		let force = self.force(&coefficients, false)?;
+		let result = self
+			.chart
+			.iter()
+			.map(|q| dot(q, &force))
+			.collect::<Vec<_>>();
+		if result.iter().any(|v| !v.is_finite()) {
+			return Err(CfdError::InvalidInput("full physical drift overflow"));
+		}
+		Ok(result)
+	}
+	/// Integrated kinetic energy of the complete physical velocity.
+	fn energy(&self, state: &[f64]) -> Result<f64, CfdError> {
+		let coefficients = self.coefficients(state)?;
+		self.energy_from_coefficients(&coefficients)
+	}
+	fn accept(&self, state: &[f64]) -> Result<(), CfdError> {
+		self.coefficients(state).map(drop)
+	}
+	fn work_per_step(&self) -> Result<usize, CfdError> {
+		let samples = self.volume.iter().map(Vec::len).sum::<usize>()
+			+ self.facets.iter().map(Vec::len).sum::<usize>();
+		bdm_work_per_step(
+			self.diagnostics.local_velocity_dimension,
+			samples,
+			self.local_velocity_per_cell(),
+		)
 	}
 }

@@ -5,7 +5,10 @@
 	clippy::suboptimal_flops,
 	reason = "Small independent boundary trace and momentum references"
 )]
-use quest_cfd::simplex::{BoundaryFacet, SimplexBdm};
+use quest_cfd::{
+	physical_model::PhysicalModel,
+	simplex::{BoundaryFacet, SimplexBdm},
+};
 fn channel() -> SimplexBdm {
 	let vertices = [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]];
 	let cells = vec![vec![0, 1, 2], vec![0, 2, 3]];

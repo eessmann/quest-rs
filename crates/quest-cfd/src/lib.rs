@@ -29,6 +29,15 @@ pub enum CfdError {
 	Assembly(&'static str),
 	#[error("case execution is unsupported: {0}")]
 	Unsupported(String),
+	/// A case request sets a parameter that its case does not take.
+	#[error("case {case} takes no {parameter}")]
+	InapplicableParameter {
+		case: cases::CaseId,
+		parameter: &'static str,
+	},
+	/// A classical integration stopped before its last step.
+	#[error(transparent)]
+	Integration(Box<physical_model::IntegrationFailure>),
 	/// A collective step was rejected by another rank, or its common inputs differed.
 	#[cfg(feature = "quantum")]
 	#[error(transparent)]
@@ -87,20 +96,18 @@ pub mod observations;
 pub mod resources;
 pub mod simplex;
 
+pub mod box_geometry;
 pub mod burgers;
 pub mod carleman;
-pub mod lift;
-pub mod polynomial;
-pub use lift::LiftKind;
 pub mod classical_history;
+pub mod polynomial;
 
 pub mod kdv;
 
+pub mod physical_model;
 pub mod physical_space;
 
 pub mod stream_history;
-
-pub mod cases_high_order;
 
 #[cfg(feature = "distributed")]
 pub mod distributed_history;

@@ -10,6 +10,7 @@ use quest_cfd::{
 	PeriodicBdm1,
 	configuration::ConfigurationGrid,
 	kvn_recipe::{KvnHistoryRecipe, KvnRecipeLimits},
+	physical_model::PhysicalModel,
 	polynomial::PolynomialOde,
 	stream_history::HistoryRowDynamics,
 };
@@ -19,7 +20,7 @@ fn generated_rows_match_all_five_coordinate_csr_and_weighted_adjoint()
 -> Result<(), Box<dyn std::error::Error>> {
 	// Inviscid input isolates the nonlinear transport contribution.
 	let flow = PeriodicBdm1::assemble(0.)?;
-	let ode = PolynomialOde::from_periodic_bdm1(&flow, PolynomialLimits::default())?.dynamics;
+	let ode = flow.polynomial_ode(PolynomialLimits::default())?.ode;
 	for (cells, order) in [(2, 1), (1, 2)] {
 		let grid = ConfigurationGrid::uniform(5, -0.3, 0.3, cells, order, 2048)?;
 		let recipe = KvnHistoryRecipe::new(&grid, &ode, KvnRecipeLimits::default())?;
@@ -115,7 +116,7 @@ fn time_dependent_forcing_is_in_drift_and_generated_history_matches_stored()
 	}
 	// Autonomous nonlinear full physical fixture through both temporal DG orders.
 	let flow = PeriodicBdm1::assemble(0.01)?;
-	let ode = PolynomialOde::from_periodic_bdm1(&flow, PolynomialLimits::default())?.dynamics;
+	let ode = flow.polynomial_ode(PolynomialLimits::default())?.ode;
 	let grid = ConfigurationGrid::uniform(5, -0.3, 0.3, 1, 2, 243)?;
 	let generator = grid.generator(&flow, SparseLimits::default())?;
 	let recipe = KvnHistoryRecipe::new(&grid, &ode, KvnRecipeLimits::default())?;
@@ -173,7 +174,7 @@ fn arbitrary_tensor_rows_require_only_local_scratch_and_errors_propagate()
 -> Result<(), Box<dyn std::error::Error>> {
 	use quest_cfd::CfdError;
 	let flow = PeriodicBdm1::assemble(0.01)?;
-	let ode = PolynomialOde::from_periodic_bdm1(&flow, PolynomialLimits::default())?.dynamics;
+	let ode = flow.polynomial_ode(PolynomialLimits::default())?.ode;
 	let grid = ConfigurationGrid::uniform(5, -0.3, 0.3, 512, 1, usize::MAX)?;
 	let recipe = KvnHistoryRecipe::new(&grid, &ode, KvnRecipeLimits::default())?;
 	assert_eq!(recipe.dimension(), 1_125_899_906_842_624);

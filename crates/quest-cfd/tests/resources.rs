@@ -4,7 +4,10 @@
 	clippy::indexing_slicing,
 	clippy::suboptimal_flops
 )]
-use quest_cfd::resources::{ResourceRequest, estimate};
+use quest_cfd::{
+	cases::{BenchmarkContract, CaseId},
+	resources::{ResourceRequest, estimate},
+};
 
 #[test]
 fn full_lift_counts_beyond_machine_words_without_saturation() {
@@ -38,9 +41,9 @@ fn full_lift_counts_beyond_machine_words_without_saturation() {
 
 #[test]
 fn every_case_uses_its_entire_supplied_constraint_chart() {
-	for id in quest_cfd::cases::family_names() {
-		let manifest = quest_cfd::cases::manifest(id).unwrap();
-		let local = if manifest.dimension == 2 { 12 } else { 24 };
+	for id in CaseId::BENCHMARK_FAMILIES {
+		let contract = BenchmarkContract::of(id).unwrap();
+		let local = if contract.dimension == 2 { 12 } else { 24 };
 		let request = ResourceRequest {
 			local_velocity_dimension: local,
 			constraint_rank: 7,
@@ -53,8 +56,8 @@ fn every_case_uses_its_entire_supplied_constraint_chart() {
 		let report = estimate(&request).unwrap();
 		assert_eq!(report.independent_dimension, local - 7);
 		assert!(!report.fits_statevector_budget);
-		for reynolds in manifest.reynolds.iter().copied() {
-			assert!(manifest.viscosity(reynolds).unwrap() > 0.);
+		for reynolds in contract.reynolds.iter().copied() {
+			assert!(contract.viscosity(reynolds).unwrap() > 0.);
 		}
 	}
 }

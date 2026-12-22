@@ -13,12 +13,14 @@ use quest::{
 };
 use quest_cfd::{
 	CfdError,
+	box_geometry::BoxGeometry,
 	configuration::ConfigurationGrid,
 	distributed_history::{
 		DistributedHistoryLimits, DistributedHistoryOutcome, TemporalReadoutLimits,
 		prepare_history_inverse,
 	},
 	kvn_recipe::KvnRecipeLimits,
+	physical_model::PhysicalModel,
 	physical_observation::{
 		PhysicalObservableKind, PhysicalObservableLimits, PreparedPhysicalObservable,
 	},
@@ -117,7 +119,11 @@ fn projected_temporal_composition_preserves_interference_scaling_and_rejects_bef
 	let env = CollectiveEnvironment::builder(&comm)
 		.memory_budget(MemoryBudget::new(16 * 1024 * 1024))
 		.build()?;
-	let model = PhysicalSpace::box_mesh(2, 1, 1., 0.02, BoxBoundary::Cavity { lid_speed: 0. }, 1)?;
+	let model = PhysicalSpace::box_mesh(
+		BoxGeometry::new(2, 1, 1., BoxBoundary::Cavity { lid_speed: 0. })?,
+		0.02,
+		1,
+	)?;
 	assert_eq!(model.dimension(), 1);
 	let grid = ConfigurationGrid::uniform(1, -0.3, 0.3, 1, 2, 3)?;
 	let prepared_observable = PreparedPhysicalObservable::box_space(

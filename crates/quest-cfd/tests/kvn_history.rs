@@ -6,7 +6,10 @@
 	clippy::suboptimal_flops,
 	reason = "Independent bounded numerical references and manufactured convergence comparisons"
 )]
-use quest_cfd::{PeriodicBdm1, configuration::ConfigurationGrid, history::HistorySystem};
+use quest_cfd::{
+	PeriodicBdm1, configuration::ConfigurationGrid, history::HistorySystem,
+	physical_model::PhysicalModel,
+};
 
 #[test]
 fn weighted_kvn_retains_all_five_coordinates_and_history_initial_data()
