@@ -84,7 +84,9 @@ cargo run --locked -p xtask -- check-native-consumers --backends cpu,omp --loade
 Both commands preserve the compiler module environment while generating the
 consumer lockfile and compiling: Cargo starts from the captured native context
 with `QUEST_ROOT` and, unless the context selects one, `CXX` pinned to the
-discovered package, and `CARGO_BUILD_JOBS=4` unless the context sets it. After
+discovered package, and `CARGO_BUILD_JOBS=4` unless the context sets it. The
+consumer lockfile starts from the workspace `Cargo.lock` and keeps its versions,
+including any yanked since, so the check does not test a fresh resolution. After
 the build, the check requires that only `quest-sys`'s build script holds a
 `quest-native` CMake tree: every consumer reads the capability relay instead of
 discovering again. The default command also retains that environment
