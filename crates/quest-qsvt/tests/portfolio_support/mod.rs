@@ -5,7 +5,8 @@
 	reason = "Independent finite bounded primitive state reference and full-sector assertions"
 )]
 use quest_qsvt::{Complex64, ReplayEncoding, ReplayGate, ReplayKind};
-fn apply(state: &mut [Complex64], g: ReplayGate) -> quest_qsvt::Result<()> {
+/// Independent interpreter of one replay primitive on a whole register.
+pub fn apply(state: &mut [Complex64], g: ReplayGate) -> quest_qsvt::Result<()> {
 	assert_eq!(g.control_value & !g.control_mask, 0);
 	if let Some(t) = g.target {
 		assert_eq!(g.control_mask & (1 << t), 0);

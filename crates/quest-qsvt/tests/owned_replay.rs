@@ -3,10 +3,16 @@
 	clippy::indexing_slicing,
 	reason = "Small independent whole-unitary references"
 )]
+#[allow(
+	dead_code,
+	reason = "This target needs only the shared primitive interpreter"
+)]
+mod portfolio_support;
 use quest_qsp::{PhaseSequence, WxSymmetric};
 use quest_qsvt::{
-	Complex64, NumericalPolicy, OperandLayout, ReplayEncoding, ShiftRegister,
-	StructuredStencilEncoding, TensorShiftEncoding, TransformBuilder, materialize_program,
+	Complex64, MatchingEncoding, NumericalPolicy, OperandLayout, ProjectedEncoding, ReplayEncoding,
+	ShiftRegister, StructuredStencilEncoding, TensorShiftEncoding, TransformBuilder,
+	materialize_program,
 	replay_transform::{ReplayTransform, TransformSchedule},
 };
 
@@ -18,26 +24,56 @@ fn shift(width: usize, offset: usize) -> quest_qsvt::Result<TensorShiftEncoding>
 	)
 }
 
-// Catches replacing general projectors/source replay with matching-only conventions,
-// incorrect phases on failed sectors, and reversing the product incorrectly.
-#[googletest::gtest]
-fn arithmetic_stencil_schedule_matches_portable_whole_unitary_in_both_orientations()
--> googletest::Result<()> {
-	let policy = NumericalPolicy::default();
-	let encoding = StructuredStencilEncoding::new(
+fn stencil() -> quest_qsvt::Result<StructuredStencilEncoding> {
+	StructuredStencilEncoding::new(
 		1,
 		vec![
 			(Complex64::new(0.3, 0.4), shift(1, 1)?),
 			(Complex64::new(-0.8, 0.1), shift(1, 0)?),
 		],
-		policy,
-	)?;
-	for phases in [vec![0.17, -0.23, -0.23, 0.17], vec![0.21, -0.3, 0.21]] {
-		let sequence = PhaseSequence::<WxSymmetric>::builder(phases).build()?;
+		NumericalPolicy::default(),
+	)
+}
+fn matching() -> quest_qsvt::Result<MatchingEncoding> {
+	MatchingEncoding::from_sparse(
+		&quest_numerics::SparseMatrix::from_triplets(
+			2,
+			3,
+			quest_numerics::SparseFormat::Csr,
+			vec![
+				(0, 1, Complex64::new(0.3, 0.2)),
+				(1, 0, Complex64::new(-0.7, 0.1)),
+				(1, 2, Complex64::new(0.1, 0.0)),
+			],
+			quest_numerics::SparseLimits::default(),
+		)?,
+		NumericalPolicy::default(),
+	)
+}
+fn odd_and_even_phases() -> quest_qsvt::Result<[PhaseSequence<WxSymmetric>; 2]> {
+	Ok([
+		PhaseSequence::builder(vec![0.17, -0.23, -0.23, 0.17]).build()?,
+		PhaseSequence::builder(vec![0.21, -0.3, 0.21]).build()?,
+	])
+}
+fn wave(count: usize) -> Vec<Complex64> {
+	(0..count)
+		.map(|i| {
+			let x = f64::from(u32::try_from(i).unwrap_or(0));
+			Complex64::new((0.17 * x).sin(), (0.13 * x).cos())
+		})
+		.collect()
+}
+fn reference_matches_whole_unitary<E: ReplayEncoding>(
+	encoding: &E,
+	projected: &ProjectedEncoding,
+) -> googletest::Result<()> {
+	let policy = NumericalPolicy::default();
+	for sequence in odd_and_even_phases()? {
 		let replay = ReplayTransform::new(encoding.clone(), sequence.clone(), policy)?;
-		let width = encoding.num_qubits();
+		let width = encoding.descriptor()?.layout.num_qubits;
 		let portable = TransformBuilder::new()
-			.encoding(encoding.projected_encoding(policy)?)
+			.encoding(projected.clone())
 			.operands(OperandLayout::new(
 				width + 1,
 				(0..width).collect(),
@@ -47,9 +83,7 @@ fn arithmetic_stencil_schedule_matches_portable_whole_unitary_in_both_orientatio
 			.standard(sequence)
 			.build()?;
 		let matrix = materialize_program(portable.main(), policy)?;
-		let initial: Vec<_> = (0..matrix.nrows())
-			.map(|i| Complex64::new(f64::from(u32::try_from(i).unwrap_or(0)).sin(), 0.2))
-			.collect();
+		let initial = wave(matrix.nrows());
 		for adjoint in [false, true] {
 			let mut actual = initial.clone();
 			replay.apply_reference(&mut actual, adjoint, policy)?;
@@ -69,6 +103,61 @@ fn arithmetic_stencil_schedule_matches_portable_whole_unitary_in_both_orientatio
 		}
 	}
 	Ok(())
+}
+
+// Catches replacing general projectors/source references with matching-only conventions,
+// incorrect phases on failed sectors, and reversing the product incorrectly.
+#[googletest::gtest]
+fn reference_matches_portable_whole_unitary_in_both_orientations() -> googletest::Result<()> {
+	let policy = NumericalPolicy::default();
+	let encoding = matching()?;
+	reference_matches_whole_unitary(&encoding, &encoding.projected_encoding(policy)?)?;
+	let encoding = stencil()?;
+	reference_matches_whole_unitary(&encoding, &encoding.projected_encoding(policy)?)?;
+	let encoding = shift(2, 1)?;
+	reference_matches_whole_unitary(&encoding, &encoding.projected_encoding(policy)?)?;
+	Ok(())
+}
+
+fn references_match_their_gates<E: ReplayEncoding>(encoding: &E) -> googletest::Result<()> {
+	let policy = NumericalPolicy::default();
+	let close = |actual: &[Complex64], expected: &[Complex64]| {
+		googletest::expect_true!(
+			actual
+				.iter()
+				.zip(expected)
+				.all(|(a, b)| (*a - *b).norm() < 1e-11)
+		);
+	};
+	let width = encoding.descriptor()?.layout.num_qubits;
+	for adjoint in [false, true] {
+		let mut block = wave(1 << width);
+		let mut gates = block.clone();
+		encoding.apply_reference(&mut block, adjoint, policy)?;
+		encoding.visit_replay(adjoint, &mut |gate| {
+			portfolio_support::apply(&mut gates, gate)
+		})?;
+		close(&block, &gates);
+		for sequence in odd_and_even_phases()? {
+			let transform = ReplayTransform::new(encoding.clone(), sequence, policy)?;
+			let mut state = wave(2 << width);
+			let mut gates = state.clone();
+			transform.apply_reference(&mut state, adjoint, policy)?;
+			transform.visit_gates(adjoint, |gate| portfolio_support::apply(&mut gates, gate))?;
+			close(&state, &gates);
+		}
+	}
+	Ok(())
+}
+
+// ADR-0002: the step-wise reference and the gate lowering check each other, over
+// direct kernels, structured recipes and a source that keeps the trait's default.
+#[googletest::gtest]
+fn step_reference_agrees_with_gate_lowering_in_both_orientations() -> googletest::Result<()> {
+	references_match_their_gates(&matching()?)?;
+	references_match_their_gates(&stencil()?)?;
+	references_match_their_gates(&shift(2, 1)?)?;
+	references_match_their_gates(&RestrictedShift(shift(2, 1)?))
 }
 
 // Catches unconditional phases or H gates leaking across a signed outer control,
@@ -232,6 +321,104 @@ fn external_source_with_rectangular_offset_projectors_drives_shared_schedule()
 	Ok(())
 }
 
+fn real(values: &[f64]) -> Vec<Complex64> {
+	values.iter().map(|&x| Complex64::new(x, 0.0)).collect()
+}
+
+// Catches moving the matching inputs/outputs off index 2i, and reading an even
+// response through rows or an odd one through columns.
+#[googletest::gtest]
+fn matching_success_sector_keeps_index_two_i_with_columns_in_and_parity_out()
+-> googletest::Result<()> {
+	let policy = NumericalPolicy::default();
+	let descriptor = matching()?.descriptor()?;
+	let count = 2 << descriptor.layout.num_qubits;
+	let even = TransformSchedule::from_parts(descriptor.clone(), vec![0.1, 0.2, 0.1], 0.0, policy)?;
+	let odd = TransformSchedule::from_parts(descriptor, vec![0.1, 0.2], 0.0, policy)?;
+	let mut expected = real(&vec![0.0; count]);
+	for (index, value) in [(0, 0.6), (4, -0.8)] {
+		expected[index] = Complex64::new(value, 0.0);
+	}
+	for schedule in [&even, &odd] {
+		let (state, norm) = schedule.input_state(&real(&[3.0, 0.0, -4.0]), policy)?;
+		googletest::expect_eq!(norm, 5.0);
+		googletest::expect_eq!(state, expected);
+	}
+	let labels: Vec<_> = (0..count)
+		.map(|i| Complex64::new(f64::from(u32::try_from(i).unwrap_or(0)), 0.0))
+		.collect();
+	googletest::expect_eq!(even.success_amplitudes(&labels)?, real(&[0.0, 2.0, 4.0]));
+	googletest::expect_eq!(odd.success_amplitudes(&labels)?, real(&[0.0, 2.0]));
+	Ok(())
+}
+
+// Catches reading a success sector without its projector's offset range or with
+// the wrong side: B = [[1,0,0],[0,1,0]] sends the third input into failure.
+#[googletest::gtest]
+fn rectangular_offset_projectors_round_trip_through_right_and_left() -> googletest::Result<()> {
+	let policy = NumericalPolicy::default();
+	let encoding = RestrictedShift(shift(2, 1)?);
+	let input = real(&[3.0, 4.0, 12.0]);
+	let normalized: Vec<_> = input.iter().map(|z| z / 13.0).collect();
+	// Imaginary Wx response sin(pi/2) = 1 at degree zero, and p(x) = x at degree one.
+	for (phases, expected) in [
+		(vec![std::f64::consts::FRAC_PI_2], &normalized[..]),
+		(vec![std::f64::consts::FRAC_PI_4; 2], &normalized[..2]),
+	] {
+		let transform = ReplayTransform::new(
+			encoding.clone(),
+			PhaseSequence::<WxSymmetric>::builder(phases).build()?,
+			policy,
+		)?;
+		let (mut state, norm) = transform.schedule().input_state(&input, policy)?;
+		googletest::expect_eq!(norm, 13.0);
+		googletest::expect_eq!(state[..3], normalized[..]);
+		googletest::expect_eq!(state[3..], real(&[0.0; 5])[..]);
+		transform.apply_reference(&mut state, false, policy)?;
+		let output = transform.schedule().success_amplitudes(&state)?;
+		googletest::expect_eq!(output.len(), expected.len());
+		for (actual, expected) in output.iter().zip(expected) {
+			googletest::expect_true!((actual - expected).norm() < 1e-12);
+		}
+	}
+	Ok(())
+}
+
+// Catches allocating before admission and accepting inputs or states of another shape.
+#[googletest::gtest]
+fn success_sector_helpers_reject_wrong_shapes_norms_and_budgets() -> googletest::Result<()> {
+	let policy = NumericalPolicy::default();
+	let descriptor = matching()?.descriptor()?;
+	let count: usize = 2 << descriptor.layout.num_qubits;
+	let schedule = TransformSchedule::from_parts(descriptor, vec![0.1, 0.2], 0.0, policy)?;
+	let input = real(&[3.0, 0.0, -4.0]);
+	let live = count * size_of::<Complex64>() + schedule.retained_bytes()?;
+	googletest::expect_true!(
+		schedule
+			.input_state(&input, NumericalPolicy { max_bytes: live })
+			.is_ok()
+	);
+	googletest::expect_true!(matches!(
+		schedule.input_state(
+			&input,
+			NumericalPolicy {
+				max_bytes: live - 1
+			}
+		),
+		Err(quest_qsvt::Error::Budget(_))
+	));
+	for rejected in [
+		real(&[1.0, 0.0]),
+		real(&[0.0; 3]),
+		real(&[f64::NAN, 0.0, 0.0]),
+		real(&[f64::MAX; 3]),
+	] {
+		googletest::expect_true!(schedule.input_state(&rejected, policy).is_err());
+	}
+	googletest::expect_true!(schedule.success_amplitudes(&input).is_err());
+	Ok(())
+}
+
 // Catches accepting descriptor promises inconsistent with clean initialization,
 // and mutation before physical operand/storage admission.
 #[googletest::gtest]
@@ -328,32 +515,16 @@ fn stencil_operator_identity_is_separate_from_color_order_construction() -> goog
 
 // Catches charging logical phase length when the owning import retains much more capacity.
 #[googletest::gtest]
-fn conversion_admission_charges_owned_phase_capacity_for_both_constructors()
+fn conversion_admission_charges_owned_phase_capacity_for_shift_and_matching()
 -> googletest::Result<()> {
 	let policy = NumericalPolicy { max_bytes: 8192 };
 	let shift_source = shift(2, 1)?;
-	let matching_source = quest_qsvt::MatchingEncoding::from_sparse(
-		&quest_numerics::SparseMatrix::from_triplets(
-			1,
-			1,
-			quest_numerics::SparseFormat::Csr,
-			vec![(0, 0, Complex64::new(0.3, 0.4))],
-			quest_numerics::SparseLimits::default(),
-		)?,
-		policy,
-	)?;
+	let matching_source = matching()?;
 	let small = PhaseSequence::<WxSymmetric>::builder(vec![0.2, 0.2]).build()?;
 	googletest::expect_true!(
 		ReplayTransform::new(shift_source.clone(), small.clone(), policy).is_ok()
 	);
-	googletest::expect_true!(
-		quest_qsvt::replay_transform::MatchingTransform::new(
-			matching_source.clone(),
-			small,
-			policy
-		)
-		.is_ok()
-	);
+	googletest::expect_true!(ReplayTransform::new(matching_source.clone(), small, policy).is_ok());
 	let mut oversized = Vec::with_capacity(131_072);
 	oversized.extend([0.2, 0.2]);
 	let retained = PhaseSequence::<WxSymmetric>::builder(oversized).build()?;
@@ -362,7 +533,7 @@ fn conversion_admission_charges_owned_phase_capacity_for_both_constructors()
 		Err(quest_qsvt::Error::Budget(_))
 	));
 	googletest::expect_true!(matches!(
-		quest_qsvt::replay_transform::MatchingTransform::new(matching_source, retained, policy),
+		ReplayTransform::new(matching_source, retained, policy),
 		Err(quest_qsvt::Error::Budget(_))
 	));
 	Ok(())

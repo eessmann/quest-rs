@@ -1,9 +1,9 @@
 //! Owned QSVT schedules over general replayable encodings, without expanded circuits.
-use crate::{Complex64, Error, MatchingEncoding, NumericalPolicy, Result, StandardConvention};
+use crate::{Complex64, Error, NumericalPolicy, Result, StandardConvention};
 use quest_qsp::{PhaseSequence, WxSymmetric};
-use std::ops::{Mul, Neg};
+use std::ops::{Div, Mul, Neg};
 
-/// One semantic operation interpreted against the separately prepared matching source.
+/// One semantic operation interpreted against the separately prepared source.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TransformStep {
 	/// Unconditional Hadamard on the response bit.
@@ -40,6 +40,14 @@ impl TransformStep {
 		}
 	}
 }
+/// Heap storage of one frozen phase vector: its elements, `Vec` header and `Arc` counts.
+fn payload_bytes(capacity: usize) -> Result<usize> {
+	capacity
+		.checked_mul(size_of::<f64>())
+		.and_then(|n| n.checked_add(size_of::<Vec<f64>>()))
+		.and_then(|n| n.checked_add(size_of::<[usize; 2]>()))
+		.ok_or(Error::Budget("QSVT phase storage"))
+}
 /// Compact immutable QSVT phase schedule, independent of the full sparse source.
 ///
 /// Only a compact encoding descriptor and the actual projector phases are retained.
@@ -69,7 +77,7 @@ impl TransformSchedule {
 				.checked_add(1)
 				.ok_or(Error::Budget("QSVT response width"))?,
 		)?;
-		admit_phase_conversion(&sequence, 0, 0, size_of::<Self>(), policy)?;
+		admit_phase_conversion(&sequence, policy)?;
 		let degree = sequence.degree();
 		let converted = WxSymmetric::projector_phases(&sequence);
 		let live = sequence
@@ -104,53 +112,25 @@ impl TransformSchedule {
 		Ok(result)
 	}
 	/// Copy the exact independently certified projector payload and scalar response attestation.
-	/// The caller retains the full certificate/provenance separately.
+	/// The caller retains the full certificate/provenance separately. One admission,
+	/// before allocating, charges that certificate and the finished schedule.
 	/// # Errors
-	/// Rejects certificate evidence, source contract and concurrent storage admission.
+	/// Rejects the source contract and concurrent storage admission.
 	#[cfg(feature = "certification")]
 	pub fn from_certified_projector(
 		descriptor: crate::EncodingDescriptor,
 		certificate: &quest_qsp::certification::CertifiedProjectorPhases,
 		policy: NumericalPolicy,
 	) -> Result<Self> {
-		descriptor.validate()?;
-		crate::matching::bit(
-			descriptor
-				.layout
-				.num_qubits
-				.checked_add(1)
-				.ok_or(Error::Budget("QSVT response width"))?,
-		)?;
-		let envelope = certificate
-			.attempts()
-			.iter()
-			.map(quest_qsp::certification::CertificationAttempt::modeled_peak_bytes)
-			.max()
-			.ok_or(Error::Encoding(
-				"projector certificate lacks accounting evidence",
-			))?;
-		let planned = certificate
-			.values()
-			.len()
-			.checked_mul(size_of::<f64>())
-			.and_then(|n| n.checked_add(envelope))
-			.and_then(|n| n.checked_add(size_of::<Self>()))
-			.and_then(|n| n.checked_add(size_of::<Vec<f64>>()))
-			.and_then(|n| n.checked_add(size_of::<[usize; 2]>()))
-			.ok_or(Error::Budget("QSVT certified phase capacity"))?;
-		crate::matching::admit(planned, policy)?;
+		// The borrowed certificate stays live beside the one new phase vector.
+		let live = payload_bytes(certificate.values().len())?
+			.checked_add(size_of::<Self>())
+			.and_then(|n| n.checked_add(certificate.retained_bytes().ok()?))
+			.ok_or(Error::Budget("QSVT certified phase storage"))?;
+		crate::matching::admit(live, policy)?;
 		let mut phases = crate::matching::reserve(certificate.values().len())?;
-		let peak = phases
-			.capacity()
-			.checked_mul(size_of::<f64>())
-			.and_then(|n| n.checked_add(envelope))
-			.and_then(|n| n.checked_add(size_of::<Self>()))
-			.and_then(|n| n.checked_add(size_of::<Vec<f64>>()))
-			.and_then(|n| n.checked_add(size_of::<[usize; 2]>()))
-			.ok_or(Error::Budget("QSVT certified phase capacity"))?;
-		crate::matching::admit(peak, policy)?;
 		phases.extend_from_slice(certificate.values());
-		let mut result = Self::from_parts(descriptor, phases, certificate.readout_phase(), policy)?;
+		let mut result = Self::freeze(descriptor, phases, certificate.readout_phase())?;
 		result.projector_response_bound = Some(certificate.response_bound().upper_f64());
 		Ok(result)
 	}
@@ -158,12 +138,23 @@ impl TransformSchedule {
 	/// This constructor carries no independent response certificate.
 	///
 	/// # Errors
-	/// Rejects header/phase/width invariants, retained capacities and storage limits.
+	/// Rejects descriptor/phase/width invariants, retained capacities and storage limits.
 	pub fn from_parts(
 		descriptor: crate::EncodingDescriptor,
 		phases: Vec<f64>,
 		readout: f64,
 		policy: NumericalPolicy,
+	) -> Result<Self> {
+		let bytes = payload_bytes(phases.capacity())?
+			.checked_add(size_of::<Self>())
+			.ok_or(Error::Budget("QSVT phase storage"))?;
+		crate::matching::admit(bytes, policy)?;
+		Self::freeze(descriptor, phases, readout)
+	}
+	fn freeze(
+		descriptor: crate::EncodingDescriptor,
+		phases: Vec<f64>,
+		readout: f64,
 	) -> Result<Self> {
 		descriptor.validate()?;
 		if phases.is_empty() || phases.iter().any(|p| !p.is_finite()) || !readout.is_finite() {
@@ -182,14 +173,6 @@ impl TransformSchedule {
 			.and_then(|degree| degree.checked_mul(4))
 			.and_then(|count| count.checked_add(5))
 			.ok_or(Error::Budget("QSVT schedule count"))?;
-		let bytes = phases
-			.capacity()
-			.checked_mul(size_of::<f64>())
-			.and_then(|n| n.checked_add(size_of::<Self>()))
-			.and_then(|n| n.checked_add(size_of::<Vec<f64>>()))
-			.and_then(|n| n.checked_add(2_usize.checked_mul(size_of::<usize>())?))
-			.ok_or(Error::Budget("QSVT phase storage"))?;
-		crate::matching::admit(bytes, policy)?;
 		Ok(Self {
 			descriptor,
 			phases: std::sync::Arc::new(phases),
@@ -218,9 +201,9 @@ impl TransformSchedule {
 	pub fn degree(&self) -> usize {
 		self.phases.len().saturating_sub(1)
 	}
-	/// Response bit is above the complete matching register.
+	/// Response bit is above the complete source register.
 	/// # Errors
-	/// Retains checked scalar header width failures.
+	/// Rejects response width overflow.
 	pub fn num_qubits(&self) -> Result<usize> {
 		self.descriptor
 			.layout
@@ -243,13 +226,75 @@ impl TransformSchedule {
 	/// # Errors
 	/// Rejects integer accounting overflow.
 	pub fn retained_bytes(&self) -> Result<usize> {
-		self.phases
-			.capacity()
-			.checked_mul(size_of::<f64>())
-			.and_then(|n| n.checked_add(size_of::<Self>()))
-			.and_then(|n| n.checked_add(size_of::<Vec<f64>>()))
-			.and_then(|n| n.checked_add(2_usize.checked_mul(size_of::<usize>())?))
+		payload_bytes(self.phases.capacity())?
+			.checked_add(size_of::<Self>())
 			.ok_or(Error::Budget("QSVT phase storage"))
+	}
+	/// Prepare the normalized input in the success sector, and return it with its norm.
+	/// Input coordinates follow the right projector; the response bit is clean.
+	/// # Errors
+	/// Rejects the input's length, a zero or nonfinite norm, and a state that does not
+	/// fit the policy beside this schedule.
+	pub fn input_state(
+		&self,
+		input: &[Complex64],
+		policy: NumericalPolicy,
+	) -> Result<(Vec<Complex64>, f64)> {
+		if input.len() != self.descriptor.cols {
+			return Err(Error::Encoding("QSVT input dimension"));
+		}
+		let norm = input.iter().fold(0.0_f64, |n, z| n.hypot(z.norm()));
+		if !norm.is_finite() || norm <= 0.0 {
+			return Err(Error::Encoding("QSVT input norm"));
+		}
+		let length = crate::matching::bit(self.num_qubits()?)?;
+		let live = length
+			.checked_mul(size_of::<Complex64>())
+			.and_then(|n| n.checked_add(self.retained_bytes().ok()?))
+			.ok_or(Error::Budget("QSVT input state"))?;
+		crate::matching::admit(live, policy)?;
+		let space = self
+			.descriptor
+			.right
+			.logical_space::<crate::Right>(self.descriptor.layout.num_qubits, policy)?;
+		let mut state = crate::matching::reserve(length)?;
+		state.resize(length, Complex64::new(0.0, 0.0));
+		for (logical, value) in input.iter().enumerate() {
+			*space
+				.coordinate_at(logical)
+				.and_then(|physical| state.get_mut(physical))
+				.ok_or(Error::Encoding("QSVT input coordinate"))? = value.div(norm);
+		}
+		Ok((state, norm))
+	}
+	/// Read the unnormalized result from the success sector; failure amplitude is ignored.
+	/// An even degree maps right to right, so its output is read through the right
+	/// projector. An odd degree is read through the left one.
+	/// # Errors
+	/// Rejects a state of another width and output allocation failure.
+	pub fn success_amplitudes(&self, state: &[Complex64]) -> Result<Vec<Complex64>> {
+		if state.len() != crate::matching::bit(self.num_qubits()?)? {
+			return Err(Error::Encoding("QSVT output state shape"));
+		}
+		let output = if self.degree().is_multiple_of(2) {
+			&self.descriptor.right
+		} else {
+			&self.descriptor.left
+		};
+		let space = output.logical_space::<crate::Left>(
+			self.descriptor.layout.num_qubits,
+			NumericalPolicy::default(),
+		)?;
+		let mut amplitudes = crate::matching::reserve(space.logical_dimension())?;
+		for logical in 0..space.logical_dimension() {
+			amplitudes.push(
+				*space
+					.coordinate_at(logical)
+					.and_then(|physical| state.get(physical))
+					.ok_or(Error::Encoding("QSVT output coordinate"))?,
+			);
+		}
+		Ok(amplitudes)
 	}
 	/// Lazily replay the admitted phase schedule, preserving the visitor's error type.
 	///
@@ -392,92 +437,10 @@ impl TransformSchedule {
 		}
 	}
 }
-/// Compatibility schedule over the matching manifest and shared general iteration.
-#[derive(Clone, Debug)]
-pub struct MatchingSchedule {
-	header: crate::MatchingHeader,
-	inner: TransformSchedule,
-}
-impl MatchingSchedule {
-	/// Freeze an explicitly supplied rounded projector payload.
-	/// # Errors
-	/// Rejects invalid manifest/phases, widths and retained storage budgets.
-	pub fn from_parts(
-		header: crate::MatchingHeader,
-		phases: Vec<f64>,
-		readout: f64,
-		policy: NumericalPolicy,
-	) -> Result<Self> {
-		let inner = TransformSchedule::from_parts(
-			crate::EncodingDescriptor::from_matching_header(header)?,
-			phases,
-			readout,
-			policy,
-		)?;
-		let result = Self { header, inner };
-		crate::matching::admit(result.retained_bytes()?, policy)?;
-		Ok(result)
-	}
-	#[must_use]
-	pub const fn header(&self) -> crate::MatchingHeader {
-		self.header
-	}
-	#[must_use]
-	pub fn values(&self) -> &[f64] {
-		self.inner.values()
-	}
-	#[must_use]
-	pub const fn readout_phase(&self) -> f64 {
-		self.inner.readout_phase()
-	}
-	#[must_use]
-	pub fn degree(&self) -> usize {
-		self.inner.degree()
-	}
-	/// # Errors
-	/// Rejects response width overflow.
-	pub fn num_qubits(&self) -> Result<usize> {
-		self.inner.num_qubits()
-	}
-	#[must_use]
-	pub const fn conversion_roundoff_estimate(&self) -> f64 {
-		self.inner.conversion_roundoff_estimate()
-	}
-	#[must_use]
-	pub const fn projector_response_bound(&self) -> Option<f64> {
-		self.inner.projector_response_bound()
-	}
-	/// General descriptor and phase schedule, sharing the immutable phase payload.
-	#[must_use]
-	pub const fn general_schedule(&self) -> &TransformSchedule {
-		&self.inner
-	}
-	/// # Errors
-	/// Rejects retained storage accounting overflow.
-	pub fn retained_bytes(&self) -> Result<usize> {
-		self.inner
-			.retained_bytes()?
-			.checked_add(size_of::<crate::MatchingHeader>())
-			.ok_or(Error::Budget("matching schedule bytes"))
-	}
-	/// Replay without retaining expanded operations.
-	/// # Errors
-	/// Propagates visitor and checked index failures.
-	pub fn visit_steps<E: From<Error>>(
-		&self,
-		adjoint: bool,
-		visitor: impl FnMut(TransformStep) -> std::result::Result<(), E>,
-	) -> std::result::Result<(), E> {
-		self.inner.visit_steps(adjoint, visitor)
-	}
-}
 // The caller's imported Vec remains retained while conversion allocates its
-// output. Also reserve a concurrent frozen phase copy and its owning metadata.
+// output. Also reserve a concurrent frozen phase copy and the finished schedule.
 fn admit_phase_conversion(
 	sequence: &PhaseSequence<WxSymmetric>,
-	source_bytes: usize,
-	owner_bytes: usize,
-	schedule_bytes: usize,
 	policy: NumericalPolicy,
 ) -> Result<()> {
 	let input_bytes = sequence.retained_bytes()?;
@@ -487,358 +450,18 @@ fn admit_phase_conversion(
 		.checked_mul(size_of::<f64>())
 		.and_then(|n| n.checked_mul(2))
 		.and_then(|n| n.checked_add(input_bytes))
-		.and_then(|n| n.checked_add(source_bytes))
-		.and_then(|n| n.checked_add(owner_bytes))
-		.and_then(|n| n.checked_add(schedule_bytes))
+		.and_then(|n| n.checked_add(size_of::<TransformSchedule>()))
 		.and_then(|n| n.checked_add(size_of::<quest_qsp::ConvertedProjectorPhases>()))
 		.and_then(|n| n.checked_add(size_of::<Vec<f64>>()))
 		.and_then(|n| n.checked_add(2_usize.checked_mul(size_of::<usize>())?))
 		.ok_or(Error::Budget("QSVT conversion bytes"))?;
 	crate::matching::admit(bytes, policy)
 }
-/// Owning root/reference QSVT execution source and its independent compact phase schedule.
-#[derive(Clone, Debug)]
-pub struct MatchingTransform {
-	encoding: MatchingEncoding,
-	schedule: MatchingSchedule,
-	certificate_bytes: usize,
-	#[cfg(feature = "certification")]
-	projector_certificate:
-		Option<std::sync::Arc<quest_qsp::certification::CertifiedProjectorPhases>>,
-}
-impl MatchingTransform {
-	/// Convert supplied Wx phases once into a bounded replay schedule.
-	/// # Errors
-	/// Rejects retained/temporary phase/source storage and checked response widths.
-	pub fn new(
-		encoding: MatchingEncoding,
-		sequence: PhaseSequence<WxSymmetric>,
-		policy: NumericalPolicy,
-	) -> Result<Self> {
-		admit_phase_conversion(
-			&sequence,
-			encoding.resources().retained_bytes,
-			size_of::<Self>(),
-			size_of::<MatchingSchedule>(),
-			policy,
-		)?;
-		let header = crate::MatchingHeader::from_encoding(&encoding)?;
-		let mut phase_policy = policy;
-		phase_policy.max_bytes = policy
-			.max_bytes
-			.checked_sub(
-				encoding
-					.resources()
-					.retained_bytes
-					.checked_add(size_of::<Self>())
-					.ok_or(Error::Budget("QSVT source bytes"))?,
-			)
-			.ok_or(Error::Budget("QSVT source bytes"))?;
-		let inner = TransformSchedule::from_phase_sequence(
-			crate::EncodingDescriptor::from_matching_header(header)?,
-			sequence,
-			phase_policy,
-		)?;
-		Ok(Self {
-			encoding,
-			schedule: MatchingSchedule { header, inner },
-			certificate_bytes: 0,
-			#[cfg(feature = "certification")]
-			projector_certificate: None,
-		})
-	}
-	/// Retain and execute the exact independently certified rounded projector phases/readout.
-	/// # Errors
-	/// Rejects source/schedule/certificate admission and width/index overflow.
-	#[cfg(feature = "certification")]
-	pub fn from_certified_projector(
-		encoding: MatchingEncoding,
-		certificate: quest_qsp::certification::CertifiedProjectorPhases,
-		policy: NumericalPolicy,
-	) -> Result<Self> {
-		let certificate_bytes = certificate
-			.attempts()
-			.iter()
-			.map(quest_qsp::certification::CertificationAttempt::modeled_peak_bytes)
-			.max()
-			.ok_or(Error::Encoding(
-				"projector certificate lacks accounting evidence",
-			))?;
-		let peak = certificate
-			.values()
-			.len()
-			.checked_mul(size_of::<f64>())
-			.and_then(|n| n.checked_mul(2))
-			.and_then(|n| n.checked_add(encoding.resources().retained_bytes))
-			.and_then(|n| n.checked_add(size_of::<Self>()))
-			.and_then(|n| n.checked_add(size_of::<MatchingSchedule>()))
-			.and_then(|n| n.checked_add(certificate_bytes))
-			.ok_or(Error::Budget("QSVT schedule bytes"))?;
-		crate::matching::admit(peak, policy)?;
-		let header = crate::MatchingHeader::from_encoding(&encoding)?;
-		let mut phase_policy = policy;
-		phase_policy.max_bytes = policy
-			.max_bytes
-			.checked_sub(
-				encoding
-					.resources()
-					.retained_bytes
-					.checked_add(size_of::<Self>())
-					.ok_or(Error::Budget("QSVT source bytes"))?,
-			)
-			.ok_or(Error::Budget("QSVT source bytes"))?;
-		let inner = TransformSchedule::from_certified_projector(
-			crate::EncodingDescriptor::from_matching_header(header)?,
-			&certificate,
-			phase_policy,
-		)?;
-		Ok(Self {
-			encoding,
-			schedule: MatchingSchedule { header, inner },
-			certificate_bytes,
-			projector_certificate: Some(std::sync::Arc::new(certificate)),
-		})
-	}
-	/// Export independently owned phase/header replay, retaining no sparse source or full certificate.
-	/// # Errors
-	/// Rejects exported retained phase storage beyond policy.
-	pub fn schedule(&self, policy: NumericalPolicy) -> Result<MatchingSchedule> {
-		crate::matching::admit(self.schedule.retained_bytes()?, policy)?;
-		Ok(self.schedule.clone())
-	}
-	/// Retained source, compact phase schedule and conservative certificate allowance.
-	/// # Errors
-	/// Rejects integer accounting overflow.
-	pub fn retained_bytes(&self) -> Result<usize> {
-		self.schedule
-			.retained_bytes()?
-			.checked_add(self.encoding.resources().retained_bytes)
-			.and_then(|n| n.checked_add(size_of::<Self>()))
-			.and_then(|n| n.checked_add(self.certificate_bytes))
-			.ok_or(Error::Budget("QSVT retained bytes"))
-	}
-	/// Exact owned independent projector certificate, when supplied.
-	#[cfg(feature = "certification")]
-	#[must_use]
-	pub fn projector_certificate(
-		&self,
-	) -> Option<&quest_qsp::certification::CertifiedProjectorPhases> {
-		self.projector_certificate.as_deref()
-	}
-	#[must_use]
-	pub const fn encoding(&self) -> &MatchingEncoding {
-		&self.encoding
-	}
-	#[must_use]
-	pub fn degree(&self) -> usize {
-		self.schedule.degree()
-	}
-	#[must_use]
-	pub fn num_qubits(&self) -> usize {
-		self.encoding.num_qubits().saturating_add(1)
-	}
-	#[must_use]
-	pub const fn conversion_roundoff_estimate(&self) -> f64 {
-		self.schedule.inner.conversion_roundoff
-	}
-	/// Replay either orientation without expanded semantic/gate instruction storage.
-	/// # Errors
-	/// Propagates visitor and checked-index failures.
-	pub fn visit_steps(
-		&self,
-		adjoint: bool,
-		visitor: impl FnMut(TransformStep) -> Result<()>,
-	) -> Result<()> {
-		self.schedule.visit_steps(adjoint, visitor)
-	}
-	/// Whole-register reference execution, including unsuccessful sectors.
-	/// This is an explicitly bounded simulator, never a large-problem fallback.
-	/// # Errors
-	/// Rejects full-state size/byte limits, nonfinite state, and source failures.
-	#[allow(
-		clippy::arithmetic_side_effects,
-		reason = "Finite binary64 unitary kernels validate generated amplitudes before reporting success"
-	)]
-	pub fn apply_reference(
-		&self,
-		state: &mut [Complex64],
-		adjoint: bool,
-		policy: NumericalPolicy,
-	) -> Result<()> {
-		let half = 1usize
-			.checked_shl(
-				u32::try_from(self.encoding.num_qubits())
-					.map_err(|_| Error::Budget("QSVT state width"))?,
-			)
-			.ok_or(Error::Budget("QSVT state width"))?;
-		let length = half
-			.checked_mul(2)
-			.ok_or(Error::Budget("QSVT state length"))?;
-		let bytes = length
-			.checked_add(half)
-			.and_then(|n| n.checked_mul(size_of::<Complex64>()))
-			.and_then(|n| n.checked_add(self.retained_bytes().ok()?))
-			.ok_or(Error::Budget("QSVT reference bytes"))?;
-		if length != state.len() {
-			return Err(Error::Encoding("QSVT replay state shape"));
-		}
-		if bytes > policy.max_bytes {
-			return Err(Error::Budget("QSVT reference state"));
-		}
-		if state.iter().any(|z| !z.re.is_finite() || !z.im.is_finite()) {
-			return Err(Error::NonFinite);
-		}
-		self.visit_steps(adjoint, |step| {
-			match step {
-				TransformStep::Hadamard => {
-					let (low, high) = state.split_at_mut(half);
-					for (a, b) in low.iter_mut().zip(high) {
-						let x = *a;
-						let y = *b;
-						*a = (x + y) * std::f64::consts::FRAC_1_SQRT_2;
-						*b = (x - y) * std::f64::consts::FRAC_1_SQRT_2;
-					}
-				}
-				TransformStep::ResponseRotation(angle) => {
-					let (low, high) = state.split_at_mut(half);
-					for z in low {
-						*z *= Complex64::from_polar(1.0, -0.5 * angle);
-					}
-					for z in high {
-						*z *= Complex64::from_polar(1.0, 0.5 * angle);
-					}
-				}
-				TransformStep::Projector {
-					left,
-					angle,
-					response,
-				} => {
-					let block = if response {
-						state
-							.get_mut(half..)
-							.ok_or(Error::Encoding("QSVT response range"))?
-					} else {
-						state
-							.get_mut(..half)
-							.ok_or(Error::Encoding("QSVT response range"))?
-					};
-					let logical = if left {
-						self.encoding.rows()
-					} else {
-						self.encoding.cols()
-					};
-					let positive = Complex64::from_polar(1.0, angle);
-					let negative = positive.conj();
-					for (i, z) in block.iter_mut().enumerate() {
-						*z *= if i % 2 == 0 && i / 2 < logical {
-							positive
-						} else {
-							negative
-						};
-					}
-				}
-				TransformStep::Oracle { adjoint, response } => {
-					let block = if response {
-						state
-							.get_mut(half..)
-							.ok_or(Error::Encoding("QSVT response range"))?
-					} else {
-						state
-							.get_mut(..half)
-							.ok_or(Error::Encoding("QSVT response range"))?
-					};
-					self.encoding.apply_reference(block, adjoint, policy)?;
-				}
-			}
-			Ok(())
-		})?;
-		if state.iter().any(|z| !z.re.is_finite() || !z.im.is_finite()) {
-			return Err(Error::NonFinite);
-		}
-		Ok(())
-	}
-
-	/// Prepare a normalized RHS only in the right successful logical subspace.
-	/// # Errors
-	/// Rejects zero/nonfinite RHS, shape mismatch, or state allocation budget.
-	#[allow(
-		clippy::arithmetic_side_effects,
-		reason = "Finite RHS normalization checks all inputs and its resulting norm"
-	)]
-	pub fn prepare_rhs(
-		&self,
-		rhs: &[Complex64],
-		policy: NumericalPolicy,
-	) -> Result<(Vec<Complex64>, f64)> {
-		if rhs.len() != self.encoding.cols() {
-			return Err(Error::Encoding("QSVT RHS dimension"));
-		}
-		let norm = rhs.iter().fold(0.0_f64, |n, z| n.hypot(z.norm()));
-		if !norm.is_finite() || norm <= 0.0 {
-			return Err(Error::Encoding("QSVT RHS norm"));
-		}
-		let length = 1usize
-			.checked_shl(
-				u32::try_from(self.num_qubits()).map_err(|_| Error::Budget("QSVT state width"))?,
-			)
-			.ok_or(Error::Budget("QSVT state width"))?;
-		if length
-			.checked_mul(size_of::<Complex64>())
-			.and_then(|n| n.checked_add(self.retained_bytes().ok()?))
-			.is_none_or(|n| n > policy.max_bytes)
-		{
-			return Err(Error::Budget("QSVT RHS preparation"));
-		}
-		let mut state = Vec::new();
-		state
-			.try_reserve_exact(length)
-			.map_err(|_| Error::Budget("QSVT RHS allocation"))?;
-		state.resize(length, Complex64::new(0.0, 0.0));
-		for (i, z) in rhs.iter().enumerate() {
-			*state
-				.get_mut(i.checked_mul(2).ok_or(Error::Budget("QSVT RHS index"))?)
-				.ok_or(Error::Encoding("QSVT RHS index"))? = *z / norm;
-		}
-		Ok((state, norm))
-	}
-	/// Decode unnormalized successful amplitudes; success mass is not discarded.
-	/// # Errors
-	/// Rejects incorrectly sized state or logical allocation failure.
-	pub fn successful_amplitudes(&self, state: &[Complex64]) -> Result<Vec<Complex64>> {
-		let length = 1usize
-			.checked_shl(
-				u32::try_from(self.num_qubits()).map_err(|_| Error::Budget("QSVT state width"))?,
-			)
-			.ok_or(Error::Budget("QSVT state width"))?;
-		if length != state.len() {
-			return Err(Error::Encoding("QSVT output state shape"));
-		}
-		let count = if self.degree().is_multiple_of(2) {
-			self.encoding.cols()
-		} else {
-			self.encoding.rows()
-		};
-		let mut output = Vec::new();
-		output
-			.try_reserve_exact(count)
-			.map_err(|_| Error::Budget("QSVT output allocation"))?;
-		for i in 0..count {
-			output.push(
-				*state
-					.get(i.checked_mul(2).ok_or(Error::Budget("QSVT output index"))?)
-					.ok_or(Error::Encoding("QSVT output index"))?,
-			);
-		}
-		Ok(output)
-	}
-}
-
 /// Owns an arbitrary replay encoding and its bound compact QSVT phase schedule.
 #[derive(Clone, Debug)]
 pub struct ReplayTransform<E: crate::ReplayEncoding> {
 	encoding: E,
 	schedule: TransformSchedule,
-	certificate_bytes: usize,
 	#[cfg(feature = "certification")]
 	projector_certificate:
 		Option<std::sync::Arc<quest_qsp::certification::CertifiedProjectorPhases>>,
@@ -852,26 +475,31 @@ impl<E: crate::ReplayEncoding> ReplayTransform<E> {
 		sequence: PhaseSequence<WxSymmetric>,
 		policy: NumericalPolicy,
 	) -> Result<Self> {
-		admit_phase_conversion(
-			&sequence,
-			encoding.retained_bytes()?,
-			size_of::<Self>(),
-			size_of::<TransformSchedule>(),
-			policy,
+		let schedule = TransformSchedule::from_phase_sequence(
+			encoding.descriptor()?,
+			sequence,
+			Self::schedule_policy(&encoding, policy)?,
 		)?;
-		let mut phase_policy = policy;
-		phase_policy.max_bytes = policy
-			.max_bytes
-			.checked_sub(
-				encoding
-					.retained_bytes()?
-					.checked_add(size_of::<Self>())
-					.ok_or(Error::Budget("QSVT source bytes"))?,
-			)
+		Ok(Self::bind(encoding, schedule))
+	}
+	/// What `policy` leaves for a schedule and whatever is live while it is built.
+	/// The schedule accounts for its own struct, which lies inside the transform's.
+	fn schedule_policy(encoding: &E, policy: NumericalPolicy) -> Result<NumericalPolicy> {
+		let max_bytes = encoding
+			.retained_bytes()?
+			.checked_add(size_of::<Self>())
+			.and_then(|n| n.checked_sub(size_of::<TransformSchedule>()))
+			.and_then(|n| policy.max_bytes.checked_sub(n))
 			.ok_or(Error::Budget("QSVT source bytes"))?;
-		let schedule =
-			TransformSchedule::from_phase_sequence(encoding.descriptor()?, sequence, phase_policy)?;
-		Self::from_schedule(encoding, schedule, policy)
+		Ok(NumericalPolicy { max_bytes })
+	}
+	const fn bind(encoding: E, schedule: TransformSchedule) -> Self {
+		Self {
+			encoding,
+			schedule,
+			#[cfg(feature = "certification")]
+			projector_certificate: None,
+		}
 	}
 	/// Bind an independently owned phase schedule to its exact source contract.
 	/// # Errors
@@ -886,62 +514,27 @@ impl<E: crate::ReplayEncoding> ReplayTransform<E> {
 		if descriptor != schedule.descriptor {
 			return Err(Error::Encoding("QSVT source/layout/construction mismatch"));
 		}
-		let result = Self {
-			encoding,
-			schedule,
-			certificate_bytes: 0,
-			#[cfg(feature = "certification")]
-			projector_certificate: None,
-		};
+		let result = Self::bind(encoding, schedule);
 		crate::matching::admit(result.retained_bytes()?, policy)?;
 		Ok(result)
 	}
 	/// Retain exact independently certified rounded phases and readout.
+	/// The schedule factory's one admission equals the finished [`Self::retained_bytes`].
 	/// # Errors
-	/// Rejects certificate accounting, descriptor and source/storage budgets.
+	/// Rejects descriptor and source/schedule/certificate storage budgets.
 	#[cfg(feature = "certification")]
 	pub fn from_certified_projector(
 		encoding: E,
 		certificate: quest_qsp::certification::CertifiedProjectorPhases,
 		policy: NumericalPolicy,
 	) -> Result<Self> {
-		let certificate_bytes = certificate
-			.attempts()
-			.iter()
-			.map(quest_qsp::certification::CertificationAttempt::modeled_peak_bytes)
-			.max()
-			.ok_or(Error::Encoding(
-				"projector certificate lacks accounting evidence",
-			))?;
-		let peak = certificate
-			.values()
-			.len()
-			.checked_mul(size_of::<f64>())
-			.and_then(|n| n.checked_add(certificate_bytes))
-			.and_then(|n| n.checked_add(encoding.retained_bytes().ok()?))
-			.and_then(|n| n.checked_add(size_of::<Self>()))
-			.and_then(|n| n.checked_add(size_of::<TransformSchedule>()))
-			.ok_or(Error::Budget("QSVT certified schedule bytes"))?;
-		crate::matching::admit(peak, policy)?;
-		let mut phase_policy = policy;
-		phase_policy.max_bytes = policy
-			.max_bytes
-			.checked_sub(
-				encoding
-					.retained_bytes()?
-					.checked_add(size_of::<Self>())
-					.ok_or(Error::Budget("QSVT source bytes"))?,
-			)
-			.ok_or(Error::Budget("QSVT source bytes"))?;
 		let schedule = TransformSchedule::from_certified_projector(
 			encoding.descriptor()?,
 			&certificate,
-			phase_policy,
+			Self::schedule_policy(&encoding, policy)?,
 		)?;
-		let mut result = Self::from_schedule(encoding, schedule, policy)?;
-		result.certificate_bytes = certificate_bytes;
+		let mut result = Self::bind(encoding, schedule);
 		result.projector_certificate = Some(std::sync::Arc::new(certificate));
-		crate::matching::admit(result.retained_bytes()?, policy)?;
 		Ok(result)
 	}
 	#[cfg(feature = "certification")]
@@ -955,46 +548,27 @@ impl<E: crate::ReplayEncoding> ReplayTransform<E> {
 	pub const fn encoding(&self) -> &E {
 		&self.encoding
 	}
+	/// The phase schedule, which answers for degree, width, descriptor and steps.
 	#[must_use]
-	pub const fn descriptor(&self) -> &crate::EncodingDescriptor {
-		self.schedule.descriptor()
+	pub const fn schedule(&self) -> &TransformSchedule {
+		&self.schedule
 	}
-	#[must_use]
-	pub fn degree(&self) -> usize {
-		self.schedule.degree()
-	}
-	/// # Errors
-	/// Rejects response width overflow.
-	pub fn num_qubits(&self) -> Result<usize> {
-		self.schedule.num_qubits()
-	}
-	/// Export an independently owning schedule, retaining no source recipes.
-	/// # Errors
-	/// Rejects retained schedule storage beyond policy.
-	pub fn schedule(&self, policy: NumericalPolicy) -> Result<TransformSchedule> {
-		crate::matching::admit(self.schedule.retained_bytes()?, policy)?;
-		Ok(self.schedule.clone())
-	}
-	/// Fallible conservative source, phase and certificate storage accounting.
+	/// Source, phase and certificate storage, with this transform's own struct.
 	/// # Errors
 	/// Rejects integer overflow.
 	pub fn retained_bytes(&self) -> Result<usize> {
-		self.schedule
-			.retained_bytes()?
+		let owned = payload_bytes(self.schedule.phases.capacity())?
 			.checked_add(self.encoding.retained_bytes()?)
-			.and_then(|n| n.checked_add(size_of::<Self>()))
-			.and_then(|n| n.checked_add(self.certificate_bytes))
-			.ok_or(Error::Budget("QSVT owned transform bytes"))
-	}
-	/// Replay the single shared semantic iteration in either orientation.
-	/// # Errors
-	/// Propagates visitor and checked iteration failures.
-	pub fn visit_steps<VisitorError: From<Error>>(
-		&self,
-		adjoint: bool,
-		visitor: impl FnMut(TransformStep) -> std::result::Result<(), VisitorError>,
-	) -> std::result::Result<(), VisitorError> {
-		self.schedule.visit_steps(adjoint, visitor)
+			.and_then(|n| n.checked_add(size_of::<Self>()));
+		#[cfg(feature = "certification")]
+		let owned = match &self.projector_certificate {
+			Some(certificate) => {
+				let kept = certificate.retained_bytes()?;
+				owned.and_then(|n| n.checked_add(kept))
+			}
+			None => owned,
+		};
+		owned.ok_or(Error::Budget("QSVT owned transform bytes"))
 	}
 	/// Lower steps lazily to whole-unitary primitives; compact projectors remain bit cubes.
 	/// # Errors
@@ -1004,9 +578,10 @@ impl<E: crate::ReplayEncoding> ReplayTransform<E> {
 		adjoint: bool,
 		mut visitor: impl FnMut(crate::ReplayGate) -> Result<()>,
 	) -> Result<()> {
-		let width = self.descriptor().layout.num_qubits;
+		let descriptor = self.schedule.descriptor();
+		let width = descriptor.layout.num_qubits;
 		let response_mask = crate::matching::bit(width)?;
-		self.visit_steps(adjoint, |step| {
+		self.schedule.visit_steps(adjoint, |step| {
 			match step {
 				TransformStep::Hadamard => visitor(crate::ReplayGate {
 					kind: crate::ReplayKind::H,
@@ -1041,9 +616,9 @@ impl<E: crate::ReplayEncoding> ReplayTransform<E> {
 						control_value: value,
 					})?;
 					let projector = if left {
-						&self.descriptor().left
+						&descriptor.left
 					} else {
-						&self.descriptor().right
+						&descriptor.right
 					};
 					projector.visit_cubes(width, |mask, fixed| {
 						// Two equal phases preserve every finite input angle without
@@ -1083,7 +658,7 @@ impl<E: crate::ReplayEncoding> ReplayTransform<E> {
 		mut visitor: impl FnMut(crate::ReplayGate) -> Result<()>,
 	) -> Result<()> {
 		crate::owned_replay::validate_mapping(
-			self.num_qubits()?,
+			self.schedule.num_qubits()?,
 			targets,
 			outer_mask,
 			outer_value,
@@ -1093,25 +668,69 @@ impl<E: crate::ReplayEncoding> ReplayTransform<E> {
 		})
 	}
 	/// Small-instance whole-register reference, including failure and padded sectors.
+	///
+	/// It walks the schedule's steps over the encoding's own reference oracle and
+	/// never lowers to gates, so it checks [`Self::visit_gates`] independently.
+	/// Admission allows each oracle step one scratch copy of the half it acts on.
 	/// # Errors
-	/// Rejects full-state shape, nonfinite values and storage admission failures.
+	/// Rejects full-state shape, nonfinite values and storage admission failures
+	/// before mutation, and propagates encoding reference failures.
 	pub fn apply_reference(
 		&self,
 		state: &mut [Complex64],
 		adjoint: bool,
 		policy: NumericalPolicy,
 	) -> Result<()> {
-		crate::owned_replay::admit_state(
-			state,
-			self.num_qubits()?,
-			self.retained_bytes()?,
-			policy,
-		)?;
-		self.visit_gates(adjoint, |gate| crate::owned_replay::apply_gate(state, gate))?;
-		if state.iter().any(|z| !z.re.is_finite() || !z.im.is_finite()) {
-			return Err(Error::NonFinite);
-		}
-		Ok(())
+		let descriptor = self.schedule.descriptor();
+		let width = descriptor.layout.num_qubits;
+		let half = crate::matching::bit(width)?;
+		let live = half
+			.checked_mul(size_of::<Complex64>())
+			.and_then(|scratch| scratch.checked_add(self.retained_bytes().ok()?))
+			.ok_or(Error::Budget("QSVT reference bytes"))?;
+		crate::owned_replay::admit_state(state, self.schedule.num_qubits()?, live, policy)?;
+		self.schedule.visit_steps(adjoint, |step| {
+			let (low, high) = state.split_at_mut(half);
+			match step {
+				TransformStep::Hadamard => crate::owned_replay::hadamard(state, half),
+				TransformStep::ResponseRotation(angle) => {
+					for (block, angle) in [(low, angle.mul(-0.5)), (high, angle.mul(0.5))] {
+						let phase = Complex64::from_polar(1.0, angle);
+						for z in block {
+							*z = z.mul(phase);
+						}
+					}
+				}
+				TransformStep::Projector {
+					left,
+					angle,
+					response,
+				} => {
+					let projector = if left {
+						&descriptor.left
+					} else {
+						&descriptor.right
+					};
+					let space = projector.logical_space::<crate::Left>(width, policy)?;
+					let inside = Complex64::from_polar(1.0, angle);
+					let outside = inside.conj();
+					let block = if response { high } else { low };
+					for (coordinate, z) in block.iter_mut().enumerate() {
+						*z = z.mul(if space.contains_coordinate(coordinate) == Some(true) {
+							inside
+						} else {
+							outside
+						});
+					}
+				}
+				TransformStep::Oracle { adjoint, response } => {
+					let block = if response { high } else { low };
+					self.encoding.apply_reference(block, adjoint, policy)?;
+				}
+			}
+			Ok::<(), Error>(())
+		})?;
+		crate::owned_replay::require_finite(state)
 	}
 	/// Small-instance reference preserving controls, remapped operands and spectators.
 	/// # Errors
@@ -1132,7 +751,7 @@ impl<E: crate::ReplayEncoding> ReplayTransform<E> {
 			.map_err(|_| Error::Budget("owned replay width"))?;
 		crate::owned_replay::admit_state(state, width, self.retained_bytes()?, policy)?;
 		crate::owned_replay::validate_mapping(
-			self.num_qubits()?,
+			self.schedule.num_qubits()?,
 			targets,
 			outer_mask,
 			outer_value,
@@ -1143,10 +762,7 @@ impl<E: crate::ReplayEncoding> ReplayTransform<E> {
 		self.visit_mapped_gates(targets, outer_mask, outer_value, adjoint, |gate| {
 			crate::owned_replay::apply_gate(state, gate)
 		})?;
-		if state.iter().any(|z| !z.re.is_finite() || !z.im.is_finite()) {
-			return Err(Error::NonFinite);
-		}
-		Ok(())
+		crate::owned_replay::require_finite(state)
 	}
 	/// Expand bounded conventional instructions without a dense unitary snapshot.
 	/// # Errors
@@ -1160,7 +776,7 @@ impl<E: crate::ReplayEncoding> ReplayTransform<E> {
 			Ok(())
 		})?;
 		crate::replay::oracle_from_replay(
-			self.num_qubits()?,
+			self.schedule.num_qubits()?,
 			count,
 			self.retained_bytes()?,
 			policy,
