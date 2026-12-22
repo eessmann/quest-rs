@@ -876,7 +876,10 @@ fn apply_primitive<K: RegisterKind>(
 #[cfg(all(test, any(feature = "qsvt", all(feature = "mpi", quest_native_mpi))))]
 mod walk_tests {
 	use super::*;
-	use crate::preparation::Requests;
+	use crate::preparation::{
+		Requests,
+		ledger_tests::{self, Request, ReturnedIds, fail},
+	};
 	use googletest::prelude::*;
 	use quest_compile::{MatrixPolicy, NumericalOperator, QuantumRegionBuilder};
 
@@ -932,6 +935,125 @@ mod walk_tests {
 		expect_that!(repeated, lt(1_000));
 		expect_that!(other_profile, gt(65_536));
 		Ok(())
+	}
+
+	/// The plan operation that makes this request, on wires moved up by `shift`. Scratch and
+	/// fixed bytes are charged by the walk itself, never by an operation.
+	fn operation(
+		request: &Request,
+		shift: usize,
+		fixtures: &ledger_tests::Fixtures,
+		builder: &QuantumRegionBuilder,
+	) -> crate::Result<Option<Operation>> {
+		let targets = |count: usize| {
+			(shift..)
+				.take(count)
+				.map(|index| builder.qubit(index))
+				.collect::<std::result::Result<Vec<_>, _>>()
+		};
+		let controls = |profile: &[bool]| {
+			(ledger_tests::FIRST_CONTROL..)
+				.zip(profile)
+				.map(|(index, &positive)| {
+					let state = if positive {
+						ControlState::One
+					} else {
+						ControlState::Zero
+					};
+					Ok(Control::new(builder.qubit(index)?, state))
+				})
+				.collect::<crate::Result<Vec<_>>>()
+		};
+		Ok(Some(match request {
+			Request::Matrix(index, profile) => {
+				let matrix = fixtures.matrix(*index).clone();
+				Operation::Numerical {
+					targets: targets(matrix.num_qubits())?.into(),
+					matrix,
+					controls: controls(profile)?.into(),
+				}
+			}
+			Request::Channel(index) => Operation::Channel {
+				kraus: std::sync::Arc::clone(fixtures.channel(*index)),
+				targets: targets(fixtures.channel_width(*index))?.into(),
+			},
+			Request::Reset => Operation::Reset {
+				qubit: builder.qubit(shift)?,
+			},
+			Request::Oracle(index, profile) => {
+				let fragment = fixtures.oracle(*index).clone();
+				Operation::Oracle {
+					targets: targets(fragment.num_qubits())?.into(),
+					fragment,
+					controls: controls(profile)?.into(),
+				}
+			}
+			Request::Scratch(_) | Request::Fixed(_) => return Ok(None),
+		}))
+	}
+
+	/// Walk-drift check: random operations of every kind, on moved wires and each with or
+	/// without a condition. The walk stores one id per key whatever wraps the operation,
+	/// and each stored id addresses the handle materialized for its key.
+	#[gtest]
+	fn random_operations_store_the_ids_of_the_handles_they_need() -> googletest::Result<()> {
+		use proptest::prelude::*;
+		let environment = crate::Environment::builder().build()?;
+		let fixtures = ledger_tests::fixtures()?;
+		let builder = QuantumRegionBuilder::new(ledger_tests::WIDTH, 1)?;
+		let bit = builder.bit(0)?;
+		let step = (
+			ledger_tests::request(),
+			0..2_usize,
+			proptest::option::of(any::<bool>()),
+		);
+		ledger_tests::check_random_walks(step, |plan, gpu| {
+			let mut snapshot = ledger_tests::inputs(usize::MAX);
+			snapshot.gpu = gpu;
+			let mut requests = Requests::new(&snapshot, ledger_tests::WIDTH).map_err(fail)?;
+			let mut ids = ReturnedIds::default();
+			for (request, shift, condition) in plan {
+				let Some(mut planned) =
+					operation(&request, shift, &fixtures, &builder).map_err(fail)?
+				else {
+					continue;
+				};
+				if let Some(expected) = condition {
+					planned = Operation::Conditional {
+						bit,
+						expected,
+						operation: Box::new(planned),
+					};
+				}
+				let mut prepared = walk(&planned, &mut requests).map_err(fail)?;
+				if let Some(condition) = condition {
+					let PreparedOp::Conditional {
+						bit: 0,
+						expected,
+						operation,
+					} = prepared
+					else {
+						return Err(fail("a conditional lost its condition"));
+					};
+					prop_assert_eq!(expected, condition);
+					prepared = *operation;
+				}
+				match (request, prepared) {
+					(Request::Matrix(index, profile), PreparedOp::Numerical { variant, .. }) => {
+						ids.matrix(index, profile, variant)?;
+					}
+					(Request::Channel(index), PreparedOp::Channel { channel, .. }) => {
+						ids.channel(index, channel)?;
+					}
+					(Request::Reset, PreparedOp::Reset { map, .. }) => ids.reset(map),
+					(Request::Oracle(index, profile), PreparedOp::Oracle { body, .. }) => {
+						ids.oracle(index, profile, body)?;
+					}
+					_ => return Err(fail("the walk prepared another kind of operation")),
+				}
+			}
+			ids.check(requests, &fixtures, &environment, gpu)
+		})
 	}
 
 	/// A materialized variant is built for one target count and rejects any other.
