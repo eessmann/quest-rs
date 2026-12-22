@@ -13,7 +13,7 @@ use quest_cfd::{
 	temporal_observation::{TemporalInterpolation, TemporalInterpolationLimits},
 };
 use quest_numerics::{Complex64, SparseFormat, SparseLimits, SparseMatrix};
-use quest_qsvt::{MatchingEncoding, NumericalPolicy, ReplayEncoding};
+use quest_qsvt::{EncodingDescriptor, MatchingEncoding, NumericalPolicy, ReplayEncoding};
 struct Zero(usize);
 impl HistoryRowDynamics for Zero {
 	fn dimension(&self) -> usize {
@@ -60,7 +60,7 @@ fn interpolation(
 	)
 }
 #[test]
-fn structured_time_map_matches_independent_completed_unitary_and_complex_interference()
+fn structured_time_map_matches_independent_weights_and_complex_interference()
 -> Result<(), Box<dyn std::error::Error>> {
 	let policy = NumericalPolicy::default();
 	let interpolation = interpolation(3, 2, 1, 0.25)?;
@@ -78,13 +78,6 @@ fn structured_time_map_matches_independent_completed_unitary_and_complex_interfe
 		SparseMatrix::from_triplets(3, 18, SparseFormat::Csr, entries, SparseLimits::default())?;
 	let reference = MatchingEncoding::from_sparse(&matrix, policy)?;
 	let actual = quest_qsvt::materialize_oracle(&encoding.replay_oracle(policy)?, policy)?;
-	let expected = quest_qsvt::materialize_oracle(&reference.to_oracle(policy)?, policy)?;
-	assert_eq!(actual.shape(), expected.shape());
-	for i in 0..actual.nrows() {
-		for j in 0..actual.ncols() {
-			assert!((actual[(i, j)] - expected[(i, j)]).norm() < 2e-12);
-		}
-	}
 	whole_unitary::whole_register(&encoding)?;
 	let descriptor = encoding.descriptor()?;
 	let left = descriptor
@@ -138,6 +131,34 @@ fn structured_time_map_matches_independent_completed_unitary_and_complex_interfe
 	assert!((coherent.norm_sqr() - incoherent).abs() > 0.1);
 	assert_eq!(encoding.resources().record_count, 18);
 	assert_eq!(descriptor.source_identity, reference.source_identity());
+	Ok(())
+}
+#[test]
+fn temporal_gate_streams_apply_the_direct_kernel_in_both_orientations()
+-> Result<(), Box<dyn std::error::Error>> {
+	// Two nodes with a weighted pair, two at a one-sided trace, and three with
+	// a negative weight.
+	for (order, slab, fraction) in [(1, 1, 0.25), (1, 0, 0.0), (2, 1, 0.25)] {
+		let encoding = TemporalEncoding::new(
+			&interpolation(2, order, slab, fraction)?,
+			TemporalEncodingLimits::default(),
+		)?;
+		whole_unitary::stream_matches_reference(&encoding, |state, adjoint| {
+			encoding.apply_reference(state, adjoint, NumericalPolicy::default())
+		})?;
+	}
+	Ok(())
+}
+#[test]
+fn temporal_descriptor_is_derived_from_its_own_header() -> Result<(), Box<dyn std::error::Error>> {
+	let encoding = TemporalEncoding::new(
+		&interpolation(3, 2, 1, 0.25)?,
+		TemporalEncodingLimits::default(),
+	)?;
+	assert_eq!(
+		encoding.descriptor()?,
+		EncodingDescriptor::from_matching_header(encoding.header())?
+	);
 	Ok(())
 }
 #[test]

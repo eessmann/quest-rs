@@ -1,6 +1,12 @@
-use googletest::{expect_that, expect_true, gtest, matchers::eq};
+use googletest::{
+	expect_that, expect_true, gtest,
+	matchers::{eq, some},
+};
 use quest_numerics::{SparseFormat, SparseLimits, SparseMatrix};
-use quest_qsvt::{Complex64, MatchingEncoding, NumericalPolicy, materialize_oracle};
+use quest_qsvt::{
+	Complex64, MatchingEncoding, NumericalPolicy, ReplayEncoding,
+	matching_directory::MatchingDirectory, materialize_oracle,
+};
 use std::ops::Sub;
 fn sparse(
 	rows: usize,
@@ -86,23 +92,32 @@ fn permutation_completion_closes_paths_and_preserves_cycles() -> googletest::Res
 		],
 	)?;
 	let encoding = MatchingEncoding::from_sparse(&source, NumericalPolicy::default())?;
-	expect_that!(encoding.matchings().len(), eq(1));
-	let matching = encoding
-		.matchings()
-		.first()
-		.ok_or(quest_qsvt::Error::Encoding("missing matching"))?;
-	expect_that!(matching.permutation_forward(0), eq(1));
-	expect_that!(matching.permutation_forward(1), eq(2));
-	expect_that!(matching.permutation_forward(2), eq(0));
-	expect_that!(matching.permutation_forward(3), eq(4));
-	expect_that!(matching.permutation_forward(4), eq(3));
-	expect_that!(matching.permutation_forward(7), eq(7));
-	for i in 0..8 {
-		expect_that!(
-			matching.permutation_inverse(matching.permutation_forward(i)),
-			eq(i)
-		);
+	expect_that!(encoding.num_colors(), eq(1));
+	let directory = encoding.directory();
+	let mut columns = Vec::new();
+	for source in 0..8 {
+		let record = directory.forward(0, source)?;
+		if let Some(record) = record {
+			let destination = record.column().destination;
+			expect_that!(directory.reverse(0, destination)?, some(eq(source)));
+			let ordered = directory.next_record(0, source.checked_sub(1), false)?;
+			expect_that!(ordered.map(|ordered| ordered.record), some(eq(record)));
+			let leads = ordered.is_some_and(|ordered| ordered.leads_cycle);
+			columns.push((source, destination, record.is_edge(), leads));
+		}
 	}
+	// The path 0 → 1 → 2 is closed by one completion column; the cycle 3 ↔ 4 is
+	// kept, and untouched columns stay implicit.
+	expect_that!(
+		columns,
+		eq(&vec![
+			(0, 1, true, true),
+			(1, 2, true, false),
+			(2, 0, false, false),
+			(3, 4, true, true),
+			(4, 3, true, false),
+		])
+	);
 	Ok(())
 }
 #[gtest]
@@ -119,7 +134,7 @@ fn full_reference_matches_gates_and_adjoint_in_every_failure_sector() -> googlet
 	)?;
 	let encoding = MatchingEncoding::from_sparse(&source, NumericalPolicy::default())?;
 	expect_that!(encoding.num_colors(), eq(4));
-	let oracle = encoding.to_oracle(NumericalPolicy::default())?;
+	let oracle = encoding.replay_oracle(NumericalPolicy::default())?;
 	let unitary = materialize_oracle(&oracle, NumericalPolicy::default())?;
 	for basis in 0..unitary.ncols() {
 		let mut state = vec![Complex64::new(0.0, 0.0); unitary.nrows()];
@@ -158,7 +173,7 @@ fn large_sparse_dimensions_reject_only_dense_expansion() -> googletest::Result<(
 	let policy = NumericalPolicy { max_bytes: 16384 };
 	let encoding = MatchingEncoding::from_sparse(&source, policy)?;
 	let mut count = 0_usize;
-	encoding.visit_gates(false, |_| {
+	encoding.visit_replay(false, &mut |_| {
 		count = count
 			.checked_add(1)
 			.ok_or(quest_qsvt::Error::Budget("count"))?;
@@ -166,7 +181,7 @@ fn large_sparse_dimensions_reject_only_dense_expansion() -> googletest::Result<(
 	})?;
 	expect_true!(count < 1000);
 	expect_true!(
-		materialize_oracle(&encoding.to_oracle(NumericalPolicy::default())?, policy).is_err()
+		materialize_oracle(&encoding.replay_oracle(NumericalPolicy::default())?, policy).is_err()
 	);
 	expect_true!(MatchingEncoding::from_sparse(&source, NumericalPolicy { max_bytes: 0 }).is_err());
 	Ok(())
@@ -183,7 +198,7 @@ fn mapped_matrix(
 	use quest_compile::{Angle, Control, ControlState, Gate, QuantumRegionBuilder};
 	use quest_qsvt::ReplayKind;
 	let mut body = QuantumRegionBuilder::new(width, 0)?;
-	encoding.visit_mapped_gates(targets, mask, value, adjoint, |primitive| {
+	encoding.visit_mapped_replay(targets, mask, value, adjoint, &mut |primitive| {
 		let mut controls = Vec::new();
 		for bit in 0..width {
 			let flag = 1usize
@@ -242,7 +257,7 @@ fn remapped_outer_controls_preserve_inactive_states_and_adjoint() -> googletest:
 	let encoding = MatchingEncoding::from_sparse(&source, NumericalPolicy::default())?;
 	let targets = [2, 0]; // local flag on physical 2, system on physical 0
 	let base = materialize_oracle(
-		&encoding.to_oracle(NumericalPolicy::default())?,
+		&encoding.replay_oracle(NumericalPolicy::default())?,
 		NumericalPolicy::default(),
 	)?;
 	for adjoint in [false, true] {
@@ -268,12 +283,12 @@ fn remapped_outer_controls_preserve_inactive_states_and_adjoint() -> googletest:
 	}
 	expect_true!(
 		encoding
-			.visit_mapped_gates(&[0, 0], 0, 0, false, |_| Ok(()))
+			.visit_mapped_replay(&[0, 0], 0, 0, false, &mut |_| Ok(()))
 			.is_err()
 	);
 	expect_true!(
 		encoding
-			.visit_mapped_gates(&targets, 1, 1, false, |_| Ok(()))
+			.visit_mapped_replay(&targets, 1, 1, false, &mut |_| Ok(()))
 			.is_err()
 	);
 	Ok(())
@@ -291,7 +306,7 @@ fn callback_failure_stops_replay_and_expansion_obeys_budget() -> googletest::Res
 	)?;
 	let encoding = MatchingEncoding::from_sparse(&source, NumericalPolicy::default())?;
 	let mut count = 0_usize;
-	let result = encoding.visit_gates(false, |_| {
+	let result = encoding.visit_replay(false, &mut |_| {
 		count = count
 			.checked_add(1)
 			.ok_or(quest_qsvt::Error::Budget("test count"))?;
@@ -301,7 +316,7 @@ fn callback_failure_stops_replay_and_expansion_obeys_budget() -> googletest::Res
 	expect_that!(count, eq(1));
 	expect_true!(
 		encoding
-			.to_oracle(NumericalPolicy { max_bytes: 1024 })
+			.replay_oracle(NumericalPolicy { max_bytes: 1024 })
 			.is_err()
 	);
 	Ok(())

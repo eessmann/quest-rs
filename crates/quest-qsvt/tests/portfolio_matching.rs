@@ -30,11 +30,13 @@ fn per_color_bounds_reduce_normalization_and_preserve_complex_rectangular_operat
 	eprintln!(
 		"PORTFOLIO_MATCHING base_alpha={} base_gates={} improved_alpha={} resources={:?}",
 		base.normalization().get(),
-		base.resources().replay_gates,
+		base.statistics().gates,
 		d.normalization,
 		e.resources()
 	);
 	googletest::expect_true!(d.normalization < base.normalization().get());
+	// Five completed columns over three colors, each admitted on its own: 14 R + 7 K.
+	googletest::expect_eq!(e.resources().directory_queries, 91);
 	let u = quest_qsvt::materialize_oracle(
 		&e.replay_oracle(NumericalPolicy::default())?,
 		NumericalPolicy::default(),

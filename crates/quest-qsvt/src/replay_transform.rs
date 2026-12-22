@@ -517,18 +517,18 @@ impl MatchingTransform {
 	) -> Result<Self> {
 		admit_phase_conversion(
 			&sequence,
-			encoding.resources().retained_bytes,
+			encoding.statistics().retained_bytes,
 			size_of::<Self>(),
 			size_of::<MatchingSchedule>(),
 			policy,
 		)?;
-		let header = crate::MatchingHeader::from_encoding(&encoding)?;
+		let header = encoding.header();
 		let mut phase_policy = policy;
 		phase_policy.max_bytes = policy
 			.max_bytes
 			.checked_sub(
 				encoding
-					.resources()
+					.statistics()
 					.retained_bytes
 					.checked_add(size_of::<Self>())
 					.ok_or(Error::Budget("QSVT source bytes"))?,
@@ -569,19 +569,19 @@ impl MatchingTransform {
 			.len()
 			.checked_mul(size_of::<f64>())
 			.and_then(|n| n.checked_mul(2))
-			.and_then(|n| n.checked_add(encoding.resources().retained_bytes))
+			.and_then(|n| n.checked_add(encoding.statistics().retained_bytes))
 			.and_then(|n| n.checked_add(size_of::<Self>()))
 			.and_then(|n| n.checked_add(size_of::<MatchingSchedule>()))
 			.and_then(|n| n.checked_add(certificate_bytes))
 			.ok_or(Error::Budget("QSVT schedule bytes"))?;
 		crate::matching::admit(peak, policy)?;
-		let header = crate::MatchingHeader::from_encoding(&encoding)?;
+		let header = encoding.header();
 		let mut phase_policy = policy;
 		phase_policy.max_bytes = policy
 			.max_bytes
 			.checked_sub(
 				encoding
-					.resources()
+					.statistics()
 					.retained_bytes
 					.checked_add(size_of::<Self>())
 					.ok_or(Error::Budget("QSVT source bytes"))?,
@@ -612,7 +612,7 @@ impl MatchingTransform {
 	pub fn retained_bytes(&self) -> Result<usize> {
 		self.schedule
 			.retained_bytes()?
-			.checked_add(self.encoding.resources().retained_bytes)
+			.checked_add(self.encoding.statistics().retained_bytes)
 			.and_then(|n| n.checked_add(size_of::<Self>()))
 			.and_then(|n| n.checked_add(self.certificate_bytes))
 			.ok_or(Error::Budget("QSVT retained bytes"))
@@ -634,7 +634,7 @@ impl MatchingTransform {
 		self.schedule.degree()
 	}
 	#[must_use]
-	pub fn num_qubits(&self) -> usize {
+	pub const fn num_qubits(&self) -> usize {
 		self.encoding.num_qubits().saturating_add(1)
 	}
 	#[must_use]

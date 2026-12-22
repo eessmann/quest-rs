@@ -7,7 +7,8 @@ use quest::{Complex64, MemoryBudget, QubitCount};
 use quest_compile::{Control, ControlState, QuantumRegionBuilder};
 use quest_numerics::{SparseFormat, SparseLimits, SparseMatrix};
 use quest_qsvt::{
-	FrozenMatchingRecord, MatchingEncoding, MatchingShard, NumericalPolicy, materialize_program,
+	FrozenMatchingRecord, MatchingEncoding, MatchingShard, NumericalPolicy, ReplayEncoding,
+	materialize_program,
 };
 use std::ops::{Div, Mul, Sub};
 
@@ -156,7 +157,7 @@ fn collective_matching_shards_route_all_sectors_without_global_storage() -> goog
 				.map(|&position| builder.qubit(position))
 				.collect::<quest_compile::Result<Vec<_>>>()?;
 			builder.oracle(
-				&encoding.to_oracle(policy)?,
+				&encoding.replay_oracle(policy)?,
 				&mapped,
 				&[Control::new(builder.qubit(6)?, control_state)],
 			)?;

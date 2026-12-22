@@ -192,7 +192,7 @@ one rank per shared-memory node. Different steps may use different subsets.
 Each case retains an `invocation.json` with typed inputs, eight allocated nodes,
 the active step count, exact argument vector, compiler/release profile and
 source/executable/native hashes. The raw rank JSON is preserved. The
-`scaling-report.jq` predicate checks schema 6, complete rank coverage, actual
+`scaling-report.jq` predicate checks schema 8, complete rank coverage, actual
 placement, finite numerical results and timings, source byte counts, managed
 envelopes, stack accounting, communication metrics and unchanged observed
 process limits. Ordinary `sha256sum` verifies retained input shards against

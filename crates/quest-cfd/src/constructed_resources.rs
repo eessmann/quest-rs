@@ -416,8 +416,9 @@ pub fn constructed_history_resources(
 			.ilog2(),
 	)
 	.map_err(|_| CfdError::InvalidInput("resource index bits"))?;
-	// Worst candidate scans E²*K, K<=E. Completion has E² scans and bounded
-	// binary searches. Its constructor also counts every default/edge/transposition gate.
+	// Worst candidate scans E²*K, K<=E. The rest is linear in E up to binary
+	// searches and transposition ladders: completion, the admission scan, its dry
+	// run of both orientations and one replay. The quadratic term bounds them.
 	let scans = mul(mul(e, e)?, e.max(1))?;
 	let completion = mul(mul(add(e, 1)?, add(e, 1)?)?, mul(add(bits, 1)?, 32)?)?;
 	let model = u64::try_from(add(scans, completion)?)
@@ -437,20 +438,18 @@ pub fn constructed_history_resources(
 		l,
 		add(external, mul(adjoint.retained_bytes()?, 2)?)?,
 	)?;
+	let source_peak = MatchingEncoding::construction_peak_bytes(&adjoint)?;
 	let source = MatchingEncoding::from_sparse(
 		&adjoint,
 		NumericalPolicy {
 			max_bytes: available(l, add(external, adjoint.retained_bytes()?)?)?,
 		},
 	)?;
-	let sr = source.resources();
+	let sr = source.statistics();
 	charge_peak(
 		&mut r,
 		l,
-		add(
-			add(external, adjoint.retained_bytes()?)?,
-			sr.construction_peak_bytes,
-		)?,
+		add(add(external, adjoint.retained_bytes()?)?, source_peak)?,
 	)?;
 	drop(adjoint);
 	r.timings.source_construction_seconds = started.elapsed().as_secs_f64();
@@ -475,8 +474,8 @@ pub fn constructed_history_resources(
 	r.encoding = Some(EncodingCost {
 		descriptor: descriptor(source.descriptor()?)?,
 		retained_bytes: sr.retained_bytes,
-		construction_peak_bytes: sr.construction_peak_bytes,
-		constructor_count_pass_gates: sr.replay_gates,
+		construction_peak_bytes: source_peak,
+		constructor_count_pass_gates: sr.gates,
 		matching_scan_work_model_ceiling: model,
 		count,
 	});

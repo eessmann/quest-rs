@@ -13,12 +13,11 @@ use quest::{
 	qsvt::{
 		matching::preprocess::{ProducerLimits, produce_matching},
 		persisted_matching::{
-			PersistedPreparationLimits, PersistenceLimits, load_matching, load_matching_resource,
-			publish_produced,
+			PersistedPreparationLimits, PersistenceLimits, load_matching, publish_produced,
 		},
 	},
 };
-use quest_qsvt::{MatchingEncoding, NumericalPolicy};
+use quest_qsvt::{MatchingEncoding, NumericalPolicy, ReplayEncoding};
 use std::path::PathBuf;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -204,7 +203,6 @@ fn consuming_persisted_preparation_admits_ownership_and_whole_unitary() -> TestR
 		assert_eq!(register.read_local_amplitudes(0, local)?, initial);
 	}
 	let loaded = load_matching(&comm, &path, &directory, persistence)?;
-	let recipe = loaded.recipe().clone(); // This independent scalar recipe is not a Data alias.
 	let manifest_identity = u64::from_le_bytes(manifest_sha256[..8].try_into()?);
 	let (mut prepared, receipt) = loaded.into_prepared_matching(
 		&environment,
@@ -216,7 +214,6 @@ fn consuming_persisted_preparation_admits_ownership_and_whole_unitary() -> TestR
 		u64::from_le_bytes(receipt.manifest_sha256[..8].try_into()?),
 		manifest_identity
 	);
-	assert_eq!(recipe.descriptor().rows, 2);
 	assert!(receipt.loaded_source_bytes > 0);
 	assert!(receipt.rank_peak_bytes >= environment.view().allocated_bytes());
 	assert!(environment.view().allocated_bytes() >= baseline + prepared.retained_bytes()?);
@@ -249,7 +246,7 @@ fn consuming_persisted_preparation_admits_ownership_and_whole_unitary() -> TestR
 	)?;
 	let reference = MatchingEncoding::from_sparse(&sparse, NumericalPolicy::default())?;
 	let unitary = quest_qsvt::materialize_oracle(
-		&reference.to_oracle(NumericalPolicy::default())?,
+		&reference.replay_oracle(NumericalPolicy::default())?,
 		NumericalPolicy::default(),
 	)?;
 	let extract = |basis: usize| {
@@ -258,39 +255,20 @@ fn consuming_persisted_preparation_admits_ownership_and_whole_unitary() -> TestR
 			.enumerate()
 			.fold(0, |x, (i, t)| x | (((basis >> t) & 1) << i))
 	};
-	let resource = load_matching_resource(&comm, &path, &directory, persistence.into())?;
-	assert!(!resource.load_statistics().replay_admitted);
-	assert_eq!(resource.load_statistics().admission.broadcasts, 0);
-	let alias = if rank == 0 {
-		Some(resource.clone())
-	} else {
-		None
-	};
-	assert!(
-		resource
-			.into_prepared_matching(&environment, QubitCount::new(7)?, targets.clone(), limits)
-			.is_err()
-	);
-	assert_eq!(environment.view().allocated_bytes(), with_first_child);
-	drop(alias);
-	let resource = load_matching_resource(&comm, &path, &directory, persistence.into())?;
-	let (mut native_only, native_receipt) = resource.into_prepared_matching(
-		&environment,
-		QubitCount::new(7)?,
-		targets.clone(),
-		limits,
-	)?;
-	assert_eq!(native_receipt.manifest_sha256, receipt.manifest_sha256);
+	// A second load of the same files prepares the same operator beside the first.
+	let (mut second, second_receipt) = load_matching(&comm, &path, &directory, persistence)?
+		.into_prepared_matching(&environment, QubitCount::new(7)?, targets.clone(), limits)?;
+	assert_eq!(second_receipt.manifest_sha256, receipt.manifest_sha256);
 	assert_eq!(
-		native_receipt.native_source_identity,
+		second_receipt.native_source_identity,
 		receipt.native_source_identity
 	);
 	assert_eq!(
-		native_receipt.native_construction_identity,
+		second_receipt.native_construction_identity,
 		receipt.native_construction_identity
 	);
-	assert_eq!(native_receipt.local_records, receipt.local_records);
-	for prepared in [&mut prepared, &mut native_only] {
+	assert_eq!(second_receipt.local_records, receipt.local_records);
+	for prepared in [&mut prepared, &mut second] {
 		for value in [0, 64] {
 			for adjoint in [false, true] {
 				register.write_local_amplitudes(0, &state[start..start + local])?;
@@ -318,7 +296,7 @@ fn consuming_persisted_preparation_admits_ownership_and_whole_unitary() -> TestR
 			}
 		}
 	}
-	drop(native_only);
+	drop(second);
 	drop(prepared);
 	assert_eq!(environment.view().allocated_bytes(), baseline);
 	drop(loading_guard);

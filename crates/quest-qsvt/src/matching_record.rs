@@ -2,7 +2,7 @@
 //!
 //! A record's angles are its source of truth; its column is derived from them
 //! once, when the record is made, and never recomputed (ADR-0007).
-use crate::{Complex64, Error, MatchingEncoding, Result};
+use crate::{Complex64, Error, Result};
 use std::ops::{Add, Mul, Sub};
 
 /// Largest admitted disagreement between a decoded column and its angles.
@@ -57,26 +57,6 @@ pub struct MatchingHeader {
 	pub record_digest: u64,
 }
 impl MatchingHeader {
-	/// Derive the scalar manifest without retaining the complete encoding.
-	/// # Errors
-	/// Rejects record-count or field representation overflow.
-	pub fn from_encoding(encoding: &MatchingEncoding) -> Result<Self> {
-		let mut coverage = RecordCoverage::default();
-		visit_records(encoding, |record| coverage.add(&record))?;
-		Ok(Self {
-			rows: encoding.rows(),
-			cols: encoding.cols(),
-			system_qubits: encoding.system_qubits(),
-			color_qubits: encoding.color_qubits(),
-			num_colors: encoding.num_colors(),
-			beta: encoding.beta(),
-			alpha: encoding.normalization().get(),
-			source_identity: encoding.source_identity(),
-			record_count: coverage.count,
-			record_digest: coverage.digest,
-		})
-	}
-
 	/// The canonical ten words, in HDF5 v2 order: rows, cols, system qubits,
 	/// colour qubits, colours, β, α, source identity, record count and digest.
 	/// # Errors
@@ -473,22 +453,4 @@ impl CyclicPartition {
 	pub const fn refines(self, coarser: Self) -> bool {
 		self.count >= coarser.count && coarser.owns(self.index)
 	}
-}
-
-/// Build every completed column of an encoding once, where its angles are known.
-pub fn visit_records(
-	encoding: &MatchingEncoding,
-	mut visit: impl FnMut(FrozenMatchingRecord) -> Result<()>,
-) -> Result<()> {
-	for (color, matching) in encoding.matchings().iter().enumerate() {
-		for &(source, destination) in matching.permutation() {
-			visit(match matching.entry(source) {
-				Some(edge) => {
-					FrozenMatchingRecord::edge(color, source, destination, edge.theta, edge.phase)?
-				}
-				None => FrozenMatchingRecord::completion(color, source, destination),
-			})?;
-		}
-	}
-	Ok(())
 }

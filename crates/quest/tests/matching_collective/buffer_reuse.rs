@@ -87,7 +87,7 @@ fn exercise_distributed_color(
 		.map(|&position| builder.qubit(position))
 		.collect::<quest_compile::Result<Vec<_>>>()?;
 	builder.oracle(
-		&encoding.to_oracle(policy)?,
+		&encoding.replay_oracle(policy)?,
 		&mapped,
 		&[Control::new(builder.qubit(3)?, control)],
 	)?;
