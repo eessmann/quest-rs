@@ -29,5 +29,6 @@ target/
 
 # Project-owned Nix development environment
 .devenv*
+/.claude/settings.json
 result
 result-*

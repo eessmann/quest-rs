@@ -54,6 +54,16 @@ in
     export PATH="${lib.getBin mpi}/bin:$PATH"
   '';
   outputs.quest = quest;
+  # Generates .claude/settings.json on shell entry. MCP servers are in .mcp.json.
+  claude.code = {
+    enable = true;
+    hooks.rustfmt = {
+      name = "Format Rust after edits";
+      hookType = "PostToolUse";
+      matcher = "^(Edit|MultiEdit|Write)$";
+      command = ''cd "$DEVENV_ROOT" && cargo fmt --all'';
+    };
+  };
   enterTest = lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
     cargo build --workspace --all-features --locked
     cargo nextest run --workspace --all-features

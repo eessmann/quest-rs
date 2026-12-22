@@ -1,0 +1,25 @@
+name: Set up devenv
+description: Install Nix and devenv, build the locked development shell, and restore the Cargo cache.
+
+runs:
+  using: composite
+  steps:
+    - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+    - uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
+      with:
+        name: devenv
+
+    # Use the devenv from the locked nixpkgs, so `devenv update` moves both.
+    - name: Install devenv
+      shell: bash
+      run: nix profile add "github:NixOS/nixpkgs/$(jq -r .nodes.nixpkgs.locked.rev devenv.lock)#devenv"
+
+    # The first entry builds QuEST and downloads the locked Rust toolchain.
+    - name: Build the devenv shell
+      shell: bash
+      run: devenv shell -- bash -c 'rustc -Vv && cargo nextest --version && echo "QuEST $QUEST_ROOT" && echo "HDF5 $HDF5_DIR" && echo "MPI $MPICC"'
+
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        # Key the cache on the devenv toolchain, not the runner's own Rust.
+        cmd-format: devenv --quiet shell -- {0}
