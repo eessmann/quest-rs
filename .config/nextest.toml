@@ -14,6 +14,12 @@ quest-sys-runtime = { max-threads = 1 }
 filter = 'package(quest-sys) | package(quest-rs)'
 test-group = 'quest-sys-runtime'
 
+# MPI tests start up to eight busy-polling ranks under a wall-clock deadline.
+# Give them every test slot, or concurrent tests push them past it.
+[[profile.default.overrides]]
+filter = 'package(quest-rs) | package(quest-cfd) | package(quest-qsvt-cli)'
+threads-required = 'num-test-threads'
+
 [profile.replication]
 fail-fast = false
 bench.slow-timeout = { period = "60s", terminate-after = 240 }
