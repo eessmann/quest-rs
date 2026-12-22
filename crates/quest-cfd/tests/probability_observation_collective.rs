@@ -130,6 +130,7 @@ fn probability_observation_preserves_all_branches_and_collective_admission()
 		.collect::<Vec<_>>();
 	state.write_local_amplitudes(0, &values)?;
 	let node = history.layout().node(0, 1)?;
+	assert_eq!(node.layout(), prepared.layout());
 	let request = ProbabilityReadoutRequest {
 		range: DiagonalRange::new(1., 3.)?,
 		projection: HistoryProjection::TemporalNode(node),
@@ -201,6 +202,7 @@ fn probability_observation_preserves_all_branches_and_collective_admission()
 		&TemporalGrid::new(0.1, 1, TemporalOrder::Dg2)?,
 		HistoryStreamLimits::default(),
 	)?;
+	assert_ne!(wrong.layout(), prepared.layout());
 	assert!(
 		prepared
 			.reduce_probability_observable(

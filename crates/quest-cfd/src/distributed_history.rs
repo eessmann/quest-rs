@@ -583,6 +583,11 @@ impl PreparedHistoryInverse<'_, '_, '_> {
 	pub const fn report(&self) -> &DistributedInverseReport {
 		&self.report
 	}
+	/// The layout of the histories this inverse prepares; readouts reject any other.
+	#[must_use]
+	pub const fn layout(&self) -> TemporalLayout {
+		self.layout
+	}
 	#[must_use]
 	pub const fn qubit_count(&self) -> QubitCount {
 		self.count
