@@ -733,6 +733,7 @@ impl<E: crate::ReplayEncoding> ReplayTransform<E> {
 		crate::owned_replay::require_finite(state)
 	}
 	/// Small-instance reference preserving controls, remapped operands and spectators.
+	/// It replays [`Self::visit_mapped_gates`], so it does not check the gate lowering.
 	/// # Errors
 	/// Rejects malformed mappings, nonfinite states and full-state storage budgets.
 	pub fn apply_mapped_reference(

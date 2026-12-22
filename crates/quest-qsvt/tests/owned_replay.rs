@@ -321,6 +321,49 @@ fn external_source_with_rectangular_offset_projectors_drives_shared_schedule()
 	Ok(())
 }
 
+fn reference_admits_oracle_scratch<E: ReplayEncoding>(encoding: E) -> googletest::Result<()> {
+	let policy = NumericalPolicy::default();
+	let half = 1_usize << encoding.descriptor()?.layout.num_qubits;
+	let [sequence, _] = odd_and_even_phases()?;
+	let transform = ReplayTransform::new(encoding, sequence, policy)?;
+	let live = 3 * half * size_of::<Complex64>() + transform.retained_bytes()?;
+	let initial = wave(2 * half);
+	let mut state = initial.clone();
+	googletest::expect_true!(matches!(
+		transform.apply_reference(
+			&mut state,
+			false,
+			NumericalPolicy {
+				max_bytes: live - 1
+			}
+		),
+		Err(quest_qsvt::Error::Budget(_))
+	));
+	googletest::expect_true!(state == initial);
+	transform.apply_reference(&mut state, false, NumericalPolicy { max_bytes: live })?;
+	googletest::expect_true!(state != initial);
+	Ok(())
+}
+
+// Catches a direct oracle kernel running out of budget after earlier steps have
+// already changed the state.
+#[googletest::gtest]
+fn reference_admission_covers_oracle_scratch_before_mutation() -> googletest::Result<()> {
+	reference_admits_oracle_scratch(matching()?)?;
+	reference_admits_oracle_scratch(shift(2, 1)?)?;
+	reference_admits_oracle_scratch(quest_qsvt::portfolio::SparseAccessEncoding::new(
+		&quest_numerics::SparseMatrix::from_triplets(
+			1,
+			2,
+			quest_numerics::SparseFormat::Csr,
+			vec![(0, 1, Complex64::new(0.3, 0.4))],
+			quest_numerics::SparseLimits::default(),
+		)?,
+		2,
+		quest_qsvt::portfolio::PortfolioLimits::default(),
+	)?)
+}
+
 fn real(values: &[f64]) -> Vec<Complex64> {
 	values.iter().map(|&x| Complex64::new(x, 0.0)).collect()
 }
