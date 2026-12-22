@@ -6,10 +6,13 @@
 	clippy::suboptimal_flops,
 	reason = "Tiny manufactured triangle fields have exact displayed mass, curl and weighted-normal integrals"
 )]
-use quest_cfd::physical_space::{
-	BoundaryLimits, BoundaryTimeCoefficient, ExteriorCondition, ExteriorFacet,
-	MechanicalTractionLimits, MixedAffineMeshView, PhysicalMeshLimits, PhysicalSpace,
-	PolynomialBoundary,
+use quest_cfd::{
+	physical_model::PhysicalModel,
+	physical_space::{
+		BoundaryLimits, BoundaryTimeCoefficient, ExteriorCondition, ExteriorFacet,
+		MechanicalTractionLimits, MixedAffineMeshView, PhysicalMeshLimits, PhysicalSpace,
+		PolynomialBoundary,
+	},
 };
 #[test]
 fn exact_label_force_and_full_lifted_energy_use_original_field()

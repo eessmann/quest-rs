@@ -20,7 +20,7 @@ CONFIGURATIONS = [
     ("tgv2d", 100), ("tgv3d", 100), ("tgv3d", 1600),
     ("cavity2d", 100), ("cavity2d", 1000),
     ("cavity3d", 100), ("cavity3d", 1000),
-    ("shedding2d", 100), ("shedding3d", 300),
+    ("shedding2d", 100),
 ]
 
 

@@ -7,6 +7,8 @@
 	reason = "Bounded independent dense constraint references use indexed arithmetic and exactly representable fixture counts"
 )]
 use quest_cfd::{
+	box_geometry::BoxGeometry,
+	physical_model::PhysicalModel,
 	physical_space::{BoxConstraintRecipe, ConstraintRecipeLimits, PhysicalSpace},
 	simplex::BoxBoundary,
 };
@@ -16,15 +18,14 @@ fn generated_mass_and_full_constraints_match_dense_physical_kernel() {
 		for p in [1, 2] {
 			for boundary in [BoxBoundary::Periodic, BoxBoundary::Cavity { lid_speed: 1. }] {
 				let recipe = BoxConstraintRecipe::new(
-					d,
-					1,
-					1.,
-					boundary,
+					BoxGeometry::new(d, 1, 1., boundary).unwrap(),
 					p,
 					ConstraintRecipeLimits::default(),
 				)
 				.unwrap();
-				let dense = PhysicalSpace::box_mesh(d, 1, 1., 0., boundary, p).unwrap();
+				let dense =
+					PhysicalSpace::box_mesh(BoxGeometry::new(d, 1, 1., boundary).unwrap(), 0., p)
+						.unwrap();
 				assert_eq!(recipe.expected_nullity(), dense.dimension());
 				let local = recipe.local_velocity_dimension();
 				for cell in 0..recipe.cell_count() {
@@ -62,19 +63,13 @@ fn generated_mass_and_full_constraints_match_dense_physical_kernel() {
 #[test]
 fn huge_logical_grid_uses_fixed_storage_and_rejects_invalid_queries() {
 	let small = BoxConstraintRecipe::new(
-		3,
-		1,
-		1.,
-		BoxBoundary::Periodic,
+		BoxGeometry::new(3, 1, 1., BoxBoundary::Periodic).unwrap(),
 		2,
 		ConstraintRecipeLimits::default(),
 	)
 	.unwrap();
 	let huge = BoxConstraintRecipe::new(
-		3,
-		1000,
-		1.,
-		BoxBoundary::Periodic,
+		BoxGeometry::new(3, 1000, 1., BoxBoundary::Periodic).unwrap(),
 		2,
 		ConstraintRecipeLimits::default(),
 	)
@@ -106,10 +101,7 @@ fn huge_logical_grid_uses_fixed_storage_and_rejects_invalid_queries() {
 	);
 	assert!(
 		BoxConstraintRecipe::new(
-			3,
-			1,
-			1.,
-			BoxBoundary::Periodic,
+			BoxGeometry::new(3, 1, 1., BoxBoundary::Periodic).unwrap(),
 			2,
 			ConstraintRecipeLimits {
 				max_source_bytes: 0,
@@ -120,10 +112,7 @@ fn huge_logical_grid_uses_fixed_storage_and_rejects_invalid_queries() {
 	);
 	assert!(
 		BoxConstraintRecipe::new(
-			3,
-			1,
-			1.,
-			BoxBoundary::Periodic,
+			BoxGeometry::new(3, 1, 1., BoxBoundary::Periodic).unwrap(),
 			2,
 			ConstraintRecipeLimits {
 				max_scalar_query_work: 0,
@@ -137,10 +126,7 @@ fn huge_logical_grid_uses_fixed_storage_and_rejects_invalid_queries() {
 #[test]
 fn factory_accounting_charges_every_generated_scalar_and_rejects_overflow() {
 	let recipe = BoxConstraintRecipe::new(
-		3,
-		1,
-		1.,
-		BoxBoundary::Periodic,
+		BoxGeometry::new(3, 1, 1., BoxBoundary::Periodic).unwrap(),
 		2,
 		ConstraintRecipeLimits::default(),
 	)
@@ -152,10 +138,7 @@ fn factory_accounting_charges_every_generated_scalar_and_rejects_overflow() {
 	assert!(costs.live_bytes >= recipe.source_bytes());
 	assert!(recipe.factory_source_costs(0).is_err());
 	let huge = BoxConstraintRecipe::new(
-		3,
-		1000,
-		1.,
-		BoxBoundary::Periodic,
+		BoxGeometry::new(3, 1000, 1., BoxBoundary::Periodic).unwrap(),
 		2,
 		ConstraintRecipeLimits::default(),
 	)
@@ -163,10 +146,7 @@ fn factory_accounting_charges_every_generated_scalar_and_rejects_overflow() {
 	assert!(huge.factory_source_costs(1).is_err());
 	assert!(
 		BoxConstraintRecipe::new(
-			3,
-			1,
-			1.,
-			BoxBoundary::Periodic,
+			BoxGeometry::new(3, 1, 1., BoxBoundary::Periodic).unwrap(),
 			2,
 			ConstraintRecipeLimits {
 				max_construction_work: 0,
@@ -208,10 +188,15 @@ fn numerical_rank(mut rows: Vec<Vec<f64>>) -> usize {
 fn redundant_face_rows_have_exact_complete_rank_and_divergence_signs() {
 	for (d, n, p) in [(2, 1, 1), (2, 2, 1), (2, 2, 2), (3, 1, 1), (3, 1, 2)] {
 		for boundary in [BoxBoundary::Periodic, BoxBoundary::Cavity { lid_speed: 0. }] {
-			let recipe =
-				BoxConstraintRecipe::new(d, n, 2., boundary, p, ConstraintRecipeLimits::default())
+			let recipe = BoxConstraintRecipe::new(
+				BoxGeometry::new(d, n, 2., boundary).unwrap(),
+				p,
+				ConstraintRecipeLimits::default(),
+			)
+			.unwrap();
+			let dense =
+				PhysicalSpace::box_mesh(BoxGeometry::new(d, n, 2., boundary).unwrap(), 0., p)
 					.unwrap();
-			let dense = PhysicalSpace::box_mesh(d, n, 2., 0., boundary, p).unwrap();
 			let local = recipe.local_velocity_dimension();
 			let columns = recipe.constraint_count();
 			let mut rows = vec![vec![0.; local * recipe.cell_count()]; columns];

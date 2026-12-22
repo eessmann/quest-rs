@@ -1,389 +1,394 @@
-//! Frozen physical benchmark contracts, independent of execution admission.
+//! The case catalogue: every named physical problem, admitted once and then assembled.
+//!
+//! ```
+//! use quest_cfd::cases::{CaseId, CaseObservables, CaseRequest};
+//!
+//! let admitted = CaseRequest::new(CaseId::Burgers).admit()?;
+//! let case = admitted.assemble()?;
+//! let reference = case.reference(admitted.reference_defaults())?;
+//! assert_eq!(reference.independent_dimension, 8);
+//! assert!(matches!(
+//!     reference.observables,
+//!     CaseObservables::Burgers(burgers) if burgers.cole_hopf_l2_error < 1e-3
+//! ));
+//! # Ok::<(), quest_cfd::CfdError>(())
+//! ```
+use crate::{
+	AssemblyDiagnostics, CfdError, PeriodicBdm1,
+	burgers::BurgersDg,
+	cylinder::CylinderFlow,
+	kdv::{KdvDg, KdvMode},
+	physical_model::{PhysicalModel, admit_work},
+	polynomial::PolynomialProduct,
+};
+use mathcore::multivariate::PolynomialLimits;
 
-use crate::CfdError;
+mod admission;
+mod box_case;
+mod contract;
+mod reference;
 
-/// A benchmark family; each Reynolds entry denotes a separate configuration.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CaseManifest {
-	/// Stable family identifier.
-	pub id: String,
-	/// Physical space dimension, either two or three.
-	pub dimension: usize,
-	/// Explicit nondimensional domain geometry.
-	pub geometry: String,
-	/// Frozen Reynolds numbers, `U_ref L_ref / nu`.
-	pub reynolds: Vec<u32>,
-	/// Reference velocity in the stated nondimensional coordinates.
-	pub reference_velocity: f64,
-	/// Reference length; must not be confused with box extent.
-	pub reference_length: f64,
-	/// Boundary conditions, including outflow and periodic directions.
-	pub boundaries: Vec<String>,
-	/// Initial velocity and pressure/gauge convention.
-	pub initial_condition: String,
-	/// Simulation interval in nondimensional physical time.
-	pub time_window: [f64; 2],
-	/// Measurement interval, distinct from spin-up.
-	pub measurement_window: [f64; 2],
-	/// Minimum observed shedding cycles in the measurement window, when required.
-	#[serde(default)]
-	pub measurement_minimum_cycles: Option<u32>,
-	/// Physical observables with their normalization conventions.
-	pub observables: Vec<String>,
-	/// Source or explicit project-defined benchmark convention.
-	pub provenance: String,
+pub use admission::{AdmittedCase, CaseDimensions, CaseRequest};
+pub use box_case::{BoxObservables, BoxPressure, VelocityProbe};
+pub use contract::BenchmarkContract;
+pub use reference::{
+	BurgersObservables, CaseObservables, ClassicalReference, KdvObservables, ReferenceRequest,
+	SmokeObservables,
+};
+
+use admission::Plan;
+use box_case::BoxCase;
+
+const BURGERS_VISCOSITY: f64 = 0.1;
+
+/// A named physical problem.
+#[derive(
+	Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum CaseId {
+	/// The five-coordinate periodic two-triangle flow.
+	Smoke,
+	/// Viscous Burgers on the unit interval.
+	Burgers,
+	/// Nonlinear `KdV` with its auxiliary field.
+	Kdv,
+	/// The linear Airy validation problem of the same scheme.
+	Airy,
+	/// Two-dimensional Taylor–Green vortices.
+	Tgv2d,
+	/// Three-dimensional Taylor–Green vortices.
+	Tgv3d,
+	/// The lid-driven square.
+	Cavity2d,
+	/// The lid-driven cube.
+	Cavity3d,
+	/// The DFG 2D-2 cylinder in a channel.
+	Shedding2d,
+	/// The three-dimensional cylinder wake: a contract only, never admitted.
+	Shedding3d,
 }
 
-/// Names of all six frozen benchmark families.
-#[must_use]
-pub const fn family_names() -> &'static [&'static str] {
-	&[
-		"tgv2d",
-		"tgv3d",
-		"cavity2d",
-		"cavity3d",
-		"shedding2d",
-		"shedding3d",
-	]
-}
+impl CaseId {
+	/// Every case.
+	pub const ALL: [Self; 10] = [
+		Self::Smoke,
+		Self::Burgers,
+		Self::Kdv,
+		Self::Airy,
+		Self::Tgv2d,
+		Self::Tgv3d,
+		Self::Cavity2d,
+		Self::Cavity3d,
+		Self::Shedding2d,
+		Self::Shedding3d,
+	];
 
-/// Load a checked-in frozen manifest without network access.
-///
-/// # Errors
-/// Rejects unknown case identifiers or invalid embedded manifests.
-pub fn manifest(id: &str) -> Result<CaseManifest, CfdError> {
-	let source = match id {
-		"tgv2d" => include_str!("../cases/tgv2d.json"),
-		"tgv3d" => include_str!("../cases/tgv3d.json"),
-		"cavity2d" => include_str!("../cases/cavity2d.json"),
-		"cavity3d" => include_str!("../cases/cavity3d.json"),
-		"shedding2d" => include_str!("../cases/shedding2d.json"),
-		"shedding3d" => include_str!("../cases/shedding3d.json"),
-		_ => return Err(CfdError::Unsupported(format!("unknown case {id}"))),
-	};
-	let case: CaseManifest = serde_json::from_str(source)
-		.map_err(|_| CfdError::Assembly("invalid embedded case manifest"))?;
-	case.validate()?;
-	Ok(case)
-}
+	/// The cases with a benchmark contract.
+	pub const BENCHMARK_FAMILIES: [Self; 6] = [
+		Self::Tgv2d,
+		Self::Tgv3d,
+		Self::Cavity2d,
+		Self::Cavity3d,
+		Self::Shedding2d,
+		Self::Shedding3d,
+	];
 
-impl CaseManifest {
-	/// Validate dimensional and time-window consistency.
-	///
-	/// # Errors
-	/// Rejects malformed geometry-independent physical metadata.
-	pub fn validate(&self) -> Result<(), CfdError> {
-		if ![2, 3].contains(&self.dimension)
-			|| self.reynolds.is_empty()
-			|| self.reynolds.contains(&0)
-		{
-			return Err(CfdError::InvalidInput(
-				"invalid case dimension or Reynolds number",
-			));
+	/// The case's command-line and report name.
+	#[must_use]
+	pub const fn name(self) -> &'static str {
+		match self {
+			Self::Smoke => "smoke",
+			Self::Burgers => "burgers",
+			Self::Kdv => "kdv",
+			Self::Airy => "airy",
+			Self::Tgv2d => "tgv2d",
+			Self::Tgv3d => "tgv3d",
+			Self::Cavity2d => "cavity2d",
+			Self::Cavity3d => "cavity3d",
+			Self::Shedding2d => "shedding2d",
+			Self::Shedding3d => "shedding3d",
 		}
-		if !self.reference_velocity.is_finite()
-			|| self.reference_velocity <= 0.
-			|| !self.reference_length.is_finite()
-			|| self.reference_length <= 0.
-		{
-			return Err(CfdError::InvalidInput("invalid Reynolds reference scales"));
-		}
-		let [start, end] = self.time_window;
-		let [measure_start, measure_end] = self.measurement_window;
-		if ![start, end, measure_start, measure_end]
-			.iter()
-			.all(|x| x.is_finite())
-			|| start < 0.
-			|| end <= start
-			|| measure_start < start
-			|| measure_end > end
-			|| measure_end <= measure_start
-		{
-			return Err(CfdError::InvalidInput(
-				"invalid simulation or measurement interval",
-			));
-		}
-		if self.geometry.is_empty() || self.boundaries.is_empty() || self.observables.is_empty() {
-			return Err(CfdError::InvalidInput("incomplete physical case contract"));
-		}
-		Ok(())
-	}
-
-	/// Kinematic viscosity with the manifest's precise Reynolds convention.
-	///
-	/// # Errors
-	/// Rejects a Reynolds number not frozen for this family or invalid scales.
-	#[allow(clippy::arithmetic_side_effects)]
-	pub fn viscosity(&self, reynolds: u32) -> Result<f64, CfdError> {
-		self.validate()?;
-		if !self.reynolds.contains(&reynolds) {
-			return Err(CfdError::InvalidInput(
-				"Reynolds number is not a frozen configuration",
-			));
-		}
-		let nu = self.reference_velocity * self.reference_length / f64::from(reynolds);
-		if !nu.is_finite() || nu <= 0. {
-			return Err(CfdError::InvalidInput(
-				"invalid viscosity from reference scales",
-			));
-		}
-		Ok(nu)
 	}
 }
 
-/// A physical box case with the complete DG state and its frozen contract.
-#[derive(Clone, Debug)]
-pub struct BoxReference {
-	/// Frozen physical definition.
-	pub manifest: CaseManifest,
-	/// Selected Reynolds number.
-	pub reynolds: u32,
-	/// Complete BDM1/P0 discretization of the physical box.
-	pub model: crate::simplex::SimplexBdm,
-	/// Complete projected initial mass coordinates.
-	pub initial_state: Vec<f64>,
+impl std::fmt::Display for CaseId {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.pad(self.name())
+	}
 }
 
-/// Assemble a real full-DG Taylor-Green or cavity case and project its initial data.
-///
-/// # Errors
-/// Rejects unsupported geometry, non-frozen Reynolds choices, or unbudgeted full meshes.
-pub fn box_reference(id: &str, reynolds: u32, subdivisions: u32) -> Result<BoxReference, CfdError> {
-	use crate::simplex::{BoxBoundary, SimplexBdm};
-	let manifest = manifest(id)?;
-	let viscosity = manifest.viscosity(reynolds)?;
-	let (extent,boundary)=match id {
-        "tgv2d"|"tgv3d" => (std::f64::consts::TAU,BoxBoundary::Periodic),
-        "cavity2d"|"cavity3d" => (1.,BoxBoundary::Cavity {lid_speed:1.}),
-        _=>return Err(CfdError::Unsupported("cylinder geometry, boundary lifting and traction observables are not implemented by the box reference".into())),
-    };
-	let model = SimplexBdm::box_mesh(
-		manifest.dimension,
-		subdivisions,
-		extent,
-		viscosity,
-		boundary,
-	)?;
-	let initial_state = match id {
-		"tgv2d" => model.project_velocity(tgv2d_initial)?,
-		"tgv3d" => model.project_velocity(tgv3d_initial)?,
-		_ => vec![0.; model.dimension()],
-	};
-	Ok(BoxReference {
-		manifest,
-		reynolds,
-		model,
-		initial_state,
-	})
+impl std::str::FromStr for CaseId {
+	type Err = CfdError;
+
+	fn from_str(name: &str) -> Result<Self, CfdError> {
+		Self::ALL
+			.into_iter()
+			.find(|id| id.name() == name)
+			.ok_or_else(|| CfdError::Unsupported(format!("unknown case {name}")))
+	}
 }
 
-#[allow(clippy::arithmetic_side_effects)]
-pub(crate) fn tgv2d_initial([x, y, _]: [f64; 3]) -> [f64; 3] {
-	[x.sin() * y.cos(), -x.cos() * y.sin(), 0.]
-}
-#[allow(clippy::arithmetic_side_effects)]
-pub(crate) fn tgv3d_initial([x, y, z]: [f64; 3]) -> [f64; 3] {
-	[
-		x.sin() * y.cos() * z.cos(),
-		-x.cos() * y.sin() * z.cos(),
-		0.,
-	]
+/// An assembled case: its physical model, its initial state and its observables.
+#[derive(Debug)]
+pub struct Case {
+	admitted: AdmittedCase,
+	initial_state: Vec<f64>,
+	kind: Kind,
 }
 
-/// Classical full-DG reference observables at a requested physical time.
-#[derive(Clone, Debug, serde::Serialize)]
-pub struct ReferenceSnapshot<P = crate::simplex::SimplexPressureRecovery> {
-	/// Explicit execution provenance; never quantum/QSVT evidence.
-	pub method: String,
-	/// Physical case family.
-	pub case: String,
-	/// Selected Reynolds number.
-	pub reynolds: u32,
-	/// Physical time of this snapshot.
-	pub time: f64,
-	/// Complete independent coefficient count.
-	pub independent_dimension: usize,
-	/// Kinetic energy averaged over physical volume.
-	pub mean_kinetic_energy: f64,
-	/// Enstrophy averaged over physical volume.
-	pub mean_enstrophy: f64,
-	/// Full momentum, continuity and mean-zero pressure recovery evidence.
-	pub pressure: P,
-	/// Velocity at the geometric center, using the first-cell DG trace convention.
-	pub center_velocity: [f64; 3],
-	/// Analytic velocity error for 2D Taylor-Green only; absent for other cases.
-	pub analytic_velocity_error_l2: Option<f64>,
-	/// Analytic mean-zero pressure error, available only for 2D Taylor-Green.
-	pub analytic_pressure_error_l2: Option<f64>,
-	/// Norm of the complete mass-coordinate drift; a steady-state diagnostic, not certification.
-	pub steady_residual_l2: f64,
-	/// Physical elementwise gradient dissipation divided by domain volume.
-	pub mean_gradient_dissipation: f64,
-	/// Centerline x/y velocity profiles for cavity families.
-	pub centerline_profiles: Vec<VelocityProbe>,
-	/// Sampled cavity midplane velocity field (z=0 in 2D and z=L/2 in 3D).
-	pub midplane_samples: Vec<VelocityProbe>,
-	/// 2D cavity candidate from the largest absolute sampled streamfunction; coarse, not certified.
-	pub primary_vortex_candidate: Option<[f64; 3]>,
-	/// Fixed transverse-plane samples and spanwise reflection diagnostics for the 3D cavity.
-	pub cavity_3d: Option<crate::cavity_observations::Cavity3dObservations>,
+/// The concrete model behind each kind of case.
+#[derive(Debug)]
+enum Kind {
+	Smoke(Box<PeriodicBdm1>),
+	Burgers {
+		model: Box<BurgersDg>,
+		amplitude: f64,
+	},
+	Kdv {
+		model: Box<KdvDg>,
+		amplitude: f64,
+	},
+	Box(BoxCase),
+	Cylinder(Box<CylinderFlow>),
 }
 
-impl BoxReference {
-	/// Integrate the same complete physical DG ODE by classical RK4 and report its observables.
-	///
-	/// # Errors
-	/// Rejects invalid time steps, integration extending beyond the frozen window,
-	/// singular pressure recovery, or numerical overflow.
-	#[allow(clippy::arithmetic_side_effects)]
-	pub fn reference(&self, dt: f64, steps: u32) -> Result<ReferenceSnapshot, CfdError> {
-		let time = dt * f64::from(steps);
-		if !time.is_finite() || time > self.manifest.time_window[1] {
-			return Err(CfdError::InvalidInput(
-				"reference time exceeds frozen case window",
-			));
-		}
-		let state = self.model.integrate_rk4(
-			&self.initial_state,
-			dt,
-			usize::try_from(steps).map_err(|_| CfdError::InvalidInput("step count overflow"))?,
-		)?;
-		let extent = if self.manifest.id.starts_with("tgv") {
-			std::f64::consts::TAU
-		} else {
-			1.
+impl Case {
+	fn assemble(admitted: AdmittedCase) -> Result<Self, CfdError> {
+		let (kind, initial_state) = match &admitted.plan {
+			&Plan::Smoke { viscosity } => (
+				Kind::Smoke(Box::new(PeriodicBdm1::assemble(viscosity)?)),
+				vec![0.15, -0.1, 0.07, 0.11, -0.04],
+			),
+			&Plan::Burgers {
+				cells,
+				order,
+				amplitude,
+			} => {
+				let model = BurgersDg::new(cells, order, BURGERS_VISCOSITY)?;
+				let initial = model.initial_state(amplitude)?;
+				(
+					Kind::Burgers {
+						model: Box::new(model),
+						amplitude,
+					},
+					initial,
+				)
+			}
+			&Plan::Kdv {
+				mode,
+				cells,
+				order,
+				amplitude,
+			} => {
+				let model = match mode {
+					KdvMode::Nonlinear => KdvDg::new(cells, order)?,
+					KdvMode::LinearAiry => KdvDg::linear_airy(cells, order)?,
+				};
+				let initial = model.initial_state(amplitude)?;
+				(
+					Kind::Kdv {
+						model: Box::new(model),
+						amplitude,
+					},
+					initial,
+				)
+			}
+			Plan::Box {
+				contract,
+				reynolds,
+				geometry,
+				order,
+			} => {
+				let (case, initial) = BoxCase::assemble(contract, *reynolds, *geometry, *order)?;
+				(Kind::Box(case), initial)
+			}
+			&Plan::Cylinder { reynolds, mesh, .. } => {
+				let flow = CylinderFlow::new(reynolds, mesh)?;
+				let initial = flow.initial_state.clone();
+				(Kind::Cylinder(Box::new(flow)), initial)
+			}
 		};
-		let volume = extent.powi(
-			i32::try_from(self.manifest.dimension)
-				.map_err(|_| CfdError::InvalidInput("dimension overflow"))?,
-		);
-		let center = [
-			extent * 0.5,
-			extent * 0.5,
-			if self.manifest.dimension == 3 {
-				extent * 0.5
-			} else {
-				0.
+		Ok(Self {
+			admitted,
+			initial_state,
+			kind,
+		})
+	}
+
+	/// The admission this case was assembled from.
+	#[must_use]
+	pub const fn admitted(&self) -> &AdmittedCase {
+		&self.admitted
+	}
+
+	/// The complete physical model.
+	#[must_use]
+	pub fn model(&self) -> &dyn PhysicalModel {
+		match &self.kind {
+			Kind::Smoke(model) => model.as_ref(),
+			Kind::Burgers { model, .. } => model.as_ref(),
+			Kind::Kdv { model, .. } => model.as_ref(),
+			Kind::Box(case) => case.model(),
+			Kind::Cylinder(flow) => &flow.model,
+		}
+	}
+
+	/// The case's own initial state, in the model's independent coordinates.
+	#[must_use]
+	pub fn initial_state(&self) -> &[f64] {
+		&self.initial_state
+	}
+
+	/// How the model was assembled.
+	#[must_use]
+	pub fn diagnostics(&self) -> CaseDiagnostics {
+		match &self.kind {
+			Kind::Smoke(model) => CaseDiagnostics::NavierStokes(model.diagnostics().clone()),
+			Kind::Box(case) => CaseDiagnostics::NavierStokes(case.diagnostics().clone()),
+			Kind::Cylinder(flow) => CaseDiagnostics::NavierStokes(flow.model.diagnostics().clone()),
+			Kind::Burgers { model, .. } => CaseDiagnostics::Burgers {
+				physical_dimension: model.dimension(),
+				cells: model.cells(),
+				viscosity: BURGERS_VISCOSITY,
 			},
-		];
-		let analytic_velocity_error_l2 = if self.manifest.id == "tgv2d" {
-			let decay = (-2. * self.manifest.viscosity(self.reynolds)? * time).exp();
-			Some(
-				self.model
-					.velocity_error_l2(&state, |p| tgv2d_initial(p).map(|v| v * decay))?,
-			)
-		} else {
-			None
-		};
-		let pressure = self.model.reconstruct_pressure(&state)?;
-		let analytic_pressure_error_l2 = if self.manifest.id == "tgv2d" {
-			let decay = (-4. * self.manifest.viscosity(self.reynolds)? * time).exp();
-			Some(
-				self.model
-					.pressure_error_l2(&pressure.cell_pressure, |[x, y, _]| {
-						0.25 * ((2. * x).cos() + (2. * y).cos()) * decay
-					})?,
-			)
-		} else {
-			None
-		};
-		let drift = self.model.drift(&state)?;
-		let steady_residual_l2 = drift.iter().map(|v| v * v).sum::<f64>().sqrt();
-		let (centerline_profiles, midplane_samples, primary_vortex_candidate) =
-			if self.manifest.id.starts_with("cavity") {
-				cavity_probes(self.manifest.dimension, |points| {
-					self.model.sample_velocities(&state, points)
-				})?
-			} else {
-				(Vec::new(), Vec::new(), None)
-			};
-		let cavity_3d = if self.manifest.id == "cavity3d" {
-			Some(crate::cavity_observations::cavity_3d_probes(|points| {
-				self.model.sample_velocities(&state, points)
-			})?)
-		} else {
-			None
-		};
-		Ok(ReferenceSnapshot {
-			method: "classical RK4 of the complete BDM1/P0 DG ODE".into(),
-			case: self.manifest.id.clone(),
-			reynolds: self.reynolds,
+			Kind::Kdv { model, .. } => CaseDiagnostics::Kdv {
+				physical_dimension: model.dimension(),
+				auxiliary_dimension: model.field_dimension(),
+				cells: model.cells(),
+				mode: model.mode(),
+				energy_convention: "integral of u squared plus auxiliary field squared",
+			},
+		}
+	}
+
+	/// The model's drift as a polynomial ODE, with how its coefficients were obtained.
+	///
+	/// # Errors
+	/// Rejects models or coefficients beyond `limits` and a failed comparison with the drift.
+	pub fn polynomial_ode(&self, limits: PolynomialLimits) -> Result<PolynomialProduct, CfdError> {
+		self.model().polynomial_ode(limits)
+	}
+
+	/// Integrate the drift from the initial state by classical RK4 and observe the final state.
+	///
+	/// # Errors
+	/// Rejects nonpositive steps, times beyond a benchmark contract's window and work beyond
+	/// the request's limit before the first step, then any numerical failure.
+	#[allow(
+		clippy::arithmetic_side_effects,
+		reason = "the product of a step and a count is checked for finiteness and range"
+	)]
+	pub fn reference(&self, request: ReferenceRequest) -> Result<ClassicalReference, CfdError> {
+		let ReferenceRequest {
+			dt,
+			steps,
+			max_work,
+		} = request;
+		let time = dt * f64::from(steps);
+		if !dt.is_finite() || dt <= 0. || steps == 0 || !time.is_finite() {
+			return Err(CfdError::InvalidInput("invalid classical reference steps"));
+		}
+		if self
+			.admitted
+			.time_window()
+			.is_some_and(|[_, end]| time > end)
+		{
+			return Err(CfdError::InvalidInput(
+				"reference time exceeds the benchmark contract's window",
+			));
+		}
+		let model = self.model();
+		let integration_modeled_work = admit_work(model.work_per_step()?, steps, max_work)?;
+		let final_state = model.integrate(&self.initial_state, dt, steps, max_work)?;
+		let observables = self.observe(&final_state, time)?;
+		Ok(ClassicalReference {
+			case: self.admitted.request().id,
+			method: format!("classical RK4 of the complete {}", self.equations()),
+			physical_order: self.admitted.order(),
 			time,
-			independent_dimension: self.model.dimension(),
-			mean_kinetic_energy: self.model.energy(&state)? / volume,
-			mean_enstrophy: self.model.enstrophy(&state)? / volume,
-			pressure,
-			center_velocity: self.model.sample_velocity(&state, center)?,
-			analytic_velocity_error_l2,
-			analytic_pressure_error_l2,
-			steady_residual_l2,
-			mean_gradient_dissipation: self.model.gradient_dissipation(&state)? / volume,
-			centerline_profiles,
-			midplane_samples,
-			primary_vortex_candidate,
-			cavity_3d,
+			dt,
+			steps,
+			independent_dimension: model.dimension(),
+			integration_modeled_work,
+			integration_work_limit: max_work,
+			final_state,
+			observables,
+		})
+	}
+
+	/// The integrated semidiscrete equations, by discretization.
+	fn equations(&self) -> String {
+		match (&self.kind, self.admitted.order()) {
+			(Kind::Burgers { .. }, order) => format!("split nodal DG{order} Burgers ODE"),
+			(Kind::Kdv { .. }, order) => format!("doubled-field ultraweak DG{order} ODE"),
+			(Kind::Box(_), 2) => "BDM2/P1 DG ODE".into(),
+			(Kind::Smoke(_) | Kind::Box(_), _) => "BDM1/P0 DG ODE".into(),
+			(Kind::Cylinder(_), _) => {
+				"BDM1/P0 DG ODE on an explicitly polygonal cylinder mesh".into()
+			}
+		}
+	}
+
+	fn observe(&self, state: &[f64], time: f64) -> Result<CaseObservables, CfdError> {
+		let initial = &self.initial_state;
+		Ok(match &self.kind {
+			Kind::Smoke(model) => CaseObservables::Smoke(SmokeObservables {
+				energy: model.energy(state)?,
+				pressure: model.reconstruct_pressure(state)?,
+			}),
+			Kind::Burgers { model, amplitude } => CaseObservables::Burgers(BurgersObservables {
+				cells: model.cells(),
+				viscosity: BURGERS_VISCOSITY,
+				initial_energy: model.energy(initial)?,
+				final_energy: model.energy(state)?,
+				cole_hopf_l2_error: model.l2_error(state, time, *amplitude)?,
+			}),
+			Kind::Kdv { model, amplitude } => CaseObservables::Kdv(KdvObservables {
+				cells: model.cells(),
+				mode: model.mode(),
+				initial_energy: model.energy(initial)?,
+				final_energy: model.energy(state)?,
+				initial_masses: model.field_masses(initial)?,
+				final_masses: model.field_masses(state)?,
+				auxiliary_l2_norm: model.auxiliary_norm(state)?,
+				airy_l2_error: match model.mode() {
+					KdvMode::Nonlinear => None,
+					KdvMode::LinearAiry => Some(model.airy_l2_error(state, time, *amplitude)?),
+				},
+			}),
+			Kind::Box(case) => CaseObservables::Box(case.observe(state, time)?),
+			Kind::Cylinder(flow) => CaseObservables::Cylinder(flow.snapshot_at(state, time)?),
 		})
 	}
 }
 
-/// A physical velocity probe with an explicit DG trace convention.
+/// How a case's model was assembled.
 #[derive(Clone, Debug, serde::Serialize)]
-pub struct VelocityProbe {
-	/// Physical coordinate.
-	pub point: [f64; 3],
-	/// First-containing-cell velocity trace.
-	pub velocity: [f64; 3],
-}
-
-pub(crate) type CavityProbes = (Vec<VelocityProbe>, Vec<VelocityProbe>, Option<[f64; 3]>);
-
-#[allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
-pub(crate) fn cavity_probes(
-	dimension: usize,
-	sample: impl Fn(&[[f64; 3]]) -> Result<Vec<[f64; 3]>, CfdError>,
-) -> Result<CavityProbes, CfdError> {
-	let z = if dimension == 3 { 0.5 } else { 0. };
-	let mut lines = Vec::new();
-	for i in 0..=10 {
-		let t = f64::from(i) / 10.;
-		lines.extend([[0.5, t, z], [t, 0.5, z]]);
-	}
-	let line_values = sample(&lines)?;
-	let profiles = lines
-		.iter()
-		.copied()
-		.zip(line_values)
-		.map(|(point, velocity)| VelocityProbe { point, velocity })
-		.collect();
-	let mut plane = Vec::new();
-	for i in 0..=10 {
-		for j in 0..=10 {
-			plane.push([f64::from(i) / 10., f64::from(j) / 10., z]);
-		}
-	}
-	let plane_values = sample(&plane)?;
-	let mut candidate = None;
-	let mut largest = 1e-14_f64;
-	if dimension == 2 {
-		for i in 1..10 {
-			let mut psi = 0.;
-			for j in 1..10 {
-				psi = 0.05_f64.mul_add(
-					plane_values[i * 11 + j - 1][0] + plane_values[i * 11 + j][0],
-					psi,
-				);
-				if psi.abs() > largest {
-					largest = psi.abs();
-					candidate = Some(plane[i * 11 + j]);
-				}
-			}
-		}
-	}
-	let samples = plane
-		.into_iter()
-		.zip(plane_values)
-		.map(|(point, velocity)| VelocityProbe { point, velocity })
-		.collect();
-	Ok((profiles, samples, candidate))
+#[serde(untagged)]
+pub enum CaseDiagnostics {
+	/// Chart size and residuals of an incompressible flow.
+	NavierStokes(AssemblyDiagnostics),
+	/// The Burgers discretization.
+	Burgers {
+		/// Complete coordinate count.
+		physical_dimension: usize,
+		/// Physical DG cells.
+		cells: u32,
+		/// Kinematic viscosity.
+		viscosity: f64,
+	},
+	/// The doubled-field `KdV` or Airy discretization.
+	Kdv {
+		/// Complete coordinate count, both fields included.
+		physical_dimension: usize,
+		/// Coordinates of the auxiliary field alone.
+		auxiliary_dimension: usize,
+		/// Physical DG cells.
+		cells: u32,
+		/// The assembled equation.
+		mode: KdvMode,
+		/// What the model's energy measures.
+		energy_convention: &'static str,
+	},
 }

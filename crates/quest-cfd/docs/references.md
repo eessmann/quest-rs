@@ -146,7 +146,7 @@ and [next steps](../NEXT_STEPS.md) for the remaining work.
 * [Distributed matching contract](../../../docs/research/distributed-matching.md)
   describes runtime ownership, admission and the source-bound matching path.
 
-Future results should cite a source revision, manifest revision, command,
+Future results should cite a source revision, contract revision, command,
 budgets, spectral/error evidence and raw receipts. Record failed admission and
 unsupported environments alongside successes. A local circuit simulation, a
 classical CFD validation and a multi-host capacity result answer different

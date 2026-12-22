@@ -6,10 +6,14 @@
 	clippy::suboptimal_flops,
 	reason = "Bounded manufactured fixture algebra and test assertions"
 )]
-use quest_cfd::physical_space::{
-	BoundaryLimits, BoundaryTimeCoefficient, ExteriorCondition, ExteriorFacet, MixedAffineMeshView,
-	NaturalTractionTimeCoefficient, PhysicalMeshLimits, PhysicalSpace, PolynomialBoundary,
-	PressureNormalization,
+use quest_cfd::{
+	box_geometry::BoxGeometry,
+	physical_model::PhysicalModel,
+	physical_space::{
+		BoundaryLimits, BoundaryTimeCoefficient, ExteriorCondition, ExteriorFacet,
+		MixedAffineMeshView, NaturalTractionTimeCoefficient, PhysicalMeshLimits, PhysicalSpace,
+		PolynomialBoundary, PressureNormalization,
+	},
 };
 fn space(d: usize, p: usize) -> Result<PhysicalSpace, quest_cfd::CfdError> {
 	space_with_limits(d, p, PhysicalMeshLimits::default())
@@ -355,8 +359,11 @@ fn natural_capacity_shapes_and_pressure_limits_are_enforced()
 		)
 		.is_err()
 	);
-	let closed =
-		PhysicalSpace::box_mesh(2, 1, 1., 0.01, quest_cfd::simplex::BoxBoundary::Periodic, 2)?;
+	let closed = PhysicalSpace::box_mesh(
+		BoxGeometry::new(2, 1, 1., quest_cfd::simplex::BoxBoundary::Periodic)?,
+		0.01,
+		2,
+	)?;
 	let a = vec![0.01; closed.dimension()];
 	let old = closed.reconstruct_pressure(&a)?;
 	let general = closed.reconstruct_pressure_general(&a)?;

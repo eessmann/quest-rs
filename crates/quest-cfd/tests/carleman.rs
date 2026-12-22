@@ -11,6 +11,7 @@ use mathcore::{
 };
 use quest_cfd::{
 	carleman::{CarlemanLimits, SymmetricCarleman},
+	physical_model::PhysicalModel,
 	polynomial::PolynomialOde,
 };
 use std::sync::Arc;
@@ -119,7 +120,10 @@ fn arbitrary_width_dimension_and_early_budget_rejection() {
 fn complete_burgers_hierarchy_converges_without_removing_modes() {
 	use quest_cfd::burgers::BurgersDg;
 	let model = BurgersDg::new(4, 1, 0.1).unwrap();
-	let ode = model.polynomial_ode();
+	let ode = model
+		.polynomial_ode(PolynomialLimits::default())
+		.unwrap()
+		.ode;
 	let initial = model.initial_state(0.01).unwrap();
 	let scale = ode
 		.experimental_scaling(&initial, 0.1)
@@ -224,7 +228,10 @@ fn complete_kdv_order_two_uses_sparse_recipe_storage_under_default_budget() {
 	let initial = model.initial_state(0.05).unwrap();
 	let norm = initial.iter().fold(0_f64, |n, v| n.hypot(*v));
 	let hierarchy = SymmetricCarleman::new(
-		model.polynomial_ode(),
+		model
+			.polynomial_ode(PolynomialLimits::default())
+			.unwrap()
+			.ode,
 		2,
 		2. * norm,
 		CarlemanLimits::default(),
@@ -233,7 +240,7 @@ fn complete_kdv_order_two_uses_sparse_recipe_storage_under_default_budget() {
 	assert_eq!(hierarchy.physical_dimension(), 24);
 	assert_eq!(hierarchy.dimension(), 324);
 	let lifted = hierarchy.integrate_rk4(&initial, 0.0001, 10).unwrap();
-	let physical = model.integrate_rk4(&initial, 0.0001, 10).unwrap();
+	let physical = model.integrate(&initial, 0.0001, 10, usize::MAX).unwrap();
 	let error = hierarchy
 		.recover(&lifted)
 		.unwrap()

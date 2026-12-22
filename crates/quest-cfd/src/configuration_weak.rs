@@ -12,6 +12,7 @@ use crate::{
 	CfdError, PeriodicBdm1,
 	configuration::ConfigurationGrid,
 	kvn_recipe::{KvnHistoryRecipe, KvnRecipeLimits},
+	physical_model::PhysicalModel,
 	polynomial::{PolynomialSnapshot, SnapshotEvidence},
 	stream_history::HistoryRowDynamics,
 };
@@ -205,8 +206,7 @@ impl PeriodicWeakSource {
 			);
 			r.physical_calls_attempted = attempted.get();
 			let snapshot = extracted?;
-			if model.dimension() != 5 || snapshot.evidence.residual_evaluations != EXTRACTION_CALLS
-			{
+			if model.dimension() != 5 || snapshot.evidence.drift_evaluations != EXTRACTION_CALLS {
 				return Err(invalid());
 			}
 			r.retained_source_bytes = add(

@@ -5,8 +5,11 @@
 )]
 use clap::Parser;
 use quest_cfd::{
-	CfdError, PeriodicBdm1, configuration::ConfigurationGrid,
-	configuration_diagnostics::regularization_resolution, validation::compare_full_dg_transport,
+	CfdError,
+	cases::{CaseId, CaseRequest},
+	configuration::ConfigurationGrid,
+	configuration_diagnostics::regularization_resolution,
+	validation::compare_full_dg_transport,
 };
 use quest_numerics::SparseLimits;
 use serde_json::json;
@@ -37,20 +40,21 @@ struct Options {
 	max_work: usize,
 }
 fn experiment(o: &Options) -> Result<serde_json::Value, CfdError> {
-	let flow = PeriodicBdm1::assemble(0.01)?;
-	let center = [0.15, -0.1, 0.07, 0.11, -0.04];
+	let case = CaseRequest::new(CaseId::Smoke).admit()?.assemble()?;
+	let model = case.model();
+	let center = case.initial_state();
 	let grid = ConfigurationGrid::uniform(
-		flow.dimension(),
+		model.dimension(),
 		-o.extent,
 		o.extent,
 		o.cells,
 		o.order,
 		o.max_dimension,
 	)?;
-	let sampling = regularization_resolution(&grid, &center, o.width, o.minimum_support_samples)?;
-	let initial = grid.initial_bump(&center, o.width)?;
+	let sampling = regularization_resolution(&grid, center, o.width, o.minimum_support_samples)?;
+	let initial = grid.initial_bump(center, o.width)?;
 	let comparison = compare_full_dg_transport(
-		&flow,
+		model,
 		&grid,
 		&initial,
 		o.horizon,
@@ -62,12 +66,9 @@ fn experiment(o: &Options) -> Result<serde_json::Value, CfdError> {
 			max_work: o.max_work,
 		},
 	)?;
-	let deterministic = flow.integrate_rk4(
-		&center,
-		o.horizon / f64::from(o.steps),
-		usize::try_from(o.steps).map_err(|_| CfdError::InvalidInput("step index overflow"))?,
-	)?;
-	let deterministic_energy = flow.energy(&deterministic)?;
+	let deterministic =
+		model.integrate(center, o.horizon / f64::from(o.steps), o.steps, o.max_work)?;
+	let deterministic_energy = model.energy(&deterministic)?;
 	let initial_regularization_mean_bias = comparison
 		.initial
 		.coordinate_means

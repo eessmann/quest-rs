@@ -237,7 +237,7 @@ mod tests {
 			(8, 8_025_335_988_921_218_776),
 			(16, 17_361_619_031_758_027_556),
 		] {
-			let old = super::super::planar("shedding2d", sectors, 1)?;
+			let old = super::super::CylinderMesh { sectors, layers: 1 }.planar()?;
 			assert_eq!(
 				crate::cylinder_high_order::fingerprint(&old, "legacy-planar-v1")?,
 				expected

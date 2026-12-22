@@ -4,10 +4,12 @@
 	clippy::indexing_slicing,
 	reason = "Independent bounded pressure probes and observation diagnostics"
 )]
+use quest_cfd::cylinder::{CylinderFlow, CylinderMesh};
+
 #[test]
 fn cylinder_snapshot_has_declared_pressure_difference_and_gauge_invariance()
 -> Result<(), Box<dyn std::error::Error>> {
-	let case = quest_cfd::cylinder::reference("shedding2d", 100, 4, 1, 1)?;
+	let case = CylinderFlow::new(100, CylinderMesh::default())?;
 	let state = case.initial_state.clone();
 	let snapshot = case.snapshot_at(&state, 0.)?;
 	assert!(snapshot.pressure_difference.is_finite());
@@ -30,27 +32,22 @@ fn cylinder_snapshot_has_declared_pressure_difference_and_gauge_invariance()
 			.is_err()
 	);
 	assert!(case.snapshot_at(&state, -1.).is_err());
-	assert!(snapshot.method.contains("supplied"));
-	assert!(!snapshot.method.contains("RK4"));
-	assert!(case.reference(1e-5, 1)?.method.contains("RK4"));
 	Ok(())
 }
 
 #[test]
 fn cylinder_observations_revalidate_public_metadata() -> Result<(), Box<dyn std::error::Error>> {
-	let original = quest_cfd::cylinder::reference("shedding2d", 100, 4, 1, 1)?;
+	let original = CylinderFlow::new(100, CylinderMesh::default())?;
 	for invalid in [0., f64::NAN, f64::INFINITY, f64::MIN_POSITIVE, f64::MAX] {
 		let mut case = original.clone();
-		case.manifest.reference_velocity = invalid;
+		case.contract.reference_velocity = invalid;
 		assert!(case.snapshot_at(&case.initial_state, 0.).is_err());
-		assert!(case.reference(1e-5, 1).is_err());
 	}
 	let mut case = original.clone();
-	case.manifest.time_window[1] = f64::NAN;
+	case.contract.time_window[1] = f64::NAN;
 	assert!(case.snapshot_at(&case.initial_state, 0.).is_err());
-	assert!(case.reference(1e-5, 1).is_err());
 	let mut case = original;
-	case.manifest.dimension = 3;
+	case.contract.dimension = 3;
 	assert!(case.snapshot_at(&case.initial_state, 0.).is_err());
 	Ok(())
 }
@@ -58,7 +55,7 @@ fn cylinder_observations_revalidate_public_metadata() -> Result<(), Box<dyn std:
 #[test]
 fn pressure_probe_budgets_admit_before_point_work() -> Result<(), Box<dyn std::error::Error>> {
 	use quest_cfd::simplex::PressureProbeLimits;
-	let case = quest_cfd::cylinder::reference("shedding2d", 100, 4, 1, 1)?;
+	let case = CylinderFlow::new(100, CylinderMesh::default())?;
 	let snapshot = case.snapshot_at(&case.initial_state, 0.)?;
 	let pressure = &snapshot.pressure.cell_pressure;
 	let points = [[0.15, 0.2, 0.], [0.25, 0.2, 0.]];
