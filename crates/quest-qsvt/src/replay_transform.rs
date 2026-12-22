@@ -80,13 +80,10 @@ impl TransformSchedule {
 		admit_phase_conversion(&sequence, policy)?;
 		let degree = sequence.degree();
 		let converted = WxSymmetric::projector_phases(&sequence);
-		let live = sequence
-			.retained_bytes()?
-			.checked_add(converted.retained_bytes()?)
-			.and_then(|n| n.checked_add(sequence.values().len().checked_mul(size_of::<f64>())?))
+		let live = payload_bytes(sequence.values().len())?
+			.checked_add(sequence.retained_bytes()?)
+			.and_then(|n| n.checked_add(converted.retained_bytes().ok()?))
 			.and_then(|n| n.checked_add(size_of::<Self>()))
-			.and_then(|n| n.checked_add(size_of::<Vec<f64>>()))
-			.and_then(|n| n.checked_add(size_of::<[usize; 2]>()))
 			.ok_or(Error::Budget("QSVT live converted capacity"))?;
 		crate::matching::admit(live, policy)?;
 		drop(sequence);
@@ -97,13 +94,9 @@ impl TransformSchedule {
 		.mul(std::f64::consts::PI)
 		.neg();
 		let mut phases = crate::matching::reserve(converted.values().len())?;
-		let peak = phases
-			.capacity()
-			.checked_mul(size_of::<f64>())
-			.and_then(|n| n.checked_add(converted.retained_bytes().ok()?))
+		let peak = payload_bytes(phases.capacity())?
+			.checked_add(converted.retained_bytes()?)
 			.and_then(|n| n.checked_add(size_of::<Self>()))
-			.and_then(|n| n.checked_add(size_of::<Vec<f64>>()))
-			.and_then(|n| n.checked_add(size_of::<[usize; 2]>()))
 			.ok_or(Error::Budget("QSVT converted phase capacity"))?;
 		crate::matching::admit(peak, policy)?;
 		phases.extend_from_slice(converted.values());
@@ -151,6 +144,7 @@ impl TransformSchedule {
 		crate::matching::admit(bytes, policy)?;
 		Self::freeze(descriptor, phases, readout)
 	}
+	/// Check the invariants of an already admitted payload, then own it.
 	fn freeze(
 		descriptor: crate::EncodingDescriptor,
 		phases: Vec<f64>,
@@ -444,16 +438,13 @@ fn admit_phase_conversion(
 	policy: NumericalPolicy,
 ) -> Result<()> {
 	let input_bytes = sequence.retained_bytes()?;
-	let bytes = sequence
-		.values()
-		.len()
+	let phases = sequence.values().len();
+	let bytes = phases
 		.checked_mul(size_of::<f64>())
-		.and_then(|n| n.checked_mul(2))
+		.and_then(|converted| converted.checked_add(payload_bytes(phases).ok()?))
 		.and_then(|n| n.checked_add(input_bytes))
 		.and_then(|n| n.checked_add(size_of::<TransformSchedule>()))
 		.and_then(|n| n.checked_add(size_of::<quest_qsp::ConvertedProjectorPhases>()))
-		.and_then(|n| n.checked_add(size_of::<Vec<f64>>()))
-		.and_then(|n| n.checked_add(2_usize.checked_mul(size_of::<usize>())?))
 		.ok_or(Error::Budget("QSVT conversion bytes"))?;
 	crate::matching::admit(bytes, policy)
 }
