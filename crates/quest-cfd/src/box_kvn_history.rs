@@ -19,6 +19,7 @@ use crate::{
 		DistributedBoxDrift, DistributedTimeBoxDrift, PreparedBoxForce, PreparedTimeBoxForce,
 	},
 	stream_history::{HistoryRowDynamics, HistoryStreamLimits, TemporalHistoryRecipe},
+	temporal_layout::TemporalGrid,
 };
 use quest::collective::{CollectiveEnvironment, CollectiveReservation};
 use quest_numerics::{
@@ -792,7 +793,7 @@ fn build_spool<'env>(
 	for w in source.force.semantic_words().map_err(native)? {
 		identity.update(w.to_le_bytes());
 	}
-	for w in recipe.semantic_words()? {
+	for w in recipe.agreement_words()? {
 		identity.update(w.to_le_bytes());
 	}
 	for i in 0..source.grid.axis_dimension() {
@@ -876,9 +877,7 @@ pub fn prepare_box_kvn_history_inverse<'env, 'comm, 'runtime>(
 	env: &'env CollectiveEnvironment<'comm, 'runtime>,
 	force: &PreparedBoxForce<'_, '_, '_, 'env, 'comm, 'runtime>,
 	grid: &ConfigurationGrid,
-	horizon: f64,
-	time_cells: usize,
-	time_order: usize,
+	temporal_grid: &TemporalGrid,
 	initial: impl FnMut(usize) -> Result<Complex64, CfdError>,
 	spectrum: &SpectralBounds,
 	source_limits: &BoxKvnHistoryLimits,
@@ -888,9 +887,7 @@ pub fn prepare_box_kvn_history_inverse<'env, 'comm, 'runtime>(
 		env,
 		force,
 		grid,
-		horizon,
-		time_cells,
-		time_order,
+		temporal_grid,
 		initial,
 		spectrum,
 		source_limits,
@@ -909,9 +906,7 @@ pub fn prepare_time_box_kvn_history_inverse<'env, 'comm, 'runtime>(
 	env: &'env CollectiveEnvironment<'comm, 'runtime>,
 	force: &PreparedTimeBoxForce<'_, '_, '_, '_, 'env, 'comm, 'runtime>,
 	grid: &ConfigurationGrid,
-	horizon: f64,
-	time_cells: usize,
-	time_order: usize,
+	temporal_grid: &TemporalGrid,
 	initial: impl FnMut(usize) -> Result<Complex64, CfdError>,
 	spectrum: &SpectralBounds,
 	source_limits: &BoxKvnHistoryLimits,
@@ -921,9 +916,7 @@ pub fn prepare_time_box_kvn_history_inverse<'env, 'comm, 'runtime>(
 		env,
 		force,
 		grid,
-		horizon,
-		time_cells,
-		time_order,
+		temporal_grid,
 		initial,
 		spectrum,
 		source_limits,
@@ -938,9 +931,7 @@ fn prepare_force_history_inverse<'env, 'comm, 'runtime>(
 	env: &'env CollectiveEnvironment<'comm, 'runtime>,
 	force: &dyn CollectiveForce<'env, 'comm, 'runtime>,
 	grid: &ConfigurationGrid,
-	horizon: f64,
-	time_cells: usize,
-	time_order: usize,
+	temporal_grid: &TemporalGrid,
 	initial: impl FnMut(usize) -> Result<Complex64, CfdError>,
 	spectrum: &SpectralBounds,
 	source_limits: &BoxKvnHistoryLimits,
@@ -949,7 +940,7 @@ fn prepare_force_history_inverse<'env, 'comm, 'runtime>(
 	stage(env, Operation::BoxHistoryHorizon, |_| {
 		if force
 			.time_interval()
-			.is_none_or(|interval| interval[0] <= 0. && interval[1] >= horizon)
+			.is_none_or(|interval| interval[0] <= 0. && interval[1] >= temporal_grid.horizon())
 		{
 			Ok(())
 		} else {
@@ -962,9 +953,7 @@ fn prepare_force_history_inverse<'env, 'comm, 'runtime>(
 	let recipe = stage(env, Operation::BoxHistoryRecipe, |_| {
 		TemporalHistoryRecipe::new(
 			&source,
-			horizon,
-			time_cells,
-			time_order,
+			temporal_grid,
 			HistoryStreamLimits {
 				max_dimension: source_limits.max_dimension,
 				max_bytes: source_limits.max_local_bytes,

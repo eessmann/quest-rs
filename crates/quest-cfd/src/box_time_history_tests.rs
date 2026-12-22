@@ -20,6 +20,7 @@ use crate::{
 		PolynomialBoundary,
 	},
 	simplex::BoxBoundary,
+	temporal_layout::TemporalOrder,
 };
 use quest::{
 	collective::MpiRuntime,
@@ -231,12 +232,12 @@ fn generated_time_history_uses_every_exact_quadrature_time()
 			.sum::<f64>()
 			.sqrt();
 		assert!(change > 1e-3, "time dependence must be observable");
-		for time_order in [1, 2] {
+		for temporal_order in [1, 2] {
+			let temporal_grid =
+				TemporalGrid::new(0.4, 2, TemporalOrder::try_from(temporal_order)?)?;
 			let time = TemporalHistoryRecipe::new(
 				&source,
-				0.4,
-				2,
-				time_order,
+				&temporal_grid,
 				HistoryStreamLimits {
 					max_work_per_visit: 1_000_000_000_000,
 					..Default::default()
@@ -245,9 +246,7 @@ fn generated_time_history_uses_every_exact_quadrature_time()
 			let h = HistorySystem::assemble_dynamics(
 				&reference,
 				&vec![Complex64::from(1.); grid.dimension()],
-				0.4,
-				2,
-				time_order,
+				&temporal_grid,
 				SparseLimits::default(),
 			)?;
 			let mut actual = Vec::new();
@@ -280,9 +279,7 @@ fn generated_time_history_uses_every_exact_quadrature_time()
 			let small = HistorySystem::assemble_dynamics(
 				&reference,
 				&initial,
-				0.001,
-				1,
-				1,
+				&TemporalGrid::new(0.001, 1, TemporalOrder::Dg1)?,
 				SparseLimits::default(),
 			)?;
 			let spectrum = small.spectral_bounds(SparseLimits::default())?;
@@ -290,9 +287,7 @@ fn generated_time_history_uses_every_exact_quadrature_time()
 				&env,
 				&force,
 				&grid,
-				0.001,
-				1,
-				1,
+				&TemporalGrid::new(0.001, 1, TemporalOrder::Dg1)?,
 				|_| Ok(Complex64::from(1.)),
 				&spectrum,
 				&limits,
@@ -324,9 +319,7 @@ fn generated_time_history_uses_every_exact_quadrature_time()
 			&env,
 			&force,
 			&grid,
-			0.01,
-			1,
-			1,
+			&TemporalGrid::new(0.01, 1, TemporalOrder::Dg1)?,
 			|_| Ok(Complex64::from(0.)),
 			&spectrum,
 			&limits,
@@ -341,9 +334,7 @@ fn generated_time_history_uses_every_exact_quadrature_time()
 				&env,
 				&force,
 				&grid,
-				2.,
-				1,
-				1,
+				&TemporalGrid::new(2., 1, TemporalOrder::Dg1)?,
 				|_| Ok(Complex64::from(0.)),
 				&spectrum,
 				&limits,

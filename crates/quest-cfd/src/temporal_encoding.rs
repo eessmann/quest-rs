@@ -9,7 +9,8 @@
 	reason = "Checked dimensions bound fixed three-node arithmetic matching recipes"
 )]
 use crate::{
-	CfdError, probability_observation::TemporalNodeSide,
+	CfdError,
+	temporal_layout::{TemporalLayout, TemporalNodeSide},
 	temporal_observation::TemporalInterpolation,
 };
 use quest_qsvt::{
@@ -200,7 +201,7 @@ impl MatchingResource for Directory {
 pub struct TemporalEncoding {
 	encoding: ResourceMatchingEncoding<Directory>,
 	resources: TemporalEncodingResources,
-	semantics: [u64; 11],
+	layout: TemporalLayout,
 	physical_time: f64,
 	slab: usize,
 	side: TemporalNodeSide,
@@ -219,13 +220,15 @@ impl TemporalEncoding {
 		interpolation: &TemporalInterpolation,
 		limits: TemporalEncodingLimits,
 	) -> Result<Self, CfdError> {
-		let n = interpolation.configuration_dimension();
-		let h = interpolation.history_dimension();
-		let q = interpolation.node_count();
-		if n == 0 || h > limits.max_history_dimension || !matches!(q, 2 | 3) {
+		let selected = interpolation.weights();
+		let layout = selected.layout();
+		let n = layout.configuration_dimension();
+		let h = layout.dimension();
+		let q = layout.nodes_per_slab();
+		if h > limits.max_history_dimension {
 			return Err(invalid());
 		}
-		let nodes = interpolation.weights();
+		let nodes = selected.weights();
 		let mut starts = [0; 3];
 		let mut weights = [0.; 3];
 		let mut theta = [0.; 3];
@@ -233,11 +236,7 @@ impl TemporalEncoding {
 		let mut count = 0;
 		let mut beta = 0_f64;
 		for a in 0..q {
-			starts[a] = interpolation.history_index(0, a)?;
-			if add(starts[a], n)? > h || (starts[a] != 0 && starts[a] < n) || !nodes[a].is_finite()
-			{
-				return Err(invalid());
-			}
+			starts[a] = layout.node(selected.slab(), a)?.node_block().start;
 			weights[a] = nodes[a];
 			beta = beta.max(nodes[a].abs());
 			if nodes[a] != 0. {
@@ -337,24 +336,25 @@ impl TemporalEncoding {
 			replay_gates: replay_counts.gates,
 			resource_queries: replay_counts.queries,
 			retained_bytes,
-			interpolation_norm_upper_bound: interpolation.norm_upper_bound(),
+			interpolation_norm_upper_bound: selected.norm_upper_bound(),
 		};
 		Ok(Self {
 			encoding,
 			resources,
-			semantics: interpolation.semantic_words(),
-			physical_time: interpolation.physical_time(),
-			slab: interpolation.slab(),
-			side: interpolation.side(),
+			layout,
+			physical_time: selected.time(),
+			slab: selected.slab(),
+			side: selected.side(),
 		})
 	}
 	#[must_use]
 	pub const fn resources(&self) -> TemporalEncodingResources {
 		self.resources
 	}
+	/// The layout of the histories this encoding projects.
 	#[must_use]
-	pub const fn history_semantics(&self) -> [u64; 11] {
-		self.semantics
+	pub const fn layout(&self) -> TemporalLayout {
+		self.layout
 	}
 	#[must_use]
 	pub const fn physical_time(&self) -> f64 {

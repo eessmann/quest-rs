@@ -36,9 +36,10 @@ The physical Burgers polynomial ODE and initial physical vector remain replicate
 and charged. The supplied Burgers factory is a bounded materialized physical
 baseline, not an arbitrarily large physical mesh factory. The generic adapter also
 accepts other immutable `HistoryRowDynamics` implementations with declared kernel,
-row scratch and query costs. All ranks must describe one common generator; fixed
-temporal metadata agreement binds horizon, cells, order, dimensions, column ordering
-and ordinal slots before querying the RHS. It cannot certify arbitrary caller
+row scratch and query costs. All ranks must describe one common generator. Before
+querying the RHS they agree on the temporal layout's words (horizon, slab width and
+count, order, dimensions and coordinate order) and on the stream's row shape and
+ordinal slots. That agreement cannot certify arbitrary caller
 generator coefficients. Coefficient ownership may differ by rank. Producer input
 uses conjugate-transposed entries with unchanged stable ordinals to encode H†.
 

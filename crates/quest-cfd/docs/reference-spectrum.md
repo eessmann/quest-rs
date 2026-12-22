@@ -74,7 +74,7 @@ The CLI opt-in is explicit:
 
 ```sh
 cargo run -p quest-cfd-cli --features quantum -- solve --case burgers \
-  --lift carleman --carleman-order 2 --horizon 0.1 --time-cells 2 \
+  --lift carleman --carleman-order 2 --horizon 0.1 --slabs 2 \
   --reference-spectral-bound --max-degree 16383 --backend quest-cpu
 ```
 

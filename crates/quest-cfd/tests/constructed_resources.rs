@@ -6,12 +6,13 @@ use quest_cfd::{
 	CfdError,
 	constructed_resources::{ConstructedResourceLimits, constructed_history_resources},
 	history::HistorySystem,
+	temporal_layout::{TemporalGrid, TemporalOrder},
 };
 use quest_numerics::{Complex64, SparseFormat, SparseLimits, SparseMatrix};
 fn history(zero: bool) -> Result<HistorySystem, CfdError> {
-	history_order(zero, 1)
+	history_order(zero, TemporalOrder::Dg1)
 }
-fn history_order(zero: bool, order: usize) -> Result<HistorySystem, CfdError> {
+fn history_order(zero: bool, order: TemporalOrder) -> Result<HistorySystem, CfdError> {
 	let generator =
 		SparseMatrix::from_triplets(2, 2, SparseFormat::Csr, vec![], SparseLimits::default())?;
 	HistorySystem::assemble(
@@ -20,15 +21,13 @@ fn history_order(zero: bool, order: usize) -> Result<HistorySystem, CfdError> {
 			Complex64::new(if zero { 0. } else { 1. }, 0.),
 			Complex64::new(0., 0.),
 		],
-		0.1,
-		1,
-		order,
+		&TemporalGrid::new(0.1, 1, order)?,
 		SparseLimits::default(),
 	)
 }
 #[test]
 fn temporal_dg2_constructs_three_nodes_and_padded_rhs() -> Result<(), CfdError> {
-	let h = history_order(false, 2)?;
+	let h = history_order(false, TemporalOrder::Dg2)?;
 	let r = constructed_history_resources(&h, ConstructedResourceLimits::default(), None, None)?;
 	assert_eq!(r.history_dimension, 6);
 	assert_eq!(r.history_nonzeros, 16);
@@ -230,9 +229,7 @@ fn rejected_reciprocal_retains_the_attempted_stage_memory_envelope() -> Result<(
 	let h = HistorySystem::assemble(
 		&generator,
 		&[Complex64::new(1., 0.)],
-		0.1,
-		4,
-		1,
+		&TemporalGrid::new(0.1, 4, TemporalOrder::Dg1)?,
 		SparseLimits::default(),
 	)?;
 	let limits = ConstructedResourceLimits::default();

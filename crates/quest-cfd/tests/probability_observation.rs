@@ -10,42 +10,8 @@ use quest_cfd::{
 	configuration::ConfigurationGrid,
 	kvn_recipe::KvnRecipeLimits,
 	physical_model::PhysicalModel,
-	probability_observation::{
-		DiagonalRange, KvnKineticEnergy, SamplingRequest, TemporalNodeSelection, TemporalNodeSide,
-		plan_sampling,
-	},
-	stream_history::{HistoryRowDynamics, HistoryStreamLimits, TemporalHistoryRecipe},
+	probability_observation::{DiagonalRange, KvnKineticEnergy, SamplingRequest, plan_sampling},
 };
-use quest_numerics::Complex64;
-struct Zero(usize);
-impl HistoryRowDynamics for Zero {
-	fn dimension(&self) -> usize {
-		self.0
-	}
-	fn max_row_entries(&self) -> usize {
-		0
-	}
-	fn retained_bytes(&self) -> Result<usize, CfdError> {
-		Ok(0)
-	}
-	fn row_query_bytes(&self) -> usize {
-		0
-	}
-	fn row_query_work(&self) -> usize {
-		1
-	}
-	fn visit_row(
-		&self,
-		_: f64,
-		_: usize,
-		_: &mut dyn FnMut(usize, Complex64) -> Result<(), CfdError>,
-	) -> Result<(), CfdError> {
-		Ok(())
-	}
-	fn source_entry(&self, _: f64, _: usize) -> Result<Complex64, CfdError> {
-		Ok(Complex64::new(0., 0.))
-	}
-}
 #[test]
 fn sampling_plan_reserves_both_conditional_mean_and_postselection_tails()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -125,31 +91,6 @@ fn sampling_plan_reserves_both_conditional_mean_and_postselection_tails()
 	}
 
 	assert!(constant.total_error_bound.is_some_and(|x| x >= 0.3));
-	Ok(())
-}
-#[test]
-fn node_projection_is_one_sided_nodal_evaluation_not_a_modal_slice()
--> Result<(), Box<dyn std::error::Error>> {
-	for order in [1, 2] {
-		let history =
-			TemporalHistoryRecipe::new(&Zero(3), 2., 2, order, HistoryStreamLimits::default())?;
-		let left = TemporalNodeSelection::new(&history, 1, 0)?;
-		let right = TemporalNodeSelection::new(&history, 0, order)?;
-		assert_eq!(left.time(), 1.);
-		assert_eq!(right.time(), 1.);
-		assert_eq!(left.side(), TemporalNodeSide::SlabLeft);
-		assert_eq!(right.side(), TemporalNodeSide::SlabRight);
-		assert_ne!(left.slab(), right.slab());
-		for i in 0..history.dimension() {
-			assert_eq!(
-				left.contains(i),
-				(3 * (order + 1)..3 * (order + 2)).contains(&i)
-			);
-		}
-		assert!((left.quadrature_weight() - if order == 1 { 0.5 } else { 1. / 6. }).abs() < 1e-15);
-		assert!(TemporalNodeSelection::new(&history, 2, 0).is_err());
-		assert!(TemporalNodeSelection::new(&history, 0, order + 1).is_err());
-	}
 	Ok(())
 }
 #[test]

@@ -11,6 +11,7 @@ use quest_cfd::{
 	history::HistorySystem,
 	kvn_recipe::KvnRecipeLimits,
 	probability_observation::{DiagonalRange, KvnKineticEnergy, SamplingRequest},
+	temporal_layout::{TemporalGrid, TemporalOrder},
 };
 use quest_numerics::{Complex64, SparseLimits};
 use serde_json::{Value, json};
@@ -35,8 +36,7 @@ const fn sampling(range: DiagonalRange) -> SamplingRequest<'static> {
 }
 fn kvn(
 	order: usize,
-	cells: usize,
-	time_order: usize,
+	temporal_grid: &TemporalGrid,
 	limits: ConstructedResourceLimits,
 	inverse: bool,
 ) -> Result<Value, CfdError> {
@@ -48,33 +48,18 @@ fn kvn(
 	let generator = grid.generator(model, SparseLimits::default())?;
 	let generator_nonzeros = generator.nnz();
 	let initial = grid.initial_bump(&CENTER, 0.55)?;
-	let history = HistorySystem::assemble(
-		&generator,
-		&initial,
-		0.001,
-		cells,
-		time_order,
-		SparseLimits::default(),
-	)?;
+	let history =
+		HistorySystem::assemble(&generator, &initial, temporal_grid, SparseLimits::default())?;
 	let energy = KvnKineticEnergy::new(&grid, model, KvnRecipeLimits::default())?;
 	drop(initial);
 	drop(generator);
 	drop(case);
 	let build_seconds = started.elapsed().as_secs_f64();
-	let first_final = history
-		.operator()
-		.rows()
-		.checked_sub(grid.dimension())
-		.ok_or(CfdError::InvalidInput("final node block"))?;
+	let layout = history.layout();
+	let final_node = layout.final_node();
 	let query = |index: usize| {
-		Ok((
-			index >= first_final,
-			energy.value(
-				index
-					.checked_rem(grid.dimension())
-					.ok_or(CfdError::InvalidInput("positive configuration dimension"))?,
-			)?,
-		))
+		let (_, configuration) = layout.locate(index)?;
+		Ok((final_node.contains(index), energy.value(configuration)?))
 	};
 	let observation=inverse.then(||ObservationResourceRequest {sampling:sampling(energy.range()),description:"full mass-orthonormal KvN kinetic energy conditional on inverse/last stored temporal node; ensemble-to-trajectory bias unestablished",retained_bytes:energy.retained_bytes(),scratch_bytes:0,selection_query_work:1,observable_query_work:u64::try_from(energy.query_work()).unwrap_or(u64::MAX),max_validation_work:1_000_000_000,query:&query});
 	let result = constructed_history_resources(
@@ -89,12 +74,11 @@ fn kvn(
 		observation,
 	)?;
 	Ok(
-		json!({"lift":"kvn","all_physical_coordinates":physical,"configuration_order":order,"generator_nonzeros":generator_nonzeros,"exact_zero_generator":generator_nonzeros==0,"configuration_nodes":grid.dimension(),"time_cells":cells,"time_order":time_order,"horizon":0.001,"physical_order":1,"configuration_boundary":"periodic central; bump touches boundary; not boundary-resolved", "physical_response_accuracy_established":false,"history_build_seconds":build_seconds,"history_build_peak_bytes":null,"resources":result}),
+		json!({"lift":"kvn","all_physical_coordinates":physical,"configuration_order":order,"generator_nonzeros":generator_nonzeros,"exact_zero_generator":generator_nonzeros==0,"configuration_nodes":grid.dimension(),"slabs":layout.slabs(),"temporal_order":layout.order().degree(),"horizon":layout.horizon(),"physical_order":1,"configuration_boundary":"periodic central; bump touches boundary; not boundary-resolved", "physical_response_accuracy_established":false,"history_build_seconds":build_seconds,"history_build_peak_bytes":null,"resources":result}),
 	)
 }
 fn carleman(
-	cells: usize,
-	time_order: usize,
+	temporal_grid: &TemporalGrid,
 	limits: ConstructedResourceLimits,
 	inverse: bool,
 ) -> Result<Value, CfdError> {
@@ -113,9 +97,7 @@ fn carleman(
 	let history = HistorySystem::assemble_dynamics(
 		&hierarchy,
 		&initial,
-		0.001,
-		cells,
-		time_order,
+		temporal_grid,
 		SparseLimits::default(),
 	)?;
 	let lifted = hierarchy.dimension();
@@ -123,19 +105,14 @@ fn carleman(
 	drop(hierarchy);
 	drop(case);
 	let build_seconds = started.elapsed().as_secs_f64();
-	let first_final = history
-		.operator()
-		.rows()
-		.checked_sub(lifted)
-		.ok_or(CfdError::InvalidInput("final node block"))?;
+	let layout = history.layout();
+	let final_node = layout.final_node();
 	// The public symmetric ordering groups all degree-one monomials first.
 	let query = |index: usize| {
-		let local = index
-			.checked_rem(lifted)
-			.ok_or(CfdError::InvalidInput("positive lifted dimension"))?;
+		let (_, monomial) = layout.locate(index)?;
 		Ok((
-			index >= first_final && local < physical,
-			f64::from(u8::from(local == 0)),
+			final_node.contains(index) && monomial < physical,
+			f64::from(u8::from(monomial == 0)),
 		))
 	};
 	let range = DiagonalRange::new(0., 1.)?;
@@ -147,7 +124,7 @@ fn carleman(
 		observation,
 	)?;
 	Ok(
-		json!({"lift":"symmetric-carleman","all_physical_coordinates":physical,"fixed_lift_order":2,"physical_scale":0.2,"lift_dimension":lifted,"time_cells":cells,"time_order":time_order,"horizon":0.001,"physical_order":1,"truncation_accuracy_established":false,"history_build_seconds":build_seconds,"history_build_peak_bytes":null,"resources":result}),
+		json!({"lift":"symmetric-carleman","all_physical_coordinates":physical,"fixed_lift_order":2,"physical_scale":0.2,"lift_dimension":lifted,"slabs":layout.slabs(),"temporal_order":layout.order().degree(),"horizon":layout.horizon(),"physical_order":1,"truncation_accuracy_established":false,"history_build_seconds":build_seconds,"history_build_peak_bytes":null,"resources":result}),
 	)
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -172,18 +149,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 		}
 	}
 	let mut rows = Vec::new();
-	for time_order in [1, 2] {
-		for cells in [1, 2] {
+	for temporal_order in [TemporalOrder::Dg1, TemporalOrder::Dg2] {
+		for slabs in [1, 2] {
+			let temporal_grid = TemporalGrid::new(0.001, slabs, temporal_order)?;
 			for order in [1, 2] {
-				rows.push(kvn(order, cells, time_order, limits, inverse)?);
+				rows.push(kvn(order, &temporal_grid, limits, inverse)?);
 			}
-			rows.push(carleman(cells, time_order, limits, inverse)?);
+			rows.push(carleman(&temporal_grid, limits, inverse)?);
 		}
 	}
 	println!(
 		"{}",
 		serde_json::to_string_pretty(
-			&json!({"schema":"quest-cfd-constructed-resource-curves-v1","source":"complete PeriodicBdm1 two-triangle mass-orthonormal five-coordinate chart, viscosity0.01","same_complete_physical_model":true,"physical_order":1,"time_orders":[1,2],"carleman_order":2,"equal_accuracy_comparison":false,"quantum_execution":false,"native_dispatch_or_fault_tolerant_costs":null,"history_build_peak_scope":"unavailable; preceding bounded stored history baseline is timed separately", "sampling_premises":"illustrative caller hypotheses, not simulator-derived or certified","rows":rows})
+			&json!({"schema":"quest-cfd-constructed-resource-curves-v2","source":"complete PeriodicBdm1 two-triangle mass-orthonormal five-coordinate chart, viscosity0.01","same_complete_physical_model":true,"physical_order":1,"temporal_orders":[1,2],"carleman_order":2,"equal_accuracy_comparison":false,"quantum_execution":false,"native_dispatch_or_fault_tolerant_costs":null,"history_build_peak_scope":"unavailable; preceding bounded stored history baseline is timed separately", "sampling_premises":"illustrative caller hypotheses, not simulator-derived or certified","rows":rows})
 		)?
 	);
 	Ok(())
