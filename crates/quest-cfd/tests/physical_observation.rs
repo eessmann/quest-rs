@@ -7,6 +7,7 @@
 )]
 use quest_cfd::{
 	CfdError,
+	box_geometry::BoxGeometry,
 	configuration::ConfigurationGrid,
 	kvn_recipe::KvnRecipeLimits,
 	physical_model::PhysicalModel,
@@ -20,8 +21,11 @@ use quest_cfd::{
 fn prepared_enstrophy_and_probes_keep_every_bdm_coordinate() -> Result<(), CfdError> {
 	for dimension in [2, 3] {
 		for order in [1, 2] {
-			let model =
-				PhysicalSpace::box_mesh(dimension, 1, 1.7, 0.03, BoxBoundary::Periodic, order)?;
+			let model = PhysicalSpace::box_mesh(
+				BoxGeometry::new(dimension, 1, 1.7, BoxBoundary::Periodic)?,
+				0.03,
+				order,
+			)?;
 			let point = [0.37, 0.61, if dimension == 3 { 0.29 } else { 0. }];
 			let energy = PreparedPhysicalObservable::box_space(
 				&model,
@@ -70,7 +74,8 @@ fn prepared_enstrophy_and_probes_keep_every_bdm_coordinate() -> Result<(), CfdEr
 #[test]
 fn full_configuration_recipe_matches_physical_field_and_rejects_missing_coordinates()
 -> Result<(), CfdError> {
-	let model = PhysicalSpace::box_mesh(2, 1, 1., 0.02, BoxBoundary::Periodic, 1)?;
+	let model =
+		PhysicalSpace::box_mesh(BoxGeometry::new(2, 1, 1., BoxBoundary::Periodic)?, 0.02, 1)?;
 	let prepared = PreparedPhysicalObservable::box_space(
 		&model,
 		PhysicalObservableKind::Enstrophy,
@@ -179,7 +184,7 @@ fn pressure_difference_and_solid_force_preserve_original_gauge_and_sign() -> Res
 			.abs()
 			< 1e-8
 	);
-	let periodic = SimplexBdm::box_mesh(2, 1, 1., 0.01, BoxBoundary::Periodic)?;
+	let periodic = SimplexBdm::box_mesh(BoxGeometry::new(2, 1, 1., BoxBoundary::Periodic)?, 0.01)?;
 	assert!(
 		PreparedPhysicalObservable::simplex(
 			&periodic,
@@ -202,7 +207,8 @@ fn pressure_difference_and_solid_force_preserve_original_gauge_and_sign() -> Res
 	reason = "One small reference supports independent field, storage and work rejection assertions"
 )]
 fn resource_rejections_and_constant_field_reference_are_explicit() -> Result<(), CfdError> {
-	let model = PhysicalSpace::box_mesh(2, 1, 1., 0.02, BoxBoundary::Periodic, 1)?;
+	let model =
+		PhysicalSpace::box_mesh(BoxGeometry::new(2, 1, 1., BoxBoundary::Periodic)?, 0.02, 1)?;
 	for limits in [
 		PhysicalObservableLimits {
 			max_coordinates: 0,
@@ -300,7 +306,7 @@ fn resource_rejections_and_constant_field_reference_are_explicit() -> Result<(),
 	label.push_str("missing");
 	assert!(
 		PreparedPhysicalObservable::simplex(
-			&SimplexBdm::box_mesh(2, 1, 1., 0.01, BoxBoundary::Periodic)?,
+			&SimplexBdm::box_mesh(BoxGeometry::new(2, 1, 1., BoxBoundary::Periodic)?, 0.01)?,
 			PhysicalObservableKind::BoundaryForceComponent {
 				label,
 				component: 0

@@ -51,11 +51,8 @@ pub fn box_reference(
 		}
 	};
 	let model = PhysicalSpace::box_mesh(
-		manifest.dimension,
-		subdivisions,
-		extent,
+		crate::box_geometry::BoxGeometry::new(manifest.dimension, subdivisions, extent, boundary)?,
 		nu,
-		boundary,
 		order,
 	)?;
 	let initial_state = match id {
@@ -195,43 +192,4 @@ impl HigherOrderBoxReference {
 			},
 		})
 	}
-}
-
-/// Complete box dimension from facet/pressure topology, without allocating a dense chart.
-///
-/// BDM2 has d(d+1)(d+2)/2 broken cell coefficients, d(d+1)/2 normal facet modes,
-/// and d+1 divergence modes per cell. Closed or periodic connected boxes have one
-/// pressure dependency. Construction separately checks numerical rank.
-/// # Errors
-/// Rejects unsupported orders, invalid topology and any machine-count overflow.
-pub fn box_chart_dimensions(
-	dimension: usize,
-	subdivisions: u32,
-	periodic: bool,
-	order: usize,
-) -> Result<(usize, usize), CfdError> {
-	let (local_one, rank_one) =
-		crate::simplex::box_chart_dimensions(dimension, subdivisions, periodic)?;
-	if order == 1 {
-		return Ok((local_one, rank_one));
-	}
-	if order != 2 {
-		return Err(CfdError::Unsupported(
-			"physical box order requires BDM1 or BDM2".into(),
-		));
-	}
-	let cells = local_one / (dimension * (dimension + 1));
-	let facets = (rank_one - (cells - 1)) / dimension;
-	let local = cells
-		.checked_mul(dimension * (dimension + 1) * (dimension + 2) / 2)
-		.ok_or(CfdError::InvalidInput("BDM2 velocity dimension overflow"))?;
-	let rank = facets
-		.checked_mul(dimension * (dimension + 1) / 2)
-		.and_then(|trace| {
-			cells
-				.checked_mul(dimension + 1)
-				.and_then(|pressure| trace.checked_add(pressure - 1))
-		})
-		.ok_or(CfdError::InvalidInput("BDM2 constraint rank overflow"))?;
-	Ok((local, rank))
 }

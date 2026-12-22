@@ -90,6 +90,7 @@ pub mod observations;
 pub mod resources;
 pub mod simplex;
 
+pub mod box_geometry;
 pub mod burgers;
 pub mod carleman;
 pub mod lift;

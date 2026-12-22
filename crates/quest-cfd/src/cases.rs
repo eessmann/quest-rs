@@ -159,11 +159,8 @@ pub fn box_reference(id: &str, reynolds: u32, subdivisions: u32) -> Result<BoxRe
         _=>return Err(CfdError::Unsupported("cylinder geometry, boundary lifting and traction observables are not implemented by the box reference".into())),
     };
 	let model = SimplexBdm::box_mesh(
-		manifest.dimension,
-		subdivisions,
-		extent,
+		crate::box_geometry::BoxGeometry::new(manifest.dimension, subdivisions, extent, boundary)?,
 		viscosity,
-		boundary,
 	)?;
 	let initial_state = match id {
 		"tgv2d" => model.project_velocity(tgv2d_initial)?,

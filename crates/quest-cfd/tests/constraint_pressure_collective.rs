@@ -12,6 +12,7 @@ use quest::{
 	distributed_constraints::{ConstraintLimits, RankPolicy},
 };
 use quest_cfd::{
+	box_geometry::BoxGeometry,
 	physical_model::PhysicalModel,
 	physical_space::{
 		BoxConstraintOutcome, BoxConstraintRecipe, ConstraintRecipeLimits,
@@ -53,10 +54,7 @@ fn physical_pressure_sign_gauge_and_original_momentum() -> Result<(), Box<dyn st
 		for p in [1, 2] {
 			for boundary in [BoxBoundary::Periodic, BoxBoundary::Cavity { lid_speed: 1. }] {
 				let recipe = BoxConstraintRecipe::new(
-					d,
-					1,
-					1.7,
-					boundary,
+					BoxGeometry::new(d, 1, 1.7, boundary)?,
 					p,
 					ConstraintRecipeLimits::default(),
 				)?;
@@ -70,7 +68,7 @@ fn physical_pressure_sign_gauge_and_original_momentum() -> Result<(), Box<dyn st
 					return Err("ambiguous physical rank".into());
 				};
 				let chart = prepared.chart();
-				let dense = PhysicalSpace::box_mesh(d, 1, 1.7, 0., boundary, p)?;
+				let dense = PhysicalSpace::box_mesh(BoxGeometry::new(d, 1, 1.7, boundary)?, 0., p)?;
 				assert_eq!(chart.nullity(), dense.dimension());
 				let count = dense.cell_count() * dense.pressure_modes_per_cell();
 				let pressure = (0..count)

@@ -12,6 +12,7 @@ use quest::{
 	distributed_constraints::{ConstraintLimits, RankPolicy},
 };
 use quest_cfd::{
+	box_geometry::BoxGeometry,
 	physical_model::PhysicalModel,
 	physical_space::{
 		BoundaryLimits, BoundaryTimeCoefficient, BoxConstraintOutcome, BoxConstraintRecipe,
@@ -64,15 +65,11 @@ fn full_time_shards_collective_drift_pressure_and_failure_agreement()
 					BoxBoundary::Cavity { lid_speed: 0. }
 				};
 				let geometry = BoxConstraintRecipe::new(
-					d,
-					1,
-					1.,
-					boundary,
+					BoxGeometry::new(d, 1, 1., boundary)?,
 					p,
 					ConstraintRecipeLimits::default(),
 				)?;
-				let recipe =
-					BoxForceRecipe::new(&geometry, 0.03, 0., ForceRecipeLimits::default())?;
+				let recipe = BoxForceRecipe::new(&geometry, 0.03, ForceRecipeLimits::default())?;
 				let BoxConstraintOutcome::Prepared(prepared) = geometry.prepare_collective(
 					&env,
 					ConstraintLimits::default(),
@@ -87,7 +84,8 @@ fn full_time_shards_collective_drift_pressure_and_failure_agreement()
 				let range = rows.start / n..rows.end / n;
 				let scalar = n / d;
 				// The following dense objects are independent bounded test references only.
-				let space = PhysicalSpace::box_mesh(d, 1, 1., 0.03, boundary, p)?;
+				let space =
+					PhysicalSpace::box_mesh(BoxGeometry::new(d, 1, 1., boundary)?, 0.03, p)?;
 				let nodes = space.velocity_nodes()?;
 				let facets = space.boundary_facets()?;
 				let field = |x: [f64; 3]| {
@@ -362,14 +360,11 @@ fn pressure_result_provenance(
 	env: &CollectiveEnvironment<'_, '_>,
 ) -> Result<(), Box<dyn std::error::Error>> {
 	let geometry = BoxConstraintRecipe::new(
-		2,
-		1,
-		1.,
-		BoxBoundary::Periodic,
+		BoxGeometry::new(2, 1, 1., BoxBoundary::Periodic)?,
 		1,
 		ConstraintRecipeLimits::default(),
 	)?;
-	let recipe = BoxForceRecipe::new(&geometry, 0.03, 0., ForceRecipeLimits::default())?;
+	let recipe = BoxForceRecipe::new(&geometry, 0.03, ForceRecipeLimits::default())?;
 	let BoxConstraintOutcome::Prepared(prepared) =
 		geometry.prepare_collective(env, ConstraintLimits::default(), RankPolicy::default())?
 	else {

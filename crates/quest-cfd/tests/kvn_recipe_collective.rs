@@ -19,7 +19,6 @@ use quest_cfd::{
 	},
 	kvn_recipe::{CompactBumpRecipe, KvnHistoryRecipe, KvnRecipeLimits},
 	physical_model::PhysicalModel,
-	polynomial::PolynomialOde,
 	stream_history::{HistoryRowDynamics, HistoryStreamLimits, TemporalHistoryRecipe},
 };
 use quest_numerics::Complex64;

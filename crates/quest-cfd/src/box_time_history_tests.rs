@@ -10,6 +10,7 @@
 )]
 use super::*;
 use crate::{
+	box_geometry::BoxGeometry,
 	history::{HistoryDynamics, HistorySystem},
 	physical_model::PhysicalModel,
 	physical_space::{
@@ -119,9 +120,12 @@ fn generated_time_history_uses_every_exact_quadrature_time()
 		} else {
 			BoxBoundary::Cavity { lid_speed: 0. }
 		};
-		let geometry =
-			BoxConstraintRecipe::new(2, 1, 1., boundary, 1, ConstraintRecipeLimits::default())?;
-		let recipe = BoxForceRecipe::new(&geometry, 0.01, 0., ForceRecipeLimits::default())?;
+		let geometry = BoxConstraintRecipe::new(
+			BoxGeometry::new(2, 1, 1., boundary)?,
+			1,
+			ConstraintRecipeLimits::default(),
+		)?;
+		let recipe = BoxForceRecipe::new(&geometry, 0.01, ForceRecipeLimits::default())?;
 		let BoxConstraintOutcome::Prepared(prepared) = geometry.prepare_collective(
 			&env,
 			ConstraintLimits::default(),
@@ -130,7 +134,7 @@ fn generated_time_history_uses_every_exact_quadrature_time()
 		else {
 			return Err("ambiguous chart".into());
 		};
-		let dense = PhysicalSpace::box_mesh(2, 1, 1., 0.01, boundary, 1)?;
+		let dense = PhysicalSpace::box_mesh(BoxGeometry::new(2, 1, 1., boundary)?, 0.01, 1)?;
 		let m = dense.dimension();
 		let n = geometry.local_velocity_dimension();
 		let rows = prepared.chart().local_row_range();

@@ -6,6 +6,7 @@
 )]
 use quest_cfd::{
 	CfdError, PeriodicBdm1,
+	box_geometry::BoxGeometry,
 	configuration::ConfigurationGrid,
 	kvn_recipe::KvnRecipeLimits,
 	physical_model::PhysicalModel,
@@ -195,11 +196,8 @@ fn kinetic_energy_uses_every_mass_orthonormal_coordinate() -> Result<(), Box<dyn
 fn box_energy_is_integrated_energy_without_dividing_by_volume()
 -> Result<(), Box<dyn std::error::Error>> {
 	let model = quest_cfd::physical_space::PhysicalSpace::box_mesh(
-		2,
-		1,
-		2.,
+		BoxGeometry::new(2, 1, 2., quest_cfd::simplex::BoxBoundary::Periodic)?,
 		0.1,
-		quest_cfd::simplex::BoxBoundary::Periodic,
 		2,
 	)?;
 	let grid = ConfigurationGrid::uniform(model.dimension(), -0.2, 0.3, 1, 1, 2048)?;

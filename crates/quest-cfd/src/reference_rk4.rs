@@ -257,13 +257,17 @@ mod tests {
 	fn polynomial_lifting_derivative_is_part_of_the_integrated_dynamics()
 	-> Result<(), crate::CfdError> {
 		use crate::{
+			box_geometry::BoxGeometry,
 			physical_model::PhysicalModel as _,
 			physical_space::{
 				BoundaryLimits, BoundaryTimeCoefficient, PhysicalSpace, PolynomialBoundary,
 			},
 		};
-		let space =
-			PhysicalSpace::box_mesh(2, 1, 1., 0.02, crate::simplex::BoxBoundary::Periodic, 1)?;
+		let space = PhysicalSpace::box_mesh(
+			BoxGeometry::new(2, 1, 1., crate::simplex::BoxBoundary::Periodic)?,
+			0.02,
+			1,
+		)?;
 		let mut modes = vec![BoundaryTimeCoefficient::zero(&space)?; 2];
 		for block in modes[1].lifting.chunks_mut(6) {
 			block[..3].fill(1.);

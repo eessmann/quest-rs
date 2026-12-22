@@ -4,6 +4,7 @@
 	clippy::indexing_slicing
 )]
 use quest_cfd::{
+	box_geometry::BoxGeometry,
 	physical_model::PhysicalModel,
 	simplex::{BoundaryFacet, SimplexBdm},
 };
@@ -49,7 +50,7 @@ fn inhomogeneous_normal_lifting_preserves_exact_uniform_channel_flow() {
 
 #[test]
 fn box_constructor_rejects_unspecified_mixed_boundaries() {
-	assert!(SimplexBdm::box_mesh(2, 1, 1., 0.01, quest_cfd::simplex::BoxBoundary::Mixed).is_err());
+	assert!(BoxGeometry::new(2, 1, 1., quest_cfd::simplex::BoxBoundary::Mixed).is_err());
 }
 
 #[test]

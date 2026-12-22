@@ -11,6 +11,7 @@
 )]
 use quest_cfd::{
 	CfdError, PeriodicBdm1,
+	box_geometry::BoxGeometry,
 	burgers::BurgersDg,
 	carleman::{CarlemanLimits, SymmetricCarleman},
 	kdv::KdvDg,
@@ -48,10 +49,13 @@ fn periodic_bdm1_reproduces_its_recorded_trajectory() -> Result<(), CfdError> {
 
 #[test]
 fn simplex_bdm_reproduces_its_recorded_trajectories() -> Result<(), CfdError> {
-	let periodic = SimplexBdm::box_mesh(2, 1, 1., 0.01, BoxBoundary::Periodic)?;
+	let periodic = SimplexBdm::box_mesh(BoxGeometry::new(2, 1, 1., BoxBoundary::Periodic)?, 0.01)?;
 	let end = periodic.integrate(&state(periodic.dimension())?, DT, STEPS, usize::MAX)?;
 	assert_words("periodic simplex box", &end, &SIMPLEX_PERIODIC);
-	let cavity = SimplexBdm::box_mesh(3, 1, 1., 0.01, BoxBoundary::Cavity { lid_speed: 1. })?;
+	let cavity = SimplexBdm::box_mesh(
+		BoxGeometry::new(3, 1, 1., BoxBoundary::Cavity { lid_speed: 1. })?,
+		0.01,
+	)?;
 	let end = cavity.integrate(&vec![0.; cavity.dimension()], DT, STEPS, usize::MAX)?;
 	assert_words("simplex cavity", &end, &SIMPLEX_CAVITY);
 	Ok(())
@@ -60,10 +64,15 @@ fn simplex_bdm_reproduces_its_recorded_trajectories() -> Result<(), CfdError> {
 #[test]
 fn physical_space_reproduces_its_recorded_trajectories() -> Result<(), CfdError> {
 	// Recorded with `dt = duration / steps`, which four steps make exactly DT.
-	let periodic = PhysicalSpace::box_mesh(2, 1, 1., 0.01, BoxBoundary::Periodic, 2)?;
+	let periodic =
+		PhysicalSpace::box_mesh(BoxGeometry::new(2, 1, 1., BoxBoundary::Periodic)?, 0.01, 2)?;
 	let end = periodic.integrate(&state(periodic.dimension())?, DT, STEPS, usize::MAX)?;
 	assert_words("periodic physical space", &end, &PHYSICAL_PERIODIC);
-	let cavity = PhysicalSpace::box_mesh(2, 1, 1., 0.01, BoxBoundary::Cavity { lid_speed: 1. }, 2)?;
+	let cavity = PhysicalSpace::box_mesh(
+		BoxGeometry::new(2, 1, 1., BoxBoundary::Cavity { lid_speed: 1. })?,
+		0.01,
+		2,
+	)?;
 	let end = cavity.integrate(&vec![0.; cavity.dimension()], DT, STEPS, usize::MAX)?;
 	assert_words("physical space cavity", &end, &PHYSICAL_CAVITY);
 	Ok(())

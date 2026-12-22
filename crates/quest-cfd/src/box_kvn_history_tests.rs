@@ -12,6 +12,7 @@
 use super::*;
 const RESIDUAL_TARGET: f64 = 1e-2;
 use crate::{
+	box_geometry::BoxGeometry,
 	history::HistorySystem,
 	physical_model::PhysicalModel,
 	physical_space::{
@@ -171,10 +172,7 @@ fn complete_generated_history_has_no_independent_collective_readers()
 		})
 		.build()?;
 	let geometry = BoxConstraintRecipe::new(
-		2,
-		1,
-		1.7,
-		BoxBoundary::Periodic,
+		BoxGeometry::new(2, 1, 1.7, BoxBoundary::Periodic)?,
 		1,
 		ConstraintRecipeLimits::default(),
 	)?;
@@ -183,7 +181,7 @@ fn complete_generated_history_has_no_independent_collective_readers()
 	else {
 		return Err("ambiguous chart".into());
 	};
-	let f = BoxForceRecipe::new(&geometry, 0., 0., ForceRecipeLimits::default())?;
+	let f = BoxForceRecipe::new(&geometry, 0., ForceRecipeLimits::default())?;
 	let force = prepared.prepare_force(&f, DistributedForceLimits::default())?;
 	assert_eq!(force.dimension(), 5);
 	let rank = usize::try_from(env.rank())?;
@@ -200,7 +198,8 @@ fn complete_generated_history_has_no_independent_collective_readers()
 		scratch_directory: directory.clone(),
 		..Default::default()
 	};
-	let dense = PhysicalSpace::box_mesh(2, 1, 1.7, 0., BoxBoundary::Periodic, 1)?;
+	let dense =
+		PhysicalSpace::box_mesh(BoxGeometry::new(2, 1, 1.7, BoxBoundary::Periodic)?, 0., 1)?;
 	// Bounded reference only: gather native Q to align physical states with the
 	// independent complete dense chart. Tensor grids are not rotation-covariant.
 	let m = force.dimension();
@@ -1079,10 +1078,7 @@ fn source_capacity_overflow_agrees_before_rank_broadcast() -> Result<(), Box<dyn
 		})
 		.build()?;
 	let geometry = BoxConstraintRecipe::new(
-		2,
-		1,
-		1.,
-		BoxBoundary::Cavity { lid_speed: 0. },
+		BoxGeometry::new(2, 1, 1., BoxBoundary::Cavity { lid_speed: 0. })?,
 		1,
 		ConstraintRecipeLimits::default(),
 	)?;
@@ -1098,7 +1094,7 @@ fn source_capacity_overflow_agrees_before_rank_broadcast() -> Result<(), Box<dyn
 		return Err("ambiguous chart".into());
 	};
 	assert_eq!(chart.chart().nullity(), 1);
-	let f = BoxForceRecipe::new(&geometry, 0.01, 0., ForceRecipeLimits::default())?;
+	let f = BoxForceRecipe::new(&geometry, 0.01, ForceRecipeLimits::default())?;
 	let force = chart.prepare_force(
 		&f,
 		DistributedForceLimits {

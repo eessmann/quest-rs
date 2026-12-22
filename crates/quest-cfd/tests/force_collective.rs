@@ -12,6 +12,7 @@ use quest::{
 	distributed_constraints::{ConstraintLimits, RankPolicy},
 };
 use quest_cfd::{
+	box_geometry::BoxGeometry,
 	physical_model::PhysicalModel,
 	physical_space::{
 		BoxConstraintOutcome, BoxConstraintRecipe, BoxForceRecipe, ConstraintRecipeLimits,
@@ -61,8 +62,12 @@ fn node_placement_bounds_force_drift_and_pressure() -> Result<(), Box<dyn std::e
 		})
 		.build()?;
 	let lid = BoxBoundary::Cavity { lid_speed: 0.7 };
-	let geometry = BoxConstraintRecipe::new(2, 2, 1.7, lid, 1, ConstraintRecipeLimits::default())?;
-	let force_source = BoxForceRecipe::new(&geometry, 0.023, 0.7, ForceRecipeLimits::default())?;
+	let geometry = BoxConstraintRecipe::new(
+		BoxGeometry::new(2, 2, 1.7, lid)?,
+		1,
+		ConstraintRecipeLimits::default(),
+	)?;
+	let force_source = BoxForceRecipe::new(&geometry, 0.023, ForceRecipeLimits::default())?;
 	let BoxConstraintOutcome::Prepared(prepared) =
 		geometry.prepare_collective(&env, ConstraintLimits::default(), RankPolicy::default())?
 	else {
@@ -133,23 +138,12 @@ fn generated_force_collective_matches_full_dense_state() -> Result<(), Box<dyn s
 			] {
 				let subdivisions = if d == 2 && p == 1 { 2 } else { 1 };
 				let geometry = BoxConstraintRecipe::new(
-					d,
-					subdivisions,
-					1.7,
-					boundary,
+					BoxGeometry::new(d, subdivisions, 1.7, boundary)?,
 					p,
 					ConstraintRecipeLimits::default(),
 				)?;
-				let force_source = BoxForceRecipe::new(
-					&geometry,
-					0.023,
-					if boundary == BoxBoundary::Periodic {
-						0.
-					} else {
-						0.7
-					},
-					ForceRecipeLimits::default(),
-				)?;
+				let force_source =
+					BoxForceRecipe::new(&geometry, 0.023, ForceRecipeLimits::default())?;
 				let before = env.view().allocated_bytes();
 				let BoxConstraintOutcome::Prepared(prepared) = geometry.prepare_collective(
 					&env,
@@ -162,7 +156,11 @@ fn generated_force_collective_matches_full_dense_state() -> Result<(), Box<dyn s
 				let chart = prepared.chart();
 				let rows = chart.local_row_range();
 				// Global objects below are bounded independent test references only.
-				let dense = PhysicalSpace::box_mesh(d, subdivisions, 1.7, 0.023, boundary, p)?;
+				let dense = PhysicalSpace::box_mesh(
+					BoxGeometry::new(d, subdivisions, 1.7, boundary)?,
+					0.023,
+					p,
+				)?;
 				let state = (0..dense.dimension())
 					.map(|i| {
 						0.02 * f64::from(
@@ -309,23 +307,11 @@ fn generated_force_collective_matches_full_dense_state() -> Result<(), Box<dyn s
 					assert_eq!(env.view().allocated_bytes(), retained);
 				}
 				let other = BoxConstraintRecipe::new(
-					d,
-					subdivisions,
-					1.7,
-					boundary,
+					BoxGeometry::new(d, subdivisions, 1.7, boundary)?,
 					p,
 					ConstraintRecipeLimits::default(),
 				)?;
-				let other_force = BoxForceRecipe::new(
-					&other,
-					0.023,
-					if boundary == BoxBoundary::Periodic {
-						0.
-					} else {
-						0.7
-					},
-					ForceRecipeLimits::default(),
-				)?;
+				let other_force = BoxForceRecipe::new(&other, 0.023, ForceRecipeLimits::default())?;
 				assert!(
 					prepared
 						.prepare_force(&other_force, DistributedForceLimits::default())
@@ -345,11 +331,6 @@ fn generated_force_collective_matches_full_dense_state() -> Result<(), Box<dyn s
 					let mismatch = BoxForceRecipe::new(
 						&geometry,
 						if env.rank() == 0 { 0.024 } else { 0.023 },
-						if boundary == BoxBoundary::Periodic {
-							0.
-						} else {
-							0.7
-						},
 						ForceRecipeLimits::default(),
 					)?;
 					assert!(

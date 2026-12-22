@@ -707,12 +707,17 @@ fn resource(
 	} else if !case.case.starts_with("shedding") {
 		let manifest = cases::manifest(&case.case)?;
 		manifest.viscosity(case.reynolds)?;
-		quest_cfd::cases_high_order::box_chart_dimensions(
+		quest_cfd::box_geometry::BoxGeometry::new(
 			manifest.dimension,
 			case.mesh,
-			case.case.starts_with("tgv"),
-			case.physical_order(),
+			1.,
+			if case.case.starts_with("tgv") {
+				quest_cfd::simplex::BoxBoundary::Periodic
+			} else {
+				quest_cfd::simplex::BoxBoundary::Cavity { lid_speed: 1. }
+			},
 		)?
+		.chart_dimensions(case.physical_order())?
 	} else {
 		let manifest = cases::manifest(&case.case)?;
 		manifest.viscosity(case.reynolds)?;

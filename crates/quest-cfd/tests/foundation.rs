@@ -4,7 +4,7 @@
 	clippy::indexing_slicing,
 	clippy::suboptimal_flops
 )]
-use quest_cfd::physical_model::PhysicalModel;
+use quest_cfd::{box_geometry::BoxGeometry, physical_model::PhysicalModel};
 
 #[test]
 fn full_bdm_chart_has_exactly_five_independent_modes() {
@@ -113,7 +113,11 @@ fn independent_nodal_and_monomial_assemblies_agree_on_complete_inviscid_dynamics
 	let monomial = quest_cfd::PeriodicBdm1::assemble(0.).unwrap();
 	let initial = [0.7, -0.4, 0.9, 0.3, -0.2];
 	let c = monomial.coefficients(&initial).unwrap();
-	let nodal = SimplexBdm::box_mesh(2, 1, 1., 0., BoxBoundary::Periodic).unwrap();
+	let nodal = SimplexBdm::box_mesh(
+		BoxGeometry::new(2, 1, 1., BoxBoundary::Periodic).unwrap(),
+		0.,
+	)
+	.unwrap();
 	let z = nodal
 		.project_velocity(|[x, y, _]| {
 			let offset = if x >= y { 0 } else { 6 };

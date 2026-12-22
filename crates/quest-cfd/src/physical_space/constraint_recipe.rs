@@ -10,7 +10,7 @@
 	clippy::many_single_char_names,
 	reason = "Fixed d<=3, p<=2 element algebra; global counts and public indices are checked"
 )]
-use crate::{CfdError, simplex::BoxBoundary};
+use crate::{CfdError, box_geometry::BoxGeometry};
 const PERMUTATIONS: [[usize; 3]; 6] = [
 	[0, 1, 2],
 	[0, 2, 1],
@@ -52,6 +52,7 @@ pub struct BoxConstraintRecipe {
 	cell_volume: f64,
 	cell_gradient_scale: f64,
 	periodic: bool,
+	lid_speed: f64,
 	order: usize,
 	permutations: usize,
 	scalar: usize,
@@ -121,23 +122,10 @@ impl BoxConstraintRecipe {
 		reason = "Keep fixed-table admission and analytic element construction together"
 	)]
 	pub fn new(
-		dimension: usize,
-		subdivisions: u32,
-		extent: f64,
-		boundary: BoxBoundary,
+		geometry: BoxGeometry,
 		order: usize,
 		limits: ConstraintRecipeLimits,
 	) -> Result<Self, CfdError> {
-		if ![2, 3].contains(&dimension)
-			|| ![1, 2].contains(&order)
-			|| subdivisions == 0
-			|| !extent.is_finite()
-			|| extent <= 0.
-			|| boundary == BoxBoundary::Mixed
-			|| matches!(boundary,BoxBoundary::Cavity{lid_speed} if !lid_speed.is_finite())
-		{
-			return Err(CfdError::InvalidInput("invalid implicit box parameters"));
-		}
 		if limits.max_source_bytes < Self::construction_peak_bytes()
 			|| limits.max_construction_work < CONSTRUCTION_WORK
 			|| limits.max_scalar_query_work < QUERY_WORK
@@ -146,10 +134,8 @@ impl BoxConstraintRecipe {
 				"implicit box source budget exceeded",
 			));
 		}
-		let d = dimension;
-		let periodic = boundary == BoxBoundary::Periodic;
-		let (broken, rank) =
-			crate::cases_high_order::box_chart_dimensions(d, subdivisions, periodic, order)?;
+		let d = geometry.dimension();
+		let (broken, rank) = geometry.chart_dimensions(order)?;
 		let scalar = if order == 1 {
 			d + 1
 		} else {
@@ -165,7 +151,7 @@ impl BoxConstraintRecipe {
 			.checked_mul(pressure_modes)
 			.and_then(|v| v.checked_add(normals))
 			.ok_or_else(overflow)?;
-		let h = extent / f64::from(subdivisions);
+		let h = geometry.extent() / f64::from(geometry.subdivisions());
 		let volume = if d == 2 { h * h / 2. } else { h * h * h / 6. };
 		let scale = volume / h;
 		if !h.is_finite()
@@ -180,11 +166,12 @@ impl BoxConstraintRecipe {
 		}
 		let mut out = Self {
 			dimension: d,
-			subdivisions: usize::try_from(subdivisions).map_err(|_| overflow())?,
-			extent,
+			subdivisions: usize::try_from(geometry.subdivisions()).map_err(|_| overflow())?,
+			extent: geometry.extent(),
 			cell_volume: volume,
 			cell_gradient_scale: scale,
-			periodic,
+			periodic: geometry.is_periodic(),
+			lid_speed: geometry.lid_speed(),
 			order,
 			permutations: if d == 2 { 2 } else { 6 },
 			scalar,
@@ -599,6 +586,11 @@ impl BoxConstraintRecipe {
 	#[must_use]
 	pub const fn extent(&self) -> f64 {
 		self.extent
+	}
+	/// Tangential x velocity prescribed at y=L.
+	#[must_use]
+	pub const fn lid_speed(&self) -> f64 {
+		self.lid_speed
 	}
 	pub(super) const fn periodic(&self) -> bool {
 		self.periodic

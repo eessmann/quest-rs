@@ -12,6 +12,7 @@ use quest::{
 	distributed_constraints::{ConstraintLimits, RankPolicy},
 };
 use quest_cfd::{
+	box_geometry::BoxGeometry,
 	physical_model::PhysicalModel,
 	physical_space::{
 		BoxConstraintOutcome, BoxConstraintRecipe, ConstraintRecipeLimits, PhysicalSpace,
@@ -56,10 +57,7 @@ fn implicit_physical_chart_matches_full_dense_projection() -> Result<(), Box<dyn
 		for p in [1, 2] {
 			for boundary in [BoxBoundary::Periodic, BoxBoundary::Cavity { lid_speed: 1. }] {
 				let recipe = BoxConstraintRecipe::new(
-					d,
-					1,
-					1.,
-					boundary,
+					BoxGeometry::new(d, 1, 1., boundary)?,
 					p,
 					ConstraintRecipeLimits::default(),
 				)?;
@@ -73,7 +71,7 @@ fn implicit_physical_chart_matches_full_dense_projection() -> Result<(), Box<dyn
 					return Err("ambiguous physical rank".into());
 				};
 				let chart = prepared.chart();
-				let dense = PhysicalSpace::box_mesh(d, 1, 1., 0., boundary, p)?;
+				let dense = PhysicalSpace::box_mesh(BoxGeometry::new(d, 1, 1., boundary)?, 0., p)?;
 				assert_eq!(chart.nullity(), dense.dimension());
 				assert_eq!(
 					chart.numerical_rank() + chart.nullity(),
@@ -125,10 +123,7 @@ fn implicit_physical_chart_matches_full_dense_projection() -> Result<(), Box<dyn
 		}
 	}
 	let recipe = BoxConstraintRecipe::new(
-		2,
-		1,
-		1.,
-		BoxBoundary::Periodic,
+		BoxGeometry::new(2, 1, 1., BoxBoundary::Periodic)?,
 		2,
 		ConstraintRecipeLimits::default(),
 	)?;
@@ -150,10 +145,12 @@ fn implicit_physical_chart_matches_full_dense_projection() -> Result<(), Box<dyn
 	// One rank differs in geometry while all dimensions/counts agree.
 	if env.size() > 1 {
 		let mismatched = BoxConstraintRecipe::new(
-			2,
-			1,
-			if env.rank() == 0 { 1. } else { 2. },
-			BoxBoundary::Periodic,
+			BoxGeometry::new(
+				2,
+				1,
+				if env.rank() == 0 { 1. } else { 2. },
+				BoxBoundary::Periodic,
+			)?,
 			2,
 			ConstraintRecipeLimits::default(),
 		)?;
