@@ -22,17 +22,6 @@ pub(crate) struct Element {
 	pub derivative: Vec<Vec<f64>>,
 }
 impl Element {
-	pub fn retained_bytes(&self) -> usize {
-		size_of::<Self>()
-			+ self.nodes.capacity() * size_of::<f64>()
-			+ self.weights.capacity() * size_of::<f64>()
-			+ self.derivative.capacity() * size_of::<Vec<f64>>()
-			+ self
-				.derivative
-				.iter()
-				.map(|row| row.capacity() * size_of::<f64>())
-				.sum::<usize>()
-	}
 	pub fn new(order: usize) -> Result<Self, CfdError> {
 		match order {
 			1 => Ok(Self {
@@ -50,7 +39,7 @@ impl Element {
 				],
 			}),
 			_ => Err(CfdError::Unsupported(
-				"configuration/time DG currently supports orders one and two".to_owned(),
+				"configuration DG currently supports orders one and two".to_owned(),
 			)),
 		}
 	}

@@ -3,13 +3,13 @@
 	clippy::arithmetic_side_effects,
 	clippy::indexing_slicing,
 	clippy::too_many_lines,
-	clippy::as_conversions,
-	clippy::suboptimal_flops,
-	clippy::manual_midpoint,
 	clippy::suspicious_operation_groupings,
 	reason = "Checked dimensions bound DG tensor and slab indices"
 )]
-use crate::{CfdError, configuration::Element};
+use crate::{
+	CfdError,
+	temporal_layout::{TemporalGrid, TemporalLayout, TemporalOrder},
+};
 use quest_numerics::{Complex64, SparseFormat, SparseLimits, SparseMatrix};
 
 /// Time-dependent lifted linear dynamics, `z' = G(t) z + f(t)`.
@@ -72,113 +72,67 @@ impl HistoryDynamics for Autonomous<'_> {
 pub struct HistorySystem {
 	operator: SparseMatrix,
 	rhs: Vec<Complex64>,
-	configuration_dimension: usize,
-	times: Vec<f64>,
-	temporal_weights: Vec<f64>,
+	layout: TemporalLayout,
 	spectral_lower: Option<f64>,
-	temporal_order: usize,
 }
 impl HistorySystem {
 	/// Assemble the whole horizon with upwind temporal traces and lumped DG mass.
 	///
 	/// # Errors
-	/// Rejects incompatible states, invalid horizons/order, overflow or sparse budgets.
-	#[allow(
-		clippy::cast_precision_loss,
-		reason = "Temporal node counts are bounded by admitted sparse dimensions"
-	)]
+	/// Rejects incompatible states, overflow or sparse budgets.
 	pub fn assemble(
 		generator: &SparseMatrix,
 		initial: &[Complex64],
-		horizon: f64,
-		cells: usize,
-		order: usize,
+		grid: &TemporalGrid,
 		limits: SparseLimits,
 	) -> Result<Self, CfdError> {
 		if generator.rows() != generator.cols() {
 			return Err(CfdError::InvalidInput("history generator must be square"));
 		}
-		Self::assemble_dynamics(
-			&Autonomous(generator),
-			initial,
-			horizon,
-			cells,
-			order,
-			limits,
-		)
+		Self::assemble_dynamics(&Autonomous(generator), initial, grid, limits)
 	}
 
 	/// Assemble a common causal DG history for `KvN` or Carleman dynamics.
-	/// Forcing enters every temporal test equation through its quadrature mass;
+	/// Forcing enters every temporal test equation through its quadrature weight;
 	/// the initial trace is an additional source in the first slab.
 	/// # Errors
 	/// Rejects malformed recipes, nonfinite values, invalid dimensions and budgets.
-	#[allow(
-		clippy::cast_precision_loss,
-		reason = "Node counts are bounded by sparse admission"
-	)]
 	pub fn assemble_dynamics(
 		dynamics: &impl HistoryDynamics,
 		initial: &[Complex64],
-		horizon: f64,
-		cells: usize,
-		order: usize,
+		grid: &TemporalGrid,
 		limits: SparseLimits,
 	) -> Result<Self, CfdError> {
-		let n = dynamics.dimension();
+		let layout = TemporalLayout::new(grid, dynamics.dimension())?;
+		let (n, q, total) = (
+			layout.configuration_dimension(),
+			layout.nodes_per_slab(),
+			layout.dimension(),
+		);
 		let max_generator_entries = dynamics.max_generator_entries();
-		if n == 0
-			|| n != initial.len()
+		if n != initial.len()
 			|| initial
 				.iter()
 				.any(|z| !z.re.is_finite() || !z.im.is_finite())
-			|| cells == 0
-			|| !horizon.is_finite()
-			|| horizon <= 0.0
 		{
-			return Err(CfdError::InvalidInput(
-				"invalid global history dimensions, horizon or initial state",
-			));
+			return Err(CfdError::InvalidInput("invalid history initial state"));
 		}
-		let element = Element::new(order)?;
-		let q = element.nodes.len();
-		let temporal = cells
-			.checked_mul(q)
-			.ok_or(CfdError::InvalidInput("temporal dimension overflow"))?;
-		let total = n
-			.checked_mul(temporal)
-			.ok_or(CfdError::InvalidInput("history dimension overflow"))?;
 		let entries = total
 			.checked_mul(q + 1)
-			.and_then(|v| v.checked_add(temporal.checked_mul(max_generator_entries)?))
+			.and_then(|v| v.checked_add((layout.slabs() * q).checked_mul(max_generator_entries)?))
 			.ok_or(CfdError::InvalidInput("history entry overflow"))?;
-		let dt = horizon / (cells as f64);
-		let minimum_mass = 0.5
-			* dt
-			* element
-				.weights
-				.iter()
-				.copied()
-				.fold(f64::INFINITY, f64::min);
-		if !dt.is_finite() || dt <= 0.0 || !minimum_mass.is_finite() || minimum_mass <= 0.0 {
-			return Err(CfdError::InvalidInput(
-				"temporal quadrature mass underflow/overflow",
-			));
-		}
 		let side_bytes = dynamics
 			.retained_bytes()?
 			.checked_add(size_of::<Self>())
 			.and_then(|v| v.checked_add(initial.len().checked_mul(size_of::<Complex64>())?))
 			.and_then(|v| v.checked_add(total.checked_mul(size_of::<Complex64>())?))
 			.and_then(|v| v.checked_add(n.checked_mul(size_of::<Complex64>())?))
-			.and_then(|v| v.checked_add(temporal.checked_mul(2 * size_of::<f64>())?))
 			.ok_or(CfdError::InvalidInput(
 				"history concurrent storage overflow",
 			))?;
 		let bytes = entries
 			.checked_mul(size_of::<(usize, usize, Complex64)>())
 			.and_then(|v| v.checked_add(side_bytes))
-			.and_then(|v| v.checked_add(element.retained_bytes()))
 			.ok_or(CfdError::InvalidInput("history storage overflow"))?;
 		if total > limits.max_dimension
 			|| entries > limits.max_entries
@@ -198,29 +152,20 @@ impl HistorySystem {
 			.map_err(|_| CfdError::InvalidInput("history rhs allocation failed"))?;
 		rhs.resize(total, Complex64::new(0.0, 0.0));
 		rhs[..n].copy_from_slice(initial);
-		let mut times = Vec::new();
-		let mut temporal_weights = Vec::new();
-		times
-			.try_reserve_exact(temporal)
-			.map_err(|_| CfdError::InvalidInput("history time allocation failed"))?;
-		temporal_weights
-			.try_reserve_exact(temporal)
-			.map_err(|_| CfdError::InvalidInput("history weight allocation failed"))?;
 		let mut source = Vec::new();
 		source
 			.try_reserve_exact(n)
 			.map_err(|_| CfdError::InvalidInput("history source allocation failed"))?;
 		source.resize(n, Complex64::new(0.0, 0.0));
-		for cell in 0..cells {
-			for a in 0..q {
-				let block = cell * q + a;
-				let mass = 0.5 * dt * element.weights[a];
-				let time = dt * ((cell as f64) + 0.5 * (element.nodes[a] + 1.0));
-				times.push(time);
+		for slab in 0..layout.slabs() {
+			for (a, stiffness) in layout.order().stiffness().iter().enumerate() {
+				let node = layout.node(slab, a)?;
+				let block = node.node_block().start;
+				let weight = node.quadrature_weight();
 				source.fill(Complex64::new(0.0, 0.0));
-				dynamics.source(time, &mut source)?;
+				dynamics.source(node.time(), &mut source)?;
 				for (i, value) in source.iter().enumerate() {
-					let contribution = mass * value;
+					let contribution = weight * value;
 					if !contribution.re.is_finite()
 						|| !contribution.im.is_finite()
 						|| !value.re.is_finite()
@@ -228,42 +173,33 @@ impl HistorySystem {
 					{
 						return Err(CfdError::InvalidInput("nonfinite history source"));
 					}
-					rhs[block * n + i] += contribution;
-					if !rhs[block * n + i].re.is_finite() || !rhs[block * n + i].im.is_finite() {
+					rhs[block + i] += contribution;
+					if !rhs[block + i].re.is_finite() || !rhs[block + i].im.is_finite() {
 						return Err(CfdError::InvalidInput(
 							"history source accumulation overflow",
 						));
 					}
 				}
-				temporal_weights.push(mass);
-				for b in 0..q {
-					let k = -element.derivative[b][a] * element.weights[b]
-						+ f64::from(a == q - 1 && b == q - 1);
+				for (b, &k) in stiffness.iter().enumerate() {
 					if k != 0.0 {
+						let column = layout.node(slab, b)?.node_block().start;
 						for i in 0..n {
-							triplets.push((
-								block * n + i,
-								(cell * q + b) * n + i,
-								Complex64::new(k, 0.0),
-							));
+							triplets.push((block + i, column + i, Complex64::new(k, 0.0)));
 						}
 					}
 				}
-				if cell > 0 && a == 0 {
+				if slab > 0 && a == 0 {
+					let column = layout.node(slab - 1, q - 1)?.node_block().start;
 					for i in 0..n {
-						triplets.push((
-							block * n + i,
-							((cell - 1) * q + q - 1) * n + i,
-							Complex64::new(-1.0, 0.0),
-						));
+						triplets.push((block + i, column + i, Complex64::new(-1.0, 0.0)));
 					}
 				}
 				let mut emitted = 0usize;
-				dynamics.visit_generator(time, &mut |i, j, value| {
+				dynamics.visit_generator(node.time(), &mut |i, j, value| {
 					emitted = emitted
 						.checked_add(1)
 						.ok_or(CfdError::InvalidInput("history recipe count overflow"))?;
-					let scaled = -mass * value;
+					let scaled = -weight * value;
 					if emitted > max_generator_entries
 						|| i >= n
 						|| j >= n
@@ -274,12 +210,11 @@ impl HistorySystem {
 					{
 						return Err(CfdError::InvalidInput("invalid history generator recipe"));
 					}
-					triplets.push((block * n + i, block * n + j, scaled));
+					triplets.push((block + i, block + j, scaled));
 					Ok(())
 				})?;
 			}
 		}
-		drop(element);
 		let remaining = limits
 			.max_bytes
 			.checked_sub(side_bytes)
@@ -292,34 +227,25 @@ impl HistorySystem {
 		};
 		let operator =
 			SparseMatrix::from_triplets(total, total, SparseFormat::Csr, triplets, stage_limits)?;
-		let spectral_lower = if order == 1 {
-			match history_lower(&operator, n * q, cells, stage_limits) {
-				Ok(bound) => bound,
-				Err(CfdError::Numerical(
-					quest_numerics::Error::Interval | quest_numerics::Error::Domain(_),
-				)) => None,
-				Err(error) => return Err(error),
-			}
-		} else {
-			match history_lower_dg2(&operator, n, cells, stage_limits) {
-				Ok(bound) => bound,
-				Err(CfdError::Numerical(
-					quest_numerics::Error::Interval | quest_numerics::Error::Domain(_),
-				)) => None,
-				Err(error) => return Err(error),
-			}
+		let bound = match layout.order() {
+			TemporalOrder::Dg1 => history_lower(&operator, n * q, layout.slabs(), stage_limits),
+			TemporalOrder::Dg2 => history_lower_dg2(&operator, n, layout.slabs(), stage_limits),
+		};
+		let spectral_lower = match bound {
+			Ok(bound) => bound,
+			Err(CfdError::Numerical(
+				quest_numerics::Error::Interval | quest_numerics::Error::Domain(_),
+			)) => None,
+			Err(error) => return Err(error),
 		};
 		Ok(Self {
 			operator,
 			rhs,
-			configuration_dimension: n,
-			times,
-			temporal_weights,
+			layout,
 			spectral_lower,
-			temporal_order: order,
 		})
 	}
-	/// Retained operator, RHS, temporal metadata and inline wrapper storage.
+	/// Retained operator, RHS and inline wrapper storage.
 	/// # Errors
 	/// Rejects resource-accounting overflow; allocator bookkeeping is excluded.
 	pub fn retained_bytes(&self) -> Result<usize, CfdError> {
@@ -327,14 +253,6 @@ impl HistorySystem {
 			.retained_bytes()?
 			.checked_add(size_of::<Self>())
 			.and_then(|n| n.checked_add(self.rhs.capacity().checked_mul(size_of::<Complex64>())?))
-			.and_then(|n| n.checked_add(self.times.capacity().checked_mul(size_of::<f64>())?))
-			.and_then(|n| {
-				n.checked_add(
-					self.temporal_weights
-						.capacity()
-						.checked_mul(size_of::<f64>())?,
-				)
-			})
 			.ok_or(CfdError::InvalidInput("history retained byte overflow"))
 	}
 	/// Direct, non-Hermitian causal operator. No normal equations are formed.
@@ -347,32 +265,17 @@ impl HistorySystem {
 	pub fn rhs(&self) -> &[Complex64] {
 		&self.rhs
 	}
-	/// Number of configuration coefficients per temporal node.
+	/// How the operator's coordinates map to slabs, temporal nodes and node blocks.
 	#[must_use]
-	pub const fn configuration_dimension(&self) -> usize {
-		self.configuration_dimension
-	}
-	/// Polynomial degree of the causal temporal DG approximation.
-	#[must_use]
-	pub const fn temporal_order(&self) -> usize {
-		self.temporal_order
-	}
-	/// Times in slab-major, nodal order. Interface traces appear twice.
-	#[must_use]
-	pub fn times(&self) -> &[f64] {
-		&self.times
-	}
-	/// Temporal quadrature weights; raw history amplitudes are not weighted by these.
-	#[must_use]
-	pub fn temporal_weights(&self) -> &[f64] {
-		&self.temporal_weights
+	pub const fn layout(&self) -> TemporalLayout {
+		self.layout
 	}
 }
 
 impl HistorySystem {
 	/// Analytic singular-value bound for the exact stored global operator.
 	/// Each diagonal slab has Hermitian part at least c I. The causal inverse is
-	/// bounded by sum_{k=1}^{cells} c^(-k); the upper bound uses sparse row/column norms.
+	/// bounded by sum_{k=1}^{slabs} c^(-k); the upper bound uses sparse row/column norms.
 	/// No dense SVD or normal equations are used.
 	/// # Errors
 	/// Reports unavailable evidence when the admitted slab bound is insufficient.
@@ -380,16 +283,33 @@ impl HistorySystem {
 		&self,
 		limits: SparseLimits,
 	) -> Result<quest_qsvt::reciprocal::SpectralBounds, CfdError> {
-		let lower=self.spectral_lower.ok_or_else(||CfdError::Unsupported(format!("analytic temporal DG{} spectral bound unavailable: slab evidence and a finite representable causal inverse bound required", self.temporal_order)))?;
+		let order = self.layout.order();
+		let lower = self.spectral_lower.ok_or_else(|| {
+			CfdError::Unsupported(format!("analytic temporal DG{} spectral bound unavailable: slab evidence and a finite representable causal inverse bound required", order.degree()))
+		})?;
 		let upper = self.operator.norms(limits)?.spectral_upper_bound;
-		Ok(quest_qsvt::reciprocal::SpectralBounds::new(lower,upper,quest_qsvt::reciprocal::SpectralEvidence::Analytic {description: if self.temporal_order == 1 { "Temporal DG1 slab coercivity and finite causal inverse series, with outward sparse Hermitian-part Gershgorin lower bound" } else { "Temporal DG2 inverse-preconditioner interval residual and finite causal inverse series; no normality premise" }.to_owned()})?)
+		let description = match order {
+			TemporalOrder::Dg1 => {
+				"Temporal DG1 slab coercivity and finite causal inverse series, with outward sparse Hermitian-part Gershgorin lower bound"
+			}
+			TemporalOrder::Dg2 => {
+				"Temporal DG2 inverse-preconditioner interval residual and finite causal inverse series; no normality premise"
+			}
+		};
+		Ok(quest_qsvt::reciprocal::SpectralBounds::new(
+			lower,
+			upper,
+			quest_qsvt::reciprocal::SpectralEvidence::Analytic {
+				description: description.to_owned(),
+			},
+		)?)
 	}
 }
 
 fn history_lower(
 	operator: &SparseMatrix,
-	slab: usize,
-	cells: usize,
+	slab_dimension: usize,
+	slabs: usize,
 	limits: SparseLimits,
 ) -> Result<Option<f64>, CfdError> {
 	use quest_numerics::Interval;
@@ -423,7 +343,7 @@ fn history_lower(
 		.map_err(|_| CfdError::InvalidInput("DG1 spectral allocation"))?;
 	rows.resize(operator.rows(), point(0.0)?);
 	for (row, col, value) in operator.entries() {
-		if row / slab != col / slab {
+		if row / slab_dimension != col / slab_dimension {
 			continue;
 		}
 		if row == col {
@@ -456,9 +376,9 @@ fn history_lower(
 	let inverse = point(1.0)?.checked_div(point(c)?)?;
 	let mut term = inverse;
 	let mut sum = point(0.0)?;
-	for step in 0..cells {
+	for step in 0..slabs {
 		sum = sum.checked_add(term)?;
-		if step + 1 < cells {
+		if step + 1 < slabs {
 			term = term.checked_mul(inverse)?;
 		}
 	}
@@ -474,11 +394,11 @@ fn history_lower(
 fn history_lower_dg2(
 	operator: &SparseMatrix,
 	dimension: usize,
-	cells: usize,
+	slabs: usize,
 	limits: SparseLimits,
 ) -> Result<Option<f64>, CfdError> {
 	use quest_numerics::Interval;
-	let slab = dimension
+	let slab_dimension = dimension
 		.checked_mul(3)
 		.ok_or(CfdError::InvalidInput("DG2 slab overflow"))?;
 	let work = operator
@@ -489,7 +409,7 @@ fn history_lower_dg2(
 	// Reusable indexed sparse accumulator: one stamp and complex interval per
 	// column in a slab, plus a touched-column list. No tree allocation occurs
 	// during the proof and each stored entry is visited at most three times.
-	let bytes = slab
+	let bytes = slab_dimension
 		.checked_mul(2 * size_of::<Interval>() + 2 * size_of::<usize>())
 		.and_then(|n| n.checked_add(operator.rows().checked_mul(size_of::<Interval>())?))
 		.and_then(|n| n.checked_add(operator.retained_bytes().ok()?))
@@ -510,23 +430,23 @@ fn history_lower_dg2(
 	columns.resize(operator.cols(), zero);
 	let mut values = Vec::new();
 	values
-		.try_reserve_exact(slab)
+		.try_reserve_exact(slab_dimension)
 		.map_err(|_| CfdError::InvalidInput("DG2 accumulator allocation"))?;
-	values.resize(slab, (zero, zero));
+	values.resize(slab_dimension, (zero, zero));
 	let mut stamps = Vec::new();
 	stamps
-		.try_reserve_exact(slab)
+		.try_reserve_exact(slab_dimension)
 		.map_err(|_| CfdError::InvalidInput("DG2 stamp allocation"))?;
-	stamps.resize(slab, usize::MAX);
+	stamps.resize(slab_dimension, usize::MAX);
 	let mut touched = Vec::new();
 	touched
-		.try_reserve_exact(slab)
+		.try_reserve_exact(slab_dimension)
 		.map_err(|_| CfdError::InvalidInput("DG2 touched allocation"))?;
 	let mut max_row = 0.0_f64;
-	for cell in 0..cells {
+	for slab in 0..slabs {
 		for (i, coefficients) in q.iter().enumerate() {
 			for coordinate in 0..dimension {
-				let row = cell * slab + i * dimension + coordinate;
+				let row = slab * slab_dimension + i * dimension + coordinate;
 				let local_row = i * dimension + coordinate;
 				touched.clear();
 				stamps[local_row] = row;
@@ -534,11 +454,13 @@ fn history_lower_dg2(
 				touched.push(local_row);
 				for (j, coefficient) in coefficients.iter().enumerate() {
 					let multiplier = point(*coefficient)?;
-					for (column, value) in operator.row(cell * slab + j * dimension + coordinate) {
-						if column / slab != cell {
+					for (column, value) in
+						operator.row(slab * slab_dimension + j * dimension + coordinate)
+					{
+						if column / slab_dimension != slab {
 							continue;
 						}
-						let local = column % slab;
+						let local = column % slab_dimension;
 						if stamps[local] != row {
 							stamps[local] = row;
 							values[local] = (zero, zero);
@@ -554,7 +476,7 @@ fn history_lower_dg2(
 					let (real, imag) = values[column];
 					let modulus = real.square()?.checked_add(imag.square()?)?.sqrt()?;
 					sum = sum.checked_add(modulus)?;
-					let global = cell * slab + column;
+					let global = slab * slab_dimension + column;
 					columns[global] = columns[global].checked_add(modulus)?;
 				}
 				max_row = max_row.max(sum.upper());
@@ -573,9 +495,9 @@ fn history_lower_dg2(
 	let inverse = point(3.0)?.checked_div(gap)?;
 	let mut term = inverse;
 	let mut total = zero;
-	for step in 0..cells {
+	for step in 0..slabs {
 		total = total.checked_add(term)?;
-		if step + 1 < cells {
+		if step + 1 < slabs {
 			term = term.checked_mul(inverse)?;
 		}
 	}

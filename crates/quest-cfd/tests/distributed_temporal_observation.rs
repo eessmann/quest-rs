@@ -26,6 +26,7 @@ use quest_cfd::{
 	simplex::BoxBoundary,
 	stream_history::{HistoryRowDynamics, HistoryStreamLimits, TemporalHistoryRecipe},
 	temporal_encoding::{TemporalEncoding, TemporalEncodingLimits},
+	temporal_layout::{TemporalGrid, TemporalNodeSide, TemporalOrder},
 	temporal_observation::{TemporalInterpolation, TemporalInterpolationLimits},
 };
 use quest_numerics::Complex64;
@@ -129,9 +130,15 @@ fn projected_temporal_composition_preserves_interference_scaling_and_rejects_bef
 		PhysicalObservableLimits::default(),
 	)?;
 	let observable = prepared_observable.configuration(&grid, KvnRecipeLimits::default())?;
-	let history = TemporalHistoryRecipe::new(&Zero, 0.1, 1, 1, HistoryStreamLimits::default())?;
-	let interpolation =
-		TemporalInterpolation::new(&history, 0, 0.5, TemporalInterpolationLimits::default())?;
+	let history = TemporalHistoryRecipe::new(
+		&Zero,
+		&TemporalGrid::new(0.1, 1, TemporalOrder::Dg1)?,
+		HistoryStreamLimits::default(),
+	)?;
+	let interpolation = TemporalInterpolation::new(
+		history.layout().interpolation(0, 0.5)?,
+		TemporalInterpolationLimits::default(),
+	)?;
 	let encoding = TemporalEncoding::new(&interpolation, TemporalEncodingLimits::default())?;
 	let spectrum = SpectralBounds::new(
 		0.49,
@@ -219,13 +226,14 @@ fn projected_temporal_composition_preserves_interference_scaling_and_rejects_bef
 		);
 		assert_eq!(state.read_local_amplitudes(0, local)?, input);
 	}
-	let different_history =
-		TemporalHistoryRecipe::new(&Zero, 0.2, 1, 1, HistoryStreamLimits::default())?;
+	let different_history = TemporalHistoryRecipe::new(
+		&Zero,
+		&TemporalGrid::new(0.2, 1, TemporalOrder::Dg1)?,
+		HistoryStreamLimits::default(),
+	)?;
 	let wrong = TemporalEncoding::new(
 		&TemporalInterpolation::new(
-			&different_history,
-			0,
-			0.5,
+			different_history.layout().interpolation(0, 0.5)?,
 			TemporalInterpolationLimits::default(),
 		)?,
 		TemporalEncodingLimits::default(),
@@ -283,10 +291,7 @@ fn projected_temporal_composition_preserves_interference_scaling_and_rejects_bef
 	);
 	assert!(!report.quantum_measurements_executed);
 	assert_eq!(report.temporal_slab, 0);
-	assert_eq!(
-		report.temporal_side,
-		quest_cfd::probability_observation::TemporalNodeSide::Interior
-	);
+	assert_eq!(report.temporal_side, TemporalNodeSide::Interior);
 	assert_ne!(report.temporal_source_identity, 0);
 	assert_ne!(report.temporal_construction_identity, 0);
 	assert!(report.resources.temporal_gates > 0);
@@ -385,11 +390,10 @@ fn projected_temporal_composition_preserves_interference_scaling_and_rejects_bef
 		return Ok(());
 	}
 	// DG2 negative weight: native amplitudes must equal independent quadratic-in-time interpolation.
-	let dg2_history = TemporalHistoryRecipe::new(&Zero, 0.1, 1, 2, HistoryStreamLimits::default())?;
+	let dg2_grid = TemporalGrid::new(0.1, 1, TemporalOrder::Dg2)?;
+	let dg2_history = TemporalHistoryRecipe::new(&Zero, &dg2_grid, HistoryStreamLimits::default())?;
 	let dg2_interpolation = TemporalInterpolation::new(
-		&dg2_history,
-		0,
-		0.25,
+		dg2_history.layout().interpolation(0, 0.25)?,
 		TemporalInterpolationLimits::default(),
 	)?;
 	let dg2_encoding =
@@ -397,9 +401,7 @@ fn projected_temporal_composition_preserves_interference_scaling_and_rejects_bef
 	let stored = quest_cfd::history::HistorySystem::assemble_dynamics(
 		&Zero,
 		&initial,
-		0.1,
-		1,
-		2,
+		&dg2_grid,
 		quest_numerics::SparseLimits::default(),
 	)?;
 	let dg2_spectrum = stored.spectral_bounds(quest_numerics::SparseLimits::default())?;
@@ -473,7 +475,11 @@ fn projected_temporal_composition_preserves_interference_scaling_and_rejects_bef
 
 #[test]
 fn zero_generator_dg1_block_supports_the_spectral_premise() -> Result<(), CfdError> {
-	let history = TemporalHistoryRecipe::new(&Zero, 0.1, 1, 1, HistoryStreamLimits::default())?;
+	let history = TemporalHistoryRecipe::new(
+		&Zero,
+		&TemporalGrid::new(0.1, 1, TemporalOrder::Dg1)?,
+		HistoryStreamLimits::default(),
+	)?;
 	let mut matrix = [[Complex64::new(0., 0.); 6]; 6];
 	for entry in history.rows(0..6)? {
 		let entry = entry?;

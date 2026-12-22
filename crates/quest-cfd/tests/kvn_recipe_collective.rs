@@ -20,6 +20,7 @@ use quest_cfd::{
 	kvn_recipe::{CompactBumpRecipe, KvnHistoryRecipe, KvnRecipeLimits},
 	polynomial::PolynomialOde,
 	stream_history::{HistoryRowDynamics, HistoryStreamLimits, TemporalHistoryRecipe},
+	temporal_layout::{TemporalGrid, TemporalOrder},
 };
 use quest_numerics::Complex64;
 use quest_qsvt::reciprocal::{SpectralBounds, SpectralEvidence};
@@ -72,9 +73,7 @@ fn full_five_coordinate_generated_kvn_reaches_distributed_history_inverse()
 	let time = 0.001;
 	let history = TemporalHistoryRecipe::new(
 		&dynamics,
-		time,
-		1,
-		1,
+		&TemporalGrid::new(time, 1, TemporalOrder::Dg1)?,
 		HistoryStreamLimits {
 			max_work_per_visit: 2_000_000_000,
 			..Default::default()
@@ -132,8 +131,9 @@ fn full_five_coordinate_generated_kvn_reaches_distributed_history_inverse()
 	let mut state = env.state_vector_local(prepared.qubit_count())?;
 	prepared.initialize_rhs(&mut state)?;
 	prepared.apply_inverse(&mut state, false)?;
+	let node = history.layout().final_node();
 	let final_mass =
-		prepared.reduce_observable(&state, |i| Ok((i / 243 == 1, Complex64::new(0., 0.))))?;
+		prepared.reduce_observable(&state, |i| Ok((node.contains(i), Complex64::new(0., 0.))))?;
 	assert!((final_mass.total_probability - 1.).abs() < 1e-9);
 	// Continuum skew transport preserves mass. For this tiny time window, the
 	// DG1 endpoint contraction plus 1e-3 inverse approximation is below this margin.
@@ -141,7 +141,6 @@ fn full_five_coordinate_generated_kvn_reaches_distributed_history_inverse()
 	assert!((ratio - 1.).abs() < 0.04, "endpoint mass ratio={ratio}");
 
 	// Probability readout observes the right nodal trace of this actual full nonlinear KvN inverse.
-	let node = quest_cfd::probability_observation::TemporalNodeSelection::new(&history, 0, 1)?;
 	let observed = prepared.reduce_probability_observable(
 		&state,
 		quest_cfd::distributed_history::ProbabilityReadoutRequest {

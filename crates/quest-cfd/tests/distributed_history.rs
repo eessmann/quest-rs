@@ -19,6 +19,7 @@ use quest_cfd::{
 	},
 	history::{HistoryDynamics, HistorySystem},
 	stream_history::{HistoryRowDynamics, HistoryStreamLimits, TemporalHistoryRecipe},
+	temporal_layout::{TemporalGrid, TemporalOrder},
 };
 use quest_numerics::{Complex64, SparseLimits};
 struct Dynamics;
@@ -119,14 +120,20 @@ fn streamed_inverse_preserves_physical_scaling_and_whole_native_register()
 	let env = CollectiveEnvironment::builder(&comm)
 		.memory_budget(quest::MemoryBudget::new(16 * 1024 * 1024))
 		.build()?;
-	let recipe = TemporalHistoryRecipe::new(&Dynamics, 0.1, 1, 1, HistoryStreamLimits::default())?;
+	let temporal_grid = TemporalGrid::new(0.1, 1, TemporalOrder::Dg1)?;
+	let recipe =
+		TemporalHistoryRecipe::new(&Dynamics, &temporal_grid, HistoryStreamLimits::default())?;
 	let initial = [
 		Complex64::new(0.2 + f64::from(group) * 0.1, -0.1),
 		Complex64::new(0.3, 0.4),
 		Complex64::new(-0.1, 0.2),
 	];
-	let stored =
-		HistorySystem::assemble_dynamics(&Dynamics, &initial, 0.1, 1, 1, SparseLimits::default())?;
+	let stored = HistorySystem::assemble_dynamics(
+		&Dynamics,
+		&initial,
+		&temporal_grid,
+		SparseLimits::default(),
+	)?;
 	let reference = solve_reference(&stored, ReferenceBudget::default())?;
 	let spectrum = stored.spectral_bounds(SparseLimits::default())?;
 	let mut generated = 0;
@@ -234,7 +241,9 @@ fn collective_history_admission_and_zero_rhs_do_not_mutate_state()
 	let env = CollectiveEnvironment::builder(&comm)
 		.memory_budget(quest::MemoryBudget::new(16 * 1024 * 1024))
 		.build()?;
-	let recipe = TemporalHistoryRecipe::new(&Dynamics, 0.1, 1, 1, HistoryStreamLimits::default())?;
+	let temporal_grid = TemporalGrid::new(0.1, 1, TemporalOrder::Dg1)?;
+	let recipe =
+		TemporalHistoryRecipe::new(&Dynamics, &temporal_grid, HistoryStreamLimits::default())?;
 	let spectrum = quest_qsvt::reciprocal::SpectralBounds::new(
 		0.5,
 		1.0,
@@ -290,11 +299,14 @@ fn collective_history_admission_and_zero_rhs_do_not_mutate_state()
 	);
 	assert_eq!(env.view().allocated_bytes(), before);
 
+	let (slabs, order) = if comm.rank() == 0 {
+		(2, TemporalOrder::Dg2)
+	} else {
+		(3, TemporalOrder::Dg1)
+	};
 	let grid = TemporalHistoryRecipe::new(
 		&Dynamics,
-		0.1,
-		if comm.rank() == 0 { 2 } else { 3 },
-		if comm.rank() == 0 { 2 } else { 1 },
+		&TemporalGrid::new(0.1, slabs, order)?,
 		HistoryStreamLimits::default(),
 	)?;
 	let mut queried = 0;
@@ -401,7 +413,11 @@ fn collective_history_admission_and_zero_rhs_do_not_mutate_state()
 			Ok(0.0.into())
 		}
 	}
-	let zero = TemporalHistoryRecipe::new(&Zero, 0.1, 1, 1, HistoryStreamLimits::default())?;
+	let zero = TemporalHistoryRecipe::new(
+		&Zero,
+		&TemporalGrid::new(0.1, 1, TemporalOrder::Dg1)?,
+		HistoryStreamLimits::default(),
+	)?;
 	assert!(matches!(
 		prepare_history_inverse(
 			&env,

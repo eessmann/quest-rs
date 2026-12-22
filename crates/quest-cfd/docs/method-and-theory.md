@@ -232,7 +232,7 @@ recipe-internal construction and work retain their own budgets.
 
 The previous slab's right trace enters the current slab's left test equation with coefficient $-1$. Only the first left equation receives $z_0$. The assembled $A$ is block lower triangular in slab order. It stores the whole requested horizon, including two separate traces at temporal interfaces. A solver may approximate its inverse globally; no sequence of classical nonlinear steps is substituted for this history construction.
 
-Even when $G$ is skew-adjoint, $A$ is non-Hermitian because of the causal temporal traces. The implementation passes this matrix directly to singular-value transformation. It does not form $A^\dagger A$, which would change conditioning and the operator being encoded. History unknowns are spatially mass-weighted $z$ values; temporal quadrature weights remain separate metadata. A normalized entire history state is therefore not automatically a normalized final-time probability distribution.
+Even when $G$ is skew-adjoint, $A$ is non-Hermitian because of the causal temporal traces. The implementation passes this matrix directly to singular-value transformation. It does not form $A^\dagger A$, which would change conditioning and the operator being encoded. History unknowns are spatially mass-weighted $z$ values; quadrature weights stay with the temporal nodes. A normalized entire history state is therefore not automatically a normalized final-time probability distribution.
 
 For DG1,
 

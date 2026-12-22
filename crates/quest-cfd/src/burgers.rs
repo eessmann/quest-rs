@@ -31,8 +31,8 @@ pub struct BurgersManifest {
 	pub order: usize,
 	/// Cole-Hopf heat-potential amplitude, not a reduced modal amplitude.
 	pub amplitude: f64,
-	/// Initial number of temporal DG elements for quantum-history studies.
-	pub temporal_cells: usize,
+	/// Initial number of temporal DG slabs for quantum-history studies.
+	pub slabs: usize,
 	/// Initial temporal DG degree.
 	pub temporal_order: usize,
 }
@@ -48,7 +48,7 @@ pub fn manifest() -> BurgersManifest {
 		cells: 4,
 		order: 1,
 		amplitude: 0.01,
-		temporal_cells: 2,
+		slabs: 2,
 		temporal_order: 1,
 	}
 }

@@ -174,14 +174,21 @@ impl PreparedHistoryInverse<'_, '_, '_> {
 			];
 			common(step, &words);
 			let projection_words = match request.projection {
-				HistoryProjection::CoefficientProjection => [0; 14],
-				HistoryProjection::TemporalNode(node) => node.metadata_words()?,
+				HistoryProjection::CoefficientProjection => [0; 11],
+				HistoryProjection::TemporalNode(node) => {
+					let mut words = [0; 11];
+					words[0] = 1;
+					words[1] = word(node.slab())?;
+					words[2] = word(node.node())?;
+					words[3..].copy_from_slice(&node.layout().words());
+					words
+				}
 			};
 			common(step, &projection_words);
 			if chunk == 0
 				|| limits.callback_query_work == 0
 				|| request.source_identity == 0
-				|| matches!(request.projection,HistoryProjection::TemporalNode(node) if !node.matches(self.history_semantics))
+				|| matches!(request.projection,HistoryProjection::TemporalNode(node) if node.layout() != self.layout)
 			{
 				return Err(CfdError::InvalidInput(
 					"probability projection, source or query policy",

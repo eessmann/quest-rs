@@ -6,6 +6,7 @@
 use quest_cfd::{
 	history::HistorySystem,
 	history_spectrum::{ReferenceSpectrumBudget, reference_spectrum},
+	temporal_layout::{TemporalGrid, TemporalOrder},
 };
 use quest_numerics::{Complex64, SparseFormat, SparseLimits, SparseMatrix};
 
@@ -28,9 +29,7 @@ fn interval_reference_certifies_complex_nonnormal_dg1_and_dg2()
 		let h = HistorySystem::assemble(
 			&g,
 			&[Complex64::new(1., -0.3), Complex64::new(0.2, 0.8)],
-			0.1,
-			2,
-			order,
+			&TemporalGrid::new(0.1, 2, TemporalOrder::try_from(order)?)?,
 			limits,
 		)?;
 		let (bound, report) = reference_spectrum(&h, ReferenceSpectrumBudget::default())?;
@@ -72,9 +71,7 @@ fn known_constant_singular_value_and_complete_burgers_window()
 	let h = HistorySystem::assemble(
 		&zero,
 		&[Complex64::from(1.)],
-		0.1,
-		1,
-		1,
+		&TemporalGrid::new(0.1, 1, TemporalOrder::Dg1)?,
 		SparseLimits::default(),
 	)?;
 	let (b, _) = reference_spectrum(&h, ReferenceSpectrumBudget::default())?;
@@ -94,7 +91,12 @@ fn known_constant_singular_value_and_complete_burgers_window()
 		.into_iter()
 		.map(Complex64::from)
 		.collect();
-	let history = HistorySystem::assemble_dynamics(&lift, &z, 0.1, 2, 1, SparseLimits::default())?;
+	let history = HistorySystem::assemble_dynamics(
+		&lift,
+		&z,
+		&TemporalGrid::new(0.1, 2, TemporalOrder::Dg1)?,
+		SparseLimits::default(),
+	)?;
 	assert!(history.spectral_bounds(SparseLimits::default()).is_err());
 	let (bounds, report) = reference_spectrum(&history, ReferenceSpectrumBudget::default())?;
 	assert_eq!(report.history_dimension, 176);
@@ -113,10 +115,11 @@ fn known_constant_singular_value_and_complete_burgers_window()
 		&history,
 		quest_cfd::classical_history::ReferenceBudget::default(),
 	)?;
-	let endpoint: Vec<_> = direct
-		.solution
+	let endpoint: Vec<_> = history
+		.layout()
+		.final_node()
+		.values(&direct.solution)?
 		.iter()
-		.skip(direct.solution.len() - lift.dimension())
 		.map(|z| z.re)
 		.collect();
 	let physical = lift.recover(&endpoint)?;
@@ -143,9 +146,7 @@ fn opt_in_spectral_evidence_executes_the_same_constant_inverse()
 	let h = HistorySystem::assemble(
 		&zero,
 		&[Complex64::new(0.3, 0.8)],
-		0.1,
-		1,
-		1,
+		&TemporalGrid::new(0.1, 1, TemporalOrder::Dg1)?,
 		SparseLimits::default(),
 	)?;
 	let (result, report) = solve_history_with_reference_spectrum(
@@ -177,9 +178,7 @@ fn singular_stored_history_rejects_instead_of_certifying_a_pseudoinverse()
 	let history = HistorySystem::assemble(
 		&g,
 		&[Complex64::from(1.)],
-		1.,
-		1,
-		1,
+		&TemporalGrid::new(1., 1, TemporalOrder::Dg1)?,
 		SparseLimits::default(),
 	)?;
 	assert!(reference_spectrum(&history, ReferenceSpectrumBudget::default()).is_err());

@@ -10,11 +10,9 @@ use super::{
 	ProbabilityReadoutResources, capacity, common, native, plus, times,
 };
 use crate::{
-	CfdError,
-	physical_observation::GridPhysicalObservable,
-	probability_observation::{HistoryProjection, TemporalNodeSide},
-	stage,
-	temporal_encoding::TemporalEncoding,
+	CfdError, physical_observation::GridPhysicalObservable,
+	probability_observation::HistoryProjection, stage, temporal_encoding::TemporalEncoding,
+	temporal_layout::TemporalNodeSide,
 };
 use quest::{
 	Outcome,
@@ -265,11 +263,11 @@ impl<'env> PreparedHistoryInverse<'env, '_, '_> {
 				observable.range().upper().to_bits(),
 			];
 			common(step, &common_words);
-			common(step, &encoding.history_semantics());
+			common(step, &encoding.layout().words());
 			if chunk == 0
 				|| limits.source_identity == 0
 				|| state.deployment().is_gpu_accelerated()
-				|| encoding.history_semantics() != self.history_semantics
+				|| encoding.layout() != self.layout
 				|| source.history_dimension != self.header.rows
 				|| source.configuration_dimension != observable.configuration_dimension()
 				|| descriptor.layout.num_qubits > width

@@ -40,22 +40,22 @@ or panics agree at the next common chunk boundary before any rank advances.
 ## Physical time and full-coordinate kinetic energy
 
 `HistoryProjection::CoefficientProjection` is explicitly an algebraic history
-projection with no physical-time claim. `TemporalNodeSelection::new` instead
-binds the exact temporal recipe semantics, slab and local DG node. Current DG1
-and DG2 histories store nodal coefficients, so selecting one complete nodal block
-recovers its configuration amplitude directly. At a slab interface, the preceding
-right trace and following left trace remain distinct selections at the same time.
-This selector describes a nodal trace. The separate
+projection with no physical-time claim. `HistoryProjection::TemporalNode` instead
+holds a `TemporalNode` of the history's temporal layout. Current DG1 and DG2
+histories store nodal coefficients, so selecting one complete node block recovers
+its configuration amplitude directly. At a slab interface, the preceding right
+trace and following left trace remain distinct temporal nodes at the same time.
+A temporal node describes a nodal trace. The separate
 [temporal interpolation encoding](temporal-observations.md) implements the
 coherent linear combination, including interference between temporal coefficients.
 The [composed CPU/MPI observation](distributed-temporal-observation.md) performs
 inverse-workspace selection, coherent interpolation and this reducer in the
 required order, with joint probabilities relative to the original register.
 
-The descriptor reports the temporal quadrature weight, but an instantaneous
+The node reports its quadrature weight, but an instantaneous
 conditional expectation does not multiply by it. Likewise, a coefficient projection
-is not a time-integrated observable average. Prepared owners retain and charge the
-semantic words used to reject mismatched node descriptors.
+is not a time-integrated observable average. Prepared owners retain and charge
+their history's temporal layout, and reject a node of any other layout.
 
 `KvnKineticEnergy::periodic_bdm1` and `box_space` require one configuration axis
 for every independent coordinate of the supplied complete mass-orthonormal chart.
@@ -73,7 +73,7 @@ physical reference, selects an exact temporal node, and supplies:
 
 ```rust,ignore
 let energy = KvnKineticEnergy::periodic_bdm1(&grid, &flow, recipe_limits)?;
-let node = TemporalNodeSelection::new(&history, slab, local_node)?;
+let node = history.layout().final_node();
 let request = ProbabilityReadoutRequest {
     range: energy.range(),
     projection: HistoryProjection::TemporalNode(node),

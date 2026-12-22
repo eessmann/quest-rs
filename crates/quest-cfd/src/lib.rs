@@ -10,6 +10,7 @@ pub mod configuration_weak;
 pub mod history;
 pub mod history_spectrum;
 pub mod solve;
+pub mod temporal_layout;
 pub mod validation;
 
 /// Invalid data or a failed numerical certificate.

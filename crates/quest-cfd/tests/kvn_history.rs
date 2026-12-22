@@ -6,7 +6,12 @@
 	clippy::suboptimal_flops,
 	reason = "Independent bounded numerical references and manufactured convergence comparisons"
 )]
-use quest_cfd::{PeriodicBdm1, configuration::ConfigurationGrid, history::HistorySystem};
+use quest_cfd::{
+	PeriodicBdm1,
+	configuration::ConfigurationGrid,
+	history::HistorySystem,
+	temporal_layout::{TemporalGrid, TemporalOrder},
+};
 
 #[test]
 fn weighted_kvn_retains_all_five_coordinates_and_history_initial_data()
@@ -32,10 +37,15 @@ fn weighted_kvn_retains_all_five_coordinates_and_history_initial_data()
 		.map(quest_numerics::Complex64::norm_sqr)
 		.sum::<f64>();
 	assert!((norm - 1.0).abs() < 1e-12);
-	let history = HistorySystem::assemble(&generator, &initial, 0.2, 2, 1, Default::default())?;
+	let history = HistorySystem::assemble(
+		&generator,
+		&initial,
+		&TemporalGrid::new(0.2, 2, TemporalOrder::Dg1)?,
+		Default::default(),
+	)?;
 	assert_eq!(history.operator().rows(), 4096);
 	assert_eq!(history.rhs().len(), 4096);
-	assert_eq!(history.configuration_dimension(), 1024);
+	assert_eq!(history.layout().configuration_dimension(), 1024);
 	Ok(())
 }
 
@@ -46,7 +56,12 @@ fn causal_dg_history_reproduces_constant_solution_and_rejects_exponential_budget
 	let zero =
 		SparseMatrix::from_triplets(2, 2, SparseFormat::Csr, Vec::new(), Default::default())?;
 	let initial = vec![Complex64::new(1.0, 0.0), Complex64::new(0.0, 1.0)];
-	let history = HistorySystem::assemble(&zero, &initial, 1.0, 3, 2, Default::default())?;
+	let history = HistorySystem::assemble(
+		&zero,
+		&initial,
+		&TemporalGrid::new(1.0, 3, TemporalOrder::Dg2)?,
+		Default::default(),
+	)?;
 	let exact: Vec<_> = (0..9).flat_map(|_| initial.iter().copied()).collect();
 	let applied = history.operator().matvec(&exact, Default::default())?;
 	let error = applied
@@ -139,13 +154,11 @@ fn global_temporal_dg_refines_nonconstant_skew_evolution() -> Result<(), Box<dyn
 	)?;
 	for order in [1, 2] {
 		let mut errors = Vec::new();
-		for cells in [2, 4, 8] {
+		for slabs in [2, 4, 8] {
 			let history = HistorySystem::assemble(
 				&generator,
 				&[Complex64::new(1.0, 0.0)],
-				1.0,
-				cells,
-				order,
+				&TemporalGrid::new(1.0, slabs, TemporalOrder::try_from(order)?)?,
 				Default::default(),
 			)?;
 			let values = dense_reference(&history);
@@ -179,34 +192,34 @@ fn tensor_mass_and_observable_overflow_fail_before_success_reports()
 }
 
 #[test]
-fn temporal_mass_underflow_and_concurrent_assembly_storage_are_rejected()
--> Result<(), Box<dyn std::error::Error>> {
+fn concurrent_assembly_storage_is_charged_exactly() -> Result<(), Box<dyn std::error::Error>> {
 	use quest_numerics::{Complex64, SparseFormat, SparseLimits, SparseMatrix};
 	let zero = SparseMatrix::from_triplets(1, 1, SparseFormat::Csr, vec![], Default::default())?;
 	let initial = [Complex64::new(1.0, 0.0)];
-	assert!(
-		HistorySystem::assemble(&zero, &initial, f64::from_bits(1), 1, 1, Default::default())
-			.is_err()
-	);
 	let triplet = std::mem::size_of::<(usize, usize, Complex64)>();
 	let canonical_peak = 6 * triplet
 		+ 2 * (4 * (std::mem::size_of::<Complex64>() + std::mem::size_of::<usize>())
 			+ 3 * std::mem::size_of::<usize>())
 		+ 4 * triplet;
-	assert!(
+	// The generator, wrapper, initial state, two-node RHS and one source buffer stay
+	// live beside the canonical assembly; nodes keep no time or weight arrays.
+	let concurrent = zero.retained_bytes()?
+		+ std::mem::size_of::<HistorySystem>()
+		+ (1 + 2 + 1) * std::mem::size_of::<Complex64>();
+	let grid = TemporalGrid::new(1.0, 1, TemporalOrder::Dg1)?;
+	let assemble = |max_bytes| {
 		HistorySystem::assemble(
 			&zero,
 			&initial,
-			1.0,
-			1,
-			1,
+			&grid,
 			SparseLimits {
-				max_bytes: canonical_peak,
+				max_bytes,
 				..Default::default()
-			}
+			},
 		)
-		.is_err()
-	);
+	};
+	assert!(assemble(canonical_peak + concurrent).is_ok());
+	assert!(assemble(canonical_peak + concurrent - 1).is_err());
 	Ok(())
 }
 #[test]
@@ -217,9 +230,7 @@ fn unrepresentable_long_horizon_bound_preserves_history_with_explicit_unsupporte
 	let history = HistorySystem::assemble(
 		&zero,
 		&[Complex64::new(1.0, 0.0)],
-		1.0,
-		1024,
-		1,
+		&TemporalGrid::new(1.0, 1024, TemporalOrder::Dg1)?,
 		Default::default(),
 	)?;
 	assert_eq!(history.operator().rows(), 2048);

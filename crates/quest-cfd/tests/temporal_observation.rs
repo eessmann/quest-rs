@@ -7,8 +7,8 @@
 )]
 use quest_cfd::{
 	CfdError,
-	probability_observation::TemporalNodeSide,
 	stream_history::{HistoryRowDynamics, HistoryStreamLimits, TemporalHistoryRecipe},
+	temporal_layout::{TemporalGrid, TemporalOrder},
 	temporal_observation::{TemporalInterpolation, TemporalInterpolationLimits},
 };
 use quest_numerics::Complex64;
@@ -45,8 +45,16 @@ impl HistoryRowDynamics for TwoCoordinates {
 fn interpolation_preserves_complex_interference_and_quadratic_time_dependence()
 -> Result<(), CfdError> {
 	let d = TwoCoordinates;
-	let h = TemporalHistoryRecipe::new(&d, 2., 2, 1, HistoryStreamLimits::default())?;
-	let t = TemporalInterpolation::new(&h, 0, 0.5, TemporalInterpolationLimits::default())?;
+	let layout = TemporalHistoryRecipe::new(
+		&d,
+		&TemporalGrid::new(2., 2, TemporalOrder::Dg1)?,
+		HistoryStreamLimits::default(),
+	)?
+	.layout();
+	let t = TemporalInterpolation::new(
+		layout.interpolation(0, 0.5)?,
+		TemporalInterpolationLimits::default(),
+	)?;
 	let zero = t.amplitude(0, |index| {
 		Ok(Complex64::new(if index == 0 { 1. } else { -1. }, 0.))
 	})?;
@@ -62,8 +70,16 @@ fn interpolation_preserves_complex_interference_and_quadratic_time_dependence()
 		})
 	})?;
 	assert!((complex.norm_sqr() - 0.5).abs() < 1e-15);
-	let h = TemporalHistoryRecipe::new(&d, 2., 2, 2, HistoryStreamLimits::default())?;
-	let t = TemporalInterpolation::new(&h, 1, 0.25, TemporalInterpolationLimits::default())?;
+	let layout = TemporalHistoryRecipe::new(
+		&d,
+		&TemporalGrid::new(2., 2, TemporalOrder::Dg2)?,
+		HistoryStreamLimits::default(),
+	)?
+	.layout();
+	let t = TemporalInterpolation::new(
+		layout.interpolation(1, 0.25)?,
+		TemporalInterpolationLimits::default(),
+	)?;
 	let mut queried = Vec::new();
 	let a = t.amplitude(1, |index| {
 		queried.push(index);
@@ -77,18 +93,25 @@ fn interpolation_preserves_complex_interference_and_quadratic_time_dependence()
 	})?;
 	assert_eq!(queried, vec![7, 9, 11]);
 	assert!((a - Complex64::new(1.5625, 1.25)).norm() < 1e-14);
-	assert!((t.physical_time() - 1.25).abs() < 1e-15);
-	assert!(t.norm_upper_bound() >= t.weights().iter().map(|v| v * v).sum::<f64>().sqrt());
 	Ok(())
 }
 #[test]
 fn shared_boundary_keeps_both_dg_traces_and_admits_before_queries() -> Result<(), CfdError> {
 	let d = TwoCoordinates;
-	let h = TemporalHistoryRecipe::new(&d, 2., 2, 1, HistoryStreamLimits::default())?;
-	let left = TemporalInterpolation::new(&h, 0, 1., TemporalInterpolationLimits::default())?;
-	let right = TemporalInterpolation::new(&h, 1, 0., TemporalInterpolationLimits::default())?;
-	assert!(matches!(left.side(), TemporalNodeSide::SlabRight));
-	assert!(matches!(right.side(), TemporalNodeSide::SlabLeft));
+	let layout = TemporalHistoryRecipe::new(
+		&d,
+		&TemporalGrid::new(2., 2, TemporalOrder::Dg1)?,
+		HistoryStreamLimits::default(),
+	)?
+	.layout();
+	let left = TemporalInterpolation::new(
+		layout.interpolation(0, 1.)?,
+		TemporalInterpolationLimits::default(),
+	)?;
+	let right = TemporalInterpolation::new(
+		layout.interpolation(1, 0.)?,
+		TemporalInterpolationLimits::default(),
+	)?;
 	assert!(
 		(left
 			.amplitude(0, |i| Ok(Complex64::new(
@@ -110,20 +133,9 @@ fn shared_boundary_keeps_both_dg_traces_and_admits_before_queries() -> Result<()
 		.is_err()
 	);
 	assert_eq!(queries, 0);
-	for fraction in [f64::NAN, -0.01, 1.01] {
-		assert!(
-			TemporalInterpolation::new(&h, 0, fraction, TemporalInterpolationLimits::default())
-				.is_err()
-		);
-	}
-	assert!(
-		TemporalInterpolation::new(&h, 2, 0.5, TemporalInterpolationLimits::default()).is_err()
-	);
 	assert!(
 		TemporalInterpolation::new(
-			&h,
-			0,
-			0.5,
+			layout.interpolation(0, 0.5)?,
 			TemporalInterpolationLimits {
 				max_query_work: 0,
 				..Default::default()

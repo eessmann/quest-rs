@@ -11,10 +11,10 @@ of 16 is caller supplied and is not a constructed encoding resource count.
 
 ```sh
 cargo run -p quest-cfd -- resource-build --case smoke \
-  --configuration-cells 1 --configuration-order 2 --time-cells 1 \
+  --configuration-cells 1 --configuration-order 2 --slabs 1 \
   --horizon 0.001 --count-work 20000000
 cargo run -p quest-cfd -- resource-build --case smoke \
-  --configuration-cells 1 --configuration-order 1 --time-cells 1 \
+  --configuration-cells 1 --configuration-order 1 --slabs 1 \
   --horizon 0.001 --inverse-plan --sample-error 0.05 \
   --joint-success-lower-bound 0.001 \
   --success-provenance 'explicit illustrative hypothesis; not established for this source'
@@ -53,9 +53,9 @@ contain twelve actual constructions of the same complete five-coordinate,
 two-triangle periodic BDM1 physical model with viscosity 0.01. The physical order is fixed at one, temporal DG order is one or two, the horizon
 is 0.001, and the symmetric Carleman lift order is fixed at two. Configuration DG
 order is one or two. All five independent physical coordinates are retained.
-The stored history has two or three DG nodes per temporal cell, respectively.
+The stored history has two or three temporal nodes per slab, respectively.
 
-| Lift | Configuration order | Time order | Time cells | History dimension | H nonzeros | α | Encoding qubits | Auxiliaries with response | Source forward primitives | RHS forward primitives | Inverse degree | Inverse forward primitives |
+| Lift | Configuration order | Temporal order | Slabs | History dimension | H nonzeros | α | Encoding qubits | Auxiliaries with response | Source forward primitives | RHS forward primitives | Inverse degree | Inverse forward primitives |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | KvN | 1 | 1 | 1 | 64 | 128 | 1 | 8 | 3 | 292 | 314 | 13 | 7,680 |
 | KvN | 2 | 1 | 1 | 486 | 3,740 | 8 | 14 | 6 | 19,609 | 2,554 | 129 | 5,062,506 |

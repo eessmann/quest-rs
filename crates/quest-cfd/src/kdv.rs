@@ -37,15 +37,15 @@ pub struct KdvManifest {
 	pub amplitude: f64,
 	/// Physical final time.
 	pub horizon: f64,
-	/// Initial temporal DG cells.
-	pub temporal_cells: usize,
+	/// Initial number of temporal DG slabs.
+	pub slabs: usize,
 	/// Initial temporal DG degree.
 	pub temporal_order: usize,
 }
 /// The approved complete `KdV` demonstration.
 #[must_use]
 pub fn manifest() -> KdvManifest {
-	KdvManifest{domain:[0.,std::f64::consts::TAU],definition:"u_t+6u u_x+u_xxx=0; phi_t-phi_xxx=0; periodic; u0=0.05cos(x), phi0=0; all auxiliary DG coordinates evolve".into(),cells:4,order:2,amplitude:0.05,horizon:0.1,temporal_cells:2,temporal_order:1}
+	KdvManifest{domain:[0.,std::f64::consts::TAU],definition:"u_t+6u u_x+u_xxx=0; phi_t-phi_xxx=0; periodic; u0=0.05cos(x), phi0=0; all auxiliary DG coordinates evolve".into(),cells:4,order:2,amplitude:0.05,horizon:0.1,slabs:2,temporal_order:1}
 }
 /// Aggregate construction admission, including raw terms, exact forms and prepared kernels.
 #[derive(Clone, Copy, Debug)]
