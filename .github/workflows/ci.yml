@@ -16,6 +16,8 @@ env:
   CARGO_TERM_COLOR: always
   # Keep all-feature builds within the runner's disk.
   CARGO_PROFILE_DEV_DEBUG: 0
+  # Some runners expose an Azure RDMA card that MPICH selects but cannot open.
+  FI_PROVIDER: tcp
 
 defaults:
   run:
@@ -49,7 +51,9 @@ jobs:
         shell: bash
         env:
           NEXTEST_PROFILE: ci
-      - name: Disk use
+      - name: Runner details
         if: always()
         shell: bash
-        run: df -h /; du -sh target
+        run: |
+          df -h /; du -sh target
+          ls /sys/class/infiniband 2>/dev/null || echo "no RDMA card"
