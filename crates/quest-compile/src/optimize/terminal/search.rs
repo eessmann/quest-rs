@@ -59,7 +59,7 @@ impl TerminalSearch {
 			Ok(()) => (),
 			Err(Error::WorkLimit) => result.report.status = TerminalStatus::WorkLimit,
 			Err(Error::StorageLimit | Error::Budget(_)) => {
-				result.report.status = TerminalStatus::StorageLimit
+				result.report.status = TerminalStatus::StorageLimit;
 			}
 			Err(Error::Unsupported(_)) => result.report.status = TerminalStatus::Unscorable,
 			Err(error) => return Err(error),

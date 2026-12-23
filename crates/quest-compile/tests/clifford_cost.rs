@@ -129,17 +129,12 @@ fn depth_walk_reserves_work_and_releases_scratch_on_the_shared_ledger() -> Resul
 	let used = ledger.usage();
 	expect_gt!(used.work, 0);
 	expect_eq!(used.retained_bytes, 0);
-	for limits in [
-		OptimizationLimits::new(1, OptimizationLimits::default().max_bytes())?,
-		OptimizationLimits::new(OptimizationLimits::default().max_work(), 1)?,
-	] {
-		let limited = BudgetLedger::new(limits);
-		expect_true!(matches!(
-			target.forecast(&plan, &limited),
-			Err(Error::Budget(_))
-		));
-		expect_eq!(limited.usage().retained_bytes, 0);
-	}
+	let work = BudgetLedger::new(OptimizationLimits::new(used.work.saturating_sub(1), used.peak_bytes)?);
+	expect_true!(matches!(target.forecast(&plan, &work), Err(Error::WorkLimit)));
+	expect_eq!(work.usage().retained_bytes, 0);
+	let storage = BudgetLedger::new(OptimizationLimits::new(used.work, used.peak_bytes.saturating_sub(1))?);
+	expect_true!(matches!(target.forecast(&plan, &storage), Err(Error::StorageLimit)));
+	expect_eq!(storage.usage().retained_bytes, 0);
 	Ok(())
 }
 

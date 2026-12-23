@@ -4,7 +4,7 @@ use super::{
 	CostProfile, Error, OptimizationOptions, OptimizationTarget, Result, ScopedClaim, StopReason,
 	TargetForecast, TerminalOptions, TerminalStatus,
 };
-pub(super) fn budget_stop(error: Error) -> Result<StopReason> {
+pub(super) const fn budget_stop(error: Error) -> Result<StopReason> {
 	match error {
 		Error::StorageLimit => Ok(StopReason::StorageLimit),
 		Error::WorkLimit | Error::Budget(_) => Ok(StopReason::WorkLimit),
@@ -21,7 +21,7 @@ pub(super) const fn terminal_stop(status: TerminalStatus) -> StopReason {
 	}
 }
 
-pub(super) fn forecast_stop(error: Error) -> Result<StopReason> {
+pub(super) const fn forecast_stop(error: Error) -> Result<StopReason> {
 	match error {
 		Error::Unsupported(_) => Ok(StopReason::Unscorable),
 		error => budget_stop(error),

@@ -433,11 +433,7 @@ impl InventoryWalker<'_> {
 	}
 	fn charge_work(&mut self, count: usize) -> Result<()> {
 		if let Some((ledger, _)) = self.meter.as_ref() {
-			ledger.reserve(
-				BudgetCategory::Verification,
-				u64::try_from(count).map_err(|_| Error::WorkLimit)?,
-				0,
-			)?;
+			ledger.charge_work(u64::try_from(count).map_err(|_| Error::WorkLimit)?)?;
 		}
 		self.work = self
 			.work

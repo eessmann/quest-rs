@@ -139,8 +139,11 @@ impl BudgetLedger {
 		lease.bytes = total;
 		Ok(())
 	}
+	pub(crate) fn charge_work(&self, work: u64) -> Result<()> {
+		lock(&self.state).reserve(self.limits, work, 0)
+	}
 	pub(crate) fn reserve_work_allowance(&self, maximum: u64) -> Result<WorkAllowance> {
-		lock(&self.state).reserve(self.limits, maximum, 0)?;
+		self.charge_work(maximum)?;
 		Ok(WorkAllowance {
 			reserved: maximum,
 			state: Arc::clone(&self.state),

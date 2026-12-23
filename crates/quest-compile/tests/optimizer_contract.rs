@@ -139,13 +139,17 @@ fn deployment_rejects_inconsistent_local_state_and_density_sizes() {
 
 #[gtest]
 fn failed_opaque_trace_spends_bounded_work_in_shared_ledger() -> Result<()> {
-	let ledger = BudgetLedger::new(OptimizationLimits::new(4, 128)?);
+	let ledger = BudgetLedger::new(OptimizationLimits::new(4, 1024)?);
 	let mut builder = QuantumRegionBuilder::new(1, 0)?;
 	builder.gate(Gate::H, &[builder.qubit(0)?], &[])?;
 	let plan = builder.finish()?.bind(&[])?.plan()?;
 	expect_true!(CommunicationCost::from_plan(&plan, &ledger).is_err());
 	expect_eq!(ledger.usage().work, 4);
 	expect_true!(CommunicationCost::from_plan(&plan, &ledger).is_err());
+	let small = BudgetLedger::new(OptimizationLimits::new(100_000, 128)?);
+	expect_true!(matches!(CommunicationCost::from_plan(&plan, &small), Err(quest_compile::Error::StorageLimit)));
+	expect_eq!(small.usage().work, 1);
+	expect_eq!(small.usage().retained_bytes, 0);
 	Ok(())
 }
 
