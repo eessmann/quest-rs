@@ -1,12 +1,12 @@
 //! Bounded commutation proofs and terminal numerical fusion.
 mod search;
-pub(crate) use search::TerminalSearch;
 use super::fusion::{FusionStatus, FusionUsage, MatrixLeases, Order, Prepared};
 use crate::{
 	BoundGate, BoundRegion, BoundSnapshotId, BudgetCategory, BudgetLease, BudgetLedger, Control,
 	CostComparison, CostProfile, DependencyKind, Error, Instruction, OccurrenceId, Operation,
 	OptimizationTarget, QubitId, Result, TargetForecast,
 };
+pub use search::TerminalSearch;
 use std::{
 	collections::{BTreeMap, BTreeSet},
 	sync::Arc,
@@ -409,7 +409,12 @@ impl TerminalPasses for BoundRegion {
 			start = end;
 		}
 		drop(mandatory);
-		allowance.shrink(as_u64(order.capacity().checked_mul(size_of::<OccurrenceId>()).ok_or(Error::StorageLimit)?)?)?;
+		allowance.shrink(as_u64(
+			order
+				.capacity()
+				.checked_mul(size_of::<OccurrenceId>())
+				.ok_or(Error::StorageLimit)?,
+		)?)?;
 		Ok(CommutationSchedule {
 			snapshot: self.snapshot_id(),
 			order,
@@ -472,7 +477,6 @@ fn fuse_order(
 	usage: &mut FusionUsage,
 ) -> Result<FusedOrder> {
 	let mut prepared = Prepared::new(source, usize::MAX, options.provenance_bytes, Some(ledger))?;
-	let mut program = source.clone();
 	let by_id = source
 		.instructions()
 		.iter()
@@ -513,31 +517,25 @@ fn fuse_order(
 			if let Some(product) =
 				budget.propose(previous, instruction, options.matrix_qubits, |_, _| true)?
 			{
-				let before = target.forecast_operations(
+				let comparison = compare_pair(
 					source.num_qubits(),
-					[previous.operation(), instruction.operation()].into_iter(),
+					previous,
+					instruction,
+					product.trial(),
+					target,
 					ledger,
 				)?;
-				let after = target.forecast_operations(
-					source.num_qubits(),
-					std::iter::once(product.trial().operation()),
-					ledger,
-				)?;
-				let comparison = target.compare_in_search(&after, &before, ledger)?;
 				unscorable |= comparison == CostComparison::Unscorable;
-				if comparison == CostComparison::Better {
-					let id = OccurrenceId {
-						owner: previous.id.owner,
-						index: next_occurrence,
-					};
+				let id = OccurrenceId {
+					owner: previous.id.owner,
+					index: next_occurrence,
+				};
+				if comparison == CostComparison::Better
+					&& product.commit(previous, &mut prepared, id)?.is_some()
+				{
 					next_occurrence = next_occurrence
 						.checked_add(1)
 						.ok_or(Error::Budget("fusion occurrence identity"))?;
-					let history = prepared.history.rewrite(
-						&[previous.provenance, instruction.provenance],
-						prepared.graph_limit,
-					)?;
-					product.commit(previous, cluster > 1, &mut prepared.trace, id, history)?;
 					cluster = cluster
 						.checked_add(1)
 						.ok_or(Error::Budget("fusion cluster"))?;
@@ -551,26 +549,9 @@ fn fuse_order(
 		output.push(instruction.clone());
 		cluster = usize::from(eligible);
 	}
-	let dependencies =
-		prepared
-			.trace
-			.verify(source, order.iter().copied(), &output, &prepared.history)?;
-
+	drop(by_id);
 	prepared.history.retain_next_occurrence(next_occurrence);
-
-	let changed = fusions != 0
-		|| order
-			.iter()
-			.copied()
-			.ne(source.instructions().iter().map(|i| i.id));
-	let provenance = if changed {
-		program = program.replace_compiled(output, dependencies, Arc::new(prepared.history))?;
-		let mut graph = prepared.provenance.ok_or(Error::InvalidId)?;
-		graph.shrink(as_u64(program.provenance().retained_bytes()?)?)?;
-		Some(graph)
-	} else {
-		None
-	};
+	let (program, provenance) = publish_order(source, order, output, prepared, fusions)?;
 	Ok(FusedOrder {
 		program,
 		fusions,
@@ -578,4 +559,49 @@ fn fuse_order(
 		matrices: budget.into_leases(),
 		provenance,
 	})
+}
+
+/// An isolated score has no publication history. Both forecasts borrow
+/// only the operands of this attempt and share the same deployment.
+fn compare_pair(
+	width: usize,
+	earlier: &Instruction,
+	later: &Instruction,
+	product: &Instruction,
+	target: &OptimizationTarget,
+	ledger: &BudgetLedger,
+) -> Result<CostComparison> {
+	let before = target.forecast_operations(
+		width,
+		[earlier.operation(), later.operation()].into_iter(),
+		ledger,
+	)?;
+	let after = target.forecast_operations(width, std::iter::once(product.operation()), ledger)?;
+	target.compare_in_search(&after, &before, ledger)
+}
+
+fn publish_order(
+	source: &BoundRegion,
+	order: &[OccurrenceId],
+	output: Vec<Instruction>,
+	prepared: Prepared,
+	fusions: usize,
+) -> Result<(BoundRegion, Option<BudgetLease>)> {
+	let dependencies =
+		prepared
+			.trace
+			.verify(source, order.iter().copied(), &output, &prepared.history)?;
+	let program = source.clone();
+	if fusions == 0
+		&& order
+			.iter()
+			.copied()
+			.eq(source.instructions().iter().map(Instruction::id))
+	{
+		return Ok((program, None));
+	}
+	let program = program.replace_compiled(output, dependencies, Arc::new(prepared.history))?;
+	let mut graph = prepared.provenance.ok_or(Error::InvalidId)?;
+	graph.shrink(as_u64(program.provenance().retained_bytes()?)?)?;
+	Ok((program, Some(graph)))
 }

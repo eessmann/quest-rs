@@ -1,6 +1,6 @@
 //! One order retains its source throughout. A candidate holds its reservation
 //! through scoring and proof, then either replaces the prior block or drops.
-use super::{FusionPair, Products, order::Product};
+use super::{FusionPair, Prepared, order::Product};
 use crate::{
 	BoundRegion, BudgetCategory, BudgetLease, BudgetLedger, Error, Instruction, MatrixPolicy,
 	OccurrenceId, Operation, ProvenanceId, Result,
@@ -37,6 +37,7 @@ pub(in crate::optimize) struct Order<'a> {
 	input: usize,
 	limit: usize,
 	retained: usize,
+	stopped: bool,
 	max_work: usize,
 	max_preparation: usize,
 	evidence: usize,
@@ -71,6 +72,7 @@ impl<'a> Order<'a> {
 			input,
 			limit: max_bytes.min(available),
 			retained: 0,
+			stopped: false,
 			max_work,
 			max_preparation,
 			evidence: source.provenance().evidence().len(),
@@ -80,11 +82,9 @@ impl<'a> Order<'a> {
 		})
 	}
 
-	pub const fn stopped(&self) -> bool {
-		matches!(
-			self.usage.status,
-			FusionStatus::MatrixWork | FusionStatus::ProvenanceWork | FusionStatus::ProvenanceBytes
-		)
+	const fn stop(&mut self, reason: FusionStatus) {
+		self.stopped = true;
+		self.usage.status = reason;
 	}
 
 	pub fn into_leases(self) -> MatrixLeases {
@@ -120,6 +120,9 @@ impl<'a> Order<'a> {
 		max_qubits: usize,
 		profitable: impl FnOnce(usize, usize) -> bool,
 	) -> Result<Option<Proposal<'_, 'a>>> {
+		if self.stopped {
+			return Ok(None);
+		}
 		let work = super::prepare::proposal_work(earlier, later, self.evidence)?;
 		let Some(total) = self
 			.usage
@@ -127,7 +130,7 @@ impl<'a> Order<'a> {
 			.checked_add(work)
 			.filter(|n| *n <= self.max_preparation)
 		else {
-			self.usage.status = FusionStatus::ProvenanceWork;
+			self.stop(FusionStatus::ProvenanceWork);
 			return Ok(None);
 		};
 		if let Some(ledger) = self.request {
@@ -160,7 +163,7 @@ impl<'a> Order<'a> {
 			.and_then(|work| Some((work, self.usage.matrix_work.checked_add(work)?)))
 			.filter(|(_, total)| *total <= self.max_work)
 		else {
-			self.usage.status = FusionStatus::MatrixWork;
+			self.stop(FusionStatus::MatrixWork);
 			return Ok(None);
 		};
 		let lease = self
@@ -228,16 +231,24 @@ impl Proposal<'_, '_> {
 	pub fn commit(
 		self,
 		previous: &mut Instruction,
-		extends_product: bool,
-		trace: &mut Products,
+		prepared: &mut Prepared,
 		id: OccurrenceId,
-		history: ProvenanceId,
-	) -> Result<()> {
+	) -> Result<Option<[ProvenanceId; 2]>> {
 		let Reserved {
 			order,
 			storage,
 			lease,
 		} = self.reserved;
+		let inputs = self.product.inputs();
+		let history = match prepared.history.rewrite(&inputs, prepared.graph_limit) {
+			Ok(history) => history,
+			Err(Error::Budget(_)) => {
+				order.stop(FusionStatus::ProvenanceBytes);
+				return Ok(None);
+			}
+			Err(error) => return Err(error),
+		};
+		let extends_product = prepared.trace.extends_last(previous);
 		let released = if extends_product {
 			let Operation::Numerical { matrix, .. } = previous.operation() else {
 				return Err(Error::InvalidId);
@@ -251,7 +262,7 @@ impl Proposal<'_, '_> {
 			.checked_sub(released)
 			.and_then(|n| n.checked_add(storage.result))
 			.ok_or(Error::Budget("fusion retained matrices"))?;
-		*previous = trace.accept(self.product, id, history);
+		*previous = prepared.trace.accept(self.product, id, history);
 		if let Some(lease) = lease {
 			let Operation::Numerical { matrix, .. } = previous.operation() else {
 				return Err(Error::InvalidId);
@@ -261,6 +272,6 @@ impl Proposal<'_, '_> {
 			}
 			order.leases.push((matrix.storage(), lease));
 		}
-		Ok(())
+		Ok(Some(inputs))
 	}
 }

@@ -46,7 +46,11 @@ impl Product {
 		}
 	}
 
-	pub(in crate::optimize) const fn trial(&self) -> &Instruction {
+	pub(super) const fn inputs(&self) -> [ProvenanceId; 2] {
+		[self.earlier.history, self.later.history]
+	}
+
+	pub(super) const fn trial(&self) -> &Instruction {
 		&self.trial
 	}
 }
@@ -68,7 +72,15 @@ impl Products {
 		Ok(Self(steps))
 	}
 
-	pub(in crate::optimize) fn accept(
+	/// Only a committed intermediate can be displaced. A numerical source
+	/// factor remains live until its input program drops.
+	pub(super) fn extends_last(&self, previous: &Instruction) -> bool {
+		self.0
+			.last()
+			.is_some_and(|last| last.result == Endpoint::from(previous))
+	}
+
+	pub(super) fn accept(
 		&mut self,
 		product: Product,
 		id: OccurrenceId,
