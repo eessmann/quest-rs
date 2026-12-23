@@ -46,7 +46,9 @@ quantized value table; `precision_bits=0` does not mean zero numerical error.
 Named queries are not interchangeable: weighted composition records two child
 SELECT calls; sparse access records four QROM operations; arithmetic streams gates.
 Per-matching additionally reports 52 directory queries per replay and 218 admission
-queries. Modeled constructor work is 1888 for per-matching, 50/78 for SCC Base/PREP,
+queries. This recorded run predates the current accounting, whose single
+`directory_queries` counts admission and one replay together: 126 here.
+Modeled constructor work is 1888 for per-matching, 50/78 for SCC Base/PREP,
 1896 for sparse access, 26 for weighted LCU, 22 for the tensor outer constructor and
 38 for the Kronecker outer constructor. Child construction and preparation work
 are not recursively summed by every constructor. The raw output preserves that

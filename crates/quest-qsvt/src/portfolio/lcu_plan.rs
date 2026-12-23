@@ -1,7 +1,8 @@
 //! Shared bounded selector semantics for portable and native weighted oracles.
 use super::{add, bits, charge_work, hash, mul, word};
 use crate::{
-	Complex64, EncodingDescriptor, EncodingErrors, Error, ReplayGate, ReplayKind, Result,
+	Canonical, Complex64, EncodingDescriptor, EncodingErrors, Error, ReplayGate, ReplayKind,
+	Result, canonical,
 	state_preparation::{AmplitudePreparation, PreparationLimits},
 };
 use std::{
@@ -82,6 +83,28 @@ struct Data {
 /// weights. Zero weights are omitted from SELECT; nonzero underflow branches remain.
 #[derive(Clone, Debug)]
 pub struct LcuPlan(Arc<Data>);
+impl Canonical for LcuPlan {
+	/// The resource report is left out: it describes this copy's storage and
+	/// compilation, and follows from the terms.
+	fn encode(&self, sink: &mut impl FnMut(&[u8])) {
+		let Data {
+			indices,
+			phases,
+			prepare,
+			descriptor,
+			child_width,
+			resources: _,
+		} = &*self.0;
+		descriptor.encode(sink);
+		canonical::size(*child_width, sink);
+		canonical::size(indices.len(), sink);
+		for &index in indices {
+			canonical::size(index, sink);
+		}
+		canonical::floats(phases, sink);
+		prepare.encode(sink);
+	}
+}
 impl LcuPlan {
 	/// # Errors
 	/// Rejects malformed/incompatible descriptors, zero sums, nonfinite values and budgets.

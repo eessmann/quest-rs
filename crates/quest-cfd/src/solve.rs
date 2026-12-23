@@ -3,29 +3,91 @@
 	clippy::arithmetic_side_effects,
 	reason = "Finite scales are checked before use and residuals after execution"
 )]
-use crate::{CfdError, history::HistorySystem};
+use crate::{CfdError, history::HistorySystem, invalid_parameter};
 use quest_numerics::{Complex64, SparseLimits};
 use quest_qsvt::{
 	MatchingEncoding, NumericalPolicy,
 	reciprocal::ReciprocalPolynomial,
-	replay_transform::MatchingTransform,
+	replay_transform::ReplayTransform,
 	state_preparation::{AmplitudePreparation, PreparationLimits},
 };
 
 /// Explicit simulator selection. Native execution requires the `quantum` feature.
-#[derive(Clone, Copy, Debug, Default, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SolveBackend {
 	#[default]
 	ScalarReference,
 	QuestCpu,
 }
 
+impl SolveBackend {
+	/// Every backend.
+	pub const ALL: [Self; 2] = [Self::ScalarReference, Self::QuestCpu];
+
+	/// The backend's command-line name.
+	#[must_use]
+	pub const fn name(self) -> &'static str {
+		match self {
+			Self::ScalarReference => "scalar-reference",
+			Self::QuestCpu => "quest-cpu",
+		}
+	}
+}
+
+impl std::fmt::Display for SolveBackend {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.pad(self.name())
+	}
+}
+
+impl std::str::FromStr for SolveBackend {
+	type Err = CfdError;
+
+	fn from_str(name: &str) -> Result<Self, CfdError> {
+		Self::ALL
+			.into_iter()
+			.find(|backend| backend.name() == name)
+			.ok_or_else(|| CfdError::Unsupported(format!("unknown solve backend {name}")))
+	}
+}
+
 /// Coherent loading and classical simulator initialization carry different costs.
-#[derive(Clone, Copy, Debug, Default, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RhsPreparation {
 	#[default]
 	Coherent,
 	SimulatorInitialization,
+}
+
+impl RhsPreparation {
+	/// Every preparation.
+	pub const ALL: [Self; 2] = [Self::Coherent, Self::SimulatorInitialization];
+
+	/// The preparation's command-line name.
+	#[must_use]
+	pub const fn name(self) -> &'static str {
+		match self {
+			Self::Coherent => "coherent",
+			Self::SimulatorInitialization => "simulator-initialization",
+		}
+	}
+}
+
+impl std::fmt::Display for RhsPreparation {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.pad(self.name())
+	}
+}
+
+impl std::str::FromStr for RhsPreparation {
+	type Err = CfdError;
+
+	fn from_str(name: &str) -> Result<Self, CfdError> {
+		Self::ALL
+			.into_iter()
+			.find(|preparation| preparation.name() == name)
+			.ok_or_else(|| CfdError::Unsupported(format!("unknown RHS preparation {name}")))
+	}
 }
 
 /// Independent admission limits and accuracy requirement for a circuit experiment.
@@ -166,7 +228,10 @@ fn solve_with_spectrum(
 		|| budget.relative_residual <= 0.0
 		|| budget.relative_residual >= 1.0
 	{
-		return Err(CfdError::InvalidInput("relative residual must be in (0,1)"));
+		return Err(invalid_parameter(
+			"relative_residual",
+			"must be inside (0, 1)",
+		));
 	}
 	let started = std::time::Instant::now();
 	let mut timings = SolveTimings::default();
@@ -199,7 +264,7 @@ fn solve_with_spectrum(
 		)?,
 	)?;
 	drop(adjoint);
-	let source_bytes = add_bytes(history_bytes, encoding.resources().retained_bytes)?;
+	let source_bytes = add_bytes(history_bytes, encoding.statistics().retained_bytes)?;
 	let policy = stage_policy(budget.max_bytes, source_bytes)?;
 	let approximation_tolerance =
 		budget.relative_residual * (spectrum.lower() / spectrum.upper()) * 0.001;
@@ -265,7 +330,7 @@ fn solve_with_spectrum(
 	};
 	let transform_external = add_bytes(history_bytes, polynomial.retained_bytes()?)?;
 	let execution_policy = stage_policy(budget.max_bytes, transform_external)?;
-	let (transform, projector_response_bound) = if budget.certify {
+	let transform = if budget.certify {
 		let certificate = quest_qsp::certification::CertificationBuilder::new()
 			.candidate(frozen)
 			.policy(certification_policy)
@@ -292,18 +357,11 @@ fn solve_with_spectrum(
 			.certify_projector_phases(projector_policy)
 			.map_err(|e| CfdError::Unsupported(format!("projector certification failed: {e}")))?;
 		drop(certificate);
-		let bound = projector.response_bound().upper_f64();
-		(
-			MatchingTransform::from_certified_projector(encoding, projector, execution_policy)?,
-			Some(bound),
-		)
+		ReplayTransform::from_certified_projector(encoding, projector, execution_policy)?
 	} else {
 		let sequence = frozen.phase_sequence();
 		drop(frozen);
-		(
-			MatchingTransform::new(encoding, sequence, execution_policy)?,
-			None,
-		)
+		ReplayTransform::new(encoding, sequence, execution_policy)?
 	};
 	timings.certification_seconds = started.elapsed().as_secs_f64();
 	let started = std::time::Instant::now();
@@ -377,7 +435,16 @@ fn solve_with_spectrum(
 			.ok_or(CfdError::Assembly("empty coherent state"))? = Complex64::new(1.0, 0.0);
 		(state, preparation.norm())
 	} else {
-		transform.prepare_rhs(history.rhs(), execution_policy)?
+		// The schedule charges itself beside the state; the rest of the transform stays live.
+		let schedule = transform.schedule();
+		let source_bytes = transform
+			.retained_bytes()?
+			.checked_sub(schedule.retained_bytes()?)
+			.ok_or(CfdError::InvalidInput("transform byte accounting"))?;
+		schedule.input_state(
+			history.rhs(),
+			stage_policy(execution_policy.max_bytes, source_bytes)?,
+		)?
 	};
 	timings.rhs_preparation_seconds = started.elapsed().as_secs_f64();
 	let started = std::time::Instant::now();
@@ -423,7 +490,8 @@ fn solve_with_spectrum(
 	let started = std::time::Instant::now();
 	drop(preparation);
 	drop(preparation_targets);
-	let conversion_roundoff_estimate = transform.conversion_roundoff_estimate();
+	let conversion_roundoff_estimate = transform.schedule().conversion_roundoff_estimate();
+	let projector_response_bound = transform.schedule().projector_response_bound();
 	let decode_bytes = add_bytes(transform_external, transform.retained_bytes()?)?;
 	let decode_bytes = add_bytes(decode_bytes, buffer_bytes::<Complex64>(state.capacity())?)?;
 	remaining_bytes(
@@ -433,7 +501,7 @@ fn solve_with_spectrum(
 			buffer_bytes::<Complex64>(history.operator().rows())?,
 		)?,
 	)?;
-	let mut solution = transform.successful_amplitudes(&state)?;
+	let mut solution = transform.schedule().success_amplitudes(&state)?;
 	drop(state);
 	drop(transform);
 	let success_probability = solution.iter().map(Complex64::norm_sqr).sum::<f64>();
@@ -509,11 +577,12 @@ fn solve_with_spectrum(
 
 #[cfg(feature = "quantum")]
 fn execute_native(
-	transform: &MatchingTransform,
+	transform: &ReplayTransform<MatchingEncoding>,
 	state: &mut [Complex64],
 	policy: NumericalPolicy,
 	preparation: Option<(&AmplitudePreparation, &[usize])>,
 ) -> Result<SolveTimings, CfdError> {
+	use quest::qsvt::source_transform::{Controls, TransformLimits};
 	let started = std::time::Instant::now();
 	let mut timings = SolveTimings::default();
 	let native_error = |e| CfdError::Unsupported(format!("QuEST execution failed: {e}"));
@@ -526,40 +595,23 @@ fn execute_native(
 		.memory_budget(quest::MemoryBudget::new(native_policy.max_bytes))
 		.build()
 		.map_err(native_error)?;
-	let count = quest::QubitCount::new(transform.num_qubits()).map_err(native_error)?;
-	let shard = quest_qsvt::MatchingShard::from_encoding(
-		transform.encoding(),
-		quest_qsvt::CyclicPartition::new(0, 1)?,
-		native_policy,
-	)?;
-	let width = transform.encoding().num_qubits();
 	let mut prepared = environment
-		.prepare_matching_transform(
-			shard,
-			count,
-			(0..width).collect(),
-			width,
-			transform.schedule(policy)?,
-		)
+		.prepare_matching_transform(transform, TransformLimits::default())
 		.map_err(|e| CfdError::Unsupported(format!("QuEST transform preparation failed: {e}")))?;
-	let mut register = environment.state_vector(count).map_err(native_error)?;
+	let mut register = environment
+		.state_vector(prepared.num_qubits())
+		.map_err(native_error)?;
 	timings.backend_preparation_seconds = started.elapsed().as_secs_f64();
 	let started = std::time::Instant::now();
 	if let Some((preparation, targets)) = preparation {
-		let mut executor =
-			quest::qsvt::replay_native::ReplayGateExecutor::new(&register).map_err(native_error)?;
+		let replay_error = |e| CfdError::Unsupported(format!("QuEST RHS preparation failed: {e}"));
 		register.init_zero().map_err(native_error)?;
-		let mut native_failure = None;
-		let outcome = preparation.visit_mapped_gates(targets, 0, 0, false, &mut |gate| {
-			executor.apply(&mut register, gate).map_err(|error| {
-				native_failure = Some(error);
-				quest_qsvt::Error::Encoding("native RHS preparation failed")
+		quest::qsvt::replay_native::ReplayGateExecutor::new(&environment, prepared.num_qubits())
+			.map_err(replay_error)?
+			.replay(&mut register, |visit| {
+				preparation.visit_mapped_gates(targets, 0, 0, false, visit)
 			})
-		});
-		if let Some(error) = native_failure {
-			return Err(native_error(error));
-		}
-		outcome?;
+			.map_err(replay_error)?;
 		timings.rhs_preparation_seconds = started.elapsed().as_secs_f64();
 	} else {
 		register.init_pure(state).map_err(native_error)?;
@@ -567,7 +619,7 @@ fn execute_native(
 	}
 	let started = std::time::Instant::now();
 	prepared
-		.apply(&mut register, false)
+		.apply(&mut register, false, Controls::NONE)
 		.map_err(|e| CfdError::Unsupported(format!("QuEST transform execution failed: {e}")))?;
 	timings.execution_seconds = started.elapsed().as_secs_f64();
 	let started = std::time::Instant::now();
@@ -577,7 +629,7 @@ fn execute_native(
 }
 #[cfg(not(feature = "quantum"))]
 fn execute_native(
-	_transform: &MatchingTransform,
+	_transform: &ReplayTransform<MatchingEncoding>,
 	_state: &mut [Complex64],
 	_policy: NumericalPolicy,
 	_preparation: Option<(&AmplitudePreparation, &[usize])>,

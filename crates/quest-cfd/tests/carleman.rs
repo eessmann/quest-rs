@@ -11,6 +11,8 @@ use mathcore::{
 };
 use quest_cfd::{
 	carleman::{CarlemanLimits, SymmetricCarleman},
+	carleman_recipe::{CarlemanRecipeLimits, StatelessCarleman},
+	physical_model::PhysicalModel,
 	polynomial::PolynomialOde,
 };
 use std::sync::Arc;
@@ -25,13 +27,95 @@ fn scalar() -> Arc<PolynomialOde> {
 	.unwrap();
 	Arc::new(PolynomialOde::from_polynomials(vec![f], 1, limits).unwrap())
 }
+/// Independently decaying coordinates: a layout depends only on how many there are.
+fn decay(dimension: u64) -> Arc<PolynomialOde> {
+	let limits = PolynomialLimits::default();
+	let symbols = (0..dimension)
+		.map(|i| Symbol::new(Owner::new(7703), i))
+		.collect::<Vec<_>>();
+	let components = (0..symbols.len())
+		.map(|axis| {
+			let mut powers = vec![0; symbols.len()];
+			powers[axis] = 1;
+			SparsePolynomial::from_terms(symbols.clone(), [(powers, RBig::from(-1))], limits)
+				.unwrap()
+		})
+		.collect();
+	Arc::new(PolynomialOde::from_polynomials(components, symbols.len(), limits).unwrap())
+}
+/// Where an enumeration puts `power` of one coordinate alone.
+fn pure_power(enumeration: &[Vec<u32>], axis: usize, power: u32) -> Option<usize> {
+	enumeration.iter().position(|powers| {
+		powers
+			.iter()
+			.enumerate()
+			.all(|(i, &p)| p == if i == axis { power } else { 0 })
+	})
+}
 #[test]
-fn degree_one_is_complete_physical_state() {
-	let c = SymmetricCarleman::new(scalar(), 3, 0.4, CarlemanLimits::default()).unwrap();
-	assert_eq!(c.dimension(), 3);
-	let y = c.lift(&[0.2]).unwrap();
-	assert_eq!(y, vec![0.5, 0.25, 0.125]);
-	assert_eq!(c.recover(&y).unwrap(), vec![0.2]);
+fn the_layout_addresses_what_both_hierarchies_enumerate() {
+	for dimension in [1, 2, 3, 5] {
+		let ode = decay(dimension);
+		for order in 1..=4 {
+			let stored =
+				SymmetricCarleman::new(Arc::clone(&ode), order, 0.5, CarlemanLimits::default())
+					.unwrap();
+			let streamed = StatelessCarleman::new(
+				Arc::clone(&ode),
+				order,
+				0.5,
+				CarlemanRecipeLimits::default(),
+			)
+			.unwrap();
+			let layout = stored.layout();
+			assert_eq!(layout, streamed.layout());
+			assert_eq!(layout.physical_dimension(), ode.dimension());
+			assert_eq!(layout.order(), order);
+			let unranked: Vec<_> = (0..streamed.dimension())
+				.map(|row| streamed.unrank(row).unwrap())
+				.collect();
+			for enumeration in [stored.powers(), unranked.as_slice()] {
+				assert_eq!(layout.dimension(), enumeration.len());
+				for axis in 0..ode.dimension() {
+					assert_eq!(layout.degree_one(axis), pure_power(enumeration, axis, 1));
+					assert_eq!(layout.square(axis), pure_power(enumeration, axis, 2));
+				}
+				for (row, powers) in enumeration.iter().enumerate() {
+					let degree: u32 = powers.iter().sum();
+					let axis = powers.iter().position(|&p| p == 1).filter(|_| degree == 1);
+					assert_eq!(layout.axis(row), axis);
+				}
+			}
+			assert_eq!(layout.degree_one(ode.dimension()), None);
+			assert_eq!(layout.square(ode.dimension()), None);
+			assert_eq!(layout.axis(layout.dimension()), None);
+		}
+	}
+}
+#[test]
+fn the_layout_recovers_a_lifted_point_and_its_squares() {
+	let ode = decay(3);
+	let state = [0.25, -0.5, 0.125];
+	for order in 1..=4 {
+		let hierarchy =
+			SymmetricCarleman::new(Arc::clone(&ode), order, 0.5, CarlemanLimits::default())
+				.unwrap();
+		let layout = hierarchy.layout();
+		let lifted = hierarchy.lift(&state).unwrap();
+		assert_eq!(layout.coordinates(&lifted, 0.5).unwrap(), state);
+		assert_eq!(
+			layout.second_moments(&lifted, 0.5).unwrap(),
+			(order > 1).then(|| vec![0.0625, 0.25, 0.015_625])
+		);
+		assert!(layout.coordinates(&lifted[1..], 0.5).is_err());
+		assert!(layout.coordinates(&lifted, f64::MAX).is_ok());
+		let mut broken = lifted;
+		broken[0] = f64::MAX;
+		assert!(layout.coordinates(&broken, 2.).is_err());
+		broken[0] = f64::NAN;
+		assert!(layout.coordinates(&broken, 0.5).is_err());
+		assert!(layout.second_moments(&broken, 0.5).is_err());
+	}
 }
 #[test]
 fn normalized_symmetric_generator_intertwines_ordered_tensor_with_forcing_and_time() {
@@ -89,10 +173,10 @@ fn scalar_truncation_converges_and_defect_is_reported() {
 		let c = SymmetricCarleman::new(Arc::clone(&ode), order, 0.4, CarlemanLimits::default())
 			.unwrap();
 		let y = c.integrate_rk4(&[0.2], 0.001, 100).unwrap();
-		let error = (c.recover(&y).unwrap()[0] - reference).abs();
+		let error = (c.layout().coordinates(&y, c.scale()).unwrap()[0] - reference).abs();
 		assert!(error < previous / 20.);
 		previous = error;
-		assert!(c.reconstruction_defect(0., &[0.2]).unwrap() > 0.);
+		assert!(c.chain_rule_defect(0., &[0.2]).unwrap() > 0.);
 	}
 }
 #[test]
@@ -119,7 +203,10 @@ fn arbitrary_width_dimension_and_early_budget_rejection() {
 fn complete_burgers_hierarchy_converges_without_removing_modes() {
 	use quest_cfd::burgers::BurgersDg;
 	let model = BurgersDg::new(4, 1, 0.1).unwrap();
-	let ode = model.polynomial_ode();
+	let ode = model
+		.polynomial_ode(PolynomialLimits::default())
+		.unwrap()
+		.ode;
 	let initial = model.initial_state(0.01).unwrap();
 	let scale = ode
 		.experimental_scaling(&initial, 0.1)
@@ -134,7 +221,7 @@ fn complete_burgers_hierarchy_converges_without_removing_modes() {
 		assert_eq!(c.dimension(), dimension);
 		assert_eq!(c.physical_dimension(), 8);
 		let y = c.integrate_rk4(&initial, 0.00005, 2000).unwrap();
-		let recovered = c.recover(&y).unwrap();
+		let recovered = c.layout().coordinates(&y, c.scale()).unwrap();
 		let error = recovered
 			.iter()
 			.zip(&reference)
@@ -142,7 +229,7 @@ fn complete_burgers_hierarchy_converges_without_removing_modes() {
 			.sum::<f64>()
 			.sqrt();
 		eprintln!(
-			"Burgers lift r={order} full dimension={dimension}, reconstruction error={error}"
+			"Burgers lift r={order} full dimension={dimension}, moment recovery error={error}"
 		);
 		assert!(error < previous / 10.);
 		previous = error;
@@ -175,7 +262,7 @@ fn external_source_matches_affine_lift_and_time_validation() {
 	assert!((drift[0] - 0.2).abs() < 1e-14);
 	assert!((drift[1] - 0.12).abs() < 1e-14);
 	assert!((drift[2] - 0.054).abs() < 1e-14);
-	assert!(hierarchy.reconstruction_defect(0.4, &[0.6]).unwrap() < 1e-14);
+	assert!(hierarchy.chain_rule_defect(0.4, &[0.6]).unwrap() < 1e-14);
 	assert!(hierarchy.source(f64::NAN, &mut source).is_err());
 	assert!(
 		hierarchy
@@ -212,10 +299,10 @@ fn symbolic_degree_and_zero_work_limits_are_admitted_before_growth() {
 fn physical_defect_detects_inconsistent_moments_separately_from_top_order_truncation() {
 	let c = SymmetricCarleman::new(scalar(), 2, 2., CarlemanLimits::default()).unwrap();
 	// a=1, but degree-two moment is zero. Physical drift=-1; represented drift=-2.
-	assert!((c.physical_reconstruction_defect(0., &[0.5, 0.]).unwrap() - 1.).abs() < 1e-14);
+	assert!((c.moment_recovery_defect(0., &[0.5, 0.]).unwrap() - 1.).abs() < 1e-14);
 	let y = c.lift(&[1.]).unwrap();
-	assert!(c.physical_reconstruction_defect(0., &y).unwrap() < 1e-14);
-	assert!(c.reconstruction_defect(0., &[1.]).unwrap() > 0.);
+	assert!(c.moment_recovery_defect(0., &y).unwrap() < 1e-14);
+	assert!(c.chain_rule_defect(0., &[1.]).unwrap() > 0.);
 }
 
 #[test]
@@ -224,7 +311,10 @@ fn complete_kdv_order_two_uses_sparse_recipe_storage_under_default_budget() {
 	let initial = model.initial_state(0.05).unwrap();
 	let norm = initial.iter().fold(0_f64, |n, v| n.hypot(*v));
 	let hierarchy = SymmetricCarleman::new(
-		model.polynomial_ode(),
+		model
+			.polynomial_ode(PolynomialLimits::default())
+			.unwrap()
+			.ode,
 		2,
 		2. * norm,
 		CarlemanLimits::default(),
@@ -233,9 +323,10 @@ fn complete_kdv_order_two_uses_sparse_recipe_storage_under_default_budget() {
 	assert_eq!(hierarchy.physical_dimension(), 24);
 	assert_eq!(hierarchy.dimension(), 324);
 	let lifted = hierarchy.integrate_rk4(&initial, 0.0001, 10).unwrap();
-	let physical = model.integrate_rk4(&initial, 0.0001, 10).unwrap();
+	let physical = model.integrate(&initial, 0.0001, 10, usize::MAX).unwrap();
 	let error = hierarchy
-		.recover(&lifted)
+		.layout()
+		.coordinates(&lifted, hierarchy.scale())
 		.unwrap()
 		.iter()
 		.zip(physical)

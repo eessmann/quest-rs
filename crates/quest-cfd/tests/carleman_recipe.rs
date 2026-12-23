@@ -16,6 +16,7 @@ use quest_cfd::{
 	carleman_recipe::{CarlemanRecipeLimits, StatelessCarleman},
 	polynomial::PolynomialOde,
 	stream_history::HistoryRowDynamics,
+	temporal_layout::{TemporalGrid, TemporalOrder},
 };
 use std::sync::Arc;
 fn ode() -> Result<Arc<PolynomialOde>, CfdError> {
@@ -88,13 +89,6 @@ fn stateless_indices_rows_sources_and_lift_match_stored_normalization() -> Resul
 						< 1e-12
 				);
 			}
-		}
-		for (axis, &value) in state.iter().enumerate() {
-			assert_eq!(recipe.physical_coordinate_index(axis)?, axis);
-			assert!(
-				(recipe.recover_entry(axis, recipe.lift_entry(axis, &state)?)? - value).abs()
-					< 1e-14
-			);
 		}
 	}
 	Ok(())
@@ -217,7 +211,11 @@ fn massive_index_space_queries_retain_fixed_memory_and_roundtrip() -> Result<(),
 	let initial = vec![0.5; 64];
 	let last = recipe.lift_entry(recipe.dimension() - 1, &initial)?;
 	assert!((last - 0.25_f64.powi(10)).abs() < 1e-20);
-	let history = TemporalHistoryRecipe::new(&recipe, 0.1, 2, 1, HistoryStreamLimits::default())?;
+	let history = TemporalHistoryRecipe::new(
+		&recipe,
+		&TemporalGrid::new(0.1, 2, TemporalOrder::Dg1)?,
+		HistoryStreamLimits::default(),
+	)?;
 	let global = history.dimension() - 1;
 	let row = history
 		.rows(global..global + 1)?
@@ -261,8 +259,6 @@ fn constructor_and_scalar_queries_reject_budgets_domains_and_overflow() -> Resul
 		assert!(valid.rank(&p).is_err());
 	}
 	assert!(valid.unrank(valid.dimension()).is_err());
-	assert!(valid.physical_coordinate_index(3).is_err());
-	assert!(valid.recover_entry(0, f64::NAN).is_err());
 	assert!(valid.lift_entry(0, &[0., 0.]).is_err());
 	assert!(valid.lift_entry(0, &[0., 0., f64::NAN]).is_err());
 	assert!(valid.lift_entry(0, &[f64::MAX, 0., 0.]).is_err());
@@ -299,10 +295,10 @@ fn temporal_rows_and_scalar_rhs_match_stored_dg1_and_dg2() -> Result<(), CfdErro
 	let stored = SymmetricCarleman::new(Arc::clone(&ode), 3, 0.7, CarlemanLimits::default())?;
 	let generated = StatelessCarleman::new(ode, 3, 0.7, CarlemanRecipeLimits::default())?;
 	let initial = [0.21, -0.13, 0.37];
-	for order in [1, 2] {
-		let a = TemporalHistoryRecipe::new(&stored, 0.9, 3, order, HistoryStreamLimits::default())?;
-		let b =
-			TemporalHistoryRecipe::new(&generated, 0.9, 3, order, HistoryStreamLimits::default())?;
+	for order in [TemporalOrder::Dg1, TemporalOrder::Dg2] {
+		let grid = TemporalGrid::new(0.9, 3, order)?;
+		let a = TemporalHistoryRecipe::new(&stored, &grid, HistoryStreamLimits::default())?;
+		let b = TemporalHistoryRecipe::new(&generated, &grid, HistoryStreamLimits::default())?;
 		assert_eq!(a.dimension(), b.dimension());
 		let ea = a.rows(0..a.dimension())?.collect::<Result<Vec<_>, _>>()?;
 		let eb = b.rows(0..b.dimension())?.collect::<Result<Vec<_>, _>>()?;

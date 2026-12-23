@@ -4,8 +4,11 @@
 //! primitives are not a Clifford+T decomposition or native dispatch-work count.
 use crate::{
 	CfdError,
+	coordinate_values::{
+		CoordinateObservable, DataIdentity, FNV1A_START, ObservableDeclaration, count_word, fnv1a,
+	},
 	history::HistorySystem,
-	probability_observation::{SamplingRequest, plan_sampling},
+	probability_observation::{HistoryProjection, SamplingRequest, plan_sampling},
 };
 use quest_numerics::SparseLimits;
 use quest_qsvt::{
@@ -62,19 +65,17 @@ impl Default for InverseResourceRequest {
 		}
 	}
 }
-/// Actual bounded classical selection/diagonal recipe plus conditional sampling premises.
-/// Work declarations cover the supplied callback; future measurement premises remain caller evidence.
+/// One coordinate observable at the selected temporal nodes, plus conditional sampling premises.
+///
+/// The observable's declared payload adds to `limits.external_retained_bytes`; future measurement
+/// premises remain caller evidence.
 pub struct ObservationResourceRequest<'a> {
 	pub sampling: SamplingRequest<'a>,
 	pub description: &'a str,
-	/// Callback-owned/borrowed numerical payload, in addition to `limits.external_retained_bytes`.
-	pub retained_bytes: usize,
-	/// Maximum temporary numerical payload for one callback invocation.
-	pub scratch_bytes: usize,
-	pub selection_query_work: u64,
-	pub observable_query_work: u64,
+	pub selection: HistoryProjection,
+	pub observable: &'a dyn CoordinateObservable,
+	/// Budget for scanning the history twice and querying the observable at every kept index.
 	pub max_validation_work: u64,
-	pub query: &'a dyn Fn(usize) -> Result<(bool, f64), CfdError>,
 }
 #[derive(Clone, Copy, Debug, Default, Serialize)]
 pub struct GateInventory {
@@ -209,6 +210,7 @@ pub struct ConstructedResourceReport {
 	pub history_nonzeros: usize,
 	pub history_retained_bytes: usize,
 	pub caller_external_retained_bytes: usize,
+	pub observation_identity: Option<DataIdentity>,
 	pub observation_retained_bytes: usize,
 	pub observation_scratch_bytes: usize,
 	pub managed_peak_byte_envelope: usize,
@@ -348,7 +350,8 @@ fn count_pair(
 /// Zero RHS has no normalized quantum state and skips every circuit constructor.
 ///
 /// # Errors
-/// Rejects source/storage/preparation admissions and nonfinite inputs. Optional inverse,
+/// Rejects source/storage/preparation admissions, nonfinite inputs, and an observation whose
+/// observable or temporal node does not belong to this history. Optional inverse,
 /// counting and sampling rejections retain earlier successfully constructed source evidence.
 #[allow(
 	clippy::too_many_lines,
@@ -370,12 +373,20 @@ pub fn constructed_history_resources(
 		return Err(CfdError::InvalidInput("resource RHS norm overflow"));
 	}
 	let history_bytes = history.retained_bytes()?;
-	let observation_retained = observation
+	let layout = history.layout();
+	let observation = observation
+		.map(|request| {
+			request.selection.admit(&layout)?;
+			let declared =
+				ObservableDeclaration::admit(request.observable, layout.configuration_dimension())?;
+			Ok::<_, CfdError>((request, declared))
+		})
+		.transpose()?;
+	let observation_costs = observation
 		.as_ref()
-		.map_or(0, |request| request.retained_bytes);
-	let observation_scratch = observation
-		.as_ref()
-		.map_or(0, |request| request.scratch_bytes);
+		.map_or_default(|(_, declared)| declared.costs);
+	let observation_retained = observation_costs.retained_bytes;
+	let observation_scratch = observation_costs.query_bytes;
 	let external = add(
 		add(history_bytes, l.external_retained_bytes)?,
 		observation_retained,
@@ -389,6 +400,7 @@ pub fn constructed_history_resources(
 		history_nonzeros: history.operator().nnz(),
 		history_retained_bytes: history_bytes,
 		caller_external_retained_bytes: l.external_retained_bytes,
+		observation_identity: observation.as_ref().map(|(_, declared)| declared.identity),
 		observation_retained_bytes: observation_retained,
 		observation_scratch_bytes: observation_scratch,
 		managed_peak_byte_envelope: preflight_peak,
@@ -416,8 +428,9 @@ pub fn constructed_history_resources(
 			.ilog2(),
 	)
 	.map_err(|_| CfdError::InvalidInput("resource index bits"))?;
-	// Worst candidate scans E²*K, K<=E. Completion has E² scans and bounded
-	// binary searches. Its constructor also counts every default/edge/transposition gate.
+	// Worst candidate scans E²*K, K<=E. The rest is linear in E up to binary
+	// searches and transposition ladders: completion, the admission scan, its dry
+	// run of both orientations and one replay. The quadratic term bounds them.
 	let scans = mul(mul(e, e)?, e.max(1))?;
 	let completion = mul(mul(add(e, 1)?, add(e, 1)?)?, mul(add(bits, 1)?, 32)?)?;
 	let model = u64::try_from(add(scans, completion)?)
@@ -437,20 +450,18 @@ pub fn constructed_history_resources(
 		l,
 		add(external, mul(adjoint.retained_bytes()?, 2)?)?,
 	)?;
+	let source_peak = MatchingEncoding::construction_peak_bytes(&adjoint)?;
 	let source = MatchingEncoding::from_sparse(
 		&adjoint,
 		NumericalPolicy {
 			max_bytes: available(l, add(external, adjoint.retained_bytes()?)?)?,
 		},
 	)?;
-	let sr = source.resources();
+	let sr = source.statistics();
 	charge_peak(
 		&mut r,
 		l,
-		add(
-			add(external, adjoint.retained_bytes()?)?,
-			sr.construction_peak_bytes,
-		)?,
+		add(add(external, adjoint.retained_bytes()?)?, source_peak)?,
 	)?;
 	drop(adjoint);
 	r.timings.source_construction_seconds = started.elapsed().as_secs_f64();
@@ -475,8 +486,8 @@ pub fn constructed_history_resources(
 	r.encoding = Some(EncodingCost {
 		descriptor: descriptor(source.descriptor()?)?,
 		retained_bytes: sr.retained_bytes,
-		construction_peak_bytes: sr.construction_peak_bytes,
-		constructor_count_pass_gates: sr.replay_gates,
+		construction_peak_bytes: source_peak,
+		constructor_count_pass_gates: sr.gates,
 		matching_scan_work_model_ceiling: model,
 		count,
 	});
@@ -504,9 +515,9 @@ pub fn constructed_history_resources(
 			}
 		}
 	}
-	if let Some(request) = observation {
+	if let Some((request, declared)) = observation {
 		let started = Instant::now();
-		match sampling_cost(history, l, &request, &r) {
+		match sampling_cost(history, l, &request, &declared, &r) {
 			Ok(cost) => r.sampling = Some(cost),
 			Err(e) => r.sampling_rejection = Some(e.to_string()),
 		}
@@ -587,16 +598,14 @@ fn inverse_cost(
 			max_bytes: available(l, polynomial_live)?,
 		},
 	)?;
-	let schedule = transform.schedule(NumericalPolicy {
-		max_bytes: available(l, polynomial_live)?,
-	})?;
+	let schedule = transform.schedule();
 	charge_peak(r, l, add(polynomial_live, transform.retained_bytes()?)?)?;
 	r.timings.synthesis_seconds = started.elapsed().as_secs_f64();
 	let started = Instant::now();
 	let mut oracle_calls = [0usize; 2];
 	let mut step_rejection = None;
 	for (index, adjoint) in [false, true].into_iter().enumerate() {
-		let outcome = transform.visit_steps::<quest_qsvt::Error>(adjoint, |step| {
+		let outcome = schedule.visit_steps::<quest_qsvt::Error>(adjoint, |step| {
 			if r.count_work >= l.max_count_work {
 				return Err(quest_qsvt::Error::Budget("inverse step-count allowance"));
 			}
@@ -632,7 +641,7 @@ fn inverse_cost(
 		spectral_lower: spectrum.lower(),
 		spectral_upper: spectrum.upper(),
 		spectral_evidence: format!("{:?}", spectrum.evidence()),
-		degree: transform.degree(),
+		degree: schedule.degree(),
 		reciprocal_scale: polynomial.scale(),
 		physical_rescaling: polynomial.physical_rescaling(rhs_norm)?,
 		polynomial_error_bound: polynomial.error_bound(),
@@ -644,7 +653,7 @@ fn inverse_cost(
 		conversion_roundoff_estimate: schedule.conversion_roundoff_estimate(),
 		phases: schedule.values().len(),
 		retained_bytes: transform.retained_bytes()?,
-		qubits: transform.num_qubits()?,
+		qubits: schedule.num_qubits()?,
 		oracle_calls_forward: *oracle_calls
 			.first()
 			.ok_or(CfdError::InvalidInput("forward query count"))?,
@@ -660,8 +669,31 @@ fn times(a: u64, b: u64) -> Result<u64, CfdError> {
 	a.checked_mul(b)
 		.ok_or(CfdError::InvalidInput("sampling resource count overflow"))
 }
-fn as_count(n: usize) -> Result<u64, CfdError> {
-	u64::try_from(n).map_err(|_| CfdError::InvalidInput("sampling resource width"))
+/// Locating one history index and hashing its three words: 24 XOR/multiply updates, plus
+/// conversions, finite/range checks and loop bookkeeping.
+const VALIDATION_SCAN_WORK: usize = 128;
+/// Every history index is scanned, and the observable is queried where the selection keeps it.
+fn validation_digest(
+	history: &HistorySystem,
+	request: &ObservationResourceRequest<'_>,
+	declared: &ObservableDeclaration,
+) -> Result<u64, CfdError> {
+	let layout = history.layout();
+	let mut digest = FNV1A_START;
+	for index in 0..layout.dimension() {
+		let value = match request.selection.configuration_index(&layout, index)? {
+			Some(configuration) => declared.value(request.observable, configuration)?,
+			None => None,
+		};
+		for word in [
+			count_word(index),
+			u64::from(value.is_some()),
+			value.unwrap_or_default().to_bits(),
+		] {
+			digest = fnv1a(digest, word);
+		}
+	}
+	Ok(digest)
 }
 #[allow(
 	clippy::too_many_lines,
@@ -671,15 +703,13 @@ fn sampling_cost(
 	history: &HistorySystem,
 	limits: ConstructedResourceLimits,
 	request: &ObservationResourceRequest<'_>,
+	declared: &ObservableDeclaration,
 	r: &ConstructedResourceReport,
 ) -> Result<SamplingCost, CfdError> {
-	let callback_live = add(
+	let query_live = add(
 		add(
-			add(
-				add(history.retained_bytes()?, limits.external_retained_bytes)?,
-				request.retained_bytes,
-			)?,
-			request.scratch_bytes,
+			add(history.retained_bytes()?, limits.external_retained_bytes)?,
+			declared.costs.live_bytes()?,
 		)?,
 		add(
 			r.encoding
@@ -690,7 +720,7 @@ fn sampling_cost(
 				.map_or(0, |source| source.retained_bytes),
 		)?,
 	)?;
-	available(limits, callback_live)?;
+	available(limits, query_live)?;
 	let inverse = r.inverse.as_ref().ok_or(CfdError::InvalidInput(
 		"sampling costs require a constructed inverse schedule",
 	))?;
@@ -704,47 +734,27 @@ fn sampling_cost(
 	}
 	if request.description.trim().is_empty()
 		|| request.description.len() > request.sampling.max_provenance_bytes
-		|| request.selection_query_work == 0
-		|| request.observable_query_work == 0
 	{
-		return Err(CfdError::InvalidInput("sampling recipe provenance/work"));
+		return Err(CfdError::InvalidInput("sampling observable provenance"));
 	}
-	let queries = mul(history.operator().rows(), 2)?;
-	let callback_work = request
-		.selection_query_work
-		.checked_add(request.observable_query_work)
-		// Three eight-byte words require 24 XOR/multiply updates per query;
-		// also allow for conversions, finite/range checks and loop bookkeeping.
-		.and_then(|n| n.checked_add(128))
-		.ok_or(CfdError::InvalidInput("sampling validation work overflow"))?;
-	let work = times(as_count(queries)?, callback_work)?;
+	let queries = mul(request.selection.kept(&history.layout()), 2)?;
+	let work = count_word(add(
+		mul(mul(history.layout().dimension(), 2)?, VALIDATION_SCAN_WORK)?,
+		mul(queries, declared.costs.query_work)?,
+	)?);
 	if work > request.max_validation_work {
 		return Err(CfdError::InvalidInput(
 			"sampling source validation work budget",
 		));
 	}
-	let mut digests = [0xcbf2_9ce4_8422_2325_u64; 2];
-	for digest in &mut digests {
-		for index in 0..history.operator().rows() {
-			let (selected, value) = (request.query)(index)?;
-			if !request.sampling.range.contains(value) {
-				return Err(CfdError::InvalidInput(
-					"sampling recipe exceeds supplied range",
-				));
-			}
-			for word in [as_count(index)?, u64::from(selected), value.to_bits()] {
-				for byte in word.to_le_bytes() {
-					*digest = (*digest ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
-				}
-			}
-		}
-	}
-	if digests.first() != digests.last() {
+	let source_digest = validation_digest(history, request, declared)?;
+	if validation_digest(history, request, declared)? != source_digest {
 		return Err(CfdError::InvalidInput(
-			"sampling recipe changed between validation passes",
+			"sampling observable changed between validation passes",
 		));
 	}
-	let plan = plan_sampling(request.sampling)?;
+	let plan = plan_sampling(&request.sampling, declared.range)?;
+	let [attempt_work, selected_work] = plan.classical_work(declared)?;
 	let attempted = plan.attempted_shots;
 	let selected = plan.selected_shots;
 	Ok(SamplingCost {
@@ -761,18 +771,16 @@ fn sampling_cost(
 		failure_probability: plan.failure_probability,
 		attempted_preparation_primitives: times(
 			attempted,
-			as_count(preparation.count.forward.gates)?,
+			count_word(preparation.count.forward.gates),
 		)?,
-		attempted_inverse_primitives: times(attempted, as_count(inverse.count.forward.gates)?)?,
-		attempted_inverse_oracle_calls: times(attempted, as_count(inverse.oracle_calls_forward)?)?,
-		measured_register_bits: times(attempted, as_count(inverse.qubits)?)?,
-		classical_attempt_selection_work: times(attempted, request.selection_query_work)?,
-		classical_selected_observable_work: times(selected, request.observable_query_work)?,
+		attempted_inverse_primitives: times(attempted, count_word(inverse.count.forward.gates))?,
+		attempted_inverse_oracle_calls: times(attempted, count_word(inverse.oracle_calls_forward))?,
+		measured_register_bits: times(attempted, count_word(inverse.qubits))?,
+		classical_attempt_selection_work: attempt_work,
+		classical_selected_observable_work: selected_work,
 		validation_queries: queries,
 		validation_work: work,
-		source_digest: *digests
-			.first()
-			.ok_or(CfdError::InvalidInput("sampling source digest"))?,
+		source_digest,
 		quantum_measurements_executed: false,
 	})
 }

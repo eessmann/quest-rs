@@ -4,38 +4,15 @@
 	reason = "Bounded independent collective assertions and child exit checks"
 )]
 use super::*;
+use crate::{
+	coordinate_values::StoredAmplitudes,
+	temporal_layout::{TemporalGrid, TemporalOrder},
+};
 use quest::collective::MpiRuntime;
 use std::cell::Cell;
-
-struct ZeroDynamics;
-impl HistoryRowDynamics for ZeroDynamics {
-	fn dimension(&self) -> usize {
-		3
-	}
-	fn max_row_entries(&self) -> usize {
-		0
-	}
-	fn retained_bytes(&self) -> Result<usize, CfdError> {
-		Ok(0)
-	}
-	fn row_query_bytes(&self) -> usize {
-		0
-	}
-	fn row_query_work(&self) -> usize {
-		1
-	}
-	fn visit_row(
-		&self,
-		_: f64,
-		_: usize,
-		_: &mut dyn FnMut(usize, Complex64) -> Result<(), CfdError>,
-	) -> Result<(), CfdError> {
-		Ok(())
-	}
-	fn source_entry(&self, _: f64, _: usize) -> Result<Complex64, CfdError> {
-		Ok(Complex64::new(0., 0.))
-	}
-}
+#[path = "../tests/support/mod.rs"]
+mod support;
+use support::{Still, TestRecipe};
 
 fn launch(test: &str) -> Result<bool, Box<dyn std::error::Error>> {
 	if std::env::var_os("QUEST_CFD_FACTORY_CHILD").is_some() {
@@ -76,10 +53,8 @@ fn zero_rhs_skips_factory() -> Result<(), Box<dyn std::error::Error>> {
 		.memory_budget(quest::MemoryBudget::new(16 * 1024 * 1024))
 		.build()?;
 	let recipe = TemporalHistoryRecipe::new(
-		&ZeroDynamics,
-		0.1,
-		1,
-		1,
+		&Still { dimension: 3 },
+		&TemporalGrid::new(0.1, 1, TemporalOrder::Dg1)?,
 		crate::stream_history::HistoryStreamLimits::default(),
 	)?;
 	let before = env.view().allocated_bytes();
@@ -87,7 +62,7 @@ fn zero_rhs_skips_factory() -> Result<(), Box<dyn std::error::Error>> {
 	let outcome = prepare_history_inverse_from_factory(
 		&env,
 		&recipe,
-		|_| Ok(Complex64::new(0., 0.)),
+		&StoredAmplitudes::new(&[Complex64::new(0., 0.); 3]),
 		&spectrum()?,
 		DistributedHistoryLimits::default(),
 		|_| -> Result<
@@ -118,27 +93,22 @@ fn one_rank_factory_failure_rejects_collectively() -> Result<(), Box<dyn std::er
 		.memory_budget(quest::MemoryBudget::new(16 * 1024 * 1024))
 		.build()?;
 	let recipe = TemporalHistoryRecipe::new(
-		&ZeroDynamics,
-		0.1,
-		1,
-		1,
+		&Still { dimension: 3 },
+		&TemporalGrid::new(0.1, 1, TemporalOrder::Dg1)?,
 		crate::stream_history::HistoryStreamLimits::default(),
 	)?;
 	let before = env.view().allocated_bytes();
 	let invoked = Cell::new(false);
-	let initial_queries = Cell::new(0usize);
+	let initial = TestRecipe::new(3, |_| Ok(Complex64::new(1., 0.)));
 	let outcome = prepare_history_inverse_from_factory(
 		&env,
 		&recipe,
-		|_| {
-			initial_queries.set(initial_queries.get().saturating_add(1));
-			Ok(Complex64::new(1., 0.))
-		},
+		&initial,
 		&spectrum()?,
 		DistributedHistoryLimits::default(),
 		|range| {
 			invoked.set(true);
-			let mut queried = [u8::from(initial_queries.get() > 0)];
+			let mut queried = [u8::from(initial.queries() > 0)];
 			// Test-side reference over application messages, outside any step.
 			let view = env.messages();
 			if env.rank() == 0 {

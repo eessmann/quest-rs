@@ -61,6 +61,7 @@ mod operators;
 mod pressure;
 use crate::{
 	AssemblyDiagnostics, CfdError,
+	box_geometry::BoxGeometry,
 	simplex::{BoxBoundary, Cell, Face},
 };
 use basis::{Basis, facet_nodes, quadrature};
@@ -149,66 +150,28 @@ impl PhysicalSpace {
 	}
 	/// Assemble the complete physical box space at the requested degree.
 	/// # Errors
-	/// Rejects unsupported degree, mixed geometry, rank ambiguity and oversized dense references.
-	#[allow(
-		clippy::too_many_lines,
-		reason = "Keep the bounded physical assembly and its complete-rank certification together"
-	)]
-	pub fn box_mesh(
-		dimension: usize,
-		subdivisions: u32,
-		extent: f64,
-		viscosity: f64,
-		boundary: BoxBoundary,
-		order: usize,
-	) -> Result<Self, CfdError> {
-		if ![2, 3].contains(&dimension)
-			|| ![1, 2].contains(&order)
-			|| subdivisions == 0
-			|| !extent.is_finite()
-			|| extent <= 0.
-			|| !viscosity.is_finite()
-			|| viscosity < 0.
-			|| boundary == BoxBoundary::Mixed
-		{
-			return Err(CfdError::InvalidInput(
-				"invalid complete physical box parameters",
-			));
+	/// Rejects an invalid viscosity, an unsupported degree, rank ambiguity and oversized dense
+	/// references.
+	pub fn box_mesh(geometry: BoxGeometry, viscosity: f64, order: usize) -> Result<Self, CfdError> {
+		if !viscosity.is_finite() || viscosity < 0. {
+			return Err(CfdError::InvalidInput("invalid physical box viscosity"));
 		}
-		if let BoxBoundary::Cavity { lid_speed } = boundary
-			&& !lid_speed.is_finite()
-		{
-			return Err(CfdError::InvalidInput("nonfinite cavity lid"));
-		}
-		let simplex_count = usize::try_from(subdivisions)
-			.ok()
-			.and_then(|n| n.checked_pow(u32::try_from(dimension).ok()?))
-			.and_then(|n| n.checked_mul(if dimension == 2 { 2 } else { 6 }))
-			.ok_or(CfdError::InvalidInput("physical mesh count overflow"))?;
-		let scalar = if order == 1 {
-			dimension + 1
-		} else {
-			(dimension + 1) * (dimension + 2) / 2
-		};
-		let total = simplex_count
-			.checked_mul(dimension)
-			.and_then(|n| n.checked_mul(scalar))
-			.ok_or(CfdError::InvalidInput("physical dimension overflow"))?;
-		if total > 768 {
+		if geometry.chart_dimensions(order)?.0 > 768 {
 			return Err(CfdError::Unsupported(
 				"bounded complete physical chart limited to 768 broken velocity coefficients"
 					.into(),
 			));
 		}
-		let (cells, mut faces) = crate::simplex::mesh(dimension, subdivisions, extent, boundary)?;
-		if let BoxBoundary::Cavity { lid_speed } = boundary {
-			for face in &mut faces {
-				if face.lid {
-					face.prescribed = Some(vec![[lid_speed, 0., 0.]; dimension]);
-				}
-			}
-		}
-		Self::assemble_cells_faces(dimension, order, viscosity, boundary, cells, faces, None)
+		let (cells, faces) = crate::simplex::mesh(geometry)?;
+		Self::assemble_cells_faces(
+			geometry.dimension(),
+			order,
+			viscosity,
+			geometry.boundary(),
+			cells,
+			faces,
+			None,
+		)
 	}
 	#[allow(
 		clippy::too_many_arguments,
@@ -434,11 +397,6 @@ impl PhysicalSpace {
 		space.sip = sip;
 		space.boundary_force = boundary_force;
 		Ok(space)
-	}
-	/// Complete independent physical dimension.
-	#[must_use]
-	pub const fn dimension(&self) -> usize {
-		self.chart.len()
 	}
 	/// Spatial dimension.
 	#[must_use]

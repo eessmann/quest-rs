@@ -36,6 +36,105 @@ pub fn symmetric_dimension(physical_dimension: &UBig, order: usize) -> Result<UB
 	}
 	Ok(count - UBig::ONE)
 }
+/// Where a Carleman lift's readouts are: the degree-one monomials and the squares.
+///
+/// Both hierarchies put lower degrees first, and order one degree by descending exponents. That
+/// puts coordinate `k` on row `k`, and its square first among the monomials that `k` leads. The
+/// layout knows nothing else about the order: each hierarchy enumerates its monomials on its own
+/// (ADR-0002).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct CarlemanLayout {
+	physical_dimension: usize,
+	order: usize,
+	dimension: usize,
+}
+impl CarlemanLayout {
+	/// # Errors
+	/// Rejects no coordinates, no order and a dimension that does not fit the machine.
+	pub(crate) fn new(physical_dimension: usize, order: usize) -> Result<Self, CfdError> {
+		let dimension = symmetric_dimension(&UBig::from(physical_dimension), order)?;
+		Ok(Self {
+			physical_dimension,
+			order,
+			dimension: usize::try_from(dimension).map_err(|_| {
+				CfdError::InvalidInput("complete Carleman dimension does not fit machine size")
+			})?,
+		})
+	}
+	#[must_use]
+	pub const fn physical_dimension(&self) -> usize {
+		self.physical_dimension
+	}
+	/// The greatest monomial degree.
+	#[must_use]
+	pub const fn order(&self) -> usize {
+		self.order
+	}
+	/// How many monomials there are, from degree one up to the order.
+	#[must_use]
+	pub const fn dimension(&self) -> usize {
+		self.dimension
+	}
+	/// The row of one coordinate's degree-one monomial, if there is such a coordinate.
+	#[must_use]
+	pub const fn degree_one(&self, axis: usize) -> Option<usize> {
+		if axis < self.physical_dimension {
+			Some(axis)
+		} else {
+			None
+		}
+	}
+	/// The coordinate whose degree-one monomial is on a row, in constant time.
+	#[must_use]
+	pub const fn axis(&self, row: usize) -> Option<usize> {
+		if row < self.physical_dimension {
+			Some(row)
+		} else {
+			None
+		}
+	}
+	/// The row of one coordinate's square, if there is such a coordinate and the order keeps it.
+	#[must_use]
+	pub const fn square(&self, axis: usize) -> Option<usize> {
+		if self.order < 2 || axis >= self.physical_dimension {
+			return None;
+		}
+		// Coordinate `j` leads one degree-two monomial for itself and each later coordinate.
+		Some(self.physical_dimension * (axis + 1) - axis * axis.saturating_sub(1) / 2)
+	}
+	/// Recover every physical coordinate from a lifted vector.
+	/// # Errors
+	/// Rejects a vector of another dimension, a nonfinite entry and overflow.
+	pub fn coordinates(&self, lifted: &[f64], scale: f64) -> Result<Vec<f64>, CfdError> {
+		self.scaled(lifted, scale, |axis| self.degree_one(axis))
+	}
+	/// Recover every coordinate's second moment, which a lift of order one does not have.
+	/// # Errors
+	/// Rejects a vector of another dimension, a nonfinite entry and overflow.
+	pub fn second_moments(&self, lifted: &[f64], scale: f64) -> Result<Option<Vec<f64>>, CfdError> {
+		let moments = self.scaled(lifted, scale * scale, |axis| self.square(axis))?;
+		Ok((self.order > 1).then_some(moments))
+	}
+	/// The entries on the rows that exist, times `factor`.
+	fn scaled(
+		&self,
+		lifted: &[f64],
+		factor: f64,
+		row: impl Fn(usize) -> Option<usize>,
+	) -> Result<Vec<f64>, CfdError> {
+		if lifted.len() != self.dimension || lifted.iter().any(|v| !v.is_finite()) {
+			return Err(CfdError::InvalidInput("invalid lifted state"));
+		}
+		(0..self.physical_dimension)
+			.filter_map(row)
+			.map(|row| {
+				Some(factor * lifted[row])
+					.filter(|value| value.is_finite())
+					.ok_or(CfdError::InvalidInput("Carleman recovery overflow"))
+			})
+			.collect()
+	}
+}
 /// Budgets admitted before enumerating any complete hierarchy or symbolic recipe.
 #[derive(Clone, Copy, Debug)]
 pub struct CarlemanLimits {
@@ -72,12 +171,11 @@ struct Recipe {
 #[derive(Clone, Debug)]
 pub struct SymmetricCarleman {
 	ode: Arc<PolynomialOde>,
-	order: usize,
+	layout: CarlemanLayout,
 	scale: f64,
 	powers: Vec<Vec<u32>>,
 	normalizations: Vec<f64>,
 	recipes: Vec<Recipe>,
-	first: Vec<usize>,
 	retained: usize,
 }
 fn admitted(
@@ -241,10 +339,8 @@ impl SymmetricCarleman {
 				"Carleman degree exceeds construction budget",
 			));
 		}
-		let count = usize::try_from(symmetric_dimension(&UBig::from(ode.dimension()), order)?)
-			.map_err(|_| {
-				CfdError::InvalidInput("complete Carleman dimension does not fit machine size")
-			})?;
+		let layout = CarlemanLayout::new(ode.dimension(), order)?;
+		let count = layout.dimension();
 		let recipe_capacity = symmetric_recipe_count(&ode, order)?;
 		let retained = admitted(&ode, order, count, limits, Some(recipe_capacity))?;
 		let mut powers = Vec::with_capacity(count);
@@ -256,6 +352,9 @@ impl SymmetricCarleman {
 				&mut vec![0; ode.dimension()],
 				&mut powers,
 			);
+		}
+		if powers.len() != count {
+			return Err(CfdError::Assembly("symmetric monomial count"));
 		}
 		let indices: BTreeMap<_, _> = powers
 			.iter()
@@ -355,24 +454,13 @@ impl SymmetricCarleman {
 				"symmetric recipe count differs from complete enumeration",
 			));
 		}
-		let first = (0..ode.dimension())
-			.map(|axis| {
-				let mut p = vec![0; ode.dimension()];
-				p[axis] = 1;
-				indices
-					.get(&p)
-					.copied()
-					.ok_or(CfdError::Assembly("physical coordinate missing from lift"))
-			})
-			.collect::<Result<Vec<_>, _>>()?;
 		Ok(Self {
 			ode,
-			order,
+			layout,
 			scale,
 			powers,
 			normalizations,
 			recipes,
-			first,
 			retained,
 		})
 	}
@@ -389,7 +477,12 @@ impl SymmetricCarleman {
 	/// Maximum retained monomial degree.
 	#[must_use]
 	pub const fn order(&self) -> usize {
-		self.order
+		self.layout.order()
+	}
+	/// Where the physical coordinates and their squares are.
+	#[must_use]
+	pub const fn layout(&self) -> CarlemanLayout {
+		self.layout
 	}
 	/// Explicit physical normalization scale.
 	#[must_use]
@@ -461,25 +554,6 @@ impl SymmetricCarleman {
 			})
 			.collect()
 	}
-	/// Recover every physical coordinate from the complete degree-one block.
-	/// # Errors
-	/// Rejects malformed/nonfinite hierarchy and overflow.
-	pub fn recover(&self, state: &[f64]) -> Result<Vec<f64>, CfdError> {
-		if state.len() != self.dimension() || state.iter().any(|v| !v.is_finite()) {
-			return Err(CfdError::InvalidInput("invalid lifted state"));
-		}
-		self.first
-			.iter()
-			.map(|&i| {
-				let a = self.scale * state[i];
-				if a.is_finite() {
-					Ok(a)
-				} else {
-					Err(CfdError::InvalidInput("Carleman recovery overflow"))
-				}
-			})
-			.collect()
-	}
 	/// Evaluate sparse truncated lifted dynamics including its external source.
 	/// # Errors
 	/// Rejects invalid states, time, or coefficient arithmetic.
@@ -514,61 +588,45 @@ impl SymmetricCarleman {
 		dt: f64,
 		steps: u32,
 	) -> Result<Vec<f64>, CfdError> {
-		if !dt.is_finite() || dt <= 0. || steps > 1_000_000 {
-			return Err(CfdError::InvalidInput("invalid Carleman reference step"));
-		}
-		let mut state = self.lift(initial)?;
-		for step in 0..steps {
-			let time = f64::from(step) * dt;
-			let k1 = self.drift(time, &state)?;
-			let shift = |k: &[f64], c: f64| {
-				state
-					.iter()
-					.zip(k)
-					.map(|(a, b)| a + c * dt * b)
-					.collect::<Vec<_>>()
-			};
-			let k2 = self.drift(time + 0.5 * dt, &shift(&k1, 0.5))?;
-			let k3 = self.drift(time + 0.5 * dt, &shift(&k2, 0.5))?;
-			let k4 = self.drift(time + dt, &shift(&k3, 1.))?;
-			for i in 0..state.len() {
-				state[i] += dt * (k1[i] + 2. * k2[i] + 2. * k3[i] + k4[i]) / 6.;
-			}
-		}
-		self.recover(&state)?;
-		Ok(state)
+		let attempt = crate::reference_rk4::integrate(
+			self.lift(initial)?,
+			dt,
+			steps,
+			usize::MAX,
+			|time, state| self.drift(time, state),
+			|_, _, _| Ok(()),
+		);
+		attempt.outcome?;
+		self.layout.coordinates(&attempt.state, self.scale)?;
+		Ok(attempt.state)
 	}
 
 	/// Physical ODE residual induced by an arbitrary truncated hierarchy state.
 	///
 	/// Compares the degree-one derivative (including physical scaling) with
-	/// F evaluated at the reconstructed complete physical state. Unlike the
+	/// F evaluated at the recovered complete physical state. Unlike the
 	/// chain-rule truncation defect, this also detects off-manifold moments.
 	/// # Errors
 	/// Rejects invalid hierarchy states, time, or nonfinite residuals.
-	pub fn physical_reconstruction_defect(
-		&self,
-		time: f64,
-		state: &[f64],
-	) -> Result<f64, CfdError> {
-		let physical = self.recover(state)?;
+	pub fn moment_recovery_defect(&self, time: f64, state: &[f64]) -> Result<f64, CfdError> {
+		let physical = self.layout.coordinates(state, self.scale)?;
 		let full = self.ode.drift(time, &physical)?;
-		let derivative = self.recover(&self.drift(time, state)?)?;
+		let derivative = self
+			.layout
+			.coordinates(&self.drift(time, state)?, self.scale)?;
 		let defect = full
 			.iter()
 			.zip(derivative)
 			.fold(0_f64, |sum, (a, b)| sum.hypot(a - b));
 		if !defect.is_finite() {
-			return Err(CfdError::InvalidInput(
-				"physical reconstruction defect overflow",
-			));
+			return Err(CfdError::InvalidInput("moment recovery defect overflow"));
 		}
 		Ok(defect)
 	}
 	/// Euclidean residual of the exact lifted chain rule minus the truncated hierarchy.
 	/// # Errors
 	/// Rejects malformed states and overflow. This is a measured defect, not a theorem.
-	pub fn reconstruction_defect(&self, time: f64, state: &[f64]) -> Result<f64, CfdError> {
+	pub fn chain_rule_defect(&self, time: f64, state: &[f64]) -> Result<f64, CfdError> {
 		let physical = self.ode.drift(time, state)?;
 		let lifted = self.lift(state)?;
 		let truncated = self.drift(time, &lifted)?;
@@ -915,7 +973,7 @@ impl OrderedCarlemanReference {
 		state: &[f64],
 	) -> Result<Vec<f64>, CfdError> {
 		if !Arc::ptr_eq(&self.ode, &symmetric.ode)
-			|| self.order != symmetric.order
+			|| self.order != symmetric.order()
 			|| self.scale.to_bits() != symmetric.scale.to_bits()
 			|| state.len() != symmetric.dimension()
 			|| state.iter().any(|v| !v.is_finite())

@@ -30,14 +30,18 @@ SUPERVISOR_SPEC = importlib.util.spec_from_file_location("capacity_supervision",
 SUPERVISOR = importlib.util.module_from_spec(SUPERVISOR_SPEC)
 SUPERVISOR_SPEC.loader.exec_module(SUPERVISOR)
 run_job = SUPERVISOR.run_job
+# What sparse_capacity writes for a placed run under a finite cap. Recorded receipts have 2 to 5.
+SCHEMA_VERSION = 7
 NODE_FIELDS = {"leader_rank", "local_rank", "local_size", "processor_name"}
 SAMPLE_FIELDS = {"samples", "maximum_sum_rss_bytes", "maximum_sum_address_space_bytes",
                  "max_sample_span_seconds", "interval_milliseconds", "pids"}
 EXTRA_FIELDS = {"schema_version", "node", "node_memory_sampling", "canonical_input_bytes", "input_storage_seconds",
                 "local_canonical_input_bytes", "local_input_sha256", "persisted_encoding_file_bytes"}
-RESOURCE_FIELDS = {"loading_route", "portable_replay_admission", "load_statistics", "native_array_payload"}
-LOAD_PHASES = {"manifest_and_admission", "read_validate", "reverse_directory", "replay_admission", "total"}
+LOAD_FIELDS = {"load_statistics", "native_array_payload"}
+LOAD_PHASES = {"manifest_and_admission", "read_validate", "reverse_directory", "total"}
 LOAD_COUNTS = {"local_records", "local_reverse_records", "local_record_capacity", "local_reverse_capacity", "reverse_broadcasts"}
+# Until the example stopped admitting a portable replay, schemas 4 and 5 recorded its absence.
+REPLAY_ERA_FIELDS = {"loading_route", "portable_replay_admission"}
 ADMISSION_COUNTS = {"next_record_calls", "forward_calls", "reverse_calls", "broadcasts"}
 ARRAY_SCOPE = "native array payload only; excludes allocator, MPI, OpenMP stacks and other temporaries"
 SLURM_UNSUPPORTED = (
@@ -46,24 +50,38 @@ SLURM_UNSUPPORTED = (
 )
 
 
-def validate_resource_load(row):
+def validate_unadmitted_replay(row):
+    """Schemas 4 and 5 also recorded that loading admitted no portable replay."""
     if (row["loading_route"] != "resource-only-native" or row["portable_replay_admission"] != "unrun" or
-            row["persisted_recipe_single_replay_communication_upper_bound_bytes"] is not None):
+            row[LEGACY.REPLAY_BOUND] is not None):
         raise ValueError("resource-only receipt falsely claims portable replay admission")
     stats = row["load_statistics"]
-    if type(stats) is not dict or set(stats) != LOAD_COUNTS | {"phase_seconds", "admission", "replay_admitted"}:
-        raise ValueError("invalid resource load statistics schema")
-    if stats["replay_admitted"] is not False:
+    if stats["replay_admitted"] is not False or stats["phase_seconds"]["replay_admission"] != 0:
         raise ValueError("resource-only load unexpectedly admitted portable replay")
-    phases, admission = stats["phase_seconds"], stats["admission"]
-    if type(phases) is not dict or set(phases) != LOAD_PHASES:
+    admission = stats["admission"]
+    if type(admission) is not dict or set(admission) != ADMISSION_COUNTS:
+        raise ValueError("invalid portable admission counters")
+    for name, value in admission.items():
+        if LEGACY.unsigned(value, name) != 0:
+            raise ValueError("resource-only load observed portable admission calls")
+
+
+def validate_resource_load(row):
+    replay_era = row["schema_version"] in (4, 5)
+    stats = row["load_statistics"]
+    if type(stats) is not dict or set(stats) != LOAD_COUNTS | {"phase_seconds"} | (
+            {"admission", "replay_admitted"} if replay_era else set()):
+        raise ValueError("invalid resource load statistics schema")
+    phases = stats["phase_seconds"]
+    if type(phases) is not dict or set(phases) != LOAD_PHASES | ({"replay_admission"} if replay_era else set()):
         raise ValueError("invalid load phase timings")
     for name, value in phases.items():
         LEGACY.finite(value, name)
-    if (phases["replay_admission"] != 0 or
-            sum(value for name, value in phases.items() if name != "total") > phases["total"] + 1e-12 or
+    if (sum(value for name, value in phases.items() if name != "total") > phases["total"] + 1e-12 or
             phases["total"] > row["stages"]["load"]["seconds"] + 1e-12):
-        raise ValueError("load phase timings exceed enclosing stage or imply replay admission")
+        raise ValueError("load phase timings exceed enclosing stage")
+    if replay_era:
+        validate_unadmitted_replay(row)
     for name in LOAD_COUNTS:
         LEGACY.unsigned(stats[name], name)
     if (stats["local_records"] != row["local_input_entries"] or
@@ -71,20 +89,17 @@ def validate_resource_load(row):
             stats["local_record_capacity"] < stats["local_records"] or
             stats["local_reverse_capacity"] < stats["local_reverse_records"]):
         raise ValueError("resource load records/capacities do not cover owned source")
-    if type(admission) is not dict or set(admission) != ADMISSION_COUNTS:
-        raise ValueError("invalid portable admission counters")
-    for name, value in admission.items():
-        if LEGACY.unsigned(value, name) != 0:
-            raise ValueError("resource-only load observed portable admission calls")
     payload = row["native_array_payload"]
     payload_fields = {"scope", "input", "scratch", "total_host_bytes", "total_device_bytes"}
-    buffer_schema = row["schema_version"] == 5
+    buffer_schema = row["schema_version"] >= 5
     if buffer_schema:
         payload_fields.add("scratch_mode")
     if (type(payload) is not dict or set(payload) != payload_fields
             or payload["scope"] != ARRAY_SCOPE):
         raise ValueError("invalid native array payload schema or measurement scope")
-    borrowed = buffer_schema and row["ranks"] > 1
+    # The recorded schema 5 runs borrowed the input's communication buffer. A matching has
+    # owned its scratch register on every deployment since 2026-10-08.
+    borrowed = row["schema_version"] == 5 and row["ranks"] > 1
     if buffer_schema and (payload["scratch_mode"] != (
             "borrowed-input-communication-buffer" if borrowed else "owned-register")
             or (borrowed and payload["scratch"] is not None)):
@@ -218,12 +233,20 @@ def summarize_case(directory, ranks, n, repetitions, caps, nodes, ranks_per_node
     rows = [LEGACY.read_receipt(directory / f"rank-{rank}.json") for rank in range(ranks)]
     canonical = 64 * n
     base_rows = []
-    resource_version = rows[0].get("schema_version") if rows and type(rows[0]) is dict else None
-    resource_only = resource_version in (4, 5)
-    version = resource_version if resource_only else (3 if threads is not None else 2)
-    fields = LEGACY.RECEIPT_FIELDS | EXTRA_FIELDS | ({"threading"} if threads is not None else set())
-    if resource_only:
-        fields |= RESOURCE_FIELDS
+    recorded_version = rows[0].get("schema_version") if rows and type(rows[0]) is dict else None
+    replay_era = recorded_version in (4, 5)
+    if replay_era or recorded_version == SCHEMA_VERSION:
+        version = recorded_version
+    else:
+        version = 3 if threads is not None else 2
+    loading = ("placed" if version == SCHEMA_VERSION else
+               "recorded-resource-only" if replay_era else "recorded-replay-bound")
+    base_fields = LEGACY.RECEIPT_FIELDS | LEGACY.LOADING[loading][0]
+    fields = base_fields | EXTRA_FIELDS | ({"threading"} if threads is not None else set())
+    if version >= 4:
+        fields |= LOAD_FIELDS
+    if replay_era:
+        fields |= REPLAY_ERA_FIELDS
     for expected_rank, row in enumerate(rows):
         if type(row) is not dict or set(row) != fields or type(row["schema_version"]) is not int or row["schema_version"] != version:
             raise ValueError("invalid or mixed capacity receipt schema")
@@ -247,16 +270,18 @@ def summarize_case(directory, ranks, n, repetitions, caps, nodes, ranks_per_node
             raise ValueError("stored sparse input hash mismatch")
         if threads is not None:
             validate_threading(row, threads, omp_stack_bytes, caps)
-        base = {key: value for key, value in row.items() if key in LEGACY.RECEIPT_FIELDS}
+        base = {key: value for key, value in row.items() if key in base_fields}
         base_rows.append(base)
     summary = LEGACY.summarize(base_rows, ranks, n, repetitions, *caps,
-        max_ranks=32, max_dimension=LEGACY.MAX_WORD // 256, ranks_per_node=ranks_per_node, resource_only=resource_only)
-    if resource_only:
-        for row in rows:
-            validate_resource_load(row)
+        max_ranks=32, max_dimension=LEGACY.MAX_WORD // 256, ranks_per_node=ranks_per_node, loading=loading)
+    if replay_era:
         summary["loading_route"] = "resource-only-native"
         summary["portable_replay_admission"] = "unrun"
-        summary["load_phase_max_seconds"] = {phase: max(row["load_statistics"]["phase_seconds"][phase] for row in rows) for phase in LOAD_PHASES}
+    if version >= 4:
+        for row in rows:
+            validate_resource_load(row)
+        summary["load_phase_max_seconds"] = {phase: max(row["load_statistics"]["phase_seconds"][phase] for row in rows)
+                                             for phase in rows[0]["load_statistics"]["phase_seconds"]}
         summary["load_reverse_broadcasts"] = sum(row["load_statistics"]["reverse_broadcasts"] for row in rows)
     summary.update(capacity_evidence(rows, nodes, ranks_per_node, canonical))
     summary["rank_receipts"] = rows
@@ -324,7 +349,7 @@ def main():
             (args.model_rank_mib * args.ranks_per_node) << 20]
     executable = args.executable.resolve(strict=True)
     args.output.mkdir(parents=True, exist_ok=False)
-    campaign = dict(schema_version=5, complete=False, capacity_closed=False,
+    campaign = dict(schema_version=SCHEMA_VERSION, complete=False, capacity_closed=False,
         whole_node_enforcement_verified=False, cases=[],
         cap_scope=__doc__.strip(), requested_nodes=args.nodes, ranks_per_node=args.ranks_per_node,
         requested_threads_per_rank=args.threads, omp_stack_bytes_per_worker=args.omp_stack_mib << 20,

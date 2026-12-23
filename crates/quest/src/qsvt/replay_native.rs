@@ -1,217 +1,299 @@
-//! Reused checked primitive dispatch for bounded coherent replay sources.
+//! Checked primitive gate streams on either execution context.
+//!
+//! A gate stream is pure and local (ADR-0015): each rank visits the same gates without
+//! communicating. So a stream is admitted by one local dry run, which validates every
+//! gate before any of them runs, and applied by an effect that opens no step
+//! (ADR-0009). [`ReplayGateExecutor::replay`] is one collective step around both halves.
+use super::{Result, source_transform::ExecutionEnvelope};
 use crate::{
-	Error, QubitCount, Register, Result, StateVector,
-	environment::{Reservation, RuntimeResources},
+	QubitCount, Register, RegisterDeployment, StateVector,
+	collective::{Effect, ExecutionContext, NativeRegister, Operation, Sequence},
 	execution::{self, NativeControls},
+	native_admission::admit_dense_partition,
+	preparation::{Measured, RegisterShape, Retained, RunToken, Stamp},
 };
 use quest_qsvt::{ReplayGate, ReplayKind};
 
-/// Admitted control scratch for one environment and complete register width.
-/// Source callers independently admit whole-stream work, storage and provenance.
-pub struct ReplayGateExecutor<'env> {
-	resources: &'env RuntimeResources,
-	count: QubitCount,
-	controls: NativeControls,
-	reservation: Reservation<'env>,
-}
-impl<'env> ReplayGateExecutor<'env> {
-	/// # Errors
-	/// Rejects GPU deployment and insufficient control-scratch resources.
-	pub fn new(register: &Register<'env, StateVector>) -> Result<Self> {
-		if register.deployment().is_gpu_accelerated() {
-			return Err(Error::Unsupported("CPU replay gate executor on GPU"));
-		}
-		Self::with_resources(register.resources(), register.num_qubits())
-	}
-	pub(crate) fn with_resources(
-		resources: &'env RuntimeResources,
-		count: QubitCount,
-	) -> Result<Self> {
-		let width = count.get();
-		let bytes = width
-			.checked_mul(
-				size_of::<i32>()
-					.checked_mul(3)
-					.and_then(|n| n.checked_add(size_of::<usize>()))
-					.ok_or(Error::Overflow)?,
-			)
-			.and_then(|n| n.checked_add(size_of::<i32>()))
-			.and_then(|n| n.checked_add(size_of::<Self>()))
-			.ok_or(Error::Overflow)?;
-		let mut reservation = resources.reserve(bytes)?;
-		let controls = NativeControls::with_capacity(width, true)?;
-		let actual = [
-			(controls.wires.capacity(), size_of::<i32>()),
-			(controls.states.capacity(), size_of::<i32>()),
-			(controls.zeros.capacity(), size_of::<usize>()),
-			(controls.phase_targets.capacity(), size_of::<i32>()),
+impl Retained for NativeControls {
+	fn retained_bytes(&self) -> crate::Result<usize> {
+		[
+			self.wires.retained_bytes()?,
+			self.states.retained_bytes()?,
+			self.zeros.retained_bytes()?,
+			self.phase_targets.retained_bytes()?,
 		]
 		.into_iter()
-		.try_fold(size_of::<Self>(), |sum, (count, width)| {
-			count
-				.checked_mul(width)
-				.and_then(|n| sum.checked_add(n))
-				.ok_or(Error::Overflow)
-		})?;
-		reservation.shrink_to(actual)?;
+		.try_fold(0_usize, usize::checked_add)
+		.ok_or(crate::Error::Overflow)
+	}
+}
+
+/// What a gate stream passes each of its gates to, stopping at the first error.
+pub type GateVisitor<'v> = &'v mut dyn FnMut(ReplayGate) -> quest_qsvt::Result<()>;
+
+/// One gate stream's admission on one register: every gate is valid and fits this
+/// rank's partition, and the effect must see as many gates as the dry run did.
+#[must_use = "an admitted stream has not run yet"]
+pub struct ReplayAdmission<'env> {
+	token: RunToken<'env>,
+	gates: usize,
+}
+impl ReplayAdmission<'_> {
+	/// The number of gates the dry run visited.
+	#[must_use]
+	pub const fn gates(&self) -> usize {
+		self.gates
+	}
+}
+
+/// Prepared control scratch that replays gate streams on state vectors of one width.
+///
+/// A stream is a pure function that visits the same gates each time it is called: once
+/// in admission, and once in the effect. Callers admit its work and provenance.
+pub struct ReplayGateExecutor<'env, C: ExecutionContext> {
+	environment: &'env C,
+	stamp: Stamp<'env>,
+	count: QubitCount,
+	controls: Measured<'env, NativeControls>,
+}
+impl<'env, C: ExecutionContext> ReplayGateExecutor<'env, C> {
+	/// Charge the control scratch: one collective step.
+	/// # Errors
+	/// A rejection: insufficient memory on any rank, or widths that differ between ranks.
+	pub fn new(environment: &'env C, count: QubitCount) -> Result<Self> {
+		environment.step(Operation::ReplayExecutor, &[], |step| {
+			step.require_equal_with(|sink| sink.write_word(count.get()));
+			let executor = Self::prepare_locally(environment, count)?;
+			step.commit(executor, |executor, _| Ok(executor))
+		})
+	}
+	/// [`Self::new`] without its step, for an owner that prepares the executor in its own.
+	pub(crate) fn prepare_locally(environment: &'env C, count: QubitCount) -> crate::Result<Self> {
+		let resources = environment.resources();
+		let width = count.get();
+		let bytes = width
+			.checked_mul(const { 3 * size_of::<i32>() + size_of::<usize>() })
+			.and_then(|n| n.checked_add(size_of::<i32>()))
+			.ok_or(crate::Error::Overflow)?;
 		Ok(Self {
-			resources,
+			environment,
+			stamp: Stamp::state_vector(resources, width),
 			count,
-			controls,
-			reservation,
+			controls: Measured::new(resources, bytes, || {
+				NativeControls::with_capacity(width, true)
+			})?,
 		})
 	}
 	pub(crate) const fn retained_bytes(&self) -> usize {
-		self.reservation.bytes()
+		self.controls.bytes()
 	}
-	/// Validate width, environment, signed controls, finite angles and targets.
+	/// Local admission: dry-run the stream once, validating and counting its gates. It
+	/// never communicates, so a caller runs it in its own step's admission.
 	/// # Errors
-	/// Rejects unsupported deployment, mismatched register identity or malformed primitives.
-	pub fn validate(&self, register: &Register<'_, StateVector>, gate: ReplayGate) -> Result<()> {
-		if !std::ptr::eq(self.resources, register.resources())
-			|| self.count != register.num_qubits()
-			|| register.deployment().is_gpu_accelerated()
+	/// A register of another environment or width (`RegisterMismatch`), GPU deployment, a
+	/// malformed gate, a dense gate that this rank's partition cannot hold, or the
+	/// stream's own error.
+	pub fn admit<'r>(
+		&self,
+		register: &C::Register<'r>,
+		stream: impl FnOnce(GateVisitor<'_>) -> quest_qsvt::Result<()>,
+	) -> Result<ReplayAdmission<'env>>
+	where
+		C: 'r,
+	{
+		let token = self.stamp.admit_run(register.shape())?;
+		let deployment = register.deployment();
+		let mut gates = 0_usize;
+		visit(stream, |gate| {
+			self.admit_gate(deployment, gate)?;
+			gates = gates.checked_add(1).ok_or(crate::Error::Overflow)?;
+			Ok(())
+		})?;
+		Ok(ReplayAdmission { token, gates })
+	}
+	/// Effect-only apply of a stream [`Self::admit`] admitted. It opens no step.
+	/// # Errors
+	/// An effect failure, so a job abort under MPI: an admission for another register, a
+	/// stream that changed since its admission, or a native failure.
+	pub fn apply_admitted<'r>(
+		&mut self,
+		effect: &mut Effect<'_, C>,
+		register: &mut C::Register<'r>,
+		admission: &ReplayAdmission<'_>,
+		stream: impl FnOnce(GateVisitor<'_>) -> quest_qsvt::Result<()>,
+	) -> Result<()>
+	where
+		C: 'r,
+	{
+		self.apply_native(effect.register(register), admission, stream)
+	}
+	/// [`Self::apply_admitted`] on the register the effect already gave, for a stream that
+	/// needs the effect itself.
+	pub(crate) fn apply_native(
+		&mut self,
+		register: &mut Register<'_, StateVector>,
+		admission: &ReplayAdmission<'_>,
+		stream: impl FnOnce(GateVisitor<'_>) -> quest_qsvt::Result<()>,
+	) -> Result<()> {
+		const CHANGED: crate::Error =
+			crate::Error::Value("the gate stream changed after its admission");
+		if !self.stamp.accepts(&admission.token)
+			|| !admission.token.is_for(RegisterShape::of(register))
 		{
-			return Err(Error::Value("replay executor/register mismatch"));
+			return Err(crate::Error::RegisterMismatch.into());
+		}
+		let mut remaining = admission.gates;
+		visit(stream, |gate| {
+			remaining = remaining.checked_sub(1).ok_or(CHANGED)?;
+			self.apply_gate(&admission.token, register, gate)
+		})?;
+		if remaining != 0 {
+			return Err(CHANGED.into());
+		}
+		Ok(())
+	}
+	/// Admit a stream, then apply it: one collective step, however many gates it has.
+	/// # Errors
+	/// A rejection, as for [`Self::admit`], with the register unchanged. On a single
+	/// process also an effect failure, as for [`Self::apply_admitted`], which leaves the
+	/// register unspecified; under MPI that is a job abort.
+	pub fn replay<'r>(
+		&mut self,
+		register: &mut C::Register<'r>,
+		stream: impl Fn(GateVisitor<'_>) -> quest_qsvt::Result<()>,
+	) -> Result<()>
+	where
+		C: 'r,
+	{
+		let touched: Option<Sequence> = register.identity();
+		self.environment
+			.step(Operation::Replay, touched.as_slice(), |step| {
+				let admission = self.admit(register, &stream)?;
+				step.commit(admission, |admission, effect| {
+					self.apply_admitted(effect, register, &admission, &stream)
+				})
+			})
+	}
+	/// Admission of one gate on a register run admission already accepted: signed
+	/// controls, finite angles and targets, and what the gate may use.
+	pub(crate) fn admit_gate(
+		&self,
+		deployment: RegisterDeployment,
+		gate: ReplayGate,
+	) -> crate::Result<ExecutionEnvelope> {
+		if deployment.is_gpu_accelerated() {
+			return Err(crate::Error::Unsupported("CPU replay gate executor on GPU"));
 		}
 		if gate.control_value & !gate.control_mask != 0
 			|| gate.control_mask >= self.count.dimension()
 		{
-			return Err(Error::Value("invalid replay signed controls"));
+			return Err(crate::Error::Value("invalid replay signed controls"));
 		}
-		let needs_dense = match gate.kind {
-			ReplayKind::H | ReplayKind::X | ReplayKind::Ry(_) => true,
-			ReplayKind::Phase(angle) => {
-				gate.control_mask & !gate.control_value != 0
-					&& quest_compile::dispatch_recipe::scalar_phase_recipe(
-						angle,
-						usize::try_from((gate.control_mask & !gate.control_value).count_ones())
-							.map_err(|_| Error::Overflow)?,
-					)?
-					.native_calls()
-						!= 0
-			}
-		};
-		if needs_dense
-			&& register.deployment().is_distributed()
-			&& register.deployment().local_amplitudes() < 2
-		{
-			return Err(Error::Unsupported(
-				"dense one-target replay requires two local amplitudes",
-			));
-		}
-		match gate.kind {
+		let negative = usize::try_from((gate.control_mask & !gate.control_value).count_ones())
+			.map_err(|_| crate::Error::Overflow)?;
+		let calls = match gate.kind {
 			ReplayKind::Phase(angle) => {
 				if !angle.is_finite() || gate.target.is_some() {
-					return Err(Error::Value("invalid replay scalar phase"));
+					return Err(crate::Error::Value("invalid replay scalar phase"));
 				}
+				quest_compile::dispatch_recipe::scalar_phase_recipe(angle, negative)?.native_calls()
 			}
 			ReplayKind::H | ReplayKind::X | ReplayKind::Ry(_) => {
 				let target = gate
 					.target
-					.ok_or(Error::Value("missing replay gate target"))?;
+					.ok_or(crate::Error::Value("missing replay gate target"))?;
 				if target >= self.count.get() || gate.control_mask & (1usize << target) != 0 {
-					return Err(Error::Value("invalid replay target/control overlap"));
+					return Err(crate::Error::Value("invalid replay target/control overlap"));
 				}
 				if let ReplayKind::Ry(angle) = gate.kind
 					&& !angle.is_finite()
 				{
-					return Err(Error::Value("nonfinite replay rotation"));
+					return Err(crate::Error::Value("nonfinite replay rotation"));
 				}
+				1
 			}
+		};
+		// A phase flips its negative controls with dense X gates.
+		let dense = !matches!(gate.kind, ReplayKind::Phase(_)) || (negative != 0 && calls != 0);
+		if dense {
+			admit_dense_partition(deployment.local_amplitudes(), 1)?;
 		}
-		Ok(())
+		gate_envelope(self.count.get(), calls, deployment).ok_or(crate::Error::Overflow)
 	}
-	/// Dispatch a single already source-admitted primitive without allocating controls.
-	/// # Errors
-	/// Rejects malformed gates before mutation; propagates native dispatch failures.
-	pub fn apply(
+	/// Dispatch a gate [`Self::admit_gate`] admitted, under the owner tree's token.
+	pub(crate) fn apply_gate(
 		&mut self,
+		token: &RunToken<'_>,
 		register: &mut Register<'_, StateVector>,
 		gate: ReplayGate,
-	) -> Result<()> {
-		self.validate(register, gate)?;
-		self.controls.load(
+	) -> crate::Result<()> {
+		debug_assert!(
+			self.stamp.accepts(token) && token.is_for(RegisterShape::of(register)),
+			"a gate runs only on the register its run admission admitted"
+		);
+		debug_assert!(
+			self.admit_gate(register.deployment(), gate).is_ok(),
+			"a gate runs only after its own admission"
+		);
+		let controls = self.controls.scratch();
+		controls.load(
 			(0..self.count.get())
 				.filter(|&bit| gate.control_mask & (1usize << bit) != 0)
 				.map(|bit| {
 					Ok((
-						i32::try_from(bit).map_err(|_| Error::Overflow)?,
+						i32::try_from(bit).map_err(|_| crate::Error::Overflow)?,
 						gate.control_value & (1usize << bit) != 0,
 					))
 				}),
 			None,
 		)?;
 		match gate.kind {
-			ReplayKind::Phase(angle) => execution::phase(register, angle, &self.controls),
+			ReplayKind::Phase(angle) => execution::phase(register, angle, controls),
 			kind => {
-				let target =
-					i32::try_from(gate.target.ok_or(Error::Value("missing replay target"))?)
-						.map_err(|_| Error::Overflow)?;
+				let target = i32::try_from(
+					gate.target
+						.ok_or(crate::Error::Value("missing replay target"))?,
+				)
+				.map_err(|_| crate::Error::Overflow)?;
 				let gate = match kind {
 					ReplayKind::H => quest_compile::BoundGate::H,
 					ReplayKind::X => quest_compile::BoundGate::X,
 					ReplayKind::Ry(angle) => quest_compile::BoundGate::Ry(angle),
-					ReplayKind::Phase(_) => return Err(Error::Value("invalid replay primitive")),
+					ReplayKind::Phase(_) => {
+						return Err(crate::Error::Value("invalid replay primitive"));
+					}
 				};
-				execution::apply_gate(register, &gate, &[target], &self.controls)
+				execution::apply_gate(register, &gate, &[target], controls)
 			}
 		}
 	}
 }
-
-#[cfg(all(feature = "mpi", quest_native_mpi))]
-mod collective {
-	use super::{Error, ReplayGate, ReplayGateExecutor, ReplayKind, Result};
-	use crate::collective::{CollectiveRegister, ExecutionContext, Operation};
-	/// Collective checked primitive executor. Every participant calls in the same order.
-	pub struct CollectiveReplayGateExecutor<'env> {
-		inner: ReplayGateExecutor<'env>,
-	}
-	impl<'env> CollectiveReplayGateExecutor<'env> {
-		/// # Errors
-		/// Collectively rejects unsupported deployment and scratch admission failure.
-		pub fn new(register: &CollectiveRegister<'env, '_, '_>) -> Result<Self> {
-			register
-				.environment
-				.step(Operation::ReplayExecutor, &[register.identity()], |step| {
-					let inner = ReplayGateExecutor::new(&register.inner)?;
-					step.commit(inner, |inner, _| Ok(Self { inner }))
-				})
-		}
-		/// # Errors
-		/// Collectively rejects primitive/identity mismatch before mutation. Native failure aborts.
-		pub fn apply(
-			&mut self,
-			register: &mut CollectiveRegister<'env, '_, '_>,
-			gate: ReplayGate,
-		) -> Result<()> {
-			let environment = register.environment;
-			environment.step(Operation::ReplayGate, &[register.identity()], |step| {
-				let (kind, angle) = match gate.kind {
-					ReplayKind::H => (0, 0),
-					ReplayKind::X => (1, 0),
-					ReplayKind::Ry(a) => (2, a.to_bits()),
-					ReplayKind::Phase(a) => (3, a.to_bits()),
-				};
-				let words = [
-					kind,
-					angle,
-					u64::try_from(gate.target.unwrap_or(usize::MAX))
-						.map_err(|_| Error::Overflow)?,
-					u64::try_from(gate.control_mask).map_err(|_| Error::Overflow)?,
-					u64::try_from(gate.control_value).map_err(|_| Error::Overflow)?,
-				];
-				let mut payload = [0; 40];
-				for (word, bytes) in words.into_iter().zip(payload.as_chunks_mut::<8>().0) {
-					bytes.copy_from_slice(&word.to_le_bytes());
-				}
-				step.require_equal(&payload);
-				self.inner.validate(&register.inner, gate)?;
-				step.commit((), |(), _| self.inner.apply(&mut register.inner, gate))
-			})
-		}
+/// Control loading, then one full local pass per native call.
+fn gate_envelope(
+	width: usize,
+	calls: usize,
+	deployment: RegisterDeployment,
+) -> Option<ExecutionEnvelope> {
+	let work = calls
+		.checked_mul(deployment.local_amplitudes())?
+		.checked_mul(64)?
+		.checked_add(width.checked_add(1)?.checked_mul(128)?)?;
+	ExecutionEnvelope::on_every_rank(work, calls, deployment.nodes())
+}
+/// Run a stream through `each`, returning the runtime error its visitor cannot carry.
+fn visit(
+	stream: impl FnOnce(GateVisitor<'_>) -> quest_qsvt::Result<()>,
+	mut each: impl FnMut(ReplayGate) -> crate::Result<()>,
+) -> Result<()> {
+	let mut failure = None;
+	let outcome = stream(&mut |gate| {
+		each(gate).map_err(|error| {
+			failure = Some(error);
+			quest_qsvt::Error::Encoding("a replayed gate failed")
+		})
+	});
+	match failure {
+		Some(error) => Err(error.into()),
+		None => Ok(outcome?),
 	}
 }
-#[cfg(all(feature = "mpi", quest_native_mpi))]
-pub use collective::CollectiveReplayGateExecutor;

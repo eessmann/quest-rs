@@ -3,7 +3,7 @@
 This Linux CPU/MPI example creates disjoint COO input shards directly, constructs
 and persists their matching encoding, loads local resources, prepares native
 execution, and repeats controlled forward/adjoint applications. It needs the
-`mpi,qsvt-io` features, serial HDF5, and a matching MPI/SUBCOMM-enabled QuEST.
+`qsvt-io` feature, serial HDF5, and a matching MPI/SUBCOMM-enabled QuEST.
 All Rust in the example is checked with `forbid(unsafe_code)`.
 
 ## Explicit scaling mode
@@ -24,7 +24,7 @@ For a local two-rank example, build against the installed MPI and use its launch
 ```sh
 export QUEST_ROOT=/path/to/quest
 export MPICC=/path/to/matching/mpi/bin/mpicc
-cargo build --locked --release -p quest-rs --features mpi,qsvt-io --example sparse_capacity
+cargo build --locked --release -p quest-rs --features qsvt-io --example sparse_capacity
 export OMP_NUM_THREADS=2 OMP_PLACES=cores OMP_PROC_BIND=close OMP_DYNAMIC=FALSE
 export OMP_STACKSIZE=8388608B
 mkdir /path/to/new-output
@@ -44,7 +44,7 @@ Scaling mode observes the actual soft and hard `RLIMIT_AS` entries through
 MPI baseline address space, managed rank budget, and `(THREADS-1)*STACK_BYTES`.
 Unlimited is an observation, not a promise that allocations will succeed.
 
-Each `rank-N.json` has schema 6, `evidence_kind="scaling-only"` and
+Each `rank-N.json` has schema 8, `evidence_kind="scaling-only"` and
 `capacity_closed=false`, even if a finite process limit was observed. It retains
 the ordinary per-stage timings, communication counters, input hashes, local
 state counts, native array payloads, norm and bounded amplitude sample error.
@@ -79,9 +79,15 @@ sparse_capacity OUTPUT N REPETITIONS AS_CAP MANAGED_RANK_BYTES MANAGED_NODE_BYTE
 ```
 
 It requires equal, finite observed soft/hard `RLIMIT_AS` values equal to `AS_CAP`;
-unlimited or mismatched limits are rejected. Its receipt schemas and
-`process_address_space_cap_bytes` field remain unchanged. Placement-aware finite
-receipts remain schema 5. Existing capacity evidence still needs its separate
+unlimited or mismatched limits are rejected. Finite receipts have schema 9
+without a placement and schema 7 with one. Schemas 7, 8 and 9 succeed 5, 6 and
+the plain receipt that had no version: they omit the portable replay bound, its
+admission counters and the loading route, because a loaded matching now reaches
+execution only through native preparation. The runner under
+`docs/verification/fixtures/sparse-capacity` checks schema 9, and the finite-cap
+runner beside the scaling fixtures checks schema 7. Both still read the receipts
+recorded before that change, each by its own version.
+Existing capacity evidence still needs its separate
 whole-node enforcement and input-size checks; a finite rank limit alone is
 insufficient.
 

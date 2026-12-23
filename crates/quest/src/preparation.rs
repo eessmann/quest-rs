@@ -16,25 +16,33 @@
 //!   and returns a [`RunToken`], which native effects require.
 //!
 //! Per-apply execution cost is not shared here (ADR-0005). Nothing in this module is
-//! public: it changes no public API. Outside `quest`, neither a run token nor a
-//! measured entry can even be named:
+//! public: it changes no public API. The module is private, so outside `quest` neither
+//! a run token nor a measured entry can even be named:
 //! ```compile_fail,E0603
 //! fn forge(token: quest::preparation::RunToken<'_>) {}
 //! ```
 //! ```compile_fail,E0603
 //! fn build(entry: quest::preparation::Measured<'_, Vec<u8>>) {}
 //! ```
-//! Inside `quest`, their fields are private to this module: a run token comes only from
-//! run admission, and a measured entry only from [`Measured::new`] with its value.
+//! Inside `quest`, their fields are private to this module, and a run token is neither
+//! `Clone` nor `Copy` (checked where it is defined). A run token comes only from run
+//! admission, and a measured entry joins its value to the reservation
+//! made for it: [`Measured::new`] does both, and [`Measured::holding`] takes over the
+//! reservation that a collective admission made with [`Measured::charge`].
 mod ledger;
 #[cfg(any(test, feature = "qsvt"))]
 mod measured;
 mod oracle;
 mod stamp;
 
+/// The ledger property's fixtures and checks, for the region walk's own property.
+#[cfg(all(test, any(feature = "qsvt", all(feature = "mpi", quest_native_mpi))))]
+pub use ledger::tests as ledger_tests;
 #[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
 pub use ledger::{Admitted, PreparationInputs};
 pub use ledger::{ChannelId, MatrixId, OracleId, Pools, Requests, ResetId};
 #[cfg(feature = "qsvt")]
-pub use measured::Measured;
+pub use measured::{Measured, Retained};
+#[cfg(feature = "qsvt")]
+pub use stamp::Stamp;
 pub use stamp::{NumericalStamp, RegisterShape, RunToken};

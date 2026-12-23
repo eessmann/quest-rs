@@ -6,6 +6,8 @@
 use quest_cfd::{
 	classical_history::{ReferenceBudget, solve_reference},
 	history::HistorySystem,
+	physical_model::PhysicalModel,
+	temporal_layout::{TemporalGrid, TemporalOrder},
 };
 use quest_numerics::{Complex64, SparseFormat, SparseLimits, SparseMatrix};
 use std::sync::Arc;
@@ -15,9 +17,13 @@ fn complex_constant_history_is_recovered_and_budget_checked()
 	let zero =
 		SparseMatrix::from_triplets(2, 2, SparseFormat::Csr, vec![], SparseLimits::default())?;
 	let initial = [Complex64::new(1., -0.5), Complex64::new(-0.2, 2.)];
-	for order in [1, 2] {
-		let history =
-			HistorySystem::assemble(&zero, &initial, 0.1, 3, order, SparseLimits::default())?;
+	for order in [TemporalOrder::Dg1, TemporalOrder::Dg2] {
+		let history = HistorySystem::assemble(
+			&zero,
+			&initial,
+			&TemporalGrid::new(0.1, 3, order)?,
+			SparseLimits::default(),
+		)?;
 		let result = solve_reference(&history, ReferenceBudget::default())?;
 		assert!(result.relative_residual < 1e-13);
 		for (actual, expected) in result.solution.iter().zip(initial.iter().cycle()) {
@@ -56,7 +62,9 @@ fn burgers_history_refines_time_at_fixed_full_physical_and_lift_dimensions()
 	};
 	let model = BurgersDg::new(4, 1, 0.1)?;
 	let initial = model.initial_state(0.01)?;
-	let ode = model.polynomial_ode();
+	let ode = model
+		.polynomial_ode(mathcore::multivariate::PolynomialLimits::default())?
+		.ode;
 	let scale = ode
 		.experimental_scaling(&initial, 0.1)?
 		.scale
@@ -72,13 +80,11 @@ fn burgers_history_refines_time_at_fixed_full_physical_and_lift_dimensions()
 		.collect();
 	for order in [1, 2] {
 		let mut previous = f64::INFINITY;
-		for cells in [1, 2, 4] {
+		for slabs in [1, 2, 4] {
 			let history = HistorySystem::assemble_dynamics(
 				&hierarchy,
 				&lifted,
-				0.1,
-				cells,
-				order,
+				&TemporalGrid::new(0.1, slabs, TemporalOrder::try_from(order)?)?,
 				SparseLimits::default(),
 			)?;
 			let result = solve_reference(
@@ -89,16 +95,15 @@ fn burgers_history_refines_time_at_fixed_full_physical_and_lift_dimensions()
 					..ReferenceBudget::default()
 				},
 			)?;
-			let final_slice = result
-				.solution
-				.get(result.solution.len() - hierarchy.dimension()..)
-				.ok_or("final history block")?;
-			let error = final_slice
+			let error = history
+				.layout()
+				.final_node()
+				.values(&result.solution)?
 				.iter()
 				.zip(&reference)
 				.fold(0_f64, |norm, (a, b)| norm.hypot((a - b).norm()));
 			eprintln!(
-				"Burgers DG{order} time cells={cells}, dimension={}, final full-hierarchy error={error:e}, residual={:e}",
+				"Burgers DG{order} slabs={slabs}, dimension={}, final full-hierarchy error={error:e}, residual={:e}",
 				history.operator().rows(),
 				result.relative_residual
 			);

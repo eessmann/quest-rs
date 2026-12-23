@@ -26,7 +26,9 @@ AS_BYTES = 2147483648
 OUTPUT_BYTES = 4194304
 RECEIPT_BYTES = 131072
 U64_MAX = (1 << 64) - 1
-ROW_SCHEMA = "quest-persisted-weighted-transform-row-v1"
+ROW_SCHEMA = "quest-persisted-weighted-transform-row-v2"
+# Rows recorded in October 2026 also charge a source clone per child and preflight work per apply.
+RECORDED_ROW_SCHEMA = "quest-persisted-weighted-transform-row-v1"
 INDEX_SCHEMA = "quest-persisted-weighted-transform-index-v1"
 MEMORY = {"rss_endpoint_bytes","rss_high_water_bytes","address_space_endpoint_bytes","address_space_high_water_bytes"}
 ROUTING = {"batches","local_pair_candidates","maximum_batch_pairs","maximum_routed_amplitudes","coordination_calls","indexed_reads","indexed_writes","sent_bytes","received_bytes"}
@@ -206,12 +208,13 @@ def memory(v):
     require(v['rss_high_water_bytes']>=v['rss_endpoint_bytes'] and v['address_space_high_water_bytes']>=v['address_space_endpoint_bytes'],"memory high-water")
 
 
-def children(stages,parts):
+def children(stages,parts,recorded=False):
     require(type(stages) is dict and type(stages.get('children')) is list and len(stages['children'])==3,"three retained children")
     for index,c in enumerate(stages['children']):
         require(type(c) is dict,'child receipt object')
         require(c.get('term')==index,"child order");header(c.get('header'))
-        for k in ['returned_source_bytes','source_clone_bytes','actual_target_bytes','native_preparation_scratch_allowance','whole_rank_admitted_ceiling','planned_whole_rank_peak','whole_node_admitted_ceiling','constructor_work']:integer(c.get(k),1)
+        require(('source_clone_bytes' in c)==recorded,"source clone charge of the row version")
+        for k in ['returned_source_bytes','actual_target_bytes','native_preparation_scratch_allowance','whole_rank_admitted_ceiling','planned_whole_rank_peak','whole_node_admitted_ceiling','constructor_work']+['source_clone_bytes']*recorded:integer(c.get(k),1)
         integer(c.get('application_payload_ceiling'),0 if parts==1 else 1,8388608)
         require(c['whole_rank_admitted_ceiling']<=FIXED['rank_bytes'] and c['whole_node_admitted_ceiling']<=FIXED['node_bytes'],"bridge whole-live caps")
         stage(c.get('load'));stage(c.get('bridge'))
@@ -238,7 +241,8 @@ def rollup(receipts):
 def validate_row(row,mode,world_parts):
     finite_tree(row)
     require(type(row) is dict and set(row)=={'schema','mode','world_rank','world_parts','rank','parts','status','phase','error','stages','result','fixed','claims','memory','environment_accounted_bytes'},"row fields")
-    require(row['schema']==ROW_SCHEMA and row['mode']==mode and row['world_parts']==world_parts,"row identity")
+    require(row['schema'] in (ROW_SCHEMA,RECORDED_ROW_SCHEMA) and row['mode']==mode and row['world_parts']==world_parts,"row identity")
+    recorded=row['schema']==RECORDED_ROW_SCHEMA
     world_rank=integer(row['world_rank'],0,world_parts-1);parts=2 if mode=='split' else world_parts
     integer(row['world_parts'],1,8);integer(row['parts'],1,8);integer(row['rank'],0,parts-1)
     require(row['parts']==parts and row['rank']==world_rank%parts,"group partition")
@@ -269,7 +273,7 @@ def validate_row(row,mode,world_parts):
                 integer(b.get('file_bytes'),1,1048576)
                 for k in ['sha256','semantic_sha256']:require(type(b.get(k)) is list and len(b[k])==32 and all(type(x) is int and 0<=x<=255 for x in b[k]),"bucket SHA bytes")
         return
-    children(row['stages'],parts);degree=phase_freeze(v.get('freeze'))
+    children(row['stages'],parts,recorded);degree=phase_freeze(v.get('freeze'))
     require(v['freeze']['source_identity']==row['stages']['source_identity'] and v['freeze']['construction_identity']==row['stages']['construction_identity'],"compiled A/U IDs")
     if mode=='compile':
         require(row['status']=='completed' and v.get('status')=='completed' and v.get('compilation_envelope_bytes')==FIXED['compile_bytes'],"one-time compilation")
@@ -295,7 +299,8 @@ def validate_row(row,mode,world_parts):
         require(t['source_queries']==2*degree and t['child_events']==6*degree,"actual source call receipt")
         if parts>1:require(t['routing']['sent_bytes']>0,"actual cross-rank matching sends")
         a=c.get('admission');require(type(a) is dict,"apply admission")
-        for k,cap in [('max_rank_work',8000000000),('aggregate_work',64000000000),('native_dispatches',1000000),('aggregate_application_payload_ceiling',8000000000),('control_calls',2000000),('preflight_work',1000000000),('managed_rank_peak_bytes',67108864)]:integer(a.get(k),0,cap)
+        require(('preflight_work' in a)==recorded,"preflight charge of the row version")
+        for k,cap in [('max_rank_work',8000000000),('aggregate_work',64000000000),('native_dispatches',1000000),('aggregate_application_payload_ceiling',8000000000),('control_calls',2000000),('managed_rank_peak_bytes',67108864)]+[('preflight_work',1000000000)]*recorded:integer(a.get(k),0,cap)
 
     require(v['cumulative_max_rank_work']==sum(call['admission']['max_rank_work'] for call in v['calls']),'three admitted work sum')
 

@@ -38,7 +38,7 @@ googletest.workspace = true
 proptest.workspace = true
 quest-qsp = { path = "../quest-qsp" }
 trybuild = { workspace = true }
-rustix = { workspace = true, features = ["process"] }
+rustix = { workspace = true, features = ["process", "stdio"] }
 
 [lints]
 workspace = true
@@ -50,7 +50,7 @@ codespan-reporting = ["quest-compile/codespan-reporting"]
 workers = ["quest-compile/workers"]
 ndarray = ["dep:ndarray"]
 qsvt = ["dep:quest-qsvt"]
-qsvt-io = ["qsvt", "dep:quest-qsvt-io"]
+qsvt-io = ["qsvt", "mpi", "dep:quest-qsvt-io"]
 
 [[bench]]
 name = "qsvt_execution"

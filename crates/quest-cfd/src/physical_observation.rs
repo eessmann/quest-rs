@@ -12,7 +12,9 @@
 use crate::{
 	CfdError,
 	configuration::ConfigurationGrid,
+	coordinate_values::{CoordinateObservable, DataIdentity, QueryCosts, count_word},
 	kvn_recipe::KvnRecipeLimits,
+	physical_model::PhysicalModel,
 	physical_space::{BoxBoundarySide, PhysicalSpace, PolynomialBoundary},
 	probability_observation::DiagonalRange,
 	simplex::SimplexBdm,
@@ -609,7 +611,7 @@ impl PreparedPhysicalObservable {
 			)?,
 			mul(8, self.dimension())?,
 		)?;
-		let query_bytes = add(mul(32, self.dimension())?, 512)?;
+		let query_bytes = configuration_query_bytes(self.dimension());
 		let query_work = add(self.resources.query_work, mul(32, self.dimension())?)?;
 		if add(retained, query_bytes)? > limits.max_bytes || query_work > limits.max_query_work {
 			return Err(invalid());
@@ -635,58 +637,72 @@ impl PreparedPhysicalObservable {
 			point: RefCell::new(point),
 			range: DiagonalRange::new(range.lower(), range.upper())?,
 			retained,
-			query_bytes,
 			query_work,
+			identity: self.configuration_identity(grid),
 		})
 	}
+	/// Hash the captured coefficients with their exponents, over one configuration grid. The
+	/// observable's kind and provenance only describe how those numbers were captured.
+	fn configuration_identity(&self, grid: &ConfigurationGrid) -> DataIdentity {
+		let mut hasher = DataIdentity::hasher("grid-physical-observable")
+			.identity(grid.identity())
+			.word(count_word(self.dimension()));
+		for (powers, coefficient) in self.kernel.terms() {
+			hasher = hasher
+				.words(
+					powers
+						.iter()
+						.enumerate()
+						.filter(|(_, power)| **power != 0)
+						.flat_map(|(axis, power)| [count_word(axis), u64::from(*power)]),
+				)
+				.word(coefficient.to_bits());
+		}
+		hasher.finish()
+	}
+}
+/// Scratch of decoding one tensor index and evaluating the kernel there. It saturates, so that a
+/// dimension too large to charge exceeds every budget.
+const fn configuration_query_bytes(dimension: usize) -> usize {
+	dimension.saturating_mul(32).saturating_add(512)
 }
 /// No complete configuration table: decode one tensor index and query shared kernels.
 ///
-/// The callback is deterministic, single-threaded and compatible with probability
-/// reduction. Retained bytes include the borrowed full kernel/grid and scratch capacity.
+/// Queries are deterministic and single-threaded. Retained bytes include the borrowed full
+/// kernel/grid and scratch capacity.
 pub struct GridPhysicalObservable<'a> {
 	prepared: &'a PreparedPhysicalObservable,
 	grid: &'a ConfigurationGrid,
 	point: RefCell<Vec<f64>>,
 	range: DiagonalRange,
 	retained: usize,
-	query_bytes: usize,
 	query_work: usize,
+	identity: DataIdentity,
 }
-impl GridPhysicalObservable<'_> {
-	#[must_use]
-	pub const fn configuration_dimension(&self) -> usize {
+impl CoordinateObservable for GridPhysicalObservable<'_> {
+	fn dimension(&self) -> usize {
 		self.grid.dimension()
 	}
-	#[must_use]
-	pub const fn physical_preparation_resources(&self) -> PhysicalObservableResources {
-		self.prepared.resources()
+	fn costs(&self) -> QueryCosts {
+		QueryCosts {
+			retained_bytes: self.retained,
+			query_bytes: configuration_query_bytes(self.prepared.dimension()),
+			query_work: self.query_work,
+		}
 	}
-	#[must_use]
-	pub const fn range(&self) -> DiagonalRange {
+	/// Every node is selected.
+	fn selection_work(&self) -> usize {
+		1
+	}
+	fn identity(&self) -> DataIdentity {
+		self.identity
+	}
+	fn range(&self) -> DiagonalRange {
 		self.range
 	}
-	#[must_use]
-	pub const fn retained_bytes(&self) -> usize {
-		self.retained
-	}
-	#[must_use]
-	pub const fn query_bytes(&self) -> usize {
-		self.query_bytes
-	}
-	#[must_use]
-	pub const fn query_work(&self) -> usize {
-		self.query_work
-	}
-	/// Single range-enclosure preparation work ceiling, additional to the physical snapshot.
-	#[must_use]
-	pub const fn preparation_work(&self) -> usize {
-		self.query_work
-	}
-	/// Query one real diagonal value; tensor weights belong to the state amplitudes.
-	/// # Errors
-	/// Rejects out-of-range indices, reentrant use, and nonfinite arithmetic.
-	pub fn value(&self, mut index: usize) -> Result<f64, CfdError> {
+	/// One real diagonal value; tensor weights belong to the state amplitudes. Reentrant use is
+	/// an error.
+	fn value(&self, mut index: usize) -> Result<Option<f64>, CfdError> {
 		if index >= self.grid.dimension() {
 			return Err(invalid());
 		}
@@ -698,7 +714,7 @@ impl GridPhysicalObservable<'_> {
 				.ok_or_else(invalid)?;
 			index /= self.grid.axis_dimension();
 		}
-		self.prepared.value(&point)
+		self.prepared.value(&point).map(Some)
 	}
 }
 #[cfg(test)]

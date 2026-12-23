@@ -2,7 +2,7 @@
 	dead_code,
 	reason = "The cold integration imports consumer support modules without running its publication campaign entry point"
 )]
-#![cfg(all(feature = "qsvt-io", feature = "mpi", quest_native_mpi))]
+#![cfg(all(feature = "qsvt-io", quest_native_mpi))]
 #![allow(
 	clippy::arithmetic_side_effects,
 	clippy::indexing_slicing,
@@ -17,16 +17,20 @@ mod execution;
 mod phases;
 #[path = "../examples/persisted_weighted_transform/policy.rs"]
 mod policy;
+#[path = "support/prepared_source.rs"]
+mod prepared_source;
 #[path = "../examples/persisted_weighted_transform/runtime.rs"]
 mod runtime;
+use googletest::prelude::{eq, verify_that};
+use prepared_source::Amplitudes as _;
 use quest::{
 	Complex64, MemoryBudget, QubitCount,
 	collective::{CollectiveEnvironment, MpiRuntime},
+	qsvt::source_transform::{Controls, PreparedSourceTransform},
 };
 use quest_qsvt::{
-	EncodingDescriptor, FrozenMatchingRecord, MatchingHeader, NumericalPolicy, ReplayEncoding,
-	ReplayGate,
-	matching_resource::{MatchingResource, ResourceMatchingEncoding},
+	CyclicPartition, MatchingEncoding, MatchingShard, NumericalPolicy, ReplayEncoding,
+	matching_directory::{ReplayLimits, ShardDirectory},
 	portfolio::{PortfolioLimits, WeightedLcu},
 	replay_transform::{ReplayTransform, TransformSchedule},
 };
@@ -183,95 +187,11 @@ fn distributed_consumer_readout_uses_matching_packets() -> Result {
 	}
 	Ok(())
 }
-#[derive(Clone, Debug)]
-struct FullResource {
-	header: MatchingHeader,
-	id: u64,
-	records: Vec<FrozenMatchingRecord>,
-}
-impl MatchingResource for FullResource {
-	fn header(&self) -> MatchingHeader {
-		self.header
-	}
-	fn frozen_identity(&self) -> u64 {
-		self.id
-	}
-	fn retained_bytes(&self) -> quest_qsvt::Result<usize> {
-		Ok(self.records.capacity() * size_of::<FrozenMatchingRecord>() + size_of::<Self>())
-	}
-	fn query_work_bound(&self) -> usize {
-		64
-	}
-	fn query_communication_bound(&self) -> usize {
-		0
-	}
-	fn next_record(
-		&self,
-		color: usize,
-		bound: Option<usize>,
-		reverse: bool,
-	) -> quest_qsvt::Result<Option<FrozenMatchingRecord>> {
-		let candidates = self.records.iter().filter(|r| {
-			r.column().color == color
-				&& bound.is_none_or(|b| {
-					if reverse {
-						r.column().source < b
-					} else {
-						r.column().source > b
-					}
-				})
-		});
-		Ok(if reverse {
-			candidates.max_by_key(|r| r.column().source)
-		} else {
-			candidates.min_by_key(|r| r.column().source)
-		}
-		.copied())
-	}
-	fn forward(
-		&self,
-		color: usize,
-		source: usize,
-	) -> quest_qsvt::Result<Option<FrozenMatchingRecord>> {
-		Ok(self
-			.records
-			.iter()
-			.find(|r| r.column().color == color && r.column().source == source)
-			.copied())
-	}
-	fn reverse(&self, color: usize, destination: usize) -> quest_qsvt::Result<Option<usize>> {
-		Ok(self
-			.records
-			.iter()
-			.find(|r| r.column().color == color && r.column().destination == destination)
-			.map(|r| r.column().source))
-	}
-}
-#[derive(Clone, Debug)]
-struct Oracle {
-	resource: ResourceMatchingEncoding<FullResource>,
-	descriptor: EncodingDescriptor,
-}
-impl ReplayEncoding for Oracle {
-	fn descriptor(&self) -> quest_qsvt::Result<EncodingDescriptor> {
-		Ok(self.descriptor.clone())
-	}
-	fn retained_bytes(&self) -> quest_qsvt::Result<usize> {
-		self.resource.retained_bytes()
-	}
-	fn visit_replay(
-		&self,
-		adjoint: bool,
-		visitor: &mut dyn FnMut(ReplayGate) -> quest_qsvt::Result<()>,
-	) -> quest_qsvt::Result<()> {
-		self.resource.visit_replay(adjoint, visitor)
-	}
-}
-fn oracle(directory: &Path, term: usize) -> Result<Oracle> {
+/// The published records behind the portable stream, every bucket in one shard.
+fn oracle(directory: &Path, term: usize) -> Result<MatchingEncoding> {
 	let path = directory.join(format!("term-{term}"));
 	let io = runtime::persistence().io;
 	let manifest = MatchingManifest::open(path.join("manifest.json"), io)?;
-	let header = manifest.header()?;
 	let mut records = Vec::new();
 	for bucket in 0..8 {
 		manifest
@@ -282,26 +202,16 @@ fn oracle(directory: &Path, term: usize) -> Result<Oracle> {
 			})?;
 	}
 	assert_eq!(records.len(), 8);
-	let descriptor = EncodingDescriptor::from_matching_header(header)?;
-	let resource = ResourceMatchingEncoding::new(
-		FullResource {
-			header,
-			id: u64::from_le_bytes(manifest.semantic_sha256()[..8].try_into()?),
-			records,
-		},
-		runtime::persistence().replay,
+	let shard = MatchingShard::from_parts(
+		manifest.header()?,
+		CyclicPartition::new(0, 1)?,
+		records,
+		NumericalPolicy::default(),
 	)?;
-	// Resource admission independently validates the actual immutable colored records/angles.
-	// Native uses the header completion identity; the portable resource adds file provenance.
-	// This test adapter uses native completion metadata only after checking identical records.
-	assert_eq!(
-		resource.recipe().descriptor().source_identity,
-		descriptor.source_identity
-	);
-	Ok(Oracle {
-		resource,
-		descriptor,
-	})
+	Ok(MatchingEncoding::new(
+		ShardDirectory::new(shard)?,
+		ReplayLimits::default(),
+	)?)
 }
 fn consumer_admission(
 	env: &CollectiveEnvironment<'_, '_>,
@@ -447,7 +357,6 @@ fn immutable_persisted_three_term_cold_whole_u_and_literal_adjoint() -> Result {
 	} else {
 		world.duplicate()?
 	};
-	let rank = usize::try_from(comm.rank())?;
 	let parts = usize::try_from(comm.size())?;
 	let env = CollectiveEnvironment::builder(&comm)
 		.memory_budget(MemoryBudget::new(policy::RANK_BYTES))
@@ -486,48 +395,48 @@ fn immutable_persisted_three_term_cold_whole_u_and_literal_adjoint() -> Result {
 		},
 	)?;
 	let mut prepared =
-		env.prepare_matching_lcu_transform(source, 4, schedule, runtime::transform_limits())?;
+		PreparedSourceTransform::prepare(source, 4, schedule, runtime::transform_limits())?;
 	let mut state = env.state_vector_local(QubitCount::new(8)?)?;
-	let initial: Vec<_> = (0..256)
-		.map(|i| Complex64::new(f64::from(i % 13) - 6., f64::from(i % 7) - 3.))
-		.collect();
-	let norm = initial.iter().map(Complex64::norm_sqr).sum::<f64>().sqrt();
-	let initial: Vec<_> = initial.iter().map(|a| a / norm).collect();
-	let local = state.deployment().local_amplitudes();
-	let start = rank * local;
 	if mode == "admission" {
-		state.write_local_amplitudes(0, &initial[start..start + local])?;
+		state
+			.load(&prepared_source::state(QubitCount::new(8)?))
+			.map_err(|failure| failure.to_string())?;
 		consumer_admission(&env, &state, &comm, &directory)?;
 	}
-	for adjoint in [false, true] {
-		for value in [0, 32] {
-			state.write_local_amplitudes(0, &initial[start..start + local])?;
-			prepared.admit_apply(&state, adjoint, 32, value)?;
-			prepared.apply(&mut state, adjoint, 32, value)?;
-			let mut expected = initial.clone();
-			portable.apply_mapped_reference(
-				&mut expected,
-				&[0, 7, 6, 1, 2, 3, 4],
-				32,
-				value,
+	prepared_source::differential(
+		&mut state,
+		(
+			QubitCount::new(8)?,
+			&[0, 7, 6, 1, 2, 3, 4],
+			[
+				Controls::NONE,
+				Controls::new(32, 0)?,
+				Controls::new(32, 32)?,
+			],
+		),
+		|block, adjoint| {
+			portable.apply_reference(
+				block,
 				adjoint,
 				NumericalPolicy {
 					max_bytes: policy::LOAD_BYTES,
 				},
-			)?;
-			let actual = state.read_local_amplitudes(0, local)?;
-			for (a, b) in actual.iter().zip(&expected[start..start + local]) {
-				assert!((*a - *b).norm() < 3e-12);
-			}
-			let receipt = prepared.last_apply_telemetry().ok_or("receipt")?;
-			assert!(receipt.exact);
-			assert_eq!(receipt.source_queries, 6);
-			assert_eq!(receipt.child_events, 18);
-			if parts > 1 {
-				assert!(receipt.routing.point_to_point_sent_bytes > 0);
-			}
-		}
-	}
+			)
+		},
+		|| env.view().allocated_bytes(),
+		|state, adjoint, controls| prepared.apply(state, adjoint, controls),
+		|applied| {
+			let telemetry = applied.telemetry;
+			verify_that!(telemetry.exact, eq(true))?;
+			verify_that!(telemetry.source_queries, eq(6))?;
+			verify_that!(telemetry.child_events, eq(18))?;
+			verify_that!(
+				telemetry.routing.point_to_point_sent_bytes > 0,
+				eq(parts > 1)
+			)
+		},
+	)
+	.map_err(|failure| failure.to_string())?;
 	drop(reference_guard);
 	Ok(())
 }

@@ -1,10 +1,12 @@
-#![cfg(all(feature = "qsvt-io", feature = "mpi", quest_native_mpi))]
+#![cfg(all(feature = "qsvt-io", quest_native_mpi))]
 #![allow(
 	clippy::arithmetic_side_effects,
 	clippy::indexing_slicing,
 	clippy::panic_in_result_fn,
-	reason = "Small independent portable and native differential plus collective assertions"
+	reason = "Small independent native differential plus collective assertions"
 )]
+#[path = "support/prepared_source.rs"]
+mod prepared_source;
 #[path = "../examples/support/mpi.rs"]
 mod support;
 use quest::{
@@ -12,82 +14,24 @@ use quest::{
 	collective::{CollectiveEnvironment, MpiRuntime},
 	qsvt::{
 		matching::preprocess::{ProducerLimits, produce_matching},
-		persisted_matching::{
-			LoadedMatching, PersistenceLimits, load_matching, load_matching_resource,
-			publish_produced,
-		},
-		replay_native::CollectiveReplayGateExecutor,
+		persisted_matching::{PersistenceLimits, load_matching, publish_produced},
+		source_transform::{Controls, ExecutionLimits, PreparedSource},
 	},
 };
-use quest_compile::{Angle, Control, ControlState, Gate, QuantumRegionBuilder};
-use quest_qsvt::{MatchingEncoding, NumericalPolicy, ReplayKind, materialize_program};
+use quest_qsvt::{MatchingEncoding, NumericalPolicy};
 use std::path::PathBuf;
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-fn portable(
-	comm: &quest::collective::MpiCommunicator<'_>,
-	loaded: &LoadedMatching,
-	targets: &[usize],
-	mask: usize,
-	value: usize,
-	adjoint: bool,
-) -> TestResult<faer::Mat<Complex64>> {
-	let mut builder = QuantumRegionBuilder::new(7, 0)?;
-	let mut count = 0;
-	loaded.visit_gates(comm, targets, mask, value, adjoint, |primitive| {
-		count += 1;
-		if count > 512 {
-			return Err(quest::Error::Value("cold portable fixture gate bound"));
-		}
-		let mut controls = Vec::new();
-		for bit in 0..7 {
-			if primitive.control_mask & (1 << bit) != 0 {
-				controls.push(Control::new(
-					builder.qubit(bit)?,
-					if primitive.control_value & (1 << bit) == 0 {
-						ControlState::Zero
-					} else {
-						ControlState::One
-					},
-				));
-			}
-		}
-		if let ReplayKind::Phase(angle) = primitive.kind {
-			builder.global_phase(Angle::radians(angle)?, &controls)?;
-		} else {
-			let gate = match primitive.kind {
-				ReplayKind::H => Gate::H,
-				ReplayKind::X => Gate::X,
-				ReplayKind::Ry(a) => Gate::Ry(Angle::radians(a)?),
-				ReplayKind::Phase(_) => return Err(quest::Error::Value("phase fixture")),
-			};
-			builder.gate(
-				gate,
-				&[builder.qubit(
-					primitive
-						.target
-						.ok_or(quest::Error::Value("target fixture"))?,
-				)?],
-				&controls,
-			)?;
-		}
-		Ok(())
-	})?;
-	Ok(materialize_program(
-		&builder.finish()?.bind(&[])?,
-		NumericalPolicy::default(),
-	)?)
-}
 #[test]
 #[allow(
 	clippy::too_many_lines,
 	reason = "Self-launching bounded MPI lifecycle fixture exercises collective sequence and full register differentials"
 )]
-fn persisted_gate_replay_and_collective_restart() -> TestResult {
+fn persisted_matching_loads_and_restarts_collectively() -> TestResult {
 	if std::env::var("QUEST_RESOURCE_CHILD").is_err() {
 		let mut canonical = None;
 		let base =
-			std::env::temp_dir().join(format!("quest-persisted-replay-{}", std::process::id()));
+			std::env::temp_dir().join(format!("quest-persisted-restart-{}", std::process::id()));
 		std::fs::create_dir(&base)?;
 		for (ranks, split) in [(1, 0), (2, 0), (4, 0), (8, 0), (4, 1)] {
 			let directory = base.join(format!("job-{ranks}-{split}"));
@@ -98,7 +42,7 @@ fn persisted_gate_replay_and_collective_restart() -> TestResult {
 			)?
 			.args([
 				"--exact",
-				"persisted_gate_replay_and_collective_restart",
+				"persisted_matching_loads_and_restarts_collectively",
 				"--nocapture",
 				"--test-threads=1",
 			])
@@ -125,7 +69,7 @@ fn persisted_gate_replay_and_collective_restart() -> TestResult {
 				}
 			}
 			eprintln!(
-				"Persisted gate replay ranks={ranks} split={split}: {}",
+				"Persisted load ranks={ranks} split={split}: {}",
 				identities[0]
 			);
 		}
@@ -144,7 +88,7 @@ fn persisted_gate_replay_and_collective_restart() -> TestResult {
 			)?
 			.args([
 				"--exact",
-				"persisted_gate_replay_and_collective_restart",
+				"persisted_matching_loads_and_restarts_collectively",
 				"--nocapture",
 				"--test-threads=1",
 			])
@@ -266,14 +210,7 @@ fn persisted_gate_replay_and_collective_restart() -> TestResult {
 	);
 	assert!(loaded.retained_bytes() < 16_384);
 	let targets = [3, 0, 2, 1, 4];
-	let matrix = portable(&comm, &loaded, &targets, 1 << 6, 0, false)?;
-	let reverse = portable(&comm, &loaded, &targets, 1 << 6, 0, true)?;
-	for row in 0..128 {
-		for col in 0..128 {
-			assert!((reverse[(row, col)] - matrix[(col, row)].conj()).norm() < 2e-12);
-		}
-	}
-	// Independent serial matching construction supplies the whole-unitary semantic reference.
+	// An independent serial construction, applied by the direct kernel, is the reference.
 	let sparse = quest_numerics::SparseMatrix::from_triplets(
 		2,
 		3,
@@ -287,137 +224,41 @@ fn persisted_gate_replay_and_collective_restart() -> TestResult {
 		quest_numerics::SparseLimits::default(),
 	)?;
 	let reference = MatchingEncoding::from_sparse(&sparse, NumericalPolicy::default())?;
-	let local_matrix = quest_qsvt::materialize_oracle(
-		&reference.to_oracle(NumericalPolicy::default())?,
-		NumericalPolicy::default(),
-	)?;
-	for row in 0..128 {
-		for col in 0..128 {
-			let expected = if row & (1 << 6) != 0 {
-				Complex64::new(f64::from(row == col), 0.0)
-			} else if row & 0b110_0000 != col & 0b110_0000 {
-				Complex64::new(0.0, 0.0)
-			} else {
-				let extract = |index: usize| {
-					targets
-						.iter()
-						.enumerate()
-						.fold(0, |v, (bit, target)| v | (((index >> target) & 1) << bit))
-				};
-				local_matrix[(extract(row), extract(col))]
-			};
-			assert!((matrix[(row, col)] - expected).norm() < 3e-12);
-		}
-	}
 	let environment = CollectiveEnvironment::builder(&comm)
 		.memory_budget(MemoryBudget::new(8_388_608))
 		.build()?;
 	let mut register = environment.state_vector_local(QubitCount::new(7)?)?;
-	let mut primitive = CollectiveReplayGateExecutor::new(&register)?;
-	// Identity and malformed primitive checks do not mutate the initial state.
-	register.init_zero()?;
-	let initial_zero =
-		register.read_local_amplitudes(0, register.deployment().local_amplitudes())?;
-	assert!(
-		primitive
-			.apply(
-				&mut register,
-				quest_qsvt::ReplayGate {
-					kind: ReplayKind::Ry(f64::NAN),
-					target: Some(0),
-					control_mask: 0,
-					control_value: 0
-				}
-			)
-			.is_err()
-	);
-	assert!(
-		primitive
-			.apply(
-				&mut register,
-				quest_qsvt::ReplayGate {
-					kind: ReplayKind::X,
-					target: Some(0),
-					control_mask: 1,
-					control_value: 1
-				}
-			)
-			.is_err()
-	);
-	assert_eq!(
-		register.read_local_amplitudes(0, initial_zero.len())?,
-		initial_zero
-	);
-	let mut narrow = environment.state_vector_local(QubitCount::new(6)?)?;
-	assert!(
-		primitive
-			.apply(
-				&mut narrow,
-				quest_qsvt::ReplayGate {
-					kind: ReplayKind::X,
-					target: Some(0),
-					control_mask: 0,
-					control_value: 0
-				}
-			)
-			.is_err()
-	);
-	drop(narrow);
-	drop(primitive);
 	let mut fused = environment.prepare_matching(
 		loaded.shard().clone(),
 		QubitCount::new(7)?,
 		targets.to_vec(),
+		ExecutionLimits::default(),
 	)?;
-	let local = register.deployment().local_amplitudes();
-	let start = rank * local;
-	let state: Vec<_> = (0..128_u32)
-		.map(|i| Complex64::new(f64::from(i % 13) - 6.0, f64::from(i % 7) - 3.0))
-		.collect();
-	let norm = state.iter().map(Complex64::norm_sqr).sum::<f64>().sqrt();
-	let state: Vec<_> = state.into_iter().map(|v| v / norm).collect();
-	for outer_value in [0, 1 << 6] {
-		for adjoint in [false, true] {
-			register.write_local_amplitudes(0, &state[start..start + local])?;
-			loaded.apply_native(&mut register, &targets, 1 << 6, outer_value, adjoint)?;
-			let actual = register.read_local_amplitudes(0, local)?;
-			let unitary = if outer_value == 0 {
-				if adjoint { &reverse } else { &matrix }
-			} else {
-				// Build the same independent portable production stream for signed-one control.
-				&portable(&comm, &loaded, &targets, 1 << 6, outer_value, adjoint)?
-			};
-			for (row, a) in (start..start + local).zip(&actual) {
-				let expected: Complex64 =
-					(0..128).map(|col| unitary[(row, col)] * state[col]).sum();
-				assert!((*a - expected).norm() < 3e-12);
-			}
-			register.write_local_amplitudes(0, &state[start..start + local])?;
-			fused.apply(&mut register, adjoint, 1 << 6, outer_value)?;
-			for (a, b) in register
-				.read_local_amplitudes(0, local)?
-				.iter()
-				.zip(&actual)
-			{
-				assert!((*a - *b).norm() < 3e-12);
-			}
-		}
-	}
-	assert!(
-		loaded
-			.apply_native(&mut register, &[3, 0, 2, 1, 1], 1 << 6, 0, false)
-			.is_err()
-	);
+	let outer = 1 << 6;
+	prepared_source::differential(
+		&mut register,
+		(
+			QubitCount::new(7)?,
+			&targets,
+			[
+				Controls::NONE,
+				Controls::new(outer, 0)?,
+				Controls::new(outer, outer)?,
+			],
+		),
+		|block, adjoint| reference.apply_reference(block, adjoint, NumericalPolicy::default()),
+		|| environment.view().allocated_bytes(),
+		|register, adjoint, controls| fused.apply(register, adjoint, controls),
+		|_| Ok(()),
+	)
+	.map_err(|failure| failure.to_string())?;
 	assert!(
 		load_matching(
 			&comm,
 			&path,
 			&directory,
 			PersistenceLimits {
-				replay: quest_qsvt::matching_resource::ResourceReplayLimits {
-					max_work: 1,
-					..limits.replay
-				},
+				max_work: 1,
 				..limits
 			}
 		)
@@ -435,8 +276,9 @@ fn persisted_gate_replay_and_collective_restart() -> TestResult {
 		)
 		.is_err()
 	);
-	// File replacement cannot change the already owned resource. A new load rejects it.
+	// File replacement cannot change the already owned records. A new load rejects it.
 	if mode.is_empty() {
+		let owned = loaded.shard().records().to_vec();
 		let malformed = directory.join("matching-0000000000000000.h5");
 		let original = if rank == 0 {
 			let bytes = std::fs::read(&malformed)?;
@@ -447,7 +289,6 @@ fn persisted_gate_replay_and_collective_restart() -> TestResult {
 		};
 		support::barrier(&comm)?;
 		assert!(load_matching(&comm, &path, &directory, limits).is_err());
-		assert!(load_matching_resource(&comm, &path, &directory, limits.into()).is_err());
 		if let Some(bytes) = original {
 			std::fs::write(&malformed, bytes)?;
 		}
@@ -458,13 +299,7 @@ fn persisted_gate_replay_and_collective_restart() -> TestResult {
 
 		support::barrier(&comm)?;
 		assert!(load_matching(&comm, &path, &directory, limits).is_err());
-		assert!(load_matching_resource(&comm, &path, &directory, limits.into()).is_err());
-		let replayed = portable(&comm, &loaded, &targets, 1 << 6, 0, false)?;
-		for row in 0..128 {
-			for col in 0..128 {
-				assert!((replayed[(row, col)] - matrix[(row, col)]).norm() < 1e-14);
-			}
-		}
+		assert_eq!(loaded.shard().records(), owned);
 	}
 	if rank == 0 {
 		println!(

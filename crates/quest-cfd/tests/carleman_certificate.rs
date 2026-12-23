@@ -53,7 +53,11 @@ fn admitted_bound_contains_analytic_quadratic_truncation_error() {
 		)
 		.unwrap();
 		let approx = hierarchy
-			.recover(&hierarchy.integrate_rk4(&[initial], 0.0001, 3000).unwrap())
+			.layout()
+			.coordinates(
+				&hierarchy.integrate_rk4(&[initial], 0.0001, 3000).unwrap(),
+				hierarchy.scale(),
+			)
 			.unwrap()[0];
 		assert!((approx - exact).abs() < certificate.physical_error_bound());
 		assert!(certificate.scale() > initial);
@@ -82,7 +86,11 @@ fn corrected_forcing_and_scaling_are_checked_after_rescaling() {
 	)
 	.unwrap();
 	let approx = hierarchy
-		.recover(&hierarchy.integrate_rk4(&[0.02], 0.0001, 2000).unwrap())
+		.layout()
+		.coordinates(
+			&hierarchy.integrate_rk4(&[0.02], 0.0001, 2000).unwrap(),
+			hierarchy.scale(),
+		)
 		.unwrap()[0];
 	let physical = model.integrate_rk4(&[0.02], 0.0001, 2000).unwrap()[0];
 	assert!((approx - physical).abs() < certificate.physical_error_bound());

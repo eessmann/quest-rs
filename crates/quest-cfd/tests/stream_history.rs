@@ -8,7 +8,9 @@
 use quest_cfd::{
 	CfdError,
 	history::{HistoryDynamics, HistorySystem},
+	physical_model::PhysicalModel,
 	stream_history::{HistoryRowDynamics, HistoryStreamLimits, TemporalHistoryRecipe},
+	temporal_layout::{TemporalGrid, TemporalOrder},
 };
 use quest_numerics::{Complex64, SparseFormat, SparseLimits, SparseMatrix};
 struct Dynamics;
@@ -79,17 +81,11 @@ impl HistoryDynamics for Dynamics {
 fn row_stream_matches_forced_time_dependent_stored_history_and_rank_independent_ordinals()
 -> Result<(), Box<dyn std::error::Error>> {
 	let initial = [Complex64::new(0.2, -0.1), Complex64::new(0.3, 0.4)];
-	for order in [1, 2] {
-		let stored = HistorySystem::assemble_dynamics(
-			&Dynamics,
-			&initial,
-			0.1,
-			3,
-			order,
-			SparseLimits::default(),
-		)?;
-		let recipe =
-			TemporalHistoryRecipe::new(&Dynamics, 0.1, 3, order, HistoryStreamLimits::default())?;
+	for order in [TemporalOrder::Dg1, TemporalOrder::Dg2] {
+		let grid = TemporalGrid::new(0.1, 3, order)?;
+		let stored =
+			HistorySystem::assemble_dynamics(&Dynamics, &initial, &grid, SparseLimits::default())?;
+		let recipe = TemporalHistoryRecipe::new(&Dynamics, &grid, HistoryStreamLimits::default())?;
 		let serial = recipe
 			.rows(0..recipe.dimension())?
 			.collect::<Result<Vec<_>, _>>()?;
@@ -128,9 +124,7 @@ fn very_long_history_queries_only_local_rows_without_full_rhs_or_operator()
 -> Result<(), Box<dyn std::error::Error>> {
 	let recipe = TemporalHistoryRecipe::new(
 		&Dynamics,
-		1.,
-		1_000_000_000,
-		2,
+		&TemporalGrid::new(1., 1_000_000_000, TemporalOrder::Dg2)?,
 		HistoryStreamLimits::default(),
 	)?;
 	assert_eq!(recipe.dimension(), 6_000_000_000);
@@ -144,9 +138,7 @@ fn very_long_history_queries_only_local_rows_without_full_rhs_or_operator()
 	assert!(
 		TemporalHistoryRecipe::new(
 			&Dynamics,
-			1.,
-			10,
-			2,
+			&TemporalGrid::new(1., 10, TemporalOrder::Dg2)?,
 			HistoryStreamLimits {
 				max_bytes: 1,
 				..HistoryStreamLimits::default()
@@ -157,9 +149,7 @@ fn very_long_history_queries_only_local_rows_without_full_rhs_or_operator()
 	assert!(
 		TemporalHistoryRecipe::new(
 			&Dynamics,
-			1.,
-			10,
-			2,
+			&TemporalGrid::new(1., 10, TemporalOrder::Dg2)?,
 			HistoryStreamLimits {
 				max_work_per_visit: 0,
 				..HistoryStreamLimits::default()
@@ -180,16 +170,23 @@ fn complete_burgers_hierarchy_stream_matches_materialized_history()
 	};
 	let physical = BurgersDg::new(4, 1, 0.1)?;
 	let initial = physical.initial_state(0.01)?;
-	let hierarchy =
-		SymmetricCarleman::new(physical.polynomial_ode(), 2, 0.1, CarlemanLimits::default())?;
+	let hierarchy = SymmetricCarleman::new(
+		physical
+			.polynomial_ode(mathcore::multivariate::PolynomialLimits::default())?
+			.ode,
+		2,
+		0.1,
+		CarlemanLimits::default(),
+	)?;
 	let lifted = hierarchy
 		.lift(&initial)?
 		.into_iter()
 		.map(Complex64::from)
 		.collect::<Vec<_>>();
+	let grid = TemporalGrid::new(0.1, 2, TemporalOrder::Dg2)?;
 	let stored =
-		HistorySystem::assemble_dynamics(&hierarchy, &lifted, 0.1, 2, 2, SparseLimits::default())?;
-	let recipe = TemporalHistoryRecipe::new(&hierarchy, 0.1, 2, 2, HistoryStreamLimits::default())?;
+		HistorySystem::assemble_dynamics(&hierarchy, &lifted, &grid, SparseLimits::default())?;
+	let recipe = TemporalHistoryRecipe::new(&hierarchy, &grid, HistoryStreamLimits::default())?;
 	let entries = recipe
 		.rows(0..recipe.dimension())?
 		.map(|entry| entry.map(|e| (e.row, e.column, e.value)))
@@ -248,7 +245,11 @@ impl HistoryRowDynamics for Malformed {
 #[test]
 fn malformed_recipe_fails_once_and_never_publishes_a_partial_row()
 -> Result<(), Box<dyn std::error::Error>> {
-	let recipe = TemporalHistoryRecipe::new(&Malformed, 0.1, 2, 1, HistoryStreamLimits::default())?;
+	let recipe = TemporalHistoryRecipe::new(
+		&Malformed,
+		&TemporalGrid::new(0.1, 2, TemporalOrder::Dg1)?,
+		HistoryStreamLimits::default(),
+	)?;
 	let mut rows = recipe.rows(0..recipe.dimension())?;
 	assert!(rows.next().is_some_and(|v| v.is_err()));
 	assert!(rows.next().is_none());

@@ -16,9 +16,11 @@ class WindowValidation(unittest.TestCase):
         self.spec = {"case": "tgv2d", "reynolds": 100, "order": 1,
                      "mesh": 2, "dt": 0.01, "steps": 1000, "horizon": 10.0}
         obs = {"case": "tgv2d", "reynolds": 100, "time": 10.0,
-               "independent_dimension": 17, "mean_kinetic_energy": 0.1,
+               "physical_order": 1, "independent_dimension": 17,
+               "integration_modeled_work": 800, "integration_work_limit": 1_000_000_000,
+               "mean_kinetic_energy": 0.1,
                "mean_enstrophy": 0.2, "mean_gradient_dissipation": 0.004,
-               "steady_residual_l2": 0.01, "analytic_velocity_error_l2": 0.2,
+               "drift_l2": 0.01, "analytic_velocity_error_l2": 0.2,
                "analytic_pressure_error_l2": 0.1, "pressure": {"continuity_residual": 1e-12, "momentum_residual": 1e-12,
                             "pressure_mean_residual": 1e-12},
                "method": "classical RK4 of the complete BDM1/P0 DG ODE"}
@@ -32,14 +34,22 @@ class WindowValidation(unittest.TestCase):
         self.assertEqual(box_windows.validate(self.spec, self.record)["time"], 10.)
         spec = {**self.spec, "order": 2}
         wrapped = copy.deepcopy(self.record)
-        wrapped["report"]["reference"] = {"physical_order": 2,
-                                          **self.record["report"]["reference"]}
+        wrapped["report"]["reference"]["physical_order"] = 2
         wrapped["report"]["reference"]["method"] = "classical RK4 of the complete BDM2/P1 DG ODE"
         wrapped["report"]["reference"]["pressure"]["gauge_residual"] = 1e-12
         self.assertEqual(box_windows.validate(spec, wrapped)["independent_dimension"], 17)
         wrapped["report"]["reference"]["physical_order"] = 1
         with self.assertRaises(ValueError):
             box_windows.validate(spec, wrapped)
+
+    def test_accepts_what_the_command_line_really_writes(self):
+        fixtures = sorted(Path(__file__).with_name("box_windows_fixtures").glob("*.json"))
+        self.assertGreaterEqual(len(fixtures), 3)
+        for path in fixtures:
+            saved = json.loads(path.read_text())
+            with self.subTest(name=path.name):
+                diagnostics = box_windows.validate(saved["spec"], saved["execution"])
+                self.assertEqual(diagnostics["time"], saved["spec"]["horizon"])
 
     def test_wrong_case_window_or_success_is_rejected(self):
         for key, value in [("case", "cavity2d"), ("time", 0.0002),

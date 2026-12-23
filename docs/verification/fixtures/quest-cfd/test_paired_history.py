@@ -12,34 +12,50 @@ from unittest import mock
 import paired_history as runner
 
 
+def observed(history, time):
+    """One observation of the shape that the row's classical, KvN or Carleman readout has."""
+    if not history:
+        return {"observed": "classical", "time": time, "trajectories": 243, "integration_modeled_work": 1000,
+                "coordinate_means": [0.] * 5, "mean_energy": .05, "energy_of_means": .01}
+    common = {"observed": "history", "slab": 0 if time < .01 else history["slabs"] - 1,
+              "interpolation_norm_upper": 1., "time": time, "provenance": "fixture",
+              "side": "Interior" if time < .01 else "SlabRight"}
+    if history["lift"] == "kvn":
+        return {**common, "readout": "ensemble", "probability": 1., "boundary_probability": .2,
+                "coordinate_means": [0.] * 5, "coordinate_variances": [.02] * 5, "mean_energy": .05}
+    return {**common, "readout": "moments", "coordinates": [0.] * 5, "second_moments": [.02] * 5,
+            "energy": .01, "scale": 1., "imaginary_residue": 0., "moment_recovery_defect": 1e-3,
+            "lift_chain_rule_defect": 1e-3, "degree_one_share": .8,
+            "truncation": {"accuracy_established": False, "certified": False, "certified_error_bound": None}}
+
+
 def completed(request):
     history = request.get("History")
     lift = history["lift"] if history else None
-    n = 243 if lift == "Kvn" else ({2: 20, 3: 55, 4: 125}[lift["Carleman"]["order"]] if history else None)
-    row = {"schema": "quest-cfd-paired-history-row-v1", "request": request,
+    n = {"kvn": 243, "carleman": {2: 20, 3: 55, 4: 125}.get(history["carleman_order"])}[lift] if history else None
+    steps = request["EnsembleReference"]["steps"] * 5 // 4 if not history else None
+    row = {"schema": "quest-cfd-paired-history-row-v3", "request": request,
            "physical_dimension": 5,
-           "history_dimension": n * history["time_cells"] * (history["time_order"] + 1) if history else None,
+           "history_dimension": n * history["slabs"] * (history["temporal_order"] + 1) if history else None,
            "initial": {"sample_count": 243, "support_count": 243,
-                       "identity": "fnv1a64:0123456789abcdef", "coordinate_mean": [0.] * 5,
+                       "identity": 81985529216486895, "coordinate_mean": [0.] * 5,
                        "covariance_trace": .1, "energy": .05, "probability": 1.,
-                       "outer_occupation": .2, "scale": 1., "moment_reconstruction_error": 1e-15 if history and lift != "Kvn" else None},
-           "observations": [{"time": t, "slab": (0 if t < .01 else history["time_cells"] - 1) if history else None,
-                             "side": ("Interior" if t < .01 else "SlabRight") if history else "classical physical time",
-                             "coordinate_mean": [0.] * 5, "energy": .05,
-                             "probability": 1. if history and lift == "Kvn" else None,
-                             "imaginary_residue": 0., "interpolation_norm_upper": 1. if history else None}
-                            for t in (.0025, .01)],
+                       "outer_occupation": .2},
+           "observations": [observed(history, time) for time in (.0025, .01)],
            "history_relative_residual": 1e-14 if history else None,
            "modeled_peak_bytes": 8388608, "history_reference_work": 1000 if history else 0,
+           "history_assembly_work_allowance": 1000000000 if history else 0,
            "source_query_work": 1000 if history else 0,
-           "physical_reference_work": (4 * 243 * request["EnsembleReference"]["steps"] * 100000 + 243 * request["EnsembleReference"]["steps"] * 1024) if not history else 100000000,
-           "physical_drift_calls": 4 * 243 * request["EnsembleReference"]["steps"] if not history else 1000,
+           "physical_reference_work": 4 * 243 * steps * 100000 + 243 * steps * 1024 if not history else 100000000,
+           "physical_drift_calls": 4 * 243 * steps if not history else 1000,
            "constructor_work_allowance": 100000000,
            "extraction_probe_error": 1e-15 if history else None,
-           "nonlinear_initial_action": .001 if lift == "Kvn" else None,
+           "carleman_scale": 1. if lift == "carleman" else None,
+           "moment_recovery_error": 1e-15 if lift == "carleman" else None,
+           "nonlinear_initial_action": .001 if lift == "kvn" else None,
            "limits": copy.deepcopy(runner.LIMITS), "elapsed_seconds": 1.,
            "quantum_execution": False, "convergence_certified": False,
-           "truncation_evidence": "ensemble hierarchy truncation unverified; compare independent order differences, not a single-trajectory certificate"}
+           "truncation_evidence": "the ensemble's Carleman truncation is unverified; compare independent order differences, not a single-trajectory certificate"}
     return {"exit_code": 0, "timed_out": False, "elapsed_seconds": 1.,
             "peak_rss_kib": 1000, "address_space_cap_bytes": 512 * 1024**2,
             "stdout_bytes": 1000, "valid_report": True,
@@ -47,18 +63,43 @@ def completed(request):
 
 
 class PairedValidation(unittest.TestCase):
-    def test_optional_separate_assembly_allowance_preserves_historical_rows(self):
+    def test_assembly_allowance_is_separate_and_exact(self):
         for req in runner.requests():
-            legacy = completed(req)
-            runner.validate(req, legacy)
-            row = legacy['report']['row']
-            expected = 1000000000 if 'History' in req else 0
-            row['history_assembly_work_allowance'] = expected
-            runner.validate(req, legacy)
+            record = completed(req)
+            runner.validate(req, record)
+            row = record['report']['row']
+            expected = row['history_assembly_work_allowance']
             for wrong in (True, -1, expected + 1, float(expected)):
                 row['history_assembly_work_allowance'] = wrong
                 with self.subTest(req=req, wrong=wrong), self.assertRaises(ValueError):
-                    runner.validate(req, legacy)
+                    runner.validate(req, record)
+
+    def test_rows_of_the_previous_schema_reject(self):
+        for req in runner.requests():
+            record = completed(req)
+            record['report']['row']['schema'] = 'quest-cfd-paired-history-row-v2'
+            with self.assertRaises(ValueError):
+                runner.validate(req, record)
+
+    def test_a_readout_of_another_lift_rejects(self):
+        reqs = list(runner.requests())
+        for req, other in [(reqs[2], reqs[5]), (reqs[5], reqs[2]), (reqs[0], reqs[2]), (reqs[2], reqs[0])]:
+            record = completed(req)
+            record['report']['row']['observations'] = completed(other)['report']['row']['observations']
+            with self.subTest(req=req), self.assertRaises(ValueError):
+                runner.validate(req, record)
+
+    def test_carleman_mean_energy_is_half_its_second_moments_and_may_be_negative(self):
+        req = list(runner.requests())[5]
+        record = completed(req)
+        observation = record['report']['row']['observations'][0]
+        observation['second_moments'] = [-1., 0., 0., .25, .25]
+        self.assertEqual(runner.mean_energy(runner.validate(req, record)['observations'][0]), -.25)
+        for truth in ({'certified': True}, {'accuracy_established': True}, {'certified_error_bound': 0.}):
+            bad = copy.deepcopy(record)
+            bad['report']['row']['observations'][0]['truncation'].update(truth)
+            with self.subTest(truth=truth), self.assertRaises(ValueError):
+                runner.validate(req, bad)
 
     def test_impossible_completed_zero_resources_and_norms_reject(self):
         req = list(runner.requests())[2]
@@ -91,8 +132,8 @@ class PairedValidation(unittest.TestCase):
                             (('source_query_work',), True), (('physical_reference_work',), -1),
                             (('physical_drift_calls',), 1000001), (('quantum_execution',), True),
                             (('convergence_certified',), True), (('history_relative_residual',), 1e-9),
-                            (('initial', 'identity'), ''), (('initial', 'support_count'), 244),
-                            (('initial', 'probability'), .1), (('initial', 'scale'), 0.),
+                            (('initial', 'identity'), ''), (('initial', 'identity'), 0), (('initial', 'support_count'), 244),
+                            (('initial', 'probability'), .1), (('carleman_scale',), 1.),
                             (('initial', 'coordinate_mean'), [0.] * 4),
                             (('limits', 'max_bytes'), 1), (('elapsed_seconds',), float('nan'))]:
             record = completed(req)
@@ -111,14 +152,13 @@ class PairedValidation(unittest.TestCase):
     def test_observation_layout_and_finite_values(self):
         for req in list(runner.requests()):
             for field, value in [('time', .003), ('slab', 99), ('side', 'SlabLeft'),
-                                 ('coordinate_mean', [float('inf')] * 5), ('energy', -1),
-                                 ('imaginary_residue', -1), ('probability', -1),
+                                 ('coordinate_means', [float('inf')] * 5), ('coordinates', [float('inf')] * 5),
+                                 ('mean_energy', -1), ('energy', -1), ('trajectories', 244),
+                                 ('imaginary_residue', -1), ('probability', -1), ('degree_one_share', 2),
                                  ('interpolation_norm_upper', -1)]:
                 record = completed(req)
+                # A field that this readout does not have makes it one of the wrong shape.
                 record['report']['row']['observations'][0][field] = value
-                if field == 'energy' and 'History' in req and req['History']['lift'] != 'Kvn':
-                    self.assertEqual(runner.validate(req, record)['observations'][0]['energy'], -1)
-                    continue
                 with self.subTest(req=req, field=field), self.assertRaises(ValueError):
                     runner.validate(req, record)
 
@@ -134,7 +174,9 @@ class PairedValidation(unittest.TestCase):
 
     def test_request_types_rejections_and_common_identity(self):
         for request in [{"EnsembleReference": {"steps": 256.}},
-                        {"History": {"lift": "Kvn", "time_cells": True, "time_order": 1}}]:
+                        {"History": {"lift": "kvn", "carleman_order": None, "slabs": True, "temporal_order": 1}},
+                        {"History": {"lift": "kvn", "carleman_order": 2, "slabs": 1, "temporal_order": 1}},
+                        {"History": {"lift": "Kvn", "slabs": 1, "temporal_order": 1}}]:
             with self.assertRaises(ValueError):
                 runner.dimension(request)
         req = list(runner.requests())[2]
@@ -152,14 +194,16 @@ class PairedValidation(unittest.TestCase):
             r.update(request=request, outcome='completed')
             records.append(r)
         self.assertEqual(len(runner.comparisons(records)['pairs']), 36)
-        records[2]['report']['row']['initial']['identity'] = 'fnv1a64:fedcba9876543210'
+        records[2]['report']['row']['initial']['identity'] = 1
         result = runner.comparisons(records)
         self.assertTrue(result['withheld'])
         self.assertTrue(all(2 not in (x['left_row'], x['right_row']) for x in result['pairs']))
+        records[13]['report']['row']['carleman_scale'] = 2.
+        self.assertIn({'row': 13, 'reason': 'common Carleman scale mismatch'}, runner.comparisons(records)['withheld'])
         records[3]['outcome'] = 'timeout'
         self.assertTrue(all(3 not in (x['left_row'], x['right_row']) for x in runner.comparisons(records)['pairs']))
-        records[0]['report']['row']['observations'][0]['coordinate_mean'] = [1e308] * 5
-        records[1]['report']['row']['observations'][0]['coordinate_mean'] = [-1e308] * 5
+        records[0]['report']['row']['observations'][0]['coordinate_means'] = [1e308] * 5
+        records[1]['report']['row']['observations'][0]['coordinate_means'] = [-1e308] * 5
         self.assertTrue(any(x['reason'] == 'paired arithmetic is not finite'
                             for x in runner.comparisons(records)['withheld']))
 
@@ -250,10 +294,12 @@ class PairedValidation(unittest.TestCase):
         for req in runner.requests():
             record = completed(req)
             history = req.get('History')
-            carleman = history and history['lift'] != 'Kvn'
-            record['report']['row']['initial']['moment_reconstruction_error'] = None if carleman else 0.
-            with self.assertRaises(ValueError):
-                runner.validate(req, record)
+            carleman = history and history['lift'] == 'carleman'
+            for field in ('moment_recovery_error', 'carleman_scale'):
+                bad = copy.deepcopy(record)
+                bad['report']['row'][field] = None if carleman else 1.
+                with self.subTest(req=req, field=field), self.assertRaises(ValueError):
+                    runner.validate(req, bad)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             binary = root / 'binary'

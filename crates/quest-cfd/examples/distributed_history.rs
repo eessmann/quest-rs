@@ -5,12 +5,14 @@ use quest::{
 	collective::{CollectiveEnvironment, MpiRuntime},
 };
 use quest_cfd::{
-	burgers::BurgersDg,
-	carleman_recipe::{CarlemanRecipeLimits, StatelessCarleman},
+	cases::{CaseId, CaseRequest},
 	distributed_history::{
 		DistributedHistoryLimits, DistributedHistoryOutcome, prepare_history_inverse,
 	},
-	stream_history::{HistoryStreamLimits, TemporalHistoryRecipe},
+	lift::{CarlemanDegreeOne, LiftAdapter, LiftKind, LiftLimits, LiftOutcome, LiftRequest},
+	probability_observation::HistoryProjection,
+	stream_history::HistoryStreamLimits,
+	temporal_layout::{TemporalGrid, TemporalOrder},
 };
 use quest_qsvt::reciprocal::{SpectralBounds, SpectralEvidence};
 #[derive(Parser)]
@@ -20,7 +22,7 @@ struct Args {
 	#[arg(long, default_value_t = 1)]
 	lift_order: usize,
 	#[arg(long, default_value_t = 1)]
-	time_cells: usize,
+	slabs: usize,
 	#[arg(long, default_value_t = 1)]
 	temporal_order: usize,
 	#[arg(long, default_value_t = 0.01)]
@@ -56,47 +58,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 		.memory_budget(MemoryBudget::new(32 * 1024 * 1024))
 		.build()?;
 	let source_started = std::time::Instant::now();
-	let physical = BurgersDg::new(args.physical_cells, 1, 0.1)?;
-	let initial = physical.initial_state(0.001)?;
-	let hierarchy = StatelessCarleman::new(
-		physical.polynomial_ode(),
-		args.lift_order,
-		0.1,
-		CarlemanRecipeLimits::default(),
-	)?;
-	drop(physical);
-	let recipe = TemporalHistoryRecipe::new(
-		&hierarchy,
+	let case = CaseRequest {
+		cells: Some(args.physical_cells),
+		amplitude: Some(0.001),
+		..CaseRequest::new(CaseId::Burgers)
+	}
+	.admit()?
+	.assemble()?;
+	let request = LiftRequest {
+		carleman_order: Some(args.lift_order),
+		carleman_scale: Some(0.1),
+		..LiftRequest::new(LiftKind::Carleman)
+	};
+	let grid = TemporalGrid::new(
 		args.horizon,
-		args.time_cells,
-		args.temporal_order,
-		HistoryStreamLimits::default(),
+		args.slabs,
+		TemporalOrder::try_from(args.temporal_order)?,
 	)?;
+	let LiftOutcome::Lifted(lift) = request.admit()?.lift(&case, &grid, LiftLimits::default())?
+	else {
+		return Err("the Burgers initial state is not at rest".into());
+	};
+	let LiftAdapter::Carleman(carleman) = lift.adapter() else {
+		return Err("a Carleman request gave another lift".into());
+	};
+	let recipe = lift.streamed_history(HistoryStreamLimits::default())?;
 	let source_seconds = source_started.elapsed().as_secs_f64();
 	let spectrum=SpectralBounds::new(args.spectral_lower,args.spectral_upper,SpectralEvidence::CallerPremise{description:"command-line premise for the complete Burgers/Carleman temporal history; independently validate before use".into()})?;
 	let defaults = DistributedHistoryLimits::default();
 	let limits = DistributedHistoryLimits {
 		max_degree: args.max_degree,
 		approximation_tolerance: args.approximation_tolerance,
-		initial_retained_bytes: initial
-			.capacity()
-			.checked_mul(size_of::<f64>())
-			.ok_or("initial byte overflow")?,
-		initial_query_bytes: hierarchy.resources().query_bytes,
-		initial_query_work: hierarchy
-			.resources()
-			.index_work
-			.checked_add(
-				hierarchy
-					.physical_dimension()
-					.checked_mul(8)
-					.ok_or("initial query work overflow")?,
-			)
-			.ok_or("initial query work overflow")?,
-		readout_query_work: hierarchy
-			.physical_dimension()
-			.checked_add(8)
-			.ok_or("readout query work overflow")?,
 		certification: if args.uncertified_phases {
 			None
 		} else {
@@ -104,13 +96,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 		},
 		..defaults
 	};
-	let outcome = prepare_history_inverse(
-		&env,
-		&recipe,
-		|i| Ok(hierarchy.lift_entry(i, &initial)?.into()),
-		&spectrum,
-		limits,
-	)?;
+	let outcome = prepare_history_inverse(&env, &recipe, lift.initial(), &spectrum, limits)?;
 	let DistributedHistoryOutcome::Prepared(mut prepared) = outcome else {
 		if comm.rank() == 0 {
 			println!("zero RHS: no normalized state, inverse production or quantum mutation");
@@ -125,31 +111,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 			prepared.apply_inverse(&mut state, true)?;
 		}
 	}
-	let final_block = args
-		.time_cells
-		.checked_mul(
-			args.temporal_order
-				.checked_add(1)
-				.ok_or("temporal order overflow")?,
-		)
-		.and_then(|v| v.checked_sub(1))
-		.ok_or("time selection overflow")?;
-	let reduction = prepared.reduce_observable(&state, |index| {
-		let row = index
-			.checked_rem(hierarchy.dimension())
-			.ok_or(quest_cfd::CfdError::InvalidInput("lift dimension"))?;
-		let degree_one = row < hierarchy.physical_dimension();
-		let block = index
-			.checked_div(hierarchy.dimension())
-			.ok_or(quest_cfd::CfdError::InvalidInput("lift dimension"))?;
-		Ok((
-			block == final_block && degree_one,
-			quest_numerics::Complex64::new(hierarchy.scale(), 0.0),
-		))
-	})?;
+	let reduction = prepared.reduce_observable(
+		&state,
+		HistoryProjection::TemporalNode(recipe.layout().final_node()),
+		&CarlemanDegreeOne::sum(carleman.layout(), carleman.scale())?,
+	)?;
 	if comm.rank() == 0 {
-		println!("physical/stateless source preparation seconds: {source_seconds}");
-		println!("stateless Carleman source: {:?}", hierarchy.resources());
+		println!("physical/lifted source preparation seconds: {source_seconds}");
+		println!("streamed Carleman source: {:?}", recipe.resources());
+		println!("lifted initial state: {:?}", lift.initial().costs());
 		println!(
 			"streamed CPU/MPI inverse; caller spectral premise; finite Carleman order; no CFD convergence certificate"
 		);

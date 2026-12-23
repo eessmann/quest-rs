@@ -4,14 +4,23 @@
 )]
 use quest_cfd::{
 	CfdError,
-	constructed_resources::{ConstructedResourceLimits, constructed_history_resources},
+	constructed_resources::{
+		ConstructedResourceLimits, InverseResourceRequest, ObservationResourceRequest,
+		constructed_history_resources,
+	},
+	coordinate_values::{BasisIndicator, QueryCosts},
 	history::HistorySystem,
+	probability_observation::{DiagonalRange, HistoryProjection, SamplingRequest},
+	temporal_layout::{TemporalGrid, TemporalOrder},
 };
 use quest_numerics::{Complex64, SparseFormat, SparseLimits, SparseMatrix};
+use std::cell::Cell;
+mod support;
+use support::TestObservable;
 fn history(zero: bool) -> Result<HistorySystem, CfdError> {
-	history_order(zero, 1)
+	history_order(zero, TemporalOrder::Dg1)
 }
-fn history_order(zero: bool, order: usize) -> Result<HistorySystem, CfdError> {
+fn history_order(zero: bool, order: TemporalOrder) -> Result<HistorySystem, CfdError> {
 	let generator =
 		SparseMatrix::from_triplets(2, 2, SparseFormat::Csr, vec![], SparseLimits::default())?;
 	HistorySystem::assemble(
@@ -20,15 +29,13 @@ fn history_order(zero: bool, order: usize) -> Result<HistorySystem, CfdError> {
 			Complex64::new(if zero { 0. } else { 1. }, 0.),
 			Complex64::new(0., 0.),
 		],
-		0.1,
-		1,
-		order,
+		&TemporalGrid::new(0.1, 1, order)?,
 		SparseLimits::default(),
 	)
 }
 #[test]
 fn temporal_dg2_constructs_three_nodes_and_padded_rhs() -> Result<(), CfdError> {
-	let h = history_order(false, 2)?;
+	let h = history_order(false, TemporalOrder::Dg2)?;
 	let r = constructed_history_resources(&h, ConstructedResourceLimits::default(), None, None)?;
 	assert_eq!(r.history_dimension, 6);
 	assert_eq!(r.history_nonzeros, 16);
@@ -136,15 +143,10 @@ fn source_compile_and_live_overlap_limits_reject_before_counting() -> Result<(),
 #[test]
 fn actual_inverse_schedule_and_real_diagonal_recipe_charge_repeated_attempts()
 -> Result<(), CfdError> {
-	use quest_cfd::{
-		constructed_resources::{InverseResourceRequest, ObservationResourceRequest},
-		probability_observation::{DiagonalRange, SamplingRequest},
-	};
 	let h = history(false)?;
-	let recipe = |index: usize| Ok((index < 2, if index == 0 { 1. } else { 0. }));
+	let population = BasisIndicator::new(2, 0)?;
 	let observation = ObservationResourceRequest {
 		sampling: SamplingRequest {
-			range: DiagonalRange::new(0., 1.)?,
 			absolute_error: 0.5,
 			failure_probability: 0.1,
 			joint_success_lower_bound: 0.01,
@@ -155,12 +157,9 @@ fn actual_inverse_schedule_and_real_diagonal_recipe_charge_repeated_attempts()
 			systematic_bias_bound: None,
 		},
 		description: "population of first logical basis coordinate, selected in first temporal block",
-		retained_bytes: 0,
-		scratch_bytes: 0,
-		selection_query_work: 2,
-		observable_query_work: 1,
+		selection: HistoryProjection::TemporalNode(h.layout().node(0, 0)?),
+		observable: &population,
 		max_validation_work: 2000,
-		query: &recipe,
 	};
 	let r = constructed_history_resources(
 		&h,
@@ -185,8 +184,9 @@ fn actual_inverse_schedule_and_real_diagonal_recipe_charge_repeated_attempts()
 	let sampling = r
 		.sampling
 		.ok_or(CfdError::Assembly("missing sampling cost"))?;
-	assert_eq!(sampling.validation_queries, 8);
-	assert_eq!(sampling.validation_work, 8 * (2 + 1 + 128));
+	// Two passes scan all four rows and query the two coordinates of the first block.
+	assert_eq!(sampling.validation_queries, 4);
+	assert_eq!(sampling.validation_work, 8 * 128 + 4 * 2);
 	assert_eq!(
 		sampling.attempted_inverse_primitives,
 		sampling.attempted_shots
@@ -195,11 +195,11 @@ fn actual_inverse_schedule_and_real_diagonal_recipe_charge_repeated_attempts()
 	);
 	assert_eq!(
 		sampling.classical_attempt_selection_work,
-		sampling.attempted_shots * 2
+		sampling.attempted_shots * (16 + 1)
 	);
 	assert_eq!(
 		sampling.classical_selected_observable_work,
-		sampling.selected_shots
+		sampling.selected_shots * 2
 	);
 	assert!(sampling.total_error_bound.is_none());
 	assert!(!sampling.quantum_measurements_executed);
@@ -207,7 +207,6 @@ fn actual_inverse_schedule_and_real_diagonal_recipe_charge_repeated_attempts()
 }
 #[test]
 fn unavailable_inverse_plan_does_not_erase_constructed_encoding() -> Result<(), CfdError> {
-	use quest_cfd::constructed_resources::InverseResourceRequest;
 	let r = constructed_history_resources(
 		&history(false)?,
 		ConstructedResourceLimits::default(),
@@ -224,15 +223,12 @@ fn unavailable_inverse_plan_does_not_erase_constructed_encoding() -> Result<(), 
 }
 #[test]
 fn rejected_reciprocal_retains_the_attempted_stage_memory_envelope() -> Result<(), CfdError> {
-	use quest_cfd::constructed_resources::InverseResourceRequest;
 	let generator =
 		SparseMatrix::from_triplets(1, 1, SparseFormat::Csr, vec![], SparseLimits::default())?;
 	let h = HistorySystem::assemble(
 		&generator,
 		&[Complex64::new(1., 0.)],
-		0.1,
-		4,
-		1,
+		&TemporalGrid::new(0.1, 4, TemporalOrder::Dg1)?,
 		SparseLimits::default(),
 	)?;
 	let limits = ConstructedResourceLimits::default();
@@ -320,20 +316,15 @@ fn inverse_descriptor_binds_actual_nonhermitian_adjoint() -> Result<(), CfdError
 	Ok(())
 }
 #[test]
-fn sampling_admission_precedes_callbacks_and_repeat_digest_is_checked() -> Result<(), CfdError> {
-	use quest_cfd::{
-		constructed_resources::{InverseResourceRequest, ObservationResourceRequest},
-		probability_observation::{DiagonalRange, SamplingRequest},
-	};
+fn sampling_admission_precedes_queries_and_repeat_digest_is_checked() -> Result<(), CfdError> {
 	let h = history(false)?;
-	let calls = std::cell::Cell::new(0usize);
-	let recipe = |_index: usize| {
+	let calls = Cell::new(0_usize);
+	let changing = TestObservable::new(2, DiagonalRange::new(0., 1.)?, |_| {
 		let prior = calls.get();
 		calls.set(prior + 1);
-		Ok((true, if prior < 4 { 0. } else { 1. }))
-	};
+		Ok(Some(if prior < 4 { 0. } else { 1. }))
+	});
 	let sampling = SamplingRequest {
-		range: DiagonalRange::new(0., 1.)?,
 		absolute_error: 0.5,
 		failure_probability: 0.1,
 		joint_success_lower_bound: 0.1,
@@ -345,13 +336,10 @@ fn sampling_admission_precedes_callbacks_and_repeat_digest_is_checked() -> Resul
 	};
 	let request = |limit| ObservationResourceRequest {
 		sampling,
-		description: "bounded changing recipe regression",
-		retained_bytes: 0,
-		scratch_bytes: 0,
-		selection_query_work: 1,
-		observable_query_work: 1,
+		description: "bounded changing observable regression",
+		selection: HistoryProjection::CoefficientProjection,
+		observable: &changing,
 		max_validation_work: limit,
-		query: &recipe,
 	};
 	let inverse = Some(InverseResourceRequest {
 		approximation_tolerance: 0.1,
@@ -364,7 +352,7 @@ fn sampling_admission_precedes_callbacks_and_repeat_digest_is_checked() -> Resul
 		inverse,
 		Some(request(0)),
 	)?;
-	assert_eq!(calls.get(), 0);
+	assert_eq!(changing.queries(), 0);
 	assert!(r.sampling.is_none() && r.sampling_rejection.is_some());
 	let r = constructed_history_resources(
 		&h,
@@ -372,7 +360,7 @@ fn sampling_admission_precedes_callbacks_and_repeat_digest_is_checked() -> Resul
 		inverse,
 		Some(request(2000)),
 	)?;
-	assert_eq!(calls.get(), 8);
+	assert_eq!(changing.queries(), 8);
 	assert!(r.sampling.is_none());
 	assert!(
 		r.sampling_rejection
@@ -404,20 +392,10 @@ fn zero_rhs_still_charges_the_already_live_history() -> Result<(), CfdError> {
 }
 
 #[test]
-fn callback_retained_and_scratch_storage_are_admitted_before_optional_inverse()
+fn observable_retained_and_query_storage_are_admitted_before_optional_inverse()
 -> Result<(), CfdError> {
-	use quest_cfd::{
-		constructed_resources::ObservationResourceRequest,
-		probability_observation::{DiagonalRange, SamplingRequest},
-	};
 	let h = history(false)?;
-	let calls = std::cell::Cell::new(0usize);
-	let callback = |_index: usize| {
-		calls.set(calls.get() + 1);
-		Ok((true, 0.))
-	};
 	let sampling = SamplingRequest {
-		range: DiagonalRange::new(0., 1.)?,
 		absolute_error: 0.1,
 		failure_probability: 0.1,
 		joint_success_lower_bound: 0.1,
@@ -428,16 +406,19 @@ fn callback_retained_and_scratch_storage_are_admitted_before_optional_inverse()
 		systematic_bias_bound: None,
 	};
 	let mut rejections = Vec::new();
-	for (retained_bytes, scratch_bytes) in [(1_048_576, 0), (0, 1_048_576)] {
+	for (retained_bytes, query_bytes) in [(1_048_576, 0), (0, 1_048_576)] {
+		let observable = TestObservable::new(2, DiagonalRange::new(0., 1.)?, |_| Ok(Some(0.)))
+			.costing(QueryCosts {
+				retained_bytes,
+				query_bytes,
+				query_work: 1,
+			});
 		let observation = ObservationResourceRequest {
 			sampling,
-			description: "bounded callback storage regression",
-			retained_bytes,
-			scratch_bytes,
-			selection_query_work: 1,
-			observable_query_work: 1,
-			max_validation_work: 1000,
-			query: &callback,
+			description: "bounded observable storage regression",
+			selection: HistoryProjection::CoefficientProjection,
+			observable: &observable,
+			max_validation_work: 2000,
 		};
 		rejections.push(
 			constructed_history_resources(
@@ -451,12 +432,12 @@ fn callback_retained_and_scratch_storage_are_admitted_before_optional_inverse()
 			)
 			.is_err(),
 		);
+		assert_eq!(observable.queries(), 0);
 	}
 	assert_eq!(
 		rejections,
 		vec![true, true],
-		"retained then scratch admission"
+		"retained then query storage admission"
 	);
-	assert_eq!(calls.get(), 0);
 	Ok(())
 }

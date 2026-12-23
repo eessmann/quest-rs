@@ -2519,6 +2519,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "quest-cfd-cli"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "quest-build",
+ "quest-cfd",
+ "quest-numerics",
+ "quest-rs",
+ "serde_json",
+]
+
+[[package]]
 name = "quest-compile"
 version = "0.1.0"
 dependencies = [

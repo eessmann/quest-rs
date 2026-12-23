@@ -2,25 +2,24 @@
 #![allow(
 	clippy::arithmetic_side_effects,
 	clippy::indexing_slicing,
-	clippy::suboptimal_flops,
-	reason = "Admitted history extents and fixed DG1/DG2 arrays bound interpolation arithmetic"
+	reason = "The admitted layout bounds every history index of an interpolation"
 )]
 use crate::{
 	CfdError,
-	probability_observation::TemporalNodeSide,
-	stream_history::{HistoryRowDynamics, TemporalHistoryRecipe},
+	coordinate_values::{AmplitudeRecipe, admit_recipe},
+	temporal_layout::InterpolationWeights,
 };
-use quest_numerics::{Complex64, Interval};
+use quest_numerics::Complex64;
 
-/// Per-coordinate reference query admission. Caller callback costs are declarations.
+/// Budgets of one recovered configuration amplitude, spent on the interpolation and on the
+/// recipe that each call passes.
 #[derive(Clone, Copy, Debug)]
 pub struct TemporalInterpolationLimits {
 	pub max_dimension: usize,
 	pub max_bytes: usize,
 	pub max_query_work: usize,
-	pub amplitude_query_work: usize,
-	pub amplitude_query_scratch_bytes: usize,
-	pub amplitude_source_retained_bytes: usize,
+	/// Live payload the caller owns besides the recipe.
+	pub external_retained_bytes: usize,
 }
 impl Default for TemporalInterpolationLimits {
 	fn default() -> Self {
@@ -28,13 +27,12 @@ impl Default for TemporalInterpolationLimits {
 			max_dimension: usize::MAX,
 			max_bytes: 1_048_576,
 			max_query_work: 1_000_000,
-			amplitude_query_work: 1,
-			amplitude_query_scratch_bytes: 0,
-			amplitude_source_retained_bytes: 0,
+			external_retained_bytes: 0,
 		}
 	}
 }
-/// Costs of one recovered configuration amplitude; no measurement circuit is implied.
+/// Costs of one recovered configuration amplitude before any recipe's own are added; no
+/// measurement circuit is implied.
 #[derive(Clone, Copy, Debug, serde::Serialize)]
 pub struct TemporalInterpolationResources {
 	pub retained_bytes: usize,
@@ -50,144 +48,51 @@ pub struct TemporalInterpolationResources {
 /// normalization; this scalar reference does not perform coherent time projection.
 #[derive(Clone, Debug)]
 pub struct TemporalInterpolation {
-	semantics: [u64; 11],
-	slab: usize,
-	n: usize,
-	q: usize,
-	history: usize,
-	weights: [f64; 3],
-	time: f64,
-	side: TemporalNodeSide,
-	norm_upper: f64,
+	weights: InterpolationWeights,
+	limits: TemporalInterpolationLimits,
 	resources: TemporalInterpolationResources,
 }
 const fn invalid() -> CfdError {
-	CfdError::InvalidInput("temporal interpolation admission/index/overflow")
+	CfdError::InvalidInput("temporal interpolation admission, index or amplitude")
 }
 impl TemporalInterpolation {
-	/// Select a fraction in [0,1] of an explicit slab. At a shared boundary,
-	/// `(slab,1)` and `(slab+1,0)` retain the two distinct DG traces.
+	/// Admit combining these weights' history amplitudes, whatever recipe supplies them.
 	/// # Errors
-	/// Rejects unsupported metadata, invalid slab/fraction and byte/work budgets.
-	#[allow(
-		clippy::cast_precision_loss,
-		clippy::as_conversions,
-		clippy::float_cmp,
-		reason = "History slabs are bounded at 2^53; exact endpoint equality determines the one-sided trace"
-	)]
-	pub fn new<D: HistoryRowDynamics>(
-		history: &TemporalHistoryRecipe<'_, D>,
-		slab: usize,
-		fraction: f64,
+	/// Rejects a history dimension, or interpolation costs that already exceed the budgets.
+	pub fn new(
+		weights: InterpolationWeights,
 		limits: TemporalInterpolationLimits,
 	) -> Result<Self, CfdError> {
-		let semantics = history.semantic_words()?;
-		let cv = |i: usize| usize::try_from(semantics[i]).map_err(|_| invalid());
-		let (cells, order, n, q, total) = (cv(3)?, cv(4)?, cv(5)?, cv(6)?, cv(9)?);
-		if slab >= cells
-			|| !fraction.is_finite()
-			|| !(0. ..=1.).contains(&fraction)
-			|| total > limits.max_dimension
-			|| !matches!((order, q), (1, 2) | (2, 3))
-		{
-			return Err(invalid());
-		}
-		let weights = if order == 1 {
-			[1. - fraction, fraction, 0.]
-		} else {
-			[
-				(1. - fraction) * (1. - 2. * fraction),
-				4. * fraction * (1. - fraction),
-				fraction * (2. * fraction - 1.),
-			]
-		};
-		let mut norm = Interval::point(0.)?;
-		for &w in &weights[..q] {
-			norm = norm.checked_add(Interval::point(w)?.square()?)?;
-		}
-		let norm_upper = norm.sqrt()?.upper();
+		let amplitude_queries = weights.weights().len();
 		let retained_bytes = size_of::<Self>();
 		let query_peak_bytes = retained_bytes
-			.checked_add(limits.amplitude_source_retained_bytes)
-			.and_then(|v| v.checked_add(limits.amplitude_query_scratch_bytes))
+			.checked_add(limits.external_retained_bytes)
 			.and_then(|v| v.checked_add(256))
 			.ok_or_else(invalid)?;
-		let query_work = limits
-			.amplitude_query_work
-			.checked_add(64)
-			.and_then(|v| v.checked_mul(q))
+		let query_work = amplitude_queries
+			.checked_mul(64)
 			.and_then(|v| v.checked_add(64))
 			.ok_or_else(invalid)?;
-		let time = f64::from_bits(semantics[2]) * ((slab as f64) + fraction);
-		if !time.is_finite()
-			|| !norm_upper.is_finite()
+		if weights.layout().dimension() > limits.max_dimension
 			|| query_peak_bytes > limits.max_bytes
 			|| query_work > limits.max_query_work
 		{
 			return Err(invalid());
 		}
 		Ok(Self {
-			semantics,
-			slab,
-			n,
-			q,
-			history: total,
 			weights,
-			time,
-			side: if fraction == 0. {
-				TemporalNodeSide::SlabLeft
-			} else if fraction == 1. {
-				TemporalNodeSide::SlabRight
-			} else {
-				TemporalNodeSide::Interior
-			},
-			norm_upper,
+			limits,
 			resources: TemporalInterpolationResources {
 				retained_bytes,
 				query_peak_bytes,
 				query_work,
-				amplitude_queries: q,
+				amplitude_queries,
 			},
 		})
 	}
 	#[must_use]
-	pub const fn configuration_dimension(&self) -> usize {
-		self.n
-	}
-	#[must_use]
-	pub const fn history_dimension(&self) -> usize {
-		self.history
-	}
-	#[must_use]
-	pub const fn slab(&self) -> usize {
-		self.slab
-	}
-	#[must_use]
-	pub const fn node_count(&self) -> usize {
-		self.q
-	}
-	#[must_use]
-	pub fn weights(&self) -> &[f64] {
-		&self.weights[..self.q]
-	}
-	#[must_use]
-	pub const fn semantic_words(&self) -> [u64; 11] {
-		self.semantics
-	}
-	#[must_use]
-	pub const fn physical_time(&self) -> f64 {
-		self.time
-	}
-	#[must_use]
-	pub const fn side(&self) -> TemporalNodeSide {
-		self.side
-	}
-	/// Upper bound on amplification of whole-history amplitude l2 error by the
-	/// stored interpolation map. It excludes interpolation consistency and floating
-	/// evaluation error; conditional observable normalization can amplify further.
-	#[must_use]
-	pub const fn norm_upper_bound(&self) -> f64 {
-		self.norm_upper
+	pub const fn weights(&self) -> &InterpolationWeights {
+		&self.weights
 	}
 	#[must_use]
 	pub const fn resources(&self) -> TemporalInterpolationResources {
@@ -195,38 +100,51 @@ impl TemporalInterpolation {
 	}
 	/// Logical column of the original history, without encoding or flag qubits.
 	/// # Errors
-	/// Rejects out-of-range configuration/node indices and integer overflow.
+	/// Rejects configuration indices and nodes outside the layout.
 	pub fn history_index(&self, configuration: usize, node: usize) -> Result<usize, CfdError> {
-		if configuration >= self.n || node >= self.q {
+		let layout = self.weights.layout();
+		if configuration >= layout.configuration_dimension() {
 			return Err(invalid());
 		}
-		self.slab
-			.checked_mul(self.q)
-			.and_then(|v| v.checked_add(node))
-			.and_then(|v| v.checked_mul(self.n))
-			.and_then(|v| v.checked_add(configuration))
-			.filter(|&v| v < self.history)
-			.ok_or_else(invalid)
+		Ok(layout.node(self.weights.slab(), node)?.node_block().start + configuration)
 	}
-	/// Recover one physical configuration amplitude from physical history amplitudes.
-	/// Apply the inverse's physical scaling before or after this linear map, exactly
-	/// once. Squaring this result preserves temporal interference. The callback must
-	/// follow its declared storage/work costs; it is a classical/reference query.
+	/// The recipe's declared costs must fit what the interpolation leaves of its budgets.
+	fn admit(&self, recipe: &(impl AmplitudeRecipe + ?Sized)) -> Result<(), CfdError> {
+		let costs = admit_recipe(recipe, self.weights.layout().dimension())?;
+		let bytes = costs
+			.live_bytes()?
+			.checked_add(self.resources.query_peak_bytes)
+			.ok_or_else(invalid)?;
+		let work = costs
+			.query_work
+			.checked_mul(self.resources.amplitude_queries)
+			.and_then(|v| v.checked_add(self.resources.query_work))
+			.ok_or_else(invalid)?;
+		if bytes > self.limits.max_bytes || work > self.limits.max_query_work {
+			return Err(invalid());
+		}
+		Ok(())
+	}
+	/// Recover one physical configuration amplitude from a whole history of physical
+	/// amplitudes. Apply the inverse's physical scaling before or after this linear map,
+	/// exactly once. Squaring this result preserves temporal interference. This is a
+	/// classical/reference query.
 	/// # Errors
-	/// Rejects invalid indices, callback errors and nonfinite input/output amplitudes.
+	/// Rejects a recipe of any other dimension or beyond the budgets before querying it, and
+	/// invalid indices, recipe errors and nonfinite input/output amplitudes.
 	pub fn amplitude(
 		&self,
 		configuration: usize,
-		mut query: impl FnMut(usize) -> Result<Complex64, CfdError>,
+		history: &(impl AmplitudeRecipe + ?Sized),
 	) -> Result<Complex64, CfdError> {
-		self.history_index(configuration, 0)?;
+		self.admit(history)?;
 		let mut sum = Complex64::new(0., 0.);
-		for node in 0..self.q {
-			let value = query(self.history_index(configuration, node)?)?;
+		for (node, &weight) in self.weights.weights().iter().enumerate() {
+			let value = history.amplitude(self.history_index(configuration, node)?)?;
 			if !value.re.is_finite() || !value.im.is_finite() {
 				return Err(invalid());
 			}
-			sum += value * self.weights[node];
+			sum += value * weight;
 		}
 		if !sum.re.is_finite() || !sum.im.is_finite() {
 			return Err(invalid());

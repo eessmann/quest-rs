@@ -14,17 +14,14 @@ use quest::{
 			collective::PreparedMatching,
 			preprocess::{ProducerLimits, produce_matching},
 		},
-		matching_lcu::{MatchingLcuLimits, collective::PreparedMatchingLcu},
-		matching_lcu_transform::TransformExecutionLimits,
+		matching_lcu::{MatchingLcuLimits, PreparedMatchingLcu},
 		persisted_matching::{
 			PersistedPreparationLimits, PersistenceLimits, load_matching, publish_produced,
 		},
+		source_transform::{ExecutionEnvelope, ExecutionLimits, PreparedSource, TransformLimits},
 	},
 };
-use quest_qsvt::{
-	NumericalPolicy, matching_resource::ResourceReplayLimits, portfolio::LcuPlanLimits,
-	state_preparation::PreparationLimits,
-};
+use quest_qsvt::{NumericalPolicy, portfolio::LcuPlanLimits, state_preparation::PreparationLimits};
 use quest_qsvt_io::sharded_matching::ShardIoLimits;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -281,14 +278,8 @@ pub const fn persistence() -> PersistenceLimits {
 		},
 		max_local_records: 64,
 		max_bytes: policy::LOAD_BYTES,
+		max_work: 268_000_000,
 		max_communication_bytes: 64 * 1024 * 1024,
-		replay: ResourceReplayLimits {
-			max_bytes: policy::BRIDGE_BYTES,
-			max_queries: 16_000_000,
-			max_work: 268_000_000,
-			max_communication_bytes: 64 * 1024 * 1024,
-			max_gates: 1_000_000,
-		},
 	}
 }
 pub fn producer() -> ProducerLimits {
@@ -329,6 +320,7 @@ pub const fn bridge() -> PersistedPreparationLimits {
 		policy: NumericalPolicy {
 			max_bytes: policy::BRIDGE_BYTES,
 		},
+		execution: lcu_limits().execution,
 	}
 }
 pub const fn lcu_limits() -> MatchingLcuLimits {
@@ -345,28 +337,33 @@ pub const fn lcu_limits() -> MatchingLcuLimits {
 				max_gates: 4096,
 			},
 		},
-		max_local_bytes: policy::RANK_BYTES,
-		max_constructor_work: 100_000_000,
-		max_rank_work: 1_000_000_000,
-		max_aggregate_work: 8_000_000_000,
-		max_native_dispatches: 1_000_000,
-		max_application_bytes: 256 * 1024 * 1024,
-		max_control_calls: 1_000_000,
+		execution: ExecutionLimits {
+			ceiling: ExecutionEnvelope {
+				rank_work: 1_000_000_000,
+				aggregate_work: 8_000_000_000,
+				native_dispatches: 1_000_000,
+				control_calls: 1_000_000,
+				rank_application_bytes: 256 * 1024 * 1024,
+				aggregate_application_bytes: 256 * 1024 * 1024,
+				live_peak_bytes: policy::RANK_BYTES,
+			},
+		},
 	}
 }
-pub const fn transform_limits() -> TransformExecutionLimits {
-	TransformExecutionLimits {
+pub const fn transform_limits() -> TransformLimits {
+	TransformLimits {
 		max_degree: 81,
-		max_schedule_steps: 329,
-		max_queries: 162,
-		max_constructor_work: 100_000_000,
-		max_preflight_work: 1_000_000_000,
-		max_local_bytes: policy::RANK_BYTES,
-		max_rank_work: 8_000_000_000,
-		max_aggregate_work: 64_000_000_000,
-		max_native_dispatches: 1_000_000,
-		max_application_bytes: 8_000_000_000,
-		max_control_calls: 2_000_000,
+		execution: ExecutionLimits {
+			ceiling: ExecutionEnvelope {
+				rank_work: 8_000_000_000,
+				aggregate_work: 64_000_000_000,
+				native_dispatches: 1_000_000,
+				control_calls: 2_000_000,
+				rank_application_bytes: 8_000_000_000,
+				aggregate_application_bytes: 8_000_000_000,
+				live_peak_bytes: policy::RANK_BYTES,
+			},
+		},
 	}
 }
 /// Versioned exact numeric declarations, before any fixed term loop.
@@ -393,7 +390,7 @@ pub fn protocol_frame(n: usize, count: usize, parts: usize) -> Result<([u8; 1024
 		Ok(())
 	};
 	for value in [
-		1,
+		3,
 		n,
 		count,
 		parts,
@@ -444,12 +441,8 @@ pub fn protocol_frame(n: usize, count: usize, parts: usize) -> Result<([u8; 1024
 		usize::try_from(i.io.max_file_bytes)?,
 		i.max_local_records,
 		i.max_bytes,
+		i.max_work,
 		i.max_communication_bytes,
-		i.replay.max_bytes,
-		i.replay.max_queries,
-		i.replay.max_work,
-		i.replay.max_communication_bytes,
-		i.replay.max_gates,
 		b.max_local_records,
 		b.max_bytes,
 		b.max_constructor_work,
@@ -463,30 +456,30 @@ pub fn protocol_frame(n: usize, count: usize, parts: usize) -> Result<([u8; 1024
 		l.plan.preparation.max_bytes,
 		l.plan.preparation.max_compile_work,
 		l.plan.preparation.max_gates,
-		l.max_local_bytes,
-		l.max_constructor_work,
-		l.max_rank_work,
-		l.max_aggregate_work,
-		l.max_native_dispatches,
-		l.max_application_bytes,
-		l.max_control_calls,
 		t.max_degree,
-		t.max_schedule_steps,
-		t.max_queries,
-		t.max_constructor_work,
-		t.max_preflight_work,
-		t.max_local_bytes,
-		t.max_rank_work,
-		t.max_aggregate_work,
-		t.max_native_dispatches,
-		t.max_application_bytes,
-		t.max_control_calls,
 		16_384,
 		32 * 1024 * 1024,
 		1_000_000_000,
 		24_000_000_000,
 	] {
 		word(u64::try_from(value)?)?;
+	}
+	for ceiling in [
+		b.execution.ceiling,
+		l.execution.ceiling,
+		t.execution.ceiling,
+	] {
+		for value in [
+			ceiling.rank_work,
+			ceiling.aggregate_work,
+			ceiling.native_dispatches,
+			ceiling.control_calls,
+			ceiling.rank_application_bytes,
+			ceiling.aggregate_application_bytes,
+			ceiling.live_peak_bytes,
+		] {
+			word(u64::try_from(value)?)?;
+		}
 	}
 	for value in [policy::TOLERANCE, 1e-11, 1e-12, 1e-3, 2e-3] {
 		word(value.to_bits())?;
@@ -497,8 +490,6 @@ pub fn protocol_frame(n: usize, count: usize, parts: usize) -> Result<([u8; 1024
 	for value in [
 		placement(parts).ranks_per_node,
 		placement(parts).node_budget.bytes(),
-		l.max_local_bytes,
-		t.max_local_bytes,
 	] {
 		word(u64::try_from(value)?)?;
 	}
@@ -720,7 +711,10 @@ pub fn lcu<'env, 'comm, 'runtime>(
 	directory: &Path,
 	n: usize,
 	count: usize,
-) -> Result<(PreparedMatchingLcu<'env, 'comm, 'runtime>, Value)> {
+) -> Result<(
+	PreparedMatchingLcu<'env, CollectiveEnvironment<'comm, 'runtime>>,
+	Value,
+)> {
 	let comm = env.communicator();
 	let (children, child_receipts) = children(env, directory, n, count)?;
 	let start = Instant::now();
@@ -735,7 +729,7 @@ pub fn lcu<'env, 'comm, 'runtime>(
 	let descriptor = source.plan().descriptor();
 	let receipt = local(comm, || {
 		Ok(
-			json!({"children":child_receipts,"stage":stage,"normalization":descriptor.normalization,"source_identity":descriptor.source_identity,"construction_identity":descriptor.construction_identity,"compile_work":source.composition_compile_work(),"retained_accounted_bytes":source.retained_bytes()?,"normalization_roundoff":source.plan().resources().normalization_roundoff,"preparation_gates":source.plan().resources().preparation_gates,"primitive_gates":source.plan().resources().primitive_gates}),
+			json!({"children":child_receipts,"stage":stage,"normalization":descriptor.normalization,"source_identity":descriptor.source_identity,"construction_identity":descriptor.construction_identity,"retained_accounted_bytes":source.retained_bytes()?,"normalization_roundoff":source.plan().resources().normalization_roundoff,"preparation_gates":source.plan().resources().preparation_gates,"primitive_gates":source.plan().resources().primitive_gates}),
 		)
 	})?;
 	Ok((source, receipt))
@@ -846,7 +840,7 @@ pub fn run() -> Result<()> {
 	}
 
 	let row = local(&comm, || {
-		let mut row = json!({"schema":"quest-persisted-weighted-transform-row-v1","mode":mode,"world_rank":world.rank(),"world_parts":world.size(),"rank":rank,"parts":parts,"status":status,"phase":phase,"error":error,"stages":null,"result":null,"fixed":{"dimension":32,"origin_ranks":8,"buckets":8,"register_qubits":10,"targets":policy::targets(32)?,"selectors":[2,3],"response":4,"weights":policy::WEIGHTS,"rank_bytes":policy::RANK_BYTES,"node_bytes":policy::NODE_BYTES,"load_bytes":policy::LOAD_BYTES,"conversion_bytes":policy::BRIDGE_BYTES,"compile_bytes":policy::COMPILE_BYTES,"readout_bytes":policy::READOUT_BYTES,"readout_work":policy::READOUT_WORK,"reciprocal_tolerance":policy::TOLERANCE,"max_degree":policy::MAX_DEGREE,"direct_residual_target":1e-3,"relative_vector_target":2e-3},"claims":{"multihost_capacity":false,"uniform_native_error_known":false,"rigorous_inverse_certificate":false},"memory":memory()?,"environment_accounted_bytes":env.view().allocated_bytes()});
+		let mut row = json!({"schema":"quest-persisted-weighted-transform-row-v2","mode":mode,"world_rank":world.rank(),"world_parts":world.size(),"rank":rank,"parts":parts,"status":status,"phase":phase,"error":error,"stages":null,"result":null,"fixed":{"dimension":32,"origin_ranks":8,"buckets":8,"register_qubits":10,"targets":policy::targets(32)?,"selectors":[2,3],"response":4,"weights":policy::WEIGHTS,"rank_bytes":policy::RANK_BYTES,"node_bytes":policy::NODE_BYTES,"load_bytes":policy::LOAD_BYTES,"conversion_bytes":policy::BRIDGE_BYTES,"compile_bytes":policy::COMPILE_BYTES,"readout_bytes":policy::READOUT_BYTES,"readout_work":policy::READOUT_WORK,"reciprocal_tolerance":policy::TOLERANCE,"max_degree":policy::MAX_DEGREE,"direct_residual_target":1e-3,"relative_vector_target":2e-3},"claims":{"multihost_capacity":false,"uniform_native_error_known":false,"rigorous_inverse_certificate":false},"memory":memory()?,"environment_accounted_bytes":env.view().allocated_bytes()});
 		move_row_owners(&mut row, stages, payload)?;
 		Ok(row)
 	})?;

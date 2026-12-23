@@ -1,11 +1,11 @@
 //! Consuming collectively admitted handoff to the existing fused native owner.
-use super::{LoadedMatching, LoadedMatchingResource, PersistenceError, Result};
+use super::{LoadedMatching, PersistenceError, Result};
 use crate::{
 	MemoryBudget, QubitCount,
 	collective::{CollectiveEnvironment, ExecutionContext, NodePlacement, Operation, Step},
-	qsvt::matching::collective::PreparedMatching,
+	qsvt::{matching::collective::PreparedMatching, source_transform::ExecutionLimits},
 };
-use quest_qsvt::NumericalPolicy;
+use quest_qsvt::{Canonical, NumericalPolicy};
 /// Independent source conversion and whole-live native preparation limits.
 /// Node placement comes from the environment.
 #[derive(Clone, Copy, Debug)]
@@ -15,6 +15,8 @@ pub struct PersistedPreparationLimits {
 	pub max_constructor_work: usize,
 	pub max_application_payload_bytes: usize,
 	pub policy: NumericalPolicy,
+	/// The prepared matching's own limits, for its standalone applies.
+	pub execution: ExecutionLimits,
 }
 impl Default for PersistedPreparationLimits {
 	fn default() -> Self {
@@ -24,13 +26,14 @@ impl Default for PersistedPreparationLimits {
 			max_constructor_work: 1_073_741_824,
 			max_application_payload_bytes: 1_073_741_824,
 			policy: NumericalPolicy::default(),
+			execution: ExecutionLimits::default(),
 		}
 	}
 }
 /// Successful handoff accounting; native allocation and wire scopes remain separate.
 #[derive(Clone, Copy, Debug)]
 pub struct PersistedPreparationResources {
-	/// The loaded shard and inverse directory; native preparation takes the shard.
+	/// The loaded shard, which native preparation takes.
 	pub loaded_source_bytes: usize,
 	pub target_bytes: usize,
 	pub control_stack_allowance: usize,
@@ -89,65 +92,11 @@ fn payload(records: usize, parts: usize) -> Result<usize> {
 	)
 }
 fn source_bytes(data: &super::Data) -> Result<usize> {
-	let shard = data.shard.storage_bytes()?;
 	let actual = add(
-		add(
-			shard,
-			mul(data.reverse.capacity(), size_of::<super::ReverseRecord>())?,
-		)?,
+		data.shard.storage_bytes()?,
 		add(size_of::<super::Data>(), mul(2, size_of::<usize>())?)?,
 	)?;
 	Ok(actual.max(data.common_bytes))
-}
-struct Frame {
-	bytes: [u8; 1024],
-	len: usize,
-}
-impl Frame {
-	fn push(&mut self, bytes: &[u8]) -> Result<()> {
-		let end = add(self.len, bytes.len())?;
-		self.bytes
-			.get_mut(self.len..end)
-			.ok_or(PersistenceError::Collective("persisted metadata frame"))?
-			.copy_from_slice(bytes);
-		self.len = end;
-		Ok(())
-	}
-	fn word(&mut self, n: u64) -> Result<()> {
-		self.push(&n.to_le_bytes())
-	}
-}
-fn frame(
-	header: quest_qsvt::MatchingHeader,
-	manifest_identity: &[u8; 32],
-	count: QubitCount,
-	targets: &[usize],
-	limits: PersistedPreparationLimits,
-) -> Result<Frame> {
-	let mut frame = Frame {
-		bytes: [0; 1024],
-		len: 0,
-	};
-	frame.word(1)?;
-	for n in header.to_words()? {
-		frame.word(n)?;
-	}
-	frame.push(manifest_identity)?;
-	for n in [
-		count.get(),
-		targets.len(),
-		limits.max_local_records,
-		limits.max_bytes,
-		limits.max_constructor_work,
-		limits.max_application_payload_bytes,
-		limits.policy.max_bytes,
-	] {
-		frame.word(super::word(n)?)?;
-	}
-	for &n in targets {
-		frame.word(super::word(n)?)?;
-	}
-	Ok(frame)
 }
 fn check_bytes(bytes: usize, limit: usize) -> Result<()> {
 	if bytes > limit {
@@ -183,13 +132,13 @@ fn native_error(error: crate::qsvt::Error) -> PersistenceError {
 		_ => PersistenceError::Collective("native preparation failure"),
 	}
 }
-impl LoadedMatchingResource {
+impl LoadedMatching {
 	/// Consume an exclusively owned persisted snapshot into the existing CPU/MPI owner.
 	///
-	/// All ranks call in common order. Other resource or `LoadedMatching` aliases reject
-	/// collectively; a cloned scalar recipe is independent. Loading guards remain caller-owned
-	/// through this handoff. This method charges source, clone, target and native overlap
-	/// in addition to those guards; temporary duplication is deliberate. Release the
+	/// All ranks call in common order. Aliases reject collectively. Loading guards
+	/// remain caller-owned through this handoff. This method charges the source,
+	/// targets and native overlap in addition to those guards. The moved shard is
+	/// deliberately charged twice while native preparation takes it over. Release the
 	/// caller's guard only when its separately owned loading resources have dropped.
 	/// Native MPI failure retains the underlying job-abort contract, not recoverability.
 	/// # Errors
@@ -279,23 +228,28 @@ impl LoadedMatchingResource {
 					.checked_div(ranks_per_node)
 					.ok_or(crate::Error::Overflow)?,
 			);
-			let common = frame(
-				header,
-				&self.data.manifest_identity,
-				count,
-				&targets,
-				limits,
-			)?;
-			step.require_equal(
-				common
-					.bytes
-					.get(..common.len)
-					.ok_or(PersistenceError::Collective("persisted frame range"))?,
-			);
+			step.require_equal_with(|sink| {
+				header.encode(&mut |bytes: &[u8]| sink.write_bytes(bytes));
+				sink.write_bytes(&self.data.manifest_identity);
+				for n in [
+					count.get(),
+					limits.max_local_records,
+					limits.max_bytes,
+					limits.max_constructor_work,
+					limits.max_application_payload_bytes,
+					limits.policy.max_bytes,
+				] {
+					sink.write_word(n);
+				}
+				limits.execution.encode(sink);
+				for &target in &targets {
+					sink.write_word(target);
+				}
+			});
 			let planned = add(add(source, target_bytes)?, STACK_ALLOWANCE)?;
 			// Native preparation reserves the moved shard's descriptor while the
 			// loaded source is still charged; the overlap is deliberately counted twice.
-			let native_descriptor = add(add(loaded.storage_bytes()?, target_bytes)?, 4096)?;
+			let native_descriptor = add(loaded.storage_bytes()?, target_bytes)?;
 			let extra = add(add(planned, native_descriptor)?, native_scratch)?;
 			let before = peak(step, environment, extra, rank_limit, effective)?;
 			let temporary = environment.resources.reserve(planned)?;
@@ -305,7 +259,6 @@ impl LoadedMatchingResource {
 			// The verified shard moves into native preparation; nothing is copied.
 			let super::Data {
 				shard,
-				reverse,
 				manifest_identity,
 				..
 			} = data;
@@ -327,42 +280,16 @@ impl LoadedMatchingResource {
 				native_source_identity: descriptor.source_identity,
 				native_construction_identity: descriptor.construction_identity,
 			};
-			step.commit(
-				(shard, effective, resources, reverse, temporary),
-				|admitted, _| Ok(admitted),
-			)
+			step.commit((shard, effective, resources, temporary), |admitted, _| {
+				Ok(admitted)
+			})
 		});
-		let (shard, effective, resources, reverse, temporary) = admitted?;
+		let (shard, effective, resources, temporary) = admitted?;
 		// Native preparation is a step of its own.
 		let prepared = environment
-			.prepare_matching_placed(shard, count, targets, effective)
+			.prepare_matching_in(shard, |_| Ok((count, targets)), limits.execution, effective)
 			.map_err(native_error)?;
-		drop(reverse);
 		drop(temporary);
 		Ok((prepared, resources))
-	}
-}
-
-impl LoadedMatching {
-	/// Consume the verified source into native execution, discarding its scalar replay recipe.
-	/// # Errors
-	/// Preserves the same ownership, metadata, byte and native admission checks as
-	/// [`LoadedMatchingResource::into_prepared_matching`].
-	pub fn into_prepared_matching<'env, 'comm, 'runtime>(
-		self,
-		environment: &'env CollectiveEnvironment<'comm, 'runtime>,
-		count: QubitCount,
-		targets: Vec<usize>,
-		limits: PersistedPreparationLimits,
-	) -> Result<(
-		PreparedMatching<'env, 'comm, 'runtime>,
-		PersistedPreparationResources,
-	)> {
-		LoadedMatchingResource { data: self.data }.into_prepared_matching(
-			environment,
-			count,
-			targets,
-			limits,
-		)
 	}
 }

@@ -5,16 +5,16 @@
 	clippy::cast_precision_loss,
 	reason = "Checked dimension admission precedes bounded rank, stage and native indexing arithmetic"
 )]
-#[cfg(all(feature = "qsvt-io", feature = "mpi", quest_native_mpi))]
+#[cfg(all(feature = "qsvt-io", quest_native_mpi))]
 #[path = "sparse_capacity/admission.rs"]
 mod admission;
-#[cfg(all(feature = "qsvt-io", feature = "mpi", quest_native_mpi))]
+#[cfg(all(feature = "qsvt-io", quest_native_mpi))]
 #[path = "support/mpi.rs"]
 mod coordination;
-#[cfg(all(feature = "qsvt-io", feature = "mpi", quest_native_mpi))]
+#[cfg(all(feature = "qsvt-io", quest_native_mpi))]
 #[path = "sparse_capacity/support.rs"]
 mod support;
-#[cfg(all(feature = "qsvt-io", feature = "mpi", quest_native_mpi))]
+#[cfg(all(feature = "qsvt-io", quest_native_mpi))]
 mod experiment {
 	use super::admission::{Arguments, Mode, ProcessLimits};
 	use quest::{
@@ -22,10 +22,10 @@ mod experiment {
 		collective::{CollectiveEnvironment, MpiRuntime, NodePlacement},
 		qsvt::{
 			matching::preprocess::{ProducerLimits, produce_matching},
-			persisted_matching::{PersistenceLimits, load_matching_resource, publish_produced},
+			persisted_matching::{PersistenceLimits, load_matching, publish_produced},
+			source_transform::{Controls, ExecutionLimits, PreparedSource},
 		},
 	};
-	use quest_qsvt::matching_resource::ResourceReplayLimits;
 	use quest_qsvt_io::sharded_matching::ShardIoLimits;
 	use serde_json::{Value, json};
 	use std::time::Instant;
@@ -238,13 +238,7 @@ mod experiment {
 			},
 			max_bytes: rank_budget,
 			max_local_records: local_limit,
-			replay: ResourceReplayLimits {
-				max_bytes: rank_budget,
-				max_queries: work_limit,
-				max_work: work_limit,
-				max_communication_bytes: work_limit,
-				max_gates: work_limit,
-			},
+			max_work: work_limit,
 			max_communication_bytes: work_limit,
 		};
 		let manifest = directory.join("manifest.json");
@@ -255,24 +249,12 @@ mod experiment {
 		drop(produced);
 		barrier(&comm)?;
 		let start = Instant::now();
-		let loaded = load_matching_resource(&comm, &manifest, directory, limits.into())?;
+		let loaded = load_matching(&comm, &manifest, directory, limits)?;
 		let header = loaded.header();
 		let retained = loaded.retained_bytes();
 		let load_statistics = loaded.load_statistics();
-
-		// Placement-aware receipts use only the resource needed by native execution.
-		// Keep the legacy no-placement invocation's admitted portable replay receipt.
-		let (shard, replay_bound) = if placement.is_some() {
-			let shard = loaded.shard().clone();
-			drop(loaded);
-			(shard, None)
-		} else {
-			let loaded = loaded.admit_replay(&comm, limits.replay)?;
-			let bound = loaded.recipe().statistics().communication_bytes;
-			let shard = loaded.shard().clone();
-			drop(loaded);
-			(shard, Some(bound))
-		};
+		let shard = loaded.shard().clone();
+		drop(loaded);
 		stages.insert("load".into(), finish(&comm, start)?);
 		barrier(&comm)?;
 		let start = Instant::now();
@@ -292,7 +274,12 @@ mod experiment {
 		let active = 1 + header.system_qubits + header.color_qubits;
 		let count = QubitCount::new(active + 1)?;
 		let mut register = env.state_vector_local(count)?;
-		let mut prepared = env.prepare_matching(shard, count, (0..active).collect())?;
+		let mut prepared = env.prepare_matching(
+			shard,
+			count,
+			(0..active).collect(),
+			ExecutionLimits::default(),
+		)?;
 		let allocated = env.view().allocated_bytes();
 		let native_array_payload = super::support::native_array_payload(
 			register.deployment(),
@@ -329,8 +316,9 @@ mod experiment {
 			let iteration_start = Instant::now();
 			let value = if repetition % 2 == 0 { 0 } else { mask };
 			for adjoint in [false, true] {
-				prepared.apply(&mut register, adjoint, mask, value)?;
-				let stats = prepared.last_statistics();
+				let applied =
+					prepared.apply(&mut register, adjoint, Controls::new(mask, value)?)?;
+				let stats = applied.telemetry.routing;
 				sent = sent
 					.checked_add(stats.point_to_point_sent_bytes)
 					.ok_or("routing byte overflow")?;
@@ -366,7 +354,7 @@ mod experiment {
 		let (_, high, _, address_high) = memory()?;
 		let final_threads = super::support::process_threads()?;
 		let mut receipt = json!({
-			"rank":rank,"ranks":parts,"dimension":n,"repetitions":repetitions,
+			"schema_version":9,"rank":rank,"ranks":parts,"dimension":n,"repetitions":repetitions,
 			"rss_high_water_bytes":high,
 			"address_space_high_water_bytes":address_high, "baseline_rss_bytes":baseline.0,
 			"baseline_address_space_bytes":baseline.2,
@@ -378,10 +366,9 @@ mod experiment {
 			"local_native_amplitudes":local_amplitudes,"global_native_amplitudes":global_amplitudes,
 			"producer_sent_payload_bytes":preprocessing.sent_bytes,
 			"producer_global_edges":preprocessing.global_edges,"colors":header.num_colors,
-			"persisted_recipe_single_replay_communication_upper_bound_bytes":replay_bound,
 			"persistence_load_measured_communication": if placement.is_some() {
 				"logical broadcast calls only; wire bytes and MPI-internal communication unmeasured"
-			} else { "not instrumented; recipe replay bound is not a load measurement" },
+			} else { "not instrumented" },
 			"execution_sent_bytes":sent,"execution_received_bytes":received,
 			"execution_coordination_calls":coordination,"execution_local_pair_candidates":candidates,
 			"execution_batches":batches,"execution_roundtrip_seconds":iteration_seconds,"norm":norm,"maximum_sample_error":error,"stages":stages
@@ -401,9 +388,7 @@ mod experiment {
 					}
 				})?;
 			let object = receipt.as_object_mut().ok_or("receipt object")?;
-			object.insert("schema_version".into(), json!(5));
-			object.insert("loading_route".into(), json!("resource-only-native"));
-			object.insert("portable_replay_admission".into(), json!("unrun"));
+			object.insert("schema_version".into(), json!(7));
 			object.insert(
 				"load_statistics".into(),
 				super::support::load_statistics(load_statistics),
@@ -466,8 +451,8 @@ mod experiment {
 	}
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-	#[cfg(all(feature = "qsvt-io", feature = "mpi", quest_native_mpi))]
+	#[cfg(all(feature = "qsvt-io", quest_native_mpi))]
 	return experiment::run();
-	#[cfg(not(all(feature = "qsvt-io", feature = "mpi", quest_native_mpi)))]
+	#[cfg(not(all(feature = "qsvt-io", quest_native_mpi)))]
 	Err("sparse_capacity requires qsvt-io, mpi and a native MPI QuEST build".into())
 }

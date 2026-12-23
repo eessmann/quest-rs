@@ -9,13 +9,15 @@
 	reason = "Checked dimensions bound fixed three-node arithmetic matching recipes"
 )]
 use crate::{
-	CfdError, probability_observation::TemporalNodeSide,
+	CfdError,
+	coordinate_values::{FNV1A_START, fnv1a},
+	temporal_layout::{TemporalLayout, TemporalNodeSide},
 	temporal_observation::TemporalInterpolation,
 };
 use quest_qsvt::{
-	EncodingDescriptor, FrozenMatchingRecord, MatchingHeader, RecordCoverage, ReplayEncoding,
-	ReplayGate,
-	matching_resource::{MatchingResource, ResourceMatchingEncoding, ResourceReplayLimits},
+	Complex64, EncodingDescriptor, FrozenMatchingRecord, MatchingEncoding, MatchingHeader,
+	NumericalPolicy, RecordCoverage, ReplayEncoding, ReplayGate,
+	matching_directory::{MatchingDirectory, OrderedRecord, ReplayLimits},
 };
 
 /// Classical construction and each complete replay have separate explicit caps.
@@ -24,14 +26,14 @@ pub struct TemporalEncodingLimits {
 	pub max_history_dimension: usize,
 	/// Includes recipe/header construction and the shared replay admission model.
 	pub max_preparation_work: usize,
-	pub replay: ResourceReplayLimits,
+	pub replay: ReplayLimits,
 }
 impl Default for TemporalEncodingLimits {
 	fn default() -> Self {
 		Self {
 			max_history_dimension: 1_048_576,
 			max_preparation_work: 100_000_000,
-			replay: ResourceReplayLimits::default(),
+			replay: ReplayLimits::default(),
 		}
 	}
 }
@@ -51,15 +53,15 @@ pub struct TemporalEncodingResources {
 	/// Norm bound for the stored rectangular interpolation map, before division by alpha.
 	pub interpolation_norm_upper_bound: f64,
 }
+/// Computes each colour's records on demand from its start, weight and angles.
 #[derive(Clone, Debug)]
-struct Directory {
+struct TemporalDirectory {
 	header: MatchingHeader,
 	starts: [usize; 3],
 	weights: [f64; 3],
 	theta: [f64; 3],
 	phase: [f64; 3],
 	nodes: usize,
-	frozen: u64,
 }
 const fn invalid() -> CfdError {
 	CfdError::InvalidInput("temporal encoding shape/work/storage overflow")
@@ -73,13 +75,7 @@ fn mul(a: usize, b: usize) -> Result<usize, CfdError> {
 fn word(n: usize) -> Result<u64, CfdError> {
 	u64::try_from(n).map_err(|_| invalid())
 }
-fn hash(mut current: u64, word: u64) -> u64 {
-	for byte in word.to_le_bytes() {
-		current = (current ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
-	}
-	current
-}
-impl Directory {
+impl TemporalDirectory {
 	fn active(&self, color: usize) -> bool {
 		color < self.nodes && self.weights[color] != 0.
 	}
@@ -113,12 +109,9 @@ impl Directory {
 		})
 	}
 }
-impl MatchingResource for Directory {
+impl MatchingDirectory for TemporalDirectory {
 	fn header(&self) -> MatchingHeader {
 		self.header
-	}
-	fn frozen_identity(&self) -> u64 {
-		self.frozen
 	}
 	fn retained_bytes(&self) -> quest_qsvt::Result<usize> {
 		Ok(size_of::<Self>())
@@ -126,15 +119,12 @@ impl MatchingResource for Directory {
 	fn query_work_bound(&self) -> usize {
 		512
 	}
-	fn query_communication_bound(&self) -> usize {
-		0
-	}
 	fn next_record(
 		&self,
 		color: usize,
 		bound: Option<usize>,
 		reverse: bool,
-	) -> quest_qsvt::Result<Option<FrozenMatchingRecord>> {
+	) -> quest_qsvt::Result<Option<OrderedRecord>> {
 		if color >= self.header.num_colors {
 			return Err(quest_qsvt::Error::Encoding("temporal matching color"));
 		}
@@ -169,7 +159,12 @@ impl MatchingResource for Directory {
 					));
 			}
 		}
-		candidate.map_or(Ok(None), |i| self.record(color, i))
+		let record = candidate.map_or(Ok(None), |i| self.record(color, i))?;
+		// Every cycle is a fixed point or a transposition.
+		Ok(record.map(|record| OrderedRecord {
+			record,
+			leads_cycle: record.column().source <= record.column().destination,
+		}))
 	}
 	fn forward(
 		&self,
@@ -198,9 +193,9 @@ impl MatchingResource for Directory {
 /// logical subspace. Joint inverse/workspace selection is an additional obligation.
 #[derive(Clone, Debug)]
 pub struct TemporalEncoding {
-	encoding: ResourceMatchingEncoding<Directory>,
+	encoding: MatchingEncoding<TemporalDirectory>,
 	resources: TemporalEncodingResources,
-	semantics: [u64; 11],
+	layout: TemporalLayout,
 	physical_time: f64,
 	slab: usize,
 	side: TemporalNodeSide,
@@ -219,13 +214,15 @@ impl TemporalEncoding {
 		interpolation: &TemporalInterpolation,
 		limits: TemporalEncodingLimits,
 	) -> Result<Self, CfdError> {
-		let n = interpolation.configuration_dimension();
-		let h = interpolation.history_dimension();
-		let q = interpolation.node_count();
-		if n == 0 || h > limits.max_history_dimension || !matches!(q, 2 | 3) {
+		let selected = interpolation.weights();
+		let layout = selected.layout();
+		let n = layout.configuration_dimension();
+		let h = layout.dimension();
+		let q = layout.nodes_per_slab();
+		if h > limits.max_history_dimension {
 			return Err(invalid());
 		}
-		let nodes = interpolation.weights();
+		let nodes = selected.weights();
 		let mut starts = [0; 3];
 		let mut weights = [0.; 3];
 		let mut theta = [0.; 3];
@@ -233,11 +230,7 @@ impl TemporalEncoding {
 		let mut count = 0;
 		let mut beta = 0_f64;
 		for a in 0..q {
-			starts[a] = interpolation.history_index(0, a)?;
-			if add(starts[a], n)? > h || (starts[a] != 0 && starts[a] < n) || !nodes[a].is_finite()
-			{
-				return Err(invalid());
-			}
+			starts[a] = layout.node(selected.slab(), a)?.node_block().start;
 			weights[a] = nodes[a];
 			beta = beta.max(nodes[a].abs());
 			if nodes[a] != 0. {
@@ -285,22 +278,21 @@ impl TemporalEncoding {
 		};
 		header.validate()?;
 
-		let mut directory = Directory {
+		let mut directory = TemporalDirectory {
 			header,
 			starts,
 			weights,
 			theta,
 			phase,
 			nodes: q,
-			frozen: 0,
 		};
 		// Same canonical row-major represented-matrix fingerprint as the stored baseline.
-		let mut identity = hash(hash(0xcbf2_9ce4_8422_2325, word(n)?), word(h)?);
+		let mut identity = fnv1a(fnv1a(FNV1A_START, word(n)?), word(h)?);
 		for i in 0..n {
 			for a in 0..q {
 				if weights[a] != 0. {
 					for w in [word(i)?, word(starts[a] + i)?, weights[a].to_bits(), 0] {
-						identity = hash(identity, w);
+						identity = fnv1a(identity, w);
 					}
 				}
 			}
@@ -309,20 +301,16 @@ impl TemporalEncoding {
 		let mut coverage = RecordCoverage::default();
 		for color in 0..q {
 			let mut previous = None;
-			while let Some(record) = directory.next_record(color, previous, false)? {
+			while let Some(OrderedRecord { record, .. }) =
+				directory.next_record(color, previous, false)?
+			{
 				coverage.add(&record)?;
 				previous = Some(record.column().source);
 			}
 		}
-		let digest = coverage.digest;
-		directory.header.record_digest = digest;
-		let mut frozen = hash(0x5449_4d45_434f_4831, digest);
-		for a in 0..q {
-			frozen = hash(hash(frozen, theta[a].to_bits()), phase[a].to_bits());
-		}
-		directory.frozen = frozen;
-		let encoding = ResourceMatchingEncoding::new(directory, replay)?;
-		let replay_counts = encoding.recipe().statistics();
+		directory.header.record_digest = coverage.digest;
+		let encoding = MatchingEncoding::new(directory, replay)?;
+		let replay_counts = encoding.statistics();
 		let retained_bytes = add(encoding.retained_bytes()?, size_of::<Self>())?;
 		if retained_bytes > limits.replay.max_bytes {
 			return Err(invalid());
@@ -337,24 +325,42 @@ impl TemporalEncoding {
 			replay_gates: replay_counts.gates,
 			resource_queries: replay_counts.queries,
 			retained_bytes,
-			interpolation_norm_upper_bound: interpolation.norm_upper_bound(),
+			interpolation_norm_upper_bound: selected.norm_upper_bound(),
 		};
 		Ok(Self {
 			encoding,
 			resources,
-			semantics: interpolation.semantic_words(),
-			physical_time: interpolation.physical_time(),
-			slab: interpolation.slab(),
-			side: interpolation.side(),
+			layout,
+			physical_time: selected.time(),
+			slab: selected.slab(),
+			side: selected.side(),
 		})
+	}
+	/// The admitted scalar facts, from which the descriptor is derived.
+	#[must_use]
+	pub const fn header(&self) -> MatchingHeader {
+		self.encoding.header()
+	}
+	/// Apply the whole unitary with the direct matching kernel, which never
+	/// emits a gate and so verifies the gate stream independently (ADR-0002).
+	/// # Errors
+	/// Rejects shape, storage and nonfinite amplitudes.
+	pub fn apply_reference(
+		&self,
+		state: &mut [Complex64],
+		adjoint: bool,
+		policy: NumericalPolicy,
+	) -> quest_qsvt::Result<()> {
+		self.encoding.apply_reference(state, adjoint, policy)
 	}
 	#[must_use]
 	pub const fn resources(&self) -> TemporalEncodingResources {
 		self.resources
 	}
+	/// The layout of the histories this encoding projects.
 	#[must_use]
-	pub const fn history_semantics(&self) -> [u64; 11] {
-		self.semantics
+	pub const fn layout(&self) -> TemporalLayout {
+		self.layout
 	}
 	#[must_use]
 	pub const fn physical_time(&self) -> f64 {
@@ -377,6 +383,15 @@ impl ReplayEncoding for TemporalEncoding {
 	}
 	fn retained_bytes(&self) -> quest_qsvt::Result<usize> {
 		Ok(self.resources.retained_bytes)
+	}
+	/// The inherent direct kernel, independent of the gate stream.
+	fn apply_reference(
+		&self,
+		block: &mut [Complex64],
+		adjoint: bool,
+		policy: NumericalPolicy,
+	) -> quest_qsvt::Result<()> {
+		self.apply_reference(block, adjoint, policy)
 	}
 	fn visit_replay(
 		&self,

@@ -16,10 +16,16 @@ STDOUT_LIMIT = 64 * 1024**2
 STDERR_LIMIT = 4 * 1024**2
 STDERR_TAIL = 64 * 1024
 JSON_DEPTH_LIMIT = 16
+SCHEMA = "quest-cfd-cylinder-window-v2"
+# Receipts recorded in October 2026 call the frozen benchmark contract a manifest.
+RECORDED_SCHEMA = "quest-cfd-cylinder-window-v1"
+CONTRACT = {SCHEMA: "contract", RECORDED_SCHEMA: "manifest"}
 
 SOURCES = ("crates/quest-cfd/examples/cylinder_window.rs", "crates/quest-cfd/src/cylinder.rs",
            "crates/quest-cfd/src/observations.rs", "crates/quest-cfd/src/simplex.rs",
            "crates/quest-cfd/src/bdm.rs", "crates/quest-cfd/src/cases.rs",
+           "crates/quest-cfd/src/cases/contract.rs", "crates/quest-cfd/src/physical_model.rs",
+           "crates/quest-cfd/src/reference_rk4.rs",
            "crates/quest-cfd/src/lib.rs", "crates/quest-cfd/Cargo.toml", "Cargo.toml",
            "crates/quest-cfd/cases/shedding2d.json", "Cargo.lock")
 
@@ -81,7 +87,7 @@ def validate_completed(r, arguments, cap, root):
     separate: it precedes appending an observation and may lag the final JSON.
     """
     shape(r, "schema status parameters completed convergence_certified quantum_execution elapsed_seconds process progress result error")
-    require(r["schema"] == "quest-cfd-cylinder-window-v1" and r["status"] == "completed"
+    require(r["schema"] in CONTRACT and r["status"] == "completed"
             and r["completed"] is True and r["convergence_certified"] is False
             and r["quantum_execution"] is False and r["error"] is None,
             "wrong schema/status or unsupported certificate")
@@ -124,10 +130,11 @@ def validate_completed(r, arguments, cap, root):
             "incomplete final progress")
     near(progress["time"], dt * steps)
     result = r["result"]
-    shape(result, "admission manifest independent_dimension local_velocity_dimension constraint_rank cylinder_segments maximum_geometry_deviation pressure_convention force_convention maximum_momentum_residual maximum_continuity_residual maximum_boundary_residual trace statistics")
-    manifest = json.loads((root / "crates/quest-cfd/cases/shedding2d.json").read_text())
-    manifest.setdefault("measurement_minimum_cycles", None)
-    require(result["manifest"] == manifest, "wrong frozen manifest")
+    contract_field = CONTRACT[r["schema"]]
+    shape(result, "admission " + contract_field + " independent_dimension local_velocity_dimension constraint_rank cylinder_segments maximum_geometry_deviation pressure_convention force_convention maximum_momentum_residual maximum_continuity_residual maximum_boundary_residual trace statistics")
+    contract = json.loads((root / "crates/quest-cfd/cases/shedding2d.json").read_text())
+    contract.setdefault("measurement_minimum_cycles", None)
+    require(result[contract_field] == contract, "wrong frozen benchmark contract")
     local = (p["angular_sectors"] + 4) * 12 * p["radial_layers"]
     require(local <= 768, "reference mesh capacity exceeded")
     actual_local = integer(result["local_velocity_dimension"], 1, local)

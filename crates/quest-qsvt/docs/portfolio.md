@@ -143,13 +143,14 @@ implementation or claim.
 
 ## Stored matching bounds
 
-`PerMatchingBounds` derives independent immutable per-color resource columns from
-an admitted local `MatchingEncoding`. Each color uses its own maximum magnitude
-`beta_t`, its original completed permutation and recomputed flag angles. Weighted
+`PerMatchingBounds` derives an independent `ShardDirectory` per color from an
+admitted local `MatchingEncoding`. Each color uses its own maximum magnitude
+`beta_t`, read back from the frozen angles, its original completed permutation and
+recomputed flag angles. Weighted
 composition with unit weights has nominal normalization `sum beta_t`. Source
 identity stays that of the original matrix; construction identity changes.
 Existing producer/persisted normalization contracts are unchanged. This constructor
-requires a bounded stored local matching plan and accounts its simultaneously live
+requires a bounded whole-shard directory and accounts its simultaneously live
 storage during compilation; it is not distributed recoloring or rescaling.
 
 ## Explicit sparse access
@@ -189,20 +190,21 @@ producer, and not distributed QROM or free access to a global CSR matrix.
 Counts are actual portable `ReplayGate` primitives, including explicit zero-angle
 operations. Multi-control X/phase is one primitive here; this is not a T-count or
 native elapsed-time claim. `oracle_queries` means QROM query sites or child SELECT
-calls per replay; `directory_queries` records known underlying resource lookups.
-`admission_queries` separately records integrity/dry-run directory calls.
+calls per replay; `directory_queries` counts matching-directory lookups, for
+admission and one replay together.
 
 | Fixture/construction | Normalization | Gates | PREP gates | Workspace qubits | Table entries | Queries per replay |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | 3-term 4-coordinate circulant, base | 4 | 17 | 4 | 4 | 3 coefficients | arithmetic gates, no QROM |
 | Same circulant, PREP | 1.7236067977499792 | 37 | 28 | 4 | 3 coefficients | arithmetic gates, no QROM |
 | 2x3 complex matrix, common matching bound | 12 | 18 | 4 label H | 3 | original stored plan | stored matching replay |
-| Same matrix, per-color bounds | 3.5 | 44 | 28 | 3 | 5 completed columns + 3 terms | 3 SELECT calls + 39 directory lookups |
+| Same matrix, per-color bounds | 3.5 | 44 | 28 | 3 | 5 completed columns + 3 terms | 3 SELECT calls |
 | 1x2 complex matrix, QROM `p=2` | 2 | 29 | 2 label H | 9 | 12 words | 4 QROM queries |
 
 The circulant PREP compile work is 203 units versus 115 for base, with a reported
 normalization discrepancy of `2.220446049250313e-16`. Per-color compilation reports
-164 directory admission queries and 1086 modeled work units. The QROM fixture
+91 directory lookups: with R completed columns in K colors, admission and one
+replay make 14R + 7K. The QROM fixture
 reports 852 compile work units and 5264 bytes of simultaneous construction storage.
 These fixture observations compare normalization, gate/preparation counts,
 workspace, stored data and queries; they do not infer a faster complete solver

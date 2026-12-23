@@ -3,7 +3,10 @@
 The reusable entry points are
 `CollectiveEnvironment::prepare_matching` and
 `CollectiveEnvironment::prepare_matching_transform`. They accept an owned
-`MatchingShard`; the transform additionally accepts a compact `MatchingSchedule`.
+`MatchingShard`; the transform additionally accepts a compact `TransformSchedule`
+whose descriptor equals `EncodingDescriptor::from_matching_header(shard.header())`,
+and uses the standard layout: source qubits at `0..w`, response at `w`. For another
+layout, pass the prepared matching to `PreparedSourceTransform::prepare`.
 Neither prepared object retains a complete sparse matrix or portable gate stream.
 
 ## Source preparation
@@ -60,11 +63,11 @@ require an explicit streaming repartition and are rejected by the direct loader.
 Opening a bucket hashes a bounded copy into a private disk snapshot, then validates
 its fixed schema. External links, external raw storage, virtual datasets and
 filters are rejected. Subsequent replay reads the admitted snapshot. Forward and
-reverse record visits retain only one chunk. The resource-backed gate-stream adapter
-uses those immutable resources for bounded portable forward/adjoint replay, with
-its permutation-walk work separately admitted. It does not retain the full gate
-stream. Native and portable consumers remain independently checked; record
-iteration alone is not evidence of a unitary circuit.
+reverse record visits retain only one chunk. Record iteration alone is not
+evidence of a unitary circuit: a loaded matching reaches execution only through
+native preparation, and its gate stream is generated from a local
+[matching directory](../adr/0015-the-matching-gate-stream-has-one-generator-over-a-local-directory-that-marks-cycle-leaders.md),
+never across ranks.
 
 Manifest admission counts the encoded input concurrently with decoded receipts
 and strings. Chunk admission includes disk records, decoded records and transfer
@@ -110,17 +113,16 @@ buffer accesses occur only inside checked C++ adapters. Prepared vectors are
 reserved fallibly and reused; permutation admission uses a bounded reserved
 vector rather than allocating a tree node for every incoming record.
 
-`last_statistics` reports batch sizes, indexed native accesses, coordination
-calls and sent/received application bytes. Byte counts include count messages
+Each apply returns `Applied`, whose routing telemetry reports batch sizes, indexed
+native accesses, coordination calls and sent/received application bytes. Byte counts include count messages
 and exclude MPI protocol overhead and other collective/native communication.
 Timing, memory and traffic are different measurements.
 
 Weighted native composition and its owning QSVT transform now expose
 [cumulative routing receipts](prepared-routing-telemetry.md) across all selected
-children and source queries. A completed receipt sums event counters and takes
+matchings and source queries. A completed receipt sums event counters and takes
 maxima for peak batch sizes; reaching an inherited counter limit marks it as
-inexact lower bounds. Each apply attempt clears the previous receipt before
-admission. The [persisted-resource bridge](persisted-matching-preparation.md)
+inexact lower bounds. A rejected apply returns no receipt. The [persisted-resource bridge](persisted-matching-preparation.md)
 can transfer exclusive loaded resources into this native execution path.
 Its ownership/overlap checks do not retroactively admit preceding file loading.
 These focused component checks and the separately planned persisted inverse
@@ -161,7 +163,7 @@ free coherent access to coefficients.
 
 Executable usage is exercised in
 [`matching_collective.rs`](../../crates/quest/tests/matching_collective.rs) and
-[`qsvt_matching_transform.rs`](../../crates/quest/tests/qsvt_matching_transform.rs).
+[`source_transform_collective.rs`](../../crates/quest/tests/source_transform_collective.rs).
 Their full-matrix/state references are deliberately small test oracles; they are
 not part of the prepared runtime's retained storage.
 
@@ -185,8 +187,8 @@ are additional admission constraints. See the upstream
 and the checked adapter tests in
 [`native_admission.rs`](../../crates/quest/tests/native_admission.rs).
 
-`prepare_matching_with_capacity` admits both per-rank bytes and an explicit
-maximum ranks-per-node placement. Its conservative node bound uses the maximum
-rank peak multiplied by that placement. The same bound is rechecked before
-execution, accounting for resources allocated after preparation. No automatic
+`CollectiveEnvironment::builder(..).node_placement(..)` sets the ranks per node and
+the node budget once. Every preparation and every apply bounds the node by the
+maximum rank peak times the ranks on it, so an apply also accounts for resources
+allocated after preparation. No automatic
 physical host discovery or recovery from native allocation failure is promised.

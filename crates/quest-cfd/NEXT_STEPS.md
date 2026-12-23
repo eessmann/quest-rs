@@ -131,7 +131,7 @@ official DFG measurement cycle remains open.
 | Encodings | Matching baseline, weighted LCU/tensor sums, supported SCC arithmetic constructions, explicit sparse-access QROM; compact schedules, independent same-matrix comparison and constructed portable resource curves; [prepared matching weighted composition on CPU/MPI](../../docs/verification/2026-10-06-distributed-weighted-matching.md) and its [owning QSVT transform](../../docs/verification/2026-10-06-prepared-lcu-transform.md), with whole-unitary, independent polynomial/inverse and collective-failure evidence | Distributed tensor and persisted-resource portfolio extensions, physical-history decomposition, native/equal-accuracy comparisons across sizes, approximation contracts for later compression |
 | Sparse execution | Generated sharded producer, immutable HDF5 resources, bounded replay, local-owner CPU/MPI matching, coherent RHS, streamed inverse and real capped local pipeline; [consuming persisted preparation](../../docs/verification/2026-10-06-persisted-matching-preparation.md), [actual-capacity loader admission](../../docs/verification/2026-10-06-persisted-matching-loading.md) and [cumulative composition routing receipts](../../docs/verification/2026-10-06-prepared-routing-telemetry.md); [same-file weighted inverse execution](../../docs/verification/2026-10-06-persisted-weighted-transform.md); [Cirrus execution and scaling on 2/4/8 nodes](../../docs/verification/2026-10-06-cirrus-capacity.md); [real large-count chunked transport](../../docs/verification/2026-10-06-large-count-mpi.md) | Broader physical-history portfolio integration; additional fault classes; completed execution with canonical input larger than each node's verified cap |
 | Constraints | Cell-whitened distributed Householder chart; generated BDM1/BDM2 box constraints; full null-tail queries; independently reviewed supplied-force pressure/gauge wrapper and complete generated physical drift, tested at 1/2/4/8 ranks and split communicators; collectively scheduled full-coordinate autonomous and polynomial-time box KvN history construction | Certified numerical-rank/pressure error and larger-mesh physical/history convergence |
-| Physical cases | Six physical manifests; coarse snapshots; full-coordinate Burgers/doubled-field KdV demonstrations; bounded refinements; 3D cavity transverse-plane and reflection diagnostics; completed coarse BDM1 DFG eight-second classical window with no resolved shedding frequency; complete P2 cylinder snapshot and bounded trajectory consumer with retained temporal accuracy failure | Accepted P2 temporal accuracy; published-window/profile/force convergence, geometry studies, literal 3D wake execution |
+| Physical cases | Six benchmark contracts; coarse snapshots; full-coordinate Burgers/doubled-field KdV demonstrations; bounded refinements; 3D cavity transverse-plane and reflection diagnostics; completed coarse BDM1 DFG eight-second classical window with no resolved shedding frequency; complete P2 cylinder snapshot and bounded trajectory consumer with retained temporal accuracy failure | Accepted P2 temporal accuracy; published-window/profile/force convergence, geometry studies, literal 3D wake execution |
 | Observables | Reviewed probability-weighted KvN energy and exact temporal-node readout; [bounded prepared physical observables](docs/physical-observation-recovery.md); conditional shot estimates; [coherent temporal interpolation](docs/temporal-observations.md); [composed CPU/MPI inverse/time postselection and readout](docs/distributed-temporal-observation.md), with explicit slab/side, original-normalized joint probability and physical scale | General coherent pressure/traction/value oracles; validated systematic bias and repeated measurement campaigns including every temporal preparation/execution cost |
 | Estimates | Arbitrary-width untruncated KvN and complete symmetric Carleman dimensions; [constructed H-adjoint/RHS/inverse costs](docs/constructed-resources.md), actual layout/ancilla counts, conditional sampling work and twelve DG1/DG2 curves retaining rejected stages | Accuracy-dependent mesh/order/precision and broader benchmark comparisons; certified joint success and systematic observable error |
 
@@ -229,12 +229,13 @@ flowchart LR
 ### Task 1 — Separate numerical errors and automate full-DG refinements
 
 **Files:** Extend [configuration](src/configuration.rs),
-[validation](src/validation.rs), [history](src/history.rs) and
-[CLI](src/main.rs). Proposed: `src/campaign.rs`, `tests/campaign.rs` and a
-workspace `docs/verification/fixtures/quest-cfd/refine.py` driver.
+[lift](src/lift.rs), [history](src/history.rs) and
+[CLI](../quest-cfd-cli/src/main.rs). Proposed: `src/campaign.rs`,
+`tests/campaign.rs` and a workspace
+`docs/verification/fixtures/quest-cfd/refine.py` driver.
 
 **Interfaces:** Consume `ConfigurationGrid`, `HistorySystem`,
-`compare_full_dg_transport` and `SolveReport`. Produce versioned campaign records
+`Lift::lifted_reference` and `SolveReport`. Produce versioned campaign records
 that retain all approximation parameters, the complete physical dimension,
 operator/source identity, error convention, status, budgets and timings.
 
@@ -256,7 +257,7 @@ operator/source identity, error convention, status, budgets and timings.
 which error is decreasing, which remains unresolved, and why. Convergence of a
 constant-drift wave alone does not pass this gate.
 
-**Check:** `cargo test -p quest-cfd --test kvn_history --test transport`, followed
+**Check:** `cargo test -p quest-cfd --test kvn_history --test lift`, followed
 by the proposed campaign target once added.
 
 ### Task 2 — Higher physical BDM order and scalable complete constraints
@@ -293,7 +294,7 @@ efficient coherent quantum drift oracle.
 ### Task 3 — Time-dependent lifting and the approved 3D wake boundaries
 
 **Files:** Extend [boundary assembly](src/simplex.rs),
-[cylinder](src/cylinder.rs), [case manifests](cases), and
+[cylinder](src/cylinder.rs), [benchmark contracts](cases), and
 [cylinder tests](tests/cylinder.rs). Proposed: `src/boundary.rs`,
 `tests/boundary_dynamics.rs`.
 
@@ -315,10 +316,10 @@ at temporal quadrature nodes in the global history.
   including their energy balance and initial/boundary compatibility. Count any
   added boundary state in the full KvN dimension.
 - [ ] Preserve the stationary cylinder, Re300, periodic span `4D`, frozen domain
-  and cycle requirement from [the manifest](cases/shedding3d.json). Do not replace
+  and cycle requirement from [the contract](cases/shedding3d.json). Do not replace
   the outlet with natural traction or turn this into a forced-cylinder case.
 - [ ] Verify spanwise periodicity, flux balance, boundary work and manufactured
-  outlet transport before enabling physical execution for this manifest.
+  outlet transport before the catalogue admits this case.
 
 **Gate:** The formerly unsupported 3D case executes its declared boundary
 operator and passes classical refinement. Simply removing the rejection fails.
@@ -402,12 +403,17 @@ full matrix first and then discards it is insufficient.
 
 ### Task 7 — Bounded portable replay from distributed resources
 
+**Withdrawn.** [ADR-0015](../../docs/adr/0015-the-matching-gate-stream-has-one-generator-over-a-local-directory-that-marks-cycle-leaders.md)
+generates the matching gate stream from local directories only, and a loaded
+matching reaches execution through fused native preparation. The original task
+follows for reference.
+
 **Files:** Extend `crates/quest-qsvt/src/replay.rs`, `replay_transform.rs`,
 `crates/quest/src/qsvt/matching_transform.rs` and their tests. Proposed:
 `crates/quest/tests/sharded_replay.rs`.
 
 **Interfaces:** Consume immutable shard resources and source-bound
-`MatchingSchedule`; emit bounded ordered gate chunks in forward and reverse
+`TransformSchedule`; emit bounded ordered gate chunks in forward and reverse
 order. Preserve compatibility with existing `OracleFragment` callers.
 
 - [ ] Specify replay order, checkpoint/chunk identity, reverse traversal and
@@ -422,7 +428,7 @@ while retaining only admitted chunks and owned source data per rank.
 
 ### Task 8 — Distributed CFD solve, RHS preparation and observables
 
-**Files:** Extend [solver](src/solve.rs), [CLI](src/main.rs),
+**Files:** Extend [solver](src/solve.rs), [CLI](../quest-cfd-cli/src/main.rs),
 [configuration observables](src/configuration.rs),
 `crates/quest/src/collective.rs` and native matching execution. Proposed:
 `src/observables.rs`, `tests/distributed_solve.rs`.
@@ -474,8 +480,8 @@ with node count, principally in the measured loading stage. Profile that stage's
 work and communication before selecting an optimization or claiming a cause.
 The [phase measurements](../../docs/verification/2026-10-06-matching-load-phases.md)
 attribute about 95–98% of two-, four- and eight-node loading time to portable
-replay admission in the measured optimized probe. Native resource loading now
-has a separate checked entry point. Completed GNU/Cray comparisons preserve
+replay admission in the measured optimized probe. Loading no longer performs
+that admission. Completed GNU/Cray comparisons preserve
 forward-state hashes and roundtrip accuracy while reducing loading time.
 The [controlled-profile storage bound](../../docs/research/distributed-capacity-memory.md)
 shows that this particular two-register experiment cannot close the strict
@@ -526,9 +532,9 @@ separate result. If suitable hosts are unavailable, mark this gate unverified.
 
 ### Task 10 — Publish all six benchmark campaigns and full resource curves
 
-**Files:** Extend [case manifests](cases), [case outputs](src/cases.rs),
+**Files:** Extend [benchmark contracts](cases), [case outputs](src/cases/reference.rs),
 [cylinder outputs](src/cylinder.rs), [resources](src/resources.rs) and campaign
-fixtures/receipts. Preserve source provenance and manifest revisions.
+fixtures/receipts. Preserve source provenance and contract revisions.
 
 | Family | Configurations | Required campaign outputs |
 | --- | --- | --- |
@@ -595,4 +601,4 @@ cargo run --locked -p xtask -- generate-quest-bindings --check
 Run relevant explicit MPI and capacity jobs as well; a Cargo feature flag does
 not execute them by itself. Record platform restrictions, ignored tests and
 unsupported accelerator paths. A later benchmark claim must point to its actual
-manifest, source revision, command, budgets, errors and receipts.
+contract, source revision, command, budgets, errors and receipts.

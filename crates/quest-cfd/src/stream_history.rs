@@ -2,12 +2,12 @@
 #![allow(
 	clippy::arithmetic_side_effects,
 	clippy::indexing_slicing,
-	clippy::cast_precision_loss,
-	clippy::as_conversions,
-	clippy::suboptimal_flops,
-	reason = "Checked global dimensions and fixed DG1/DG2 arrays bound indexed arithmetic"
+	reason = "Checked global dimensions and the admitted layout bound indexed arithmetic"
 )]
-use crate::CfdError;
+use crate::{
+	CfdError,
+	temporal_layout::{TemporalGrid, TemporalLayout},
+};
 use quest_numerics::{Complex64, sparse_stream::SparseEntry};
 use std::ops::Range;
 
@@ -69,75 +69,29 @@ pub struct HistoryStreamResources {
 /// Storage does not grow with the time horizon's number of coefficients. A
 /// single row iterator is admitted at a time by its caller's aggregate budget;
 /// simultaneous independent iterators each own and charge a row buffer.
-pub struct TemporalHistoryRecipe<'a, D: HistoryRowDynamics> {
+///
+/// Without a named `D` it streams any dynamics, which is how a lift hands out its history.
+pub struct TemporalHistoryRecipe<'a, D: HistoryRowDynamics + ?Sized = dyn HistoryRowDynamics + 'a> {
 	dynamics: &'a D,
-	n: usize,
-	q: usize,
-	dt: f64,
-	horizon: f64,
-	cells: usize,
-	order: usize,
-	nodes: [f64; 3],
-	weights: [f64; 3],
-	stiffness: [[f64; 3]; 3],
+	layout: TemporalLayout,
 	max_generator_entries: usize,
 	limits: HistoryStreamLimits,
 	resources: HistoryStreamResources,
 }
-impl<'a, D: HistoryRowDynamics> TemporalHistoryRecipe<'a, D> {
+impl<'a, D: HistoryRowDynamics + ?Sized> TemporalHistoryRecipe<'a, D> {
 	/// Admit index space and one row's simultaneous resources before any allocation.
 	/// # Errors
-	/// Rejects invalid order/horizon, count or ordinal overflow and storage budgets.
+	/// Rejects dimension, count or ordinal overflow and storage budgets.
 	pub fn new(
 		dynamics: &'a D,
-		horizon: f64,
-		cells: usize,
-		order: usize,
+		grid: &TemporalGrid,
 		limits: HistoryStreamLimits,
 	) -> Result<Self, CfdError> {
-		let n = dynamics.dimension();
-		if n == 0
-			|| cells == 0
-			|| u64::try_from(cells).map_or(true, |n| n > (1_u64 << 53))
-			|| !horizon.is_finite()
-			|| horizon <= 0.
-		{
-			return Err(CfdError::InvalidInput(
-				"invalid streaming history shape/horizon",
-			));
-		}
-		let (q, nodes, weights, derivative) = match order {
-			1 => (
-				2,
-				[-1., 1., 0.],
-				[1., 1., 0.],
-				[[-0.5, 0.5, 0.], [-0.5, 0.5, 0.], [0.; 3]],
-			),
-			2 => (
-				3,
-				[-1., 0., 1.],
-				[1. / 3., 4. / 3., 1. / 3.],
-				[[-1.5, 2., -0.5], [-0.5, 0., 0.5], [0.5, -2., 1.5]],
-			),
-			_ => {
-				return Err(CfdError::Unsupported(
-					"streaming history requires DG1 or DG2".into(),
-				));
-			}
-		};
-		let dt = horizon / (cells as f64);
-		if !dt.is_finite() || dt <= 0. || 0.5 * dt * weights[0] <= 0. {
-			return Err(CfdError::InvalidInput("streaming time mass underflow"));
-		}
-		let dimension =
-			n.checked_mul(cells)
-				.and_then(|v| v.checked_mul(q))
-				.ok_or(CfdError::InvalidInput(
-					"streaming history dimension overflow",
-				))?;
+		let layout = TemporalLayout::new(grid, dynamics.dimension())?;
+		let dimension = layout.dimension();
 		let max_generator_entries = dynamics.max_row_entries();
 		let maximum_row_entries = max_generator_entries
-			.checked_add(q)
+			.checked_add(layout.nodes_per_slab())
 			.and_then(|v| v.checked_add(1))
 			.ok_or(CfdError::InvalidInput("streaming row overflow"))?;
 		let ordinal_slots = u64::try_from(dimension)
@@ -159,24 +113,9 @@ impl<'a, D: HistoryRowDynamics> TemporalHistoryRecipe<'a, D> {
 				"streaming history exceeds admission",
 			));
 		}
-		let mut stiffness = [[0.; 3]; 3];
-		for a in 0..q {
-			for b in 0..q {
-				stiffness[a][b] =
-					-derivative[b][a] * weights[b] + f64::from(a == q - 1 && b == q - 1);
-			}
-		}
 		Ok(Self {
 			dynamics,
-			n,
-			q,
-			dt,
-			horizon,
-			cells,
-			order,
-			nodes,
-			weights,
-			stiffness,
+			layout,
 			max_generator_entries,
 			limits,
 			resources: HistoryStreamResources {
@@ -193,44 +132,26 @@ impl<'a, D: HistoryRowDynamics> TemporalHistoryRecipe<'a, D> {
 		self.resources.dimension
 	}
 	#[must_use]
+	pub const fn layout(&self) -> TemporalLayout {
+		self.layout
+	}
+	#[must_use]
 	pub const fn resources(&self) -> HistoryStreamResources {
 		self.resources
 	}
-	/// Fixed temporal/grid/ordinal semantics for collective source agreement.
-	/// The version word binds the DG sign, quadrature, column ordering and ordinal
-	/// convention. These words do not certify caller generator coefficients.
-	/// # Errors
-	/// Rejects unrepresentable scalar metadata; no source rows or vectors are queried.
-	pub fn semantic_words(&self) -> Result<[u64; 11], CfdError> {
-		let word =
-			|n| u64::try_from(n).map_err(|_| CfdError::InvalidInput("history semantic width"));
-		Ok([
-			0x4447_4849_5354_3031,
-			self.horizon.to_bits(),
-			self.dt.to_bits(),
-			word(self.cells)?,
-			word(self.order)?,
-			word(self.n)?,
-			word(self.q)?,
-			word(self.max_generator_entries)?,
-			word(self.resources.maximum_row_entries)?,
-			word(self.dimension())?,
-			self.resources.ordinal_slots,
-		])
-	}
-	fn node(&self, row: usize) -> Result<(usize, usize, usize, f64, f64), CfdError> {
-		if row >= self.dimension() {
-			return Err(CfdError::InvalidInput("streaming history row"));
-		}
-		let block = row / self.n;
-		let cell = block / self.q;
-		let a = block % self.q;
-		let time = self.dt * ((cell as f64) + f64::midpoint(self.nodes[a], 1.));
-		let mass = 0.5 * self.dt * self.weights[a];
-		if !time.is_finite() {
-			return Err(CfdError::InvalidInput("streaming history time overflow"));
-		}
-		Ok((cell, a, block, time, mass))
+	/// The layout's words and this stream's row shape: what every rank must agree on.
+	/// Readouts compare layouts by value and ignore the row shape.
+	#[cfg(feature = "distributed")]
+	pub(crate) fn agreement_words(&self) -> Result<[u64; 11], CfdError> {
+		let word = |n: usize| {
+			u64::try_from(n).map_err(|_| CfdError::InvalidInput("streaming row shape width"))
+		};
+		let mut words = [0; 11];
+		words[..8].copy_from_slice(&self.layout.words());
+		words[8] = word(self.max_generator_entries)?;
+		words[9] = word(self.resources.maximum_row_entries)?;
+		words[10] = self.resources.ordinal_slots;
+		Ok(words)
 	}
 	/// Produce only the caller-owned contiguous rows, preserving global input ordinals.
 	/// A failed recipe terminates the iterator after returning one error. The caller
@@ -271,11 +192,11 @@ impl<'a, D: HistoryRowDynamics> TemporalHistoryRecipe<'a, D> {
 		if self.resources.maximum_work_per_row > self.limits.max_work_per_visit {
 			return Err(CfdError::InvalidInput("streaming RHS work budget"));
 		}
-		let (_, _, block, time, mass) = self.node(row)?;
-		let source = self.dynamics.source_entry(time, row % self.n)?;
-		let mut value = mass * source;
-		if block == 0 {
-			value += initial(row % self.n)?;
+		let (node, configuration) = self.layout.locate(row)?;
+		let source = self.dynamics.source_entry(node.time(), configuration)?;
+		let mut value = node.quadrature_weight() * source;
+		if node.slab() == 0 && node.node() == 0 {
+			value += initial(configuration)?;
 		}
 		if !source.re.is_finite()
 			|| !source.im.is_finite()
@@ -288,14 +209,14 @@ impl<'a, D: HistoryRowDynamics> TemporalHistoryRecipe<'a, D> {
 	}
 }
 /// Bounded iterator storage is one row, regardless of total or local matrix size.
-pub struct HistoryRows<'r, 'a, D: HistoryRowDynamics> {
+pub struct HistoryRows<'r, 'a, D: HistoryRowDynamics + ?Sized> {
 	recipe: &'r TemporalHistoryRecipe<'a, D>,
 	range: Range<usize>,
 	buffer: Vec<SparseEntry>,
 	offset: usize,
 	failed: bool,
 }
-impl<D: HistoryRowDynamics> HistoryRows<'_, '_, D> {
+impl<D: HistoryRowDynamics + ?Sized> HistoryRows<'_, '_, D> {
 	/// Actual owned row buffer capacity plus iterator metadata, without borrowed kernels.
 	/// # Errors
 	/// Rejects capacity accounting overflow.
@@ -313,17 +234,18 @@ impl<D: HistoryRowDynamics> HistoryRows<'_, '_, D> {
 		self.buffer.clear();
 		self.offset = 0;
 		let recipe = self.recipe;
-		let (cell, a, block, time, mass) = recipe.node(row)?;
+		let layout = recipe.layout;
+		let (node, configuration) = layout.locate(row)?;
 		let ordinal = u64::try_from(row)
 			.ok()
 			.and_then(|r| r.checked_mul(u64::try_from(recipe.resources.maximum_row_entries).ok()?))
 			.ok_or(CfdError::InvalidInput("history ordinal overflow"))?;
-		for b in 0..recipe.q {
-			let k = recipe.stiffness[a][b];
+		let stiffness = layout.order().stiffness()[node.node()];
+		for (b, &k) in stiffness.iter().enumerate() {
 			if k != 0. {
 				self.buffer.push(SparseEntry {
 					row,
-					column: (cell * recipe.q + b) * recipe.n + row % recipe.n,
+					column: layout.node(node.slab(), b)?.node_block().start + configuration,
 					ordinal: ordinal
 						+ u64::try_from(b)
 							.map_err(|_| CfdError::InvalidInput("temporal ordinal"))?,
@@ -331,36 +253,37 @@ impl<D: HistoryRowDynamics> HistoryRows<'_, '_, D> {
 				});
 			}
 		}
-		if cell > 0 && a == 0 {
+		let q = layout.nodes_per_slab();
+		if node.slab() > 0 && node.node() == 0 {
+			let previous = layout.node(node.slab() - 1, q - 1)?;
 			self.buffer.push(SparseEntry {
 				row,
-				column: ((cell - 1) * recipe.q + recipe.q - 1) * recipe.n + row % recipe.n,
+				column: previous.node_block().start + configuration,
 				ordinal: ordinal
-					+ u64::try_from(recipe.q)
-						.map_err(|_| CfdError::InvalidInput("temporal ordinal"))?,
+					+ u64::try_from(q).map_err(|_| CfdError::InvalidInput("temporal ordinal"))?,
 				value: Complex64::new(-1., 0.),
 			});
 		}
 		let mut count = 0usize;
 		recipe
 			.dynamics
-			.visit_row(time, row % recipe.n, &mut |column, value| {
-				if column >= recipe.n
+			.visit_row(node.time(), configuration, &mut |column, value| {
+				if column >= layout.configuration_dimension()
 					|| count >= recipe.max_generator_entries
 					|| !value.re.is_finite()
 					|| !value.im.is_finite()
 				{
 					return Err(CfdError::InvalidInput("malformed history row recipe"));
 				}
-				let scaled = -mass * value;
+				let scaled = -node.quadrature_weight() * value;
 				if !scaled.re.is_finite() || !scaled.im.is_finite() {
 					return Err(CfdError::InvalidInput("history row scaling overflow"));
 				}
 				self.buffer.push(SparseEntry {
 					row,
-					column: block * recipe.n + column,
+					column: node.node_block().start + column,
 					ordinal: ordinal
-						+ u64::try_from(recipe.q + 1 + count)
+						+ u64::try_from(q + 1 + count)
 							.map_err(|_| CfdError::InvalidInput("temporal ordinal"))?,
 					value: scaled,
 				});
@@ -369,7 +292,7 @@ impl<D: HistoryRowDynamics> HistoryRows<'_, '_, D> {
 			})
 	}
 }
-impl<D: HistoryRowDynamics> Iterator for HistoryRows<'_, '_, D> {
+impl<D: HistoryRowDynamics + ?Sized> Iterator for HistoryRows<'_, '_, D> {
 	type Item = Result<SparseEntry, CfdError>;
 	fn next(&mut self) -> Option<Self::Item> {
 		if self.failed {

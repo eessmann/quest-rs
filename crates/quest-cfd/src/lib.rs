@@ -1,5 +1,9 @@
 //! Full constrained BDM1 incompressible DG foundation.
 
+/// The unit tests share the integration tests' support module, which names this crate.
+#[cfg(all(test, feature = "distributed"))]
+extern crate self as quest_cfd;
+
 mod bdm;
 mod storage;
 pub use bdm::{AssemblyDiagnostics, PeriodicBdm1, PressureRecovery};
@@ -10,7 +14,9 @@ pub mod configuration_weak;
 pub mod history;
 pub mod history_spectrum;
 pub mod solve;
-pub mod validation;
+pub mod temporal_layout;
+
+use std::borrow::Cow;
 
 /// Invalid data or a failed numerical certificate.
 #[derive(Debug, thiserror::Error)]
@@ -29,10 +35,45 @@ pub enum CfdError {
 	Assembly(&'static str),
 	#[error("case execution is unsupported: {0}")]
 	Unsupported(String),
+	/// A request gives a parameter a value that it cannot have.
+	#[error("{parameter} {requirement}")]
+	InvalidParameter {
+		/// The request's own name of it.
+		parameter: &'static str,
+		/// What the value has to be, as the rest of a sentence about the parameter.
+		requirement: Cow<'static, str>,
+	},
+	/// A case request sets a parameter that its case does not take.
+	#[error("case {case} takes no {parameter}")]
+	InapplicableParameter {
+		case: cases::CaseId,
+		parameter: &'static str,
+	},
+	/// A lift request sets a field that its lift, over its initial ensemble, does not take.
+	#[error("the {lift} lift of a {ensemble} ensemble takes no {parameter}")]
+	InapplicableLiftParameter {
+		lift: lift::LiftKind,
+		ensemble: lift::EnsembleKind,
+		parameter: &'static str,
+	},
+	/// A classical integration stopped before its last step.
+	#[error(transparent)]
+	Integration(Box<physical_model::IntegrationFailure>),
 	/// A collective step was rejected by another rank, or its common inputs differed.
 	#[cfg(feature = "quantum")]
 	#[error(transparent)]
 	Rejected(#[from] quest::collective::Rejection),
+}
+
+/// Reject a request's parameter, saying what its value has to be.
+pub(crate) fn invalid_parameter(
+	parameter: &'static str,
+	requirement: impl Into<Cow<'static, str>>,
+) -> CfdError {
+	CfdError::InvalidParameter {
+		parameter,
+		requirement: requirement.into(),
+	}
 }
 
 /// One collective step of admission only: every rank's local `Result` is its vote,
@@ -87,20 +128,20 @@ pub mod observations;
 pub mod resources;
 pub mod simplex;
 
+pub mod box_geometry;
 pub mod burgers;
 pub mod carleman;
-pub mod lift;
-pub mod polynomial;
-pub use lift::LiftKind;
 pub mod classical_history;
+pub mod polynomial;
 
 pub mod kdv;
 
+pub mod lift;
+
+pub mod physical_model;
 pub mod physical_space;
 
 pub mod stream_history;
-
-pub mod cases_high_order;
 
 #[cfg(feature = "distributed")]
 pub mod distributed_history;
@@ -109,6 +150,7 @@ pub mod carleman_certificate;
 
 pub mod carleman_recipe;
 
+pub mod coordinate_values;
 pub mod kvn_recipe;
 
 pub mod probability_observation;

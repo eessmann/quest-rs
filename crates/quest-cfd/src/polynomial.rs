@@ -5,7 +5,7 @@
 	clippy::suboptimal_flops,
 	reason = "Bounded coefficient indices and finite checked numerical formulas"
 )]
-use crate::CfdError;
+use crate::{CfdError, physical_model::PhysicalModel};
 use mathcore::{
 	RBig,
 	exact::Symbol,
@@ -15,7 +15,7 @@ use quest_numerics::{
 	Interval,
 	arithmetic::{F64Backend, Interval64Backend},
 };
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 /// One canonical state monomial with a prepared polynomial-in-time coefficient.
 #[derive(Clone, Debug)]
@@ -544,11 +544,11 @@ impl PolynomialOde {
 pub struct SnapshotEvidence {
 	/// All original physical chart coordinates, including means.
 	pub physical_dimension: usize,
-	/// Actual calls to the existing assembled DG residual.
-	pub residual_evaluations: usize,
+	/// Actual calls to the assembled DG drift.
+	pub drift_evaluations: usize,
 	/// Maximum absolute error on independent full-state probes.
 	pub independent_probe_max_error: f64,
-	/// Maximum error divided by max(1, direct residual magnitude).
+	/// Maximum error divided by max(1, drift magnitude).
 	pub independent_probe_scaled_error: f64,
 	/// Heuristic floating-point subtraction scale, explicitly not an interval proof.
 	pub coefficient_roundoff_scale_estimate: f64,
@@ -563,39 +563,30 @@ pub struct PolynomialSnapshot {
 	/// Actual independent comparison evidence.
 	pub evidence: SnapshotEvidence,
 }
+/// How a model's polynomial ODE was obtained.
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(untagged)]
+pub enum PolynomialEvidence {
+	/// The model recorded its coefficients while it was assembled.
+	Recorded {
+		/// What was recorded.
+		status: &'static str,
+	},
+	/// The coefficients were extracted from the drift by polarization.
+	Extracted(SnapshotEvidence),
+}
+/// A physical model's polynomial ODE together with how it was obtained.
+#[derive(Clone, Debug)]
+pub struct PolynomialProduct {
+	/// The model's drift as exact polynomials in its coordinates.
+	pub ode: Arc<PolynomialOde>,
+	/// Recorded or extracted coefficients, with the extraction's comparison evidence.
+	pub evidence: PolynomialEvidence,
+}
 impl PolynomialOde {
-	/// Snapshot the complete known quadratic two-triangle BDM1 assembly.
-	/// # Errors
-	/// Rejects budgets and failed independent numerical comparisons.
-	pub fn from_periodic_bdm1(
-		model: &crate::PeriodicBdm1,
-		limits: PolynomialLimits,
-	) -> Result<PolynomialSnapshot, CfdError> {
-		snapshot_quadratic(model.dimension(), |x| model.drift(x), limits)
-	}
-	/// Snapshot the complete known quadratic simplex BDM1 assembly, including stationary lifting.
-	/// # Errors
-	/// Rejects budgets and failed independent numerical comparisons. Time-varying boundary
-	/// lifting is not supplied by this autonomous model and is not inferred by this adapter.
-	pub fn from_simplex_bdm1(
-		model: &crate::simplex::SimplexBdm,
-		limits: PolynomialLimits,
-	) -> Result<PolynomialSnapshot, CfdError> {
-		snapshot_quadratic(model.dimension(), |x| model.drift(x), limits)
-	}
-	/// Snapshot every coordinate of a bounded BDM1/P0 or BDM2/P1 physical assembly.
-	/// # Errors
-	/// Rejects extraction beyond 64 independent coordinates, budget exhaustion and
-	/// failed independent comparisons. Recorded dyadics do not certify assembly roundoff.
-	pub fn from_physical_space(
-		model: &crate::physical_space::PhysicalSpace,
-		limits: PolynomialLimits,
-	) -> Result<PolynomialSnapshot, CfdError> {
-		snapshot_quadratic(model.dimension(), |x| model.drift(x), limits)
-	}
 	/// Snapshot complete BDM1 dynamics with prescribed trace scale `g(t)=offset+rate*t`.
 	///
-	/// The known residual is quadratic jointly in chart coordinates and this affine
+	/// The known drift is quadratic jointly in chart coordinates and this affine
 	/// time parameter. Polarization therefore captures the entire polynomial, including
 	/// `-Q^T M l g'`. The last symbol becomes external time after extraction; it is
 	/// never an additional physical coordinate in either lifted representation.
@@ -869,7 +860,7 @@ pub(crate) fn snapshot_quadratic(
 			"BDM quadratic snapshot failed independent probes",
 		));
 	}
-	Ok(PolynomialSnapshot{dynamics,evidence:SnapshotEvidence{physical_dimension:dimension,residual_evaluations:calls,independent_probe_max_error:max_error,independent_probe_scaled_error:scaled_error,coefficient_roundoff_scale_estimate:128.*f64::EPSILON*max_sample,status:"numerical centered-polarization snapshot of known quadratic BDM assembly; recorded coefficients are exact dyadics, but probe and roundoff evidence is not an exact assembly proof".into()}})
+	Ok(PolynomialSnapshot{dynamics,evidence:SnapshotEvidence{physical_dimension:dimension,drift_evaluations:calls,independent_probe_max_error:max_error,independent_probe_scaled_error:scaled_error,coefficient_roundoff_scale_estimate:128.*f64::EPSILON*max_sample,status:"numerical centered-polarization snapshot of known quadratic BDM assembly; recorded coefficients are exact dyadics, but probe and roundoff evidence is not an exact assembly proof".into()}})
 }
 
 fn forcing_hypothesis(

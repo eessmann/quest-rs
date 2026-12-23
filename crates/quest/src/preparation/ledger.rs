@@ -39,7 +39,7 @@ impl PreparationInputs {
 		}
 	}
 	/// The fingerprint as a common input, so collective ranks admit one snapshot.
-	#[cfg(all(feature = "mpi", quest_native_mpi))]
+	#[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
 	pub(crate) fn fingerprint_bytes(&self) -> Vec<u8> {
 		let fingerprint = &self.fingerprint;
 		let mut bytes = Vec::with_capacity(28);
@@ -549,13 +549,16 @@ impl Pools {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
 	use super::*;
 	use crate::preparation::stamp::tests::fingerprint;
+	use crate::{Complex64, Environment, QubitCount};
 	use googletest::prelude::*;
+	use proptest::test_runner::TestCaseError;
 	use quest_compile::{Control, ControlState, Gate, MatrixPolicy, QuantumRegionBuilder};
+	use std::collections::BTreeSet;
 
-	const fn inputs(available: usize) -> PreparationInputs {
+	pub const fn inputs(available: usize) -> PreparationInputs {
 		PreparationInputs {
 			fingerprint: fingerprint(1e-12),
 			available,
@@ -642,10 +645,13 @@ mod tests {
 		let body = oracle_body()?;
 		let mut requests = Requests::new(&inputs(700), 2)?;
 		requests.oracle(&body, &[])?;
+		let charged = requests.budget.estimate.total()?;
 		expect_true!(matches!(
 			requests.oracle(&body, &[true]),
 			Err(Error::Budget { .. })
 		));
+		// The rejected profile is neither retained nor charged.
+		expect_eq!(requests.budget.estimate.total()?, charged);
 		Ok(())
 	}
 
@@ -794,12 +800,28 @@ mod tests {
 			.build()?)
 	}
 
-	struct Fixtures {
+	pub struct Fixtures {
 		matrices: Vec<NumericalOperator>,
 		channels: Vec<Arc<[NumericalOperator]>>,
 		oracles: Vec<OracleFragment>,
 	}
-	fn fixtures() -> crate::Result<Fixtures> {
+	impl Fixtures {
+		pub(crate) fn matrix(&self, index: usize) -> &NumericalOperator {
+			&self.matrices[index]
+		}
+		pub(crate) fn channel(&self, index: usize) -> &Arc<[NumericalOperator]> {
+			&self.channels[index]
+		}
+		pub(crate) fn channel_width(&self, index: usize) -> usize {
+			self.channels[index][0].num_qubits()
+		}
+		pub(crate) fn oracle(&self, index: usize) -> &OracleFragment {
+			&self.oracles[index]
+		}
+	}
+	/// No two matrices agree in both width and first element, and no first element is 1:
+	/// applying a handle to a basis state tells which matrix and profile it was built for.
+	pub fn fixtures() -> crate::Result<Fixtures> {
 		let hadamard = operator(2, |row, col| {
 			if row == 1 && col == 1 {
 				-std::f64::consts::FRAC_1_SQRT_2
@@ -807,7 +829,11 @@ mod tests {
 				std::f64::consts::FRAC_1_SQRT_2
 			}
 		})?;
-		let diagonal = operator(2, |row, col| if row == col { 1.0 } else { 0.0 })?;
+		let diagonal = operator(2, |row, col| match (row, col) {
+			(0, 0) => -1.0,
+			(1, 1) => 1.0,
+			_ => 0.0,
+		})?;
 		let dense = operator(4, |row, col| f64::from(row == col ^ 3))?;
 		let unitary = swap()?.admit_unitary(1e-12, MatrixPolicy::default(), 64)?;
 		let half = std::f64::consts::FRAC_1_SQRT_2;
@@ -831,7 +857,7 @@ mod tests {
 	}
 
 	#[derive(Clone, Debug)]
-	enum Request {
+	pub enum Request {
 		Matrix(usize, Vec<bool>),
 		Channel(usize),
 		Reset,
@@ -839,7 +865,7 @@ mod tests {
 		Scratch(usize),
 		Fixed(usize),
 	}
-	fn request() -> impl proptest::strategy::Strategy<Value = Request> {
+	pub fn request() -> impl proptest::strategy::Strategy<Value = Request> {
 		use proptest::prelude::*;
 		let profile = || proptest::collection::vec(any::<bool>(), 0..=2);
 		prop_oneof![
@@ -901,145 +927,267 @@ mod tests {
 			NativeMatrix::Diagonal { qubits, .. } => 2 * diag_matr(*qubits, gpu),
 		}
 	}
-	/// The handle has the shape the matrix variant's key asks for.
-	fn addresses(handle: &NativeMatrix, matrix: &NumericalOperator, profile: &[bool]) -> bool {
-		let Ok(recipe) = MatrixRecipe::new(matrix, profile) else {
-			return false;
-		};
-		let qubits = usize::try_from(recipe.dimension().ilog2()).unwrap_or(usize::MAX);
-		match handle {
-			NativeMatrix::UnitaryDense {
-				states,
-				target_count,
-				..
-			} => {
-				recipe.uses_native_controls()
-					&& *target_count == matrix.num_qubits()
-					&& states
-						.iter()
-						.copied()
-						.eq(profile.iter().copied().map(i32::from))
+	/// What one walk of random requests got back, by the key of each request. A key seen
+	/// again must return the id it returned before.
+	#[derive(Default)]
+	pub struct ReturnedIds {
+		matrices: BTreeMap<(usize, Vec<bool>), MatrixId>,
+		channels: BTreeMap<usize, ChannelId>,
+		reset: Option<ResetId>,
+		oracles: BTreeMap<usize, (OracleId, BTreeSet<Vec<bool>>)>,
+	}
+	pub fn fail(error: impl std::fmt::Display) -> TestCaseError {
+		TestCaseError::fail(error.to_string())
+	}
+	/// The controls sit above every target, so any fixture fits below them.
+	pub const WIDTH: usize = 6;
+	pub const FIRST_CONTROL: usize = 4;
+	impl ReturnedIds {
+		pub(crate) fn matrix(
+			&mut self,
+			index: usize,
+			profile: Vec<bool>,
+			id: MatrixId,
+		) -> std::result::Result<(), TestCaseError> {
+			let first = *self.matrices.entry((index, profile)).or_insert(id);
+			proptest::prop_assert_eq!(first, id);
+			Ok(())
+		}
+		pub(crate) fn channel(
+			&mut self,
+			index: usize,
+			id: ChannelId,
+		) -> std::result::Result<(), TestCaseError> {
+			let first = *self.channels.entry(index).or_insert(id);
+			proptest::prop_assert_eq!(first, id);
+			Ok(())
+		}
+		pub(crate) const fn reset(&mut self, id: ResetId) {
+			self.reset = Some(id);
+		}
+		/// One body per fragment, whatever profile reaches it.
+		pub(crate) fn oracle(
+			&mut self,
+			index: usize,
+			profile: Vec<bool>,
+			id: OracleId,
+		) -> std::result::Result<(), TestCaseError> {
+			let (first, profiles) = self
+				.oracles
+				.entry(index)
+				.or_insert_with(|| (id, BTreeSet::new()));
+			proptest::prop_assert_eq!(*first, id);
+			profiles.insert(profile);
+			Ok(())
+		}
+		/// Admit and materialize what was walked, then hold the pools to the estimate and
+		/// to these ids.
+		pub(crate) fn check(
+			&self,
+			requests: Requests,
+			fixtures: &Fixtures,
+			environment: &Environment,
+			gpu: bool,
+		) -> std::result::Result<(), TestCaseError> {
+			let admitted = requests.admit().map_err(fail)?;
+			proptest::prop_assert_eq!(admitted.requires_density(), !self.channels.is_empty());
+			let estimate = admitted.estimate().clone();
+			let mut pools = admitted.materialize().map_err(fail)?;
+			self.check_deduplication(&estimate, &pools)?;
+			self.check_layout(&estimate, &pools, fixtures, gpu)?;
+			self.check_addresses(&mut pools, fixtures, environment)
+		}
+		/// Different keys have different ids, and each kind holds one handle per key.
+		fn check_deduplication(
+			&self,
+			estimate: &Estimate,
+			pools: &Pools,
+		) -> std::result::Result<(), TestCaseError> {
+			let distinct = self.matrices.values().collect::<BTreeSet<_>>();
+			proptest::prop_assert_eq!(distinct.len(), self.matrices.len());
+			let distinct = self.channels.values().collect::<BTreeSet<_>>();
+			proptest::prop_assert_eq!(distinct.len(), self.channels.len());
+			let distinct = self.oracles.values().map(|(id, _)| id);
+			proptest::prop_assert_eq!(distinct.collect::<BTreeSet<_>>().len(), self.oracles.len());
+			proptest::prop_assert_eq!(
+				estimate.kind(Kind::MatrixVariant).count,
+				pools.matrices.len()
+			);
+			// Oracle bodies request variants of their own.
+			if self.oracles.is_empty() {
+				proptest::prop_assert_eq!(pools.matrices.len(), self.matrices.len());
 			}
-			NativeMatrix::Diagonal { qubits: own, .. } => {
-				!recipe.uses_native_controls() && recipe.is_diagonal() && *own == qubits
+			proptest::prop_assert_eq!(estimate.kind(Kind::KrausChannel).count, self.channels.len());
+			proptest::prop_assert_eq!(pools.channels.len(), self.channels.len());
+			let resets = usize::from(self.reset.is_some());
+			proptest::prop_assert_eq!(estimate.kind(Kind::ResetMap).count, resets);
+			proptest::prop_assert_eq!(usize::from(pools.reset.is_some()), resets);
+			Ok(())
+		}
+		/// Per kind, the estimate is at least the materialized handles' layout.
+		fn check_layout(
+			&self,
+			estimate: &Estimate,
+			pools: &Pools,
+			fixtures: &Fixtures,
+			gpu: bool,
+		) -> std::result::Result<(), TestCaseError> {
+			let matrices = pools
+				.matrices
+				.iter()
+				.map(|handle| layout(handle, gpu))
+				.sum::<usize>();
+			proptest::prop_assert!(estimate.kind(Kind::MatrixVariant).bytes >= matrices);
+			let channels = self
+				.channels
+				.keys()
+				.map(|&index| {
+					let operators = fixtures.channel(index).len();
+					kraus_map(fixtures.channel_width(index), operators, gpu)
+				})
+				.sum::<usize>();
+			proptest::prop_assert!(estimate.kind(Kind::KrausChannel).bytes >= channels);
+			if self.reset.is_some() {
+				proptest::prop_assert!(estimate.kind(Kind::ResetMap).bytes >= kraus_map(1, 2, gpu));
 			}
-			NativeMatrix::Dense { qubits: own, .. } => {
-				!recipe.uses_native_controls() && !recipe.is_diagonal() && *own == qubits
+			Ok(())
+		}
+		/// Each id addresses the resource for its key, observed by applying it.
+		fn check_addresses(
+			&self,
+			pools: &mut Pools,
+			fixtures: &Fixtures,
+			environment: &Environment,
+		) -> std::result::Result<(), TestCaseError> {
+			let count = QubitCount::new(WIDTH).map_err(fail)?;
+			let mut state = environment.state_vector(count).map_err(fail)?;
+			for ((index, profile), id) in &self.matrices {
+				// Under its own profile the matrix maps |0> to its first column. Under any
+				// other it would leave the state alone.
+				let matrix = fixtures.matrix(*index);
+				let basis = prepare_controls(&mut state, profile, 0).map_err(fail)?;
+				let wires = (0..matrix.num_qubits())
+					.chain(FIRST_CONTROL..FIRST_CONTROL.saturating_add(profile.len()))
+					.map(i32::try_from)
+					.collect::<std::result::Result<Vec<_>, _>>()
+					.map_err(fail)?;
+				let handle = pools.matrix(*id).map_err(fail)?;
+				execution::execute_matrix(handle, &mut state, &wires, false).map_err(fail)?;
+				let amplitude = state.amplitude(basis).map_err(fail)?;
+				let expected = matrix.view()[(0, 0)];
+				proptest::prop_assert!(close(amplitude, expected));
 			}
+			for (&index, (id, profiles)) in &self.oracles {
+				// From |010>: X moves all of it, H on qubit 0 keeps 1/sqrt(2), and the
+				// nested call's control on qubit 2 is off.
+				let expected = [0.0, std::f64::consts::FRAC_1_SQRT_2, 1.0][index];
+				let targets = (0..fixtures.oracle(index).num_qubits()).collect::<Vec<_>>();
+				for profile in profiles {
+					let basis = prepare_controls(&mut state, profile, 0b010).map_err(fail)?;
+					let controls = (FIRST_CONTROL..)
+						.zip(profile)
+						.map(|(qubit, &positive)| QuantumControl { qubit, positive })
+						.collect::<Vec<_>>();
+					pools
+						.run_oracle(*id, &targets, &controls, false, &mut state)
+						.map_err(fail)?;
+					let amplitude = state.amplitude(basis).map_err(fail)?;
+					proptest::prop_assert!(close(amplitude, Complex64::new(expected, 0.0)));
+				}
+			}
+			let count = QubitCount::new(2).map_err(fail)?;
+			let mut density = environment.density_matrix(count).map_err(fail)?;
+			for (&index, id) in &self.channels {
+				// The fixtures differ in width, and a native map takes only its own.
+				let width = fixtures.channel_width(index);
+				let map = pools.channel(*id).map_err(fail)?;
+				quest_sys::mix_kraus_map(density.pin(), &[0, 1][..width], map).map_err(fail)?;
+			}
+			if let Some(id) = self.reset {
+				density.init_zero().map_err(fail)?;
+				density.x(0).map_err(fail)?;
+				let map = pools.reset(id).map_err(fail)?;
+				quest_sys::mix_kraus_map(density.pin(), &[0], map).map_err(fail)?;
+				let ground = density.entry(0, 0).map_err(fail)?;
+				proptest::prop_assert!(close(ground, Complex64::new(1.0, 0.0)));
+			}
+			Ok(())
 		}
 	}
-
-	/// Walk-drift, dedup and missing-kind checks: one walk of random requests over
-	/// every kind, pure admission, then materialization against the estimate. It
-	/// compares with `QuEST`'s storage layout; it does not verify that layout (ADR-0002).
-	#[gtest]
-	fn the_estimate_covers_every_materialized_handle_of_its_kind() -> googletest::Result<()> {
-		use proptest::test_runner::{Config, TestCaseError, TestRunner};
-		let _environment = crate::Environment::builder().build()?;
-		let fixtures = fixtures()?;
+	fn close(actual: Complex64, expected: Complex64) -> bool {
+		std::ops::Sub::sub(actual, expected).norm() < 1e-12
+	}
+	/// The basis state `targets` with the controls set to `profile`; returns its index.
+	fn prepare_controls(
+		state: &mut Register<'_, crate::StateVector>,
+		profile: &[bool],
+		targets: usize,
+	) -> crate::Result<usize> {
+		state.init_zero()?;
+		let basis = (FIRST_CONTROL..)
+			.zip(profile)
+			.filter(|(_, positive)| **positive)
+			.fold(targets, |basis, (qubit, _)| basis | 1 << qubit);
+		for qubit in (0..WIDTH).filter(|qubit| basis & 1 << qubit != 0) {
+			state.x(qubit)?;
+		}
+		Ok(basis)
+	}
+	/// Run one property over random walks, each against a CPU or a GPU snapshot: the
+	/// estimate allows for a device copy whenever the snapshot says GPU.
+	pub fn check_random_walks<S: proptest::strategy::Strategy>(
+		walk: S,
+		property: impl Fn(Vec<S::Value>, bool) -> std::result::Result<(), TestCaseError>,
+	) -> googletest::Result<()> {
+		use proptest::test_runner::{Config, TestRunner};
 		let mut runner = TestRunner::new(Config {
 			cases: 64,
 			..Config::default()
 		});
-		let strategy = (
-			proptest::collection::vec(request(), 0..32),
-			proptest::bool::ANY,
-		);
-		let outcome = runner.run(&strategy, |(plan, gpu)| {
-			let fail = |error: Error| TestCaseError::fail(error.to_string());
-			// The estimate allows for a device copy whenever the snapshot says GPU.
+		let strategy = (proptest::collection::vec(walk, 0..32), proptest::bool::ANY);
+		if let Err(failure) = runner.run(&strategy, |(plan, gpu)| property(plan, gpu)) {
+			return fail!("{failure}");
+		}
+		Ok(())
+	}
+
+	/// Missed-dedup and missing-kind checks: one walk of random requests over every kind,
+	/// pure admission, then materialization against the estimate. The region walk has the
+	/// same property in `execution`, with conditionals. It compares with `QuEST`'s storage
+	/// layout; it does not verify that layout (ADR-0002).
+	#[gtest]
+	fn the_estimate_covers_every_materialized_handle_of_its_kind() -> googletest::Result<()> {
+		let environment = Environment::builder().build()?;
+		let fixtures = fixtures()?;
+		check_random_walks(request(), |plan, gpu| {
 			let mut snapshot = inputs(usize::MAX);
 			snapshot.gpu = gpu;
-			let mut requests = Requests::new(&snapshot, 6).map_err(fail)?;
-			let mut matrices = BTreeMap::<(usize, Vec<bool>), MatrixId>::new();
-			let mut channels = BTreeMap::<usize, ChannelId>::new();
-			let mut oracles = BTreeMap::<usize, OracleId>::new();
+			let mut requests = Requests::new(&snapshot, WIDTH).map_err(fail)?;
+			let mut ids = ReturnedIds::default();
 			for request in plan {
 				match request {
 					Request::Matrix(index, profile) => {
-						let matrix = &fixtures.matrices[index];
-						let id = requests.matrix(matrix, &profile).map_err(fail)?;
-						// Equal keys give equal ids.
-						if let Some(previous) = matrices.insert((index, profile), id) {
-							proptest::prop_assert_eq!(previous, id);
-						}
+						let id = requests
+							.matrix(fixtures.matrix(index), &profile)
+							.map_err(fail)?;
+						ids.matrix(index, profile, id)?;
 					}
 					Request::Channel(index) => {
-						let id = requests.channel(&fixtures.channels[index]).map_err(fail)?;
-						if let Some(previous) = channels.insert(index, id) {
-							proptest::prop_assert_eq!(previous, id);
-						}
+						let id = requests.channel(fixtures.channel(index)).map_err(fail)?;
+						ids.channel(index, id)?;
 					}
-					Request::Reset => {
-						requests.reset().map_err(fail)?;
-					}
+					Request::Reset => ids.reset(requests.reset().map_err(fail)?),
 					Request::Oracle(index, profile) => {
-						// One body per fragment, whatever profile reaches it.
 						let id = requests
-							.oracle(&fixtures.oracles[index], &profile)
+							.oracle(fixtures.oracle(index), &profile)
 							.map_err(fail)?;
-						if let Some(previous) = oracles.insert(index, id) {
-							proptest::prop_assert_eq!(previous, id);
-						}
+						ids.oracle(index, profile, id)?;
 					}
 					Request::Scratch(bytes) => requests.scratch(bytes).map_err(fail)?,
 					Request::Fixed(bytes) => requests.fixed(bytes).map_err(fail)?,
 				}
 			}
-			// Different keys give different ids.
-			let distinct = matrices.values().collect::<std::collections::BTreeSet<_>>();
-			proptest::prop_assert_eq!(distinct.len(), matrices.len());
-			let distinct = channels.values().collect::<std::collections::BTreeSet<_>>();
-			proptest::prop_assert_eq!(distinct.len(), channels.len());
-			let admitted = requests.admit().map_err(fail)?;
-			let estimate = admitted.estimate().clone();
-			let pools = admitted.materialize().map_err(fail)?;
-			// Deduplicated counts match.
-			proptest::prop_assert_eq!(
-				estimate.kind(Kind::MatrixVariant).count,
-				pools.matrices.len()
-			);
-			proptest::prop_assert_eq!(
-				estimate.kind(Kind::KrausChannel).count,
-				pools.channels.len()
-			);
-			proptest::prop_assert_eq!(
-				estimate.kind(Kind::ResetMap).count,
-				usize::from(pools.reset.is_some())
-			);
-			// Each id addresses the handle for its key.
-			for ((index, profile), id) in &matrices {
-				let handle = pools.matrix(*id).map_err(fail)?;
-				proptest::prop_assert!(addresses(handle, &fixtures.matrices[*index], profile));
-			}
-			for id in channels.values() {
-				proptest::prop_assert!(pools.channel(*id).is_ok());
-			}
-			// Per kind, the estimate is at least the actual layout.
-			let matrices_actual = pools
-				.matrices
-				.iter()
-				.map(|handle| layout(handle, gpu))
-				.sum::<usize>();
-			proptest::prop_assert!(estimate.kind(Kind::MatrixVariant).bytes >= matrices_actual);
-			let channels_actual = channels
-				.keys()
-				.map(|&index| {
-					let kraus = &fixtures.channels[index];
-					let qubits =
-						usize::try_from(kraus[0].dimension().max(2).ilog2()).unwrap_or(usize::MAX);
-					kraus_map(qubits, kraus.len(), gpu)
-				})
-				.sum::<usize>();
-			proptest::prop_assert!(estimate.kind(Kind::KrausChannel).bytes >= channels_actual);
-			if pools.reset.is_some() {
-				proptest::prop_assert!(estimate.kind(Kind::ResetMap).bytes >= kraus_map(1, 2, gpu));
-			}
-			Ok(())
-		});
-		if let Err(failure) = outcome {
-			return fail!("{failure}");
-		}
-		Ok(())
+			ids.check(requests, &fixtures, &environment, gpu)
+		})
 	}
 }

@@ -1,463 +1,393 @@
-//! Prepared weighted whole matching SELECT with explicitly replicated bounded PREP metadata.
+//! A prepared weighted sum of matchings: one owner for both execution contexts.
+//!
+//! PREP and the selector metadata are small and replicated on every rank; each matching
+//! keeps its own shard and native scratch state.
 use super::{
 	Result,
-	matching::{MatchingExecutionCost, PreparedMatching},
+	matching::{MatchingContext, occupy},
 	replay_native::ReplayGateExecutor,
+	source_transform::{
+		Controls, ExecutionEnvelope, ExecutionLimits, PreparedSource, RoutingTelemetry,
+		part::{Admission, Part, PartRegister},
+		rollup,
+	},
 };
 use crate::{
-	Complex64, Environment, Error, QubitCount, Register, StateVector,
-	environment::{Reservation, RuntimeResources},
-	preparation::Measured,
+	Complex64, Environment, Error, QubitCount, RegisterDeployment,
+	collective::{CommonInput, Effect, Operation, Sequence},
+	environment::RuntimeResources,
+	preparation::{Measured, Retained, RunToken, Stamp},
 	values::reserve_vec,
 };
 use quest_qsvt::{
-	EncodingDescriptor, ReplayGate, ReplayKind,
+	Canonical, EncodingDescriptor,
 	portfolio::{LcuPlan, LcuPlanLimits, LcuStep},
 };
 
-/// Independent whole-live payload, arithmetic, dispatch and application-wire ceilings.
-#[derive(Debug, Clone, Copy)]
-pub struct MatchingLcuLimits {
-	pub plan: LcuPlanLimits,
-	/// Each rank's live managed bytes. Under MPI the node budget comes from the
-	/// environment's node placement.
-	pub max_local_bytes: usize,
-	/// Maximum-rank metadata/map/compiled-comparison plus selector compile work; prior source/child phases are separate.
-	pub max_constructor_work: usize,
-	pub max_rank_work: usize,
-	pub max_aggregate_work: usize,
-	pub max_native_dispatches: usize,
-	/// Per-apply aggregate matching-router payload; excludes construction comparisons, scalar control frames and native internal MPI/protocol bytes.
-	pub max_application_bytes: usize,
-	/// Per-apply scalar collective-call ceiling; construction and native-internal collectives are separate.
-	pub max_control_calls: usize,
-}
-impl Default for MatchingLcuLimits {
-	fn default() -> Self {
-		Self {
-			plan: LcuPlanLimits::default(),
-			max_local_bytes: 256 * 1024 * 1024,
-			max_constructor_work: 1_000_000_000,
-			max_rank_work: 1_000_000_000,
-			max_aggregate_work: 8_000_000_000,
-			max_native_dispatches: 1_000_000,
-			max_application_bytes: 1_000_000_000,
-			max_control_calls: 1_000_000,
-		}
-	}
-}
-/// Checked ceilings, not measured instructions/network traffic or Clifford+T counts.
+/// What a weighted sum may be compiled from, and what one standalone apply may use.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct MatchingLcuResources {
-	pub maximum_rank_work: usize,
-	pub aggregate_work: usize,
-	pub native_dispatches: usize,
-	pub application_bytes_per_rank: usize,
-	pub aggregate_application_bytes: usize,
-	pub control_calls: usize,
-	pub native_state_elements: usize,
-	pub managed_rank_peak_bytes: usize,
-	pub child_native_state_payload_bytes: usize,
-	pub child_native_accounted_bytes: usize,
-	/// Actual wrapper/PREP/executor Rust capacities plus scalar/Arc and 16 KiB stack allowances; excludes child fixed allowances.
-	pub wrapper_accounted_rust_bytes: usize,
-	/// Not established by the indexed router/application payload model.
-	pub native_internal_wire_bytes: Option<usize>,
+pub struct MatchingLcuLimits {
+	/// The selector plan. Its byte ceiling is reserved whole while PREP compiles, then
+	/// reduced to what the plan retains, so a budget below the ceiling rejects.
+	pub plan: LcuPlanLimits,
+	pub execution: ExecutionLimits,
 }
-const STACK_ALLOWANCE: usize = 16 * 1024;
-fn add(a: usize, b: usize) -> crate::Result<usize> {
-	a.checked_add(b).ok_or(Error::Overflow)
-}
-fn mul(a: usize, b: usize) -> crate::Result<usize> {
-	a.checked_mul(b).ok_or(Error::Overflow)
-}
-/// This rank's live managed bytes, bounded by its own budget.
-const fn checked_peak(
-	resources: &RuntimeResources,
-	limits: MatchingLcuLimits,
-) -> crate::Result<usize> {
-	let peak = resources.allocated_bytes();
-	if peak > limits.max_local_bytes {
-		return Err(Error::Budget {
-			requested: peak,
-			available: limits.max_local_bytes,
-		});
-	}
-	Ok(peak)
-}
-const fn admit_cost(
-	r: MatchingLcuResources,
-	l: MatchingLcuLimits,
-) -> crate::Result<MatchingLcuResources> {
-	if r.maximum_rank_work > l.max_rank_work
-		|| r.aggregate_work > l.max_aggregate_work
-		|| r.native_dispatches > l.max_native_dispatches
-		|| r.aggregate_application_bytes > l.max_application_bytes
-		|| r.control_calls > l.max_control_calls
-	{
-		return Err(Error::Value("weighted matching execution resource budget"));
-	}
-	Ok(r)
-}
-impl MatchingLcuResources {
-	fn child(&mut self, c: MatchingExecutionCost) -> crate::Result<()> {
-		// Fixed telemetry rollup arithmetic; conservatively charged on CPU too.
-		self.maximum_rank_work = add(self.maximum_rank_work, add(c.maximum_rank_work, 128)?)?;
-		self.native_dispatches = add(self.native_dispatches, c.native_dispatches)?;
-		self.application_bytes_per_rank = add(
-			self.application_bytes_per_rank,
-			c.application_bytes_per_rank,
-		)?;
-		self.aggregate_application_bytes = add(
-			self.aggregate_application_bytes,
-			c.aggregate_application_bytes,
-		)?;
-		self.control_calls = add(self.control_calls, c.routing_collective_calls)?;
-		self.native_state_elements = add(self.native_state_elements, c.native_state_elements)?;
-		Ok(())
-	}
-	fn gate(&mut self, gate: ReplayGate, width: usize, local: usize) -> crate::Result<()> {
-		let zeros = usize::try_from((gate.control_mask & !gate.control_value).count_ones())
-			.map_err(|_| Error::Overflow)?;
-		let calls = match gate.kind {
-			ReplayKind::Phase(angle) => {
-				quest_compile::dispatch_recipe::scalar_phase_recipe(angle, zeros)?.native_calls()
-			}
-			_ => 1,
-		};
-		self.native_dispatches = add(self.native_dispatches, calls)?;
-		self.native_state_elements = add(self.native_state_elements, mul(calls, local)?)?;
-		self.maximum_rank_work = add(
-			self.maximum_rank_work,
-			add(mul(128, add(width, 1)?)?, mul(64, mul(calls, local)?)?)?,
-		)?;
-		Ok(())
+impl MatchingLcuLimits {
+	fn encode(&self, sink: &mut CommonInput<'_>) {
+		let plan = self.plan;
+		for value in [
+			plan.max_terms,
+			plan.max_bytes,
+			plan.max_compile_work,
+			plan.max_primitives,
+			plan.preparation.max_dimension,
+			plan.preparation.max_bytes,
+			plan.preparation.max_compile_work,
+			plan.preparation.max_gates,
+		] {
+			sink.write_word(value);
+		}
+		self.execution.encode(sink);
 	}
 }
-fn selector_shape(count: QubitCount, width: usize, length: usize) -> crate::Result<()> {
-	if count
-		.get()
-		.checked_sub(width)
-		.is_none_or(|available| length > available)
-	{
-		return Err(Error::Value("weighted matching selector width"));
+impl Retained for LcuPlan {
+	fn retained_bytes(&self) -> crate::Result<usize> {
+		self.retained_bytes().map_err(|_| Error::Overflow)
 	}
-	Ok(())
 }
-fn constructor_metadata_work(
-	terms: usize,
-	width: usize,
-	parts: usize,
-	limits: MatchingLcuLimits,
-) -> crate::Result<usize> {
-	let work = mul(mul(8192, terms)?, add(add(width, parts)?, 16)?)?;
-	if work > limits.max_constructor_work {
-		return Err(Error::Value("weighted matching constructor work budget"));
-	}
-	Ok(work)
-}
-fn input_bytes<T>(
-	terms: &Vec<(Complex64, T)>,
-	selectors: &Vec<usize>,
-	child_width: usize,
-	owner_bytes: usize,
-) -> crate::Result<usize> {
-	add(
-		add(
-			add(
-				mul(terms.capacity(), size_of::<(Complex64, T)>())?,
-				mul(selectors.capacity(), size_of::<usize>())?,
-			)?,
-			mul(
-				terms.len(),
-				add(
-					size_of::<(Complex64, EncodingDescriptor)>(),
-					add(1024, mul(16, add(child_width, 4)?)?)?,
-				)?,
-			)?,
-		)?,
-		add(owner_bytes, STACK_ALLOWANCE)?,
-	)
-}
-/// The child targets then the selectors: a measured entry of its own, charged
+/// The matchings' targets then the selectors: a measured entry of its own, charged
 /// before its allocation.
 fn mapped_targets<'env>(
 	resources: &'env RuntimeResources,
-	child: &[usize],
+	matching: &[usize],
 	selectors: &[usize],
 	count: QubitCount,
 ) -> crate::Result<Measured<'env, Vec<usize>>> {
-	let length = add(child.len(), selectors.len())?;
-	Measured::new(resources, mul(length, size_of::<usize>())?, || {
-		mapping(child, selectors, count, length)
+	let length = matching
+		.len()
+		.checked_add(selectors.len())
+		.ok_or(Error::Overflow)?;
+	let bytes = length
+		.checked_mul(size_of::<usize>())
+		.ok_or(Error::Overflow)?;
+	Measured::new(resources, bytes, || {
+		let mut out = reserve_vec(length)?;
+		out.extend_from_slice(matching);
+		out.extend_from_slice(selectors);
+		occupy(0, &out, count, "weighted matching target overlap/width")?;
+		Ok(out)
 	})
 }
-fn mapping(
-	child: &[usize],
-	selectors: &[usize],
-	count: QubitCount,
-	length: usize,
-) -> crate::Result<Vec<usize>> {
-	let mut out = reserve_vec(length)?;
-	out.extend_from_slice(child);
-	out.extend_from_slice(selectors);
-	let mut mask = 0usize;
-	for &target in &out {
-		let bit = 1usize
-			.checked_shl(u32::try_from(target).map_err(|_| Error::Overflow)?)
-			.ok_or(Error::Overflow)?;
-		if target >= count.get() || mask & bit != 0 {
-			return Err(Error::Value("weighted matching target overlap/width"));
-		}
-		mask |= bit;
-	}
-	Ok(out)
-}
-/// Retains every supplied child owner and its independent native scratch. Zero-weight
-/// children are validated/charged but not queried; selected indices come from the shared plan.
-pub struct PreparedMatchingLcu<'env> {
-	resources: &'env RuntimeResources,
-	terms: Vec<(Complex64, PreparedMatching<'env>)>,
-	plan: LcuPlan,
+
+/// The weighted sum of matchings over one execution context: a prepared source.
+///
+/// Every supplied matching is retained with its native scratch state. One of weight
+/// zero is validated and charged but never queried. The matchings share the sum's
+/// environment, register width and matching targets.
+pub struct PreparedMatchingLcu<'env, C: MatchingContext + 'env> {
+	environment: &'env C,
+	terms: Measured<'env, Vec<(Complex64, C::Matching<'env>)>>,
+	plan: Measured<'env, LcuPlan>,
 	targets: Measured<'env, Vec<usize>>,
 	count: QubitCount,
-	executor: ReplayGateExecutor<'env>,
-	metadata: Reservation<'env>,
-	plan_storage: Reservation<'env>,
-	limits: MatchingLcuLimits,
-	constructor_work: usize,
+	executor: ReplayGateExecutor<'env, C>,
+	stamp: Stamp<'env>,
+	limits: ExecutionLimits,
+	id: Sequence,
 }
-impl Environment {
-	/// Prepare a complete weighted matching unitary. All children must share this
-	/// environment, complete register width and physical matching targets.
-	/// The constructor reserves the full declared plan byte ceiling before compiling
-	/// PREP, then reconciles actual retained capacities; that envelope can reject.
-	/// # Errors
-	/// Rejects incompatible children, maps, weights and simultaneous live budgets.
-	pub fn prepare_matching_lcu<'env>(
-		&'env self,
-		terms: Vec<(Complex64, PreparedMatching<'env>)>,
+/// Each surviving matching's admission, by its position in the plan's selection.
+pub struct MatchingLcuAdmission<'env, A> {
+	adjoint: bool,
+	controls: Controls,
+	matchings: Measured<'env, Vec<Option<A>>>,
+}
+impl<'env, C: MatchingContext> PreparedMatchingLcu<'env, C> {
+	/// One collective step: the raw input and the compiled plan are common inputs, and
+	/// the most loaded rank's peak must fit its node.
+	fn prepare(
+		environment: &'env C,
+		terms: Vec<(Complex64, C::Matching<'env>)>,
 		selectors: Vec<usize>,
 		limits: MatchingLcuLimits,
-	) -> Result<PreparedMatchingLcu<'env>> {
-		let first = terms
-			.first()
-			.ok_or(Error::Value("empty native matching LCU"))?;
-		let count = first.1.num_qubits();
-		let width = first.1.targets().len();
-		selector_shape(count, width, selectors.len())?;
-		if terms.len() > limits.plan.max_terms {
-			return Err(Error::Value("weighted matching term count").into());
-		}
-		let metadata_work = constructor_metadata_work(terms.len(), count.get(), 1, limits)?;
-		let mut metadata = self.resources.reserve(input_bytes(
-			&terms,
-			&selectors,
-			width,
-			size_of::<PreparedMatchingLcu<'_>>(),
-		)?)?;
-		let mut plan_storage = self.resources.reserve(limits.plan.max_bytes)?;
-		checked_peak(&self.resources, limits)?;
-		let targets = mapped_targets(&self.resources, first.1.targets(), &selectors, count)?;
-		checked_peak(&self.resources, limits)?;
-		let mut descriptors = reserve_vec(terms.len())?;
-		for (weight, child) in &terms {
-			if !std::ptr::eq(child.resources(), &raw const self.resources)
-				|| child.num_qubits() != count
-				|| child.targets() != first.1.targets()
-			{
-				return Err(Error::Value("weighted matching child owner/layout").into());
+	) -> Result<Self> {
+		let resources = environment.resources();
+		// Held out here: a matching may own collective resources, whose drop would open a
+		// step during this one's admission.
+		let mut consumed = Some(terms);
+		environment.step(Operation::PrepareMatchingLcu, &[], |step| {
+			let terms = consumed.as_ref().ok_or(MISSING_TERMS)?;
+			step.require_equal_with(|sink| {
+				sink.write_word(terms.len());
+				for (weight, matching) in terms {
+					sink.write_float(weight.re);
+					sink.write_float(weight.im);
+					sink.write_bytes(&matching.identity().get().to_le_bytes());
+				}
+				for &selector in &selectors {
+					sink.write_word(selector);
+				}
+				limits.encode(sink);
+			});
+			let (_, first) = terms
+				.first()
+				.ok_or(Error::Value("empty native matching LCU"))?;
+			if terms.len() > limits.plan.max_terms {
+				return Err(Error::Value("weighted matching term count").into());
 			}
-			descriptors.push((
-				*weight,
-				EncodingDescriptor::from_matching_header(child.shard().header())?,
-			));
-		}
-		let mut plan_limits = limits.plan;
-		plan_limits.max_compile_work = plan_limits.max_compile_work.min(
-			limits
-				.max_constructor_work
-				.checked_sub(metadata_work)
-				.ok_or(Error::Overflow)?,
-		);
-		let plan = LcuPlan::new(descriptors, plan_limits)?;
-		let constructor_work = add(metadata_work, plan.resources().compile_work)?;
-		if selectors.len() != plan.selector_qubits() {
-			return Err(Error::Value("weighted matching selector count").into());
-		}
-		drop(selectors);
-		plan_storage.shrink_to(plan.retained_bytes()?)?;
-		let executor = ReplayGateExecutor::with_resources(&self.resources, count)?;
-		metadata.shrink_to(add(
-			mul(
-				terms.capacity(),
-				size_of::<(Complex64, PreparedMatching<'_>)>(),
-			)?,
-			add(size_of::<PreparedMatchingLcu<'_>>(), STACK_ALLOWANCE)?,
-		)?)?;
-		checked_peak(&self.resources, limits)?;
-		Ok(PreparedMatchingLcu {
-			resources: &self.resources,
+			let count = first.num_qubits();
+			let stamp = Stamp::state_vector(resources, count.get());
+			for (_, matching) in terms {
+				stamp.covers(matching.stamp())?;
+				if matching.targets() != first.targets() {
+					return Err(Error::Value("weighted matching layouts differ").into());
+				}
+			}
+			let targets = mapped_targets(resources, first.targets(), &selectors, count)?;
+			let charge = Measured::charge(resources, terms)?;
+			let mut compile_peak = 0;
+			let plan = Measured::new(resources, limits.plan.max_bytes, || -> Result<_> {
+				compile_peak = resources.allocated_bytes();
+				let mut descriptors = reserve_vec(terms.len())?;
+				for (weight, matching) in terms {
+					descriptors.push((*weight, matching.descriptor().clone()));
+				}
+				Ok(LcuPlan::new(descriptors, limits.plan)?)
+			})?;
+			if selectors.len() != plan.selector_qubits() {
+				return Err(Error::Value("weighted matching selector count").into());
+			}
+			drop(selectors);
+			step.require_equal_with(|sink| {
+				plan.encode(&mut |bytes: &[u8]| sink.write_bytes(bytes));
+			});
+			let executor = ReplayGateExecutor::prepare_locally(environment, count)?;
+			let node_peak = step.agree_max(compile_peak.max(resources.allocated_bytes()))?;
+			environment
+				.placement()
+				.admit_node_peak(node_peak, step.ranks())?;
+			step.commit(
+				(charge, plan, targets, executor, stamp),
+				|(charge, plan, targets, executor, stamp), effect| {
+					Ok(Self {
+						environment,
+						terms: Measured::holding(consumed.take().ok_or(MISSING_TERMS)?, charge),
+						plan,
+						targets,
+						count,
+						executor,
+						stamp,
+						limits: limits.execution,
+						id: effect.sequence(),
+					})
+				},
+			)
+		})
+	}
+	/// The compiled selector plan; matching records stay in their own owners.
+	#[must_use]
+	pub fn plan(&self) -> &LcuPlan {
+		&self.plan
+	}
+}
+const MISSING_TERMS: super::Error =
+	super::Error::Runtime(Error::Value("the weighted matchings moved"));
+
+impl Environment {
+	/// Prepare a complete weighted matching unitary. All matchings must share this
+	/// environment, complete register width and physical matching targets.
+	/// # Errors
+	/// Rejects incompatible matchings, maps, weights and simultaneous live budgets.
+	pub fn prepare_matching_lcu<'env>(
+		&'env self,
+		terms: Vec<(Complex64, super::matching::PreparedMatching<'env>)>,
+		selectors: Vec<usize>,
+		limits: MatchingLcuLimits,
+	) -> Result<PreparedMatchingLcu<'env, Self>> {
+		PreparedMatchingLcu::prepare(self, terms, selectors, limits)
+	}
+}
+#[cfg(all(feature = "mpi", quest_native_mpi))]
+impl<'comm, 'runtime> crate::collective::CollectiveEnvironment<'comm, 'runtime> {
+	/// Prepare a complete weighted matching unitary from matchings in the same order on
+	/// every rank: one collective step.
+	/// # Errors
+	/// A rejection: incompatible matchings, maps, weights or budgets on any rank, or
+	/// inputs that differ between ranks.
+	pub fn prepare_matching_lcu<'env>(
+		&'env self,
+		terms: Vec<(
+			Complex64,
+			super::matching::collective::PreparedMatching<'env, 'comm, 'runtime>,
+		)>,
+		selectors: Vec<usize>,
+		limits: MatchingLcuLimits,
+	) -> Result<PreparedMatchingLcu<'env, Self>> {
+		PreparedMatchingLcu::prepare(self, terms, selectors, limits)
+	}
+}
+impl<'env, C: MatchingContext> PreparedSource<'env> for PreparedMatchingLcu<'env, C> {
+	fn num_qubits(&self) -> QubitCount {
+		self.count
+	}
+	fn targets(&self) -> &[usize] {
+		&self.targets
+	}
+	fn descriptor(&self) -> &EncodingDescriptor {
+		self.plan.descriptor()
+	}
+	fn retained_bytes(&self) -> Result<usize> {
+		let own = [
+			self.terms.bytes(),
+			self.plan.bytes(),
+			self.targets.bytes(),
+			self.executor.retained_bytes(),
+		];
+		let matchings = self
+			.terms
+			.iter()
+			.map(|(_, matching)| matching.retained_bytes());
+		own.into_iter()
+			.map(Ok)
+			.chain(matchings)
+			.try_fold(0_usize, |sum, bytes| {
+				Ok(sum.checked_add(bytes?).ok_or(Error::Overflow)?)
+			})
+	}
+}
+impl<C: MatchingContext> PreparedMatchingLcu<'_, C> {
+	/// The supplied term a selected matching came from.
+	fn original(&self, selected: usize) -> crate::Result<usize> {
+		self.plan
+			.surviving_indices()
+			.get(selected)
+			.copied()
+			.ok_or(MISSING_MATCHING)
+	}
+}
+const MISSING_MATCHING: Error = Error::Value("weighted matching index");
+
+impl<'env, C: MatchingContext> Part<'env> for PreparedMatchingLcu<'env, C> {
+	type Context = C;
+	type Admitted = MatchingLcuAdmission<'env, <C::Matching<'env> as Part<'env>>::Admitted>;
+	const ADMIT: Operation = Operation::MatchingLcuAdmit;
+	const APPLY: Operation = Operation::MatchingLcuApply;
+
+	fn context(&self) -> &'env C {
+		self.environment
+	}
+	fn stamp(&self) -> &Stamp<'env> {
+		&self.stamp
+	}
+	fn identity(&self) -> Sequence {
+		self.id
+	}
+	fn limits(&self) -> &ExecutionLimits {
+		&self.limits
+	}
+	fn admit_locally(
+		&self,
+		deployment: RegisterDeployment,
+		adjoint: bool,
+		controls: Controls,
+	) -> Result<Admission<Self::Admitted>> {
+		let selected = self.plan.surviving_indices().len();
+		let bytes = selected
+			.checked_mul(size_of::<Option<<C::Matching<'env> as Part<'env>>::Admitted>>())
+			.ok_or(Error::Overflow)?;
+		let mut matchings = Measured::new(self.environment.resources(), bytes, || {
+			let mut matchings = reserve_vec(selected)?;
+			matchings.resize_with(selected, || None);
+			Ok::<_, Error>(matchings)
+		})?;
+		let rollup = rollup(deployment.nodes())?;
+		let mut envelope = ExecutionEnvelope::default();
+		self.plan.visit_mapped_steps(
+			&self.targets,
+			controls.mask(),
+			controls.value(),
+			adjoint,
+			|step| -> Result<()> {
+				let part = match step {
+					LcuStep::Gate(gate) => self.executor.admit_gate(deployment, gate)?,
+					LcuStep::Child {
+						index,
+						adjoint,
+						control_mask,
+						control_value,
+					} => {
+						let (_, matching) = self
+							.terms
+							.get(self.original(index)?)
+							.ok_or(MISSING_MATCHING)?;
+						let admission = matching.admit_locally(
+							deployment,
+							adjoint,
+							Controls::new(control_mask, control_value)?,
+						)?;
+						*matchings.scratch().get_mut(index).ok_or(MISSING_MATCHING)? =
+							Some(admission.admitted);
+						admission.envelope.then(rollup)?
+					}
+				};
+				envelope = envelope.then(part)?;
+				Ok(())
+			},
+		)?;
+		Ok(Admission {
+			envelope,
+			admitted: MatchingLcuAdmission {
+				adjoint,
+				controls,
+				matchings,
+			},
+		})
+	}
+	fn apply_admitted<'r>(
+		&mut self,
+		effect: &mut Effect<'_, C>,
+		token: &RunToken<'_>,
+		register: &mut PartRegister<'r, 'env, Self>,
+		admitted: &Self::Admitted,
+	) -> Result<RoutingTelemetry>
+	where
+		C: 'r,
+	{
+		let Self {
 			terms,
 			plan,
 			targets,
-			count,
 			executor,
-			metadata,
-			plan_storage,
-			limits,
-			constructor_work,
-		})
-	}
-}
-impl<'env> PreparedMatchingLcu<'env> {
-	pub(crate) const fn resources(&self) -> &'env RuntimeResources {
-		self.resources
-	}
-	pub(crate) const fn num_qubits(&self) -> QubitCount {
-		self.count
-	}
-	#[must_use]
-	pub const fn plan(&self) -> &LcuPlan {
-		&self.plan
-	}
-	/// Composition metadata/PREP only; prior child/source preparation is separately admitted.
-	#[must_use]
-	pub const fn composition_compile_work(&self) -> usize {
-		self.constructor_work
-	}
-	#[must_use]
-	pub fn targets(&self) -> &[usize] {
-		&self.targets
-	}
-	/// Metadata, PREP, target and executor charges: the wrapper's own Rust capacities.
-	fn wrapper_bytes(&self) -> crate::Result<usize> {
-		add(
-			add(self.metadata.bytes(), self.plan_storage.bytes())?,
-			add(self.targets.bytes(), self.executor.retained_bytes())?,
-		)
-	}
-	/// Owned modeled payload including actual capacities and every native child guard.
-	/// # Errors
-	/// Rejects count overflow.
-	pub fn retained_bytes(&self) -> Result<usize> {
-		let base = self.wrapper_bytes()?;
-		self.terms.iter().try_fold(base, |sum, (_, child)| {
-			Ok(add(sum, child.retained_bytes()?)?)
-		})
-	}
-	/// Complete nonmutating admission before PREP; later native failures may change state.
-	/// # Errors
-	/// Rejects owner, mapping, live budgets and checked work/dispatch/wire ceilings.
-	pub fn admit_apply(
-		&self,
-		register: &Register<'_, StateVector>,
-		adjoint: bool,
-		mask: usize,
-		value: usize,
-	) -> Result<MatchingLcuResources> {
-		if !std::ptr::eq(self.resources, register.resources())
-			|| register.num_qubits() != self.count
-		{
-			return Err(Error::Value("weighted matching register owner/width").into());
-		}
-		let peak = checked_peak(self.resources, self.limits)?;
-		let mut r = MatchingLcuResources {
-			managed_rank_peak_bytes: peak,
-			child_native_state_payload_bytes: mul(
-				self.terms.len(),
-				mul(self.count.dimension(), size_of::<Complex64>())?,
-			)?,
-			child_native_accounted_bytes: self.terms.iter().try_fold(0, |sum, (_, child)| {
-				add(sum, child.native_accounted_bytes())
-			})?,
-			wrapper_accounted_rust_bytes: self.wrapper_bytes()?,
-			..MatchingLcuResources::default()
-		};
-		self.plan.visit_mapped_steps(
-			&self.targets,
-			mask,
-			value,
-			adjoint,
+			..
+		} = self;
+		let terms = terms.scratch();
+		let mut telemetry = RoutingTelemetry::default();
+		plan.visit_mapped_steps(
+			targets,
+			admitted.controls.mask(),
+			admitted.controls.value(),
+			admitted.adjoint,
 			|step| -> Result<()> {
 				match step {
 					LcuStep::Gate(gate) => {
-						self.executor.validate(register, gate)?;
-						r.gate(gate, self.count.get(), self.count.dimension())?;
+						executor.apply_gate(token, effect.register(register), gate)?;
 					}
-					LcuStep::Child {
-						index,
-						adjoint,
-						control_mask,
-						control_value,
-					} => {
-						let original = *self
-							.plan
+					LcuStep::Child { index, .. } => {
+						let original = plan
 							.surviving_indices()
 							.get(index)
-							.ok_or(Error::Value("weighted matching child index"))?;
-						r.child(
-							self.terms
-								.get(original)
-								.ok_or(Error::Value("weighted matching source index"))?
-								.1
-								.admit_apply(register, adjoint, control_mask, control_value)?,
-						)?;
+							.ok_or(MISSING_MATCHING)?;
+						let (_, matching) = terms.get_mut(*original).ok_or(MISSING_MATCHING)?;
+						let admitted = admitted
+							.matchings
+							.get(index)
+							.and_then(Option::as_ref)
+							.ok_or(MISSING_MATCHING)?;
+						telemetry.part(matching.apply_admitted(effect, token, register, admitted)?);
 					}
 				}
 				Ok(())
 			},
 		)?;
-		r.aggregate_work = r.maximum_rank_work;
-		Ok(admit_cost(r, self.limits)?)
-	}
-	/// Apply the whole unitary or standalone adjoint. Admission failures leave state
-	/// unchanged; a native error after emission leaves the state unspecified.
-	/// # Errors
-	/// Rejects admission, or propagates native failure after possible mutation.
-	pub fn apply(
-		&mut self,
-		register: &mut Register<'_, StateVector>,
-		adjoint: bool,
-		mask: usize,
-		value: usize,
-	) -> Result<MatchingLcuResources> {
-		let admitted = self.admit_apply(register, adjoint, mask, value)?;
-		let terms = &mut self.terms;
-		let executor = &mut self.executor;
-		self.plan.visit_mapped_steps(
-			&self.targets,
-			mask,
-			value,
-			adjoint,
-			|step| -> Result<()> {
-				match step {
-					LcuStep::Gate(gate) => executor.apply(register, gate)?,
-					LcuStep::Child {
-						index,
-						adjoint,
-						control_mask,
-						control_value,
-					} => {
-						let original = *self
-							.plan
-							.surviving_indices()
-							.get(index)
-							.ok_or(Error::Value("weighted matching child index"))?;
-						terms
-							.get_mut(original)
-							.ok_or(Error::Value("weighted matching source index"))?
-							.1
-							.apply(register, adjoint, control_mask, control_value)?;
-					}
-				}
-				Ok(())
-			},
-		)?;
-		Ok(admitted)
+		Ok(telemetry)
 	}
 }
-#[cfg(all(feature = "mpi", quest_native_mpi))]
-pub mod collective;
-#[cfg(all(feature = "mpi", quest_native_mpi))]
-pub mod telemetry;

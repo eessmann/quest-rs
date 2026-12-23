@@ -5,10 +5,12 @@
 )]
 use clap::Parser;
 use quest_cfd::{
-	CfdError, PeriodicBdm1, configuration::ConfigurationGrid,
-	configuration_diagnostics::regularization_resolution, validation::compare_full_dg_transport,
+	CfdError,
+	cases::{CaseId, CaseRequest, ReferenceRequest},
+	configuration_diagnostics::{concentration, regularization_resolution},
+	lift::{LiftAdapter, LiftKind, LiftLimits, LiftOutcome, LiftRequest},
+	temporal_layout::{TemporalGrid, TemporalOrder},
 };
-use quest_numerics::SparseLimits;
 use serde_json::json;
 
 #[derive(Parser, serde::Serialize)]
@@ -33,58 +35,61 @@ struct Options {
 	max_entries: usize,
 	#[arg(long, default_value_t = 268_435_456)]
 	max_bytes: usize,
-	#[arg(long, default_value_t = 2_000_000_000)]
+	/// Admits the lifted integration, and all of the ensemble's trajectories together.
+	#[arg(long, default_value_t = 20_000_000_000)]
 	max_work: usize,
 }
 fn experiment(o: &Options) -> Result<serde_json::Value, CfdError> {
-	let flow = PeriodicBdm1::assemble(0.01)?;
-	let center = [0.15, -0.1, 0.07, 0.11, -0.04];
-	let grid = ConfigurationGrid::uniform(
-		flow.dimension(),
-		-o.extent,
-		o.extent,
-		o.cells,
-		o.order,
-		o.max_dimension,
-	)?;
-	let sampling = regularization_resolution(&grid, &center, o.width, o.minimum_support_samples)?;
-	let initial = grid.initial_bump(&center, o.width)?;
-	let comparison = compare_full_dg_transport(
-		&flow,
-		&grid,
-		&initial,
-		o.horizon,
-		o.steps,
-		SparseLimits {
-			max_dimension: o.max_dimension,
-			max_entries: o.max_entries,
-			max_bytes: o.max_bytes,
-			max_work: o.max_work,
-		},
-	)?;
-	let deterministic = flow.integrate_rk4(
-		&center,
-		o.horizon / f64::from(o.steps),
-		usize::try_from(o.steps).map_err(|_| CfdError::InvalidInput("step index overflow"))?,
-	)?;
-	let deterministic_energy = flow.energy(&deterministic)?;
-	let initial_regularization_mean_bias = comparison
-		.initial
-		.coordinate_means
-		.iter()
-		.zip(center)
-		.fold(0_f64, |s, (x, y)| s.hypot(x - y));
-	let trajectory_regularization_mean_bias = comparison
-		.trajectory_mean_coordinates
-		.iter()
-		.zip(&deterministic)
-		.fold(0_f64, |s, (x, y)| s.hypot(x - y));
+	let case = CaseRequest::new(CaseId::Smoke).admit()?.assemble()?;
+	let request = LiftRequest {
+		configuration_extent: Some(o.extent),
+		configuration_cells: Some(o.cells),
+		configuration_order: Some(o.order),
+		regularization_width: Some(o.width),
+		..LiftRequest::new(LiftKind::Kvn)
+	};
+	let limits = LiftLimits {
+		max_dimension: o.max_dimension,
+		max_entries: o.max_entries,
+		max_bytes: o.max_bytes,
+	};
+	// The reference reads the horizon alone, so one slab stands for any temporal grid.
+	let grid = TemporalGrid::new(o.horizon, 1, TemporalOrder::Dg1)?;
+	let LiftOutcome::Lifted(lift) = request.admit()?.lift(&case, &grid, limits)? else {
+		return Err(CfdError::Assembly("a KvN lift is never an exact zero"));
+	};
+	let LiftAdapter::Kvn(kvn) = lift.adapter() else {
+		return Err(CfdError::Assembly("a KvN request gave another lift"));
+	};
+	let center = case.initial_state();
+	let sampling =
+		regularization_resolution(kvn.grid(), center, o.width, o.minimum_support_samples)?;
+	let steps = ReferenceRequest {
+		dt: o.horizon / f64::from(o.steps),
+		steps: o.steps,
+		max_work: o.max_work,
+	};
+	let comparison = lift.lifted_reference(steps)?;
+	let initial = kvn.grid().initial_bump(center, o.width)?;
+	let deterministic = case.reference(steps)?.final_state;
+	let deterministic_energy = case.model().energy(&deterministic)?;
+	let distance = |a: &[f64], b: &[f64]| {
+		a.iter()
+			.zip(b)
+			.fold(0_f64, |norm, (x, y)| norm.hypot(x - y))
+	};
+	let initial_means = &kvn
+		.grid()
+		.observables(&initial, |state| case.model().energy(state))?
+		.coordinate_means;
 	Ok(json!({
-		"sampling":sampling,"comparison":comparison,
+		"sampling":sampling,"lift":lift.evidence(),"comparison":comparison,
+		"initial_concentration":concentration(kvn.grid(), &initial, None)?,
+		"final_concentration":concentration(kvn.grid(), &comparison.lifted_state, None)?,
 		"deterministic_reference": {"coordinates":deterministic,"kinetic_energy":deterministic_energy},
-		"initial_sampled_regularization_coordinate_bias":initial_regularization_mean_bias,
-		"trajectory_sampled_regularization_coordinate_bias":trajectory_regularization_mean_bias,
-		"trajectory_sampled_regularization_energy_bias":(comparison.trajectory_mean_kinetic_energy-deterministic_energy).abs(),
+		"initial_sampled_regularization_coordinate_bias":distance(initial_means, center),
+		"trajectory_sampled_regularization_coordinate_bias":distance(&comparison.classical.coordinate_means, &deterministic),
+		"trajectory_sampled_regularization_energy_bias":(comparison.classical.mean_energy-deterministic_energy).abs(),
 	}))
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -98,7 +103,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 	println!(
 		"{}",
 		serde_json::to_string_pretty(&json!({
-			"schema":"quest-cfd-full-kvn-refinement-v1","status":status,"parameters":options,"result":result,"error":error,
+			"schema":"quest-cfd-full-kvn-refinement-v2","status":status,"parameters":options,"result":result,"error":error,
 			"elapsed_seconds":start.elapsed().as_secs_f64(),"physical_dimension":5,"viscosity":0.01,
 			"physical_source":"PeriodicBdm1 complete periodic two-triangle nonlinear system",
 			"quantum_execution":false,"convergence_certified":false,

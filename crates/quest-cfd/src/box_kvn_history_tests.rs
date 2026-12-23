@@ -12,12 +12,17 @@
 use super::*;
 const RESIDUAL_TARGET: f64 = 1e-2;
 use crate::{
+	box_geometry::BoxGeometry,
+	coordinate_values::{ConstantObservable, StoredAmplitudes},
 	history::HistorySystem,
+	physical_model::PhysicalModel,
 	physical_space::{
 		BoxConstraintOutcome, BoxConstraintRecipe, BoxForceRecipe, ConstraintRecipeLimits,
 		DistributedForceLimits, ForceRecipeLimits, PhysicalSpace,
 	},
+	probability_observation::HistoryProjection,
 	simplex::BoxBoundary,
+	temporal_layout::TemporalOrder,
 };
 use quest::{
 	collective::MpiRuntime,
@@ -103,9 +108,7 @@ fn resolved_reference_residual_and_complex_difference_are_outward() -> Result<()
 	let h = HistorySystem::assemble(
 		&zero,
 		&[Complex64::from(1.)],
-		0.1,
-		1,
-		1,
+		&TemporalGrid::new(0.1, 1, TemporalOrder::Dg1)?,
 		SparseLimits::default(),
 	)?;
 	assert!(residual_upper(&h, &[Complex64::from(1.), Complex64::from(1.)])? < 1e-14);
@@ -170,10 +173,7 @@ fn complete_generated_history_has_no_independent_collective_readers()
 		})
 		.build()?;
 	let geometry = BoxConstraintRecipe::new(
-		2,
-		1,
-		1.7,
-		BoxBoundary::Periodic,
+		BoxGeometry::new(2, 1, 1.7, BoxBoundary::Periodic)?,
 		1,
 		ConstraintRecipeLimits::default(),
 	)?;
@@ -182,7 +182,7 @@ fn complete_generated_history_has_no_independent_collective_readers()
 	else {
 		return Err("ambiguous chart".into());
 	};
-	let f = BoxForceRecipe::new(&geometry, 0., 0., ForceRecipeLimits::default())?;
+	let f = BoxForceRecipe::new(&geometry, 0., ForceRecipeLimits::default())?;
 	let force = prepared.prepare_force(&f, DistributedForceLimits::default())?;
 	assert_eq!(force.dimension(), 5);
 	let rank = usize::try_from(env.rank())?;
@@ -199,7 +199,8 @@ fn complete_generated_history_has_no_independent_collective_readers()
 		scratch_directory: directory.clone(),
 		..Default::default()
 	};
-	let dense = PhysicalSpace::box_mesh(2, 1, 1.7, 0., BoxBoundary::Periodic, 1)?;
+	let dense =
+		PhysicalSpace::box_mesh(BoxGeometry::new(2, 1, 1.7, BoxBoundary::Periodic)?, 0., 1)?;
 	// Bounded reference only: gather native Q to align physical states with the
 	// independent complete dense chart. Tensor grids are not rotation-covariant.
 	let m = force.dimension();
@@ -320,7 +321,12 @@ fn complete_generated_history_has_no_independent_collective_readers()
 				action_norm > 1e-8 && action_norm / initial_norm > 1e-5,
 				"actual RHS must excite complete nonlinear generator"
 			);
-			let h = HistorySystem::assemble(&g, &initial, horizon, 1, 1, SparseLimits::default())?;
+			let h = HistorySystem::assemble(
+				&g,
+				&initial,
+				&TemporalGrid::new(horizon, 1, TemporalOrder::Dg1)?,
+				SparseLimits::default(),
+			)?;
 			let spectrum = h.spectral_bounds(SparseLimits::default())?;
 			let reference = crate::classical_history::solve_reference(
 				&h,
@@ -354,9 +360,7 @@ fn complete_generated_history_has_no_independent_collective_readers()
 				let source = CollectiveDynamics::new(&env, &force, &grid, &l)?;
 				let recipe = TemporalHistoryRecipe::new(
 					&source,
-					horizon,
-					1,
-					1,
+					&TemporalGrid::new(horizon, 1, TemporalOrder::Dg1)?,
 					HistoryStreamLimits {
 						max_work_per_visit: l.max_rank_work,
 						..Default::default()
@@ -419,10 +423,8 @@ fn complete_generated_history_has_no_independent_collective_readers()
 				&env,
 				&force,
 				&grid,
-				horizon,
-				1,
-				1,
-				|i| bump.amplitude(i),
+				&TemporalGrid::new(horizon, 1, TemporalOrder::Dg1)?,
+				&bump,
 				&spectrum,
 				&l,
 				DistributedHistoryLimits {
@@ -464,9 +466,6 @@ fn complete_generated_history_has_no_independent_collective_readers()
 						},
 						..Default::default()
 					},
-					initial_retained_bytes: bump.retained_bytes(),
-					initial_query_bytes: bump.query_bytes(),
-					initial_query_work: bump.query_work(),
 					..Default::default()
 				},
 			)?;
@@ -496,8 +495,11 @@ fn complete_generated_history_has_no_independent_collective_readers()
 			let mut state = env.state_vector_local(inverse.qubit_count())?;
 			inverse.initialize_rhs(&mut state)?;
 			inverse.apply_inverse(&mut state, false)?;
-			let readout =
-				inverse.reduce_observable(&state, |_| Ok((true, Complex64::new(1., 0.))))?;
+			let readout = inverse.reduce_observable(
+				&state,
+				HistoryProjection::CoefficientProjection,
+				&ConstantObservable::new(grid.dimension(), 1.)?,
+			)?;
 			let norm = reference
 				.solution
 				.iter()
@@ -582,9 +584,7 @@ fn complete_generated_history_has_no_independent_collective_readers()
 				let zero_history = HistorySystem::assemble(
 					&zero_generator,
 					&initial,
-					horizon,
-					1,
-					1,
+					&TemporalGrid::new(horizon, 1, TemporalOrder::Dg1)?,
 					SparseLimits::default(),
 				)?;
 				assert!(residual_upper(&zero_history, &baseline)? < 1e-15);
@@ -701,17 +701,17 @@ fn complete_generated_history_has_no_independent_collective_readers()
 
 			continue;
 		}
-		for time_order in [1, 2] {
-			if configuration_order == 2 && time_order == 2 {
+		for temporal_order in [1, 2] {
+			if configuration_order == 2 && temporal_order == 2 {
 				continue;
 			}
 			let before = env.view().allocated_bytes();
 			let source = CollectiveDynamics::new(&env, &force, &grid, &l)?;
+			let temporal_grid =
+				TemporalGrid::new(0.001, 1, TemporalOrder::try_from(temporal_order)?)?;
 			let recipe = TemporalHistoryRecipe::new(
 				&source,
-				0.001,
-				1,
-				time_order,
+				&temporal_grid,
 				HistoryStreamLimits {
 					max_work_per_visit: l.max_rank_work,
 					..Default::default()
@@ -737,14 +737,8 @@ fn complete_generated_history_has_no_independent_collective_readers()
 			let initial = (0..grid.dimension())
 				.map(|i| Complex64::new(if i == 0 { 1. } else { 0. }, 0.))
 				.collect::<Vec<_>>();
-			let expected = HistorySystem::assemble(
-				&g,
-				&initial,
-				0.001,
-				1,
-				time_order,
-				SparseLimits::default(),
-			)?;
+			let expected =
+				HistorySystem::assemble(&g, &initial, &temporal_grid, SparseLimits::default())?;
 			let mut max_error = 0_f64;
 			for row in local {
 				let mut reference = vec![Complex64::new(0., 0.); recipe.dimension()];
@@ -788,7 +782,7 @@ fn complete_generated_history_has_no_independent_collective_readers()
 				println!(
 					"configuration={} time_DG={} calls={}/{} rank_work={} aggregate={} global_transport={} local_disk={} matrix_error={} nonlinear_norm={}",
 					grid.dimension(),
-					time_order,
+					temporal_order,
 					receipt.actual_drift_calls,
 					receipt.maximum_drift_calls,
 					receipt.maximum_rank_work,
@@ -810,9 +804,7 @@ fn complete_generated_history_has_no_independent_collective_readers()
 	let source = CollectiveDynamics::new(&env, &force, &grid, &l)?;
 	let recipe = TemporalHistoryRecipe::new(
 		&source,
-		0.001,
-		1,
-		1,
+		&TemporalGrid::new(0.001, 1, TemporalOrder::Dg1)?,
 		HistoryStreamLimits {
 			max_work_per_visit: l.max_rank_work,
 			..Default::default()
@@ -847,13 +839,6 @@ fn complete_generated_history_has_no_independent_collective_readers()
 	let mut validation = l.clone();
 	validation.max_source_prepare_work = 0;
 	assert!(CollectiveDynamics::new(&env, &force, &grid, &validation).is_err());
-	assert!(
-		TemporalHistoryRecipe::new(&source, f64::NAN, 1, 1, HistoryStreamLimits::default())
-			.is_err()
-	);
-	assert!(
-		TemporalHistoryRecipe::new(&source, 0.1, 0, 1, HistoryStreamLimits::default()).is_err()
-	);
 	let spectral = quest_qsvt::reciprocal::SpectralBounds::new(
 		0.1,
 		10.,
@@ -865,10 +850,8 @@ fn complete_generated_history_has_no_independent_collective_readers()
 		&env,
 		&force,
 		&grid,
-		0.001,
-		1,
-		1,
-		|_| Ok(Complex64::new(0., 0.)),
+		&TemporalGrid::new(0.001, 1, TemporalOrder::Dg1)?,
+		&StoredAmplitudes::new(&vec![Complex64::new(0., 0.); grid.dimension()]),
 		&spectral,
 		&l,
 		DistributedHistoryLimits {
@@ -1078,10 +1061,7 @@ fn source_capacity_overflow_agrees_before_rank_broadcast() -> Result<(), Box<dyn
 		})
 		.build()?;
 	let geometry = BoxConstraintRecipe::new(
-		2,
-		1,
-		1.,
-		BoxBoundary::Cavity { lid_speed: 0. },
+		BoxGeometry::new(2, 1, 1., BoxBoundary::Cavity { lid_speed: 0. })?,
 		1,
 		ConstraintRecipeLimits::default(),
 	)?;
@@ -1097,7 +1077,7 @@ fn source_capacity_overflow_agrees_before_rank_broadcast() -> Result<(), Box<dyn
 		return Err("ambiguous chart".into());
 	};
 	assert_eq!(chart.chart().nullity(), 1);
-	let f = BoxForceRecipe::new(&geometry, 0.01, 0., ForceRecipeLimits::default())?;
+	let f = BoxForceRecipe::new(&geometry, 0.01, ForceRecipeLimits::default())?;
 	let force = chart.prepare_force(
 		&f,
 		DistributedForceLimits {

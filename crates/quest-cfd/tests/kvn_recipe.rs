@@ -10,19 +10,22 @@ use quest_cfd::{
 	PeriodicBdm1,
 	configuration::ConfigurationGrid,
 	kvn_recipe::{KvnHistoryRecipe, KvnRecipeLimits},
+	physical_model::PhysicalModel,
 	polynomial::PolynomialOde,
 	stream_history::HistoryRowDynamics,
+	temporal_layout::{TemporalGrid, TemporalOrder},
 };
 use quest_numerics::{Complex64, SparseFormat, SparseLimits, SparseMatrix};
+use std::sync::Arc;
 #[test]
 fn generated_rows_match_all_five_coordinate_csr_and_weighted_adjoint()
 -> Result<(), Box<dyn std::error::Error>> {
 	// Inviscid input isolates the nonlinear transport contribution.
 	let flow = PeriodicBdm1::assemble(0.)?;
-	let ode = PolynomialOde::from_periodic_bdm1(&flow, PolynomialLimits::default())?.dynamics;
+	let ode = flow.polynomial_ode(PolynomialLimits::default())?.ode;
 	for (cells, order) in [(2, 1), (1, 2)] {
 		let grid = ConfigurationGrid::uniform(5, -0.3, 0.3, cells, order, 2048)?;
-		let recipe = KvnHistoryRecipe::new(&grid, &ode, KvnRecipeLimits::default())?;
+		let recipe = KvnHistoryRecipe::new(&grid, Arc::clone(&ode), KvnRecipeLimits::default())?;
 		let reference = grid.generator(&flow, SparseLimits::default())?;
 		let mut entries = Vec::new();
 		for row in 0..grid.dimension() {
@@ -115,25 +118,22 @@ fn time_dependent_forcing_is_in_drift_and_generated_history_matches_stored()
 	}
 	// Autonomous nonlinear full physical fixture through both temporal DG orders.
 	let flow = PeriodicBdm1::assemble(0.01)?;
-	let ode = PolynomialOde::from_periodic_bdm1(&flow, PolynomialLimits::default())?.dynamics;
+	let ode = flow.polynomial_ode(PolynomialLimits::default())?.ode;
 	let grid = ConfigurationGrid::uniform(5, -0.3, 0.3, 1, 2, 243)?;
 	let generator = grid.generator(&flow, SparseLimits::default())?;
-	let recipe = KvnHistoryRecipe::new(&grid, &ode, KvnRecipeLimits::default())?;
+	let recipe = KvnHistoryRecipe::new(&grid, Arc::clone(&ode), KvnRecipeLimits::default())?;
 	let initial = vec![Complex64::new(0.1, 0.2); grid.dimension()];
-	for order in [1, 2] {
+	for order in [TemporalOrder::Dg1, TemporalOrder::Dg2] {
+		let temporal_grid = TemporalGrid::new(0.01, 2, order)?;
 		let stored = HistorySystem::assemble(
 			&generator,
 			&initial,
-			0.01,
-			2,
-			order,
+			&temporal_grid,
 			SparseLimits::default(),
 		)?;
 		let history = TemporalHistoryRecipe::new(
 			&recipe,
-			0.01,
-			2,
-			order,
+			&temporal_grid,
 			HistoryStreamLimits {
 				max_work_per_visit: 2_000_000_000,
 				..HistoryStreamLimits::default()
@@ -173,9 +173,9 @@ fn arbitrary_tensor_rows_require_only_local_scratch_and_errors_propagate()
 -> Result<(), Box<dyn std::error::Error>> {
 	use quest_cfd::CfdError;
 	let flow = PeriodicBdm1::assemble(0.01)?;
-	let ode = PolynomialOde::from_periodic_bdm1(&flow, PolynomialLimits::default())?.dynamics;
+	let ode = flow.polynomial_ode(PolynomialLimits::default())?.ode;
 	let grid = ConfigurationGrid::uniform(5, -0.3, 0.3, 512, 1, usize::MAX)?;
-	let recipe = KvnHistoryRecipe::new(&grid, &ode, KvnRecipeLimits::default())?;
+	let recipe = KvnHistoryRecipe::new(&grid, Arc::clone(&ode), KvnRecipeLimits::default())?;
 	assert_eq!(recipe.dimension(), 1_125_899_906_842_624);
 	let mut seen = 0;
 	recipe.visit_row(0., recipe.dimension() - 1, &mut |column, v| {
@@ -210,26 +210,25 @@ fn arbitrary_tensor_rows_require_only_local_scratch_and_errors_propagate()
 			..Default::default()
 		},
 	] {
-		assert!(KvnHistoryRecipe::new(&grid, &ode, limits).is_err());
+		assert!(KvnHistoryRecipe::new(&grid, Arc::clone(&ode), limits).is_err());
 	}
 	let reduced = ConfigurationGrid::uniform(4, -1., 1., 1, 2, 81)?;
-	assert!(KvnHistoryRecipe::new(&reduced, &ode, KvnRecipeLimits::default()).is_err());
+	assert!(KvnHistoryRecipe::new(&reduced, Arc::clone(&ode), KvnRecipeLimits::default()).is_err());
 	Ok(())
 }
 
 #[test]
 fn scalar_bump_matches_normalized_reference_and_rejects_empty_support_and_capacity()
 -> Result<(), Box<dyn std::error::Error>> {
-	use quest_cfd::kvn_recipe::CompactBumpRecipe;
+	use quest_cfd::{coordinate_values::AmplitudeRecipe, kvn_recipe::CompactBumpRecipe};
 	let grid = ConfigurationGrid::uniform(5, -1., 1., 2, 2, 10_000)?;
 	let bump = CompactBumpRecipe::new(&grid, vec![0.1; 5], 0.8, KvnRecipeLimits::default())?;
 	let reference = grid.initial_bump(&[0.1; 5], 0.8)?;
 	let values = (0..grid.dimension())
 		.map(|i| bump.amplitude(i))
 		.collect::<Result<Vec<_>, _>>()?;
-	let norm = values.iter().fold(0_f64, |n, v| n.hypot(v.norm()));
 	for (a, b) in values.iter().zip(reference) {
-		assert!((*a / norm - b).norm() < 1e-12);
+		assert!((*a - b).norm() < 1e-14);
 	}
 	assert!(bump.amplitude(grid.dimension()).is_err());
 	let sparse = ConfigurationGrid::uniform(5, -1., 1., 1, 1, 32)?;

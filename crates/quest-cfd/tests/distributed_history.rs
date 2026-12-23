@@ -10,17 +10,22 @@
 )]
 use quest::collective::{CollectiveEnvironment, MpiRuntime};
 #[path = "../../quest/examples/support/mpi.rs"]
+mod mpi_support;
 mod support;
 use quest_cfd::{
 	CfdError,
 	classical_history::{ReferenceBudget, solve_reference},
+	coordinate_values::{ConstantObservable, StoredAmplitudes},
 	distributed_history::{
 		DistributedHistoryLimits, DistributedHistoryOutcome, prepare_history_inverse,
 	},
 	history::{HistoryDynamics, HistorySystem},
+	probability_observation::{DiagonalRange, HistoryProjection},
 	stream_history::{HistoryRowDynamics, HistoryStreamLimits, TemporalHistoryRecipe},
+	temporal_layout::{TemporalGrid, TemporalOrder},
 };
 use quest_numerics::{Complex64, SparseLimits};
+use support::{TestObservable, TestRecipe};
 struct Dynamics;
 impl HistoryRowDynamics for Dynamics {
 	fn dimension(&self) -> usize {
@@ -119,24 +124,27 @@ fn streamed_inverse_preserves_physical_scaling_and_whole_native_register()
 	let env = CollectiveEnvironment::builder(&comm)
 		.memory_budget(quest::MemoryBudget::new(16 * 1024 * 1024))
 		.build()?;
-	let recipe = TemporalHistoryRecipe::new(&Dynamics, 0.1, 1, 1, HistoryStreamLimits::default())?;
+	let temporal_grid = TemporalGrid::new(0.1, 1, TemporalOrder::Dg1)?;
+	let recipe =
+		TemporalHistoryRecipe::new(&Dynamics, &temporal_grid, HistoryStreamLimits::default())?;
 	let initial = [
 		Complex64::new(0.2 + f64::from(group) * 0.1, -0.1),
 		Complex64::new(0.3, 0.4),
 		Complex64::new(-0.1, 0.2),
 	];
-	let stored =
-		HistorySystem::assemble_dynamics(&Dynamics, &initial, 0.1, 1, 1, SparseLimits::default())?;
+	let stored = HistorySystem::assemble_dynamics(
+		&Dynamics,
+		&initial,
+		&temporal_grid,
+		SparseLimits::default(),
+	)?;
 	let reference = solve_reference(&stored, ReferenceBudget::default())?;
 	let spectrum = stored.spectral_bounds(SparseLimits::default())?;
-	let mut generated = 0;
+	let counted = TestRecipe::new(3, |i| Ok(initial[i]));
 	let outcome = prepare_history_inverse(
 		&env,
 		&recipe,
-		|i| {
-			generated += 1;
-			Ok(initial[i])
-		},
+		&counted,
 		&spectrum,
 		DistributedHistoryLimits {
 			approximation_tolerance: 1e-3,
@@ -150,14 +158,17 @@ fn streamed_inverse_preserves_physical_scaling_and_whole_native_register()
 	let parts = usize::try_from(comm.size())?;
 	let rank = usize::try_from(comm.rank())?;
 	assert_eq!(
-		generated,
+		counted.queries(),
 		3usize.saturating_sub(rank * (8 / parts)).min(8 / parts)
-	); // local callback is only queried for the initial temporal block.
+	); // the local recipe is only queried for the initial temporal block.
 	let mut state = env.state_vector_local(prepared.qubit_count())?;
 	prepared.initialize_rhs(&mut state)?;
 	prepared.apply_inverse(&mut state, false)?;
-	let reduction =
-		prepared.reduce_observable(&state, |i| Ok((i / 3 == 1, Complex64::new(1.0, 0.0))))?;
+	let reduction = prepared.reduce_observable(
+		&state,
+		HistoryProjection::TemporalNode(prepared.layout().node(0, 1)?),
+		&ConstantObservable::new(3, 1.)?,
+	)?;
 	let expected: Complex64 = reference.solution[3..6].iter().copied().sum();
 	assert!((reduction.physical_linear_observable - expected).norm() < 0.02);
 	let expected_norm = reference.solution[3..6]
@@ -234,7 +245,9 @@ fn collective_history_admission_and_zero_rhs_do_not_mutate_state()
 	let env = CollectiveEnvironment::builder(&comm)
 		.memory_budget(quest::MemoryBudget::new(16 * 1024 * 1024))
 		.build()?;
-	let recipe = TemporalHistoryRecipe::new(&Dynamics, 0.1, 1, 1, HistoryStreamLimits::default())?;
+	let temporal_grid = TemporalGrid::new(0.1, 1, TemporalOrder::Dg1)?;
+	let recipe =
+		TemporalHistoryRecipe::new(&Dynamics, &temporal_grid, HistoryStreamLimits::default())?;
 	let spectrum = quest_qsvt::reciprocal::SpectralBounds::new(
 		0.5,
 		1.0,
@@ -242,6 +255,8 @@ fn collective_history_admission_and_zero_rhs_do_not_mutate_state()
 			description: "test caller spectral premise".into(),
 		},
 	)?;
+	let ones = [Complex64::new(1., 0.); 3];
+	let ones = StoredAmplitudes::new(&ones);
 	let before = env.view().allocated_bytes();
 	let rank_bytes = usize::try_from(comm.rank())?
 		.checked_add(1)
@@ -269,20 +284,14 @@ fn collective_history_admission_and_zero_rhs_do_not_mutate_state()
 			..Default::default()
 		},
 	] {
-		assert!(
-			prepare_history_inverse(&env, &recipe, |_| Ok(1.0.into()), &spectrum, limits).is_err()
-		);
+		assert!(prepare_history_inverse(&env, &recipe, &ones, &spectrum, limits).is_err());
 		assert_eq!(env.view().allocated_bytes(), before);
 	}
 	assert!(
 		prepare_history_inverse(
 			&env,
 			&recipe,
-			|_| if comm.size() > 0 {
-				Err(CfdError::InvalidInput("injected initial error"))
-			} else {
-				Ok(1.0.into())
-			},
+			&TestRecipe::new(3, |_| Err(CfdError::InvalidInput("injected initial error"))),
 			&spectrum,
 			DistributedHistoryLimits::default()
 		)
@@ -290,22 +299,22 @@ fn collective_history_admission_and_zero_rhs_do_not_mutate_state()
 	);
 	assert_eq!(env.view().allocated_bytes(), before);
 
+	let (slabs, order) = if comm.rank() == 0 {
+		(2, TemporalOrder::Dg2)
+	} else {
+		(3, TemporalOrder::Dg1)
+	};
 	let grid = TemporalHistoryRecipe::new(
 		&Dynamics,
-		0.1,
-		if comm.rank() == 0 { 2 } else { 3 },
-		if comm.rank() == 0 { 2 } else { 1 },
+		&TemporalGrid::new(0.1, slabs, order)?,
 		HistoryStreamLimits::default(),
 	)?;
-	let mut queried = 0;
+	let counted = TestRecipe::new(3, |_| Ok(1.0.into()));
 	assert!(
 		prepare_history_inverse(
 			&env,
 			&grid,
-			|_| {
-				queried += 1;
-				Ok(1.0.into())
-			},
+			&counted,
 			&spectrum,
 			DistributedHistoryLimits {
 				max_degree: 1,
@@ -314,7 +323,7 @@ fn collective_history_admission_and_zero_rhs_do_not_mutate_state()
 		)
 		.is_err()
 	);
-	let no_query = support::all(&comm, queried == 0)?;
+	let no_query = mpi_support::all(&comm, counted.queries() == 0)?;
 	assert!(
 		no_query,
 		"different temporal grids with equal dimension must reject before RHS generation"
@@ -329,7 +338,7 @@ fn collective_history_admission_and_zero_rhs_do_not_mutate_state()
 		..Default::default()
 	};
 	let DistributedHistoryOutcome::Prepared(mut inadmissible) =
-		prepare_history_inverse(&env, &recipe, |_| Ok(1.0.into()), &spectrum, limits)?
+		prepare_history_inverse(&env, &recipe, &ones, &spectrum, limits)?
 	else {
 		return Err("unexpected zero".into());
 	};
@@ -344,24 +353,27 @@ fn collective_history_admission_and_zero_rhs_do_not_mutate_state()
 	let wrong = env.state_vector_local(quest::QubitCount::new(
 		inadmissible.qubit_count().get() + 1,
 	)?)?;
+	let every = HistoryProjection::CoefficientProjection;
 	assert!(
 		inadmissible
-			.reduce_observable(&wrong, |_| Ok((true, 1.0.into())))
+			.reduce_observable(&wrong, every, &ConstantObservable::new(3, 1.)?)
 			.is_err()
 	);
 	assert!(
 		inadmissible
-			.reduce_observable(&state, |_| Ok((true, Complex64::new(f64::MAX / 2.0, 0.0))))
+			.reduce_observable(&state, every, &ConstantObservable::new(3, f64::MAX / 2.)?)
 			.is_err(),
 		"scaled finite observable must reject overflow collectively"
 	);
 	assert!(
 		inadmissible
-			.reduce_observable(&state, |_| if comm.size() > 0 {
-				Err(CfdError::InvalidInput("injected observable error"))
-			} else {
-				Ok((true, 1.0.into()))
-			})
+			.reduce_observable(
+				&state,
+				every,
+				&TestObservable::new(3, DiagonalRange::new(1., 1.)?, |_| Err(
+					CfdError::InvalidInput("injected observable error")
+				))
+			)
 			.is_err()
 	);
 	assert_eq!(
@@ -401,12 +413,16 @@ fn collective_history_admission_and_zero_rhs_do_not_mutate_state()
 			Ok(0.0.into())
 		}
 	}
-	let zero = TemporalHistoryRecipe::new(&Zero, 0.1, 1, 1, HistoryStreamLimits::default())?;
+	let zero = TemporalHistoryRecipe::new(
+		&Zero,
+		&TemporalGrid::new(0.1, 1, TemporalOrder::Dg1)?,
+		HistoryStreamLimits::default(),
+	)?;
 	assert!(matches!(
 		prepare_history_inverse(
 			&env,
 			&zero,
-			|_| Ok(0.0.into()),
+			&StoredAmplitudes::new(&[Complex64::new(0., 0.); 4]),
 			&spectrum,
 			DistributedHistoryLimits::default()
 		)?,

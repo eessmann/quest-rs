@@ -3,7 +3,10 @@
 	clippy::panic_in_result_fn,
 	reason = "Independent bounded fixture assertions fail the test directly"
 )]
-use quest_cfd::cylinder_high_order::{CylinderPhysicalLimits, CylinderPhysicalSource};
+use quest_cfd::{
+	cylinder_high_order::{CylinderPhysicalLimits, CylinderPhysicalSource},
+	physical_model::PhysicalModel,
+};
 #[test]
 fn explicit_rectangle_p2_snapshot_retains_complete_source_and_resource_rejections()
 -> Result<(), Box<dyn std::error::Error>> {

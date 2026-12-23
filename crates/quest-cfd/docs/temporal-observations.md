@@ -21,8 +21,10 @@ traces.
 `TemporalInterpolation` in [temporal_observation.rs](../src/temporal_observation.rs)
 provides admitted DG1/DG2 weights, logical column indices, a scalar reference
 evaluation and an outward bound on their Euclidean norm. Its per-coordinate
-reference query reads two or three complex amplitudes, respecting declared
-callback work and storage. This scalar query alone is not a coherent circuit.
+reference query reads two or three complex amplitudes from the amplitude recipe
+passed to that call, usually `StoredAmplitudes` over a whole history. Each call
+admits the recipe's declared costs on top of the interpolation's own, within the
+limits given to `new`. This scalar query alone is not a coherent circuit.
 
 ## Rectangular coherent map
 
@@ -75,31 +77,33 @@ squared magnitude.
 ## Storage and circuit cost
 
 Retained source data are fixed-size arrays for at most three nodes plus the
-shared owning replay descriptor. Construction still visits every touched record
-to compute integrity metadata and admit the complete unitary. Its conservative
-work ceiling is checked before those dimension-dependent loops. The shared replay
-admission validates completion and counts forward/adjoint streams with bounded
-workspace. It retains no circuit stream or complete configuration catalogue.
+matching header. Records are computed on demand: every completed cycle is a fixed
+point or a transposition, so a column leads its cycle when its source is at most
+its destination. Construction still visits every touched record to compute
+integrity metadata and admit the complete unitary. Its conservative work ceiling
+is checked before those dimension-dependent loops. The shared matching admission
+validates completion and counts the forward and adjoint gate streams with bounded
+workspace. It retains no gate stream or complete configuration catalogue.
 
 Portable execution emits controlled rotations, phases and transpositions for
 every required index. The count grows with configuration dimension and bit width;
 this is not a constant-cost coherent lookup. `replay_gates` counts controlled
 portable primitives. Arbitrary multi-controls are not a one/two-qubit or
 Clifford+T decomposition. Fault-tolerant synthesis and its precision cost remain
-separate. Directory communication is zero; this does **not** mean native MPI
-statevector gates communicate zero bytes. Native execution and application
-transport have separate admission and accounting.
+separate. The matching directory is local, but native MPI statevector gates still
+communicate. Native execution and application transport have separate admission
+and accounting.
 
-Given an already admitted `TemporalHistoryRecipe`, construction is:
+Given the temporal layout of an already admitted stored or streamed history,
+construction is:
 
 ```rust,ignore
 use quest_cfd::temporal_observation::{TemporalInterpolation, TemporalInterpolationLimits};
 use quest_cfd::temporal_encoding::{TemporalEncoding, TemporalEncodingLimits};
 use quest_qsvt::ReplayEncoding;
 
-let interpolation = TemporalInterpolation::new(
-    &history, 0, 0.25, TemporalInterpolationLimits::default(),
-)?;
+let weights = history.layout().interpolation(0, 0.25)?;
+let interpolation = TemporalInterpolation::new(weights, TemporalInterpolationLimits::default())?;
 let temporal = TemporalEncoding::new(&interpolation, TemporalEncodingLimits::default())?;
 let descriptor = temporal.descriptor()?;
 // Supply validated operand mapping, controls and a separately admitted executor.

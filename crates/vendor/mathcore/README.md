@@ -37,7 +37,8 @@ of `(Vec<u32>, RBig)`, where each exponent vector has one entry per symbol.
 Terms have deterministic lexicographic ordering. Addition, multiplication,
 differentiation and simultaneous substitution retain exact coefficients.
 `lower` converts each coefficient once into a `PolynomialKernel` that uses
-backend operations and validates every input.
+backend operations and validates every input. The kernel's `terms` lists the
+exponents and lowered coefficients.
 
 Explicit limits bound variables, terms, degree, coefficient growth, modeled
 storage, logical expansion work, expression nodes and depth. Stored vector

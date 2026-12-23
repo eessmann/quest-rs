@@ -9,7 +9,11 @@
 	clippy::manual_midpoint
 )]
 
-use crate::{AssemblyDiagnostics, CfdError};
+use crate::{
+	AssemblyDiagnostics, CfdError,
+	box_geometry::BoxGeometry,
+	physical_model::{PhysicalModel, bdm_work_per_step},
+};
 use std::collections::BTreeMap;
 
 type Point = [f64; 3];
@@ -183,12 +187,10 @@ pub(crate) fn physical_cell(
 	})
 }
 
-pub(crate) fn mesh(
-	dimension: usize,
-	n: u32,
-	extent: f64,
-	boundary: BoxBoundary,
-) -> Result<(Vec<Cell>, Vec<Face>), CfdError> {
+/// Triangulate an admitted box, with the lid's prescribed tangential trace on its facets.
+pub(crate) fn mesh(geometry: BoxGeometry) -> Result<(Vec<Cell>, Vec<Face>), CfdError> {
+	let dimension = geometry.dimension();
+	let n = geometry.subdivisions();
 	let mut cells = Vec::new();
 	let permutations: &[&[usize]] = if dimension == 2 {
 		&[&[0, 1], &[1, 0]]
@@ -213,7 +215,7 @@ pub(crate) fn mesh(
 						p[axis] += 1;
 						points.push(p);
 					}
-					cells.push(cell(points, extent / f64::from(n), dimension)?);
+					cells.push(cell(points, geometry.extent() / f64::from(n), dimension)?);
 				}
 			}
 		}
@@ -234,7 +236,7 @@ pub(crate) fn mesh(
 			faces.push(make_face(&cells, &pair[0], Some(&pair[1]), dimension, n)?);
 		} else {
 			let (ci, nodes) = &pair[0];
-			if boundary == BoxBoundary::Periodic {
+			if geometry.is_periodic() {
 				let axis = (0..dimension)
 					.find(|&axis| {
 						nodes.iter().all(|&i| cells[*ci].grid[i][axis] == 0)
@@ -264,6 +266,13 @@ pub(crate) fn mesh(
 			return Err(CfdError::Assembly("unmatched periodic facet"));
 		}
 		faces.push(make_face(&cells, &pair[0], Some(&pair[1]), dimension, n)?);
+	}
+	if let BoxBoundary::Cavity { lid_speed } = geometry.boundary() {
+		for face in &mut faces {
+			if face.lid {
+				face.prescribed = Some(vec![[lid_speed, 0., 0.]; dimension]);
+			}
+		}
 	}
 	Ok((cells, faces))
 }
@@ -559,51 +568,25 @@ impl SimplexBdm {
 	/// Assemble the full BDM1/P0 DG system on a uniformly triangulated square/cube.
 	///
 	/// # Errors
-	/// Rejects invalid scales, unsupported dimension, more than 768 local coefficients,
-	/// or a failed rank/mass/continuity certificate. No mode truncation is performed.
-	pub fn box_mesh(
-		dimension: usize,
-		subdivisions: u32,
-		extent: f64,
-		viscosity: f64,
-		boundary: BoxBoundary,
-	) -> Result<Self, CfdError> {
-		if ![2, 3].contains(&dimension)
-			|| boundary == BoxBoundary::Mixed
-			|| subdivisions == 0
-			|| !extent.is_finite()
-			|| extent <= 0.
-			|| !viscosity.is_finite()
-			|| viscosity < 0.
-		{
-			return Err(CfdError::InvalidInput("invalid simplex box parameters"));
+	/// Rejects an invalid viscosity, more than 768 local coefficients, or a failed
+	/// rank/mass/continuity certificate. No mode truncation is performed.
+	pub fn box_mesh(geometry: BoxGeometry, viscosity: f64) -> Result<Self, CfdError> {
+		if !viscosity.is_finite() || viscosity < 0. {
+			return Err(CfdError::InvalidInput("invalid simplex box viscosity"));
 		}
-		if let BoxBoundary::Cavity { lid_speed } = boundary
-			&& !lid_speed.is_finite()
-		{
-			return Err(CfdError::InvalidInput("nonfinite cavity lid"));
-		}
-		let count = u64::from(subdivisions)
-			.checked_pow(
-				u32::try_from(dimension)
-					.map_err(|_| CfdError::InvalidInput("dimension overflow"))?,
-			)
-			.and_then(|v| v.checked_mul(if dimension == 2 { 12 } else { 72 }))
-			.ok_or(CfdError::InvalidInput("mesh count overflow"))?;
-		if count > 768 {
+		if geometry.chart_dimensions(1)?.0 > 768 {
 			return Err(CfdError::Unsupported(
 				"dense full-chart reference limited to 768 local velocity coefficients".into(),
 			));
 		}
-		let (cells, mut faces) = mesh(dimension, subdivisions, extent, boundary)?;
-		if let BoxBoundary::Cavity { lid_speed } = boundary {
-			for face in &mut faces {
-				if face.lid {
-					face.prescribed = Some(vec![[lid_speed, 0., 0.]; dimension]);
-				}
-			}
-		}
-		Self::assemble_parts(dimension, viscosity, boundary, cells, faces)
+		let (cells, faces) = mesh(geometry)?;
+		Self::assemble_parts(
+			geometry.dimension(),
+			viscosity,
+			geometry.boundary(),
+			cells,
+			faces,
+		)
 	}
 
 	fn assemble_parts(
@@ -658,11 +641,6 @@ impl SimplexBdm {
 	#[must_use]
 	pub const fn physical_dimension(&self) -> usize {
 		self.dimension
-	}
-	/// Full independent physical ODE dimension.
-	#[must_use]
-	pub const fn dimension(&self) -> usize {
-		self.chart.len()
 	}
 	/// Complete assembly certificate.
 	#[must_use]
@@ -750,14 +728,6 @@ impl SimplexBdm {
 			return Err(CfdError::InvalidInput("projected velocity overflow"));
 		}
 		Ok(state)
-	}
-
-	/// Complete nonlinear conservative central-flux convection plus SIP viscosity and lid forcing.
-	///
-	/// # Errors
-	/// Rejects malformed states or nonfinite drift values.
-	pub fn drift(&self, state: &[f64]) -> Result<Vec<f64>, CfdError> {
-		self.drift_with_boundary_scale(state, 1., 0.)
 	}
 
 	/// Evaluate `a' = Q^T (r(Qa+g l,g) - M l g')`.
@@ -887,19 +857,6 @@ impl SimplexBdm {
 		force
 	}
 
-	/// Integrated kinetic energy, not divided by domain volume.
-	///
-	/// # Errors
-	/// Rejects malformed states or nonfinite energy.
-	pub fn energy(&self, state: &[f64]) -> Result<f64, CfdError> {
-		let c = self.coefficients(state)?;
-		let energy = 0.5 * dot(&c, &mass_apply(&self.cells, self.dimension, &c));
-		if !energy.is_finite() {
-			return Err(CfdError::InvalidInput("simplex energy overflow"));
-		}
-		Ok(energy)
-	}
-
 	/// Maximum pointwise cell divergence of a complete chart velocity.
 	///
 	/// # Errors
@@ -921,64 +878,37 @@ impl SimplexBdm {
 			})
 			.fold(0., f64::max))
 	}
-
-	/// Classical RK4 reference for this exact complete physical DG ODE.
-	///
-	/// # Errors
-	/// Rejects invalid states, time steps or overflow during integration.
-	pub fn integrate_rk4(
-		&self,
-		initial: &[f64],
-		dt: f64,
-		steps: usize,
-	) -> Result<Vec<f64>, CfdError> {
-		if !dt.is_finite() || dt <= 0. {
-			return Err(CfdError::InvalidInput("invalid reference time step"));
-		}
-		self.coefficients(initial)?;
-		let mut state = initial.to_vec();
-		for _ in 0..steps {
-			let k1 = self.drift(&state)?;
-			let shifted = |k: &[f64], f: f64| {
-				state
-					.iter()
-					.zip(k)
-					.map(|(s, k)| s + dt * f * k)
-					.collect::<Vec<_>>()
-			};
-			let k2 = self.drift(&shifted(&k1, 0.5))?;
-			let k3 = self.drift(&shifted(&k2, 0.5))?;
-			let k4 = self.drift(&shifted(&k3, 1.))?;
-			for i in 0..state.len() {
-				state[i] += dt * (k1[i] + 2. * k2[i] + 2. * k3[i] + k4[i]) / 6.;
-			}
-			self.coefficients(&state)?;
-		}
-		Ok(state)
-	}
 }
 
-/// Full independent dimension of a unit box fixture, certified by actual constraint assembly.
-///
-/// # Errors
-/// Propagates mesh admission and assembly certificate errors.
-pub fn box_chart_dimension(
-	dimension: usize,
-	subdivisions: u32,
-	periodic: bool,
-) -> Result<usize, CfdError> {
-	Ok(SimplexBdm::box_mesh(
-		dimension,
-		subdivisions,
-		1.,
-		0.,
-		if periodic {
-			BoxBoundary::Periodic
-		} else {
-			BoxBoundary::Cavity { lid_speed: 0. }
-		},
-	)?
-	.dimension())
+impl PhysicalModel for SimplexBdm {
+	fn dimension(&self) -> usize {
+		self.chart.len()
+	}
+	/// Complete nonlinear conservative central-flux convection plus SIP viscosity and lid forcing.
+	fn drift(&self, state: &[f64]) -> Result<Vec<f64>, CfdError> {
+		self.drift_with_boundary_scale(state, 1., 0.)
+	}
+	/// Integrated kinetic energy, not divided by domain volume.
+	fn energy(&self, state: &[f64]) -> Result<f64, CfdError> {
+		let c = self.coefficients(state)?;
+		let energy = 0.5 * dot(&c, &mass_apply(&self.cells, self.dimension, &c));
+		if !energy.is_finite() {
+			return Err(CfdError::InvalidInput("simplex energy overflow"));
+		}
+		Ok(energy)
+	}
+	fn accept(&self, state: &[f64]) -> Result<(), CfdError> {
+		self.coefficients(state).map(drop)
+	}
+	fn work_per_step(&self) -> Result<usize, CfdError> {
+		let samples = self.cells.len() * volume_quadrature(self.dimension).len()
+			+ self.faces.len() * face_quadrature(self.dimension).len();
+		bdm_work_per_step(
+			self.diagnostics.local_velocity_dimension,
+			samples,
+			self.dimension * (self.dimension + 1),
+		)
+	}
 }
 
 fn projection_quadrature(dimension: usize) -> Vec<(Vec<f64>, f64)> {
@@ -1669,51 +1599,6 @@ impl SimplexBdm {
 	}
 }
 
-/// Exact local velocity and constraint-rank counts for a connected box triangulation,
-/// computed from BDM1 facet unisolvence and the one closed-domain pressure redundancy.
-///
-/// No dense chart or mesh allocation is required.
-///
-/// # Errors
-/// Rejects unsupported dimensions, zero subdivisions or machine-size topology overflow.
-pub fn box_chart_dimensions(
-	dimension: usize,
-	subdivisions: u32,
-	periodic: bool,
-) -> Result<(usize, usize), CfdError> {
-	if ![2, 3].contains(&dimension) || subdivisions == 0 {
-		return Err(CfdError::InvalidInput("invalid box topology"));
-	}
-	let n = usize::try_from(subdivisions)
-		.map_err(|_| CfdError::InvalidInput("subdivision count overflow"))?;
-	let power =
-		u32::try_from(dimension).map_err(|_| CfdError::InvalidInput("dimension overflow"))?;
-	let cells = n
-		.checked_pow(power)
-		.and_then(|v| v.checked_mul(if dimension == 2 { 2 } else { 6 }))
-		.ok_or(CfdError::InvalidInput("cell count overflow"))?;
-	let local = cells
-		.checked_mul(dimension * (dimension + 1))
-		.ok_or(CfdError::InvalidInput("velocity count overflow"))?;
-	let boundary = if periodic {
-		0
-	} else {
-		n.checked_pow(power - 1)
-			.and_then(|v| v.checked_mul(if dimension == 2 { 4 } else { 12 }))
-			.ok_or(CfdError::InvalidInput("boundary count overflow"))?
-	};
-	let trace = cells
-		.checked_mul(dimension + 1)
-		.and_then(|v| v.checked_add(boundary))
-		.and_then(|v| v.checked_mul(dimension))
-		.map(|v| v / 2)
-		.ok_or(CfdError::InvalidInput("trace count overflow"))?;
-	let rank = trace
-		.checked_add(cells - 1)
-		.ok_or(CfdError::InvalidInput("constraint count overflow"))?;
-	Ok((local, rank))
-}
-
 fn assign_boundaries(
 	faces: &mut Vec<Face>,
 	exterior: &mut BTreeMap<Vec<usize>, FacetIncidence>,
@@ -1769,7 +1654,8 @@ mod retained_source_tests {
 		reason = "Assertions verify bounded source-capacity admission"
 	)]
 	fn excess_simplex_chart_capacity_is_rejected_by_capture_admission() -> Result<(), CfdError> {
-		let mut model = SimplexBdm::box_mesh(2, 1, 1., 0.02, BoxBoundary::Periodic)?;
+		let mut model =
+			SimplexBdm::box_mesh(BoxGeometry::new(2, 1, 1., BoxBoundary::Periodic)?, 0.02)?;
 		let base = PreparedPhysicalObservable::simplex(
 			&model,
 			PhysicalObservableKind::Enstrophy,

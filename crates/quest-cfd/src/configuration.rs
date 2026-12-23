@@ -11,7 +11,11 @@
 	reason = "Bounded tensor indices and explicit DG formulas are validated before assembly"
 )]
 
-use crate::{CfdError, PeriodicBdm1};
+use crate::{
+	CfdError,
+	coordinate_values::{DataIdentity, count_word},
+	physical_model::PhysicalModel,
+};
 use quest_numerics::{Complex64, SparseFormat, SparseLimits, SparseMatrix};
 
 /// Reference Gauss-Lobatto nodal elements. The diagonal mass is quadrature mass.
@@ -22,17 +26,6 @@ pub(crate) struct Element {
 	pub derivative: Vec<Vec<f64>>,
 }
 impl Element {
-	pub fn retained_bytes(&self) -> usize {
-		size_of::<Self>()
-			+ self.nodes.capacity() * size_of::<f64>()
-			+ self.weights.capacity() * size_of::<f64>()
-			+ self.derivative.capacity() * size_of::<Vec<f64>>()
-			+ self
-				.derivative
-				.iter()
-				.map(|row| row.capacity() * size_of::<f64>())
-				.sum::<usize>()
-	}
 	pub fn new(order: usize) -> Result<Self, CfdError> {
 		match order {
 			1 => Ok(Self {
@@ -50,7 +43,7 @@ impl Element {
 				],
 			}),
 			_ => Err(CfdError::Unsupported(
-				"configuration/time DG currently supports orders one and two".to_owned(),
+				"configuration DG currently supports orders one and two".to_owned(),
 			)),
 		}
 	}
@@ -194,6 +187,18 @@ impl ConfigurationGrid {
 		}
 		Ok(bytes)
 	}
+	/// Hashes the axes, bounds, cells and nodes per axis, which determine every node, weight and
+	/// derivative entry.
+	#[must_use]
+	pub fn identity(&self) -> DataIdentity {
+		DataIdentity::hasher("configuration-grid")
+			.word(count_word(self.axes))
+			.word(self.lower.to_bits())
+			.word(self.upper.to_bits())
+			.word(count_word(self.cells))
+			.word(count_word(self.axis_dimension()))
+			.finish()
+	}
 	/// Number of retained independent physical coordinates.
 	#[must_use]
 	pub const fn axes(&self) -> usize {
@@ -208,6 +213,16 @@ impl ConfigurationGrid {
 	#[must_use]
 	pub const fn axis_dimension(&self) -> usize {
 		self.nodes.len()
+	}
+	/// Number of cells on each axis.
+	#[must_use]
+	pub const fn cells(&self) -> usize {
+		self.cells
+	}
+	/// Nodal polynomial order of each cell.
+	#[must_use]
+	pub const fn order(&self) -> usize {
+		self.nodes.len() / self.cells - 1
 	}
 	/// One retained one-dimensional central-DG derivative row, including duplicates.
 	#[must_use]
@@ -255,16 +270,16 @@ impl ConfigurationGrid {
 		}
 		Some(weight)
 	}
-	/// Mass-scaled skew-adjoint `KvN` generator for the entire five-dimensional fixture.
+	/// Mass-scaled skew-adjoint `KvN` generator over every coordinate of a physical model.
 	///
 	/// # Errors
 	/// Rejects dimension mismatch, drift failures and sparse resource limits.
 	pub fn generator(
 		&self,
-		flow: &PeriodicBdm1,
+		model: &dyn PhysicalModel,
 		limits: SparseLimits,
 	) -> Result<SparseMatrix, CfdError> {
-		self.generator_from(flow.dimension(), |point| flow.drift(point), limits)
+		self.generator_from(model.dimension(), |point| model.drift(point), limits)
 	}
 	/// Assemble `W^(1/2) [-1/2 sum(F D + D F)] W^(-1/2)`.
 	///

@@ -1,29 +1,14 @@
 //! Bounded ownership routing. Each native owner contributes at most B flag pairs,
 //! so all per-rank sends/receives contain at most 2B amplitude records even when
 //! coefficient or permutation ownership is maximally imbalanced.
-use super::{MatchingLayout, collective::get, staging::RoutingState};
+use super::{MatchingAdmission, MatchingLayout, collective::get, staging::RoutingState};
 use crate::collective::MpiCollectiveLane;
-use crate::{Complex64, values::reserve_vec};
+use crate::qsvt::source_transform::RoutingStatistics;
+use crate::{Complex64, preparation::Retained, values::reserve_vec};
 use quest_qsvt::MatchingShard;
 
 const PAIR_LIMIT: usize = 64;
 const PACKET_BYTES: usize = 40;
-#[derive(Debug, Clone, Copy, Default)]
-pub struct RoutingStatistics {
-	pub batches: usize,
-	/// Flag-zero basis candidates visited by this native state owner only.
-	pub local_pair_candidates: usize,
-	pub maximum_batch_pairs: usize,
-	pub maximum_routed_amplitudes: usize,
-	pub coordination_calls: usize,
-	pub indexed_reads: usize,
-	pub indexed_writes: usize,
-	/// Application bytes sent by this rank, including batch counts; saturates on overflow.
-	/// Excludes MPI protocol overhead and separate collective/native traffic.
-	pub point_to_point_sent_bytes: usize,
-	/// Application bytes received by this rank, with the same exclusions as sent bytes.
-	pub point_to_point_received_bytes: usize,
-}
 #[derive(Clone, Copy)]
 struct Packet {
 	destination: usize,
@@ -81,7 +66,25 @@ pub(super) struct RoutingWorkspace {
 	values: Vec<quest_sys::QuestComplex>,
 	pairs: Vec<Pair>,
 }
+impl Retained for RoutingWorkspace {
+	fn retained_bytes(&self) -> crate::Result<usize> {
+		[
+			self.bases.retained_bytes()?,
+			self.input.retained_bytes()?,
+			self.received.retained_bytes()?,
+			self.send_bytes.retained_bytes()?,
+			self.receive_bytes.retained_bytes()?,
+			self.indices.retained_bytes()?,
+			self.values.retained_bytes()?,
+			self.pairs.retained_bytes()?,
+		]
+		.into_iter()
+		.try_fold(0_usize, usize::checked_add)
+		.ok_or(crate::Error::Overflow)
+	}
+}
 impl RoutingWorkspace {
+	/// What [`Self::new`] asks for.
 	pub(super) fn bytes() -> crate::Result<usize> {
 		let amplitudes = PAIR_LIMIT.checked_mul(2).ok_or(crate::Error::Overflow)?;
 		amplitudes
@@ -97,27 +100,7 @@ impl RoutingWorkspace {
 					PAIR_LIMIT.checked_mul(size_of::<usize>().saturating_add(size_of::<Pair>()))?,
 				)
 			})
-			.and_then(|n| n.checked_add(size_of::<Self>()))
 			.ok_or(crate::Error::Overflow)
-	}
-	pub(super) fn retained_bytes(&self) -> crate::Result<usize> {
-		[
-			(self.bases.capacity(), size_of::<usize>()),
-			(self.input.capacity(), size_of::<Packet>()),
-			(self.received.capacity(), size_of::<Packet>()),
-			(self.send_bytes.capacity(), 1),
-			(self.receive_bytes.capacity(), 1),
-			(self.indices.capacity(), size_of::<i64>()),
-			(self.values.capacity(), size_of::<quest_sys::QuestComplex>()),
-			(self.pairs.capacity(), size_of::<Pair>()),
-		]
-		.into_iter()
-		.try_fold(size_of::<Self>(), |sum, (count, width)| {
-			count
-				.checked_mul(width)
-				.and_then(|n| sum.checked_add(n))
-				.ok_or(crate::Error::Overflow)
-		})
 	}
 	pub(super) fn new() -> crate::Result<Self> {
 		let amplitudes = PAIR_LIMIT.checked_mul(2).ok_or(crate::Error::Overflow)?;
@@ -315,12 +298,10 @@ impl RoutingWorkspace {
 }
 
 pub(super) struct BatchExecution<'a, 'input, 'output> {
-	pub(super) layout: &'a MatchingLayout,
+	pub(super) layout: &'a MatchingLayout<'a>,
 	pub(super) shard: &'a MatchingShard,
 	pub(super) state: RoutingState<'a, 'input, 'output>,
-	pub(super) adjoint: bool,
-	pub(super) outer_mask: usize,
-	pub(super) outer_value: usize,
+	pub(super) admitted: &'a MatchingAdmission<'a>,
 }
 impl RoutingWorkspace {
 	pub(super) fn apply(
@@ -330,6 +311,7 @@ impl RoutingWorkspace {
 	) -> crate::Result<RoutingStatistics> {
 		let mut statistics = RoutingStatistics::default();
 		let flag = execution.layout.flag()?;
+		let controls = execution.admitted.controls;
 		let route = Route {
 			rank: execution.shard.partition().index(),
 			parts: execution.shard.partition().count(),
@@ -347,7 +329,7 @@ impl RoutingWorkspace {
 						let basis = local_pair_basis(route, owner, flag, index)?;
 						statistics.local_pair_candidates =
 							statistics.local_pair_candidates.saturating_add(1);
-						if basis & execution.outer_mask == execution.outer_value {
+						if basis & controls.mask() == controls.value() {
 							self.bases.push(basis);
 						}
 					}
@@ -423,7 +405,7 @@ impl RoutingWorkspace {
 				.record(color, source)
 				.map(|record| record.column())
 				.map_err(|_| crate::Error::Value("matching batch coefficient owner"))?;
-			let input = if execution.adjoint {
+			let input = if execution.admitted.adjoint {
 				execution.layout.replace_system(basis, column.destination)?
 			} else {
 				basis
@@ -519,14 +501,14 @@ impl RoutingWorkspace {
 				.record(color, source)
 				.map(|record| record.column())
 				.map_err(|_| crate::Error::Value("matching batch coefficient"))?;
-			let output = if execution.adjoint {
+			let output = if execution.admitted.adjoint {
 				pair.key
 			} else {
 				execution
 					.layout
 					.replace_system(pair.key, column.destination)?
 			};
-			let result = column.rotate(pair.values, execution.adjoint);
+			let result = column.rotate(pair.values, execution.admitted.adjoint);
 			for (flag_index, index) in [(0, output), (1, output | flag)] {
 				self.input.push(Packet {
 					destination: index

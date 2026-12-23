@@ -6,7 +6,7 @@ For physical state `a`, positive scale `s`, and a multi-index `alpha` of degree 
 
 `z_alpha = c_alpha * product_i (a_i/s)^alpha_i`, with `c_alpha = sqrt(k! / product_i alpha_i!)`.
 
-The hierarchy contains every coordinate of degrees one through the admitted order `r`. Its dimension is `binomial(m+r,r)-1`. Degree zero is an external source. Mean, auxiliary and conserved physical coordinates remain present, including their higher-degree monomials. The degree-one block maps physical axis `i` to hierarchy index `i`.
+The hierarchy contains every coordinate of degrees one through the admitted order `r`. Its dimension is `binomial(m+r,r)-1`. Degree zero is an external source. Mean, auxiliary and conserved physical coordinates remain present, including their higher-degree monomials. The degree-one block maps physical axis `i` to hierarchy index `i`. `CarlemanLayout` holds that address and the diagonal degree-two ones, for reading either hierarchy out; it never ranks or unranks a monomial.
 
 For one physical coefficient term `F_i(a,t) = f_i,p(t) * a^p`, differentiating `z_alpha` gives target
 
@@ -18,7 +18,7 @@ Targets above order `r` are omitted as explicit Carleman truncation. A degree-ze
 
 Indices are grouped by increasing degree. Within each degree, complete exponent vectors are in descending lexicographic order, matching `SymmetricCarleman`. Rank and unrank count weak-composition suffixes with binomial arithmetic. They use iterative loops and checked `u128` intermediates, never a catalogue or recursive enumeration. Intermediate overflow is an explicit rejection. The existing arbitrary-width `carleman::symmetric_dimension` remains available for estimates; executable indices must fit `usize`.
 
-A row visit allocates two exponent buffers of length `m`; coefficient evaluation uses one bounded physical-symbol input vector at a time. No row coefficient list is retained by this source. Rank uses a borrowed exponent slice; unrank returns a caller-owned length-`m` buffer. `lift_entry(row, physical_state)` evaluates one initial coordinate. `source_entry(time,row)` evaluates one external RHS entry. Multiple simultaneous calls, retained unrank buffers and visitor-owned row storage require the caller's aggregate admission.
+A row visit allocates two exponent buffers of length `m`; coefficient evaluation uses one bounded physical-symbol input vector at a time. No row coefficient list is retained by this source. Rank uses a borrowed exponent slice; unrank returns a caller-owned length-`m` buffer. `lift_entry(row, physical_state)` evaluates one initial coordinate, and `CarlemanPointRecipe` declares it as an amplitude recipe with its costs and identity. `source_entry(time,row)` evaluates one external RHS entry. Multiple simultaneous calls, retained unrank buffers and visitor-owned row storage require the caller's aggregate admission.
 
 `CarlemanRecipeLimits` separately bounds executable dimension, physical dimension, order (at most 64), physical coefficient-term count, bytes, construction work, index work and complete scalar/row query work. Lift depth is governed by this recipe's budget after physical kernels have been compiled; it does not require new symbolic monomials under the physical compiler's degree limit. Resource planning charges complete physical ODE forms, owner metadata, temporary exponent and coefficient-input buffers, borrowed physical initial data, index selection/binomial work, stable coefficient scans, normalization, and prepared kernel evaluations. Warm or repeated queries do not reduce their logical admission.
 
@@ -30,7 +30,8 @@ The source implements `HistoryRowDynamics`, so the same causal DG1/DG2 `Temporal
 
 ```rust
 let hierarchy = StatelessCarleman::new(physical_ode, order, scale, limits)?;
-let history = TemporalHistoryRecipe::new(&hierarchy, horizon, slabs, temporal_order, history_limits)?;
+let grid = TemporalGrid::new(horizon, slabs, temporal_order)?;
+let history = TemporalHistoryRecipe::new(&hierarchy, &grid, history_limits)?;
 let rows = history.rows(owned_history_rows)?;
 let rhs = history.rhs_value(global_row, |i| {
     Ok(hierarchy.lift_entry(i, &complete_physical_initial_state)?.into())

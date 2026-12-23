@@ -10,7 +10,7 @@ velocity or subtract a pressure mean.
 
 This is a supplied-state snapshot API. It has no time integrator, CLI case dispatch,
 curved elements, three-dimensional cylinder, or developed-cycle acceptance claim.
-The official DFG measurement cycle is in `[25,30]`; the inherited project manifest
+The official DFG measurement cycle is in `[25,30]`; the project's benchmark contract
 window `[0,8]` is only an allowed snapshot-time domain. Historical project `[4,8]`
 diagnostics are not official cycle acceptance. This comparison does not implement
 the separately unresolved literal three-dimensional wake conditions.
@@ -106,10 +106,10 @@ count `V = S(L+1)` and upper triangle count `C = 2SL`, source construction charg
 `1_000_000 + 10_000(V+C+4S)` work before allocation. Inputs require 4–64 requested
 sectors, 1–8 layers, Re 100 and `12C <= 768`; common affine caps may reject earlier.
 This work model covers bounded ray ordering, elementary geometry, transcendental
-calls, source hashing, manifest validation and adapter creation; it is not a CPU
+calls, source hashing, contract validation and adapter creation; it is not a CPU
 instruction or wall-clock bound.
 
-A conservative 128 KiB reserve covers generated geometry/manifest ownership,
+A conservative 128 KiB reserve covers generated geometry/contract ownership,
 source/wrapper metadata, generator scratch, borrowed-view adapters, full trace
 setup, layout copies and the retained initial vector. Returned Vec/String
 capacities are checked against that reserve before the next numerical stage.

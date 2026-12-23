@@ -6,33 +6,36 @@
 //!
 //! A result exclusively borrows its register. Copying its mass observations
 //! cannot authorize conditioning after the register has been released.
-use crate::execution::PreparedRegion;
-use crate::preparation::{PreparationInputs, RegisterShape, RunToken};
 #[cfg(all(feature = "mpi", quest_native_mpi))]
 pub mod amplitude_preparation;
-#[cfg(all(feature = "mpi", quest_native_mpi))]
-pub mod collective;
 mod continuation;
 mod hadamard;
 pub mod matching;
 pub mod matching_lcu;
-pub mod matching_lcu_transform;
-pub mod matching_transform;
-#[cfg(all(feature = "qsvt-io", feature = "mpi", quest_native_mpi))]
+mod payload;
+#[cfg(all(feature = "qsvt-io", quest_native_mpi))]
 pub mod persisted_matching;
 mod projection;
 pub mod replay_native;
 mod reporting;
-mod transform_execution;
-use crate::{Complex64, Environment, Register, StateVector};
-use crate::{environment::Reservation, error::BackendResult, values::bytes_for};
-use continuation::{AdmittedContinuation, PreparedContinuation};
+pub mod source_transform;
+mod stages;
+#[cfg(all(feature = "mpi", quest_native_mpi))]
+use crate::collective::CollectiveEnvironment;
+use crate::{
+	Complex64, Environment, Register, StateVector,
+	collective::{ExecutionContext, NativeRegister, Operation, Sequence},
+	environment::Reservation,
+	error::BackendResult,
+	preparation::RunToken,
+	values::bytes_for,
+};
 use faer::Mat;
-pub use hadamard::{AdmittedOverlap, OverlapBuilder, OverlapObservation, PreparedOverlap};
-use projection::PreparedProjection;
+pub use hadamard::{OverlapBuilder, OverlapObservation, PreparedOverlap};
 pub use quest_qsvt as model;
 use quest_qsvt::{Projection, ValidatedTransform};
 pub use reporting::NativeDispatchReport;
+use stages::{AdmittedStages, Plans, PreparedStages};
 use std::ops::Div;
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -52,6 +55,13 @@ pub enum Error {
 	},
 	#[error("conditioning requires strictly positive finite retained mass")]
 	ZeroSuccess,
+	/// One component of an apply's execution envelope is above the owner's ceiling.
+	#[error("execution envelope: {component} {required} exceeds the ceiling {ceiling}")]
+	Ceiling {
+		component: &'static str,
+		required: usize,
+		ceiling: usize,
+	},
 }
 /// A collective step's rejection arrives through the runtime error it belongs to.
 impl From<crate::collective::Rejection> for Error {
@@ -72,259 +82,196 @@ pub enum Stage {
 pub struct MissingTransform;
 #[derive(Debug)]
 pub struct SuppliedTransform(ValidatedTransform);
+/// A transform to prepare on one execution context, `C`: a plain [`Environment`], or a
+/// `CollectiveEnvironment` over MPI.
+///
 /// Required transform and native environment precede preparation.
-/// ```compile_fail
+/// ```compile_fail,E0599
 /// # fn f(env: &quest::Environment) {
 /// env.qsvt().prepare();
 /// # }
 /// ```
-pub struct PreparationBuilder<'env, T = MissingTransform> {
-	environment: &'env Environment,
+pub struct PreparationBuilder<'env, C, T = MissingTransform> {
+	environment: &'env C,
 	transform: T,
 }
 impl Environment {
 	#[must_use]
-	pub const fn qsvt(&self) -> PreparationBuilder<'_> {
+	pub const fn qsvt(&self) -> PreparationBuilder<'_, Self> {
 		PreparationBuilder {
 			environment: self,
 			transform: MissingTransform,
 		}
 	}
 }
-impl<'env> PreparationBuilder<'env> {
+/// Every rank makes the same calls in the same order. Results expose masses and
+/// conditioning; they never gather or export a distributed state.
+#[cfg(all(feature = "mpi", quest_native_mpi))]
+impl CollectiveEnvironment<'_, '_> {
+	#[must_use]
+	pub const fn qsvt(&self) -> PreparationBuilder<'_, Self> {
+		PreparationBuilder {
+			environment: self,
+			transform: MissingTransform,
+		}
+	}
+}
+impl<'env, C> PreparationBuilder<'env, C> {
 	#[must_use]
 	pub const fn transform(
 		self,
 		transform: ValidatedTransform,
-	) -> PreparationBuilder<'env, SuppliedTransform> {
+	) -> PreparationBuilder<'env, C, SuppliedTransform> {
 		PreparationBuilder {
 			environment: self.environment,
 			transform: SuppliedTransform(transform),
 		}
 	}
 }
-impl<'env> PreparationBuilder<'env, SuppliedTransform> {
-	/// Lower the circuits, validate projections and reserve the aggregate budget.
-	/// Native matrices are allocated only by the returned stage's `prepare`.
+impl<'env, C: ExecutionContext> PreparationBuilder<'env, C, SuppliedTransform> {
+	/// Lower the circuits, validate the projections and reserve the aggregate budget,
+	/// then allocate transactionally: one collective step. A failure drops every native
+	/// object already made.
 	/// # Errors
-	/// Rejects unsupported instructions, invalid projections and resource limits.
-	pub fn admit(self) -> Result<AdmittedTransform<'env>> {
-		let resources = &self.environment.resources;
-		AdmittedTransform::new(
-			resources,
-			self.transform.0,
-			&resources.preparation_inputs()?,
-		)
-	}
-	/// Allocate transactionally: failure drops every already transferred native object.
-	/// # Errors
-	/// Rejects numerical configuration, memory budgets and native allocation/transfer failures.
-	pub fn prepare(self) -> Result<PreparedTransform<'env>> {
-		self.admit()?.prepare()
-	}
-}
-/// Lowered plans and admitted projections with an environment budget reservation.
-/// This stage owns no native matrix. Dropping it releases its reservation.
-///
-/// ```compile_fail
-/// # fn f(stage: quest::qsvt::AdmittedTransform<'_>) {
-/// stage.run();
-/// # }
-/// ```
-pub struct AdmittedTransform<'env> {
-	main: crate::execution::AdmittedPlan<'env>,
-	continuation: AdmittedContinuation<'env>,
-	input: projection::AdmittedProjection<'env>,
-	output: projection::AdmittedProjection<'env>,
-	transform: ValidatedTransform,
-	dispatches: NativeDispatchReport,
-}
-impl<'env> AdmittedTransform<'env> {
-	/// Transfer the admitted binary64 data to native storage transactionally.
-	/// # Errors
-	/// Reports native allocation or transfer failures; earlier transfers are dropped.
-	pub fn prepare(self) -> Result<PreparedTransform<'env>> {
-		self.materialize()
-	}
-	/// Every part is admitted over one fingerprint snapshot and against what the parts
-	/// before it left. The main region's stamp must cover the continuation's: the run
-	/// then admits once, at the root.
-	fn new(
-		resources: &'env crate::environment::RuntimeResources,
-		transform: ValidatedTransform,
-		inputs: &PreparationInputs,
-	) -> Result<Self> {
-		let main =
-			resources.admit_plan(plan(transform.main())?, &inputs.remaining_in(resources))?;
-		let continuation = AdmittedContinuation::new(
-			resources,
-			&transform,
-			&inputs.remaining_in(resources),
-			plan,
-		)?;
-		if let Some(part) = continuation.program() {
-			main.stamp().covers(part.stamp())?;
-		}
-		let input = projection::AdmittedProjection::new(resources, transform.input())?;
-		let output = projection::AdmittedProjection::new(resources, transform.output())?;
-		let dispatches = dispatch_schedule(&main, &continuation, &input, &output, false)?;
-		Ok(Self {
-			main,
-			continuation,
-			input,
-			output,
-			transform,
-			dispatches,
+	/// A rejection: transforms or numerical configurations that differ between ranks,
+	/// unsupported instructions, invalid projections, the memory budget, or a dense
+	/// operation that a rank's partition cannot hold (add idle operand qubits to
+	/// accommodate it). On a single process also a native allocation or transfer
+	/// failure; under MPI that is a job abort.
+	pub fn prepare(self) -> Result<PreparedTransform<'env, C>> {
+		let environment = self.environment;
+		let transform = self.transform.0;
+		environment.step(Operation::QsvtPrepareTransform, &[], |step| {
+			let resources = environment.resources();
+			let plans = Plans::lower(&transform, plan)?;
+			// Every rank admits over one agreed fingerprint.
+			let inputs = resources.preparation_inputs()?;
+			step.require_equal(&inputs.fingerprint_bytes());
+			payload::require_equal(step, resources, &transform, &plans, None)?;
+			let stages =
+				AdmittedStages::admit(resources, &transform, plans, step.ranks(), &inputs, false)?;
+			step.commit((stages, transform), |(stages, transform), effect| {
+				Ok(PreparedTransform {
+					environment,
+					id: effect.sequence(),
+					stages: stages.materialize()?,
+					transform,
+				})
+			})
 		})
 	}
-	fn materialize(self) -> Result<PreparedTransform<'env>> {
-		Ok(PreparedTransform {
-			main: self.main.materialize()?,
-			continuation: self.continuation.materialize()?,
-			input: self.input.materialize()?,
-			output: self.output.materialize()?,
-			transform: self.transform,
-			dispatches: self.dispatches,
-		})
-	}
-}
-fn dispatch_schedule(
-	main: &crate::execution::AdmittedPlan<'_>,
-	continuation: &AdmittedContinuation<'_>,
-	input: &projection::AdmittedProjection<'_>,
-	output: &projection::AdmittedProjection<'_>,
-	overlap: bool,
-) -> crate::Result<NativeDispatchReport> {
-	let count = |program: &crate::execution::AdmittedPlan<'_>| {
-		let _scratch = program.dispatch_scratch()?;
-		reporting::circuit(program.plan())
-	};
-	let circuit = count(main)?
-		.checked_add(continuation.program().map(count).transpose()?.unwrap_or(0))
-		.ok_or(crate::Error::Overflow)?;
-	let projections = input
-		.native_dispatches()
-		.checked_add(output.native_dispatches())
-		.and_then(|n| {
-			n.checked_add(
-				continuation
-					.bridge()
-					.map_or(0, projection::AdmittedProjection::native_dispatches),
-			)
-		})
-		.ok_or(crate::Error::Overflow)?;
-	NativeDispatchReport::new(
-		circuit,
-		projections,
-		overlap,
-		continuation.bridge().is_some(),
-	)
 }
 fn plan(program: &quest_compile::BoundRegion) -> crate::Result<quest_compile::RegionPlan> {
 	Ok(program.clone().plan()?)
 }
 /// Environment-bound native matrices and scratch, reusable for successive states.
 ///
-/// ```compile_fail
+/// ```compile_fail,E0597
 /// # fn f(transform: quest::qsvt::model::ValidatedTransform) -> Result<(), Box<dyn std::error::Error>> {
 /// let prepared = {
 ///     let env = quest::Environment::builder().build()?;
 ///     env.qsvt().transform(transform).prepare()?
 /// };
+/// let _ = prepared.transform();
 /// # Ok(()) }
 /// ```
-pub struct PreparedTransform<'env> {
-	main: PreparedRegion<'env>,
-	continuation: PreparedContinuation<'env>,
-	input: PreparedProjection<'env>,
-	output: PreparedProjection<'env>,
+pub struct PreparedTransform<'env, C> {
+	environment: &'env C,
+	id: Sequence,
+	stages: PreparedStages<'env>,
 	transform: ValidatedTransform,
-	dispatches: NativeDispatchReport,
 }
-impl<'env> PreparedTransform<'env> {
+impl<'env, C: ExecutionContext> PreparedTransform<'env, C> {
 	#[must_use]
 	pub const fn transform(&self) -> &ValidatedTransform {
 		&self.transform
 	}
-	/// Run projection → main → optional bridge/continuation → output projection.
-	/// Input need not be normalized; recorded masses are absolute squared norms.
-	/// No numerical payload or native matrix is constructed during this method.
+	/// Run projection → main → optional bridge/continuation → output projection, in one
+	/// collective step. Input need not be normalized; recorded masses are absolute
+	/// squared norms. No numerical payload or native matrix is constructed here.
 	/// # Errors
-	/// Reports preflight rejection, or the completed stage prefix and native instruction failure.
+	/// A rejection: a register of another environment or width, a changed numerical
+	/// configuration, or a different transform or register on another rank. On a single
+	/// process also the completed stage prefix and its native failure; under MPI that is
+	/// a job abort.
 	pub fn run<'prepared, 'register>(
 		&'prepared mut self,
-		register: &'register mut Register<'env, StateVector>,
-	) -> Result<ExecutionResult<'prepared, 'register, 'env>> {
-		let token = self.admit_run(RegisterShape::of(register))?;
-		self.run_admitted(register, &token)
-	}
-	/// One run admission for the owner tree: the main region's stamp covers the
-	/// continuation's, so its token serves both.
-	fn admit_run(&self, register: RegisterShape<'_>) -> crate::Result<RunToken<'env>> {
-		let stamp = self.main.stamp();
-		self.main
-			.admit_run(register, &stamp.environment().fingerprint()?)
-	}
-	fn run_admitted<'prepared, 'register>(
-		&'prepared mut self,
-		register: &'register mut Register<'env, StateVector>,
-		token: &RunToken<'_>,
-	) -> Result<ExecutionResult<'prepared, 'register, 'env>> {
-		let initial = valid_mass(register.total_probability()?)?;
-		let mut completed = 0usize;
-		self.input
-			.apply(register)
-			.map_err(|source| at(Stage::InputProjection, completed, source))?;
-		let input = valid_mass(
-			register
-				.total_probability()
-				.map_err(|source| at(Stage::InputProjection, completed, source))?,
-		)?;
-		completed = completed.saturating_add(1);
-		self.main
-			.run_admitted(register, token)
-			.map_err(|source| at(Stage::Main, completed, source))?;
-		completed = completed.saturating_add(1);
-		let bridge = if let Some(projection) = self.continuation.bridge() {
-			projection
-				.apply(register)
-				.map_err(|source| at(Stage::BridgeProjection, completed, source))?;
-			let mass = valid_mass(
-				register
-					.total_probability()
-					.map_err(|source| at(Stage::BridgeProjection, completed, source))?,
-			)?;
-			completed = completed.saturating_add(1);
-			Some(mass)
-		} else {
-			None
-		};
-		if let Some(program) = self.continuation.program_mut() {
-			program
-				.run_admitted(register, token)
-				.map_err(|source| at(Stage::Continuation, completed, source))?;
-			completed = completed.saturating_add(1);
-		}
-		self.output
-			.apply(register)
-			.map_err(|source| at(Stage::OutputProjection, completed, source))?;
-		let retained = valid_mass(
-			register
-				.total_probability()
-				.map_err(|source| at(Stage::OutputProjection, completed, source))?,
-		)?;
+		register: &'register mut C::Register<'env>,
+	) -> Result<ExecutionResult<'prepared, 'register, 'env, C>> {
+		let environment = self.environment;
+		let mass = environment.step(Operation::QsvtRun, &[], |step| {
+			step.require_equal(&self.id.get().to_le_bytes());
+			step.require_equal(&register.identity().map_or(0, Sequence::get).to_le_bytes());
+			let token = self.stages.admit_run(register.shape())?;
+			step.commit(token, |token, effect| {
+				run_stages(&mut self.stages, effect.register(register), &token)
+			})
+		})?;
 		Ok(ExecutionResult {
 			register,
-			output: self.transform.output(),
-			mass: MassObservation {
-				initial,
-				input,
-				bridge,
-				retained,
-				dispatches: self.dispatches,
-			},
+			prepared: self,
+			mass,
 		})
 	}
+}
+fn run_stages(
+	stages: &mut PreparedStages<'_>,
+	register: &mut Register<'_, StateVector>,
+	token: &RunToken<'_>,
+) -> Result<MassObservation> {
+	let initial = valid_mass(register.total_probability()?)?;
+	let mut completed = 0usize;
+	stages
+		.input
+		.apply(register)
+		.map_err(|source| at(Stage::InputProjection, completed, source))?;
+	let input = valid_mass(
+		register
+			.total_probability()
+			.map_err(|source| at(Stage::InputProjection, completed, source))?,
+	)?;
+	completed = completed.saturating_add(1);
+	stages
+		.main
+		.run_admitted(register, token)
+		.map_err(|source| at(Stage::Main, completed, source))?;
+	completed = completed.saturating_add(1);
+	let bridge = if let Some(projection) = stages.continuation.bridge() {
+		projection
+			.apply(register)
+			.map_err(|source| at(Stage::BridgeProjection, completed, source))?;
+		let mass = valid_mass(
+			register
+				.total_probability()
+				.map_err(|source| at(Stage::BridgeProjection, completed, source))?,
+		)?;
+		completed = completed.saturating_add(1);
+		Some(mass)
+	} else {
+		None
+	};
+	if let Some(program) = stages.continuation.program_mut() {
+		program
+			.run_admitted(register, token)
+			.map_err(|source| at(Stage::Continuation, completed, source))?;
+		completed = completed.saturating_add(1);
+	}
+	stages
+		.output
+		.apply(register)
+		.map_err(|source| at(Stage::OutputProjection, completed, source))?;
+	let retained = valid_mass(
+		register
+			.total_probability()
+			.map_err(|source| at(Stage::OutputProjection, completed, source))?,
+	)?;
+	Ok(MassObservation {
+		initial,
+		input,
+		bridge,
+		retained,
+		dispatches: stages.dispatches,
+	})
 }
 const fn at(stage: Stage, completed_stages: usize, source: crate::Error) -> Error {
 	Error::Execution {
@@ -376,36 +323,72 @@ impl MassObservation {
 		(self.initial > 0.0).then(|| self.retained.div(self.initial))
 	}
 }
-/// Exclusive capability for this exact postselection result.
-/// ```compile_fail
-/// # fn f<'env>(prepared: &mut quest::qsvt::PreparedTransform<'env>, register: &mut quest::Register<'env, quest::StateVector>) -> Result<(), Box<dyn std::error::Error>> {
+/// Exclusive capability for this exact postselection result, tied to its register and its
+/// prepared transform.
+/// ```compile_fail,E0499
+/// # fn f<'env>(prepared: &mut quest::qsvt::PreparedTransform<'env, quest::Environment>, register: &mut quest::Register<'env, quest::StateVector>) -> Result<(), Box<dyn std::error::Error>> {
 /// let result = prepared.run(register)?;
 /// register.init_zero()?;
 /// result.condition()?;
 /// # Ok(()) }
 /// ```
-/// ```compile_fail
-/// # fn f(result: quest::qsvt::ExecutionResult<'_, '_, '_>) -> Result<(), Box<dyn std::error::Error>> {
+/// ```compile_fail,E0599
+/// # fn f(result: quest::qsvt::ExecutionResult<'_, '_, '_, quest::Environment>) -> Result<(), Box<dyn std::error::Error>> {
 /// let mass = result.mass();
 /// result.release();
 /// mass.condition()?;
 /// # Ok(()) }
 /// ```
-pub struct ExecutionResult<'prepared, 'register, 'env> {
-	register: &'register mut Register<'env, StateVector>,
-	output: &'prepared Projection,
+pub struct ExecutionResult<'prepared, 'register, 'env, C: ExecutionContext + 'env> {
+	register: &'register mut C::Register<'env>,
+	prepared: &'prepared PreparedTransform<'env, C>,
 	mass: MassObservation,
 }
-impl<'prepared, 'register, 'env> ExecutionResult<'prepared, 'register, 'env> {
+impl<'prepared, 'register, 'env, C: ExecutionContext>
+	ExecutionResult<'prepared, 'register, 'env, C>
+{
 	#[must_use]
 	pub const fn mass(&self) -> MassObservation {
 		self.mass
 	}
+	/// Release without normalization, preserving every subnormalized amplitude.
+	#[must_use]
+	pub const fn release(self) -> &'register mut C::Register<'env> {
+		self.register
+	}
+	/// Consume the exclusive result and normalize the still-borrowed state, in one
+	/// collective step.
+	/// # Errors
+	/// A rejection: zero or nonfinite retained mass, or a result of a different
+	/// transform on another rank. On a single process also a native renormalization
+	/// failure; under MPI that is a job abort.
+	pub fn condition(self) -> Result<ConditionedResult<'prepared, 'register, 'env, C>> {
+		let register = &mut *self.register;
+		let touched = register.identity();
+		self.prepared
+			.environment
+			.step(Operation::QsvtCondition, touched.as_slice(), |step| {
+				step.require_equal(&self.prepared.id.get().to_le_bytes());
+				if !(self.mass.retained > 0.0 && self.mass.retained.is_finite()) {
+					return Err(Error::ZeroSuccess);
+				}
+				step.commit((), |(), effect| {
+					Ok::<_, Error>(
+						quest_sys::set_qureg_to_renormalized(effect.register(register).pin())
+							.context("conditioning QSVT result")?,
+					)
+				})
+			})?;
+		Ok(ConditionedResult { inner: self })
+	}
+}
+/// Reads of the whole state, which only a single process holds.
+impl ExecutionResult<'_, '_, '_, Environment> {
 	/// Read an independent owned logical vector; native storage remains subnormalized.
 	/// # Errors
 	/// Rejects allocation budgets, invalid native state or failed state transfer.
 	pub fn logical_snapshot(&self) -> Result<Mat<Complex64>> {
-		decode(self.register, self.output)
+		decode(self.register, self.prepared.transform.output())
 	}
 	/// Read the full postselected physical register before conditioning.
 	/// # Errors
@@ -413,49 +396,29 @@ impl<'prepared, 'register, 'env> ExecutionResult<'prepared, 'register, 'env> {
 	pub fn physical_snapshot(&self) -> Result<Mat<Complex64>> {
 		Ok(self.register.snapshot()?)
 	}
-	/// Release without normalization, preserving every subnormalized amplitude.
-	#[must_use]
-	pub const fn release(self) -> &'register mut Register<'env, StateVector> {
-		self.register
-	}
-	/// Consume the exclusive result and normalize the still-borrowed state.
-	/// # Errors
-	/// Rejects zero success or native renormalization failure.
-	pub fn condition(self) -> Result<ConditionedResult<'prepared, 'register, 'env>> {
-		if self.mass.retained <= 0.0 || !self.mass.retained.is_finite() {
-			return Err(Error::ZeroSuccess);
-		}
-		quest_sys::set_qureg_to_renormalized(self.register.pin())
-			.context("conditioning QSVT result")?;
-		Ok(ConditionedResult {
-			register: self.register,
-			output: self.output,
-			mass: self.mass,
-		})
-	}
 }
-pub struct ConditionedResult<'prepared, 'register, 'env> {
-	register: &'register mut Register<'env, StateVector>,
-	output: &'prepared Projection,
-	mass: MassObservation,
+pub struct ConditionedResult<'prepared, 'register, 'env, C: ExecutionContext + 'env> {
+	inner: ExecutionResult<'prepared, 'register, 'env, C>,
 }
-impl<'register, 'env> ConditionedResult<'_, 'register, 'env> {
+impl<'register, 'env, C: ExecutionContext> ConditionedResult<'_, 'register, 'env, C> {
 	#[must_use]
 	pub const fn mass(&self) -> MassObservation {
-		self.mass
+		self.inner.mass
 	}
 	#[must_use]
-	pub const fn register(&self) -> &Register<'env, StateVector> {
-		self.register
+	pub const fn register(&self) -> &C::Register<'env> {
+		self.inner.register
 	}
+	#[must_use]
+	pub const fn release(self) -> &'register mut C::Register<'env> {
+		self.inner.register
+	}
+}
+impl ConditionedResult<'_, '_, '_, Environment> {
 	/// # Errors
 	/// Rejects allocation budgets and native transfer failure.
 	pub fn logical_snapshot(&self) -> Result<Mat<Complex64>> {
-		decode(self.register, self.output)
-	}
-	#[must_use]
-	pub const fn release(self) -> &'register mut Register<'env, StateVector> {
-		self.register
+		self.inner.logical_snapshot()
 	}
 }
 fn decode(register: &Register<'_, StateVector>, projection: &Projection) -> Result<Mat<Complex64>> {

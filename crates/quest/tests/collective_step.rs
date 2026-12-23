@@ -109,6 +109,28 @@ fn identity_agreements_return_the_ranks_own_verdict_and_maximum() -> Result<()> 
 	)
 }
 
+/// One rank has nothing to compare, so a costly encoding is never made.
+#[gtest]
+fn identity_step_never_encodes_a_streamed_common_input() -> Result<()> {
+	isolated(
+		"identity_step_never_encodes_a_streamed_common_input",
+		|| {
+			let env = Environment::builder().build()?;
+			let mut encoded = false;
+			let outcome: std::result::Result<(), Error> =
+				env.step(Operation::ReserveExternalBytes, &[], |step| {
+					step.require_equal_with(|sink| {
+						encoded = true;
+						sink.write_bytes(b"common input");
+					});
+					step.commit((), |(), _| Ok(()))
+				});
+			outcome?;
+			verify_that!(encoded, eq(false))
+		},
+	)
+}
+
 /// The child opens a step during another step's admission; the parent checks it aborted.
 #[gtest]
 fn identity_step_opened_during_admission_aborts() -> Result<()> {

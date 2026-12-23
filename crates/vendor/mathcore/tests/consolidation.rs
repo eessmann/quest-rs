@@ -342,6 +342,10 @@ fn prepared_polynomial_accounts_retained_capacity_and_unused_coordinates() -> Re
 	let mut backend = TestBackend::default();
 	let kernel = p.lower(&mut backend)?;
 	verify_eq!(kernel.variables(), 8)?;
+	verify_eq!(
+		kernel.terms().collect::<Vec<_>>(),
+		vec![(&[1, 0, 0, 0, 0, 0, 0, 0][..], &3.)]
+	)?;
 	verify_that!(
 		kernel.retained_bytes()?,
 		ge(size_of::<mathcore::multivariate::PolynomialKernel<f64>>()

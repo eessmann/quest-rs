@@ -4,7 +4,8 @@
 	clippy::indexing_slicing,
 	reason = "Bounded independent Airy, doubled-field energy and refinement references use indexed arithmetic; construction failures fail the test"
 )]
-use quest_cfd::kdv::KdvDg;
+use mathcore::multivariate::PolynomialLimits;
+use quest_cfd::{kdv::KdvDg, physical_model::PhysicalModel};
 #[test]
 fn frozen_kdv_keeps_the_evolving_auxiliary_field() {
 	let model = KdvDg::new(4, 2).unwrap();
@@ -19,7 +20,9 @@ fn ultraweak_operator_is_skew_and_preserves_both_constant_fields() {
 	for order in [2, 3] {
 		let model = KdvDg::linear_airy(4, order).unwrap();
 		let matrix = model
-			.polynomial_ode()
+			.polynomial_ode(PolynomialLimits::default())
+			.unwrap()
+			.ode
 			.jacobian(0., &vec![0.; model.dimension()])
 			.unwrap();
 		let mut error = 0_f64;
@@ -46,8 +49,13 @@ fn nonlinear_combined_energy_and_means_are_conserved_and_direct_fluxes_match() {
 		let state = (0..model.dimension())
 			.map(|i| 0.03 * f64::from(u32::try_from(i + 1).unwrap()).sin())
 			.collect::<Vec<_>>();
-		let compiled = model.drift(&state).unwrap();
-		let direct = model.direct_drift(&state).unwrap();
+		let compiled = model
+			.polynomial_ode(PolynomialLimits::default())
+			.unwrap()
+			.ode
+			.drift(0., &state)
+			.unwrap();
+		let direct = model.drift(&state).unwrap();
 		let contraction = state.iter().zip(&compiled).map(|(a, b)| a * b).sum::<f64>();
 		assert!(
 			contraction.abs() < 1e-11,
@@ -80,7 +88,10 @@ fn frozen_initial_state_keeps_all_twenty_four_carleman_coordinates() {
 	use quest_cfd::carleman::{CarlemanLimits, SymmetricCarleman};
 	let model = KdvDg::new(4, 2).unwrap();
 	let initial = model.initial_state(0.05).unwrap();
-	let ode = model.polynomial_ode();
+	let ode = model
+		.polynomial_ode(PolynomialLimits::default())
+		.unwrap()
+		.ode;
 	let evidence = ode.experimental_scaling(&initial, 0.1).unwrap();
 	assert!(evidence.rc_upper.is_none());
 	let lift =
@@ -88,7 +99,8 @@ fn frozen_initial_state_keeps_all_twenty_four_carleman_coordinates() {
 	assert_eq!(lift.dimension(), 24);
 	assert_eq!(lift.physical_dimension(), 24);
 	for (a, b) in lift
-		.recover(&lift.lift(&initial).unwrap())
+		.layout()
+		.coordinates(&lift.lift(&initial).unwrap(), lift.scale())
 		.unwrap()
 		.iter()
 		.zip(&initial)
@@ -139,16 +151,19 @@ fn linear_airy_phase_and_auxiliary_error_refine_in_space_and_order() {
 		(16, 3, 8192),
 	] {
 		let model = KdvDg::linear_airy(cells, order).unwrap();
-		let reference = model.classical_reference(0.05, 0.1, steps).unwrap();
-		let error = reference.airy_l2_error.unwrap();
+		let initial = model.initial_state(0.05).unwrap();
+		let state = model
+			.integrate(&initial, 0.1 / f64::from(steps), steps, usize::MAX)
+			.unwrap();
+		let error = model.airy_l2_error(&state, 0.1, 0.05).unwrap();
+		let auxiliary = model.auxiliary_norm(&state).unwrap();
+		let energy_change = model.energy(&state).unwrap() - model.energy(&initial).unwrap();
 		eprintln!(
-			"Airy cells={cells} p={order} L2={error} phi={} energy_change={}",
-			reference.auxiliary_l2_norm,
-			reference.final_energy - reference.initial_energy
+			"Airy cells={cells} p={order} L2={error} phi={auxiliary} energy_change={energy_change}"
 		);
 		errors.push(error);
-		assert!(reference.auxiliary_l2_norm > 0.);
-		assert!((reference.final_energy - reference.initial_energy).abs() < 1e-9);
+		assert!(auxiliary > 0.);
+		assert!(energy_change.abs() < 1e-9);
 	}
 	// The coarse DG2 pair is pre-asymptotic with phi(0)=0; do not claim an ideal rate.
 	assert!(errors[1] < errors[0]);
@@ -162,14 +177,16 @@ fn linear_airy_phase_and_auxiliary_error_refine_in_space_and_order() {
 fn nonlinear_rk4_time_refinement_is_separate_from_semidiscrete_conservation() {
 	let model = KdvDg::new(4, 2).unwrap();
 	let initial = model.initial_state(0.05).unwrap();
-	let reference = model.integrate_rk4(&initial, 0.1 / 4096., 4096).unwrap();
+	let reference = model
+		.integrate(&initial, 0.1 / 4096., 4096, usize::MAX)
+		.unwrap();
 	let mut previous = f64::INFINITY;
 	for steps in [16u32, 32, 64] {
-		let report = model.classical_reference(0.05, 0.1, steps).unwrap();
-		assert!(report.airy_l2_error.is_none());
-		assert!(report.auxiliary_l2_norm > 0.);
-		let error = report
-			.state
+		let state = model
+			.integrate(&initial, 0.1 / f64::from(steps), steps, usize::MAX)
+			.unwrap();
+		assert!(model.auxiliary_norm(&state).unwrap() > 0.);
+		let error = state
 			.iter()
 			.zip(&reference)
 			.map(|(a, b)| (a - b).powi(2))
@@ -177,18 +194,24 @@ fn nonlinear_rk4_time_refinement_is_separate_from_semidiscrete_conservation() {
 			.sqrt();
 		eprintln!(
 			"KdV time steps={steps}, state_error={error}, energy_drift={}",
-			report.final_energy - report.initial_energy
+			model.energy(&state).unwrap() - model.energy(&initial).unwrap()
 		);
 		assert!(error < previous / 10.);
 		previous = error;
-		for (a, b) in report.initial_masses.iter().zip(report.final_masses) {
+		let initial_masses = model.field_masses(&initial).unwrap();
+		for (a, b) in initial_masses
+			.iter()
+			.zip(model.field_masses(&state).unwrap())
+		{
 			assert!((a - b).abs() < 1e-14);
 		}
 	}
-	// The lowered polynomial and independent physical flux residual define the same trajectory.
-	let numerical = model.integrate_rk4(&initial, 0.0001, 100).unwrap();
+	// The recorded polynomial and the assembled drift define the same trajectory.
+	let numerical = model.integrate(&initial, 0.0001, 100, usize::MAX).unwrap();
 	let compiled = model
-		.polynomial_ode()
+		.polynomial_ode(PolynomialLimits::default())
+		.unwrap()
+		.ode
 		.integrate_rk4(&initial, 0.0001, 100)
 		.unwrap();
 	for (a, b) in numerical.iter().zip(compiled) {

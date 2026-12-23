@@ -1,27 +1,17 @@
 use super::*;
+use quest::Complex64;
+use quest_numerics::{SparseFormat, SparseLimits, SparseMatrix};
 
 #[gtest]
-fn distributed_matching_owns_and_accounts_partition_scratch() -> googletest::Result<()> {
-	if std::env::var("QUEST_MATCHING_REUSE_RANKS").is_err() {
-		for count in [1, 2, 4, 8] {
-			let status =
-				quest_test_support::mpi::MpiTest::new(count, std::time::Duration::from_secs(90))?
-					.args([
-						"--exact",
-						"buffer_reuse::distributed_matching_owns_and_accounts_partition_scratch",
-						"--nocapture",
-						"--test-threads=1",
-					])
-					.env("QUEST_MATCHING_REUSE_RANKS", count.to_string())
-					.status()?;
-			expect_true!(status.success());
-		}
-		return Ok(());
-	}
-	let runtime = MpiRuntime::initialize()?;
-	let comm = runtime.world()?;
-	quest_test_support::mpi::assert_rank_count(comm.size())?;
-	let environment = CollectiveEnvironment::builder(&comm)
+fn distributed_matching_owns_and_accounts_partition_scratch() -> Result<()> {
+	prepared_source::on_ranks(
+		"buffer_reuse::distributed_matching_owns_and_accounts_partition_scratch",
+		&[1, 2, 4, 8],
+		scratch_is_owned_and_accounted,
+	)
+}
+fn scratch_is_owned_and_accounted(comm: &MpiCommunicator<'_>) -> Result<()> {
+	let environment = CollectiveEnvironment::builder(comm)
 		.memory_budget(MemoryBudget::new(8 * 1024 * 1024))
 		.build()?;
 	let matrix = SparseMatrix::from_triplets(
@@ -36,119 +26,80 @@ fn distributed_matching_owns_and_accounts_partition_scratch() -> googletest::Res
 		],
 		SparseLimits::default(),
 	)?;
-	let policy = NumericalPolicy::default();
-	let encoding = MatchingEncoding::from_sparse(&matrix, policy)?;
-	let shard = MatchingShard::from_encoding(
-		&encoding,
-		quest_qsvt::CyclicPartition::new(
-			usize::try_from(comm.rank())?,
-			usize::try_from(comm.size())?,
-		)?,
-		policy,
-	)?;
+	let encoding = MatchingEncoding::from_sparse(&matrix, NumericalPolicy::default())?;
+	let (rank, ranks) = (usize::try_from(comm.rank())?, usize::try_from(comm.size())?);
+	let shard = prepared_source::shard(&encoding, rank, ranks)?;
+	let prepare = |width| {
+		environment.prepare_matching(
+			shard.clone(),
+			QubitCount::new(width)?,
+			vec![0, 1, 5],
+			ExecutionLimits::default(),
+		)
+	};
 	let baseline = environment.view().allocated_bytes();
-	let small = environment.prepare_matching(shard.clone(), QubitCount::new(9)?, vec![0, 1, 5])?;
+	let small = prepare(9)?;
 	let deployment = small.scratch_deployment();
 	expect_eq!(deployment.is_distributed(), comm.size() > 1);
 	expect_eq!(
 		deployment.local_amplitudes(),
-		512_usize
-			.checked_div(usize::try_from(comm.size())?)
-			.ok_or_else(|| std::io::Error::other("MPI communicator has no ranks"))?
+		512_usize.checked_div(ranks).ok_or(quest::Error::Overflow)?
 	);
 
 	let small_bytes = environment.view().allocated_bytes();
 	drop(small);
 	expect_eq!(environment.view().allocated_bytes(), baseline);
-	let large = environment.prepare_matching(shard.clone(), QubitCount::new(13)?, vec![0, 1, 5])?;
+	let large = prepare(13)?;
 	let large_bytes = environment.view().allocated_bytes();
 	expect_gt!(large_bytes, small_bytes);
 	drop(large);
 	expect_eq!(environment.view().allocated_bytes(), baseline);
-	for control in [ControlState::Zero, ControlState::One] {
-		exercise_distributed_color(&environment, &comm, &encoding, &shard, control)?;
+	{
+		let mut prepared = prepare(6)?;
+		reuse_scratch(&environment, &mut prepared, &encoding)?;
 	}
 	expect_eq!(environment.view().allocated_bytes(), baseline);
 	Ok(())
 }
 
-fn exercise_distributed_color(
-	environment: &CollectiveEnvironment<'_, '_>,
-	comm: &quest::collective::MpiCommunicator<'_>,
+/// The fused and the scalar kernel share the owned scratch, in either order. Color
+/// target 5 is in the rank prefix, where native Hadamards use MPI scratch themselves.
+fn reuse_scratch<'comm, 'runtime>(
+	environment: &CollectiveEnvironment<'comm, 'runtime>,
+	prepared: &mut PreparedMatching<'_, 'comm, 'runtime>,
 	encoding: &MatchingEncoding,
-	shard: &MatchingShard,
-	control: ControlState,
-) -> googletest::Result<()> {
-	let targets = vec![0, 1, 5];
-	let policy = NumericalPolicy::default();
-	let mut builder = QuantumRegionBuilder::new(6, 0)?;
-	let mapped = targets
-		.iter()
-		.map(|&position| builder.qubit(position))
-		.collect::<quest_compile::Result<Vec<_>>>()?;
-	builder.oracle(
-		&encoding.to_oracle(policy)?,
-		&mapped,
-		&[Control::new(builder.qubit(3)?, control)],
-	)?;
-	let unitary = materialize_program(&builder.finish()?.bind(&[])?, policy)?;
-	let mut prepared = environment.prepare_matching(shard.clone(), QubitCount::new(6)?, targets)?;
-	let mut register = environment.state_vector_local(QubitCount::new(6)?)?;
-	let local = register.deployment().local_amplitudes();
-	let start = usize::try_from(comm.rank())?
-		.checked_mul(local)
-		.ok_or(quest::Error::Overflow)?;
-	let end = start.checked_add(local).ok_or(quest::Error::Overflow)?;
-	if comm.size() > 1 {
-		expect_le!(local, 32); // color target 5 belongs to the distributed prefix.
+) -> Result<()> {
+	let count = QubitCount::new(6)?;
+	let mut register = environment.state_vector_local(count)?;
+	if environment.communicator().size() > 1 {
+		expect_le!(register.deployment().local_amplitudes(), 32);
 	}
-	let state: Vec<_> = (0..64)
-		.map(|i| Complex64::new(f64::from(i % 13) - 6.0, f64::from(i % 7) - 3.0))
-		.collect();
-	let norm = state.iter().map(Complex64::norm_sqr).sum::<f64>().sqrt();
-	let state: Vec<_> = state.into_iter().map(|value| value.div(norm)).collect();
-	let owned = state.get(start..end).ok_or(quest::Error::Overflow)?;
-	let expected: Vec<_> = (start..end)
-		.map(|row| {
-			state
-				.iter()
-				.enumerate()
-				.map(|(col, value)| unitary[(row, col)].mul(*value))
-				.sum::<Complex64>()
-		})
-		.collect();
-	register.write_local_amplitudes(0, owned)?;
-	let retained = environment.view().allocated_bytes();
-	let value = if control == ControlState::One {
-		1 << 3
-	} else {
-		0
-	};
-	// Native Hadamards on the distributed color use MPI scratch themselves.
-	// Alternating scalar/batched calls also checks owned scratch reuse.
 	for scalar_first in [false, true] {
-		if scalar_first {
-			prepared.apply_scalar(&mut register, false, 1 << 3, value)?;
-		} else {
-			prepared.apply(&mut register, false, 1 << 3, value)?;
-		}
-		for (actual, expected) in register
-			.read_local_amplitudes(0, local)?
-			.iter()
-			.zip(&expected)
-		{
-			expect_true!(actual.sub(*expected).norm() < 1e-12);
-		}
-		expect_true!((register.total_probability()? - 1.0).abs() < 1e-12);
-		if scalar_first {
-			prepared.apply(&mut register, true, 1 << 3, value)?;
-		} else {
-			prepared.apply_scalar(&mut register, true, 1 << 3, value)?;
-		}
-		for (actual, expected) in register.read_local_amplitudes(0, local)?.iter().zip(owned) {
-			expect_true!(actual.sub(*expected).norm() < 1e-12);
-		}
-		expect_eq!(environment.view().allocated_bytes(), retained);
+		let mut scalar = scalar_first;
+		prepared_source::differential(
+			&mut register,
+			(
+				count,
+				&[0, 1, 5],
+				[
+					Controls::NONE,
+					Controls::new(1 << 3, 0)?,
+					Controls::new(1 << 3, 1 << 3)?,
+				],
+			),
+			|block, adjoint| encoding.apply_reference(block, adjoint, NumericalPolicy::default()),
+			|| environment.view().allocated_bytes(),
+			|register, adjoint, controls| {
+				if scalar {
+					prepared.apply_scalar(register, adjoint, controls)?;
+				} else {
+					prepared.apply(register, adjoint, controls)?;
+				}
+				scalar = !scalar;
+				Ok(())
+			},
+			|()| Ok(()),
+		)?;
 	}
 	Ok(())
 }

@@ -9,10 +9,14 @@
 	reason = "Checked dimensions and fixed conservative query envelopes bound local arithmetic"
 )]
 use crate::{
-	CfdError, configuration::ConfigurationGrid, polynomial::PolynomialOde,
+	CfdError,
+	configuration::ConfigurationGrid,
+	coordinate_values::{AmplitudeRecipe, DataIdentity, QueryCosts},
+	polynomial::PolynomialOde,
 	stream_history::HistoryRowDynamics,
 };
 use quest_numerics::Complex64;
+use std::ops::Deref;
 /// Complete tensor index, retained/query payload, and query-operation admission.
 #[derive(Clone, Copy, Debug)]
 pub struct KvnRecipeLimits {
@@ -48,20 +52,20 @@ pub struct KvnRecipeResources {
 /// configuration closure is preserved. No complete drift, generator or RHS is stored.
 /// Rows emit deterministic duplicate contributions; consumers may coalesce them.
 /// Physical forcing is part of the drift; the linear `KvN` equation has zero source.
-pub struct KvnHistoryRecipe<'a> {
-	grid: &'a ConfigurationGrid,
-	ode: &'a PolynomialOde,
+///
+/// It reads its grid and ODE through a plain reference or an `Arc`, whichever its caller has.
+pub struct KvnHistoryRecipe<G, O> {
+	grid: G,
+	ode: O,
 	resources: KvnRecipeResources,
 }
-impl<'a> KvnHistoryRecipe<'a> {
+impl<G: Deref<Target = ConfigurationGrid>, O: Deref<Target = PolynomialOde>>
+	KvnHistoryRecipe<G, O>
+{
 	/// Admit the prepared complete physical input and every repeated drift query.
 	/// # Errors
 	/// Rejects coordinate reduction, malformed grid coefficients and resource overflow/budgets.
-	pub fn new(
-		grid: &'a ConfigurationGrid,
-		ode: &'a PolynomialOde,
-		limits: KvnRecipeLimits,
-	) -> Result<Self, CfdError> {
+	pub fn new(grid: G, ode: O, limits: KvnRecipeLimits) -> Result<Self, CfdError> {
 		if grid.axes() != ode.dimension()
 			|| grid.dimension() > limits.max_dimension
 			|| limits.max_query_work == 0
@@ -165,7 +169,7 @@ impl<'a> KvnHistoryRecipe<'a> {
 	pub const fn resources(&self) -> KvnRecipeResources {
 		self.resources
 	}
-	const fn validate(&self, time: f64, row: usize) -> Result<(), CfdError> {
+	fn validate(&self, time: f64, row: usize) -> Result<(), CfdError> {
 		if !time.is_finite() || row >= self.grid.dimension() {
 			Err(CfdError::InvalidInput("KvN row/time out of bounds"))
 		} else {
@@ -173,7 +177,9 @@ impl<'a> KvnHistoryRecipe<'a> {
 		}
 	}
 }
-impl HistoryRowDynamics for KvnHistoryRecipe<'_> {
+impl<G: Deref<Target = ConfigurationGrid>, O: Deref<Target = PolynomialOde>> HistoryRowDynamics
+	for KvnHistoryRecipe<G, O>
+{
 	fn dimension(&self) -> usize {
 		self.grid.dimension()
 	}
@@ -242,22 +248,29 @@ impl HistoryRowDynamics for KvnHistoryRecipe<'_> {
 
 /// Separable compact regularization, generated one mass-weighted amplitude at a time.
 ///
-/// The result is unnormalized; collective amplitude preparation normalizes it.
+/// The amplitudes have unit norm over the grid, as [`ConfigurationGrid::initial_bump`]'s do, but
+/// the norm comes from the bump's axis factors and not from a pass over the grid.
 /// A bounded axis scan rejects empty sampled support and complete floating-point
 /// underflow before any global state allocation. The center's actual capacity is charged.
-pub struct CompactBumpRecipe<'a> {
-	grid: &'a ConfigurationGrid,
+#[derive(Clone, Debug)]
+pub struct CompactBumpRecipe<G> {
+	grid: G,
 	center: Vec<f64>,
 	width: f64,
+	log_norm: f64,
 	retained_bytes: usize,
-	query_work: usize,
+	identity: DataIdentity,
 }
-impl<'a> CompactBumpRecipe<'a> {
+/// One axis's index decoding and transcendental calls.
+const BUMP_AXIS_WORK: usize = 128;
+/// Fixed scalar evaluation scratch; a query allocates nothing.
+const BUMP_QUERY_BYTES: usize = 256;
+impl<G: Deref<Target = ConfigurationGrid>> CompactBumpRecipe<G> {
 	/// Prepare a scalar recipe and prove that at least one sampled amplitude is nonzero.
 	/// # Errors
 	/// Rejects malformed data, empty/underflowed sampled support and work/storage limits.
 	pub fn new(
-		grid: &'a ConfigurationGrid,
+		grid: G,
 		center: Vec<f64>,
 		width: f64,
 		limits: KvnRecipeLimits,
@@ -276,33 +289,40 @@ impl<'a> CompactBumpRecipe<'a> {
 			.and_then(|v| v.checked_add(size_of::<Self>()))
 			.and_then(|v| v.checked_add(grid.retained_bytes().ok()?))
 			.ok_or_else(overflow)?;
-		let query_work = grid.axes().checked_mul(128).ok_or_else(overflow)?;
-		let construction_work = query_work
-			.checked_mul(grid.axis_dimension())
+		let construction_work = grid
+			.axes()
+			.checked_mul(BUMP_AXIS_WORK)
+			.and_then(|work| work.checked_mul(grid.axis_dimension()))
 			.ok_or_else(overflow)?;
 		if retained_bytes
-			.checked_add(256)
+			.checked_add(BUMP_QUERY_BYTES)
 			.is_none_or(|v| v > limits.max_bytes)
 			|| construction_work > limits.max_query_work
 		{
 			return Err(CfdError::InvalidInput("compact bump source budget"));
 		}
-		let out = Self {
+		let identity = DataIdentity::hasher("compact-bump")
+			.identity(grid.identity())
+			.words(center.iter().map(|v| v.to_bits()))
+			.word(width.to_bits())
+			.finish();
+		let mut out = Self {
 			grid,
 			center,
 			width,
+			log_norm: 0.,
 			retained_bytes,
-			query_work,
+			identity,
 		};
-		// Product structure makes the maximum log-amplitude the sum of axis maxima;
+		// Product structure makes the maximum log-amplitude the sum of axis maxima, and the
+		// squared norm the product of axis sums;
 		// this scans only the one-dimensional grid, not the full tensor state.
 		let mut maximum = 0.;
-		for axis in 0..grid.axes() {
-			let mut best = f64::NEG_INFINITY;
-			for node in 0..grid.axis_dimension() {
-				best = best.max(out.log_axis(axis, node)?);
-			}
+		let mut log_norm = 0.;
+		for axis in 0..out.grid.axes() {
+			let (best, relative) = out.axis_scan(axis)?;
 			maximum += best;
+			log_norm += best + 0.5 * relative.ln();
 		}
 		let maximum = maximum.exp();
 		if !maximum.is_finite() || maximum == 0. {
@@ -310,7 +330,37 @@ impl<'a> CompactBumpRecipe<'a> {
 				"initial regularization unresolved or underflowed",
 			));
 		}
+		out.log_norm = log_norm;
 		Ok(out)
+	}
+	/// Where the bump is centred.
+	#[must_use]
+	pub fn center(&self) -> &[f64] {
+		&self.center
+	}
+	/// The bump's radius on every axis.
+	#[must_use]
+	pub const fn width(&self) -> f64 {
+		self.width
+	}
+	/// One axis's greatest log-amplitude, and its squared norm relative to that amplitude.
+	fn axis_scan(&self, axis: usize) -> Result<(f64, f64), CfdError> {
+		let mut best = f64::NEG_INFINITY;
+		for node in 0..self.grid.axis_dimension() {
+			best = best.max(self.log_axis(axis, node)?);
+		}
+		let mut relative = 0.;
+		for node in 0..self.grid.axis_dimension() {
+			relative += (2. * (self.log_axis(axis, node)? - best)).exp();
+		}
+		Ok((best, relative))
+	}
+	/// The probability of each of one axis's nodes. A sample's probability is their product.
+	pub(crate) fn axis_probabilities(&self, axis: usize) -> Result<Vec<f64>, CfdError> {
+		let (best, relative) = self.axis_scan(axis)?;
+		(0..self.grid.axis_dimension())
+			.map(|node| Ok((2. * (self.log_axis(axis, node)? - best)).exp() / relative))
+			.collect()
 	}
 	fn log_axis(&self, axis: usize, node: usize) -> Result<f64, CfdError> {
 		let x = self
@@ -331,15 +381,29 @@ impl<'a> CompactBumpRecipe<'a> {
 			-1. / (1. - r * r) + 0.5 * w.ln()
 		})
 	}
-	/// Unnormalized mass-weighted amplitude; evaluation uses logarithms to avoid
+}
+impl<G: Deref<Target = ConfigurationGrid>> AmplitudeRecipe for CompactBumpRecipe<G> {
+	fn dimension(&self) -> usize {
+		self.grid.dimension()
+	}
+	/// Retained bytes include the borrowed grid and the center's capacity.
+	fn costs(&self) -> QueryCosts {
+		QueryCosts {
+			retained_bytes: self.retained_bytes,
+			query_bytes: BUMP_QUERY_BYTES,
+			query_work: self.grid.axes() * BUMP_AXIS_WORK,
+		}
+	}
+	fn identity(&self) -> DataIdentity {
+		self.identity
+	}
+	/// Normalized mass-weighted amplitude; evaluation uses logarithms to avoid
 	/// premature underflow in the compact-bump/tensor-weight product.
-	/// # Errors
-	/// Rejects an out-of-range tensor index or arithmetic overflow.
-	pub fn amplitude(&self, mut index: usize) -> Result<Complex64, CfdError> {
+	fn amplitude(&self, mut index: usize) -> Result<Complex64, CfdError> {
 		if index >= self.grid.dimension() {
 			return Err(CfdError::InvalidInput("bump index out of bounds"));
 		}
-		let mut log = 0.;
+		let mut log = -self.log_norm;
 		for axis in 0..self.grid.axes() {
 			log += self.log_axis(axis, index % self.grid.axis_dimension())?;
 			index /= self.grid.axis_dimension();
@@ -349,20 +413,5 @@ impl<'a> CompactBumpRecipe<'a> {
 			return Err(CfdError::InvalidInput("bump amplitude overflow"));
 		}
 		Ok(Complex64::new(value, 0.))
-	}
-	/// Includes the borrowed axis recipe and owned center capacity.
-	#[must_use]
-	pub const fn retained_bytes(&self) -> usize {
-		self.retained_bytes
-	}
-	/// Fixed scalar evaluation scratch; no heap allocation during a query.
-	#[must_use]
-	pub const fn query_bytes(&self) -> usize {
-		256
-	}
-	/// Per-entry logical work allowance including transcendental calls.
-	#[must_use]
-	pub const fn query_work(&self) -> usize {
-		self.query_work
 	}
 }

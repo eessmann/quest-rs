@@ -10,7 +10,10 @@
 )]
 use super::*;
 use crate::{
+	box_geometry::BoxGeometry,
+	coordinate_values::StoredAmplitudes,
 	history::{HistoryDynamics, HistorySystem},
+	physical_model::PhysicalModel,
 	physical_space::{
 		BoundaryLimits, BoundaryTimeCoefficient, BoxConstraintOutcome, BoxConstraintRecipe,
 		BoxForceRecipe, BoxTimeCoefficient, BoxTimeDataLimits, BoxTimeDataShard,
@@ -18,6 +21,7 @@ use crate::{
 		PolynomialBoundary,
 	},
 	simplex::BoxBoundary,
+	temporal_layout::TemporalOrder,
 };
 use quest::{
 	collective::MpiRuntime,
@@ -118,9 +122,12 @@ fn generated_time_history_uses_every_exact_quadrature_time()
 		} else {
 			BoxBoundary::Cavity { lid_speed: 0. }
 		};
-		let geometry =
-			BoxConstraintRecipe::new(2, 1, 1., boundary, 1, ConstraintRecipeLimits::default())?;
-		let recipe = BoxForceRecipe::new(&geometry, 0.01, 0., ForceRecipeLimits::default())?;
+		let geometry = BoxConstraintRecipe::new(
+			BoxGeometry::new(2, 1, 1., boundary)?,
+			1,
+			ConstraintRecipeLimits::default(),
+		)?;
+		let recipe = BoxForceRecipe::new(&geometry, 0.01, ForceRecipeLimits::default())?;
 		let BoxConstraintOutcome::Prepared(prepared) = geometry.prepare_collective(
 			&env,
 			ConstraintLimits::default(),
@@ -129,7 +136,7 @@ fn generated_time_history_uses_every_exact_quadrature_time()
 		else {
 			return Err("ambiguous chart".into());
 		};
-		let dense = PhysicalSpace::box_mesh(2, 1, 1., 0.01, boundary, 1)?;
+		let dense = PhysicalSpace::box_mesh(BoxGeometry::new(2, 1, 1., boundary)?, 0.01, 1)?;
 		let m = dense.dimension();
 		let n = geometry.local_velocity_dimension();
 		let rows = prepared.chart().local_row_range();
@@ -226,12 +233,12 @@ fn generated_time_history_uses_every_exact_quadrature_time()
 			.sum::<f64>()
 			.sqrt();
 		assert!(change > 1e-3, "time dependence must be observable");
-		for time_order in [1, 2] {
+		for temporal_order in [1, 2] {
+			let temporal_grid =
+				TemporalGrid::new(0.4, 2, TemporalOrder::try_from(temporal_order)?)?;
 			let time = TemporalHistoryRecipe::new(
 				&source,
-				0.4,
-				2,
-				time_order,
+				&temporal_grid,
 				HistoryStreamLimits {
 					max_work_per_visit: 1_000_000_000_000,
 					..Default::default()
@@ -240,9 +247,7 @@ fn generated_time_history_uses_every_exact_quadrature_time()
 			let h = HistorySystem::assemble_dynamics(
 				&reference,
 				&vec![Complex64::from(1.); grid.dimension()],
-				0.4,
-				2,
-				time_order,
+				&temporal_grid,
 				SparseLimits::default(),
 			)?;
 			let mut actual = Vec::new();
@@ -275,9 +280,7 @@ fn generated_time_history_uses_every_exact_quadrature_time()
 			let small = HistorySystem::assemble_dynamics(
 				&reference,
 				&initial,
-				0.001,
-				1,
-				1,
+				&TemporalGrid::new(0.001, 1, TemporalOrder::Dg1)?,
 				SparseLimits::default(),
 			)?;
 			let spectrum = small.spectral_bounds(SparseLimits::default())?;
@@ -285,10 +288,8 @@ fn generated_time_history_uses_every_exact_quadrature_time()
 				&env,
 				&force,
 				&grid,
-				0.001,
-				1,
-				1,
-				|_| Ok(Complex64::from(1.)),
+				&TemporalGrid::new(0.001, 1, TemporalOrder::Dg1)?,
+				&StoredAmplitudes::new(&initial),
 				&spectrum,
 				&limits,
 				DistributedHistoryLimits {
@@ -315,14 +316,13 @@ fn generated_time_history_uses_every_exact_quadrature_time()
 				description: "unused zero-RHS factory fixture".into(),
 			},
 		)?;
+		let nothing = vec![Complex64::from(0.); grid.dimension()];
 		let zero = prepare_time_box_kvn_history_inverse(
 			&env,
 			&force,
 			&grid,
-			0.01,
-			1,
-			1,
-			|_| Ok(Complex64::from(0.)),
+			&TemporalGrid::new(0.01, 1, TemporalOrder::Dg1)?,
+			&StoredAmplitudes::new(&nothing),
 			&spectrum,
 			&limits,
 			DistributedHistoryLimits {
@@ -336,10 +336,8 @@ fn generated_time_history_uses_every_exact_quadrature_time()
 				&env,
 				&force,
 				&grid,
-				2.,
-				1,
-				1,
-				|_| Ok(Complex64::from(0.)),
+				&TemporalGrid::new(2., 1, TemporalOrder::Dg1)?,
+				&StoredAmplitudes::new(&nothing),
 				&spectrum,
 				&limits,
 				DistributedHistoryLimits::default()

@@ -2,7 +2,7 @@
 """Fixed, bounded same-ensemble classical history comparison.
 
 Run one immutable supplied binary in fourteen separate capped subprocesses.
-These paired diagnostics certify neither physical nor hierarchy convergence.
+These paired diagnostics certify neither physical nor Carleman-order convergence.
 """
 import argparse
 import hashlib
@@ -23,23 +23,28 @@ LIMITS = {"max_bytes": 268435456, "max_work": 10000000000,
 ADDRESS_SPACE_BYTES = 512 * 1024**2
 OUTPUT_BYTES = 4 * 1024**2
 TIMEOUT_SECONDS = 180
-SCHEMA = "quest-cfd-paired-history-row-v1"
-TRUNCATION = "ensemble hierarchy truncation unverified; compare independent order differences, not a single-trajectory certificate"
+SCHEMA = "quest-cfd-paired-history-row-v3"
+TRUNCATION = "the ensemble's Carleman truncation is unverified; compare independent order differences, not a single-trajectory certificate"
 FIXTURE = {"physical_source": "periodic unit-square two-triangle BDM1/P0",
            "viscosity": .01, "physical_dimension": 5, "horizon": .01,
            "configuration": {"lower": -.2, "upper": .2, "cells": 1, "order": 2, "nodes": 243},
            "initial_center": [.04, -.03, .02, .05, -.01], "initial_width": .55,
            "observation_times": [.0025, .01],
-           "carleman_scale_rule": "2 * maximum supported sample physical norm",
+           "carleman_scale_rule": "2 * maximum sample physical norm",
            "independent_rk4_steps": [256, 512]}
+
+# Lifted coordinates of one node block, by lift and Carleman order.
+DIMENSIONS = {("kvn", None): 243, ("carleman", 2): 20, ("carleman", 3): 55, ("carleman", 4): 125}
+UNVERIFIED = {"accuracy_established": False, "certified": False, "certified_error_bound": None}
 
 
 def requests():
     yield {"EnsembleReference": {"steps": 256}}
     yield {"EnsembleReference": {"steps": 512}}
-    for lift in ["Kvn", *({"Carleman": {"order": r}} for r in (2, 3, 4))]:
-        for cells, order in [(1, 1), (2, 1), (1, 2)]:
-            yield {"History": {"lift": lift, "time_cells": cells, "time_order": order}}
+    for lift, carleman_order in DIMENSIONS:
+        for slabs, order in [(1, 1), (2, 1), (1, 2)]:
+            yield {"History": {"lift": lift, "carleman_order": carleman_order,
+                               "slabs": slabs, "temporal_order": order}}
 
 
 def shape(value, keys):
@@ -78,9 +83,8 @@ def dimension(request):
     if "EnsembleReference" in request:
         return None
     history = request["History"]
-    lift = history["lift"]
-    n = 243 if lift == "Kvn" else {2: 20, 3: 55, 4: 125}[lift["Carleman"]["order"]]
-    return n * history["time_cells"] * (history["time_order"] + 1)
+    n = DIMENSIONS[history["lift"], history["carleman_order"]]
+    return n * history["slabs"] * (history["temporal_order"] + 1)
 
 
 def request_key(request):
@@ -126,14 +130,14 @@ def validate(request, collected):
     required = ("schema", "request", "physical_dimension", "history_dimension", "initial",
                 "observations", "history_relative_residual", "modeled_peak_bytes",
                 "history_reference_work", "source_query_work", "physical_reference_work",
-                "physical_drift_calls", "constructor_work_allowance", "extraction_probe_error",
+                "physical_drift_calls", "constructor_work_allowance", "history_assembly_work_allowance",
+                "extraction_probe_error", "carleman_scale", "moment_recovery_error",
                 "nonlinear_initial_action", "limits", "elapsed_seconds", "quantum_execution",
                 "convergence_certified", "truncation_evidence")
-    shape(row, (*required, "history_assembly_work_allowance") if type(row) is dict and "history_assembly_work_allowance" in row else required)
-    if "history_assembly_work_allowance" in row:
-        allowance = row["history_assembly_work_allowance"]
-        if type(allowance) is not int or allowance != (1000000000 if expected_dimension is not None else 0):
-            raise ValueError("separate history assembly allowance mismatch")
+    shape(row, required)
+    allowance = row["history_assembly_work_allowance"]
+    if type(allowance) is not int or allowance != (1000000000 if expected_dimension is not None else 0):
+        raise ValueError("separate history assembly allowance mismatch")
     if row["schema"] != SCHEMA or request_key(row["request"]) != request_key(request) or request_key(row["limits"]) != request_key(LIMITS):
         raise ValueError("row schema, request or hard admission mismatch")
     if type(row["physical_dimension"]) is not int or row["physical_dimension"] != 5:
@@ -151,24 +155,23 @@ def validate(request, collected):
         raise ValueError("constructor allowance mismatch")
     initial = row["initial"]
     shape(initial, ("sample_count", "support_count", "identity", "coordinate_mean", "covariance_trace",
-                    "energy", "probability", "outer_occupation", "scale", "moment_reconstruction_error"))
+                    "energy", "probability", "outer_occupation"))
     if type(initial["sample_count"]) is not int or initial["sample_count"] != 243:
         raise ValueError("complete ordered sample ensemble required")
     integer(initial["support_count"], 1, 243)
-    if type(initial["identity"]) is not str or re.fullmatch(r"fnv1a64:[0-9a-f]{16}", initial["identity"]) is None:
-        raise ValueError("missing canonical ensemble identity")
+    integer(initial["identity"], 1, 2**64 - 1)
     vector(initial["coordinate_mean"])
     for key in ("covariance_trace", "energy"):
         number(initial[key], 0)
     number(initial["probability"], 1 - 1e-12, 1 + 1e-12)
     number(initial["outer_occupation"], 0, 1 + 1e-12)
-    if number(initial["scale"], 0) == 0:
-        raise ValueError("positive hierarchy scale required")
     history = request.get("History")
-    if history and history["lift"] != "Kvn":
-        number(initial["moment_reconstruction_error"], 0)
-    elif initial["moment_reconstruction_error"] is not None:
-        raise ValueError("unperformed Carleman reconstruction must remain unavailable")
+    if history and history["lift"] == "carleman":
+        if number(row["carleman_scale"], 0) == 0:
+            raise ValueError("positive Carleman scale required")
+        number(row["moment_recovery_error"], 0)
+    elif row["carleman_scale"] is not None or row["moment_recovery_error"] is not None:
+        raise ValueError("a row without a Carleman lift has no scale and no moment recovery")
     if history:
         for key in ("history_reference_work", "source_query_work", "physical_drift_calls"):
             integer(row[key], 1)
@@ -176,7 +179,7 @@ def validate(request, collected):
             raise ValueError("history physical work does not match admitted drift schedule")
         number(row["history_relative_residual"], 0, 1e-10)
         number(row["extraction_probe_error"], 0)
-        if history["lift"] == "Kvn":
+        if history["lift"] == "kvn":
             if number(row["nonlinear_initial_action"], 1e-12) == 1e-12:
                 raise ValueError("nonlinear action must exceed the source threshold")
         elif row["nonlinear_initial_action"] is not None:
@@ -184,7 +187,8 @@ def validate(request, collected):
     else:
         if any(row[k] is not None for k in ("history_relative_residual", "extraction_probe_error", "nonlinear_initial_action")):
             raise ValueError("reference row contains unavailable history evidence")
-        steps = request["EnsembleReference"]["steps"]
+        # Each sample is integrated to a quarter of the horizon, and again to its end.
+        steps = request["EnsembleReference"]["steps"] * 5 // 4
         calls = 4 * 243 * steps
         if row["history_reference_work"] != 0 or row["source_query_work"] != 0 or row["physical_drift_calls"] != calls or row["physical_reference_work"] != calls * 100000 + 243 * steps * 1024:
             raise ValueError("physical-reference work schedule mismatch")
@@ -192,28 +196,72 @@ def validate(request, collected):
     if type(observations) is not list or len(observations) != 2:
         raise ValueError("exact interior and final observations required")
     for index, observation in enumerate(observations):
-        shape(observation, ("time", "slab", "side", "coordinate_mean", "energy", "probability",
-                            "imaginary_residue", "interpolation_norm_upper"))
-        if number(observation["time"]) != (.0025, .01)[index]:
-            raise ValueError("wrong physical observation time")
-        vector(observation["coordinate_mean"])
-        carleman = history and history["lift"] != "Kvn"
-        number(observation["energy"], None if carleman else 0)
-        number(observation["imaginary_residue"], 0)
-        if history:
-            expected_slab = 0 if index == 0 else history["time_cells"] - 1
-            if type(observation["slab"]) is not int or observation["slab"] != expected_slab or observation["side"] != ("Interior", "SlabRight")[index]:
-                raise ValueError("wrong interpolation slab or trace side")
-            if number(observation["interpolation_norm_upper"], 0) == 0:
-                raise ValueError("interpolation norm must be positive")
-        elif observation["slab"] is not None or observation["side"] != "classical physical time" or observation["interpolation_norm_upper"] is not None:
-            raise ValueError("reference observation masquerades as DG interpolation")
-        if history and history["lift"] == "Kvn":
+        validate_observation(observation, index, history)
+    return row
+
+
+def validate_observation(observation, index, history):
+    """Admit one classical, ensemble or moment readout; the three have no numeric field in common."""
+    if not history:
+        shape(observation, ("observed", "time", "trajectories", "integration_modeled_work",
+                            "coordinate_means", "mean_energy", "energy_of_means"))
+        if observation["observed"] != "classical":
+            raise ValueError("reference observation masquerades as a history readout")
+        integer(observation["trajectories"], 1, 243)
+        integer(observation["integration_modeled_work"], 1, LIMITS["max_physical_work"])
+        vector(observation["coordinate_means"])
+        number(observation["mean_energy"], 0)
+        number(observation["energy_of_means"], 0)
+    else:
+        common = ("observed", "slab", "interpolation_norm_upper", "readout", "time", "side", "provenance")
+        if history["lift"] == "kvn":
+            shape(observation, (*common, "probability", "boundary_probability", "coordinate_means",
+                                "coordinate_variances", "mean_energy"))
+            readout = "ensemble"
             if number(observation["probability"], 0) == 0:
                 raise ValueError("KvN readout probability must be positive")
-        elif observation["probability"] is not None:
-            raise ValueError("classical trajectories and Carleman moments have no interpolated probability")
-    return row
+            number(observation["boundary_probability"], 0)
+            vector(observation["coordinate_means"])
+            vector(observation["coordinate_variances"])
+            number(observation["mean_energy"], 0)
+        else:
+            shape(observation, (*common, "coordinates", "second_moments", "energy", "scale",
+                                "imaginary_residue", "moment_recovery_defect",
+                                "lift_chain_rule_defect", "degree_one_share", "truncation"))
+            readout = "moments"
+            vector(observation["coordinates"])
+            # A truncated second moment may be negative: an approximation failure, not a malformed row.
+            vector(observation["second_moments"])
+            for key in ("energy", "imaginary_residue", "moment_recovery_defect", "lift_chain_rule_defect"):
+                number(observation[key], 0)
+            number(observation["degree_one_share"], 0, 1 + 1e-12)
+            if number(observation["scale"], 0) == 0:
+                raise ValueError("positive Carleman scale required")
+            if request_key(observation["truncation"]) != request_key(UNVERIFIED):
+                raise ValueError("a sampled ensemble's truncation cannot be certified")
+        if observation["observed"] != "history" or observation["readout"] != readout:
+            raise ValueError("readout of another lift")
+        if type(observation["provenance"]) is not str or not observation["provenance"]:
+            raise ValueError("readout provenance required")
+        expected_slab = 0 if index == 0 else history["slabs"] - 1
+        if type(observation["slab"]) is not int or observation["slab"] != expected_slab or observation["side"] != ("Interior", "SlabRight")[index]:
+            raise ValueError("wrong interpolation slab or trace side")
+        if number(observation["interpolation_norm_upper"], 0) == 0:
+            raise ValueError("interpolation norm must be positive")
+    if number(observation["time"]) != (.0025, .01)[index]:
+        raise ValueError("wrong physical observation time")
+
+
+def coordinate_means(observation):
+    """The five means: an expectation, or the moments a Carleman lift recovers."""
+    return observation["coordinates" if observation.get("readout") == "moments" else "coordinate_means"]
+
+
+def mean_energy(observation):
+    """The mean energy, which a Carleman lift has as half the sum of its second moments."""
+    if observation.get("readout") == "moments":
+        return .5 * math.fsum(observation["second_moments"])
+    return observation["mean_energy"]
 
 
 def collect_row(binary, request, timeout=TIMEOUT_SECONDS):
@@ -247,8 +295,8 @@ def collect_row(binary, request, timeout=TIMEOUT_SECONDS):
             record["outcome"] = "completed"
             row = record["report"]["row"]
             record["approximation_diagnostics"] = [
-                {"time": observation["time"], "unphysical_negative_carleman_energy_estimate": observation["energy"]}
-                for observation in row["observations"] if observation["energy"] < 0]
+                {"time": observation["time"], "unphysical_negative_carleman_energy_estimate": mean_energy(observation)}
+                for observation in row["observations"] if mean_energy(observation) < 0]
         record["validation_error"] = None
     except (ValueError, TypeError, KeyError, OverflowError) as error:
         record["outcome"] = "timeout" if record["timed_out"] else "invalid"
@@ -260,16 +308,19 @@ def comparisons(records):
     """Only actual complete same-ensemble rows contribute paired differences."""
     admitted = {}
     withheld = []
-    common = None
+    common = scale = None
     for index, record in enumerate(records):
         if record["outcome"] != "completed":
             continue
         row = validate(record["request"], record)
-        initial = {k: v for k, v in row["initial"].items() if k != "moment_reconstruction_error"}
         if common is None:
-            common = initial
-        if initial != common:
+            common = row["initial"]
+        if scale is None:
+            scale = row["carleman_scale"]
+        if row["initial"] != common:
             withheld.append({"row": index, "reason": "common initial ensemble identity or diagnostics mismatch"})
+        elif row["carleman_scale"] not in (None, scale):
+            withheld.append({"row": index, "reason": "common Carleman scale mismatch"})
         else:
             admitted[index] = row
     result = []
@@ -279,8 +330,8 @@ def comparisons(records):
     for base in (2, 5, 8, 11):
         pairs += [("DG1-slab-difference", base, base + 1), ("DG-order-difference", base, base + 2)]
     for variant in range(3):
-        pairs += [("hierarchy-order-difference", 5 + variant, 8 + variant),
-                  ("hierarchy-order-difference", 8 + variant, 11 + variant)]
+        pairs += [("carleman-order-difference", 5 + variant, 8 + variant),
+                  ("carleman-order-difference", 8 + variant, 11 + variant)]
         pairs += [("KvN-vs-Carleman-same-temporal-grid", 2 + variant, base + variant)
                   for base in (5, 8, 11)]
     for label, a, b in pairs:
@@ -289,10 +340,10 @@ def comparisons(records):
         differences = []
         finite = True
         for left, right in zip(admitted[a]["observations"], admitted[b]["observations"]):
-            delta = [x - y for x, y in zip(left["coordinate_mean"], right["coordinate_mean"])]
+            delta = [x - y for x, y in zip(coordinate_means(left), coordinate_means(right))]
             entry = {"time": left["time"], "coordinate_mean_l2_difference": math.hypot(*delta),
                      "coordinate_mean_max_abs_difference": max(map(abs, delta)),
-                     "energy_abs_difference": abs(left["energy"] - right["energy"])}
+                     "energy_abs_difference": abs(mean_energy(left) - mean_energy(right))}
             if not report_finite(entry):
                 finite = False
                 break
@@ -369,7 +420,7 @@ def admit_build_attestation(path, binary, root):
 def run(binary, output, root, build_attestation=None):
     """Pin executable bytes once; publish after every frozen child, including failures."""
     source = source_snapshot(root)
-    receipt = {"schema": "quest-cfd-paired-history-campaign-v1", "complete": False,
+    receipt = {"schema": "quest-cfd-paired-history-campaign-v2", "complete": False,
                "source_before": source, "source_after": None, "source_unchanged": None,
                "source_binary_binding": "supplied binary SHA and source snapshot at execution; source-to-binary build attestation is not inferred",
                "binary_sha256": sha256(binary), "binary_unchanged": None,
@@ -378,8 +429,8 @@ def run(binary, output, root, build_attestation=None):
                "address_space_cap_bytes": ADDRESS_SPACE_BYTES, "output_file_cap_bytes": OUTPUT_BYTES,
                "timeout_seconds_per_child": TIMEOUT_SECONDS, "managed_limits": LIMITS,
                "quantum_execution": False, "physical_convergence_certified": False,
-               "ensemble_hierarchy_truncation_certified": False,
-               "remaining": ["continuum/configuration/physical convergence", "uniform ensemble hierarchy truncation bound",
+               "ensemble_carleman_truncation_certified": False,
+               "remaining": ["continuum/configuration/physical convergence", "uniform ensemble Carleman truncation bound",
                              "quantum execution and sampling", "multi-host capacity"],
                "requests": list(requests()), "records": [], "comparisons": {"pairs": [], "withheld": []}}
     receipt["outcome_counts"] = {k: 0 for k in ("completed", "rejected", "timeout", "invalid")}

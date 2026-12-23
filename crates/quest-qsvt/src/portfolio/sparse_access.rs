@@ -14,8 +14,9 @@ use super::{
 	targets, word,
 };
 use crate::{
-	Complex64, EncodingDescriptor, EncodingErrors, Error, ReplayEncoding, ReplayGate, ReplayKind,
-	Result,
+	Complex64, EncodingDescriptor, EncodingErrors, Error, NumericalPolicy, ReplayEncoding,
+	ReplayGate, ReplayKind, Result,
+	owned_replay::{admit_state, hadamard, require_finite},
 };
 use std::sync::Arc;
 #[derive(Clone, Copy, Debug)]
@@ -36,7 +37,6 @@ struct Data {
 	slots: usize,
 	precision: usize,
 	error_bound: f64,
-	max_bytes: usize,
 }
 /// Bounded stored-table baseline for a supplied local sparse matrix.
 ///
@@ -308,7 +308,6 @@ impl SparseAccessEncoding {
 			slots,
 			precision,
 			error_bound,
-			max_bytes: l.max_bytes,
 		}));
 		let mut compile_work = result.0.resources.compile_work;
 		let gates = count_with_work(&result, l, &mut compile_work)?;
@@ -368,27 +367,6 @@ impl SparseAccessEncoding {
 		self.0
 			.values
 			.visit_lookup(address, output, 0, 0, unlookup, v)
-	}
-	/// Bounded classical reference execution, without a dense whole-unitary table.
-	/// # Errors
-	/// Rejects state/gate work, state width and finite payloads before mutation.
-	pub fn apply_reference(
-		&self,
-		state: &mut [Complex64],
-		adjoint: bool,
-		max_work: usize,
-	) -> Result<()> {
-		if add(
-			mul(state.len(), size_of::<Complex64>())?,
-			self.0.resources.retained_bytes,
-		)? > self.0.max_bytes
-			|| state.len() != bits(self.0.descriptor.layout.num_qubits)?
-			|| mul(state.len(), self.0.resources.elementary_gates)? > max_work
-			|| state.iter().any(|v| !v.re.is_finite() || !v.im.is_finite())
-		{
-			return Err(Error::Budget("sparse-access classical reference"));
-		}
-		self.visit_replay(adjoint, &mut |g| crate::owned_replay::apply_gate(state, g))
 	}
 	fn data(&self, adjoint: bool, v: &mut dyn FnMut(ReplayGate) -> Result<()>) -> Result<()> {
 		let start = 1 + 2 * self.0.address;
@@ -495,6 +473,68 @@ impl ReplayEncoding for SparseAccessEncoding {
 	}
 	fn retained_bytes(&self) -> Result<usize> {
 		Ok(self.0.resources.retained_bytes)
+	}
+	/// Direct kernel over the stored tables, independent of the QROM gate stream.
+	fn apply_reference(
+		&self,
+		block: &mut [Complex64],
+		adjoint: bool,
+		policy: NumericalPolicy,
+	) -> Result<()> {
+		let data = &self.0;
+		let width = data.descriptor.layout.num_qubits;
+		let scratch = mul(bits(width)?, size_of::<Complex64>())?;
+		admit_state(
+			block,
+			width,
+			add(data.resources.retained_bytes, scratch)?,
+			policy,
+		)?;
+		let mut moved = crate::matching::reserve(block.len())?;
+		moved.resize(block.len(), Complex64::default());
+		for slot in 0..data.slots {
+			hadamard(block, bits(1 + slot)?);
+		}
+		// Bit 0 is the flag, then the address, its location partner and the value.
+		let (partner, value) = (1 + data.address, 1 + 2 * data.address);
+		let table = bits(data.address)? - 1;
+		let (first, last) = if adjoint {
+			(data.row.words(), data.column.words())
+		} else {
+			(data.column.words(), data.row.words())
+		};
+		let location =
+			|word: u64| usize::try_from(word).map_err(|_| Error::Budget("sparse location word"));
+		for from in (0..block.len()).step_by(2) {
+			// Lookup, swap and unlookup send |a,b> to |b^first[a], a^last[b^first[a]]>.
+			let source = (from >> 1) & table;
+			let address = ((from >> partner) & table) ^ location(first[source])?;
+			let to = (address << 1)
+				| ((source ^ location(last[address])?) << partner)
+				| ((from >> value) << value);
+			let column = if adjoint { address } else { source };
+			let word = data.values.words()[column] ^ super::word(from >> value)?;
+			let (sin, cos, phase) = data
+				.rotations
+				.binary_search_by_key(&word, |rotation| rotation.word)
+				.map_or((1.0, 0.0, Complex64::new(1.0, 0.0)), |position| {
+					let rotation = data.rotations[position];
+					let (sin, cos) = (0.5 * rotation.theta).sin_cos();
+					(sin, cos, Complex64::from_polar(1.0, rotation.phase))
+				});
+			let (a, b) = (block[from], block[from + 1]);
+			(moved[to], moved[to + 1]) = if adjoint {
+				let a = a * phase.conj();
+				(a * cos + b * sin, b * cos - a * sin)
+			} else {
+				((a * cos - b * sin) * phase, a * sin + b * cos)
+			};
+		}
+		block.copy_from_slice(&moved);
+		for slot in 0..data.slots {
+			hadamard(block, bits(1 + slot)?);
+		}
+		require_finite(block)
 	}
 	fn visit_replay(
 		&self,

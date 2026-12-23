@@ -1,4 +1,4 @@
-#![cfg(all(feature = "qsvt-io", feature = "mpi", quest_native_mpi))]
+#![cfg(all(feature = "qsvt-io", quest_native_mpi))]
 #![allow(
 	clippy::arithmetic_side_effects,
 	clippy::panic_in_result_fn,
@@ -9,9 +9,7 @@ use quest::{
 	collective::MpiRuntime,
 	qsvt::{
 		matching::preprocess::{ProducerLimits, produce_matching},
-		persisted_matching::{
-			PersistenceLimits, load_matching, load_matching_resource, publish_produced,
-		},
+		persisted_matching::{PersistenceLimits, load_matching, publish_produced},
 	},
 };
 use std::{path::PathBuf, time::Duration};
@@ -20,7 +18,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 #[test]
 #[allow(
 	clippy::too_many_lines,
-	reason = "One MPI lifecycle compares loader paths, immutable observations and independently counted collective work"
+	reason = "One MPI lifecycle checks immutable observations and independently counted collective work"
 )]
 fn loader_reports_actual_phase_work_without_replicating_records() -> TestResult {
 	if std::env::var("QUEST_LOAD_STATISTICS_CHILD").is_err() {
@@ -88,43 +86,18 @@ fn loader_reports_actual_phase_work_without_replicating_records() -> TestResult 
 	let manifest = directory.join("manifest.json");
 	publish_produced(&world, &produced, &directory, &manifest, 4, limits)?;
 	let loaded = load_matching(&world, &manifest, &directory, limits)?;
-	let resource = load_matching_resource(&world, &manifest, &directory, limits.into())?;
-	assert!(!resource.load_statistics().replay_admitted);
-	assert_eq!(resource.load_statistics().admission.broadcasts, 0);
-	assert_eq!(resource.shard().records(), loaded.shard().records());
-	assert_eq!(resource.header(), loaded.header());
-	let rejected = quest_qsvt::matching_resource::ResourceReplayLimits {
-		max_work: 1,
-		..limits.replay
-	};
-	assert!(resource.clone().admit_replay(&world, rejected).is_err());
-	let explicit = resource.clone().admit_replay(&world, limits.replay)?;
-	assert!(explicit.load_statistics().replay_admitted);
-	assert!(!resource.load_statistics().replay_admitted);
-	assert_eq!(explicit.recipe().statistics(), loaded.recipe().statistics());
 	assert_eq!(loaded.header(), produced.shard().header());
 	assert_eq!(loaded.shard().records(), produced.shard().records());
 	let stats = loaded.load_statistics();
-	assert!(stats.replay_admitted);
 	assert_eq!(stats.local_records, 16 / parts);
 	assert_eq!(stats.local_reverse_records, 16 / parts);
 	let part_count = u64::try_from(parts)?;
 	assert_eq!(stats.reverse_broadcasts, 16 + part_count);
-	// Two colors: eight fixed points and four two-cycles. Admission traverses
-	// records five times and checks each cycle from every pivot in both streams.
-	assert_eq!(stats.admission.next_record_calls, 90);
-	assert_eq!(stats.admission.forward_calls, 144);
-	assert_eq!(stats.admission.reverse_calls, 64);
-	assert_eq!(stats.admission.broadcasts, 90 * part_count + 208);
-	assert!(stats.total >= stats.read_validate + stats.reverse_directory + stats.replay_admission);
-	let cloned = loaded.clone();
-	assert_eq!(cloned.load_statistics(), stats);
-	let targets: Vec<_> = (0..loaded.header().num_qubits()?).collect();
-	loaded.visit_gates(&world, &targets, 0, 0, false, |_| Ok(()))?;
+	assert!(stats.total >= stats.read_validate + stats.reverse_directory);
+	// The reverse directory proved closure and was dropped: the records remain.
 	assert_eq!(
-		loaded.load_statistics(),
-		stats,
-		"later replay must not rewrite load observations"
+		loaded.retained_bytes(),
+		stats.local_record_capacity * size_of::<quest_qsvt::FrozenMatchingRecord>() + 4096
 	);
 	Ok(())
 }

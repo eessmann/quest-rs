@@ -83,7 +83,9 @@ The current execution route is experimental: nonzero initial states use
 `s=2||a0||`, unless an explicit positive `--carleman-scale` is supplied. A forced
 zero initial state uses a reported positive scale based on the forcing bound and
 horizon, with `RC` undefined. An identically zero trajectory returns exact zero
-without preparing a normalized quantum state or allocating its history.
+without preparing a normalized quantum state or allocating its history. A sampled
+ensemble uses twice the greatest norm of any sample, and claims no `RC`. The report
+names the source of the scale: experimental, certified or requested.
 
 `coefficient_evidence` computes outward bounds for the actual recorded `F0`,
 `F1` and symmetrically distributed ordered-pair `F2`. Its decay evidence is a
@@ -117,7 +119,13 @@ convention and never forms normal equations. Its default coherent RHS circuit
 is the [amplitude-tree baseline](../../../docs/research/coherent-rhs-preparation.md).
 Direct simulator initialization is an explicitly selected alternative.
 
-Physical recovery reads every degree-one coordinate and multiplies by `s`.
+Physical recovery reads every degree-one coordinate and multiplies by `s`. The
+diagonal degree-two coordinates times `s²` are the second moments. `CarlemanLayout`
+holds these addresses for both hierarchies. It holds no monomial order, which each
+hierarchy keeps for itself. A `MomentReadout` carries the recovered coordinates,
+second moments and energy with the two diagnostics below, the degree-one share of
+the node block's squared norm, and the truncation status. That status never claims
+an established accuracy, and is certified only under the certificate below.
 Reports retain the inverse scaling, physical RHS norm, inverse success
 probability, final-time/degree-one selection probabilities and solution norm.
 The present bounded demonstration reads the full simulated state; it does not
@@ -127,7 +135,7 @@ Two diagnostics have different inputs and meanings:
 
 - The **chain-rule truncation defect** compares the full chain rule at a physical
   vector with the truncated hierarchy evaluated on its exact monomial lift.
-- The **physical reconstruction defect** compares `s P1 (H y+f)` with
+- The **moment recovery defect** compares `s P1 (H y+f)` with
   `F(s P1 y)` for the actual hierarchy vector. It can detect inconsistent moments
   even when the top-order truncation defect at a lifted physical vector is small.
 
@@ -142,19 +150,24 @@ viscosity `0.1`, Cole–Hopf parameter `0.01`, horizon `0.1`, and two DG1 time
 slabs. All eight physical coordinates are retained. Run from the repository root:
 
 ```sh
-cargo run -p quest-cfd -- reference --case burgers
-cargo run -p quest-cfd -- build --case burgers --lift carleman --carleman-order 2
-cargo run -p quest-cfd -- estimate --case burgers --lift carleman --carleman-order 4
-cargo run -p quest-cfd -- reference --case burgers --cells 8
-cargo run -p quest-cfd -- reference --case burgers --physical-order 2
-cargo run -p quest-cfd -- build --case burgers --lift carleman --carleman-order 3 --time-cells 4
+cargo run -p quest-cfd-cli -- reference --case burgers
+cargo run -p quest-cfd-cli -- reference --case burgers --lift carleman --carleman-order 3
+cargo run -p quest-cfd-cli -- build --case burgers --lift carleman --carleman-order 2
+cargo run -p quest-cfd-cli -- estimate --case burgers --lift carleman --carleman-order 4
+cargo run -p quest-cfd-cli -- reference --case burgers --cells 8
+cargo run -p quest-cfd-cli -- reference --case burgers --physical-order 2
+cargo run -p quest-cfd-cli -- build --case burgers --lift carleman --carleman-order 3 --slabs 4
 ```
+
+With `--lift`, `reference` also integrates the truncated lifted system by classical
+RK4 and reports its recovered coordinates beside the physical trajectory. This
+isolates the truncation error from temporal DG and from the quantum solve.
 
 A deliberately shorter circuit experiment can be admitted independently:
 
 ```sh
-cargo run -p quest-cfd --features quantum -- solve --case burgers \
-  --lift carleman --carleman-order 2 --horizon 0.001 --time-cells 1 \
+cargo run -p quest-cfd-cli --features quantum -- solve --case burgers \
+  --lift carleman --carleman-order 2 --horizon 0.001 --slabs 1 \
   --max-degree 8191 --no-certify --backend quest-cpu
 ```
 
@@ -177,9 +190,9 @@ a complete RHS.
 
 ```rust,ignore
 use quest_cfd::stream_history::{HistoryStreamLimits, TemporalHistoryRecipe};
-let history = TemporalHistoryRecipe::new(
-    &hierarchy, horizon, time_cells, time_order, HistoryStreamLimits::default(),
-)?;
+use quest_cfd::temporal_layout::{TemporalGrid, TemporalOrder};
+let grid = TemporalGrid::new(horizon, slabs, TemporalOrder::Dg2)?;
+let history = TemporalHistoryRecipe::new(&hierarchy, &grid, HistoryStreamLimits::default())?;
 let local_coo = history.rows(first_owned_row..last_owned_row)?;
 // Feed the iterator directly into the distributed sparse producer. For the
 // reciprocal convention, transpose indices and conjugate values to encode H†.
@@ -187,6 +200,12 @@ let rhs_at = |index| history.rhs_value(index, |row| {
     Ok(hierarchy.lift_entry(row, &physical_initial)?.into())
 });
 ```
+
+A `Lift` hands out the same stream over its `StatelessCarleman`, with
+`Lift::initial` as the scalar initial-state recipe. For a point that recipe is a
+`CarlemanPointRecipe`. For a sampled ensemble it is a `CarlemanEnsembleRecipe`:
+the samples' probabilities and every monomial are products over the axes, so one
+expected monomial costs the nodes of every axis and never a pass over the grid.
 
 The materialized `SymmetricCarleman` supplies row and scalar-initial queries by
 searching its immutable, row-ordered recipes. Its complete monomial catalogue
@@ -208,7 +227,8 @@ large-count transfer or multi-host capacity measurement.
 `carleman_certificate::admit_truncation` checks a conservative sufficient
 condition for the **recorded polynomial ODE**. The CLI flag
 `--certify-carleman` requires this admission and selects its checked scale;
-`--carleman-scale` remains an incompatible experimental override. This flag is
+`--carleman-scale` remains an incompatible experimental override. A certificate
+covers the trajectory of one point, never a sampled ensemble. This flag is
 separate from the inverse-polynomial phase certification switch. It does not
 certify spatial errors, numerical coefficient extraction, temporal DG,
 preparation, encoding, inverse approximation, or measurement.

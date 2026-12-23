@@ -10,11 +10,11 @@ the generic auxiliary-qubit allowance for these constructed cases. The existing
 of 16 is caller supplied and is not a constructed encoding resource count.
 
 ```sh
-cargo run -p quest-cfd -- resource-build --case smoke \
-  --configuration-cells 1 --configuration-order 2 --time-cells 1 \
+cargo run -p quest-cfd-cli -- resource-build --case smoke \
+  --configuration-cells 1 --configuration-order 2 --slabs 1 \
   --horizon 0.001 --count-work 20000000
-cargo run -p quest-cfd -- resource-build --case smoke \
-  --configuration-cells 1 --configuration-order 1 --time-cells 1 \
+cargo run -p quest-cfd-cli -- resource-build --case smoke \
+  --configuration-cells 1 --configuration-order 1 --slabs 1 \
   --horizon 0.001 --inverse-plan --sample-error 0.05 \
   --joint-success-lower-bound 0.001 \
   --success-provenance 'explicit illustrative hypothesis; not established for this source'
@@ -26,16 +26,16 @@ The first command counts sources. `--inverse-plan` additionally constructs the
 reciprocal polynomial, synthesizes binary64 QSP phases and counts the actual
 inverse schedule. It does not execute that schedule. `--sample-error` requires an
 explicit joint inverse/selection success lower bound and its provenance. The CLI
-observable is a bounded conditional basis-coordinate population, not physical
-velocity reconstruction. The library accepts a supplied deterministic scalar
-selection/diagonal callback with explicit work, retained bytes and scratch bytes.
-The callback is streamed twice for finite range and repeat-digest checks; no
-observable table is allocated. Future statistical claims still depend on the
+observable is a bounded conditional basis-coordinate population, not a physical
+velocity. The library accepts any deterministic coordinate observable,
+with the temporal nodes to read it at, and takes its range, work and bytes from its own
+declarations. The observable is streamed twice for range and repeat-digest checks; no
+observable table is allocated. The report echoes its identity. Future statistical claims still depend on the
 caller hypotheses documented in [probability observations](probability-observations.md).
 
 Each attempted shot is charged a fresh coherent RHS preparation, an inverse,
-register measurement and selection query. Only selected shots incur the
-observable query work. Shot counts use the outward conditional Hoeffding/Chernoff
+register measurement, decoding and the observable's selection work. Only selected
+shots incur its whole query work. Shot counts use the outward conditional Hoeffding/Chernoff
 planner. A simulator success estimate cannot establish the supplied lower bound.
 Unknown systematic bias, encoding error, coherent RHS preparation error,
 projector-response error and execution-amplitude error remain unavailable, rather
@@ -53,9 +53,28 @@ contain twelve actual constructions of the same complete five-coordinate,
 two-triangle periodic BDM1 physical model with viscosity 0.01. The physical order is fixed at one, temporal DG order is one or two, the horizon
 is 0.001, and the symmetric Carleman lift order is fixed at two. Configuration DG
 order is one or two. All five independent physical coordinates are retained.
-The stored history has two or three DG nodes per temporal cell, respectively.
+The stored history has two or three temporal nodes per slab, respectively.
 
-| Lift | Configuration order | Time order | Time cells | History dimension | H nonzeros | α | Encoding qubits | Auxiliaries with response | Source forward primitives | RHS forward primitives | Inverse degree | Inverse forward primitives |
+Both receipts are kept as recorded, in report schema v1. The example now writes v3,
+so a new run differs from them as follows. Every dimension, normalization, gate
+count, degree and shot count in the table is unchanged.
+
+- v1 names the slabs `time_cells` and the temporal order `time_order` or `time_orders`.
+  v3 names them `slabs`, `temporal_order` and `temporal_orders`, and moves each row's
+  lift facts into a `lift` object.
+- `construction_identity` differs in every row, because it now covers the
+  [version 2 record fingerprints](../../../docs/research/sparse-record-fingerprints.md).
+  The encodings are the same, and so is every `source_identity`.
+- The encoding and inverse byte counts charge what is retained: no fixed 4096-byte
+  allowance, and the certified phases rather than their synthesis envelope.
+- Sampling budgets follow the costs that the recipe and the observable declare. This
+  changes the selection, observable and validation work, the validation queries, the
+  observation bytes, the `source_digest` and the Carleman observable's description. v3
+  also reports the `observation_identity`.
+- The retained bytes of the history and of the caller, and the two binary64 diagnostics
+  of the inverse, also differ slightly.
+
+| Lift | Configuration order | Temporal order | Slabs | History dimension | H nonzeros | α | Encoding qubits | Auxiliaries with response | Source forward primitives | RHS forward primitives | Inverse degree | Inverse forward primitives |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | KvN | 1 | 1 | 1 | 64 | 128 | 1 | 8 | 3 | 292 | 314 | 13 | 7,680 |
 | KvN | 2 | 1 | 1 | 486 | 3,740 | 8 | 14 | 6 | 19,609 | 2,554 | 129 | 5,062,506 |
@@ -77,9 +96,10 @@ retains the nonlinear generator.
 The initial KvN bump touches the configuration boundary, so none of these rows
 establishes boundary-resolved physical accuracy. Carleman truncation accuracy is
 also unestablished. KvN sampling uses the actual full-coordinate conditional
-kinetic-energy recipe. Carleman sampling uses first degree-one monomial
-population conditioned on the degree-one/last-node sector; this is neither
-amplitude reconstruction nor the same observable as KvN energy.
+kinetic-energy recipe. Carleman sampling uses the first physical coordinate's
+population conditioned on the degree-one/last-node sector
+(`CarlemanDegreeOne::indicator`); this is neither moment recovery nor the same
+observable as KvN energy.
 
 The recorded sampling lower bound 0.001 is an **illustrative external hypothesis**,
 not a certified probability for these cases. Both lifts request absolute
@@ -113,8 +133,8 @@ resource reporter. Only an independent N=4 test extracts the H† block from a
 16-amplitude reference.
 
 `max_bytes` admits the whole live managed numerical payload of the borrowed
-history, declared external and callback owners, source/preparation resources,
-and constructor/synthesis envelopes. Callback scratch is admitted even if the
+history, declared external and observable owners, source/preparation resources,
+and constructor/synthesis envelopes. Observable query bytes are admitted even if the
 optional inverse later fails. The zero-RHS library path also admits already live
 payload, then skips every circuit constructor. Output strings/JSON, allocator
 bookkeeping, opaque backend storage, RSS and preceding history-build peaks are

@@ -8,11 +8,13 @@ pub mod reciprocal;
 pub mod replay_transform;
 pub mod state_preparation;
 pub use pauli::{PauliDecomposition, PauliLimits, decompose_pauli};
+mod canonical;
 mod dense;
 mod encoding;
+pub use canonical::Canonical;
 mod matching;
+pub mod matching_directory;
 mod matching_record;
-pub mod matching_resource;
 mod matching_shard;
 mod record_fingerprint;
 pub use record_fingerprint::{
@@ -28,13 +30,12 @@ mod owned_replay;
 mod replay;
 pub use owned_replay::{
 	CompactProjector, EncodingDescriptor, EncodingErrors, EncodingLayout, ReplayEncoding,
+	replay_reference,
 };
 mod structured;
 pub use structured::{ShiftRegister, TensorShiftEncoding};
 mod structured_stencil;
-pub use matching::{
-	Matching, MatchingEdge, MatchingEncoding, MatchingErrorMetadata, MatchingResources,
-};
+pub use matching::{MatchingEncoding, MatchingErrorMetadata};
 pub use replay::{ReplayGate, ReplayKind};
 pub use structured_stencil::{StructuredStencilEncoding, StructuredStencilTerm};
 mod projection;

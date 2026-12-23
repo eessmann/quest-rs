@@ -45,9 +45,9 @@ and other live owners via the source's `mesh.external_retained_bytes`. No API ca
 infer hidden caller ownership from a slice.
 
 An attempt always records its last finite accepted state once integration has
-started. Drift/candidate failure preserves the prior state. An observer failure
-retains the newly accepted state and completed-step count but marks diagnostic
-failure. Preflight rejection has zero callback counts and an empty state. The
+started. A drift, candidate or observer failure rejects its step and preserves the
+prior state and completed-step count. A request rejected before the first step has zero
+callback counts and an empty state. The
 absolute time interval is checked before callbacks, including overflow of the final
 stage arithmetic. `PolynomialOde` retains positive-finite-dt validation and its
 zero-step behavior, including signed-zero initial data.

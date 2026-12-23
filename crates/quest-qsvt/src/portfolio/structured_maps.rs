@@ -16,7 +16,7 @@ use super::{
 use crate::{
 	CompactProjector, Complex64, EncodingDescriptor, EncodingErrors, EncodingLayout, Error,
 	NumericalPolicy, ReplayEncoding, ReplayGate, ReplayKind, Result, ShiftRegister,
-	TensorShiftEncoding, state_preparation::AmplitudePreparation,
+	TensorShiftEncoding, replay_reference, state_preparation::AmplitudePreparation,
 };
 use std::sync::Arc;
 /// Per-axis boundary convention. Zero boundary discards every wrapped entry.
@@ -558,6 +558,14 @@ impl ReplayEncoding for ArithmeticStencil {
 	}
 	fn retained_bytes(&self) -> Result<usize> {
 		Ok(self.0.resources.retained_bytes)
+	}
+	fn apply_reference(
+		&self,
+		block: &mut [Complex64],
+		adjoint: bool,
+		policy: NumericalPolicy,
+	) -> Result<()> {
+		replay_reference(self, block, adjoint, policy)
 	}
 	fn visit_replay(
 		&self,

@@ -9,16 +9,25 @@
 	reason = "Checked dimensions, stage envelopes, fixed scalar packets and bounded local chunks"
 )]
 use crate::{
-	CfdError, stage,
+	CfdError,
+	coordinate_values::{
+		AmplitudeRecipe, CoordinateObservable, DataIdentity, ObservableDeclaration, admit_recipe,
+	},
+	probability_observation::HistoryProjection,
+	stage,
 	stream_history::{HistoryRowDynamics, TemporalHistoryRecipe},
+	temporal_layout::TemporalLayout,
 };
 use quest::qsvt::{
 	amplitude_preparation::{
 		DistributedPreparationLimits, DistributedPreparationResources, PreparationOutcome,
 		PreparedAmplitudes,
 	},
-	matching::preprocess::{ProducerLimits, ProducerStatistics, produce_matching},
-	matching_transform::collective::PreparedMatchingTransform,
+	matching::{
+		collective::PreparedMatching,
+		preprocess::{ProducerLimits, ProducerStatistics, produce_matching},
+	},
+	source_transform::{Controls, PreparedSourceTransform, TransformLimits},
 };
 use quest::{
 	Complex64, QubitCount,
@@ -26,8 +35,8 @@ use quest::{
 };
 type HistoryStep<'s, 'comm, 'runtime> = Step<'s, CollectiveEnvironment<'comm, 'runtime>>;
 use quest_qsvt::reciprocal::{ReciprocalPolynomial, SpectralBounds, SpectralEvidence};
-use quest_qsvt::replay_transform::MatchingSchedule;
-use quest_qsvt::{MatchingHeader, NumericalPolicy, StandardConvention};
+use quest_qsvt::replay_transform::TransformSchedule;
+use quest_qsvt::{EncodingDescriptor, MatchingHeader, NumericalPolicy};
 
 #[path = "distributed_probability.rs"]
 mod probability;
@@ -46,14 +55,11 @@ pub use temporal_observation::{
 #[path = "distributed_history_factory_tests.rs"]
 mod factory_tests;
 
-/// Independent caller-declared initial recipe and stage budgets. Node limits come
-/// from the environment's `NodePlacement`.
+/// Stage budgets. The initial recipe and each readout's observable declare their own costs, and
+/// node limits come from the environment's `NodePlacement`.
 #[derive(Clone, Debug)]
 pub struct DistributedHistoryLimits {
 	pub max_local_bytes: usize,
-	pub initial_retained_bytes: usize,
-	pub initial_query_bytes: usize,
-	pub initial_query_work: usize,
 	pub max_rhs_query_work: usize,
 	pub max_degree: usize,
 	pub approximation_tolerance: f64,
@@ -63,10 +69,8 @@ pub struct DistributedHistoryLimits {
 	pub producer: ProducerLimits,
 	pub preparation: DistributedPreparationLimits,
 	pub readout_chunk_amplitudes: usize,
+	/// Budget for one linear readout on one rank.
 	pub max_readout_work: usize,
-	/// Work/scratch of one caller observable/selection query.
-	pub readout_query_work: usize,
-	pub readout_query_bytes: usize,
 	/// An explicitly supplied uniform amplitude error premise, never certified here.
 	pub execution_amplitude_error: Option<f64>,
 }
@@ -74,9 +78,6 @@ impl Default for DistributedHistoryLimits {
 	fn default() -> Self {
 		Self {
 			max_local_bytes: 512 * 1024 * 1024,
-			initial_retained_bytes: 0,
-			initial_query_bytes: 0,
-			initial_query_work: 1,
 			max_rhs_query_work: 100_000_000,
 			max_degree: 2047,
 			approximation_tolerance: 1e-5,
@@ -90,8 +91,6 @@ impl Default for DistributedHistoryLimits {
 			preparation: DistributedPreparationLimits::default(),
 			readout_chunk_amplitudes: 256,
 			max_readout_work: 100_000_000,
-			readout_query_work: 1,
-			readout_query_bytes: 0,
 			execution_amplitude_error: None,
 		}
 	}
@@ -137,6 +136,7 @@ pub struct DistributedInverseReport {
 	pub managed_external_retained_bytes: usize,
 	pub managed_local_peak_bytes: usize,
 	pub source_identity: u64,
+	pub initial_identity: DataIdentity,
 	pub timings: DistributedHistoryTimings,
 }
 /// Zero RHS returns before matching production, polynomial synthesis or quantum mutation.
@@ -148,14 +148,15 @@ pub enum DistributedHistoryOutcome<'env, 'comm, 'runtime> {
 	ZeroRhs {
 		history_dimension: usize,
 		source_identity: u64,
+		initial_identity: DataIdentity,
 	},
 	Prepared(PreparedHistoryInverse<'env, 'comm, 'runtime>),
 }
 /// Reusable native whole-unitary schedule and disjoint coherent RHS tables.
 pub struct PreparedHistoryInverse<'env, 'comm, 'runtime> {
-	history_semantics: [u64; 11],
+	layout: TemporalLayout,
 	environment: &'env CollectiveEnvironment<'comm, 'runtime>,
-	transform: PreparedMatchingTransform<'env, 'comm, 'runtime>,
+	transform: PreparedSourceTransform<'env, PreparedMatching<'env, 'comm, 'runtime>>,
 	rhs: PreparedAmplitudes<'env, 'comm, 'runtime>,
 	header: MatchingHeader,
 	count: QubitCount,
@@ -174,6 +175,7 @@ pub struct HistoryObservableReduction {
 	pub conditional_selected_fraction: Option<f64>,
 	pub physical_selected_squared_norm: f64,
 	pub physical_linear_observable: Complex64,
+	pub observable_identity: DataIdentity,
 	pub readout_seconds: f64,
 }
 fn native(error: quest::Error) -> CfdError {
@@ -233,16 +235,18 @@ const fn policy(bytes: usize) -> NumericalPolicy {
 }
 /// Prepare a direct odd SVT inverse of H through a streamed encoding of H adjoint.
 ///
-/// The scalar initial callback can use `SymmetricCarleman::lift_entry` directly.
-/// Every rank calls in the same order; callback declarations and spectral evidence
-/// are caller premises. Errors agree before the next collective construction stage.
+/// The initial recipe covers one node block: the history's configuration dimension, not its whole
+/// dimension. It is admitted at its own declared costs. Every rank calls in the same order with
+/// the same recipe, and spectral evidence is a caller premise. Errors agree before the next
+/// collective construction stage.
 /// # Errors
-/// Rejects malformed common metadata, callback/row errors, work/storage/node limits,
-/// inadequate reciprocal/QSP evidence, native deployment or preparation admission.
-pub fn prepare_history_inverse<'env, 'comm, 'runtime, D: HistoryRowDynamics>(
+/// Rejects malformed common metadata, an initial recipe of another dimension or one that differs
+/// by rank, recipe/row errors, work/storage/node limits, inadequate reciprocal/QSP evidence,
+/// native deployment or preparation admission.
+pub fn prepare_history_inverse<'env, 'comm, 'runtime, D: HistoryRowDynamics + ?Sized>(
 	env: &'env CollectiveEnvironment<'comm, 'runtime>,
 	recipe: &TemporalHistoryRecipe<'_, D>,
-	initial: impl FnMut(usize) -> Result<Complex64, CfdError>,
+	initial: &(impl AmplitudeRecipe + ?Sized),
 	spectrum: &SpectralBounds,
 	l: DistributedHistoryLimits,
 ) -> Result<DistributedHistoryOutcome<'env, 'comm, 'runtime>, CfdError> {
@@ -269,22 +273,24 @@ pub fn prepare_history_inverse<'env, 'comm, 'runtime, D: HistoryRowDynamics>(
 pub(crate) fn prepare_history_inverse_from_factory<'env, 'comm, 'runtime, D, F, I>(
 	env: &'env CollectiveEnvironment<'comm, 'runtime>,
 	recipe: &TemporalHistoryRecipe<'_, D>,
-	mut initial: impl FnMut(usize) -> Result<Complex64, CfdError>,
+	initial: &(impl AmplitudeRecipe + ?Sized),
 	spectrum: &SpectralBounds,
 	mut l: DistributedHistoryLimits,
 	source_factory: F,
 ) -> Result<DistributedHistoryOutcome<'env, 'comm, 'runtime>, CfdError>
 where
-	D: HistoryRowDynamics,
+	D: HistoryRowDynamics + ?Sized,
 	F: FnOnce(std::ops::Range<usize>) -> Result<I, CfdError>,
 	I: Iterator<Item = quest_numerics::Result<quest_numerics::sparse_stream::SparseEntry>>,
 {
 	let mut timings = DistributedHistoryTimings::default();
 	let n = recipe.dimension();
-	let (recipe_bytes, mut peak, rank, parts, start, end) =
+	let (recipe_bytes, mut peak, initial_identity, start, end) =
 		stage(env, Operation::HistoryAdmit, |step| {
-			let temporal_words = recipe.semantic_words()?;
-			common(step, &temporal_words);
+			let initial_costs = admit_recipe(initial, recipe.layout().configuration_dimension())?;
+			let initial_identity = initial.identity();
+			let recipe_words = recipe.agreement_words()?;
+			common(step, &recipe_words);
 			let parts = step.ranks();
 			let rank = step.rank();
 			common(
@@ -301,16 +307,17 @@ where
 					u64::try_from(l.readout_chunk_amplitudes)
 						.map_err(|_| CfdError::InvalidInput("history readout"))?,
 					u64::from(l.certification.is_some()),
+					initial_identity.get(),
 				],
 			);
 			let recipe_bytes = plus(
 				recipe.resources().peak_managed_bytes,
 				plus(
-					l.initial_retained_bytes,
+					initial_costs.retained_bytes,
 					plus(spectrum.retained_bytes()?, 8192)?,
 				)?,
 			)?;
-			let peak = capacity(step, env, plus(recipe_bytes, l.initial_query_bytes), &l)?;
+			let peak = capacity(step, env, plus(recipe_bytes, initial_costs.query_bytes), &l)?;
 			if l.readout_chunk_amplitudes == 0
 				|| l.max_synthesis_bytes == 0
 				|| l.execution_amplitude_error
@@ -331,7 +338,7 @@ where
 				calls,
 				plus(
 					recipe.resources().maximum_work_per_row,
-					l.initial_query_work,
+					initial_costs.query_work,
 				)?,
 			)? > l.max_rhs_query_work
 			{
@@ -339,9 +346,8 @@ where
 			}
 			let start = times(rank, n)? / parts;
 			let end = times(plus(rank, 1)?, n)? / parts;
-			Ok((recipe_bytes, peak, rank, parts, start, end))
+			Ok((recipe_bytes, peak, initial_identity, start, end))
 		})?;
-	let _ = (rank, parts);
 	let native_cap = env.view().memory_budget().bytes();
 	l.preparation.max_local_bytes = l.preparation.max_local_bytes.min(native_cap);
 	let source_reservation = env.reserve_external_bytes(recipe_bytes).map_err(native)?;
@@ -349,8 +355,8 @@ where
 	let rhs = match env
 		.prepare_amplitudes_from_fn(n, l.preparation, |index| {
 			recipe
-				.rhs_value(index, &mut initial)
-				.map_err(|_| quest::Error::Value("history scalar RHS callback"))
+				.rhs_value(index, |coordinate| initial.amplitude(coordinate))
+				.map_err(|_| quest::Error::Value("history scalar RHS recipe"))
 		})
 		.map_err(native)?
 	{
@@ -358,6 +364,7 @@ where
 			return Ok(DistributedHistoryOutcome::ZeroRhs {
 				history_dimension: n,
 				source_identity,
+				initial_identity,
 			});
 		}
 		PreparationOutcome::Prepared(p) => p,
@@ -400,7 +407,7 @@ where
 	drop(reverse);
 	timings.streamed_preprocessing_seconds = started.elapsed().as_secs_f64();
 	let header = shard.header();
-	let (source_bytes, schedule, count, report, targets) =
+	let (source_bytes, schedule, count, report) =
 		stage(env, Operation::HistoryPolynomial, |step| {
 			let started = std::time::Instant::now();
 			let source_bytes = plus(recipe_bytes, shard.storage_bytes()?)?;
@@ -432,7 +439,8 @@ where
 			let candidate = polynomial.synthesize(l.synthesis)?;
 			timings.phase_synthesis_seconds = started.elapsed().as_secs_f64();
 			let started = std::time::Instant::now();
-			let (phases, readout, bound, conversion) = if let Some(cp) = l.certification {
+			let descriptor = EncodingDescriptor::from_matching_header(header)?;
+			let schedule = if let Some(cp) = l.certification {
 				let certified = quest_qsp::certification::CertificationBuilder::new()
 					.candidate(candidate)
 					.policy(cp)
@@ -450,17 +458,11 @@ where
 					})(),
 					&l,
 				)?);
-				let mut phases = Vec::new();
-				phases
-					.try_reserve_exact(projector.values().len())
-					.map_err(|_| CfdError::InvalidInput("history phase allocation"))?;
-				phases.extend_from_slice(projector.values());
-				(
-					phases,
-					projector.readout_phase(),
-					Some(projector.response_bound().upper_f64()),
-					0.0,
-				)
+				TransformSchedule::from_certified_projector(
+					descriptor,
+					&projector,
+					policy(remaining),
+				)?
 			} else {
 				peak = peak.max(capacity(
 					step,
@@ -473,23 +475,14 @@ where
 					})(),
 					&l,
 				)?);
-				let sequence = candidate.phase_sequence();
-				let converted = quest_qsp::WxSymmetric::projector_phases(&sequence);
-				let degree = sequence.degree();
-				let readout = -f64::from(
-					u32::try_from(degree.saturating_sub(1) % 4)
-						.map_err(|_| CfdError::InvalidInput("history readout phase"))?,
-				) * std::f64::consts::PI;
-				let mut phases = Vec::new();
-				phases
-					.try_reserve_exact(converted.values().len())
-					.map_err(|_| CfdError::InvalidInput("history phase allocation"))?;
-				phases.extend_from_slice(converted.values());
-				(phases, readout, None, converted.roundoff_estimate())
+				TransformSchedule::from_phase_sequence(
+					descriptor,
+					candidate.phase_sequence(),
+					policy(remaining),
+				)?
 			};
+			let bound = schedule.projector_response_bound();
 			timings.projector_certification_seconds = started.elapsed().as_secs_f64();
-			let schedule =
-				MatchingSchedule::from_parts(header, phases, readout, policy(remaining))?;
 			let degree = schedule.degree();
 			let count = QubitCount::new(schedule.num_qubits()?).map_err(native)?;
 			let report = DistributedInverseReport {
@@ -508,7 +501,7 @@ where
 					_ => None,
 				},
 				execution_amplitude_error_premise: l.execution_amplitude_error,
-				conversion_roundoff_estimate: conversion,
+				conversion_roundoff_estimate: schedule.conversion_roundoff_estimate(),
 				rhs_norm: rhs.norm(),
 				physical_rescaling: polynomial.physical_rescaling(rhs.norm())?,
 				producer,
@@ -518,33 +511,28 @@ where
 				managed_external_retained_bytes: 0,
 				managed_local_peak_bytes: peak,
 				source_identity: header.source_identity,
+				initial_identity,
 				timings,
 			};
-			let mut targets = Vec::new();
-			targets
-				.try_reserve_exact(header.num_qubits()?)
-				.map_err(|_| CfdError::InvalidInput("history target allocation"))?;
-			targets.extend(0..header.num_qubits()?);
-			Ok((source_bytes, schedule, count, report, targets))
+			Ok((source_bytes, schedule, count, report))
 		})?;
 	let _ = source_bytes;
 	let started = std::time::Instant::now();
 	let transform = env
-		.prepare_matching_transform(shard, count, targets, header.num_qubits()?, schedule)
+		.prepare_matching_transform(shard, schedule, TransformLimits::default())
 		.map_err(qsvt)?;
-	let (owner_bytes, history_semantics) = stage(env, Operation::HistoryOwner, |_| {
-		let owner_bytes = plus(
+	let owner_bytes = stage(env, Operation::HistoryOwner, |_| {
+		plus(
 			size_of::<PreparedHistoryInverse<'_, '_, '_>>(),
 			plus(
 				evidence_bytes(&report.spectral_evidence),
 				transform.schedule().retained_bytes()?,
 			)?,
-		)?;
-		Ok((owner_bytes, recipe.semantic_words()?))
+		)
 	})?;
 	let owner_reservation = env.reserve_external_bytes(owner_bytes).map_err(native)?;
 	let mut prepared = PreparedHistoryInverse {
-		history_semantics,
+		layout: recipe.layout(),
 		environment: env,
 		transform,
 		rhs,
@@ -578,10 +566,15 @@ where
 		prepared.report.managed_local_peak_bytes.max(live_peak);
 	Ok(DistributedHistoryOutcome::Prepared(prepared))
 }
-impl PreparedHistoryInverse<'_, '_, '_> {
+impl<'comm, 'runtime> PreparedHistoryInverse<'_, 'comm, 'runtime> {
 	#[must_use]
 	pub const fn report(&self) -> &DistributedInverseReport {
 		&self.report
+	}
+	/// The layout of the histories this inverse prepares; readouts reject any other.
+	#[must_use]
+	pub const fn layout(&self) -> TemporalLayout {
+		self.layout
 	}
 	#[must_use]
 	pub const fn qubit_count(&self) -> QubitCount {
@@ -621,7 +614,7 @@ impl PreparedHistoryInverse<'_, '_, '_> {
 	/// Rejects mismatched owners, widths, controls or live native/storage budgets before mutation.
 	pub fn prepare_rhs(
 		&mut self,
-		state: &mut CollectiveRegister<'_, '_, '_>,
+		state: &mut CollectiveRegister<'_, 'comm, 'runtime>,
 		control_mask: usize,
 		control_value: usize,
 		adjoint: bool,
@@ -642,7 +635,7 @@ impl PreparedHistoryInverse<'_, '_, '_> {
 	/// Rejects register admission before initialization; later failures abort the job.
 	pub fn initialize_rhs(
 		&mut self,
-		state: &mut CollectiveRegister<'_, '_, '_>,
+		state: &mut CollectiveRegister<'_, 'comm, 'runtime>,
 	) -> Result<(), CfdError> {
 		let started = std::time::Instant::now();
 		let targets = self.admit_register(Operation::HistoryRegister, state)?;
@@ -667,12 +660,14 @@ impl PreparedHistoryInverse<'_, '_, '_> {
 	/// Rejects common operation/register/storage admission or propagates native runtime failure.
 	pub fn apply_inverse(
 		&mut self,
-		state: &mut CollectiveRegister<'_, '_, '_>,
+		state: &mut CollectiveRegister<'_, 'comm, 'runtime>,
 		adjoint: bool,
 	) -> Result<(), CfdError> {
 		self.admit_register(Operation::HistoryRegister, state)?;
 		let started = std::time::Instant::now();
-		self.transform.apply(state, adjoint).map_err(qsvt)?;
+		self.transform
+			.apply(state, adjoint, Controls::NONE)
+			.map_err(qsvt)?;
 		let elapsed = started.elapsed().as_secs_f64();
 		self.report.timings.last_inverse_seconds = elapsed;
 		self.report.timings.cumulative_inverse_seconds += elapsed;
@@ -683,12 +678,16 @@ impl PreparedHistoryInverse<'_, '_, '_> {
 			.saturating_add(1);
 		Ok(())
 	}
-	/// Reduce a caller-defined time/degree selection and linear observable in bounded chunks.
-	/// The callback returns `(selected, weight)` for a logical history coordinate;
-	/// the observable is `sum selected weight_i * physical_solution_i` (no conjugation).
-	/// No projection, conditioning, solution vector or global state is constructed.
+	/// Reduce a linear observable over the nodes that `selection` keeps, in bounded chunks.
+	///
+	/// The result is `sum value_i * physical_solution_i` over the kept and selected history
+	/// coordinates, without conjugation. The observable is queried at each kept coordinate's
+	/// index within its node block. No projection, conditioning, solution vector or global state
+	/// is constructed.
 	/// # Errors
-	/// Rejects readout work/storage, callback failures or nonfinite sums collectively.
+	/// Rejects a node of another layout, an observable of another dimension or one that differs by
+	/// rank, readout work/storage, observable failures, values outside its range or nonfinite sums
+	/// collectively.
 	#[allow(
 		clippy::too_many_lines,
 		reason = "One bounded read/agree/reduce transaction publishes no partial observable"
@@ -696,12 +695,13 @@ impl PreparedHistoryInverse<'_, '_, '_> {
 	pub fn reduce_observable(
 		&self,
 		state: &CollectiveRegister<'_, '_, '_>,
-		mut select: impl FnMut(usize) -> Result<(bool, Complex64), CfdError>,
+		selection: HistoryProjection,
+		observable: &(impl CoordinateObservable + ?Sized),
 	) -> Result<HistoryObservableReduction, CfdError> {
 		let started = std::time::Instant::now();
 		let local = state.deployment().local_amplitudes();
 		let chunk = self.limits.readout_chunk_amplitudes.min(local);
-		stage(self.environment, Operation::HistoryReadoutAdmit, |step| {
+		let declared = stage(self.environment, Operation::HistoryReadoutAdmit, |step| {
 			if !std::ptr::eq(state.collective_environment(), self.environment)
 				|| state.num_qubits() != self.count
 			{
@@ -721,9 +721,12 @@ impl PreparedHistoryInverse<'_, '_, '_> {
 					u64::try_from(chunk).map_err(|_| CfdError::InvalidInput("history chunk"))?,
 				],
 			);
-			if times(local, plus(self.limits.readout_query_work, 16)?)?
-				> self.limits.max_readout_work
-			{
+			selection.admit(&self.layout)?;
+			let declared =
+				ObservableDeclaration::admit(observable, self.layout.configuration_dimension())?;
+			common(step, &selection.words());
+			common(step, &declared.words());
+			if times(local, plus(declared.costs.query_work, 16)?)? > self.limits.max_readout_work {
 				return Err(CfdError::InvalidInput("history readout query work"));
 			}
 			capacity(
@@ -732,12 +735,12 @@ impl PreparedHistoryInverse<'_, '_, '_> {
 				(|| {
 					plus(
 						self.external_bytes,
-						plus(times(chunk, 32)?, self.limits.readout_query_bytes)?,
+						plus(times(chunk, 32)?, declared.costs.live_bytes()?)?,
 					)
 				})(),
 				&self.limits,
 			)?;
-			Ok(())
+			Ok(declared)
 		})?;
 		let start = times(state.deployment().rank(), local)?;
 		let mut sums = [0.0; 5];
@@ -753,17 +756,15 @@ impl PreparedHistoryInverse<'_, '_, '_> {
 					let logical = physical / 2;
 					if physical % 2 == 0 && logical < self.header.rows {
 						sums[1] += z.norm_sqr();
-						let (selected, weight) = select(logical)?;
-						if !weight.re.is_finite() || !weight.im.is_finite() {
-							return Err(CfdError::InvalidInput(
-								"nonfinite history observable weight",
-							));
-						}
-						if selected {
+						let Some(coordinate) =
+							selection.configuration_index(&self.layout, logical)?
+						else {
+							continue;
+						};
+						if let Some(weight) = declared.value(observable, coordinate)? {
 							sums[2] += z.norm_sqr();
-							let observable = weight * z;
-							sums[3] += observable.re;
-							sums[4] += observable.im;
+							sums[3] += weight * z.re;
+							sums[4] += weight * z.im;
 						}
 					}
 				}
@@ -811,6 +812,7 @@ impl PreparedHistoryInverse<'_, '_, '_> {
 			conditional_selected_fraction: (global[1] > 0.).then(|| global[2] / global[1]),
 			physical_selected_squared_norm: physical_squared_norm,
 			physical_linear_observable: physical_observable,
+			observable_identity: declared.identity,
 			readout_seconds: started.elapsed().as_secs_f64(),
 		})
 	}
