@@ -5,6 +5,24 @@ use quest_compile::{
 	dispatch_recipe::{DispatchStep, GateRecipe, NativeDispatch, PrimitiveGate},
 };
 
+/// The semantic payload already binds all values, evidence and signed controls.
+///
+/// Bind the admitted physical pair mapping too. First uses give native allocation
+/// order, independently of addresses and the ordering of the lookup trees.
+#[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
+pub fn agree_matrix_pairs<S: ?Sized>(
+	step: &mut super::Step<'_, S>,
+	plan: &crate::execution::AdmittedPlan<'_>,
+) {
+	step.require_equal_with(|sink| {
+		let ids = plan.matrix_pair_ids();
+		sink.write_word(ids.len());
+		for id in ids {
+			sink.write_word(id);
+		}
+	});
+}
+
 pub fn admit(plan: &RegionPlan, ranks: usize, limit: usize) -> Result<()> {
 	let local = 1usize
 		.checked_shl(u32::try_from(plan.num_qubits()).map_err(|_| Error::Overflow)?)
@@ -73,7 +91,9 @@ impl<'a> Admission<'a> {
 				controls,
 			} => {
 				if !matrix.is_diagonal() {
-					if matrix.unitary_evidence().is_some() {
+					if quest_compile::dispatch_recipe::MatrixRecipe::new(matrix, &[])?
+						.uses_native_controls()
+					{
 						self.targets(targets.len().max(1))?;
 					} else {
 						self.targets(
@@ -221,6 +241,58 @@ mod tests {
 #[cfg(test)]
 mod unitary_controls_tests {
 	use super::*;
+	#[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
+	#[googletest::gtest]
+	fn admitted_pair_order_uses_first_request_and_rejects_insufficient_storage_before_commit()
+	-> googletest::Result<()> {
+		use googletest::prelude::*;
+		use quest_compile::{MatrixPolicy, NumericalOperator, QuantumRegionBuilder};
+		let environment = crate::Environment::builder().build()?;
+		let resources = &environment.resources;
+		let build =
+			|share: bool| -> crate::Result<RegionPlan> {
+				let source =
+					faer::Mat::from_fn(2, 2, |r, c| crate::Complex64::new(f64::from(r != c), 0.));
+				let unitary =
+					|| {
+						NumericalOperator::from_view(&source, MatrixPolicy::default())?
+							.admit_unitary(1e-12, MatrixPolicy::default(), 64)
+					};
+				let first = unitary()?;
+				let last = if share { first.clone() } else { unitary()? };
+				let mut builder = QuantumRegionBuilder::new(3, 0)?;
+				let target = builder.qubit(0)?;
+				let control = builder.qubit(2)?;
+				builder.numerical(first.clone(), &[target], &[])?;
+				builder.numerical(unitary()?, &[target], &[])?;
+				builder.numerical(
+					last,
+					&[target],
+					&[Control::new(control, ControlState::Zero)],
+				)?;
+				builder.numerical(first, &[target], &[])?;
+				Ok(builder.finish()?.bind(&[])?.plan()?)
+			};
+		for shared in [true, false, true] {
+			let before = resources.allocated_bytes();
+			let plan = build(shared)?;
+			admit(&plan, 4, 4096)?;
+			let mut inputs = resources.preparation_inputs()?;
+			let admission = resources.admit_plan(plan.clone(), &inputs)?;
+			let expected = if shared { [0, 1, 0] } else { [0, 1, 2] };
+			expect_eq!(admission.matrix_pair_ids().collect::<Vec<_>>(), expected);
+			let reserved = resources.allocated_bytes().saturating_sub(before);
+			drop(admission);
+			inputs.available = reserved.saturating_sub(1);
+			expect_true!(matches!(
+				resources.admit_plan(plan, &inputs),
+				Err(Error::Budget { .. })
+			));
+			expect_eq!(resources.allocated_bytes(), before);
+		}
+		Ok(())
+	}
+
 	#[test]
 	fn dense_unitary_uses_target_count_and_general_keeps_embedding_bound() {
 		let values = faer::Mat::from_fn(2, 2, |r, c| crate::Complex64::new(f64::from(r != c), 0.));

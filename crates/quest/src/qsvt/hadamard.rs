@@ -101,6 +101,7 @@ impl<'env, C: ExecutionContext> OverlapBuilder<'env, C, SuppliedVector, Supplied
 				AdmittedRegisters::admit(resources, &transform, &input, &reference, padding)?;
 			let stages =
 				AdmittedStages::admit(resources, &transform, plans, step.ranks(), &inputs, true)?;
+			stages.agree_matrix_pairs(step);
 			let outer = i32::try_from(width).map_err(|_| crate::Error::Overflow)?;
 			step.commit(
 				(registers, stages, transform),

@@ -154,3 +154,95 @@ fn native_unitary_controls_fit_mpi_target_bound_and_reject_evidence_disagreement
 	}
 	Ok(())
 }
+
+fn signed_program(split: bool) -> quest::Result<quest::Program<quest::Executable>> {
+	let forward = matrix(true, 1e-12)?;
+	let inverse = if split {
+		matrix(true, 1e-12)?
+	} else {
+		forward.clone()
+	};
+	let mut leaf = QuantumRegionBuilder::new(1, 0)?;
+	leaf.numerical(inverse, &[leaf.qubit(0)?], &[])?;
+	let oracle = OracleFragment::builder(leaf.finish()?.bind(&[])?)
+		.matrix_tolerance(1e-12)?
+		.build()?;
+	let mut builder = QuantumRegionBuilder::new(4, 0)?;
+	let target = builder.qubit(3)?;
+	let control = builder.qubit(0)?;
+	builder.numerical(
+		forward,
+		&[target],
+		&[Control::new(control, ControlState::Zero)],
+	)?;
+	builder.oracle(
+		&oracle.adjoint(),
+		&[target],
+		&[Control::new(control, ControlState::One)],
+	)?;
+	Ok(quest::Program::from_region(builder.finish()?, &[])?
+		.verify()?
+		.lower()?
+		.plan()?)
+}
+
+#[gtest]
+fn signed_pair_disagreement_rejects_before_commit_and_preserves_other_owners()
+-> googletest::Result<()> {
+	if std::env::var("QUEST_SIGNED_PAIR_RANKS").is_err() {
+		for ranks in [2, 4] {
+			let status =
+				quest_test_support::mpi::MpiTest::new(ranks, std::time::Duration::from_secs(60))?
+					.args([
+						"--exact",
+						"signed_pair_disagreement_rejects_before_commit_and_preserves_other_owners",
+						"--nocapture",
+						"--test-threads=1",
+					])
+					.env("QUEST_SIGNED_PAIR_RANKS", "yes")
+					.status()?;
+			expect_true!(status.success());
+		}
+		return Ok(());
+	}
+	let runtime = MpiRuntime::initialize()?;
+	let comm = runtime.world()?;
+	quest_test_support::mpi::assert_rank_count(comm.size())?;
+	let env = CollectiveEnvironment::builder(&comm).build()?;
+	let mut state = env.state_vector_local(QubitCount::new(4)?)?;
+	let initial = env.view().allocated_bytes();
+	let mut one = env.prepare_coherent(signed_program(false)?)?;
+	expect_eq!(one.prepared_matrix_variants(), 2);
+	expect_eq!(one.prepared_matrix_pairs(), 1);
+	let before = env.view().allocated_bytes();
+	expect_true!(
+		env.prepare_coherent(signed_program(comm.rank() == 0)?)
+			.is_err()
+	);
+	expect_eq!(env.view().allocated_bytes(), before);
+	let mut two = env.prepare_coherent(signed_program(true)?)?;
+	expect_eq!(two.prepared_matrix_variants(), 2);
+	expect_eq!(two.prepared_matrix_pairs(), 2);
+	let local = state.deployment().local_amplitudes();
+	let start = local
+		.checked_mul(state.deployment().rank())
+		.ok_or(quest::Error::Overflow)?;
+	for owner in [&mut one, &mut two] {
+		state.init_plus()?;
+		owner.run(&mut state)?;
+		for (row, actual) in (start..).zip(state.read_local_amplitudes(0, local)?) {
+			// On |+>, U produces [i,1] and U† produces [1,-i] on the high bit.
+			let expected = match row & 9 {
+				0 => Complex64::new(0., 0.25),
+				9 => Complex64::new(0., -0.25),
+				_ => Complex64::new(0.25, 0.),
+			};
+			expect_true!(actual.sub(expected).norm() < 1e-12);
+		}
+	}
+	drop(two);
+	expect_eq!(env.view().allocated_bytes(), before);
+	drop(one);
+	expect_eq!(env.view().allocated_bytes(), initial);
+	Ok(())
+}

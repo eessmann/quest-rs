@@ -101,9 +101,12 @@ one side and density matrices have two. The recipe already counts actual
 API calls, including any second matrix call. Only passes and arithmetic
 get the side multiplier. A local state holds 16 bytes per complex amplitude.
 
-Prepared payload includes forward and adjoint storage once per distinct
-matrix, numerical evidence and ordered control profile. A diagonal matrix
-costs one arithmetic unit per side. Dense work uses the dimension actually
+Prepared payload counts each physical forward and adjoint pair once. A
+validated non-diagonal unitary can share a pair across signed profiles
+when its retained storage and numerical evidence match. General, diagonal
+and scalar operators embed the controls and need a pair per ordered profile.
+Every occurrence contributes execution work. A diagonal matrix costs one
+arithmetic unit per side. Dense work uses the dimension actually
 dispatched. For example, a two-by-two unitary with three native controls
 retains dimension two. Embedding those controls into a general matrix raises
 the dimension to sixteen. Use `with_overhead` for known extra coordination

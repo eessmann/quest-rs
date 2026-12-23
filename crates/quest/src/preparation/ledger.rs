@@ -5,14 +5,15 @@ use crate::{
 	Error, Register, RegisterKind, Result,
 	environment::RuntimeResources,
 	error::BackendResult,
-	execution::{self, NativeMatrix},
+	execution::{self, MatrixDispatch, MatrixUpload, NativeMatrix},
 	values::{bytes_for, reserve_vec},
 };
 use cxx::UniquePtr;
 #[cfg(any(test, feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
 use quest_compile::OracleFragment;
 use quest_compile::{
-	Executable, NumericalOperator, Program, dispatch_recipe::MatrixRecipe,
+	Executable, NumericalOperator, Program,
+	dispatch_recipe::{MatrixKey, MatrixRecipe},
 	language::vm::QuantumControl,
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -99,7 +100,7 @@ pub const fn admit_fingerprint(fingerprint: &quest_sys::NumericalFingerprint) ->
 /// The closed set of resource kinds. Pools are typed, so dispatch never downcasts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
-	/// A native forward/adjoint pair, deduplicated by matrix and control profile.
+	/// Count signed descriptors. Charge their native pairs on first use only.
 	MatrixVariant,
 	/// A native Kraus map, deduplicated by the channel's identity.
 	KrausChannel,
@@ -178,7 +179,7 @@ impl Budget {
 	}
 }
 
-/// A materialized matrix variant: forward and adjoint native matrices.
+/// One signed descriptor, independent of the physical pair it selects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct MatrixId(usize);
 impl MatrixId {
@@ -204,21 +205,21 @@ impl OracleId {
 	}
 }
 
-/// The matrix-variant key: retained storage identity, ordered signed-control profile
-/// and numerical evidence.
-type MatrixKey = (usize, Vec<bool>, [u64; 3]);
-fn matrix_key(matrix: &NumericalOperator, profile: &[bool]) -> MatrixKey {
-	(
-		matrix.view().as_ptr().addr(),
-		profile.to_vec(),
-		matrix.evidence_identity(),
-	)
+/// A signed descriptor selects a pair by first occurrence. Embedded pairs
+/// already contain their signs, so only native controls need dispatch states.
+struct MatrixProfile {
+	pair: usize,
+	states: Vec<i32>,
 }
-/// The matrix-variant kind: deduplication and the variants to materialize, in id order.
+
+/// The retained operators keep the addresses in both lookup tables live.
+/// Only the insertion-ordered vectors reach materialization.
 #[derive(Default)]
 pub struct MatrixVariants {
-	variants: Vec<(NumericalOperator, Vec<bool>)>,
+	profiles: Vec<MatrixProfile>,
+	pairs: Vec<(NumericalOperator, Vec<bool>)>,
 	ids: BTreeMap<MatrixKey, MatrixId>,
+	pair_ids: BTreeMap<MatrixKey, usize>,
 }
 impl MatrixVariants {
 	/// Unitary evidence and recipe sizing are checked even for a repeat: an invalid
@@ -227,54 +228,97 @@ impl MatrixVariants {
 		&mut self,
 		matrix: &NumericalOperator,
 		profile: &[bool],
+		width: usize,
 		inputs: &PreparationInputs,
 		budget: &mut Budget,
 	) -> Result<MatrixId> {
 		execution::admit_native_unitary(matrix, inputs.fingerprint.validation_epsilon)?;
-		let bytes = matrix_bytes(matrix, profile, inputs.gpu)?;
-		let key = matrix_key(matrix, profile);
+		let recipe = MatrixRecipe::new(matrix, profile)?;
+		if usize::try_from(recipe.width()).map_err(|_| Error::Overflow)? > width {
+			return Err(Error::Value("matrix and controls exceed register width"));
+		}
+		let pair_bytes = matrix_bytes(matrix, recipe, inputs.gpu)?;
+		let key = recipe.profile_key();
 		if let Some(&id) = self.ids.get(&key) {
 			return Ok(id);
 		}
-		budget.charge(Kind::MatrixVariant, 1, bytes)?;
-		self.variants
-			.try_reserve(1)
+		let pair_key = recipe.pair_key();
+		let existing = self.pair_ids.get(&pair_key).copied();
+		// Two lookup trees, including their first nodes, and the simultaneous
+		// request and dispatch storage. Check the whole delta before allocation.
+		let states_len = if recipe.uses_native_controls() {
+			profile.len()
+		} else {
+			0
+		};
+		let bytes = states_len
+			.checked_mul(size_of::<i32>())
+			.and_then(|n| {
+				n.checked_add(const { size_of::<MatrixProfile>() + size_of::<MatrixKey>() + 256 })
+			})
+			.and_then(|n| n.checked_add(if self.ids.is_empty() { 2048 } else { 0 }))
+			.and_then(|n| n.checked_add(if existing.is_none() { pair_bytes } else { 0 }))
+			.ok_or(Error::Overflow)?;
+		budget.total_with(bytes)?;
+		let mut states = reserve_vec(states_len)?;
+		if recipe.uses_native_controls() {
+			states.extend(profile.iter().copied().map(i32::from));
+		}
+		self.profiles
+			.try_reserve_exact(1)
 			.map_err(|_| Error::Allocation)?;
-		let id = MatrixId(self.variants.len());
-		self.variants.push((matrix.clone(), key.1.clone()));
+		let mut embedding = Vec::new();
+		if existing.is_none() {
+			self.pairs
+				.try_reserve_exact(1)
+				.map_err(|_| Error::Allocation)?;
+			if !recipe.uses_native_controls() {
+				embedding = reserve_vec(profile.len())?;
+				embedding.extend_from_slice(profile);
+			}
+		}
+		budget.charge(Kind::MatrixVariant, 1, bytes)?;
+		let pair = existing.unwrap_or_else(|| {
+			let index = self.pairs.len();
+			self.pairs.push((matrix.clone(), embedding));
+			self.pair_ids.insert(pair_key, index);
+			index
+		});
+		let id = MatrixId(self.profiles.len());
+		self.profiles.push(MatrixProfile { pair, states });
 		self.ids.insert(key, id);
 		Ok(id)
 	}
 }
-/// Native forward and adjoint storage, staging and key allowance for one variant.
-fn matrix_bytes(matrix: &NumericalOperator, controls: &[bool], gpu: bool) -> Result<usize> {
-	let recipe = MatrixRecipe::new(matrix, controls)?;
-	let dimension = recipe.native_dimension();
+/// Native forward and adjoint storage, staging and key allowance for one pair.
+fn matrix_bytes(matrix: &NumericalOperator, recipe: MatrixRecipe<'_>, gpu: bool) -> Result<usize> {
 	let entries = crate::native_admission::matrix_elements(
 		if recipe.is_diagonal() {
 			crate::native_admission::MatrixKind::DiagMatr
 		} else {
 			crate::native_admission::MatrixKind::CompMatr
 		},
-		usize::try_from(dimension.ilog2()).map_err(|_| Error::Overflow)?,
+		usize::try_from(recipe.native_dimension().ilog2()).map_err(|_| Error::Overflow)?,
 	)?;
-	let key_storage = controls
-		.len()
-		.checked_mul(size_of::<i32>().saturating_add(1))
+	let embedding = if recipe.uses_native_controls() {
+		0
+	} else {
+		recipe.signed_profile().len()
+	};
+	bytes_for(entries, if gpu { 16 } else { 12 })?
+		.checked_add(matrix.bytes())
+		.and_then(|n| n.checked_add(embedding))
 		.and_then(|n| {
 			n.checked_add(
 				const {
 					size_of::<MatrixKey>()
-						+ 2 * size_of::<NativeMatrix>()
-						+ 12 * size_of::<usize>()
+						+ size_of::<(NumericalOperator, Vec<bool>)>()
+						+ size_of::<NativeMatrix>()
+						+ size_of::<MatrixUpload>()
 						+ 256
 				},
 			)
 		})
-		.ok_or(Error::Overflow)?;
-	bytes_for(entries, if gpu { 16 } else { 12 })?
-		.checked_add(matrix.bytes())
-		.and_then(|bytes| bytes.checked_add(key_storage))
 		.ok_or(Error::Overflow)
 }
 /// Native operators and superoperator, with their staging.
@@ -335,7 +379,7 @@ impl Requests {
 		profile: &[bool],
 	) -> Result<MatrixId> {
 		self.matrices
-			.request(matrix, profile, &self.inputs, &mut self.budget)
+			.request(matrix, profile, self.width, &self.inputs, &mut self.budget)
 	}
 	/// A native Kraus map, shared by every request of the same channel.
 	pub(crate) fn channel(&mut self, kraus: &Arc<[NumericalOperator]>) -> Result<ChannelId> {
@@ -418,10 +462,18 @@ impl Requests {
 		#[cfg(feature = "qsvt")]
 		let dispatch_scratch = oracles.dispatch_scratch_bytes()?;
 		let oracles = oracles.admit(width, &mut budget, |matrix, profile, budget| {
-			matrices.request(matrix, profile, &inputs, budget)
+			matrices.request(matrix, profile, width, &inputs, budget)
 		})?;
+		let mut pairs = reserve_vec(matrices.pairs.len())?;
+		for (matrix, embedding) in &matrices.pairs {
+			pairs.push(MatrixUpload::new(MatrixRecipe::new(matrix, embedding)?)?);
+		}
 		Ok(Admitted {
-			matrices: matrices.variants,
+			matrices: MatrixPool {
+				profiles: matrices.profiles,
+				pairs: reserve_vec(matrices.pairs.len())?,
+			},
+			pairs,
 			channels,
 			reset,
 			oracles,
@@ -435,7 +487,8 @@ impl Requests {
 /// The admitted state: requests and their estimate, no native handles. The owner's
 /// admitted phase holds it beside the caller's reservation.
 pub struct Admitted {
-	matrices: Vec<(NumericalOperator, Vec<bool>)>,
+	matrices: MatrixPool,
+	pairs: Vec<MatrixUpload>,
 	channels: Vec<Arc<[NumericalOperator]>>,
 	reset: bool,
 	oracles: OracleCache,
@@ -444,6 +497,10 @@ pub struct Admitted {
 	dispatch_scratch: usize,
 }
 impl Admitted {
+	#[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
+	pub(crate) fn matrix_pair_ids(&self) -> impl ExactSizeIterator<Item = usize> {
+		self.matrices.profiles.iter().map(|profile| profile.pair)
+	}
 	/// What the caller reserves.
 	pub(crate) fn bytes(&self) -> Result<usize> {
 		self.estimate.total()
@@ -464,9 +521,9 @@ impl Admitted {
 	/// Allocate native handles, in id order, and nothing else. A collective caller runs
 	/// this after its commit point. Locals release every handle on a failure.
 	pub(crate) fn materialize(self) -> Result<Pools> {
-		let mut matrices = reserve_vec(self.matrices.len())?;
-		for (matrix, profile) in &self.matrices {
-			matrices.push(execution::prepare_numerical(matrix, profile)?);
+		let mut matrices = self.matrices;
+		for pair in self.pairs {
+			matrices.pairs.push(pair.materialize()?);
 		}
 		let mut channels = reserve_vec(self.channels.len())?;
 		for kraus in &self.channels {
@@ -485,7 +542,7 @@ impl Admitted {
 		};
 		debug_assert!(
 			[
-				(Kind::MatrixVariant, pools.matrices.len()),
+				(Kind::MatrixVariant, pools.matrix_variants()),
 				(Kind::KrausChannel, pools.channels.len()),
 				(Kind::ResetMap, usize::from(pools.reset.is_some())),
 			]
@@ -497,18 +554,36 @@ impl Admitted {
 	}
 }
 
+pub(super) struct MatrixPool {
+	profiles: Vec<MatrixProfile>,
+	pairs: Vec<NativeMatrix>,
+}
+impl MatrixPool {
+	pub(super) fn get(&self, id: MatrixId) -> Result<MatrixDispatch<'_>> {
+		let profile = self
+			.profiles
+			.get(id.index())
+			.ok_or(Error::Value("unmaterialized matrix profile"))?;
+		Ok(MatrixDispatch {
+			pair: self
+				.pairs
+				.get(profile.pair)
+				.ok_or(Error::Value("unmaterialized matrix pair"))?,
+			states: &profile.states,
+		})
+	}
+}
+
 /// Materialized native handles, addressed by the ids the walk stored.
 pub struct Pools {
-	matrices: Vec<NativeMatrix>,
+	matrices: MatrixPool,
 	channels: Vec<UniquePtr<quest_sys::KrausMap>>,
 	reset: Option<UniquePtr<quest_sys::KrausMap>>,
 	oracles: OracleCache,
 }
 impl Pools {
-	pub(crate) fn matrix(&self, id: MatrixId) -> Result<&NativeMatrix> {
-		self.matrices
-			.get(id.0)
-			.ok_or(Error::Value("unmaterialized matrix variant"))
+	pub(crate) fn matrix(&self, id: MatrixId) -> Result<MatrixDispatch<'_>> {
+		self.matrices.get(id)
 	}
 	pub(crate) fn channel(&self, id: ChannelId) -> Result<&quest_sys::KrausMap> {
 		self.channels
@@ -534,9 +609,13 @@ impl Pools {
 		self.oracles
 			.run(body, targets, controls, adjoint, register, &self.matrices)
 	}
-	/// Native forward/adjoint pairs shared by every request and oracle profile.
+	/// Ordered signed descriptors shared by direct uses and oracle bodies.
 	pub(crate) const fn matrix_variants(&self) -> usize {
-		self.matrices.len()
+		self.matrices.profiles.len()
+	}
+	/// Distinct physical pairs in first-request order.
+	pub(crate) const fn matrix_pairs(&self) -> usize {
+		self.matrices.pairs.len()
 	}
 	/// Distinct shared oracle bodies.
 	pub(crate) const fn oracle_bodies(&self) -> usize {
@@ -610,6 +689,34 @@ pub mod tests {
 		let mut tolerant = inputs(usize::MAX);
 		tolerant.fingerprint.validation_epsilon = 1e-6;
 		expect_true!(Requests::new(&tolerant, 2)?.matrix(&skewed, &[]).is_ok());
+		Ok(())
+	}
+
+	#[gtest]
+	fn repeated_unitary_requests_still_validate_evidence_and_control_width()
+	-> googletest::Result<()> {
+		let skewed = operator(2, |row, col| if row == col { 1e-8 } else { 1.0 })?.admit_unitary(
+			1e-6,
+			MatrixPolicy::default(),
+			64,
+		)?;
+		let mut tolerant = inputs(usize::MAX);
+		tolerant.fingerprint.validation_epsilon = 1e-6;
+		let mut requests = Requests::new(&tolerant, 2)?;
+		let first = requests.matrix(&skewed, &[false])?;
+		let charged = requests.budget.estimate.total()?;
+		expect_true!(requests.matrix(&skewed, &[true, false]).is_err());
+		let strict = inputs(usize::MAX);
+		for profile in [[false], [true]] {
+			expect_true!(matches!(
+				requests
+					.matrices
+					.request(&skewed, &profile, 2, &strict, &mut requests.budget),
+				Err(Error::Value(_))
+			));
+		}
+		expect_eq!(requests.matrix(&skewed, &[false])?, first);
+		expect_eq!(requests.admit()?.bytes()?, charged);
 		Ok(())
 	}
 
@@ -729,6 +836,42 @@ pub mod tests {
 		expect_gt!(unitary_bytes, 0);
 		expect_lt!(unitary_bytes.saturating_mul(2), general_bytes);
 		expect_eq!(requests.matrix(&unitary.clone(), &profile)?, unitary_id);
+		Ok(())
+	}
+
+	#[gtest]
+	fn native_controls_charge_each_profile_but_only_one_pair_per_storage_and_evidence()
+	-> googletest::Result<()> {
+		let matrix = swap()?;
+		let admit = |matrix: NumericalOperator, tolerance| {
+			matrix.admit_unitary(tolerance, MatrixPolicy::default(), 64)
+		};
+		let unitary = admit(matrix.clone(), 1e-12)?;
+		let new_evidence = admit(matrix, 1e-10)?;
+		let other_storage = admit(swap()?, 1e-12)?;
+		let mut one = Requests::new(&inputs(usize::MAX), 3)?;
+		one.matrix(&unitary, &[false, true])?;
+		let bytes = one.admit()?.bytes()?;
+		let mut two = Requests::new(&inputs(usize::MAX), 3)?;
+		two.matrix(&unitary, &[false, true])?;
+		two.matrix(&unitary, &[true, false])?;
+		let shared = two.admit()?.bytes()?;
+		expect_gt!(shared, bytes);
+		expect_lt!(shared, bytes.saturating_mul(2));
+
+		let mut limited = Requests::new(&inputs(shared), 3)?;
+		let first = limited.matrix(&unitary, &[false, true])?;
+		for different in [&new_evidence, &other_storage] {
+			expect_true!(matches!(
+				limited.matrix(different, &[true, false]),
+				Err(Error::Budget { .. })
+			));
+		}
+		let second = limited.matrix(&unitary, &[true, false])?;
+		expect_ne!(first, second);
+		expect_eq!(first, limited.matrix(&unitary.clone(), &[false, true])?);
+		expect_true!(limited.matrix(&unitary, &[]).is_err());
+		expect_eq!(limited.admit()?.bytes()?, shared);
 		Ok(())
 	}
 
@@ -919,11 +1062,7 @@ pub mod tests {
 	fn layout(handle: &NativeMatrix, gpu: bool) -> usize {
 		match handle {
 			NativeMatrix::Dense { qubits, .. } => 2 * comp_matr(*qubits, gpu),
-			NativeMatrix::UnitaryDense {
-				states,
-				target_count,
-				..
-			} => 2 * comp_matr(*target_count, gpu) + states.len() * 4,
+			NativeMatrix::UnitaryDense { target_count, .. } => 2 * comp_matr(*target_count, gpu),
 			NativeMatrix::Diagonal { qubits, .. } => 2 * diag_matr(*qubits, gpu),
 		}
 	}
@@ -1011,11 +1150,26 @@ pub mod tests {
 			proptest::prop_assert_eq!(distinct.collect::<BTreeSet<_>>().len(), self.oracles.len());
 			proptest::prop_assert_eq!(
 				estimate.kind(Kind::MatrixVariant).count,
-				pools.matrices.len()
+				pools.matrix_variants()
 			);
 			// Oracle bodies request variants of their own.
 			if self.oracles.is_empty() {
-				proptest::prop_assert_eq!(pools.matrices.len(), self.matrices.len());
+				proptest::prop_assert_eq!(pools.matrix_variants(), self.matrices.len());
+				// Only fixture 3 has individual unitary evidence.
+				let native = self
+					.matrices
+					.keys()
+					.filter(|(index, _)| *index == 3)
+					.count();
+				let embedded = self
+					.matrices
+					.keys()
+					.filter(|(index, _)| *index != 3)
+					.count();
+				proptest::prop_assert_eq!(
+					pools.matrix_pairs(),
+					embedded.saturating_add(usize::from(native > 0))
+				);
 			}
 			proptest::prop_assert_eq!(estimate.kind(Kind::KrausChannel).count, self.channels.len());
 			proptest::prop_assert_eq!(pools.channels.len(), self.channels.len());
@@ -1034,8 +1188,16 @@ pub mod tests {
 		) -> std::result::Result<(), TestCaseError> {
 			let matrices = pools
 				.matrices
+				.pairs
 				.iter()
 				.map(|handle| layout(handle, gpu))
+				.chain(
+					pools
+						.matrices
+						.profiles
+						.iter()
+						.map(|profile| size_of_val(profile.states.as_slice())),
+				)
 				.sum::<usize>();
 			proptest::prop_assert!(estimate.kind(Kind::MatrixVariant).bytes >= matrices);
 			let channels = self

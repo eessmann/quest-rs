@@ -225,10 +225,16 @@ impl<'env> PreparedProgram<'env> {
 	pub const fn prepared_oracle_matrix_variants(&self) -> usize {
 		self.pools.oracle_matrix_variants()
 	}
-	/// Native forward/adjoint pairs shared by payloads and reachable oracle bodies.
+	/// Distinct signed matrix descriptors across payloads and reachable oracle bodies.
 	#[must_use]
 	pub const fn prepared_matrix_variants(&self) -> usize {
 		self.pools.matrix_variants()
+	}
+	/// Physical forward and adjoint pairs. Dense unitary descriptors can share
+	/// a pair when their retained storage and numerical evidence agree.
+	#[must_use]
+	pub const fn prepared_matrix_pairs(&self) -> usize {
+		self.pools.matrix_pairs()
 	}
 	#[must_use]
 	pub const fn plan(&self) -> &Program<Executable> {
