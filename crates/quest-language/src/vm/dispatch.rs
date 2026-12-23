@@ -277,22 +277,18 @@ impl<B: QuantumBackend> Engine<'_, B> {
 		Ok(())
 	}
 
-	pub(super) fn replay_prepared(
+	pub(super) fn replay_prepared<'a>(
 		&mut self,
-		occurrence: ValueId,
-		requests: &[OwnedGate],
+		requests: impl ExactSizeIterator<Item = (DispatchId, &'a OwnedGate)>,
 		sink: &mut Sink<'_>,
 	) -> VmResult<(), B::Error> {
 		self.charge(requests.len())?;
-		for (lane, request) in requests.iter().enumerate() {
-			self.dispatch(
-				Cow::Borrowed(request),
-				sink,
-				Some(DispatchId { occurrence, lane }),
-			)?;
+		for (id, request) in requests {
+			self.dispatch(Cow::Borrowed(request), sink, Some(id))?;
 		}
 		Ok(())
 	}
+
 	pub(super) fn dispatch(
 		&mut self,
 		request: Cow<'_, OwnedGate>,

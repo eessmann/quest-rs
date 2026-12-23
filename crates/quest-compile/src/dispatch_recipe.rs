@@ -1,10 +1,12 @@
 //! Pure description of the native dispatch and numerical preparation used by the facade.
 //! Counts describe API calls and payloads, not backend kernels or allocator peaks.
 mod gate;
+mod library;
 mod matrix;
 mod oracle;
 
-pub use gate::{DispatchStep, GateRecipe, NativeDispatch, PrimitiveGate};
+pub use gate::{DispatchStep, GateDecomposition, GateRecipe, NativeDispatch, PrimitiveGate};
+pub use library::{GateRecipeKey, GateRecipeLibrary};
 pub use matrix::{MatrixKey, MatrixRecipe};
 pub use oracle::{
 	OracleProfile, discover_oracle_profiles, discover_oracle_profiles_with_limits,
