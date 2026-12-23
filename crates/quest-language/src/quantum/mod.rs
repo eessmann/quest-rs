@@ -8,7 +8,7 @@ pub mod provenance;
 pub use crate as language;
 pub use crate::rational;
 pub use crate::{
-	matrix::{MatrixPolicy, NumericalOperator, UnitaryAdmission},
+	matrix::{MatrixPolicy, MatrixStorage, NumericalOperator, UnitaryAdmission},
 	rational::RBig,
 };
 pub use error::{Error, Result};
