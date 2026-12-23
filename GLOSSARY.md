@@ -233,6 +233,18 @@ _Avoid_: select callback, diagonal callback, query
 
 ## Optimization
 
+A **scoped claim** identifies the input and output snapshots of one compiler pass or selected optimizer path, together with the guarantee established between them. An **executable snapshot** names the actual bound circuit or verified structured program. A retained ideal source can supply several bindings.
+
+A **checked algebraic rewrite** preserves the ideal action under the preconditions of a rule. **Replayed equivalence** comes from an independent verification of that ideal action.
+
+A **local certificate** checks a named replacement against its target. A **whole-program bound** also requires a proof that all relevant effects permit composition and that execution counts are bounded. **Numerical rounding** identifies a change through floating-point composition with no certified error bound.
+
+A **fusion order** lists each input occurrence exactly once in application order. Each product covers consecutive factors in that order. An internal explicit dependency can collapse only when the verified order preserves it.
+
+**Matrix work** charges 16 × d³ units before each attempted dense product of dimension d. A rejected product consumes work too.
+
+The **optimizer budget ledger** admits cumulative work and simultaneous live storage for one request. **Peak bytes** record the largest simultaneous reservation. **Retained bytes** count the allowances still live at observation. Each distinct matrix allocation contributes its padded payload once while shared. Equal entries in separate allocations count separately.
+
 **Logical operation**:
 One top-level circuit instruction other than a barrier. An identity, an oracle call and a controlled rotation each count once, regardless of their decomposition.
 

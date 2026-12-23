@@ -1,6 +1,70 @@
 # Optimization and certificates
 
-Optimization APIs report which representation changed and which guarantee was established. A smaller gate count, a floating-point residual, and an exact certificate are different evidence.
+## Reading a pass report
+
+Use `report.claim()` on a pass report or `outcome.claim()` after
+`Optimizer::search`. The read-only `ScopedClaim` connects `input()` to
+`output()`. Compare those identifiers with the executable snapshots you
+passed in and received. Its `kind()` describes the weakest guarantee
+established across the selected changes.
+
+| `PassClaim` | What you can rely on |
+| --- | --- |
+| `Unchanged` | The executable identity is the same at both ends. |
+| `ExactAlgebra` | Checked algebraic rules preserve the ideal action. |
+| `ExactReplayed` | An independent replay verified ideal equivalence. |
+| `LocalCertified` | Each certificate covers its own target and replacement. |
+| `GlobalCertified` | The operator error contributions compose across this whole program. |
+| `NumericalRounding` | The selected program includes a binary64 product. Its rounding can change and there is no certified error bound. |
+
+For example, if a pass cancels two Hadamards and the next pass fuses two
+remaining gates, the published result carries `NumericalRounding`.
+If the product loses the cost comparison, that trial leaves the earlier
+claim intact. An exact identity concerns the ideal operation. Floating
+execution can still differ bit by bit. Structural validation, a lower score
+and a small measured residual each answer separate questions.
+
+`outcome.search_report()` gives the optional `BeamReport`.
+`selected_steps()` lists the claims for selected changes in order. With
+`workers`, use `certificate_for(step)` to inspect the exact, rotation or
+approximation evidence for that step. `cumulative_error()` adds selected
+local allowances and can survive a later fusion. Only `GlobalCertified`
+supports a whole-program error bound from `operator_error_bound()`.
+
+### Migrating a caller
+
+Keep the consuming calls and tuple returns. Replace `evidence()`,
+`rounding()`, `rounding_changed()` and `numerical_rounding_changed` with a
+match on `claim().kind()`. The former `OptimizationEvidence` and
+`RoundingStatus` enums are replaced by `PassClaim`. Read `claim().input()`
+and `claim().output()` in place of the old `input_snapshot` and
+`output_snapshot` fields or accessors. Read synthesis bounds through
+`operator_error_bound()`, which returns `Option<&RBig>`. Add
+`max_matrix_work` to explicit `FusionOptions` literals or use
+`..FusionOptions::default()`. Handle overflow from
+`RetainedStorage::matrix` with `?`. A request ledger can return
+`Error::WorkLimit` and `Error::StorageLimit` on mandatory admission.
+
+A symbolic pass names `OptimizerSnapshot::Region`, a bound pass names
+`Bound`, and verified SSA uses `Structured`. Even after `Optimizer::from_region`,
+`snapshot_id()` on the optimizer, input and outcome identifies a bound
+executable. Use `source_snapshot_id()` on the input or outcome for the
+original finite source retained for binding. Two bindings can share the
+source while having different executable identities.
+
+### Choosing an approximation policy
+
+The Native V2 optimizer can apply terminal fusion under
+`ApproximationMode::Disabled` and `ApproximationMode::local(epsilon)?`.
+Disabling certified approximation leaves ordinary floating-point
+optimization enabled. To require composable error bounds, use
+`ApproximationMode::global(epsilon)?`. It excludes numerical fusion and
+admits only supported finite circuits. At admission, `Optimizer` rejects structured
+global requests and finite requests containing numerical payloads,
+oracles, conditionals, measurements, resets or channels. An explicit
+synthesis call can still supply local certificates. Clifford+T search
+also excludes automatic numerical fusion. Direct calls to `fuse` and
+`schedule_and_fuse` remain explicit requests for numerical treatment.
 
 ## Classical structured optimization
 
@@ -31,8 +95,17 @@ justify structural cancellation against an explicit inverse; they do not become
 ideal rational-π angles or permit floating angle merging. The pass preserves
 syntax, captures and sources, records input/output occurrence provenance, and
 independently verifies all SSA after transformation. `StructuredQuantumOptions`
-separates work, storage, compile and linear-synthesis limits. The explicit synthesis methods described below operate separately. Numerical fusion
-uses the bound finite-region representation.
+separates work, storage, compile and linear-synthesis limits.
+
+`Program<Verified>::fuse_terminal` tries numerical fusion in static
+windows under the chosen target policy. The compiler validates each
+resulting oracle fragment before publishing the new SSA and capture bank
+together. `optimize_structured` compares the original and an exact
+cleanup candidate under the same terminal policy. The candidate must
+improve at least one comparable block without worsening another.
+Check the outer report for the selected claim and `skipped_stages()`
+for any declined stages. An intermediate report applies only to its own
+snapshots.
 
 ## Exact region transformations and fusion
 
@@ -46,19 +119,98 @@ Exact local rewrites cancel inverse operations and merge compatible exact rotati
 
 CNOT synthesis acts on a bounded linear reversible map over GF(2). Gaussian and PMH candidates use the same ordered wire interface; selection does not change the basis permutation. The exact affine parity pass tracks X offsets and parity-dependent phases, combines equal parities, and retains scalar phase. A coherent control turns a scalar into relative phase, so discarding it would invalidate the transformation.
 
-Numerical fusion happens after binding. If the circuit applies `A` then `B`,
-the fused matrix is `B * A`. Target order determines the local basis.
-Identical signed controls stay external to the matrix. Differing control
-profiles are embedded in the local basis. Both forms count towards the wire
-limit, so a target with four shared controls needs a limit of at least five
-even when the product is only a two-by-two matrix.
+After binding, `fuse` can combine adjacent gates and supplied matrices,
+including general operators and controlled scalars. The terminal pass
+`schedule_and_fuse` can first commute gates. A supplied matrix keeps its
+schedule position. Both passes keep explicit global phases separate.
+Effects and conditional instructions end a product.
 
-Both fusion passes check the program's matrix budget before composition.
-The source still owns its input matrices while the candidate is built.
-The budget must also accommodate retained products and temporary matrices.
-A candidate that would exceed the limit is skipped. Products use sequential
-faer evaluation and can change rounding. The report gives no exact inverse
-or certified approximation bound.
+If the circuit applies A then B, the fused matrix is `B * A`. The first
+target supplies the least significant local bit. Identical ordered signed
+controls stay external. Differing controls are embedded into the matrix
+so each factor acts as the identity in its own inactive sectors.
+All wires count towards the width limit. A single target with four shared controls therefore needs a limit
+of at least five, even for a two-by-two product.
+
+The compiler checks that ordered factors cover the input occurrences
+exactly once. An explicit dependency can collapse inside one product
+only when the checked order respects it. External edges retain their
+reasons. The compiler rebuilds wire dependencies, checks for cycles and
+validates the result before publication.
+
+Sequential faer multiplication can introduce cancellation or underflow
+even when every entry stays finite. A nonfinite product is skipped.
+The new matrix carries no inherited unitarity evidence. If your next
+step requires it, check the product with `check_unitary` at your chosen
+tolerance. A successful numerical check leaves the pass claim unchanged.
+
+## Sizing fusion and search
+
+Count matrix **storage** by live allocation. A cloned matrix used twice
+retains one padded payload. Two independent matrices with equal entries
+retain two. This also applies inside channels, conditionals and oracle
+bodies. Every reference still incurs operand costs and every application
+still contributes execution work. Use `region.matrix_bytes()` for the
+distinct payload in one region. For several regions, pass one
+`quest_compile::language::quantum::RetainedStorage` to
+`retained_bytes_with` on each and read `matrix_bytes()` on that walk.
+Drop the walk to release its references.
+
+The portable pass accepts the following `FusionOptions` limits.
+
+| Limit | Default | What it covers |
+| --- | ---: | --- |
+| `max_qubits` | 4 | Targets and controls in one product |
+| `max_fused_operations` | 32 | Factors in a block |
+| `max_matrix_bytes` | 1 MiB | All new products and temporary matrices live together in one order |
+| `max_matrix_work` | 10,000,000 | Sum of 16 × d³ for attempted products of dense dimension d |
+| `max_provenance_bytes` | 64 MiB | Edited history, report, ordering witness and verification scratch |
+| `max_provenance_work` | 4,000,000 | Setup, scoring, history and verification work |
+
+The source's `ProgramLimits::max_matrix_bytes` also includes the input
+allocations. Keep room for an earlier product while its replacement and
+temporary buffers coexist. For example, two references to the same
+128-byte two-by-two matrix can share one input. With identical operands,
+their product needs another 128 bytes and 128 matrix-work units. The
+program peak is 256 bytes even though the result retains only 128.
+
+Read `matrix_work` and `work` separately on the portable report.
+`peak_matrix_bytes` includes the inputs and `matrix_bytes` counts the
+returned program. `fusion_status` is `None` for an exact pass.
+`FusionStatus::MatrixBytes` can skip a pair and leave room for smaller
+ones. `MatrixWork`, `ProvenanceWork` and `ProvenanceBytes` stop further
+proposals. Invalid inputs or insufficient space for mandatory checks
+produce errors. Optional exhaustion preserves earlier verified rewrites.
+
+### Terminal search and the shared budget
+
+`TerminalOptions` defaults to a window of 64 instructions, four wires,
+32 factors, 1 MiB of new matrix storage and 64 MiB for provenance.
+`TerminalReport::matrix_work()` includes rejected products across orders.
+`peak_matrix_bytes()` reports the largest single-order matrix peak.
+`fusion_status()` records configured limits even if `status()` says
+`TerminalStatus::Complete`. Only a strict, comparable improvement on the
+same deployment replaces the incumbent. A tie keeps it.
+
+Use `OptimizationLimits` for the whole request. The default ceilings
+are 10,000,000 work units and 256 MiB. This ledger covers the original,
+current best and challenger while they coexist, including live matrix
+allocations, metadata, proofs, reports, scoring and verification scratch.
+Product work counts towards the request limit. Rejecting a proposal releases its
+temporary storage and leaves spent work charged. On optional
+`WorkLimit` or `StorageLimit`, inspect the last fully admitted result.
+`Unscorable` signals a comparison that could not justify a change.
+Read `TerminalReport::status()` or `OptimizationOutcome::stop_reason()`
+separately from the mathematical claim.
+
+`outcome.budget()` records `work`, `peak_bytes` and `retained_bytes`
+at optimizer publication. To follow live usage, clone `optimizer.ledger()`
+before search and inspect `usage()` while the outcome lives and after
+dropping it. For direct terminal calls, inspect the ledger you supplied.
+A retained opaque communication trace can outlive the report. The
+compiler uses conservative reservations. Process RSS, caller-owned
+programs extracted by `into_input` or `into_program`, and native
+preparation have separate lifetimes and costs.
 
 ## Choosing what to count
 
@@ -188,10 +340,14 @@ interpreter steps, 64 call frames and 64 MiB of storage.
 
 If that trace cannot complete, the report instead composes sequential costs and
 takes the maximum across exclusive branches through acyclic control flow and
-nonrecursive calls. Input-dependent or unproved loops and measurement/reset paths
-retain local certificates and return no whole-program bound. Exhausting an
-analysis budget never establishes a termination claim. The resulting rational
-bound counts executed replacements times the requested local epsilon.
+nonrecursive calls. Both analyses withhold the bound for unsupported
+payloads (including channels), captured oracles or unproved effects.
+For example, the matrix `2I` after an approximate rotation can double
+its error. Counting that rotation once could underestimate the result.
+Unproved loops and measurement or reset paths can likewise leave only
+local certificates. Exhausting an analysis budget never establishes
+termination. When the proof succeeds, the bound is the maximum number
+of executed replacements times the requested local epsilon.
 
 `Program<Verified>::optimize_zx` scans bounded static Clifford+T windows
 within each block. Dynamic operands, parameters, calls and effects stop a window.
@@ -201,6 +357,16 @@ candidate and its SSA adapter are checked for complete exact matrix equality.
 These transformations can change resource consumption, so a successful
 mathematical equivalence claim does not promise the same point of interpreter
 budget exhaustion.
+
+## Checking numerical changes
+
+The compiler tests replay small circuits one basis column at a time
+with independent scalar arithmetic. They check complex amplitudes,
+including phase, on permuted targets, signed controls, inactive sectors
+and controlled scalars. The tests require the proposed fusion to occur.
+For your solver, include any badly scaled input matrices and compare
+the actual observables on the intended deployment. A small residual on
+a test circuit supplies no bound for other inputs.
 
 ## Source and compiled artifacts
 

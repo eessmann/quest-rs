@@ -48,6 +48,8 @@ Use the following map to locate the code responsible for each decision.
 | Verify structured control flow or finite quantum dependencies | [SSA verification](crates/quest-language/src/ssa/verify.rs) and [quantum regions](crates/quest-language/src/quantum/) |
 | Derive reachable backend requirements and check typed handlers | [Call graph](crates/quest-language/src/ssa/verify/calls.rs) and [interpreter](crates/quest-language/src/vm/mod.rs) |
 | Preserve exact semantics during rewrites | [Structured passes](crates/quest-compile/src/structured/) and [region passes](crates/quest-compile/src/optimize/) |
+| Track executable guarantees | [Scoped claims](crates/quest-compile/src/optimizer_contracts/claim.rs) and [selected steps](crates/quest-compile/src/beam/path.rs) |
+| Count shared matrix allocations | [Retained storage](crates/quest-language/src/quantum/storage.rs) and [publication allowances](crates/quest-compile/src/optimizer_contracts/budget/publication.rs) |
 | Choose and compose bounded numerical candidates | [Logical estimates](crates/quest-compile/src/optimize/numerical.rs), [fusion](crates/quest-compile/src/optimize/fusion.rs) and [terminal scoring](crates/quest-compile/src/optimize/terminal.rs) |
 | Account for work, deployment and opaque communication | [Optimizer budgets](crates/quest-compile/src/optimizer_contracts/budget.rs) and [target forecasts](crates/quest-compile/src/optimizer_contracts/cost.rs) |
 | Resolve static lanes and replay borrowed requests | [Prepared dispatch](crates/quest-language/src/vm/prepared.rs) and [interpreter dispatch](crates/quest-language/src/vm/dispatch.rs) |
@@ -80,6 +82,26 @@ native scoring. The runtime cases verify the selected program against the
 original on every amplitude before timing warm executions. They exclude
 preparation and state initialization. Record the deployment and execution
 count with any performance claim.
+
+For [optimizer claims and admission](docs/adr/0022-scope-optimizer-claims-and-admit-live-resources.md),
+test the public pass or optimizer report against the actual executable
+snapshots. Exercise an exact limit and a one-unit shortfall, then check the
+live ledger before and after dropping the outcome. Cover a losing product
+and a shared input. Preserve the [independent scalar evaluator](crates/quest-compile/tests/differential/reference.rs)
+when changing product realization. Require the intended rewrite before
+comparing every complex basis column, including phase and inactive sectors.
+
+```sh
+cargo nextest run --locked -p quest-language --test matrix_storage
+cargo nextest run --locked -p quest-compile --all-features --test differential --test fusion_limits --test publication_leases --test terminal_contract --test structured_terminal
+cargo bench --locked -p quest-compile --bench compiler -- compiler/terminal_
+```
+
+The [terminal cases](crates/quest-compile/benches/compiler/terminal.rs)
+check the actual publication and report work, peak and retained bytes
+before timing. Compare the [recorded configuration and limits](docs/verification/2026-12-23-optimizer-publication.md)
+when repeating these CPU measurements. Native preparation and execution
+need separate experiments.
 
 ## Checks
 
