@@ -115,7 +115,14 @@ fn structured_pipeline_exhaustion_retains_original_publication() -> Result<()> {
 	let program = Program::<Constructed>::parse("qubit q; h q; h q;", "pipeline.qasm")?.verify()?;
 	let snapshot = program.ssa().snapshot();
 	// Exhaustion before and during the SSA analysis must both identify work.
-	for work in [1, 2] {
+	let admitted = quest_compile::Optimizer::from_verified_structured(
+		program.clone(),
+		options(1, ApproximationMode::Disabled)?,
+	)?
+	.ledger()
+	.usage()
+	.work;
+	for work in [admitted, admitted.saturating_add(1)] {
 		let ledger = BudgetLedger::new(OptimizationLimits::new(work, 256 * 1024 * 1024)?);
 		let outcome = program
 			.clone()
@@ -350,7 +357,14 @@ fn mixed_parameter_bodies_fuse_and_dynamic_or_trapping_windows_stay_separate() -
 fn exhausted_structured_transaction_keeps_original_snapshot_and_bank() -> Result<()> {
 	let program = Program::<Constructed>::parse("qubit q; h q; x q;", "budget.qasm")?.verify()?;
 	let snapshot = program.ssa().snapshot();
-	let ledger = BudgetLedger::new(OptimizationLimits::new(1, 256 * 1024 * 1024)?);
+	let admitted = quest_compile::Optimizer::from_verified_structured(
+		program.clone(),
+		options(1, ApproximationMode::Disabled)?,
+	)?
+	.ledger()
+	.usage()
+	.work;
+	let ledger = BudgetLedger::new(OptimizationLimits::new(admitted, 256 * 1024 * 1024)?);
 	let outcome = program.fuse_terminal(
 		TerminalOptions::default(),
 		&options(1, ApproximationMode::Disabled)?,
@@ -632,5 +646,22 @@ fn structured_terminal_replays_the_peak_and_falls_back_one_byte_short() -> Resul
 	expect_lt!(short.usage().peak_bytes, usage.peak_bytes);
 	drop(fallback);
 	expect_eq!(short.usage().retained_bytes, 0);
+	Ok(())
+}
+
+#[gtest]
+fn structured_terminal_reports_a_configured_skip_even_after_a_complete_search() -> Result<()> {
+	let program = Program::<Constructed>::parse("qubit q; h q; x q;", "limit.qasm")?.verify()?;
+	let outcome = program.fuse_terminal(
+		TerminalOptions::new(64, 1, 32, 383, 64 * 1024 * 1024)?,
+		&options(1, ApproximationMode::Disabled)?,
+		&BudgetLedger::new(OptimizationLimits::default()),
+	)?;
+	expect_eq!(outcome.report().status(), TerminalStatus::Complete);
+	expect_eq!(outcome.report().fused_windows(), 0);
+	expect_eq!(
+		outcome.report().fusion_status(),
+		Some(FusionStatus::MatrixBytes)
+	);
 	Ok(())
 }

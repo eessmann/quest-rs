@@ -62,6 +62,13 @@ pub struct ProgramLimits {
 	/// Maximum retained rewrite-history storage.
 	pub max_provenance_bytes: usize,
 }
+impl ProgramLimits {
+	// Use the same metadata ceiling for ideal and compiled operations.
+	// Matrix payloads and history have independent limits.
+	const fn fits_metadata(self, bytes: usize) -> bool {
+		bytes.div_ceil(4096) <= self.max_operations
+	}
+}
 impl Default for ProgramLimits {
 	fn default() -> Self {
 		Self {
@@ -831,7 +838,7 @@ impl QuantumRegion {
 		let metadata = bytes
 			.checked_sub(storage.matrix_bytes)
 			.ok_or(Error::Budget("region storage"))?;
-		if metadata.div_ceil(4096) > limits.max_operations {
+		if !limits.fits_metadata(metadata) {
 			return Err(Error::Budget("region storage"));
 		}
 		if provenance.retained_bytes()? > limits.max_provenance_bytes {
@@ -1502,9 +1509,7 @@ impl BoundRegion {
 			.and_then(|bytes| bytes.checked_sub(history))
 			.and_then(|bytes| bytes.checked_sub(size_of::<Self>()))
 			.ok_or(Error::Budget("compiled region storage"))?;
-		if history > self.limits.max_provenance_bytes
-			|| metadata.div_ceil(512) > self.limits.max_operations
-		{
+		if history > self.limits.max_provenance_bytes || !self.limits.fits_metadata(metadata) {
 			return Err(Error::Budget("compiled region storage"));
 		}
 		Ok(self)

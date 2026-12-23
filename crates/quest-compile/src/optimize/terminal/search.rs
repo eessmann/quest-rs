@@ -58,6 +58,10 @@ impl TerminalSearch {
 		match search.explore(&mut result) {
 			Ok(()) => (),
 			Err(Error::WorkLimit) => result.report.status = TerminalStatus::WorkLimit,
+			Err(Error::Budget("compiled region storage")) => {
+				result.report.fusion.status = crate::FusionStatus::ProgramBytes;
+				result.report.status = TerminalStatus::StorageLimit;
+			}
 			Err(Error::StorageLimit | Error::Budget(_)) => {
 				result.report.status = TerminalStatus::StorageLimit;
 			}

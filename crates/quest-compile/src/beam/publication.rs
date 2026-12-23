@@ -15,6 +15,7 @@ fn initial_report(snapshot: OptimizerSnapshot) -> CompilerResult<BeamReport> {
 	Ok(BeamReport {
 		claim: ScopedClaim::unchanged(snapshot),
 		selected_steps,
+		fusion: None,
 		rounds: 0,
 		generated: 0,
 		admitted: 0,
@@ -112,6 +113,9 @@ pub(super) fn run_inner(
 					.copied(),
 				crate::OptimizerSnapshot::Structured(outcome.program().ssa().snapshot()),
 			)?;
+			report.fusion = selected
+				.terminal_report()
+				.and_then(crate::StructuredTerminalReport::fusion_status);
 			let stop_reason = terminal_stop(outcome.report().status());
 			let (program, structured, allowances) = outcome.into_parts();
 			report.structured = Some(structured);
@@ -173,19 +177,23 @@ pub(super) fn run_bound(
 	drop(preparation);
 	// An unsupported operation cannot become an ideal generator input by
 	// retrying the same conversion. Native scoring can still accept the bound form.
-	let (_, published, claim, allowances, status) = match score_candidate(&bound, config, ledger) {
+	let scored = match score_candidate(&bound, config, ledger) {
 		Ok(value) => value,
 		Err(error) => return fallback(bound, report, error),
 	};
 	report.rounds = 1;
 	report.generated = 1;
-	report.admitted = usize::from(published.is_some());
-	let selected = published.unwrap_or(bound);
-	report.select([claim], OptimizerSnapshot::Bound(selected.snapshot_id()))?;
+	report.admitted = usize::from(scored.terminal.is_some());
+	report.fusion = scored.fusion;
+	let selected = scored.terminal.unwrap_or(bound);
+	report.select(
+		[scored.claim],
+		OptimizerSnapshot::Bound(selected.snapshot_id()),
+	)?;
 	Ok(BeamRun {
 		input: OptimizerInput::Bound(selected),
-		stop_reason: terminal_stop(status),
+		stop_reason: terminal_stop(scored.status),
 		report,
-		allowances,
+		allowances: scored.ownership.publication,
 	})
 }

@@ -17,6 +17,8 @@ pub enum FusionStatus {
 	MatrixBytes,
 	/// The next product would exceed the portable matrix work allowance.
 	MatrixWork,
+	/// The verified order exceeded the compiled region's metadata allowance.
+	ProgramBytes,
 	/// No room remained to record a further rewrite.
 	ProvenanceBytes,
 	/// The next proof or scoring step would exceed the portable work allowance.
@@ -40,7 +42,6 @@ pub(in crate::optimize) struct Order<'a> {
 	stopped: bool,
 	max_work: usize,
 	max_preparation: usize,
-	evidence: usize,
 	usage: &'a mut FusionUsage,
 	request: Option<&'a BudgetLedger>,
 	leases: MatrixLeases,
@@ -75,7 +76,6 @@ impl<'a> Order<'a> {
 			stopped: false,
 			max_work,
 			max_preparation,
-			evidence: source.provenance().evidence().len(),
 			usage,
 			request,
 			leases,
@@ -123,7 +123,7 @@ impl<'a> Order<'a> {
 		if self.stopped {
 			return Ok(None);
 		}
-		let work = super::prepare::proposal_work(earlier, later, self.evidence)?;
+		let work = super::prepare::proposal_work(earlier, later)?;
 		let Some(total) = self
 			.usage
 			.work

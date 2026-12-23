@@ -1,7 +1,7 @@
 //! Bound-region fusion with logical work and matrix storage estimates.
 use super::{
 	OptimizationReport, Rewrite, RewriteKind,
-	fusion::{FusionUsage, Order, Prepared, matrix_bytes},
+	fusion::{FusionStatus, FusionUsage, Order, Prepared, matrix_bytes},
 };
 use crate::{BoundRegion, Error, Instruction, Operation, Result};
 use std::{sync::Arc, time::Instant};
@@ -287,8 +287,23 @@ impl NumericalPasses for BoundRegion {
 				&output,
 				&prepared.history,
 			)?;
-			report.provenance = Arc::new(prepared.history);
-			self = self.replace_compiled(output, dependencies, Arc::clone(&report.provenance))?;
+			let history = Arc::new(prepared.history);
+			// The original and its report remain authoritative until the
+			// replacement passes the compiled region's own admission checks.
+			match self
+				.clone()
+				.replace_compiled(output, dependencies, Arc::clone(&history))
+			{
+				Ok(program) => {
+					report.provenance = history;
+					self = program;
+				}
+				Err(Error::Budget("compiled region storage") | Error::StorageLimit) => {
+					report.rewrites.clear();
+					report.fusion_status = Some(FusionStatus::ProgramBytes);
+				}
+				Err(error) => return Err(error),
+			}
 		}
 		report.finish_fusion(self, before, start)
 	}

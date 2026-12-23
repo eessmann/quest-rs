@@ -3,47 +3,74 @@ use super::{LanguageError, Program, Verified, artifact, source_storage};
 use crate::{BudgetLease, BudgetLedger, Error};
 use quest_language::quantum::RetainedStorage;
 
+/// Cache bounds when a publication changes. Request admission must be
+/// able to reserve its first traversal without walking the banks itself.
+#[derive(Debug, Clone, Default)]
+pub(super) struct StorageWalk {
+	bytes: usize,
+	work: usize,
+	evidence_bytes: usize,
+}
+
 impl Program<Verified> {
-	pub(crate) fn storage_walk_bytes(&self) -> usize {
-		self.state
-			.origin
-			.iter()
-			.chain(&self.state.embedded_origins)
-			.map(|region| region.storage_walk_bytes())
-			.chain(
-				self.state
-					.payloads
-					.values()
-					.map(crate::QuantumPayload::storage_walk_bytes),
-			)
-			.chain(
-				self.state
-					.oracles
-					.values()
-					.map(crate::OracleFragment::storage_walk_bytes),
-			)
-			.fold(0, usize::saturating_add)
+	pub(crate) const fn storage_walk_bytes(&self) -> usize {
+		self.state.walk.bytes
 	}
 
-	pub(crate) fn storage_walk_work(&self) -> usize {
-		self.state
+	pub(crate) const fn storage_walk_work(&self) -> usize {
+		self.state.walk.work.saturating_add(
+			self.state
+				.walk
+				.evidence_bytes
+				.div_ceil(artifact::EVIDENCE_BYTE_ALLOWANCE),
+		)
+	}
+
+	pub(super) fn refresh_evidence(&mut self) -> Result<(), LanguageError> {
+		// One work unit per encoded byte bounds nested evidence and
+		// specialization visits, including the values of immutable arrays.
+		self.state.walk.evidence_bytes = artifact::evidence_storage(&(
+			&self.state.artifact_sources,
+			&self.state.artifact_publishers,
+			&self.state.compilation_evidence,
+			&self.state.specializations,
+		))
+		.map_err(|_| LanguageError::Budget("artifact evidence storage"))?;
+		Ok(())
+	}
+
+	pub(super) fn refresh_walk(&mut self) {
+		let state = &mut self.state;
+		let mut work = state
+			.sources
+			.iter()
+			.count()
+			.saturating_add(state.exact_captures.len())
+			.saturating_add(state.locations.len())
+			.saturating_add(1);
+		let mut bytes = 0usize;
+		for (visits, scratch) in state
 			.origin
 			.iter()
-			.chain(&self.state.embedded_origins)
-			.map(|region| region.storage_walk_work())
+			.chain(&state.embedded_origins)
+			.map(|region| (region.storage_walk_work(), region.storage_walk_bytes()))
 			.chain(
-				self.state
+				state
 					.payloads
 					.values()
-					.map(crate::QuantumPayload::storage_walk_work),
+					.map(|payload| (payload.storage_walk_work(), payload.storage_walk_bytes())),
 			)
 			.chain(
-				self.state
+				state
 					.oracles
 					.values()
-					.map(crate::OracleFragment::storage_walk_work),
-			)
-			.fold(1, usize::saturating_add)
+					.map(|oracle| (oracle.storage_walk_work(), oracle.storage_walk_bytes())),
+			) {
+			work = work.saturating_add(1).saturating_add(visits);
+			bytes = bytes.saturating_add(scratch);
+		}
+		state.walk.work = work;
+		state.walk.bytes = bytes;
 	}
 
 	pub(super) fn extra_storage(
@@ -58,15 +85,7 @@ impl Program<Verified> {
 			.transpose()?
 			.unwrap_or(0);
 		bytes = bytes
-			.checked_add(
-				artifact::evidence_storage(&(
-					&self.state.artifact_sources,
-					&self.state.artifact_publishers,
-					&self.state.compilation_evidence,
-					&self.state.specializations,
-				))
-				.map_err(|_| LanguageError::Budget("artifact evidence storage"))?,
-			)
+			.checked_add(self.state.walk.evidence_bytes)
 			.ok_or(LanguageError::Budget("artifact evidence storage"))?;
 		for region in &self.state.embedded_origins {
 			bytes = bytes

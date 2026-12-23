@@ -179,8 +179,13 @@ Read `matrix_work` and `work` separately on the portable report.
 returned program. `fusion_status` is `None` for an exact pass.
 `FusionStatus::MatrixBytes` can skip a pair and leave room for smaller
 ones. `MatrixWork`, `ProvenanceWork` and `ProvenanceBytes` stop further
-proposals. Invalid inputs or insufficient space for mandatory checks
-produce errors. Optional exhaustion preserves earlier verified rewrites.
+proposals. Ideal and compiled regions allow 4096 metadata bytes per
+configured operation, pooled across the region. Compiled metadata
+includes source labels, bindings and dependencies. If final admission
+fails, `ProgramBytes` identifies the rejected publication. The original
+snapshot and history remain available and attempted work stays charged.
+Invalid inputs or insufficient space for mandatory checks produce errors.
+Optional exhaustion preserves the last fully admitted publication.
 
 ### Terminal search and the shared budget
 
@@ -192,10 +197,21 @@ produce errors. Optional exhaustion preserves earlier verified rewrites.
 `TerminalStatus::Complete`. Only a strict, comparable improvement on the
 same deployment replaces the incumbent. A tie keeps it.
 
+`StructuredTerminalReport::fusion_status()` records the first limit
+reached across attempted windows. `BeamReport::fusion_status()` reports
+the selected terminal treatment, including when it keeps the input.
+Both return `None` if no terminal fusion ran. For example, a 383-byte
+matrix allowance skips an H and X product that requires 384 bytes.
+The search can complete with `Some(FusionStatus::MatrixBytes)`.
+
 Use `OptimizationLimits` for the whole request. The default ceilings
 are 10,000,000 work units and 256 MiB. This ledger covers the original,
 current best and challenger while they coexist, including live matrix
 allocations, metadata, proofs, reports, scoring and verification scratch.
+Historical evidence sizes are cached when records are added. A finite
+graph edit copies the immutable handles. Structured admission includes
+source, capture and location visits and reserves one work unit per
+encoded byte of historical evidence and input specializations.
 Product work counts towards the request limit. Rejecting a proposal releases its
 temporary storage and leaves spent work charged. On optional
 `WorkLimit` or `StorageLimit`, inspect the last fully admitted result.

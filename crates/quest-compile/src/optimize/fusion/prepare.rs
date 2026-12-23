@@ -109,17 +109,12 @@ fn operand_count(i: &Instruction) -> Result<usize> {
 }
 
 /// Interface discovery, ordered target lookup, control matching, the pair
-/// heuristic, two provenance inputs, and the evidence scan on graph growth.
-pub(super) fn proposal_work(
-	earlier: &Instruction,
-	later: &Instruction,
-	evidence: usize,
-) -> Result<usize> {
+/// heuristic and two provenance inputs. Historical evidence sizes are cached.
+pub(super) fn proposal_work(earlier: &Instruction, later: &Instruction) -> Result<usize> {
 	operand_count(earlier)?
 		.checked_add(operand_count(later)?)
 		.and_then(|n| n.checked_add(1)?.checked_pow(2))
 		.and_then(|n| n.checked_mul(4)?.checked_add(8))
-		.and_then(|n| n.checked_add(evidence))
 		.ok_or(Error::Budget("fusion proposal work"))
 }
 
@@ -156,10 +151,15 @@ impl Forecast {
 		// projected edges, wire indices, and the replacement validator.
 		// Its identity walk can add at most one new payload per two inputs.
 		let edge_bytes = const { 4 * size_of::<DependencyEdge>() };
-		let bytes = weighted(&[(count, 1536), (edges, edge_bytes), (wires, 384)])
-			.and_then(|n| n.checked_add(source.storage_walk_bytes()))
-			.and_then(|n| n.checked_add(if count == 0 { 0 } else { 8192 }))
-			.ok_or(Error::Budget("fusion verification storage"))?;
+		let bytes = weighted(&[
+			(count, 1536),
+			(edges, edge_bytes),
+			(wires, 384),
+			(bindings, 512),
+		])
+		.and_then(|n| n.checked_add(source.storage_walk_bytes()))
+		.and_then(|n| n.checked_add(if count == 0 { 0 } else { 8192 }))
+		.ok_or(Error::Budget("fusion verification storage"))?;
 		Ok(Self { work, bytes })
 	}
 }

@@ -894,3 +894,91 @@ fn opaque_measurements_retain_the_input_when_no_trace_can_be_built() -> Result<(
 	}
 	Ok(())
 }
+
+#[gtest]
+fn stale_angle_targets_cannot_cancel_two_positive_rotations() -> Result<()> {
+	use quest_compile::{Angle, Error};
+	let mut builder = QuantumRegionBuilder::new(1, 0)?;
+	for numerator in [1, -1] {
+		builder.gate(
+			Gate::Rz(Angle::pi(numerator, 2)?),
+			&[builder.qubit(0)?],
+			&[],
+		)?;
+	}
+	let source = builder.finish()?.bind(&[])?;
+	let mut instructions = source.instructions().to_vec();
+	let operation = instructions
+		.first()
+		.ok_or(Error::InvalidId)?
+		.operation()
+		.clone();
+	instructions.last_mut().ok_or(Error::InvalidId)?.operation = operation;
+	let input = source.clone().replace_compiled(
+		instructions,
+		source.dependencies().to_vec(),
+		std::sync::Arc::clone(source.provenance_arc()),
+	)?;
+	let snapshot = input.snapshot_id();
+	let result =
+		Optimizer::from_bound(input, options(1)?)?.search(BeamOptions::new(1, 1, 1, 1)?)?;
+	expect_eq!(result.claim().kind(), PassClaim::Unchanged);
+	expect_eq!(
+		result.snapshot_id(),
+		quest_compile::OptimizerSnapshot::Bound(snapshot)
+	);
+	Ok(())
+}
+
+#[gtest]
+fn bound_parity_reserves_a_shared_matrix_once_across_replay_and_search() -> Result<()> {
+	use quest_compile::{Error, LinearOptions, MatrixPolicy, NumericalOperator, ParityOptions};
+	let mut builder = QuantumRegionBuilder::new(7, 0)?;
+	let wires = (0..7)
+		.map(|i| builder.qubit(i))
+		.collect::<quest_compile::Result<Vec<_>>>()?;
+	let matrix = NumericalOperator::from_view(
+		faer::Mat::from_fn(128, 128, |r, c| {
+			num_complex::Complex64::from(f64::from(r == c))
+		}),
+		MatrixPolicy::default(),
+	)?;
+	let bytes = matrix.bytes();
+	builder.numerical(matrix, &wires, &[])?;
+	for _ in 0..2 {
+		builder.gate(Gate::X, &[builder.qubit(0)?], &[])?;
+	}
+	let source = builder.finish()?;
+	let bound = source.clone().bind(&[])?;
+	let run = |max_bytes| {
+		source.parity_bound_candidate_from(
+			&bound,
+			0,
+			ParityOptions {
+				linear: LinearOptions {
+					max_bytes,
+					..LinearOptions::default()
+				},
+				..ParityOptions::default()
+			},
+			3,
+		)
+	};
+	expect_true!(matches!(
+		run(bytes.saturating_sub(1)),
+		Err(Error::Budget(_))
+	));
+	let outcome = Optimizer::from_region(source.clone(), &[], options(7)?)?
+		.search(BeamOptions::new(1, 1, 5, 1)?)?;
+	expect_eq!(
+		outcome
+			.search_report()
+			.ok_or(Error::InvalidId)?
+			.generator_budget_exhaustions(),
+		0
+	);
+	let (candidate, report) = run(bytes.saturating_add(160 * 1024))?;
+	expect_eq!(report.claim().kind(), PassClaim::ExactReplayed);
+	expect_eq!(candidate.instructions().len(), 1);
+	Ok(())
+}

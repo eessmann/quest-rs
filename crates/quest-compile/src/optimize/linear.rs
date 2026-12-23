@@ -416,7 +416,7 @@ pub fn program_preflight(program: &QuantumRegion, options: LinearOptions) -> Res
 		.checked_add(program.provenance_arc().copy_work()?)
 		.is_none_or(|work| work > options.max_work)
 	{
-		return Err(Error::Budget("linear scan work"));
+		return Err(Error::WorkLimit);
 	}
 	// One root per operation and one immediate-input edge per window member.
 	// Reports and rewritten occurrences share history instead of copying leaves.

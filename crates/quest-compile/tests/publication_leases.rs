@@ -234,3 +234,64 @@ fn an_admitted_structured_input_survives_search_report_exhaustion() -> Result<()
 	expect_eq!(ledger.usage().retained_bytes, 0);
 	Ok(())
 }
+
+#[gtest]
+fn structured_admission_reserves_work_for_matrix_free_specialization_history() -> Result<()> {
+	use quest_compile::language::vm::RunInputs;
+	let original = Program::<Constructed>::parse("qubit q; h q;", "history.qasm")?.verify()?;
+	let mut program = original.clone();
+	for _ in 0..32 {
+		program = program.specialize_partial(&RunInputs::default())?;
+	}
+	let admit = |source, limits| {
+		let options = OptimizationOptions::new(
+			target(CostProfile::CliffordTV2, 1)?,
+			limits,
+			ApproximationMode::Disabled,
+		)?;
+		Optimizer::from_verified_structured(source, options)
+	};
+	let baseline = admit(original, OptimizationLimits::default())?
+		.ledger()
+		.usage();
+	let measured = admit(program.clone(), OptimizationLimits::default())?
+		.ledger()
+		.usage();
+	expect_ge!(measured.work, baseline.work.saturating_add(32));
+	let exact = OptimizationLimits::new(measured.work, measured.peak_bytes)?;
+	expect_eq!(admit(program.clone(), exact)?.ledger().usage(), measured);
+	let short = OptimizationLimits::new(measured.work.saturating_sub(1), measured.peak_bytes)?;
+	expect_true!(matches!(admit(program, short), Err(Error::WorkLimit)));
+	Ok(())
+}
+
+#[gtest]
+fn the_last_generator_preserves_request_work_exhaustion() -> Result<()> {
+	let mut builder = QuantumRegionBuilder::new(1, 0)?;
+	let q = builder.qubit(0)?;
+	builder.gate(Gate::H, &[q], &[])?;
+	builder.gate(Gate::X, &[q], &[])?;
+	let source = builder.finish()?;
+	let (_, pass) = source.clone().optimize_exact()?;
+	let run = |limits| -> Result<_> {
+		let options = OptimizationOptions::new(
+			target(CostProfile::CliffordTV2, 1)?,
+			limits,
+			ApproximationMode::Disabled,
+		)?;
+		Ok(Optimizer::from_region(source.clone(), &[], options)?
+			.search(BeamOptions::new(1, 1, 1, 1)?)?)
+	};
+	let full = run(OptimizationLimits::default())?;
+	let limit = full
+		.budget()
+		.work
+		.checked_sub(u64::try_from(pass.work)?)
+		.and_then(|work| work.checked_add(1))
+		.ok_or(Error::InvalidId)?;
+	let outcome = run(OptimizationLimits::new(limit, 256 * 1024 * 1024)?)?;
+	expect_eq!(outcome.budget().work, limit);
+	expect_eq!(outcome.claim().kind(), PassClaim::Unchanged);
+	expect_eq!(outcome.stop_reason(), StopReason::WorkLimit);
+	Ok(())
+}

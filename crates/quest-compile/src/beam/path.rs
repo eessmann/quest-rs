@@ -25,9 +25,10 @@ impl BeamReport {
 	pub(super) fn select_candidate(&mut self, pool: &[Candidate], best: usize) -> Result<()> {
 		let selected = pool.get(best).ok_or(Error::InvalidId)?;
 		self.select_ancestors(pool, best)?;
-		let output = selected.terminal_bound.as_ref().unwrap_or(&selected.bound);
+		self.fusion = selected.scored.fusion;
+		let output = selected.scored.terminal.as_ref().unwrap_or(&selected.bound);
 		self.select(
-			[selected.terminal_claim],
+			[selected.scored.claim],
 			OptimizerSnapshot::Bound(output.snapshot_id()),
 		)
 	}
