@@ -604,15 +604,11 @@ impl SymmetricCarleman {
 	/// Physical ODE residual induced by an arbitrary truncated hierarchy state.
 	///
 	/// Compares the degree-one derivative (including physical scaling) with
-	/// F evaluated at the reconstructed complete physical state. Unlike the
+	/// F evaluated at the recovered complete physical state. Unlike the
 	/// chain-rule truncation defect, this also detects off-manifold moments.
 	/// # Errors
 	/// Rejects invalid hierarchy states, time, or nonfinite residuals.
-	pub fn physical_reconstruction_defect(
-		&self,
-		time: f64,
-		state: &[f64],
-	) -> Result<f64, CfdError> {
+	pub fn moment_recovery_defect(&self, time: f64, state: &[f64]) -> Result<f64, CfdError> {
 		let physical = self.layout.coordinates(state, self.scale)?;
 		let full = self.ode.drift(time, &physical)?;
 		let derivative = self
@@ -623,16 +619,14 @@ impl SymmetricCarleman {
 			.zip(derivative)
 			.fold(0_f64, |sum, (a, b)| sum.hypot(a - b));
 		if !defect.is_finite() {
-			return Err(CfdError::InvalidInput(
-				"physical reconstruction defect overflow",
-			));
+			return Err(CfdError::InvalidInput("moment recovery defect overflow"));
 		}
 		Ok(defect)
 	}
 	/// Euclidean residual of the exact lifted chain rule minus the truncated hierarchy.
 	/// # Errors
 	/// Rejects malformed states and overflow. This is a measured defect, not a theorem.
-	pub fn reconstruction_defect(&self, time: f64, state: &[f64]) -> Result<f64, CfdError> {
+	pub fn chain_rule_defect(&self, time: f64, state: &[f64]) -> Result<f64, CfdError> {
 		let physical = self.ode.drift(time, state)?;
 		let lifted = self.lift(state)?;
 		let truncated = self.drift(time, &lifted)?;

@@ -30,7 +30,7 @@ pub struct RoutingTelemetry {
 	/// Source applies the transform dispatched; zero for a source's standalone apply.
 	pub source_queries: usize,
 	/// Matching applies dispatched: one per query of a matching, one per selected
-	/// child per query of a weighted sum.
+	/// term per query of a weighted sum.
 	pub child_events: usize,
 	/// Summed counters and maximum peak fields across those matching applies.
 	pub routing: RoutingStatistics,

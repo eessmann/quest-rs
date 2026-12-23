@@ -14,8 +14,9 @@ import time
 STAGES = ("preprocessing", "persistence", "load", "prepare", "execution")
 
 
-# This fixture intentionally accepts one exact receipt shape from sparse_capacity.
-# There is no extensible generic JSON acceptance contract.
+# This runner accepts one exact receipt shape: what sparse_capacity writes when it is given no
+# placement. There is no extensible generic JSON acceptance contract.
+SCHEMA_VERSION = 9
 INTEGER_FIELDS = (
     "rank", "ranks", "dimension", "repetitions", "process_address_space_cap_bytes",
     "rss_high_water_bytes", "address_space_high_water_bytes", "baseline_rss_bytes",
@@ -24,13 +25,24 @@ INTEGER_FIELDS = (
     "loaded_retained_upper_bound_bytes", "native_live_reserved_bytes",
     "local_input_entries", "global_input_entries", "local_native_amplitudes",
     "global_native_amplitudes", "producer_sent_payload_bytes", "producer_global_edges",
-    "colors", "persisted_recipe_single_replay_communication_upper_bound_bytes",
-    "execution_sent_bytes", "execution_received_bytes", "execution_coordination_calls",
+    "colors", "execution_sent_bytes", "execution_received_bytes", "execution_coordination_calls",
     "execution_local_pair_candidates", "execution_batches",
 )
 RECEIPT_FIELDS = set(INTEGER_FIELDS) | {
     "model_peak_kind", "persistence_load_measured_communication", "norm",
     "maximum_sample_error", "execution_roundtrip_seconds", "stages",
+}
+REPLAY_BOUND = "persisted_recipe_single_replay_communication_upper_bound_bytes"
+BROADCASTS_ONLY = "logical broadcast calls only; wire bytes and MPI-internal communication unmeasured"
+# By how a receipt reports loading its persisted matching: the fields it has beside
+# RECEIPT_FIELDS, and what it says was measured. The example stopped admitting a portable
+# replay, so only receipts recorded before that carry its bound.
+LOADING = {
+    "plain": ({"schema_version"}, "not instrumented"),
+    "placed": (set(), BROADCASTS_ONLY),
+    "recorded-replay-bound": (
+        {REPLAY_BOUND}, "not instrumented; recipe replay bound is not a load measurement"),
+    "recorded-resource-only": ({REPLAY_BOUND}, BROADCASTS_ONLY),
 }
 STAGE_MEMORY_FIELDS = (
     "rss_endpoint_bytes", "rss_high_water_bytes", "address_space_endpoint_bytes",
@@ -80,7 +92,7 @@ def read_receipt(path):
 
 
 def summarize(rows, ranks, dimension, repetitions, as_cap, rank_budget, node_budget,
-              *, max_ranks=8, max_dimension=4096, ranks_per_node=None, resource_only=False):
+              *, max_ranks=8, max_dimension=4096, ranks_per_node=None, loading="plain"):
     for field, value in (("ranks", ranks), ("dimension", dimension),
                          ("repetitions", repetitions), ("as_cap", as_cap),
                          ("rank_budget", rank_budget), ("node_budget", node_budget)):
@@ -92,15 +104,19 @@ def summarize(rows, ranks, dimension, repetitions, as_cap, rank_budget, node_bud
         raise ValueError("local node modeled placement envelope exceeds budget")
     if type(rows) is not list or len(rows) != ranks:
         raise ValueError("missing rank receipts")
-    if any(type(row) is not dict or set(row) != RECEIPT_FIELDS for row in rows):
+    extra_fields, measured = LOADING[loading]
+    if any(type(row) is not dict or set(row) != RECEIPT_FIELDS | extra_fields for row in rows):
         raise ValueError("incomplete or unknown receipt schema")
     for row in rows:
         for field in INTEGER_FIELDS:
-            if resource_only and field == "persisted_recipe_single_replay_communication_upper_bound_bytes":
-                if row[field] is not None:
-                    raise ValueError("resource-only load has no admitted portable replay bound")
-                continue
             unsigned(row[field], field)
+        if loading == "plain":
+            if unsigned(row["schema_version"], "schema_version") != SCHEMA_VERSION:
+                raise ValueError("unknown receipt schema version")
+        elif loading == "recorded-replay-bound":
+            unsigned(row[REPLAY_BOUND], REPLAY_BOUND)
+        elif loading == "recorded-resource-only" and row[REPLAY_BOUND] is not None:
+            raise ValueError("resource-only load has no admitted portable replay bound")
     if sorted(row["rank"] for row in rows) != list(range(ranks)):
         raise ValueError("missing or duplicate rank receipt")
     for row in rows:
@@ -110,9 +126,7 @@ def summarize(rows, ranks, dimension, repetitions, as_cap, rank_budget, node_bud
         if any(row[key] != value for key, value in expected.items()):
             raise ValueError("receipt configuration/cap mismatch")
         if (row["model_peak_kind"] != "conservative admitted stage envelope, not measured peak" or
-                row["persistence_load_measured_communication"] != (
-                    "logical broadcast calls only; wire bytes and MPI-internal communication unmeasured"
-                    if resource_only else "not instrumented; recipe replay bound is not a load measurement")):
+                row["persistence_load_measured_communication"] != measured):
             raise ValueError("receipt measurement scope mismatch")
         for key in ("model_peak_bytes", "producer_managed_peak_upper_bound_bytes",
                     "native_live_reserved_bytes", "loaded_retained_upper_bound_bytes"):

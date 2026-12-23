@@ -24,7 +24,7 @@ def observed(history, time):
         return {**common, "readout": "ensemble", "probability": 1., "boundary_probability": .2,
                 "coordinate_means": [0.] * 5, "coordinate_variances": [.02] * 5, "mean_energy": .05}
     return {**common, "readout": "moments", "coordinates": [0.] * 5, "second_moments": [.02] * 5,
-            "energy": .01, "scale": 1., "imaginary_residue": 0., "physical_reconstruction_defect": 1e-3,
+            "energy": .01, "scale": 1., "imaginary_residue": 0., "moment_recovery_defect": 1e-3,
             "lift_chain_rule_defect": 1e-3, "degree_one_share": .8,
             "truncation": {"accuracy_established": False, "certified": False, "certified_error_bound": None}}
 

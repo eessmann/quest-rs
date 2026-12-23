@@ -1,0 +1,19 @@
+{
+  "scope": "The one row of a real release run of the maintained driver; not a recorded campaign",
+  "source": "60a478f plus the changes of the commit that adds this file",
+  "command": [
+    "python3",
+    "docs/verification/fixtures/quest-cfd/configuration_weak_energy_shell_v2.py",
+    "target/release/examples/configuration_weak_energy_shell_v2",
+    "OUTPUT"
+  ],
+  "binary_sha256": "072ec35c65eda76c2949bc1090e84fc8687d8302f6edf2b347aa3945f7692108",
+  "rows": [
+    {
+      "row_id": "p2-c2-e1-w1_2",
+      "fixture": "complete",
+      "sha256": "f2e2acff053e16b379add16d6bd275eca979f5de2cef8b9dc4858e3b04374a30"
+    }
+  ],
+  "grid_failure": "Expected output of the example's own test with an injected grid failure, which compares the real serializer with this file"
+}

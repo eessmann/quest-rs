@@ -11,6 +11,7 @@ use quest_qsvt::{
 	portfolio::{
 		KroneckerSum, LcuPlan, LcuPlanLimits, PortfolioLimits, TensorProduct, WeightedLcu,
 	},
+	replay_reference,
 };
 use std::sync::{
 	Arc,
@@ -79,6 +80,14 @@ impl ReplayEncoding for GenericSource {
 	fn retained_bytes(&self) -> Result<usize> {
 		self.metadata_visits.fetch_add(1, Relaxed);
 		Ok(size_of::<Self>())
+	}
+	fn apply_reference(
+		&self,
+		block: &mut [Complex64],
+		adjoint: bool,
+		policy: NumericalPolicy,
+	) -> Result<()> {
+		replay_reference(self, block, adjoint, policy)
 	}
 	fn visit_replay(
 		&self,

@@ -13,9 +13,9 @@ pub struct ResourceRequest {
 	pub constraint_rank: usize,
 	/// Number of configuration DG coefficients on each independent axis.
 	pub configuration_coefficients_per_axis: u32,
-	/// Number of causal time elements.
-	pub time_elements: u64,
-	/// Number of temporal DG coefficients per time element.
+	/// Number of slabs.
+	pub slabs: u64,
+	/// Number of temporal DG coefficients per slab.
 	pub temporal_coefficients: u32,
 	/// Total encoding/solver ancillas, including dilation and signal registers.
 	pub auxiliary_qubits: usize,
@@ -58,7 +58,7 @@ pub fn estimate(request: &ResourceRequest) -> Result<ResourceEstimate, CfdError>
 		))?;
 	if independent_dimension == 0
 		|| request.configuration_coefficients_per_axis < 2
-		|| request.time_elements == 0
+		|| request.slabs == 0
 		|| request.temporal_coefficients == 0
 	{
 		return Err(CfdError::InvalidInput(
@@ -86,9 +86,8 @@ pub fn estimate(request: &ResourceRequest) -> Result<ResourceEstimate, CfdError>
 	}
 	let configuration =
 		UBig::from(request.configuration_coefficients_per_axis).pow(independent_dimension);
-	let history = &configuration
-		* UBig::from(request.time_elements)
-		* UBig::from(request.temporal_coefficients);
+	let history =
+		&configuration * UBig::from(request.slabs) * UBig::from(request.temporal_coefficients);
 	let data_qubits = (&history - UBig::ONE).bit_len();
 	let total_qubits = data_qubits
 		.checked_add(request.auxiliary_qubits)
@@ -141,7 +140,7 @@ pub fn estimate_symbolic(request: &ResourceRequest) -> Result<SymbolicEstimate, 
 			"positive complete kernel dimension required",
 		))?;
 	let axis = request.configuration_coefficients_per_axis;
-	if axis < 2 || request.time_elements == 0 || request.temporal_coefficients == 0 {
+	if axis < 2 || request.slabs == 0 || request.temporal_coefficients == 0 {
 		return Err(CfdError::InvalidInput("invalid symbolic tensor dimensions"));
 	}
 	if request.statevector_budget_bytes.len() > 1_048_576 {
@@ -151,7 +150,7 @@ pub fn estimate_symbolic(request: &ResourceRequest) -> Result<SymbolicEstimate, 
 		.statevector_budget_bytes
 		.parse::<UBig>()
 		.map_err(|_| CfdError::InvalidInput("invalid byte budget"))?;
-	let temporal = UBig::from(request.time_elements) * UBig::from(request.temporal_coefficients);
+	let temporal = UBig::from(request.slabs) * UBig::from(request.temporal_coefficients);
 	let temporal_bits = (&temporal - UBig::ONE).bit_len();
 	let floor = axis.ilog2();
 	let ceil = if axis.is_power_of_two() {
@@ -201,7 +200,7 @@ pub fn estimate_carleman(
 		.ok_or(CfdError::InvalidInput(
 			"positive complete kernel dimension required",
 		))?;
-	if request.time_elements == 0
+	if request.slabs == 0
 		|| request.temporal_coefficients == 0
 		|| request.statevector_budget_bytes.len() > 1_048_576
 	{
@@ -212,9 +211,8 @@ pub fn estimate_carleman(
 		.parse::<UBig>()
 		.map_err(|_| CfdError::InvalidInput("invalid byte budget"))?;
 	let configuration = crate::carleman::symmetric_dimension(&UBig::from(m), order)?;
-	let history = &configuration
-		* UBig::from(request.time_elements)
-		* UBig::from(request.temporal_coefficients);
+	let history =
+		&configuration * UBig::from(request.slabs) * UBig::from(request.temporal_coefficients);
 	let data_qubits = (&history - UBig::ONE).bit_len();
 	let total_qubits = data_qubits
 		.checked_add(request.auxiliary_qubits)

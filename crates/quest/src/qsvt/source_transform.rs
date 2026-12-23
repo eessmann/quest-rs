@@ -27,7 +27,7 @@ use crate::{
 	preparation::{Measured, Retained, RunToken, Stamp},
 };
 use layout::TransformLayout;
-use part::{Admission, Part, PartRegister, word};
+use part::{Admission, Part, PartRegister};
 use quest_qsvt::{
 	Canonical, CyclicPartition, EncodingDescriptor, MatchingEncoding, MatchingShard,
 	NumericalPolicy,
@@ -178,12 +178,12 @@ impl<'env, S: PreparedSource<'env>> PreparedSourceTransform<'env, S> {
 			let source = consumed.as_ref().ok_or(MISSING_SOURCE)?;
 			step.require_equal_with(|sink| {
 				for value in [response, source.num_qubits().get(), limits.max_degree] {
-					sink.write_bytes(&word(value).to_le_bytes());
+					sink.write_word(value);
 				}
 				sink.write_bytes(&source.identity().get().to_le_bytes());
 				limits.execution.encode(sink);
 				for &target in source.targets() {
-					sink.write_bytes(&word(target).to_le_bytes());
+					sink.write_word(target);
 				}
 				schedule.encode(&mut |bytes: &[u8]| sink.write_bytes(bytes));
 			});
@@ -273,11 +273,6 @@ impl<'env, S: PreparedSource<'env>> PreparedSourceTransform<'env, S> {
 	#[must_use]
 	pub fn num_qubits(&self) -> QubitCount {
 		self.source.num_qubits()
-	}
-	/// The sequence number of the step that prepared this transform.
-	#[must_use]
-	pub const fn identity(&self) -> Sequence {
-		self.id
 	}
 }
 const MISSING_SOURCE: Error = Error::Runtime(crate::Error::Value("the prepared source moved"));

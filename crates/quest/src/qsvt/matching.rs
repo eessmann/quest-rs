@@ -19,11 +19,11 @@ use std::{collections::BTreeSet, ops::Range};
 mod batched;
 #[cfg(all(feature = "mpi", quest_native_mpi))]
 pub mod collective;
-mod cost;
 mod local_batch;
+mod shape;
 #[cfg(all(feature = "mpi", quest_native_mpi))]
 mod staging;
-pub use cost::MatchingExecutionCost;
+pub use shape::MatchingShape;
 #[cfg(all(feature = "mpi", quest_native_mpi))]
 pub mod preprocess;
 
@@ -77,13 +77,7 @@ impl<'env> MatchingLayout<'env> {
 		if targets.len() != descriptor.layout.num_qubits {
 			return Err(crate::Error::Value("matching target count"));
 		}
-		let mut active_mask = 0;
-		for &target in &targets {
-			if target >= count.get() || active_mask & bit(target)? != 0 {
-				return Err(crate::Error::Value("invalid matching targets"));
-			}
-			active_mask |= bit(target)?;
-		}
+		let active_mask = occupy(0, &targets, count, "invalid matching targets")?;
 		Ok(Self {
 			count,
 			targets: Measured::owned(resources, targets)?,
@@ -114,7 +108,7 @@ impl<'env> MatchingLayout<'env> {
 		if mask >= self.count.dimension() || mask & self.active_mask != 0 {
 			return Err(crate::Error::Value("invalid matching outer controls").into());
 		}
-		let cost = MatchingExecutionCost {
+		let envelope = MatchingShape {
 			width: self.count.get(),
 			ranks: deployment.nodes(),
 			flag: self.flag()?,
@@ -142,7 +136,7 @@ impl<'env> MatchingLayout<'env> {
 		Ok(Admission {
 			envelope: ExecutionEnvelope {
 				live_peak_bytes: resources.allocated_bytes(),
-				..cost
+				..envelope
 			},
 			admitted: MatchingAdmission {
 				adjoint,
@@ -218,6 +212,21 @@ impl<'env> MatchingLayout<'env> {
 		}
 		Ok(())
 	}
+}
+/// The mask of `taken` and `targets` together, on a register of `count` qubits.
+/// Rejects a target that is outside the register, repeated or already taken.
+pub(super) fn occupy(
+	taken: usize,
+	targets: &[usize],
+	count: QubitCount,
+	rejection: &'static str,
+) -> crate::Result<usize> {
+	targets.iter().try_fold(taken, |mask, &target| {
+		if target >= count.get() || mask & bit(target)? != 0 {
+			return Err(crate::Error::Value(rejection));
+		}
+		Ok(mask | bit(target)?)
+	})
 }
 pub(super) fn bit(position: usize) -> crate::Result<usize> {
 	1usize

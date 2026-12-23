@@ -354,7 +354,7 @@ mod experiment {
 		let (_, high, _, address_high) = memory()?;
 		let final_threads = super::support::process_threads()?;
 		let mut receipt = json!({
-			"rank":rank,"ranks":parts,"dimension":n,"repetitions":repetitions,
+			"schema_version":9,"rank":rank,"ranks":parts,"dimension":n,"repetitions":repetitions,
 			"rss_high_water_bytes":high,
 			"address_space_high_water_bytes":address_high, "baseline_rss_bytes":baseline.0,
 			"baseline_address_space_bytes":baseline.2,

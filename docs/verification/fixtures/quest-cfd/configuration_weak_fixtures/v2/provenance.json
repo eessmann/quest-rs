@@ -1,0 +1,29 @@
+{
+  "scope": "Three rows of a real release run of the maintained driver; not a recorded campaign",
+  "source": "60a478f plus the changes of the commit that adds this file",
+  "command": [
+    "python3",
+    "docs/verification/fixtures/quest-cfd/configuration_weak.py",
+    "target/release/examples/configuration_weak",
+    "OUTPUT"
+  ],
+  "binary_sha256": "a9ed9009071a190b2e6fb032bea7902be854fcd1b40ad489efae45e8435e0fd4",
+  "rows": [
+    {
+      "row_id": "p1-c3-e1-w1_2",
+      "fixture": "complete",
+      "sha256": "7be31863fc0c64d9def829c81e21a1411e281e48931ecb5803a4ebf82afcc8d4"
+    },
+    {
+      "row_id": "p2-c1-e1-w1_2",
+      "fixture": "sampling",
+      "sha256": "e638b155654f4dae7e59f0c28fbb6332c5d182519424b1d2ffa3a4abaebfa872"
+    },
+    {
+      "row_id": "p2-c3-e1-w1_2",
+      "fixture": "work",
+      "sha256": "df6ed12615138410c66cd0878110e7d73006f02c8a91463857d91632b7509543"
+    }
+  ],
+  "grid_failure": "Expected output of the example's own test with an injected grid failure, which compares the real serializer with this file"
+}

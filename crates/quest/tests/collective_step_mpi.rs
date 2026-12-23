@@ -409,6 +409,33 @@ fn panic_between_steps_aborts() -> googletest::Result<()> {
 	)
 }
 
+/// P5: threads of one rank that panic together log one line between them.
+#[gtest]
+fn threads_that_panic_together_log_one_line() -> googletest::Result<()> {
+	const THREADS: usize = 8;
+	let name = "threads_that_panic_together_log_one_line";
+	let Some(output) = aborts(name, 1, |_, _| {
+		let together = std::sync::Barrier::new(THREADS);
+		thread::scope(|scope| {
+			for _ in 0..THREADS {
+				scope.spawn(|| {
+					together.wait();
+					panic_here("on every thread");
+				});
+			}
+		});
+		Ok(())
+	})?
+	else {
+		return Ok(());
+	};
+	verify_aborted(
+		&output,
+		"rank 0 outside any step",
+		"injected panic on every thread",
+	)
+}
+
 /// P6: a failure inside an exchange aborts the job.
 #[gtest]
 fn failure_inside_an_exchange_aborts() -> googletest::Result<()> {

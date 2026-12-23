@@ -10,6 +10,7 @@ use crate::{
 	collective_admission,
 	environment::RuntimeResources,
 	execution::{AdmittedPlan, PreparedRegion},
+	native_admission::{admit_dense_partition, power},
 	preparation::{PreparationInputs, RegisterShape, RunToken},
 };
 use quest_compile::{BoundRegion, RegionPlan};
@@ -139,8 +140,8 @@ fn dispatch_schedule(
 		continuation.bridge().is_some(),
 	)
 }
-/// Whether each rank's partition can hold every dense operation of a run. Programs take
-/// the same rule for their circuits; the projections are the composite's own.
+/// Whether each rank's partition can hold every dense operation of a run. Programs admit
+/// their own circuits; the composite applies the same rule to its projections.
 fn admit_partition(
 	transform: &ValidatedTransform,
 	plans: &Plans,
@@ -165,10 +166,14 @@ fn admit_partition(
 	.into_iter()
 	.flatten()
 	{
-		if is_dense(projection) && projection.targets().len().max(1) > local {
-			return Err(crate::Error::Value(
-				"dense QSVT projection exceeds per-rank communication capacity; supply idle operand qubits",
-			));
+		if is_dense(projection) {
+			admit_dense_partition(power(local)?, projection.targets().len().max(1)).map_err(
+				|_| {
+					crate::Error::Value(
+						"dense QSVT projection exceeds per-rank communication capacity; supply idle operand qubits",
+					)
+				},
+			)?;
 		}
 	}
 	Ok(())

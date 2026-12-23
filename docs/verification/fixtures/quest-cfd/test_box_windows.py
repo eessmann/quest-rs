@@ -42,6 +42,15 @@ class WindowValidation(unittest.TestCase):
         with self.assertRaises(ValueError):
             box_windows.validate(spec, wrapped)
 
+    def test_accepts_what_the_command_line_really_writes(self):
+        fixtures = sorted(Path(__file__).with_name("box_windows_fixtures").glob("*.json"))
+        self.assertGreaterEqual(len(fixtures), 3)
+        for path in fixtures:
+            saved = json.loads(path.read_text())
+            with self.subTest(name=path.name):
+                diagnostics = box_windows.validate(saved["spec"], saved["execution"])
+                self.assertEqual(diagnostics["time"], saved["spec"]["horizon"])
+
     def test_wrong_case_window_or_success_is_rejected(self):
         for key, value in [("case", "cavity2d"), ("time", 0.0002),
                            ("reynolds", 1600), ("independent_dimension", 0)]:

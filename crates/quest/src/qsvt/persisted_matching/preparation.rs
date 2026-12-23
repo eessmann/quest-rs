@@ -3,10 +3,7 @@ use super::{LoadedMatching, PersistenceError, Result};
 use crate::{
 	MemoryBudget, QubitCount,
 	collective::{CollectiveEnvironment, ExecutionContext, NodePlacement, Operation, Step},
-	qsvt::{
-		matching::collective::PreparedMatching,
-		source_transform::{ExecutionLimits, part::word},
-	},
+	qsvt::{matching::collective::PreparedMatching, source_transform::ExecutionLimits},
 };
 use quest_qsvt::{Canonical, NumericalPolicy};
 /// Independent source conversion and whole-live native preparation limits.
@@ -139,10 +136,10 @@ impl LoadedMatching {
 	/// Consume an exclusively owned persisted snapshot into the existing CPU/MPI owner.
 	///
 	/// All ranks call in common order. Aliases reject collectively. Loading guards
-	/// remain caller-owned through this handoff. This method charges source, clone,
-	/// target and native overlap in addition to those guards; temporary duplication
-	/// is deliberate. Release the caller's guard only when its separately owned
-	/// loading resources have dropped.
+	/// remain caller-owned through this handoff. This method charges the source,
+	/// targets and native overlap in addition to those guards. The moved shard is
+	/// deliberately charged twice while native preparation takes it over. Release the
+	/// caller's guard only when its separately owned loading resources have dropped.
 	/// Native MPI failure retains the underlying job-abort contract, not recoverability.
 	/// # Errors
 	/// Rejects aliases, mismatched source/layout/policy, caught conversion panic and
@@ -242,11 +239,11 @@ impl LoadedMatching {
 					limits.max_application_payload_bytes,
 					limits.policy.max_bytes,
 				] {
-					sink.write_bytes(&word(n).to_le_bytes());
+					sink.write_word(n);
 				}
 				limits.execution.encode(sink);
 				for &target in &targets {
-					sink.write_bytes(&word(target).to_le_bytes());
+					sink.write_word(target);
 				}
 			});
 			let planned = add(add(source, target_bytes)?, STACK_ALLOWANCE)?;

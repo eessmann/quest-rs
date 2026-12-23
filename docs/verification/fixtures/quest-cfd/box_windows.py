@@ -127,7 +127,7 @@ def main():
     manifest_files = [root / "crates/quest-cfd/cases" / (name + ".json")
                       for name in ("tgv2d", "tgv3d", "cavity2d", "cavity3d")]
     receipt = {
-        "schema": "quest-cfd-full-box-windows.v1",
+        "schema": "quest-cfd-full-box-windows.v2",
         "recorded_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "binary_sha256": sha256(binary),
         "runner_sha256": sha256(Path(__file__)),

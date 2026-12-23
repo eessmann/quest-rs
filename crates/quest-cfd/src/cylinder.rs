@@ -11,6 +11,7 @@
 use crate::{
 	CfdError,
 	cases::{BenchmarkContract, CaseId},
+	invalid_parameter,
 	physical_model::PhysicalModel,
 	simplex::{BoundaryFacet, SimplexBdm, SimplexPressureRecovery},
 };
@@ -68,10 +69,14 @@ impl CylinderMesh {
 	/// Triangulate the channel; the outlet alone keeps a natural boundary.
 	pub(crate) fn planar(self) -> Result<PlanarMesh, CfdError> {
 		let Self { sectors, layers } = self;
-		if !(4..=64).contains(&sectors) || !(1..=8).contains(&layers) {
-			return Err(CfdError::InvalidInput(
-				"cylinder requires 4..64 angular sectors and 1..8 radial layers",
+		if !(4..=64).contains(&sectors) {
+			return Err(invalid_parameter(
+				"cylinder_sectors",
+				"must be from 4 to 64",
 			));
+		}
+		if !(1..=8).contains(&layers) {
+			return Err(invalid_parameter("cylinder_layers", "must be from 1 to 8"));
 		}
 		let angles = ray_angles(sectors);
 		let count = angles.len();

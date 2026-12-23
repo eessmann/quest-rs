@@ -58,6 +58,38 @@ class Contract(unittest.TestCase):
         with self.assertRaises(ValueError):runner.validate_row(invalid,'compile',1)
         with self.assertRaises(ValueError):runner.children(row['stages'],2)
 
+    def test_accepts_what_the_example_really_writes(self):
+        import hashlib
+        folder=Path(__file__).with_name('fixtures')
+        provenance=runner.decode((folder/'completed-provenance.json').read_bytes())
+        for mode,parts,files in [(e['mode'],e['world_parts'],e['files']) for e in provenance['receipts']]:
+            rows=[]
+            for entry in files:
+                raw=runner.bounded_read(folder/entry['file'],runner.RECEIPT_BYTES)
+                self.assertEqual(hashlib.sha256(raw).hexdigest(),entry['sha256'])
+                row=runner.decode(raw)
+                with self.subTest(file=entry['file']):
+                    self.assertEqual(row['schema'],runner.ROW_SCHEMA)
+                    self.assertEqual(row['status'],'completed')
+                    runner.validate_row(row,mode,parts)
+                rows.append(row)
+            runner.validate_coverage(rows,mode,parts)
+
+    def test_each_row_version_has_only_its_own_charges(self):
+        import copy
+        folder=Path(__file__).with_name('fixtures')
+        recorded=runner.decode((folder/'compile-completed.json').read_bytes())
+        self.assertEqual(recorded['schema'],runner.RECORDED_ROW_SCHEMA)
+        runner.validate_row(recorded,'compile',1)
+        relabelled=copy.deepcopy(recorded);relabelled['schema']=runner.ROW_SCHEMA
+        with self.assertRaises(ValueError):runner.validate_row(relabelled,'compile',1)
+        row=self.completed_replay();row['schema']=runner.RECORDED_ROW_SCHEMA
+        with self.assertRaises(ValueError):runner.validate_row(row,'replay',1)
+        for child in row['stages']['children']:child['source_clone_bytes']=1
+        with self.assertRaises(ValueError):runner.validate_row(row,'replay',1)
+        for call in row['result']['calls']:call['admission']['preflight_work']=1
+        runner.validate_row(row,'replay',1)
+
     def test_boolean_substitution_is_not_numeric_policy(self):
         for section,key in [('claims','rigorous_inverse_certificate'),('fixed','response')]:
             row=self.rejected();row[section][key]=0 if section=='claims' else True
@@ -73,7 +105,7 @@ class Contract(unittest.TestCase):
         children=[]
         for i in range(3):
             child={'term':i,'header':header.copy(),'load':stage,'bridge':stage}
-            child.update({k:1 for k in ['returned_source_bytes','source_clone_bytes','actual_target_bytes','native_preparation_scratch_allowance','whole_rank_admitted_ceiling','planned_whole_rank_peak','whole_node_admitted_ceiling','constructor_work','application_payload_ceiling']})
+            child.update({k:1 for k in ['returned_source_bytes','actual_target_bytes','native_preparation_scratch_allowance','whole_rank_admitted_ceiling','planned_whole_rank_peak','whole_node_admitted_ceiling','constructor_work','application_payload_ceiling']})
             children.append(child)
         row['stages']={'children':children,'stage':stage,'normalization':1.25,'source_identity':4,'construction_identity':5}
         sigma=math.sqrt(26)/8;lo=math.nextafter(sigma,-math.inf);hi=math.nextafter(sigma,math.inf);scale=.2

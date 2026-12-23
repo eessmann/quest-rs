@@ -15,7 +15,13 @@
 )]
 use super::{Operation, Rejection, RejectionCause, Sequence};
 use sha2::{Digest, Sha256};
-use std::{cell::Cell, cell::RefCell, fmt::Display, io, marker::PhantomData};
+use std::{
+	cell::{Cell, RefCell},
+	fmt::Display,
+	io,
+	marker::PhantomData,
+	sync::{Mutex, PoisonError},
+};
 
 /// The mode of the innermost step open on this thread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,6 +99,12 @@ pub fn abort_job(
 	}
 }
 
+/// Whether this process has logged its abort.
+static LOGGED: Mutex<bool> = Mutex::new(false);
+
+/// Log this process's one abort line. When several threads abort together, the first
+/// logs its cause. The others wait here until that line is written, so that none of
+/// them ends the job before it.
 pub fn log_abort(rank: usize, step: Option<(Operation, Sequence)>, cause: impl Display) {
 	use io::Write as _;
 	let line = match step {
@@ -101,8 +113,11 @@ pub fn log_abort(rank: usize, step: Option<(Operation, Sequence)>, cause: impl D
 		}
 		None => format!("quest: job abort on rank {rank} outside any step: {cause}\n"),
 	};
-	// A failed write cannot be reported anywhere; the abort still proceeds.
-	let _ = io::stderr().lock().write_all(line.as_bytes());
+	let mut logged = LOGGED.lock().unwrap_or_else(PoisonError::into_inner);
+	if !std::mem::replace(&mut *logged, true) {
+		// A failed write cannot be reported anywhere; the abort still proceeds.
+		let _ = io::stderr().lock().write_all(line.as_bytes());
+	}
 }
 
 /// What one step needs from the owner it was opened on.

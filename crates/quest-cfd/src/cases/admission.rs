@@ -1,10 +1,12 @@
 //! Each case's parameter table: what it takes, its defaults, and what it rejects.
 use super::{BenchmarkContract, Case, CaseId, ReferenceRequest};
 use crate::{
-	CfdError, box_geometry::BoxGeometry, cylinder::CylinderMesh, kdv::KdvMode, simplex::BoxBoundary,
+	CfdError, box_geometry::BoxGeometry, cylinder::CylinderMesh, invalid_parameter, kdv::KdvMode,
+	simplex::BoxBoundary,
 };
 
 const REYNOLDS: u32 = 100;
+const TOO_MANY: &str = "is too large to count the coefficients";
 
 /// A case by name, with any parameters it takes; a missing one takes the case's default.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
@@ -128,7 +130,7 @@ impl CaseRequest {
 		let order = self.supported_order(&[1])?;
 		let reynolds = self.reynolds.unwrap_or(REYNOLDS);
 		if reynolds == 0 {
-			return Err(CfdError::InvalidInput("positive Reynolds number required"));
+			return Err(invalid_parameter("reynolds", "must be positive"));
 		}
 		// The reference square's two triangles, with opposite edges identified.
 		let (local_velocity, constraint_rank) =
@@ -154,11 +156,12 @@ impl CaseRequest {
 		let order = self.supported_order(&[1, 2])?;
 		let cells = self.cells.unwrap_or(4);
 		let amplitude = self.amplitude.unwrap_or(0.01);
+		if cells == 0 {
+			return Err(invalid_parameter("cells", "must be positive"));
+		}
 		// The heat potential 1 + amplitude·cos(πx) must stay positive.
-		if cells == 0 || !(amplitude > -1. && amplitude < 1.) {
-			return Err(CfdError::InvalidInput(
-				"Burgers needs at least one cell and an amplitude inside (-1, 1)",
-			));
+		if !(amplitude > -1. && amplitude < 1.) {
+			return Err(invalid_parameter("amplitude", "must be inside (-1, 1)"));
 		}
 		self.admit_line(
 			order,
@@ -178,10 +181,11 @@ impl CaseRequest {
 		let order = self.supported_order(&[2, 3])?;
 		let cells = self.cells.unwrap_or(4);
 		let amplitude = self.amplitude.unwrap_or(0.05);
-		if cells < 2 || !amplitude.is_finite() {
-			return Err(CfdError::InvalidInput(
-				"KdV needs at least two cells and a finite amplitude",
-			));
+		if cells < 2 {
+			return Err(invalid_parameter("cells", "must be at least 2"));
+		}
+		if !amplitude.is_finite() {
+			return Err(invalid_parameter("amplitude", "must be finite"));
 		}
 		self.admit_line(
 			order,
@@ -211,9 +215,7 @@ impl CaseRequest {
 			.zip(order.checked_add(1))
 			.and_then(|(cells, modes)| cells.checked_mul(modes))
 			.and_then(|modes| modes.checked_mul(fields))
-			.ok_or(CfdError::InvalidInput(
-				"one-dimensional DG dimension overflow",
-			))?;
+			.ok_or_else(|| invalid_parameter("cells", TOO_MANY))?;
 		Ok(AdmittedCase {
 			request: Self {
 				order: Some(order),
@@ -234,8 +236,14 @@ impl CaseRequest {
 		let order = self.supported_order(&[1, 2])?;
 		let mesh = self.mesh.unwrap_or(1);
 		let (contract, reynolds) = self.benchmark()?;
+		if mesh == 0 {
+			return Err(invalid_parameter("mesh", "must be positive"));
+		}
 		let geometry = BoxGeometry::new(contract.dimension, mesh, extent, boundary)?;
-		let (local_velocity, constraint_rank) = geometry.chart_dimensions(order)?;
+		// The order is supported, so only the subdivisions can be out of range.
+		let (local_velocity, constraint_rank) = geometry
+			.chart_dimensions(order)
+			.map_err(|_| invalid_parameter("mesh", TOO_MANY))?;
 		Ok(AdmittedCase {
 			request: Self {
 				order: Some(order),
@@ -308,7 +316,10 @@ impl CaseRequest {
 			.or_else(|| supported.first().copied())
 			.filter(|order| supported.contains(order))
 			.ok_or_else(|| {
-				CfdError::Unsupported(format!("{} has physical order {supported:?} only", self.id))
+				invalid_parameter(
+					"order",
+					format!("must be one of {supported:?} for case {}", self.id),
+				)
 			})
 	}
 

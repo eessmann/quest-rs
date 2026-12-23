@@ -79,12 +79,14 @@ sparse_capacity OUTPUT N REPETITIONS AS_CAP MANAGED_RANK_BYTES MANAGED_NODE_BYTE
 ```
 
 It requires equal, finite observed soft/hard `RLIMIT_AS` values equal to `AS_CAP`;
-unlimited or mismatched limits are rejected. Placement-aware finite receipts
-have schema 7. Schemas 7 and 8 succeed 5 and 6: they omit the portable replay
-bound, its admission counters and the loading route, because a loaded matching
-now reaches execution only through native preparation. The validators under
-`docs/verification/fixtures/sparse-capacity` and the finite-cap runner beside the
-scaling fixtures read the receipts recorded before that change.
+unlimited or mismatched limits are rejected. Finite receipts have schema 9
+without a placement and schema 7 with one. Schemas 7, 8 and 9 succeed 5, 6 and
+the plain receipt that had no version: they omit the portable replay bound, its
+admission counters and the loading route, because a loaded matching now reaches
+execution only through native preparation. The runner under
+`docs/verification/fixtures/sparse-capacity` checks schema 9, and the finite-cap
+runner beside the scaling fixtures checks schema 7. Both still read the receipts
+recorded before that change, each by its own version.
 Existing capacity evidence still needs its separate
 whole-node enforcement and input-size checks; a finite rank limit alone is
 insufficient.

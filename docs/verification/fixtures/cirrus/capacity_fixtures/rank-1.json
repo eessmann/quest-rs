@@ -1,0 +1,130 @@
+{
+  "address_space_high_water_bytes": 221417472,
+  "baseline_address_space_bytes": 218591232,
+  "baseline_rss_bytes": 107462656,
+  "canonical_input_bytes": 65536,
+  "colors": 2,
+  "dimension": 1024,
+  "execution_batches": 64,
+  "execution_coordination_calls": 512,
+  "execution_local_pair_candidates": 4096,
+  "execution_received_bytes": 247808,
+  "execution_roundtrip_seconds": [
+    0.00902648
+  ],
+  "execution_sent_bytes": 329728,
+  "global_input_entries": 2048,
+  "global_native_amplitudes": 8192,
+  "input_storage_seconds": 0.000215881,
+  "load_statistics": {
+    "local_record_capacity": 1024,
+    "local_records": 1024,
+    "local_reverse_capacity": 1024,
+    "local_reverse_records": 1024,
+    "phase_seconds": {
+      "manifest_and_admission": 0.000036884,
+      "read_validate": 0.003675607,
+      "reverse_directory": 0.034903857,
+      "total": 0.038635656
+    },
+    "reverse_broadcasts": 2050
+  },
+  "loaded_retained_upper_bound_bytes": 86016,
+  "local_canonical_input_bytes": 32768,
+  "local_input_entries": 1024,
+  "local_input_sha256": "32e4596d84a6339a901ee56314e8b58cfc2dc1427924de290664ce91e2760661",
+  "local_native_amplitudes": 4096,
+  "maximum_sample_error": 0.0,
+  "model_node_budget_bytes": 8589934592,
+  "model_peak_bytes": 4294967296,
+  "model_peak_kind": "conservative admitted stage envelope, not measured peak",
+  "model_rank_budget_bytes": 4294967296,
+  "native_array_payload": {
+    "input": {
+      "device_bytes": 0,
+      "host_bytes": 131072
+    },
+    "scope": "native array payload only; excludes allocator, MPI, OpenMP stacks and other temporaries",
+    "scratch": {
+      "device_bytes": 0,
+      "host_bytes": 131072
+    },
+    "scratch_mode": "owned-register",
+    "total_device_bytes": 0,
+    "total_host_bytes": 262144
+  },
+  "native_live_reserved_bytes": 635608,
+  "node": {
+    "leader_rank": 0,
+    "local_rank": 1,
+    "local_size": 2,
+    "processor_name": "node-0"
+  },
+  "node_memory_sampling": null,
+  "norm": 0.9999999999999999,
+  "persisted_encoding_file_bytes": 0,
+  "persistence_load_measured_communication": "logical broadcast calls only; wire bytes and MPI-internal communication unmeasured",
+  "process_address_space_cap_bytes": 8589934592,
+  "producer_global_edges": 2048,
+  "producer_managed_peak_upper_bound_bytes": 218112,
+  "producer_sent_payload_bytes": 819200,
+  "rank": 1,
+  "ranks": 2,
+  "repetitions": 1,
+  "rss_high_water_bytes": 115507200,
+  "schema_version": 7,
+  "stages": {
+    "execution": {
+      "address_space_endpoint_bytes": 221417472,
+      "address_space_high_water_bytes": 221417472,
+      "rss_endpoint_bytes": 115507200,
+      "rss_high_water_bytes": 115507200,
+      "seconds": 0.009030924
+    },
+    "load": {
+      "address_space_endpoint_bytes": 220348416,
+      "address_space_high_water_bytes": 220348416,
+      "rss_endpoint_bytes": 113655808,
+      "rss_high_water_bytes": 113655808,
+      "seconds": 0.038711248
+    },
+    "persistence": {
+      "address_space_endpoint_bytes": 219430912,
+      "address_space_high_water_bytes": 220291072,
+      "rss_endpoint_bytes": 112963584,
+      "rss_high_water_bytes": 113369088,
+      "seconds": 0.00484043
+    },
+    "prepare": {
+      "address_space_endpoint_bytes": 221417472,
+      "address_space_high_water_bytes": 221417472,
+      "rss_endpoint_bytes": 115376128,
+      "rss_high_water_bytes": 115376128,
+      "seconds": 0.00811083
+    },
+    "preprocessing": {
+      "address_space_endpoint_bytes": 218820608,
+      "address_space_high_water_bytes": 218886144,
+      "rss_endpoint_bytes": 108441600,
+      "rss_high_water_bytes": 108441600,
+      "seconds": 0.022164566
+    }
+  },
+  "threading": {
+    "baseline_process_threads": 2,
+    "final_process_threads": 2,
+    "native_environment_multithreaded": false,
+    "native_openmp_team_size": null,
+    "native_register_multithreaded": false,
+    "omp_dynamic": "FALSE",
+    "omp_num_threads": "1",
+    "omp_places": "cores",
+    "omp_proc_bind": "close",
+    "omp_stack_allowance_bytes": 0,
+    "omp_stack_bytes_per_worker": 8388608,
+    "omp_stacksize": "8388608B",
+    "prepared_process_threads": 2,
+    "requested_threads": 1,
+    "scope": "native QuEST operations may use OpenMP; source generation, producer, loading, matching pair arithmetic and MPI routing remain serial"
+  }
+}

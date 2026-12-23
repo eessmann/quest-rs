@@ -266,6 +266,14 @@ impl ReplayEncoding for RestrictedShift {
 	fn retained_bytes(&self) -> quest_qsvt::Result<usize> {
 		self.0.retained_bytes()
 	}
+	fn apply_reference(
+		&self,
+		block: &mut [quest_qsvt::Complex64],
+		adjoint: bool,
+		policy: NumericalPolicy,
+	) -> quest_qsvt::Result<()> {
+		quest_qsvt::replay_reference(self, block, adjoint, policy)
+	}
 	fn visit_replay(
 		&self,
 		adjoint: bool,

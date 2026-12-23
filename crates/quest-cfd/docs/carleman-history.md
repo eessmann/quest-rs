@@ -135,7 +135,7 @@ Two diagnostics have different inputs and meanings:
 
 - The **chain-rule truncation defect** compares the full chain rule at a physical
   vector with the truncated hierarchy evaluated on its exact monomial lift.
-- The **physical reconstruction defect** compares `s P1 (H y+f)` with
+- The **moment recovery defect** compares `s P1 (H y+f)` with
   `F(s P1 y)` for the actual hierarchy vector. It can detect inconsistent moments
   even when the top-order truncation defect at a lifted physical vector is small.
 

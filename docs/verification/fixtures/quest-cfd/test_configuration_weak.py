@@ -22,6 +22,22 @@ class Protocol(unittest.TestCase):
             row=self.fixture(name)
             self.assertEqual(runner.validate(row,runner.ROWS[index])['status'],status)
 
+    def test_accepts_what_the_example_really_writes(self):
+        provenance=self.fixture('v2/provenance')
+        for entry,index,status in zip(provenance['rows'],[0,3,4],['completed','sampling-rejected','diagnostic-rejected'],strict=True):
+            row=self.fixture('v2/'+entry['fixture'])
+            with self.subTest(row=entry['row_id']):
+                self.assertEqual(entry['row_id'],runner.ROWS[index])
+                self.assertEqual(row['schema'],'quest-configuration-weak-row-v2')
+                self.assertEqual(runner.validate(row,runner.ROWS[index])['status'],status)
+        self.assertEqual(runner.validate(self.fixture('v2/grid_failure'),runner.ROWS[0])['status'],'construction-rejected')
+
+    def test_each_row_version_counts_only_its_own_evaluations(self):
+        for name,other in [('complete','quest-configuration-weak-row-v2'),('v2/complete','quest-configuration-weak-row-v1')]:
+            row=self.fixture(name);row['schema']=other
+            with self.subTest(name=name),self.assertRaises(ValueError):
+                runner.validate(row,runner.ROWS[0])
+
     def test_impossible_complete_receipts_reject(self):
         cases=[(('initial','maximum_coefficient_probability'),0.),
                (('source','resources','external_bytes'),0),

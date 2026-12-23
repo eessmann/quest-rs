@@ -226,13 +226,13 @@ def validate_observation(observation, index, history):
             number(observation["mean_energy"], 0)
         else:
             shape(observation, (*common, "coordinates", "second_moments", "energy", "scale",
-                                "imaginary_residue", "physical_reconstruction_defect",
+                                "imaginary_residue", "moment_recovery_defect",
                                 "lift_chain_rule_defect", "degree_one_share", "truncation"))
             readout = "moments"
             vector(observation["coordinates"])
             # A truncated second moment may be negative: an approximation failure, not a malformed row.
             vector(observation["second_moments"])
-            for key in ("energy", "imaginary_residue", "physical_reconstruction_defect", "lift_chain_rule_defect"):
+            for key in ("energy", "imaginary_residue", "moment_recovery_defect", "lift_chain_rule_defect"):
                 number(observation[key], 0)
             number(observation["degree_one_share"], 0, 1 + 1e-12)
             if number(observation["scale"], 0) == 0:

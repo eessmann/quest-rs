@@ -361,7 +361,7 @@ fn forms(
 	}
 	PolynomialOde::from_polynomials(components, dimension, limits)
 }
-/// Both evolving DG fields in a complete mass-orthonormal Legendre chart, ordered [u,phi].
+/// Both evolving DG fields in a complete mass-orthonormal Legendre chart, ordered `[u,phi]`.
 #[derive(Clone, Debug)]
 pub struct KdvDg {
 	cells: u32,

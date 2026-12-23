@@ -6,6 +6,8 @@
 	clippy::indexing_slicing,
 	reason = "registers of at most 1024 amplitudes, and fixed small degrees"
 )]
+#[path = "support/envelope_components.rs"]
+mod envelope_components;
 #[path = "support/prepared_source.rs"]
 mod support;
 
@@ -252,7 +254,7 @@ fn an_apply_over_its_ceiling_is_rejected_before_it_starts() -> Result<()> {
 			let ceiling = envelope(ExecutionLimits::default())?;
 			verify_that!(envelope(ExecutionLimits { ceiling })?, eq(ceiling))?;
 			let mut checked = vec![];
-			for (name, component) in support::COMPONENTS {
+			for (name, component) in envelope_components::COMPONENTS {
 				let mut below: ExecutionEnvelope = ceiling;
 				let Some(value) = component(&mut below).checked_sub(1) else {
 					continue;

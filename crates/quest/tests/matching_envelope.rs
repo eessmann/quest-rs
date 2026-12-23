@@ -5,9 +5,9 @@
 	reason = "hand-counted envelopes of a nine-qubit register over at most eight ranks"
 )]
 use googletest::prelude::*;
-use quest::qsvt::matching::MatchingExecutionCost;
+use quest::qsvt::matching::MatchingShape;
 
-const SHAPE: MatchingExecutionCost = MatchingExecutionCost {
+const SHAPE: MatchingShape = MatchingShape {
 	width: 9,
 	ranks: 1,
 	flag: 1,
@@ -32,7 +32,7 @@ fn an_envelope_covers_every_protocol_round_and_peer() -> Result<()> {
 		// Half of eight ranks own 64 pairs each.
 		(8, 256, 4, 4 * 4 * 7 * 5128),
 	] {
-		let envelope = MatchingExecutionCost {
+		let envelope = MatchingShape {
 			ranks,
 			flag,
 			..SHAPE
@@ -52,7 +52,7 @@ fn an_envelope_covers_every_protocol_round_and_peer() -> Result<()> {
 #[gtest]
 fn an_impossible_shape_or_an_overflow_is_rejected() {
 	for (ranks, flag) in [(3, 1), (2, 0), (2, 512), (1024, 1)] {
-		let shape = MatchingExecutionCost {
+		let shape = MatchingShape {
 			ranks,
 			flag,
 			..SHAPE
@@ -60,7 +60,7 @@ fn an_impossible_shape_or_an_overflow_is_rejected() {
 		expect_true!(shape.admit().is_err(), "{shape:?}");
 	}
 	for (width, records) in [(60, usize::MAX), (64, 17), (9, usize::MAX)] {
-		let shape = MatchingExecutionCost {
+		let shape = MatchingShape {
 			width,
 			records,
 			..SHAPE

@@ -288,6 +288,29 @@ fn shift_identity(encoding: &TensorShiftEncoding) -> Result<u64> {
 ///
 /// The descriptor binds both operator provenance and the complete unitary construction,
 /// including failure and padding sectors. Replay must agree with that immutable contract.
+///
+/// Every encoding says what its reference is. An encoding that forgot to would otherwise
+/// check its gate stream against itself, and no test would notice:
+/// ```compile_fail,E0046
+/// use quest_qsvt::{EncodingDescriptor, ReplayEncoding, ReplayGate, Result, TensorShiftEncoding};
+/// #[derive(Clone, Debug)]
+/// struct NoReference(TensorShiftEncoding);
+/// impl ReplayEncoding for NoReference {
+///     fn descriptor(&self) -> Result<EncodingDescriptor> {
+///         self.0.descriptor()
+///     }
+///     fn retained_bytes(&self) -> Result<usize> {
+///         self.0.retained_bytes()
+///     }
+///     fn visit_replay(
+///         &self,
+///         adjoint: bool,
+///         visitor: &mut dyn FnMut(ReplayGate) -> Result<()>,
+///     ) -> Result<()> {
+///         self.0.visit_replay(adjoint, visitor)
+///     }
+/// }
+/// ```
 pub trait ReplayEncoding: Clone + std::fmt::Debug {
 	/// # Errors
 	/// Rejects descriptor derivation or accounting failures.
@@ -303,8 +326,9 @@ pub trait ReplayEncoding: Clone + std::fmt::Debug {
 		visitor: &mut dyn FnMut(ReplayGate) -> Result<()>,
 	) -> Result<()>;
 	/// Whole-unitary scalar reference on one register of the source's own width.
-	/// The default replays the source's gates; an encoding with a direct kernel
-	/// overrides it, so that the kernel and the gate stream can check each other.
+	/// An encoding with a direct kernel runs it here, so that the kernel and the gate
+	/// stream can check each other. One without calls [`replay_reference`], which has
+	/// no such independence.
 	/// # Errors
 	/// Rejects shape, storage and nonfinite amplitudes, and propagates replay failures.
 	fn apply_reference(
@@ -312,16 +336,7 @@ pub trait ReplayEncoding: Clone + std::fmt::Debug {
 		block: &mut [Complex64],
 		adjoint: bool,
 		policy: NumericalPolicy,
-	) -> Result<()> {
-		admit_state(
-			block,
-			self.descriptor()?.layout.num_qubits,
-			self.retained_bytes()?,
-			policy,
-		)?;
-		self.visit_replay(adjoint, &mut |gate| apply_gate(block, gate))?;
-		require_finite(block)
-	}
+	) -> Result<()>;
 	/// Compatibility adapter with bounded conventional circuit storage.
 	/// # Errors
 	/// Rejects gate count/storage overflow and compiler admission failures.
@@ -365,6 +380,25 @@ pub trait ReplayEncoding: Clone + std::fmt::Debug {
 		})
 	}
 }
+/// The reference of an encoding that has no direct kernel: its own gates, replayed over
+/// the block. It cannot find an error in the gate stream.
+/// # Errors
+/// Rejects shape, storage and nonfinite amplitudes, and propagates replay failures.
+pub fn replay_reference(
+	encoding: &impl ReplayEncoding,
+	block: &mut [Complex64],
+	adjoint: bool,
+	policy: NumericalPolicy,
+) -> Result<()> {
+	admit_state(
+		block,
+		encoding.descriptor()?.layout.num_qubits,
+		encoding.retained_bytes()?,
+		policy,
+	)?;
+	encoding.visit_replay(adjoint, &mut |gate| apply_gate(block, gate))?;
+	require_finite(block)
+}
 impl ReplayEncoding for TensorShiftEncoding {
 	fn descriptor(&self) -> Result<EncodingDescriptor> {
 		let dimension = bit(self.num_qubits())?;
@@ -389,6 +423,14 @@ impl ReplayEncoding for TensorShiftEncoding {
 	}
 	fn retained_bytes(&self) -> Result<usize> {
 		self.retained_bytes()
+	}
+	fn apply_reference(
+		&self,
+		block: &mut [Complex64],
+		adjoint: bool,
+		policy: NumericalPolicy,
+	) -> Result<()> {
+		replay_reference(self, block, adjoint, policy)
 	}
 	fn visit_replay(
 		&self,
@@ -449,6 +491,14 @@ impl ReplayEncoding for StructuredStencilEncoding {
 	}
 	fn retained_bytes(&self) -> Result<usize> {
 		self.retained_bytes()
+	}
+	fn apply_reference(
+		&self,
+		block: &mut [Complex64],
+		adjoint: bool,
+		policy: NumericalPolicy,
+	) -> Result<()> {
+		replay_reference(self, block, adjoint, policy)
 	}
 	fn visit_replay(
 		&self,

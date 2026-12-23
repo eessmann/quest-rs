@@ -11,7 +11,7 @@
 	clippy::suboptimal_flops,
 	reason = "Admitted grids bound every slab, node and history index and keep slab counts exact in binary64"
 )]
-use crate::CfdError;
+use crate::{CfdError, invalid_parameter};
 use quest_numerics::Interval;
 use std::ops::Range;
 
@@ -34,9 +34,7 @@ impl TryFrom<usize> for TemporalOrder {
 		match degree {
 			1 => Ok(Self::Dg1),
 			2 => Ok(Self::Dg2),
-			_ => Err(CfdError::Unsupported(format!(
-				"temporal order {degree}; histories support orders 1 and 2"
-			))),
+			_ => Err(invalid_parameter("temporal_order", "must be 1 or 2")),
 		}
 	}
 }
@@ -96,14 +94,10 @@ impl TemporalGrid {
 	/// grid whose slab width, node times or quadrature weights are not representable.
 	pub fn new(horizon: f64, slabs: usize, order: TemporalOrder) -> Result<Self, CfdError> {
 		if !horizon.is_finite() || horizon <= 0. {
-			return Err(CfdError::InvalidInput(
-				"temporal horizon must be finite and positive",
-			));
+			return Err(invalid_parameter("horizon", "must be finite and positive"));
 		}
 		if slabs == 0 || u64::try_from(slabs).map_or(true, |n| n > MAX_SLABS) {
-			return Err(CfdError::InvalidInput(
-				"temporal slab count must be from 1 to 2^53",
-			));
+			return Err(invalid_parameter("slabs", "must be from 1 to 2^53"));
 		}
 		let dt = horizon / (slabs as f64);
 		if !(dt * (slabs as f64)).is_finite()

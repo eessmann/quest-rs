@@ -1,0 +1,21 @@
+{
+  "purpose": "complete rank receipts of one finite-cap run without a placement, exactly as the example wrote them",
+  "command": "run.py --executable sparse_capacity --output OUTPUT --cases 16:2 --repetitions 1 --timeout 120",
+  "source_binary_sha256": "56c7c3dd69f2605ed7e4b74fae2302c728c835a7890791aa5e11a6810f882d58",
+  "ranks": 2,
+  "dimension": 16,
+  "repetitions": 1,
+  "caps": [
+    2147483648,
+    16777216,
+    134217728
+  ],
+  "receipts": [
+    "rank-0.json",
+    "rank-1.json"
+  ],
+  "sha256": {
+    "rank-0.json": "fd4f59a9769fa3e06e9044afe6de5e25b7f352e8549caca9ec4ee068b115ff23",
+    "rank-1.json": "818ada4c8ea5c69228d366fff7ae6bb54d3fbd5047293dc61c0ed17469e7f19d"
+  }
+}

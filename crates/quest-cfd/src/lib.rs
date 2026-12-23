@@ -16,6 +16,8 @@ pub mod history_spectrum;
 pub mod solve;
 pub mod temporal_layout;
 
+use std::borrow::Cow;
+
 /// Invalid data or a failed numerical certificate.
 #[derive(Debug, thiserror::Error)]
 pub enum CfdError {
@@ -33,6 +35,14 @@ pub enum CfdError {
 	Assembly(&'static str),
 	#[error("case execution is unsupported: {0}")]
 	Unsupported(String),
+	/// A request gives a parameter a value that it cannot have.
+	#[error("{parameter} {requirement}")]
+	InvalidParameter {
+		/// The request's own name of it.
+		parameter: &'static str,
+		/// What the value has to be, as the rest of a sentence about the parameter.
+		requirement: Cow<'static, str>,
+	},
 	/// A case request sets a parameter that its case does not take.
 	#[error("case {case} takes no {parameter}")]
 	InapplicableParameter {
@@ -53,6 +63,17 @@ pub enum CfdError {
 	#[cfg(feature = "quantum")]
 	#[error(transparent)]
 	Rejected(#[from] quest::collective::Rejection),
+}
+
+/// Reject a request's parameter, saying what its value has to be.
+pub(crate) fn invalid_parameter(
+	parameter: &'static str,
+	requirement: impl Into<Cow<'static, str>>,
+) -> CfdError {
+	CfdError::InvalidParameter {
+		parameter,
+		requirement: requirement.into(),
+	}
 }
 
 /// One collective step of admission only: every rank's local `Result` is its vote,

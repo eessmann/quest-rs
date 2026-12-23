@@ -7,7 +7,7 @@ Once ranks may have diverged, quest-rs aborts the whole MPI job instead of retur
 - one rank tearing down a collective owner while its peers are elsewhere (teardown is itself a step, so its handshake mismatches);
 - any panic on any thread while the MPI runtime is live. `MpiRuntime::initialize` installs a panic hook that calls `MPI_Abort` on `MPI_COMM_WORLD`. The hook runs before unwinding starts, so it covers `panic = "abort"` builds too.
 
-Every abort first logs one line with the rank, the step's operation and the cause.
+Every abort first logs one line with the rank, the step's operation and the cause. When several threads of one rank abort together, the first one's line stands for all of them.
 
 ## Considered Options
 

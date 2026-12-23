@@ -156,7 +156,7 @@ CFD sampling costs. The pure planner alone counts shots, not gates.
 
 ## Admission and limits of this substage
 
-Readout preflights both full amplitude passes, conservative observable queries and
+Local admission of a readout covers both full amplitude passes, conservative observable queries and
 all fixed/control reductions. It charges the observable's retained and query bytes, two
 chunk buffers and fixed scalar scratch before native reads; the existing complete
 native-cap plus external-owner rank/node admission remains in force. A temporary

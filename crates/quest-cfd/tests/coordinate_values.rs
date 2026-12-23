@@ -236,14 +236,22 @@ fn a_physical_observable_hashes_its_kernel_coefficients() -> Result<(), CfdError
 	Ok(())
 }
 
-/// Recorded on `x86_64` from the accessors that `costs()` replaced. The energy never declared
-/// query bytes, and its callers charged none. The bump has since gained its norm, eight bytes.
+/// The accessors that `costs()` replaced gave 568 retained bytes. The recipe has since kept its
+/// norm, which is eight bytes more. The query costs are as they were.
 #[test]
-fn declared_costs_match_the_values_recorded_before_the_traits() -> Result<(), CfdError> {
+fn the_bump_declares_its_recorded_costs_and_its_kept_norm() -> Result<(), CfdError> {
+	let grid = ConfigurationGrid::uniform(5, -0.3, 0.3, 1, 2, 243)?;
+	let bump = CompactBumpRecipe::new(&grid, vec![0.; 5], 0.25, KvnRecipeLimits::default())?;
+	assert_eq!(bump.costs(), costs(568 + size_of::<f64>(), 256, 640));
+	Ok(())
+}
+
+/// Recorded on `x86_64` from the accessors that `costs()` replaced. The energy never declared
+/// query bytes, and its callers charged none.
+#[test]
+fn observable_costs_match_the_values_recorded_before_the_traits() -> Result<(), CfdError> {
 	let limits = KvnRecipeLimits::default();
 	let grid = ConfigurationGrid::uniform(5, -0.3, 0.3, 1, 2, 243)?;
-	let bump = CompactBumpRecipe::new(&grid, vec![0.; 5], 0.25, limits)?;
-	assert_eq!(bump.costs(), costs(576, 256, 640));
 	let energy = KvnKineticEnergy::new(&grid, &PeriodicBdm1::assemble(0.01)?, limits)?;
 	assert_eq!(energy.costs(), costs(520, 0, 384));
 	let model =

@@ -8,6 +8,7 @@ use super::{
 use crate::{
 	CfdError,
 	cases::{Case, CaseDimensions},
+	invalid_parameter,
 	resources::{
 		ResourceEstimate, ResourceRequest, SymbolicEstimate, estimate, estimate_carleman,
 		estimate_symbolic,
@@ -64,7 +65,7 @@ impl std::str::FromStr for LiftKind {
 }
 
 /// What a lift transports.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EnsembleKind {
 	/// One physical state.
@@ -103,8 +104,7 @@ impl std::str::FromStr for EnsembleKind {
 /// A lift by kind, with any fields it takes; a missing one takes its default.
 ///
 /// The request describes only what to build. [`LiftLimits`] says how much it may use.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct LiftRequest {
 	/// Which lift.
 	pub kind: LiftKind,
@@ -215,8 +215,9 @@ impl LiftRequest {
 			LiftKind::Carleman => EnsembleKind::Point,
 		});
 		if (self.kind, ensemble) == (LiftKind::Kvn, EnsembleKind::Point) {
-			return Err(CfdError::InvalidInput(
-				"a KvN lift needs a sampled ensemble, not a point",
+			return Err(invalid_parameter(
+				"ensemble",
+				"must be sampled for a KvN lift",
 			));
 		}
 		self.takes(ensemble)?;
@@ -225,7 +226,7 @@ impl LiftRequest {
 			.as_ref()
 			.is_some_and(|center| center.iter().any(|x| !x.is_finite()))
 		{
-			return Err(CfdError::InvalidInput("center must be finite"));
+			return Err(invalid_parameter("center", "must be finite"));
 		}
 		let sampling = match ensemble {
 			EnsembleKind::Point => None,
@@ -254,49 +255,42 @@ impl LiftRequest {
 		Ok(AdmittedLift { request, plan })
 	}
 
+	/// The names of the fields that this request sets beside its kind.
+	pub fn given(&self) -> impl Iterator<Item = &'static str> {
+		[
+			("ensemble", self.ensemble.is_some()),
+			("center", self.center.is_some()),
+			("configuration_extent", self.configuration_extent.is_some()),
+			("configuration_cells", self.configuration_cells.is_some()),
+			("configuration_order", self.configuration_order.is_some()),
+			("regularization_width", self.regularization_width.is_some()),
+			("carleman_order", self.carleman_order.is_some()),
+			("carleman_scale", self.carleman_scale.is_some()),
+			("certify_carleman", self.certify_carleman),
+		]
+		.into_iter()
+		.filter_map(|(field, given)| given.then_some(field))
+	}
+
 	/// Reject the first given field that the lift of this ensemble does not take.
 	fn takes(&self, ensemble: EnsembleKind) -> Result<(), CfdError> {
 		let sampled = ensemble == EnsembleKind::Sampled;
 		let carleman = self.kind == LiftKind::Carleman;
-		match [
-			(
-				"configuration_extent",
-				self.configuration_extent.is_some(),
-				sampled,
-			),
-			(
-				"configuration_cells",
-				self.configuration_cells.is_some(),
-				sampled,
-			),
-			(
-				"configuration_order",
-				self.configuration_order.is_some(),
-				sampled,
-			),
-			(
-				"regularization_width",
-				self.regularization_width.is_some(),
-				sampled,
-			),
-			("carleman_order", self.carleman_order.is_some(), carleman),
-			("carleman_scale", self.carleman_scale.is_some(), carleman),
-			(
-				"certify_carleman",
-				self.certify_carleman,
-				carleman && !sampled,
-			),
-		]
-		.into_iter()
-		.find(|&(_, given, applicable)| given && !applicable)
-		{
-			Some((parameter, ..)) => Err(CfdError::InapplicableLiftParameter {
-				lift: self.kind,
-				ensemble,
-				parameter,
-			}),
-			None => Ok(()),
-		}
+		let applicable = |field: &str| match field {
+			"ensemble" | "center" => true,
+			"carleman_order" | "carleman_scale" => carleman,
+			"certify_carleman" => carleman && !sampled,
+			_ => sampled,
+		};
+		self.given()
+			.find(|field| !applicable(field))
+			.map_or(Ok(()), |parameter| {
+				Err(CfdError::InapplicableLiftParameter {
+					lift: self.kind,
+					ensemble,
+					parameter,
+				})
+			})
 	}
 
 	fn sampling(&self) -> Result<Sampling, CfdError> {
@@ -307,44 +301,36 @@ impl LiftRequest {
 			width: self.regularization_width.unwrap_or(1.2),
 		};
 		if !positive(sampling.extent) {
-			return Err(CfdError::InvalidInput(
-				"configuration_extent must be finite and positive",
-			));
+			return Err(invalid_parameter("configuration_extent", POSITIVE));
 		}
 		if !positive(sampling.width) {
-			return Err(CfdError::InvalidInput(
-				"regularization_width must be finite and positive",
-			));
+			return Err(invalid_parameter("regularization_width", POSITIVE));
 		}
 		if sampling.cells == 0 {
-			return Err(CfdError::InvalidInput(
-				"configuration_cells must be positive",
-			));
+			return Err(invalid_parameter("configuration_cells", "must be positive"));
 		}
 		if !(1..=MAX_CONFIGURATION_ORDER).contains(&sampling.order) {
-			return Err(CfdError::InvalidInput("configuration_order must be 1 or 2"));
+			return Err(invalid_parameter("configuration_order", "must be 1 or 2"));
 		}
 		Ok(sampling)
 	}
 
 	fn truncation_order(&self) -> Result<usize, CfdError> {
 		if self.carleman_scale.is_some_and(|scale| !positive(scale)) {
-			return Err(CfdError::InvalidInput(
-				"carleman_scale must be finite and positive",
-			));
+			return Err(invalid_parameter("carleman_scale", POSITIVE));
 		}
 		if self.certify_carleman && self.carleman_scale.is_some() {
-			return Err(CfdError::InvalidInput(
-				"certify_carleman chooses its own scale, so it conflicts with carleman_scale",
+			return Err(invalid_parameter(
+				"certify_carleman",
+				"chooses its own scale, so it takes no explicit one",
 			));
 		}
 		Some(self.carleman_order.unwrap_or(4))
 			.filter(|order| (1..=MAX_CARLEMAN_ORDER).contains(order))
-			.ok_or(CfdError::InvalidInput(
-				"carleman_order must be from 1 to 64",
-			))
+			.ok_or_else(|| invalid_parameter("carleman_order", "must be from 1 to 64"))
 	}
 }
+const POSITIVE: &str = "must be finite and positive";
 fn positive(value: f64) -> bool {
 	value.is_finite() && value > 0.
 }
@@ -390,9 +376,9 @@ impl AdmittedLift {
 				.unwrap_or_else(|| case.initial_state()),
 		)
 		.filter(|center| center.len() == case.model().dimension())
-		.ok_or(CfdError::InvalidInput(
-			"center must have one value for each physical coordinate",
-		))
+		.ok_or_else(|| {
+			invalid_parameter("center", "must have one value for each physical coordinate")
+		})
 	}
 	fn samples(
 		&self,
@@ -494,15 +480,32 @@ impl AdmittedLift {
 		allowances: &EstimateAllowances,
 	) -> Result<LiftEstimate, CfdError> {
 		if self.request.certify_carleman {
-			return Err(CfdError::InvalidInput(
-				"an estimate assembles nothing, so certify_carleman does not apply to it",
+			return Err(invalid_parameter(
+				"certify_carleman",
+				"needs an assembled case, and an estimate assembles none",
+			));
+		}
+		if allowances.slabs == 0 {
+			return Err(invalid_parameter("slabs", "must be positive"));
+		}
+		if allowances.temporal_coefficients == 0 {
+			return Err(invalid_parameter(
+				"temporal_coefficients",
+				"must be positive",
+			));
+		}
+		let budget = &allowances.statevector_budget_bytes;
+		if budget.is_empty() || !budget.bytes().all(|digit| digit.is_ascii_digit()) {
+			return Err(invalid_parameter(
+				"statevector_budget_bytes",
+				"must be a decimal integer",
 			));
 		}
 		let request = |configuration_coefficients_per_axis| ResourceRequest {
 			local_velocity_dimension: dimensions.local_velocity,
 			constraint_rank: dimensions.constraint_rank,
 			configuration_coefficients_per_axis,
-			time_elements: allowances.time_elements,
+			slabs: allowances.slabs,
 			temporal_coefficients: allowances.temporal_coefficients,
 			auxiliary_qubits: allowances.auxiliary_qubits,
 			statevector_budget_bytes: allowances.statevector_budget_bytes.clone(),
@@ -539,9 +542,9 @@ impl AdmittedLift {
 /// What an estimate assumes beside the lift: a history's size, ancillas and a memory budget.
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct EstimateAllowances {
-	/// Number of causal time elements.
-	pub time_elements: u64,
-	/// Number of temporal DG coefficients per time element.
+	/// Number of slabs.
+	pub slabs: u64,
+	/// Number of temporal DG coefficients per slab.
 	pub temporal_coefficients: u32,
 	/// Encoding and solver ancillas, which no estimate constructs or checks.
 	pub auxiliary_qubits: usize,

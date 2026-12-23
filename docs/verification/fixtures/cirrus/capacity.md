@@ -99,11 +99,14 @@ python3 docs/verification/fixtures/cirrus/capacity_supervision_test.py
 python3 docs/verification/fixtures/sparse-capacity/test_run.py
 ```
 
-The legacy six-argument example invocation and exact legacy receipt schema remain
-supported for the previously recorded single-host evidence. Version-two receipts
-record placement and source shards. The new driver adds thread/stack arguments and
-requires version-three threading evidence. Both earlier formats remain readable
-through their respective validator entry points.
+The six-argument example invocation writes schema 9, which the runner under
+`sparse-capacity` checks. That runner still reads the unversioned receipts of the
+recorded single-host evidence. This driver passes a placement and thread/stack
+arguments, and the example then writes schema 7. The driver also reads the
+versions recorded before it: version two adds placement and source shards, version
+three threading evidence, and versions four and five resource-only loading. Version
+five also borrowed the communication buffer as scratch; a matching now owns it. Each
+receipt is checked against the fields of its own version.
 
 ## Threading evidence and boundaries
 
