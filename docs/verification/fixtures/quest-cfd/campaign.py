@@ -169,7 +169,7 @@ def main():
         parser.error("positive memory and timeout limits required")
     root = Path(__file__).resolve().parents[4]
     binary = args.binary.resolve(strict=True)
-    receipt = {"schema": 2, "source_tree_sha256": source_identity(root),
+    receipt = {"schema": 3, "source_tree_sha256": source_identity(root),
                "source_hash_scope": "tracked and untracked nonignored files excluding generated verification/data receipts",
                "binary_sha256": sha256(binary), "scope": "single-host bounded classical and representation studies",
                "quantum_execution": False, "benchmark_convergence_established": False,

@@ -20,6 +20,9 @@ CAPS = {'max_bytes':268435456, 'max_source_work':1000000000,
         'max_physical_work':100000000000, 'max_physical_calls':1000000}
 AS_BYTES, SECONDS, FILE_BYTES = 512*1024**2, 180, 4*1024**2
 RESOURCE_FIELDS = 'source_work caller_declared_input_preparation_work physical_work physical_calls physical_calls_attempted constructor_peak_bytes retained_source_bytes grid_bytes accessible_state_bytes external_bytes result_bytes scratch_bytes peak_bytes supported_rows row_query_work maximum_row_entries'
+# What each row version calls its count of drift evaluations. Rows recorded before v2, which the
+# energy-shell comparison still reads, call the drift a residual.
+EVALUATIONS = {'quest-configuration-weak-row-v2':'drift_evaluations','quest-configuration-weak-row-v1':'residual_evaluations'}
 RATE_FIELDS = ('expectation','raw_skew_rate','normalized_rate','physical_rate','absolute_defect','scaled_defect')
 
 def shape(value, fields):
@@ -141,14 +144,14 @@ def validate_initial(initial,N,request):
     if initial['zero_exterior_trace'] is not True:raise ValueError('compact interior fixture has exterior trace')
     for mean,center,bias in zip(initial['coordinate_means'],request['center'],initial['mean_minus_continuum_center']):close(bias,mean-center)
 
-def validate_source(src,ir):
-    shape(src,'physical_recipe_sha256 chart_mass_residual constraint_residual extraction_probe_error extraction_scaled_error coefficient_roundoff_estimate residual_evaluations resources')
-    digest(src['physical_recipe_sha256']);integer(src['residual_evaluations'],1)
+def validate_source(src,ir,evaluations):
+    shape(src,'physical_recipe_sha256 chart_mass_residual constraint_residual extraction_probe_error extraction_scaled_error coefficient_roundoff_estimate resources '+evaluations)
+    digest(src['physical_recipe_sha256']);integer(src[evaluations],1)
     for key in ('chart_mass_residual','constraint_residual','extraction_probe_error','extraction_scaled_error','coefficient_roundoff_estimate'):number(src[key],0.)
     validate_resource(src['resources'])
     if src['resources']['external_bytes']!=ir['declared_source_external_bytes'] or src['resources']['source_work']!=100000000 or src['resources']['physical_calls']!=58:
         raise ValueError('changed construction/live owner receipt')
-    if src['residual_evaluations']!=58 or src['resources']['physical_calls_attempted']!=58:raise ValueError('wrong extraction calls')
+    if src[evaluations]!=58 or src['resources']['physical_calls_attempted']!=58:raise ValueError('wrong extraction calls')
     sr=src['resources']
     if sr['constructor_peak_bytes']!=8388608+ir['declared_source_external_bytes'] or sr['peak_bytes']!=sr['constructor_peak_bytes']:
         raise ValueError('lost fixed source construction envelope')
@@ -174,8 +177,9 @@ def validate_sampling(sample,axis,request):
 def validate_against(row,request):
     if not report_finite(row):raise ValueError('nonfinite or excessive report')
     shape(row,'schema status phase error request limits plan input_resources sampling represented_grid initial source diagnostic_resources validated_rows visited_rows diagnostic quantum_execution history_execution convergence_certified')
-    if row['schema']!='quest-configuration-weak-row-v1' or row['request']!=request or row['limits']!=CAPS:
+    if type(row['schema']) is not str or row['schema'] not in EVALUATIONS or row['request']!=request or row['limits']!=CAPS:
         raise ValueError('changed fixed request/caps/schema')
+    evaluations=EVALUATIONS[row['schema']]
     shape(row['request'],'row_id order cells extent width center viscosity time physical_dimension minimum_support_samples nonlinear_witness')
     for key in ('order','cells','physical_dimension','minimum_support_samples'):integer(row['request'][key],1)
     boolean(row['request']['nonlinear_witness']);vector(row['request']['center'],5)
@@ -245,7 +249,7 @@ def validate_against(row,request):
                 if any(r[k] for k in ('grid_bytes','accessible_state_bytes','result_bytes','scratch_bytes','supported_rows','row_query_work','maximum_row_entries')):
                     raise ValueError('invented query before source')
         else:
-            sr=validate_source(row['source'],ir)
+            sr=validate_source(row['source'],ir,evaluations)
             if row['diagnostic_resources']!=sr or ir['peak_bytes']<sr['peak_bytes']:
                 raise ValueError('lost prepared source on failure')
             if row['phase']=='state construction':
@@ -262,7 +266,7 @@ def validate_against(row,request):
     if effective<(1.-1e-10)/pmax or effective>(1.+1e-10)/(pmax*pmax):raise ValueError('impossible concentration')
     if ir['state_capacity_bytes']<16*N or ir['declared_query_extra_bytes']!=ir['state_capacity_bytes']-16*N:raise ValueError('lost input capacity')
     if ir['declared_source_external_bytes']!=131072+ir['grid_bytes']+ir['metadata_capacity_bytes']+ir['support_capacity_bytes']:raise ValueError('lost retained producer owner')
-    src=row['source'];sr=validate_source(src,ir)
+    src=row['source'];sr=validate_source(src,ir,evaluations)
     if ir['statistics_capacity_bytes']<120 or ir['support_capacity_bytes']<40 or ir['metadata_capacity_bytes']<32*n+128:
         raise ValueError('missing actual producer output capacity')
     resources=row['diagnostic_resources'];validate_resource(resources,work)

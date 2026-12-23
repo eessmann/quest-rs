@@ -40,6 +40,16 @@ class EnergyShellProtocol(unittest.TestCase):
         self.assertTrue(result['quadrature_weights_changed'])
         self.assertFalse(result['pure_h_or_p_refinement'])
 
+    def test_accepts_what_the_example_really_writes(self):
+        folder=Path(__file__).with_name('configuration_weak_energy_shell_v2_fixtures')/'v2'
+        for name,status,comparison in [('complete','completed','finite-sensitivity-only'),
+                                       ('grid_failure','construction-rejected','unavailable')]:
+            row=shared.decode_report((folder/(name+'.json')).read_text())
+            with self.subTest(name=name):
+                self.assertEqual(row['schema'],'quest-configuration-weak-row-v2')
+                self.assertEqual(runner.validate(row,runner.ROW)['status'],status)
+                self.assertEqual(runner.comparison(runner.load_reference(),row)['status'],comparison)
+
     def test_reference_hash_and_decode_use_one_bounded_byte_snapshot(self):
         raw=runner.REFERENCE.read_bytes()
         path=MagicMock();stream=MagicMock(wraps=io.BytesIO(raw))

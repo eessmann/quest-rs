@@ -53,7 +53,7 @@ def main():
         collect(binary, ["build", "--case", "smoke", "--max-dimension", "128"]),
         collect(binary, ["solve", "--case", "smoke", "--max-state-query-work", "100"]),
     ]
-    receipt = {"schema": 1, "date": "2026-10-04", "scope": "single-host coarse snapshots and full tensor resource estimates",
+    receipt = {"schema": 2, "date": "2026-10-04", "scope": "single-host coarse snapshots and full tensor resource estimates",
                "benchmark_convergence_established": False, "multi_host_capacity_established": False,
                "references": references, "estimates": estimates, "capacity": capacity}
     args.output.parent.mkdir(parents=True, exist_ok=True)

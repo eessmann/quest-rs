@@ -558,7 +558,7 @@ fn initial(
 }
 fn blank(r: Request) -> Output {
 	Output {
-		schema: "quest-configuration-weak-row-v1",
+		schema: "quest-configuration-weak-row-v2",
 		status: "construction-rejected",
 		phase: "input admission",
 		error: None,
@@ -821,7 +821,7 @@ mod tests {
 		let mut bytes = [0_u8; 4096];
 		let n = encode(&out, &mut bytes).expect("bounded encoding");
 		let parsed: serde_json::Value = serde_json::from_slice(&bytes[..n]).expect("serde");
-		assert_eq!(parsed["schema"], "quest-configuration-weak-row-v1");
+		assert_eq!(parsed["schema"], "quest-configuration-weak-row-v2");
 		assert_eq!(parsed["request"]["physical_dimension"], 5);
 		assert!(size_of::<Output>() * 3 + 4096 < HELPER);
 	}
@@ -870,7 +870,7 @@ mod tests {
 		let n = encode(&output, &mut bytes).expect("fixed serializer");
 		let parsed: serde_json::Value = serde_json::from_slice(&bytes[..n]).expect("schema");
 		let expected: serde_json::Value = serde_json::from_str(include_str!(
-			"../../../../docs/verification/fixtures/quest-cfd/configuration_weak_fixtures/grid_failure.json"
+			"../../../../docs/verification/fixtures/quest-cfd/configuration_weak_fixtures/v2/grid_failure.json"
 		))
 		.expect("maintained test-only prefix");
 		assert_eq!(parsed, expected);
@@ -878,6 +878,49 @@ mod tests {
 			"WEAK_PREFIX_JSON {}",
 			serde_json::to_string(&parsed).expect("test serializer")
 		);
+	}
+
+	/// Every key path, with list positions left out.
+	fn fields(
+		value: &serde_json::Value,
+		path: &str,
+		found: &mut std::collections::BTreeSet<String>,
+	) {
+		match value {
+			serde_json::Value::Object(entries) => {
+				for (key, value) in entries {
+					let path = format!("{path}/{key}");
+					found.insert(path.clone());
+					fields(value, &path, found);
+				}
+			}
+			serde_json::Value::Array(values) => {
+				for value in values {
+					fields(value, path, found);
+				}
+			}
+			_ => (),
+		}
+	}
+
+	#[test]
+	fn a_completed_row_has_the_fields_that_its_maintained_validator_checks() {
+		let output = run(request(ROWS[0]).expect("row"));
+		assert_eq!(output.status, "completed");
+		let mut bytes = vec![0_u8; SERIALIZER];
+		let n = encode(&output, &mut bytes).expect("fixed serializer");
+		let written: serde_json::Value = serde_json::from_slice(&bytes[..n]).expect("schema");
+		let maintained: serde_json::Value = serde_json::from_str(include_str!(
+			"../../../../docs/verification/fixtures/quest-cfd/configuration_weak_fixtures/v2/complete.json"
+		))
+		.expect("maintained completed row");
+		assert_eq!(written["schema"], maintained["schema"]);
+		let [written, maintained] = [&written, &maintained].map(|row| {
+			let mut found = std::collections::BTreeSet::new();
+			fields(row, "", &mut found);
+			found
+		});
+		assert_eq!(written, maintained);
 	}
 
 	#[test]
@@ -911,7 +954,7 @@ mod tests {
 		let n = encode(&out, &mut bytes).expect("fixed serializer");
 		let parsed: serde_json::Value = serde_json::from_slice(&bytes[..n]).expect("schema");
 		let expected:serde_json::Value=serde_json::from_str(include_str!(
-            "../../../../docs/verification/fixtures/quest-cfd/configuration_weak_energy_shell_v2_fixtures/grid_failure.json"
+            "../../../../docs/verification/fixtures/quest-cfd/configuration_weak_energy_shell_v2_fixtures/v2/grid_failure.json"
         )).expect("maintained additive failure prefix");
 		assert_eq!(parsed, expected);
 		println!(

@@ -221,7 +221,7 @@ pub(crate) struct Progress {
 #[derive(serde::Serialize)]
 pub(crate) struct WindowResult {
 	pub(crate) admission: Admission,
-	manifest: BenchmarkContract,
+	contract: BenchmarkContract,
 	independent_dimension: usize,
 	local_velocity_dimension: usize,
 	constraint_rank: usize,
@@ -346,7 +346,7 @@ pub(crate) fn experiment(o: &Options, progress: &mut Progress) -> Result<WindowR
 		constraint_rank: flow.model.diagnostics().constraint_rank,
 		cylinder_segments: flow.cylinder_segments,
 		maximum_geometry_deviation: flow.maximum_geometry_deviation,
-		manifest: flow.contract,
+		contract: flow.contract,
 		pressure_convention: "p(front)-p(back); probes (0.15,0.2),(0.25,0.2); arithmetic mean of incident fluid P0 traces; natural-outflow pressure level",
 		force_convention: "full pressure plus unsymmetrized viscous traction; Cd/Cl=2F/(rho*U_mean^2*D), rho=1,U_mean=1,D=0.1",
 		maximum_momentum_residual: momentum,
@@ -424,7 +424,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 		Err(error) => (None, Some(error.to_string())),
 	};
 	let output = Output {
-		schema: "quest-cfd-cylinder-window-v1",
+		schema: "quest-cfd-cylinder-window-v2",
 		status: if completed { "completed" } else { "rejected" },
 		parameters: &options,
 		completed,

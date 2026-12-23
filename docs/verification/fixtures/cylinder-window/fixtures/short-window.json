@@ -1,0 +1,209 @@
+{
+  "schema": "quest-cfd-capped-cylinder-window-v1",
+  "binary_sha256": "9250c0a5c3ba618ba471a191293fb975654102d155447b37d1ba29c948fecfc1",
+  "source_sha256": {
+    "crates/quest-cfd/examples/cylinder_window.rs": "2689115bc9211e24bfa8554c29d5b2d3f6e792d9956834e4397be0b2453b6107",
+    "crates/quest-cfd/src/cylinder.rs": "b6a7fcf459553d8826f1453a356f321707db43aa2d39055ad6c841fde9941687",
+    "crates/quest-cfd/src/observations.rs": "89c18d82d5edcb6b70360e62aebd99add5262461bf39f97c1d79b4368e93be78",
+    "crates/quest-cfd/src/simplex.rs": "7bd646879850f3802b9bc47fe30c893736d6e4177187a4b1ba1ccc38070c5312",
+    "crates/quest-cfd/src/bdm.rs": "04e7ce865f9870232e85a6137f8f1ffc1fa6658a0e19d48b47b179afb37f1ed9",
+    "crates/quest-cfd/src/cases.rs": "37e3d60d5318d479dbb277e7db7830b9e6622950ee7fbcb65705037385a8b9eb",
+    "crates/quest-cfd/src/cases/contract.rs": "871b8e0386a78aa309ef6c5bda229339855a73cd3e4d5b2b00d33f3893f0b9ae",
+    "crates/quest-cfd/src/physical_model.rs": "06f07be2deec91e5bc1db7bd5ea88fba417306f383b96dce4e70cb50ec4ea49a",
+    "crates/quest-cfd/src/reference_rk4.rs": "ae1afb555343ec0998b9b59e203e8ff0661dab1d68b0a946a756e3814c34cf8f",
+    "crates/quest-cfd/src/lib.rs": "97fea56c91759db0bcb427f853e34a53b38fb9286bdb0a065d6e55146c789d94",
+    "crates/quest-cfd/Cargo.toml": "6ecb353769d9949f8a5be6db0bc192d5321366fc53d44a26e2a6c94da6ab48ad",
+    "Cargo.toml": "98d8333ab21e874d3f8c9de083266921b990ba919806e0b857ad803a8cb14f12",
+    "crates/quest-cfd/cases/shedding2d.json": "26db584dfddc74994347198475e8743f2a06bc28c00794971e7a4a7a8249049e",
+    "Cargo.lock": "aa363d7fc07597f1e3a90023b61dff75f64e8d5008b8635b5fa7bc0bf7a6f0a9"
+  },
+  "build_profile": "caller-selected prebuilt binary; recorded build command required",
+  "parameters": [
+    "--short-window",
+    "--dt",
+    "0.000001",
+    "--steps",
+    "5",
+    "--stride",
+    "2",
+    "--observation-start",
+    "0",
+    "--observation-end",
+    "0.000005"
+  ],
+  "timeout_seconds": 120,
+  "process_address_space_cap_bytes": 536870912,
+  "cap_kind": "Linux RLIMIT_AS hard/soft; not RSS/node enforcement",
+  "completed": true,
+  "benchmark_converged": false,
+  "source_identity_claim": "source and prebuilt binary hashed independently",
+  "status": "completed",
+  "exit_code": 0,
+  "elapsed_seconds": 0.01960590307135135,
+  "output_limits": {
+    "stdout_bytes": 67108864,
+    "stderr_bytes": 4194304,
+    "stderr_retained_tail_bytes": 65536,
+    "json_depth": 16
+  },
+  "output_bytes": {
+    "stdout": 4642,
+    "stderr": 260
+  },
+  "stderr_tail_truncated": false,
+  "last_reported_progress": {
+    "completed_steps": 5,
+    "time": 4.9999999999999996e-06,
+    "observations_completed": 3
+  },
+  "native_receipt": {
+    "schema": "quest-cfd-cylinder-window-v2",
+    "status": "completed",
+    "parameters": {
+      "reynolds": 100,
+      "angular_sectors": 4,
+      "radial_layers": 1,
+      "dt": 1e-06,
+      "steps": 5,
+      "stride": 2,
+      "observation_start": 0.0,
+      "observation_end": 5e-06,
+      "short_window": true,
+      "max_steps": 1000000,
+      "max_work": 1000000000000,
+      "max_bytes": 67108864,
+      "max_trace_bytes": 65536,
+      "max_residual": 1e-06,
+      "minimum_cycles": 2,
+      "minimum_samples_per_cycle": 8,
+      "maximum_period_variation": 0.1,
+      "lift_amplitude_floor": 1e-10
+    },
+    "completed": true,
+    "convergence_certified": false,
+    "quantum_execution": false,
+    "elapsed_seconds": 0.010694936,
+    "process": {
+      "address_space_cap_bytes": 536870912,
+      "rss_high_water_bytes": 3915776,
+      "address_space_high_water_bytes": 5509120
+    },
+    "progress": {
+      "completed_steps": 5,
+      "time": 4.9999999999999996e-06,
+      "observations_completed": 4
+    },
+    "result": {
+      "admission": {
+        "frozen_window": false,
+        "observation_steps": [
+          0,
+          5
+        ],
+        "sample_count": 4,
+        "trace_bytes": 128,
+        "aggregate_work": 556696064,
+        "construction_work": 226492416,
+        "integration_work": 40796160,
+        "observation_work": 289406976,
+        "analysis_work": 512,
+        "local_velocity_upper_bound": 96,
+        "peak_managed_upper_bound_bytes": 12845184
+      },
+      "contract": {
+        "id": "shedding2d",
+        "dimension": 2,
+        "geometry": "[0,2.2]x[0,0.41] minus disk center (0.2,0.2), diameter 0.1",
+        "reynolds": [
+          100
+        ],
+        "reference_velocity": 1.0,
+        "reference_length": 0.1,
+        "boundaries": [
+          "inlet u_x=6*y*(0.41-y)/0.41^2, u_y=0 (mean 1, peak 1.5)",
+          "no slip on cylinder and channel walls",
+          "outlet (nu*grad(u)-p*I)*n=0; unsymmetrized traction convention"
+        ],
+        "initial_condition": "u=0 in interior with prescribed inlet boundary; no-slip cylinder; outlet fixes pressure level",
+        "time_window": [
+          0.0,
+          8.0
+        ],
+        "measurement_window": [
+          4.0,
+          8.0
+        ],
+        "measurement_minimum_cycles": null,
+        "observables": [
+          "Cd=2*Fx/(rho*U_mean^2*D), full pressure plus viscous traction",
+          "Cl=2*Fy/(rho*U_mean^2*D)",
+          "St=f_lift*D/U_mean from measured periodic lift",
+          "pressure difference p(0.15,0.2)-p(0.25,0.2)"
+        ],
+        "provenance": "DFG 2D-2 Re100 geometry/inflow; fixed project observation window. https://www.featflow.de/en/benchmarks/cfdbenchmarking/flow/dfg_benchmark2_re100.html"
+      },
+      "independent_dimension": 20,
+      "local_velocity_dimension": 96,
+      "constraint_rank": 76,
+      "cylinder_segments": 8,
+      "maximum_geometry_deviation": 0.012927373322406078,
+      "pressure_convention": "p(front)-p(back); probes (0.15,0.2),(0.25,0.2); arithmetic mean of incident fluid P0 traces; natural-outflow pressure level",
+      "force_convention": "full pressure plus unsymmetrized viscous traction; Cd/Cl=2F/(rho*U_mean^2*D), rho=1,U_mean=1,D=0.1",
+      "maximum_momentum_residual": 4.3076653355456074e-13,
+      "maximum_continuity_residual": 6.590283874174929e-12,
+      "maximum_boundary_residual": 3.7481129311345285e-13,
+      "trace": [
+        {
+          "time": 0.0,
+          "drag": 34.6170536504826,
+          "lift": -45.127004416010706,
+          "pressure_difference": 49.40876169286567
+        },
+        {
+          "time": 2e-06,
+          "drag": 34.407811871752415,
+          "lift": -44.885605613333595,
+          "pressure_difference": 49.12566825695245
+        },
+        {
+          "time": 4e-06,
+          "drag": 34.203563173845794,
+          "lift": -44.649881930344065,
+          "pressure_difference": 48.84935190732026
+        },
+        {
+          "time": 4.9999999999999996e-06,
+          "drag": 34.103272974304154,
+          "lift": -44.53410513792644,
+          "pressure_difference": 48.71368293101676
+        }
+      ],
+      "statistics": {
+        "window": [
+          0.0,
+          4.9999999999999996e-06
+        ],
+        "sample_count": 4,
+        "mean_drag": 34.35793172838164,
+        "mean_lift": -44.82801822143144,
+        "lift_rms": 44.82843496024044,
+        "lift_standard_deviation": 0.19329594801362673,
+        "mean_pressure_difference": 49.05819350665186,
+        "frequency": null,
+        "frequency_unavailable_reason": "insufficient complete upward-crossing periods",
+        "policy": {
+          "minimum_cycles": 2,
+          "minimum_samples_per_cycle": 8,
+          "maximum_relative_period_variation": 0.1,
+          "lift_amplitude_floor": 1e-10,
+          "max_samples": 4,
+          "max_work": 512
+        },
+        "periodicity_certified": false
+      }
+    },
+    "error": null
+  },
+  "sources_changed_during_run": false,
+  "diagnostics": ""
+}

@@ -30,6 +30,26 @@ class ReceiptAdmission(unittest.TestCase):
             runner.validate_completed(receipt["native_receipt"], receipt["parameters"],
                                       receipt["process_address_space_cap_bytes"], ROOT)
 
+    def test_accepts_what_the_example_really_writes(self):
+        receipt = json.loads((HERE / "fixtures/short-window.json").read_text())
+        native = receipt["native_receipt"]
+        self.assertEqual(native["schema"], runner.SCHEMA)
+        self.assertIs(receipt["completed"], True)
+        runner.validate_completed(native, receipt["parameters"],
+                                  receipt["process_address_space_cap_bytes"], ROOT)
+
+    def test_each_version_names_the_benchmark_contract_its_own_way(self):
+        recorded = self.receipt["native_receipt"]
+        self.assertEqual(recorded["schema"], runner.RECORDED_SCHEMA)
+        relabelled = {**recorded, "schema": runner.SCHEMA}
+        with self.assertRaises(ValueError):
+            self.validate(relabelled)
+        result = dict(recorded["result"])
+        result["contract"] = result.pop("manifest")
+        self.validate({**relabelled, "result": result})
+        with self.assertRaises(ValueError):
+            self.validate({**recorded, "result": result})
+
     def test_malformed_completion_is_rejected(self):
         mutations = {
             "missing result": lambda r: r.update(result=None),
