@@ -1,6 +1,6 @@
 //! The oracle-bodies kind: shared canonical bodies, every control profile they are
 //! reached under, and the reusable frames that dispatch them.
-use super::ledger::{Budget, Kind, MatrixId, MatrixPool, OracleId};
+use super::ledger::{Budget, GateRequests, Kind, MatrixId, MatrixPool, OracleId};
 use crate::{
 	Error, Register, RegisterKind, Result,
 	execution::{
@@ -11,7 +11,7 @@ use crate::{
 use quest_compile::{
 	Executable, GateAction, NumericalOperator, Operation, OracleFragment, Program,
 	dispatch_recipe::{
-		GateRecipe, OracleProfile, RecipeLimits, discover_oracle_profiles_with_limits,
+		GateDecomposition, OracleProfile, RecipeLimits, discover_oracle_profiles_with_limits,
 		oracle_profile_storage_bytes,
 	},
 	language::vm::QuantumControl,
@@ -281,6 +281,7 @@ impl OracleBodies {
 		self,
 		width: usize,
 		budget: &mut Budget,
+		gates: &mut GateRequests<'_>,
 		mut matrix: impl FnMut(&NumericalOperator, &[bool], &mut Budget) -> Result<MatrixId>,
 	) -> Result<OracleCache> {
 		if self.bodies.is_empty() {
@@ -316,6 +317,7 @@ impl OracleBodies {
 					operation,
 					profiles,
 					budget,
+					gates,
 					&mut matrix,
 					&mut used,
 				)?);
@@ -345,6 +347,7 @@ impl OracleBodies {
 		operation: &Operation,
 		profiles: &BTreeMap<Vec<bool>, usize>,
 		budget: &mut Budget,
+		gates: &mut GateRequests<'_>,
 		matrix: &mut impl FnMut(&NumericalOperator, &[bool], &mut Budget) -> Result<MatrixId>,
 		used: &mut BTreeSet<MatrixId>,
 	) -> Result<OracleOp> {
@@ -377,10 +380,20 @@ impl OracleBodies {
 				gate,
 				targets,
 				controls,
-			} => OracleOp::gate(GateAction::Gate(gate.clone()), local(targets), controls)?,
-			Operation::GlobalPhase { radians, controls } => {
-				OracleOp::gate(GateAction::GlobalPhase(*radians), Vec::new(), controls)?
-			}
+			} => OracleOp::gate(
+				&GateAction::Gate(gate.clone()),
+				local(targets),
+				controls,
+				gates,
+				budget,
+			)?,
+			Operation::GlobalPhase { radians, controls } => OracleOp::gate(
+				&GateAction::GlobalPhase(*radians),
+				Vec::new(),
+				controls,
+				gates,
+				budget,
+			)?,
 			Operation::Oracle {
 				fragment,
 				targets,
@@ -444,13 +457,15 @@ impl OracleOp {
 	// Control signs inherited from a caller are available only at replay.
 	// They change the native toggle count, never the decomposition itself.
 	fn gate(
-		action: GateAction,
+		action: &GateAction,
 		targets: Vec<usize>,
 		controls: &[quest_compile::Control],
+		gates: &mut GateRequests<'_>,
+		budget: &mut Budget,
 	) -> Result<Self> {
 		Ok(Self::Gate {
-			adjoint: GateRecipe::lower(action.adjoint(), 0)?,
-			forward: GateRecipe::lower(action, 0)?,
+			forward: gates.request(action, budget)?,
+			adjoint: gates.decomposition(&action.adjoint(), budget)?,
 			targets,
 			controls: quantum_controls(controls),
 		})
@@ -459,8 +474,8 @@ impl OracleOp {
 
 enum OracleOp {
 	Gate {
-		forward: GateRecipe,
-		adjoint: GateRecipe,
+		forward: GateDecomposition,
+		adjoint: GateDecomposition,
 		targets: Vec<usize>,
 		controls: Vec<QuantumControl>,
 	},

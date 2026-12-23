@@ -12,8 +12,10 @@ use cxx::UniquePtr;
 #[cfg(any(test, feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
 use quest_compile::OracleFragment;
 use quest_compile::{
-	Executable, NumericalOperator, Program,
-	dispatch_recipe::{MatrixKey, MatrixRecipe},
+	Executable, GateAction, NumericalOperator, Program,
+	dispatch_recipe::{
+		GateDecomposition, GateRecipeKey, GateRecipeLibrary, MatrixKey, MatrixRecipe,
+	},
 	language::vm::QuantumControl,
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -97,9 +99,40 @@ pub const fn admit_fingerprint(fingerprint: &quest_sys::NumericalFingerprint) ->
 	Ok(())
 }
 
+/// Storage and static occurrences retained by one prepared owner.
+///
+/// For concurrent owners, add their retained bytes and the
+/// [library storage](quest_compile::dispatch_recipe::GateRecipeLibrary::retained_bytes)
+/// once per library. If a library drops first, count
+/// [the allocation](quest_compile::dispatch_recipe::GateDecomposition::ALLOCATION_BYTES)
+/// once per distinct shared decomposition until its final user drops.
+/// Replaying an owner does not change its report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PreparationReport {
+	/// Direct static lanes and gates in each canonical oracle body once,
+	/// independent of call count, control profile and direction. Runtime
+	/// operands are excluded. Both retained directions of an oracle gate
+	/// contribute to the distinct decomposition counts below.
+	pub static_gates: usize,
+	/// Distinct resolved actions held privately by this owner.
+	pub private_decompositions: usize,
+	/// Distinct resolved actions retained from a caller's library.
+	pub shared_decompositions: usize,
+	/// Signed matrix descriptors across all uses.
+	pub matrix_variants: usize,
+	/// Physical native forward and adjoint pairs.
+	pub matrix_pairs: usize,
+	/// The owner's charge to its environment, including reusable run scratch.
+	pub retained_bytes: usize,
+}
+
 /// The closed set of resource kinds. Pools are typed, so dispatch never downcasts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
+	/// One private allocation per distinct action.
+	GateDecomposition,
+	/// The gate index lives only through preparation admission.
+	GateLookup,
 	/// Count signed descriptors. Charge their native pairs on first use only.
 	MatrixVariant,
 	/// A native Kraus map, deduplicated by the channel's identity.
@@ -344,19 +377,83 @@ fn kraus_bytes(kraus: &[NumericalOperator], gpu: bool) -> Result<usize> {
 /// The reset map is one two-operator, one-qubit Kraus map.
 const RESET_BYTES: usize = 4096;
 
+/// The index is only needed during the walk. The prepared operands keep
+/// their own references to the immutable decompositions.
+#[derive(Default)]
+pub(super) struct GateRequests<'library> {
+	library: Option<&'library mut GateRecipeLibrary>,
+	index: BTreeMap<GateRecipeKey, GateDecomposition>,
+	occurrences: usize,
+}
+
+impl GateRequests<'_> {
+	pub(super) fn request(
+		&mut self,
+		action: &GateAction,
+		budget: &mut Budget,
+	) -> Result<GateDecomposition> {
+		let occurrences = self.occurrences.checked_add(1).ok_or(Error::Overflow)?;
+		let handle = self.decomposition(action, budget)?;
+		self.occurrences = occurrences;
+		Ok(handle)
+	}
+	/// The second direction of a retained gate does not add an occurrence.
+	pub(super) fn decomposition(
+		&mut self,
+		action: &GateAction,
+		budget: &mut Budget,
+	) -> Result<GateDecomposition> {
+		let key = GateRecipeKey::new(action)?;
+		if let Some(handle) = self.index.get(&key) {
+			return Ok(handle.clone());
+		}
+		// Model a full root node up front. Allow four key/handle slots
+		// per additional key for partially filled nodes, links and splits.
+		let lookup = if self.index.is_empty() {
+			1024
+		} else {
+			const { 4 * size_of::<(GateRecipeKey, GateDecomposition)>() }
+		};
+		budget.total_with(lookup)?;
+		let shared = match &mut self.library {
+			Some(library) => library.get_or_insert(key)?,
+			None => None,
+		};
+		let handle = if let Some(handle) = shared {
+			handle
+		} else {
+			budget.total_with(
+				GateDecomposition::ALLOCATION_BYTES
+					.checked_add(lookup)
+					.ok_or(Error::Overflow)?,
+			)?;
+			budget.charge(
+				Kind::GateDecomposition,
+				1,
+				GateDecomposition::ALLOCATION_BYTES,
+			)?;
+			key.decompose()?
+		};
+		budget.charge(Kind::GateLookup, 1, lookup)?;
+		self.index.insert(key, handle.clone());
+		Ok(handle)
+	}
+}
+
 /// Requests in, ids out. Every request is charged against the snapshot's available
 /// bytes as it is made, so the walk's own Rust allocations never outrun the budget.
-pub struct Requests {
+pub struct Requests<'library> {
 	inputs: PreparationInputs,
 	width: usize,
 	budget: Budget,
+	gates: GateRequests<'library>,
 	matrices: MatrixVariants,
 	channels: Vec<Arc<[NumericalOperator]>>,
 	channel_ids: BTreeMap<usize, ChannelId>,
 	reset: bool,
 	oracles: OracleBodies,
 }
-impl Requests {
+impl<'library> Requests<'library> {
 	/// Numerical policy is checked first.
 	pub(crate) fn new(inputs: &PreparationInputs, width: usize) -> Result<Self> {
 		admit_fingerprint(&inputs.fingerprint)?;
@@ -364,12 +461,23 @@ impl Requests {
 			inputs: *inputs,
 			width,
 			budget: Budget::new(inputs.available),
+			gates: GateRequests::default(),
 			matrices: MatrixVariants::default(),
 			channels: Vec::new(),
 			channel_ids: BTreeMap::new(),
 			reset: false,
 			oracles: OracleBodies::default(),
 		})
+	}
+	pub(crate) const fn with_library(
+		mut self,
+		library: Option<&'library mut GateRecipeLibrary>,
+	) -> Self {
+		self.gates.library = library;
+		self
+	}
+	pub(crate) fn gate(&mut self, action: &GateAction) -> Result<GateDecomposition> {
+		self.gates.request(action, &mut self.budget)
 	}
 	/// A native matrix variant for this control profile. Unitary evidence must meet the
 	/// snapshot's validation epsilon.
@@ -433,7 +541,7 @@ impl Requests {
 		Ok(ids)
 	}
 	/// Every byte charged so far.
-	#[cfg(all(test, any(feature = "qsvt", all(feature = "mpi", quest_native_mpi))))]
+	#[cfg(test)]
 	pub(crate) fn charged(&self) -> Result<usize> {
 		self.budget.estimate.total()
 	}
@@ -453,6 +561,7 @@ impl Requests {
 			inputs,
 			width,
 			mut budget,
+			mut gates,
 			mut matrices,
 			channels,
 			reset,
@@ -461,14 +570,33 @@ impl Requests {
 		} = self;
 		#[cfg(feature = "qsvt")]
 		let dispatch_scratch = oracles.dispatch_scratch_bytes()?;
-		let oracles = oracles.admit(width, &mut budget, |matrix, profile, budget| {
-			matrices.request(matrix, profile, width, &inputs, budget)
-		})?;
+		let oracles =
+			oracles.admit(width, &mut budget, &mut gates, |matrix, profile, budget| {
+				matrices.request(matrix, profile, width, &inputs, budget)
+			})?;
+		let static_gates = gates.occurrences;
+		let private_decompositions = budget.estimate.kind(Kind::GateDecomposition).count;
+		let shared_decompositions = gates
+			.index
+			.len()
+			.checked_sub(private_decompositions)
+			.ok_or(Error::Overflow)?;
+		drop(gates);
+		budget.estimate.kinds.remove(&Kind::GateLookup);
+		let report = PreparationReport {
+			static_gates,
+			private_decompositions,
+			shared_decompositions,
+			matrix_variants: matrices.profiles.len(),
+			matrix_pairs: matrices.pairs.len(),
+			retained_bytes: budget.estimate.total()?,
+		};
 		let mut pairs = reserve_vec(matrices.pairs.len())?;
 		for (matrix, embedding) in &matrices.pairs {
 			pairs.push(MatrixUpload::new(MatrixRecipe::new(matrix, embedding)?)?);
 		}
 		Ok(Admitted {
+			report,
 			matrices: MatrixPool {
 				profiles: matrices.profiles,
 				pairs: reserve_vec(matrices.pairs.len())?,
@@ -487,6 +615,7 @@ impl Requests {
 /// The admitted state: requests and their estimate, no native handles. The owner's
 /// admitted phase holds it beside the caller's reservation.
 pub struct Admitted {
+	report: PreparationReport,
 	matrices: MatrixPool,
 	pairs: Vec<MatrixUpload>,
 	channels: Vec<Arc<[NumericalOperator]>>,
@@ -497,6 +626,9 @@ pub struct Admitted {
 	dispatch_scratch: usize,
 }
 impl Admitted {
+	pub(crate) const fn preparation_report(&self) -> PreparationReport {
+		self.report
+	}
 	#[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
 	pub(crate) fn matrix_pair_ids(&self) -> impl ExactSizeIterator<Item = usize> {
 		self.matrices.profiles.iter().map(|profile| profile.pair)
@@ -769,6 +901,65 @@ pub mod tests {
 		expect_true!(requests.oracle(&oracle_body()?, &[]).is_err());
 		expect_eq!(requests.admit()?.bytes()?, 0);
 		Ok(())
+	}
+
+	#[gtest]
+	fn a_rejected_private_gate_leaves_the_previous_hit_usable() -> googletest::Result<()> {
+		let action = GateAction::GlobalPhase(0.25);
+		let mut probe = Requests::new(&inputs(usize::MAX), 1)?;
+		probe.gate(&action)?;
+		let peak = probe.charged()?;
+		let mut requests = Requests::new(&inputs(peak), 1)?;
+		let first = requests.gate(&action)?;
+		expect_true!(matches!(
+			requests.gate(&action.adjoint()),
+			Err(Error::Budget { .. })
+		));
+		let repeated = requests.gate(&action)?;
+		expect_true!(first.shares_storage_with(&repeated));
+		let report = requests.admit()?.preparation_report();
+		expect_eq!(report.static_gates, 2);
+		expect_eq!(report.private_decompositions, 1);
+		expect_eq!(report.retained_bytes, GateDecomposition::ALLOCATION_BYTES);
+		Ok(())
+	}
+
+	#[gtest]
+	fn gate_hits_charge_one_private_fallback_per_exact_action() -> googletest::Result<()> {
+		use quest_compile::dispatch_recipe::RecipeLimits;
+		let angles = proptest::sample::select(vec![0.0, -0.0, 0.25, -0.25, 0.25_f64.next_up()]);
+		check_random_walks(angles, |angles, use_library| {
+			let mut library =
+				GateRecipeLibrary::new(RecipeLimits::new(100, 2, 4096).map_err(fail)?);
+			let mut requests = Requests::new(&inputs(usize::MAX), 1)
+				.map_err(fail)?
+				.with_library(use_library.then_some(&mut library));
+			let mut seen = BTreeMap::new();
+			for &angle in &angles {
+				let handle = requests
+					.gate(&GateAction::GlobalPhase(angle))
+					.map_err(fail)?;
+				let first = seen
+					.entry(angle.to_bits())
+					.or_insert_with(|| handle.clone());
+				proptest::prop_assert!(handle.shares_storage_with(first));
+			}
+			let admitted = requests.admit().map_err(fail)?;
+			let report = admitted.preparation_report();
+			let shared = if use_library { seen.len().min(2) } else { 0 };
+			let private = seen.len().saturating_sub(shared);
+			proptest::prop_assert_eq!(report.static_gates, angles.len());
+			proptest::prop_assert_eq!(library.len(), shared);
+			proptest::prop_assert_eq!(report.shared_decompositions, shared);
+			proptest::prop_assert_eq!(report.private_decompositions, private);
+			// The ledger only holds references in the caller's operand slots.
+			// The temporary lookup must be gone from the retained charge.
+			proptest::prop_assert_eq!(
+				admitted.bytes().map_err(fail)?,
+				private.saturating_mul(GateDecomposition::ALLOCATION_BYTES)
+			);
+			Ok(())
+		})
 	}
 
 	// ---- the matrix-variant kind
@@ -1123,7 +1314,7 @@ pub mod tests {
 		/// to these ids.
 		pub(crate) fn check(
 			&self,
-			requests: Requests,
+			requests: Requests<'_>,
 			fixtures: &Fixtures,
 			environment: &Environment,
 			gpu: bool,

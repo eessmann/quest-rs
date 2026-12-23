@@ -12,6 +12,7 @@ use crate::{
 };
 use quest_compile::{
 	Executable, Program, QuantumPayload,
+	dispatch_recipe::GateRecipeLibrary,
 	language::{
 		ssa::InstructionKind,
 		vm::{self, GateRequest, QuantumBackend},
@@ -25,6 +26,7 @@ use std::collections::BTreeMap;
 /// resets admits its native resources before any is allocated. They drop before
 /// the owning environment.
 pub struct PreparedProgram<'env> {
+	report: crate::PreparationReport,
 	pools: Pools,
 	payloads: BTreeMap<usize, Payload>,
 	static_gates: Vec<(vm::DispatchId, StaticGate)>,
@@ -61,10 +63,33 @@ impl Environment {
 	/// # Errors
 	/// Rejects native index, configuration and memory limits transactionally.
 	pub fn prepare(&self, plan: Program<Executable>) -> Result<PreparedProgram<'_>> {
+		self.prepare_using(plan, None)
+	}
+
+	/// Prepare with a borrowed library of pure gate decompositions. A miss
+	/// beyond the library's growth limits uses one private copy per action.
+	/// The owner retains its handles independently, so the library may be
+	/// reused or dropped before the first run.
+	///
+	/// # Errors
+	/// As for [`Self::prepare`]. A failure can leave valid entries in the library.
+	pub fn prepare_with_library(
+		&self,
+		plan: Program<Executable>,
+		library: &mut GateRecipeLibrary,
+	) -> Result<PreparedProgram<'_>> {
+		self.prepare_using(plan, Some(library))
+	}
+
+	fn prepare_using(
+		&self,
+		plan: Program<Executable>,
+		library: Option<&mut GateRecipeLibrary>,
+	) -> Result<PreparedProgram<'_>> {
 		QubitCount::new(plan.num_qubits())?;
 		let inputs = self.resources.preparation_inputs()?;
 		let width = plan.num_qubits();
-		let mut requests = Requests::new(&inputs, width)?;
+		let mut requests = Requests::new(&inputs, width)?.with_library(library);
 		requests.fixed(
 			plan.resources()
 				.ir_bytes
@@ -107,7 +132,7 @@ impl Environment {
 		let mut static_gates = reserve_vec(count)?;
 		// Prepared dispatch yields ascending occurrence/lane IDs for binary search.
 		for (id, request) in plan.dispatch().gates() {
-			static_gates.push((id, StaticGate::prepare(request, width)?));
+			static_gates.push((id, StaticGate::prepare(&mut requests, request, width)?));
 		}
 		let reset = if plan
 			.ssa()
@@ -127,6 +152,7 @@ impl Environment {
 		let reservation = self.resources.reserve(admitted.bytes()?)?;
 		let stamp = NumericalStamp::new(&self.resources, width, &admitted, &inputs);
 		Ok(PreparedProgram {
+			report: admitted.preparation_report(),
 			pools: admitted.materialize()?,
 			payloads,
 			static_gates,
@@ -209,6 +235,12 @@ impl<'env> PreparedProgram<'env> {
 			seeds: recorded_seeds,
 		})
 	}
+	/// Resources retained by this owner, counted once per preparation.
+	#[must_use]
+	pub const fn preparation_report(&self) -> crate::PreparationReport {
+		self.report
+	}
+
 	/// Static built-in dispatch records resolved and lowered once during preparation.
 	#[must_use]
 	pub const fn prepared_static_gates(&self) -> usize {
