@@ -58,6 +58,7 @@ pub struct TemporalReadoutResources {
 	pub observable_query_bound: usize,
 	pub incremental_global_work_bound: usize,
 	pub native_amplitude_transport_byte_bound: usize,
+	/// Conservative: every replayed gate is charged as a step, though the replay is one.
 	pub collective_control_transport_byte_bound: usize,
 	pub readout_transport_byte_bound: usize,
 	pub local_extra_bytes: usize,
@@ -273,6 +274,8 @@ impl<'env, 'comm, 'runtime> PreparedHistoryInverse<'env, 'comm, 'runtime> {
 					.map_err(|_| invalid())?;
 			let projections = plus(inverse_projections, temporal_projections)?;
 			let dispatches = plus(source.replay_gates, plus(projections, 1)?)?;
+			// Conservative: this charges every gate as if it agreed with its peers, but the
+			// whole replay is one step and its gates open none.
 			let control = times(
 				times(parts, parts)?,
 				plus(
