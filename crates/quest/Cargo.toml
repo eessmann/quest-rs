@@ -38,7 +38,7 @@ googletest.workspace = true
 proptest.workspace = true
 quest-qsp = { path = "../quest-qsp" }
 trybuild = { workspace = true }
-rustix = { workspace = true, features = ["process"] }
+rustix = { workspace = true, features = ["process", "stdio"] }
 
 [lints]
 workspace = true

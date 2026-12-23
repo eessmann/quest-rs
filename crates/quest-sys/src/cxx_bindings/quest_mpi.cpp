@@ -1,7 +1,12 @@
 #include "quest_mpi.hpp"
 
 #include <dlfcn.h>
+#include <poll.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <array>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -9,6 +14,31 @@
 #include <string>
 
 namespace quest_sys {
+#if QUEST_SYS_MPI_ENABLED
+namespace {
+// The abort request and stderr reach the launcher on separate channels. MPICH's
+// launcher reads the request first and can exit on it before it forwards a log
+// line still in the stderr pipe. What it has already read it forwards before
+// the request, so wait until the pipe is empty. The wait depends on the reader
+// alone, never on a peer. The bound keeps a reader that has stopped from
+// holding up the abort; its line may then be lost.
+void await_log_delivery() noexcept {
+  struct stat log{};
+  if (fstat(STDERR_FILENO, &log) != 0 || !S_ISFIFO(log.st_mode))
+    return;
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  pollfd reader{STDERR_FILENO, 0, 0};
+  int unread = 0;
+  while (ioctl(STDERR_FILENO, FIONREAD, &unread) == 0 && unread > 0 &&
+         std::chrono::steady_clock::now() < deadline)
+    // With no events requested this sleeps 1 ms, unless the reader has gone.
+    if (poll(&reader, 1, 1) > 0)
+      return;
+}
+}  // namespace
+#endif
+
 [[noreturn]] void mpi_abort_job() noexcept {
   // Callers log their own single abort line first (ADR-0003).
 #if QUEST_SYS_MPI_ENABLED
@@ -16,8 +46,10 @@ namespace quest_sys {
   int finalized = 0;
   MPI_Initialized(&initialized);
   MPI_Finalized(&finalized);
-  if (initialized && !finalized)
+  if (initialized && !finalized) {
+    await_log_delivery();
     MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
+  }
 #endif
   std::abort();
 }
