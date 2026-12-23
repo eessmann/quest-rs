@@ -1,7 +1,7 @@
 # Optimizer claims and bounded fusion, 2026-12-23
 
 Measured [CPU terminal searches](../../crates/quest-compile/benches/compiler/terminal.rs)
-at `637abefea63faa05bb6d3eda5dafae416762309f`.
+at `b1d418909c50f781abb94eaf2622fcad96dda9c7`.
 The five cases use the public `BoundRegion::schedule_and_fuse` with
 [Native V2](../book/src/optimization.md#native-v2) default weights.
 The deployment models a local CPU state vector, rank zero of one,
@@ -42,19 +42,17 @@ ledger for 10,000,000 work units and 256 MiB.
 ## Measurements
 
 Criterion's slope estimates and 95% confidence intervals are in microseconds
-per complete terminal search. The final column gives the maximum
-absolute complex entry error measured before timing.
+per complete terminal search. The maximum error is the largest absolute
+complex entry error measured before timing. Outliers use Criterion's
+classification. The table uses its reported estimates directly.
 
-| Input | Estimate (µs) | Interval (µs) | Max error |
-| --- | ---: | ---: | ---: |
-| Shared S × 31 | 77.340 | 77.090–77.642 | 0 |
-| Separate S × 31 | 84.454 | 84.129–84.796 | 0 |
-| H then X, accepted | 5.7149 | 5.6681–5.7904 | 1.11 × 10⁻¹⁶ |
-| H then X, rejected | 5.3308 | 5.3026–5.3616 | 0 |
-| Competing orders, 60 gates | 432.12 | 429.55–434.39 | 9.80 × 10⁻¹⁶ |
-
-Each case had one high mild outlier. The accepted pair also had one high
-severe outlier. The table uses Criterion's reported estimates directly.
+| Input | Estimate (µs) | Interval (µs) | Max error | Outliers in 40 samples |
+| --- | ---: | ---: | ---: | --- |
+| Shared S × 31 | 80.040 | 79.778–80.386 | 0 | 1 low severe, 1 low mild, 1 high severe |
+| Separate S × 31 | 84.035 | 83.525–84.554 | 0 | 2 high mild |
+| H then X, accepted | 5.7521 | 5.7141–5.7902 | 1.11 × 10⁻¹⁶ | 1 high mild, 1 high severe |
+| H then X, rejected | 5.2612 | 5.2300–5.2939 | 0 | 2 high mild |
+| Competing orders, 60 gates | 435.13 | 433.82–436.49 | 9.80 × 10⁻¹⁶ | 3 high mild |
 
 Each attempted product charged 16 × 2³ = 128 matrix work units.
 The request totals include matrix work. Matrix bytes cover distinct
@@ -64,11 +62,11 @@ orders. Retained bytes were sampled with the outcome still live.
 
 | Input | Matrix work | Total work | Matrix bytes in / peak / out | Request peak bytes | Retained bytes |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Shared S × 31 | 3,840 | 28,534 | 128 / 384 / 128 | 154,616 | 9,864 |
-| Separate S × 31 | 3,840 | 29,558 | 3,968 / 4,224 / 128 | 202,136 | 9,864 |
-| H then X, accepted | 128 | 1,386 | 0 / 384 / 128 | 21,752 | 2,176 |
-| H then X, rejected | 128 | 1,373 | 0 / 384 / 0 | 21,752 | 1,680 |
-| Competing orders, 60 gates | 11,264 | 243,308 | 0 / 4,096 / 256 | 320,168 | 18,264 |
+| Shared S × 31 | 3,840 | 28,534 | 128 / 384 / 128 | 154,640 | 9,872 |
+| Separate S × 31 | 3,840 | 29,558 | 3,968 / 4,224 / 128 | 202,160 | 9,872 |
+| H then X, accepted | 128 | 1,386 | 0 / 384 / 128 | 21,776 | 2,184 |
+| H then X, rejected | 128 | 1,373 | 0 / 384 / 0 | 21,776 | 1,688 |
+| Competing orders, 60 gates | 11,264 | 243,308 | 0 / 4,096 / 256 | 320,200 | 18,272 |
 
 The equal output sizes of the S chains hide a 47,520-byte difference
 in request peaks. The ledger includes conservative allowances for
@@ -100,6 +98,7 @@ Run the following from the measured checkout in `devenv shell --clean`.
 
 ```sh
 export FI_PROVIDER=tcp CARGO_BUILD_JOBS=3
+cargo bench --locked -p quest-compile --bench compiler --no-run
 /usr/bin/taskset -c 5 cargo bench --locked -p quest-compile --bench compiler -- compiler/terminal_ --warm-up-time 1 --measurement-time 3 --sample-size 40 --noplot
 ```
 
