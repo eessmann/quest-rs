@@ -66,10 +66,10 @@ impl<'env> AdmittedStages<'env> {
 			ranks,
 			inputs.remaining_in(resources).available,
 		)?;
-		let main = resources.admit_plan(plans.main, &inputs.remaining_in(resources))?;
+		let main = resources.admit_plan(plans.main, &inputs.remaining_in(resources), None)?;
 		let continuation = match (transform.bridge(), plans.continuation) {
 			(Some(bridge), Some(plan)) => {
-				let program = resources.admit_plan(plan, &inputs.remaining_in(resources))?;
+				let program = resources.admit_plan(plan, &inputs.remaining_in(resources), None)?;
 				main.stamp().covers(program.stamp())?;
 				Continuation::Projected {
 					bridge: AdmittedProjection::new(resources, bridge)?,

@@ -1,4 +1,5 @@
 //! Bounded decomposition for the `QuEST` target.
+use super::GateRecipeStorage;
 use crate::{BoundGate, Error, GateAction, Result};
 use std::sync::Arc;
 
@@ -213,18 +214,41 @@ impl GateRecipe {
 	}
 }
 
+#[derive(Debug)]
+struct Allocation {
+	sequence: Sequence,
+	storage: Option<GateRecipeStorage>,
+}
+
+impl Drop for Allocation {
+	fn drop(&mut self) {
+		if let Some(storage) = &self.storage {
+			storage.release(GateDecomposition::ALLOCATION_BYTES);
+		}
+	}
+}
+
 /// A shared sequence for one resolved action. Its operands and control
 /// profile belong to the caller. Cloning retains the same allocation.
 #[derive(Debug, Clone)]
-pub struct GateDecomposition(Arc<Sequence>);
+pub struct GateDecomposition(Arc<Allocation>);
 
 impl GateDecomposition {
-	/// Modeled heap bytes for the sequence and both reference counts. Charge
-	/// once until the last handle drops. Handle slots are accounted separately.
-	pub const ALLOCATION_BYTES: usize = size_of::<([usize; 2], Sequence)>();
+	/// Modeled heap bytes for the sequence, optional accounting handle and
+	/// both reference counts. Charge once until the last handle drops.
+	/// Handle slots are accounted separately.
+	pub const ALLOCATION_BYTES: usize = size_of::<([usize; 2], Allocation)>();
 
-	pub(super) fn lower(action: GateAction) -> Result<Self> {
-		Arc::try_new(Sequence::decompose(action))
+	pub(super) fn lower(action: GateAction, storage: Option<GateRecipeStorage>) -> Result<Self> {
+		let allocation = Allocation {
+			sequence: Sequence::decompose(action),
+			storage,
+		};
+		if let Some(storage) = &allocation.storage {
+			// Dropping the allocation rolls this back even on allocation failure.
+			storage.charge(Self::ALLOCATION_BYTES);
+		}
+		Arc::try_new(allocation)
 			.map(Self)
 			.map_err(|_| Error::Budget("gate decomposition allocation"))
 	}
@@ -239,6 +263,6 @@ impl GateDecomposition {
 	/// # Errors
 	/// Rejects an unrepresentable expanded dispatch count.
 	pub fn with_zero_controls(&self, zero_controls: usize) -> Result<GateRecipe> {
-		GateRecipe::bind(*self.0, zero_controls)
+		GateRecipe::bind(self.0.sequence, zero_controls)
 	}
 }

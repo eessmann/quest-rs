@@ -155,7 +155,12 @@ impl Engine<'_, NoBackend> {
 			.and_then(|n| n.checked_add(std::mem::size_of_val(self.captures)))
 			.filter(|&n| n <= self.limits.storage_bytes)
 			.ok_or_else(storage_limit)?;
-		let capacity = self.limits.storage_bytes.saturating_sub(base) / size_of::<Occurrence>();
+		let capacity = self
+			.limits
+			.storage_bytes
+			.saturating_sub(base)
+			.checked_div(size_of::<Occurrence>())
+			.ok_or_else(storage_limit)?;
 		let mut requests = Vec::new();
 		requests
 			.try_reserve_exact(candidates.min(capacity))

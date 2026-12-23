@@ -57,3 +57,36 @@ fn gate_hits_charge_one_private_fallback_per_exact_action() -> googletest::Resul
 		Ok(())
 	})
 }
+
+#[gtest]
+fn a_shared_action_does_not_share_budgets_or_numerical_admission() -> googletest::Result<()> {
+	let action = GateAction::GlobalPhase(0.25);
+	let skewed = operator(2, |r, c| if r == c { 1e-8 } else { 1.0 })?.admit_unitary(
+		1e-6,
+		MatrixPolicy::default(),
+		64,
+	)?;
+	let mut library = GateRecipeLibrary::default();
+	let mut tolerant = inputs(1 << 20);
+	tolerant.fingerprint.validation_epsilon = 1e-6;
+	let mut first = Requests::new(&tolerant, 1)?.with_library(Some(&mut library));
+	let shared = first.gate(&action)?;
+	first.scratch(4096)?;
+	first.matrix(&skewed, &[])?;
+	let admitted = first.admit()?;
+
+	let strict = inputs(4096);
+	let mut second = Requests::new(&strict, 1)?.with_library(Some(&mut library));
+	expect_true!(shared.shares_storage_with(&second.gate(&action)?));
+	expect_true!(matches!(second.matrix(&skewed, &[]), Err(Error::Value(_))));
+	expect_true!(matches!(second.scratch(4096), Err(Error::Budget { .. })));
+	second.scratch(64)?;
+	let report = second.admit()?.preparation_report();
+	expect_eq!(report.shared_decompositions, 1);
+	expect_eq!(report.matrix_pairs, 0);
+	expect_eq!(report.retained_bytes, 64);
+	expect_eq!(admitted.preparation_report().matrix_pairs, 1);
+	expect_gt!(admitted.preparation_report().retained_bytes, 4096);
+	expect_eq!(library.len(), 1);
+	Ok(())
+}

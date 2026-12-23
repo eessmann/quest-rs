@@ -6,7 +6,7 @@ mod matrix;
 mod oracle;
 
 pub use gate::{DispatchStep, GateDecomposition, GateRecipe, NativeDispatch, PrimitiveGate};
-pub use library::{GateRecipeKey, GateRecipeLibrary};
+pub use library::{GateRecipeKey, GateRecipeLibrary, GateRecipeStorage};
 pub use matrix::{MatrixKey, MatrixRecipe};
 pub use oracle::{
 	OracleProfile, discover_oracle_profiles, discover_oracle_profiles_with_limits,

@@ -15,7 +15,7 @@ use matrices::MatrixVariants;
 use super::oracle::{OracleBodies, OracleCache};
 use crate::{
 	Error, Register, RegisterKind, Result,
-	environment::RuntimeResources,
+	environment::{Reservation, RuntimeResources},
 	error::BackendResult,
 	execution::{self, MatrixDispatch, MatrixUpload},
 	values::{bytes_for, reserve_vec},
@@ -111,11 +111,9 @@ pub const fn admit_fingerprint(fingerprint: &quest_sys::NumericalFingerprint) ->
 
 /// Storage and static occurrences retained by one prepared owner.
 ///
-/// For concurrent owners, add their retained bytes and the
-/// [library storage](quest_compile::dispatch_recipe::GateRecipeLibrary::retained_bytes)
-/// once per library. If a library drops first, count
-/// [the allocation](quest_compile::dispatch_recipe::GateDecomposition::ALLOCATION_BYTES)
-/// once per distinct shared decomposition until its final user drops.
+/// For concurrent owners, add their retained bytes and each library's
+/// [live storage](quest_compile::dispatch_recipe::GateRecipeStorage::retained_bytes)
+/// once. Keep a storage observer if the library may drop before its owners.
 /// Replaying an owner does not change its report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PreparationReport {
@@ -316,8 +314,17 @@ impl<'library> Requests<'library> {
 		let shared_decompositions = gates.shared_decompositions(private_decompositions)?;
 		drop(gates);
 		budget.estimate.kinds.remove(&Kind::GateLookup);
-		let retained_bytes = budget.estimate.total()?;
 		let (matrices, pairs) = matrices.admit()?;
+		// The indexes and requests are gone. The admitted uploads still
+		// need a separate reservation until materialization completes.
+		budget.estimate.kinds.remove(&Kind::MatrixLookup);
+		let upload_bytes = budget
+			.estimate
+			.kinds
+			.remove(&Kind::MatrixUpload)
+			.unwrap_or_default()
+			.bytes;
+		let retained_bytes = budget.estimate.total()?;
 		let report = PreparationReport {
 			static_gates,
 			private_decompositions,
@@ -327,6 +334,7 @@ impl<'library> Requests<'library> {
 			retained_bytes,
 		};
 		Ok(Admitted {
+			upload_bytes,
 			report,
 			matrices,
 			pairs,
@@ -343,6 +351,7 @@ impl<'library> Requests<'library> {
 /// The admitted state: requests and their estimate, no native handles. The owner's
 /// admitted phase holds it beside the caller's reservation.
 pub struct Admitted {
+	upload_bytes: usize,
 	report: PreparationReport,
 	matrices: MatrixPool,
 	pairs: Vec<MatrixUpload>,
@@ -359,9 +368,20 @@ impl Admitted {
 	}
 	#[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
 	pub(crate) fn matrix_pair_ids(&self) -> impl ExactSizeIterator<Item = usize> {
-		self.matrices.profiles.iter().map(|profile| profile.pair)
+		self.matrices.pair_ids()
 	}
-	/// What the caller reserves.
+	/// Reserve both charges before collective commit. The second guard may
+	/// drop as soon as the admitted uploads have been consumed.
+	pub(crate) fn reserve<'env>(
+		&self,
+		resources: &'env RuntimeResources,
+	) -> Result<(Reservation<'env>, Reservation<'env>)> {
+		Ok((
+			resources.reserve(self.bytes()?)?,
+			resources.reserve(self.upload_bytes)?,
+		))
+	}
+	/// What the caller retains after native upload.
 	pub(crate) fn bytes(&self) -> Result<usize> {
 		self.estimate.total()
 	}

@@ -207,7 +207,7 @@ fn native_forecast_charges_one_dense_unitary_pair_and_every_signed_apply() -> Re
 	// A compact source must release the original allocation with its spare columns.
 	expect_ne!(source.view().as_ptr(), oversized);
 	expect_eq!(source.dimension(), 2);
-	expect_eq!(source.bytes(), 2 * 4 * size_of::<Complex64>());
+	expect_eq!(source.bytes(), size_of::<[[Complex64; 4]; 2]>());
 	let unitary = source.admit_unitary(1e-12, MatrixPolicy::default(), 64)?;
 	let build = |last| -> quest_compile::Result<_> {
 		let mut builder = QuantumRegionBuilder::new(3, 0)?;

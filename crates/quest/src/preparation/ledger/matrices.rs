@@ -4,7 +4,7 @@ use super::{Budget, Kind, PreparationInputs};
 use crate::{
 	Error, Result,
 	execution::{self, MatrixDispatch, MatrixUpload, NativeMatrix},
-	values::{bytes_for, reserve_vec},
+	values::{bytes_for, matrix_buffer},
 };
 use quest_compile::{
 	NumericalOperator,
@@ -21,10 +21,15 @@ impl MatrixId {
 	}
 }
 
+#[derive(Clone, Copy)]
+struct MatrixPairId(usize);
+
+type PairRequest = (NumericalOperator, Vec<bool>);
+
 /// A signed descriptor selects a pair by first occurrence. Embedded pairs
 /// already contain their signs, so only native controls need dispatch states.
 pub(super) struct MatrixProfile {
-	pub(super) pair: usize,
+	pair: MatrixPairId,
 	pub(super) states: Vec<i32>,
 }
 
@@ -33,9 +38,9 @@ pub(super) struct MatrixProfile {
 #[derive(Default)]
 pub(super) struct MatrixVariants {
 	profiles: Vec<MatrixProfile>,
-	pairs: Vec<(NumericalOperator, Vec<bool>)>,
+	pairs: Vec<PairRequest>,
 	ids: BTreeMap<MatrixKey, MatrixId>,
-	pair_ids: BTreeMap<MatrixKey, usize>,
+	pair_ids: BTreeMap<MatrixKey, MatrixPairId>,
 }
 impl MatrixVariants {
 	/// Unitary evidence and recipe sizing are checked even for a repeat: an invalid
@@ -53,52 +58,47 @@ impl MatrixVariants {
 		if usize::try_from(recipe.width()).map_err(|_| Error::Overflow)? > width {
 			return Err(Error::Value("matrix and controls exceed register width"));
 		}
-		let pair_bytes = matrix_bytes(matrix, recipe, inputs.gpu)?;
+		let entries = matrix_entries(recipe)?;
 		let key = recipe.profile_key();
 		if let Some(&id) = self.ids.get(&key) {
 			return Ok(id);
 		}
 		let pair_key = recipe.pair_key();
 		let existing = self.pair_ids.get(&pair_key).copied();
-		// Two lookup trees, including their first nodes, and the simultaneous
-		// request and dispatch storage. Check the whole delta before allocation.
-		let states_len = if recipe.uses_native_controls() {
-			profile.len()
+		let mut charge = MatrixCharge::profile(recipe, self.ids.is_empty())?;
+		if existing.is_none() {
+			charge.add_pair(matrix, recipe, entries, inputs.gpu)?;
+		}
+		// Each exact growth can briefly keep its old buffer. The two growths
+		// happen in sequence, so only the larger overlap needs headroom.
+		let overlap = std::mem::size_of_val(self.profiles.as_slice()).max(if existing.is_none() {
+			std::mem::size_of_val(self.pairs.as_slice())
 		} else {
 			0
-		};
-		let bytes = states_len
-			.checked_mul(size_of::<i32>())
-			.and_then(|n| {
-				n.checked_add(const { size_of::<MatrixProfile>() + size_of::<MatrixKey>() + 256 })
-			})
-			.and_then(|n| n.checked_add(if self.ids.is_empty() { 2048 } else { 0 }))
-			.and_then(|n| n.checked_add(if existing.is_none() { pair_bytes } else { 0 }))
-			.ok_or(Error::Overflow)?;
-		budget.total_with(bytes)?;
-		let mut states = reserve_vec(states_len)?;
-		if recipe.uses_native_controls() {
-			states.extend(profile.iter().copied().map(i32::from));
-		}
-		self.profiles
-			.try_reserve_exact(1)
-			.map_err(|_| Error::Allocation)?;
+		});
+		charge.check(budget, overlap)?;
+
+		let mut states = Vec::new();
 		let mut embedding = Vec::new();
-		if existing.is_none() {
-			self.pairs
-				.try_reserve_exact(1)
-				.map_err(|_| Error::Allocation)?;
-			if !recipe.uses_native_controls() {
-				embedding = reserve_vec(profile.len())?;
-				embedding.extend_from_slice(profile);
-			}
+		if recipe.uses_native_controls() {
+			states = matrix_buffer(profile.len())?;
+			states.extend(profile.iter().copied().map(i32::from));
+		} else if existing.is_none() {
+			embedding = matrix_buffer(profile.len())?;
+			embedding.extend_from_slice(profile);
 		}
-		budget.charge(Kind::MatrixVariant, 1, bytes)?;
+		reserve_slot(&mut self.profiles)?;
+		if existing.is_none() {
+			reserve_slot(&mut self.pairs)?;
+		}
+		budget.charge(Kind::MatrixVariant, 1, charge.retained)?;
+		budget.charge(Kind::MatrixLookup, 0, charge.lookup)?;
+		budget.charge(Kind::MatrixUpload, 0, charge.upload)?;
 		let pair = existing.unwrap_or_else(|| {
-			let index = self.pairs.len();
+			let id = MatrixPairId(self.pairs.len());
 			self.pairs.push((matrix.clone(), embedding));
-			self.pair_ids.insert(pair_key, index);
-			index
+			self.pair_ids.insert(pair_key, id);
+			id
 		});
 		let id = MatrixId(self.profiles.len());
 		self.profiles.push(MatrixProfile { pair, states });
@@ -108,48 +108,112 @@ impl MatrixVariants {
 
 	/// Stage the uploads and reserve every slot before native materialization.
 	pub(super) fn admit(self) -> Result<(MatrixPool, Vec<MatrixUpload>)> {
-		let mut pairs = reserve_vec(self.pairs.len())?;
+		let mut pairs = matrix_buffer(self.pairs.len())?;
 		for (matrix, embedding) in &self.pairs {
 			pairs.push(MatrixUpload::new(MatrixRecipe::new(matrix, embedding)?)?);
 		}
 		let pool = MatrixPool {
 			profiles: self.profiles,
-			pairs: reserve_vec(self.pairs.len())?,
+			pairs: matrix_buffer(self.pairs.len())?,
 		};
 		Ok((pool, pairs))
 	}
 }
 
-/// Native forward and adjoint storage, staging and key allowance for one pair.
-fn matrix_bytes(matrix: &NumericalOperator, recipe: MatrixRecipe<'_>, gpu: bool) -> Result<usize> {
-	let entries = crate::native_admission::matrix_elements(
+// Each vector slot is charged once. Reject any spare capacity outside
+// that admission before publishing a new descriptor or pair.
+fn reserve_slot<T>(slots: &mut Vec<T>) -> Result<()> {
+	let target = slots.len().checked_add(1).ok_or(Error::Overflow)?;
+	slots.try_reserve_exact(1).map_err(|_| Error::Allocation)?;
+	if slots.capacity() != target {
+		return Err(Error::Allocation);
+	}
+	Ok(())
+}
+
+fn matrix_entries(recipe: MatrixRecipe<'_>) -> Result<usize> {
+	crate::native_admission::matrix_elements(
 		if recipe.is_diagonal() {
 			crate::native_admission::MatrixKind::DiagMatr
 		} else {
 			crate::native_admission::MatrixKind::CompMatr
 		},
 		usize::try_from(recipe.native_dimension().ilog2()).map_err(|_| Error::Overflow)?,
-	)?;
-	let embedding = if recipe.uses_native_controls() {
-		0
-	} else {
-		recipe.signed_profile().len()
-	};
-	bytes_for(entries, if gpu { 16 } else { 12 })?
-		.checked_add(matrix.bytes())
-		.and_then(|n| n.checked_add(embedding))
-		.and_then(|n| {
-			n.checked_add(
-				const {
-					size_of::<MatrixKey>()
-						+ size_of::<(NumericalOperator, Vec<bool>)>()
-						+ size_of::<NativeMatrix>()
-						+ size_of::<MatrixUpload>()
-						+ 256
-				},
-			)
+	)
+}
+
+/// Distinguish the three release points before the first allocation.
+struct MatrixCharge {
+	retained: usize,
+	lookup: usize,
+	upload: usize,
+}
+impl MatrixCharge {
+	const KEY: usize = size_of::<MatrixKey>() + 256;
+
+	fn profile(recipe: MatrixRecipe<'_>, first: bool) -> Result<Self> {
+		let states = if recipe.uses_native_controls() {
+			recipe
+				.signed_profile()
+				.len()
+				.checked_mul(size_of::<i32>())
+				.ok_or(Error::Overflow)?
+		} else {
+			0
+		};
+		Ok(Self {
+			retained: size_of::<MatrixProfile>()
+				.checked_add(states)
+				.ok_or(Error::Overflow)?,
+			// Allow both root nodes on the first key, then links and splits per key.
+			lookup: Self::KEY
+				.checked_add(if first { 2048 } else { 0 })
+				.ok_or(Error::Overflow)?,
+			upload: 0,
 		})
-		.ok_or(Error::Overflow)
+	}
+	fn add_pair(
+		&mut self,
+		matrix: &NumericalOperator,
+		recipe: MatrixRecipe<'_>,
+		entries: usize,
+		gpu: bool,
+	) -> Result<()> {
+		let embedding = if recipe.uses_native_controls() {
+			0
+		} else {
+			recipe.signed_profile().len()
+		};
+		// Of the conservative 12 CPU / 16 GPU copies in native admission,
+		// two are the Rust forward and adjoint buffers. The remainder
+		// models the pair including native overhead and any GPU mirrors.
+		let native = bytes_for(entries, if gpu { 14 } else { 10 })?;
+		self.retained = self
+			.retained
+			.checked_add(native)
+			.and_then(|n| n.checked_add(matrix.bytes()))
+			.and_then(|n| n.checked_add(size_of::<NativeMatrix>()))
+			.ok_or(Error::Overflow)?;
+		self.lookup = self
+			.lookup
+			.checked_add(const { Self::KEY + size_of::<PairRequest>() })
+			.and_then(|n| n.checked_add(embedding))
+			.ok_or(Error::Overflow)?;
+		self.upload = bytes_for(entries, 2)?
+			.checked_add(size_of::<MatrixUpload>())
+			.ok_or(Error::Overflow)?;
+		Ok(())
+	}
+	fn check(&self, budget: &Budget, overlap: usize) -> Result<()> {
+		let extra = self
+			.retained
+			.checked_add(self.lookup)
+			.and_then(|n| n.checked_add(self.upload))
+			.and_then(|n| n.checked_add(overlap))
+			.ok_or(Error::Overflow)?;
+		budget.total_with(extra)?;
+		Ok(())
+	}
 }
 
 pub(in crate::preparation) struct MatrixPool {
@@ -157,6 +221,11 @@ pub(in crate::preparation) struct MatrixPool {
 	pub(super) pairs: Vec<NativeMatrix>,
 }
 impl MatrixPool {
+	#[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
+	pub(super) fn pair_ids(&self) -> impl ExactSizeIterator<Item = usize> {
+		self.profiles.iter().map(|profile| profile.pair.0)
+	}
+
 	pub(in crate::preparation) fn get(&self, id: MatrixId) -> Result<MatrixDispatch<'_>> {
 		let profile = self
 			.profiles
@@ -165,7 +234,7 @@ impl MatrixPool {
 		Ok(MatrixDispatch {
 			pair: self
 				.pairs
-				.get(profile.pair)
+				.get(profile.pair.0)
 				.ok_or(Error::Value("unmaterialized matrix pair"))?,
 			states: &profile.states,
 		})

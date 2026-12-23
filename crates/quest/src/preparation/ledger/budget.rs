@@ -12,6 +12,10 @@ pub(in crate::preparation) enum Kind {
 	GateLookup,
 	/// Count signed descriptors. Charge their native pairs on first use only.
 	MatrixVariant,
+	/// The two matrix indexes and requests live until uploads are built.
+	MatrixLookup,
+	/// Both row-major transfers live until native materialization.
+	MatrixUpload,
 	/// A native Kraus map, deduplicated by the channel's identity.
 	KrausChannel,
 	/// The owner's one native reset map.

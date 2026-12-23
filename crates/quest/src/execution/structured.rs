@@ -149,7 +149,7 @@ impl Environment {
 		let controls = NativeControls::with_capacity(width, false)?;
 		let targets = reserve_vec(width)?;
 		let admitted = requests.admit()?;
-		let reservation = self.resources.reserve(admitted.bytes()?)?;
+		let (reservation, _uploads) = admitted.reserve(&self.resources)?;
 		let stamp = NumericalStamp::new(&self.resources, width, &admitted, &inputs);
 		Ok(PreparedProgram {
 			report: admitted.preparation_report(),

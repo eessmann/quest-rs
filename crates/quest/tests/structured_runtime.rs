@@ -604,3 +604,57 @@ fn bound_owners_share_constants_and_keep_one_private_copy_per_miss() -> Result<(
 		},
 	)
 }
+
+#[gtest]
+fn overlapping_owners_release_only_their_last_shared_action() -> Result<()> {
+	isolated(
+		"overlapping_owners_release_only_their_last_shared_action",
+		|| {
+			use quest::dispatch_recipe::{GateDecomposition, GateRecipeLibrary, GateRecipeStorage};
+			let env = Environment::builder().build()?;
+			for reverse in [false, true] {
+				let mut library = GateRecipeLibrary::default();
+				let mut prepare = |angle: f64| -> Result<_> {
+					let plan = circuit! {
+						qubit q;
+						x q;
+						rz(${angle}) q;
+					}?
+					.verify()?
+					.lower()?
+					.plan()?;
+					Ok(env.prepare_with_library(plan, &mut library)?)
+				};
+				drop(prepare(0.75)?);
+				let left = prepare(0.25)?;
+				let right = prepare(-0.5)?;
+				for owner in [&left, &right] {
+					expect_eq!(owner.preparation_report().shared_decompositions, 2);
+				}
+				expect_eq!(library.len(), 4);
+				let storage = library.storage().or_fail()?;
+				drop(library);
+				let live = |n: usize| {
+					n.checked_mul(GateDecomposition::ALLOCATION_BYTES)
+						.and_then(|bytes| bytes.checked_add(GateRecipeStorage::ALLOCATION_BYTES))
+				};
+				expect_eq!(Some(storage.retained_bytes()), live(3));
+				let (first, last) = if reverse {
+					(right, left)
+				} else {
+					(left, right)
+				};
+				drop(first);
+				expect_eq!(Some(storage.retained_bytes()), live(2));
+				expect_eq!(
+					env.allocated_bytes(),
+					last.preparation_report().retained_bytes
+				);
+				drop(last);
+				expect_eq!(Some(storage.retained_bytes()), live(0));
+				expect_eq!(env.allocated_bytes(), 0);
+			}
+			Ok(())
+		},
+	)
+}
