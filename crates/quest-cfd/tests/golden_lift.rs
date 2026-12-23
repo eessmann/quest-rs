@@ -187,6 +187,7 @@ fn paired_rows_keep_their_recorded_means_and_energies() -> Result<(), CfdError> 
 }
 
 #[test]
+#[ignore = "243 trajectories of 640 steps take over a minute without optimization; run in release"]
 fn the_paired_classical_row_keeps_its_recorded_means_and_energies() -> Result<(), CfdError> {
 	let row = run_paired_history_row(
 		PairedHistoryRequest::EnsembleReference { steps: 256 },
