@@ -1,3 +1,4 @@
+#![feature(allocator_ext)] // Report failure to allocate a shared gate decomposition.
 #![forbid(unsafe_code)]
 //! Native-independent circuits with owned identifiers and consuming compiler stages.
 //!
