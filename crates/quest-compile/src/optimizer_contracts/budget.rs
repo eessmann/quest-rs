@@ -184,6 +184,15 @@ pub struct BudgetLease {
 	state: SharedState,
 }
 impl BudgetLease {
+	/// Transfer an unindexed reservation without a release and reacquisition gap.
+	pub(crate) fn absorb(&mut self, mut other: Self) -> Result<()> {
+		if !Arc::ptr_eq(&self.state, &other.state) || !other.matrices.is_empty() {
+			return Err(Error::InvalidId);
+		}
+		self.bytes = self.bytes.checked_add(other.bytes).ok_or(Error::StorageLimit)?;
+		other.bytes = 0;
+		Ok(())
+	}
 	pub(crate) fn shrink(&mut self, bytes: u64) -> Result<()> {
 		let refund = self.bytes.checked_sub(bytes).ok_or(Error::StorageLimit)?;
 		lock(&self.state).release(refund);

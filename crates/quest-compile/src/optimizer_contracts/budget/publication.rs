@@ -41,11 +41,30 @@ impl BudgetLedger {
 			.and_then(|n| n.checked_add(report_bytes))
 			.ok_or(Error::StorageLimit)?;
 		let mut lease = self.reserve(BudgetCategory::Candidate, 0, bytes(metadata)?)?;
-		self.register(&mut lease, &walk)?;
+		self.register(&mut lease, &walk, bytes(metadata)?)?;
 		Ok(lease)
 	}
 
-	fn register(&self, owner: &mut BudgetLease, walk: &RetainedStorage) -> Result<()> {
+	/// Convert already reserved construction buffers into publication storage.
+	/// Both the new allocation and the one it might displace are still live.
+	pub(crate) fn publish_bound(
+		&self, program: &BoundRegion, mut storage: BudgetLease,
+	) -> Result<BudgetLease> {
+		let _scratch = self.reserve(
+			BudgetCategory::Verification,
+			u64::try_from(program.storage_walk_work()).map_err(|_| Error::WorkLimit)?,
+			bytes(program.storage_walk_bytes())?,
+		)?;
+		let mut walk = RetainedStorage::default();
+		let metadata = program.retained_bytes_with(&mut walk)?.checked_sub(walk.matrix_bytes()).ok_or(Error::StorageLimit)?;
+		self.register(&mut storage, &walk, bytes(metadata)?)?;
+		Ok(storage)
+	}
+
+	fn register(&self, owner: &mut BudgetLease, walk: &RetainedStorage, metadata: u64) -> Result<()> {
+		if !std::sync::Arc::ptr_eq(&self.state, &owner.state) || !owner.matrices.is_empty() {
+			return Err(Error::InvalidId);
+		}
 		let count = walk.matrices().len();
 		let mut state = lock(&self.state);
 		let handles = count.checked_mul(HANDLE_BYTES).ok_or(Error::StorageLimit)?;
@@ -58,17 +77,18 @@ impl BudgetLedger {
 					.ok_or(Error::StorageLimit)
 			}
 		})?;
-		state.reserve(self.limits, 0, bytes(extra)?)?;
-		if owner.matrices.try_reserve_exact(count).is_err() {
-			state.release(bytes(extra)?);
-			return Err(Error::StorageLimit);
-		}
+		let total = metadata.checked_add(bytes(extra)?).ok_or(Error::StorageLimit)?;
+		state.reserve(self.limits, 0, total.saturating_sub(owner.bytes))?;
+		state.release(owner.bytes.saturating_sub(total));
+		owner.bytes = total;
+		owner.matrices.try_reserve_exact(count).map_err(|_| Error::StorageLimit)?;
 		for key in walk.matrices() {
 			let refs = state.matrices.entry(key.clone()).or_default();
 			// Each owner already paid at least HANDLE_BYTES under the 256 MiB limit.
 			*refs = refs.saturating_add(1);
 			owner.matrices.push(key.clone());
 		}
+		owner.bytes = metadata;
 		Ok(())
 	}
 }

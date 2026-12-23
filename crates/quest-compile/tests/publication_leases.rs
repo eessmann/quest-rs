@@ -50,3 +50,42 @@ fn overlapping_publications_hold_one_matrix_until_its_last_owner_drops() -> Resu
 	expect_eq!(ledger.usage().retained_bytes, 0);
 	Ok(())
 }
+
+fn competing() -> quest_compile::Result<BoundRegion> {
+	let mut b = QuantumRegionBuilder::new(2, 0)?;
+	for (wire, gate) in [(0,Gate::H),(0,Gate::X),(1,Gate::H),(0,Gate::Z),(1,Gate::X)] {
+		b.gate(gate, &[b.qubit(wire)?], &[])?;
+	}
+	b.finish()?.bind(&[])
+}
+
+#[gtest]
+fn a_winning_baseline_survives_exhaustion_on_the_reordered_challenger() -> Result<()> {
+	let target = target(CostProfile::default(), 2)?;
+	let options = TerminalOptions::new(64, 1, 32, 1024 * 1024, 64 * 1024 * 1024)?;
+	let run = |limits| -> quest_compile::Result<_> {
+		let ledger = BudgetLedger::new(limits);
+		let input = competing()?;
+		let snapshot = input.snapshot_id();
+		let outcome = input.schedule_and_fuse(options, &target, &ledger)?;
+		expect_eq!(outcome.report().claim().input(), OptimizerSnapshot::Bound(snapshot));
+		expect_eq!(outcome.report().claim().output(), OptimizerSnapshot::Bound(outcome.program().snapshot_id()));
+		expect_eq!(outcome.report().claim().kind(), PassClaim::NumericalRounding);
+		let usage = ledger.usage();
+		let result = (outcome.report().status(), outcome.report().reordered(), outcome.report().fusions());
+		outcome.into_program().plan()?;
+		expect_eq!(ledger.usage().retained_bytes, 0);
+		Ok((result,usage))
+	};
+	let (complete, usage) = run(OptimizationLimits::default())?;
+	expect_eq!(complete, (TerminalStatus::Complete,true,3));
+	expect_lt!(usage.peak_bytes, 256 * 1024);
+	expect_lt!(usage.retained_bytes, usage.peak_bytes);
+	let exact = OptimizationLimits::new(usage.work, usage.peak_bytes)?;
+	expect_eq!(run(exact)?, (complete, usage));
+	let work = OptimizationLimits::new(usage.work.saturating_sub(1), usage.peak_bytes)?;
+	expect_eq!(run(work)?.0, (TerminalStatus::WorkLimit,false,1));
+	let bytes = OptimizationLimits::new(usage.work, usage.peak_bytes.saturating_sub(1))?;
+	expect_eq!(run(bytes)?.0, (TerminalStatus::StorageLimit,false,1));
+	Ok(())
+}

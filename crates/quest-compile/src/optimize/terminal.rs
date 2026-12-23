@@ -1,4 +1,6 @@
 //! Bounded commutation proofs and terminal numerical fusion.
+mod search;
+pub(crate) use search::TerminalSearch;
 use super::fusion::{FusionPair, FusionStatus, FusionUsage, MatrixLeases, Order, Products};
 use crate::{
 	BoundGate, BoundRegion, BoundSnapshotId, BudgetCategory, BudgetLease, BudgetLedger, Control,
@@ -150,7 +152,8 @@ impl TerminalReport {
 pub struct TerminalOutcome {
 	program: BoundRegion,
 	report: TerminalReport,
-	allowances: Vec<BudgetLease>,
+	allowance: BudgetLease,
+	_report: BudgetLease,
 }
 impl TerminalOutcome {
 	#[must_use]
@@ -166,7 +169,7 @@ impl TerminalOutcome {
 		self.program
 	}
 	pub(crate) fn into_parts(self) -> (BoundRegion, Vec<BudgetLease>) {
-		(self.program, self.allowances)
+		(self.program, vec![self.allowance])
 	}
 }
 
@@ -295,7 +298,7 @@ impl TerminalPasses for BoundRegion {
 			})
 			.and_then(|n| n.checked_add(16 * 1024))
 			.ok_or(Error::Budget("schedule storage"))?;
-		let allowance =
+		let mut allowance =
 			ledger.reserve(BudgetCategory::Candidate, as_u64(count)?, as_u64(bytes)?)?;
 		charge(
 			ledger,
@@ -405,6 +408,8 @@ impl TerminalPasses for BoundRegion {
 			}
 			start = end;
 		}
+		drop(mandatory);
+		allowance.shrink(as_u64(order.capacity().checked_mul(size_of::<OccurrenceId>()).ok_or(Error::StorageLimit)?)?)?;
 		Ok(CommutationSchedule {
 			snapshot: self.snapshot_id(),
 			order,
@@ -438,169 +443,16 @@ impl TerminalPasses for BoundRegion {
 		if self.num_qubits() > target.deployment().width() {
 			return Err(Error::Budget("terminal embedded width"));
 		}
-		let input = ledger.admit_bound(&self, size_of::<TerminalOutcome>())?;
-		let claim =
-			crate::ScopedClaim::unchanged(crate::OptimizerSnapshot::Bound(self.snapshot_id()));
-		let mut outcome = TerminalOutcome {
-			program: self,
-			report: TerminalReport {
-				claim,
-				status: TerminalStatus::Complete,
-				fusion: FusionUsage::default(),
-				original: None,
-				baseline: None,
-				published: None,
-				reordered: false,
-				fusions: 0,
-			},
-			allowances: vec![input],
-		};
-		if !matches!(target.profile(), CostProfile::NativeV2(_)) {
-			outcome.report.status = TerminalStatus::Unscorable;
-			return Ok(outcome);
-		}
-		let result = terminal_search(&mut outcome, options, target, ledger);
-		match result {
-			Ok(()) => (),
-			Err(Error::WorkLimit) => outcome.report.status = TerminalStatus::WorkLimit,
-			Err(Error::StorageLimit | Error::Budget(_)) => {
-				outcome.report.status = TerminalStatus::StorageLimit
-			}
-			Err(Error::Unsupported(_)) => outcome.report.status = TerminalStatus::Unscorable,
-			Err(error) => return Err(error),
-		}
-		if outcome.report.fusions != 0 || outcome.report.reordered {
-			let kind = if outcome.report.fusions != 0 {
-				crate::PassClaim::NumericalRounding
-			} else {
-				crate::PassClaim::ExactAlgebra
-			};
-			outcome.report.claim = claim.changed(
-				crate::OptimizerSnapshot::Bound(outcome.program.snapshot_id()),
-				kind,
-			);
-		}
-		Ok(outcome)
-	}
-}
-
-fn terminal_search(
-	outcome: &mut TerminalOutcome,
-	options: TerminalOptions,
-	target: &OptimizationTarget,
-	ledger: &BudgetLedger,
-) -> Result<()> {
-	// Cover simultaneous original, baseline, candidate, cloned plan, maps and
-	// provenance before creating them. Matrix temporaries have their own cap.
-	let operands = outcome
-		.program
-		.instructions()
-		.iter()
-		.try_fold(0usize, |sum, item| {
-			sum.checked_add(item.operation.qubits().count())
-				.ok_or(Error::Budget("terminal operands"))
-		})?;
-	let operand_bytes = operands
-		.checked_mul(256)
-		.ok_or(Error::Budget("terminal operand storage"))?;
-	let extra = outcome
-		.program
-		.retained_bytes()?
-		.checked_mul(4)
-		.and_then(|n| {
-			outcome
-				.program
-				.instructions()
-				.len()
-				.checked_mul(1024)
-				.and_then(|e| n.checked_add(e))
+		let input = ledger.admit_bound(&self, 0)?;
+		let result = TerminalSearch::run(&self, options, target, ledger)?;
+		let (program, allowance) = result.winner.unwrap_or((self, input));
+		Ok(TerminalOutcome {
+			program,
+			allowance,
+			report: result.report,
+			_report: result.report_storage,
 		})
-		.and_then(|n| {
-			options
-				.matrix_bytes
-				.checked_mul(2)
-				.and_then(|m| n.checked_add(m))
-		})
-		.and_then(|n| n.checked_add(operand_bytes))
-		.ok_or(Error::Budget("terminal storage"))?;
-	let allowance = ledger.reserve(BudgetCategory::Candidate, 0, as_u64(extra)?)?;
-	outcome.allowances.push(allowance);
-	let original_cost = target.forecast_bound(&outcome.program, ledger)?;
-	outcome.report.original = Some(original_cost.clone());
-	outcome.report.published = Some(original_cost.clone());
-	let original = outcome.program.clone();
-	let order = original
-		.instructions()
-		.iter()
-		.map(|i| i.id)
-		.collect::<Vec<_>>();
-	let FusedOrder {
-		program: baseline,
-		fusions,
-		unscorable,
-		matrices,
-	} = fuse_order(
-		&original,
-		&order,
-		options,
-		target,
-		ledger,
-		&mut outcome.report.fusion,
-	)?;
-	if unscorable {
-		outcome.report.status = TerminalStatus::Unscorable;
 	}
-	let baseline_cost = target.forecast_bound(&baseline, ledger)?;
-	outcome.report.baseline = Some(baseline_cost.clone());
-	let mut best_cost = original_cost;
-	let comparison = target.compare_in_search(&baseline_cost, &best_cost, ledger)?;
-	if comparison == CostComparison::Unscorable {
-		outcome.report.status = TerminalStatus::Unscorable;
-	}
-	if comparison == CostComparison::Better {
-		best_cost = baseline_cost;
-		outcome.program = baseline;
-		outcome
-			.allowances
-			.extend(matrices.into_iter().map(|(_, lease)| lease));
-		outcome.report.fusions = fusions;
-		outcome.report.published = Some(best_cost.clone());
-	}
-	let schedule = original.commutation_schedule(options, ledger)?;
-	if schedule.order == order {
-		return Ok(());
-	}
-	let FusedOrder {
-		program: candidate,
-		fusions,
-		unscorable,
-		matrices,
-	} = fuse_order(
-		&original,
-		&schedule.order,
-		options,
-		target,
-		ledger,
-		&mut outcome.report.fusion,
-	)?;
-	if unscorable {
-		outcome.report.status = TerminalStatus::Unscorable;
-	}
-	let candidate_cost = target.forecast_bound(&candidate, ledger)?;
-	let comparison = target.compare_in_search(&candidate_cost, &best_cost, ledger)?;
-	if comparison == CostComparison::Unscorable {
-		outcome.report.status = TerminalStatus::Unscorable;
-	}
-	if comparison == CostComparison::Better {
-		outcome.program = candidate;
-		outcome
-			.allowances
-			.extend(matrices.into_iter().map(|(_, lease)| lease));
-		outcome.report.fusions = fusions;
-		outcome.report.reordered = true;
-		outcome.report.published = Some(candidate_cost);
-	}
-	Ok(())
 }
 
 struct FusedOrder {
