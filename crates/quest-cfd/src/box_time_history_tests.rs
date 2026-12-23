@@ -11,6 +11,7 @@
 use super::*;
 use crate::{
 	box_geometry::BoxGeometry,
+	coordinate_values::StoredAmplitudes,
 	history::{HistoryDynamics, HistorySystem},
 	physical_model::PhysicalModel,
 	physical_space::{
@@ -288,7 +289,7 @@ fn generated_time_history_uses_every_exact_quadrature_time()
 				&force,
 				&grid,
 				&TemporalGrid::new(0.001, 1, TemporalOrder::Dg1)?,
-				|_| Ok(Complex64::from(1.)),
+				&StoredAmplitudes::new(&initial),
 				&spectrum,
 				&limits,
 				DistributedHistoryLimits {
@@ -315,12 +316,13 @@ fn generated_time_history_uses_every_exact_quadrature_time()
 				description: "unused zero-RHS factory fixture".into(),
 			},
 		)?;
+		let nothing = vec![Complex64::from(0.); grid.dimension()];
 		let zero = prepare_time_box_kvn_history_inverse(
 			&env,
 			&force,
 			&grid,
 			&TemporalGrid::new(0.01, 1, TemporalOrder::Dg1)?,
-			|_| Ok(Complex64::from(0.)),
+			&StoredAmplitudes::new(&nothing),
 			&spectrum,
 			&limits,
 			DistributedHistoryLimits {
@@ -335,7 +337,7 @@ fn generated_time_history_uses_every_exact_quadrature_time()
 				&force,
 				&grid,
 				&TemporalGrid::new(2., 1, TemporalOrder::Dg1)?,
-				|_| Ok(Complex64::from(0.)),
+				&StoredAmplitudes::new(&nothing),
 				&spectrum,
 				&limits,
 				DistributedHistoryLimits::default()

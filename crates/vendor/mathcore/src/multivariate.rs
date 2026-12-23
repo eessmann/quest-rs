@@ -548,6 +548,12 @@ impl<S> PolynomialKernel<S> {
 	pub const fn variables(&self) -> usize {
 		self.variables
 	}
+	/// Exponents and lowered coefficient of every term, in evaluation order.
+	pub fn terms(&self) -> impl ExactSizeIterator<Item = (&[u32], &S)> {
+		self.terms
+			.iter()
+			.map(|(powers, value)| (powers.as_slice(), value))
+	}
 	/// Admitted retained payload plus the kernel wrapper. Lowering charges actual
 	/// term capacity, exponent storage and backend scalar storage conservatively.
 	/// This excludes evaluation inputs, transient arithmetic and allocator metadata.

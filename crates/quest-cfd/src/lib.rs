@@ -1,5 +1,9 @@
 //! Full constrained BDM1 incompressible DG foundation.
 
+/// The unit tests share the integration tests' support module, which names this crate.
+#[cfg(all(test, feature = "distributed"))]
+extern crate self as quest_cfd;
+
 mod bdm;
 mod storage;
 pub use bdm::{AssemblyDiagnostics, PeriodicBdm1, PressureRecovery};
@@ -117,6 +121,7 @@ pub mod carleman_certificate;
 
 pub mod carleman_recipe;
 
+pub mod coordinate_values;
 pub mod kvn_recipe;
 
 pub mod probability_observation;

@@ -5,15 +5,93 @@ use quest::{
 	collective::{CollectiveEnvironment, MpiRuntime},
 };
 use quest_cfd::{
+	CfdError,
 	carleman_recipe::{CarlemanRecipeLimits, StatelessCarleman},
 	cases::{CaseId, CaseRequest},
+	coordinate_values::{AmplitudeRecipe, CoordinateObservable, DataIdentity, QueryCosts},
 	distributed_history::{
 		DistributedHistoryLimits, DistributedHistoryOutcome, prepare_history_inverse,
 	},
+	probability_observation::{DiagonalRange, HistoryProjection},
 	stream_history::{HistoryStreamLimits, TemporalHistoryRecipe},
 	temporal_layout::{TemporalGrid, TemporalOrder},
 };
+use quest_numerics::Complex64;
 use quest_qsvt::reciprocal::{SpectralBounds, SpectralEvidence};
+/// The complete Carleman lift of one physical state.
+struct LiftedState<'a> {
+	hierarchy: &'a StatelessCarleman,
+	state: &'a [f64],
+}
+/// The hierarchy's shape and scale, as hashed words.
+fn hierarchy_words(hierarchy: &StatelessCarleman) -> [u64; 3] {
+	let count = |count| u64::try_from(count).unwrap_or(u64::MAX);
+	[
+		count(hierarchy.dimension()),
+		count(hierarchy.physical_dimension()),
+		hierarchy.scale().to_bits(),
+	]
+}
+impl AmplitudeRecipe for LiftedState<'_> {
+	fn dimension(&self) -> usize {
+		self.hierarchy.dimension()
+	}
+	fn costs(&self) -> QueryCosts {
+		let resources = self.hierarchy.resources();
+		QueryCosts {
+			retained_bytes: size_of_val(self.state),
+			query_bytes: resources.query_bytes,
+			query_work: self
+				.state
+				.len()
+				.saturating_mul(8)
+				.saturating_add(resources.index_work),
+		}
+	}
+	fn identity(&self) -> DataIdentity {
+		DataIdentity::hasher("example-lifted-state")
+			.words(hierarchy_words(self.hierarchy))
+			.words(self.state.iter().map(|value| value.to_bits()))
+			.finish()
+	}
+	fn amplitude(&self, index: usize) -> Result<Complex64, CfdError> {
+		Ok(self.hierarchy.lift_entry(index, self.state)?.into())
+	}
+}
+/// The unscaled physical coordinates' sum: the lift puts its degree-one rows first.
+struct DegreeOneSum<'a> {
+	hierarchy: &'a StatelessCarleman,
+	range: DiagonalRange,
+}
+impl CoordinateObservable for DegreeOneSum<'_> {
+	fn dimension(&self) -> usize {
+		self.hierarchy.dimension()
+	}
+	fn costs(&self) -> QueryCosts {
+		QueryCosts {
+			retained_bytes: size_of::<Self>(),
+			query_bytes: 0,
+			query_work: 2,
+		}
+	}
+	fn selection_work(&self) -> usize {
+		1
+	}
+	fn identity(&self) -> DataIdentity {
+		DataIdentity::hasher("example-degree-one-sum")
+			.words(hierarchy_words(self.hierarchy))
+			.finish()
+	}
+	fn range(&self) -> DiagonalRange {
+		self.range
+	}
+	fn value(&self, index: usize) -> Result<Option<f64>, CfdError> {
+		if index >= self.dimension() {
+			return Err(CfdError::InvalidInput("lifted row index"));
+		}
+		Ok((index < self.hierarchy.physical_dimension()).then_some(self.hierarchy.scale()))
+	}
+}
 #[derive(Parser)]
 struct Args {
 	#[arg(long, default_value_t = 2)]
@@ -88,25 +166,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 	let limits = DistributedHistoryLimits {
 		max_degree: args.max_degree,
 		approximation_tolerance: args.approximation_tolerance,
-		initial_retained_bytes: initial
-			.capacity()
-			.checked_mul(size_of::<f64>())
-			.ok_or("initial byte overflow")?,
-		initial_query_bytes: hierarchy.resources().query_bytes,
-		initial_query_work: hierarchy
-			.resources()
-			.index_work
-			.checked_add(
-				hierarchy
-					.physical_dimension()
-					.checked_mul(8)
-					.ok_or("initial query work overflow")?,
-			)
-			.ok_or("initial query work overflow")?,
-		readout_query_work: hierarchy
-			.physical_dimension()
-			.checked_add(8)
-			.ok_or("readout query work overflow")?,
 		certification: if args.uncertified_phases {
 			None
 		} else {
@@ -117,7 +176,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 	let outcome = prepare_history_inverse(
 		&env,
 		&recipe,
-		|i| Ok(hierarchy.lift_entry(i, &initial)?.into()),
+		&LiftedState {
+			hierarchy: &hierarchy,
+			state: &initial,
+		},
 		&spectrum,
 		limits,
 	)?;
@@ -135,16 +197,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 			prepared.apply_inverse(&mut state, true)?;
 		}
 	}
-	let final_node = recipe.layout().final_node();
-	let reduction = prepared.reduce_observable(&state, |index| {
-		let degree_one = final_node
-			.configuration_index(index)
-			.is_some_and(|monomial| monomial < hierarchy.physical_dimension());
-		Ok((
-			degree_one,
-			quest_numerics::Complex64::new(hierarchy.scale(), 0.0),
-		))
-	})?;
+	let reduction = prepared.reduce_observable(
+		&state,
+		HistoryProjection::TemporalNode(recipe.layout().final_node()),
+		&DegreeOneSum {
+			hierarchy: &hierarchy,
+			range: DiagonalRange::new(hierarchy.scale(), hierarchy.scale())?,
+		},
+	)?;
 	if comm.rank() == 0 {
 		println!("physical/stateless source preparation seconds: {source_seconds}");
 		println!("stateless Carleman source: {:?}", hierarchy.resources());

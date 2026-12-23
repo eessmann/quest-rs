@@ -15,6 +15,7 @@ use quest_cfd::{
 	CfdError,
 	box_geometry::BoxGeometry,
 	configuration::ConfigurationGrid,
+	coordinate_values::{CoordinateObservable, StoredAmplitudes},
 	distributed_history::{
 		DistributedHistoryLimits, DistributedHistoryOutcome, TemporalReadoutLimits,
 		prepare_history_inverse,
@@ -162,7 +163,7 @@ fn projected_temporal_composition_preserves_interference_scaling_and_rejects_bef
 	let DistributedHistoryOutcome::Prepared(mut inverse) = prepare_history_inverse(
 		&env,
 		&history,
-		|i| Ok(initial[i]),
+		&StoredAmplitudes::new(&initial),
 		&spectrum,
 		DistributedHistoryLimits {
 			approximation_tolerance: 1e-3,
@@ -202,26 +203,18 @@ fn projected_temporal_composition_preserves_interference_scaling_and_rejects_bef
 	for limits in [
 		TemporalReadoutLimits {
 			max_work: 0,
-			source_identity: 7,
 			..Default::default()
 		},
 		TemporalReadoutLimits {
 			max_bytes: 0,
-			source_identity: 7,
 			..Default::default()
 		},
 		TemporalReadoutLimits {
 			max_transport_bytes: 0,
-			source_identity: 7,
 			..Default::default()
 		},
 		TemporalReadoutLimits {
 			max_temporal_gates: 0,
-			source_identity: 7,
-			..Default::default()
-		},
-		TemporalReadoutLimits {
-			source_identity: if comm.rank() == 0 { 0 } else { 7 },
 			..Default::default()
 		},
 	] {
@@ -250,10 +243,7 @@ fn projected_temporal_composition_preserves_interference_scaling_and_rejects_bef
 				&mut state,
 				&wrong,
 				&observable,
-				TemporalReadoutLimits {
-					source_identity: 7,
-					..Default::default()
-				}
+				TemporalReadoutLimits::default()
 			)
 			.is_err()
 	);
@@ -262,10 +252,7 @@ fn projected_temporal_composition_preserves_interference_scaling_and_rejects_bef
 		&mut state,
 		&encoding,
 		&observable,
-		TemporalReadoutLimits {
-			source_identity: 7,
-			..Default::default()
-		},
+		TemporalReadoutLimits::default(),
 	)?;
 	let expected = (0..3)
 		.map(|i| 0.5 * (history_values[i] + history_values[i + 3]))
@@ -317,14 +304,14 @@ fn projected_temporal_composition_preserves_interference_scaling_and_rejects_bef
 		&mut state,
 		&encoding,
 		&observable,
-		TemporalReadoutLimits {
-			source_identity: 7,
-			..Default::default()
-		},
+		TemporalReadoutLimits::default(),
 	)?;
 	let direct = (0..3)
-		.map(|i| Ok(initial[i].norm_sqr() * observable.value(i)?))
-		.collect::<Result<Vec<_>, CfdError>>()?
+		.map(|i| {
+			let value = observable.value(i)?.ok_or("every coordinate is selected")?;
+			Ok(initial[i].norm_sqr() * value)
+		})
+		.collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?
 		.iter()
 		.sum::<f64>();
 	assert!(
@@ -349,10 +336,7 @@ fn projected_temporal_composition_preserves_interference_scaling_and_rejects_bef
 		&mut state,
 		&encoding,
 		&observable,
-		TemporalReadoutLimits {
-			source_identity: 7,
-			..Default::default()
-		},
+		TemporalReadoutLimits::default(),
 	)?;
 	assert!(zero.joint_temporal_success_probability < 1e-25);
 	assert!(zero.physical_selected_squared_norm < 1e-25);
@@ -370,10 +354,7 @@ fn projected_temporal_composition_preserves_interference_scaling_and_rejects_bef
 		&mut state,
 		&encoding,
 		&observable,
-		TemporalReadoutLimits {
-			source_identity: 7,
-			..Default::default()
-		},
+		TemporalReadoutLimits::default(),
 	)?;
 	assert!(empty.exact_zero_projected_branch);
 	assert!(empty.conditional_expectation.is_none());
@@ -384,10 +365,7 @@ fn projected_temporal_composition_preserves_interference_scaling_and_rejects_bef
 				&mut state,
 				&encoding,
 				&observable,
-				TemporalReadoutLimits {
-					source_identity: 7,
-					..Default::default()
-				}
+				TemporalReadoutLimits::default()
 			)
 			.is_err()
 	);
@@ -414,7 +392,7 @@ fn projected_temporal_composition_preserves_interference_scaling_and_rejects_bef
 	let DistributedHistoryOutcome::Prepared(dg2_inverse) = prepare_history_inverse(
 		&env,
 		&dg2_history,
-		|i| Ok(initial[i]),
+		&StoredAmplitudes::new(&initial),
 		&dg2_spectrum,
 		DistributedHistoryLimits {
 			approximation_tolerance: 1e-3,
@@ -449,10 +427,7 @@ fn projected_temporal_composition_preserves_interference_scaling_and_rejects_bef
 		&mut dg2_state,
 		&dg2_encoding,
 		&observable,
-		TemporalReadoutLimits {
-			source_identity: 7,
-			..Default::default()
-		},
+		TemporalReadoutLimits::default(),
 	)?;
 	assert!(
 		dg2_report.original_workspace_failure_mass > 0.
