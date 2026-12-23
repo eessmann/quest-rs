@@ -1,12 +1,10 @@
 //! Bound-region fusion with logical work and matrix storage estimates.
 use super::{
 	OptimizationReport, Rewrite, RewriteKind,
-	fusion::{FusionPair, Products, matrix_bytes},
+	fusion::{FusionPair, FusionUsage, Order, Products, matrix_bytes},
 	linear::Work,
 };
-use crate::{
-	BoundRegion, Error, Instruction, MatrixPolicy, Operation, ProvenanceGraph, ProvenanceId, Result,
-};
+use crate::{BoundRegion, Error, Instruction, Operation, ProvenanceGraph, ProvenanceId, Result};
 use std::{sync::Arc, time::Instant};
 
 /// Weights for the portable numerical fusion heuristic.
@@ -108,6 +106,7 @@ fn profitable(
 pub struct FusionOptions {
 	/// Maximum distinct wires in a fused operation, including external controls.
 	pub max_qubits: usize,
+	/// All new products and temporary matrices live at once in this order.
 	pub max_matrix_bytes: usize,
 	pub max_fused_operations: usize,
 	pub max_provenance_bytes: usize,
@@ -237,47 +236,29 @@ impl NumericalPasses for BoundRegion {
 		let mut provenance = ProvenanceGraph::edit(Arc::clone(self.provenance_arc()), graph_limit)?;
 		let mut products = Products::new(self.instructions().len())?;
 		let before = self.logical_estimate(profile)?;
-		let policy = MatrixPolicy {
-			max_bytes: usize::MAX,
-		};
-		// The source owns every input matrix until replace_compiled. Only an
-		// intermediate product can be released while extending the current block.
-		let mut resident_bytes = self.matrix_bytes();
-		let peak_limit = resident_bytes.saturating_add(options.max_matrix_bytes).min(self.limits().max_matrix_bytes);
-		report.peak_matrix_bytes = resident_bytes;
+		let mut usage = FusionUsage::default();
+		let mut order = Order::new(
+			&self,
+			options.max_matrix_bytes,
+			usize::MAX,
+			&mut usage,
+			None,
+		)?;
 		let mut output: Vec<Instruction> = vec![];
 		let mut block_len = 0usize;
 		for instruction in self.instructions().iter().cloned() {
 			if block_len < options.max_fused_operations
-				&& let Some(previous) = output.last()
+				&& let Some(previous) = output.last_mut()
 				&& let Some(pair) = FusionPair::new(previous, &instruction, options.max_qubits)
-				&& let Some(storage) =
-					pair.storage(policy, resident_bytes, peak_limit)
-				&& profitable(
-					&previous.operation,
-					&instruction.operation,
-					pair.dimension(),
-					storage.result,
-					profile,
-				) {
-				report.peak_matrix_bytes = report.peak_matrix_bytes.max(storage.peak);
-				// Numeric overflow does not invalidate the unfused input.
-				let product = match pair.compose(policy) {
-					Ok(product) => product,
-					Err(Error::NonFinite | Error::Budget(_)) => {
-						output.push(instruction);
-						block_len = 1;
-						continue;
-					}
-					Err(error) => return Err(error),
-				};
-				let released = if block_len > 1 {
-					matrix_bytes(&previous.operation)?
-				} else {
-					0
-				};
-				resident_bytes = storage.retain(resident_bytes, released)?;
-				let previous = output.pop().ok_or(Error::InvalidId)?;
+				&& let Some(proposal) = order.propose(pair, |dimension, bytes| {
+					profitable(
+						previous.operation(),
+						instruction.operation(),
+						dimension,
+						bytes,
+						profile,
+					)
+				})? {
 				let inputs = vec![previous.provenance, instruction.provenance];
 				work.charge(inputs.len())?;
 				let history = provenance.rewrite(&inputs, graph_limit)?;
@@ -287,7 +268,7 @@ impl NumericalPasses for BoundRegion {
 					provenance: history,
 					output: Some(previous.id),
 				});
-				output.push(products.accept(product, previous.id, history));
+				proposal.commit(previous, block_len > 1, &mut products, previous.id, history)?;
 				block_len = block_len
 					.checked_add(1)
 					.ok_or(Error::Budget("fusion block length"))?;
@@ -297,6 +278,9 @@ impl NumericalPasses for BoundRegion {
 			block_len = 1;
 		}
 		report.work = work.used;
+		report.matrix_work = usage.matrix_work;
+		report.peak_matrix_bytes = usage.peak;
+		report.fusion_status = Some(usage.status);
 		if !report.rewrites.is_empty() {
 			let dependencies = products.verify(
 				&self,
