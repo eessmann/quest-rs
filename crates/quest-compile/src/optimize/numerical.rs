@@ -237,11 +237,12 @@ impl NumericalPasses for BoundRegion {
 		let mut products = Products::new(self.instructions().len())?;
 		let before = self.logical_estimate(profile)?;
 		let policy = MatrixPolicy {
-			max_bytes: options.max_matrix_bytes.min(self.limits().max_matrix_bytes),
+			max_bytes: usize::MAX,
 		};
 		// The source owns every input matrix until replace_compiled. Only an
 		// intermediate product can be released while extending the current block.
-		let mut resident_bytes = before.matrix_bytes;
+		let mut resident_bytes = self.matrix_bytes();
+		let peak_limit = resident_bytes.saturating_add(options.max_matrix_bytes).min(self.limits().max_matrix_bytes);
 		report.peak_matrix_bytes = resident_bytes;
 		let mut output: Vec<Instruction> = vec![];
 		let mut block_len = 0usize;
@@ -250,7 +251,7 @@ impl NumericalPasses for BoundRegion {
 				&& let Some(previous) = output.last()
 				&& let Some(pair) = FusionPair::new(previous, &instruction, options.max_qubits)
 				&& let Some(storage) =
-					pair.storage(policy, resident_bytes, self.limits().max_matrix_bytes)
+					pair.storage(policy, resident_bytes, peak_limit)
 				&& profitable(
 					&previous.operation,
 					&instruction.operation,
@@ -306,7 +307,7 @@ impl NumericalPasses for BoundRegion {
 		report.after_operations = output.len();
 		self = self.replace_compiled(output, dependencies, Arc::clone(&report.provenance))?;
 		let after = self.logical_estimate(profile)?;
-		report.matrix_bytes = after.matrix_bytes;
+		report.matrix_bytes = self.matrix_bytes();
 		report.logical = Some(LogicalChange { before, after });
 		report.after_depth = after.dependency_depth;
 		report.elapsed = start.elapsed();
