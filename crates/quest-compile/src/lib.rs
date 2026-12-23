@@ -41,8 +41,8 @@ pub use generator::*;
 pub use matrix::*;
 pub use optimize::{
 	AffinePhaseOperation, BoundParityPasses, Cnot, CommutationSchedule, ExactOptions, ExactPasses,
-	FusionOptions, LinearCandidateStrategy, LinearOptions, LinearPasses, LinearReport,
-	LinearRewrite, LinearSynthesis, LogicalChange, LogicalEstimate, NumericalPasses,
+	FusionOptions, FusionStatus, LinearCandidateStrategy, LinearOptions, LinearPasses,
+	LinearReport, LinearRewrite, LinearSynthesis, LogicalChange, LogicalEstimate, NumericalPasses,
 	OptimizationReport, ParityOptions, ParityPasses, ParityReport, ParitySynthesis, Rewrite,
 	RewriteKind, SimulatorProfile, TerminalOptions, TerminalOutcome, TerminalPasses,
 	TerminalReport, TerminalStatus, fold_parity, fold_parity_candidate, synthesize_cnot,

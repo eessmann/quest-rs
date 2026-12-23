@@ -1,5 +1,8 @@
 //! Operand admission and ordered composition shared by the two numerical passes.
+mod admission;
 mod order;
+pub use admission::FusionStatus;
+pub(super) use admission::{FusionUsage, MatrixLeases, Order};
 pub(super) use order::Products;
 
 use crate::{
@@ -16,20 +19,6 @@ pub fn matrix_bytes(operation: &Operation) -> Result<usize> {
 		}),
 		Operation::Conditional { operation, .. } => matrix_bytes(operation),
 		_ => Ok(0),
-	}
-}
-
-pub struct FusionStorage {
-	pub result: usize,
-	pub peak: usize,
-}
-
-impl FusionStorage {
-	pub fn retain(&self, resident: usize, released: usize) -> Result<usize> {
-		resident
-			.checked_sub(released)
-			.and_then(|bytes| bytes.checked_add(self.result))
-			.ok_or(Error::Budget("fusion retained matrices"))
 	}
 }
 
@@ -95,10 +84,6 @@ impl<'a> FusionPair<'a> {
 		})
 	}
 
-	pub const fn dimension(&self) -> usize {
-		self.dimension
-	}
-
 	fn matches_interface(&self, operation: &Operation) -> bool {
 		let operands = operation.operands();
 		operands.targets() == self.targets && operands.controls() == self.controls
@@ -119,20 +104,6 @@ impl<'a> FusionPair<'a> {
 			// Two embeddings, the product and a base-gate realization.
 			4
 		}
-	}
-
-	/// The product kernel requires a three-buffer allowance. Already resident
-	/// operands count toward the live peak only once.
-	pub fn storage(
-		&self,
-		policy: MatrixPolicy,
-		resident: usize,
-		limit: usize,
-	) -> Option<FusionStorage> {
-		let temporaries = self.temporary_matrices();
-		let result = policy.check(self.dimension, temporaries.max(3)).ok()?;
-		let peak = resident.checked_add(result.checked_mul(temporaries)?)?;
-		(peak <= limit).then_some(FusionStorage { result, peak })
 	}
 
 	fn realize(&self, operation: &Operation, policy: MatrixPolicy) -> Result<NumericalOperator> {
@@ -166,7 +137,7 @@ impl<'a> FusionPair<'a> {
 		Ok(matrix.embedded(&positions, &controls, self.targets.len(), policy)?)
 	}
 
-	pub fn compose(self, policy: MatrixPolicy) -> Result<order::Product> {
+	fn compose(self, policy: MatrixPolicy) -> Result<order::Product> {
 		let left = self.realize(self.later.operation(), policy)?;
 		let right = self.realize(self.earlier.operation(), policy)?;
 		Ok(order::Product::new(
