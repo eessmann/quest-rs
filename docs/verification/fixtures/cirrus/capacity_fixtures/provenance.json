@@ -1,0 +1,22 @@
+{
+  "purpose": "complete rank receipts and source shards of one finite-cap run with a placement, as the example wrote them",
+  "redaction": "the host name in node.processor_name is replaced by node-0; nothing else is changed",
+  "command": "capacity.py --executable sparse_capacity --output OUTPUT --ranks-per-node 2 --start-dimension 1024 --max-dimension 1024 --max-cases 1 --repetitions 1 --timeout 120",
+  "source_binary_sha256": "56c7c3dd69f2605ed7e4b74fae2302c728c835a7890791aa5e11a6810f882d58",
+  "ranks": 2,
+  "dimension": 1024,
+  "repetitions": 1,
+  "caps": [
+    8589934592,
+    4294967296,
+    8589934592
+  ],
+  "threads": 1,
+  "omp_stack_bytes": 8388608,
+  "sha256": {
+    "rank-0.json": "bf1b1c34dc67d84e1d0f3fede96cf83c8e4d2e2887f4b5fce80fddcbb03b0f54",
+    "input-rank-0.coo32": "8462a5022a474d729488aa73f3df19ba742f395ee334ae46244776cf9a56db2e",
+    "rank-1.json": "c6d70be91705133b1f8014b7df3d9696d6c6f8412f6befef634ef94623d73518",
+    "input-rank-1.coo32": "32e4596d84a6339a901ee56314e8b58cfc2dc1427924de290664ce91e2760661"
+  }
+}

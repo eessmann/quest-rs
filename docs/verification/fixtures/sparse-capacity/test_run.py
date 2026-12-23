@@ -7,14 +7,15 @@ import subprocess
 import sys
 import unittest
 
-SPEC = importlib.util.spec_from_file_location("capacity_run", pathlib.Path(__file__).with_name("run.py"))
+HERE = pathlib.Path(__file__).resolve().parent
+SPEC = importlib.util.spec_from_file_location("capacity_run", HERE / "run.py")
 RUN = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(RUN)
 
 
 class ReceiptTests(unittest.TestCase):
     def receipt(self, rank):
-        return dict(rank=rank, ranks=2, dimension=64, repetitions=2,
+        return dict(schema_version=RUN.SCHEMA_VERSION, rank=rank, ranks=2, dimension=64, repetitions=2,
                     process_address_space_cap_bytes=65536, rss_high_water_bytes=8192,
                     model_rank_budget_bytes=16384, model_node_budget_bytes=32768,
                     model_peak_bytes=16384, local_input_entries=64, global_input_entries=128,
@@ -32,8 +33,7 @@ class ReceiptTests(unittest.TestCase):
                     producer_sent_payload_bytes=16, execution_coordination_calls=4,
                     execution_local_pair_candidates=256, execution_batches=8,
                     execution_roundtrip_seconds=[.03, .03],
-                    persisted_recipe_single_replay_communication_upper_bound_bytes=0,
-                    persistence_load_measured_communication="not instrumented; recipe replay bound is not a load measurement")
+                    persistence_load_measured_communication="not instrumented")
 
     def summarize(self, rows, node_budget=32768):
         return RUN.summarize(rows, 2, 64, 2, 65536, 16384, node_budget)
@@ -43,6 +43,26 @@ class ReceiptTests(unittest.TestCase):
         self.assertEqual(result["sum_rank_rss_high_water_bound_bytes"], 16384)
         self.assertNotIn("node_peak_rss_bytes", result)
         self.assertEqual(result["execution_sent_bytes"], 64)
+
+    def test_accepts_what_the_example_really_writes(self):
+        folder = HERE / "fixtures"
+        provenance = json.loads((folder / "provenance.json").read_text())
+        rows = [RUN.read_receipt(folder / name) for name in provenance["receipts"]]
+        result = RUN.summarize(rows, provenance["ranks"], provenance["dimension"],
+                               provenance["repetitions"], *provenance["caps"])
+        self.assertEqual(result["rank_receipts"], rows)
+
+    def test_reads_the_recorded_receipts_only_as_recorded(self):
+        recorded = json.loads((HERE.parents[1] / "data/2026-10-05-sparse-capacity/results.json").read_text())
+        for campaign in ("staged", "tighter_process_cap", "independent_review_rerun"):
+            campaign = recorded[campaign]
+            caps = [campaign[key] for key in ("process_address_space_cap_bytes",
+                    "model_rank_budget_bytes", "model_node_budget_bytes")]
+            for case in campaign["cases"]:
+                arguments = (case["rank_receipts"], case["ranks"], case["dimension"], case["repetitions"], *caps)
+                RUN.summarize(*arguments, loading="recorded-replay-bound")
+                with self.assertRaisesRegex(ValueError, "schema"):
+                    RUN.summarize(*arguments)
 
     def test_rejects_missing_duplicate_cap_and_semantic_failures(self):
         for field, value in (("rank", 0), ("process_address_space_cap_bytes", 8192),
@@ -81,7 +101,7 @@ class ReceiptTests(unittest.TestCase):
                 self.summarize(rows)
 
     def test_rejects_wrong_types_unknown_fields_and_invalid_counters(self):
-        for field, value in (("rank", 1.0), ("ranks", True), ("execution_sent_bytes", -1),
+        for field, value in (("schema_version", 7), ("schema_version", None), ("rank", 1.0), ("ranks", True), ("execution_sent_bytes", -1),
                              ("execution_batches", True), ("rss_high_water_bytes", 8192.0),
                              ("colors", 4), ("global_input_entries", 0),
                              ("execution_roundtrip_seconds", [.03]),

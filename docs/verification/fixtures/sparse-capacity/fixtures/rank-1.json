@@ -1,0 +1,74 @@
+{
+  "address_space_high_water_bytes": 220266496,
+  "baseline_address_space_bytes": 218591232,
+  "baseline_rss_bytes": 106991616,
+  "colors": 2,
+  "dimension": 16,
+  "execution_batches": 2,
+  "execution_coordination_calls": 16,
+  "execution_local_pair_candidates": 64,
+  "execution_received_bytes": 3904,
+  "execution_roundtrip_seconds": [
+    0.000319727
+  ],
+  "execution_sent_bytes": 5184,
+  "global_input_entries": 32,
+  "global_native_amplitudes": 128,
+  "loaded_retained_upper_bound_bytes": 5376,
+  "local_input_entries": 16,
+  "local_native_amplitudes": 64,
+  "maximum_sample_error": 0.0,
+  "model_node_budget_bytes": 134217728,
+  "model_peak_bytes": 16777216,
+  "model_peak_kind": "conservative admitted stage envelope, not measured peak",
+  "model_rank_budget_bytes": 16777216,
+  "native_live_reserved_bytes": 38824,
+  "norm": 0.9999999999999999,
+  "persistence_load_measured_communication": "not instrumented",
+  "process_address_space_cap_bytes": 2147483648,
+  "producer_global_edges": 32,
+  "producer_managed_peak_upper_bound_bytes": 84192,
+  "producer_sent_payload_bytes": 12800,
+  "rank": 1,
+  "ranks": 2,
+  "repetitions": 1,
+  "rss_high_water_bytes": 113532928,
+  "schema_version": 9,
+  "stages": {
+    "execution": {
+      "address_space_endpoint_bytes": 220266496,
+      "address_space_high_water_bytes": 220266496,
+      "rss_endpoint_bytes": 113532928,
+      "rss_high_water_bytes": 113532928,
+      "seconds": 0.000322814
+    },
+    "load": {
+      "address_space_endpoint_bytes": 220266496,
+      "address_space_high_water_bytes": 220266496,
+      "rss_endpoint_bytes": 112779264,
+      "rss_high_water_bytes": 112779264,
+      "seconds": 0.004793959
+    },
+    "persistence": {
+      "address_space_endpoint_bytes": 219336704,
+      "address_space_high_water_bytes": 220196864,
+      "rss_endpoint_bytes": 112226304,
+      "rss_high_water_bytes": 112226304,
+      "seconds": 0.009673503
+    },
+    "prepare": {
+      "address_space_endpoint_bytes": 220266496,
+      "address_space_high_water_bytes": 220266496,
+      "rss_endpoint_bytes": 113442816,
+      "rss_high_water_bytes": 113442816,
+      "seconds": 0.000558481
+    },
+    "preprocessing": {
+      "address_space_endpoint_bytes": 218591232,
+      "address_space_high_water_bytes": 218591232,
+      "rss_endpoint_bytes": 107646976,
+      "rss_high_water_bytes": 107646976,
+      "seconds": 0.001452673
+    }
+  }
+}
