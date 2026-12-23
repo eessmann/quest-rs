@@ -314,3 +314,167 @@ fn extension_holds_both_products_until_commit_across_shared_and_separate_inputs(
 	);
 	expect_true!(result.is_ok(), "{result:?}");
 }
+
+#[gtest]
+fn wide_barrier_survives_publication_at_the_operation_limit() -> Result<()> {
+	let mut builder = QuantumRegionBuilder::with_limits(
+		128,
+		0,
+		ProgramLimits {
+			max_operations: 3,
+			..ProgramLimits::default()
+		},
+	)?;
+	let q = builder.qubit(0)?;
+	builder.gate(Gate::H, &[q], &[])?;
+	builder.gate(Gate::X, &[q], &[])?;
+	builder.barrier(&[])?;
+	let (program, report) = builder
+		.finish()?
+		.bind(&[])?
+		.fuse(FusionOptions::default())?;
+	expect_eq!(report.claim().kind(), PassClaim::NumericalRounding);
+	expect_eq!(report.rewrites.len(), 1);
+	expect_eq!(program.instructions().len(), 2);
+	program.plan()?;
+	Ok(())
+}
+
+#[gtest]
+fn publication_retains_the_admitted_snapshot_and_work_on_metadata_exhaustion() -> Result<()> {
+	for (length, accepted) in [(2048, true), (8192, false)] {
+		let mut builder = QuantumRegionBuilder::with_limits(
+			1,
+			0,
+			ProgramLimits {
+				max_operations: 2,
+				..ProgramLimits::default()
+			},
+		)?;
+		let q = builder.qubit(0)?;
+		builder.set_source(Some(SourceSpan::new("s".repeat(length), 0, 1)?));
+		builder.gate(Gate::H, &[q], &[])?;
+		builder.gate(Gate::X, &[q], &[])?;
+		let source = builder.finish()?.bind(&[])?;
+		let terminal = source.clone().schedule_and_fuse(
+			TerminalOptions::default(),
+			&local_target(1)?,
+			&BudgetLedger::new(OptimizationLimits::default()),
+		)?;
+		let (program, report) = source.clone().fuse(FusionOptions::default())?;
+		expect_eq!(report.matrix_work, 128);
+		expect_eq!(terminal.report().matrix_work(), 128);
+		expect_eq!(report.rewrites.len(), usize::from(accepted));
+		expect_eq!(terminal.report().fusions(), usize::from(accepted));
+		if !accepted {
+			expect_eq!(program.snapshot_id(), source.snapshot_id());
+			expect_eq!(terminal.program().snapshot_id(), source.snapshot_id());
+			expect_eq!(report.claim().kind(), PassClaim::Unchanged);
+			expect_eq!(terminal.report().status(), TerminalStatus::StorageLimit);
+			expect_eq!(report.fusion_status, Some(FusionStatus::ProgramBytes));
+			expect_eq!(
+				terminal.report().fusion_status(),
+				FusionStatus::ProgramBytes
+			);
+		}
+	}
+	Ok(())
+}
+
+#[gtest]
+fn historical_evidence_is_charged_once_when_copying_a_graph() -> Result<()> {
+	use std::sync::Arc;
+	let overhead = |count| -> Result<usize> {
+		let mut builder = QuantumRegionBuilder::new(1, 0)?;
+		let q = builder.qubit(0)?;
+		for _ in 0..count {
+			builder.gate(Gate::H, &[q], &[])?;
+		}
+		let source = builder.finish()?.bind(&[])?;
+		let (_, plain) = source.clone().fuse(FusionOptions::default())?;
+		let first = source.instructions().first().ok_or(Error::InvalidId)?;
+		let mut history = ProvenanceGraph::edit(Arc::clone(source.provenance_arc()), usize::MAX)?;
+		let record = Arc::new(CompilationEvidence {
+			version: 3,
+			scope: EvidenceScope::HistoricalLocalCertificate,
+			location: EvidenceLocation::Finite {
+				occurrence: first.id(),
+				targets: vec![q],
+				controls: vec![],
+				outputs: vec![first.id()],
+				input: source.source_snapshot_id(),
+				output: first.provenance(),
+			},
+			algorithm: "historical".to_owned(),
+			seed: 1,
+			target: quest_math::Target {
+				axis: quest_math::Axis::Z,
+				angle: quest_math::AngleTarget::DyadicRadians { bits: 0 },
+			},
+			candidate: quest_math::Sequence {
+				qubits: 1,
+				operations: vec![
+					quest_math::Operation {
+						gate: quest_math::Gate::H,
+						targets: vec![0],
+						controls: vec![],
+					};
+					1000
+				],
+			},
+			epsilon_bits: 0.1_f64.to_bits(),
+			limits: quest_math::Limits::default(),
+		});
+		let evidence_bytes = record.retained_bytes();
+		history.append_evidence(record, usize::MAX)?;
+		let program = source.clone().replace_compiled(
+			source.instructions().to_vec(),
+			source.dependencies().to_vec(),
+			Arc::new(history),
+		)?;
+		let (fused, report) = program.fuse(FusionOptions::default())?;
+		expect_eq!(report.rewrites.len(), plain.rewrites.len());
+		expect_eq!(fused.provenance().evidence().len(), 1);
+		expect_gt!(fused.provenance().retained_bytes()?, evidence_bytes);
+		Ok(report
+			.work
+			.checked_sub(plain.work)
+			.ok_or(Error::InvalidId)?)
+	};
+	// Each run copies one immutable evidence handle. More proposals must
+	// neither revisit the sequence nor incur another per-record charge.
+	expect_eq!(overhead(2)?, overhead(8)?);
+	Ok(())
+}
+
+#[gtest]
+fn beam_reports_the_selected_terminal_matrix_limit_alongside_search_status() -> Result<()> {
+	let mut builder = QuantumRegionBuilder::with_limits(
+		1,
+		0,
+		ProgramLimits {
+			max_matrix_bytes: 383,
+			..ProgramLimits::default()
+		},
+	)?;
+	let q = builder.qubit(0)?;
+	builder.gate(Gate::H, &[q], &[])?;
+	builder.gate(Gate::X, &[q], &[])?;
+	let options = OptimizationOptions::new(
+		local_target(1)?,
+		OptimizationLimits::default(),
+		ApproximationMode::Disabled,
+	)?;
+	let source = builder.finish()?;
+	for optimizer in [
+		Optimizer::from_region(source.clone(), &[], options.clone())?,
+		Optimizer::from_bound(source.bind(&[])?, options)?,
+	] {
+		let outcome = optimizer.search(BeamOptions::new(1, 1, 1, 1)?)?;
+		expect_eq!(outcome.claim().kind(), PassClaim::Unchanged);
+		expect_eq!(outcome.stop_reason(), StopReason::CandidateLimit);
+		let report = outcome.search_report().ok_or(Error::InvalidId)?;
+		expect_eq!(report.fusion_status(), Some(FusionStatus::MatrixBytes));
+	}
+	Ok(())
+}

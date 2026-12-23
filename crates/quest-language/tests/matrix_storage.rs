@@ -229,13 +229,14 @@ fn alias_totals(references: &[bool]) -> Result<()> {
 	Ok(())
 }
 
-proptest::proptest! {
-	#[test]
-	fn source_and_bound_share_distinct_storage_but_retain_each_operand(
-		references in proptest::collection::vec(proptest::bool::ANY, 0..18)
-	) {
-		alias_totals(&references).map_err(|e| proptest::test_runner::TestCaseError::fail(e.to_string()))?;
-	}
+#[gtest]
+fn source_and_bound_share_distinct_storage_but_retain_each_operand() {
+	let cases = proptest::collection::vec(proptest::bool::ANY, 0..18);
+	let result = proptest::test_runner::TestRunner::deterministic().run(&cases, |references| {
+		alias_totals(&references)
+			.map_err(|error| proptest::test_runner::TestCaseError::fail(error.to_string()))
+	});
+	expect_true!(result.is_ok(), "{result:?}");
 }
 
 #[gtest]

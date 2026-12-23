@@ -695,7 +695,7 @@ impl Program<Verified> {
 					})
 				})
 				.collect::<Result<Vec<_>>>()?;
-			Ok((program.retain_compilation_evidence(evidence), report))
+			Ok((program.retain_compilation_evidence(evidence)?, report))
 		})
 	}
 }

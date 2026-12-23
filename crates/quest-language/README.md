@@ -87,8 +87,10 @@ changes and Float-to-Angle assignments are admitted; Bit copies require matching
 widths. Registry and user gate parameters share real-value admission, with Angle
 values interpreted as radians and Bit values requiring an explicit cast.
 
-`ssa::optimization::optimize(VerifiedProgram, OptimizationLimits)` consumes its
-input without cloning the complete program. A monotone constant lattice follows
+`quest_compile::classical::optimize(VerifiedProgram, OptimizationLimits)`
+retains the input while optimizing a working copy. Its preflight reserves
+three program sizes and per-node scratch. A no-op returns the original
+verified snapshot. A monotone constant lattice follows
 executable edges and merges scalar block arguments, including loop-carried
 values. Successful scalar evaluations fold exactly; failed evaluations retain
 their runtime instruction and source span. Constant branches simplify and

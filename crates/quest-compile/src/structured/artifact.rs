@@ -944,6 +944,8 @@ impl Publication {
 		Ok(bytes)
 	}
 }
+pub(super) const EVIDENCE_BYTE_ALLOWANCE: usize = 128;
+
 /// Conservative retained evidence storage without allocating a serialized copy.
 pub(super) fn evidence_storage(value: &impl Serialize) -> Result<usize> {
 	struct Counter(usize);
@@ -961,7 +963,10 @@ pub(super) fn evidence_storage(value: &impl Serialize) -> Result<usize> {
 	}
 	let mut counter = Counter(0);
 	serde_json::to_writer(&mut counter, value).map_err(invalid)?;
-	counter.0.checked_mul(128).ok_or(ArtifactError::Budget)
+	counter
+		.0
+		.checked_mul(EVIDENCE_BYTE_ALLOWANCE)
+		.ok_or(ArtifactError::Budget)
 }
 fn oracle_export_storage(fragment: &OracleFragment, depth: usize) -> Result<usize> {
 	if depth > 64 {

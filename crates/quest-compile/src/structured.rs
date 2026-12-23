@@ -464,8 +464,9 @@ impl Program<Constructed> {
 				}
 			}
 		}
-		Ok(Program {
+		let mut result = Program {
 			state: Verified {
+				walk: storage::StorageWalk::default(),
 				origin_snapshot: program.snapshot(),
 				program,
 				origin,
@@ -483,7 +484,10 @@ impl Program<Constructed> {
 				locations,
 				retained_ir,
 			},
-		})
+		};
+		result.refresh_evidence()?;
+		result.refresh_walk();
+		Ok(result)
 	}
 }
 fn attach_macro_location(
@@ -511,6 +515,7 @@ fn attach_macro_location(
 /// SSA has independent ownership, dominance, signature and effect verification.
 #[derive(Debug, Clone)]
 pub struct Verified {
+	walk: storage::StorageWalk,
 	program: ssa::VerifiedProgram,
 	origin_snapshot: ssa::SnapshotId,
 	origin: Option<Arc<crate::BoundRegion>>,
@@ -632,6 +637,7 @@ impl Program<Verified> {
 		}
 		let (mut result, ()) = self.transform_ssa(|_| Ok::<_, LanguageError>((program, ())))?;
 		result.state.oracles = Arc::new(oracles);
+		result.refresh_walk();
 		Ok(result)
 	}
 	/// Compute the register width from the verified entry region.
@@ -964,9 +970,10 @@ impl Program<Verified> {
 	pub(crate) fn retain_compilation_evidence(
 		mut self,
 		evidence: Vec<CompilationEvidence>,
-	) -> Self {
+	) -> Result<Self, LanguageError> {
 		self.state.compilation_evidence.extend(evidence);
-		self
+		self.refresh_evidence()?;
+		Ok(self)
 	}
 }
 

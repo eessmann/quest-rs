@@ -61,14 +61,22 @@ fn randomized_exact_pass_and_fusion_preserve_all_complex_columns() {
 				.collect::<quest_compile::Result<Vec<_>>>()?;
 			builder.gate(gate, &[builder.qubit(target)?], &controls)?;
 		}
+		// Leave a guaranteed one-wire pair after a fence, even when
+		// the generated prefix disappears during exact cleanup.
+		builder.barrier(&[])?;
+		for gate in [Gate::H, Gate::X] {
+			builder.gate(gate, &[builder.qubit(0)?], &[])?;
+		}
 		let program = builder.finish()?;
 		let original = program.clone().bind(&[])?.plan()?;
 		let (exact, _) = program.optimize_exact()?;
 		let bound = exact.bind(&[])?;
-		let (fused, _) = bound.clone().fuse(FusionOptions {
+		let (fused, report) = bound.clone().fuse(FusionOptions {
 			max_qubits,
 			..FusionOptions::default()
 		})?;
+		prop_assert!(!report.rewrites.is_empty());
+		prop_assert!(fused.instructions().len() < bound.instructions().len());
 		let optimized = fused.plan()?;
 		for instruction in optimized.instructions() {
 			if let op @ Operation::Numerical { .. } = instruction.operation() {
@@ -218,5 +226,25 @@ fn both_passes_preserve_conditional_complex_phase_and_leave_explicit_phases_sepa
 		let (error, column) = worst_column(&original, &program.plan()?)?;
 		expect_lt!(error, 1e-13, "column {column}");
 	}
+	Ok(())
+}
+
+#[gtest]
+fn bound_parity_keeps_adjoint_rotation_angles_with_their_occurrences() -> Result<()> {
+	let mut builder = QuantumRegionBuilder::new(2, 0)?;
+	for (wire, denominator) in [(0, 2), (1, 4)] {
+		builder.gate(
+			Gate::Rz(Angle::pi(1, denominator)?),
+			&[builder.qubit(wire)?],
+			&[],
+		)?;
+	}
+	let ideal = builder.finish()?.into_unitary()?.adjoint()?.into_program();
+	let input = ideal.clone().bind(&[])?;
+	let (candidate, report) =
+		ideal.parity_bound_candidate_from(&input, 0, ParityOptions::default(), 8)?;
+	expect_eq!(report.claim().kind(), PassClaim::ExactReplayed);
+	let (error, _) = worst_column(&input.plan()?, &candidate.plan()?)?;
+	expect_lt!(error, 2e-12);
 	Ok(())
 }

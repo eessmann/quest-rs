@@ -66,6 +66,7 @@ pub struct StructuredTerminalReport {
 	windows: usize,
 	rewrites: Vec<StructuredFusion>,
 	status: TerminalStatus,
+	fusion: Option<crate::FusionStatus>,
 }
 /// Immediate source occurrences and the fixed ordered oracle interface.
 #[derive(Debug, Clone)]
@@ -115,6 +116,12 @@ impl StructuredTerminalReport {
 	#[must_use]
 	pub const fn status(&self) -> TerminalStatus {
 		self.status
+	}
+	/// First configured limit reached across the attempted windows, or
+	/// completion when all fit. No window attempted returns `None`.
+	#[must_use]
+	pub const fn fusion_status(&self) -> Option<crate::FusionStatus> {
+		self.fusion
 	}
 	#[must_use]
 	pub fn rewrites(&self) -> &[StructuredFusion] {
@@ -212,6 +219,7 @@ impl Program<Verified> {
 				windows: 0,
 				rewrites: Vec::new(),
 				status: TerminalStatus::Complete,
+				fusion: None,
 			},
 			allowance: input,
 		};
@@ -227,6 +235,7 @@ impl Program<Verified> {
 			ledger,
 			metadata,
 			report_bytes,
+			&mut outcome.report.fusion,
 		) {
 			Ok((Some((program, rewrites, publication)), status)) => {
 				outcome.report.claim = outcome.report.claim.changed(
@@ -335,6 +344,7 @@ fn transform(
 	ledger: &BudgetLedger,
 	metadata: u64,
 	report_bytes: usize,
+	fusion: &mut Option<crate::FusionStatus>,
 ) -> Result<(Option<Publication>, TerminalStatus)> {
 	// SSA, constants, gates and verifier tables. Existing matrix payloads remain
 	// borrowed from the input and need no second reservation.
@@ -487,6 +497,9 @@ fn transform(
 			}
 			let bound = local_program(&gates, &wires)?;
 			let candidate = bound.schedule_and_fuse_embedded(terminal, options.target(), ledger)?;
+			if matches!(fusion, None | Some(crate::FusionStatus::Complete)) {
+				*fusion = Some(candidate.report().fusion_status());
+			}
 			status = match candidate.report().status() {
 				TerminalStatus::Complete => status,
 				other => other,

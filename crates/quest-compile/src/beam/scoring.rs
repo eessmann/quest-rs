@@ -1,8 +1,8 @@
 //! Compare forecasts and account for terminal treatment under a shared budget.
 use super::{
-	ApproximationMode, BoundRegion, BudgetCategory, BudgetLease, BudgetLedger, CostComparison,
-	CostProfile, Error, OptimizationOptions, OptimizationTarget, Result, ScopedClaim, StopReason,
-	TargetForecast, TerminalOptions, TerminalStatus,
+	ApproximationMode, BeamReport, BoundRegion, BudgetCategory, BudgetLease, BudgetLedger,
+	Candidate, CostComparison, CostProfile, Error, OptimizationOptions, OptimizationTarget, Result,
+	ScopedClaim, StopReason, TargetForecast, TerminalOptions, TerminalStatus,
 };
 pub(super) const fn budget_stop(error: Error) -> Result<StopReason> {
 	match error {
@@ -48,30 +48,34 @@ pub(super) fn precedes(
 	}
 }
 
-pub(super) type ScoredPublication = (
-	TargetForecast,
-	Option<BoundRegion>,
-	ScopedClaim,
-	Vec<BudgetLease>,
-	TerminalStatus,
-);
+/// Keep terminal selection, budget ownership and status together through
+/// every handoff, even for an unchanged executable.
+pub(super) struct Scored {
+	pub(super) cost: TargetForecast,
+	pub(super) terminal: Option<BoundRegion>,
+	pub(super) claim: ScopedClaim,
+	pub(super) ownership: super::ownership::CandidateStorage,
+	pub(super) status: TerminalStatus,
+	pub(super) fusion: Option<crate::FusionStatus>,
+}
 
 pub(super) fn score_candidate(
 	bound: &BoundRegion,
 	config: &OptimizationOptions,
 	ledger: &BudgetLedger,
-) -> Result<ScoredPublication> {
+) -> Result<Scored> {
 	let unchanged = ScopedClaim::unchanged(crate::OptimizerSnapshot::Bound(bound.snapshot_id()));
 	if !matches!(config.target().profile(), CostProfile::NativeV2(_))
 		|| matches!(config.approximation(), ApproximationMode::Global(_))
 	{
-		return Ok((
-			config.target().forecast_bound(bound, ledger)?,
-			None,
-			unchanged,
-			Vec::new(),
-			TerminalStatus::Complete,
-		));
+		return Ok(Scored {
+			cost: config.target().forecast_bound(bound, ledger)?,
+			terminal: None,
+			claim: unchanged,
+			ownership: super::ownership::CandidateStorage::default(),
+			status: TerminalStatus::Complete,
+			fusion: None,
+		});
 	}
 	let result = crate::optimize::TerminalSearch::run(
 		bound,
@@ -89,21 +93,20 @@ pub(super) fn score_candidate(
 			TerminalStatus::StorageLimit => Error::StorageLimit,
 			_ => Error::Unsupported("unscorable input forecast"),
 		})?;
-	let claim = *result.report.claim();
-	let (program, allowances) = result.winner.map_or_else(
-		|| (None, Vec::new()),
-		|(program, lease)| (Some(program), vec![lease]),
-	);
-	Ok((score, program, claim, allowances, status))
+	let mut ownership = super::ownership::CandidateStorage::default();
+	let terminal = result.winner.map(|(program, lease)| {
+		ownership.publication.push(lease);
+		program
+	});
+	Ok(Scored {
+		cost: score,
+		terminal,
+		claim: *result.report.claim(),
+		ownership,
+		status,
+		fusion: Some(result.report.fusion_status()),
+	})
 }
-
-pub(super) type Generated = (
-	TargetForecast,
-	Option<BoundRegion>,
-	ScopedClaim,
-	super::ownership::CandidateStorage,
-	TerminalStatus,
-);
 
 pub(super) fn score_generated(
 	source: &crate::QuantumRegion,
@@ -111,25 +114,58 @@ pub(super) fn score_generated(
 	reservation: BudgetLease,
 	config: &OptimizationOptions,
 	ledger: &BudgetLedger,
-) -> Result<Generated> {
+) -> Result<Scored> {
 	let frontier = super::ownership::frontier(source, ledger)?;
 	let executable = ledger.publish_bound(bound, reservation)?;
-	let (cost, terminal, claim, mut publication, status) = score_candidate(bound, config, ledger)?;
-	let prefix = if terminal.is_some() {
-		Some(executable)
+	let mut scored = score_candidate(bound, config, ledger)?;
+	scored.ownership.frontier = Some(frontier);
+	if scored.terminal.is_some() {
+		scored.ownership.prefix = Some(executable);
 	} else {
-		publication.push(executable);
-		None
-	};
-	Ok((
-		cost,
-		terminal,
-		claim,
-		super::ownership::CandidateStorage {
-			publication,
-			_frontier: Some(frontier),
-			_prefix: prefix,
-		},
-		status,
-	))
+		scored.ownership.publication.push(executable);
+	}
+	Ok(scored)
+}
+
+/// All generators retain their own evidence. They use the same target
+/// comparison and incumbent update after admission succeeds.
+pub(super) struct Selection<'a> {
+	pub(super) best: usize,
+	pub(super) target: &'a OptimizationTarget,
+	pub(super) ledger: &'a BudgetLedger,
+}
+
+impl Selection<'_> {
+	pub(super) fn admit(
+		&mut self,
+		candidate: Candidate,
+		pool: &mut Vec<Candidate>,
+		report: &mut BeamReport,
+		stop: &mut StopReason,
+	) -> Result<()> {
+		if candidate.scored.status != TerminalStatus::Complete {
+			*stop = terminal_stop(candidate.scored.status);
+		}
+		report.admitted = report
+			.admitted
+			.checked_add(1)
+			.ok_or(Error::Budget("beam candidates"))?;
+		report.maximum_frontier_operations = report
+			.maximum_frontier_operations
+			.max(candidate.bound.instructions().len());
+		let latest = pool.len();
+		let incumbent = pool.get(self.best).ok_or(Error::InvalidId)?;
+		let improves = precedes(
+			&candidate.scored.cost,
+			&incumbent.scored.cost,
+			self.target,
+			self.ledger,
+			&mut report.unscorable_comparisons,
+		)?;
+		pool.push(candidate);
+		if improves {
+			self.best = latest;
+		}
+		Ok(())
+	}
 }

@@ -192,7 +192,7 @@ impl StructuredPipelineReport {
 	pub(crate) fn reserve(ledger: &BudgetLedger) -> crate::Result<BudgetLease> {
 		// One Arc and the vector for the two possible skipped stages.
 		let fixed = const {
-			size_of::<StructuredPipelineReport>()
+			size_of::<Self>()
 				+ size_of::<[usize; 2]>()
 				+ size_of::<[BudgetLease; 2]>()
 				+ size_of::<[StructuredSkippedStage; 2]>()

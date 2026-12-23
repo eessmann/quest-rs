@@ -4,6 +4,7 @@ mod fusion;
 mod linear;
 mod numerical;
 mod parity;
+mod replay;
 mod terminal;
 
 pub use exact::{ExactOptions, ExactPasses};
