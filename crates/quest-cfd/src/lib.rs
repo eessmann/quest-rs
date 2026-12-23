@@ -40,6 +40,13 @@ pub enum CfdError {
 		case: cases::CaseId,
 		parameter: &'static str,
 	},
+	/// A lift request sets a field that its lift, over its initial ensemble, does not take.
+	#[error("the {lift} lift of a {ensemble} ensemble takes no {parameter}")]
+	InapplicableLiftParameter {
+		lift: lift::LiftKind,
+		ensemble: lift::EnsembleKind,
+		parameter: &'static str,
+	},
 	/// A classical integration stopped before its last step.
 	#[error(transparent)]
 	Integration(Box<physical_model::IntegrationFailure>),
@@ -108,6 +115,8 @@ pub mod classical_history;
 pub mod polynomial;
 
 pub mod kdv;
+
+pub mod lift;
 
 pub mod physical_model;
 pub mod physical_space;
