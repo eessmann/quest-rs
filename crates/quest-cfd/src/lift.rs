@@ -7,7 +7,7 @@
 //! ```
 //! use quest_cfd::{
 //!     cases::{CaseId, CaseRequest, ReferenceRequest},
-//!     lift::{LiftKind, LiftLimits, LiftOutcome, LiftReadout, LiftRequest},
+//!     lift::{LiftKind, LiftLimits, LiftOutcome, LiftReadout, LiftRequest, LiftedError},
 //!     temporal_layout::{TemporalGrid, TemporalOrder},
 //! };
 //!
@@ -27,7 +27,10 @@
 //!     steps: 10,
 //!     max_work: ReferenceRequest::DEFAULT_MAX_WORK,
 //! })?;
-//! assert!(reference.coordinate_error < 1e-7);
+//! assert!(matches!(
+//!     reference.error,
+//!     LiftedError::Moments(error) if error.coordinates < 1e-7
+//! ));
 //! assert!(matches!(
 //!     reference.lifted,
 //!     LiftReadout::Moments(moments) if !moments.truncation.accuracy_established()
@@ -286,28 +289,28 @@ impl<'case> Lift<'case> {
 		let classical = self.ensemble.classical_reference(self.model, request)?;
 		let lifted_state: Vec<_> = state.into_iter().map(Complex64::from).collect();
 		let lifted = self.observe(horizon, TemporalNodeSide::SlabRight, &lifted_state)?;
-		let (coordinates, energy, classical_energy) = match &lifted {
-			LiftReadout::Ensemble(readout) => (
-				&readout.coordinate_means,
-				readout.mean_energy,
-				classical.mean_energy,
-			),
-			LiftReadout::Moments(readout) => (
-				&readout.coordinates,
-				readout.energy,
-				classical.energy_of_means,
-			),
+		let distance = |coordinates: &[f64]| {
+			coordinates
+				.iter()
+				.zip(&classical.coordinate_means)
+				.fold(0_f64, |norm, (a, b)| norm.hypot(a - b))
+		};
+		let error = match &lifted {
+			LiftReadout::Ensemble(readout) => LiftedError::Ensemble(EnsembleError {
+				coordinate_means: distance(&readout.coordinate_means),
+				mean_energy: (readout.mean_energy - classical.mean_energy).abs(),
+			}),
+			LiftReadout::Moments(readout) => LiftedError::Moments(MomentError {
+				coordinates: distance(&readout.coordinates),
+				energy: (readout.energy - classical.energy_of_means).abs(),
+			}),
 		};
 		Ok(LiftedReference {
 			method: "classical RK4 of the lift's stored linear system and of its initial ensemble's trajectories; no quantum execution",
 			dt: request.dt,
 			steps: request.steps,
 			integration_modeled_work,
-			coordinate_error: coordinates
-				.iter()
-				.zip(&classical.coordinate_means)
-				.fold(0_f64, |norm, (a, b)| norm.hypot(a - b)),
-			energy_error: (energy - classical_energy).abs(),
+			error,
 			lifted,
 			classical,
 			lifted_state,
@@ -385,14 +388,39 @@ pub struct LiftedReference {
 	pub lifted: LiftReadout,
 	/// The same ensemble's trajectories at the horizon.
 	pub classical: EnsembleReference,
-	/// Norm of the difference between the coordinates.
-	pub coordinate_error: f64,
-	/// Difference between the energies: of the mean energies for a `KvN` lift, and of the
-	/// energies of the mean coordinates for a Carleman lift.
-	pub energy_error: f64,
+	/// How far the lift's readout is from the classical reference.
+	pub error: LiftedError,
 	/// The lifted state at the horizon, for diagnostics.
 	#[serde(skip)]
 	pub lifted_state: Vec<Complex64>,
+}
+
+/// The lift's own error at the horizon. The two variants never share a field (ADR-0013).
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+#[serde(tag = "readout", rename_all = "lowercase")]
+pub enum LiftedError {
+	/// A `KvN` lift's error.
+	Ensemble(EnsembleError),
+	/// A Carleman lift's error.
+	Moments(MomentError),
+}
+
+/// How far a `KvN` lift's ensemble expectation is from its ensemble's trajectories.
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+pub struct EnsembleError {
+	/// Norm of the difference between the coordinate means.
+	pub coordinate_means: f64,
+	/// Difference between the mean energies.
+	pub mean_energy: f64,
+}
+
+/// How far a Carleman lift's moment recovery is from its ensemble's trajectories.
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+pub struct MomentError {
+	/// Norm of the difference between the recovered coordinates and the trajectories' means.
+	pub coordinates: f64,
+	/// Difference between the recovered coordinates' energy and the energy of those means.
+	pub energy: f64,
 }
 
 /// Integrate a lift's own linear system by RK4, returning its modeled work too.

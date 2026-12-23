@@ -305,7 +305,7 @@ not implemented substitutes for this history solve. No local simulation closes
 multi-host acceptance for input larger than each node's memory cap.
 
 The [Carleman history guide](docs/carleman-history.md) derives the normalized
-symmetric hierarchy, scaling and reconstruction diagnostics, with runnable
+symmetric hierarchy, scaling and moment recovery diagnostics, with runnable
 Burgers workflows and explicit convergence limits.
 
 The [complete polynomial-time boundary foundation](../../docs/verification/2026-10-05-polynomial-boundary-lifting.md)

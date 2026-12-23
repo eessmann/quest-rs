@@ -17,9 +17,10 @@ use quest_cfd::{
 	constructed_resources::{ConstructedResourceLimits, constructed_history_resources},
 	coordinate_values::CoordinateObservable,
 	lift::{
-		AdapterEvidence, CarlemanDegreeOne, CarlemanLift, EnsembleKind, EnsembleReadout,
-		EstimateAllowances, Lift, LiftAdapter, LiftEstimate, LiftKind, LiftLimits, LiftOutcome,
-		LiftReadout, LiftRequest, MomentReadout, ReadoutTime, carleman::ScaleSource,
+		AdapterEvidence, CarlemanDegreeOne, CarlemanLift, EnsembleError, EnsembleKind,
+		EnsembleReadout, EstimateAllowances, Lift, LiftAdapter, LiftEstimate, LiftKind, LiftLimits,
+		LiftOutcome, LiftReadout, LiftRequest, LiftedError, MomentError, MomentReadout,
+		ReadoutTime, carleman::ScaleSource,
 	},
 	stream_history::HistoryStreamLimits,
 	temporal_layout::{TemporalGrid, TemporalNode, TemporalOrder},
@@ -562,6 +563,18 @@ fn recovery(readout: LiftReadout) -> MomentReadout {
 		LiftReadout::Ensemble(_) => panic!("a Carleman lift took an ensemble expectation"),
 	}
 }
+fn ensemble_error(error: LiftedError) -> EnsembleError {
+	match error {
+		LiftedError::Ensemble(error) => error,
+		LiftedError::Moments(_) => panic!("a KvN lift compared recovered moments"),
+	}
+}
+fn moment_error(error: LiftedError) -> MomentError {
+	match error {
+		LiftedError::Moments(error) => error,
+		LiftedError::Ensemble(_) => panic!("a Carleman lift compared an ensemble expectation"),
+	}
+}
 fn as_carleman<'a>(lift: &'a Lift<'_>) -> &'a CarlemanLift<'a> {
 	match lift.adapter() {
 		LiftAdapter::Carleman(lift) => lift,
@@ -768,12 +781,15 @@ fn a_carleman_lifted_reference_converges_with_the_order() -> Result<(), CfdError
 		assert_eq!(reference.classical.trajectories, 1);
 		let recovered = recovery(reference.lifted);
 		assert_eq!(recovered.second_moments.is_some(), order > 1);
+		let error = moment_error(reference.error);
 		assert!(
-			reference.coordinate_error < previous / 100.,
+			error.coordinates < previous / 100.,
 			"order {order}: {} after {previous}",
-			reference.coordinate_error
+			error.coordinates
 		);
-		previous = reference.coordinate_error;
+		let energy = recovered.energy - reference.classical.energy_of_means;
+		assert!((error.energy - energy.abs()).abs() < 1e-15);
+		previous = error.coordinates;
 	}
 	assert!(previous < 1e-14);
 	Ok(())
@@ -802,14 +818,37 @@ fn a_kvn_lifted_reference_tracks_its_ensembles_trajectories() -> Result<(), CfdE
 	let moved = (0..5).fold(0_f64, |norm, axis| {
 		norm.hypot(means[axis] - expectation(CENTER, |x| x[axis]))
 	});
-	assert!(
-		reference.coordinate_error < 0.3 * moved,
-		"{} of {moved}",
-		reference.coordinate_error
-	);
+	let error = ensemble_error(reference.error);
+	// The one-cell grid leaves an error of 0.2163 of the distance moved. The bound adds 5%.
+	let share = error.coordinate_means / moved;
+	assert!(share < 1.05 * 0.2163, "{share} of the distance moved");
 	let lifted = expectations(reference.lifted);
 	assert!((lifted.probability - 1.).abs() < 1e-12);
-	assert!((lifted.mean_energy - energy).abs() - reference.energy_error < 1e-15);
+	assert!((error.mean_energy - (lifted.mean_energy - energy).abs()).abs() < 1e-15);
+	Ok(())
+}
+
+#[test]
+fn a_lifted_reference_names_each_lifts_errors_apart() -> Result<(), CfdError> {
+	let case = smoke()?;
+	let fields = |kind| {
+		let reference =
+			lift(&sampled(kind), &case, &grid(0.01)?)?.lifted_reference(steps(0.01, 4))?;
+		let written = serde_json::to_value(&reference).unwrap_or_else(|error| panic!("{error}"));
+		let fields = written["error"]
+			.as_object()
+			.expect("an error object")
+			.clone();
+		Ok::<_, CfdError>(fields)
+	};
+	let (ensemble, moments) = (fields(LiftKind::Kvn)?, fields(LiftKind::Carleman)?);
+	assert_eq!(ensemble["readout"], "ensemble");
+	assert_eq!(moments["readout"], "moments");
+	let shared: Vec<_> = ensemble
+		.keys()
+		.filter(|&key| key != "readout" && moments.contains_key(key))
+		.collect();
+	assert!(shared.is_empty(), "{shared:?}");
 	Ok(())
 }
 
@@ -943,7 +982,7 @@ fn a_certificate_is_admitted_where_every_mode_contracts() -> Result<(), CfdError
 	assert_eq!(evidence.carleman_scale, certificate.scale());
 	assert_eq!(evidence.scaling.scale, Some(certificate.scale()));
 	let reference = lift.lifted_reference(steps(0.01, 10))?;
-	let error = reference.coordinate_error;
+	let error = moment_error(reference.error).coordinates;
 	let truncation = recovery(reference.lifted).truncation;
 	assert!(truncation.certified());
 	assert!(!truncation.accuracy_established());

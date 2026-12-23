@@ -176,7 +176,7 @@ fn scalar_truncation_converges_and_defect_is_reported() {
 		let error = (c.layout().coordinates(&y, c.scale()).unwrap()[0] - reference).abs();
 		assert!(error < previous / 20.);
 		previous = error;
-		assert!(c.reconstruction_defect(0., &[0.2]).unwrap() > 0.);
+		assert!(c.chain_rule_defect(0., &[0.2]).unwrap() > 0.);
 	}
 }
 #[test]
@@ -229,7 +229,7 @@ fn complete_burgers_hierarchy_converges_without_removing_modes() {
 			.sum::<f64>()
 			.sqrt();
 		eprintln!(
-			"Burgers lift r={order} full dimension={dimension}, reconstruction error={error}"
+			"Burgers lift r={order} full dimension={dimension}, moment recovery error={error}"
 		);
 		assert!(error < previous / 10.);
 		previous = error;
@@ -262,7 +262,7 @@ fn external_source_matches_affine_lift_and_time_validation() {
 	assert!((drift[0] - 0.2).abs() < 1e-14);
 	assert!((drift[1] - 0.12).abs() < 1e-14);
 	assert!((drift[2] - 0.054).abs() < 1e-14);
-	assert!(hierarchy.reconstruction_defect(0.4, &[0.6]).unwrap() < 1e-14);
+	assert!(hierarchy.chain_rule_defect(0.4, &[0.6]).unwrap() < 1e-14);
 	assert!(hierarchy.source(f64::NAN, &mut source).is_err());
 	assert!(
 		hierarchy
@@ -299,10 +299,10 @@ fn symbolic_degree_and_zero_work_limits_are_admitted_before_growth() {
 fn physical_defect_detects_inconsistent_moments_separately_from_top_order_truncation() {
 	let c = SymmetricCarleman::new(scalar(), 2, 2., CarlemanLimits::default()).unwrap();
 	// a=1, but degree-two moment is zero. Physical drift=-1; represented drift=-2.
-	assert!((c.physical_reconstruction_defect(0., &[0.5, 0.]).unwrap() - 1.).abs() < 1e-14);
+	assert!((c.moment_recovery_defect(0., &[0.5, 0.]).unwrap() - 1.).abs() < 1e-14);
 	let y = c.lift(&[1.]).unwrap();
-	assert!(c.physical_reconstruction_defect(0., &y).unwrap() < 1e-14);
-	assert!(c.reconstruction_defect(0., &[1.]).unwrap() > 0.);
+	assert!(c.moment_recovery_defect(0., &y).unwrap() < 1e-14);
+	assert!(c.chain_rule_defect(0., &[1.]).unwrap() > 0.);
 }
 
 #[test]

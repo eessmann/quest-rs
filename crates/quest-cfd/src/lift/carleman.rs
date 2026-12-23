@@ -250,8 +250,8 @@ impl<'case> CarlemanLift<'case> {
 			energy: self.model.energy(&coordinates)?,
 			scale: self.scale(),
 			imaginary_residue,
-			physical_reconstruction_defect: stored.physical_reconstruction_defect(time, &real)?,
-			lift_chain_rule_defect: stored.reconstruction_defect(time, &coordinates)?,
+			moment_recovery_defect: stored.moment_recovery_defect(time, &real)?,
+			lift_chain_rule_defect: stored.chain_rule_defect(time, &coordinates)?,
 			degree_one_share,
 			truncation: TruncationStatus::new(self.certificate.as_ref()),
 			coordinates,
@@ -281,7 +281,7 @@ pub struct MomentReadout {
 	pub imaginary_residue: f64,
 	/// How far the degree-one derivative is from the drift at the recovered coordinates. An
 	/// ensemble's own spread adds to it.
-	pub physical_reconstruction_defect: f64,
+	pub moment_recovery_defect: f64,
 	/// How much of the exact chain rule the truncation drops at the recovered coordinates.
 	pub lift_chain_rule_defect: f64,
 	/// The degree-one coordinates' share of the node block's squared norm.

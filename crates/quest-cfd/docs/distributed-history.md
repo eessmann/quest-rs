@@ -110,8 +110,8 @@ The focused tests compare a bounded independent stored complex forced history an
 classical solution against the streamed path at 1/2/4/8 ranks and split groups.
 They independently check orientation and physical scaling, and exercise arbitrary
 native workspace/padding states, signed controls, forward/adjoint round trips,
-collective recipe and observable errors, metadata mismatch, rejected budgets, failed preflight,
-overflow and zero RHS. Stored histories and reference solutions occur only in
+collective recipe and observable errors, metadata mismatch, rejected budgets, failed local
+admission, overflow and zero RHS. Stored histories and reference solutions occur only in
 these bounded tests. Local MPI equivalence does not establish multihost behavior,
 theorem-certified CFD convergence or a quantum speed advantage.
 

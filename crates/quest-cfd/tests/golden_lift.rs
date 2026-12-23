@@ -14,7 +14,7 @@ use quest_cfd::{
 	cases::{Case, CaseId, CaseRequest, ReferenceRequest},
 	lift::{
 		AdapterEvidence, Lift, LiftKind, LiftLimits, LiftOutcome, LiftReadout, LiftRequest,
-		LiftedReference,
+		LiftedError, LiftedReference,
 	},
 	paired_history::{
 		PairedHistoryLimits, PairedHistoryRequest, PairedObservation, run_paired_history_row,
@@ -65,7 +65,9 @@ fn the_kvn_lifted_reference_keeps_its_recorded_expectations() -> Result<(), CfdE
 	let case = case(CaseId::Smoke, None)?;
 	let lift = lifted(&LiftRequest::new(LiftKind::Kvn), &case, 0.001)?;
 	let report = reference(&lift, 0.00025, 4)?;
-	let LiftReadout::Ensemble(lifted) = report.lifted else {
+	let (LiftReadout::Ensemble(lifted), LiftedError::Ensemble(error)) =
+		(report.lifted, report.error)
+	else {
 		return Err(CfdError::Assembly("a KvN readout"));
 	};
 	assert_close(
@@ -85,8 +87,8 @@ fn the_kvn_lifted_reference_keeps_its_recorded_expectations() -> Result<(), CfdE
 		&[
 			lifted.mean_energy,
 			report.classical.mean_energy,
-			report.coordinate_error,
-			report.energy_error,
+			error.coordinate_means,
+			error.mean_energy,
 		],
 		&KVN_ENERGIES_AND_ERRORS,
 		1e-13,
