@@ -138,9 +138,7 @@ impl TraceWriter<'_> {
 				.checked_add(added_tokens)
 				.filter(|next| u64::try_from(*next).is_ok_and(|n| n <= *max_tokens))
 				.ok_or(Error::StorageLimit)?;
-			*work = work
-				.checked_add(added_work)
-				.ok_or(Error::WorkLimit)?;
+			*work = work.checked_add(added_work).ok_or(Error::WorkLimit)?;
 		}
 		Ok(())
 	}
