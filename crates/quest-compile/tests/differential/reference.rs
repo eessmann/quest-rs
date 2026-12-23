@@ -54,7 +54,7 @@ fn scalar_gate(gate: &BoundGate) -> quest_compile::Result<Vec<Vec<C>>> {
 	clippy::arithmetic_side_effects,
 	reason = "Independent floating point fixtures and bounded test indices cannot overflow integers"
 )]
-pub(super) fn scalar_run(plan: &RegionPlan, mut state: Vec<C>) -> quest_compile::Result<Vec<C>> {
+pub fn scalar_run(plan: &RegionPlan, mut state: Vec<C>) -> quest_compile::Result<Vec<C>> {
 	for instruction in plan.instructions() {
 		let (targets, controls, matrix) = match instruction.operation() {
 			Operation::Gate {
@@ -126,7 +126,7 @@ pub(super) fn scalar_run(plan: &RegionPlan, mut state: Vec<C>) -> quest_compile:
 
 /// Maximum entry error and the input column exposing it. Compare complex
 /// amplitudes directly so a common or controlled phase shift is observable.
-pub(super) fn worst_column(
+pub fn worst_column(
 	before: &RegionPlan,
 	after: &RegionPlan,
 ) -> quest_compile::Result<(f64, usize)> {

@@ -104,7 +104,10 @@ fn both_passes_preserve_permuted_matrices_and_every_control_sector() {
 					prop_assert!(operands.controls().is_empty());
 				}
 				let (error, column) = worst_column(&original, &program.plan()?)?;
-				prop_assert_eq!(error, 0.0, "profile {} column {}", profile, column);
+				prop_assert!(
+					error <= 0.0,
+					"profile {profile} column {column} error {error}"
+				);
 			}
 		}
 		Ok(())
