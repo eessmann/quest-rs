@@ -9,19 +9,18 @@
 	clippy::unreadable_literal,
 	reason = "Comparison against recorded decimals on small fixed lifts"
 )]
-use mathcore::multivariate::PolynomialLimits;
 use quest_cfd::{
 	CfdError,
-	carleman::{CarlemanLimits, SymmetricCarleman},
-	carleman_recipe::{CarlemanRecipeLimits, StatelessCarleman},
-	cases::{Case, CaseId, CaseRequest},
-	configuration::ConfigurationGrid,
+	cases::{Case, CaseId, CaseRequest, ReferenceRequest},
+	lift::{
+		AdapterEvidence, Lift, LiftKind, LiftLimits, LiftOutcome, LiftReadout, LiftRequest,
+		LiftedReference,
+	},
 	paired_history::{
 		PairedHistoryLimits, PairedHistoryRequest, PairedLift, run_paired_history_row,
 	},
-	validation::compare_full_dg_transport,
+	temporal_layout::{TemporalGrid, TemporalOrder},
 };
-use quest_numerics::SparseLimits;
 
 fn assert_close(name: &str, actual: &[f64], golden: &[f64], tolerance: f64) {
 	assert!(
@@ -42,20 +41,33 @@ fn case(id: CaseId, cells: Option<u32>) -> Result<Case, CfdError> {
 	.assemble()
 }
 
+fn lifted<'case>(
+	request: &LiftRequest,
+	case: &'case Case,
+	horizon: f64,
+) -> Result<Lift<'case>, CfdError> {
+	let grid = TemporalGrid::new(horizon, 1, TemporalOrder::Dg1)?;
+	match request.admit()?.lift(case, &grid, LiftLimits::default())? {
+		LiftOutcome::Lifted(lift) => Ok(lift),
+		LiftOutcome::ExactZero(_) => Err(CfdError::Assembly("a nonzero lift")),
+	}
+}
+fn reference(lift: &Lift<'_>, dt: f64, steps: u32) -> Result<LiftedReference, CfdError> {
+	lift.lifted_reference(ReferenceRequest {
+		dt,
+		steps,
+		max_work: ReferenceRequest::DEFAULT_MAX_WORK,
+	})
+}
+
 #[test]
 fn the_kvn_lifted_reference_keeps_its_recorded_expectations() -> Result<(), CfdError> {
 	let case = case(CaseId::Smoke, None)?;
-	let grid = ConfigurationGrid::uniform(5, -1., 1., 2, 1, 2000)?;
-	let initial = grid.initial_bump(case.initial_state(), 1.2)?;
-	let report = compare_full_dg_transport(
-		case.model(),
-		&grid,
-		&initial,
-		0.001,
-		4,
-		SparseLimits::default(),
-	)?;
-	let lifted = report.lifted;
+	let lift = lifted(&LiftRequest::new(LiftKind::Kvn), &case, 0.001)?;
+	let report = reference(&lift, 0.00025, 4)?;
+	let LiftReadout::Ensemble(lifted) = report.lifted else {
+		return Err(CfdError::Assembly("a KvN readout"));
+	};
 	assert_close(
 		"lifted means",
 		&lifted.coordinate_means,
@@ -64,16 +76,16 @@ fn the_kvn_lifted_reference_keeps_its_recorded_expectations() -> Result<(), CfdE
 	);
 	assert_close(
 		"classical means",
-		&report.trajectory_mean_coordinates,
+		&report.classical.coordinate_means,
 		&KVN_CLASSICAL_MEANS,
 		1e-13,
 	);
 	assert_close(
 		"lifted energy, classical energy, coordinate error, energy error",
 		&[
-			lifted.mean_kinetic_energy,
-			report.trajectory_mean_kinetic_energy,
-			report.coordinate_mean_error,
+			lifted.mean_energy,
+			report.classical.mean_energy,
+			report.coordinate_error,
 			report.energy_error,
 		],
 		&KVN_ENERGIES_AND_ERRORS,
@@ -85,23 +97,34 @@ fn the_kvn_lifted_reference_keeps_its_recorded_expectations() -> Result<(), CfdE
 #[test]
 fn the_carleman_lifted_reference_keeps_its_recorded_recovery() -> Result<(), CfdError> {
 	let case = case(CaseId::Burgers, None)?;
-	let ode = case.polynomial_ode(PolynomialLimits::default())?.ode;
-	let scale = ode
-		.experimental_scaling(case.initial_state(), 0.01)?
-		.scale
-		.ok_or(CfdError::Assembly("nonzero Burgers scale"))?;
-	assert_close("scale", &[scale], &[CARLEMAN_SCALE], 1e-15);
-	let classical = case
-		.model()
-		.integrate(case.initial_state(), 0.001, 10, 1_000_000_000)?;
-	assert_close("classical", &classical, &CARLEMAN_CLASSICAL, 1e-14);
 	for (order, golden) in (1..).zip(CARLEMAN_RECOVERED) {
-		let hierarchy =
-			SymmetricCarleman::new(ode.clone(), order, scale, CarlemanLimits::default())?;
-		let lifted = hierarchy.integrate_rk4(case.initial_state(), 0.001, 10)?;
+		let request = LiftRequest {
+			carleman_order: Some(order),
+			..LiftRequest::new(LiftKind::Carleman)
+		};
+		let lift = lifted(&request, &case, 0.01)?;
+		let AdapterEvidence::Carleman(evidence) = &lift.evidence().adapter else {
+			return Err(CfdError::Assembly("Carleman evidence"));
+		};
+		assert_close(
+			"scale",
+			&[evidence.carleman_scale],
+			&[CARLEMAN_SCALE],
+			1e-15,
+		);
+		let report = reference(&lift, 0.001, 10)?;
+		assert_close(
+			"classical",
+			&report.classical.coordinate_means,
+			&CARLEMAN_CLASSICAL,
+			1e-14,
+		);
+		let LiftReadout::Moments(recovered) = report.lifted else {
+			return Err(CfdError::Assembly("a Carleman readout"));
+		};
 		assert_close(
 			&format!("order {order}"),
-			&hierarchy.layout().coordinates(&lifted, scale)?,
+			&recovered.coordinates,
 			&golden,
 			1e-14,
 		);
@@ -153,16 +176,15 @@ fn the_paired_classical_row_keeps_its_recorded_means_and_energies() -> Result<()
 #[test]
 fn a_lifted_point_keeps_its_recorded_query_costs() -> Result<(), CfdError> {
 	let case = case(CaseId::Burgers, Some(2))?;
-	let ode = case.polynomial_ode(PolynomialLimits::default())?.ode;
 	for (order, golden) in (1..).zip(POINT_QUERY_BYTES_AND_WORK) {
-		let resources =
-			StatelessCarleman::new(ode.clone(), order, 0.1, CarlemanRecipeLimits::default())?
-				.resources();
+		let request = LiftRequest {
+			carleman_order: Some(order),
+			carleman_scale: Some(0.1),
+			..LiftRequest::new(LiftKind::Carleman)
+		};
+		let costs = lifted(&request, &case, 0.01)?.initial().costs();
 		assert_eq!(
-			(
-				resources.query_bytes,
-				resources.index_work + 8 * case.initial_state().len()
-			),
+			(costs.query_bytes, costs.query_work),
 			golden,
 			"order {order}"
 		);
