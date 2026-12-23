@@ -9,8 +9,8 @@ use super::{
 	count_with_work, full_projectors, hash, mul, targets, word,
 };
 use crate::{
-	Complex64, EncodingDescriptor, EncodingErrors, Error, ReplayEncoding, ReplayGate, ReplayKind,
-	Result,
+	Complex64, EncodingDescriptor, EncodingErrors, Error, NumericalPolicy, ReplayEncoding,
+	ReplayGate, ReplayKind, Result, replay_reference,
 };
 use std::sync::Arc;
 #[derive(Debug)]
@@ -156,6 +156,14 @@ impl<E: ReplayEncoding> ReplayEncoding for WeightedLcu<E> {
 	fn retained_bytes(&self) -> Result<usize> {
 		Ok(self.0.resources.retained_bytes)
 	}
+	fn apply_reference(
+		&self,
+		block: &mut [Complex64],
+		adjoint: bool,
+		policy: NumericalPolicy,
+	) -> Result<()> {
+		replay_reference(self, block, adjoint, policy)
+	}
 	fn visit_replay(
 		&self,
 		adjoint: bool,
@@ -284,6 +292,14 @@ impl<A: ReplayEncoding, B: ReplayEncoding> ReplayEncoding for TensorProduct<A, B
 	fn retained_bytes(&self) -> Result<usize> {
 		Ok(self.0.resources.retained_bytes)
 	}
+	fn apply_reference(
+		&self,
+		block: &mut [Complex64],
+		adjoint: bool,
+		policy: NumericalPolicy,
+	) -> Result<()> {
+		replay_reference(self, block, adjoint, policy)
+	}
 	fn visit_replay(
 		&self,
 		adjoint: bool,
@@ -330,6 +346,14 @@ impl<A: ReplayEncoding, B: ReplayEncoding> ReplayEncoding for Lifted<A, B> {
 				Self::B { source, .. } => source.retained_bytes()?,
 			},
 		)
+	}
+	fn apply_reference(
+		&self,
+		block: &mut [Complex64],
+		adjoint: bool,
+		policy: NumericalPolicy,
+	) -> Result<()> {
+		replay_reference(self, block, adjoint, policy)
 	}
 	fn visit_replay(
 		&self,
@@ -445,6 +469,14 @@ impl<A: ReplayEncoding, B: ReplayEncoding> ReplayEncoding for KroneckerSum<A, B>
 	}
 	fn retained_bytes(&self) -> Result<usize> {
 		self.0.retained_bytes()
+	}
+	fn apply_reference(
+		&self,
+		block: &mut [Complex64],
+		adjoint: bool,
+		policy: NumericalPolicy,
+	) -> Result<()> {
+		replay_reference(self, block, adjoint, policy)
 	}
 	fn visit_replay(
 		&self,

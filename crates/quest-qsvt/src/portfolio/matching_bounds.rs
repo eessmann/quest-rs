@@ -9,6 +9,7 @@ use crate::{
 	MatchingHeader, MatchingShard, NumericalPolicy, RecordCoverage, ReplayEncoding, ReplayGate,
 	Result,
 	matching_directory::{ReplayLimits, ShardDirectory},
+	replay_reference,
 };
 use std::sync::Arc;
 #[derive(Clone, Debug)]
@@ -200,6 +201,14 @@ impl ReplayEncoding for PerMatchingBounds {
 	}
 	fn retained_bytes(&self) -> Result<usize> {
 		Ok(self.0.resources.retained_bytes)
+	}
+	fn apply_reference(
+		&self,
+		block: &mut [Complex64],
+		adjoint: bool,
+		policy: NumericalPolicy,
+	) -> Result<()> {
+		replay_reference(self, block, adjoint, policy)
 	}
 	fn visit_replay(
 		&self,

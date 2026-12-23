@@ -30,6 +30,7 @@ mod owned_replay;
 mod replay;
 pub use owned_replay::{
 	CompactProjector, EncodingDescriptor, EncodingErrors, EncodingLayout, ReplayEncoding,
+	replay_reference,
 };
 mod structured;
 pub use structured::{ShiftRegister, TensorShiftEncoding};
