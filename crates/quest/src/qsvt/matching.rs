@@ -1,11 +1,19 @@
 //! Prepared whole matching unitaries on arbitrary flag/color/failure states.
 use super::Result;
-use crate::{
-	Environment, QubitCount, Register, StateVector,
-	environment::{Reservation, RuntimeResources},
-	error::BackendResult,
+use super::source_transform::{
+	Controls, ExecutionEnvelope, ExecutionLimits, PreparedSource, RoutingStatistics,
+	RoutingTelemetry,
+	part::{Admission, Part, PartRegister},
 };
-use quest_qsvt::{MatchingHeader, MatchingShard};
+use crate::{
+	Environment, QubitCount, Register, RegisterDeployment, StateVector,
+	collective::{Effect, ExecutionContext, Operation, Sequence},
+	environment::RuntimeResources,
+	error::BackendResult,
+	preparation::{Measured, RegisterShape, Retained, RunToken, Stamp},
+	values::reserve_vec,
+};
+use quest_qsvt::{EncodingDescriptor, MatchingHeader, MatchingShard};
 use std::{collections::BTreeSet, ops::Range};
 #[cfg(all(feature = "mpi", quest_native_mpi))]
 mod batched;
@@ -19,22 +27,54 @@ pub use cost::MatchingExecutionCost;
 #[cfg(all(feature = "mpi", quest_native_mpi))]
 pub mod preprocess;
 
-pub(super) struct MatchingLayout {
-	pub(super) count: QubitCount,
-	pub(super) targets: Vec<usize>,
-	pub(super) header: MatchingHeader,
+/// An execution context that can apply a matching, and the owner that does it there.
+pub trait MatchingContext: ExecutionContext {
+	type Matching<'r>: PreparedSource<'r, Context = Self>
+	where
+		Self: 'r;
+}
+impl MatchingContext for Environment {
+	type Matching<'r> = PreparedMatching<'r>;
+}
+
+impl Retained for MatchingShard {
+	fn retained_bytes(&self) -> crate::Result<usize> {
+		self.storage_bytes().map_err(|_| crate::Error::Overflow)
+	}
+}
+
+/// One matching unitary's place on a register, on either context.
+pub(super) struct MatchingLayout<'env> {
+	count: QubitCount,
+	targets: Measured<'env, Vec<usize>>,
+	header: MatchingHeader,
+	descriptor: EncodingDescriptor,
 	active_mask: usize,
 }
-impl MatchingLayout {
+/// Everything a matching apply needs that depends on the call.
+pub struct MatchingAdmission<'env> {
+	adjoint: bool,
+	controls: Controls,
+	/// The outer controls' positions, then their outcomes.
+	wires: Measured<'env, Vec<i32>>,
+}
+impl MatchingAdmission<'_> {
+	fn wires(&self) -> (&[i32], &[i32]) {
+		let (positions, outcomes) = self
+			.wires
+			.split_at(self.wires.len().checked_div(2).unwrap_or(0));
+		(positions, outcomes)
+	}
+}
+impl<'env> MatchingLayout<'env> {
 	pub(super) fn new(
+		resources: &'env RuntimeResources,
 		header: MatchingHeader,
+		descriptor: EncodingDescriptor,
 		count: QubitCount,
 		targets: Vec<usize>,
 	) -> crate::Result<Self> {
-		header
-			.validate()
-			.map_err(|_| crate::Error::Value("invalid matching manifest"))?;
-		if targets.len() != header.num_qubits().map_err(|_| crate::Error::Overflow)? {
+		if targets.len() != descriptor.layout.num_qubits {
 			return Err(crate::Error::Value("matching target count"));
 		}
 		let mut active_mask = 0;
@@ -46,28 +86,70 @@ impl MatchingLayout {
 		}
 		Ok(Self {
 			count,
-			targets,
+			targets: Measured::owned(resources, targets)?,
 			header,
+			descriptor,
 			active_mask,
 		})
 	}
-	pub(super) fn controls(
+	/// Local admission of one apply on either context, with the envelope of the fixed
+	/// 64-pair matching router.
+	pub(super) fn admit(
 		&self,
-		mask: usize,
-		value: usize,
-	) -> crate::Result<(Vec<i32>, Vec<i32>)> {
-		if mask >= self.count.dimension() || value & !mask != 0 || mask & self.active_mask != 0 {
-			return Err(crate::Error::Value("invalid matching outer controls"));
+		resources: &'env RuntimeResources,
+		deployment: RegisterDeployment,
+		adjoint: bool,
+		controls: Controls,
+	) -> Result<Admission<MatchingAdmission<'env>>> {
+		if self.header.color_qubits > 0
+			&& deployment.is_distributed()
+			&& deployment.local_amplitudes() < 2
+		{
+			return Err(crate::Error::Unsupported(
+				"matching color Hadamards require two local amplitudes",
+			)
+			.into());
 		}
-		let mut positions = Vec::new();
-		let mut outcomes = Vec::new();
-		for position in 0..self.count.get() {
-			if mask & bit(position)? != 0 {
-				positions.push(i32::try_from(position).map_err(|_| crate::Error::Overflow)?);
-				outcomes.push(i32::from(value & bit(position)? != 0));
+		let mask = controls.mask();
+		if mask >= self.count.dimension() || mask & self.active_mask != 0 {
+			return Err(crate::Error::Value("invalid matching outer controls").into());
+		}
+		let cost = MatchingExecutionCost {
+			width: self.count.get(),
+			ranks: deployment.nodes(),
+			flag: self.flag()?,
+			color_qubits: self.header.color_qubits,
+			records: self.header.record_count,
+		}
+		.admit()?;
+		let length = usize::try_from(mask.count_ones())
+			.ok()
+			.and_then(|n| n.checked_mul(2))
+			.ok_or(crate::Error::Overflow)?;
+		let bytes = length
+			.checked_mul(size_of::<i32>())
+			.ok_or(crate::Error::Overflow)?;
+		let wires = Measured::new(resources, bytes, || -> crate::Result<_> {
+			let positions =
+				|| (0..self.count.get()).filter(|&position| mask & (1 << position) != 0);
+			let mut wires = reserve_vec(length)?;
+			for position in positions() {
+				wires.push(i32::try_from(position).map_err(|_| crate::Error::Overflow)?);
 			}
-		}
-		Ok((positions, outcomes))
+			wires.extend(positions().map(|p| i32::from(controls.value() & (1 << p) != 0)));
+			Ok(wires)
+		})?;
+		Ok(Admission {
+			envelope: ExecutionEnvelope {
+				live_peak_bytes: resources.allocated_bytes(),
+				..cost
+			},
+			admitted: MatchingAdmission {
+				adjoint,
+				controls,
+				wires,
+			},
+		})
 	}
 	pub(super) fn flag(&self) -> crate::Result<usize> {
 		bit(*self
@@ -78,7 +160,7 @@ impl MatchingLayout {
 	pub(super) const fn system_range(&self) -> Range<usize> {
 		1..self.header.system_qubits.saturating_add(1)
 	}
-	pub(super) const fn color_range(&self) -> Range<usize> {
+	pub(super) fn color_range(&self) -> Range<usize> {
 		self.header.system_qubits.saturating_add(1)..self.targets.len()
 	}
 	pub(super) fn extract(&self, basis: usize, range: Range<usize>) -> crate::Result<usize> {
@@ -111,9 +193,9 @@ impl MatchingLayout {
 	pub(super) fn hadamards(
 		&self,
 		register: &mut Register<'_, StateVector>,
-		positions: &[i32],
-		outcomes: &[i32],
+		admitted: &MatchingAdmission<'_>,
 	) -> crate::Result<()> {
+		let (positions, outcomes) = admitted.wires();
 		for index in self.color_range() {
 			let target = i32::try_from(
 				*self
@@ -156,25 +238,6 @@ pub(super) fn read_local(
 	.context("reading matching local amplitude")?;
 	Ok(quest_qsvt::Complex64::new(value[0].re, value[0].im))
 }
-pub(super) fn reserve_descriptor<'env>(
-	resources: &'env RuntimeResources,
-	shard: &MatchingShard,
-	layout: &MatchingLayout,
-) -> crate::Result<Reservation<'env>> {
-	let bytes = shard
-		.storage_bytes()
-		.map_err(|_| crate::Error::Overflow)?
-		.checked_add(
-			layout
-				.targets
-				.capacity()
-				.checked_mul(size_of::<usize>())
-				.ok_or(crate::Error::Overflow)?,
-		)
-		.and_then(|n| n.checked_add(4096))
-		.ok_or(crate::Error::Overflow)?;
-	resources.reserve(bytes)
-}
 fn validate_single(shard: &MatchingShard) -> crate::Result<()> {
 	let mut destinations = BTreeSet::new();
 	for record in shard.records() {
@@ -192,19 +255,25 @@ fn validate_single(shard: &MatchingShard) -> crate::Result<()> {
 	}
 	Ok(())
 }
-/// Owning CPU preparation borrowing its environment and one native scratch state.
-/// The supplied shard is retained; no oracle circuit or dense unitary is stored.
+/// The matching unitary prepared on CPU: a prepared source.
+///
+/// It owns its sparse shard and one native scratch state. No oracle circuit or dense
+/// unitary is stored.
 pub struct PreparedMatching<'env> {
+	environment: &'env Environment,
 	scratch: Register<'env, StateVector>,
-	layout: MatchingLayout,
-	shard: MatchingShard,
-	reservation: Reservation<'env>,
-	workspace_reservation: Reservation<'env>,
-	workspace: local_batch::Workspace,
+	layout: MatchingLayout<'env>,
+	shard: Measured<'env, MatchingShard>,
+	workspace: Measured<'env, local_batch::Workspace>,
+	stamp: Stamp<'env>,
+	limits: ExecutionLimits,
+	id: Sequence,
 }
 impl Environment {
 	/// Prepare the complete matching unitary, retaining only its owned sparse shard.
 	/// Targets are flag, ascending local system bits, ascending local color bits.
+	/// `limits` govern this matching's standalone applies; a transform or weighted sum
+	/// that owns it checks its own.
 	/// # Errors
 	/// Rejects distributed/GPU execution, bad layout, non-bijective completion or budgets.
 	pub fn prepare_matching(
@@ -212,136 +281,132 @@ impl Environment {
 		shard: MatchingShard,
 		count: QubitCount,
 		targets: Vec<usize>,
+		limits: ExecutionLimits,
 	) -> Result<PreparedMatching<'_>> {
-		if self.resources.capabilities().gpu
-			|| self.resources.capabilities().distributed
-			|| shard.partition().index() != 0
-			|| shard.partition().count() != 1
-		{
-			return Err(crate::Error::Value(
-				"local matching preparation requires a single CPU shard",
+		self.step(Operation::PrepareMatching, &[], |step| {
+			let resources = &self.resources;
+			if resources.capabilities().gpu
+				|| resources.capabilities().distributed
+				|| shard.partition().index() != 0
+				|| shard.partition().count() != 1
+			{
+				return Err(crate::Error::Value(
+					"local matching preparation requires a single CPU shard",
+				)
+				.into());
+			}
+			let header = shard.header();
+			let descriptor = EncodingDescriptor::from_matching_header(header)?;
+			let layout = MatchingLayout::new(resources, header, descriptor, count, targets)?;
+			validate_single(&shard)?;
+			let shard = Measured::owned(resources, shard)?;
+			let workspace = Measured::new(
+				resources,
+				local_batch::Workspace::bytes(),
+				local_batch::Workspace::new,
+			)?;
+			let scratch = Register::<StateVector>::admit_allocation(resources, count)?;
+			step.commit(
+				(layout, shard, workspace, scratch),
+				|(layout, shard, workspace, scratch), effect| {
+					Ok(PreparedMatching {
+						environment: self,
+						scratch: Register::allocate_admitted(scratch, count)?,
+						layout,
+						shard,
+						workspace,
+						stamp: Stamp::state_vector(resources, count.get()),
+						limits,
+						id: effect.sequence(),
+					})
+				},
 			)
-			.into());
-		}
-		let layout = MatchingLayout::new(shard.header(), count, targets)?;
-		validate_single(&shard)?;
-		let reservation = reserve_descriptor(&self.resources, &shard, &layout)?;
-		let mut workspacereservation = self.resources.reserve(
-			local_batch::Workspace::bytes()
-				.checked_add(size_of::<local_batch::Workspace>())
-				.ok_or(crate::Error::Overflow)?,
-		)?;
-		let workspace = local_batch::Workspace::new()?;
-		workspacereservation.shrink_to(workspace.retained_bytes()?)?;
-		let scratch = self.resources.state_vector(count)?;
-		Ok(PreparedMatching {
-			scratch,
-			layout,
-			shard,
-			reservation,
-			workspace_reservation: workspacereservation,
-			workspace,
 		})
 	}
 }
 impl PreparedMatching<'_> {
-	pub(crate) const fn resources(&self) -> &RuntimeResources {
-		self.scratch.resources()
-	}
-	pub(crate) const fn native_accounted_bytes(&self) -> usize {
-		self.scratch.accounted_bytes()
-	}
 	#[must_use]
-	pub fn targets(&self) -> &[usize] {
-		&self.layout.targets
-	}
-	#[must_use]
-	pub const fn num_qubits(&self) -> QubitCount {
-		self.layout.count
-	}
-	#[must_use]
-	pub const fn shard(&self) -> &MatchingShard {
+	pub fn shard(&self) -> &MatchingShard {
 		&self.shard
 	}
-	/// Modeled native allocation plus actual sparse/target/workspace capacities charged to the owner.
-	/// # Errors
-	/// Rejects retained-byte overflow.
-	pub fn retained_bytes(&self) -> Result<usize> {
-		self.scratch
-			.accounted_bytes()
-			.checked_add(self.reservation.bytes())
-			.and_then(|n| n.checked_add(self.workspace_reservation.bytes()))
-			.ok_or(crate::Error::Overflow)
-			.map_err(Into::into)
+}
+impl<'env> PreparedSource<'env> for PreparedMatching<'env> {
+	fn num_qubits(&self) -> QubitCount {
+		self.layout.count
 	}
-	fn admit_entry(
+	fn targets(&self) -> &[usize] {
+		&self.layout.targets
+	}
+	fn descriptor(&self) -> &EncodingDescriptor {
+		&self.layout.descriptor
+	}
+	fn retained_bytes(&self) -> Result<usize> {
+		Ok([
+			self.scratch.accounted_bytes(),
+			self.layout.targets.bytes(),
+			self.shard.bytes(),
+			self.workspace.bytes(),
+		]
+		.into_iter()
+		.try_fold(0_usize, usize::checked_add)
+		.ok_or(crate::Error::Overflow)?)
+	}
+}
+impl<'env> Part<'env> for PreparedMatching<'env> {
+	type Context = Environment;
+	type Admitted = MatchingAdmission<'env>;
+	const ADMIT: Operation = Operation::MatchingAdmit;
+	const APPLY: Operation = Operation::MatchingApply;
+
+	fn context(&self) -> &'env Environment {
+		self.environment
+	}
+	fn stamp(&self) -> &Stamp<'env> {
+		&self.stamp
+	}
+	fn identity(&self) -> Sequence {
+		self.id
+	}
+	fn limits(&self) -> &ExecutionLimits {
+		&self.limits
+	}
+	fn admit_locally(
 		&self,
-		register: &Register<'_, StateVector>,
-		outer_mask: usize,
-		outer_value: usize,
-	) -> crate::Result<(Vec<i32>, Vec<i32>)> {
-		if self.layout.header.color_qubits > 0
-			&& register.deployment().is_distributed()
-			&& register.deployment().local_amplitudes() < 2
-		{
-			return Err(crate::Error::Unsupported(
-				"matching color Hadamards require two local amplitudes",
-			));
-		}
-		if !std::ptr::eq(register.resources(), self.scratch.resources())
-			|| register.num_qubits() != self.layout.count
-		{
-			return Err(crate::Error::Value("matching register owner or width"));
-		}
-		self.layout.controls(outer_mask, outer_value)
-	}
-	/// Nonmutating complete owner/layout admission and checked execution ceilings.
-	/// Both directions have the same resource ceiling. Native failure during later apply may change state.
-	/// # Errors
-	/// Rejects mismatched register/controls or execution count overflow before mutation.
-	pub fn admit_apply(
-		&self,
-		register: &Register<'_, StateVector>,
-		_adjoint: bool,
-		outer_mask: usize,
-		outer_value: usize,
-	) -> Result<MatchingExecutionCost> {
-		self.admit_entry(register, outer_mask, outer_value)?;
-		Ok(MatchingExecutionCost::admit(
-			self.layout.count.dimension(),
-			1,
-			self.layout.flag()?,
-			self.layout.count.get(),
-			self.layout.header.color_qubits,
-			self.layout.header.record_count,
-		)?)
-	}
-	/// Apply U or U† to an arbitrary whole state, coherently controlled on outer
-	/// physical bits. Outer controls must be disjoint from all active targets.
-	/// # Errors
-	/// Rejects mismatched owner/width, invalid controls and native failures.
-	pub fn apply(
-		&mut self,
-		register: &mut Register<'_, StateVector>,
+		deployment: RegisterDeployment,
 		adjoint: bool,
-		outer_mask: usize,
-		outer_value: usize,
-	) -> Result<()> {
-		let (positions, outcomes) = self.admit_entry(register, outer_mask, outer_value)?;
-		self.layout.hadamards(register, &positions, &outcomes)?;
+		controls: Controls,
+	) -> Result<Admission<MatchingAdmission<'env>>> {
+		self.layout
+			.admit(&self.environment.resources, deployment, adjoint, controls)
+	}
+	fn apply_admitted<'r>(
+		&mut self,
+		effect: &mut Effect<'_, Environment>,
+		token: &RunToken<'_>,
+		register: &mut PartRegister<'r, 'env, Self>,
+		admitted: &MatchingAdmission<'env>,
+	) -> Result<RoutingTelemetry>
+	where
+		Environment: 'r,
+	{
+		let register = effect.register(register);
+		debug_assert!(
+			self.stamp.accepts(token) && token.is_for(RegisterShape::of(register)),
+			"a matching runs only on the register its run admission admitted"
+		);
+		self.layout.hadamards(register, admitted)?;
 		quest_sys::set_qureg_to_clone(self.scratch.pin(), &register.native)
 			.context("staging matching permutation")?;
-		self.workspace.apply(
+		self.workspace.scratch().apply(
 			&self.layout,
 			&self.shard,
 			register,
 			&mut self.scratch,
-			adjoint,
-			(outer_mask, outer_value),
+			admitted,
 		)?;
 		quest_sys::set_qureg_to_clone(register.pin(), &self.scratch.native)
 			.context("installing matching permutation")?;
-		self.layout.hadamards(register, &positions, &outcomes)?;
-		Ok(())
+		self.layout.hadamards(register, admitted)?;
+		Ok(RoutingTelemetry::matching(RoutingStatistics::default()))
 	}
 }

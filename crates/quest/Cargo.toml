@@ -50,7 +50,7 @@ codespan-reporting = ["quest-compile/codespan-reporting"]
 workers = ["quest-compile/workers"]
 ndarray = ["dep:ndarray"]
 qsvt = ["dep:quest-qsvt"]
-qsvt-io = ["qsvt", "dep:quest-qsvt-io"]
+qsvt-io = ["qsvt", "mpi", "dep:quest-qsvt-io"]
 
 [[bench]]
 name = "qsvt_execution"

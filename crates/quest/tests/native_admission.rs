@@ -118,3 +118,21 @@ fn density_native_rank_limit_uses_physical_qubits() {
 		);
 	}
 }
+
+#[test]
+fn a_live_register_admits_a_matrix_against_what_its_environment_holds() {
+	let environment = quest::Environment::builder().build().unwrap();
+	let register = environment
+		.state_vector(quest::QubitCount::new(7).unwrap())
+		.unwrap();
+	let admission = register
+		.admit_native_matrix(MatrixKind::CompMatr, 2, false, 1, MemoryBudget::default())
+		.unwrap();
+	assert!(admission.replicated);
+	assert_eq!(admission.local_matrix_elements, 16);
+	assert_eq!(
+		admission.local_register_elements,
+		register.deployment().local_amplitudes()
+	);
+	assert!(admission.peak_rank_bytes > environment.allocated_bytes());
+}

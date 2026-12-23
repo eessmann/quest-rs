@@ -1,25 +1,25 @@
 //! Fixed persisted sharded weighted inverse consumer; campaign release is external.
-#[cfg(all(feature = "qsvt-io", feature = "mpi", quest_native_mpi))]
+#[cfg(all(feature = "qsvt-io", quest_native_mpi))]
 #[path = "support/mpi.rs"]
 mod coordination;
-#[cfg(all(feature = "qsvt-io", feature = "mpi", quest_native_mpi))]
+#[cfg(all(feature = "qsvt-io", quest_native_mpi))]
 #[path = "persisted_weighted_transform/policy.rs"]
 mod policy;
 
-#[cfg(all(feature = "qsvt-io", feature = "mpi", quest_native_mpi))]
+#[cfg(all(feature = "qsvt-io", quest_native_mpi))]
 #[path = "persisted_weighted_transform/execution.rs"]
 mod execution;
-#[cfg(all(feature = "qsvt-io", feature = "mpi", quest_native_mpi))]
+#[cfg(all(feature = "qsvt-io", quest_native_mpi))]
 #[path = "persisted_weighted_transform/phases.rs"]
 mod phases;
-#[cfg(all(feature = "qsvt-io", feature = "mpi", quest_native_mpi))]
+#[cfg(all(feature = "qsvt-io", quest_native_mpi))]
 #[path = "persisted_weighted_transform/runtime.rs"]
 mod runtime;
-#[cfg(all(feature = "qsvt-io", feature = "mpi", quest_native_mpi))]
+#[cfg(all(feature = "qsvt-io", quest_native_mpi))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
 	runtime::run()
 }
-#[cfg(not(all(feature = "qsvt-io", feature = "mpi", quest_native_mpi)))]
+#[cfg(not(all(feature = "qsvt-io", quest_native_mpi)))]
 fn main() {
 	println!(
 		r#"{{"schema":"quest-persisted-weighted-transform-unsupported-v1","status":"rejected","error":"requires qsvt-io,mpi and native MPI QuEST"}}"#
@@ -27,7 +27,7 @@ fn main() {
 	std::process::exit(2);
 }
 
-#[cfg(all(test, feature = "qsvt-io", feature = "mpi", quest_native_mpi))]
+#[cfg(all(test, feature = "qsvt-io", quest_native_mpi))]
 mod tests {
 	use super::policy;
 	use quest::Complex64;

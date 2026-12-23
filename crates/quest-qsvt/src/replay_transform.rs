@@ -1,5 +1,5 @@
 //! Owned QSVT schedules over general replayable encodings, without expanded circuits.
-use crate::{Complex64, Error, NumericalPolicy, Result, StandardConvention};
+use crate::{Complex64, Error, NumericalPolicy, Result, StandardConvention, canonical};
 use quest_qsp::{PhaseSequence, WxSymmetric};
 use std::ops::{Div, Mul, Neg};
 
@@ -429,6 +429,22 @@ impl TransformSchedule {
 				},
 			)
 		}
+	}
+}
+impl crate::Canonical for TransformSchedule {
+	fn encode(&self, sink: &mut impl FnMut(&[u8])) {
+		let Self {
+			descriptor,
+			phases,
+			readout,
+			conversion_roundoff,
+			projector_response_bound,
+		} = self;
+		descriptor.encode(sink);
+		canonical::floats(phases, sink);
+		canonical::float(*readout, sink);
+		canonical::float(*conversion_roundoff, sink);
+		canonical::optional(*projector_response_bound, sink);
 	}
 }
 // The caller's imported Vec remains retained while conversion allocates its

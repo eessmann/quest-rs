@@ -1,10 +1,12 @@
-#![cfg(all(feature = "qsvt-io", feature = "mpi", quest_native_mpi))]
+#![cfg(all(feature = "qsvt-io", quest_native_mpi))]
 #![allow(
 	clippy::arithmetic_side_effects,
 	clippy::indexing_slicing,
 	clippy::panic_in_result_fn,
 	reason = "Small independent native differential plus collective assertions"
 )]
+#[path = "support/prepared_source.rs"]
+mod prepared_source;
 #[path = "../examples/support/mpi.rs"]
 mod support;
 use quest::{
@@ -14,6 +16,7 @@ use quest::{
 		matching::preprocess::{ProducerLimits, produce_matching},
 		persisted_matching::{PersistenceLimits, load_matching, publish_produced},
 		replay_native::CollectiveReplayGateExecutor,
+		source_transform::{Controls, ExecutionLimits, PreparedSource},
 	},
 };
 use quest_qsvt::{MatchingEncoding, NumericalPolicy, ReplayKind};
@@ -281,43 +284,26 @@ fn persisted_matching_loads_and_restarts_collectively() -> TestResult {
 		loaded.shard().clone(),
 		QubitCount::new(7)?,
 		targets.to_vec(),
+		ExecutionLimits::default(),
 	)?;
-	let local = register.deployment().local_amplitudes();
-	let start = rank * local;
-	let state: Vec<_> = (0..128_u32)
-		.map(|i| Complex64::new(f64::from(i % 13) - 6.0, f64::from(i % 7) - 3.0))
-		.collect();
-	let norm = state.iter().map(Complex64::norm_sqr).sum::<f64>().sqrt();
-	let state: Vec<_> = state.into_iter().map(|v| v / norm).collect();
-	for outer_value in [0, 1 << 6] {
-		for adjoint in [false, true] {
-			let mut expected = state.clone();
-			for spectator in [0, 1 << 5] {
-				let physical = |index: usize| {
-					targets
-						.iter()
-						.enumerate()
-						.fold(outer_value | spectator, |basis, (bit, target)| {
-							basis | (((index >> bit) & 1) << target)
-						})
-				};
-				let mut block: Vec<_> = (0..32).map(|index| state[physical(index)]).collect();
-				reference.apply_reference(&mut block, adjoint, NumericalPolicy::default())?;
-				for (index, value) in block.into_iter().enumerate() {
-					expected[physical(index)] = value;
-				}
-			}
-			register.write_local_amplitudes(0, &state[start..start + local])?;
-			fused.apply(&mut register, adjoint, 1 << 6, outer_value)?;
-			for (actual, expected) in register
-				.read_local_amplitudes(0, local)?
-				.iter()
-				.zip(&expected[start..start + local])
-			{
-				assert!((*actual - *expected).norm() < 3e-12);
-			}
-		}
-	}
+	let outer = 1 << 6;
+	prepared_source::differential(
+		&mut register,
+		(
+			QubitCount::new(7)?,
+			&targets,
+			[
+				Controls::NONE,
+				Controls::new(outer, 0)?,
+				Controls::new(outer, outer)?,
+			],
+		),
+		|block, adjoint| reference.apply_reference(block, adjoint, NumericalPolicy::default()),
+		|| environment.view().allocated_bytes(),
+		|register, adjoint, controls| fused.apply(register, adjoint, controls),
+		|_| Ok(()),
+	)
+	.map_err(|failure| failure.to_string())?;
 	assert!(
 		load_matching(
 			&comm,

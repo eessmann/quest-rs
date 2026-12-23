@@ -7,9 +7,7 @@ use super::{
 	policy::{self, Result},
 	runtime,
 };
-use quest::{
-	collective::CollectiveEnvironment, qsvt::matching_lcu::collective::PreparedMatchingLcu,
-};
+use quest::{collective::CollectiveEnvironment, qsvt::matching_lcu::PreparedMatchingLcu};
 use quest_qsvt::{
 	NumericalPolicy,
 	reciprocal::{ReciprocalPolynomial, SpectralBounds, SpectralEvidence},
@@ -35,7 +33,7 @@ fn create(path: &Path, bytes: &[u8]) -> Result<()> {
 )]
 pub fn compile(
 	env: &CollectiveEnvironment<'_, '_>,
-	source: &PreparedMatchingLcu<'_, '_, '_>,
+	source: &PreparedMatchingLcu<'_, CollectiveEnvironment<'_, '_>>,
 	directory: &Path,
 	construction: &Value,
 ) -> Result<Value> {
@@ -204,7 +202,10 @@ fn f(v: &Value, key: &str) -> Result<f64> {
 	clippy::too_many_lines,
 	reason = "Frozen field/identity admission stays beside shared phase import"
 )]
-pub fn import(source: &PreparedMatchingLcu<'_, '_, '_>, directory: &Path) -> Result<Imported> {
+pub fn import(
+	source: &PreparedMatchingLcu<'_, CollectiveEnvironment<'_, '_>>,
+	directory: &Path,
+) -> Result<Imported> {
 	let metadata = runtime::canonical(&directory.join("freeze.json"))?;
 	let expected = [
 		"schema",

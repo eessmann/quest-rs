@@ -80,14 +80,15 @@ operations! {
 	AmplitudeApply,
 	// quest::qsvt::matching
 	PrepareMatching,
-	MatchingApplyScalar,
+	MatchingAdmit,
 	MatchingApply,
-	MatchingAdmitApply,
+	MatchingApplyScalar,
 	/// The sparse matching producer: `produce_matching` and its store variant.
 	ProduceMatching,
-	// quest::qsvt::matching_transform
-	PrepareMatchingTransform,
-	MatchingTransformApply,
+	// quest::qsvt::source_transform
+	PrepareSourceTransform,
+	SourceTransformAdmit,
+	SourceTransformApply,
 	// quest::qsvt::replay_native
 	ReplayExecutor,
 	ReplayGate,
@@ -97,12 +98,8 @@ operations! {
 	PreparePersistedMatching,
 	// quest::qsvt::matching_lcu
 	PrepareMatchingLcu,
-	MatchingLcuAdmitApply,
+	MatchingLcuAdmit,
 	MatchingLcuApply,
-	// quest::qsvt::matching_lcu_transform
-	PrepareMatchingLcuTransform,
-	MatchingLcuTransformAdmit,
-	MatchingLcuTransformApply,
 	// quest-cfd physical space
 	PhysicalSourcePrepare,
 	PhysicalForcePrepare,

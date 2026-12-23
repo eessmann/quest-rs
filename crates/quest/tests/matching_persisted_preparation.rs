@@ -1,10 +1,12 @@
-#![cfg(all(feature = "qsvt-io", feature = "mpi", quest_native_mpi))]
+#![cfg(all(feature = "qsvt-io", quest_native_mpi))]
 #![allow(
 	clippy::arithmetic_side_effects,
 	clippy::indexing_slicing,
 	clippy::panic_in_result_fn,
 	reason = "Bounded independent whole-unitary reference and collective admission assertions"
 )]
+#[path = "support/prepared_source.rs"]
+mod prepared_source;
 #[path = "../examples/support/mpi.rs"]
 mod support;
 use quest::{
@@ -15,9 +17,10 @@ use quest::{
 		persisted_matching::{
 			PersistedPreparationLimits, PersistenceLimits, load_matching, publish_produced,
 		},
+		source_transform::{Controls, PreparedSource},
 	},
 };
-use quest_qsvt::{MatchingEncoding, NumericalPolicy, ReplayEncoding};
+use quest_qsvt::{MatchingEncoding, NumericalPolicy};
 use std::path::PathBuf;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -236,7 +239,7 @@ fn consuming_persisted_preparation_admits_ownership_and_whole_unitary() -> TestR
 	);
 	assert_eq!(environment.view().allocated_bytes(), with_first_child);
 	assert_eq!(register.read_local_amplitudes(0, local)?, initial);
-	// The complete first-child U and standalone U† checks below now follow this rejection.
+	// The complete first-child differential below follows this rejection.
 	let sparse = quest_numerics::SparseMatrix::from_triplets(
 		2,
 		3,
@@ -245,16 +248,6 @@ fn consuming_persisted_preparation_admits_ownership_and_whole_unitary() -> TestR
 		quest_numerics::SparseLimits::default(),
 	)?;
 	let reference = MatchingEncoding::from_sparse(&sparse, NumericalPolicy::default())?;
-	let unitary = quest_qsvt::materialize_oracle(
-		&reference.replay_oracle(NumericalPolicy::default())?,
-		NumericalPolicy::default(),
-	)?;
-	let extract = |basis: usize| {
-		targets
-			.iter()
-			.enumerate()
-			.fold(0, |x, (i, t)| x | (((basis >> t) & 1) << i))
-	};
 	// A second load of the same files prepares the same operator beside the first.
 	let (mut second, second_receipt) = load_matching(&comm, &path, &directory, persistence)?
 		.into_prepared_matching(&environment, QubitCount::new(7)?, targets.clone(), limits)?;
@@ -269,32 +262,23 @@ fn consuming_persisted_preparation_admits_ownership_and_whole_unitary() -> TestR
 	);
 	assert_eq!(second_receipt.local_records, receipt.local_records);
 	for prepared in [&mut prepared, &mut second] {
-		for value in [0, 64] {
-			for adjoint in [false, true] {
-				register.write_local_amplitudes(0, &state[start..start + local])?;
-				prepared.apply(&mut register, adjoint, 64, value)?;
-				for (row, actual) in
-					(start..start + local).zip(register.read_local_amplitudes(0, local)?)
-				{
-					let expected = if row & 64 == value {
-						(0..128)
-							.filter(|col| col & 0x60 == row & 0x60)
-							.map(|col| {
-								let u = if adjoint {
-									unitary[(extract(col), extract(row))].conj()
-								} else {
-									unitary[(extract(row), extract(col))]
-								};
-								u * state[col]
-							})
-							.sum()
-					} else {
-						state[row]
-					};
-					assert!((actual - expected).norm() < 3e-12);
-				}
-			}
-		}
+		prepared_source::differential(
+			&mut register,
+			(
+				QubitCount::new(7)?,
+				&targets,
+				[
+					Controls::NONE,
+					Controls::new(64, 0)?,
+					Controls::new(64, 64)?,
+				],
+			),
+			|block, adjoint| reference.apply_reference(block, adjoint, NumericalPolicy::default()),
+			|| environment.view().allocated_bytes(),
+			|register, adjoint, controls| prepared.apply(register, adjoint, controls),
+			|_| Ok(()),
+		)
+		.map_err(|failure| failure.to_string())?;
 	}
 	drop(second);
 	drop(prepared);

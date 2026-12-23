@@ -3,7 +3,7 @@
 This Linux CPU/MPI example creates disjoint COO input shards directly, constructs
 and persists their matching encoding, loads local resources, prepares native
 execution, and repeats controlled forward/adjoint applications. It needs the
-`mpi,qsvt-io` features, serial HDF5, and a matching MPI/SUBCOMM-enabled QuEST.
+`qsvt-io` feature, serial HDF5, and a matching MPI/SUBCOMM-enabled QuEST.
 All Rust in the example is checked with `forbid(unsafe_code)`.
 
 ## Explicit scaling mode
@@ -24,7 +24,7 @@ For a local two-rank example, build against the installed MPI and use its launch
 ```sh
 export QUEST_ROOT=/path/to/quest
 export MPICC=/path/to/matching/mpi/bin/mpicc
-cargo build --locked --release -p quest-rs --features mpi,qsvt-io --example sparse_capacity
+cargo build --locked --release -p quest-rs --features qsvt-io --example sparse_capacity
 export OMP_NUM_THREADS=2 OMP_PLACES=cores OMP_PROC_BIND=close OMP_DYNAMIC=FALSE
 export OMP_STACKSIZE=8388608B
 mkdir /path/to/new-output
