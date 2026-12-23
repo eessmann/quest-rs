@@ -148,48 +148,30 @@ impl OracleFragment {
 	pub fn query_count(&self) -> usize {
 		self.body.queries
 	}
-	/// Conservative retained payload bytes; shared bodies count once. Matrix
-	/// handles in different operations are counted separately; allocator overhead
-	/// is excluded, as in the language IR accounting contract.
+	/// Retained bytes across shared oracle bodies and their matrix allocations.
+	/// Each body retains metadata for every operand and operation.
 	/// # Errors
 	/// Rejects storage arithmetic overflow.
 	pub fn shared_storage_bytes<'a>(
 		fragments: impl IntoIterator<Item = &'a Self>,
 	) -> Result<usize> {
-		let mut seen = BTreeSet::new();
-		fragments.into_iter().try_fold(0usize, |total, fragment| {
-			total
-				.checked_add(fragment.retained_bytes(&mut seen)?)
-				.ok_or(Error::Budget("oracle storage"))
-		})
-	}
-	fn retained_bytes(&self, seen: &mut BTreeSet<*const OracleBody>) -> Result<usize> {
-		if !seen.insert(Arc::as_ptr(&self.body)) {
-			return Ok(0);
-		}
-		let initial = self
-			.operations()
-			.len()
-			.checked_mul(size_of::<Operation>())
-			.and_then(|bytes| bytes.checked_add(size_of::<OracleBody>()))
-			.ok_or(Error::Budget("oracle storage"))?;
-		self.operations()
-			.iter()
-			.try_fold(initial, |total, operation| {
-				let extra = match operation {
-					Operation::Gate { .. }
-					| Operation::GlobalPhase { .. }
-					| Operation::Barrier { .. } => 0,
-					Operation::Numerical { matrix, .. } => matrix.bytes(),
-					Operation::Oracle { fragment, .. } => fragment.retained_bytes(seen)?,
-					_ => return Err(Error::NotUnitary),
-				};
-				operation
-					.operand_storage_bytes()?
-					.checked_add(extra)
-					.and_then(|bytes| total.checked_add(bytes))
+		super::RetainedStorage::default().measure(|storage| {
+			fragments.into_iter().try_fold(0usize, |total, fragment| {
+				total
+					.checked_add(storage.oracle(fragment)?)
 					.ok_or(Error::Budget("oracle storage"))
 			})
+		})
+	}
+	pub(super) fn storage_identity(&self) -> usize {
+		Arc::as_ptr(&self.body).addr()
+	}
+	pub(super) fn body_storage_bytes(&self) -> Result<usize> {
+		self.operations()
+			.len()
+			.checked_mul(size_of::<Operation>())
+			.and_then(|n| n.checked_add(size_of::<OracleBody>()))
+			.ok_or(Error::Budget("oracle storage"))
 	}
 	/// Original immutable body. Local qubit indices define the ordered interface.
 	#[must_use]
@@ -332,26 +314,5 @@ impl BoundGate {
 			Self::H => Self::H,
 			Self::Swap => Self::Swap,
 		}
-	}
-}
-
-impl OracleFragment {
-	pub(super) fn retained_with(&self, storage: &mut super::RetainedStorage) -> Result<usize> {
-		if !storage.oracles.insert(Arc::as_ptr(&self.body).addr()) {
-			return Ok(0);
-		}
-		let initial = self
-			.operations()
-			.len()
-			.checked_mul(size_of::<Operation>())
-			.and_then(|n| n.checked_add(size_of::<OracleBody>()))
-			.ok_or(Error::Budget("oracle storage"))?;
-		self.operations()
-			.iter()
-			.try_fold(initial, |sum, operation| {
-				sum.checked_add(operation.operand_storage_bytes()?)
-					.and_then(|n| n.checked_add(storage.operation(operation).ok()?))
-					.ok_or(Error::Budget("oracle storage"))
-			})
 	}
 }
