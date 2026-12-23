@@ -278,18 +278,74 @@ mod unitary_controls_tests {
 			let plan = build(shared)?;
 			admit(&plan, 4, 4096)?;
 			let mut inputs = resources.preparation_inputs()?;
-			let admission = resources.admit_plan(plan.clone(), &inputs)?;
+			let admission = resources.admit_plan(plan.clone(), &inputs, None)?;
 			let expected = if shared { [0, 1, 0] } else { [0, 1, 2] };
 			expect_eq!(admission.matrix_pair_ids().collect::<Vec<_>>(), expected);
 			let reserved = resources.allocated_bytes().saturating_sub(before);
 			drop(admission);
 			inputs.available = reserved.saturating_sub(1);
 			expect_true!(matches!(
-				resources.admit_plan(plan, &inputs),
+				resources.admit_plan(plan, &inputs, None),
 				Err(Error::Budget { .. })
 			));
 			expect_eq!(resources.allocated_bytes(), before);
 		}
+		Ok(())
+	}
+
+	#[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
+	#[googletest::gtest]
+	fn releasing_matrix_uploads_makes_room_for_a_second_owner() -> googletest::Result<()> {
+		use googletest::prelude::*;
+		use quest_compile::{MatrixPolicy, NumericalOperator, QuantumRegionBuilder};
+		const UPLOAD: usize =
+			size_of::<crate::execution::MatrixUpload>() + size_of::<[[crate::Complex64; 4]; 2]>();
+		let env = crate::Environment::builder().build()?;
+		let resources = &env.resources;
+		let mut builder = QuantumRegionBuilder::new(1, 0)?;
+		let swap = NumericalOperator::from_fn(2, MatrixPolicy::default(), |r, c| {
+			crate::Complex64::new(f64::from(r != c), 0.)
+		})?;
+		builder.numerical(swap, &[builder.qubit(0)?], &[])?;
+		let plan = builder.finish()?.bind(&[])?.plan()?;
+		let mut inputs = resources.preparation_inputs()?;
+		let first = resources.admit_plan(plan.clone(), &inputs, None)?;
+		let held = first.preparation_report().retained_bytes;
+		// Lookup trees and request tuples are gone before commit. Both
+		// row-major transfers must still be charged until materialization.
+		expect_eq!(resources.allocated_bytes().checked_sub(held), Some(UPLOAD));
+
+		// Leave precisely one more walk's peak once the first upload drops.
+		inputs.available = held;
+		let Err(Error::Budget {
+			requested: peak, ..
+		}) = resources.admit_plan(plan.clone(), &inputs, None)
+		else {
+			return fail!("expected the matrix request to exceed its retained charge");
+		};
+		expect_gt!(peak, resources.allocated_bytes());
+		let spare = resources
+			.memory_budget()
+			.bytes()
+			.checked_sub(held)
+			.and_then(|n| n.checked_sub(peak))
+			.or_fail()?;
+		let guard = resources.reserve(spare)?;
+		expect_true!(matches!(
+			resources.admit_plan(plan.clone(), &resources.preparation_inputs()?, None),
+			Err(Error::Budget { .. })
+		));
+		let first = first.materialize()?;
+		expect_eq!(resources.preparation_inputs()?.available, peak);
+		let second = resources
+			.admit_plan(plan, &resources.preparation_inputs()?, None)?
+			.materialize()?;
+		drop(guard);
+		expect_eq!(resources.allocated_bytes().checked_sub(held), Some(held));
+		drop(first);
+		expect_eq!(resources.allocated_bytes(), held);
+		drop(second);
+		expect_eq!(resources.allocated_bytes(), 0);
 		Ok(())
 	}
 
@@ -308,7 +364,7 @@ mod unitary_controls_tests {
 		admit(&plan, 2, 4096)?;
 		let mut library = GateRecipeLibrary::default();
 		let mut inputs = resources.preparation_inputs()?;
-		let first = resources.admit_plan_with_library(plan.clone(), &inputs, Some(&mut library))?;
+		let first = resources.admit_plan(plan.clone(), &inputs, Some(&mut library))?;
 		let held = resources.allocated_bytes();
 		let report = first.preparation_report();
 		expect_eq!(report.static_gates, 3);
@@ -319,16 +375,13 @@ mod unitary_controls_tests {
 		// retained slots. A rejected walk leaves the first admission intact.
 		inputs.available = held;
 		expect_true!(matches!(
-			resources.admit_plan_with_library(plan.clone(), &inputs, Some(&mut library)),
+			resources.admit_plan(plan.clone(), &inputs, Some(&mut library)),
 			Err(Error::Budget { .. })
 		));
 		expect_eq!(resources.allocated_bytes(), held);
 		expect_eq!(library.retained_bytes(), library_bytes);
-		let second = resources.admit_plan_with_library(
-			plan,
-			&resources.preparation_inputs()?,
-			Some(&mut library),
-		)?;
+		let second =
+			resources.admit_plan(plan, &resources.preparation_inputs()?, Some(&mut library))?;
 		expect_eq!(second.preparation_report(), report);
 		drop(first);
 		expect_eq!(resources.allocated_bytes(), held);

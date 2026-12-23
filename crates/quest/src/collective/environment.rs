@@ -436,9 +436,7 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 			// Every rank admits over one agreed fingerprint.
 			let inputs = self.resources.preparation_inputs()?;
 			step.require_equal(&inputs.fingerprint_bytes());
-			let admission = self
-				.resources
-				.admit_plan_with_library(plan, &inputs, library)?;
+			let admission = self.resources.admit_plan(plan, &inputs, library)?;
 			let mut report = admission.preparation_report();
 			report.retained_bytes = report
 				.retained_bytes

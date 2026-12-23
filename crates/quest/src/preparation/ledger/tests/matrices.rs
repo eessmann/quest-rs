@@ -44,7 +44,8 @@ fn repeated_unitary_requests_still_validate_evidence_and_control_width() -> goog
 		));
 	}
 	expect_eq!(requests.matrix(&skewed, &[false])?, first);
-	expect_eq!(requests.admit()?.bytes()?, charged);
+	expect_eq!(requests.charged()?, charged);
+	expect_lt!(requests.admit()?.bytes()?, charged);
 	Ok(())
 }
 
@@ -56,7 +57,7 @@ fn a_variant_is_one_matrix_under_one_exact_signed_profile() -> googletest::Resul
 	let charged = requests.budget.estimate.kind(Kind::MatrixVariant);
 	let dimension = MatrixRecipe::new(&matrix, &[false, true])?.dimension();
 	let square = dimension.checked_mul(dimension).ok_or(Error::Overflow)?;
-	expect_true!(charged.bytes >= bytes_for(square, 12)?);
+	expect_true!(charged.bytes >= bytes_for(square, 10)?);
 	// A clone shares the storage: the same variant, charged once.
 	expect_eq!(requests.matrix(&matrix.clone(), &[false, true])?, first);
 	expect_eq!(requests.budget.estimate.kind(Kind::MatrixVariant), charged);
@@ -80,7 +81,7 @@ fn a_scalar_embeds_natively_and_an_oversized_profile_publishes_nothing() -> goog
 	let scalar = operator(1, |_, _| 1.0)?;
 	let mut requests = Requests::new(&inputs(usize::MAX), 2)?;
 	requests.matrix(&scalar, &[])?;
-	expect_true!(requests.budget.estimate.kind(Kind::MatrixVariant).bytes >= bytes_for(2, 12)?);
+	expect_true!(requests.budget.estimate.kind(Kind::MatrixVariant).bytes >= bytes_for(2, 10)?);
 	let before = requests.budget.estimate.kind(Kind::MatrixVariant);
 	let controls = vec![false; usize::try_from(usize::BITS)?];
 	expect_true!(requests.matrix(&scalar, &controls).is_err());
@@ -124,14 +125,15 @@ fn a_compacted_owned_matrix_fits_the_same_budget_as_a_copied_view() -> googletes
 
 	let mut reference = Requests::new(&inputs(1 << 20), 2)?;
 	reference.matrix(&compact, &[false])?;
+	let peak = reference.charged()?;
 	let bytes = reference.admit()?.bytes()?;
-	let mut short = Requests::new(&inputs(bytes.saturating_sub(1)), 2)?;
+	let mut short = Requests::new(&inputs(peak.saturating_sub(1)), 2)?;
 	expect_true!(matches!(
 		short.matrix(&owned, &[false]),
 		Err(Error::Budget { .. })
 	));
 	expect_eq!(short.admit()?.bytes()?, 0);
-	let mut exact = Requests::new(&inputs(bytes), 2)?;
+	let mut exact = Requests::new(&inputs(peak), 2)?;
 	exact.matrix(&owned, &[false])?;
 	expect_eq!(exact.admit()?.bytes()?, bytes);
 	Ok(())
@@ -153,11 +155,24 @@ fn native_controls_charge_each_profile_but_only_one_pair_per_storage_and_evidenc
 	let mut two = Requests::new(&inputs(usize::MAX), 3)?;
 	two.matrix(&unitary, &[false, true])?;
 	two.matrix(&unitary, &[true, false])?;
+	// While growing, the old descriptor can coexist with its replacement.
+	let steady = two.charged()?;
+	let peak = steady
+		.checked_add(size_of::<(usize, Vec<i32>)>())
+		.ok_or(Error::Overflow)?;
 	let shared = two.admit()?.bytes()?;
 	expect_gt!(shared, bytes);
 	expect_lt!(shared, bytes.saturating_mul(2));
 
-	let mut limited = Requests::new(&inputs(shared), 3)?;
+	let mut short = Requests::new(&inputs(peak.saturating_sub(1)), 3)?;
+	short.matrix(&unitary, &[false, true])?;
+	expect_true!(matches!(
+		short.matrix(&unitary, &[true, false]),
+		Err(Error::Budget { .. })
+	));
+	expect_eq!(short.admit()?.bytes()?, bytes);
+
+	let mut limited = Requests::new(&inputs(peak), 3)?;
 	let first = limited.matrix(&unitary, &[false, true])?;
 	for different in [&new_evidence, &other_storage] {
 		expect_true!(matches!(
@@ -169,6 +184,7 @@ fn native_controls_charge_each_profile_but_only_one_pair_per_storage_and_evidenc
 	expect_ne!(first, second);
 	expect_eq!(first, limited.matrix(&unitary.clone(), &[false, true])?);
 	expect_true!(limited.matrix(&unitary, &[]).is_err());
+	expect_eq!(limited.charged()?, steady);
 	expect_eq!(limited.admit()?.bytes()?, shared);
 	Ok(())
 }
@@ -188,5 +204,27 @@ fn a_cloned_matrix_on_other_targets_is_one_variant() -> googletest::Result<()> {
 	expect_eq!(ids[2], ids[3]);
 	expect_ne!(ids[0], ids[2]);
 	expect_eq!(requests.budget.estimate.kind(Kind::MatrixVariant).count, 2);
+	Ok(())
+}
+
+#[gtest]
+fn only_native_handles_source_and_signed_profiles_survive_upload() -> googletest::Result<()> {
+	use crate::execution::NativeMatrix;
+	const EXPECTED: usize = size_of::<[[Complex64; 4]; 10]>()
+		+ size_of::<NativeMatrix>()
+		+ size_of::<[(usize, Vec<i32>); 2]>()
+		+ size_of::<[i32; 2]>();
+	let matrix = swap()?.admit_unitary(1e-12, MatrixPolicy::default(), 64)?;
+	let mut requests = Requests::new(&inputs(usize::MAX), 2)?;
+	requests.matrix(&matrix, &[true])?;
+	requests.matrix(&matrix, &[false])?;
+	// One 2x2 CPU pair has a ten-copy native allowance. The two signed
+	// dispatch records each keep a pair index, a vector and one control.
+	let report = requests.admit()?.preparation_report();
+	expect_eq!((report.matrix_variants, report.matrix_pairs), (2, 1));
+	expect_eq!(
+		report.retained_bytes.checked_sub(matrix.bytes()),
+		Some(EXPECTED)
+	);
 	Ok(())
 }

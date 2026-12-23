@@ -101,3 +101,12 @@ pub fn reserve_vec<T>(len: usize) -> Result<Vec<T>> {
 	out.try_reserve_exact(len).map_err(|_| Error::Allocation)?;
 	Ok(out)
 }
+
+/// Matrix admission charges exact lengths before staging each buffer.
+pub fn matrix_buffer<T>(len: usize) -> Result<Vec<T>> {
+	let buffer = reserve_vec(len)?;
+	if buffer.capacity() != len {
+		return Err(Error::Allocation);
+	}
+	Ok(buffer)
+}

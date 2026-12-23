@@ -199,16 +199,7 @@ impl crate::environment::RuntimeResources {
 	/// Preparation admission: walk the plan once into ledger requests, building each
 	/// prepared op with its ids in place, then reserve what the ledger admitted.
 	/// `inputs` is the caller's one native read; nothing native is allocated here.
-	#[cfg(any(test, feature = "qsvt"))]
 	pub(crate) fn admit_plan(
-		&self,
-		plan: RegionPlan,
-		inputs: &PreparationInputs,
-	) -> Result<AdmittedPlan<'_>> {
-		self.admit_plan_with_library(plan, inputs, None)
-	}
-
-	pub(crate) fn admit_plan_with_library(
 		&self,
 		plan: RegionPlan,
 		inputs: &PreparationInputs,
@@ -244,7 +235,7 @@ impl crate::environment::RuntimeResources {
 		let mut bits = reserve_vec(plan.num_bits())?;
 		bits.resize(plan.num_bits(), false);
 		let admitted = requests.admit()?;
-		let reservation = self.reserve(admitted.bytes()?)?;
+		let (reservation, uploads) = admitted.reserve(self)?;
 		let stamp = NumericalStamp::new(self, plan.num_qubits(), &admitted, inputs);
 		Ok(AdmittedPlan {
 			plan,
@@ -253,6 +244,7 @@ impl crate::environment::RuntimeResources {
 			admitted,
 			stamp,
 			reservation,
+			_uploads: uploads,
 		})
 	}
 }
@@ -266,6 +258,7 @@ pub struct AdmittedPlan<'env> {
 	admitted: crate::preparation::Admitted,
 	stamp: NumericalStamp<'env>,
 	reservation: Reservation<'env>,
+	_uploads: Reservation<'env>,
 }
 #[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
 impl<'env> AdmittedPlan<'env> {
@@ -550,8 +543,8 @@ impl MatrixUpload {
 		} else {
 			dim.checked_mul(dim).ok_or(Error::Overflow)?
 		};
-		let mut forward = reserve_vec(entries)?;
-		let mut adjoint = reserve_vec(entries)?;
+		let mut forward = crate::values::matrix_buffer(entries)?;
+		let mut adjoint = crate::values::matrix_buffer(entries)?;
 		let mut push = |row, col| {
 			let v = recipe.value(row, col);
 			forward.push(quest_sys::QuestComplex { re: v.re, im: v.im });
