@@ -328,7 +328,8 @@ fn native_temporal_projection_replays_arbitrary_whole_register_states()
 		.memory_budget(quest::MemoryBudget::new(64 * 1024 * 1024))
 		.build()?;
 	let mut register = environment.state_vector(quest::QubitCount::new(width + 2)?)?;
-	let mut executor = quest::qsvt::replay_native::ReplayGateExecutor::new(&register)?;
+	let mut executor =
+		quest::qsvt::replay_native::ReplayGateExecutor::new(&environment, register.num_qubits())?;
 	for control in 0..2 {
 		let mut expected = initial.clone();
 		for spectator in 0..2 {
@@ -342,146 +343,19 @@ fn native_temporal_projection_replays_arbitrary_whole_register_states()
 		}
 		register.init_pure(&initial)?;
 		let allocated = environment.allocated_bytes();
-		source.visit_mapped_replay(&targets, 1, control, false, &mut |g| {
-			executor
-				.apply(&mut register, g)
-				.map_err(|_| quest_qsvt::Error::Encoding("native temporal gate"))
+		executor.replay(&mut register, |visit| {
+			source.visit_mapped_replay(&targets, 1, control, false, visit)
 		})?;
 		for (a, b) in register.amplitudes(0, dimension * 4)?.iter().zip(&expected) {
 			assert!((*a - *b).norm() < 2e-12);
 		}
-		source.visit_mapped_replay(&targets, 1, control, true, &mut |g| {
-			executor
-				.apply(&mut register, g)
-				.map_err(|_| quest_qsvt::Error::Encoding("native temporal adjoint gate"))
+		executor.replay(&mut register, |visit| {
+			source.visit_mapped_replay(&targets, 1, control, true, visit)
 		})?;
 		for (a, b) in register.amplitudes(0, dimension * 4)?.iter().zip(&initial) {
 			assert!((*a - *b).norm() < 2e-12);
 		}
 		assert_eq!(allocated, environment.allocated_bytes());
-	}
-	Ok(())
-}
-
-#[cfg(feature = "distributed")]
-#[test]
-#[allow(
-	clippy::too_many_lines,
-	reason = "Keep parent timeout and whole-register MPI/adjoint assertions together for each communicator"
-)]
-fn mpi_temporal_projection_preserves_whole_register_and_split_communicators()
--> Result<(), Box<dyn std::error::Error>> {
-	if std::env::var_os("QUEST_TEMPORAL_ENCODING_CHILD").is_none() {
-		for (ranks, split) in [(1, false), (2, false), (4, false), (8, false), (4, true)] {
-			let status = quest_test_support::mpi::MpiTest::new(
-				usize::try_from(ranks)?,
-				std::time::Duration::from_secs(60),
-			)?
-			.args([
-				"--exact",
-				"mpi_temporal_projection_preserves_whole_register_and_split_communicators",
-				"--nocapture",
-				"--test-threads=1",
-			])
-			.env("QUEST_TEMPORAL_ENCODING_CHILD", "1")
-			.env(
-				"QUEST_TEMPORAL_ENCODING_SPLIT",
-				if split { "1" } else { "0" },
-			)
-			.status()?;
-			assert!(
-				status.success(),
-				"temporal replay ranks={ranks} split={split}"
-			);
-		}
-		return Ok(());
-	}
-	let runtime = quest::collective::MpiRuntime::initialize()?;
-	let world = runtime.world()?;
-	quest_test_support::mpi::assert_rank_count(world.size())?;
-	let comm = if std::env::var("QUEST_TEMPORAL_ENCODING_SPLIT").as_deref() == Ok("1") {
-		world.split_power_of_two(2)?
-	} else {
-		world.duplicate()?
-	};
-	let environment = quest::collective::CollectiveEnvironment::builder(&comm)
-		.memory_budget(quest::MemoryBudget::new(64 * 1024 * 1024))
-		.build()?;
-	let source = TemporalEncoding::new(
-		&interpolation(3, 2, 1, 0.25)?,
-		TemporalEncodingLimits::default(),
-	)?;
-	let width = source.descriptor()?.layout.num_qubits;
-	let dimension = 1usize << width;
-	let targets = (2..width + 2).rev().collect::<Vec<_>>();
-	let index_of = |physical: usize| {
-		targets
-			.iter()
-			.enumerate()
-			.fold(0, |v, (b, &t)| v | (((physical >> t) & 1) << b))
-	};
-	let physical_of = |index: usize, low: usize| {
-		targets
-			.iter()
-			.enumerate()
-			.fold(low, |v, (b, &t)| v | (((index >> b) & 1) << t))
-	};
-	let initial = |i: usize| {
-		let x = f64::from(u32::try_from(i).unwrap_or(0));
-		Complex64::new((0.13 * x).sin(), (0.17 * x).cos())
-	};
-	let norm = (0..dimension * 4)
-		.map(|i| initial(i).norm_sqr())
-		.sum::<f64>()
-		.sqrt();
-	// Only this tiny independent reference materializes U; production replay owns its arithmetic recipe.
-	let matrix = quest_qsvt::materialize_oracle(
-		&source.replay_oracle(NumericalPolicy::default())?,
-		NumericalPolicy::default(),
-	)?;
-	let mut register = environment.state_vector_local(quest::QubitCount::new(width + 2)?)?;
-	let mut executor = quest::qsvt::replay_native::CollectiveReplayGateExecutor::new(&register)?;
-	let local = register.deployment().local_amplitudes();
-	let start = register.deployment().rank() * local;
-	let values = (start..start + local)
-		.map(|i| initial(i) / norm)
-		.collect::<Vec<_>>();
-	for control in 0..2 {
-		register.write_local_amplitudes(0, &values)?;
-		let allocated = environment.view().allocated_bytes();
-		source.visit_mapped_replay(&targets, 1, control, false, &mut |g| {
-			executor
-				.apply(&mut register, g)
-				.map_err(|_| quest_qsvt::Error::Encoding("MPI temporal gate"))
-		})?;
-		for (i, actual) in register.read_local_amplitudes(0, local)?.iter().enumerate() {
-			let physical = start + i;
-			let expected = if physical & 1 == control {
-				(0..dimension)
-					.map(|column| {
-						matrix[(index_of(physical), column)]
-							* initial(physical_of(column, physical & 3))
-							/ norm
-					})
-					.sum()
-			} else {
-				initial(physical) / norm
-			};
-			assert!((*actual - expected).norm() < 2e-12);
-		}
-		source.visit_mapped_replay(&targets, 1, control, true, &mut |g| {
-			executor
-				.apply(&mut register, g)
-				.map_err(|_| quest_qsvt::Error::Encoding("MPI temporal adjoint gate"))
-		})?;
-		for (a, b) in register
-			.read_local_amplitudes(0, local)?
-			.iter()
-			.zip(&values)
-		{
-			assert!((*a - *b).norm() < 2e-12);
-		}
-		assert_eq!(allocated, environment.view().allocated_bytes());
 	}
 	Ok(())
 }

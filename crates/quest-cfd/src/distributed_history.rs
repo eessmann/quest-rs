@@ -614,7 +614,7 @@ impl<'comm, 'runtime> PreparedHistoryInverse<'_, 'comm, 'runtime> {
 	/// Rejects mismatched owners, widths, controls or live native/storage budgets before mutation.
 	pub fn prepare_rhs(
 		&mut self,
-		state: &mut CollectiveRegister<'_, '_, '_>,
+		state: &mut CollectiveRegister<'_, 'comm, 'runtime>,
 		control_mask: usize,
 		control_value: usize,
 		adjoint: bool,
@@ -635,7 +635,7 @@ impl<'comm, 'runtime> PreparedHistoryInverse<'_, 'comm, 'runtime> {
 	/// Rejects register admission before initialization; later failures abort the job.
 	pub fn initialize_rhs(
 		&mut self,
-		state: &mut CollectiveRegister<'_, '_, '_>,
+		state: &mut CollectiveRegister<'_, 'comm, 'runtime>,
 	) -> Result<(), CfdError> {
 		let started = std::time::Instant::now();
 		let targets = self.admit_register(Operation::HistoryRegister, state)?;
