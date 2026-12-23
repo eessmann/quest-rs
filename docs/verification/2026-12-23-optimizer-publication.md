@@ -54,6 +54,15 @@ classification. The table uses its reported estimates directly.
 | H then X, rejected | 5.2612 | 5.2300–5.2939 | 0 | 2 high mild |
 | Competing orders, 60 gates | 435.13 | 433.82–436.49 | 9.80 × 10⁻¹⁶ | 3 high mild |
 
+Criterion also compared this run with its saved baseline from `637abef`.
+It flagged a regression for shared S (+2.46% in time, 95% interval
++1.79% to +3.21%). It classified the changes for the 60-gate search
+(+1.63%) and the rejected pair (−0.91%) as within its noise threshold.
+It detected no change for separate S or the accepted pair. These
+percentages come from Criterion's comparison of samples. The two
+revisions ran at different times without a controlled comparison,
+so the data cannot attribute the changes to a particular edit.
+
 Each attempted product charged 16 × 2³ = 128 matrix work units.
 The request totals include matrix work. Matrix bytes cover distinct
 padded inputs, the highest single-order peak including temporaries, and
