@@ -534,7 +534,7 @@ fn structured_oracle_rechecks_a_four_wire_product_before_publication() -> Result
 		options.target(),
 		&reference,
 	)?;
-	assert_eq!(finite.report().fusions(), 1);
+	verify_eq!(finite.report().fusions(), 1)?;
 	let program = Program::<Constructed>::parse(
 		"qubit a; qubit b; qubit c; qubit d; swap a,b; swap c,d;",
 		"validation.qasm",
