@@ -225,7 +225,10 @@ configurations and results.
 For parameter sweeps, `prepare_with_library` and `prepare_coherent_with_library`
 borrow a bounded `dispatch_recipe::GateRecipeLibrary`. Each rank can keep
 its own entries. Both owner types expose `preparation_report()`. Add
-`library.retained_bytes()` once to the owner charges. The
+`library.retained_bytes()` once to the owner charges. If the library may
+drop first, save the observer returned by `library.storage()` after
+preparation. Its `retained_bytes()` tracks the shared storage that
+survives the library. The
 [parameter sweep guide](../../docs/book/src/prepared-reuse.md) shows
 how to choose limits and interpret counts.
 
