@@ -5,8 +5,8 @@ use super::super::{
 };
 use super::{Result, amount};
 use crate::{
-	BudgetCategory, BudgetLedger, CostComparison, CostProfile, LanguageError, OptimizationOptions,
-	Program, QuantumRegionBuilder, Verified,
+	BudgetCategory, BudgetLedger, CostComparison, CostProfile, OptimizationOptions, Program,
+	QuantumRegionBuilder, Verified,
 };
 use quest_language::{
 	classical::ScalarValue,
@@ -179,17 +179,21 @@ fn local_region(
 }
 
 pub(super) fn compare(
-	candidate: &Program<Verified>,
-	baseline: &Program<Verified>,
+	candidate: &crate::StructuredTerminalOutcome,
+	baseline: &crate::StructuredTerminalOutcome,
 	blocks: usize,
 	options: &OptimizationOptions,
 	ledger: &BudgetLedger,
 ) -> Result<CostComparison> {
+	// Both selected programs keep their matrix leases throughout scoring.
+	// Only the block adapters and their metadata need scratch.
 	let bytes = candidate
-		.retained_bytes()?
-		.checked_add(baseline.retained_bytes()?)
-		.and_then(|bytes| bytes.checked_mul(8))
-		.ok_or(LanguageError::Budget("structured score storage"))?;
+		.metadata()
+		.saturating_add(baseline.metadata())
+		.saturating_mul(8);
+	let bytes = usize::try_from(bytes).map_err(|_| crate::Error::StorageLimit)?;
+	let candidate = candidate.program();
+	let baseline = baseline.program();
 	let nodes = candidate
 		.ssa()
 		.blocks()
@@ -219,17 +223,17 @@ pub(super) fn compare(
 						.and_then(|n| n.checked_add(modifiers.len())),
 					_ => Some(0),
 				}
-				.ok_or(LanguageError::Budget("structured score work"))?;
+				.ok_or(crate::Error::WorkLimit)?;
 				sum.checked_add(operands)
 					.and_then(|sum| sum.checked_add(1))
-					.ok_or(LanguageError::Budget("structured score work"))
+					.ok_or(crate::Error::WorkLimit)
 			})
 		})?;
 	let work = nodes
 		.checked_mul(nodes)
 		.and_then(|value| value.checked_mul(64))
 		.and_then(|value| value.checked_add(bytes))
-		.ok_or(LanguageError::Budget("structured score work"))?;
+		.ok_or(crate::Error::WorkLimit)?;
 	let _scratch = ledger.reserve(BudgetCategory::Verification, amount(work)?, amount(bytes)?)?;
 	let mut better = false;
 	for block in 0..blocks {

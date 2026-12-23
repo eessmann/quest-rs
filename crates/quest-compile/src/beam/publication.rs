@@ -4,7 +4,7 @@ use super::WorkerContext;
 use super::{
 	BeamOptions, BeamReport, BeamRun, BoundRegion, BudgetLedger, CompilerResult,
 	Error, OptimizationOptions, OptimizerInput,
-	OptimizerSnapshot, ScopedClaim, StopReason, TerminalStatus, bound_as_ideal, forecast_stop,
+	OptimizerSnapshot, ScopedClaim, bound_as_ideal, forecast_stop,
 	run_region, score_candidate, structured_error, terminal_stop,
 };
 
@@ -75,7 +75,7 @@ pub(super) fn run_inner(
 		),
 		OptimizerInput::VerifiedStructured(program) => {
 			let outcome = program
-				.optimize_structured(config, ledger)
+				.optimize_structured_admitted(config, ledger, input_lease)
 				.map_err(structured_error)?;
 			let mut report = report;
 			report.rounds = 1;
@@ -98,12 +98,7 @@ pub(super) fn run_inner(
 					.copied(),
 				crate::OptimizerSnapshot::Structured(outcome.program().ssa().snapshot()),
 			)?;
-			let stop_reason = match outcome.report().status() {
-				TerminalStatus::WorkLimit => StopReason::WorkLimit,
-				TerminalStatus::StorageLimit => StopReason::StorageLimit,
-				TerminalStatus::Unscorable => StopReason::Unscorable,
-				TerminalStatus::Complete => StopReason::Complete,
-			};
+			let stop_reason = terminal_stop(outcome.report().status());
 			let (program, structured, allowances) = outcome.into_parts();
 			report.structured = Some(structured);
 			return Ok(BeamRun {

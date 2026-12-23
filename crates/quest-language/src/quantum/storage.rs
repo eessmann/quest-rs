@@ -4,6 +4,9 @@ mod semantic;
 use super::{Error, MatrixStorage, NumericalOperator, Operation, OracleFragment, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
+// Include a staged and a committed B-tree node for each live identity.
+pub(super) const INDEX_BYTES: usize = 1024;
+
 /// A scoped walk over one or more live programs. The walk retains the counted
 /// matrices and oracle bodies so their allocation addresses cannot be reused.
 #[derive(Debug, Default)]
@@ -117,7 +120,7 @@ impl StagedStorage<'_> {
 			.matrices
 			.len()
 			.checked_add(self.added.oracles.len())
-			.and_then(|entries| entries.checked_mul(1024))
+			.and_then(|entries| entries.checked_mul(INDEX_BYTES))
 			.ok_or(Error::Budget("payload walk storage"))?;
 		let walk_work = self.visits;
 		let matrix_bytes = self.finish(limit)?.total;
@@ -189,5 +192,21 @@ impl StagedStorage<'_> {
 			total,
 			remaining,
 		})
+	}
+}
+
+impl crate::QuantumPayload {
+	/// Bound visits including all Kraus handles, even when matrices alias.
+	#[must_use]
+	pub fn storage_walk_work(&self) -> usize {
+		match self {
+			Self::Matrix { .. } => 1,
+			Self::Channel { kraus } => kraus.len(),
+		}
+	}
+	/// Scratch for a retained walk assuming all the matrices are distinct.
+	#[must_use]
+	pub fn storage_walk_bytes(&self) -> usize {
+		self.storage_walk_work().saturating_mul(INDEX_BYTES)
 	}
 }

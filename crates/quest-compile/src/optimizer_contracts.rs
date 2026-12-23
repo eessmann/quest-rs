@@ -274,10 +274,7 @@ impl Optimizer {
 		options: OptimizationOptions,
 	) -> Result<Self> {
 		let ledger = BudgetLedger::new(options.limits);
-		let retained = program
-			.retained_bytes()
-			.map_err(|_| Error::Budget("structured input storage"))?;
-		let allowance = ledger.reserve(BudgetCategory::Candidate, 0, u64::try_from(retained).map_err(|_| Error::StorageLimit)?)?;
+		let allowance = ledger.admit_structured(&program, 0)?;
 		Self::admit(
 			OptimizerInput::VerifiedStructured(program),
 			options,
