@@ -5,20 +5,55 @@ use super::{
 	RuntimeCause, RuntimeError, RuntimeValue, ScalarType, ScalarValue, Sink, ValueId,
 	VerifiedProgram, ssa,
 };
+use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Stable identity of one dispatch within a verified publication.
+/// Process-local identity of one static gate lane.
+///
+/// Each [`prepare_dispatch`] call issues fresh IDs even for identical inputs.
+/// Clones and repeated runs preserve them. Keep IDs out of persisted data
+/// and agreement between ranks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DispatchId {
-	pub(super) occurrence: ValueId,
-	pub(super) lane: usize,
+	publication: PublicationId,
+	occurrence: usize,
+	lane: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct PublicationId(u64);
+
+impl PublicationId {
+	fn fresh() -> Result<Self, RuntimeError<std::convert::Infallible>> {
+		static NEXT: AtomicU64 = AtomicU64::new(1);
+		NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+			.map(Self)
+			.map_err(|_| (*Fault::bare(RuntimeCause::DispatchIdExhausted)).finish())
+	}
+
+	fn lanes(
+		self,
+		occurrence: ValueId,
+		requests: &[OwnedGate],
+	) -> impl ExactSizeIterator<Item = (DispatchId, &OwnedGate)> {
+		// Verification ensures every value in this publication has the same SSA owner.
+		requests.iter().enumerate().map(move |(lane, request)| {
+			let id = DispatchId {
+				publication: self,
+				occurrence: occurrence.index(),
+				lane,
+			};
+			(id, request)
+		})
+	}
 }
 
 /// Immutable dispatch publication tied to one verified SSA snapshot and capture set.
 #[derive(Debug, Clone)]
 pub struct PreparedDispatch {
+	publication: PublicationId,
 	pub(super) snapshot: ssa::SnapshotId,
 	pub(super) captures: Vec<ScalarValue>,
-	pub(super) requests: BTreeMap<ValueId, Vec<OwnedGate>>,
+	requests: BTreeMap<ValueId, Vec<OwnedGate>>,
 	bytes: usize,
 }
 impl PreparedDispatch {
@@ -35,36 +70,41 @@ impl PreparedDispatch {
 			})
 	}
 
+	pub(super) fn requests_for(
+		&self,
+		occurrence: ValueId,
+	) -> Option<impl ExactSizeIterator<Item = (DispatchId, &OwnedGate)>> {
+		self.requests
+			.get(&occurrence)
+			.map(|requests| self.publication.lanes(occurrence, requests))
+	}
+
 	/// Static builtin dispatches in deterministic occurrence/lane order.
 	pub fn gates(&self) -> impl Iterator<Item = (DispatchId, GateRequest<'_>)> {
-		self.requests.iter().flat_map(|(occurrence, requests)| {
-			requests
-				.iter()
-				.enumerate()
-				.filter_map(move |(lane, request)| {
-					let QuantumKind::Builtin(gate) = request.kind else {
-						return None;
-					};
-					Some((
-						DispatchId {
-							occurrence: *occurrence,
-							lane,
-						},
-						GateRequest {
-							gate,
-							parameters: &request.parameters,
-							targets: &request.targets,
-							controls: &request.controls,
-							inverse: request.inverse,
-						},
-					))
-				})
-		})
+		self.requests
+			.iter()
+			.flat_map(|(&occurrence, requests)| self.publication.lanes(occurrence, requests))
+			.filter_map(|(id, request)| {
+				let QuantumKind::Builtin(gate) = request.kind else {
+					return None;
+				};
+				Some((
+					id,
+					GateRequest {
+						gate,
+						parameters: &request.parameters,
+						targets: &request.targets,
+						controls: &request.controls,
+						inverse: request.inverse,
+					},
+				))
+			})
 	}
 	#[must_use]
 	pub const fn occurrences(&self) -> usize {
 		self.requests.len()
 	}
+	/// Storage charged for the publication, captures and retained gate requests.
 	#[must_use]
 	pub const fn retained_bytes(&self) -> usize {
 		self.bytes
@@ -91,7 +131,8 @@ impl QuantumBackend for NoBackend {
 /// Specialize only fully static gates. Potential source traps remain in the VM.
 /// The original instructions are never removed, reordered, or evaluated as effects.
 /// # Errors
-/// Rejects invalid setup and retained recipe storage beyond the supplied bound.
+/// Rejects invalid setup, exhausted publication IDs or a publication and
+/// capture set that exceed the supplied storage bound.
 pub fn prepare_dispatch(
 	program: &VerifiedProgram,
 	captures: &[ScalarValue],
@@ -118,7 +159,10 @@ pub fn prepare_dispatch(
 		)))));
 	}
 	let mut requests = BTreeMap::new();
-	let mut bytes = std::mem::size_of_val(captures);
+	let mut bytes = size_of::<PreparedDispatch>()
+		.checked_add(std::mem::size_of_val(captures))
+		.filter(|&n| n <= limits.storage_bytes)
+		.ok_or_else(|| (*Fault::bare(RuntimeCause::StorageLimit)).finish())?;
 	for block in program.blocks() {
 		if block.region != program.program().entry {
 			continue;
@@ -159,7 +203,7 @@ pub fn prepare_dispatch(
 						};
 						let next = bytes
 							.checked_add(buffer.bytes)
-							.and_then(|n| n.checked_add(std::mem::size_of::<ValueId>()));
+							.and_then(|n| n.checked_add(size_of::<ValueId>()));
 						if let Some(next) = next.filter(|n| *n <= limits.storage_bytes) {
 							bytes = next;
 							requests.insert(result.id, buffer.requests);
@@ -171,6 +215,7 @@ pub fn prepare_dispatch(
 		}
 	}
 	Ok(PreparedDispatch {
+		publication: PublicationId::fresh()?,
 		snapshot: program.snapshot(),
 		captures: captures.to_vec(),
 		requests,
