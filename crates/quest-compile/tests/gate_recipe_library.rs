@@ -2,8 +2,8 @@ use googletest::prelude::*;
 use quest_compile::{
 	BoundGate, Error, GateAction,
 	dispatch_recipe::{
-		DispatchStep, GateDecomposition, GateRecipeKey, GateRecipeLibrary, PrimitiveGate,
-		RecipeLimits,
+		DispatchStep, GateDecomposition, GateRecipeKey, GateRecipeLibrary, GateRecipeStorage,
+		PrimitiveGate, RecipeLimits,
 	},
 };
 
@@ -112,6 +112,7 @@ fn the_byte_limit_includes_index_storage_and_private_fallback_stays_separate()
 	expect_that!(short.get_or_insert(key)?, none());
 	expect_true!(short.is_empty());
 	expect_eq!(short.retained_bytes(), 0);
+	expect_that!(short.storage(), none());
 	let private = key.decompose()?;
 	let step = private.with_zero_controls(0)?.steps().next().or_fail()?;
 	expect_true!(
@@ -191,5 +192,35 @@ fn earlier_handles_bind_signed_controls_after_growth_and_drop() -> googletest::R
 		handle.with_zero_controls(usize::MAX),
 		Err(Error::Budget(_))
 	));
+	Ok(())
+}
+
+#[gtest]
+fn storage_follows_index_growth_and_the_final_handle() -> googletest::Result<()> {
+	let mut library = GateRecipeLibrary::default();
+	expect_that!(library.storage(), none());
+	let key = GateRecipeKey::new(&GateAction::GlobalPhase(1.))?;
+	let first = library.get_or_insert(key)?.or_fail()?;
+	let storage = library.storage().or_fail()?;
+	let shared = GateDecomposition::ALLOCATION_BYTES;
+	let metadata = GateRecipeStorage::ALLOCATION_BYTES;
+	let one = metadata.checked_add(shared).or_fail()?;
+	expect_eq!(
+		storage.retained_bytes(),
+		one.checked_add(size_of::<(GateRecipeKey, GateDecomposition)>())
+			.or_fail()?
+	);
+	for i in 2..=12 {
+		let key = GateRecipeKey::new(&GateAction::GlobalPhase(f64::from(i)))?;
+		drop(library.get_or_insert(key)?.or_fail()?);
+		expect_eq!(storage.retained_bytes(), library.retained_bytes());
+	}
+	let last = first.clone();
+	drop(library);
+	expect_eq!(storage.retained_bytes(), one);
+	drop(first);
+	expect_eq!(storage.retained_bytes(), one);
+	drop(last);
+	expect_eq!(storage.retained_bytes(), metadata);
 	Ok(())
 }
