@@ -1071,12 +1071,17 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 
 fn gate_storage(request: &OwnedGate) -> Option<usize> {
 	size_of::<OwnedGate>()
-		.checked_add(request.parameters.len().checked_mul(size_of::<f64>())?)?
-		.checked_add(request.targets.len().checked_mul(size_of::<usize>())?)?
+		.checked_add(
+			request
+				.parameters
+				.capacity()
+				.checked_mul(size_of::<f64>())?,
+		)?
+		.checked_add(request.targets.capacity().checked_mul(size_of::<usize>())?)?
 		.checked_add(
 			request
 				.controls
-				.len()
+				.capacity()
 				.checked_mul(size_of::<QuantumControl>())?,
 		)
 }

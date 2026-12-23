@@ -399,6 +399,59 @@ fn retained_bytes_include_the_publication_even_without_static_gates() -> Result<
 }
 
 #[gtest]
+fn prepared_zero_power_occurrence_retains_its_request_index() -> Result<()> {
+	let program = compile("qubit q; pow(0) @ x q;")?;
+	let dispatch = prepare_dispatch(&program, &[], InterpreterLimits::default())?;
+	verify_eq!(dispatch.occurrences(), 1)?;
+	verify_eq!(dispatch.gates().count(), 0)?;
+	// Even an empty occurrence retains its identity and a request vector.
+	let entry = size_of::<(quest_language::ssa::ValueId, Vec<()>)>();
+	expect_ge!(
+		dispatch.retained_bytes(),
+		std::mem::size_of_val(&dispatch).saturating_add(entry)
+	);
+	Ok(())
+}
+
+#[gtest]
+fn prepared_dispatch_shares_the_vm_budget_and_releases_incomplete_gates() -> Result<()> {
+	let program = compile("qubit q; pow(2) @ x q; h q;")?;
+	let one_lane = compile("qubit q; pow(0) @ x q; h q;")?;
+	let allowance =
+		prepare_dispatch(&one_lane, &[], InterpreterLimits::default())?.retained_bytes();
+	let storage_bytes = quest_language::vm::runtime_storage(&program, 1)
+		.and_then(|scratch| scratch.checked_add(allowance))
+		.ok_or_else(|| std::io::Error::other("fixture storage overflow"))?;
+	let limits = InterpreterLimits {
+		storage_bytes,
+		call_frames: 1,
+		..InterpreterLimits::default()
+	};
+	let dispatch = prepare_dispatch(&program, &[], limits)?;
+	expect_le!(dispatch.retained_bytes(), allowance);
+	let gates = dispatch
+		.gates()
+		.map(|(_, gate)| gate.gate)
+		.collect::<Vec<_>>();
+	expect_eq!(gates, vec![GateKind::H]);
+	let mut backend = RecordingBackend::default();
+	Interpreter::new(limits).run_prepared(
+		&program,
+		&dispatch,
+		&mut backend,
+		&RunInputs::default(),
+		&[],
+	)?;
+	let executed = backend
+		.gates
+		.iter()
+		.map(|gate| gate.gate)
+		.collect::<Vec<_>>();
+	expect_eq!(executed, vec![GateKind::X, GateKind::X, GateKind::H]);
+	Ok(())
+}
+
+#[gtest]
 fn prepared_broadcasts_reuse_operands_and_match_buffered_user_gates() -> Result<()> {
 	let program = compile(
 		"gate turn(a) q { rx(a) q; } qubit[2] controls; qubit[2] targets; pow(2) @ negctrl @ turn(0.5) controls, targets;",
