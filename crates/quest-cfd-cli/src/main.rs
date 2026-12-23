@@ -1,23 +1,11 @@
 //! Research workflows: execution reports never promote resource estimates into solved cases.
-#![allow(
-	clippy::arithmetic_side_effects,
-	clippy::indexing_slicing,
-	reason = "Dimensions and CLI inputs are checked before bounded numerical assembly"
-)]
-mod lift;
-
 use clap::{
 	Args, Parser, Subcommand,
 	builder::{PossibleValuesParser, TypedValueParser as _},
 };
-use lift::LiftKind;
-use mathcore::multivariate::PolynomialLimits;
 use quest_cfd::{
 	CfdError,
-	carleman::{CarlemanLimits, SymmetricCarleman},
-	carleman_certificate::{TruncationCertificate, admit_truncation},
-	cases::{Case, CaseId, CaseRequest, ReferenceRequest},
-	configuration::ConfigurationGrid,
+	cases::{AdmittedCase, Case, CaseId, CaseRequest, ReferenceRequest},
 	constructed_resources::{
 		ConstructedResourceLimits, InverseResourceRequest, ObservationResourceRequest,
 		constructed_history_resources,
@@ -25,19 +13,19 @@ use quest_cfd::{
 	coordinate_values::BasisIndicator,
 	cylinder::CylinderMesh,
 	history::HistorySystem,
-	physical_model::PhysicalModel,
-	polynomial::{PolynomialOde, ScalingEvidence},
+	lift::{
+		EnsembleKind, EstimateAllowances, Lift, LiftKind, LiftLimits, LiftOutcome, LiftRequest,
+		ReadoutTime, ZeroTrajectory,
+	},
 	probability_observation::{HistoryProjection, SamplingRequest},
-	resources::{ResourceRequest, estimate, estimate_carleman, estimate_symbolic},
 	solve::{
 		RhsPreparation, SolveBackend, SolveBudget, solve_history_with_backend,
 		solve_history_with_reference_spectrum,
 	},
-	temporal_layout::{TemporalGrid, TemporalLayout, TemporalOrder},
+	temporal_layout::{TemporalGrid, TemporalOrder},
 };
-use quest_numerics::{Complex64, SparseLimits};
+use quest_numerics::SparseLimits;
 use serde_json::{Value, json};
-use std::sync::Arc;
 
 #[derive(Parser)]
 #[command(about = "Full-DG CFD / KvN / global QSVT research example", version)]
@@ -47,7 +35,8 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
-	/// Integrate the identical complete physical DG system classically.
+	/// Integrate the identical complete physical DG system classically, and `--lift`'s own linear
+	/// system beside it.
 	Reference {
 		#[command(flatten)]
 		case: CaseOptions,
@@ -61,7 +50,7 @@ enum Command {
 		#[arg(long)]
 		max_classical_work: Option<usize>,
 	},
-	/// Assemble the full configuration generator and global causal time operator.
+	/// Lift the case and assemble its stored global causal history.
 	Build {
 		#[command(flatten)]
 		case: CaseOptions,
@@ -109,14 +98,12 @@ enum Command {
 		)]
 		rhs_preparation: RhsPreparation,
 	},
-	/// Exact untruncated tensor accounting; does not construct a quantum state.
+	/// Exact accounting of a lift's history; assembles nothing.
 	Estimate {
 		#[command(flatten)]
 		case: CaseOptions,
 		#[command(flatten)]
 		lift: LiftOptions,
-		#[arg(long, default_value_t = 4)]
-		configuration_coefficients: u32,
 		#[arg(long, default_value_t = 10)]
 		time_elements: u64,
 		#[arg(long, default_value_t = 2)]
@@ -207,64 +194,128 @@ impl CaseOptions {
 			),
 		}
 	}
-	fn assemble(&self) -> Result<Case, CfdError> {
-		self.request().admit()?.assemble()
-	}
 }
-/// History defaults differ between the one-dimensional cases and the flows.
-const fn is_one_dimensional(case: CaseId) -> bool {
-	matches!(case, CaseId::Burgers | CaseId::Kdv | CaseId::Airy)
-}
+/// The lift's request, flag by flag; it decides which ones a lift takes.
 #[derive(Clone, Args)]
 struct LiftOptions {
-	#[arg(long, value_enum, default_value = "kvn")]
-	lift: LiftKind,
-	#[arg(long, default_value_t = 4)]
-	carleman_order: usize,
+	#[arg(
+		long,
+		value_parser = PossibleValuesParser::new(LiftKind::ALL.map(LiftKind::name))
+			.try_map(|name| name.parse::<LiftKind>())
+	)]
+	lift: Option<LiftKind>,
+	/// What the lift transports; by default a sampled ensemble for kvn, and a point for carleman.
+	#[arg(
+		long,
+		value_parser = PossibleValuesParser::new(EnsembleKind::ALL.map(EnsembleKind::name))
+			.try_map(|name| name.parse::<EnsembleKind>())
+	)]
+	ensemble: Option<EnsembleKind>,
+	/// Comma-separated coordinates of the point or of the ensemble's centre; by default the
+	/// case's initial state.
+	#[arg(long, value_delimiter = ',', allow_hyphen_values = true)]
+	center: Option<Vec<f64>>,
+	/// Half the width of a sampled ensemble's grid.
+	#[arg(long)]
+	configuration_extent: Option<f64>,
+	/// Cells on each axis of a sampled ensemble's grid.
+	#[arg(long)]
+	configuration_cells: Option<usize>,
+	/// Nodal order of a sampled ensemble's grid.
+	#[arg(long)]
+	configuration_order: Option<usize>,
+	/// Radius of a sampled ensemble's bump on each axis.
+	#[arg(long)]
+	regularization_width: Option<f64>,
+	/// Greatest monomial degree of a Carleman lift.
+	#[arg(long)]
+	carleman_order: Option<usize>,
 	/// Explicit experimental physical scale; no theorem certificate is implied.
-	#[arg(long, conflicts_with = "certify_carleman")]
+	#[arg(long)]
 	carleman_scale: Option<f64>,
 	/// Require an interval-checked continuous Carleman truncation bound for the recorded ODE.
 	#[arg(long)]
 	certify_carleman: bool,
 }
+impl LiftOptions {
+	fn request(&self) -> LiftRequest {
+		LiftRequest {
+			kind: self.lift.unwrap_or_default(),
+			ensemble: self.ensemble,
+			center: self.center.clone(),
+			configuration_extent: self.configuration_extent,
+			configuration_cells: self.configuration_cells,
+			configuration_order: self.configuration_order,
+			regularization_width: self.regularization_width,
+			carleman_order: self.carleman_order,
+			carleman_scale: self.carleman_scale,
+			certify_carleman: self.certify_carleman,
+		}
+	}
+	/// The request, or none when no lift is named and no other lift flag is given.
+	fn optional_request(&self) -> Result<Option<LiftRequest>, CfdError> {
+		let request = self.request();
+		if self.lift.is_some() {
+			return Ok(Some(request));
+		}
+		let (given, bare) = (json!(request), json!(LiftRequest::new(request.kind)));
+		let field = given.as_object().and_then(|fields| {
+			fields
+				.iter()
+				.find(|&(name, value)| bare.get(name) != Some(value))
+		});
+		field.map_or(Ok(None), |(name, _)| {
+			Err(CfdError::Unsupported(format!(
+				"{} needs --lift",
+				flag(name)
+			)))
+		})
+	}
+}
+/// The command-line flag of a request's field.
+fn flag(field: &str) -> String {
+	format!("--{}", field.replace('_', "-"))
+}
 #[derive(Clone, Args)]
 struct Discretization {
 	#[command(flatten)]
 	lift: LiftOptions,
-	#[arg(long, default_value_t = 1.0)]
-	configuration_extent: f64,
-	#[arg(long, default_value_t = 2)]
-	configuration_cells: usize,
-	#[arg(long, default_value_t = 1)]
-	configuration_order: usize,
-	#[arg(long, default_value_t = 1.2)]
-	regularization_width: f64,
 	#[arg(long)]
 	horizon: Option<f64>,
 	#[arg(long)]
 	slabs: Option<usize>,
 	#[arg(long, default_value_t = 1)]
 	temporal_order: usize,
-	#[arg(long, default_value_t = 1_048_576)]
+	#[arg(long, default_value_t = LiftLimits::default().max_dimension)]
 	max_dimension: usize,
-	#[arg(long, default_value_t = 4_194_304)]
+	#[arg(long, default_value_t = LiftLimits::default().max_entries)]
 	max_entries: usize,
-	#[arg(long, default_value_t = 268_435_456)]
+	#[arg(long, default_value_t = LiftLimits::default().max_bytes)]
 	max_bytes: usize,
 }
 impl Discretization {
-	fn temporal_grid(&self, case: CaseId) -> Result<TemporalGrid, CfdError> {
-		let (horizon, slabs) = if is_one_dimensional(case) {
-			(0.1, 2)
-		} else {
-			(0.01, 1)
-		};
+	fn temporal_grid(&self, case: &AdmittedCase) -> Result<TemporalGrid, CfdError> {
+		let defaults = case.history_defaults();
 		TemporalGrid::new(
-			self.horizon.unwrap_or(horizon),
-			self.slabs.unwrap_or(slabs),
+			self.horizon.unwrap_or(defaults.horizon),
+			self.slabs.unwrap_or(defaults.slabs),
 			TemporalOrder::try_from(self.temporal_order)?,
 		)
+	}
+	const fn lift_limits(&self) -> LiftLimits {
+		LiftLimits {
+			max_dimension: self.max_dimension,
+			max_entries: self.max_entries,
+			max_bytes: self.max_bytes,
+		}
+	}
+	fn history_limits(&self) -> SparseLimits {
+		SparseLimits {
+			max_dimension: self.max_dimension,
+			max_entries: self.max_entries,
+			max_bytes: self.max_bytes,
+			..SparseLimits::default()
+		}
 	}
 }
 fn reference(
@@ -275,6 +326,10 @@ fn reference(
 	max_classical_work: Option<usize>,
 ) -> Result<Value, CfdError> {
 	let admitted = options.request().admit()?;
+	let lift = lift
+		.optional_request()?
+		.map(|request| request.admit())
+		.transpose()?;
 	let defaults = admitted.reference_defaults();
 	let request = ReferenceRequest {
 		dt: dt.unwrap_or(defaults.dt),
@@ -282,269 +337,65 @@ fn reference(
 		max_work: max_classical_work.unwrap_or(defaults.max_work),
 	};
 	let case = admitted.assemble()?;
-	if lift.lift == LiftKind::Carleman {
-		return reference_carleman(&case, lift, request);
-	}
+	let reference = case.reference(request)?;
+	let lifted = lift
+		.map(|lift| {
+			// The lifted reference reads the horizon alone, so one slab stands for any history.
+			let grid = TemporalGrid::new(reference.time, 1, TemporalOrder::Dg1)?;
+			Ok::<_, CfdError>(match lift.lift(&case, &grid, LiftLimits::default())? {
+				LiftOutcome::ExactZero(zero) => zero_report(&case, &zero),
+				LiftOutcome::Lifted(lift) => {
+					json!({"lift":lift.evidence(),"comparison":lift.lifted_reference(request)?})
+				}
+			})
+		})
+		.transpose()?;
 	Ok(
-		json!({"status":"classical-reference-executed","benchmark_convergence_established":false,"quantum_execution":false,"reference":case.reference(request)?}),
+		json!({"status":"classical-reference-executed","benchmark_convergence_established":false,"quantum_execution":false,"reference":reference,"lifted_reference":lifted}),
 	)
 }
-fn select_carleman_scaling(
-	ode: &PolynomialOde,
-	initial: &[f64],
-	horizon: f64,
-	options: &LiftOptions,
-) -> Result<(ScalingEvidence, Option<TruncationCertificate>), CfdError> {
-	let mut scaling = ode.experimental_scaling(initial, horizon)?;
-	if !options.certify_carleman || scaling.scale.is_none() {
-		return Ok((scaling, None));
-	}
-	let admission = admit_truncation(ode, initial, horizon, options.carleman_order)?;
-	let certificate = admission
-		.certificate
-		.ok_or_else(|| CfdError::Unsupported(admission.reason.into()))?;
-	scaling.scale = Some(certificate.scale());
-	scaling.rc_upper = Some(certificate.rc_upper());
-	scaling.corrected_forcing_hypothesis = true;
-	scaling.status = "admitted continuous Carleman truncation scale for recorded polynomial ODE; other errors remain separate".into();
-	Ok((scaling, Some(certificate)))
+/// The trajectory stays at zero, so there is no history to build, solve or count.
+fn zero_report(case: &Case, zero: &ZeroTrajectory) -> Value {
+	json!({"status":"exact-zero-trajectory","case":case.admitted().request().id,"physical_coordinates":vec![0.;zero.physical_dimension],"evidence":zero.evidence,"history_construction_required":false,"quantum_execution":false})
 }
-fn reference_carleman(
-	case: &Case,
-	options: &LiftOptions,
-	request: ReferenceRequest,
+/// Lift the case, assemble the stored history, and hand both on with their construction report.
+fn with_history(
+	options: &CaseOptions,
+	args: &Discretization,
+	then: impl FnOnce(Lift<'_>, HistorySystem, Value) -> Result<Value, CfdError>,
 ) -> Result<Value, CfdError> {
-	let ReferenceRequest {
-		dt,
-		steps,
-		max_work,
-	} = request;
-	if !dt.is_finite() || dt <= 0. || steps == 0 || steps > 1_000_000 {
-		return Err(CfdError::InvalidInput(
-			"invalid classical reference step/count",
-		));
-	}
-	let model = case.model();
-	let initial = case.initial_state();
-	let horizon = dt * f64::from(steps);
-	let (ode, extraction) = polynomial_ode(case, CarlemanLimits::default().max_bytes)?;
-	let evidence = ode.coefficient_evidence(horizon)?;
-	let (scaling, truncation_certificate) =
-		select_carleman_scaling(&ode, initial, horizon, options)?;
-	let Some(default_scale) = scaling.scale else {
-		return Ok(
-			json!({"status":"exact-zero-trajectory","quantum_execution":false,"physical_coordinates":initial,"scaling_evidence":scaling}),
-		);
+	let admitted = options.request().admit()?;
+	let lift = args.lift.request().admit()?;
+	let grid = args.temporal_grid(&admitted)?;
+	let case = admitted.assemble()?;
+	let lift = match lift.lift(&case, &grid, args.lift_limits())? {
+		LiftOutcome::ExactZero(zero) => return Ok(zero_report(&case, &zero)),
+		LiftOutcome::Lifted(lift) => lift,
 	};
-	let hierarchy = SymmetricCarleman::new(
-		ode,
-		options.carleman_order,
-		options.carleman_scale.unwrap_or(default_scale),
-		CarlemanLimits::default(),
-	)?;
-	let lifted = hierarchy.integrate_rk4(initial, dt, steps)?;
-	let recovered = hierarchy.layout().coordinates(&lifted, hierarchy.scale())?;
-	let reference = model.integrate(initial, dt, steps, max_work)?;
-	let error = recovered
-		.iter()
-		.zip(&reference)
-		.fold(0_f64, |sum, (a, b)| sum.hypot(a - b));
-	Ok(
-		json!({"status":"classical-reference-executed","quantum_execution":false,"benchmark_convergence_established":false,"case":case.admitted().request().id,"horizon":horizon,"steps":steps,"coefficient_extraction":extraction,"coefficient_evidence":evidence,"scaling_evidence":scaling,"continuous_carleman_truncation_certificate":truncation_certificate,"explicit_scale_override":options.carleman_scale,"scaling_evidence_applies_to_override":options.carleman_scale.is_none(),"reference":{"physical_coordinates":reference,"energy":model.energy(&reference)?},"carleman_reference":{"order":hierarchy.order(),"dimension":hierarchy.dimension(),"physical_scale":hierarchy.scale(),"physical_coordinates":recovered,"absolute_coordinate_error":error,"physical_reconstruction_defect":hierarchy.physical_reconstruction_defect(horizon,&lifted)?,"lift_chain_rule_truncation_defect":hierarchy.reconstruction_defect(horizon,&recovered)?},"temporal_discretization":"classical RK4 in both trajectories; global quantum history uses temporal DG"}),
-	)
-}
-enum BuiltLift {
-	Kvn(ConfigurationGrid),
-	Carleman(SymmetricCarleman),
-}
-struct Built {
-	case: Case,
-	lift: Option<BuiltLift>,
-	history: Option<HistorySystem>,
-	report: Value,
-	exact_zero: bool,
-}
-fn build(options: &CaseOptions, args: &Discretization) -> Result<Built, CfdError> {
-	let case = options.assemble()?;
-	if args.lift.lift == LiftKind::Carleman {
-		return build_carleman(case, args);
-	}
-	let id = case.admitted().request().id;
-	let model = case.model();
-	let grid = ConfigurationGrid::uniform(
-		model.dimension(),
-		-args.configuration_extent,
-		args.configuration_extent,
-		args.configuration_cells,
-		args.configuration_order,
-		args.max_dimension,
-	)?;
-	let limits = SparseLimits {
-		max_dimension: args.max_dimension,
-		max_entries: args.max_entries,
-		max_bytes: args.max_bytes,
-		..SparseLimits::default()
-	};
-	let generator = grid.generator(model, limits)?;
-	let initial = grid.initial_bump(case.initial_state(), args.regularization_width)?;
-	let initial_observables = grid.observables(&initial, |x| model.energy(x))?;
-	let history = HistorySystem::assemble(&generator, &initial, &args.temporal_grid(id)?, limits)?;
-	let (bound, bound_rejection) = match history.spectral_bounds(limits) {
-		Ok(b) => (
+	let limits = args.history_limits();
+	let history = lift.stored_history(limits)?;
+	let (bounds, rejection) = match history.spectral_bounds(limits) {
+		Ok(bounds) => (
 			Some(
-				json!({"lower":b.lower(),"upper":b.upper(),"evidence":format!("{:?}",b.evidence())}),
+				json!({"lower":bounds.lower(),"upper":bounds.upper(),"evidence":format!("{:?}",bounds.evidence())}),
 			),
 			None,
 		),
 		Err(error) => (None, Some(error.to_string())),
 	};
-	let report = json!({"status":"construction-only","case":case.admitted().request().id,"full_dg_diagnostics":case.diagnostics(),"independent_coordinates":model.dimension(),"configuration_dimension":grid.dimension(),"configuration_order":args.configuration_order,"configuration_cells_per_axis":args.configuration_cells,"configuration_bounds":grid.bounds(),"configuration_boundary":"central periodic numerical closure; truncation leakage requires refinement","regularization_width":args.regularization_width,"initial_observables":initial_observables,"generator_nonzeros":generator.nnz(),"history_dimension":history.operator().rows(),"history_nonzeros":history.operator().nnz(),"temporal_order":args.temporal_order,"horizon":history.layout().horizon(),"lift":"kvn","spectral_bounds":bound,"spectral_bound_rejection":bound_rejection,"normal_equations":false,"quantum_execution":false});
-	Ok(Built {
-		case,
-		lift: Some(BuiltLift::Kvn(grid)),
-		history: Some(history),
-		report,
-		exact_zero: false,
-	})
+	let layout = history.layout();
+	let construction = json!({"status":"construction-only","case":case.admitted().request().id,"physical_order":case.admitted().order(),"physical_diagnostics":case.diagnostics(),"lift":lift.evidence(),"history_dimension":layout.dimension(),"history_nonzeros":history.operator().nnz(),"temporal_order":layout.order().degree(),"slabs":layout.slabs(),"horizon":layout.horizon(),"spectral_bounds":bounds,"spectral_bound_rejection":rejection,"normal_equations":false,"quantum_execution":false});
+	then(lift, history, construction)
 }
-fn polynomial_ode(case: &Case, max_bytes: usize) -> Result<(Arc<PolynomialOde>, Value), CfdError> {
-	let product = case.polynomial_ode(PolynomialLimits {
-		max_bytes,
-		..PolynomialLimits::default()
-	})?;
-	Ok((product.ode, json!(product.evidence)))
-}
-fn build_carleman(case: Case, args: &Discretization) -> Result<Built, CfdError> {
-	let id = case.admitted().request().id;
-	let model = case.model();
-	let center = case.initial_state();
-	let (ode, extraction) = polynomial_ode(&case, args.max_bytes)?;
-	let temporal_grid = args.temporal_grid(id)?;
-	let horizon = temporal_grid.horizon();
-	let coefficient_evidence = ode.coefficient_evidence(horizon)?;
-	let (scaling, truncation_certificate) =
-		select_carleman_scaling(&ode, center, horizon, &args.lift)?;
-	let exact_zero = scaling.scale.is_none();
-	let scale = args
-		.lift
-		.carleman_scale
-		.unwrap_or_else(|| scaling.scale.unwrap_or(1.));
-
-	if !scale.is_finite() || scale <= 0. {
-		return Err(CfdError::InvalidInput(
-			"positive finite Carleman scale required",
-		));
-	}
-	if exact_zero {
-		let report = json!({"status":"exact-zero-trajectory", "case":case.admitted().request().id,"lift":"carleman","independent_coordinates":model.dimension(),"physical_coordinates":center,"scaling_evidence":scaling,"coefficient_evidence":coefficient_evidence,"coefficient_extraction":extraction,"quantum_execution":false,"history_construction_required":false});
-		return Ok(Built {
-			case,
-			lift: None,
-			history: None,
-			report,
-			exact_zero: true,
-		});
-	}
-	let hierarchy = SymmetricCarleman::new(
-		ode,
-		args.lift.carleman_order,
-		scale,
-		CarlemanLimits {
-			max_dimension: args.max_dimension,
-			max_entries: args.max_entries,
-			max_bytes: args.max_bytes,
-			..CarlemanLimits::default()
-		},
-	)?;
-	let initial: Vec<_> = hierarchy
-		.lift(center)?
-		.into_iter()
-		.map(|x| Complex64::new(x, 0.))
-		.collect();
-	let limits = SparseLimits {
-		max_dimension: args.max_dimension,
-		max_entries: args.max_entries,
-		max_bytes: args.max_bytes,
-		..SparseLimits::default()
-	};
-	let history = HistorySystem::assemble_dynamics(&hierarchy, &initial, &temporal_grid, limits)?;
-	let (bound, rejection) = match history.spectral_bounds(limits) {
-		Ok(b) => (
-			Some(
-				json!({"lower":b.lower(),"upper":b.upper(),"evidence":format!("{:?}",b.evidence())}),
-			),
-			None,
-		),
-		Err(e) => (None, Some(e.to_string())),
-	};
-	let report = json!({"status":"construction-only","case":case.admitted().request().id,"lift":"carleman", "representation":"all normalized symmetric monomials; degree zero is external forcing", "independent_coordinates":model.dimension(),"all_independent_coordinates_retained":true,"physical_diagnostics":case.diagnostics(),"physical_order":case.admitted().order(),"physical_cells_1d":case.admitted().request().cells,"lift_order":hierarchy.order(),"lift_dimension":hierarchy.dimension(),"physical_scale":scale,"scaling_evidence":scaling,"continuous_carleman_truncation_certificate":truncation_certificate,"explicit_scale_override":args.lift.carleman_scale,"scaling_evidence_applies_to_override":args.lift.carleman_scale.is_none(),"coefficient_evidence":coefficient_evidence,"coefficient_extraction":extraction,"theorem_convergence_certified":false,"truncation_accuracy_established":false,"exact_zero_trajectory":exact_zero,"history_dimension":history.operator().rows(),"history_nonzeros":history.operator().nnz(),"temporal_order":args.temporal_order,"slabs":history.layout().slabs(),"horizon":horizon,"spectral_bounds":bound,"spectral_bound_rejection":rejection,"normal_equations":false,"quantum_execution":false});
-	Ok(Built {
-		case,
-		lift: Some(BuiltLift::Carleman(hierarchy)),
-		history: Some(history),
-		report,
-		exact_zero,
-	})
-}
-fn carleman_observables(
-	model: &dyn PhysicalModel,
-	hierarchy: &SymmetricCarleman,
-	result: &quest_cfd::solve::SolveReport,
-	layout: TemporalLayout,
-) -> Result<Value, CfdError> {
-	let time = layout.horizon();
-	let final_state = layout.final_node().values(&result.solution)?;
-	let real: Vec<_> = final_state.iter().map(|z| z.re).collect();
-	let physical = hierarchy.layout().coordinates(&real, hierarchy.scale())?;
-	let solution_norm = result
-		.solution
-		.iter()
-		.fold(0_f64, |sum, z| sum.hypot(z.norm()));
-	let final_norm = final_state.iter().fold(0_f64, |sum, z| sum.hypot(z.norm()));
-	let first_norm = final_state
-		.iter()
-		.zip(hierarchy.powers())
-		.filter(|(_, p)| p.iter().sum::<u32>() == 1)
-		.fold(0_f64, |sum, (z, _)| sum.hypot(z.norm()));
-	if !solution_norm.is_finite() || solution_norm == 0. {
-		return Err(CfdError::Assembly("invalid reconstructed solution norm"));
-	}
-	let selection = (first_norm / solution_norm).powi(2);
-	Ok(
-		json!({"physical_coordinates":physical,"energy":model.energy(&physical)?,"physical_scale":hierarchy.scale(),"solution_norm":solution_norm,"history_inverse_success_probability":result.success_probability,"final_time_selection_probability_given_inverse":(final_norm/solution_norm).powi(2),"degree_one_and_final_time_probability_given_inverse":selection,"combined_inverse_degree_time_probability":result.success_probability*selection,"physical_reconstruction_defect":hierarchy.physical_reconstruction_defect(time,&real)?,"lift_chain_rule_truncation_defect":hierarchy.reconstruction_defect(time,&physical)?,"imaginary_lift_norm":final_state.iter().fold(0_f64,|sum,z|sum.hypot(z.im)),"observable_recovery":"bounded full-state readout; sampling cost not certified","truncation_accuracy_established":false}),
-	)
-}
-fn resource(
+fn estimate(
 	options: &CaseOptions,
 	lift: &LiftOptions,
-	axis: u32,
-	time: u64,
-	temporal: u32,
-	ancillas: usize,
-	budget: String,
+	allowances: &EstimateAllowances,
 ) -> Result<Value, CfdError> {
-	let case = options.case;
 	let dimensions = options.request().admit()?.dimensions();
-	let request = ResourceRequest {
-		local_velocity_dimension: dimensions.local_velocity,
-		constraint_rank: dimensions.constraint_rank,
-		configuration_coefficients_per_axis: axis,
-		time_elements: time,
-		temporal_coefficients: temporal,
-		auxiliary_qubits: ancillas,
-		statevector_budget_bytes: budget,
-	};
-	if lift.lift == LiftKind::Carleman {
-		return Ok(
-			json!({"case":case,"lift":"carleman","order":lift.carleman_order,"request":request,"estimate":estimate_carleman(&request,lift.carleman_order)?,"all_independent_coordinates_retained":true,"truncation_accuracy_established":false,"ancillas":"caller-supplied allowance, not a constructed encoding"}),
-		);
-	}
-	let (decimal_estimate, decimal_rejection) = match estimate(&request) {
-		Ok(value) => (Some(value), None),
-		Err(error) => (None, Some(error.to_string())),
-	};
+	let estimate = lift.request().admit()?.estimate(dimensions, allowances)?;
 	Ok(
-		json!({"case":case,"request":request,"estimate":decimal_estimate,"decimal_expansion_rejection":decimal_rejection,"symbolic_estimate":estimate_symbolic(&request)?,"all_independent_coordinates_retained":true,"ancillas":"caller-supplied explicit allowance; requires encoding-specific verification"}),
+		json!({"case":options.case,"allowances":allowances,"estimate":estimate,"all_independent_coordinates_retained":true,"ancillas":"caller-supplied explicit allowance, not a constructed encoding","quantum_execution":false}),
 	)
 }
 fn resource_build(
@@ -553,135 +404,90 @@ fn resource_build(
 	costs: &ConstructedOptions,
 ) -> Result<Value, CfdError> {
 	let started = std::time::Instant::now();
-	let Built {
-		case,
-		lift,
-		history,
-		report: construction,
-		exact_zero,
-	} = build(options, args)?;
-	let physical_dimension = case.model().dimension();
-	drop(case);
-	drop(lift);
-	let build_seconds = started.elapsed().as_secs_f64();
-	if exact_zero {
-		return Ok(
-			json!({"status":"zero-rhs-no-circuit","construction":construction,"quantum_execution":false,"all_independent_coordinates_retained":true,"physical_coordinates":physical_dimension,"history_build_seconds":build_seconds}),
-		);
-	}
-	let history = history.ok_or(CfdError::Assembly("missing resource history"))?;
-	let layout = history.layout();
-	// One basis coordinate's population, deliberately not a physical-coordinate reconstruction.
-	let population = BasisIndicator::new(layout.configuration_dimension(), 0)?;
-	let observation = if let Some(error) = costs.sample_error {
-		Some(ObservationResourceRequest {
-			sampling: SamplingRequest {
-				absolute_error: error,
-				failure_probability: costs.sample_failure,
-				joint_success_lower_bound: costs.joint_success_lower_bound.ok_or(
-					CfdError::InvalidInput("joint sampling probability premise required"),
-				)?,
-				success_bound_provenance: costs.success_provenance.as_deref().ok_or(
-					CfdError::InvalidInput("sampling probability provenance required"),
-				)?,
-				max_selected_shots: costs.max_selected_shots,
-				max_attempted_shots: costs.max_attempted_shots,
-				max_provenance_bytes: 4096,
-				systematic_bias_bound: costs.systematic_bias_bound,
+	with_history(options, args, |lift, history, construction| {
+		let physical_dimension = lift.evidence().physical_dimension;
+		drop(lift);
+		let build_seconds = started.elapsed().as_secs_f64();
+		let layout = history.layout();
+		// One basis coordinate's population, deliberately not a physical-coordinate recovery.
+		let population = BasisIndicator::new(layout.configuration_dimension(), 0)?;
+		let observation = if let Some(error) = costs.sample_error {
+			Some(ObservationResourceRequest {
+				sampling: SamplingRequest {
+					absolute_error: error,
+					failure_probability: costs.sample_failure,
+					joint_success_lower_bound: costs.joint_success_lower_bound.ok_or(
+						CfdError::InvalidInput("joint sampling probability premise required"),
+					)?,
+					success_bound_provenance: costs.success_provenance.as_deref().ok_or(
+						CfdError::InvalidInput("sampling probability provenance required"),
+					)?,
+					max_selected_shots: costs.max_selected_shots,
+					max_attempted_shots: costs.max_attempted_shots,
+					max_provenance_bytes: 4096,
+					systematic_bias_bound: costs.systematic_bias_bound,
+				},
+				description: "conditional normalized population of first lifted/configuration basis coordinate in last stored temporal node; not moment recovery",
+				selection: HistoryProjection::TemporalNode(layout.final_node()),
+				observable: &population,
+				max_validation_work: 1_000_000_000,
+			})
+		} else {
+			None
+		};
+		let result = constructed_history_resources(
+			&history,
+			ConstructedResourceLimits {
+				max_bytes: args.max_bytes,
+				max_matching_work: costs.matching_work,
+				max_count_work: costs.count_work,
+				max_gates_per_orientation: costs.gates_per_orientation,
+				..ConstructedResourceLimits::default()
 			},
-			description: "conditional normalized population of first lifted/configuration basis coordinate in last stored temporal node; not physical-coordinate reconstruction",
-			selection: HistoryProjection::TemporalNode(layout.final_node()),
-			observable: &population,
-			max_validation_work: 1_000_000_000,
-		})
-	} else {
-		None
-	};
-	let result = constructed_history_resources(
-		&history,
-		ConstructedResourceLimits {
-			max_bytes: args.max_bytes,
-			max_matching_work: costs.matching_work,
-			max_count_work: costs.count_work,
-			max_gates_per_orientation: costs.gates_per_orientation,
-			..ConstructedResourceLimits::default()
-		},
-		costs.inverse_plan.then_some(InverseResourceRequest {
-			approximation_tolerance: costs.approximation_tolerance,
-			max_degree: costs.max_degree,
-			max_synthesis_work: costs.synthesis_work,
-			..InverseResourceRequest::default()
-		}),
-		observation,
-	)?;
-	Ok(
-		json!({"schema":"quest-cfd-constructed-resources-v2","construction":construction,"resources":result,"physical_coordinates":physical_dimension,"all_independent_coordinates_retained":true,"history_build_seconds":build_seconds,"history_build_peak_bytes":null,"history_build_memory_scope":"existing bounded stored physical/lift/CSR construction; no end-to-end physical-builder capacity telemetry", "quantum_execution":false,"equal_accuracy_comparison":false}),
-	)
+			costs.inverse_plan.then_some(InverseResourceRequest {
+				approximation_tolerance: costs.approximation_tolerance,
+				max_degree: costs.max_degree,
+				max_synthesis_work: costs.synthesis_work,
+				..InverseResourceRequest::default()
+			}),
+			observation,
+		)?;
+		Ok(
+			json!({"schema":"quest-cfd-constructed-resources-v3","construction":construction,"resources":result,"physical_coordinates":physical_dimension,"all_independent_coordinates_retained":true,"history_build_seconds":build_seconds,"history_build_peak_bytes":null,"history_build_memory_scope":"existing bounded stored physical/lift/CSR construction; no end-to-end physical-builder capacity telemetry", "quantum_execution":false,"equal_accuracy_comparison":false}),
+		)
+	})
 }
-fn solve_built(
-	built: Built,
-	solve_budget: SolveBudget,
+fn solve(
+	options: &CaseOptions,
+	args: &Discretization,
+	budget: SolveBudget,
 	backend: SolveBackend,
 	reference_spectral_bound: bool,
 ) -> Result<Value, CfdError> {
-	let Built {
-		case,
-		lift,
-		history,
-		report: construction,
-		exact_zero,
-	} = built;
-	if exact_zero {
-		return Ok(
-			json!({"status":"exact-zero-trajectory","quantum_execution":false,"physical_coordinates":vec![0.;case.model().dimension()],"construction":construction}),
-		);
-	}
-	let history = history.ok_or(CfdError::Assembly("missing history"))?;
-	let lift = lift.ok_or(CfdError::Assembly("missing lift"))?;
-
-	let (mut result, reference_spectrum) = if reference_spectral_bound {
-		let (result, evidence) = solve_history_with_reference_spectrum(
-			&history,
-			solve_budget,
-			backend,
-			quest_cfd::history_spectrum::ReferenceSpectrumBudget::default(),
+	with_history(options, args, |lift, history, construction| {
+		let (mut result, reference_spectrum) = if reference_spectral_bound {
+			let (result, evidence) = solve_history_with_reference_spectrum(
+				&history,
+				budget,
+				backend,
+				quest_cfd::history_spectrum::ReferenceSpectrumBudget::default(),
+			)?;
+			(result, Some(evidence))
+		} else {
+			(solve_history_with_backend(&history, budget, backend)?, None)
+		};
+		result.retained_physical_coordinates = Some(lift.evidence().physical_dimension);
+		let readout = lift.read(
+			ReadoutTime::Node(history.layout().final_node()),
+			&result.solution,
 		)?;
-		(result, Some(evidence))
-	} else {
-		(
-			solve_history_with_backend(&history, solve_budget, backend)?,
-			None,
+		Ok(
+			json!({"construction":construction,"solve":result,"reference_spectrum":reference_spectrum,"final_readout":readout,"physical_convergence_established":false}),
 		)
-	};
-	result.retained_physical_coordinates = Some(case.model().dimension());
-
-	let observables = match &lift {
-		BuiltLift::Kvn(grid) => {
-			let final_state = history.layout().final_node().values(&result.solution)?;
-			json!(grid.observables(final_state, |x| case.model().energy(x))?)
-		}
-		BuiltLift::Carleman(hierarchy) => {
-			carleman_observables(case.model(), hierarchy, &result, history.layout())?
-		}
-	};
-	Ok(
-		json!({"construction":construction,"solve":result,"reference_spectrum":reference_spectrum,"final_observables":observables,"physical_convergence_established":false}),
-	)
+	})
 }
 
 fn run(command: Command) -> Result<Value, CfdError> {
-	let (options, can_certify) = match &command {
-		Command::Reference { lift, .. } => (lift, true),
-		Command::Estimate { lift, .. } => (lift, false),
-		Command::Build { discretization, .. }
-		| Command::Solve { discretization, .. }
-		| Command::ResourceBuild { discretization, .. } => (&discretization.lift, true),
-	};
-	if options.certify_carleman && (options.lift != LiftKind::Carleman || !can_certify) {
-		return Err(CfdError::InvalidInput(
-			"--certify-carleman requires --lift carleman with reference, build or solve; estimates do not certify truncation",
-		));
-	}
 	match command {
 		Command::Reference {
 			case,
@@ -693,7 +499,9 @@ fn run(command: Command) -> Result<Value, CfdError> {
 		Command::Build {
 			case,
 			discretization,
-		} => Ok(build(&case, &discretization)?.report),
+		} => with_history(&case, &discretization, |_, _, construction| {
+			Ok(construction)
+		}),
 		Command::ResourceBuild {
 			case,
 			discretization,
@@ -702,19 +510,19 @@ fn run(command: Command) -> Result<Value, CfdError> {
 		Command::Estimate {
 			case,
 			lift,
-			configuration_coefficients,
 			time_elements,
 			temporal_coefficients,
 			auxiliary_qubits,
 			statevector_budget,
-		} => resource(
+		} => estimate(
 			&case,
 			&lift,
-			configuration_coefficients,
-			time_elements,
-			temporal_coefficients,
-			auxiliary_qubits,
-			statevector_budget,
+			&EstimateAllowances {
+				time_elements,
+				temporal_coefficients,
+				auxiliary_qubits,
+				statevector_budget_bytes: statevector_budget,
+			},
 		),
 		Command::Solve {
 			case,
@@ -727,8 +535,7 @@ fn run(command: Command) -> Result<Value, CfdError> {
 			backend,
 			rhs_preparation,
 		} => {
-			let built = build(&case, &discretization)?;
-			let solve_budget = SolveBudget {
+			let budget = SolveBudget {
 				max_bytes: discretization.max_bytes,
 				max_degree,
 				max_state_query_work,
@@ -736,8 +543,28 @@ fn run(command: Command) -> Result<Value, CfdError> {
 				certify: !no_certify,
 				rhs_preparation,
 			};
-			solve_built(built, solve_budget, backend, reference_spectral_bound)
+			solve(
+				&case,
+				&discretization,
+				budget,
+				backend,
+				reference_spectral_bound,
+			)
 		}
+	}
+}
+/// Why a command failed, in the command line's own words.
+fn reason(error: &CfdError) -> String {
+	match error {
+		CfdError::InapplicableLiftParameter {
+			lift,
+			ensemble,
+			parameter,
+		} => format!(
+			"the {lift} lift of a {ensemble} ensemble takes no {}",
+			flag(parameter)
+		),
+		error => error.to_string(),
 	}
 }
 fn main() -> std::process::ExitCode {
@@ -745,7 +572,7 @@ fn main() -> std::process::ExitCode {
 	let (report, status) = match result {
 		Ok(value) => (value, std::process::ExitCode::SUCCESS),
 		Err(error) => (
-			json!({"status":"rejected-or-failed","quantum_solution_claimed":false,"reason":error.to_string()}),
+			json!({"status":"rejected-or-failed","quantum_solution_claimed":false,"reason":reason(&error)}),
 			std::process::ExitCode::FAILURE,
 		),
 	};

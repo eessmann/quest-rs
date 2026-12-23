@@ -45,3 +45,36 @@ fn a_flag_its_case_does_not_take_fails_by_name() -> Result {
 	);
 	Ok(())
 }
+
+#[test]
+fn a_flag_its_lift_does_not_take_fails_by_name() -> Result {
+	for (arguments, flag) in [
+		(vec!["build", "--carleman-order", "2"], "--carleman-order"),
+		(
+			vec![
+				"estimate",
+				"--lift",
+				"carleman",
+				"--configuration-cells",
+				"1",
+			],
+			"--configuration-cells",
+		),
+		// Without a lift, a classical reference takes no lift flag at all.
+		(
+			vec!["reference", "--certify-carleman"],
+			"--certify-carleman",
+		),
+	] {
+		let (succeeded, report) = run(&arguments)?;
+		assert!(!succeeded);
+		assert_eq!(report["status"], "rejected-or-failed");
+		assert!(
+			report["reason"]
+				.as_str()
+				.is_some_and(|reason| reason.contains(flag)),
+			"{flag}: {report}"
+		);
+	}
+	Ok(())
+}

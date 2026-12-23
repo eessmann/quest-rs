@@ -14,6 +14,7 @@
 use quest_cfd::{
 	CfdError,
 	cases::{Case, CaseId, CaseRequest, HistoryDefaults, ReferenceRequest},
+	constructed_resources::{ConstructedResourceLimits, constructed_history_resources},
 	coordinate_values::CoordinateObservable,
 	lift::{
 		AdapterEvidence, CarlemanDegreeOne, CarlemanLift, EnsembleKind, EnsembleReadout,
@@ -1096,5 +1097,36 @@ fn degree_one_observables_select_the_physical_coordinates() -> Result<(), CfdErr
 	assert!(CarlemanDegreeOne::indicator(layout, 5).is_err());
 	assert!(CarlemanDegreeOne::coordinate(layout, 0., 0).is_err());
 	assert!(CarlemanDegreeOne::sum(layout, f64::NAN).is_err());
+	Ok(())
+}
+
+#[test]
+fn a_lifted_history_counts_its_circuit_within_a_work_budget() -> Result<(), CfdError> {
+	let case = smoke()?;
+	let request = LiftRequest {
+		configuration_cells: Some(1),
+		..kvn()
+	};
+	let grid = TemporalGrid::new(0.001, 1, TemporalOrder::Dg1)?;
+	let lift = lift(&request, &case, &grid)?;
+	assert_eq!(lift.dimension(), 32);
+	let history = lift.stored_history(SparseLimits::default())?;
+	let count = |max_count_work| {
+		let limits = ConstructedResourceLimits {
+			max_count_work,
+			..ConstructedResourceLimits::default()
+		};
+		constructed_history_resources(&history, limits, None, None)
+	};
+	let counted = count(ConstructedResourceLimits::default().max_count_work)?;
+	assert_eq!(counted.status, "constructed-resources-counted");
+	let encoding = counted.encoding.ok_or(CfdError::Assembly("no encoding"))?;
+	assert!(encoding.descriptor.auxiliary_qubits_including_signal < 16);
+	assert_eq!(encoding.count.rejection, None);
+	let partial = count(0)?;
+	assert_eq!(partial.status, "constructed-resources-partial");
+	let encoding = partial.encoding.ok_or(CfdError::Assembly("no encoding"))?;
+	assert!(encoding.count.rejection.is_some());
+	assert!(encoding.descriptor.normalization > 0.);
 	Ok(())
 }

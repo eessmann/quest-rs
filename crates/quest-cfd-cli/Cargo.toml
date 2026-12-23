@@ -9,7 +9,6 @@ description = "Command line for the quest-cfd case catalogue and its lifts"
 
 [dependencies]
 clap = { workspace = true, features = ["derive"] }
-mathcore.workspace = true
 quest-cfd.workspace = true
 quest-numerics.workspace = true
 serde_json.workspace = true
