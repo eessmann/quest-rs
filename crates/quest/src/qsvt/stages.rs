@@ -89,6 +89,12 @@ impl<'env> AdmittedStages<'env> {
 			dispatches,
 		})
 	}
+	pub fn agree_matrix_pairs<S: ?Sized>(&self, step: &mut crate::collective::Step<'_, S>) {
+		admission::agree_matrix_pairs(step, &self.main);
+		if let Some(program) = self.continuation.program() {
+			admission::agree_matrix_pairs(step, program);
+		}
+	}
 	/// Transactional: a failure drops every native object made before it.
 	pub fn materialize(self) -> Result<PreparedStages<'env>> {
 		Ok(Stages {

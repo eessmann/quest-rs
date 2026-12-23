@@ -413,6 +413,7 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 			let inputs = self.resources.preparation_inputs()?;
 			step.require_equal(&inputs.fingerprint_bytes());
 			let admission = self.resources.admit_plan(plan, &inputs)?;
+			super::admission::agree_matrix_pairs(step, &admission);
 			step.commit(admission, |admission, effect| {
 				let inner = admission.materialize()?;
 				drop(region_storage);
@@ -694,6 +695,16 @@ impl PreparedCoherentProgram<'_, '_, '_> {
 	#[must_use]
 	pub const fn prepared_oracle_bodies(&self) -> usize {
 		self.inner.prepared_oracle_bodies()
+	}
+	/// Distinct signed matrix descriptors across direct uses and oracle bodies.
+	#[must_use]
+	pub const fn prepared_matrix_variants(&self) -> usize {
+		self.inner.prepared_matrix_variants()
+	}
+	/// Physical forward and adjoint pairs allocated on this rank.
+	#[must_use]
+	pub const fn prepared_matrix_pairs(&self) -> usize {
+		self.inner.prepared_matrix_pairs()
 	}
 	/// The sequence number of the step that prepared this program.
 	#[must_use]

@@ -197,6 +197,42 @@ fn options_reject_invalid_global_epsilon_and_hard_limit_excess() -> Result<()> {
 }
 
 #[gtest]
+fn native_forecast_charges_one_dense_unitary_pair_and_every_signed_apply() -> Result<()> {
+	let matrix = Mat::from_fn(2, 2, |row, col| Complex64::new(f64::from(row != col), 0.0));
+	let unitary = NumericalOperator::from_view(&matrix, MatrixPolicy::default())?.admit_unitary(
+		1e-12,
+		MatrixPolicy::default(),
+		64,
+	)?;
+	let build = |last| -> quest_compile::Result<_> {
+		let mut builder = QuantumRegionBuilder::new(3, 0)?;
+		let target = builder.qubit(0)?;
+		let control = builder.qubit(2)?;
+		builder.numerical(unitary.clone(), &[target], &[])?;
+		for state in [ControlState::Zero, ControlState::One, last] {
+			builder.numerical(unitary.clone(), &[target], &[Control::new(control, state)])?;
+		}
+		builder.finish()?.bind(&[])?.plan()
+	};
+	let plan = build(ControlState::Zero)?;
+	let inventory = PreparedRecipeInventory::from_plan(&plan, true)?;
+	expect_eq!(inventory.unique_matrices(), 3);
+	expect_eq!(inventory.native_variants(), 2);
+	expect_eq!(inventory.native_apply_calls(), 4);
+	let target = distributed_target(CostProfile::NativeV2(NativeWeights::default()))?;
+	let ledger = BudgetLedger::new(OptimizationLimits::default());
+	let forecast = target.forecast(&plan, &ledger)?;
+	let cost = forecast.native().ok_or(quest_compile::Error::InvalidId)?;
+	expect_eq!(cost.payload_bytes(), 128);
+	expect_eq!(cost.dispatches(), 4);
+	expect_eq!(cost.state_passes(), 4);
+	expect_eq!(cost.arithmetic(), 8);
+	let changed = target.forecast(&build(ControlState::One)?, &ledger)?;
+	expect_ne!(forecast.communication(), changed.communication());
+	Ok(())
+}
+
+#[gtest]
 fn recipe_inventory_counts_density_numerical_pass_once() -> Result<()> {
 	let matrix = Mat::from_fn(2, 2, |row, col| Complex64::new(f64::from(row != col), 0.0));
 	let numerical = NumericalOperator::from_view(matrix.as_ref(), MatrixPolicy::default())?;

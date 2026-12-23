@@ -1,11 +1,10 @@
 //! The oracle-bodies kind: shared canonical bodies, every control profile they are
 //! reached under, and the reusable frames that dispatch them.
-use super::ledger::{Budget, Kind, MatrixId, OracleId};
+use super::ledger::{Budget, Kind, MatrixId, MatrixPool, OracleId};
 use crate::{
 	Error, Register, RegisterKind, Result,
 	execution::{
-		NativeControls, NativeMatrix, control_profile, execute_matrix, execute_recipe,
-		quantum_controls,
+		NativeControls, control_profile, execute_matrix, execute_recipe, quantum_controls,
 	},
 	values::reserve_vec,
 };
@@ -514,7 +513,7 @@ impl OracleCache {
 		controls: &[QuantumControl],
 		adjoint: bool,
 		register: &mut Register<'_, K>,
-		matrices: &[NativeMatrix],
+		matrices: &MatrixPool,
 	) -> Result<()> {
 		for &target in targets {
 			register.check_qubit(target)?;
@@ -614,7 +613,7 @@ impl Leaf {
 )]
 fn execute_body<K: RegisterKind>(
 	bodies: &[Vec<OracleOp>],
-	matrices: &[NativeMatrix],
+	matrices: &MatrixPool,
 	frames: &mut [Frame],
 	leaf: &mut Leaf,
 	body: OracleId,
@@ -694,14 +693,7 @@ fn execute_body<K: RegisterKind>(
 				if leaf.targets.is_empty() {
 					bounded_push(&mut leaf.targets, 0)?;
 				}
-				execute_matrix(
-					matrices
-						.get(id.index())
-						.ok_or(Error::Value("oracle matrix index"))?,
-					register,
-					&leaf.targets,
-					adjoint,
-				)?;
+				execute_matrix(matrices.get(id)?, register, &leaf.targets, adjoint)?;
 			}
 			OracleOp::Call { .. } | OracleOp::Barrier => {
 				return Err(Error::Value("oracle dispatch invariant"));

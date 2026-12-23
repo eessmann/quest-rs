@@ -5,7 +5,7 @@ mod matrix;
 mod oracle;
 
 pub use gate::{DispatchStep, GateRecipe, NativeDispatch, PrimitiveGate};
-pub use matrix::MatrixRecipe;
+pub use matrix::{MatrixKey, MatrixRecipe};
 pub use oracle::{
 	OracleProfile, discover_oracle_profiles, discover_oracle_profiles_with_limits,
 	oracle_profile_storage_bytes,
@@ -68,8 +68,7 @@ impl RecipeLimits {
 	}
 }
 
-/// Pure payload and dispatch inventory. The matrix cache key includes storage
-/// identity, numerical evidence and the ordered signed-control profile.
+/// Pure payload and dispatch inventory. Signed matrix descriptors may share a native pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PreparedRecipeInventory {
 	density: bool,
@@ -99,7 +98,8 @@ impl PreparedRecipeInventory {
 		limits: RecipeLimits,
 	) -> Result<Self> {
 		let mut walk = InventoryWalker {
-			seen: BTreeSet::new(),
+			profiles: BTreeSet::new(),
+			pairs: BTreeSet::new(),
 			result: Self {
 				density,
 				unique_matrices: 0,
@@ -125,6 +125,7 @@ impl PreparedRecipeInventory {
 		walk.result.retained_bytes = walk.storage_bytes;
 		Ok(walk.result)
 	}
+	/// Distinct signed matrix descriptors, including profiles sharing one pair.
 	#[must_use]
 	pub const fn unique_matrices(self) -> usize {
 		self.unique_matrices
@@ -133,6 +134,7 @@ impl PreparedRecipeInventory {
 	pub const fn density(self) -> bool {
 		self.density
 	}
+	/// Native handles, counting both directions once per physical pair.
 	#[must_use]
 	pub const fn native_variants(self) -> usize {
 		self.native_variants
@@ -168,7 +170,8 @@ impl PreparedRecipeInventory {
 	}
 }
 struct InventoryWalker {
-	seen: BTreeSet<(usize, Vec<bool>, [u64; 3])>,
+	profiles: BTreeSet<MatrixKey>,
+	pairs: BTreeSet<MatrixKey>,
 	result: PreparedRecipeInventory,
 	density: bool,
 	width: usize,
@@ -177,14 +180,6 @@ struct InventoryWalker {
 	storage_bytes: usize,
 }
 impl InventoryWalker {
-	#[expect(
-		clippy::too_many_lines,
-		reason = "One exhaustive operation walk preserves native dispatch and payload accounting together"
-	)]
-	#[expect(
-		clippy::set_contains_or_insert,
-		reason = "Budget admission must precede publication of a cache key"
-	)]
 	fn operation(
 		&mut self,
 		op: &Operation,
@@ -242,66 +237,7 @@ impl InventoryWalker {
 						.map_err(|_| Error::Budget("matrix arithmetic"))?
 				};
 				self.add_arithmetic(arithmetic)?;
-				let key = (
-					recipe.storage_identity(),
-					profile.clone(),
-					matrix.evidence_identity(),
-				);
-				let comparisons = usize::try_from(
-					self.seen
-						.len()
-						.checked_add(1)
-						.ok_or(Error::Budget("dispatch recipe work"))?
-						.ilog2(),
-				)
-				.map_err(|_| Error::Budget("dispatch recipe work"))?;
-				let comparisons = comparisons
-					.checked_add(2)
-					.and_then(|n| n.checked_mul(profile_len.checked_add(1)?))
-					.and_then(|n| n.checked_mul(2))
-					.ok_or(Error::Budget("dispatch recipe work"))?;
-				self.charge_work(comparisons)?;
-				// Admission must precede publication of a new cache key.
-				if !self.seen.contains(&key) {
-					let next_profiles = self
-						.result
-						.unique_matrices
-						.checked_add(1)
-						.ok_or(Error::Budget("dispatch recipe profiles"))?;
-					if next_profiles > self.limits.profiles {
-						return Err(Error::Budget("dispatch recipe profiles"));
-					}
-					let payload = recipe.payload_bytes()?;
-					// Include the tree's first node even for a single tiny matrix.
-					let root = if self.seen.is_empty() { 1024 } else { 0 };
-					let retained = size_of::<(usize, Vec<bool>, [u64; 3])>()
-						.checked_add(root)
-						.and_then(|n| n.checked_add(profile.len()))
-						.and_then(|n| n.checked_add(64))
-						.and_then(|n| n.checked_add(payload))
-						.ok_or(Error::Budget("dispatch recipe storage"))?;
-					self.storage_bytes = self
-						.storage_bytes
-						.checked_add(retained)
-						.ok_or(Error::Budget("dispatch recipe storage"))?;
-					self.check_scratch(scratch)?;
-					self.seen.insert(key);
-					self.result.unique_matrices = self
-						.result
-						.unique_matrices
-						.checked_add(1)
-						.ok_or(Error::Budget("matrix count overflow"))?;
-					self.result.native_variants = self
-						.result
-						.native_variants
-						.checked_add(recipe.native_variant_count())
-						.ok_or(Error::Budget("matrix count overflow"))?;
-					self.result.payload_bytes = self
-						.result
-						.payload_bytes
-						.checked_add(recipe.payload_bytes()?)
-						.ok_or(Error::Budget("matrix payload overflow"))?;
-				}
+				self.record_matrix(recipe, scratch)?;
 			}
 			Operation::Oracle {
 				fragment, controls, ..
@@ -344,6 +280,58 @@ impl InventoryWalker {
 					"dynamic or stochastic dispatch inventory",
 				));
 			}
+		}
+		Ok(())
+	}
+	fn record_matrix(&mut self, recipe: MatrixRecipe<'_>, scratch: usize) -> Result<()> {
+		let next = self
+			.profiles
+			.len()
+			.checked_add(1)
+			.ok_or(Error::Budget("dispatch recipe profiles"))?;
+		// Lookup and insertion in two trees of fixed-size keys, each bounded by
+		// the number of distinct signed profiles.
+		let comparisons = usize::try_from(next.ilog2())
+			.ok()
+			.and_then(|n| n.checked_add(2))
+			.and_then(|n| n.checked_mul(4))
+			.ok_or(Error::Budget("dispatch recipe work"))?;
+		self.charge_work(comparisons)?;
+		let profile = recipe.profile_key();
+		if self.profiles.contains(&profile) {
+			return Ok(());
+		}
+		if next > self.limits.profiles {
+			return Err(Error::Budget("dispatch recipe profiles"));
+		}
+		let pair = recipe.pair_key();
+		let new_pair = !self.pairs.contains(&pair);
+		let payload = if new_pair { recipe.payload_bytes()? } else { 0 };
+		// Include the first node and the amortized tree storage for each key.
+		let key_bytes = const { size_of::<MatrixKey>() + 128 };
+		let roots = if self.profiles.is_empty() { 2048 } else { 0 };
+		self.storage_bytes = self
+			.storage_bytes
+			.checked_add(roots)
+			.and_then(|n| n.checked_add(key_bytes))
+			.and_then(|n| n.checked_add(if new_pair { key_bytes } else { 0 }))
+			.and_then(|n| n.checked_add(payload))
+			.ok_or(Error::Budget("dispatch recipe storage"))?;
+		self.check_scratch(scratch)?;
+		self.profiles.insert(profile);
+		self.result.unique_matrices = next;
+		if new_pair {
+			self.pairs.insert(pair);
+			self.result.native_variants = self
+				.result
+				.native_variants
+				.checked_add(recipe.native_variant_count())
+				.ok_or(Error::Budget("matrix count overflow"))?;
+			self.result.payload_bytes = self
+				.result
+				.payload_bytes
+				.checked_add(payload)
+				.ok_or(Error::Budget("matrix payload overflow"))?;
 		}
 		Ok(())
 	}

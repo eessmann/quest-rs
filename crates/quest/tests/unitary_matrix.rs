@@ -82,8 +82,17 @@ fn explicit_dense_unitaries_and_general_operators_match_whole_register_density()
 				let body = if oracle {
 					let mut b = QuantumRegionBuilder::new(1, 0)?;
 					b.numerical(matrix.clone(), &[b.qubit(0)?], &[])?;
+					let leaf = OracleFragment::builder(b.finish()?.bind(&[])?)
+						.matrix_tolerance(1e-12)?
+						.build()?;
+					let mut middle = QuantumRegionBuilder::new(2, 0)?;
+					middle.oracle(
+						&leaf,
+						&[middle.qubit(0)?],
+						&[Control::new(middle.qubit(1)?, ControlState::One)],
+					)?;
 					Some(
-						OracleFragment::builder(b.finish()?.bind(&[])?)
+						OracleFragment::builder(middle.finish()?.bind(&[])?)
 							.matrix_tolerance(1e-12)?
 							.build()?,
 					)
@@ -96,7 +105,7 @@ fn explicit_dense_unitaries_and_general_operators_match_whole_register_density()
 				expected = action(&expected, 1, &[], scale, false);
 				for (target, profile, adjoint) in [
 					(2, [(0, false), (1, true), (3, true)], false),
-					(4, [(3, false), (2, true), (0, true)], oracle),
+					(4, [(2, true), (3, false), (0, true)], oracle),
 					(2, [(0, false), (1, true), (3, true)], false),
 				] {
 					let controls = profile
@@ -119,8 +128,8 @@ fn explicit_dense_unitaries_and_general_operators_match_whole_register_density()
 							} else {
 								body.clone()
 							},
-							&[builder.qubit(target)?],
-							&controls,
+							&[builder.qubit(target)?, builder.qubit(profile[2].0)?],
+							controls.first_chunk::<2>().ok_or(quest::Error::Overflow)?,
 						)?;
 					} else {
 						builder.numerical(matrix.clone(), &[builder.qubit(target)?], &controls)?;
@@ -133,6 +142,14 @@ fn explicit_dense_unitaries_and_general_operators_match_whole_register_density()
 						.lower()?
 						.plan()?,
 				)?;
+				expect_eq!(prepared.prepared_matrix_variants(), 3);
+				expect_eq!(
+					prepared.prepared_matrix_pairs(),
+					if admitted { 1 } else { 3 }
+				);
+				if oracle {
+					expect_eq!(prepared.prepared_oracle_matrix_variants(), 2);
+				}
 				let mut state = environment.state_vector(QubitCount::new(5)?)?;
 				let mut density = environment.density_matrix(QubitCount::new(5)?)?;
 				state.init_pure(&input())?;
