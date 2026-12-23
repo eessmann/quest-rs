@@ -55,9 +55,25 @@ pub struct OracleRequest<'a> {
 	pub adjoint: bool,
 }
 
+/// Apply the captured matrix or channel to ordered wires, with matrix controls first.
+pub type PayloadHandler<B> =
+	fn(&mut B, usize, &[usize]) -> Result<(), <B as QuantumBackend>::Error>;
+
+/// Apply one captured oracle with its resolved controls and adjoint.
+pub type OracleHandler<B> =
+	fn(&mut B, OracleRequest<'_>) -> Result<(), <B as QuantumBackend>::Error>;
+
 /// Native-independent quantum operations required by the interpreter.
+///
+/// The interpreter checks required handlers before the first effect. Once a
+/// handler runs, its errors preserve the completed quantum prefix.
 pub trait QuantumBackend {
 	type Error: StdError + Send + Sync + 'static;
+
+	/// Handler for numerical payloads identified by a program-local capture index.
+	const PAYLOAD: Option<PayloadHandler<Self>> = None;
+	/// Handler for retained oracle calls.
+	const ORACLE: Option<OracleHandler<Self>> = None;
 
 	/// Dispatch a prevalidated static gate; native backends can reuse lowered resources by id.
 	/// # Errors
@@ -68,21 +84,6 @@ pub trait QuantumBackend {
 		request: GateRequest<'_>,
 	) -> Result<(), Self::Error> {
 		self.apply_gate(request)
-	}
-	/// Apply an irreversible immutable channel payload on ordered target wires.
-	fn apply_payload(
-		&mut self,
-		_capture: usize,
-		_targets: &[usize],
-	) -> Option<Result<(), Self::Error>> {
-		None
-	}
-	/// # Errors
-	/// Returns a backend-specific error without rolling back prior requests.
-	/// Return `None` when oracle execution is unsupported. The interpreter then
-	/// reports an explicit capability failure before silently skipping any call.
-	fn apply_oracle(&mut self, _request: OracleRequest<'_>) -> Option<Result<(), Self::Error>> {
-		None
 	}
 	/// # Errors
 	/// Returns a backend error without rolling back prior requests.
@@ -361,7 +362,8 @@ impl Interpreter {
 
 	/// Execute with a checked reusable static-dispatch publication.
 	/// # Errors
-	/// Rejects a mismatched snapshot/capture set and all ordinary runtime failures.
+	/// Rejects a mismatched snapshot or capture set before checking the backend
+	/// handlers and running the program with the same failure modes as [`Self::run`].
 	pub fn run_prepared<B: QuantumBackend>(
 		self,
 		program: &VerifiedProgram,
@@ -376,18 +378,14 @@ impl Interpreter {
 			)))
 			.finish());
 		}
-		Engine::new(program, backend, inputs, captures, self.limits)
-			.and_then(|mut engine| {
-				engine.prepared = Some(prepared);
-				engine.run()
-			})
-			.map_err(|fault| (*fault).finish())
+		self.execute(program, Some(prepared), backend, inputs, captures)
 	}
 	/// Execute one independently verified program.
 	///
 	/// # Errors
-	/// Returns a typed, located error for invalid runtime data, exhausted
-	/// resources, assertion failure, or a backend failure.
+	/// Rejects missing backend handlers before execution. Returns a typed, located
+	/// error for invalid runtime data, exhausted resources, assertion failure, or
+	/// a backend failure during execution.
 	pub fn run<B: QuantumBackend>(
 		self,
 		program: &VerifiedProgram,
@@ -395,8 +393,31 @@ impl Interpreter {
 		inputs: &RunInputs,
 		captures: &[ScalarValue],
 	) -> Result<RunOutput, RuntimeError<B::Error>> {
+		self.execute(program, None, backend, inputs, captures)
+	}
+
+	fn execute<B: QuantumBackend>(
+		self,
+		program: &VerifiedProgram,
+		prepared: Option<&PreparedDispatch>,
+		backend: &mut B,
+		inputs: &RunInputs,
+		captures: &[ScalarValue],
+	) -> Result<RunOutput, RuntimeError<B::Error>> {
+		let requirements = program.requirements();
+		if requirements.payload() && B::PAYLOAD.is_none() {
+			return Err(
+				(*Fault::bare(RuntimeCause::Unsupported("quantum payload execution"))).finish(),
+			);
+		}
+		if requirements.oracle() && B::ORACLE.is_none() {
+			return Err((*Fault::bare(RuntimeCause::Unsupported("oracle execution"))).finish());
+		}
 		Engine::new(program, backend, inputs, captures, self.limits)
-			.and_then(Engine::run)
+			.and_then(|mut engine| {
+				engine.prepared = prepared;
+				engine.run()
+			})
 			.map_err(|fault| (*fault).finish())
 	}
 }
@@ -866,13 +887,10 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 				modifiers,
 				..
 			} => {
-				if let Some((occurrence, requests)) =
-					instruction.results.first().and_then(|result| {
-						self.prepared
-							.and_then(|p| p.requests.get(&result.id))
-							.map(|requests| (result.id, requests.clone()))
-					}) {
-					self.replay_prepared(occurrence, &requests, sink)?;
+				if let Some(result) = instruction.results.first()
+					&& let Some(requests) = self.prepared.and_then(|p| p.requests.get(&result.id))
+				{
+					self.replay_prepared(result.id, requests, sink)?;
 				} else {
 					self.execute_gate(frame, *gate, arguments, operands, modifiers, sink)?;
 				}
@@ -916,13 +934,13 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 				unique_qubits(&qubits).map_err(|cause| self.fault(cause))?;
 				self.charge(1)?;
 				match sink {
-					Sink::Backend => self
-						.backend
-						.apply_payload(*capture, &qubits)
-						.ok_or_else(|| {
-							self.fault(RuntimeCause::Unsupported("quantum payload execution"))
-						})?
-						.map_err(|error| self.fault(RuntimeCause::Backend(error)))?,
+					Sink::Backend => {
+						let apply = B::PAYLOAD.ok_or_else(|| {
+							self.fault(RuntimeCause::InvalidVerifiedProgram("unadmitted payload"))
+						})?;
+						apply(self.backend, *capture, &qubits)
+							.map_err(|error| self.fault(RuntimeCause::Backend(error)))?;
+					}
 					Sink::Buffer(_) => {
 						return Err(self.fault(RuntimeCause::InvalidVerifiedProgram(
 							"payload inside unitary gate",

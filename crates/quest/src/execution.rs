@@ -1,3 +1,11 @@
+//! Prepare and execute finite regions and structured programs on `QuEST`.
+mod gate;
+mod structured;
+#[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
+use gate::StaticGate;
+pub use gate::{apply_action, execute_recipe};
+pub use structured::{PreparedProgram, SampleResult};
+
 #[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
 use crate::preparation::{
 	ChannelId, MatrixId, NumericalStamp, OracleId, Pools, PreparationInputs, RegisterShape,
@@ -13,12 +21,9 @@ use crate::{
 };
 use cxx::UniquePtr;
 use quest_compile::language::vm::QuantumControl;
-use quest_compile::{
-	BoundGate, Control, ControlState,
-	dispatch_recipe::{self, DispatchStep, MatrixRecipe, PrimitiveGate},
-};
+use quest_compile::{Control, ControlState, dispatch_recipe::MatrixRecipe};
 #[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
-use quest_compile::{Operation, RegionPlan};
+use quest_compile::{GateAction, Operation, RegionPlan};
 
 /// Each control's signed state, in order: the control profile of a matrix variant.
 pub fn control_profile(controls: &[Control]) -> Vec<bool> {
@@ -148,15 +153,7 @@ enum PreparedOp {
 		controls: Vec<QuantumControl>,
 		adjoint: bool,
 	},
-	Gate {
-		gate: BoundGate,
-		targets: Vec<i32>,
-		controls: NativeControls,
-	},
-	GlobalPhase {
-		radians: f64,
-		controls: NativeControls,
-	},
+	Gate(StaticGate),
 	Measure {
 		qubit: usize,
 		bit: usize,
@@ -349,11 +346,12 @@ fn walk_native(op: &Operation, requests: &mut Requests) -> Result<PreparedOp> {
 			.ok_or(Error::Overflow)
 	};
 	let target_bytes = |count: usize| count.checked_mul(size_of::<i32>()).ok_or(Error::Overflow);
-	let wires = |qubits: &[quest_compile::QubitId]| {
-		qubits
-			.iter()
-			.map(|q| i32::try_from(q.index()).map_err(|_| Error::Overflow))
-			.collect::<Result<Vec<_>>>()
+	let wires = |qubits: &[quest_compile::QubitId], capacity| -> Result<Vec<i32>> {
+		let mut result = reserve_vec(capacity)?;
+		for qubit in qubits {
+			result.push(i32::try_from(qubit.index()).map_err(|_| Error::Overflow)?);
+		}
+		Ok(result)
 	};
 	match op {
 		Operation::Oracle {
@@ -379,26 +377,22 @@ fn walk_native(op: &Operation, requests: &mut Requests) -> Result<PreparedOp> {
 			targets,
 			controls,
 		} => {
-			requests.fixed(
-				control_bytes(controls.len())?
-					.checked_add(target_bytes(targets.len())?)
-					.and_then(|n| n.checked_add(4))
-					.ok_or(Error::Overflow)?,
-			)?;
-			let targets = wires(targets)?;
+			requests.fixed(StaticGate::operand_bytes(targets.len(), controls.len())?)?;
+			let targets = wires(targets, targets.len())?;
 			let controls = NativeControls::new(controls, targets.first().copied())?;
-			Ok(PreparedOp::Gate {
-				gate: gate.clone(),
+			Ok(PreparedOp::Gate(StaticGate::new(
+				GateAction::Gate(gate.clone()),
 				targets,
 				controls,
-			})
+			)?))
 		}
 		Operation::GlobalPhase { radians, controls } => {
-			requests.fixed(control_bytes(controls.len())?)?;
-			Ok(PreparedOp::GlobalPhase {
-				radians: *radians,
-				controls: NativeControls::new(controls, None)?,
-			})
+			requests.fixed(StaticGate::operand_bytes(0, controls.len())?)?;
+			Ok(PreparedOp::Gate(StaticGate::new(
+				GateAction::GlobalPhase(*radians),
+				Vec::new(),
+				NativeControls::new(controls, None)?,
+			)?))
 		}
 		Operation::Barrier { qubits } => {
 			requests.fixed(target_bytes(qubits.len())?)?;
@@ -415,7 +409,7 @@ fn walk_native(op: &Operation, requests: &mut Requests) -> Result<PreparedOp> {
 				.ok_or(Error::Overflow)?;
 			requests.fixed(target_bytes(width.max(1))?)?;
 			let variant = requests.matrix(matrix, &control_profile(controls))?;
-			let mut native_targets = wires(targets)?;
+			let mut native_targets = wires(targets, width.max(1))?;
 			for control in controls.iter() {
 				native_targets
 					.push(i32::try_from(control.qubit().index()).map_err(|_| Error::Overflow)?);
@@ -435,7 +429,7 @@ fn walk_native(op: &Operation, requests: &mut Requests) -> Result<PreparedOp> {
 				targets: if targets.is_empty() {
 					vec![0]
 				} else {
-					wires(targets)?
+					wires(targets, targets.len())?
 				},
 			})
 		}
@@ -728,12 +722,7 @@ fn execute<K: RegisterKind>(
 			}
 			Ok(())
 		}
-		PreparedOp::Gate {
-			gate,
-			targets,
-			controls,
-		} => apply_gate(register, gate, targets, controls),
-		PreparedOp::GlobalPhase { radians, controls } => phase(register, *radians, controls),
+		PreparedOp::Gate(gate) => gate.execute(register),
 		PreparedOp::Measure { qubit, bit } => {
 			*bits
 				.get_mut(*bit)
@@ -742,135 +731,6 @@ fn execute<K: RegisterKind>(
 		}
 		PreparedOp::Barrier => Ok(()),
 	}
-}
-
-pub fn phase<K: RegisterKind>(
-	register: &mut Register<'_, K>,
-	angle: f64,
-	controls: &NativeControls,
-) -> Result<()> {
-	let recipe = dispatch_recipe::scalar_phase_recipe(angle, controls.zeros.len())?;
-	for step in recipe.steps() {
-		execute_step(register, step, &[], controls)?;
-	}
-	Ok(())
-}
-
-fn signed_phase<K: RegisterKind>(
-	register: &mut Register<'_, K>,
-	angle: f64,
-	controls: &NativeControls,
-	target: bool,
-) -> Result<()> {
-	for &control in &controls.zeros {
-		register.x(control)?;
-	}
-	if target {
-		quest_sys::apply_multi_qubit_phase_shift(register.pin(), &controls.phase_targets, angle)
-			.context("applying phase gate")?;
-	} else if controls.wires.is_empty() {
-		quest_sys::apply_global_phase(register.pin(), angle).context("applying global phase")?;
-	} else {
-		quest_sys::apply_multi_qubit_phase_shift(register.pin(), &controls.wires, angle)
-			.context("applying controlled phase")?;
-	}
-	for &control in controls.zeros.iter().rev() {
-		register.x(control)?;
-	}
-	Ok(())
-}
-pub fn apply_gate<K: RegisterKind>(
-	register: &mut Register<'_, K>,
-	gate: &BoundGate,
-	targets: &[i32],
-	controls: &NativeControls,
-) -> Result<()> {
-	let recipe = dispatch_recipe::gate_recipe(gate, controls.zeros.len())?;
-	for step in recipe.steps() {
-		execute_step(register, step, targets, controls)?;
-	}
-	Ok(())
-}
-
-pub fn execute_step<K: RegisterKind>(
-	register: &mut Register<'_, K>,
-	step: DispatchStep,
-	targets: &[i32],
-	controls: &NativeControls,
-) -> Result<()> {
-	match step {
-		DispatchStep::Native(gate) => apply_primitive(register, gate, targets, controls),
-		DispatchStep::PhaseGate(angle) => signed_phase(register, angle, controls, true),
-		DispatchStep::ScalarPhase(angle) => signed_phase(register, angle, controls, false),
-	}
-}
-
-fn apply_primitive<K: RegisterKind>(
-	register: &mut Register<'_, K>,
-	gate: PrimitiveGate,
-	targets: &[i32],
-	controls: &NativeControls,
-) -> Result<()> {
-	let qs = &controls.wires;
-	let states = &controls.states;
-	let t = *targets.first().ok_or(Error::Value("missing gate target"))?;
-	let result = match gate {
-		PrimitiveGate::H if controls.wires.is_empty() => {
-			quest_sys::apply_hadamard(register.pin(), t)
-		}
-		PrimitiveGate::H => {
-			quest_sys::apply_multi_state_controlled_hadamard(register.pin(), qs, states, t)
-		}
-		PrimitiveGate::X if controls.wires.is_empty() => {
-			quest_sys::apply_pauli_x(register.pin(), t)
-		}
-		PrimitiveGate::X => {
-			quest_sys::apply_multi_state_controlled_pauli_x(register.pin(), qs, states, t)
-		}
-		PrimitiveGate::Y if controls.wires.is_empty() => {
-			quest_sys::apply_pauli_y(register.pin(), t)
-		}
-		PrimitiveGate::Y => {
-			quest_sys::apply_multi_state_controlled_pauli_y(register.pin(), qs, states, t)
-		}
-		PrimitiveGate::Z if controls.wires.is_empty() => {
-			quest_sys::apply_pauli_z(register.pin(), t)
-		}
-		PrimitiveGate::Z => {
-			quest_sys::apply_multi_state_controlled_pauli_z(register.pin(), qs, states, t)
-		}
-		PrimitiveGate::Rx(a) if controls.wires.is_empty() => {
-			quest_sys::apply_rotate_x(register.pin(), t, a)
-		}
-		PrimitiveGate::Rx(a) => {
-			quest_sys::apply_multi_state_controlled_rotate_x(register.pin(), qs, states, t, a)
-		}
-		PrimitiveGate::Ry(a) if controls.wires.is_empty() => {
-			quest_sys::apply_rotate_y(register.pin(), t, a)
-		}
-		PrimitiveGate::Ry(a) => {
-			quest_sys::apply_multi_state_controlled_rotate_y(register.pin(), qs, states, t, a)
-		}
-		PrimitiveGate::Rz(a) if controls.wires.is_empty() => {
-			quest_sys::apply_rotate_z(register.pin(), t, a)
-		}
-		PrimitiveGate::Rz(a) => {
-			quest_sys::apply_multi_state_controlled_rotate_z(register.pin(), qs, states, t, a)
-		}
-		PrimitiveGate::Swap if controls.wires.is_empty() => quest_sys::apply_swap(
-			register.pin(),
-			t,
-			*targets.get(1).ok_or(Error::Value("missing swap target"))?,
-		),
-		PrimitiveGate::Swap => quest_sys::apply_multi_state_controlled_swap(
-			register.pin(),
-			qs,
-			states,
-			t,
-			*targets.get(1).ok_or(Error::Value("missing swap target"))?,
-		),
-	};
-	result.context("applying standard gate")
 }
 
 #[cfg(all(test, any(feature = "qsvt", all(feature = "mpi", quest_native_mpi))))]

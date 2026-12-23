@@ -6,12 +6,11 @@ use quest_compile::dispatch_recipe::PreparedRecipeInventory;
 #[allow(unused_imports)]
 use quest_compile::prelude::*;
 use quest_compile::{
-	Angle, ApproximationMode, BudgetCategory, BudgetLedger, CliffordCost, CommunicationCost,
-	Constructed, Control, ControlState, CostComparison, CostComponents, CostProfile,
-	DependencyKind, DeploymentKind, DeploymentSnapshot, Gate, MatrixPolicy, NativeCost,
-	NumericalOperator, OptimizationLimits, OptimizationOptions, OptimizationTarget, Optimizer,
-	OptimizerInput, OptimizerInputKind, OptimizerSnapshot, OracleFragment, Program,
-	QuantumRegionBuilder, StopReason, validate_mandatory_projection,
+	Angle, ApproximationMode, BudgetCategory, BudgetLedger, CommunicationCost, Constructed,
+	Control, ControlState, CostProfile, DependencyKind, DeploymentKind, DeploymentSnapshot, Gate,
+	MatrixPolicy, NativeWeights, NumericalOperator, OptimizationLimits, OptimizationOptions,
+	OptimizationTarget, Optimizer, OptimizerInput, OptimizerInputKind, OptimizerSnapshot,
+	OracleFragment, Program, QuantumRegionBuilder, StopReason, validate_mandatory_projection,
 };
 use std::sync::{Arc, Barrier};
 
@@ -27,8 +26,12 @@ fn embedded_fragment_cost_uses_actual_wider_deployment() -> Result<()> {
 	let deployment =
 		DeploymentSnapshot::new(DeploymentKind::StateVector, 3, false, false, false, 0, 1, 8)?;
 	let ledger = BudgetLedger::new(OptimizationLimits::default());
-	expect_true!(NativeCost::from_plan(&plan, deployment, &ledger, 0).is_err());
-	let cost = NativeCost::from_embedded_plan(&plan, deployment, &ledger, 0)?;
+	let target = OptimizationTarget::once(deployment, CostProfile::default())?;
+	expect_true!(target.forecast(&plan, &ledger).is_err());
+	let cost = target
+		.forecast_embedded(&plan, &ledger)?
+		.native()
+		.ok_or(quest_compile::Error::InvalidId)?;
 	expect_eq!(cost.dispatches(), 1);
 	expect_eq!(cost.state_passes(), 1);
 	Ok(())
@@ -165,87 +168,8 @@ fn shared_nested_oracle_trace_stops_at_work_limit_before_expansion() -> Result<(
 }
 
 #[gtest]
-fn native_v1_score_is_exact_and_density_multiplier_is_single_sided() -> Result<()> {
-	let cost = CostComponents::new(
-		NativeCost::new(512, 3, 1, 4, 5, CommunicationCost::known(8)),
-		CliffordCost::new(2, 1, 3, 4),
-	);
-	let state = distributed_target(CostProfile::NativeV1)?;
-	expect_eq!(state.score(&cost)?.known(), &ratio(337, 2));
-	let density = OptimizationTarget::new(
-		DeploymentSnapshot::new(
-			DeploymentKind::DensityMatrix,
-			2,
-			false,
-			true,
-			false,
-			0,
-			2,
-			8,
-		)?,
-		ratio(2, 1),
-		CostProfile::NativeV1,
-	)?;
-	expect_eq!(density.score(&cost)?.known(), &ratio(593, 2));
-	Ok(())
-}
-
-#[gtest]
-fn changed_opaque_communication_is_unscorable() -> Result<()> {
-	let target = distributed_target(CostProfile::NativeV1)?;
-	let old = CostComponents::new(
-		NativeCost::new(0, 2, 1, 1, 0, CommunicationCost::opaque(vec![10, 20])?),
-		CliffordCost::new(0, 0, 1, 2),
-	);
-	let same = CostComponents::new(
-		NativeCost::new(0, 1, 1, 1, 0, CommunicationCost::opaque(vec![10, 20])?),
-		CliffordCost::new(0, 0, 1, 1),
-	);
-	let changed = CostComponents::new(
-		NativeCost::new(0, 1, 1, 1, 0, CommunicationCost::opaque(vec![10, 21])?),
-		CliffordCost::new(0, 0, 1, 1),
-	);
-	expect_eq!(target.compare(&same, &old)?, CostComparison::Better);
-	expect_eq!(target.compare(&changed, &old)?, CostComparison::Unscorable);
-	Ok(())
-}
-
-#[gtest]
-fn clifford_profile_orders_lexicographically() -> Result<()> {
-	let target = distributed_target(CostProfile::CliffordTV1)?;
-	let expensive_native = CostComponents::new(
-		NativeCost::new(
-			4096,
-			100,
-			100,
-			100,
-			100,
-			CommunicationCost::opaque(vec![1])?,
-		),
-		CliffordCost::new(1, 10, 20, 30),
-	);
-	let cheaper_native = CostComponents::new(
-		NativeCost::new(0, 0, 0, 0, 0, CommunicationCost::opaque(vec![1])?),
-		CliffordCost::new(2, 0, 0, 0),
-	);
-	expect_eq!(
-		target.compare(&expensive_native, &cheaper_native)?,
-		CostComparison::Better
-	);
-	let changed_communication = CostComponents::new(
-		NativeCost::new(0, 0, 0, 0, 0, CommunicationCost::opaque(vec![2])?),
-		CliffordCost::new(0, 0, 0, 0),
-	);
-	expect_eq!(
-		target.compare(&changed_communication, &cheaper_native)?,
-		CostComparison::Unscorable
-	);
-	Ok(())
-}
-
-#[gtest]
 fn options_reject_invalid_global_epsilon_and_hard_limit_excess() -> Result<()> {
-	let target = distributed_target(CostProfile::NativeV1)?;
+	let target = distributed_target(CostProfile::NativeV2(NativeWeights::default()))?;
 	expect_true!(ApproximationMode::global(ratio(0, 1)).is_err());
 	expect_true!(
 		ApproximationMode::global(quest_compile::RBig::from_parts_signed(
@@ -258,7 +182,7 @@ fn options_reject_invalid_global_epsilon_and_hard_limit_excess() -> Result<()> {
 		OptimizationTarget::new(
 			target.deployment(),
 			quest_compile::RBig::from_parts_signed(1.into(), (-2).into()),
-			CostProfile::NativeV1,
+			CostProfile::NativeV2(NativeWeights::default()),
 		)
 		.is_err()
 	);
@@ -290,17 +214,17 @@ fn recipe_inventory_counts_density_numerical_pass_once() -> Result<()> {
 		1,
 		4,
 	)?;
-	let cost = NativeCost::from_recipe_inventory(
-		inventory,
-		deployment,
-		3,
-		0,
-		CommunicationCost::known(0),
-	)?;
-	expect_eq!(cost.preparation_bytes(), 128);
+	let target = OptimizationTarget::once(deployment, CostProfile::default())?;
+	let ledger = BudgetLedger::new(OptimizationLimits::default());
+	let cost = target
+		.forecast(&plan, &ledger)?
+		.native()
+		.ok_or(quest_compile::Error::InvalidId)?;
+	expect_eq!(inventory.arithmetic(), 2);
+	expect_eq!(cost.payload_bytes(), 128);
 	expect_eq!(cost.dispatches(), 2);
 	expect_eq!(cost.state_passes(), 1);
-	expect_eq!(cost.arithmetic(), 3);
+	expect_eq!(cost.arithmetic(), 2);
 	Ok(())
 }
 
@@ -309,7 +233,7 @@ fn consuming_entrypoints_preserve_input_kind_and_expose_no_search() -> Result<()
 	let deployment =
 		DeploymentSnapshot::new(DeploymentKind::StateVector, 1, false, false, false, 0, 1, 2)?;
 	let options = OptimizationOptions::new(
-		OptimizationTarget::once(deployment, CostProfile::NativeV1)?,
+		OptimizationTarget::once(deployment, CostProfile::NativeV2(NativeWeights::default()))?,
 		OptimizationLimits::default(),
 		ApproximationMode::Disabled,
 	)?;
@@ -340,6 +264,39 @@ fn consuming_entrypoints_preserve_input_kind_and_expose_no_search() -> Result<()
 	let structured = Program::<Constructed>::parse("qubit q; h q;", "optimizer.qasm")?.verify()?;
 	let result = Optimizer::from_verified_structured(structured, options)?.finish_without_search();
 	expect_eq!(result.input_kind(), OptimizerInputKind::VerifiedStructured);
+	Ok(())
+}
+
+#[gtest]
+fn parallel_dependencies_preserve_each_mandatory_reason() -> Result<()> {
+	let mut builder = QuantumRegionBuilder::new(1, 0)?;
+	let q = builder.qubit(0)?;
+	let a = builder.gate(Gate::H, &[q], &[])?;
+	let b = builder.gate(Gate::X, &[q], &[])?;
+	let edge = |kind| quest_compile::DependencyEdge {
+		before: a,
+		after: b,
+		kind,
+	};
+	let explicit = edge(DependencyKind::Explicit);
+	let classical = edge(DependencyKind::Classical);
+	let mapping = [(a, Some(a)), (b, Some(b))];
+	let ledger = BudgetLedger::new(OptimizationLimits::default());
+	let validate = |candidate: &[quest_compile::DependencyEdge]| {
+		validate_mandatory_projection(&[explicit, classical], &mapping, candidate, &ledger)
+	};
+	validate(&[classical, explicit, classical])?;
+	expect_true!(validate(&[classical, classical]).is_err());
+	expect_true!(validate(&[explicit, edge(DependencyKind::Quantum)]).is_err());
+	let reverse = quest_compile::DependencyEdge {
+		before: b,
+		after: a,
+		..classical
+	};
+	expect_true!(matches!(
+		validate(&[classical, explicit, reverse]),
+		Err(quest_compile::Error::Cycle)
+	));
 	Ok(())
 }
 
@@ -406,7 +363,7 @@ fn required_global_rejects_uncertified_numerical_composition() -> Result<()> {
 	let deployment =
 		DeploymentSnapshot::new(DeploymentKind::StateVector, 1, false, false, false, 0, 1, 2)?;
 	let options = OptimizationOptions::new(
-		OptimizationTarget::once(deployment, CostProfile::NativeV1)?,
+		OptimizationTarget::once(deployment, CostProfile::NativeV2(NativeWeights::default()))?,
 		OptimizationLimits::default(),
 		ApproximationMode::global(ratio(1, 10))?,
 	)?;
@@ -437,7 +394,7 @@ fn bound_input_accounts_for_retained_numerical_payload_before_publication() -> R
 		16,
 	)?;
 	let options = OptimizationOptions::new(
-		OptimizationTarget::once(deployment, CostProfile::NativeV1)?,
+		OptimizationTarget::once(deployment, CostProfile::NativeV2(NativeWeights::default()))?,
 		OptimizationLimits::new(10_000_000, 1_024)?,
 		ApproximationMode::Disabled,
 	)?;
@@ -453,7 +410,7 @@ fn ideal_binding_reserves_symbolic_replay_work_before_bind() -> Result<()> {
 	let deployment =
 		DeploymentSnapshot::new(DeploymentKind::StateVector, 1, false, false, false, 0, 1, 2)?;
 	let options = OptimizationOptions::new(
-		OptimizationTarget::once(deployment, CostProfile::NativeV1)?,
+		OptimizationTarget::once(deployment, CostProfile::NativeV2(NativeWeights::default()))?,
 		OptimizationLimits::new(10_000, 256 * 1024 * 1024)?,
 		ApproximationMode::Disabled,
 	)?;
@@ -469,7 +426,7 @@ fn warmed_ideal_clones_keep_the_same_work_admission_limit() -> Result<()> {
 	let deployment =
 		DeploymentSnapshot::new(DeploymentKind::StateVector, 1, false, false, false, 0, 1, 2)?;
 	let options = OptimizationOptions::new(
-		OptimizationTarget::once(deployment, CostProfile::NativeV1)?,
+		OptimizationTarget::once(deployment, CostProfile::NativeV2(NativeWeights::default()))?,
 		OptimizationLimits::new(10_000, 256 * 1024 * 1024)?,
 		ApproximationMode::Disabled,
 	)?;
@@ -490,7 +447,7 @@ fn ordinary_128_angle_ideal_program_fits_default_shared_work_limit() -> Result<(
 	let deployment =
 		DeploymentSnapshot::new(DeploymentKind::StateVector, 1, false, false, false, 0, 1, 2)?;
 	let options = OptimizationOptions::new(
-		OptimizationTarget::once(deployment, CostProfile::NativeV1)?,
+		OptimizationTarget::once(deployment, CostProfile::NativeV2(NativeWeights::default()))?,
 		OptimizationLimits::default(),
 		ApproximationMode::Disabled,
 	)?;
@@ -507,7 +464,7 @@ fn structured_input_accounts_for_retained_source_before_publication() -> Result<
 	let deployment =
 		DeploymentSnapshot::new(DeploymentKind::StateVector, 1, false, false, false, 0, 1, 2)?;
 	let options = OptimizationOptions::new(
-		OptimizationTarget::once(deployment, CostProfile::NativeV1)?,
+		OptimizationTarget::once(deployment, CostProfile::NativeV2(NativeWeights::default()))?,
 		OptimizationLimits::new(10_000_000, 1024)?,
 		ApproximationMode::Disabled,
 	)?;
@@ -521,7 +478,7 @@ fn structured_input_rejects_target_width_mismatch() -> Result<()> {
 	let deployment =
 		DeploymentSnapshot::new(DeploymentKind::StateVector, 2, false, false, false, 0, 1, 4)?;
 	let options = OptimizationOptions::new(
-		OptimizationTarget::once(deployment, CostProfile::NativeV1)?,
+		OptimizationTarget::once(deployment, CostProfile::NativeV2(NativeWeights::default()))?,
 		OptimizationLimits::default(),
 		ApproximationMode::Disabled,
 	)?;
@@ -570,7 +527,11 @@ fn plan_cost_derives_u_signed_flips_and_density_scalar_noop() -> Result<()> {
 	let plan = builder.finish()?.bind(&[])?.plan()?;
 	let state =
 		DeploymentSnapshot::new(DeploymentKind::StateVector, 2, false, false, false, 0, 1, 4)?;
-	let cost = NativeCost::from_plan(&plan, state, &ledger, 0)?;
+	let target = OptimizationTarget::once(state, CostProfile::default())?;
+	let cost = target
+		.forecast(&plan, &ledger)?
+		.native()
+		.ok_or(quest_compile::Error::InvalidId)?;
 	expect_eq!(cost.dispatches(), 12);
 	expect_eq!(cost.state_passes(), 12);
 	expect_eq!(cost.arithmetic(), 20);
@@ -584,7 +545,11 @@ fn plan_cost_derives_u_signed_flips_and_density_scalar_noop() -> Result<()> {
 		1,
 		16,
 	)?;
-	let cost = NativeCost::from_plan(&plan, density, &ledger, 0)?;
+	let target = OptimizationTarget::once(density, CostProfile::default())?;
+	let cost = target
+		.forecast(&plan, &ledger)?
+		.native()
+		.ok_or(quest_compile::Error::InvalidId)?;
 	expect_eq!(cost.dispatches(), 12);
 	expect_eq!(cost.state_passes(), 11);
 	expect_eq!(cost.arithmetic(), 19);

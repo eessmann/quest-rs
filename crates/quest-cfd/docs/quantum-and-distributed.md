@@ -24,7 +24,7 @@ $$
 A x=b,\qquad A\in\mathbb C^{D\times D},\qquad D=NT.
 $$
 
-The history unknown concatenates configuration amplitudes at temporal nodes. It has configuration mass scaling but no additional temporal square-root mass scaling. Uniform coefficient sampling therefore differs from temporal quadrature sampling. The right-hand side injects the initial condition into the first temporal source block and adds the external lifted source at every temporal quadrature node. The solver encodes this nonsymmetric $A$ directly through its adjoint, without forming normal equations. See [configuration assembly](../src/configuration.rs) and [history assembly](../src/history.rs).
+The history unknown concatenates configuration amplitudes at temporal nodes. It has configuration mass scaling but no additional temporal square-root mass scaling. Uniform coefficient sampling therefore differs from temporal quadrature sampling. The right-hand side injects the initial condition into the first temporal source block and adds the external lifted source at every temporal quadrature node. The solver encodes this nonsymmetric $A$ directly through its adjoint, without forming normal equations. See [configuration assembly](../src/configuration_space/configuration.rs) and [history assembly](../src/histories/history.rs).
 
 ## 2. The block-encoding identity
 
@@ -38,7 +38,7 @@ The associated orthogonal projectors are $\Pi_R=P_RP_R^\dagger$ and $\Pi_L=P_LP_
 
 “Exact” here describes the mathematical construction with ideal rotations and phases. Binary64 coefficients, transcendental angle evaluation, and simulator arithmetic introduce separate errors. A verified scalar response polynomial does not automatically certify those encoding or execution errors. Conversely, testing only the successful block cannot verify the complete unitary: QSVT also uses its failure sectors and adjoint.
 
-The [QSVT framework of Gilyén, Su, Low, and Wiebe](https://arxiv.org/abs/1806.01838) transforms singular values through alternating applications of an encoding, its adjoint, and projector phases. The repository exposes these interfaces through [compact logical spaces](../../quest-qsvt/src/space.rs) and owning replay objects rather than requiring a dense matrix for $U$.
+The [QSVT framework of Gilyén, Su, Low, and Wiebe](https://arxiv.org/abs/1806.01838) transforms singular values through alternating applications of an encoding, its adjoint, and projector phases. The repository exposes these interfaces through [compact logical spaces](../../quest-qsvt/src/encoding/space.rs) and owning replay objects rather than requiring a dense matrix for $U$.
 
 ## 3. Arithmetic structure and weighted stencils
 
@@ -50,7 +50,7 @@ $$
 
 the shifts can be described without enumerating basis states. [`TensorShiftEncoding`](../../quest-qsvt/src/structured.rs) combines modular additions on disjoint registers. Controlled ripple-carry gates implement the additions, and reversing them implements the adjoint.
 
-[`StructuredStencilEncoding`](../../quest-qsvt/src/structured_stencil.rs) freezes the complex weights and shift recipes. It removes zero-weight terms, pads the number of labels to $K=2^{\lceil\log_2\max(1,L)\rceil}$, and uses $\beta=\max_t|w_t|$, $\alpha=K\beta$. Uniform color preparation, a color-conditioned flag rotation and phase, and the selected arithmetic shift yield the block $B/\alpha$. Unused labels produce failure amplitudes. Coincident shifts can add in the matrix, so $\beta$ here is the largest **term weight**, not necessarily the largest assembled matrix entry.
+[`StructuredStencilEncoding`](../../quest-qsvt/src/structured/stencil.rs) freezes the complex weights and shift recipes. It removes zero-weight terms, pads the number of labels to $K=2^{\lceil\log_2\max(1,L)\rceil}$, and uses $\beta=\max_t|w_t|$, $\alpha=K\beta$. Uniform color preparation, a color-conditioned flag rotation and phase, and the selected arithmetic shift yield the block $B/\alpha$. Unused labels produce failure amplitudes. Coincident shifts can add in the matrix, so $\beta$ here is the largest **term weight**, not necessarily the largest assembled matrix entry.
 
 This original stencil implementation stores recipes and coefficients, not CSR rows or a permutation table of length $N$. The newer [encoding portfolio](../../quest-qsvt/docs/portfolio.md) separately implements the supported arithmetic base and PREP/UNPREP constructions from [Sünderhauf, Campbell, and Camps](https://arxiv.org/abs/2302.10949v2). Its column map is identity, its row map is a reversible tensor shift, and nonwrapping stencils have explicit range flags. PREP is restricted to label-preserving maps satisfying the required commutation identity. Its nominal normalization is $\sum_t|w_t|$; base normalization is $K\beta$. Complex phases, padded labels and failure flags retain their whole-unitary behavior. Preamplification and hierarchical compression remain unimplemented experiments.
 
@@ -208,7 +208,7 @@ Executable basis indices must fit checked machine-width arithmetic and the nativ
 
 ## 9. What MPI owns and communicates
 
-An immutable [`MatchingShard`](../../quest-qsvt/src/matching_shard.rs) owns records whose original source column satisfies $j\bmod P=r$, for rank $r$ among admitted power-of-two parts $P$. Records include completed destinations and flag rotation/phase parameters. Missing records imply identity permutation and zero successful coefficient. Completion-only transitions must still be present. Adjoint execution uses the same original-column coefficient owner, reading the forward destination before applying the inverse operation.
+An immutable [`MatchingShard`](../../quest-qsvt/src/matching/shard.rs) owns records whose original source column satisfies $j\bmod P=r$, for rank $r$ among admitted power-of-two parts $P$. Records include completed destinations and flag rotation/phase parameters. Missing records imply identity permutation and zero successful coefficient. Completion-only transitions must still be present. Adjoint execution uses the same original-column coefficient owner, reading the forward destination before applying the inverse operation.
 
 The scalar header includes dimensions, layout, normalization, source identity, expected completed-record count, and a commutative record digest. Collective preparation checks agreement, ownership, aggregate count/digest, and permutation validity. The compatibility FNV identity and wrapping digest detect ordinary inconsistency; they are not cryptographic authentication. The [sharded producer and persistence layer](../../../docs/research/distributed-matching.md) additionally retain SHA-256 file integrity and a canonical semantic digest. It consumes locally generated COO or CSR partitions, preserves duplicate ordinals, performs bounded canonicalization and synchronous endpoint-arbitrated coloring, and completes permutations through distributed path records. A complete CSR is never required before partitioning. Immutable serial-HDF5 logical buckets can be reloaded at a different compatible rank count; manifest publication follows collective success. Neither digest proves the physical discretization correct.
 

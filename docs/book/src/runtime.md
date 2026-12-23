@@ -1,6 +1,55 @@
 # Runtime limits, effects, and ownership
 
-Preparation resolves static gate parameters, operands and signed controls once into reusable native dispatch records. Execution interprets verified CFG blocks, passes block arguments, evaluates typed classical instructions, and issues checked gate/measurement/reset/barrier requests to a quantum backend. The pure `QuantumBackend` trait also supports frontend tests without loading QuEST. The native facade connects these requests to environment-bound registers.
+The interpreter walks verified control-flow blocks, evaluates classical
+instructions and sends checked requests to a `QuantumBackend`. QuEST binds
+native resources to an environment. A test backend can observe the same
+requests without loading QuEST.
+
+## Before the first effect
+
+Portable plans use checked Rust sizes. QuEST preparation checks the native
+register width before reserving storage, then admits the plan against the
+environment's resource and numerical limits. A valid portable plan can
+therefore exceed a particular backend's capacity.
+
+SSA verification records whether the entry region can reach a numerical
+payload or a retained oracle. It follows calls and both branch edges,
+including a branch that a particular input will skip. Uncalled definitions
+and disconnected blocks add no requirements. The verifier still checks
+every definition for recursion and frame limits.
+
+Adapters register typed handlers through `QuantumBackend::PAYLOAD` and
+`QuantumBackend::ORACLE`. Both interpreter entry points reject a missing
+required handler before any quantum effect. For example, an X followed by
+a conditional oracle call leaves the register untouched on an adapter
+without oracle support, even when the condition is false. A target selected
+by a measurement is checked when that instruction runs. An invalid target
+at that point leaves the earlier measurement in the completed prefix.
+
+## Replaying prepared gates
+
+`PreparedDispatch` holds static builtin requests for one verified program
+and its captured values. `Interpreter::run_prepared` checks both before any
+effect. A dispatch ID identifies a gate occurrence and a lane within that
+publication. Reusing the ID across unrelated programs is invalid.
+
+The portable action includes the numerical adjoint. QuEST retains a recipe
+for each static finite or SSA gate and lowers a dynamic action when its
+operands become available. For example, a negative-controlled inverse Rx
+uses a signed native rotation by the negated angle. Phase shifts instead
+toggle the negative controls with X and restore them in reverse order.
+The scalar terms in U and Sx use the same rule as an explicit global phase.
+With controls, these terms change the relative phase between branches.
+
+For example, `pow(2) @ negctrl @ rx(0.5) c, t;` with two wires in each
+register issues four requests in order. The interpreter charges the four
+steps before dispatching the first lane. Each backend call borrows the
+prepared parameters, targets and signed controls. If the third call fails,
+the error reports two completed operations.
+
+Runtime-dependent operands are resolved when their instruction executes.
+Nested gate calls that add controls or take an adjoint use a private buffer
+so that a later replay sees the original operands.
 
 ## Separate budgets
 

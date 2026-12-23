@@ -1,4 +1,12 @@
-use crate::{Error, Left, LogicalSpace, NumericalPolicy, OracleFragment, Result, Right};
+mod dense;
+mod projection;
+mod space;
+
+pub use dense::{DenseEncodingBuilder, DenseNormalization};
+pub use projection::{OperandLayout, Projection, ProjectionControl, ProjectionSpace};
+pub use space::{Left, LogicalSpace, ProjectorKind, Right};
+
+use crate::{Error, NumericalPolicy, OracleFragment, Result};
 use std::sync::Arc;
 
 /// Positive physical normalization; never silently replaced by its square.

@@ -31,7 +31,7 @@ Physical scaling assumes the supplied register is the relevant inverse output;
 the reducer does not establish that provenance for arbitrary caller-written states.
 
 The observable is any
-[`CoordinateObservable`](../src/coordinate_values.rs): a real value, or `None` for an
+[`CoordinateObservable`](../src/readout/coordinate_values.rs): a real value, or `None` for an
 unselected coordinate, at each coordinate of one temporal node block. The reducer maps
 each history index through the temporal layout, so an observable never sees one. It
 declares its range, its query costs and the part of its query work that decides

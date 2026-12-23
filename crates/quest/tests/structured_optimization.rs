@@ -124,7 +124,7 @@ fn terminal_structured_fusion_preserves_full_native_state_and_density_operators(
 			let options = OptimizationOptions::new(
 				OptimizationTarget::once(
 					a.deployment().compiler_snapshot()?,
-					CostProfile::NativeV1,
+					CostProfile::NativeV2(quest::NativeWeights::default()),
 				)?,
 				OptimizationLimits::default(),
 				ApproximationMode::Disabled,

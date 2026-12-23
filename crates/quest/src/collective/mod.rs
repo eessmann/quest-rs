@@ -36,8 +36,15 @@
 //! let _: Result<(), quest::Error> =
 //!     env.step(Operation::StateVector, &[], |step| step.commit((), |(), _| Ok(())));
 //! ```
+#[cfg_attr(
+	not(any(test, feature = "qsvt", all(feature = "mpi", quest_native_mpi))),
+	expect(dead_code, reason = "only coherent owners admit a whole plan")
+)]
+pub(crate) mod admission;
 mod context;
 mod operation;
+#[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
+pub(crate) mod payload;
 mod placement;
 mod step;
 

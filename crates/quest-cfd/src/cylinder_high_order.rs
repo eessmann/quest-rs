@@ -5,7 +5,6 @@
 	clippy::suboptimal_flops,
 	reason = "Validated finite P2 source dimensions and explicit checked workflow admission bound every indexed operation"
 )]
-#[path = "cylinder_evolution.rs"]
 mod evolution;
 pub use crate::reference_rk4::Rk4Progress;
 use crate::{

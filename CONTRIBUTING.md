@@ -28,11 +28,58 @@ the public packages. Common implementation locations are:
 - `crates/quest-numerics/` and `crates/quest-polynomial/`: checked arithmetic, enclosures, AD, root coverage, static expressions and approximation certificates.
 - `crates/quest-synthesis/` and `crates/quest-math/`: bounded candidate generation and independent exact verification.
 - `crates/quest-qsp/` and `crates/quest-qsvt/`: response synthesis, frozen numerical certification and typed transformation routes.
+- `crates/quest-cfd/src/` groups configuration spaces, lifting, histories and readout by physical responsibility. Public module imports are collected in `lib.rs`.
 - `crates/quest-build/`: installed native configuration and executable runtime paths.
 - `crates/quest-sys/src/cxx_bindings/`: C++ adapters and the low-level CXX bridge.
 - `crates/xtask/`: binding generator, templates and native consumer validation.
 - `crates/quest/examples/` and `crates/quest-sys/examples/`: runnable examples.
 - `docs/book/`: user guide, with source snippets from examples and tests.
+
+### Following a circuit through the compiler
+
+The structured path consumes `Program<Constructed>`, `Program<Verified>`,
+`Program<Lowered>` and `Program<Executable>` in order. Finite circuits can also
+enter through a `QuantumRegion` and bind parameters before numerical passes.
+Use the following map to locate the code responsible for each decision.
+
+| Decision | Implementation |
+| --- | --- |
+| Capture DSL inputs and import finite regions | [Builder](crates/quest-compile/src/builder.rs) and [import](crates/quest-compile/src/builder/import.rs) |
+| Verify structured control flow or finite quantum dependencies | [SSA verification](crates/quest-language/src/ssa/verify.rs) and [quantum regions](crates/quest-language/src/quantum/) |
+| Derive reachable backend requirements and check typed handlers | [Call graph](crates/quest-language/src/ssa/verify/calls.rs) and [interpreter](crates/quest-language/src/vm/mod.rs) |
+| Preserve exact semantics during rewrites | [Structured passes](crates/quest-compile/src/structured/) and [region passes](crates/quest-compile/src/optimize/) |
+| Choose and compose bounded numerical candidates | [Logical estimates](crates/quest-compile/src/optimize/numerical.rs), [fusion](crates/quest-compile/src/optimize/fusion.rs) and [terminal scoring](crates/quest-compile/src/optimize/terminal.rs) |
+| Account for work, deployment and opaque communication | [Optimizer budgets](crates/quest-compile/src/optimizer_contracts/budget.rs) and [target forecasts](crates/quest-compile/src/optimizer_contracts/cost.rs) |
+| Resolve static lanes and replay borrowed requests | [Prepared dispatch](crates/quest-language/src/vm/prepared.rs) and [interpreter dispatch](crates/quest-language/src/vm/dispatch.rs) |
+| Resolve gate meaning and adjoints | [Gate actions](crates/quest-language/src/quantum/model.rs) and [requests](crates/quest-language/src/vm/dispatch.rs) |
+| Describe QuEST calls and execute signed controls | [Gate recipes](crates/quest-compile/src/dispatch_recipe/gate.rs) and [native executor](crates/quest/src/execution/gate.rs) |
+| Reuse prepared native resources and execute | [Preparation ledger](crates/quest/src/preparation/ledger.rs) and [execution](crates/quest/src/execution.rs) |
+
+Keep backend costs separate from proofs of equivalence. For example, a
+change to a native gate decomposition belongs in the dispatch recipe shared
+by scoring and preparation. It should leave the exact gate algebra unchanged.
+
+Run `cargo bench --locked -p quest-compile --bench compiler` for Criterion
+measurements of the compiler stages. The prepared replay case uses an
+observer backend to isolate interpreter work for 256 signed, controlled
+rotations. It excludes parsing, preparation and simulator kernels.
+The two `compiler/recipe_` cases visit 256 U gates with two negative controls.
+They compare walking a retained recipe with lowering each action during
+dispatch. Both consume every native call descriptor without invoking QuEST.
+
+For the [optimizer objectives](docs/book/src/optimization.md#choosing-what-to-count)
+run the compiler and prepared CPU cases separately.
+
+```sh
+cargo bench --locked -p quest-compile --bench compiler -- compiler/cost_
+cargo bench --locked -p quest-rs --bench runtime -- runtime/cost_
+```
+
+The compiler cases time a logical estimate, both target forecasts and exact
+native scoring. The runtime cases verify the selected program against the
+original on every amplitude before timing warm executions. They exclude
+preparation and state initialization. Record the deployment and execution
+count with any performance claim.
 
 ## Checks
 

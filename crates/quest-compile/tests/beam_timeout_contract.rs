@@ -34,7 +34,7 @@ fn worker_timeout_discards_request_and_preserves_prior_exact_improvement() -> Re
 	let options = OptimizationOptions::new(
 		OptimizationTarget::once(
 			DeploymentSnapshot::new(DeploymentKind::StateVector, 1, false, false, false, 0, 1, 2)?,
-			CostProfile::CliffordTV1,
+			CostProfile::CliffordTV2,
 		)?,
 		OptimizationLimits::default(),
 		ApproximationMode::Disabled,

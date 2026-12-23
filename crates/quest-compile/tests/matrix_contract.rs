@@ -74,6 +74,20 @@ fn matrix_admission_checks_finiteness_shape_and_budget() -> Result<()> {
 }
 
 #[gtest]
+fn owned_operators_require_a_square_power_of_two_including_scalars() -> Result<()> {
+	for (rows, cols) in [(2, 1), (2, 4), (3, 3), (0, 0)] {
+		expect_true!(matches!(
+			NumericalOperator::from_owned(Mat::<C>::zeros(rows, cols)),
+			Err(quest_language::matrix::Error::MatrixShape)
+		));
+	}
+	let scalar = NumericalOperator::from_owned(Mat::<C>::identity(1, 1))?;
+	expect_eq!(scalar.num_qubits(), 0);
+	expect_eq!(scalar.dimension(), 1);
+	Ok(())
+}
+
+#[gtest]
 fn padding_is_counted_and_noncontiguous_views_keep_logical_coordinates() -> Result<()> {
 	let a = fixture();
 	expect_true!(NumericalOperator::from_view(a.as_ref(), MatrixPolicy { max_bytes: 64 }).is_err());

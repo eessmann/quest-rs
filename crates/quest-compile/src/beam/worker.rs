@@ -1,7 +1,7 @@
 //! Worker admission, bounded hints, and retained independent certificates.
 use super::{
 	Arc, BeamMitmStatus, BitTest, BoundRegion, BudgetLease, BudgetLedger, Error, Gate, MitmResult,
-	ParameterId, QuantumRegion, RBig, Result, SemanticOperation, StopReason, ZxPasses,
+	ParameterId, QuantumRegion, RBig, Result, SemanticOperation, ZxPasses,
 };
 
 #[cfg(feature = "workers")]
@@ -194,13 +194,4 @@ pub(super) fn bind_candidate(
 		parent.binding_storage().clone(),
 	)?;
 	Ok(bound)
-}
-
-#[cfg(feature = "workers")]
-pub(super) fn budget_stop(reason: &str) -> StopReason {
-	if reason.contains("byte") || reason.contains("storage") || reason.contains("allocation") {
-		StopReason::StorageLimit
-	} else {
-		StopReason::WorkLimit
-	}
 }

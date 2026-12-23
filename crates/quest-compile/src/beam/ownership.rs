@@ -2,8 +2,8 @@
 #[cfg(feature = "workers")]
 use super::{ApproxHistory, Arc, ExactHistory, RBig};
 use super::{
-	BoundRegion, BudgetCategory, BudgetLease, BudgetLedger, CostComponents, Error, QuantumRegion,
-	Result, RoundingStatus,
+	BoundRegion, BudgetCategory, BudgetLease, BudgetLedger, Error, QuantumRegion, Result,
+	RoundingStatus, TargetForecast,
 };
 
 pub(super) fn reserve_candidate(
@@ -25,7 +25,7 @@ pub(super) fn reserve_candidate(
 pub(super) struct Candidate {
 	pub(super) source: Box<QuantumRegion>,
 	pub(super) bound: BoundRegion,
-	pub(super) score: CostComponents,
+	pub(super) score: TargetForecast,
 	pub(super) terminal_bound: Option<BoundRegion>,
 	pub(super) rounding: RoundingStatus,
 	pub(super) allowances: Vec<BudgetLease>,

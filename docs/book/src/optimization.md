@@ -46,7 +46,99 @@ Exact local rewrites cancel inverse operations and merge compatible exact rotati
 
 CNOT synthesis acts on a bounded linear reversible map over GF(2). Gaussian and PMH candidates use the same ordered wire interface; selection does not change the basis permutation. The exact affine parity pass tracks X offsets and parity-dependent phases, combines equal parities, and retains scalar phase. A coherent control turns a scalar into relative phase, so discarding it would invalidate the transformation.
 
-Numerical fusion happens after binding. It composes matrices in execution order over a bounded union of ordered targets and controls. Matrix dimension, workspace, and operation-count limits guard construction. Products use sequential faer evaluation. The report explicitly states that rounding changed; fusion does not manufacture an exact inverse or a certified approximation bound. Simulator cost reports are policy estimates, not measured speedup claims.
+Numerical fusion happens after binding. If the circuit applies `A` then `B`,
+the fused matrix is `B * A`. Target order determines the local basis.
+Identical signed controls stay external to the matrix. Differing control
+profiles are embedded in the local basis. Both forms count towards the wire
+limit, so a target with four shared controls needs a limit of at least five
+even when the product is only a two-by-two matrix.
+
+Both fusion passes check the program's matrix budget before composition.
+The source still owns its input matrices while the candidate is built.
+The budget must also accommodate retained products and temporary matrices.
+A candidate that would exceed the limit is skipped. Products use sequential
+faer evaluation and can change rounding. The report gives no exact inverse
+or certified approximation bound.
+
+## Choosing what to count
+
+Use `region.logical_estimate(SimulatorProfile::StateVector)` to inspect a
+bound region before selecting a backend. Each top-level instruction except
+a barrier counts once, including an identity, an oracle or a conditional.
+Shared matrix bytes count at every use. The density profile estimates two
+passes per operation. The portable `fuse` pass keeps its heuristic and
+records both estimates in `report.logical` as `LogicalChange { before, after }`.
+
+For a particular register, build an `OptimizationTarget` from
+`register.deployment().compiler_snapshot()?` and a cost profile. Use
+`OptimizationTarget::once` for one execution, or `new` with a positive
+exact rational expectation. The forecast checks the plan's width and uses
+the same budget ledger as other work in its request. This excerpt from the
+`optimize` example inspects the chosen bound region under a fresh reporting
+budget.
+
+```rust
+{{#include ../../../crates/quest/examples/optimize.rs:forecast}}
+```
+
+### Native V2
+
+`CostProfile::NativeV2(NativeWeights::default())` uses QuEST recipes. An
+identity issues zero calls. A U gate issues four, or ten with one negative
+control. Each is one logical operation. The score uses relative work units.
+With the default weights its known components are
+
+```text
+preparation = prepared_matrix_bytes / 1024
+per_run     = dispatches + sides × (2 × state_passes + arithmetic)
+              + coordination_steps + known_communication_bytes / local_state_bytes
+total       = preparation + expected_executions × per_run
+```
+
+All six weights are configurable positive integers. A pass counts a read
+and a write. The other five weights default to one. State vectors have
+one side and density matrices have two. The recipe already counts actual
+API calls, including any second matrix call. Only passes and arithmetic
+get the side multiplier. A local state holds 16 bytes per complex amplitude.
+
+Prepared payload includes forward and adjoint storage once per distinct
+matrix, numerical evidence and ordered control profile. A diagonal matrix
+costs one arithmetic unit per side. Dense work uses the dimension actually
+dispatched. For example, a two-by-two unitary with three native controls
+retains dimension two. Embedding those controls into a general matrix raises
+the dimension to sixteen. Use `with_overhead` for known extra coordination
+and communication per run. All divisions and expected counts stay rational.
+
+### Clifford+T V2
+
+`CostProfile::CliffordTV2` compares the following quantities in order.
+A smaller value at the first difference wins.
+
+1. Explicit T and T† gates, including controlled occurrences.
+2. T-depth, the largest number of those gates on one dependency path.
+3. Gates with at least two wires, counting controls.
+4. Longest dependency path counting every instruction.
+5. Total instructions, including barriers and effects.
+
+This is a structural objective for one circuit. An oracle counts as one
+instruction. Arbitrary rotations receive no assumed T synthesis cost.
+Structured search compares changed blocks separately, preserving static
+barriers and declining comparisons when an effect would hide dependencies.
+It skips numerical fusion for this profile.
+
+### Comparing forecasts
+
+Use `target.compare` to check deployments, profiles and weights. Both
+objectives keep the incumbent on a tie or when opaque MPI traffic differs.
+Only identical ordered traces on the same deployment cancel. The trace
+retains signed controls, wire order, angle bits, matrix dispatch mode and
+nested oracle boundaries and adjoints. It ignores identities, barriers
+and occurrence identifiers. Known overhead never removes an unknown
+component. A lower known total alone cannot justify publication.
+
+For speed claims measure the prepared programs on the intended deployment.
+The compiler and runtime Criterion cases separate forecasting, exact
+scoring and execution. Timings never enter candidate selection.
 
 ## Certified generation boundaries
 

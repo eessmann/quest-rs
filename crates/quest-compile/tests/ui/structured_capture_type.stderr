@@ -8,7 +8,7 @@ error[E0277]: the trait bound `bool: AngleCapture` is not satisfied
   |             required by a bound introduced by this call
   |
 help: the following other types implement trait `AngleCapture`
- --> src/capture.rs
+ --> src/builder/capture.rs
   |
   | impl AngleCapture for f64 {
   | ^^^^^^^^^^^^^^^^^^^^^^^^^ `f64`
@@ -16,7 +16,7 @@ help: the following other types implement trait `AngleCapture`
   | impl AngleCapture for Angle {
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^ `quest_compile::Angle`
 note: required by a bound in `capture_angle`
- --> src/capture.rs
+ --> src/builder/capture.rs
   |
   | pub fn capture_angle(value: impl AngleCapture) -> Result<CapturedAngle, LanguageError> {
   |                                  ^^^^^^^^^^^^ required by this bound in `capture_angle`

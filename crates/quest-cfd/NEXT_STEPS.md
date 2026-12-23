@@ -228,8 +228,8 @@ flowchart LR
 
 ### Task 1 — Separate numerical errors and automate full-DG refinements
 
-**Files:** Extend [configuration](src/configuration.rs),
-[lift](src/lift.rs), [history](src/history.rs) and
+**Files:** Extend [configuration](src/configuration_space/configuration.rs),
+[lift](src/lift.rs), [history](src/histories/history.rs) and
 [CLI](../quest-cfd-cli/src/main.rs). Proposed: `src/campaign.rs`,
 `tests/campaign.rs` and a workspace
 `docs/verification/fixtures/quest-cfd/refine.py` driver.
@@ -326,7 +326,7 @@ operator and passes classical refinement. Simply removing the rejection fails.
 
 ### Task 4 — Useful history spectral evidence and reciprocal error budgets
 
-**Files:** Extend [history](src/history.rs), [solver](src/solve.rs),
+**Files:** Extend [history](src/histories/history.rs), [solver](src/solve.rs),
 `crates/quest-qsvt/src/reciprocal.rs`, [history tests](tests/kvn_history.rs) and
 [solve tests](tests/solve.rs). Proposed: `tests/history_bounds.rs`.
 
@@ -353,7 +353,7 @@ preconditioner and state preparation.
 ### Task 5 — Complete paper-specific structured encodings
 
 **Files:** Extend `crates/quest-qsvt/src/structured.rs`,
-`structured_stencil.rs` and their tests. Proposed in that crate:
+`crates/quest-qsvt/src/structured/stencil.rs` and their tests. Proposed in that crate:
 `src/structured_base.rs`, `tests/structured_base.rs`.
 
 **Interfaces:** Retain arithmetic source recipes, normalization, layout,
@@ -377,7 +377,7 @@ without a reversible implementation does not pass.
 ### Task 6 — Distributed sparse loading, matching and permutation preparation
 
 **Files:** Extend `crates/quest-numerics/src/sparse.rs`,
-`crates/quest-qsvt/src/matching_shard.rs`, and `crates/quest-qsvt-io/src/`.
+`crates/quest-qsvt/src/matching/shard.rs`, and `crates/quest-qsvt-io/src/`.
 Proposed: `crates/quest-qsvt-io/src/sharded_sparse.rs`,
 `crates/quest/src/qsvt/matching/preprocess.rs` and focused integration tests.
 
@@ -409,7 +409,7 @@ matching reaches execution through fused native preparation. The original task
 follows for reference.
 
 **Files:** Extend `crates/quest-qsvt/src/replay.rs`, `replay_transform.rs`,
-`crates/quest/src/qsvt/matching_transform.rs` and their tests. Proposed:
+`crates/quest/src/qsvt/source_transform.rs` and their tests. Proposed:
 `crates/quest/tests/sharded_replay.rs`.
 
 **Interfaces:** Consume immutable shard resources and source-bound
@@ -429,8 +429,8 @@ while retaining only admitted chunks and owned source data per rank.
 ### Task 8 — Distributed CFD solve, RHS preparation and observables
 
 **Files:** Extend [solver](src/solve.rs), [CLI](../quest-cfd-cli/src/main.rs),
-[configuration observables](src/configuration.rs),
-`crates/quest/src/collective.rs` and native matching execution. Proposed:
+[configuration observables](src/configuration_space/configuration.rs),
+`crates/quest/src/collective/mod.rs` and native matching execution. Proposed:
 `src/observables.rs`, `tests/distributed_solve.rs`.
 
 **Interfaces:** Add an explicit distributed workflow using local-shard source

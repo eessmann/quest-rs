@@ -2,9 +2,9 @@ use googletest::{Result, prelude::*};
 #[allow(unused_imports)]
 use quest_compile::prelude::*;
 use quest_compile::{
-	ApproximationMode, BeamOptions, CostProfile, DeploymentKind, DeploymentSnapshot, Gate,
-	OptimizationEvidence, OptimizationLimits, OptimizationOptions, OptimizationTarget, Optimizer,
-	OptimizerInput, QuantumRegionBuilder,
+	ApproximationMode, BeamOptions, BoundGate, CostProfile, DeploymentKind, DeploymentSnapshot,
+	Gate, NativeWeights, Operation, OptimizationEvidence, OptimizationLimits, OptimizationOptions,
+	OptimizationTarget, Optimizer, OptimizerInput, QuantumRegionBuilder,
 };
 
 fn options(width: usize) -> quest_compile::Result<OptimizationOptions> {
@@ -22,10 +22,79 @@ fn options(width: usize) -> quest_compile::Result<OptimizationOptions> {
 		amplitudes,
 	)?;
 	OptimizationOptions::new(
-		OptimizationTarget::once(deployment, CostProfile::CliffordTV1)?,
+		OptimizationTarget::once(deployment, CostProfile::CliffordTV2)?,
 		OptimizationLimits::default(),
 		ApproximationMode::Disabled,
 	)
+}
+
+fn distributed_optimizers(
+	gates: [Gate; 2],
+	profile: CostProfile,
+) -> quest_compile::Result<[Optimizer; 2]> {
+	let deployment =
+		DeploymentSnapshot::new(DeploymentKind::StateVector, 2, false, true, false, 0, 2, 2)?;
+	let options = OptimizationOptions::new(
+		OptimizationTarget::once(deployment, profile)?,
+		OptimizationLimits::default(),
+		ApproximationMode::Disabled,
+	)?;
+	let mut builder = QuantumRegionBuilder::new(2, 0)?;
+	for gate in gates {
+		builder.gate(gate, &[builder.qubit(1)?], &[])?;
+	}
+	let region = builder.finish()?;
+	let bound = region.clone().bind(&[])?;
+	Ok([
+		Optimizer::from_region(region, &[], options.clone())?,
+		Optimizer::from_bound(bound, options)?,
+	])
+}
+
+fn check_published_h_gates(input: OptimizerInput, expected: usize) -> Result<()> {
+	let (OptimizerInput::Region { bound, .. } | OptimizerInput::Bound(bound)) = input else {
+		return Err(quest_compile::Error::InvalidId.into());
+	};
+	expect_eq!(bound.instructions().len(), expected);
+	for instruction in bound.instructions() {
+		expect_true!(matches!(
+			instruction.operation(),
+			Operation::Gate { gate: BoundGate::H, targets, controls }
+				if matches!(targets.as_ref(), [wire] if wire.index() == 1) && controls.is_empty()
+		));
+	}
+	Ok(())
+}
+
+#[gtest]
+fn distributed_beam_keeps_both_h_gates_when_cancellation_changes_the_trace() -> Result<()> {
+	use quest_compile::StopReason;
+	for profile in [
+		CostProfile::CliffordTV2,
+		CostProfile::NativeV2(NativeWeights::default()),
+	] {
+		for optimizer in distributed_optimizers([Gate::H, Gate::H], profile)? {
+			let outcome = optimizer.search(BeamOptions::default())?;
+			let report = outcome
+				.search_report()
+				.ok_or(quest_compile::Error::InvalidId)?;
+			expect_eq!(outcome.stop_reason(), StopReason::Unscorable);
+			expect_gt!(report.unscorable_comparisons(), 0);
+			expect_eq!(outcome.evidence(), OptimizationEvidence::OriginalInput);
+			check_published_h_gates(outcome.into_input(), 2)?;
+		}
+	}
+	Ok(())
+}
+
+#[gtest]
+fn distributed_clifford_beam_removes_an_identity_with_an_unchanged_trace() -> Result<()> {
+	for optimizer in distributed_optimizers([Gate::H, Gate::Id], CostProfile::CliffordTV2)? {
+		let outcome = optimizer.search(BeamOptions::default())?;
+		expect_eq!(outcome.evidence(), OptimizationEvidence::ExactVerified);
+		check_published_h_gates(outcome.into_input(), 1)?;
+	}
+	Ok(())
 }
 
 #[gtest]
@@ -622,5 +691,39 @@ fn forged_worker_envelope_is_a_typed_error() -> Result<()> {
 			quest_compile::WorkerError::Worker(quest_compile::optimizer::Error::Envelope)
 		))
 	));
+	Ok(())
+}
+
+#[gtest]
+fn opaque_measurements_retain_the_input_when_no_trace_can_be_built() -> Result<()> {
+	let deployment =
+		DeploymentSnapshot::new(DeploymentKind::StateVector, 2, false, true, false, 0, 2, 2)?;
+	for profile in [CostProfile::default(), CostProfile::CliffordTV2] {
+		let options = OptimizationOptions::new(
+			OptimizationTarget::once(deployment, profile)?,
+			OptimizationLimits::default(),
+			ApproximationMode::Disabled,
+		)?;
+		let mut builder = QuantumRegionBuilder::new(2, 1)?;
+		builder.measure(builder.qubit(0)?, builder.bit(0)?)?;
+		let region = builder.finish()?;
+		let bound = region.clone().bind(&[])?;
+		let snapshot = bound.snapshot_id();
+		for optimizer in [
+			Optimizer::from_region(region, &[], options.clone())?,
+			Optimizer::from_bound(bound, options)?,
+		] {
+			let outcome = optimizer.search(BeamOptions::default())?;
+			expect_eq!(outcome.stop_reason(), quest_compile::StopReason::Unscorable);
+			expect_eq!(outcome.evidence(), OptimizationEvidence::OriginalInput);
+			match outcome.into_input() {
+				OptimizerInput::Bound(bound) => expect_eq!(bound.snapshot_id(), snapshot),
+				OptimizerInput::Region { bound, .. } => expect_eq!(bound.instructions().len(), 1),
+				OptimizerInput::VerifiedStructured(_) => {
+					return Err(quest_compile::Error::InvalidId.into());
+				}
+			}
+		}
+	}
 	Ok(())
 }

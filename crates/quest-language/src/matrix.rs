@@ -106,6 +106,30 @@ pub struct NumericalOperator {
 	diagonal: bool,
 	unitary: Option<UnitaryEvidence>,
 }
+
+const fn operator_dimension(rows: usize, cols: usize) -> Result<usize> {
+	if rows != cols || !rows.is_power_of_two() {
+		return Err(Error::MatrixShape);
+	}
+	Ok(rows)
+}
+
+// Conjugation preserves finiteness and structural zeros. Inspect the canonical
+// view once, before copying borrowed storage or publishing an owned operator.
+fn checked_diagonal(matrix: MatRef<'_, Complex64>) -> Result<bool> {
+	let mut diagonal = true;
+	for col in 0..matrix.ncols() {
+		for row in 0..matrix.nrows() {
+			let value = matrix[(row, col)];
+			if !value.re.is_finite() || !value.im.is_finite() {
+				return Err(Error::NonFinite);
+			}
+			diagonal &= row == col || value == Complex64::new(0.0, 0.0);
+		}
+	}
+	Ok(diagonal)
+}
+
 impl NumericalOperator {
 	pub(crate) fn storage_identity(&self) -> usize {
 		Arc::as_ptr(&self.matrix).addr()
@@ -117,40 +141,26 @@ impl NumericalOperator {
 		policy: MatrixPolicy,
 	) -> Result<Self> {
 		let view = view.as_mat_ref();
-		let dim = view.nrows();
-		if dim == 0 || dim != view.ncols() || !dim.is_power_of_two() {
-			return Err(Error::MatrixShape);
-		}
+		let dim = operator_dimension(view.nrows(), view.ncols())?;
 		policy.check(dim, 1)?;
 		let canonical = view.canonical();
+		let diagonal = checked_diagonal(canonical)?;
 		let conjugated = faer::Conj::get::<T>() == faer::Conj::Yes;
-		let logical = |r, c| {
+		let matrix = allocate(dim, policy, |r, c| {
 			let x = canonical[(r, c)];
 			if conjugated { x.conj() } else { x }
-		};
-		// Invalid payloads are rejected before allocation; logical access keeps
-		// transpose, padding, negative strides and conjugation meaningful.
-		for col in 0..dim {
-			for row in 0..dim {
-				let x = logical(row, col);
-				if !x.re.is_finite() || !x.im.is_finite() {
-					return Err(Error::NonFinite);
-				}
-			}
-		}
-		let matrix = allocate(dim, policy, logical)?;
-		Self::from_owned(matrix)
+		})?;
+		Self::from_checked(matrix, diagonal)
 	}
+	/// # Errors
+	/// Rejects invalid shapes, nonfinite entries and storage size overflow.
 	#[doc(hidden)]
 	pub fn from_owned(matrix: Mat<Complex64>) -> Result<Self> {
-		for col in 0..matrix.ncols() {
-			for row in 0..matrix.nrows() {
-				let value = matrix[(row, col)];
-				if !value.re.is_finite() || !value.im.is_finite() {
-					return Err(Error::NonFinite);
-				}
-			}
-		}
+		operator_dimension(matrix.nrows(), matrix.ncols())?;
+		let diagonal = checked_diagonal(matrix.as_ref())?;
+		Self::from_checked(matrix, diagonal)
+	}
+	fn from_checked(matrix: Mat<Complex64>, diagonal: bool) -> Result<Self> {
 		let bytes = usize::try_from(matrix.col_stride())
 			.ok()
 			.and_then(|stride| stride.checked_mul(matrix.ncols()))
@@ -158,9 +168,6 @@ impl NumericalOperator {
 			.ok_or(Error::Budget("matrix storage"))?;
 		let num_qubits = usize::try_from(matrix.nrows().ilog2())
 			.map_err(|_| Error::Budget("matrix qubit count"))?;
-		let diagonal = (0..matrix.nrows()).all(|r| {
-			(0..matrix.ncols()).all(|c| r == c || matrix[(r, c)] == Complex64::new(0.0, 0.0))
-		});
 		Ok(Self {
 			diagonal,
 			matrix: Arc::new(matrix),

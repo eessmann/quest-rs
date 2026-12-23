@@ -117,7 +117,7 @@ theorem-certified CFD convergence or a quantum speed advantage.
 
 ## Generated full-coordinate KvN consumer
 
-[`KvnHistoryRecipe`](../src/kvn_recipe.rs) borrows or shares the complete
+[`KvnHistoryRecipe`](../src/lifting/kvn_recipe.rs) borrows or shares the complete
 configuration axis grid and a prepared `PolynomialOde`, with exactly one configuration
 axis per physical coordinate. A KvN lift streams its history through one. Each row evaluates the full physical drift at its point and each DG
 derivative neighbor to emit the same mass-scaled central split generator as the

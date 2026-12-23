@@ -539,7 +539,7 @@ pub struct Program {
 }
 impl Program {
 	pub(crate) fn validate(&self, limits: CompileLimits) -> Result<(), SemanticError> {
-		verify::verify(self, limits)
+		verify::verify(self, limits).map(|_| ())
 	}
 
 	/// Independently verify ownership, CFG, dominance, types, memory effects and resources.
@@ -547,13 +547,33 @@ impl Program {
 	/// # Errors
 	/// Rejects any malformed or unsupported executable representation.
 	pub fn verify(self, limits: CompileLimits) -> Result<VerifiedProgram, SemanticError> {
-		verify::verify(&self, limits)?;
+		let requirements = verify::verify(&self, limits)?;
 		Ok(VerifiedProgram {
 			program: self,
 			snapshot: SnapshotId(ProgramId::fresh()?),
+			requirements,
 		})
 	}
 }
+
+/// Optional backend operations used by the entry region or its transitive callees.
+/// Both arms of a branch contribute regardless of the inputs to a particular run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BackendRequirements {
+	payload: bool,
+	oracle: bool,
+}
+impl BackendRequirements {
+	#[must_use]
+	pub const fn payload(self) -> bool {
+		self.payload
+	}
+	#[must_use]
+	pub const fn oracle(self) -> bool {
+		self.oracle
+	}
+}
+
 /// A program whose executable invariants passed independent verification.
 ///
 /// ```compile_fail
@@ -569,8 +589,15 @@ impl Program {
 pub struct VerifiedProgram {
 	program: Program,
 	snapshot: SnapshotId,
+	requirements: BackendRequirements,
 }
 impl VerifiedProgram {
+	/// Backend requirements derived when this snapshot was verified.
+	#[must_use]
+	pub const fn requirements(&self) -> BackendRequirements {
+		self.requirements
+	}
+
 	#[must_use]
 	pub const fn snapshot(&self) -> SnapshotId {
 		self.snapshot

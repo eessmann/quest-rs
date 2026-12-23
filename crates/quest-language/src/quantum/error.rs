@@ -37,8 +37,6 @@ pub enum Error {
 	Cycle,
 	#[error("program contains an effect or numerical operator without exact unitary semantics")]
 	NotUnitary,
-	#[error("native index is not representable")]
-	NativeIndex,
 	#[error("unsupported capability: {0}")]
 	Unsupported(&'static str),
 	#[error("source range end precedes its start")]

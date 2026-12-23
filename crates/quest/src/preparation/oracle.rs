@@ -4,15 +4,15 @@ use super::ledger::{Budget, Kind, MatrixId, OracleId};
 use crate::{
 	Error, Register, RegisterKind, Result,
 	execution::{
-		NativeControls, NativeMatrix, apply_gate, control_profile, execute_matrix, phase,
+		NativeControls, NativeMatrix, control_profile, execute_matrix, execute_recipe,
 		quantum_controls,
 	},
 	values::reserve_vec,
 };
 use quest_compile::{
-	BoundGate, Executable, NumericalOperator, Operation, OracleFragment, Program,
+	Executable, GateAction, NumericalOperator, Operation, OracleFragment, Program,
 	dispatch_recipe::{
-		OracleProfile, RecipeLimits, discover_oracle_profiles_with_limits,
+		GateRecipe, OracleProfile, RecipeLimits, discover_oracle_profiles_with_limits,
 		oracle_profile_storage_bytes,
 	},
 	language::vm::QuantumControl,
@@ -178,7 +178,7 @@ impl OracleBodies {
 		plan: &Program<Executable>,
 		budget: &mut Budget,
 	) -> Result<()> {
-		if plan.oracle_captures().is_empty() {
+		if !plan.ssa().requirements().oracle() {
 			return Ok(());
 		}
 		let mut visited = BTreeMap::new();
@@ -308,7 +308,7 @@ impl OracleBodies {
 				0,
 				body.operations()
 					.len()
-					.checked_mul(256)
+					.checked_mul(256.max(size_of::<OracleOp>()))
 					.ok_or(Error::Overflow)?,
 			)?;
 			let mut operations = reserve_vec(body.operations().len())?;
@@ -378,15 +378,10 @@ impl OracleBodies {
 				gate,
 				targets,
 				controls,
-			} => OracleOp::Gate {
-				gate: gate.clone(),
-				targets: local(targets),
-				controls: quantum_controls(controls),
-			},
-			Operation::GlobalPhase { radians, controls } => OracleOp::Phase {
-				radians: *radians,
-				controls: quantum_controls(controls),
-			},
+			} => OracleOp::gate(GateAction::Gate(gate.clone()), local(targets), controls)?,
+			Operation::GlobalPhase { radians, controls } => {
+				OracleOp::gate(GateAction::GlobalPhase(*radians), Vec::new(), controls)?
+			}
 			Operation::Oracle {
 				fragment,
 				targets,
@@ -446,14 +441,28 @@ fn profile_bytes(controls: &[bool]) -> Result<usize> {
 		.ok_or(Error::Overflow)
 }
 
+impl OracleOp {
+	// Control signs inherited from a caller are available only at replay.
+	// They change the native toggle count, never the decomposition itself.
+	fn gate(
+		action: GateAction,
+		targets: Vec<usize>,
+		controls: &[quest_compile::Control],
+	) -> Result<Self> {
+		Ok(Self::Gate {
+			adjoint: GateRecipe::lower(action.adjoint(), 0)?,
+			forward: GateRecipe::lower(action, 0)?,
+			targets,
+			controls: quantum_controls(controls),
+		})
+	}
+}
+
 enum OracleOp {
 	Gate {
-		gate: BoundGate,
+		forward: GateRecipe,
+		adjoint: GateRecipe,
 		targets: Vec<usize>,
-		controls: Vec<QuantumControl>,
-	},
-	Phase {
-		radians: f64,
 		controls: Vec<QuantumControl>,
 	},
 	Numerical {
@@ -642,7 +651,6 @@ fn execute_body<K: RegisterKind>(
 			| OracleOp::Call {
 				targets, controls, ..
 			} => (targets.as_slice(), controls.as_slice()),
-			OracleOp::Phase { controls, .. } => (&[][..], controls.as_slice()),
 			OracleOp::Barrier => continue,
 		};
 		frame.remap(targets, controls, mapping, inherited)?;
@@ -667,21 +675,15 @@ fn execute_body<K: RegisterKind>(
 		}
 		leaf.remap(frame)?;
 		match operation {
-			OracleOp::Gate { gate, .. } => apply_gate(
-				register,
-				&if adjoint {
-					gate.adjoint()
-				} else {
-					gate.clone()
-				},
-				&leaf.targets,
-				&leaf.controls,
-			)?,
-			OracleOp::Phase { radians, .. } => phase(
-				register,
-				if adjoint { -*radians } else { *radians },
-				&leaf.controls,
-			)?,
+			OracleOp::Gate {
+				forward,
+				adjoint: inverse,
+				..
+			} => {
+				let recipe = if adjoint { inverse } else { forward };
+				let bound = recipe.with_zero_controls(leaf.controls.zeros.len())?;
+				execute_recipe(register, &bound, &leaf.targets, &leaf.controls)?;
+			}
 			OracleOp::Numerical { variants, .. } => {
 				let id = *variants
 					.get(&leaf.profile)

@@ -4,12 +4,11 @@ use crate::ParameterId;
 use crate::Result;
 use crate::{
 	Angle, ApproximationMode, BoundAngleTarget, BoundGate, BoundRegion, BudgetCategory,
-	BudgetLease, BudgetLedger, CliffordCost, CommunicationCost, CostComparison, CostComponents,
-	CostProfile, DependencyKind, Error, ExactOptions, ExpansionLimits, Gate, Instruction,
-	LinearCandidateStrategy, LinearOptions, NativeCost, Operation, OptimizationEvidence,
-	OptimizationOptions, OptimizationTarget, OptimizerInput, OptimizerSnapshot, ParityOptions,
-	QuantumRegion, RBig, RoundingStatus, StopReason, StructuredTerminalError, TerminalOptions,
-	TerminalStatus,
+	BudgetLease, BudgetLedger, CostComparison, CostProfile, DependencyKind, Error, ExactOptions,
+	ExpansionLimits, Gate, Instruction, LinearCandidateStrategy, LinearOptions, Operation,
+	OptimizationEvidence, OptimizationOptions, OptimizationTarget, OptimizerInput,
+	OptimizerSnapshot, ParityOptions, QuantumRegion, RBig, RoundingStatus, StopReason,
+	StructuredTerminalError, TargetForecast, TerminalOptions, TerminalStatus,
 };
 #[cfg(feature = "workers")]
 use crate::{ApproximateBeamPasses, MeetInTheMiddlePasses, RotationSynthesisPasses, ZxPasses};
@@ -24,6 +23,10 @@ use quest_optimizer_client::MitmResult;
 use std::collections::BTreeMap;
 type CompilerResult<T> = std::result::Result<T, CompilerError>;
 use std::sync::Arc;
+#[cfg(feature = "workers")]
+pub mod approx;
+#[cfg(feature = "workers")]
+pub mod mitm;
 mod ownership;
 mod publication;
 mod scoring;
@@ -31,12 +34,11 @@ mod scoring;
 mod worker;
 use ownership::{Candidate, reserve_candidate, same_evidence};
 use publication::run_inner;
-pub use scoring::score_bound;
-use scoring::{precedes, score_candidate};
+use scoring::{budget_stop, forecast_stop, precedes, score_candidate};
 #[cfg(feature = "workers")]
 use worker::{
 	ApproxEvidence, ApproxHistory, ExactHistory, WorkerContext, admitted_epsilon, bind_candidate,
-	budget_stop, exact_mitm_hint, mitm_status, rotation_count, zx_generation,
+	exact_mitm_hint, mitm_status, rotation_count, zx_generation,
 };
 
 /// Immutable, validated search shape. All ceilings are hard maxima per request.
@@ -691,21 +693,20 @@ fn run_region(
 		original_status,
 	) = match score_candidate(&bound, config, ledger) {
 		Ok(value) => value,
-		Err(Error::Budget(_)) => {
+		Err(error) => {
 			return Ok(BeamRun {
 				input: OptimizerInput::Region { source, bound },
-				stop_reason: StopReason::WorkLimit,
+				stop_reason: forecast_stop(error)?,
 				evidence: OptimizationEvidence::OriginalInput,
 				rounding: RoundingStatus::Unchanged,
 				report,
 				allowances: Vec::new(),
 			});
 		}
-		Err(error) => return Err(error.into()),
 	};
 	let mut pool = vec![Candidate {
 		source: Box::new(source.as_ref().clone()),
-		score: original_score.clone(),
+		score: original_score,
 		bound,
 		terminal_bound: original_terminal,
 		rounding: original_rounding,
@@ -911,8 +912,8 @@ fn run_region(
 					let (cost, terminal_bound, rounding, mut terminal_allowances, terminal_status) =
 						match score_candidate(&candidate_bound, config, ledger) {
 							Ok(value) => value,
-							Err(Error::Budget(_)) => {
-								stop_reason = StopReason::WorkLimit;
+							Err(Error::Budget(reason)) => {
+								stop_reason = budget_stop(reason);
 								break 'rounds;
 							}
 							Err(error) => return Err(error.into()),
@@ -1059,8 +1060,8 @@ fn run_region(
 					let (cost, terminal_bound, rounding, mut terminal_allowances, terminal_status) =
 						match score_candidate(&candidate_bound, config, ledger) {
 							Ok(value) => value,
-							Err(Error::Budget(_)) => {
-								stop_reason = StopReason::WorkLimit;
+							Err(Error::Budget(reason)) => {
+								stop_reason = budget_stop(reason);
 								break 'rounds;
 							}
 							Err(error) => return Err(error.into()),
@@ -2187,31 +2188,21 @@ fn run_region(
 		report.approx_regions.reverse();
 		report.cumulative_error.clone_from(&selected.error_bound);
 	}
-	match config.target().compare(&selected.score, &original_score)? {
-		CostComparison::Better => {
-			evidence = OptimizationEvidence::ExactVerified;
-			#[cfg(feature = "workers")]
-			if selected.approx_history.is_some() {
-				evidence = if matches!(config.approximation(), ApproximationMode::Global(budget)
+	// Slot zero holds the original. The pool grows only by appending and each
+	// replacement of best has already paid for a strict, comparable improvement.
+	if best != 0 {
+		evidence = OptimizationEvidence::ExactVerified;
+		#[cfg(feature = "workers")]
+		if selected.approx_history.is_some() {
+			evidence = if matches!(config.approximation(), ApproximationMode::Global(budget)
                     if selected.error_bound.as_ref().is_some_and(|error| error <= budget.value())
                     && source.occurrences().iter().all(|item| item.operation.exact_unitary()))
-				{
-					OptimizationEvidence::GlobalCertified
-				} else {
-					OptimizationEvidence::LocalCertified
-				};
-			}
+			{
+				OptimizationEvidence::GlobalCertified
+			} else {
+				OptimizationEvidence::LocalCertified
+			};
 		}
-		CostComparison::Unscorable => {
-			report.unscorable_comparisons = report
-				.unscorable_comparisons
-				.checked_add(1)
-				.ok_or(Error::Budget("beam comparisons"))?;
-			if stop_reason == StopReason::Complete {
-				stop_reason = StopReason::Unscorable;
-			}
-		}
-		CostComparison::Equal | CostComparison::Worse => (),
 	}
 	// The original ideal publication remains the binding and conversion authority.
 	// A beam candidate is published only as a bound execution snapshot.
@@ -2335,10 +2326,18 @@ mod tests {
 				_proof_allowance: Arc::clone(&proof),
 			})
 		};
-		let score = CostComponents::new(
-			NativeCost::new(0, 0, 0, 0, 0, CommunicationCost::known(0)),
-			CliffordCost::new(0, 0, 0, 1),
-		);
+		let deployment = crate::DeploymentSnapshot::new(
+			crate::DeploymentKind::StateVector,
+			1,
+			false,
+			false,
+			false,
+			0,
+			1,
+			2,
+		)?;
+		let score = OptimizationTarget::once(deployment, CostProfile::CliffordTV2)?
+			.forecast_bound(&bound, &ledger)?;
 		let make = |history: Arc<ExactHistory>| Candidate {
 			source: Box::new(source.clone()),
 			bound: bound.clone(),

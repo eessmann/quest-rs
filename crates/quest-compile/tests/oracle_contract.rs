@@ -189,22 +189,21 @@ struct OracleRecorder {
 #[cfg(feature = "macros")]
 impl quest_compile::language::vm::QuantumBackend for OracleRecorder {
 	type Error = std::io::Error;
-	fn apply_oracle(
-		&mut self,
-		request: quest_compile::language::vm::OracleRequest<'_>,
-	) -> Option<std::result::Result<(), Self::Error>> {
-		self.calls.push((
-			request.capture,
-			request.targets.to_vec(),
-			request
-				.controls
-				.iter()
-				.map(|c| (c.qubit, c.positive))
-				.collect(),
-			request.adjoint,
-		));
-		Some(Ok(()))
-	}
+	const ORACLE: Option<quest_compile::language::vm::OracleHandler<Self>> =
+		Some(|recorder, request| {
+			recorder.calls.push((
+				request.capture,
+				request.targets.to_vec(),
+				request
+					.controls
+					.iter()
+					.map(|c| (c.qubit, c.positive))
+					.collect(),
+				request.adjoint,
+			));
+			Ok(())
+		});
+
 	fn apply_gate(
 		&mut self,
 		_: quest_compile::language::vm::GateRequest<'_>,

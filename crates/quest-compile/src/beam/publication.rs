@@ -4,8 +4,8 @@ use super::WorkerContext;
 use super::{
 	BeamOptions, BeamReport, BeamRun, BoundRegion, BudgetCategory, BudgetLedger, CompilerResult,
 	CostComparison, Error, ExactOptions, ExactPasses, OptimizationEvidence, OptimizationOptions,
-	OptimizerInput, RoundingStatus, StopReason, TerminalStatus, bound_as_ideal, run_region,
-	score_candidate, structured_error,
+	OptimizerInput, RoundingStatus, StopReason, TerminalStatus, bound_as_ideal, forecast_stop,
+	run_region, score_candidate, structured_error,
 };
 
 pub(super) fn run_inner(
@@ -168,17 +168,16 @@ pub(super) fn run_bound(
 	let (original_score, published, mut rounding, mut allowances, original_status) =
 		match score_candidate(&bound, config, ledger) {
 			Ok(value) => value,
-			Err(Error::Budget(_)) => {
+			Err(error) => {
 				return Ok(BeamRun {
 					input: OptimizerInput::Bound(bound),
-					stop_reason: StopReason::WorkLimit,
+					stop_reason: forecast_stop(error)?,
 					evidence: OptimizationEvidence::OriginalInput,
 					rounding: RoundingStatus::Unchanged,
 					report,
 					allowances: Vec::new(),
 				});
 			}
-			Err(error) => return Err(error.into()),
 		};
 	report.rounds = 1;
 	report.generated = 1;
@@ -274,8 +273,11 @@ pub(super) fn run_bound(
 							report.maximum_frontier_operations = report
 								.maximum_frontier_operations
 								.max(rebound.instructions().len());
-							match config.target().compare(&cost, &original_score)? {
-								CostComparison::Better => {
+							match config
+								.target()
+								.compare_in_search(&cost, &original_score, ledger)
+							{
+								Ok(CostComparison::Better) => {
 									selected = terminal.unwrap_or(rebound);
 									rounding = candidate_rounding;
 									evidence = OptimizationEvidence::ExactVerified;
@@ -283,14 +285,16 @@ pub(super) fn run_bound(
 									allowances.append(&mut candidate_allowances);
 									allowances.push(candidate_lease);
 								}
-								CostComparison::Unscorable => {
+								Ok(CostComparison::Unscorable) => {
 									report.unscorable_comparisons = report
 										.unscorable_comparisons
 										.checked_add(1)
 										.ok_or(Error::Budget("beam comparisons"))?;
 									stop_reason = StopReason::Unscorable;
 								}
-								CostComparison::Equal | CostComparison::Worse => (),
+								Ok(CostComparison::Equal | CostComparison::Worse) => (),
+								Err(Error::Budget(_)) => stop_reason = StopReason::WorkLimit,
+								Err(error) => return Err(error.into()),
 							}
 						}
 					}

@@ -2,67 +2,54 @@
 #![doc = include_str!("../README.md")]
 
 pub mod analysis;
+mod canonical;
+mod encoding;
+mod matching;
+pub mod matching_directory;
+mod materialize;
+mod matrix;
+mod owned_replay;
 mod pauli;
 pub mod portfolio;
 pub mod reciprocal;
+mod replay;
 pub mod replay_transform;
 pub mod state_preparation;
-pub use pauli::{PauliDecomposition, PauliLimits, decompose_pauli};
-mod canonical;
-mod dense;
-mod encoding;
+mod structured;
+mod transform;
+
 pub use canonical::Canonical;
-mod matching;
-pub mod matching_directory;
-mod matching_record;
-mod matching_shard;
-mod record_fingerprint;
-pub use record_fingerprint::{
-	RECORD_FINGERPRINT_SCRATCH_BYTES, record_fingerprint, record_fingerprint_work,
+pub use encoding::{
+	AssumeUnitarity, CheckUnitarity, DenseEncodingBuilder, DenseNormalization, EncodingBuilder,
+	ExplicitUnitaryPremise, Left, LogicalSpace, Missing, Normalization, OperandLayout,
+	OracleUnitarityEvidence, Present, ProjectedEncoding, Projection, ProjectionControl,
+	ProjectionSpace, ProjectorKind, Right,
 };
-mod materialize;
-mod matrix;
-pub use matching_record::{
-	CyclicPartition, FrozenMatchingRecord, MatchingColumn, MatchingHeader, RecordCoverage,
+pub use matching::{
+	CyclicPartition, FrozenMatchingRecord, MatchingColumn, MatchingEncoding, MatchingErrorMetadata,
+	MatchingHeader, MatchingShard, RECORD_FINGERPRINT_SCRATCH_BYTES, RecordCoverage,
+	record_fingerprint, record_fingerprint_work,
 };
-pub use matching_shard::MatchingShard;
-mod owned_replay;
-mod replay;
+pub use materialize::{materialize_oracle, materialize_program};
+pub use num_complex::Complex64;
 pub use owned_replay::{
 	CompactProjector, EncodingDescriptor, EncodingErrors, EncodingLayout, ReplayEncoding,
 	replay_reference,
 };
-mod structured;
-pub use structured::{ShiftRegister, TensorShiftEncoding};
-mod structured_stencil;
-pub use matching::{MatchingEncoding, MatchingErrorMetadata};
-pub use replay::{ReplayGate, ReplayKind};
-pub use structured_stencil::{StructuredStencilEncoding, StructuredStencilTerm};
-mod projection;
-mod response;
-mod routes;
-pub use response::{
-	ArgumentDomain, ComponentSelection, EvenResponse, FullResponse, GramArgument,
-	HermitianArgument, OddResponse, ResponseArgument, ResponseComponent, ResponseEvidence,
-	RouteMeaning, RouteResponse, RouteTarget,
-};
-mod space;
-mod transform;
-pub use dense::{DenseEncodingBuilder, DenseNormalization};
-pub use encoding::{
-	AssumeUnitarity, CheckUnitarity, EncodingBuilder, ExplicitUnitaryPremise, Missing,
-	Normalization, OracleUnitarityEvidence, Present, ProjectedEncoding,
-};
-pub use materialize::{materialize_oracle, materialize_program};
-pub use num_complex::Complex64;
-pub use projection::{OperandLayout, Projection, ProjectionControl, ProjectionSpace};
+pub use pauli::{PauliDecomposition, PauliLimits, decompose_pauli};
 pub use quest_compile::{MatrixPolicy, OracleFragment};
-pub use space::{Left, LogicalSpace, ProjectorKind, Right};
+pub use replay::{ReplayGate, ReplayKind};
+pub use structured::{
+	ShiftRegister, StructuredStencilEncoding, StructuredStencilTerm, TensorShiftEncoding,
+};
 #[cfg(feature = "certification")]
 pub use transform::CertifiedStandardRecipe;
 pub use transform::{
-	GeneralizedRecipe, QueryCounts, Route, StandardConvention, StandardRecipe, SuppliedEncoding,
-	TransformBuilder, TransformContinuation, TransformEvidence, ValidatedTransform,
+	ArgumentDomain, ComponentSelection, EvenResponse, FullResponse, GeneralizedRecipe,
+	GramArgument, HermitianArgument, OddResponse, QueryCounts, ResponseArgument, ResponseComponent,
+	ResponseEvidence, Route, RouteMeaning, RouteResponse, RouteTarget, StandardConvention,
+	StandardRecipe, SuppliedEncoding, TransformBuilder, TransformContinuation, TransformEvidence,
+	ValidatedTransform,
 };
 
 /// Fallible construction or cold-reference result.

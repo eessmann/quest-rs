@@ -18,7 +18,7 @@ fn target(width: usize) -> quest_compile::Result<OptimizationTarget> {
 			1,
 			1 << width,
 		)?,
-		CostProfile::NativeV1,
+		CostProfile::NativeV2(quest_compile::NativeWeights::default()),
 	)
 }
 
@@ -131,6 +131,29 @@ fn matrix_limit_includes_external_controls() -> Result<()> {
 }
 
 #[gtest]
+fn terminal_fusion_respects_the_source_matrix_budget() -> Result<()> {
+	let mut builder = QuantumRegionBuilder::with_limits(
+		1,
+		0,
+		ProgramLimits {
+			max_matrix_bytes: 0,
+			..ProgramLimits::default()
+		},
+	)?;
+	let q = builder.qubit(0)?;
+	builder.gate(Gate::X, &[q], &[])?;
+	builder.gate(Gate::Z, &[q], &[])?;
+	let outcome = builder.finish()?.bind(&[])?.schedule_and_fuse(
+		TerminalOptions::default(),
+		&target(1)?,
+		&ledger(),
+	)?;
+	expect_eq!(outcome.program().instructions().len(), 2);
+	expect_false!(outcome.report().rounding_changed());
+	Ok(())
+}
+
+#[gtest]
 fn opaque_matrices_are_schedule_and_fusion_boundaries() -> Result<()> {
 	let mut b = QuantumRegionBuilder::new(2, 0)?;
 	let q = b.qubit(0)?;
@@ -158,7 +181,7 @@ fn unknown_mpi_cost_cannot_authorize_changed_dispatches() -> Result<()> {
 	b.gate(Gate::X, &[q], &[])?;
 	let distributed = OptimizationTarget::once(
 		DeploymentSnapshot::new(DeploymentKind::StateVector, 2, false, true, false, 0, 2, 2)?,
-		CostProfile::NativeV1,
+		CostProfile::NativeV2(quest_compile::NativeWeights::default()),
 	)?;
 	let p = b.finish()?.bind(&[])?;
 	let snapshot = p.snapshot_id();
@@ -212,7 +235,7 @@ fn only_strict_improvement_over_identical_terminal_baseline_is_published() -> Re
 }
 
 #[gtest]
-fn reuse_and_preparation_cost_can_reject_a_shorter_matrix_program() -> Result<()> {
+fn expected_executions_and_preparation_can_reject_a_shorter_matrix_program() -> Result<()> {
 	let mut b = QuantumRegionBuilder::new(1, 0)?;
 	b.gate(Gate::H, &[b.qubit(0)?], &[])?;
 	b.gate(Gate::X, &[b.qubit(0)?], &[])?;
@@ -220,7 +243,7 @@ fn reuse_and_preparation_cost_can_reject_a_shorter_matrix_program() -> Result<()
 	let rare = OptimizationTarget::new(
 		once.deployment(),
 		RBig::from_parts_signed(1.into(), 100_000.into()),
-		CostProfile::NativeV1,
+		CostProfile::NativeV2(quest_compile::NativeWeights::default()),
 	)?;
 	let outcome =
 		b.finish()?

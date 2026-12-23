@@ -280,13 +280,13 @@ impl<B: QuantumBackend> Engine<'_, B> {
 					.collect::<Result<Vec<_>, _>>()
 					.map_err(|cause| self.fault(cause))?;
 				self.dispatch(
-					OwnedGate {
+					std::borrow::Cow::Owned(OwnedGate {
 						kind: QuantumKind::Oracle(capture),
 						parameters: Vec::new(),
 						targets,
 						controls: Vec::new(),
 						inverse: false,
-					},
+					}),
 					&mut Sink::Buffer(&mut buffer),
 					None,
 				)?;

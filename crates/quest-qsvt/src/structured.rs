@@ -1,4 +1,7 @@
 //! Reversible arithmetic tensor shifts, without enumerated permutations or PREP tables.
+mod stencil;
+pub use stencil::{StructuredStencilEncoding, StructuredStencilTerm};
+
 use crate::{
 	EncodingBuilder, Error, ExplicitUnitaryPremise, Left, LogicalSpace, Normalization,
 	NumericalPolicy, OracleFragment, ProjectedEncoding, ReplayGate, ReplayKind, Result, Right,

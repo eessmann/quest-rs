@@ -402,11 +402,9 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 			let plan = program
 				.try_coherent_region_with_limits(limits, crate::ProgramLimits::default(), slice)?
 				.plan()?;
-			crate::collective_admission::admit(&plan, step.ranks(), slice)?;
+			super::admission::admit(&plan, step.ranks(), slice)?;
 			let output = coherent_output(&program, limits)?;
-			crate::collective_payload::require_equal(step, |sink| {
-				crate::collective_payload::encode(&plan, slice, sink)
-			})?;
+			super::payload::require_equal(step, |sink| super::payload::encode(&plan, slice, sink))?;
 			step.require_equal(&crate::output_storage::encode(&output, slice)?);
 			drop(output_storage);
 			drop(payload_storage);
@@ -733,14 +731,11 @@ fn coherent_output(
 	struct Transcript;
 	impl QuantumBackend for Transcript {
 		type Error = Error;
+		const PAYLOAD: Option<vm::PayloadHandler<Self>> = Some(|_, _, _| Ok(()));
+		const ORACLE: Option<vm::OracleHandler<Self>> = Some(|_, _| Ok(()));
+
 		fn apply_gate(&mut self, _: vm::GateRequest<'_>) -> Result<()> {
 			Ok(())
-		}
-		fn apply_oracle(&mut self, _: vm::OracleRequest<'_>) -> Option<Result<()>> {
-			Some(Ok(()))
-		}
-		fn apply_payload(&mut self, _: usize, _: &[usize]) -> Option<Result<()>> {
-			Some(Ok(()))
 		}
 		fn measure(&mut self, _: usize) -> Result<bool> {
 			Err(Error::Unsupported("collective measurement"))

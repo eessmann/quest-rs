@@ -7,7 +7,7 @@ use super::{
 	reporting,
 };
 use crate::{
-	collective_admission,
+	collective::admission,
 	environment::RuntimeResources,
 	execution::{AdmittedPlan, PreparedRegion},
 	native_admission::{admit_dense_partition, power},
@@ -156,7 +156,7 @@ fn admit_partition(
 			"QSVT state has fewer amplitudes than ranks",
 		))?;
 	for plan in plans.iter() {
-		collective_admission::admit(plan, ranks, limit)?;
+		admission::admit(plan, ranks, limit)?;
 	}
 	for projection in [
 		Some(transform.input()),

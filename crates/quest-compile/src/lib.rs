@@ -15,114 +15,68 @@
 //! # Ok::<(), quest_compile::Error>(())
 //! ```
 
-pub use quest_language::payload::QuantumPayload;
-mod capture;
-pub mod classical;
-mod coherent;
-mod import;
-pub use capture::{AngleCapture, CapturedAngle, capture_angle};
+mod beam;
 mod builder;
-pub use builder::ProgramBuilder;
+pub mod classical;
+pub mod dispatch_recipe;
+mod error;
+#[cfg(any(feature = "workers", feature = "synthesis"))]
+mod generator;
+mod matrix;
+mod optimize;
+mod optimizer_contracts;
+mod oracle;
+mod structured;
+#[cfg(any(feature = "workers", feature = "synthesis"))]
+mod workers;
+
+#[cfg(feature = "workers")]
+pub use beam::{BeamMitmStatus, approx::*, mitm::*};
+pub use beam::{BeamOptions, BeamReport};
+pub use builder::{AngleCapture, CapturedAngle, ProgramBuilder, capture_angle};
+pub use error::CompilerError;
+#[cfg(any(feature = "workers", feature = "synthesis"))]
+pub use generator::*;
+pub use matrix::*;
+pub use optimize::{
+	AffinePhaseOperation, BoundParityPasses, Cnot, CommutationSchedule, ExactOptions, ExactPasses,
+	FusionOptions, LinearCandidateStrategy, LinearOptions, LinearPasses, LinearReport,
+	LinearRewrite, LinearSynthesis, LogicalChange, LogicalEstimate, NumericalPasses,
+	OptimizationReport, ParityOptions, ParityPasses, ParityReport, ParitySynthesis, Rewrite,
+	RewriteKind, SimulatorProfile, TerminalOptions, TerminalOutcome, TerminalPasses,
+	TerminalReport, TerminalStatus, fold_parity, fold_parity_candidate, synthesize_cnot,
+};
+pub use optimizer_contracts::*;
+pub use oracle::OracleExport;
+pub use structured::*;
+#[cfg(any(feature = "workers", feature = "synthesis"))]
+pub use workers::*;
+
+pub use quest_language::payload::QuantumPayload;
+pub use quest_language::quantum::{
+	Error, NeedsOracleTolerance, OracleBuilder, OracleFragment, OracleTolerance, Result,
+};
 pub use quest_language::semantic::builder::{
 	Array, ArrayFunction, ArrayRef, ArraySubroutine, Bit, Bool, Expr, Float, Function,
 	GateDefinition, Int, Local, Modifier, Procedure, Qubit, QubitArrayParameter, QubitParameter,
 	RankedArray, RankedArrayRef, Signature, Subroutine, Uint, ValueParameter,
 };
-pub mod dispatch_recipe;
-mod oracle;
-pub use quest_language::quantum::{
-	NeedsOracleTolerance, OracleBuilder, OracleFragment, OracleTolerance,
-};
-
-mod linear;
-pub use linear::{
-	Cnot, LinearCandidateStrategy, LinearOptions, LinearReport, LinearRewrite, LinearSynthesis,
-	synthesize_cnot,
-};
-mod parity;
-pub use parity::{
-	AffinePhaseOperation, ParityOptions, ParityReport, ParitySynthesis, fold_parity,
-	fold_parity_candidate,
-};
-mod beam;
-mod matrix;
-
-mod optimize;
-#[cfg(feature = "workers")]
-pub use beam::BeamMitmStatus;
-pub use beam::{BeamOptions, BeamReport};
-mod optimizer_contracts;
-mod terminal;
-pub use terminal::*;
 
 pub use quest_language::quantum::provenance::{
 	ExpansionLimits, ProvenanceGraph, ProvenanceId, ProvenanceNode,
 };
 
-mod structured;
-mod structured_optimize;
-mod structured_terminal;
-pub use structured_terminal::*;
-mod structured_pipeline;
 pub use quest_language as language;
 pub use quest_language::quantum::evidence::EvidenceLocation;
-pub use quest_language::rational::RBig;
-pub use quest_qasm as qasm;
-pub use structured::*;
-pub use structured_optimize::{
-	StructuredOccurrence, StructuredQuantumError, StructuredQuantumOptions,
-	StructuredQuantumReport, StructuredQuantumRewrite,
-};
-pub use structured_pipeline::*;
-
-pub use matrix::*;
-pub use optimize::*;
-pub use optimizer_contracts::*;
 pub use quest_language::quantum::model::*;
 pub use quest_language::quantum::program::*;
+pub use quest_language::rational::RBig;
+pub use quest_qasm as qasm;
 
-pub use quest_language::quantum::{Error, Result};
-mod error;
-pub use error::CompilerError;
 #[cfg(any(feature = "workers", feature = "synthesis"))]
 pub use quest_math as certified;
 #[cfg(feature = "workers")]
 pub use quest_optimizer_client as optimizer;
-
-#[cfg(any(feature = "workers", feature = "synthesis"))]
-mod workers;
-#[cfg(any(feature = "workers", feature = "synthesis"))]
-pub use workers::*;
-
-#[cfg(feature = "workers")]
-mod beam_mitm;
-#[cfg(feature = "workers")]
-pub use beam_mitm::*;
-#[cfg(feature = "workers")]
-mod beam_approx;
-#[cfg(feature = "workers")]
-pub use beam_approx::*;
-
-#[cfg(any(feature = "workers", feature = "synthesis"))]
-mod structured_workers;
-#[cfg(any(feature = "workers", feature = "synthesis"))]
-pub use structured_workers::*;
-
-#[cfg(feature = "workers")]
-pub use beam_approx::ApproximateBeamPasses;
-#[cfg(feature = "workers")]
-pub use beam_mitm::MeetInTheMiddlePasses;
-pub use linear::LinearPasses;
-pub use optimize::ExactPasses;
-pub use optimize::NumericalPasses;
-pub use oracle::OracleExport;
-pub use parity::BoundParityPasses;
-pub use parity::ParityPasses;
-pub use terminal::TerminalPasses;
-#[cfg(any(feature = "workers", feature = "synthesis"))]
-pub use workers::RotationSynthesisPasses;
-#[cfg(feature = "workers")]
-pub use workers::ZxPasses;
 
 /// Compiler extension traits for shared semantic regions.
 pub mod prelude {
@@ -135,11 +89,6 @@ pub mod prelude {
 		TerminalPasses,
 	};
 }
-
-#[cfg(any(feature = "workers", feature = "synthesis"))]
-mod generator;
-#[cfg(any(feature = "workers", feature = "synthesis"))]
-pub use generator::*;
 
 extern crate self as quest_compile;
 #[cfg(feature = "macros")]

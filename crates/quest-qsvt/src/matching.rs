@@ -1,12 +1,24 @@
 //! The one matching encoding, over any admitted matching directory.
+mod fingerprint;
+mod record;
+mod shard;
+
+pub use fingerprint::{
+	RECORD_FINGERPRINT_SCRATCH_BYTES, record_fingerprint, record_fingerprint_work,
+};
+pub use record::{
+	CyclicPartition, FrozenMatchingRecord, MatchingColumn, MatchingHeader, RecordCoverage,
+};
+pub use shard::MatchingShard;
+
 use crate::matching_directory::{
 	self, MatchingDirectory, ReplayLimits, ReplayStatistics, ShardDirectory,
 };
 use crate::owned_replay::{hadamard, require_finite};
 use crate::{
-	Complex64, CyclicPartition, EncodingBuilder, EncodingDescriptor, Error, ExplicitUnitaryPremise,
-	FrozenMatchingRecord, Left, LogicalSpace, MatchingHeader, MatchingShard, Normalization,
-	NumericalPolicy, ProjectedEncoding, RecordCoverage, ReplayEncoding, ReplayGate, Result, Right,
+	Complex64, EncodingBuilder, EncodingDescriptor, Error, ExplicitUnitaryPremise, Left,
+	LogicalSpace, Normalization, NumericalPolicy, ProjectedEncoding, ReplayEncoding, ReplayGate,
+	Result, Right,
 };
 use quest_numerics::SparseMatrix;
 use std::{

@@ -1224,31 +1224,35 @@ impl BoundRegion {
 	/// Longest retained dependency path, with every operation costing one.
 	#[must_use]
 	pub fn dependency_depth(&self) -> usize {
+		self.dependency_depths_by(|_| false).0
+	}
+	fn dependency_depths_by(&self, selected: impl Fn(&Instruction) -> bool) -> (usize, usize) {
 		let mut incoming: BTreeMap<_, Vec<_>> = BTreeMap::new();
 		for edge in &self.dependencies {
 			incoming.entry(edge.after).or_default().push(edge.before);
 		}
 		let mut depths = BTreeMap::new();
+		let mut maximum = (0, 0);
 		for instruction in &self.instructions {
-			let depth = incoming
+			// The two longest paths may have different predecessors.
+			let (all, subset) = incoming
 				.get(&instruction.id)
 				.into_iter()
 				.flatten()
 				.filter_map(|a| depths.get(a).copied())
-				.max()
-				// The path length is bounded by the admitted instruction count.
-				.unwrap_or(0usize)
-				.saturating_add(1);
-			depths.insert(instruction.id, depth);
+				.fold((0usize, 0usize), |(a, b), (x, y)| (a.max(x), b.max(y)));
+			// Both lengths are bounded by the admitted instruction count.
+			let all = all.saturating_add(1);
+			let subset = subset.saturating_add(usize::from(selected(instruction)));
+			depths.insert(instruction.id, (all, subset));
+			maximum = (maximum.0.max(all), maximum.1.max(subset));
 		}
-		depths.values().copied().max().unwrap_or(0)
+		maximum
 	}
-	/// Check native index representation and publish the executable plan.
+	/// Check instruction identities and dependency order before publishing the plan.
 	/// # Errors
-	/// Rejects wire counts that cannot be represented by native indices.
+	/// Rejects duplicate or unknown instruction IDs and dependencies out of order.
 	pub fn plan(self) -> Result<RegionPlan> {
-		i32::try_from(self.num_qubits).map_err(|_| Error::NativeIndex)?;
-		i32::try_from(self.num_bits).map_err(|_| Error::NativeIndex)?;
 		let positions: BTreeMap<_, _> = self
 			.instructions
 			.iter()
@@ -1314,6 +1318,12 @@ impl RegionPlan {
 	#[must_use]
 	pub fn dependency_depth(&self) -> usize {
 		self.0.dependency_depth()
+	}
+	/// Longest dependency path and largest number of selected instructions
+	/// on any path. Unselected instructions still carry every dependency.
+	#[must_use]
+	pub fn dependency_depths_by(&self, selected: impl Fn(&Instruction) -> bool) -> (usize, usize) {
+		self.0.dependency_depths_by(selected)
 	}
 	#[must_use]
 	pub const fn num_qubits(&self) -> usize {

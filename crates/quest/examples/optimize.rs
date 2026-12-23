@@ -13,11 +13,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 	builder.gate(Gate::H, &[q], &[])?;
 	builder.gate(Gate::H, &[q], &[])?;
 	builder.gate(Gate::X, &[q], &[])?;
+	let target = OptimizationTarget::once(
+		register.deployment().compiler_snapshot()?,
+		CostProfile::NativeV2(quest::NativeWeights::default()),
+	)?;
 	let options = OptimizationOptions::new(
-		OptimizationTarget::once(
-			register.deployment().compiler_snapshot()?,
-			CostProfile::NativeV1,
-		)?,
+		target.clone(),
 		OptimizationLimits::default(),
 		ApproximationMode::Disabled,
 	)?;
@@ -33,8 +34,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 	let OptimizerInput::Region { bound, .. } = outcome.into_input() else {
 		return Err("unexpected optimizer input kind".into());
 	};
+	// ANCHOR: forecast
+	let plan = bound.plan()?;
+	let ledger = quest::BudgetLedger::new(OptimizationLimits::default());
+	let forecast = target.forecast(&plan, &ledger)?;
+	let score = target.native_score(&forecast)?;
+	println!(
+		"preparation={}, known per run={}, known total={}, opaque communication={}",
+		score.preparation(),
+		score.known_per_execution(),
+		score.known_total(),
+		score.opaque().is_some(),
+	);
+	// ANCHOR_END: forecast
 	let mut prepared = environment.prepare(
-		quest::Program::from_bound_region((bound.plan()?).into_region())?
+		quest::Program::from_bound_region(plan.into_region())?
 			.verify()?
 			.lower()?
 			.plan()?,

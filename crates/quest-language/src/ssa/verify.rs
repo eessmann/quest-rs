@@ -1,8 +1,9 @@
-use super::{Block, BlockId, Program, RegionId, Type, ValueId};
+use super::{BackendRequirements, Block, BlockId, Program, Type, ValueId};
 use crate::semantic::retained::Heap as _;
 use crate::semantic::{CompileLimits, SemanticError, storage_size};
 use std::collections::{BTreeMap, BTreeSet};
 mod assignment;
+mod calls;
 mod dominance;
 mod instruction;
 mod interfaces;
@@ -26,7 +27,10 @@ impl Context<'_> {
 			.ok_or_else(|| SemanticError::invalid("unknown or foreign SSA value"))
 	}
 }
-pub(super) fn verify(program: &Program, limits: CompileLimits) -> Result<(), SemanticError> {
+pub(super) fn verify(
+	program: &Program,
+	limits: CompileLimits,
+) -> Result<BackendRequirements, SemanticError> {
 	resources(program, limits)?;
 	let context = definitions(program)?;
 	interfaces::verify(program)?;
@@ -47,8 +51,8 @@ pub(super) fn verify(program: &Program, limits: CompileLimits) -> Result<(), Sem
 			check_block(&context, block, &dominators)?;
 		}
 	}
-	assignment::verify(&context, &predecessors)?;
-	calls(program, limits.call_depth)
+	let reachable = assignment::verify(&context, &predecessors)?;
+	calls::verify(program, &reachable, limits.call_depth)
 }
 pub(super) fn node_count(program: &Program) -> Result<usize, SemanticError> {
 	let mut nodes = program.regions.len();
@@ -451,76 +455,4 @@ fn check_block(
 		}
 	}
 	instruction::terminator(context, block, terminator, memory)
-}
-fn calls(program: &Program, depth: usize) -> Result<(), SemanticError> {
-	let graph: BTreeMap<RegionId, BTreeSet<RegionId>> = program
-		.regions
-		.iter()
-		.map(|region| {
-			(
-				region.id,
-				program
-					.blocks
-					.iter()
-					.filter(|block| block.region == region.id)
-					.flat_map(|block| &block.instructions)
-					.filter_map(|item| match item.kind {
-						super::InstructionKind::Call { region, .. } => Some(region),
-						_ => None,
-					})
-					.collect(),
-			)
-		})
-		.collect();
-	let mut remaining: BTreeMap<_, _> = graph
-		.iter()
-		.map(|(id, children)| (*id, children.len()))
-		.collect();
-	let mut parents: BTreeMap<RegionId, Vec<RegionId>> = BTreeMap::new();
-	for (id, children) in &graph {
-		for child in children {
-			parents.entry(*child).or_default().push(*id);
-		}
-	}
-	let mut ready = remaining
-		.iter()
-		.filter(|(_, count)| **count == 0)
-		.map(|(id, _)| *id)
-		.collect::<std::collections::VecDeque<_>>();
-	let mut depths = BTreeMap::new();
-	while let Some(id) = ready.pop_front() {
-		let value = depths.entry(id).or_insert(1usize);
-		let value = *value;
-		if value > depth {
-			return Err(SemanticError::limit(
-				crate::ResourceKind::CallFrames,
-				value,
-				depth,
-				"call depth budget exceeded",
-			));
-		}
-		for parent in parents.get(&id).into_iter().flatten() {
-			let parent_depth = value
-				.checked_add(1)
-				.ok_or_else(|| SemanticError::budget("call depth overflow"))?;
-			let known = depths.entry(*parent).or_insert(1);
-			*known = (*known).max(parent_depth);
-			let count = remaining
-				.get_mut(parent)
-				.ok_or_else(|| SemanticError::invalid("unknown parent region"))?;
-			*count = count
-				.checked_sub(1)
-				.ok_or_else(|| SemanticError::invalid("call graph indegree underflow"))?;
-			if *count == 0 {
-				ready.push_back(*parent);
-			}
-		}
-	}
-	if remaining.values().any(|count| *count != 0) {
-		return Err(SemanticError::new(
-			crate::semantic::ErrorKind::ControlFlow,
-			"recursive calls are unsupported",
-		));
-	}
-	Ok(())
 }

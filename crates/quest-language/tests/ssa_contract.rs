@@ -67,8 +67,37 @@ fn rejects_reads_not_assigned_on_every_branch() {
 	verify_that!(result, err(anything())).and_log_failure();
 }
 #[gtest]
+fn call_frames_count_the_longest_path_including_the_entry() -> Result<()> {
+	let program = compile(
+		"def leaf() {} def branch() { leaf(); leaf(); } def root() { leaf(); branch(); } root();",
+	)
+	.map_err(|error| std::io::Error::other(error.to_string()))?
+	.into_unverified();
+	let limits = |call_depth| CompileLimits {
+		call_depth,
+		..CompileLimits::default()
+	};
+	program.clone().verify(limits(4))?;
+	let Err(error) = program.verify(limits(3)) else {
+		return fail!("the entry and its three nested calls require four frames");
+	};
+	verify_eq!(
+		error.resource,
+		Some(quest_language::ResourceUsage {
+			resource: quest_language::ResourceKind::CallFrames,
+			requested: 4,
+			limit: 3,
+		})
+	)
+}
+
+#[gtest]
 fn rejects_recursive_calls_and_aliased_gate_operands() {
-	for text in ["def f() { f(); } f();", "qubit q; cx q, q;"] {
+	for text in [
+		"def f() { f(); } f();",
+		"def f() { g(); } def g() { f(); }",
+		"qubit q; cx q, q;",
+	] {
 		verify_that!(compile(text), err(anything())).and_log_failure();
 	}
 }

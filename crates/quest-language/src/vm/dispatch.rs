@@ -6,6 +6,42 @@ use super::{
 	OracleRequest, OwnedGate, Place, QuantumBackend, QuantumControl, QuantumKind, RuntimeCause,
 	Sink, ValueError, ValueId, VmResult, gate_storage, scalar_value, unique_qubits, validate_gate,
 };
+use std::{borrow::Cow, collections::TryReserveError};
+
+impl GateRequest<'_> {
+	/// Resolve the numerical action, including the requested inverse. Intrinsic
+	/// controls are already present in the request's signed controls.
+	/// # Errors
+	/// Rejects missing, extra or nonfinite gate parameters.
+	pub fn action(self) -> crate::quantum::Result<crate::quantum::GateAction> {
+		let action = crate::quantum::GateAction::from_kind(self.gate, self.parameters)?;
+		Ok(if self.inverse {
+			action.adjoint()
+		} else {
+			action
+		})
+	}
+}
+
+impl OwnedGate {
+	// Only a nested call buffer needs a private copy. Its modifiers can
+	// reverse the sequence, invert the gate or attach additional controls.
+	fn copy_for_buffer(&self) -> Result<Self, TryReserveError> {
+		fn copy<T: Copy>(source: &[T]) -> Result<Vec<T>, TryReserveError> {
+			let mut result = Vec::new();
+			result.try_reserve_exact(source.len())?;
+			result.extend_from_slice(source);
+			Ok(result)
+		}
+		Ok(Self {
+			kind: self.kind,
+			parameters: copy(&self.parameters)?,
+			targets: copy(&self.targets)?,
+			controls: copy(&self.controls)?,
+			inverse: self.inverse,
+		})
+	}
+}
 
 impl<B: QuantumBackend> Engine<'_, B> {
 	pub(super) fn execute_gate(
@@ -106,7 +142,7 @@ impl<B: QuantumBackend> Engine<'_, B> {
 					controls,
 					inverse: modifier.inverse,
 				};
-				self.dispatch(request, sink, None)?;
+				self.dispatch(Cow::Owned(request), sink, None)?;
 			}
 		}
 		Ok(())
@@ -235,7 +271,7 @@ impl<B: QuantumBackend> Engine<'_, B> {
 		self.charge(dispatches)?;
 		for _ in 0..repetitions {
 			for request in buffer {
-				self.dispatch(request.clone(), sink, None)?;
+				self.dispatch(Cow::Borrowed(request), sink, None)?;
 			}
 		}
 		Ok(())
@@ -249,28 +285,36 @@ impl<B: QuantumBackend> Engine<'_, B> {
 	) -> VmResult<(), B::Error> {
 		self.charge(requests.len())?;
 		for (lane, request) in requests.iter().enumerate() {
-			self.dispatch(request.clone(), sink, Some(DispatchId { occurrence, lane }))?;
+			self.dispatch(
+				Cow::Borrowed(request),
+				sink,
+				Some(DispatchId { occurrence, lane }),
+			)?;
 		}
 		Ok(())
 	}
 	pub(super) fn dispatch(
 		&mut self,
-		request: OwnedGate,
+		request: Cow<'_, OwnedGate>,
 		sink: &mut Sink<'_>,
 		prepared: Option<DispatchId>,
 	) -> VmResult<(), B::Error> {
 		match sink {
 			Sink::Backend => {
 				if let QuantumKind::Oracle(capture) = request.kind {
-					self.backend
-						.apply_oracle(OracleRequest {
+					let apply = B::ORACLE.ok_or_else(|| {
+						self.fault(RuntimeCause::InvalidVerifiedProgram("unadmitted oracle"))
+					})?;
+					apply(
+						self.backend,
+						OracleRequest {
 							capture,
 							targets: &request.targets,
 							controls: &request.controls,
 							adjoint: request.inverse,
-						})
-						.ok_or_else(|| self.fault(RuntimeCause::Unsupported("oracle execution")))?
-						.map_err(|error| self.fault(RuntimeCause::Backend(error)))?;
+						},
+					)
+					.map_err(|error| self.fault(RuntimeCause::Backend(error)))?;
 				} else if let QuantumKind::Builtin(gate) = request.kind {
 					let request = GateRequest {
 						gate,
@@ -305,7 +349,13 @@ impl<B: QuantumBackend> Engine<'_, B> {
 					.requests
 					.try_reserve_exact(1)
 					.map_err(|_| self.fault(RuntimeCause::Allocation))?;
-				buffer.requests.push(request);
+				let owned = match request {
+					Cow::Owned(gate) => gate,
+					Cow::Borrowed(gate) => gate
+						.copy_for_buffer()
+						.map_err(|_| self.fault(RuntimeCause::Allocation))?,
+				};
+				buffer.requests.push(owned);
 				buffer.bytes = buffer
 					.bytes
 					.checked_add(bytes)

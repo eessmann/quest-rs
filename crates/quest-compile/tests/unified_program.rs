@@ -3,7 +3,7 @@ use googletest::prelude::*;
 use quest_compile::language::{
 	GateKind,
 	semantic::builder::{Bit, Modifier},
-	vm::{GateRequest, Interpreter, QuantumBackend, RunInputs},
+	vm::{GateRequest, Interpreter, QuantumBackend, RunInputs, RuntimeCause},
 };
 #[allow(unused_imports)]
 use quest_compile::prelude::*;
@@ -480,7 +480,7 @@ fn immutable_array_binding_checks_shape_and_preserves_dynamic_bounds_traps() -> 
 }
 
 #[gtest]
-fn payload_register_shape_is_rejected_before_any_executable_effects() -> Result<()> {
+fn payload_shape_and_backend_support_are_checked_before_effects() -> Result<()> {
 	use quest_compile::{BoundGate, MatrixPolicy};
 	for channel in [false, true] {
 		let mut b = ProgramBuilder::new()?;
@@ -500,14 +500,170 @@ fn payload_register_shape_is_rejected_before_any_executable_effects() -> Result<
 		let register = b.qubit("q", 2)?;
 		let zero = b.integer::<64>(0)?;
 		let scalar = b.index(&register, &zero)?;
+		b.gate(GateKind::H, &[], std::slice::from_ref(&scalar))?;
 		let x = BoundGate::X.matrix(MatrixPolicy::default())?;
 		if channel {
 			b.channel(vec![x], &[scalar], 1e-12, MatrixPolicy::default())?;
 		} else {
 			b.matrix(x, &[scalar], &[])?;
 		}
-		b.finish()?.verify()?.lower()?.plan()?;
+		let plan = b.finish()?.verify()?.lower()?.plan()?;
+		expect_true!(plan.ssa().requirements().payload());
+		reject_before_effects(&plan, &RunInputs::default(), "quantum payload execution")?;
 	}
+	Ok(())
+}
+
+fn reject_before_effects(
+	plan: &Program<quest_compile::Executable>,
+	inputs: &RunInputs,
+	capability: &str,
+) -> Result<()> {
+	// Even identical instructions and capture bits cannot authorize dispatch
+	// from another snapshot. Identity is checked before handler admission.
+	let republished = plan
+		.ssa()
+		.clone()
+		.into_unverified()
+		.verify(quest_compile::language::semantic::CompileLimits::default())?;
+	let mut backend = Backend::default();
+	let Err(error) = Interpreter::default().run_prepared(
+		&republished,
+		plan.dispatch(),
+		&mut backend,
+		inputs,
+		plan.captures(),
+	) else {
+		return fail!("an unrelated dispatch publication was admitted");
+	};
+	expect_true!(matches!(
+		error.cause,
+		RuntimeCause::InvalidVerifiedProgram(_)
+	));
+	expect_eq!(error.completed_quantum, 0);
+	expect_true!(backend.trace.is_empty());
+
+	for prepared in [false, true] {
+		let mut backend = Backend::default();
+		let vm = Interpreter::default();
+		let result = if prepared {
+			vm.run_prepared(
+				plan.ssa(),
+				plan.dispatch(),
+				&mut backend,
+				inputs,
+				plan.captures(),
+			)
+		} else {
+			vm.run(plan.ssa(), &mut backend, inputs, plan.captures())
+		};
+		let Err(error) = result else {
+			return fail!("unsupported {capability} was admitted");
+		};
+		expect_true!(matches!(error.cause, RuntimeCause::Unsupported(name) if name == capability));
+		expect_eq!(error.completed_quantum, 0);
+		expect_true!(backend.trace.is_empty());
+	}
+	Ok(())
+}
+
+#[gtest]
+fn oracle_admission_follows_the_entry_call_graph_across_both_branch_outcomes() -> Result<()> {
+	use quest_compile::{
+		OracleFragment,
+		language::{
+			ResourceKind,
+			classical::ScalarValue,
+			semantic::CompileLimits,
+			ssa::Terminator,
+			vm::{ClassicalValue, InterpreterLimits, prepare_dispatch},
+		},
+	};
+	let mut body = QuantumRegionBuilder::new(1, 0)?;
+	body.gate(Gate::X, &[body.qubit(0)?], &[])?;
+	let oracle = OracleFragment::builder(body.finish()?.bind(&[])?)
+		.matrix_tolerance(1e-12)?
+		.build()?;
+	let branched = circuit! {
+		oracle block[1] = ${oracle.clone()};
+		gate wrapper a { block a; }
+		input bool flag;
+		qubit q;
+		x q;
+		if (flag) { wrapper q; }
+	}?
+	.verify()?
+	.lower()?
+	.plan()?;
+	expect_true!(branched.ssa().requirements().oracle());
+	for flag in [false, true] {
+		let mut inputs = RunInputs::default();
+		inputs.insert("flag", ClassicalValue::Scalar(ScalarValue::boolean(flag)))?;
+		reject_before_effects(&branched, &inputs, "oracle execution")?;
+	}
+
+	// An edit can bypass the call without deleting the old block. Its call
+	// still counts towards the frame limit, but can never reach the backend.
+	let mut edited = branched.ssa().clone().into_unverified();
+	let entry = edited.regions[edited.entry.index()].entry;
+	let Some(Terminator::Branch {
+		then_edge,
+		else_edge,
+		..
+	}) = edited.blocks[entry.index()].terminator.take()
+	else {
+		return fail!("expected a branch in the entry block");
+	};
+	edited.blocks[entry.index()].terminator = Some(Terminator::Jump(else_edge));
+	edited.blocks[then_edge.target.index()]
+		.predecessors
+		.retain(|id| *id != entry);
+	let Err(error) = edited.clone().verify(CompileLimits {
+		call_depth: 2,
+		..CompileLimits::default()
+	}) else {
+		return fail!("the disconnected call still needs three frames");
+	};
+	expect_eq!(
+		error.resource.map(|usage| usage.resource),
+		Some(ResourceKind::CallFrames)
+	);
+	let verified = edited.verify(CompileLimits::default())?;
+	expect_false!(verified.requirements().oracle());
+	let dispatch = prepare_dispatch(&verified, branched.captures(), InterpreterLimits::default())?;
+	let mut inputs = RunInputs::default();
+	inputs.insert("flag", ClassicalValue::Scalar(ScalarValue::boolean(true)))?;
+	let mut backend = Backend::default();
+	let output = Interpreter::default().run_prepared(
+		&verified,
+		&dispatch,
+		&mut backend,
+		&inputs,
+		branched.captures(),
+	)?;
+	expect_eq!(output.completed_quantum, 1);
+	expect_eq!(backend.trace.len(), 1);
+
+	let unused = circuit! {
+		oracle block[1] = ${oracle};
+		gate wrapper a { block a; }
+		qubit q;
+		x q;
+	}?
+	.verify()?
+	.lower()?
+	.plan()?;
+	expect_false!(unused.ssa().requirements().oracle());
+	let mut backend = Backend::default();
+	let output = Interpreter::default().run_prepared(
+		unused.ssa(),
+		unused.dispatch(),
+		&mut backend,
+		&RunInputs::default(),
+		unused.captures(),
+	)?;
+	expect_eq!(output.completed_quantum, 1);
+	expect_eq!(backend.trace.len(), 1);
 	Ok(())
 }
 

@@ -233,6 +233,24 @@ impl BoundGate {
 	/// # Errors
 	/// Rejects missing/extra or nonfinite parameters and scalar global phase.
 	pub fn from_kind(kind: crate::GateKind, parameters: &[f64]) -> Result<Self> {
+		match GateAction::from_kind(kind, parameters)? {
+			GateAction::Gate(gate) => Ok(gate),
+			GateAction::GlobalPhase(_) => {
+				Err(Error::Unsupported("global phase requires scalar dispatch"))
+			}
+		}
+	}
+}
+
+/// Numerical action on a gate request's targets, subject to all its signed controls.
+/// A global phase has no targets and acts on the selected control subspace.
+#[derive(Debug, Clone, PartialEq)]
+pub enum GateAction {
+	Gate(BoundGate),
+	GlobalPhase(f64),
+}
+impl GateAction {
+	pub(crate) fn from_kind(kind: crate::GateKind, parameters: &[f64]) -> Result<Self> {
 		use crate::Decomposition;
 		let expected = kind.definition().parameter_count;
 		if parameters.len() != expected {
@@ -253,7 +271,19 @@ impl BoundGate {
 				actual: parameters.len(),
 			})
 		};
-		Self::from_parameter_fn(kind, parameter)
+		if kind == crate::GateKind::GlobalPhase {
+			return Ok(Self::GlobalPhase(parameter(0)?));
+		}
+		BoundGate::from_parameter_fn(kind, parameter).map(Self::Gate)
+	}
+
+	/// Take the numerical adjoint while retaining the same operands.
+	#[must_use]
+	pub const fn adjoint(&self) -> Self {
+		match self {
+			Self::Gate(gate) => Self::Gate(gate.adjoint()),
+			Self::GlobalPhase(radians) => Self::GlobalPhase(-*radians),
+		}
 	}
 }
 

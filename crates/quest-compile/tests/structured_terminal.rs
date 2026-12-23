@@ -34,6 +34,40 @@ fn structured_pipeline_runs_exact_cleanup_before_terminal_fusion() -> Result<()>
 }
 
 #[gtest]
+fn structured_clifford_search_keeps_exact_cleanup_and_skips_numerical_fusion() -> Result<()> {
+	// Two adjacent gates survive exact cleanup, leaving a possible native fusion.
+	let program =
+		Program::<Constructed>::parse("qubit q; h q; h q; h q; x q;", "clifford.qasm")?.verify()?;
+	let deployment =
+		DeploymentSnapshot::new(DeploymentKind::StateVector, 1, false, false, false, 0, 1, 2)?;
+	let options = OptimizationOptions::new(
+		OptimizationTarget::once(deployment, CostProfile::CliffordTV2)?,
+		OptimizationLimits::default(),
+		ApproximationMode::Disabled,
+	)?;
+	let outcome =
+		Optimizer::from_verified_structured(program, options)?.search(BeamOptions::default())?;
+	expect_eq!(outcome.stop_reason(), StopReason::Complete);
+	expect_eq!(outcome.evidence(), OptimizationEvidence::ExactVerified);
+	expect_eq!(outcome.rounding(), RoundingStatus::Unchanged);
+	let OptimizerInput::VerifiedStructured(published) = outcome.into_input() else {
+		return Err(Error::InvalidId.into());
+	};
+	let gates = published
+		.ssa()
+		.blocks()
+		.iter()
+		.flat_map(|block| &block.instructions)
+		.filter_map(|item| match item.kind {
+			language::ssa::InstructionKind::Gate { gate, .. } => Some(gate),
+			_ => None,
+		})
+		.collect::<Vec<_>>();
+	expect_eq!(gates, [language::GateKind::H, language::GateKind::X]);
+	Ok(())
+}
+
+#[gtest]
 fn structured_pipeline_exhaustion_retains_original_publication() -> Result<()> {
 	let program = Program::<Constructed>::parse("qubit q; h q; h q;", "pipeline.qasm")?.verify()?;
 	let snapshot = program.ssa().snapshot();
@@ -96,7 +130,7 @@ fn structured_pipeline_declines_unknown_mpi_communication() -> Result<()> {
 	let options = OptimizationOptions::new(
 		OptimizationTarget::once(
 			DeploymentSnapshot::new(DeploymentKind::StateVector, 1, false, true, false, 0, 2, 1)?,
-			CostProfile::NativeV1,
+			CostProfile::NativeV2(quest_compile::NativeWeights::default()),
 		)?,
 		OptimizationLimits::default(),
 		ApproximationMode::Disabled,
@@ -145,7 +179,7 @@ fn options(
 				1,
 				1 << width,
 			)?,
-			CostProfile::NativeV1,
+			CostProfile::NativeV2(quest_compile::NativeWeights::default()),
 		)?,
 		OptimizationLimits::default(),
 		approximation,

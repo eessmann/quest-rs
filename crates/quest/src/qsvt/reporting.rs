@@ -1,6 +1,6 @@
 //! Counts the fixed successful state-vector dispatch schedule before execution.
 use crate::{Error, Result};
-use quest_compile::{BoundGate, ControlState, Operation, RegionPlan, dispatch_recipe};
+use quest_compile::{ControlState, GateAction, Operation, RegionPlan, dispatch_recipe::GateRecipe};
 use std::collections::BTreeMap;
 
 /// Successful QSVT run calls into the native register API, per process/rank.
@@ -86,14 +86,12 @@ impl NativeDispatchReport {
 }
 
 fn phase(zeros: usize) -> Result<usize> {
-	dispatch_recipe::scalar_phase_recipe(0.0, zeros)
-		.map(dispatch_recipe::GateRecipe::native_calls)
-		.map_err(|_| Error::Overflow)
+	// Every scalar phase has the same dispatch count for a given control profile.
+	native_calls(GateAction::GlobalPhase(0.0), zeros)
 }
-fn gate(gate: &BoundGate, zeros: usize) -> Result<usize> {
-	dispatch_recipe::gate_recipe(gate, zeros)
-		.map(dispatch_recipe::GateRecipe::native_calls)
-		.map_err(|_| Error::Overflow)
+fn native_calls(action: GateAction, zeros: usize) -> Result<usize> {
+	let recipe = GateRecipe::lower(action, zeros).map_err(|_| Error::Overflow)?;
+	Ok(recipe.native_calls())
 }
 
 pub(super) fn circuit(plan: &RegionPlan) -> Result<usize> {
@@ -121,11 +119,9 @@ fn operation(
 			.ok_or(Error::Overflow)
 	};
 	match op {
-		Operation::Gate {
-			gate: value,
-			controls,
-			..
-		} => gate(value, zeros(controls)?),
+		Operation::Gate { gate, controls, .. } => {
+			native_calls(GateAction::Gate(gate.clone()), zeros(controls)?)
+		}
 		Operation::GlobalPhase { controls, .. } => phase(zeros(controls)?),
 		Operation::Numerical { .. } => Ok(1),
 		Operation::Barrier { .. } => Ok(0),

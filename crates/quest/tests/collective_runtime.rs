@@ -84,6 +84,55 @@ fn collective_rejects_different_classical_results_and_step_counts() -> googletes
 		},
 	)
 }
+#[gtest]
+#[expect(
+	clippy::arithmetic_side_effects,
+	reason = "Bounded two-qubit complex amplitude reference"
+)]
+fn finite_signed_rotation_preserves_phase_across_partitions() -> googletest::Result<()> {
+	ranks(
+		"finite_signed_rotation_preserves_phase_across_partitions",
+		"2",
+		|| {
+			let runtime = MpiRuntime::initialize()?;
+			let comm = runtime.world()?;
+			quest_test_support::mpi::assert_rank_count(comm.size())?;
+			let env = CollectiveEnvironment::builder(&comm).build()?;
+			let mut region = QuantumRegionBuilder::new(2, 0)?;
+			let control = region.qubit(0)?;
+			let target = region.qubit(1)?;
+			let negative = [Control::new(control, ControlState::Zero)];
+			region.gate(Gate::H, &[control], &[])?;
+			region.global_phase(Angle::pi(1, 4)?, &negative)?;
+			region.gate(Gate::Rx(Angle::radians(-0.7)?), &[target], &negative)?;
+			let program = quest::Program::from_region(region.finish()?, &[])?
+				.verify()?
+				.lower()?
+				.plan()?;
+			let mut prepared = env.prepare_coherent(program)?;
+			let mut state = env.state_vector_local(QubitCount::new(2)?)?;
+			let half = std::f64::consts::FRAC_1_SQRT_2;
+			let phase = Complex64::new(0.5, 0.5);
+			let expected = if comm.rank() == 0 {
+				[phase * 0.35_f64.cos(), Complex64::new(half, 0.)]
+			} else {
+				[
+					phase * Complex64::new(0., 0.35_f64.sin()),
+					Complex64::new(0., 0.),
+				]
+			};
+			for _ in 0..2 {
+				state.init_zero()?;
+				prepared.run(&mut state)?;
+				for (actual, reference) in state.read_local_amplitudes(0, 2)?.iter().zip(expected) {
+					expect_lt!((*actual - reference).norm(), 1e-13);
+				}
+			}
+			Ok(())
+		},
+	)
+}
+
 fn bell() -> quest::Result<quest::RegionPlan> {
 	let mut p = QuantumRegionBuilder::new(2, 0)?;
 	let a = p.qubit(0)?;

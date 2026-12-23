@@ -1,4 +1,8 @@
 //! The program construction entrypoint shares the text frontend's typed semantics.
+mod capture;
+mod import;
+pub use capture::{AngleCapture, CapturedAngle, capture_angle};
+
 use crate::{Constructed, LanguageError, OracleFragment, Program};
 use quest_language::{
 	SourceMap,
@@ -160,7 +164,7 @@ impl ProgramBuilder {
 		if qubits.len() != region.num_qubits() || bits.len() != region.num_bits() {
 			return Err(crate::Error::MatrixDimension.into());
 		}
-		let mut import = crate::import::Import {
+		let mut import = import::Import {
 			captures: self.captures.clone(),
 			exact: self.exact.clone(),
 			oracles: self.oracles.clone(),

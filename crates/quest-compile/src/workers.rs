@@ -960,7 +960,7 @@ impl ZxPasses for QuantumRegion {
 					Ok(_) => {
 						report.skipped.push(SkippedCandidate {
 							occurrences: ids,
-							reason: "candidate does not reduce native operations".into(),
+							reason: "candidate does not reduce logical operations".into(),
 						});
 						budget.charge(region.len())?;
 						output.extend_from_slice(region);

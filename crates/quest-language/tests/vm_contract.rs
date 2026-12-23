@@ -5,8 +5,8 @@ use quest_language::{
 	semantic::{CompileLimits, admit},
 	syntax::parse_source,
 	vm::{
-		ClassicalValue, GateRequest, Interpreter, InterpreterLimits, QuantumBackend, RunInputs,
-		RuntimeCause,
+		ClassicalValue, DispatchId, GateRequest, Interpreter, InterpreterLimits, QuantumBackend,
+		RunInputs, RuntimeCause, prepare_dispatch,
 	},
 };
 
@@ -47,14 +47,35 @@ struct BackendError;
 #[derive(Default)]
 struct RecordingBackend {
 	gates: Vec<RecordedGate>,
+	prepared: Vec<(DispatchId, [usize; 3])>,
 	measurements: Vec<bool>,
 	resets: Vec<usize>,
 	barriers: Vec<Vec<usize>>,
 	fail_after: Option<usize>,
 }
 
+// Compare identity while the publication is alive. All three slices are
+// nonempty for a controlled rotation, so equal values alone cannot pass.
+fn operand_addresses(request: GateRequest<'_>) -> [usize; 3] {
+	[
+		request.parameters.as_ptr().addr(),
+		request.targets.as_ptr().addr(),
+		request.controls.as_ptr().addr(),
+	]
+}
+
 impl QuantumBackend for RecordingBackend {
 	type Error = BackendError;
+
+	fn apply_prepared_gate(
+		&mut self,
+		id: DispatchId,
+		request: GateRequest<'_>,
+	) -> std::result::Result<(), Self::Error> {
+		self.apply_gate(request)?;
+		self.prepared.push((id, operand_addresses(request)));
+		Ok(())
+	}
 
 	fn apply_gate(&mut self, request: GateRequest<'_>) -> std::result::Result<(), Self::Error> {
 		if self.fail_after == Some(self.gates.len()) {
@@ -309,18 +330,70 @@ fn intrinsic_and_explicit_controls_measurement_reset_and_barrier_are_dispatched(
 }
 
 #[gtest]
-fn broadcasts_user_gates_and_vector_controls_in_lane_order() -> Result<()> {
+fn prepared_broadcasts_reuse_operands_and_match_buffered_user_gates() -> Result<()> {
 	let program = compile(
-		"gate turn(a) q { rx(a) q; } qubit[2] controls; qubit[2] targets; negctrl @ turn(0.5) controls, targets;",
+		"gate turn(a) q { rx(a) q; } qubit[2] controls; qubit[2] targets; pow(2) @ negctrl @ turn(0.5) controls, targets;",
 	)?;
 	let mut backend = RecordingBackend::default();
 	let output = Interpreter::default().run(&program, &mut backend, &RunInputs::default(), &[])?;
 	expect_eq!(output.allocated_qubits, 4);
-	expect_eq!(backend.gates.len(), 2);
+	expect_eq!(backend.gates.len(), 4);
 	expect_eq!(item(&backend.gates, 0)?.targets, vec![2]);
 	expect_eq!(item(&backend.gates, 0)?.controls, vec![(0, false)]);
 	expect_eq!(item(&backend.gates, 1)?.targets, vec![3]);
 	expect_eq!(item(&backend.gates, 1)?.controls, vec![(1, false)]);
+
+	let builtin = compile(
+		"qubit[2] controls; qubit[2] targets; pow(2) @ negctrl @ rx(0.5) controls, targets;",
+	)?;
+	let prepared = prepare_dispatch(&builtin, &[], InterpreterLimits::default())?;
+	let operands = prepared
+		.gates()
+		.map(|(id, request)| (id, operand_addresses(request)))
+		.collect::<Vec<_>>();
+	verify_eq!(operands.len(), 4)?;
+	let inputs = RunInputs::default();
+	let mut dynamic = RecordingBackend::default();
+	let expected = Interpreter::default().run(&builtin, &mut dynamic, &inputs, &[])?;
+	expect_eq!(dynamic.gates, backend.gates);
+	for _ in 0..2 {
+		let mut replay = RecordingBackend::default();
+		let actual =
+			Interpreter::default().run_prepared(&builtin, &prepared, &mut replay, &inputs, &[])?;
+		expect_eq!(actual, expected);
+		expect_eq!(replay.gates, dynamic.gates);
+		expect_eq!(replay.prepared, operands);
+	}
+	let mut interrupted = RecordingBackend {
+		fail_after: Some(2),
+		..RecordingBackend::default()
+	};
+	let error = failed(Interpreter::default().run_prepared(
+		&builtin,
+		&prepared,
+		&mut interrupted,
+		&inputs,
+		&[],
+	))?;
+	verify_true!(matches!(error.cause, RuntimeCause::Backend(_)))?;
+	expect_eq!(error.completed_quantum, 2);
+	expect_eq!(
+		interrupted.gates,
+		dynamic.gates.into_iter().take(2).collect::<Vec<_>>()
+	);
+
+	// Charge the whole broadcast before its first effect, even on replay.
+	for steps in 0..expected.steps {
+		let mut backend = RecordingBackend::default();
+		let vm = Interpreter::new(InterpreterLimits {
+			steps,
+			..InterpreterLimits::default()
+		});
+		let error = failed(vm.run_prepared(&builtin, &prepared, &mut backend, &inputs, &[]))?;
+		verify_true!(matches!(error.cause, RuntimeCause::StepLimit))?;
+		expect_true!(backend.gates.is_empty() || backend.gates.len() == operands.len());
+		expect_eq!(error.completed_quantum, backend.gates.len());
+	}
 	Ok(())
 }
 

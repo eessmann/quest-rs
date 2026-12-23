@@ -14,6 +14,7 @@ fn exact_merge_reports_retain_only_immediate_rewrite_inputs() -> Result<()> {
 	let (program, report) = builder.finish()?.optimize_exact()?;
 	expect_eq!(program.schedule().len(), 1);
 	expect_eq!(report.rewrites.len(), 127);
+	expect_eq!(report.logical, None);
 	expect_true!(
 		report
 			.rewrites
@@ -88,6 +89,84 @@ fn opaque_float_rotations_are_not_merged() -> Result<()> {
 }
 
 #[gtest]
+fn logical_estimate_counts_identity_and_controlled_u_once_each() -> Result<()> {
+	let mut builder = QuantumRegionBuilder::new(2, 0)?;
+	let q = builder.qubit(0)?;
+	let control = Control::new(builder.qubit(1)?, ControlState::Zero);
+	builder.gate(Gate::Id, &[q], &[])?;
+	builder.gate(
+		Gate::U {
+			theta: Angle::radians(0.4)?,
+			phi: Angle::radians(0.2)?,
+			lambda: Angle::radians(0.3)?,
+		},
+		&[q],
+		&[control],
+	)?;
+	let bound = builder.finish()?.bind(&[])?;
+	let state = bound.logical_estimate(SimulatorProfile::StateVector)?;
+	expect_eq!(state.profile, SimulatorProfile::StateVector);
+	expect_eq!(state.logical_operations, 2);
+	expect_eq!(state.estimated_passes, 2);
+	expect_eq!(state.arithmetic_per_element, 3);
+	expect_eq!(state.matrix_bytes, 0);
+	expect_eq!(state.dependency_depth, bound.dependency_depth());
+	let density = bound.logical_estimate(SimulatorProfile::DensityMatrix)?;
+	expect_eq!(
+		density,
+		LogicalEstimate {
+			profile: SimulatorProfile::DensityMatrix,
+			estimated_passes: 4,
+			arithmetic_per_element: 6,
+			..state
+		}
+	);
+	Ok(())
+}
+
+#[gtest]
+fn a_barrier_preserves_both_logical_estimates_without_adding_work() -> Result<()> {
+	let mut builder = QuantumRegionBuilder::new(1, 0)?;
+	let q = builder.qubit(0)?;
+	builder.gate(Gate::H, &[q], &[])?;
+	builder.barrier(&[q])?;
+	builder.gate(Gate::X, &[q], &[])?;
+	let (_, report) = builder
+		.finish()?
+		.bind(&[])?
+		.fuse(FusionOptions::default())?;
+	let change = report.logical.or_fail()?;
+	expect_eq!(report.before_operations, 3);
+	expect_eq!(change.before.profile, SimulatorProfile::StateVector);
+	expect_eq!(change.before.logical_operations, 2);
+	expect_eq!(change.before.estimated_passes, 2);
+	expect_eq!(change.before.arithmetic_per_element, 4);
+	expect_eq!(change.after, change.before);
+	Ok(())
+}
+
+#[gtest]
+fn fusion_reports_logical_estimates_for_the_selected_profile() -> Result<()> {
+	let mut builder = QuantumRegionBuilder::new(1, 0)?;
+	let q = builder.qubit(0)?;
+	builder.gate(Gate::T, &[q], &[])?;
+	builder.gate(Gate::H, &[q], &[])?;
+	let bound = builder.finish()?.bind(&[])?;
+	let profile = SimulatorProfile::DensityMatrix;
+	let before = bound.logical_estimate(profile)?;
+	let (fused, report) = bound.fuse_with_profile(FusionOptions::default(), profile)?;
+	let after = fused.logical_estimate(profile)?;
+	expect_eq!(report.logical, Some(LogicalChange { before, after }));
+	expect_eq!(before.t_count, 1);
+	expect_eq!(after.t_count, 0);
+	expect_eq!(after.logical_operations, 1);
+	expect_eq!(after.estimated_passes, 2);
+	expect_eq!(after.maximum_matrix_qubits, 1);
+	expect_eq!(after.matrix_bytes, report.matrix_bytes);
+	Ok(())
+}
+
+#[gtest]
 fn fusion_preserves_multiplication_order_and_provenance() -> Result<()> {
 	let mut b = QuantumRegionBuilder::new(1, 0)?;
 	let q = b.qubit(0)?;
@@ -143,6 +222,63 @@ fn symbolic_merging_preserves_all_finite_bindings() -> Result<()> {
 	expect_true!(original.clone().bind(&[(p, 1e308)]).is_ok());
 	let (optimized, _) = original.optimize_exact()?;
 	expect_true!(optimized.bind(&[(p, 1e308)]).is_ok());
+	Ok(())
+}
+
+#[gtest]
+fn fusion_width_includes_shared_signed_controls() -> Result<()> {
+	let mut builder = QuantumRegionBuilder::new(5, 0)?;
+	let target = builder.qubit(0)?;
+	let controls = [
+		Control::new(builder.qubit(1)?, ControlState::Zero),
+		Control::new(builder.qubit(2)?, ControlState::One),
+		Control::new(builder.qubit(3)?, ControlState::Zero),
+		Control::new(builder.qubit(4)?, ControlState::One),
+	];
+	builder.gate(Gate::H, &[target], &controls)?;
+	builder.gate(Gate::X, &[target], &controls)?;
+	let bound = builder.finish()?.bind(&[])?;
+	let (unchanged, report) = bound.clone().fuse(FusionOptions::default())?;
+	expect_eq!(unchanged.instructions().len(), 2);
+	expect_eq!(report.peak_matrix_bytes, 0);
+	expect_false!(report.numerical_rounding_changed);
+
+	let (fused, _) = bound.fuse(FusionOptions {
+		max_qubits: 5,
+		..FusionOptions::default()
+	})?;
+	let [instruction] = fused.instructions() else {
+		return fail!("the five-wire interface fits the expanded limit");
+	};
+	expect_eq!(instruction.operation().operands().controls(), &controls);
+	expect_eq!(instruction.operation().operands().targets(), &[target]);
+	Ok(())
+}
+
+#[gtest]
+fn fusion_charges_the_input_matrices_until_publication() -> Result<()> {
+	let mut builder = QuantumRegionBuilder::with_limits(
+		1,
+		0,
+		ProgramLimits {
+			max_matrix_bytes: 384,
+			..ProgramLimits::default()
+		},
+	)?;
+	let target = builder.qubit(0)?;
+	for gate in [BoundGate::H, BoundGate::X] {
+		builder.numerical(gate.matrix(MatrixPolicy::default())?, &[target], &[])?;
+	}
+	builder.gate(Gate::Z, &[target], &[])?;
+	let (fused, report) = builder
+		.finish()?
+		.bind(&[])?
+		.fuse(FusionOptions::default())?;
+	// The two 128-byte source matrices and their product fill the budget.
+	// Realizing Z would need another buffer before the source is released.
+	expect_eq!(fused.instructions().len(), 2);
+	expect_eq!(report.peak_matrix_bytes, 384);
+	expect_eq!(report.matrix_bytes, 128);
 	Ok(())
 }
 

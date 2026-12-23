@@ -3,55 +3,134 @@ use num_complex::Complex64;
 #[allow(unused_imports)]
 use quest_compile::prelude::*;
 use quest_compile::{
-	BoundGate, Control, ControlState, MatrixPolicy, NumericalOperator, OracleFragment,
+	BoundGate, Control, ControlState, GateAction, MatrixPolicy, NumericalOperator, OracleFragment,
 	QuantumRegionBuilder,
 	dispatch_recipe::{
-		DispatchStep, MatrixRecipe, PreparedRecipeInventory, RecipeLimits,
-		discover_oracle_profiles, discover_oracle_profiles_with_limits, gate_recipe,
-		scalar_phase_recipe,
+		DispatchStep, GateRecipe, MatrixRecipe, NativeDispatch, PreparedRecipeInventory,
+		PrimitiveGate, RecipeLimits, discover_oracle_profiles,
+		discover_oracle_profiles_with_limits,
 	},
 };
 
 use googletest::prelude::*;
 #[gtest]
 fn gate_recipe_preserves_u_order_and_signed_phase_cost() -> googletest::Result<()> {
-	let recipe = gate_recipe(
-		&BoundGate::U {
-			theta: 0.4,
-			phi: 0.2,
-			lambda: 0.3,
-		},
-		2,
-	)?;
+	use DispatchStep::{Native, PhaseGate, ScalarPhase};
+	use NativeDispatch::{Apply, ToggleZero};
+	let u = GateAction::Gate(BoundGate::U {
+		theta: 0.4,
+		phi: 0.2,
+		lambda: 0.3,
+	});
+	let inverse = u.adjoint();
+	let recipe = GateRecipe::lower(u, 2)?;
 	expect_eq!(recipe.native_calls(), 16);
 	expect_eq!(
-		gate_recipe(
-			&BoundGate::U {
-				theta: 0.4,
-				phi: 0.2,
-				lambda: 0.3
-			},
-			0
-		)?
-		.logical_state_passes(true, false),
+		recipe
+			.with_zero_controls(0)?
+			.logical_state_passes(true, false),
 		3
-	);
-	expect_eq!(
-		scalar_phase_recipe(0.1, 0)?.logical_state_passes(true, false),
-		0
 	);
 	expect_eq!(
 		recipe.steps().collect::<Vec<_>>(),
 		vec![
-			DispatchStep::PhaseGate(0.3),
-			DispatchStep::Native(quest_compile::dispatch_recipe::PrimitiveGate::Ry(0.4)),
-			DispatchStep::PhaseGate(0.2),
-			DispatchStep::ScalarPhase(0.2),
+			PhaseGate(0.3),
+			Native(PrimitiveGate::Ry(0.4)),
+			PhaseGate(0.2),
+			ScalarPhase(0.2),
 		]
 	);
-	expect_eq!(gate_recipe(&BoundGate::Id, 2)?.native_calls(), 0);
-	expect_eq!(gate_recipe(&BoundGate::Sx, 2)?.native_calls(), 6);
-	expect_eq!(scalar_phase_recipe(0.1, 2)?.native_calls(), 5);
+	expect_eq!(
+		GateRecipe::lower(inverse, 2)?.steps().collect::<Vec<_>>(),
+		vec![
+			PhaseGate(-0.2),
+			Native(PrimitiveGate::Ry(-0.4)),
+			PhaseGate(-0.3),
+			ScalarPhase(-0.2),
+		]
+	);
+	let global = GateRecipe::lower(GateAction::GlobalPhase(0.1), 0)?;
+	expect_eq!(global.logical_state_passes(true, false), 0);
+	let controlled = global.with_zero_controls(2)?;
+	expect_eq!(controlled.native_calls(), 5);
+	expect_eq!(
+		controlled.dispatches().collect::<Vec<_>>(),
+		vec![
+			ToggleZero(0),
+			ToggleZero(1),
+			Apply(ScalarPhase(0.1)),
+			ToggleZero(1),
+			ToggleZero(0),
+		]
+	);
+	expect_eq!(
+		GateRecipe::lower(GateAction::Gate(BoundGate::Id), 2)?.native_calls(),
+		0
+	);
+	expect_eq!(
+		GateRecipe::lower(GateAction::Gate(BoundGate::Sx), 2)?.native_calls(),
+		6
+	);
+	expect_true!(global.with_zero_controls(usize::MAX).is_err());
+	expect_true!(GateRecipe::lower(GateAction::GlobalPhase(f64::NAN), 0).is_err());
+	expect_true!(GateRecipe::lower(GateAction::Gate(BoundGate::Rx(f64::INFINITY)), 0).is_err());
+	Ok(())
+}
+
+#[gtest]
+fn every_gate_profile_expands_to_the_admitted_call_count() -> googletest::Result<()> {
+	for &kind in quest_compile::language::GateKind::ALL {
+		let parameters = &[0.25, -0.5, 0.75][..kind.definition().parameter_count];
+		let action = if kind == quest_compile::language::GateKind::GlobalPhase {
+			GateAction::GlobalPhase(0.25)
+		} else {
+			GateAction::Gate(BoundGate::from_kind(kind, parameters)?)
+		};
+		for gate in [action.adjoint(), action] {
+			let prepared = GateRecipe::lower(gate.clone(), 0)?;
+			for zeros in [0, 1, 2, 7, 61] {
+				let direct = GateRecipe::lower(gate.clone(), zeros)?;
+				let inherited = prepared.with_zero_controls(zeros)?;
+				expect_eq!(direct.dispatches().count(), direct.native_calls());
+				expect_eq!(direct.native_calls(), inherited.native_calls());
+				expect_true!(direct.dispatches().eq(inherited.dispatches()));
+			}
+		}
+	}
+	Ok(())
+}
+
+#[gtest]
+fn u_dispatch_cost_matches_checked_closed_form() -> googletest::Result<()> {
+	use proptest::{
+		prelude::*,
+		test_runner::{Config, RngAlgorithm, TestRng, TestRunner},
+	};
+	let mut runner = TestRunner::new_with_rng(
+		Config {
+			failure_persistence: None,
+			..Config::default()
+		},
+		TestRng::deterministic_rng(RngAlgorithm::ChaCha),
+	);
+	let action = GateAction::Gate(BoundGate::U {
+		theta: 0.1,
+		phi: -1.2,
+		lambda: 0.8,
+	});
+	let prepared = GateRecipe::lower(action, 0)?;
+	// Three phase shifts each require two X calls per negative control.
+	// Check the overflow boundary without enumerating the expanded calls.
+	let largest = (usize::MAX - 4) / 6;
+	let profiles = prop_oneof![0usize..63, any::<usize>(), Just(largest), Just(largest + 1)];
+	runner.run(&profiles, |zeros| {
+		let expected = zeros.checked_mul(6).and_then(|n| n.checked_add(4));
+		let actual = prepared
+			.with_zero_controls(zeros)
+			.map(|recipe| recipe.native_calls());
+		prop_assert_eq!(actual.ok(), expected);
+		Ok(())
+	})?;
 	Ok(())
 }
 

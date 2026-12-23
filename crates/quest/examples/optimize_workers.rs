@@ -20,7 +20,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 	let options = OptimizationOptions::new(
 		OptimizationTarget::once(
 			register.deployment().compiler_snapshot()?,
-			CostProfile::NativeV1,
+			CostProfile::NativeV2(quest::NativeWeights::default()),
 		)?,
 		OptimizationLimits::default(),
 		ApproximationMode::Disabled,

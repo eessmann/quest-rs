@@ -133,10 +133,21 @@ fn randomized_exact_pass_and_fusion_preserve_complex_state_including_phase() -> 
 		},
 		TestRng::deterministic_rng(RngAlgorithm::ChaCha),
 	);
-	let cases = proptest::collection::vec((0u8..9, -8i16..9, 0usize..3, any::<bool>()), 0..40);
-	let result = runner.run(&cases, |gates| {
-		let mut builder = QuantumRegionBuilder::new(3, 0).unwrap();
-		for (kind, n, target, controlled) in gates {
+	let control = prop_oneof![
+		2 => Just(None),
+		1 => Just(Some(ControlState::Zero)),
+		1 => Just(Some(ControlState::One)),
+	];
+	let gate = (
+		0u8..9,
+		-8i16..9,
+		0usize..3,
+		proptest::array::uniform2(control),
+	);
+	let cases = (proptest::collection::vec(gate, 0..40), 1usize..=3);
+	let result = runner.run(&cases, |(gates, max_qubits)| {
+		let mut builder = QuantumRegionBuilder::new(3, 0)?;
+		for (kind, n, target, states) in gates {
 			let gate = match kind {
 				0 => Gate::X,
 				1 => Gate::Y,
@@ -144,39 +155,36 @@ fn randomized_exact_pass_and_fusion_preserve_complex_state_including_phase() -> 
 				3 => Gate::H,
 				4 => Gate::S,
 				5 => Gate::Sdg,
-				6 => Gate::Rx(Angle::pi(n.into(), 4).unwrap()),
-				7 => Gate::Rz(Angle::pi(n.into(), 4).unwrap()),
-				_ => Gate::Phase(Angle::pi(n.into(), 4).unwrap()),
+				6 => Gate::Rx(Angle::pi(n.into(), 4)?),
+				7 => Gate::Rz(Angle::pi(n.into(), 4)?),
+				_ => Gate::Phase(Angle::pi(n.into(), 4)?),
 			};
-			let q = builder.qubit(target).unwrap();
-			let controls = if controlled {
-				vec![Control::new(
-					builder.qubit((target + 1) % 3).unwrap(),
-					ControlState::Zero,
-				)]
-			} else {
-				vec![]
-			};
-			builder.gate(gate, &[q], &controls).unwrap();
+			let controls = (0..3)
+				.filter(|&wire| wire != target)
+				.zip(states)
+				.filter_map(|(wire, state)| state.map(|state| (wire, state)))
+				.map(|(wire, state)| Ok(Control::new(builder.qubit(wire)?, state)))
+				.collect::<quest_compile::Result<Vec<_>>>()?;
+			builder.gate(gate, &[builder.qubit(target)?], &controls)?;
 		}
-		let p = builder.finish().unwrap();
-		let original = p.clone().bind(&[]).unwrap().plan().unwrap();
-		let optimized = p
-			.optimize_exact()
-			.unwrap()
-			.0
-			.bind(&[])
-			.unwrap()
-			.fuse(FusionOptions::default())
-			.unwrap()
-			.0
-			.plan()
-			.unwrap();
+		let program = builder.finish()?;
+		let original = program.clone().bind(&[])?.plan()?;
+		let (exact, _) = program.optimize_exact()?;
+		let (fused, _) = exact.bind(&[])?.fuse(FusionOptions {
+			max_qubits,
+			..FusionOptions::default()
+		})?;
+		let optimized = fused.plan()?;
+		for instruction in optimized.instructions() {
+			if let op @ Operation::Numerical { .. } = instruction.operation() {
+				prop_assert!(op.qubits().count() <= max_qubits);
+			}
+		}
 		let state = (0..8)
 			.map(|i| C::new(f64::from(i + 1) / 11.0, f64::from(3 * i + 1) / 19.0))
 			.collect::<Vec<_>>();
-		let a = scalar_run(&original, state.clone()).unwrap();
-		let b = scalar_run(&optimized, state).unwrap();
+		let a = scalar_run(&original, state.clone())?;
+		let b = scalar_run(&optimized, state)?;
 		for (a, b) in a.iter().zip(&b) {
 			prop_assert!((*a - *b).norm() < 2e-12, "{a:?} != {b:?}");
 		}

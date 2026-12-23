@@ -12,13 +12,6 @@ use quest::collective::CollectiveEnvironment;
 )]
 #![doc = include_str!("../README.md")]
 pub mod collective;
-#[cfg_attr(
-	not(any(test, feature = "qsvt", all(feature = "mpi", quest_native_mpi))),
-	expect(dead_code, reason = "only coherent owners admit a whole plan")
-)]
-mod collective_admission;
-#[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
-mod collective_payload;
 mod environment;
 mod error;
 mod execution;
@@ -28,10 +21,9 @@ mod preparation;
 #[cfg(feature = "qsvt")]
 pub mod qsvt;
 mod register;
-mod structured_execution;
 mod values;
+pub use execution::{PreparedProgram, SampleResult};
 pub use quest_compile::language::vm::{ClassicalValue, InterpreterLimits, RunInputs, RunOutput};
-pub use structured_execution::{PreparedProgram, SampleResult};
 
 pub use environment::{
 	Capabilities, Environment, EnvironmentBuilder, EnvironmentView, ExecutionMode,

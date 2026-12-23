@@ -12,7 +12,17 @@ use crate::{
 	native_admission::admit_dense_partition,
 	preparation::{Measured, RegisterShape, Retained, RunToken, Stamp},
 };
+use quest_compile::{BoundGate, GateAction, dispatch_recipe::GateRecipe};
 use quest_qsvt::{ReplayGate, ReplayKind};
+
+const fn action(kind: ReplayKind) -> GateAction {
+	match kind {
+		ReplayKind::H => GateAction::Gate(BoundGate::H),
+		ReplayKind::X => GateAction::Gate(BoundGate::X),
+		ReplayKind::Ry(angle) => GateAction::Gate(BoundGate::Ry(angle)),
+		ReplayKind::Phase(angle) => GateAction::GlobalPhase(angle),
+	}
+}
 
 impl Retained for NativeControls {
 	fn retained_bytes(&self) -> crate::Result<usize> {
@@ -191,12 +201,11 @@ impl<'env, C: ExecutionContext> ReplayGateExecutor<'env, C> {
 		}
 		let negative = usize::try_from((gate.control_mask & !gate.control_value).count_ones())
 			.map_err(|_| crate::Error::Overflow)?;
-		let calls = match gate.kind {
+		match gate.kind {
 			ReplayKind::Phase(angle) => {
 				if !angle.is_finite() || gate.target.is_some() {
 					return Err(crate::Error::Value("invalid replay scalar phase"));
 				}
-				quest_compile::dispatch_recipe::scalar_phase_recipe(angle, negative)?.native_calls()
 			}
 			ReplayKind::H | ReplayKind::X | ReplayKind::Ry(_) => {
 				let target = gate
@@ -210,9 +219,9 @@ impl<'env, C: ExecutionContext> ReplayGateExecutor<'env, C> {
 				{
 					return Err(crate::Error::Value("nonfinite replay rotation"));
 				}
-				1
 			}
-		};
+		}
+		let calls = GateRecipe::lower(action(gate.kind), negative)?.native_calls();
 		// A phase flips its negative controls with dense X gates.
 		let dense = !matches!(gate.kind, ReplayKind::Phase(_)) || (negative != 0 && calls != 0);
 		if dense {
@@ -247,23 +256,16 @@ impl<'env, C: ExecutionContext> ReplayGateExecutor<'env, C> {
 				}),
 			None,
 		)?;
-		match gate.kind {
-			ReplayKind::Phase(angle) => execution::phase(register, angle, controls),
-			kind => {
+		let action = action(gate.kind);
+		match action {
+			GateAction::GlobalPhase(_) => execution::apply_action(register, action, &[], controls),
+			GateAction::Gate(_) => {
 				let target = i32::try_from(
 					gate.target
 						.ok_or(crate::Error::Value("missing replay target"))?,
 				)
 				.map_err(|_| crate::Error::Overflow)?;
-				let gate = match kind {
-					ReplayKind::H => quest_compile::BoundGate::H,
-					ReplayKind::X => quest_compile::BoundGate::X,
-					ReplayKind::Ry(angle) => quest_compile::BoundGate::Ry(angle),
-					ReplayKind::Phase(_) => {
-						return Err(crate::Error::Value("invalid replay primitive"));
-					}
-				};
-				execution::apply_gate(register, &gate, &[target], controls)
+				execution::apply_action(register, action, &[target], controls)
 			}
 		}
 	}

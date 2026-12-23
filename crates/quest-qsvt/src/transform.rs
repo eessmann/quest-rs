@@ -1,3 +1,11 @@
+mod response;
+mod routes;
+pub use response::{
+	ArgumentDomain, ComponentSelection, EvenResponse, FullResponse, GramArgument,
+	HermitianArgument, OddResponse, ResponseArgument, ResponseComponent, ResponseEvidence,
+	RouteMeaning, RouteResponse, RouteTarget,
+};
+
 use crate::{
 	Complex64, Error, Missing, Normalization, OperandLayout, ProjectedEncoding, Projection, Result,
 	materialize_program, matrix,
@@ -437,7 +445,7 @@ impl<C: StandardConvention> TransformBuilder<SuppliedEncoding, StandardRecipe<C>
 	pub fn build(self) -> Result<ValidatedTransform> {
 		let encoding = self.encoding.0;
 		let layout = checked_layout(self.layout, &encoding, Route::Standard)?;
-		crate::routes::standard(encoding, &self.recipe.0, layout)
+		routes::standard(encoding, &self.recipe.0, layout)
 	}
 }
 impl TransformBuilder<SuppliedEncoding, GeneralizedRecipe> {
@@ -447,7 +455,7 @@ impl TransformBuilder<SuppliedEncoding, GeneralizedRecipe> {
 		let encoding = self.encoding.0;
 		let layout = checked_layout(self.layout, &encoding, self.recipe.route)?;
 		let mut result =
-			crate::routes::generalized(encoding, &self.recipe.controls, self.recipe.route, layout)?;
+			routes::generalized(encoding, &self.recipe.controls, self.recipe.route, layout)?;
 		result.meaning = Some(self.recipe.meaning);
 		Ok(result)
 	}
@@ -477,7 +485,7 @@ impl TransformBuilder<SuppliedEncoding, CertifiedStandardRecipe> {
 		let encoding = self.encoding.0;
 		let layout = checked_layout(self.layout, &encoding, Route::Standard)?;
 		let certificate = self.recipe.0;
-		let mut result = crate::routes::standard_projector(
+		let mut result = routes::standard_projector(
 			encoding,
 			certificate.values(),
 			certificate.readout_phase(),

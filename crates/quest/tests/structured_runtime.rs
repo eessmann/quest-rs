@@ -221,24 +221,53 @@ fn standard_cu_and_cx_preserve_full_phase_on_each_basis_column() -> Result<()> {
 	)
 }
 
+fn finite_rotations(theta: f64, target: Option<usize>) -> Result<Program<quest::Executable>> {
+	use quest::{Angle, Control, ControlState, Gate, QuantumRegionBuilder};
+	let mut region = QuantumRegionBuilder::new(3, 0)?;
+	let control = region.qubit(0)?;
+	let negative = [Control::new(control, ControlState::Zero)];
+	let positive = [Control::new(control, ControlState::One)];
+	let first = region.qubit(1)?;
+	region.gate(Gate::H, &[control], &[])?;
+	region.global_phase(Angle::pi(1, 4)?, &negative)?;
+	region.gate(Gate::Rz(Angle::radians(0.25)?), &[first], &positive)?;
+	region.gate(Gate::Rx(Angle::radians(theta)?), &[first], &[])?;
+	if let Some(target) = target {
+		region.gate(
+			Gate::Rx(Angle::radians(-theta)?),
+			&[region.qubit(target)?],
+			&negative,
+		)?;
+	}
+	Ok(Program::from_region(region.finish()?, &[])?
+		.verify()?
+		.lower()?
+		.plan()?)
+}
+
 #[gtest]
 #[expect(
 	clippy::arithmetic_side_effects,
-	reason = "Independent bounded two-qubit complex fixture"
+	reason = "Independent bounded three-qubit complex fixture"
 )]
 fn prepared_static_dispatch_is_reused_with_dynamic_inputs_and_full_phase() -> Result<()> {
 	isolated(
 		"prepared_static_dispatch_is_reused_with_dynamic_inputs_and_full_phase",
 		|| {
-			use quest::language::classical::{FloatWidth, ScalarValue};
+			use quest::language::{
+				classical::{FloatWidth, ScalarValue, ValueError, Width},
+				vm::RuntimeCause,
+			};
 			let environment = Environment::builder().build()?;
 			let program = circuit! {
 				input float theta;
-				qubit[2] q;
+				input int target;
+				qubit[3] q;
 				h q[0];
 				negctrl @ gphase(${quest::Angle::pi(1, 4)?}) q[0];
 				ctrl @ rz(0.25) q[0], q[1];
 				rx(theta) q[1];
+				negctrl @ inv @ rx(theta) q[0], q[target];
 			}?
 			.verify()?
 			.lower()?
@@ -246,36 +275,149 @@ fn prepared_static_dispatch_is_reused_with_dynamic_inputs_and_full_phase() -> Re
 			let mut prepared = environment.prepare(program)?;
 			expect_eq!(prepared.prepared_static_gates(), 3);
 			let prepared_bytes = environment.allocated_bytes();
-			let mut actual = environment.state_vector(QubitCount::new(2)?)?;
-			for theta in [0.1, -0.7, 0.1] {
+			let mut actual = environment.state_vector(QubitCount::new(3)?)?;
+			let mut fixed = environment.state_vector(QubitCount::new(3)?)?;
+			for (target, theta) in [(1usize, 0.1), (2, -0.7), (3, 0.1), (1, 0.1)] {
 				actual.init_zero()?;
+				fixed.init_zero()?;
 				let mut inputs = RunInputs::default();
 				inputs.insert(
 					"theta",
 					quest::ClassicalValue::Scalar(ScalarValue::floating(FloatWidth::F64, theta)?),
 				)?;
-				let result = prepared.run(&mut actual, &inputs)?;
-				expect_eq!(result.completed_quantum, 4);
-				// Independent native matrix application checks the relative phase of
-				// the negative control branch, including the full scalar phase.
+				inputs.insert(
+					"target",
+					quest::ClassicalValue::Scalar(ScalarValue::signed(
+						Width::new(64)?,
+						i128::try_from(target)?,
+					)?),
+				)?;
+				let result = prepared.run(&mut actual, &inputs);
+				// An invalid target must leave exactly the first four gates applied.
+				let applied_target = if target == 3 {
+					let quest::Error::StructuredExecution(error) = result.unwrap_err() else {
+						return fail!("expected a structured index error");
+					};
+					expect_true!(matches!(
+						error.cause,
+						RuntimeCause::Value(ValueError::Index {
+							index: 3,
+							length: 3
+						})
+					));
+					expect_eq!(error.completed_quantum, 4);
+					None
+				} else {
+					expect_eq!(result?.completed_quantum, 5);
+					Some(target)
+				};
+				let mut finite = environment.prepare(finite_rotations(theta, applied_target)?)?;
+				expect_eq!(
+					finite.prepared_static_gates(),
+					if target == 3 { 4 } else { 5 }
+				);
+				finite.run(&mut fixed, &RunInputs::default())?;
+
+				// The first four gates populate only q[2] = 0. The two q[0]
+				// branches acquire different scalar phases before the first Rx.
 				let phase = Complex64::from_polar(1.0, std::f64::consts::FRAC_PI_4);
 				let inverse_sqrt_two = 2.0_f64.sqrt().recip();
 				let c = (theta / 2.0).cos();
 				let sine = Complex64::new(0.0, -(theta / 2.0).sin());
 				let controlled = Complex64::from_polar(1.0, -0.125);
-				let reference = [
-					phase * inverse_sqrt_two * c,
-					controlled * inverse_sqrt_two * c,
-					phase * inverse_sqrt_two * sine,
-					controlled * inverse_sqrt_two * sine,
-				];
-				for (index, value) in reference.into_iter().enumerate() {
+				let prefix = |index| match index {
+					0 => phase * inverse_sqrt_two * c,
+					1 => controlled * inverse_sqrt_two * c,
+					2 => phase * inverse_sqrt_two * sine,
+					3 => controlled * inverse_sqrt_two * sine,
+					_ => Complex64::default(),
+				};
+				for index in 0..8 {
+					// Rx(-theta) = cos(theta/2) I + i sin(theta/2) X.
+					let value = match applied_target {
+						Some(wire) if index & 1 == 0 => {
+							prefix(index) * c - prefix(index ^ (1 << wire)) * sine
+						}
+						_ => prefix(index),
+					};
 					expect_that!((actual.amplitude(index)? - value).norm(), lt(2e-14));
+					expect_that!((fixed.amplitude(index)? - value).norm(), lt(2e-14));
 				}
 			}
+			drop(fixed);
 			drop(actual);
 			expect_eq!(environment.allocated_bytes(), prepared_bytes);
 			expect_eq!(prepared.prepared_static_gates(), 3);
+			Ok(())
+		},
+	)
+}
+
+#[gtest]
+#[expect(
+	clippy::arithmetic_side_effects,
+	reason = "Analytical adjoints of two bounded one-qubit matrices"
+)]
+fn controlled_inverse_u_and_sx_preserve_both_branch_phases() -> Result<()> {
+	isolated(
+		"controlled_inverse_u_and_sx_preserve_both_branch_phases",
+		|| {
+			use quest::language::classical::{FloatWidth, ScalarValue};
+			let environment = Environment::builder().build()?;
+			let (theta, phi, lambda) = (0.7_f64, -0.4_f64, 0.2_f64);
+			let plan = circuit! {
+				input float angle_in;
+				qubit[2] q;
+				h q[0];
+				negctrl @ inv @ U(angle_in, ${phi}, ${lambda}) q[0], q[1];
+				x q[0];
+				negctrl @ inv @ sx q[0], q[1];
+				x q[0];
+			}?
+			.verify()?
+			.lower()?
+			.plan()?;
+			let mut prepared = environment.prepare(plan)?;
+			expect_eq!(prepared.prepared_static_gates(), 4);
+			let mut inputs = RunInputs::default();
+			inputs.insert(
+				"angle_in",
+				quest::ClassicalValue::Scalar(ScalarValue::floating(FloatWidth::F64, theta)?),
+			)?;
+			let mut state = environment.state_vector(QubitCount::new(2)?)?;
+			// The X pair makes the second negative control act on the other
+			// branch. OpenQASM U contributes exp(-i theta/2) on control zero.
+			let half = theta / 2.0;
+			let (s, c) = half.sin_cos();
+			let phase = |angle| Complex64::from_polar(1.0, -half - angle);
+			let diagonal = Complex64::new(0.5, -0.5);
+			let off_diagonal = diagonal.conj();
+			for (one, column) in [
+				(
+					false,
+					[phase(0.0) * c, diagonal, -phase(lambda) * s, off_diagonal],
+				),
+				(
+					true,
+					[
+						phase(phi) * s,
+						off_diagonal,
+						phase(phi + lambda) * c,
+						diagonal,
+					],
+				),
+			] {
+				state.init_zero()?;
+				if one {
+					state.x(1)?;
+				}
+				let result = prepared.run(&mut state, &inputs)?;
+				expect_eq!(result.completed_quantum, 5);
+				for (row, entry) in column.into_iter().enumerate() {
+					let expected = entry * std::f64::consts::FRAC_1_SQRT_2;
+					expect_that!((state.amplitude(row)? - expected).norm(), lt(2e-14));
+				}
+			}
 			Ok(())
 		},
 	)
@@ -336,6 +478,28 @@ fn immutable_specialization_reuses_dispatch_and_rejects_runtime_rebinding() -> R
 			expect_eq!(actual.amplitude(0)?, Complex64::new(1.0, 0.0));
 			expect_eq!(actual.amplitude(1)?, Complex64::new(0.0, 0.0));
 			expect_eq!(fixed.prepared_static_gates(), 2);
+			Ok(())
+		},
+	)
+}
+
+#[gtest]
+fn native_preparation_rejects_63_qubits_before_reservation() -> Result<()> {
+	isolated(
+		"native_preparation_rejects_63_qubits_before_reservation",
+		|| {
+			let plan = Program::parse("qubit[63] q; h q[62];", "width.qasm")?
+				.verify()?
+				.lower()?
+				.plan()?;
+			expect_eq!(plan.num_qubits(), 63);
+			let environment = Environment::builder().build()?;
+			let before = environment.allocated_bytes();
+			expect_true!(matches!(
+				environment.prepare(plan),
+				Err(quest::Error::QubitCount(63))
+			));
+			expect_eq!(environment.allocated_bytes(), before);
 			Ok(())
 		},
 	)

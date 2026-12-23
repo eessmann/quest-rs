@@ -15,7 +15,7 @@ limitations. No earlier receipt was replaced.
 
 ## Constructed experiment and acceptance
 
-The new ignored [fixture](../../crates/quest-cfd/src/box_kvn_history_tests.rs)
+The new ignored [fixture](../../crates/quest-cfd/src/histories/box_kvn_history/tests.rs)
 retains the complete five-coordinate periodic BDM1 chart at extent1.7 and zero
 viscosity. The configuration grid has one DG2 cell on each [-0.3,0.3] axis,
 243 nodes and an off-center width0.55 bump. One temporal DG1 slab produces486

@@ -18,7 +18,7 @@ time integral, which is a separate operation. At a shared slab boundary, choosin
 the earlier right endpoint or later left endpoint retains the two distinct DG
 traces.
 
-`TemporalInterpolation` in [temporal_observation.rs](../src/temporal_observation.rs)
+`TemporalInterpolation` in [temporal_observation.rs](../src/readout/temporal_observation.rs)
 provides admitted DG1/DG2 weights, logical column indices, a scalar reference
 evaluation and an outward bound on their Euclidean norm. Its per-coordinate
 reference query reads two or three complex amplitudes from the amplitude recipe
@@ -28,7 +28,7 @@ limits given to `new`. This scalar query alone is not a coherent circuit.
 
 ## Rectangular coherent map
 
-[TemporalEncoding](../src/temporal_encoding.rs) implements the rectangular map
+[TemporalEncoding](../src/readout/temporal_encoding.rs) implements the rectangular map
 
 \[
 C_{i,(s q+a)m+i}=w_a(t),\qquad CC^\dagger=\|w\|_2^2 I_m.

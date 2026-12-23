@@ -176,7 +176,6 @@ fn ring_cells(count: usize, layers: usize) -> Vec<Vec<usize>> {
 	cells
 }
 
-#[path = "cylinder_geometry.rs"]
 mod explicit_rectangle;
 pub(crate) use explicit_rectangle::{ExplicitGeometryEvidence, explicit_planar};
 

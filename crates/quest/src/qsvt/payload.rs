@@ -3,8 +3,7 @@
 use super::stages::Plans;
 use crate::{
 	Complex64, Result,
-	collective::{CommonInput, Step},
-	collective_payload,
+	collective::{CommonInput, Step, payload},
 	environment::RuntimeResources,
 };
 use quest_compile::{QuantumRegionBuilder, RegionPlan};
@@ -26,7 +25,7 @@ pub fn require_equal<S: ?Sized>(
 		.memory_budget()
 		.bytes()
 		.saturating_sub(resources.allocated_bytes());
-	collective_payload::require_equal(step, |sink| {
+	payload::require_equal(step, |sink| {
 		let mut out = Encoder { sink, limit };
 		out.transform(transform)?;
 		for plan in plans.iter() {
@@ -156,7 +155,7 @@ impl Encoder<'_, '_> {
 		}
 	}
 	fn plan(&mut self, plan: &RegionPlan) -> Result<()> {
-		collective_payload::encode(plan, self.limit, self.sink)
+		payload::encode(plan, self.limit, self.sink)
 	}
 	fn space<S>(&mut self, space: &LogicalSpace<S>) {
 		self.real(space.construction_residual());

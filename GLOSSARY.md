@@ -231,7 +231,40 @@ _Avoid_: initial callback, scalar source, amplitude source
 A real value for each coordinate of a state, within a known range, that may select only some coordinates. It is read against the state's amplitudes, and it declares what one read costs and carries an identity derived from its data.
 _Avoid_: select callback, diagonal callback, query
 
+## Optimization
+
+**Logical operation**:
+One top-level circuit instruction other than a barrier. An identity, an oracle call and a controlled rotation each count once, regardless of their decomposition.
+
+**Logical estimate**:
+A portable estimate of work and matrix storage in a bound region. Each **logical operation** contributes once, including each use of a shared matrix.
+
+**Target forecast**:
+The quantities used to compare two programs under one objective and register deployment. A native forecast describes prepared payloads and dispatch recipes. A structural forecast describes the circuit's dependency graph. Both carry communication evidence.
+
+**T-depth**:
+The largest number of explicit T or T† gates along any dependency path. Gates on independent wires can share a layer. An intervening operation can connect two layers without adding a T gate.
+
+**Expected executions**:
+The positive, possibly fractional number of runs expected to share one preparation. Setup is charged once and per-run work is weighted by this number.
+_Avoid_: benchmark repetitions, shots
+
+**Opaque communication**:
+Distributed work whose traffic volume is unknown. Two candidates on the same deployment can cancel this unknown contribution only when they have the same ordered communication trace.
+
 ## Preparation
+
+**Backend requirements**:
+The optional operations that a run may reach from the entry region. Both sides of a branch count, even when an input selects only one.
+
+**Gate action**:
+The operation on the selected subspace after resolving parameters and any adjoint. It is a bound gate on ordered targets or a scalar phase. Signed controls select the subspace.
+
+**Gate recipe**:
+The sequence of native operations a backend uses to realize one **gate action** under a particular control profile.
+
+**Prepared dispatch**:
+The static gate requests resolved for one verified program and one set of captured values. Each request belongs to a gate occurrence and a lane within that occurrence. Running the program again can reuse the requests while still applying each gate every time it is reached.
 
 **Prepared owner**:
 Something that holds resources bound to one environment, ready for repeated runs.

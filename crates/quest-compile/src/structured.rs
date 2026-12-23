@@ -7,12 +7,27 @@ use quest_language::{
 };
 use std::sync::Arc;
 mod artifact;
+mod coherent;
+mod exact;
+mod pipeline;
 mod specialize;
+mod terminal;
+#[cfg(any(feature = "workers", feature = "synthesis"))]
+mod workers;
+
 pub use artifact::{
 	AngleData, ArtifactError, ArtifactLimits, CompilationEvidence, EvidenceScope,
 	FiniteSourceEvidence, HistoryEvidence, OccurrenceEvidence,
 };
+pub use exact::{
+	StructuredOccurrence, StructuredQuantumError, StructuredQuantumOptions,
+	StructuredQuantumReport, StructuredQuantumRewrite,
+};
+pub use pipeline::*;
 pub use specialize::{InputBinding, InputSpecialization};
+pub use terminal::*;
+#[cfg(any(feature = "workers", feature = "synthesis"))]
+pub use workers::*;
 
 /// One executable program family; transitions consume the preceding stage.
 #[derive(Debug, Clone)]
@@ -38,7 +53,7 @@ pub enum LanguageError {
 	Capture { index: usize },
 	#[error("structured compilation budget exceeded: {0}")]
 	Budget(&'static str),
-	#[error("structured native lowering cannot represent {0}")]
+	#[error("structured compilation does not support {0}")]
 	Unsupported(&'static str),
 }
 impl From<crate::Error> for LanguageError {
@@ -119,7 +134,7 @@ impl LanguageError {
 					quest_language::DiagnosticCause::UnsupportedCapability {
 						capability: capability.into(),
 					},
-					format!("structured native lowering cannot represent {capability}"),
+					format!("structured compilation does not support {capability}"),
 				);
 				diagnostic.sources = sources;
 				diagnostic
@@ -718,41 +733,38 @@ impl Program<Verified> {
 		}
 		Ok(result)
 	}
-	/// Admit native representability of every quantum interface.
+	/// Compute the register width from the verified entry region.
 	///
 	/// # Errors
-	/// Rejects qubit count overflow or an interface beyond the native index type.
+	/// Rejects overflow of the total qubit count.
 	pub fn lower(self) -> Result<Program<Lowered>, LanguageError> {
-		let sources = self.state.sources.clone();
-		let result: Result<Program<Lowered>, LanguageError> = (|| {
-			let qubits = self
-				.state
-				.program
-				.slots()
-				.iter()
-				.filter(|slot| slot.region == self.state.program.program().entry)
-				.try_fold(0usize, |total, slot| match slot.ty {
-					ssa::Type::Qubit(count) => total
-						.checked_add(count)
-						.ok_or(LanguageError::Budget("qubit count")),
-					_ => Ok(total),
-				})?;
-			i32::try_from(qubits).map_err(|_| LanguageError::Unsupported("qubit indices"))?;
-			Ok(Program {
-				state: Lowered {
-					verified: self,
-					qubits,
-				},
+		let program = &self.state.program;
+		let qubits = program
+			.slots()
+			.iter()
+			.filter(|slot| slot.region == program.program().entry)
+			.filter_map(|slot| match slot.ty {
+				ssa::Type::Qubit(count) => Some(count),
+				_ => None,
 			})
-		})();
-		result.map_err(|error| {
-			LanguageError::Diagnostic(Box::new(
-				error.into_diagnostic(quest_language::Stage::Lowering, sources),
-			))
+			.try_fold(0usize, usize::checked_add)
+			.ok_or_else(|| {
+				LanguageError::Diagnostic(Box::new(
+					LanguageError::Budget("qubit count").into_diagnostic(
+						quest_language::Stage::Lowering,
+						self.state.sources.clone(),
+					),
+				))
+			})?;
+		Ok(Program {
+			state: Lowered {
+				verified: self,
+				qubits,
+			},
 		})
 	}
 }
-/// Every admitted SSA instruction has a supported interpreter lowering.
+/// Verified SSA with a checked register width.
 #[derive(Debug, Clone)]
 pub struct Lowered {
 	verified: Program<Verified>,

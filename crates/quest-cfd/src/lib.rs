@@ -4,17 +4,36 @@
 #[cfg(all(test, feature = "distributed"))]
 extern crate self as quest_cfd;
 
-mod bdm;
-mod storage;
-pub use bdm::{AssemblyDiagnostics, PeriodicBdm1, PressureRecovery};
-pub mod configuration;
-pub mod configuration_diagnostics;
-pub mod configuration_flux;
-pub mod configuration_weak;
-pub mod history;
-pub mod history_spectrum;
+pub mod box_geometry;
+pub mod burgers;
+pub mod cases;
+pub mod cavity_observations;
+pub mod constructed_resources;
+pub mod cylinder;
+pub mod cylinder_high_order;
+pub mod kdv;
+pub mod lift;
+pub mod observations;
+pub mod physical_model;
+pub mod physical_space;
+pub mod polynomial;
+pub mod resources;
+pub mod simplex;
 pub mod solve;
-pub mod temporal_layout;
+
+mod bdm;
+mod configuration_space;
+mod histories;
+mod lifting;
+mod readout;
+mod reference_rk4;
+mod storage;
+
+pub use bdm::{AssemblyDiagnostics, PeriodicBdm1, PressureRecovery};
+pub use configuration_space::*;
+pub use histories::*;
+pub use lifting::*;
+pub use readout::*;
 
 use std::borrow::Cow;
 
@@ -119,51 +138,3 @@ pub(crate) fn from_quest(error: quest::Error) -> CfdError {
 		other => CfdError::Unsupported(other.to_string()),
 	}
 }
-pub mod cases;
-pub mod cavity_observations;
-pub mod constructed_resources;
-pub mod cylinder;
-pub mod cylinder_high_order;
-pub mod observations;
-pub mod resources;
-pub mod simplex;
-
-pub mod box_geometry;
-pub mod burgers;
-pub mod carleman;
-pub mod classical_history;
-pub mod polynomial;
-
-pub mod kdv;
-
-pub mod lift;
-
-pub mod physical_model;
-pub mod physical_space;
-
-pub mod stream_history;
-
-#[cfg(feature = "distributed")]
-pub mod distributed_history;
-
-pub mod carleman_certificate;
-
-pub mod carleman_recipe;
-
-pub mod coordinate_values;
-pub mod kvn_recipe;
-
-pub mod probability_observation;
-
-#[cfg(feature = "distributed")]
-pub mod box_kvn_history;
-
-pub mod temporal_encoding;
-pub mod temporal_observation;
-
-pub mod physical_observation;
-
-/// Bounded common-ensemble classical history validation.
-pub mod paired_history;
-
-mod reference_rk4;

@@ -41,10 +41,11 @@ impl Assigned {
 		result
 	}
 }
+/// Return the blocks reachable from each region's own entry for call verification.
 pub(super) fn verify(
 	context: &Context<'_>,
 	predecessors: &BTreeMap<BlockId, BTreeSet<BlockId>>,
-) -> Result<(), SemanticError> {
+) -> Result<BTreeSet<BlockId>, SemanticError> {
 	let reachable = reachable(context.program);
 	let entries = entries(context, predecessors, &reachable)?;
 	for block in &context.program.blocks {
@@ -78,7 +79,7 @@ pub(super) fn verify(
 			}
 		}
 	}
-	Ok(())
+	Ok(reachable)
 }
 fn reachable(program: &ssa::Program) -> BTreeSet<BlockId> {
 	let mut visited = BTreeSet::new();
