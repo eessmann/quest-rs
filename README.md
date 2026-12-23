@@ -297,9 +297,13 @@ registers, `Disabled` prevents it, and `Auto` uses QuEST's size thresholds.
 device and scratch estimates. Returned snapshots belong to the caller and leave
 facade accounting. Direct `quest-sys` calls are outside facade memory accounting.
 
-Preparation builds caches transactionally. Execution can partially modify a
-register before failure and reports completed work; it checks numerical policy
-before mutation. Channels require density registers. Reset uses trajectories on
+Each preparation admits its own native resources. A parameter sweep can
+[share gate decompositions](docs/book/src/prepared-reuse.md) through a
+bounded library. Run `cargo run --locked -p quest-rs --example prepared_reuse`
+to compare reports for two simultaneous owners.
+
+Execution checks numerical policy before mutation. A later failure can leave
+partial effects on a register and reports completed work. Channels require density registers. Reset uses trajectories on
 state vectors and a complete channel on density matrices. Program sampling APIs
 use explicit seeds and fresh zero initialization for each shot. See
 [runtime limits and ownership](docs/book/src/runtime.md).

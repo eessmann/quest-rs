@@ -222,6 +222,13 @@ boundaries. The [contributor guide](../../CONTRIBUTING.md) covers development;
 the [verification index](../../docs/verification/README.md) records tested
 configurations and results.
 
+For parameter sweeps, `prepare_with_library` and `prepare_coherent_with_library`
+borrow a bounded `dispatch_recipe::GateRecipeLibrary`. Each rank can keep
+its own entries. Both owner types expose `preparation_report()`. Add
+`library.retained_bytes()` once to the owner charges. The
+[parameter sweep guide](../../docs/book/src/prepared-reuse.md) shows
+how to choose limits and interpret counts.
+
 Preparation builds each reachable shared `OracleFragment` body once. Direct
 payloads and oracle bodies use the same matrix pool within one prepared owner.
 Each signed descriptor identifies retained matrix storage, exact numerical

@@ -8,6 +8,7 @@ and [tutorial validation guide](../book/src/validation.md) for current commands.
 
 | Record | Scope |
 | --- | --- |
+| [Prepared resource reuse, 2026-12-23](2026-12-23-prepared-reuse.md) | Retained bytes, Criterion preparation and warm execution, and synchronized local two-rank MPI timings |
 | [Optimizer forecasts and prepared execution, 2026-12-23](2026-12-23-optimizer-forecasts.md) | Native V2 and Clifford+T V2, exact decision thresholds, MPI comparisons and single-core Criterion timings |
 | [Large-polynomial workspace acceptance, 2026-10-08](2026-10-08-large-polynomial-workspace.md) | Final shared-resource source: default/all-feature tests, doctests, strict all-target Clippy and explicit exclusions |
 | [Large-polynomial resource and capacity, 2026-10-08](2026-10-08-large-polynomial.md) | Preserved native inverse checks, independent forward up to degree one million, workspace reuse and modelled/RSS observations |
