@@ -49,12 +49,30 @@ quantum execution certificate follows from successful construction.
 
 The checked-in [successful receipt](../../../docs/verification/data/2026-10-05-cfd-resource-curves/results.json)
 and [count-rejected receipt](../../../docs/verification/data/2026-10-05-cfd-resource-curves/rejected.json)
-contain twelve actual constructions (in the example's first report schema; it now
-writes each row's lift evidence) of the same complete five-coordinate,
+contain twelve actual constructions of the same complete five-coordinate,
 two-triangle periodic BDM1 physical model with viscosity 0.01. The physical order is fixed at one, temporal DG order is one or two, the horizon
 is 0.001, and the symmetric Carleman lift order is fixed at two. Configuration DG
 order is one or two. All five independent physical coordinates are retained.
 The stored history has two or three temporal nodes per slab, respectively.
+
+Both receipts are kept as recorded, in report schema v1. The example now writes v3,
+so a new run differs from them as follows. Every dimension, normalization, gate
+count, degree and shot count in the table is unchanged.
+
+- v1 names the slabs `time_cells` and the temporal order `time_order` or `time_orders`.
+  v3 names them `slabs`, `temporal_order` and `temporal_orders`, and moves each row's
+  lift facts into a `lift` object.
+- `construction_identity` differs in every row, because it now covers the
+  [version 2 record fingerprints](../../../docs/research/sparse-record-fingerprints.md).
+  The encodings are the same, and so is every `source_identity`.
+- The encoding and inverse byte counts charge what is retained: no fixed 4096-byte
+  allowance, and the certified phases rather than their synthesis envelope.
+- Sampling budgets follow the costs that the recipe and the observable declare. This
+  changes the selection, observable and validation work, the validation queries, the
+  observation bytes, the `source_digest` and the Carleman observable's description. v3
+  also reports the `observation_identity`.
+- The retained bytes of the history and of the caller, and the two binary64 diagnostics
+  of the inverse, also differ slightly.
 
 | Lift | Configuration order | Temporal order | Slabs | History dimension | H nonzeros | α | Encoding qubits | Auxiliaries with response | Source forward primitives | RHS forward primitives | Inverse degree | Inverse forward primitives |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|

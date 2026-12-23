@@ -17,6 +17,7 @@ use crate::{
 	AssemblyDiagnostics, CfdError, PeriodicBdm1,
 	burgers::BurgersDg,
 	cylinder::CylinderFlow,
+	invalid_parameter,
 	kdv::{KdvDg, KdvMode},
 	physical_model::{PhysicalModel, admit_work},
 	polynomial::PolynomialProduct,
@@ -286,8 +287,14 @@ impl Case {
 			max_work,
 		} = request;
 		let time = dt * f64::from(steps);
-		if !dt.is_finite() || dt <= 0. || steps == 0 || !time.is_finite() {
-			return Err(CfdError::InvalidInput("invalid classical reference steps"));
+		if !dt.is_finite() || dt <= 0. {
+			return Err(invalid_parameter("dt", "must be finite and positive"));
+		}
+		if steps == 0 {
+			return Err(invalid_parameter("steps", "must be positive"));
+		}
+		if !time.is_finite() {
+			return Err(CfdError::InvalidInput("classical reference time overflow"));
 		}
 		if self
 			.admitted

@@ -270,7 +270,7 @@ fn a_case_brings_its_own_history_defaults() -> Result<(), CfdError> {
 
 fn allowances() -> EstimateAllowances {
 	EstimateAllowances {
-		time_elements: 10,
+		slabs: 10,
 		temporal_coefficients: 2,
 		auxiliary_qubits: 16,
 		statevector_budget_bytes: "268435456".into(),

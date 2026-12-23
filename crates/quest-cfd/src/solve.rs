@@ -3,7 +3,7 @@
 	clippy::arithmetic_side_effects,
 	reason = "Finite scales are checked before use and residuals after execution"
 )]
-use crate::{CfdError, history::HistorySystem};
+use crate::{CfdError, history::HistorySystem, invalid_parameter};
 use quest_numerics::{Complex64, SparseLimits};
 use quest_qsvt::{
 	MatchingEncoding, NumericalPolicy,
@@ -228,7 +228,10 @@ fn solve_with_spectrum(
 		|| budget.relative_residual <= 0.0
 		|| budget.relative_residual >= 1.0
 	{
-		return Err(CfdError::InvalidInput("relative residual must be in (0,1)"));
+		return Err(invalid_parameter(
+			"relative_residual",
+			"must be inside (0, 1)",
+		));
 	}
 	let started = std::time::Instant::now();
 	let mut timings = SolveTimings::default();

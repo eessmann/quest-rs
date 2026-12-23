@@ -105,7 +105,7 @@ enum Command {
 		#[command(flatten)]
 		lift: LiftOptions,
 		#[arg(long, default_value_t = 10)]
-		time_elements: u64,
+		slabs: u64,
 		#[arg(long, default_value_t = 2)]
 		temporal_coefficients: u32,
 		#[arg(long, default_value_t = 16)]
@@ -258,23 +258,24 @@ impl LiftOptions {
 		if self.lift.is_some() {
 			return Ok(Some(request));
 		}
-		let (given, bare) = (json!(request), json!(LiftRequest::new(request.kind)));
-		let field = given.as_object().and_then(|fields| {
-			fields
-				.iter()
-				.find(|&(name, value)| bare.get(name) != Some(value))
-		});
-		field.map_or(Ok(None), |(name, _)| {
-			Err(CfdError::Unsupported(format!(
-				"{} needs --lift",
-				flag(name)
-			)))
+		request.given().next().map_or(Ok(None), |parameter| {
+			Err(CfdError::InvalidParameter {
+				parameter,
+				requirement: "needs --lift".into(),
+			})
 		})
 	}
 }
-/// The command-line flag of a request's field.
+/// The command-line flag of a request's field, or both flags of a field that takes two.
 fn flag(field: &str) -> String {
-	format!("--{}", field.replace('_', "-"))
+	match field {
+		"amplitude" => "--initial-amplitude".into(),
+		"order" => "--physical-order".into(),
+		"cylinder" => "--cylinder-sectors or --cylinder-layers".into(),
+		"relative_residual" => "--residual".into(),
+		"statevector_budget_bytes" => "--statevector-budget".into(),
+		field => format!("--{}", field.replace('_', "-")),
+	}
 }
 #[derive(Clone, Args)]
 struct Discretization {
@@ -510,7 +511,7 @@ fn run(command: Command) -> Result<Value, CfdError> {
 		Command::Estimate {
 			case,
 			lift,
-			time_elements,
+			slabs,
 			temporal_coefficients,
 			auxiliary_qubits,
 			statevector_budget,
@@ -518,7 +519,7 @@ fn run(command: Command) -> Result<Value, CfdError> {
 			&case,
 			&lift,
 			&EstimateAllowances {
-				time_elements,
+				slabs,
 				temporal_coefficients,
 				auxiliary_qubits,
 				statevector_budget_bytes: statevector_budget,
@@ -564,6 +565,13 @@ fn reason(error: &CfdError) -> String {
 			"the {lift} lift of a {ensemble} ensemble takes no {}",
 			flag(parameter)
 		),
+		CfdError::InapplicableParameter { case, parameter } => {
+			format!("case {case} takes no {}", flag(parameter))
+		}
+		CfdError::InvalidParameter {
+			parameter,
+			requirement,
+		} => format!("{} {requirement}", flag(parameter)),
 		error => error.to_string(),
 	}
 }

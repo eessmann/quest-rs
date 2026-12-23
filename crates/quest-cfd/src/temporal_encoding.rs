@@ -10,6 +10,7 @@
 )]
 use crate::{
 	CfdError,
+	coordinate_values::{FNV1A_START, fnv1a},
 	temporal_layout::{TemporalLayout, TemporalNodeSide},
 	temporal_observation::TemporalInterpolation,
 };
@@ -73,12 +74,6 @@ fn mul(a: usize, b: usize) -> Result<usize, CfdError> {
 }
 fn word(n: usize) -> Result<u64, CfdError> {
 	u64::try_from(n).map_err(|_| invalid())
-}
-fn hash(mut current: u64, word: u64) -> u64 {
-	for byte in word.to_le_bytes() {
-		current = (current ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
-	}
-	current
 }
 impl TemporalDirectory {
 	fn active(&self, color: usize) -> bool {
@@ -292,12 +287,12 @@ impl TemporalEncoding {
 			nodes: q,
 		};
 		// Same canonical row-major represented-matrix fingerprint as the stored baseline.
-		let mut identity = hash(hash(0xcbf2_9ce4_8422_2325, word(n)?), word(h)?);
+		let mut identity = fnv1a(fnv1a(FNV1A_START, word(n)?), word(h)?);
 		for i in 0..n {
 			for a in 0..q {
 				if weights[a] != 0. {
 					for w in [word(i)?, word(starts[a] + i)?, weights[a].to_bits(), 0] {
-						identity = hash(identity, w);
+						identity = fnv1a(identity, w);
 					}
 				}
 			}

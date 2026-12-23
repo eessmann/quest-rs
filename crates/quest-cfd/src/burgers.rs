@@ -243,7 +243,7 @@ impl BurgersDg {
 	}
 	/// Smooth exact Cole-Hopf solution with heat potential 1+epsilon exp(-nu pi²t) cos(pi x).
 	/// # Errors
-	/// Rejects nonpositive viscosity, invalid amplitude/time or points outside [0,1].
+	/// Rejects nonpositive viscosity, invalid amplitude/time or points outside `[0,1]`.
 	pub fn cole_hopf(&self, time: f64, x: f64, amplitude: f64) -> Result<f64, CfdError> {
 		if !time.is_finite()
 			|| time < 0.

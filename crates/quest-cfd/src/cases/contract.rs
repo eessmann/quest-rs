@@ -1,6 +1,6 @@
 //! What each benchmark family freezes in advance, independent of any assembly.
 use super::CaseId;
-use crate::CfdError;
+use crate::{CfdError, invalid_parameter};
 
 /// A benchmark family's frozen definition; each Reynolds entry denotes a separate configuration.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -109,8 +109,9 @@ impl BenchmarkContract {
 	pub fn viscosity(&self, reynolds: u32) -> Result<f64, CfdError> {
 		self.validate()?;
 		if !self.reynolds.contains(&reynolds) {
-			return Err(CfdError::InvalidInput(
-				"Reynolds number is not a frozen configuration",
+			return Err(invalid_parameter(
+				"reynolds",
+				format!("must be one of {:?} for this benchmark", self.reynolds),
 			));
 		}
 		let nu = self.reference_velocity * self.reference_length / f64::from(reynolds);

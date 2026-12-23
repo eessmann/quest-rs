@@ -11,7 +11,8 @@ use mathcore::multivariate::PolynomialLimits;
 use quest_cfd::{
 	CfdError,
 	cases::{
-		BoxObservables, BoxPressure, Case, CaseId, CaseObservables, CaseRequest, ReferenceRequest,
+		AdmittedCase, BoxObservables, BoxPressure, Case, CaseId, CaseObservables, CaseRequest,
+		ReferenceRequest,
 	},
 	cylinder::CylinderMesh,
 };
@@ -138,6 +139,14 @@ fn every_inapplicable_parameter_is_rejected_by_name() {
 	}
 }
 
+/// The parameter whose value a request was rejected for.
+fn rejected_parameter(admitted: Result<AdmittedCase, CfdError>) -> &'static str {
+	match admitted {
+		Err(CfdError::InvalidParameter { parameter, .. }) => parameter,
+		other => panic!("no parameter was rejected: {other:?}"),
+	}
+}
+
 #[test]
 fn unsupported_cases_orders_and_reynolds_numbers_are_rejected() {
 	assert!(matches!(
@@ -150,9 +159,7 @@ fn unsupported_cases_orders_and_reynolds_numbers_are_rejected() {
 			if orders.contains(&order) {
 				assert!(admitted.is_ok(), "{id} order {order}");
 			} else {
-				let error = admitted.unwrap_err();
-				assert!(matches!(error, CfdError::Unsupported(_)));
-				assert!(error.to_string().contains("order"), "{error}");
+				assert_eq!(rejected_parameter(admitted), "order", "{id} order {order}");
 			}
 		}
 	}
@@ -169,11 +176,11 @@ fn unsupported_cases_orders_and_reynolds_numbers_are_rejected() {
 		(CaseId::Cavity3d, 1000, true),
 		(CaseId::Shedding2d, 20, false),
 	] {
-		assert_eq!(
-			with_reynolds(id, reynolds).admit().is_ok(),
-			frozen,
-			"{id} Re {reynolds}"
-		);
+		let admitted = with_reynolds(id, reynolds).admit();
+		assert_eq!(admitted.is_ok(), frozen, "{id} Re {reynolds}");
+		if !frozen {
+			assert_eq!(rejected_parameter(admitted), "reynolds");
+		}
 	}
 }
 
@@ -185,41 +192,66 @@ fn malformed_values_are_rejected_at_admission() {
 		cylinder: Some(CylinderMesh { sectors, layers }),
 		..CaseRequest::new(CaseId::Shedding2d)
 	};
-	for request in [
-		CaseRequest {
-			cells: Some(0),
-			..line
-		},
-		CaseRequest {
-			amplitude: Some(f64::NAN),
-			..line
-		},
-		CaseRequest {
-			amplitude: Some(1.),
-			..line
-		},
-		CaseRequest {
-			amplitude: Some(f64::INFINITY),
-			..CaseRequest::new(CaseId::Kdv)
-		},
-		CaseRequest {
-			cells: Some(1),
-			..CaseRequest::new(CaseId::Kdv)
-		},
-		CaseRequest {
-			mesh: Some(0),
-			..box_case
-		},
-		CaseRequest {
-			mesh: Some(u32::MAX),
-			..CaseRequest::new(CaseId::Tgv3d)
-		},
-		cylinder(3, 1),
-		cylinder(65, 1),
-		cylinder(4, 0),
-		cylinder(4, 9),
+	for (request, parameter) in [
+		(
+			CaseRequest {
+				cells: Some(0),
+				..line
+			},
+			"cells",
+		),
+		(
+			CaseRequest {
+				amplitude: Some(f64::NAN),
+				..line
+			},
+			"amplitude",
+		),
+		(
+			CaseRequest {
+				amplitude: Some(1.),
+				..line
+			},
+			"amplitude",
+		),
+		(
+			CaseRequest {
+				amplitude: Some(f64::INFINITY),
+				..CaseRequest::new(CaseId::Kdv)
+			},
+			"amplitude",
+		),
+		(
+			CaseRequest {
+				cells: Some(1),
+				..CaseRequest::new(CaseId::Kdv)
+			},
+			"cells",
+		),
+		(
+			CaseRequest {
+				mesh: Some(0),
+				..box_case
+			},
+			"mesh",
+		),
+		(
+			CaseRequest {
+				mesh: Some(u32::MAX),
+				..CaseRequest::new(CaseId::Tgv3d)
+			},
+			"mesh",
+		),
+		(cylinder(3, 1), "cylinder_sectors"),
+		(cylinder(65, 1), "cylinder_sectors"),
+		(cylinder(4, 0), "cylinder_layers"),
+		(cylinder(4, 9), "cylinder_layers"),
 	] {
-		assert!(request.admit().is_err(), "{request:?}");
+		assert_eq!(
+			rejected_parameter(request.admit()),
+			parameter,
+			"{request:?}"
+		);
 	}
 }
 
@@ -555,7 +587,9 @@ fn every_polynomial_ode_agrees_with_its_drift_on_probe_states() {
 			let case = assemble(with_order(id, order));
 			let model = case.model();
 			let product = case.polynomial_ode(limits);
-			// The quadratic cubes, with 49 and 85 coordinates, exceed the default work.
+			// Two quadratic cubes stay unchecked. The Taylor-Green cube has 85 coordinates, and
+			// extraction takes at most 64 whatever its limits. The cavity's 49 fit with 16 times
+			// the default work, but extracting them takes about 24 s in a debug build.
 			if order == 2 && matches!(id, CaseId::Tgv3d | CaseId::Cavity3d) {
 				assert!(product.is_err());
 				continue;

@@ -6,7 +6,7 @@ quest-cfd's consumers read two kinds of value one entry at a time:
 
 Each declares what one read costs: retained bytes, query bytes and query work, plus selection work for an observable. Each also carries an identity derived from its data. A consumer takes the recipe itself and admits it on the call that receives it, so the costs it checks are the ones that recipe declares. Limits structs keep only budgets, never a caller's copy of a recipe's costs.
 
-Both traits are open, and the costs are declarations that consumers trust, not measurements. A wrong declaration can only misbudget a classical query. The consumers still catch a recipe's errors, panics and non-finite values, and reject them collectively. That is unlike a prepared source, whose execution envelope composes into a committed native effect (ADR-0009), so sealing these traits would buy little. Tests implement the traits to make deliberately bad recipes.
+Both traits are open, and the costs are declarations that consumers trust, not measurements. A wrong declaration can only misbudget a classical query. The consumers still catch a recipe's errors and non-finite values, and reject them collectively. A recipe that panics while MPI is live aborts the job (ADR-0003). That is unlike a prepared source, whose execution envelope composes into a committed native effect (ADR-0009), so sealing these traits would buy little. Tests implement the traits to make deliberately bad recipes.
 
 ## Considered Options
 

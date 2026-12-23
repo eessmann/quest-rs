@@ -185,7 +185,7 @@ def main():
         record["classical"] = collect(binary, reference, cap, args.timeout)
         # Both lifts retain every physical coordinate. These fixed-order counts
         # have no accuracy-dependent choice of mesh, order, ancillas or precision.
-        temporal = ["--time-elements", "2"] if exp["case"] in ("burgers", "kdv") else []
+        temporal = ["--slabs", "2"] if exp["case"] in ("burgers", "kdv") else []
         record["kvn"] = collect(binary, ["estimate", *common, *temporal], cap, args.timeout)
         record["carleman"] = [collect(binary, ["estimate", *common, *temporal,
                 "--lift", "carleman", "--carleman-order", str(order)], cap, args.timeout)
