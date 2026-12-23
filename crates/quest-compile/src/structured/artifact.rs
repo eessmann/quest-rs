@@ -215,11 +215,11 @@ impl MatrixData {
 		{
 			return Err(invalid("nonfinite matrix"));
 		}
-		let matrix = faer::Mat::from_fn(self.dimension, self.dimension, |r, c| {
+		NumericalOperator::from_fn(self.dimension, policy, |r, c| {
 			let (re, im) = self.entries[r * self.dimension + c];
 			num_complex::Complex64::new(f64::from_bits(re), f64::from_bits(im))
-		});
-		NumericalOperator::from_owned(matrix).map_err(invalid)
+		})
+		.map_err(invalid)
 	}
 }
 #[derive(Serialize, Deserialize)]

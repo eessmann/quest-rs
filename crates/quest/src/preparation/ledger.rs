@@ -1031,6 +1031,30 @@ pub mod tests {
 	}
 
 	#[gtest]
+	fn a_compacted_owned_matrix_fits_the_same_budget_as_a_copied_view() -> googletest::Result<()> {
+		let mut source = faer::Mat::from_fn(2, 2, |r, c| Complex64::new(f64::from(r != c), 0.0));
+		source
+			.try_reserve(65_536, 4)
+			.map_err(|_| Error::Allocation)?;
+		let compact = NumericalOperator::from_view(&source, MatrixPolicy::default())?;
+		let owned = NumericalOperator::from_owned(source)?;
+
+		let mut reference = Requests::new(&inputs(1 << 20), 2)?;
+		reference.matrix(&compact, &[false])?;
+		let bytes = reference.admit()?.bytes()?;
+		let mut short = Requests::new(&inputs(bytes.saturating_sub(1)), 2)?;
+		expect_true!(matches!(
+			short.matrix(&owned, &[false]),
+			Err(Error::Budget { .. })
+		));
+		expect_eq!(short.admit()?.bytes()?, 0);
+		let mut exact = Requests::new(&inputs(bytes), 2)?;
+		exact.matrix(&owned, &[false])?;
+		expect_eq!(exact.admit()?.bytes()?, bytes);
+		Ok(())
+	}
+
+	#[gtest]
 	fn native_controls_charge_each_profile_but_only_one_pair_per_storage_and_evidence()
 	-> googletest::Result<()> {
 		let matrix = swap()?;

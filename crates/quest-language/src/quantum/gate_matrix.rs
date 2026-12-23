@@ -1,5 +1,4 @@
 use super::{BoundGate, Result};
-use crate::matrix::allocate;
 pub use crate::matrix::{MatrixPolicy, NumericalOperator};
 use num_complex::Complex64;
 impl BoundGate {
@@ -75,34 +74,26 @@ impl BoundGate {
 				]
 			}
 			Swap => {
-				policy.check(4, 1)?;
-				return Ok(NumericalOperator::from_owned(allocate(
-					4,
-					policy,
-					|r, col| {
-						c(
-							if r == ((col & 1) << 1 | (col & 2) >> 1) {
-								1.0
-							} else {
-								0.0
-							},
-							0.0,
-						)
-					},
-				)?)?);
+				return Ok(NumericalOperator::from_fn(4, policy, |r, col| {
+					c(
+						if r == ((col & 1) << 1 | (col & 2) >> 1) {
+							1.0
+						} else {
+							0.0
+						},
+						0.0,
+					)
+				})?);
 			}
 		};
-		policy.check(2, 1)?;
 		let [top_left, top_right, bottom_left, bottom_right] = values;
-		Ok(NumericalOperator::from_owned(allocate(
-			2,
-			policy,
-			|row, col| match (row, col) {
+		Ok(NumericalOperator::from_fn(2, policy, |row, col| {
+			match (row, col) {
 				(0, 0) => top_left,
 				(0, _) => top_right,
 				(_, 0) => bottom_left,
 				_ => bottom_right,
-			},
-		)?)?)
+			}
+		})?)
 	}
 }

@@ -198,12 +198,17 @@ fn options_reject_invalid_global_epsilon_and_hard_limit_excess() -> Result<()> {
 
 #[gtest]
 fn native_forecast_charges_one_dense_unitary_pair_and_every_signed_apply() -> Result<()> {
-	let matrix = Mat::from_fn(2, 2, |row, col| Complex64::new(f64::from(row != col), 0.0));
-	let unitary = NumericalOperator::from_view(&matrix, MatrixPolicy::default())?.admit_unitary(
-		1e-12,
-		MatrixPolicy::default(),
-		64,
-	)?;
+	let mut matrix = Mat::from_fn(2, 2, |row, col| Complex64::new(f64::from(row != col), 0.0));
+	matrix
+		.try_reserve(2, 65_536)
+		.map_err(|_| std::io::Error::other("matrix fixture allocation"))?;
+	let oversized = matrix.as_ptr();
+	let source = NumericalOperator::from_owned(matrix)?;
+	// A compact source must release the original allocation with its spare columns.
+	expect_ne!(source.view().as_ptr(), oversized);
+	expect_eq!(source.dimension(), 2);
+	expect_eq!(source.bytes(), 2 * 4 * size_of::<Complex64>());
+	let unitary = source.admit_unitary(1e-12, MatrixPolicy::default(), 64)?;
 	let build = |last| -> quest_compile::Result<_> {
 		let mut builder = QuantumRegionBuilder::new(3, 0)?;
 		let target = builder.qubit(0)?;

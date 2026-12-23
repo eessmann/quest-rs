@@ -152,11 +152,34 @@ impl NumericalOperator {
 		})?;
 		Self::from_checked(matrix, diagonal)
 	}
+	/// Compact caller-owned storage before retaining it. faer exposes the
+	/// padded row stride but keeps the allocated column capacity private.
 	/// # Errors
-	/// Rejects invalid shapes, nonfinite entries and storage size overflow.
+	/// Rejects invalid shapes, nonfinite entries and allocation failures.
 	#[doc(hidden)]
 	pub fn from_owned(matrix: Mat<Complex64>) -> Result<Self> {
-		operator_dimension(matrix.nrows(), matrix.ncols())?;
+		Self::from_view(
+			matrix,
+			MatrixPolicy {
+				max_bytes: usize::MAX,
+			},
+		)
+	}
+	/// Build directly in a compact allocation admitted by the caller's policy.
+	/// # Errors
+	/// Rejects invalid shapes, nonfinite entries and allocation failures.
+	#[doc(hidden)]
+	pub fn from_fn(
+		dimension: usize,
+		policy: MatrixPolicy,
+		value: impl FnMut(usize, usize) -> Complex64,
+	) -> Result<Self> {
+		operator_dimension(dimension, dimension)?;
+		Self::from_compact(allocate(dimension, policy, value)?)
+	}
+
+	// Only matrices freshly created by allocate have exactly ncols() columns.
+	fn from_compact(matrix: Mat<Complex64>) -> Result<Self> {
 		let diagonal = checked_diagonal(matrix.as_ref())?;
 		Self::from_checked(matrix, diagonal)
 	}
@@ -293,7 +316,7 @@ impl NumericalOperator {
 					local | (((basis >> position) & 1) << bit)
 				})
 		};
-		Self::from_owned(allocate(dimension, policy, |row, col| {
+		Self::from_fn(dimension, policy, |row, col| {
 			if controls
 				.iter()
 				.all(|(bit, positive)| ((col >> bit) & 1) == usize::from(*positive))
@@ -306,7 +329,7 @@ impl NumericalOperator {
 			} else {
 				Complex64::new(f64::from(row == col), 0.0)
 			}
-		})?)
+		})
 	}
 	/// # Errors
 	/// Returns an error if allocating the conjugate transpose exceeds the matrix budget.
@@ -323,7 +346,7 @@ impl NumericalOperator {
 		policy.check(self.dimension(), 3)?;
 		let mut out = allocate(self.dimension(), policy, |_, _| Complex64::new(0.0, 0.0))?;
 		multiply_into(&mut out, self.view(), rhs.view(), Accum::Replace);
-		Self::from_owned(out)
+		Self::from_compact(out)
 	}
 	/// faer's norm reduction is sequential and does not consult global Par.
 	#[must_use]
