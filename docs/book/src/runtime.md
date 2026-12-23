@@ -31,11 +31,14 @@ at that point leaves the earlier measurement in the completed prefix.
 `PreparedDispatch` holds static builtin requests for one verified program
 and its captured values. `Interpreter::run_prepared` checks both before any
 effect. A dispatch ID identifies a gate occurrence and a lane within that
-publication. Reusing the ID across unrelated programs is invalid.
+publication. Clones preserve these process-local IDs. Preparing the same
+snapshot again creates a fresh publication, even with identical captures.
+A backend that stores requests by ID must use the matching publication.
 
-The portable action includes the numerical adjoint. QuEST retains a recipe
-for each static finite or SSA gate and lowers a dynamic action when its
-operands become available. For example, a negative-controlled inverse Rx
+The portable action includes the numerical adjoint. QuEST can
+[share a decomposition](prepared-reuse.md) among static finite and SSA
+gates. It lowers a dynamic action when its operands become available.
+For example, a negative-controlled inverse Rx
 uses a signed native rotation by the negated angle. Phase shifts instead
 toggle the negative controls with X and restore them in reverse order.
 The scalar terms in U and Sx use the same rule as an explicit global phase.
@@ -107,6 +110,6 @@ to this runtime. Pure Rust `NumericalOperator` matrix payloads, compiled circuit
 descriptions, owned faer snapshots, and owned diagnostics have independent
 lifetimes and may outlive the environment.
 
-The default environment selects CPU execution without native multithreading. GPU execution and native threading require explicit policy choices. Preparation constructs caches transactionally; run checks native numerical admission before mutation. Direct low-level bridge calls do not enter the facade's memory accounting automatically.
+The default environment selects CPU execution without native multithreading. GPU execution and native threading require explicit policy choices. Preparation rolls back owner reservations on failure. The caller's library can keep pure decompositions. Each run checks native numerical admission before mutation. Direct low-level bridge calls do not enter the facade's memory accounting automatically.
 
 State vectors and density matrices have different effect semantics. Measurement and reset use trajectories for state vectors; density reset applies the complete reset channel. General channels require density registers. `PreparedProgram::sample_zeroed(shots, seeds, inputs)` seeds QuEST's process-wide RNG and initializes a zero state per shot. Each shot returns an ordinary `RunOutput`, preserving named outputs and execution counts. The native tutorials avoid assuming a particular random measurement sequence.
