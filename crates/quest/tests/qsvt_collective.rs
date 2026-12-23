@@ -12,30 +12,37 @@ use googletest::prelude::*;
 use quest::collective::{CollectiveEnvironment, RejectionCause};
 use quest::qsvt::Error;
 use quest::{Complex64, MemoryBudget, QubitCount};
-use quest_compile::{OracleFragment, QuantumRegionBuilder};
+use quest_compile::{Gate, OracleFragment, QuantumRegionBuilder};
 use quest_qsp::{ControlSequence, PhaseSequence, WxSymmetric};
 use quest_qsvt::{
 	DenseEncodingBuilder, EncodingBuilder, GramArgument, Left, LogicalSpace, NumericalPolicy,
-	OperandLayout, Right, RouteResponse, TransformBuilder, ValidatedTransform,
+	OperandLayout, ProjectedEncoding, Right, RouteResponse, TransformBuilder, ValidatedTransform,
 };
-use std::f64::consts::FRAC_1_SQRT_2;
+use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2};
 use support::Amplitudes;
 
 const ONE: Complex64 = Complex64::new(1., 0.);
+const ZERO: Complex64 = Complex64::new(0., 0.);
 
 fn phases() -> Result<PhaseSequence<WxSymmetric>> {
 	Ok(PhaseSequence::builder(vec![0.2, 0.2]).build()?)
 }
-/// A two-qubit transform of the matrix `[value]`.
-fn scalar(value: Complex64) -> Result<ValidatedTransform> {
-	let matrix = faer::Mat::from_fn(1, 1, |_, _| value);
-	let encoding = DenseEncodingBuilder::new(matrix.as_ref(), NumericalPolicy::default())?
-		.normalization(1.0)?
-		.build()?;
+/// The response qubit controls the source, so two ranks need an idle qubit to hold both.
+fn standard(encoding: ProjectedEncoding) -> Result<ValidatedTransform> {
 	Ok(TransformBuilder::new()
 		.encoding(encoding)
+		.operands(OperandLayout::canonical(1, false)?.with_idle_high_qubits(1)?)
 		.standard(phases()?)
 		.build()?)
+}
+/// A transform of the matrix `[value]`.
+fn scalar(value: Complex64) -> Result<ValidatedTransform> {
+	let matrix = faer::Mat::from_fn(1, 1, |_, _| value);
+	standard(
+		DenseEncodingBuilder::new(matrix.as_ref(), NumericalPolicy::default())?
+			.normalization(1.0)?
+			.build()?,
+	)
 }
 /// [`scalar`], with another output space on its one source qubit.
 fn onto(left: LogicalSpace<Left>) -> Result<ValidatedTransform> {
@@ -43,32 +50,19 @@ fn onto(left: LogicalSpace<Left>) -> Result<ValidatedTransform> {
 		.encoding()
 		.oracle()
 		.clone();
-	let encoding = EncodingBuilder::new()
-		.oracle(oracle)
-		.left(left)
-		.right(LogicalSpace::<Right>::coordinates(
-			2,
-			&[0],
-			NumericalPolicy::default(),
-		)?)
-		.normalization(1.)?
-		.build()?;
-	Ok(TransformBuilder::new()
-		.encoding(encoding)
-		.standard(phases()?)
-		.build()?)
+	let right = LogicalSpace::<Right>::coordinates(2, &[0], NumericalPolicy::default())?;
+	standard(
+		EncodingBuilder::new()
+			.oracle(oracle)
+			.left(left)
+			.right(right)
+			.normalization(1.)?
+			.build()?,
+	)
 }
-/// The column `(1, 0)` or `(1, i)/√2` as a dense isometry.
-fn isometry(complex: bool) -> Result<LogicalSpace<Left>> {
-	let column = if complex {
-		[
-			Complex64::new(FRAC_1_SQRT_2, 0.),
-			Complex64::new(0., FRAC_1_SQRT_2),
-		]
-	} else {
-		[ONE, Complex64::new(0., 0.)]
-	};
-	let basis = faer::Mat::from_fn(2, 1, |row, _| column[row]);
+/// `column` as a dense isometry.
+fn isometry(column: &[Complex64]) -> Result<LogicalSpace<Left>> {
+	let basis = faer::Mat::from_fn(column.len(), 1, |row, _| column[row]);
 	Ok(LogicalSpace::from_isometry(
 		basis.as_ref(),
 		NumericalPolicy::default(),
@@ -108,7 +102,7 @@ fn an_unequal_transform_vector_or_budget_is_rejected_on_every_rank() -> Result<(
 					onto(if first {
 						LogicalSpace::coordinates(2, &[0], policy)?
 					} else {
-						isometry(false)?
+						isometry(&[ONE, ZERO])?
 					})?,
 				),
 				(
@@ -118,7 +112,7 @@ fn an_unequal_transform_vector_or_budget_is_rejected_on_every_rank() -> Result<(
 			] {
 				let error = environment.qsvt().transform(transform).prepare().err();
 				verify_that!(error.as_ref().is_some_and(differs), eq(true))
-					.with_failure_message(|| format!("unequal {difference}"))?;
+					.with_failure_message(|| format!("unequal {difference}: {error:?}"))?;
 				released()?;
 			}
 
@@ -132,8 +126,9 @@ fn an_unequal_transform_vector_or_budget_is_rejected_on_every_rank() -> Result<(
 					.reference(vec![reference])
 					.prepare()
 					.err();
-				verify_that!(error.as_ref().is_some_and(differs), eq(true))
-					.with_failure_message(|| format!("input {input}, reference {reference}"))?;
+				verify_that!(error.as_ref().is_some_and(differs), eq(true)).with_failure_message(
+					|| format!("input {input}, reference {reference}: {error:?}"),
+				)?;
 				released()?;
 			}
 
@@ -152,20 +147,20 @@ fn an_unequal_transform_vector_or_budget_is_rejected_on_every_rank() -> Result<(
 				.reference(vec![ONE])
 				.prepare()
 				.err();
-			let expected = match error {
+			let expected = match &error {
 				Some(Error::Runtime(quest::Error::Budget { .. })) => first,
 				Some(Error::Runtime(quest::Error::Rejected(rejection))) => {
 					!first && rejection.cause() == RejectionCause::AnotherRank
 				}
 				_ => false,
 			};
-			verify_that!(expected, eq(true))?;
+			verify_that!(expected, eq(true)).with_failure_message(|| format!("{error:?}"))?;
 			released()
 		},
 	)
 }
 
-/// The rank prefix holds the source's lowest qubit, and at four ranks its highest too.
+/// The rank prefix holds the source's lowest qubit, and at four ranks an idle one too.
 #[gtest]
 fn a_transform_and_an_overlap_cross_the_partitions() -> Result<()> {
 	support::on_ranks(
@@ -173,6 +168,9 @@ fn a_transform_and_an_overlap_cross_the_partitions() -> Result<()> {
 		&[2, 4],
 		|comm| {
 			let policy = NumericalPolicy::default();
+			// The controlled source fills the local partition at either size.
+			let idle = usize::from(comm.size() == 4);
+			let width = 5 + idle;
 			let entries = [
 				[(0.05, 0.), (0.1, -0.03), (0.15, -0.06)],
 				[(0.1, 0.03), (0.15, 0.), (0.2, -0.03)],
@@ -187,7 +185,10 @@ fn a_transform_and_an_overlap_cross_the_partitions() -> Result<()> {
 						.normalization(1.0)?
 						.build()?,
 				)
-				.operands(OperandLayout::new(5, vec![4, 1, 3], 2, Some(0))?)
+				.operands(
+					OperandLayout::new(5, vec![4, 1, 3], 2, Some(0))?
+						.with_idle_high_qubits(idle)?,
+				)
 				.multiplication_odd(RouteResponse::<GramArgument>::imported(
 					ControlSequence::builder()
 						.angles(&[0.21, -0.34], &[0.37, -0.28])?
@@ -220,12 +221,15 @@ fn a_transform_and_an_overlap_cross_the_partitions() -> Result<()> {
 			};
 
 			let environment = CollectiveEnvironment::builder(comm).build()?;
-			let mut register = environment.state_vector_local(QubitCount::new(5)?)?;
+			let mut register = environment.state_vector_local(QubitCount::new(width)?)?;
 			register.load(&embed(
-				transform.input().materialize_isometry(5, policy)?,
+				transform.input().materialize_isometry(width, policy)?,
 				&input,
 			))?;
-			let mut expected = embed(transform.output().materialize_isometry(5, policy)?, &output);
+			let mut expected = embed(
+				transform.output().materialize_isometry(width, policy)?,
+				&output,
+			);
 			let mut prepared = environment.qsvt().transform(transform.clone()).prepare()?;
 			let result = prepared.run(&mut register)?;
 			verify_that!(result.mass().retained(), near(mass, 2e-12))?;
@@ -233,7 +237,7 @@ fn a_transform_and_an_overlap_cross_the_partitions() -> Result<()> {
 			verify_that!(register.holds(&expected, 2e-12)?, eq(true))?;
 
 			register.load(&embed(
-				transform.input().materialize_isometry(5, policy)?,
+				transform.input().materialize_isometry(width, policy)?,
 				&input,
 			))?;
 			let conditioned = prepared.run(register)?.condition()?;
@@ -308,15 +312,45 @@ fn a_dense_gate_over_the_local_partition_is_rejected_on_every_rank() -> Result<(
 	)
 }
 
-/// Both operands of the output projection are dense, with one local qubit to hold them.
-/// The overlap's idle qubits make room for the same projection.
+/// Every gate fits one local qubit, but the output projection is dense over two. The
+/// overlap's idle qubits make room for the same projection.
 #[gtest]
 fn a_dense_projection_over_the_local_partition_is_rejected_on_every_rank() -> Result<()> {
 	support::on_ranks(
 		"a_dense_projection_over_the_local_partition_is_rejected_on_every_rank",
-		&[2],
+		&[8],
 		|comm| {
-			let transform = onto(isometry(true)?)?;
+			let mut source = QuantumRegionBuilder::new(2, 0)?;
+			for qubit in [source.qubit(0)?, source.qubit(1)?] {
+				source.gate(Gate::H, &[qubit], &[])?;
+			}
+			let encoding = EncodingBuilder::new()
+				.oracle(
+					OracleFragment::builder(source.finish()?.bind(&[])?)
+						.matrix_tolerance(1e-12)?
+						.build()?,
+				)
+				.left(isometry(&[
+					Complex64::new(FRAC_1_SQRT_2, 0.),
+					ZERO,
+					ZERO,
+					Complex64::new(0., FRAC_1_SQRT_2),
+				])?)
+				.right(LogicalSpace::<Right>::coordinates(
+					4,
+					&[0],
+					NumericalPolicy::default(),
+				)?)
+				.normalization(1.)?
+				.build()?;
+			let transform = TransformBuilder::new()
+				.encoding(encoding)
+				.multiplication_odd(RouteResponse::<GramArgument>::imported(
+					ControlSequence::builder()
+						.angles(&[FRAC_PI_2], &[0.])?
+						.build()?,
+				))
+				.build()?;
 			let expected = transform.materialize_block()?[(0, 0)];
 			let environment = CollectiveEnvironment::builder(comm).build()?;
 			let baseline = environment.view().allocated_bytes();
@@ -332,7 +366,8 @@ fn a_dense_projection_over_the_local_partition_is_rejected_on_every_rank() -> Re
 						if message.starts_with("dense QSVT projection exceeds")
 				),
 				eq(true)
-			)?;
+			)
+			.with_failure_message(|| format!("{error:?}"))?;
 			verify_that!(environment.view().allocated_bytes(), eq(baseline))?;
 			let observed = environment
 				.qsvt()
