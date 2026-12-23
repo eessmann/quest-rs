@@ -90,7 +90,8 @@ impl NativeCost {
 			usize::try_from(bytes).map_err(|_| Error::Budget("recipe storage"))?,
 		)?;
 		let density = deployment.kind() == DeploymentKind::DensityMatrix;
-		let inventory = PreparedRecipeInventory::from_operations(width, operations, density, limits)?;
+		let inventory =
+			PreparedRecipeInventory::from_operations(width, operations, density, limits)?;
 		allowance
 			.commit(u64::try_from(inventory.work()).map_err(|_| Error::Budget("recipe work"))?)?;
 		Ok(Self {

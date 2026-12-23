@@ -41,7 +41,9 @@ impl CommunicationCost {
 	/// Rejects unsupported dynamic effects or shared work/storage exhaustion.
 	pub fn from_plan(plan: &RegionPlan, ledger: &BudgetLedger) -> Result<Self> {
 		Self::from_operations(
-			plan.instructions().iter().map(crate::Instruction::operation),
+			plan.instructions()
+				.iter()
+				.map(crate::Instruction::operation),
 			ledger,
 		)
 	}
@@ -187,7 +189,10 @@ impl TraceWriter {
 	}
 }
 
-fn write_plan_trace<'a>(operations: impl Iterator<Item = &'a Operation>, writer: &mut TraceWriter) -> Result<()> {
+fn write_plan_trace<'a>(
+	operations: impl Iterator<Item = &'a Operation>,
+	writer: &mut TraceWriter,
+) -> Result<()> {
 	writer.token(2)?; // Version 2 frames oracle bodies and records matrix dispatch mode.
 	for operation in operations {
 		write_operation_trace(operation, writer, 0)?;

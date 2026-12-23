@@ -101,7 +101,9 @@ impl PreparedRecipeInventory {
 	) -> Result<Self> {
 		Self::from_operations(
 			plan.num_qubits(),
-			plan.instructions().iter().map(crate::Instruction::operation),
+			plan.instructions()
+				.iter()
+				.map(crate::Instruction::operation),
 			density,
 			limits,
 		)

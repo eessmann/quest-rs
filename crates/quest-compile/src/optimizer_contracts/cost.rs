@@ -10,7 +10,9 @@ pub use communication::{CommunicationCost, OpaqueTrace};
 pub use deployment::{DeploymentKind, DeploymentSnapshot};
 pub use native::{NativeCost, NativeOverhead, NativeScore, NativeWeights};
 
-use crate::{BoundRegion, BudgetCategory, BudgetLedger, Error, Operation, RBig, RegionPlan, Result};
+use crate::{
+	BoundRegion, BudgetCategory, BudgetLedger, Error, Operation, RBig, RegionPlan, Result,
+};
 use dashu_base::BitTest;
 use dashu_int::IBig;
 use std::{cmp::Ordering, sync::Arc};
@@ -168,16 +170,26 @@ impl OptimizationTarget {
 			return Err(Error::Budget("optimizer embedded width"));
 		}
 		let objective = match self.profile {
-			CostProfile::NativeV2(_) => return self.forecast_operations(
-				plan.num_qubits(),
-				plan.instructions().iter().map(crate::Instruction::operation),
-				ledger,
-			),
+			CostProfile::NativeV2(_) => {
+				return self.forecast_operations(
+					plan.num_qubits(),
+					plan.instructions()
+						.iter()
+						.map(crate::Instruction::operation),
+					ledger,
+				);
+			}
 			CostProfile::CliffordTV2 => {
 				Objective::CliffordT(CliffordCost::from_plan(plan, ledger)?)
 			}
 		};
-		self.with_trace(objective, plan.instructions().iter().map(crate::Instruction::operation), ledger)
+		self.with_trace(
+			objective,
+			plan.instructions()
+				.iter()
+				.map(crate::Instruction::operation),
+			ledger,
+		)
 	}
 
 	/// Borrow an admitted gate or matrix sequence. Native scoring needs its
@@ -194,7 +206,8 @@ impl OptimizationTarget {
 		if width > self.deployment.width() {
 			return Err(Error::Budget("optimizer embedded width"));
 		}
-		let native = NativeCost::from_operations(width, operations.clone(), self.deployment, ledger)?;
+		let native =
+			NativeCost::from_operations(width, operations.clone(), self.deployment, ledger)?;
 		self.with_trace(Objective::Native(weights, native), operations, ledger)
 	}
 
