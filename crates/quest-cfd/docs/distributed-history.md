@@ -56,7 +56,8 @@ The reciprocal target satisfies `p(x) ≈ c/x` for singular values of H/α. The 
 success amplitudes after applying the inverse to b/‖b‖ therefore approximate
 `(c α / ‖b‖) H⁻¹b`. Physical readout multiplies amplitudes by **‖b‖/(c α)** and squared
 norms by its square. The observable's real values can additionally decode Carleman
-scaling; the example multiplies degree-one amplitudes by the hierarchy scale.
+scaling; the example's `CarlemanDegreeOne::sum` multiplies degree-one amplitudes by
+the lift's scale and selects no others.
 `reduce_observable` reads fixed bounded local chunks, reduces five scalar sums and
 reports total mass, inverse success, selected mass, conditional selected fraction,
 physical selected squared norm and a complex linear observable. It takes a
@@ -116,13 +117,13 @@ theorem-certified CFD convergence or a quantum speed advantage.
 
 ## Generated full-coordinate KvN consumer
 
-[`KvnHistoryRecipe`](../src/kvn_recipe.rs) borrows the complete configuration axis
-grid and a prepared `PolynomialOde`, with exactly one configuration axis per physical
-coordinate. Each row evaluates the full physical drift at its point and each DG
+[`KvnHistoryRecipe`](../src/kvn_recipe.rs) borrows or shares the complete
+configuration axis grid and a prepared `PolynomialOde`, with exactly one configuration
+axis per physical coordinate. A KvN lift streams its history through one. Each row evaluates the full physical drift at its point and each DG
 derivative neighbor to emit the same mass-scaled central split generator as the
 stored reference. It retains no configuration-wide drift table or generator.
-`CompactBumpRecipe` supplies mass-weighted initial amplitudes by scalar query;
-construction rejects absent sampled support or complete floating underflow.
+`CompactBumpRecipe` supplies normalized mass-weighted initial amplitudes by scalar
+query; construction rejects absent sampled support or complete floating underflow.
 Neither performs symbolic lowering during replay.
 
 Run the focused pure and collective consumers with:

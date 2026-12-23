@@ -119,11 +119,13 @@ cargo run --release -p quest-cfd-cli --features quantum -- solve --case smoke --
 cargo run --release -p quest-cfd-cli -- estimate --case tgv3d --mesh 100
 cargo run --release -p quest-cfd-cli -- reference --case burgers --lift carleman --carleman-order 3
 cargo run --release -p quest-cfd-cli -- reference --case kdv --lift carleman --carleman-order 3
+cargo run --release -p quest-cfd-cli -- reference --case smoke --lift kvn
 cargo run --release -p quest-cfd-cli -- reference --case tgv2d --physical-order 2
 ```
 
 The [`quest-cfd-cli`](../quest-cfd-cli/README.md) binary holds these commands.
-Each case takes only its own parameters, and any other flag is rejected by name.
+Each case and each lift takes only its own parameters, and any other flag is
+rejected by name.
 Run `--help` on a subcommand for independent physical/configuration/temporal
 resolution, regularization and resource limits. CLI output is JSON. Rejected or
 failed requests return a nonzero exit status and cannot be mistaken for a
@@ -139,13 +141,14 @@ separately, and the symbolic estimator has a separate OS address-space-cap test.
 
 * `reference` executes classical RK4 on the identical full constrained physical
   DG ODE. It reports pressure/constraint residuals and physical observables.
-* `build` assembles the selected full-KvN or explicitly order-truncated Carleman
-  generator and entire causal temporal system. Its result is construction evidence.
+  `--lift` adds that lift's lifted reference beside it.
+* `build` lifts the case and assembles the entire causal temporal system. Its
+  result is construction evidence.
 * `solve` synthesizes reciprocal QSP phases, independently certifies the actual
   projector payload by default, simulates the whole unitary, and checks the
   decoded physical residual. `--no-certify` explicitly removes independent QSP
   certification. It does not change the residual check.
-* `estimate` computes full tensor and state dimensions with arbitrary-width
+* `estimate` computes a lift's full state dimensions with arbitrary-width
   integers. The ancilla allowance is explicit and must be replaced with the
   encoding-specific count for a capacity decision. Neither an estimate nor a
   rejected allocation is a quantum solution.
@@ -207,6 +210,53 @@ The separate P2 evolution API has no general CLI case dispatch or accepted
 developed-cycle result. Curved or
 mixed-order geometry, distributed arbitrary mixed geometry and the literal 3D
 wake's far-field/outlet pressure closure remain open. See [foundation.md](foundation.md).
+
+## Lifts
+
+`quest_cfd::lift` carries a case's nonlinear ODE as a linear system over more
+coordinates. A `LiftRequest` names one of the two lifts and any parameters;
+`admit` checks them before anything is assembled, and rejects a parameter that
+the lift or its initial ensemble does not take. `lift` then builds one `Lift` on
+one temporal grid:
+
+```rust
+use quest_cfd::{
+    lift::{LiftKind, LiftLimits, LiftOutcome, LiftRequest},
+    temporal_layout::{TemporalGrid, TemporalOrder},
+};
+
+let request = LiftRequest { carleman_order: Some(3), ..LiftRequest::new(LiftKind::Carleman) };
+let grid = TemporalGrid::new(0.01, 1, TemporalOrder::Dg1)?;
+match request.admit()?.lift(&case, &grid, LiftLimits::default())? {
+    LiftOutcome::Lifted(lift) => {
+        let stored = lift.stored_history(sparse_limits)?;
+        let streamed = lift.streamed_history(stream_limits)?;
+        let initial = lift.initial();
+    }
+    LiftOutcome::ExactZero(zero) => println!("{} coordinates at rest", zero.physical_dimension),
+}
+```
+
+| Lift | Initial ensemble | Stored history | Streamed history | Reads out |
+| --- | --- | --- | --- | --- |
+| `kvn` | sampled | generator sampled from the drift | `KvnHistoryRecipe` over the polynomial ODE | ensemble expectation |
+| `carleman` | point (default) or sampled | `SymmetricCarleman` | `StatelessCarleman` | moment recovery |
+
+An initial ensemble is a point, or a compact bump sampled with quadrature weights
+on a configuration grid. Its centre is by default the case's initial state. The
+grid of a KvN lift is its ensemble's grid.
+
+The two histories of one lift are built independently of each other, so each checks
+the other. `Lift::read` reads a whole history vector at a temporal node or between
+nodes. The two lifts give different variants of `LiftReadout`, because an ensemble
+expectation and a truncated moment recovery are different things. A moment recovery
+always carries its truncation status.
+
+`Lift::lifted_reference` integrates the lift's own linear system by classical RK4,
+and compares the readout at the horizon with the same ensemble's classical
+reference. It measures the lift's own error, without a temporal discretization or a
+quantum solve. `Lift::adapter` gives what only one of the lifts has, such as a KvN
+lift's kinetic-energy observable or a Carleman lift's degree-one observables.
 
 ## Numerical evidence and its limits
 
