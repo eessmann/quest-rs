@@ -38,13 +38,15 @@
 //! ```
 mod context;
 mod operation;
+mod placement;
 mod step;
 
 pub use context::ExecutionContext;
-/// The shape of a context's register, for run admission (ADR-0008).
-#[cfg(all(feature = "qsvt", feature = "mpi", quest_native_mpi))]
-pub(crate) use context::sealed::NativeRegister;
+/// What a body written once reads of its context and register (ADR-0008).
+#[cfg(feature = "qsvt")]
+pub(crate) use context::sealed::{Native, NativeRegister};
 pub use operation::Operation;
+pub use placement::NodePlacement;
 pub use step::{Committed, CommonInput, Effect, Step};
 pub(crate) use step::{StepContext, Transport};
 
@@ -126,7 +128,7 @@ pub(crate) mod mpi;
 #[cfg(all(feature = "mpi", quest_native_mpi))]
 pub use environment::{
 	CollectiveEnvironment, CollectiveEnvironmentBuilder, CollectivePreparedProgram,
-	CollectiveRegister, CollectiveReservation, NodePlacement,
+	CollectiveRegister, CollectiveReservation,
 };
 #[cfg(all(feature = "mpi", quest_native_mpi))]
 pub use mpi::{

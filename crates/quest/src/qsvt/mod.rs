@@ -16,14 +16,12 @@ mod continuation;
 mod hadamard;
 pub mod matching;
 pub mod matching_lcu;
-pub mod matching_lcu_transform;
-pub mod matching_transform;
-#[cfg(all(feature = "qsvt-io", feature = "mpi", quest_native_mpi))]
+#[cfg(all(feature = "qsvt-io", quest_native_mpi))]
 pub mod persisted_matching;
 mod projection;
 pub mod replay_native;
 mod reporting;
-mod transform_execution;
+pub mod source_transform;
 use crate::{Complex64, Environment, Register, StateVector};
 use crate::{environment::Reservation, error::BackendResult, values::bytes_for};
 use continuation::{AdmittedContinuation, PreparedContinuation};
@@ -52,6 +50,13 @@ pub enum Error {
 	},
 	#[error("conditioning requires strictly positive finite retained mass")]
 	ZeroSuccess,
+	/// One component of an apply's execution envelope is above the owner's ceiling.
+	#[error("execution envelope: {component} {required} exceeds the ceiling {ceiling}")]
+	Ceiling {
+		component: &'static str,
+		required: usize,
+		ceiling: usize,
+	},
 }
 /// A collective step's rejection arrives through the runtime error it belongs to.
 impl From<crate::collective::Rejection> for Error {

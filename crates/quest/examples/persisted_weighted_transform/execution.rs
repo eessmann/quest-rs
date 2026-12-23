@@ -12,7 +12,10 @@ use quest::collective::MpiCommunicator;
 use quest::{
 	Complex64, QubitCount,
 	collective::{CollectiveEnvironment, CollectiveRegister},
-	qsvt::matching_lcu::collective::PreparedMatchingLcu,
+	qsvt::{
+		matching_lcu::PreparedMatchingLcu,
+		source_transform::{Controls, PreparedSourceTransform, RoutingTelemetry},
+	},
 };
 use serde_json::{Value, json};
 use std::{path::Path, time::Instant};
@@ -239,18 +242,9 @@ pub fn readout(
 		json!({"total_probability":total[0],"success_probability":total[1],"relative_vector_error":(total[2]/(32./13.)).sqrt(),"relative_residual":total[3].sqrt(),"recovered_norm_squared":total[4],"system_coordinates_visited":32,"local_chunks":local/64,"indexed_reads":reads,"local_pair_payload_sent_bytes":sent,"coordinator_broadcast_payload_per_recipient":48*parts,"managed_envelope_bytes":policy::READOUT_BYTES,"max_rank_work_ceiling":policy::READOUT_WORK,"admitted_work_floor":work_floor,"pair_payload_floor":payload_floor,"residual_operator":if adjoint{"A†"}else{"A"}}),
 	)
 }
-fn telemetry(t: quest::qsvt::matching_lcu::telemetry::RoutingTelemetry) -> Value {
+fn telemetry(t: RoutingTelemetry) -> Value {
 	let r = t.routing;
 	json!({"source_queries":t.source_queries,"child_events":t.child_events,"exact":t.exact,"routing":{"batches":r.batches,"local_pair_candidates":r.local_pair_candidates,"maximum_batch_pairs":r.maximum_batch_pairs,"maximum_routed_amplitudes":r.maximum_routed_amplitudes,"coordination_calls":r.coordination_calls,"indexed_reads":r.indexed_reads,"indexed_writes":r.indexed_writes,"sent_bytes":r.point_to_point_sent_bytes,"received_bytes":r.point_to_point_received_bytes},"excludes":["PREP","response/projectors","constructor/coordinator","native internal MPI","MPI protocol"]})
-}
-/// A failure past a stage's point of no return. While MPI is live, the panic hook
-/// turns this into a job abort with its log line.
-#[allow(
-	clippy::panic,
-	reason = "Under MPI the panic hook turns this panic into a logged job abort"
-)]
-fn fatal<T>(f: impl FnOnce() -> Result<T>) -> T {
-	f().unwrap_or_else(|error| panic!("unrecoverable distributed stage failure: {error}"))
 }
 fn handoff_output(
 	comm: &MpiCommunicator<'_>,
@@ -314,12 +308,12 @@ fn result_overlap(
 }
 #[allow(
 	clippy::too_many_lines,
-	reason = "Three fixed fresh requests retain admission, fatal apply, partial progress and owner handoff in one visible lifecycle"
+	reason = "Three fixed fresh requests retain admission, apply, partial progress and owner handoff in one visible lifecycle"
 )]
-pub fn replay(
-	env: &CollectiveEnvironment<'_, '_>,
+pub fn replay<'comm, 'runtime>(
+	env: &CollectiveEnvironment<'comm, 'runtime>,
 	readout_comm: &MpiCommunicator<'_>,
-	source: PreparedMatchingLcu<'_, '_, '_>,
+	source: PreparedMatchingLcu<'_, CollectiveEnvironment<'comm, 'runtime>>,
 	directory: &Path,
 	construction: &Value,
 ) -> Result<Value> {
@@ -334,8 +328,12 @@ pub fn replay(
 	runtime::common(comm, metadata_hash.as_bytes())?;
 	let phase_import = runtime::finish(comm, start)?;
 	let start = Instant::now();
-	let mut prepared =
-		env.prepare_matching_lcu_transform(source, 4, imported.schedule, dynamic_limits())?;
+	let mut prepared = PreparedSourceTransform::prepare(
+		source,
+		4,
+		imported.schedule,
+		runtime::transform_limits(),
+	)?;
 	let transform_construction = runtime::finish(comm, start)?;
 	let mut state = env.state_vector_local(QubitCount::new(10)?)?;
 	let mut calls = runtime::local(comm, || {
@@ -350,9 +348,9 @@ pub fn replay(
 	for (adjoint, index) in [(false, 0), (true, 1), (false, 2)] {
 		let mut progress = json!({"index":index,"adjoint":adjoint,"initialized":false,"applied":false,"readout_completed":false});
 		let attempt = (|| -> Result<Value> {
-			let admitted = prepared.admit_apply(&state, adjoint, 0, 0)?;
+			let admitted = prepared.admit(&state, adjoint, Controls::NONE)?;
 			cumulative = cumulative
-				.checked_add(admitted.maximum_rank_work)
+				.checked_add(admitted.rank_work)
 				.ok_or("three-request work overflow")?;
 			if cumulative > 24_000_000_000 {
 				return Err("cumulative replay work ceiling".into());
@@ -362,17 +360,11 @@ pub fn replay(
 			*progress.get_mut("initialized").ok_or("progress field")? = json!(true);
 			let initialization = runtime::finish(comm, start)?;
 			let start = Instant::now();
-			fatal(|| {
-				prepared.apply(&mut state, adjoint, 0, 0)?;
-				Ok(())
-			});
+			let current = prepared
+				.apply(&mut state, adjoint, Controls::NONE)?
+				.telemetry;
 			*progress.get_mut("applied").ok_or("progress field")? = json!(true);
 			let application = runtime::finish(comm, start)?;
-			let current = runtime::local(comm, || {
-				prepared
-					.last_apply_telemetry()
-					.ok_or_else(|| "missing current complete apply telemetry".into())
-			})?;
 			*progress
 				.as_object_mut()
 				.ok_or("progress object")?
@@ -401,7 +393,7 @@ pub fn replay(
 				return Err("expected genuine cross-rank routing".into());
 			}
 			Ok(
-				json!({"index":index,"adjoint":adjoint,"fresh_basis_rhs":true,"coherent_rhs_identity_gates":0,"local_simulator_initialization":{"max_rank_work_ceiling":policy::READOUT_WORK,"stage":initialization},"status":if accurate{"accuracy-passed"}else{"accuracy-failure"},"application":application,"admission":{"max_rank_work":admitted.maximum_rank_work,"aggregate_work":admitted.aggregate_work,"native_dispatches":admitted.native_dispatches,"aggregate_application_payload_ceiling":admitted.aggregate_application_bytes,"control_calls":admitted.control_calls,"preflight_work":admitted.preflight_work,"managed_rank_peak_bytes":admitted.managed_rank_peak_bytes},"routing":telemetry(current),"readout":readout,"readout_stage":readout_stage}),
+				json!({"index":index,"adjoint":adjoint,"fresh_basis_rhs":true,"coherent_rhs_identity_gates":0,"local_simulator_initialization":{"max_rank_work_ceiling":policy::READOUT_WORK,"stage":initialization},"status":if accurate{"accuracy-passed"}else{"accuracy-failure"},"application":application,"admission":{"max_rank_work":admitted.rank_work,"aggregate_work":admitted.aggregate_work,"native_dispatches":admitted.native_dispatches,"aggregate_application_payload_ceiling":admitted.aggregate_application_bytes,"control_calls":admitted.control_calls,"managed_rank_peak_bytes":admitted.live_peak_bytes},"routing":telemetry(current),"readout":readout,"readout_stage":readout_stage}),
 			)
 		})();
 		match attempt {
@@ -430,7 +422,7 @@ pub fn replay(
 		.iter()
 		.all(|c| c.get("status").and_then(Value::as_str) == Some("accuracy-passed"));
 	result_overlap(comm, &imported.metadata, construction, &calls, None)?;
-	let output = json!({"status":if accuracy{"completed"}else{"accuracy-failure"},"calls":calls,"source_orientation":"three weighted sources encode H=A†; forward transforms solve A; literal adjoint solves A†","freeze":imported.metadata,"finite_polynomial_success_target":imported.finite_success,"reciprocal_ideal_success_target":imported.ideal_success,"construction":construction,"phase_import":phase_import,"transform_construction":transform_construction,"transform_constructor_work":prepared.constructor_work(),"cumulative_max_rank_work":cumulative,"fixed_declared_three_apply_work_ceiling":24_000_000_000_u64,"native_state_payload_bytes_per_child":state.deployment().local_amplitudes()*16,"native_state_accounted_allowance_per_child":state.deployment().local_amplitudes()*16*4,"native_os_overhead_bytes":null,"rigorous_inverse_certificate":null});
+	let output = json!({"status":if accuracy{"completed"}else{"accuracy-failure"},"calls":calls,"source_orientation":"three weighted sources encode H=A†; forward transforms solve A; literal adjoint solves A†","freeze":imported.metadata,"finite_polynomial_success_target":imported.finite_success,"reciprocal_ideal_success_target":imported.ideal_success,"construction":construction,"phase_import":phase_import,"transform_construction":transform_construction,"cumulative_max_rank_work":cumulative,"fixed_declared_three_apply_work_ceiling":24_000_000_000_u64,"native_state_payload_bytes_per_child":state.deployment().local_amplitudes()*16,"native_state_accounted_allowance_per_child":state.deployment().local_amplitudes()*16*4,"native_os_overhead_bytes":null,"rigorous_inverse_certificate":null});
 	drop(imported.metadata);
 	drop(calls);
 	drop(phase_import);
@@ -438,7 +430,4 @@ pub fn replay(
 	let output = handoff_output(comm, output, construction)?;
 	drop(phase_guard);
 	Ok(output)
-}
-const fn dynamic_limits() -> quest::qsvt::matching_lcu_transform::TransformExecutionLimits {
-	runtime::transform_limits()
 }

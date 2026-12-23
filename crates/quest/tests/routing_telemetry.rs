@@ -8,11 +8,14 @@ use quest::{
 	collective::{CollectiveEnvironment, MpiRuntime},
 	qsvt::{
 		matching::{
-			collective::{PreparedMatching, RoutingStatistics},
+			collective::PreparedMatching,
 			preprocess::{ProducerLimits, produce_matching},
 		},
 		matching_lcu::MatchingLcuLimits,
-		matching_lcu_transform::TransformExecutionLimits,
+		source_transform::{
+			Controls, ExecutionLimits, PreparedSource, PreparedSourceTransform, RoutingStatistics,
+			TransformLimits,
+		},
 	},
 };
 use quest_qsp::{PhaseSequence, WxSymmetric};
@@ -64,7 +67,12 @@ fn children<'env, 'comm, 'runtime>(
 		drop(reverse);
 		children.push((
 			weight,
-			environment.prepare_matching(shard, QubitCount::new(7)?, vec![0, 6, 5, 1])?,
+			environment.prepare_matching(
+				shard,
+				QubitCount::new(7)?,
+				vec![0, 6, 5, 1],
+				ExecutionLimits::default(),
+			)?,
 		));
 	}
 	Ok(children)
@@ -97,7 +105,7 @@ fn accumulate(total: &mut [usize; 9], s: RoutingStatistics) -> TestResult {
 #[allow(
 	clippy::too_many_lines,
 	clippy::arithmetic_side_effects,
-	reason = "One fixed 128-amplitude MPI lifecycle compares native child/source totals and receipt reset without shared expected aggregation"
+	reason = "One fixed 128-amplitude MPI lifecycle compares native child/source totals without shared expected aggregation"
 )]
 fn successful_apply_receipts_cover_every_child_and_source_query() -> TestResult {
 	if std::env::var("QUEST_ROUTING_TELEMETRY_CHILD").is_err() {
@@ -148,14 +156,12 @@ fn successful_apply_receipts_cover_every_child_and_source_query() -> TestResult 
 			max_bytes: 65_536,
 			..Default::default()
 		},
-		max_local_bytes: 1_048_576,
 		..Default::default()
 	};
 	let mut manual = children(&environment)?;
 	let mut lcu = environment.prepare_matching_lcu(children(&environment)?, vec![2, 3], limits)?;
 	let mut register = environment.state_vector_local(QubitCount::new(7)?)?;
 	register.init_zero()?;
-	assert!(lcu.last_apply_telemetry().is_none());
 	assert_eq!(lcu.plan().surviving_indices(), &[0, 2, 3]);
 	for adjoint in [false, true] {
 		for value in [0, 16] {
@@ -182,8 +188,12 @@ fn successful_apply_receipts_cover_every_child_and_source_query() -> TestResult 
 							.get(index)
 							.ok_or(quest::Error::Overflow)?;
 						let child = &mut manual.get_mut(original).ok_or(quest::Error::Overflow)?.1;
-						child.apply(&mut register, adjoint, control_mask, control_value)?;
-						accumulate(&mut expected, child.last_statistics())
+						let applied = child.apply(
+							&mut register,
+							adjoint,
+							Controls::new(control_mask, control_value)?,
+						)?;
+						accumulate(&mut expected, applied.telemetry.routing)
 							.map_err(|_| quest::Error::Overflow)?;
 						events += 1;
 					}
@@ -191,8 +201,8 @@ fn successful_apply_receipts_cover_every_child_and_source_query() -> TestResult 
 				},
 			)?;
 			let retained = environment.view().allocated_bytes();
-			lcu.apply(&mut register, adjoint, 16, value)?;
-			let receipt = lcu.last_apply_telemetry().ok_or("complete LCU receipt")?;
+			let controls = Controls::new(16, value)?;
+			let receipt = lcu.apply(&mut register, adjoint, controls)?.telemetry;
 			assert!(receipt.exact);
 			assert_eq!(receipt.child_events, events);
 			assert_eq!(receipt.source_queries, 0);
@@ -201,24 +211,20 @@ fn successful_apply_receipts_cover_every_child_and_source_query() -> TestResult 
 			if parts > 1 {
 				assert!(receipt.routing.point_to_point_sent_bytes > 0);
 			}
-			assert!(lcu.admit_apply(&register, adjoint, 1, 0).is_err());
-			assert_eq!(
-				counters(
-					lcu.last_apply_telemetry()
-						.ok_or("standalone admission retains receipt")?
-						.routing
-				),
-				expected
-			);
 			let state =
 				register.read_local_amplitudes(0, register.deployment().local_amplitudes())?;
-			let pressure = environment.reserve_external_bytes(1_048_576)?;
-			assert!(lcu.admit_apply(&register, adjoint, 16, value).is_err());
-			assert!(lcu.last_apply_telemetry().is_some());
-			assert!(lcu.apply(&mut register, adjoint, 16, value).is_err());
-			assert!(lcu.last_apply_telemetry().is_none());
-			assert_eq!(register.read_local_amplitudes(0, state.len())?, state);
+			assert!(
+				lcu.apply(&mut register, adjoint, Controls::new(1, 0)?)
+					.is_err()
+			);
+			let pressure = environment.reserve_external_bytes(
+				environment.view().memory_budget().bytes() - environment.view().allocated_bytes(),
+			)?;
+			assert!(lcu.admit(&register, adjoint, controls).is_err());
+			assert!(lcu.apply(&mut register, adjoint, controls).is_err());
+			// The readout itself needs memory.
 			drop(pressure);
+			assert_eq!(register.read_local_amplitudes(0, state.len())?, state);
 		}
 	}
 	let schedule = TransformSchedule::from_phase_sequence(
@@ -227,16 +233,8 @@ fn successful_apply_receipts_cover_every_child_and_source_query() -> TestResult 
 		NumericalPolicy::default(),
 	)?;
 	let mut reference = environment.prepare_matching_lcu(manual, vec![2, 3], limits)?;
-	let mut transform = environment.prepare_matching_lcu_transform(
-		lcu,
-		4,
-		schedule,
-		TransformExecutionLimits {
-			max_local_bytes: 1_048_576,
-			..Default::default()
-		},
-	)?;
-	assert!(transform.last_apply_telemetry().is_none());
+	let mut transform =
+		PreparedSourceTransform::prepare(lcu, 4, schedule, TransformLimits::default())?;
 	for adjoint in [false, true] {
 		let mut expected = [0; 9];
 		let mut queries = 0;
@@ -245,10 +243,8 @@ fn successful_apply_receipts_cover_every_child_and_source_query() -> TestResult 
 			.schedule()
 			.visit_steps(adjoint, |step| -> quest::qsvt::Result<()> {
 				if let TransformStep::Oracle { adjoint, response } = step {
-					reference.apply(&mut register, adjoint, 16, usize::from(response) * 16)?;
-					let receipt = reference
-						.last_apply_telemetry()
-						.ok_or(quest::Error::Overflow)?;
+					let controls = Controls::new(16, usize::from(response) * 16)?;
+					let receipt = reference.apply(&mut register, adjoint, controls)?.telemetry;
 					accumulate(&mut expected, receipt.routing)
 						.map_err(|_| quest::Error::Overflow)?;
 					queries += 1;
@@ -257,26 +253,32 @@ fn successful_apply_receipts_cover_every_child_and_source_query() -> TestResult 
 				Ok(())
 			})?;
 		let retained = environment.view().allocated_bytes();
-		let admitted = transform.apply(&mut register, adjoint, 0, 0)?;
 		let receipt = transform
-			.last_apply_telemetry()
-			.ok_or("complete transform receipt")?;
+			.apply(&mut register, adjoint, Controls::NONE)?
+			.telemetry;
 		assert!(receipt.exact);
 		assert_eq!(receipt.source_queries, queries);
-		assert_eq!(receipt.source_queries, admitted.source_queries);
+		assert_eq!(receipt.source_queries, 6);
 		assert_eq!(receipt.child_events, events);
 		assert_eq!(counters(receipt.routing), expected);
 		assert_eq!(environment.view().allocated_bytes(), retained);
-		assert!(transform.admit_apply(&register, adjoint, 16, 0).is_err());
-		assert!(transform.last_apply_telemetry().is_some());
 		let state = register.read_local_amplitudes(0, register.deployment().local_amplitudes())?;
-		let pressure = environment.reserve_external_bytes(1_048_576)?;
-		assert!(transform.admit_apply(&register, adjoint, 0, 0).is_err());
-		assert!(transform.last_apply_telemetry().is_some());
-		assert!(transform.apply(&mut register, adjoint, 0, 0).is_err());
-		assert!(transform.last_apply_telemetry().is_none());
-		assert_eq!(register.read_local_amplitudes(0, state.len())?, state);
+		assert!(
+			transform
+				.apply(&mut register, adjoint, Controls::new(16, 0)?)
+				.is_err()
+		);
+		let pressure = environment.reserve_external_bytes(
+			environment.view().memory_budget().bytes() - environment.view().allocated_bytes(),
+		)?;
+		assert!(
+			transform
+				.apply(&mut register, adjoint, Controls::NONE)
+				.is_err()
+		);
+		// The readout itself needs memory.
 		drop(pressure);
+		assert_eq!(register.read_local_amplitudes(0, state.len())?, state);
 	}
 	// Degree zero still executes response/projector primitives, but dispatches no source.
 	let source = environment.prepare_matching_lcu(children(&environment)?, vec![2, 3], limits)?;
@@ -286,16 +288,9 @@ fn successful_apply_receipts_cover_every_child_and_source_query() -> TestResult 
 		0.0,
 		NumericalPolicy::default(),
 	)?;
-	let mut zero = environment.prepare_matching_lcu_transform(
-		source,
-		4,
-		schedule,
-		TransformExecutionLimits::default(),
-	)?;
-	zero.apply(&mut register, false, 0, 0)?;
-	let empty = zero
-		.last_apply_telemetry()
-		.ok_or("complete no-query receipt")?;
+	let mut zero =
+		PreparedSourceTransform::prepare(source, 4, schedule, TransformLimits::default())?;
+	let empty = zero.apply(&mut register, false, Controls::NONE)?.telemetry;
 	assert!(empty.exact);
 	assert_eq!(empty.source_queries, 0);
 	assert_eq!(empty.child_events, 0);

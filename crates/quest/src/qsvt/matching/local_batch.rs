@@ -1,6 +1,8 @@
 //! Reused bounded native transfers for single-rank matching application.
-use super::{MatchingLayout, Result};
-use crate::{Register, StateVector, error::BackendResult, values::reserve_vec};
+use super::{MatchingAdmission, MatchingLayout, Result};
+use crate::{
+	Register, StateVector, error::BackendResult, preparation::Retained, values::reserve_vec,
+};
 use quest_qsvt::{Complex64, MatchingColumn, MatchingShard};
 const PAIRS: usize = 64;
 
@@ -10,7 +12,21 @@ pub(super) struct Workspace {
 	columns: Vec<MatchingColumn>,
 	values: Vec<quest_sys::QuestComplex>,
 }
+impl Retained for Workspace {
+	fn retained_bytes(&self) -> crate::Result<usize> {
+		[
+			self.indices.retained_bytes()?,
+			self.outputs.retained_bytes()?,
+			self.columns.retained_bytes()?,
+			self.values.retained_bytes()?,
+		]
+		.into_iter()
+		.try_fold(0_usize, usize::checked_add)
+		.ok_or(crate::Error::Overflow)
+	}
+}
 impl Workspace {
+	/// What [`Self::new`] asks for.
 	pub(super) const fn bytes() -> usize {
 		PAIRS.saturating_mul(
 			size_of::<MatchingColumn>().saturating_add(
@@ -19,21 +35,6 @@ impl Workspace {
 					.saturating_add(size_of::<quest_sys::QuestComplex>().saturating_mul(2)),
 			),
 		)
-	}
-	pub(super) fn retained_bytes(&self) -> crate::Result<usize> {
-		[
-			(self.indices.capacity(), size_of::<i64>()),
-			(self.outputs.capacity(), size_of::<i64>()),
-			(self.columns.capacity(), size_of::<MatchingColumn>()),
-			(self.values.capacity(), size_of::<quest_sys::QuestComplex>()),
-		]
-		.into_iter()
-		.try_fold(size_of::<Self>(), |sum, (count, width)| {
-			count
-				.checked_mul(width)
-				.and_then(|n| sum.checked_add(n))
-				.ok_or(crate::Error::Overflow)
-		})
 	}
 	pub(super) fn new() -> crate::Result<Self> {
 		Ok(Self {
@@ -45,17 +46,17 @@ impl Workspace {
 	}
 	pub(super) fn apply(
 		&mut self,
-		layout: &MatchingLayout,
+		layout: &MatchingLayout<'_>,
 		shard: &MatchingShard,
 		input: &Register<'_, StateVector>,
 		output: &mut Register<'_, StateVector>,
-		adjoint: bool,
-		outer: (usize, usize),
+		admitted: &MatchingAdmission<'_>,
 	) -> Result<()> {
+		let (adjoint, controls) = (admitted.adjoint, admitted.controls);
 		let flag = layout.flag()?;
 		self.clear();
 		for basis in 0..input.dimension() {
-			if basis & flag != 0 || basis & outer.0 != outer.1 {
+			if basis & flag != 0 || basis & controls.mask() != controls.value() {
 				continue;
 			}
 			let system = layout.extract(basis, layout.system_range())?;

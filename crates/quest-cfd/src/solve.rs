@@ -579,6 +579,7 @@ fn execute_native(
 	policy: NumericalPolicy,
 	preparation: Option<(&AmplitudePreparation, &[usize])>,
 ) -> Result<SolveTimings, CfdError> {
+	use quest::qsvt::source_transform::{Controls, TransformLimits};
 	let started = std::time::Instant::now();
 	let mut timings = SolveTimings::default();
 	let native_error = |e| CfdError::Unsupported(format!("QuEST execution failed: {e}"));
@@ -591,23 +592,12 @@ fn execute_native(
 		.memory_budget(quest::MemoryBudget::new(native_policy.max_bytes))
 		.build()
 		.map_err(native_error)?;
-	let count = quest::QubitCount::new(transform.schedule().num_qubits()?).map_err(native_error)?;
-	let shard = quest_qsvt::MatchingShard::from_encoding(
-		transform.encoding(),
-		quest_qsvt::CyclicPartition::new(0, 1)?,
-		native_policy,
-	)?;
-	let width = transform.encoding().num_qubits();
 	let mut prepared = environment
-		.prepare_matching_transform(
-			shard,
-			count,
-			(0..width).collect(),
-			width,
-			transform.schedule().clone(),
-		)
+		.prepare_matching_transform(transform, TransformLimits::default())
 		.map_err(|e| CfdError::Unsupported(format!("QuEST transform preparation failed: {e}")))?;
-	let mut register = environment.state_vector(count).map_err(native_error)?;
+	let mut register = environment
+		.state_vector(prepared.num_qubits())
+		.map_err(native_error)?;
 	timings.backend_preparation_seconds = started.elapsed().as_secs_f64();
 	let started = std::time::Instant::now();
 	if let Some((preparation, targets)) = preparation {
@@ -632,7 +622,7 @@ fn execute_native(
 	}
 	let started = std::time::Instant::now();
 	prepared
-		.apply(&mut register, false)
+		.apply(&mut register, false, Controls::NONE)
 		.map_err(|e| CfdError::Unsupported(format!("QuEST transform execution failed: {e}")))?;
 	timings.execution_seconds = started.elapsed().as_secs_f64();
 	let started = std::time::Instant::now();

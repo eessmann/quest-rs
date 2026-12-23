@@ -39,5 +39,7 @@ pub use ledger::tests as ledger_tests;
 pub use ledger::{Admitted, PreparationInputs};
 pub use ledger::{ChannelId, MatrixId, OracleId, Pools, Requests, ResetId};
 #[cfg(feature = "qsvt")]
-pub use measured::Measured;
+pub use measured::{Measured, Retained};
+#[cfg(feature = "qsvt")]
+pub use stamp::Stamp;
 pub use stamp::{NumericalStamp, RegisterShape, RunToken};

@@ -18,8 +18,11 @@ use quest::qsvt::{
 		DistributedPreparationLimits, DistributedPreparationResources, PreparationOutcome,
 		PreparedAmplitudes,
 	},
-	matching::preprocess::{ProducerLimits, ProducerStatistics, produce_matching},
-	matching_transform::collective::PreparedMatchingTransform,
+	matching::{
+		collective::PreparedMatching,
+		preprocess::{ProducerLimits, ProducerStatistics, produce_matching},
+	},
+	source_transform::{Controls, PreparedSourceTransform, TransformLimits},
 };
 use quest::{
 	Complex64, QubitCount,
@@ -156,7 +159,7 @@ pub enum DistributedHistoryOutcome<'env, 'comm, 'runtime> {
 pub struct PreparedHistoryInverse<'env, 'comm, 'runtime> {
 	layout: TemporalLayout,
 	environment: &'env CollectiveEnvironment<'comm, 'runtime>,
-	transform: PreparedMatchingTransform<'env, 'comm, 'runtime>,
+	transform: PreparedSourceTransform<'env, PreparedMatching<'env, 'comm, 'runtime>>,
 	rhs: PreparedAmplitudes<'env, 'comm, 'runtime>,
 	header: MatchingHeader,
 	count: QubitCount,
@@ -401,7 +404,7 @@ where
 	drop(reverse);
 	timings.streamed_preprocessing_seconds = started.elapsed().as_secs_f64();
 	let header = shard.header();
-	let (source_bytes, schedule, count, report, targets) =
+	let (source_bytes, schedule, count, report) =
 		stage(env, Operation::HistoryPolynomial, |step| {
 			let started = std::time::Instant::now();
 			let source_bytes = plus(recipe_bytes, shard.storage_bytes()?)?;
@@ -507,17 +510,12 @@ where
 				source_identity: header.source_identity,
 				timings,
 			};
-			let mut targets = Vec::new();
-			targets
-				.try_reserve_exact(header.num_qubits()?)
-				.map_err(|_| CfdError::InvalidInput("history target allocation"))?;
-			targets.extend(0..header.num_qubits()?);
-			Ok((source_bytes, schedule, count, report, targets))
+			Ok((source_bytes, schedule, count, report))
 		})?;
 	let _ = source_bytes;
 	let started = std::time::Instant::now();
 	let transform = env
-		.prepare_matching_transform(shard, count, targets, header.num_qubits()?, schedule)
+		.prepare_matching_transform(shard, schedule, TransformLimits::default())
 		.map_err(qsvt)?;
 	let owner_bytes = stage(env, Operation::HistoryOwner, |_| {
 		plus(
@@ -564,7 +562,7 @@ where
 		prepared.report.managed_local_peak_bytes.max(live_peak);
 	Ok(DistributedHistoryOutcome::Prepared(prepared))
 }
-impl PreparedHistoryInverse<'_, '_, '_> {
+impl<'comm, 'runtime> PreparedHistoryInverse<'_, 'comm, 'runtime> {
 	#[must_use]
 	pub const fn report(&self) -> &DistributedInverseReport {
 		&self.report
@@ -658,12 +656,14 @@ impl PreparedHistoryInverse<'_, '_, '_> {
 	/// Rejects common operation/register/storage admission or propagates native runtime failure.
 	pub fn apply_inverse(
 		&mut self,
-		state: &mut CollectiveRegister<'_, '_, '_>,
+		state: &mut CollectiveRegister<'_, 'comm, 'runtime>,
 		adjoint: bool,
 	) -> Result<(), CfdError> {
 		self.admit_register(Operation::HistoryRegister, state)?;
 		let started = std::time::Instant::now();
-		self.transform.apply(state, adjoint).map_err(qsvt)?;
+		self.transform
+			.apply(state, adjoint, Controls::NONE)
+			.map_err(qsvt)?;
 		let elapsed = started.elapsed().as_secs_f64();
 		self.report.timings.last_inverse_seconds = elapsed;
 		self.report.timings.cumulative_inverse_seconds += elapsed;

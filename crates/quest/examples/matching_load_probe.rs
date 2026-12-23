@@ -3,16 +3,19 @@
 	clippy::arithmetic_side_effects,
 	reason = "Bounded numerical probe compares every local state coordinate"
 )]
-#[cfg(all(feature = "qsvt-io", feature = "mpi", quest_native_mpi))]
+#[cfg(all(feature = "qsvt-io", quest_native_mpi))]
 #[path = "support/mpi.rs"]
 mod coordination;
-#[cfg(all(feature = "qsvt-io", feature = "mpi", quest_native_mpi))]
+#[cfg(all(feature = "qsvt-io", quest_native_mpi))]
 mod experiment {
 	use quest::{
 		Complex64, MemoryBudget, QubitCount,
 		collective::{CollectiveEnvironment, MpiRuntime},
-		qsvt::persisted_matching::{
-			LoadedMatching, PersistedPreparationLimits, PersistenceLimits, load_matching,
+		qsvt::{
+			persisted_matching::{
+				LoadedMatching, PersistedPreparationLimits, PersistenceLimits, load_matching,
+			},
+			source_transform::{Controls, PreparedSource},
 		},
 	};
 	use serde_json::{Value, json};
@@ -53,7 +56,7 @@ mod experiment {
 		let mut register = environment.state_vector_local(count)?;
 		register.init_plus()?;
 		let started = Instant::now();
-		prepared.apply(&mut register, false, 0, 0)?;
+		prepared.apply(&mut register, false, Controls::NONE)?;
 		let forward_seconds = started.elapsed().as_secs_f64();
 		let local = register.deployment().local_amplitudes();
 		let amplitudes = register.read_local_amplitudes(0, local)?;
@@ -68,7 +71,7 @@ mod experiment {
 		}
 		drop(amplitudes);
 		let started = Instant::now();
-		prepared.apply(&mut register, true, 0, 0)?;
+		prepared.apply(&mut register, true, Controls::NONE)?;
 		let adjoint_seconds = started.elapsed().as_secs_f64();
 		let norm = register.total_probability()?;
 		let expected = Complex64::new(2_f64.powi(i32::try_from(count.get())?).sqrt().recip(), 0.0);
@@ -166,7 +169,7 @@ mod experiment {
 		Ok(())
 	}
 }
-#[cfg(all(feature = "qsvt-io", feature = "mpi", quest_native_mpi))]
+#[cfg(all(feature = "qsvt-io", quest_native_mpi))]
 fn main() -> std::process::ExitCode {
 	if let Err(error) = experiment::run() {
 		eprintln!("matching load probe failed: {error}");
@@ -174,7 +177,7 @@ fn main() -> std::process::ExitCode {
 	}
 	std::process::ExitCode::SUCCESS
 }
-#[cfg(not(all(feature = "qsvt-io", feature = "mpi", quest_native_mpi)))]
+#[cfg(not(all(feature = "qsvt-io", quest_native_mpi)))]
 fn main() {
 	eprintln!("matching_load_probe requires qsvt-io, mpi and native MPI support");
 	std::process::exit(1);

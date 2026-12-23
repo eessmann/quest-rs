@@ -2,7 +2,7 @@
 	dead_code,
 	reason = "The cold integration imports consumer support modules without running its publication campaign entry point"
 )]
-#![cfg(all(feature = "qsvt-io", feature = "mpi", quest_native_mpi))]
+#![cfg(all(feature = "qsvt-io", quest_native_mpi))]
 #![allow(
 	clippy::arithmetic_side_effects,
 	clippy::indexing_slicing,
@@ -17,11 +17,16 @@ mod execution;
 mod phases;
 #[path = "../examples/persisted_weighted_transform/policy.rs"]
 mod policy;
+#[path = "support/prepared_source.rs"]
+mod prepared_source;
 #[path = "../examples/persisted_weighted_transform/runtime.rs"]
 mod runtime;
+use googletest::prelude::{eq, verify_that};
+use prepared_source::Amplitudes as _;
 use quest::{
 	Complex64, MemoryBudget, QubitCount,
 	collective::{CollectiveEnvironment, MpiRuntime},
+	qsvt::source_transform::{Controls, PreparedSourceTransform},
 };
 use quest_qsvt::{
 	CyclicPartition, MatchingEncoding, MatchingShard, NumericalPolicy, ReplayEncoding,
@@ -352,7 +357,6 @@ fn immutable_persisted_three_term_cold_whole_u_and_literal_adjoint() -> Result {
 	} else {
 		world.duplicate()?
 	};
-	let rank = usize::try_from(comm.rank())?;
 	let parts = usize::try_from(comm.size())?;
 	let env = CollectiveEnvironment::builder(&comm)
 		.memory_budget(MemoryBudget::new(policy::RANK_BYTES))
@@ -391,48 +395,48 @@ fn immutable_persisted_three_term_cold_whole_u_and_literal_adjoint() -> Result {
 		},
 	)?;
 	let mut prepared =
-		env.prepare_matching_lcu_transform(source, 4, schedule, runtime::transform_limits())?;
+		PreparedSourceTransform::prepare(source, 4, schedule, runtime::transform_limits())?;
 	let mut state = env.state_vector_local(QubitCount::new(8)?)?;
-	let initial: Vec<_> = (0..256)
-		.map(|i| Complex64::new(f64::from(i % 13) - 6., f64::from(i % 7) - 3.))
-		.collect();
-	let norm = initial.iter().map(Complex64::norm_sqr).sum::<f64>().sqrt();
-	let initial: Vec<_> = initial.iter().map(|a| a / norm).collect();
-	let local = state.deployment().local_amplitudes();
-	let start = rank * local;
 	if mode == "admission" {
-		state.write_local_amplitudes(0, &initial[start..start + local])?;
+		state
+			.load(&prepared_source::state(QubitCount::new(8)?))
+			.map_err(|failure| failure.to_string())?;
 		consumer_admission(&env, &state, &comm, &directory)?;
 	}
-	for adjoint in [false, true] {
-		for value in [0, 32] {
-			state.write_local_amplitudes(0, &initial[start..start + local])?;
-			prepared.admit_apply(&state, adjoint, 32, value)?;
-			prepared.apply(&mut state, adjoint, 32, value)?;
-			let mut expected = initial.clone();
-			portable.apply_mapped_reference(
-				&mut expected,
-				&[0, 7, 6, 1, 2, 3, 4],
-				32,
-				value,
+	prepared_source::differential(
+		&mut state,
+		(
+			QubitCount::new(8)?,
+			&[0, 7, 6, 1, 2, 3, 4],
+			[
+				Controls::NONE,
+				Controls::new(32, 0)?,
+				Controls::new(32, 32)?,
+			],
+		),
+		|block, adjoint| {
+			portable.apply_reference(
+				block,
 				adjoint,
 				NumericalPolicy {
 					max_bytes: policy::LOAD_BYTES,
 				},
-			)?;
-			let actual = state.read_local_amplitudes(0, local)?;
-			for (a, b) in actual.iter().zip(&expected[start..start + local]) {
-				assert!((*a - *b).norm() < 3e-12);
-			}
-			let receipt = prepared.last_apply_telemetry().ok_or("receipt")?;
-			assert!(receipt.exact);
-			assert_eq!(receipt.source_queries, 6);
-			assert_eq!(receipt.child_events, 18);
-			if parts > 1 {
-				assert!(receipt.routing.point_to_point_sent_bytes > 0);
-			}
-		}
-	}
+			)
+		},
+		|| env.view().allocated_bytes(),
+		|state, adjoint, controls| prepared.apply(state, adjoint, controls),
+		|applied| {
+			let telemetry = applied.telemetry;
+			verify_that!(telemetry.exact, eq(true))?;
+			verify_that!(telemetry.source_queries, eq(6))?;
+			verify_that!(telemetry.child_events, eq(18))?;
+			verify_that!(
+				telemetry.routing.point_to_point_sent_bytes > 0,
+				eq(parts > 1)
+			)
+		},
+	)
+	.map_err(|failure| failure.to_string())?;
 	drop(reference_guard);
 	Ok(())
 }

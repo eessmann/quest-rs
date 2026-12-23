@@ -49,8 +49,8 @@
 //! std::thread::scope(|scope| { scope.spawn(move || drop(env)); });
 //! ```
 use super::{
-	Committed, ExecutionContext, Operation, Rejection, Sequence, Step,
-	context::sealed::{NativeRegister, Sealed},
+	Committed, ExecutionContext, NodePlacement, Operation, Rejection, Sequence, Step,
+	context::sealed::{Native, NativeRegister},
 	mpi::{MpiCommunicator, MpiThreadView, sealed::MpiScope},
 };
 use crate::{
@@ -62,56 +62,6 @@ use crate::{
 	values::reserve_vec,
 };
 use std::fmt::Display;
-
-/// Where ranks sit on nodes: set once on the builder, read by every operation that
-/// admits node-wide memory.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct NodePlacement {
-	/// Ranks sharing one node's memory. `usize::MAX` means every rank of the
-	/// communicator shares one node.
-	pub ranks_per_node: usize,
-	/// The memory one node may hold for the ranks placed on it.
-	pub node_budget: MemoryBudget,
-}
-impl Default for NodePlacement {
-	fn default() -> Self {
-		Self {
-			ranks_per_node: usize::MAX,
-			node_budget: MemoryBudget::new(usize::MAX),
-		}
-	}
-}
-impl NodePlacement {
-	/// Ranks per node, capped at the communicator size.
-	#[must_use]
-	pub const fn ranks_per_node(&self, ranks: usize) -> usize {
-		if self.ranks_per_node < ranks {
-			self.ranks_per_node
-		} else {
-			ranks
-		}
-	}
-	/// The most loaded rank's peak, times the ranks sharing a node, must fit the node.
-	/// An unbounded node budget admits every peak.
-	///
-	/// # Errors
-	/// A node budget overrun, or overflow.
-	pub fn admit_node_peak(&self, maximum_rank_peak: usize, ranks: usize) -> Result<()> {
-		if self.node_budget.bytes() == usize::MAX {
-			return Ok(());
-		}
-		let requested = maximum_rank_peak
-			.checked_mul(self.ranks_per_node(ranks))
-			.ok_or(Error::Overflow)?;
-		if requested > self.node_budget.bytes() {
-			return Err(Error::Budget {
-				requested,
-				available: self.node_budget.bytes(),
-			});
-		}
-		Ok(())
-	}
-}
 
 /// Builder for a collective environment over a borrowed communicator.
 /// Native GPU acceleration and native multithreading default to disabled.
@@ -229,13 +179,26 @@ pub struct CollectiveEnvironment<'comm, 'runtime> {
 	identity: Sequence,
 }
 impl MpiScope for CollectiveEnvironment<'_, '_> {}
-impl Sealed for CollectiveEnvironment<'_, '_> {}
+impl Native for CollectiveEnvironment<'_, '_> {
+	fn resources(&self) -> &RuntimeResources {
+		&self.resources
+	}
+	fn placement(&self) -> NodePlacement {
+		self.placement
+	}
+}
 impl<'r> NativeRegister<'r> for CollectiveRegister<'r, '_, '_> {
 	fn native(&mut self) -> &mut Register<'r, StateVector> {
 		&mut self.inner
 	}
 	fn shape(&self) -> RegisterShape<'r> {
 		RegisterShape::of(&self.inner)
+	}
+	fn deployment(&self) -> crate::RegisterDeployment {
+		self.inner.deployment()
+	}
+	fn identity(&self) -> Option<Sequence> {
+		Some(self.id)
 	}
 }
 impl<'comm, 'runtime> ExecutionContext for CollectiveEnvironment<'comm, 'runtime> {
@@ -367,24 +330,7 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 	) -> Result<CollectiveRegister<'_, 'comm, 'runtime>> {
 		self.step(Operation::StateVectorLocal, &[], |step| {
 			step.require_equal(&u64::try_from(count.get()).unwrap_or(u64::MAX).to_le_bytes());
-			if self.resources.capabilities().gpu {
-				return Err(Error::Unsupported(
-					"local-partition state allocation on GPU",
-				));
-			}
-			let ranks = step.ranks();
-			if count.dimension() < ranks {
-				return Err(Error::Value(
-					"distributed register requires an amplitude per rank",
-				));
-			}
-			let entries = count
-				.dimension()
-				.checked_div(ranks)
-				.ok_or(Error::Overflow)?;
-			let admission = self
-				.resources
-				.reserve(crate::values::bytes_for(entries, 4)?)?;
+			let admission = self.admit_state_vector_local(count, step.ranks())?;
 			step.commit(admission, |admission, effect| {
 				Ok(CollectiveRegister {
 					inner: Register::allocate_admitted(admission, count)?,
@@ -393,6 +339,30 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 				})
 			})
 		})
+	}
+	/// Admission of one [`Self::state_vector_local`] register, for an owner that
+	/// allocates its own in its preparation step's effect.
+	pub(crate) fn admit_state_vector_local(
+		&self,
+		count: QubitCount,
+		ranks: usize,
+	) -> Result<Reservation<'_>> {
+		if self.resources.capabilities().gpu {
+			return Err(Error::Unsupported(
+				"local-partition state allocation on GPU",
+			));
+		}
+		if count.dimension() < ranks {
+			return Err(Error::Value(
+				"distributed register requires an amplitude per rank",
+			));
+		}
+		let entries = count
+			.dimension()
+			.checked_div(ranks)
+			.ok_or(Error::Overflow)?;
+		self.resources
+			.reserve(crate::values::bytes_for(entries, 4)?)
 	}
 	/// Prepare a common executable program with a static coherent MPI schedule.
 	/// Runtime inputs, branching and irreversible quantum effects are rejected

@@ -14,11 +14,11 @@ use quest::{
 			collective::PreparedMatching,
 			preprocess::{ProducerLimits, produce_matching},
 		},
-		matching_lcu::{MatchingLcuLimits, collective::PreparedMatchingLcu},
-		matching_lcu_transform::TransformExecutionLimits,
+		matching_lcu::{MatchingLcuLimits, PreparedMatchingLcu},
 		persisted_matching::{
 			PersistedPreparationLimits, PersistenceLimits, load_matching, publish_produced,
 		},
+		source_transform::{ExecutionEnvelope, ExecutionLimits, PreparedSource, TransformLimits},
 	},
 };
 use quest_qsvt::{NumericalPolicy, portfolio::LcuPlanLimits, state_preparation::PreparationLimits};
@@ -320,6 +320,7 @@ pub const fn bridge() -> PersistedPreparationLimits {
 		policy: NumericalPolicy {
 			max_bytes: policy::BRIDGE_BYTES,
 		},
+		execution: lcu_limits().execution,
 	}
 }
 pub const fn lcu_limits() -> MatchingLcuLimits {
@@ -336,28 +337,33 @@ pub const fn lcu_limits() -> MatchingLcuLimits {
 				max_gates: 4096,
 			},
 		},
-		max_local_bytes: policy::RANK_BYTES,
-		max_constructor_work: 100_000_000,
-		max_rank_work: 1_000_000_000,
-		max_aggregate_work: 8_000_000_000,
-		max_native_dispatches: 1_000_000,
-		max_application_bytes: 256 * 1024 * 1024,
-		max_control_calls: 1_000_000,
+		execution: ExecutionLimits {
+			ceiling: ExecutionEnvelope {
+				rank_work: 1_000_000_000,
+				aggregate_work: 8_000_000_000,
+				native_dispatches: 1_000_000,
+				control_calls: 1_000_000,
+				rank_application_bytes: 256 * 1024 * 1024,
+				aggregate_application_bytes: 256 * 1024 * 1024,
+				live_peak_bytes: policy::RANK_BYTES,
+			},
+		},
 	}
 }
-pub const fn transform_limits() -> TransformExecutionLimits {
-	TransformExecutionLimits {
+pub const fn transform_limits() -> TransformLimits {
+	TransformLimits {
 		max_degree: 81,
-		max_schedule_steps: 329,
-		max_queries: 162,
-		max_constructor_work: 100_000_000,
-		max_preflight_work: 1_000_000_000,
-		max_local_bytes: policy::RANK_BYTES,
-		max_rank_work: 8_000_000_000,
-		max_aggregate_work: 64_000_000_000,
-		max_native_dispatches: 1_000_000,
-		max_application_bytes: 8_000_000_000,
-		max_control_calls: 2_000_000,
+		execution: ExecutionLimits {
+			ceiling: ExecutionEnvelope {
+				rank_work: 8_000_000_000,
+				aggregate_work: 64_000_000_000,
+				native_dispatches: 1_000_000,
+				control_calls: 2_000_000,
+				rank_application_bytes: 8_000_000_000,
+				aggregate_application_bytes: 8_000_000_000,
+				live_peak_bytes: policy::RANK_BYTES,
+			},
+		},
 	}
 }
 /// Versioned exact numeric declarations, before any fixed term loop.
@@ -384,7 +390,7 @@ pub fn protocol_frame(n: usize, count: usize, parts: usize) -> Result<([u8; 1024
 		Ok(())
 	};
 	for value in [
-		2,
+		3,
 		n,
 		count,
 		parts,
@@ -450,30 +456,30 @@ pub fn protocol_frame(n: usize, count: usize, parts: usize) -> Result<([u8; 1024
 		l.plan.preparation.max_bytes,
 		l.plan.preparation.max_compile_work,
 		l.plan.preparation.max_gates,
-		l.max_local_bytes,
-		l.max_constructor_work,
-		l.max_rank_work,
-		l.max_aggregate_work,
-		l.max_native_dispatches,
-		l.max_application_bytes,
-		l.max_control_calls,
 		t.max_degree,
-		t.max_schedule_steps,
-		t.max_queries,
-		t.max_constructor_work,
-		t.max_preflight_work,
-		t.max_local_bytes,
-		t.max_rank_work,
-		t.max_aggregate_work,
-		t.max_native_dispatches,
-		t.max_application_bytes,
-		t.max_control_calls,
 		16_384,
 		32 * 1024 * 1024,
 		1_000_000_000,
 		24_000_000_000,
 	] {
 		word(u64::try_from(value)?)?;
+	}
+	for ceiling in [
+		b.execution.ceiling,
+		l.execution.ceiling,
+		t.execution.ceiling,
+	] {
+		for value in [
+			ceiling.rank_work,
+			ceiling.aggregate_work,
+			ceiling.native_dispatches,
+			ceiling.control_calls,
+			ceiling.rank_application_bytes,
+			ceiling.aggregate_application_bytes,
+			ceiling.live_peak_bytes,
+		] {
+			word(u64::try_from(value)?)?;
+		}
 	}
 	for value in [policy::TOLERANCE, 1e-11, 1e-12, 1e-3, 2e-3] {
 		word(value.to_bits())?;
@@ -484,8 +490,6 @@ pub fn protocol_frame(n: usize, count: usize, parts: usize) -> Result<([u8; 1024
 	for value in [
 		placement(parts).ranks_per_node,
 		placement(parts).node_budget.bytes(),
-		l.max_local_bytes,
-		t.max_local_bytes,
 	] {
 		word(u64::try_from(value)?)?;
 	}
@@ -707,7 +711,10 @@ pub fn lcu<'env, 'comm, 'runtime>(
 	directory: &Path,
 	n: usize,
 	count: usize,
-) -> Result<(PreparedMatchingLcu<'env, 'comm, 'runtime>, Value)> {
+) -> Result<(
+	PreparedMatchingLcu<'env, CollectiveEnvironment<'comm, 'runtime>>,
+	Value,
+)> {
 	let comm = env.communicator();
 	let (children, child_receipts) = children(env, directory, n, count)?;
 	let start = Instant::now();
@@ -722,7 +729,7 @@ pub fn lcu<'env, 'comm, 'runtime>(
 	let descriptor = source.plan().descriptor();
 	let receipt = local(comm, || {
 		Ok(
-			json!({"children":child_receipts,"stage":stage,"normalization":descriptor.normalization,"source_identity":descriptor.source_identity,"construction_identity":descriptor.construction_identity,"compile_work":source.composition_compile_work(),"retained_accounted_bytes":source.retained_bytes()?,"normalization_roundoff":source.plan().resources().normalization_roundoff,"preparation_gates":source.plan().resources().preparation_gates,"primitive_gates":source.plan().resources().primitive_gates}),
+			json!({"children":child_receipts,"stage":stage,"normalization":descriptor.normalization,"source_identity":descriptor.source_identity,"construction_identity":descriptor.construction_identity,"retained_accounted_bytes":source.retained_bytes()?,"normalization_roundoff":source.plan().resources().normalization_roundoff,"preparation_gates":source.plan().resources().preparation_gates,"primitive_gates":source.plan().resources().primitive_gates}),
 		)
 	})?;
 	Ok((source, receipt))
