@@ -1130,3 +1130,26 @@ fn a_lifted_history_counts_its_circuit_within_a_work_budget() -> Result<(), CfdE
 	assert!(encoding.descriptor.normalization > 0.);
 	Ok(())
 }
+
+#[test]
+fn an_initial_ensemble_is_available_without_lifting_the_case() -> Result<(), CfdError> {
+	let case = smoke()?;
+	for request in [
+		kvn(),
+		carleman(),
+		sampled(LiftKind::Kvn),
+		sampled(LiftKind::Carleman),
+	] {
+		let ensemble = request
+			.admit()?
+			.initial_ensemble(&case, LiftLimits::default())?;
+		let lift = lift(
+			&request,
+			&case,
+			&TemporalGrid::new(0.001, 1, TemporalOrder::Dg1)?,
+		)?;
+		assert_eq!(ensemble.kind(), lift.ensemble().kind());
+		assert_eq!(ensemble.identity(), lift.ensemble().identity());
+	}
+	Ok(())
+}

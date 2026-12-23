@@ -7,18 +7,20 @@
 	reason = "Fixed five-coordinate shapes and checked phase admission precede bounded numerical loops"
 )]
 use crate::{
-	CfdError, PeriodicBdm1,
-	carleman::{CarlemanLimits, SymmetricCarleman},
+	CfdError,
+	cases::{Case, CaseId, CaseRequest, ReferenceRequest},
 	classical_history::{ReferenceBudget, solve_reference},
 	configuration::ConfigurationGrid,
-	coordinate_values::StoredAmplitudes,
-	history::{HistoryDynamics, HistorySystem},
-	kvn_recipe::{KvnHistoryRecipe, KvnRecipeLimits},
+	coordinate_values::DataIdentity,
+	lift::{
+		AdapterEvidence, AdmittedLift, EnsembleKind, EnsembleReference, InitialEnsemble, KvnLift,
+		Lift, LiftAdapter, LiftKind, LiftLimits, LiftOutcome, LiftReadout, LiftRequest,
+		ReadoutTime,
+	},
 	physical_model::PhysicalModel,
-	polynomial::{PolynomialEvidence, PolynomialProduct},
-	stream_history::HistoryRowDynamics,
+	polynomial::PolynomialEvidence,
+	stream_history::{HistoryRowDynamics as _, HistoryStreamLimits},
 	temporal_layout::{TemporalGrid, TemporalLayout, TemporalOrder},
-	temporal_observation::{TemporalInterpolation, TemporalInterpolationLimits},
 };
 use quest_numerics::{Complex64, SparseLimits};
 use serde::{Deserialize, Serialize};
@@ -28,6 +30,8 @@ const WORK: usize = 10_000_000_000;
 const CONSTRUCTOR: usize = 8 * 1024 * 1024;
 const T: f64 = 0.01;
 const CENTER: [f64; 5] = [0.04, -0.03, 0.02, 0.05, -0.01];
+/// Reserved for the fixed five-coordinate physical model's own matrices.
+const MODEL: usize = 64 * 1024;
 const fn invalid() -> CfdError {
 	CfdError::InvalidInput("paired history fixed fixture, finite arithmetic or admission")
 }
@@ -43,21 +47,6 @@ fn real(n: usize) -> Result<f64, CfdError> {
 const fn finite(x: f64) -> Result<f64, CfdError> {
 	if x.is_finite() { Ok(x) } else { Err(invalid()) }
 }
-fn buffer<T: Clone>(n: usize, value: T) -> Result<Vec<T>, CfdError> {
-	let mut v = crate::storage::reserved(n, invalid)?;
-	v.resize(n, value);
-	Ok(v)
-}
-fn payload<T>(v: &Vec<T>) -> Result<usize, CfdError> {
-	crate::storage::bytes::<T>(v.capacity()).ok_or_else(invalid)
-}
-/// Fixed scientific comparison route; every physical coordinate remains present.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub enum PairedLift {
-	Kvn,
-	Carleman { order: usize },
-}
 /// One externally timed subprocess row.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -66,7 +55,9 @@ pub enum PairedHistoryRequest {
 		steps: usize,
 	},
 	History {
-		lift: PairedLift,
+		lift: LiftKind,
+		/// Truncation order of a Carleman lift, which a `KvN` lift does not have.
+		carleman_order: Option<usize>,
 		slabs: usize,
 		temporal_order: usize,
 	},
@@ -91,31 +82,32 @@ impl Default for PairedHistoryLimits {
 		}
 	}
 }
-/// Common finite sampled probability ensemble, not a continuum regularization proof.
+/// The sampled ensemble that every row starts from, not a continuum regularization proof.
 #[derive(Debug, Serialize)]
-pub struct InitialEnsemble {
+pub struct CommonEnsemble {
 	pub sample_count: usize,
 	pub support_count: usize,
-	pub identity: String,
-	pub coordinate_mean: [f64; 5],
+	/// Of the grid, the centre and the width.
+	pub identity: DataIdentity,
+	pub coordinate_mean: Vec<f64>,
 	pub covariance_trace: f64,
 	pub energy: f64,
 	pub probability: f64,
 	pub outer_occupation: f64,
-	pub scale: f64,
-	pub moment_reconstruction_error: Option<f64>,
 }
-/// Physical expectation at one explicit time, after amplitude interpolation for `KvN`.
+/// What a row observed at one time. The variants never share a field (ADR-0013).
 #[derive(Debug, Serialize)]
-pub struct PairedObservation {
-	pub time: f64,
-	pub slab: Option<usize>,
-	pub side: String,
-	pub coordinate_mean: [f64; 5],
-	pub energy: f64,
-	pub probability: Option<f64>,
-	pub imaginary_residue: f64,
-	pub interpolation_norm_upper: Option<f64>,
+#[serde(tag = "observed", rename_all = "lowercase")]
+pub enum PairedObservation {
+	/// The common ensemble's classical trajectories.
+	Classical(EnsembleReference),
+	/// A history's interpolated amplitudes, read out by its own lift.
+	History {
+		slab: usize,
+		interpolation_norm_upper: f64,
+		#[serde(flatten)]
+		readout: LiftReadout,
+	},
 }
 /// Completed reference evidence; quantum and convergence flags remain false.
 #[derive(Debug, Serialize)]
@@ -124,7 +116,7 @@ pub struct PairedHistoryRow {
 	pub request: PairedHistoryRequest,
 	pub physical_dimension: usize,
 	pub history_dimension: Option<usize>,
-	pub initial: InitialEnsemble,
+	pub initial: CommonEnsemble,
 	pub observations: Vec<PairedObservation>,
 	pub history_relative_residual: Option<f64>,
 	pub modeled_peak_bytes: usize,
@@ -136,6 +128,10 @@ pub struct PairedHistoryRow {
 	pub physical_drift_calls: usize,
 	pub constructor_work_allowance: usize,
 	pub extraction_probe_error: Option<f64>,
+	/// Physical scale of a Carleman lift, twice the greatest norm of any sample.
+	pub carleman_scale: Option<f64>,
+	/// Greatest error of a Carleman lift's initial moment recovery, against the samples' moments.
+	pub moment_recovery_error: Option<f64>,
 	pub nonlinear_initial_action: Option<f64>,
 	pub limits: PairedHistoryLimits,
 	pub elapsed_seconds: f64,
@@ -145,6 +141,13 @@ pub struct PairedHistoryRow {
 }
 fn grid(slabs: usize, temporal_order: usize) -> Result<TemporalGrid, CfdError> {
 	TemporalGrid::new(T, slabs, TemporalOrder::try_from(temporal_order)?)
+}
+/// Drift calls and modeled work of every sample's trajectories: one to a quarter of the
+/// horizon, and one to its end.
+fn reference_charges(steps: usize) -> Result<(usize, usize), CfdError> {
+	let integrated = mul(243, add(steps, steps / 4)?)?;
+	let calls = mul(4, integrated)?;
+	Ok((calls, add(mul(calls, 100_000)?, mul(integrated, 1024)?)?))
 }
 fn check_request(
 	request: PairedHistoryRequest,
@@ -165,8 +168,7 @@ fn check_request(
 			if ![256, 512].contains(&steps) {
 				return Err(invalid());
 			}
-			let calls = mul(mul(4, 243)?, steps)?;
-			let work = add(mul(calls, 100_000)?, mul(243, mul(steps, 1024)?)?)?;
+			let (calls, work) = reference_charges(steps)?;
 			if calls > limits.max_drift_calls || work > limits.max_physical_work {
 				return Err(invalid());
 			}
@@ -174,18 +176,19 @@ fn check_request(
 		}
 		PairedHistoryRequest::History {
 			lift,
+			carleman_order,
 			slabs,
 			temporal_order,
 		} => {
 			if ![(1, 1), (2, 1), (1, 2)].contains(&(slabs, temporal_order)) {
 				return Err(invalid());
 			}
-			let n = match lift {
-				PairedLift::Kvn => 243,
-				PairedLift::Carleman { order: 2 } => 20,
-				PairedLift::Carleman { order: 3 } => 55,
-				PairedLift::Carleman { order: 4 } => 125,
-				PairedLift::Carleman { .. } => return Err(invalid()),
+			let n = match (lift, carleman_order) {
+				(LiftKind::Kvn, None) => 243,
+				(LiftKind::Carleman, Some(2)) => 20,
+				(LiftKind::Carleman, Some(3)) => 55,
+				(LiftKind::Carleman, Some(4)) => 125,
+				_ => return Err(invalid()),
 			};
 			let total = TemporalLayout::new(&grid(slabs, temporal_order)?, n)?.dimension();
 			if limits.max_drift_calls < 2048 || limits.max_physical_work < 204_800_000 {
@@ -198,209 +201,67 @@ fn check_request(
 		}
 	}
 }
-fn hash_word(hash: &mut u64, word: u64) {
-	for byte in word.to_le_bytes() {
-		*hash = (*hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
+/// The frozen case and the frozen sampled ensemble, for either lift.
+fn fixture() -> Result<Case, CfdError> {
+	CaseRequest {
+		reynolds: Some(100),
+		..CaseRequest::new(CaseId::Smoke)
+	}
+	.admit()?
+	.assemble()
+}
+fn admit_lift(kind: LiftKind, carleman_order: Option<usize>) -> Result<AdmittedLift, CfdError> {
+	LiftRequest {
+		ensemble: Some(EnsembleKind::Sampled),
+		center: Some(CENTER.to_vec()),
+		configuration_extent: Some(0.2),
+		configuration_cells: Some(1),
+		configuration_order: Some(2),
+		regularization_width: Some(0.55),
+		carleman_order,
+		..LiftRequest::new(kind)
+	}
+	.admit()
+}
+const fn lift_limits(limits: PairedHistoryLimits) -> LiftLimits {
+	LiftLimits {
+		max_dimension: 243,
+		max_entries: 50_000,
+		max_bytes: limits.max_bytes.saturating_sub(CONSTRUCTOR),
 	}
 }
-struct Ensemble {
-	grid: ConfigurationGrid,
-	amplitudes: Vec<Complex64>,
-	probabilities: Vec<f64>,
-	initial: InitialEnsemble,
-}
-impl Ensemble {
-	fn new(model: &PeriodicBdm1) -> Result<Self, CfdError> {
-		if model.dimension() != 5 {
-			return Err(invalid());
-		}
-		let grid = ConfigurationGrid::uniform(5, -0.2, 0.2, 1, 2, 243)?;
-		let mut amplitudes = grid.initial_bump(&CENTER, 0.55)?;
-		crate::storage::normalize(&mut amplitudes, invalid)?;
-		let mut probabilities = buffer(243, 0.)?;
-		let mut mean = [0.; 5];
-		let mut energy = 0.;
-		let mut max_norm = 0_f64;
-		let mut support = 0;
-		let mut hash = 0xcbf2_9ce4_8422_2325;
-		for x in [0.01_f64, -0.2, 0.2, 0.55, T].iter().chain(&CENTER) {
-			hash_word(&mut hash, x.to_bits());
-		}
-		for q in model.chart() {
-			for x in q {
-				hash_word(&mut hash, x.to_bits());
-			}
-		}
-		for (i, z) in amplitudes.iter().enumerate() {
-			let point = grid.point(i).ok_or_else(invalid)?;
-			let p = z.norm_sqr();
-			probabilities[i] = p;
-			for (&a, m) in point.iter().zip(&mut mean) {
-				*m += p * a;
-				hash_word(&mut hash, a.to_bits());
-			}
-			hash_word(&mut hash, p.to_bits());
-			let e = model.energy(&point)?;
-			energy += p * e;
-			if p > 0. {
-				support += 1;
-				max_norm = max_norm.max((2. * e).sqrt());
-			}
-		}
-		let mut variance = 0.;
-		for (i, &p) in probabilities.iter().enumerate() {
-			let point = grid.point(i).ok_or_else(invalid)?;
-			for (&x, &m) in point.iter().zip(&mean) {
-				variance += p * (x - m).powi(2);
-			}
-		}
-		let initial = InitialEnsemble {
-			sample_count: 243,
-			support_count: support,
-			identity: format!("fnv1a64:{hash:016x}"),
-			coordinate_mean: mean,
-			covariance_trace: finite(variance)?,
-			energy: finite(energy)?,
-			probability: finite(probabilities.iter().sum())?,
-			outer_occupation: grid.boundary_mass(&amplitudes)?,
-			scale: finite(2. * max_norm)?,
-			moment_reconstruction_error: None,
-		};
-		if initial.scale <= 0. || support < 2 {
-			return Err(invalid());
-		}
-		Ok(Self {
-			grid,
-			amplitudes,
-			probabilities,
-			initial,
-		})
-	}
-	fn retained_bytes(&self) -> Result<usize, CfdError> {
-		add(
-			add(
-				add(self.grid.retained_bytes()?, payload(&self.amplitudes)?)?,
-				payload(&self.probabilities)?,
-			)?,
-			size_of::<Self>() + self.initial.identity.capacity(),
-		)
-	}
-}
-fn moments(h: &SymmetricCarleman, ensemble: &Ensemble) -> Result<Vec<Complex64>, CfdError> {
-	let mut initial = buffer(h.dimension(), Complex64::new(0., 0.))?;
-	for (i, &p) in ensemble.probabilities.iter().enumerate() {
-		let point = ensemble.grid.point(i).ok_or_else(invalid)?;
-		for (row, value) in initial.iter_mut().enumerate() {
-			value.re += p * h.lift_entry(row, &point)?;
-		}
-	}
-	Ok(initial)
-}
-fn hierarchy_observation(
-	h: &SymmetricCarleman,
-	values: &[Complex64],
-) -> Result<([f64; 5], f64, f64), CfdError> {
-	if values.len() != h.dimension() {
+fn common_ensemble(
+	model: &dyn PhysicalModel,
+	ensemble: &InitialEnsemble,
+) -> Result<CommonEnsemble, CfdError> {
+	let InitialEnsemble::Sampled(samples) = ensemble else {
 		return Err(invalid());
-	}
-	let mut mean = [0.; 5];
-	let mut energy = 0.;
-	let mut imag = 0_f64;
-	for (alpha, value) in h.powers().iter().zip(values) {
-		let degree: u32 = alpha.iter().sum();
-		if degree == 1 {
-			let axis = alpha.iter().position(|&p| p == 1).ok_or_else(invalid)?;
-			mean[axis] = finite(h.scale() * value.re)?;
-			imag = imag.max((h.scale() * value.im).abs());
-		}
-		if degree == 2 && alpha.contains(&2) {
-			energy += 0.5 * h.scale() * h.scale() * value.re;
-			imag = imag.max((0.5 * h.scale() * h.scale() * value.im).abs());
-		}
-	}
-	if !imag.is_finite() || imag > 1e-10 {
-		return Err(invalid());
-	}
-	Ok((mean, finite(energy)?, imag))
+	};
+	let (grid, bump) = (samples.grid(), samples.bump());
+	let amplitudes = grid.initial_bump(bump.center(), bump.width())?;
+	let observables = grid.observables(&amplitudes, |state| model.energy(state))?;
+	Ok(CommonEnsemble {
+		sample_count: grid.dimension(),
+		support_count: samples.support(),
+		identity: ensemble.identity(),
+		coordinate_mean: observables.coordinate_means,
+		covariance_trace: finite(observables.coordinate_variances.iter().sum())?,
+		energy: finite(observables.mean_kinetic_energy)?,
+		probability: finite(observables.probability)?,
+		outer_occupation: finite(observables.boundary_probability)?,
+	})
 }
-struct StoredAdapter<'a, D> {
-	d: &'a D,
-	external: usize,
+/// Bounds on one generator sampled from a drift on the whole grid, and on applying it once.
+struct GeneratorCosts {
+	row_entries: usize,
+	entries: usize,
+	/// Of the largest single sparse operation.
+	sparse_work: usize,
+	work: usize,
 }
-impl<D: HistoryRowDynamics> HistoryDynamics for StoredAdapter<'_, D> {
-	fn dimension(&self) -> usize {
-		self.d.dimension()
-	}
-	fn max_generator_entries(&self) -> usize {
-		self.d.dimension().saturating_mul(self.d.max_row_entries())
-	}
-	fn retained_bytes(&self) -> Result<usize, CfdError> {
-		add(
-			add(self.d.retained_bytes()?, self.d.row_query_bytes())?,
-			self.external,
-		)
-	}
-	fn visit_generator(
-		&self,
-		t: f64,
-		f: &mut dyn FnMut(usize, usize, Complex64) -> Result<(), CfdError>,
-	) -> Result<(), CfdError> {
-		for row in 0..self.d.dimension() {
-			self.d
-				.visit_row(t, row, &mut |column, value| f(row, column, value))?;
-		}
-		Ok(())
-	}
-	fn source(&self, t: f64, output: &mut [Complex64]) -> Result<(), CfdError> {
-		for (row, v) in output.iter_mut().enumerate() {
-			*v = self.d.source_entry(t, row)?;
-		}
-		Ok(())
-	}
-}
-fn reference_observations(
-	model: &PeriodicBdm1,
-	e: &Ensemble,
-	steps: u32,
-	max_work: usize,
-) -> Result<Vec<PairedObservation>, CfdError> {
-	let mut means = [[0.; 5]; 2];
-	let mut energies = [0.; 2];
-	let dt = T / f64::from(steps);
-	for (i, &p) in e.probabilities.iter().enumerate() {
-		let point = e.grid.point(i).ok_or_else(invalid)?;
-		let middle = model.integrate(&point, dt, steps / 4, max_work)?;
-		let end = model.integrate(&middle, dt, 3 * steps / 4, max_work)?;
-		for (k, state) in [&middle, &end].iter().enumerate() {
-			for (&x, m) in state.iter().zip(&mut means[k]) {
-				*m += p * x;
-			}
-			energies[k] += p * model.energy(state)?;
-		}
-	}
-	[T / 4., T]
-		.into_iter()
-		.enumerate()
-		.map(|(k, time)| {
-			for x in means[k] {
-				finite(x)?;
-			}
-			Ok(PairedObservation {
-				time,
-				slab: None,
-				side: "classical physical time".into(),
-				coordinate_mean: means[k],
-				energy: finite(energies[k])?,
-				probability: None,
-				imaginary_residue: 0.,
-				interpolation_norm_upper: None,
-			})
-		})
-		.collect()
-}
-// Each component is admitted before the diagnostic allocates. Physical drift calls
+// Each component is admitted before the generator allocates. Physical drift calls
 // are charged separately; these bounds cover assembly, sparse sorting and readout.
-fn nonlinear_action_work(grid: &ConfigurationGrid) -> Result<(usize, usize, usize), CfdError> {
+fn generator_costs(grid: &ConfigurationGrid) -> Result<GeneratorCosts, CfdError> {
 	let n = grid.dimension();
 	let mut max_row = 0;
 	for row in 0..grid.axis_dimension() {
@@ -419,25 +280,36 @@ fn nonlinear_action_work(grid: &ConfigurationGrid) -> Result<(usize, usize, usiz
 	let assembly = add(mul(entries, 128)?, mul(samples, 64)?)?;
 	let matvec = add(mul(entries, 8)?, mul(n, 2)?)?;
 	let readout = mul(n, 32)?;
-	let total = add(add(sorting, assembly)?, add(matvec, readout)?)?;
-	Ok((entries, sorting.max(matvec), total))
+	Ok(GeneratorCosts {
+		row_entries: mul(grid.axes(), max_row)?,
+		entries,
+		sparse_work: sorting.max(matvec),
+		work: add(add(sorting, assembly)?, add(matvec, readout)?)?,
+	})
 }
 fn nonlinear_action(
-	e: &Ensemble,
-	model: &PeriodicBdm1,
+	lift: &KvnLift<'_>,
+	model: &dyn PhysicalModel,
 	limits: PairedHistoryLimits,
 ) -> Result<f64, CfdError> {
 	// Independent original-force polarization. This is bounded reference assembly only.
-	let (entries, sparse_work, diagnostic_work) = nonlinear_action_work(&e.grid)?;
-	if diagnostic_work > limits.max_source_work {
+	let grid = lift.grid();
+	let costs = generator_costs(grid)?;
+	if costs.work > limits.max_source_work {
 		return Err(invalid());
 	}
 	let bound = mul(243, 3)?;
 	if bound > limits.max_drift_calls || mul(bound, 100_000)? > limits.max_physical_work {
 		return Err(invalid());
 	}
+	let sparse_limits = SparseLimits {
+		max_dimension: 243,
+		max_entries: costs.entries,
+		max_bytes: CONSTRUCTOR,
+		max_work: costs.sparse_work,
+	};
 	let zero = model.drift(&[0.; 5])?;
-	let generator = e.grid.generator_from(
+	let generator = grid.generator_from(
 		5,
 		|a| {
 			let negative = a.iter().map(|x| -x).collect::<Vec<_>>();
@@ -450,104 +322,121 @@ fn nonlinear_action(
 				.map(|((p, m), z)| 0.5 * (p + m - 2. * z))
 				.collect())
 		},
-		SparseLimits {
-			max_dimension: 243,
-			max_entries: entries,
-			max_bytes: CONSTRUCTOR,
-			max_work: sparse_work,
-		},
+		sparse_limits,
 	)?;
-	let action = generator.matvec(
-		&e.amplitudes,
-		SparseLimits {
-			max_dimension: 243,
-			max_entries: entries,
-			max_bytes: CONSTRUCTOR,
-			max_work: sparse_work,
-		},
-	)?;
+	let bump = lift.ensemble().bump();
+	let initial = grid.initial_bump(bump.center(), bump.width())?;
+	let action = generator.matvec(&initial, sparse_limits)?;
 	finite(action.iter().map(Complex64::norm_sqr).sum::<f64>().sqrt())
 }
-fn source_work<D: HistoryRowDynamics>(
-	d: &D,
-	grid: &TemporalGrid,
+/// What a lift's stored side charges a history for.
+struct StoredCosts {
+	row_entries: usize,
+	row_work: usize,
+	/// Of the generator, its initial vector and one row query.
+	bytes: usize,
+	/// Before any row: the generator, the initial vector and the nonlinear diagnostic.
 	initial_work: usize,
-	limits: PairedHistoryLimits,
-) -> Result<usize, CfdError> {
-	let layout = TemporalLayout::new(grid, d.dimension())?;
-	let rows = mul(mul(layout.dimension(), 2)?, d.row_query_work())?;
-	let readout = mul(
-		mul(2, d.dimension())?,
-		mul(layout.nodes_per_slab() + 1, 512)?,
-	)?;
-	let work = add(add(rows, readout)?, initial_work)?;
-	if work > limits.max_source_work {
+}
+impl StoredCosts {
+	fn new(lift: &Lift<'_>) -> Result<Self, CfdError> {
+		let n = lift.dimension();
+		let initial_bytes = mul(n, size_of::<Complex64>())?;
+		match lift.adapter() {
+			LiftAdapter::Kvn(kvn) => {
+				let costs = generator_costs(kvn.grid())?;
+				// A compressed row holds one offset, and an index and a value for each entry.
+				let generator_bytes = add(
+					mul(costs.entries, size_of::<(usize, Complex64)>())?,
+					add(mul(add(n, 1)?, size_of::<usize>())?, 4096)?,
+				)?;
+				Ok(Self {
+					row_entries: costs.row_entries,
+					row_work: mul(costs.row_entries, 16)?,
+					bytes: add(generator_bytes, initial_bytes)?,
+					initial_work: mul(costs.work, 2)?,
+				})
+			}
+			LiftAdapter::Carleman(carleman) => {
+				let stored = carleman.stored()?;
+				let order = carleman.layout().order();
+				Ok(Self {
+					row_entries: stored.max_row_entries(),
+					row_work: stored.row_query_work(),
+					bytes: add(
+						add(stored.retained_bytes()?, stored.row_query_bytes())?,
+						initial_bytes,
+					)?,
+					initial_work: mul(mul(243, n)?, add(256, mul(160, order)?)?)?,
+				})
+			}
+		}
+	}
+	fn admit_work(
+		&self,
+		layout: TemporalLayout,
+		limits: PairedHistoryLimits,
+	) -> Result<usize, CfdError> {
+		let n = layout.configuration_dimension();
+		// Each of the two readouts can visit every generator row twice.
+		let rows = mul(add(mul(layout.dimension(), 2)?, mul(n, 4)?)?, self.row_work)?;
+		let readout = mul(mul(2, n)?, mul(layout.nodes_per_slab() + 1, 512)?)?;
+		let work = add(add(rows, readout)?, self.initial_work)?;
+		if work > limits.max_source_work {
+			return Err(invalid());
+		}
+		Ok(work)
+	}
+}
+/// Check that everything a lift keeps besides its stored side fits the fixed envelope.
+fn admit_envelope(lift: &Lift<'_>) -> Result<(), CfdError> {
+	let streamed = lift
+		.streamed_history(HistoryStreamLimits::default())?
+		.resources()
+		.peak_managed_bytes;
+	let initial = lift.initial().costs().retained_bytes;
+	if add(add(MODEL, streamed)?, initial)? > CONSTRUCTOR {
 		return Err(invalid());
 	}
-	Ok(work)
+	Ok(())
 }
-#[derive(Clone, Copy)]
-enum ObservationSource<'a> {
-	Kvn(&'a PeriodicBdm1),
-	Carleman(&'a SymmetricCarleman),
+struct SolvedHistory {
+	observations: Vec<PairedObservation>,
+	relative_residual: f64,
+	peak_bytes: usize,
+	reference_work: usize,
 }
-fn history_observations<D: HistoryRowDynamics>(
-	d: &D,
-	initial: &[Complex64],
-	e: &Ensemble,
-	observation: ObservationSource<'_>,
-	grid: &TemporalGrid,
+fn solve_history(
+	lift: &Lift<'_>,
+	costs: &StoredCosts,
 	limits: PairedHistoryLimits,
-	initial_work: usize,
-) -> Result<(Vec<PairedObservation>, f64, usize, usize, usize), CfdError> {
-	let layout = TemporalLayout::new(grid, d.dimension())?;
-	let query_work = source_work(d, grid, initial_work, limits)?;
-	// Constructor envelope bounds fixed source owners. Charge hierarchy/grid/ODE again
-	// conservatively rather than subtract shared Arc contents from their public receipts.
-	let external = add(
-		CONSTRUCTOR,
-		add(
-			d.retained_bytes()?,
-			add(
-				mul(initial.len(), size_of::<Complex64>())?,
-				d.row_query_bytes(),
-			)?,
-		)?,
-	)?;
-	let adapter = StoredAdapter {
-		d,
-		external: CONSTRUCTOR,
-	};
+) -> Result<SolvedHistory, CfdError> {
+	let layout = lift.layout();
+	let external = add(CONSTRUCTOR, costs.bytes)?;
 	// Reserve the complete duplicate-triplet construction, not just the final CSR.
 	// 512 bytes/contribution covers simultaneous COO, sort, compressed arrays and
-	// iterator/index scratch; the nested constructor repeats the fixed envelope.
+	// iterator/index scratch.
 	let total = layout.dimension();
 	let entries = add(
 		mul(total, layout.nodes_per_slab() + 1)?,
-		mul(total, d.max_row_entries())?,
+		mul(total, costs.row_entries)?,
 	)?;
 	let assembly_peak = add(
-		add(external, CONSTRUCTOR)?,
+		external,
 		add(
 			mul(entries, 512)?,
-			add(mul(add(total, d.dimension())?, 128)?, 4096)?,
+			add(mul(add(total, lift.dimension())?, 128)?, 4096)?,
 		)?,
 	)?;
 	if assembly_peak > limits.max_bytes {
 		return Err(invalid());
 	}
-	let max_bytes = assembly_peak.checked_sub(CONSTRUCTOR).ok_or_else(invalid)?;
-	let history = HistorySystem::assemble_dynamics(
-		&adapter,
-		initial,
-		grid,
-		SparseLimits {
-			max_dimension: 972,
-			max_entries: 200_000,
-			max_bytes,
-			max_work: 1_000_000_000,
-		},
-	)?;
+	let history = lift.stored_history(SparseLimits {
+		max_dimension: 972,
+		max_entries: 200_000,
+		max_bytes: assembly_peak.checked_sub(CONSTRUCTOR).ok_or_else(invalid)?,
+		max_work: 1_000_000_000,
+	})?;
 	let reference = solve_reference(
 		&history,
 		ReferenceBudget {
@@ -557,58 +446,25 @@ fn history_observations<D: HistoryRowDynamics>(
 			relative_residual: 1e-10,
 		},
 	)?;
-	let peak = add(reference.modeled_peak_bytes, external)?.max(assembly_peak);
-	let solution = StoredAmplitudes::new(&reference.solution);
-	let mut out = Vec::new();
-	out.try_reserve_exact(2).map_err(|_| invalid())?;
+	let mut observations = crate::storage::reserved(2, invalid)?;
 	for (slab, fraction) in [(0, real(layout.slabs())? / 4.), (layout.slabs() - 1, 1.)] {
-		let interpolation = TemporalInterpolation::new(
-			history.layout().interpolation(slab, fraction)?,
-			TemporalInterpolationLimits {
-				external_retained_bytes: add(external, history.retained_bytes()?)?,
-				max_bytes: limits.max_bytes,
-				..Default::default()
-			},
-		)?;
-		let mut amplitudes = buffer(d.dimension(), Complex64::new(0., 0.))?;
-		for (i, v) in amplitudes.iter_mut().enumerate() {
-			*v = interpolation.amplitude(i, &solution)?;
+		let weights = layout.interpolation(slab, fraction)?;
+		let readout = lift.read(ReadoutTime::Interpolated(weights), &reference.solution)?;
+		if matches!(&readout, LiftReadout::Moments(moments) if moments.imaginary_residue > 1e-10) {
+			return Err(invalid());
 		}
-		let (mean, energy, imag, probability) = if let ObservationSource::Carleman(h) = observation
-		{
-			let (m, en, im) = hierarchy_observation(h, &amplitudes)?;
-			(m, en, im, None)
-		} else {
-			let ObservationSource::Kvn(model) = observation else {
-				return Err(invalid());
-			};
-			let o = e.grid.observables(&amplitudes, |a| model.energy(a))?;
-			(
-				o.coordinate_means.try_into().map_err(|_| invalid())?,
-				o.mean_kinetic_energy,
-				0.,
-				Some(o.probability),
-			)
-		};
-		let weights = interpolation.weights();
-		out.push(PairedObservation {
-			time: weights.time(),
-			slab: Some(slab),
-			side: format!("{:?}", weights.side()),
-			coordinate_mean: mean,
-			energy,
-			probability,
-			imaginary_residue: imag,
-			interpolation_norm_upper: Some(weights.norm_upper_bound()),
+		observations.push(PairedObservation::History {
+			slab,
+			interpolation_norm_upper: weights.norm_upper_bound(),
+			readout,
 		});
 	}
-	Ok((
-		out,
-		reference.relative_residual,
-		peak,
-		reference.modeled_work,
-		query_work,
-	))
+	Ok(SolvedHistory {
+		observations,
+		relative_residual: reference.relative_residual,
+		peak_bytes: add(reference.modeled_peak_bytes, external)?.max(assembly_peak),
+		reference_work: reference.modeled_work,
+	})
 }
 /// Execute one fixed complete-coordinate classical reference row.
 ///
@@ -621,28 +477,24 @@ pub fn run_paired_history_row(
 ) -> Result<PairedHistoryRow, CfdError> {
 	let dimension = check_request(request, limits)?;
 	let started = Instant::now();
-	let model = PeriodicBdm1::assemble(0.01)?;
-	let mut ensemble = Ensemble::new(&model)?;
-	if add(model.retained_bytes()?, ensemble.retained_bytes()?)? > CONSTRUCTOR {
-		return Err(invalid());
-	}
+	let case = fixture()?;
+	let model = case.model();
+	// Either lift would transport the same ensemble, so a classical row asks the default one.
+	let admitted = match request {
+		PairedHistoryRequest::EnsembleReference { .. } => admit_lift(LiftKind::Kvn, None)?,
+		PairedHistoryRequest::History {
+			lift,
+			carleman_order,
+			..
+		} => admit_lift(lift, carleman_order)?,
+	};
+	let ensemble = admitted.initial_ensemble(&case, lift_limits(limits))?;
 	let mut result = PairedHistoryRow {
-		schema: "quest-cfd-paired-history-row-v2",
+		schema: "quest-cfd-paired-history-row-v3",
 		request,
-		physical_dimension: 5,
+		physical_dimension: model.dimension(),
 		history_dimension: dimension,
-		initial: InitialEnsemble {
-			sample_count: 0,
-			support_count: 0,
-			identity: String::new(),
-			coordinate_mean: [0.; 5],
-			covariance_trace: 0.,
-			energy: 0.,
-			probability: 0.,
-			outer_occupation: 0.,
-			scale: 0.,
-			moment_reconstruction_error: None,
-		},
+		initial: common_ensemble(model, &ensemble)?,
 		observations: Vec::new(),
 		history_relative_residual: None,
 		modeled_peak_bytes: CONSTRUCTOR,
@@ -653,138 +505,80 @@ pub fn run_paired_history_row(
 		physical_drift_calls: 0,
 		constructor_work_allowance: 100_000_000,
 		extraction_probe_error: None,
+		carleman_scale: None,
+		moment_recovery_error: None,
 		nonlinear_initial_action: None,
 		limits,
 		elapsed_seconds: 0.,
 		quantum_execution: false,
 		convergence_certified: false,
-		truncation_evidence: "ensemble hierarchy truncation unverified; compare independent order differences, not a single-trajectory certificate",
+		truncation_evidence: "the ensemble's Carleman truncation is unverified; compare independent order differences, not a single-trajectory certificate",
 	};
 	match request {
 		PairedHistoryRequest::EnsembleReference { steps } => {
-			result.observations = reference_observations(
-				&model,
-				&ensemble,
-				u32::try_from(steps).map_err(|_| invalid())?,
-				limits.max_physical_work,
-			)?;
-			result.physical_drift_calls = 4 * 243 * steps;
-			result.physical_reference_work =
-				result.physical_drift_calls * 100_000 + 243 * steps * 1024;
+			let total = u32::try_from(steps).map_err(|_| invalid())?;
+			for steps in [total / 4, total] {
+				result.observations.push(PairedObservation::Classical(
+					ensemble.classical_reference(
+						model,
+						ReferenceRequest {
+							dt: T / f64::from(total),
+							steps,
+							max_work: limits.max_physical_work,
+						},
+					)?,
+				));
+			}
+			(result.physical_drift_calls, result.physical_reference_work) =
+				reference_charges(steps)?;
 		}
 		PairedHistoryRequest::History {
-			lift,
 			slabs,
 			temporal_order,
+			..
 		} => {
 			let grid = grid(slabs, temporal_order)?;
 			result.history_assembly_work_allowance = 1_000_000_000;
-			let PolynomialProduct {
-				ode,
-				evidence: PolynomialEvidence::Extracted(evidence),
-			} = model.polynomial_ode(mathcore::multivariate::PolynomialLimits {
-				max_variables: 6,
-				max_terms: 256,
-				max_degree: 4,
-				max_coefficient_bits: 256,
-				max_bytes: 1024 * 1024,
-				max_work: 1_000_000,
-			})?
+			let LiftOutcome::Lifted(lift) = admitted.lift(&case, &grid, lift_limits(limits))?
 			else {
 				return Err(invalid());
 			};
-			result.extraction_probe_error = Some(evidence.independent_probe_max_error);
-			result.physical_drift_calls = evidence.drift_evaluations;
-			if add(
-				add(model.retained_bytes()?, ensemble.retained_bytes()?)?,
-				ode.retained_bytes(),
-			)? > CONSTRUCTOR
-			{
+			let PolynomialEvidence::Extracted(extraction) = &lift.evidence().polynomial else {
 				return Err(invalid());
-			}
-			let (observations, residual, peak, work, source_work) = match lift {
-				PairedLift::Kvn => {
-					let recipe =
-						KvnHistoryRecipe::new(&ensemble.grid, ode, KvnRecipeLimits::default())?;
-					let (_, _, diagnostic_work) = nonlinear_action_work(&ensemble.grid)?;
-					source_work(&recipe, &grid, diagnostic_work, limits)?;
-					result.nonlinear_initial_action =
-						Some(nonlinear_action(&ensemble, &model, limits)?);
-					if result.nonlinear_initial_action.is_none_or(|x| x <= 1e-12) {
-						return Err(invalid());
-					}
-					result.physical_drift_calls += 487;
-					history_observations(
-						&recipe,
-						&ensemble.amplitudes,
-						&ensemble,
-						ObservationSource::Kvn(&model),
-						&grid,
-						limits,
-						diagnostic_work,
-					)?
-				}
-				PairedLift::Carleman { order } => {
-					let hierarchy = SymmetricCarleman::new(
-						ode,
-						order,
-						ensemble.initial.scale,
-						CarlemanLimits {
-							max_dimension: 125,
-							max_order: 4,
-							max_entries: 50_000,
-							max_bytes: limits.max_bytes - CONSTRUCTOR,
-							max_work: 100_000_000,
-						},
-					)?;
-					let moment_work = mul(
-						mul(243, hierarchy.dimension())?,
-						add(256, mul(160, order)?)?,
-					)?;
-					source_work(&hierarchy, &grid, moment_work, limits)?;
-					let initial = moments(&hierarchy, &ensemble)?;
-					if add(
-						add(
-							add(model.retained_bytes()?, ensemble.retained_bytes()?)?,
-							payload(&initial)?,
-						)?,
-						4096,
-					)? > CONSTRUCTOR
-					{
-						return Err(invalid());
-					}
-					let (mean, energy, _) = hierarchy_observation(&hierarchy, &initial)?;
-					ensemble.initial.moment_reconstruction_error = Some(
-						mean.iter()
-							.zip(ensemble.initial.coordinate_mean)
-							.map(|(a, b)| (a - b).abs())
-							.fold((energy - ensemble.initial.energy).abs(), f64::max),
-					);
-					history_observations(
-						&hierarchy,
-						&initial,
-						&ensemble,
-						ObservationSource::Carleman(&hierarchy),
-						&grid,
-						limits,
-						moment_work,
-					)?
-				}
 			};
-			result.observations = observations;
-			result.history_relative_residual = Some(residual);
-			result.modeled_peak_bytes = peak;
-			result.history_reference_work = work;
-			result.source_query_work = source_work;
+			result.extraction_probe_error = Some(extraction.independent_probe_max_error);
+			result.physical_drift_calls = extraction.drift_evaluations;
+			admit_envelope(&lift)?;
+			let costs = StoredCosts::new(&lift)?;
+			result.source_query_work = costs.admit_work(lift.layout(), limits)?;
+			if let LiftAdapter::Kvn(kvn) = lift.adapter() {
+				let action = nonlinear_action(kvn, model, limits)?;
+				if action <= 1e-12 {
+					return Err(invalid());
+				}
+				result.nonlinear_initial_action = Some(action);
+				// The diagnostic's polarization, then the stored generator's own samples.
+				result.physical_drift_calls += 487 + 243;
+			}
+			if let AdapterEvidence::Carleman(evidence) = &lift.evidence().adapter {
+				let moments = &evidence.initial_moments;
+				result.carleman_scale = Some(evidence.carleman_scale);
+				let squares = moments.second_moment_error.ok_or_else(invalid)?;
+				result.moment_recovery_error = Some(moments.coordinate_error.max(squares));
+			}
 			result.physical_reference_work = mul(result.physical_drift_calls, 100_000)?;
 			if result.physical_drift_calls > limits.max_drift_calls
 				|| result.physical_reference_work > limits.max_physical_work
 			{
 				return Err(invalid());
 			}
+			let solved = solve_history(&lift, &costs, limits)?;
+			result.observations = solved.observations;
+			result.history_relative_residual = Some(solved.relative_residual);
+			result.modeled_peak_bytes = solved.peak_bytes;
+			result.history_reference_work = solved.reference_work;
 		}
 	}
-	result.initial = ensemble.initial;
 	result.elapsed_seconds = started.elapsed().as_secs_f64();
 	Ok(result)
 }
@@ -797,18 +591,30 @@ pub fn run_paired_history_row(
 mod tests {
 	use super::*;
 	#[test]
+	fn the_fixed_model_fits_its_reservation() -> Result<(), CfdError> {
+		assert!(crate::PeriodicBdm1::assemble(0.01)?.retained_bytes()? <= MODEL);
+		Ok(())
+	}
+	#[test]
 	fn independent_nonlinear_action_fits_declared_source_budget() -> Result<(), CfdError> {
-		let model = PeriodicBdm1::assemble(0.01)?;
-		let ensemble = Ensemble::new(&model)?;
-		let action = nonlinear_action(&ensemble, &model, PairedHistoryLimits::default())?;
-		assert!(action > 1e-12);
+		let case = fixture()?;
+		let limits = PairedHistoryLimits::default();
+		let LiftOutcome::Lifted(lift) =
+			admit_lift(LiftKind::Kvn, None)?.lift(&case, &grid(1, 1)?, lift_limits(limits))?
+		else {
+			return Err(invalid());
+		};
+		let LiftAdapter::Kvn(kvn) = lift.adapter() else {
+			return Err(invalid());
+		};
+		assert!(nonlinear_action(kvn, case.model(), limits)? > 1e-12);
 		assert!(
 			nonlinear_action(
-				&ensemble,
-				&model,
+				kvn,
+				case.model(),
 				PairedHistoryLimits {
 					max_source_work: 1,
-					..Default::default()
+					..limits
 				}
 			)
 			.is_err()
@@ -816,42 +622,19 @@ mod tests {
 		Ok(())
 	}
 	#[test]
-	fn opposite_full_states_preserve_second_and_cross_moments() -> Result<(), CfdError> {
-		let model = PeriodicBdm1::assemble(0.01)?;
-		let mut ensemble = Ensemble::new(&model)?;
-		ensemble.probabilities.fill(0.);
-		ensemble.probabilities[0] = 0.5;
-		ensemble.probabilities[242] = 0.5;
-		let ode = model
-			.polynomial_ode(mathcore::multivariate::PolynomialLimits::default())?
-			.ode;
-		let h = SymmetricCarleman::new(ode, 2, 1., CarlemanLimits::default())?;
-		let initial = moments(&h, &ensemble)?;
-		let (mean, energy, imag) = hierarchy_observation(&h, &initial)?;
-		assert!(mean.iter().all(|x| x.abs() < 1e-15));
-		assert!((energy - 0.1).abs() < 1e-15);
-		assert!(imag < 1e-15);
-		let cross = h
-			.powers()
-			.iter()
-			.position(|p| p == &[1, 1, 0, 0, 0])
-			.ok_or_else(invalid)?;
-		assert!((initial[cross].re - 0.04 * 2_f64.sqrt()).abs() < 1e-15);
-		Ok(())
-	}
-	#[test]
 	fn fixed_counts_and_caps_are_checked_before_work() -> Result<(), CfdError> {
-		for (lift, sizes) in [
-			(PairedLift::Kvn, [486, 972, 729]),
-			(PairedLift::Carleman { order: 2 }, [40, 80, 60]),
-			(PairedLift::Carleman { order: 3 }, [110, 220, 165]),
-			(PairedLift::Carleman { order: 4 }, [250, 500, 375]),
+		for (lift, carleman_order, sizes) in [
+			(LiftKind::Kvn, None, [486, 972, 729]),
+			(LiftKind::Carleman, Some(2), [40, 80, 60]),
+			(LiftKind::Carleman, Some(3), [110, 220, 165]),
+			(LiftKind::Carleman, Some(4), [250, 500, 375]),
 		] {
 			for ((slabs, temporal_order), n) in [(1, 1), (2, 1), (1, 2)].into_iter().zip(sizes) {
 				assert_eq!(
 					check_request(
 						PairedHistoryRequest::History {
 							lift,
+							carleman_order,
 							slabs,
 							temporal_order
 						},
@@ -874,7 +657,8 @@ mod tests {
 		assert!(
 			check_request(
 				PairedHistoryRequest::History {
-					lift: PairedLift::Kvn,
+					lift: LiftKind::Kvn,
+					carleman_order: None,
 					slabs: 2,
 					temporal_order: 1
 				},

@@ -359,6 +359,51 @@ impl AdmittedLift {
 		&self.request
 	}
 
+	/// The initial ensemble that this lift transports, without lifting the case.
+	///
+	/// # Errors
+	/// Rejects a centre that is not one state of the case, and a sampled ensemble beyond
+	/// `limits` or with no sample.
+	pub fn initial_ensemble(
+		&self,
+		case: &Case,
+		limits: LiftLimits,
+	) -> Result<InitialEnsemble, CfdError> {
+		match self.plan {
+			Plan::Kvn(sampling)
+			| Plan::Carleman {
+				sampling: Some(sampling),
+				..
+			} => self
+				.samples(case, sampling, limits)
+				.map(InitialEnsemble::Sampled),
+			Plan::Carleman { sampling: None, .. } => {
+				Ok(InitialEnsemble::Point(self.center(case)?.to_vec()))
+			}
+		}
+	}
+	fn center<'a>(&'a self, case: &'a Case) -> Result<&'a [f64], CfdError> {
+		Some(
+			self.request
+				.center
+				.as_deref()
+				.unwrap_or_else(|| case.initial_state()),
+		)
+		.filter(|center| center.len() == case.model().dimension())
+		.ok_or(CfdError::InvalidInput(
+			"center must have one value for each physical coordinate",
+		))
+	}
+	fn samples(
+		&self,
+		case: &Case,
+		sampling: Sampling,
+		limits: LiftLimits,
+	) -> Result<Arc<SampledEnsemble>, CfdError> {
+		let center = self.center(case)?.to_vec();
+		SampledEnsemble::new(center, sampling, limits.max_dimension).map(Arc::new)
+	}
+
 	/// Lift a case's nonlinear ODE, ready for histories on one temporal grid.
 	///
 	/// The horizon matters even before a history exists: it decides the scale, the coefficient
@@ -374,19 +419,6 @@ impl AdmittedLift {
 		limits: LiftLimits,
 	) -> Result<LiftOutcome<'case>, CfdError> {
 		let model = case.model();
-		let center = self
-			.request
-			.center
-			.as_deref()
-			.unwrap_or_else(|| case.initial_state());
-		if center.len() != model.dimension() {
-			return Err(CfdError::InvalidInput(
-				"center must have one value for each physical coordinate",
-			));
-		}
-		let sample = |sampling| {
-			SampledEnsemble::new(center.to_vec(), sampling, limits.max_dimension).map(Arc::new)
-		};
 		let ode = || {
 			case.polynomial_ode(PolynomialLimits {
 				max_bytes: limits.max_bytes,
@@ -395,7 +427,7 @@ impl AdmittedLift {
 		};
 		match self.plan {
 			Plan::Kvn(sampling) => {
-				let samples = sample(sampling)?;
+				let samples = self.samples(case, sampling, limits)?;
 				let product = ode()?;
 				let (lift, evidence) =
 					KvnLift::new(model, Arc::clone(&samples), product.ode, limits)?;
@@ -408,11 +440,8 @@ impl AdmittedLift {
 					AdapterEvidence::Kvn(Box::new(evidence)),
 				)
 			}
-			Plan::Carleman { sampling, order } => {
-				let ensemble = match sampling {
-					Some(sampling) => InitialEnsemble::Sampled(sample(sampling)?),
-					None => InitialEnsemble::Point(center.to_vec()),
-				};
+			Plan::Carleman { order, .. } => {
+				let ensemble = self.initial_ensemble(case, limits)?;
 				let product = ode()?;
 				let horizon = grid.horizon();
 				let scaling = ensemble.scaling(&product.ode, horizon)?;

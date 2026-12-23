@@ -17,7 +17,7 @@ use quest_cfd::{
 		LiftedReference,
 	},
 	paired_history::{
-		PairedHistoryLimits, PairedHistoryRequest, PairedLift, run_paired_history_row,
+		PairedHistoryLimits, PairedHistoryRequest, PairedObservation, run_paired_history_row,
 	},
 	temporal_layout::{TemporalGrid, TemporalOrder},
 };
@@ -132,16 +132,41 @@ fn the_carleman_lifted_reference_keeps_its_recorded_recovery() -> Result<(), Cfd
 	Ok(())
 }
 
+/// Every coordinate's expectation, then the energy's: half the second moments' sum where a lift
+/// recovers moments.
+fn means_and_energy(observation: &PairedObservation) -> Result<Vec<f64>, CfdError> {
+	let (means, energy) = match observation {
+		PairedObservation::Classical(reference) => {
+			(&reference.coordinate_means, reference.mean_energy)
+		}
+		PairedObservation::History {
+			readout: LiftReadout::Ensemble(ensemble),
+			..
+		} => (&ensemble.coordinate_means, ensemble.mean_energy),
+		PairedObservation::History {
+			readout: LiftReadout::Moments(moments),
+			..
+		} => {
+			let squares = moments
+				.second_moments
+				.as_ref()
+				.ok_or(CfdError::Assembly("second moments"))?;
+			(&moments.coordinates, 0.5 * squares.iter().sum::<f64>())
+		}
+	};
+	Ok(means.iter().copied().chain([energy]).collect())
+}
 #[test]
 fn paired_rows_keep_their_recorded_means_and_energies() -> Result<(), CfdError> {
-	for (lift, golden) in [
-		(PairedLift::Kvn, PAIRED_KVN),
-		(PairedLift::Carleman { order: 2 }, PAIRED_CARLEMAN_2),
-		(PairedLift::Carleman { order: 3 }, PAIRED_CARLEMAN_3),
+	for (lift, carleman_order, golden) in [
+		(LiftKind::Kvn, None, PAIRED_KVN),
+		(LiftKind::Carleman, Some(2), PAIRED_CARLEMAN_2),
+		(LiftKind::Carleman, Some(3), PAIRED_CARLEMAN_3),
 	] {
 		let row = run_paired_history_row(
 			PairedHistoryRequest::History {
 				lift,
+				carleman_order,
 				slabs: 1,
 				temporal_order: 1,
 			},
@@ -149,9 +174,13 @@ fn paired_rows_keep_their_recorded_means_and_energies() -> Result<(), CfdError> 
 		)?;
 		assert_eq!(row.observations.len(), golden.len());
 		for (observation, golden) in row.observations.iter().zip(golden) {
-			let mut actual = observation.coordinate_mean.to_vec();
-			actual.push(observation.energy);
-			assert_close(&format!("{lift:?}"), &actual, &golden, 1e-12);
+			let actual = means_and_energy(observation)?;
+			assert_close(
+				&format!("{lift} {carleman_order:?}"),
+				&actual,
+				&golden,
+				1e-12,
+			);
 		}
 	}
 	Ok(())
@@ -165,9 +194,12 @@ fn the_paired_classical_row_keeps_its_recorded_means_and_energies() -> Result<()
 	)?;
 	assert_eq!(row.observations.len(), PAIRED_CLASSICAL.len());
 	for (observation, golden) in row.observations.iter().zip(PAIRED_CLASSICAL) {
-		let mut actual = observation.coordinate_mean.to_vec();
-		actual.push(observation.energy);
-		assert_close("classical row", &actual, &golden, 1e-13);
+		assert_close(
+			"classical row",
+			&means_and_energy(observation)?,
+			&golden,
+			1e-13,
+		);
 	}
 	Ok(())
 }
