@@ -1,21 +1,33 @@
 //! ADR-0008: the execution-context seam, and the identity adapter on `Environment`.
-use super::{Committed, Operation, Rejection, Sequence, Step, StepContext, Transport, step};
+use super::{
+	Committed, NodePlacement, Operation, Rejection, Sequence, Step, StepContext, Transport, step,
+};
 use crate::{Environment, Register, StateVector};
 use std::{fmt::Display, marker::PhantomData};
 
 pub mod sealed {
-	pub trait Sealed {}
-	/// Native access to a context's register, inside a native effect only, and the
-	/// shape run admission compares it by.
+	use super::{NodePlacement, Sequence};
+
+	/// What a body written once needs from the context besides its steps.
+	pub trait Native {
+		/// The ledger every owner on this context charges.
+		fn resources(&self) -> &crate::environment::RuntimeResources;
+		fn placement(&self) -> NodePlacement;
+	}
+	/// Native access to a context's register, inside a native effect only, and what
+	/// admission reads of it: the shape run admission compares, its deployment, and
+	/// the step that allocated it, if a step did.
 	pub trait NativeRegister<'r> {
 		fn native(&mut self) -> &mut crate::Register<'r, crate::StateVector>;
 		fn shape(&self) -> crate::preparation::RegisterShape<'r>;
+		fn deployment(&self) -> crate::RegisterDeployment;
+		fn identity(&self) -> Option<Sequence>;
 	}
 }
 
 /// Where a body runs: a plain `Environment` on one process, or a
 /// `CollectiveEnvironment` over MPI. Sealed: only `quest` implements it.
-pub trait ExecutionContext: sealed::Sealed {
+pub trait ExecutionContext: sealed::Native {
 	/// The context's state-vector register.
 	type Register<'r>: sealed::NativeRegister<'r>
 	where
@@ -36,13 +48,27 @@ pub trait ExecutionContext: sealed::Sealed {
 		E: From<Rejection> + Display;
 }
 
-impl sealed::Sealed for Environment {}
+impl sealed::Native for Environment {
+	fn resources(&self) -> &crate::environment::RuntimeResources {
+		&self.resources
+	}
+	/// One process on its own node, bounded by its memory budget alone.
+	fn placement(&self) -> NodePlacement {
+		NodePlacement::default()
+	}
+}
 impl<'r> sealed::NativeRegister<'r> for Register<'r, StateVector> {
 	fn native(&mut self) -> &mut Self {
 		self
 	}
 	fn shape(&self) -> crate::preparation::RegisterShape<'r> {
 		crate::preparation::RegisterShape::of(self)
+	}
+	fn deployment(&self) -> crate::RegisterDeployment {
+		self.deployment()
+	}
+	fn identity(&self) -> Option<Sequence> {
+		None
 	}
 }
 

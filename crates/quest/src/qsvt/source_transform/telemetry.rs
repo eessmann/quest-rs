@@ -1,18 +1,38 @@
-//! Fixed-storage local-rank facts from one completely successful prepared apply.
-use crate::qsvt::matching::collective::RoutingStatistics;
+//! What one completed apply actually did on this rank, in fixed storage.
 
-/// Cumulative matching-router counters for a completed LCU or transform apply.
+/// The matching router's counters for one apply on this rank. On a single process
+/// nothing is routed, so every counter is zero.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RoutingStatistics {
+	pub batches: usize,
+	/// Flag-zero basis candidates visited by this native state owner only.
+	pub local_pair_candidates: usize,
+	pub maximum_batch_pairs: usize,
+	pub maximum_routed_amplitudes: usize,
+	pub coordination_calls: usize,
+	pub indexed_reads: usize,
+	pub indexed_writes: usize,
+	/// Application bytes sent by this rank, including batch counts; saturates on overflow.
+	/// Excludes MPI protocol overhead and separate collective/native traffic.
+	pub point_to_point_sent_bytes: usize,
+	/// Application bytes received by this rank, with the same exclusions as sent bytes.
+	pub point_to_point_received_bytes: usize,
+}
+
+/// Cumulative counters of one completed apply.
 ///
-/// Only matching application routing is included. PREP, response/projector/native
-/// internal, constructor, separate coordinator and MPI protocol traffic are excluded.
-/// Counts are local-rank facts; global reductions require separate checked accounting.
+/// Only matching application routing is included. Response gates, projector phases,
+/// a weighted sum's preparation gates, the step's agreements, `QuEST`'s own traffic
+/// and the MPI protocol are excluded. Counts are local-rank facts; global reductions
+/// require separate checked accounting.
 #[derive(Debug, Clone, Copy)]
 pub struct RoutingTelemetry {
-	/// Source applies dispatched by the transform; zero for a direct LCU apply.
+	/// Source applies the transform dispatched; zero for a source's standalone apply.
 	pub source_queries: usize,
-	/// Selected matching child applies actually dispatched across all source queries.
+	/// Matching applies dispatched: one per query of a matching, one per selected
+	/// child per query of a weighted sum.
 	pub child_events: usize,
-	/// Sum counters and maximum peak fields across those child applies.
+	/// Summed counters and maximum peak fields across those matching applies.
 	pub routing: RoutingStatistics,
 	/// True only when every included counter is exact under the inherited router model.
 	/// False means the numbers are conservative lower bounds: a counter reached
@@ -79,40 +99,31 @@ impl RoutingTelemetry {
 			exact,
 		);
 	}
-	pub(crate) fn child(&mut self, next: RoutingStatistics) {
-		self.child_events = sum(self.child_events, 1, &mut self.exact);
-		self.routing(next);
+	/// One matching apply.
+	pub(in crate::qsvt) fn matching(statistics: RoutingStatistics) -> Self {
+		let mut telemetry = Self {
+			child_events: 1,
+			..Self::default()
+		};
+		telemetry.routing(statistics);
+		telemetry
 	}
-	pub(crate) fn source(&mut self, next: Self) {
+	/// A part's apply, within this one.
+	pub(in crate::qsvt) fn part(&mut self, next: Self) {
 		self.exact &= next.exact;
-		self.source_queries = sum(self.source_queries, 1, &mut self.exact);
 		self.child_events = sum(self.child_events, next.child_events, &mut self.exact);
 		self.routing(next.routing);
+	}
+	/// One query of the transform's source.
+	pub(super) fn query(&mut self, next: Self) {
+		self.source_queries = sum(self.source_queries, 1, &mut self.exact);
+		self.part(next);
 	}
 }
 
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::qsvt::matching::collective::RoutingStatistics;
-	#[test]
-	fn child_rollup_arithmetic_is_admitted_before_execution() {
-		let cost = crate::qsvt::matching::MatchingExecutionCost {
-			protocol_batches: 0,
-			maximum_local_candidates: 0,
-			maximum_rank_work: 37,
-			aggregate_work: 37,
-			application_bytes_per_rank: 0,
-			aggregate_application_bytes: 0,
-			routing_collective_calls: 0,
-			native_dispatches: 0,
-			native_state_elements: 0,
-		};
-		let mut resources = crate::qsvt::matching_lcu::MatchingLcuResources::default();
-		assert!(resources.child(cost).is_ok());
-		assert_eq!(resources.maximum_rank_work, 165);
-	}
-
 	#[test]
 	fn routing_rollup_counts_every_event_and_uses_maxima_for_peaks() {
 		let mut lcu = RoutingTelemetry::default();
@@ -133,8 +144,8 @@ mod tests {
 			maximum_routed_amplitudes: 20,
 			..first
 		};
-		lcu.child(first);
-		lcu.child(second);
+		lcu.part(RoutingTelemetry::matching(first));
+		lcu.part(RoutingTelemetry::matching(second));
 		assert_eq!(lcu.source_queries, 0);
 		assert_eq!(lcu.child_events, 2);
 		assert!(lcu.exact);
@@ -148,8 +159,8 @@ mod tests {
 		assert_eq!(lcu.routing.point_to_point_sent_bytes, 96);
 		assert_eq!(lcu.routing.point_to_point_received_bytes, 48);
 		let mut transform = RoutingTelemetry::default();
-		transform.source(lcu);
-		transform.source(lcu);
+		transform.query(lcu);
+		transform.query(lcu);
 		assert_eq!(transform.source_queries, 2);
 		assert_eq!(transform.child_events, 4);
 		assert_eq!(transform.routing.batches, 10);
@@ -161,24 +172,24 @@ mod tests {
 	#[test]
 	fn inherited_limits_and_checked_overflow_remain_visible_lower_bounds() {
 		let mut inherited = RoutingTelemetry::default();
-		inherited.child(RoutingStatistics {
+		inherited.part(RoutingTelemetry::matching(RoutingStatistics {
 			indexed_reads: usize::MAX,
 			..RoutingStatistics::default()
-		});
+		}));
 		assert!(!inherited.exact);
 		assert_eq!(inherited.routing.indexed_reads, usize::MAX);
 		let mut sum = RoutingTelemetry::default();
 		for bytes in [usize::MAX - 1, 2] {
-			sum.child(RoutingStatistics {
+			sum.part(RoutingTelemetry::matching(RoutingStatistics {
 				point_to_point_sent_bytes: bytes,
 				..RoutingStatistics::default()
-			});
+			}));
 		}
 		assert!(!sum.exact);
 		assert_eq!(sum.routing.point_to_point_sent_bytes, usize::MAX);
 		assert_eq!(sum.child_events, 2);
 		let mut transform = RoutingTelemetry::default();
-		transform.source(sum);
+		transform.query(sum);
 		assert!(!transform.exact);
 		assert_eq!(transform.routing.point_to_point_sent_bytes, usize::MAX);
 		let empty = RoutingTelemetry::default();
@@ -191,10 +202,10 @@ mod tests {
 	fn reaching_the_counter_limit_is_conservatively_inexact() {
 		let mut total = RoutingTelemetry::default();
 		for bytes in [usize::MAX - 1, 1] {
-			total.child(RoutingStatistics {
+			total.part(RoutingTelemetry::matching(RoutingStatistics {
 				point_to_point_received_bytes: bytes,
 				..RoutingStatistics::default()
-			});
+			}));
 		}
 		assert_eq!(total.routing.point_to_point_received_bytes, usize::MAX);
 		assert!(!total.exact);
@@ -216,7 +227,7 @@ mod tests {
 			let mut input = RoutingStatistics::default();
 			field(&mut input);
 			let mut total = RoutingTelemetry::default();
-			total.child(input);
+			total.part(RoutingTelemetry::matching(input));
 			assert!(!total.exact);
 		}
 		let mut events = RoutingTelemetry {
@@ -224,8 +235,8 @@ mod tests {
 			source_queries: usize::MAX - 1,
 			..Default::default()
 		};
-		events.child(RoutingStatistics::default());
-		events.source(RoutingTelemetry::default());
+		events.part(RoutingTelemetry::matching(RoutingStatistics::default()));
+		events.query(RoutingTelemetry::default());
 		assert_eq!(events.child_events, usize::MAX);
 		assert_eq!(events.source_queries, usize::MAX);
 		assert!(!events.exact);

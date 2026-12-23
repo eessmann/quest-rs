@@ -10,7 +10,7 @@
 	clippy::suboptimal_flops,
 	reason = "Power-of-two dimensions and complete simultaneous storage/work are admitted before indexed tree construction"
 )]
-use crate::{Complex64, Error, ReplayGate, ReplayKind, Result};
+use crate::{Complex64, Error, ReplayGate, ReplayKind, Result, canonical};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug)]
@@ -51,6 +51,24 @@ struct Data {
 /// Immutable compiled tree. Clones share coefficient storage.
 #[derive(Clone, Debug)]
 pub struct AmplitudePreparation(Arc<Data>);
+impl crate::Canonical for AmplitudePreparation {
+	/// The compiled tree; its resource report describes only this copy's storage.
+	fn encode(&self, sink: &mut impl FnMut(&[u8])) {
+		let Data {
+			qubits,
+			norm,
+			phase,
+			y,
+			z,
+			resources: _,
+		} = &*self.0;
+		canonical::size(*qubits, sink);
+		canonical::float(*norm, sink);
+		canonical::float(*phase, sink);
+		canonical::floats(y, sink);
+		canonical::floats(z, sink);
+	}
+}
 impl AmplitudePreparation {
 	/// Compile a padded amplitude tree and its Gray-code Walsh coefficients.
 	///

@@ -1,4 +1,4 @@
-#![cfg(all(feature = "qsvt-io", feature = "mpi", quest_native_mpi))]
+#![cfg(all(feature = "qsvt-io", quest_native_mpi))]
 #![allow(
 	clippy::arithmetic_side_effects,
 	clippy::panic_in_result_fn,

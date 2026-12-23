@@ -31,8 +31,8 @@ Focused verification uses the N4 cold test, not the production campaign:
 ```sh
 export QUEST_ROOT=/opt/quest
 export MPICC=/usr/bin/mpicc
-cargo test -p quest-rs --features qsvt-io,mpi --example persisted_weighted_transform
-cargo test -p quest-rs --features qsvt-io,mpi --test persisted_weighted_transform
+cargo test -p quest-rs --features qsvt-io --example persisted_weighted_transform
+cargo test -p quest-rs --features qsvt-io --test persisted_weighted_transform
 python3 -B docs/verification/fixtures/persisted-weighted-transform/test_run.py
 ```
 

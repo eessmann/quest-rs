@@ -5,16 +5,16 @@
 	clippy::cast_precision_loss,
 	reason = "Checked dimension admission precedes bounded rank, stage and native indexing arithmetic"
 )]
-#[cfg(all(feature = "qsvt-io", feature = "mpi", quest_native_mpi))]
+#[cfg(all(feature = "qsvt-io", quest_native_mpi))]
 #[path = "sparse_capacity/admission.rs"]
 mod admission;
-#[cfg(all(feature = "qsvt-io", feature = "mpi", quest_native_mpi))]
+#[cfg(all(feature = "qsvt-io", quest_native_mpi))]
 #[path = "support/mpi.rs"]
 mod coordination;
-#[cfg(all(feature = "qsvt-io", feature = "mpi", quest_native_mpi))]
+#[cfg(all(feature = "qsvt-io", quest_native_mpi))]
 #[path = "sparse_capacity/support.rs"]
 mod support;
-#[cfg(all(feature = "qsvt-io", feature = "mpi", quest_native_mpi))]
+#[cfg(all(feature = "qsvt-io", quest_native_mpi))]
 mod experiment {
 	use super::admission::{Arguments, Mode, ProcessLimits};
 	use quest::{
@@ -23,6 +23,7 @@ mod experiment {
 		qsvt::{
 			matching::preprocess::{ProducerLimits, produce_matching},
 			persisted_matching::{PersistenceLimits, load_matching, publish_produced},
+			source_transform::{Controls, ExecutionLimits, PreparedSource},
 		},
 	};
 	use quest_qsvt_io::sharded_matching::ShardIoLimits;
@@ -273,7 +274,12 @@ mod experiment {
 		let active = 1 + header.system_qubits + header.color_qubits;
 		let count = QubitCount::new(active + 1)?;
 		let mut register = env.state_vector_local(count)?;
-		let mut prepared = env.prepare_matching(shard, count, (0..active).collect())?;
+		let mut prepared = env.prepare_matching(
+			shard,
+			count,
+			(0..active).collect(),
+			ExecutionLimits::default(),
+		)?;
 		let allocated = env.view().allocated_bytes();
 		let native_array_payload = super::support::native_array_payload(
 			register.deployment(),
@@ -310,8 +316,9 @@ mod experiment {
 			let iteration_start = Instant::now();
 			let value = if repetition % 2 == 0 { 0 } else { mask };
 			for adjoint in [false, true] {
-				prepared.apply(&mut register, adjoint, mask, value)?;
-				let stats = prepared.last_statistics();
+				let applied =
+					prepared.apply(&mut register, adjoint, Controls::new(mask, value)?)?;
+				let stats = applied.telemetry.routing;
 				sent = sent
 					.checked_add(stats.point_to_point_sent_bytes)
 					.ok_or("routing byte overflow")?;
@@ -444,8 +451,8 @@ mod experiment {
 	}
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-	#[cfg(all(feature = "qsvt-io", feature = "mpi", quest_native_mpi))]
+	#[cfg(all(feature = "qsvt-io", quest_native_mpi))]
 	return experiment::run();
-	#[cfg(not(all(feature = "qsvt-io", feature = "mpi", quest_native_mpi)))]
+	#[cfg(not(all(feature = "qsvt-io", quest_native_mpi)))]
 	Err("sparse_capacity requires qsvt-io, mpi and a native MPI QuEST build".into())
 }

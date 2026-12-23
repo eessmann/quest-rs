@@ -32,21 +32,53 @@ impl<'env, T: Retained> Measured<'env, T> {
 	///
 	/// # Errors
 	/// The budget cannot hold `upper`, the allocation fails, or the value outgrew it.
-	pub(crate) fn new(
+	pub(crate) fn new<E: From<Error>>(
 		resources: &'env RuntimeResources,
 		upper: usize,
-		allocate: impl FnOnce() -> Result<T>,
-	) -> Result<Self> {
+		allocate: impl FnOnce() -> std::result::Result<T, E>,
+	) -> std::result::Result<Self, E> {
 		let mut reservation = resources.reserve(upper)?;
 		let value = allocate()?;
 		reservation.shrink_to(value.retained_bytes()?)?;
 		Ok(Self { value, reservation })
 	}
+	/// Charge a value the caller already holds and hands over.
+	///
+	/// # Errors
+	/// The budget cannot hold it; the value is dropped.
+	#[cfg(feature = "qsvt")]
+	pub(crate) fn owned(resources: &'env RuntimeResources, value: T) -> Result<Self> {
+		Self::new(resources, value.retained_bytes()?, || Ok(value))
+	}
+	/// The charge for a value that a collective admission may not drop if it is
+	/// rejected: reserve in admission, then join the two with [`Self::holding`] in
+	/// the effect, where nothing can fail.
+	///
+	/// # Errors
+	/// The budget cannot hold it; the value is untouched.
+	#[cfg(feature = "qsvt")]
+	pub(crate) fn charge(
+		resources: &'env RuntimeResources,
+		value: &T,
+	) -> Result<Reservation<'env>> {
+		resources.reserve(value.retained_bytes()?)
+	}
 }
-impl<T> Measured<'_, T> {
+impl<'env, T> Measured<'env, T> {
+	/// A value with the reservation [`Self::charge`] made for it.
+	#[cfg(feature = "qsvt")]
+	pub(crate) const fn holding(value: T, reservation: Reservation<'env>) -> Self {
+		Self { value, reservation }
+	}
 	/// The charge this entry holds.
 	pub(crate) const fn bytes(&self) -> usize {
 		self.reservation.bytes()
+	}
+	/// Scratch to reuse in place. It was allocated at its full size, so it never
+	/// grows past its charge.
+	#[cfg(feature = "qsvt")]
+	pub(crate) const fn scratch(&mut self) -> &mut T {
+		&mut self.value
 	}
 }
 impl<T> Deref for Measured<'_, T> {
@@ -84,6 +116,24 @@ mod tests {
 		));
 		expect_eq!(environment.allocated_bytes(), 100);
 		drop(held);
+		Ok(())
+	}
+
+	#[gtest]
+	#[cfg(feature = "qsvt")]
+	fn a_value_charged_before_its_owner_exists_is_released_with_it() -> googletest::Result<()> {
+		let environment = resources(256);
+		let value = crate::values::reserve_vec::<u64>(16)?;
+		let charge = Measured::charge(&environment, &value)?;
+		expect_eq!(environment.allocated_bytes(), 128);
+		let entry = Measured::holding(value, charge);
+		expect_eq!(entry.bytes(), 128);
+		expect_true!(matches!(
+			Measured::owned(&environment, crate::values::reserve_vec::<u64>(17)?),
+			Err(Error::Budget { .. })
+		));
+		drop(entry);
+		expect_eq!(environment.allocated_bytes(), 0);
 		Ok(())
 	}
 

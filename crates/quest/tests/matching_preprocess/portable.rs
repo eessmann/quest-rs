@@ -6,7 +6,10 @@
 	reason = "Independent cold numerical fixture is restricted to 128 amplitudes and 32 sparse records"
 )]
 use quest::collective::MpiCommunicator;
-use quest::qsvt::matching::preprocess::ProducedMatching;
+use quest::qsvt::{
+	matching::preprocess::ProducedMatching,
+	source_transform::{Controls, ExecutionLimits, PreparedSource},
+};
 use quest::{Complex64, MemoryBudget, QubitCount, collective::CollectiveEnvironment};
 use quest_compile::{Angle, Control, ControlState, Gate, QuantumRegionBuilder};
 use quest_qsvt::{FrozenMatchingRecord, MatchingHeader, NumericalPolicy, materialize_program};
@@ -353,7 +356,9 @@ pub fn check(
 			produced.shard().clone(),
 			QubitCount::new(7)?,
 			targets.to_vec(),
+			ExecutionLimits::default(),
 		)?;
+		let controls = Controls::new(1 << 6, outer_value)?;
 		let mut register = environment.state_vector_local(QubitCount::new(7)?)?;
 		let local = register.deployment().local_amplitudes();
 		let start = register.deployment().rank() * local;
@@ -375,9 +380,9 @@ pub fn check(
 			.collect();
 		for scalar in [false, true] {
 			if scalar {
-				prepared.apply_scalar(&mut register, false, 1 << 6, outer_value)?;
+				prepared.apply_scalar(&mut register, false, controls)?;
 			} else {
-				prepared.apply(&mut register, false, 1 << 6, outer_value)?;
+				prepared.apply(&mut register, false, controls)?;
 			}
 			for (a, b) in register
 				.read_local_amplitudes(0, local)?
@@ -387,9 +392,9 @@ pub fn check(
 				assert!((*a - *b).norm() < 2e-12);
 			}
 			if scalar {
-				prepared.apply_scalar(&mut register, true, 1 << 6, outer_value)?;
+				prepared.apply_scalar(&mut register, true, controls)?;
 			} else {
-				prepared.apply(&mut register, true, 1 << 6, outer_value)?;
+				prepared.apply(&mut register, true, controls)?;
 			}
 			for (a, b) in register
 				.read_local_amplitudes(0, local)?

@@ -3,9 +3,12 @@ use super::{LoadedMatching, PersistenceError, Result};
 use crate::{
 	MemoryBudget, QubitCount,
 	collective::{CollectiveEnvironment, ExecutionContext, NodePlacement, Operation, Step},
-	qsvt::matching::collective::PreparedMatching,
+	qsvt::{
+		matching::collective::PreparedMatching,
+		source_transform::{ExecutionLimits, part::word},
+	},
 };
-use quest_qsvt::NumericalPolicy;
+use quest_qsvt::{Canonical, NumericalPolicy};
 /// Independent source conversion and whole-live native preparation limits.
 /// Node placement comes from the environment.
 #[derive(Clone, Copy, Debug)]
@@ -15,6 +18,8 @@ pub struct PersistedPreparationLimits {
 	pub max_constructor_work: usize,
 	pub max_application_payload_bytes: usize,
 	pub policy: NumericalPolicy,
+	/// The prepared matching's own limits, for its standalone applies.
+	pub execution: ExecutionLimits,
 }
 impl Default for PersistedPreparationLimits {
 	fn default() -> Self {
@@ -24,6 +29,7 @@ impl Default for PersistedPreparationLimits {
 			max_constructor_work: 1_073_741_824,
 			max_application_payload_bytes: 1_073_741_824,
 			policy: NumericalPolicy::default(),
+			execution: ExecutionLimits::default(),
 		}
 	}
 }
@@ -94,56 +100,6 @@ fn source_bytes(data: &super::Data) -> Result<usize> {
 		add(size_of::<super::Data>(), mul(2, size_of::<usize>())?)?,
 	)?;
 	Ok(actual.max(data.common_bytes))
-}
-struct Frame {
-	bytes: [u8; 1024],
-	len: usize,
-}
-impl Frame {
-	fn push(&mut self, bytes: &[u8]) -> Result<()> {
-		let end = add(self.len, bytes.len())?;
-		self.bytes
-			.get_mut(self.len..end)
-			.ok_or(PersistenceError::Collective("persisted metadata frame"))?
-			.copy_from_slice(bytes);
-		self.len = end;
-		Ok(())
-	}
-	fn word(&mut self, n: u64) -> Result<()> {
-		self.push(&n.to_le_bytes())
-	}
-}
-fn frame(
-	header: quest_qsvt::MatchingHeader,
-	manifest_identity: &[u8; 32],
-	count: QubitCount,
-	targets: &[usize],
-	limits: PersistedPreparationLimits,
-) -> Result<Frame> {
-	let mut frame = Frame {
-		bytes: [0; 1024],
-		len: 0,
-	};
-	frame.word(1)?;
-	for n in header.to_words()? {
-		frame.word(n)?;
-	}
-	frame.push(manifest_identity)?;
-	for n in [
-		count.get(),
-		targets.len(),
-		limits.max_local_records,
-		limits.max_bytes,
-		limits.max_constructor_work,
-		limits.max_application_payload_bytes,
-		limits.policy.max_bytes,
-	] {
-		frame.word(super::word(n)?)?;
-	}
-	for &n in targets {
-		frame.word(super::word(n)?)?;
-	}
-	Ok(frame)
 }
 fn check_bytes(bytes: usize, limit: usize) -> Result<()> {
 	if bytes > limit {
@@ -275,23 +231,28 @@ impl LoadedMatching {
 					.checked_div(ranks_per_node)
 					.ok_or(crate::Error::Overflow)?,
 			);
-			let common = frame(
-				header,
-				&self.data.manifest_identity,
-				count,
-				&targets,
-				limits,
-			)?;
-			step.require_equal(
-				common
-					.bytes
-					.get(..common.len)
-					.ok_or(PersistenceError::Collective("persisted frame range"))?,
-			);
+			step.require_equal_with(|sink| {
+				header.encode(&mut |bytes: &[u8]| sink.write_bytes(bytes));
+				sink.write_bytes(&self.data.manifest_identity);
+				for n in [
+					count.get(),
+					limits.max_local_records,
+					limits.max_bytes,
+					limits.max_constructor_work,
+					limits.max_application_payload_bytes,
+					limits.policy.max_bytes,
+				] {
+					sink.write_bytes(&word(n).to_le_bytes());
+				}
+				limits.execution.encode(sink);
+				for &target in &targets {
+					sink.write_bytes(&word(target).to_le_bytes());
+				}
+			});
 			let planned = add(add(source, target_bytes)?, STACK_ALLOWANCE)?;
 			// Native preparation reserves the moved shard's descriptor while the
 			// loaded source is still charged; the overlap is deliberately counted twice.
-			let native_descriptor = add(add(loaded.storage_bytes()?, target_bytes)?, 4096)?;
+			let native_descriptor = add(loaded.storage_bytes()?, target_bytes)?;
 			let extra = add(add(planned, native_descriptor)?, native_scratch)?;
 			let before = peak(step, environment, extra, rank_limit, effective)?;
 			let temporary = environment.resources.reserve(planned)?;
@@ -329,7 +290,7 @@ impl LoadedMatching {
 		let (shard, effective, resources, temporary) = admitted?;
 		// Native preparation is a step of its own.
 		let prepared = environment
-			.prepare_matching_placed(shard, count, targets, effective)
+			.prepare_matching_in(shard, |_| Ok((count, targets)), limits.execution, effective)
 			.map_err(native_error)?;
 		drop(temporary);
 		Ok((prepared, resources))

@@ -55,9 +55,14 @@ impl<'env> Stamp<'env> {
 			density,
 		}
 	}
+	/// State vectors of exactly this width, for an owner with no numerical admission.
+	#[cfg(feature = "qsvt")]
+	pub(crate) const fn state_vector(environment: &'env RuntimeResources, width: usize) -> Self {
+		Self::new(environment, Width::Exact(width), false)
+	}
 	/// Run admission, pure: a register of another environment, width or kind is a
 	/// `RegisterMismatch`.
-	fn admit_run(&self, register: RegisterShape<'_>) -> Result<RunToken<'env>> {
+	pub(crate) fn admit_run(&self, register: RegisterShape<'_>) -> Result<RunToken<'env>> {
 		if !std::ptr::eq(self.environment, register.environment)
 			|| !self.width.admits(register.width)
 			|| (self.density && !register.density)
@@ -73,7 +78,7 @@ impl<'env> Stamp<'env> {
 	/// Preparation admission for a composite: the root's token must be valid for the
 	/// part, so the part never fails on identity during a run.
 	#[cfg(any(test, feature = "qsvt"))]
-	fn covers(&self, part: &Stamp<'_>) -> Result<()> {
+	pub(crate) fn covers(&self, part: &Stamp<'_>) -> Result<()> {
 		if !std::ptr::eq(self.environment, part.environment)
 			|| self.width != part.width
 			|| (part.density && !self.density)
@@ -82,7 +87,8 @@ impl<'env> Stamp<'env> {
 		}
 		Ok(())
 	}
-	fn accepts(&self, token: &RunToken<'_>) -> bool {
+	/// A part takes its root's token instead of admitting again.
+	pub(crate) fn accepts(&self, token: &RunToken<'_>) -> bool {
 		std::ptr::eq(self.environment, token.environment)
 			&& token.width.is_none_or(|width| self.width.admits(width))
 			&& (token.density || !self.density)
