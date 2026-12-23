@@ -32,17 +32,20 @@ fn one_matrix() -> quest_compile::Result<BoundRegion> {
 fn overlapping_publications_hold_one_matrix_until_its_last_owner_drops() -> Result<()> {
 	let ledger = BudgetLedger::new(OptimizationLimits::default());
 	let target = target(CostProfile::CliffordTV2, 1)?;
-	let admit =
-		|input: BoundRegion| input.schedule_and_fuse(TerminalOptions::default(), &target, &ledger);
+	let admit = |input: &BoundRegion| {
+		input
+			.clone()
+			.schedule_and_fuse(TerminalOptions::default(), &target, &ledger)
+	};
 	let source = one_matrix()?;
-	let first = admit(source.clone())?;
+	let first = admit(&source)?;
 	let one = ledger.usage().retained_bytes;
-	let alias = admit(source.clone())?;
+	let alias = admit(&source)?;
 	let both = ledger.usage().retained_bytes;
 	expect_lt!(both.saturating_sub(one), one);
 	drop(first);
 	expect_eq!(ledger.usage().retained_bytes, one);
-	let independent = admit(one_matrix()?.clone())?;
+	let independent = admit(&one_matrix()?)?;
 	expect_eq!(ledger.usage().retained_bytes, one.saturating_mul(2));
 	drop(alias);
 	expect_eq!(ledger.usage().retained_bytes, one);
@@ -193,7 +196,7 @@ fn input_admission_rejects_one_byte_short_and_shares_payload_across_bound_caller
 	expect_eq!(admitted.ledger().usage(), usage);
 	let outcome = optimizer.finish_without_search();
 	let first = ledger.usage().retained_bytes;
-	let alias = source.clone().schedule_and_fuse(
+	let alias = source.schedule_and_fuse(
 		TerminalOptions::default(),
 		options(OptimizationLimits::default())?.target(),
 		&ledger,
@@ -202,6 +205,32 @@ fn input_admission_rejects_one_byte_short_and_shares_payload_across_bound_caller
 	drop(outcome);
 	expect_gt!(ledger.usage().retained_bytes, shared);
 	drop(alias);
+	expect_eq!(ledger.usage().retained_bytes, 0);
+	Ok(())
+}
+
+#[gtest]
+fn an_admitted_structured_input_survives_search_report_exhaustion() -> Result<()> {
+	let program = Program::<Constructed>::parse("qubit q; h q; x q;", "search.qasm")?.verify()?;
+	let options = OptimizationOptions::new(
+		target(CostProfile::default(), 1)?,
+		OptimizationLimits::default(),
+		ApproximationMode::Disabled,
+	)?;
+	let optimizer = Optimizer::from_verified_structured(program, options)?;
+	let snapshot = optimizer.snapshot_id();
+	let ledger = optimizer.ledger().clone();
+	let remaining = OptimizationLimits::default()
+		.max_bytes()
+		.saturating_sub(ledger.usage().retained_bytes);
+	let held = ledger.reserve(BudgetCategory::Frontier, 0, remaining)?;
+	let outcome = optimizer.search(BeamOptions::default())?;
+	expect_eq!(outcome.stop_reason(), StopReason::StorageLimit);
+	expect_eq!(outcome.claim().kind(), PassClaim::Unchanged);
+	expect_eq!(outcome.snapshot_id(), snapshot);
+	drop(outcome);
+	expect_eq!(ledger.usage().retained_bytes, held.bytes());
+	drop(held);
 	expect_eq!(ledger.usage().retained_bytes, 0);
 	Ok(())
 }

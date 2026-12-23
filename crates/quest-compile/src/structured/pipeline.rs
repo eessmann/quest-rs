@@ -188,6 +188,22 @@ fn exact_candidate(
 }
 
 impl StructuredPipelineReport {
+	/// Admit the fixed report before moving a previously admitted input.
+	pub(crate) fn reserve(ledger: &BudgetLedger) -> crate::Result<BudgetLease> {
+		// One Arc and the vector for the two possible skipped stages.
+		let fixed = const {
+			size_of::<StructuredPipelineReport>()
+				+ size_of::<[usize; 2]>()
+				+ size_of::<[BudgetLease; 2]>()
+				+ size_of::<[StructuredSkippedStage; 2]>()
+		};
+		ledger.reserve(
+			BudgetCategory::Provenance,
+			0,
+			u64::try_from(fixed).map_err(|_| crate::Error::StorageLimit)?,
+		)
+	}
+
 	fn finish(
 		self,
 		program: Program<Verified>,
@@ -251,7 +267,8 @@ impl Program<Verified> {
 	) -> Result<StructuredPipelineOutcome> {
 		super::terminal::validate_target(&self, options)?;
 		let input = ledger.admit_structured(&self, 0)?;
-		self.optimize_structured_admitted(options, ledger, input)
+		let report = StructuredPipelineReport::reserve(ledger)?;
+		self.optimize_structured_admitted(options, ledger, input, report)
 	}
 
 	pub(crate) fn optimize_structured_admitted(
@@ -259,16 +276,10 @@ impl Program<Verified> {
 		options: &OptimizationOptions,
 		ledger: &BudgetLedger,
 		input: BudgetLease,
+		report_lease: BudgetLease,
 	) -> Result<StructuredPipelineOutcome> {
 		super::terminal::validate_target(&self, options)?;
 		let blocks = self.ssa().blocks().len();
-		// One Arc with a fixed report and a small vector for the two skipped
-		// stages possible on any path. Each publication holds its own witnesses.
-		let fixed = size_of::<StructuredPipelineReport>()
-			.saturating_add(size_of::<[usize; 2]>())
-			.saturating_add(size_of::<[BudgetLease; 2]>())
-			.saturating_add(size_of::<[StructuredSkippedStage; 2]>());
-		let report_lease = ledger.reserve(BudgetCategory::Provenance, 0, amount(fixed)?)?;
 		let mut report = StructuredPipelineReport {
 			claim: crate::ScopedClaim::unchanged(crate::OptimizerSnapshot::Structured(
 				self.ssa().snapshot(),

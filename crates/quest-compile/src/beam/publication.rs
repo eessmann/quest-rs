@@ -7,19 +7,13 @@ use super::{
 	forecast_stop, run_region, score_candidate, structured_error, terminal_stop,
 };
 
-pub(super) fn run_inner(
-	(input, input_lease): (OptimizerInput, super::BudgetLease),
-	config: &OptimizationOptions,
-	ledger: &BudgetLedger,
-	beam: BeamOptions,
-	#[cfg(feature = "workers")] worker: Option<WorkerContext<'_>>,
-) -> CompilerResult<BeamRun> {
+fn initial_report(snapshot: OptimizerSnapshot) -> CompilerResult<BeamReport> {
 	let mut selected_steps = Vec::new();
 	selected_steps
 		.try_reserve_exact(super::MAX_STEPS)
 		.map_err(|_| Error::Budget("selected step storage"))?;
-	let report = BeamReport {
-		claim: ScopedClaim::unchanged(input.snapshot_id()),
+	Ok(BeamReport {
+		claim: ScopedClaim::unchanged(snapshot),
 		selected_steps,
 		rounds: 0,
 		generated: 0,
@@ -50,8 +44,18 @@ pub(super) fn run_inner(
 		approx_mitm_statuses: Vec::new(),
 		#[cfg(feature = "workers")]
 		approx_regions: Vec::new(),
-	};
+	})
+}
+
+pub(super) fn run_inner(
+	(input, input_lease): (OptimizerInput, super::BudgetLease),
+	config: &OptimizationOptions,
+	ledger: &BudgetLedger,
+	beam: BeamOptions,
+	#[cfg(feature = "workers")] worker: Option<WorkerContext<'_>>,
+) -> CompilerResult<BeamRun> {
 	let snapshot = input.snapshot_id();
+	let report = initial_report(snapshot)?;
 	let mut result = match input {
 		OptimizerInput::Region { source, bound } => run_region(
 			source,
@@ -73,8 +77,19 @@ pub(super) fn run_inner(
 			worker,
 		),
 		OptimizerInput::VerifiedStructured(program) => {
+			let pipeline = match crate::StructuredPipelineReport::reserve(ledger) {
+				Ok(lease) => lease,
+				Err(error) => {
+					return Ok(BeamRun {
+						input: OptimizerInput::VerifiedStructured(program),
+						stop_reason: forecast_stop(error)?,
+						report,
+						allowances: vec![input_lease],
+					});
+				}
+			};
 			let outcome = program
-				.optimize_structured_admitted(config, ledger, input_lease)
+				.optimize_structured_admitted(config, ledger, input_lease, pipeline)
 				.map_err(structured_error)?;
 			let mut report = report;
 			report.rounds = 1;
