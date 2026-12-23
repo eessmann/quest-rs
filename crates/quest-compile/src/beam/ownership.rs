@@ -2,33 +2,96 @@
 #[cfg(feature = "workers")]
 use super::{ApproxHistory, Arc, ExactHistory, RBig};
 use super::{
-	BoundRegion, BudgetCategory, BudgetLease, BudgetLedger, Error, QuantumRegion, Result,
-	RoundingStatus, TargetForecast,
+	BoundRegion, BudgetCategory, BudgetLease, BudgetLedger, Error, PassClaim, QuantumRegion, Result,
 };
+
+pub(super) fn reserve_adapter(bound: &BoundRegion, ledger: &BudgetLedger) -> Result<BudgetLease> {
+	let _walk = ledger.reserve(
+		BudgetCategory::Verification,
+		u64::try_from(bound.storage_walk_work()).map_err(|_| Error::WorkLimit)?,
+		u64::try_from(bound.storage_walk_bytes()).map_err(|_| Error::StorageLimit)?,
+	)?;
+	let count = bound.instructions().len();
+	let bytes = bound
+		.retained_bytes()?
+		.checked_sub(bound.matrix_bytes())
+		.and_then(|n| n.checked_mul(4))
+		.and_then(|n| n.checked_add(count.checked_mul(1024)?))
+		.ok_or(Error::StorageLimit)?;
+	let work = count.checked_mul(8192).ok_or(Error::WorkLimit)?;
+	ledger.reserve(
+		BudgetCategory::Verification,
+		u64::try_from(work).map_err(|_| Error::WorkLimit)?,
+		u64::try_from(bytes).map_err(|_| Error::StorageLimit)?,
+	)
+}
+
+/// A pool entry, room for vector growth and sorting, and parameter pairs.
+pub(super) fn frontier(program: &QuantumRegion, ledger: &BudgetLedger) -> Result<BudgetLease> {
+	let extra = program
+		.parameter_storage()
+		.len()
+		.checked_mul(32)
+		.and_then(|n| n.checked_add(const { 4 * size_of::<Candidate>() + 128 }))
+		.ok_or(Error::StorageLimit)?;
+	ledger.admit_program(
+		program.storage_walk_bytes(),
+		program.storage_walk_work(),
+		extra,
+		|walk| program.retained_bytes_with(walk),
+	)
+}
 
 pub(super) fn reserve_candidate(
 	program: &QuantumRegion,
 	ledger: &BudgetLedger,
 ) -> Result<BudgetLease> {
+	let _walk = ledger.reserve(
+		BudgetCategory::Verification,
+		u64::try_from(program.storage_walk_work()).map_err(|_| Error::WorkLimit)?,
+		u64::try_from(program.storage_walk_bytes()).map_err(|_| Error::StorageLimit)?,
+	)?;
+	// Clone, replacement, binding and retained metadata plus the generator's
+	// bounded output growth and two-sided elimination tables.
+	let width = program.num_qubits().min(64);
 	let bytes = program
 		.retained_bytes()?
-		.checked_mul(4)
-		.and_then(|amount| amount.checked_add(1024 * 1024))
-		.ok_or(Error::Budget("beam candidate storage"))?;
+		.checked_sub(program.matrix_bytes())
+		.and_then(|n| n.checked_mul(4))
+		.and_then(|n| {
+			n.checked_add(
+				program
+					.schedule()
+					.len()
+					.checked_add(64)?
+					.checked_mul(2048)?,
+			)
+		})
+		.and_then(|n| n.checked_add(width.checked_pow(2)?.checked_mul(128)?))
+		.and_then(|n| n.checked_add(program.storage_walk_bytes()))
+		.ok_or(Error::StorageLimit)?;
 	ledger.reserve(
 		BudgetCategory::Candidate,
 		0,
-		u64::try_from(bytes).map_err(|_| Error::Budget("beam candidate storage"))?,
+		u64::try_from(bytes).map_err(|_| Error::StorageLimit)?,
 	)
+}
+
+/// A candidate may keep its pre-terminal form for expansion. Only the
+/// selected executable survives the pool. Proof histories own their leases.
+#[derive(Default)]
+pub(super) struct CandidateStorage {
+	pub(super) publication: Vec<BudgetLease>,
+	pub(super) frontier: Option<BudgetLease>,
+	pub(super) prefix: Option<BudgetLease>,
 }
 
 pub(super) struct Candidate {
 	pub(super) source: Box<QuantumRegion>,
 	pub(super) bound: BoundRegion,
-	pub(super) score: TargetForecast,
-	pub(super) terminal_bound: Option<BoundRegion>,
-	pub(super) rounding: RoundingStatus,
-	pub(super) allowances: Vec<BudgetLease>,
+	pub(super) scored: super::scoring::Scored,
+	/// The accepted generator and its parent before optional terminal treatment.
+	pub(super) parent: Option<(usize, PassClaim)>,
 	pub(super) expanded: bool,
 	pub(super) bound_only: bool,
 	#[cfg(feature = "workers")]

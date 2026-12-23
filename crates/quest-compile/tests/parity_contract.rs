@@ -148,6 +148,10 @@ fn program_candidate_expands_a_window_after_a_fence_with_fresh_ids() -> Result<(
 		.clone()
 		.parity_candidate(ParityOptions::default(), 6)?;
 	expect_eq!(candidate.schedule().len(), 6);
+	expect_eq!(
+		report.claim().kind(),
+		quest_compile::PassClaim::ExactAlgebra
+	);
 	expect_eq!(report.accepted_windows, 1);
 	let ids = candidate
 		.schedule()
@@ -206,6 +210,18 @@ fn bound_symbolic_parity_cancels_only_after_original_binding_and_keeps_source_id
 		ideal.parity_bound_candidate_from(&bound, 0, ParityOptions::default(), 2)?;
 	expect_eq!(report.accepted_windows, 1);
 	expect_eq!(candidate.instructions().len(), 0);
+	expect_eq!(
+		report.claim().kind(),
+		quest_compile::PassClaim::ExactReplayed
+	);
+	expect_eq!(
+		report.claim().input(),
+		quest_compile::OptimizerSnapshot::Bound(bound.snapshot_id())
+	);
+	expect_eq!(
+		report.claim().output(),
+		quest_compile::OptimizerSnapshot::Bound(candidate.snapshot_id())
+	);
 	expect_eq!(candidate.source_snapshot_id(), bound.source_snapshot_id());
 	candidate.plan()?;
 	Ok(())
@@ -503,5 +519,49 @@ fn canonical_first_window_candidate_preserves_two_pi_scalar_and_output_limit() -
 		matches!(instruction.operation(), Operation::GlobalPhase { radians, controls }
         if radians.to_bits() == std::f64::consts::PI.to_bits() && controls.is_empty())
 	);
+	Ok(())
+}
+
+#[gtest]
+fn bound_parity_rejects_an_altered_fence_or_dependency_outside_the_window() -> Result<()> {
+	use quest_compile::{
+		BoundGate, DependencyEdge, DependencyKind, Gate, Operation, QuantumRegionBuilder,
+	};
+	let mut builder = QuantumRegionBuilder::new(1, 0)?;
+	let q = builder.qubit(0)?;
+	let a = builder.gate(Gate::H, &[q], &[])?;
+	builder.gate(Gate::X, &[q], &[])?;
+	let c = builder.gate(Gate::X, &[q], &[])?;
+	let ideal = builder.finish()?;
+	let bound = ideal.clone().bind(&[])?;
+	for change_gate in [true, false] {
+		let mut instructions = bound.instructions().to_vec();
+		let mut dependencies = bound.dependencies().to_vec();
+		if change_gate {
+			let first = instructions
+				.first_mut()
+				.ok_or(quest_compile::Error::InvalidId)?;
+			first.operation = Operation::Gate {
+				gate: BoundGate::Z,
+				targets: [q].into(),
+				controls: [].into(),
+			};
+		} else {
+			dependencies.push(DependencyEdge {
+				before: a,
+				after: c,
+				kind: DependencyKind::Explicit,
+			});
+		}
+		let changed = bound.clone().replace_compiled(
+			instructions,
+			dependencies,
+			bound.provenance_arc().clone(),
+		)?;
+		expect_true!(matches!(
+			ideal.parity_bound_candidate_from(&changed, 0, ParityOptions::default(), 3),
+			Err(quest_compile::Error::InvalidId)
+		));
+	}
 	Ok(())
 }

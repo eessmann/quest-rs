@@ -78,7 +78,7 @@ fn structured_synthesis_preserves_signed_control_phase_and_source_export() -> Re
 	let (candidate, report) =
 		original.synthesize_rotations(&worker()?, 1e-12, 42, Limits::default())?;
 	expect_eq!(report.rotations.len(), 1);
-	expect_true!(report.operator_error_bound.is_some());
+	expect_true!(report.operator_error_bound().is_some());
 	let certificate = &report
 		.rotations
 		.first()
@@ -120,7 +120,7 @@ fn structured_synthesis_bounds_exclusive_paths_and_proves_finite_loop_counts() -
 		.synthesize_rotations(&worker()?, 1e-12, 42, Limits::default())?;
 	let epsilon = quest_math::dyadic_from_bits(1e-12_f64.to_bits(), Limits::default())?;
 	expect_eq!(
-		report.operator_error_bound,
+		report.operator_error_bound().cloned(),
 		Some(std::ops::Mul::mul(epsilon, quest_math::RBig::from(2)))
 	);
 	let (_, report) = Program::parse(
@@ -130,7 +130,7 @@ fn structured_synthesis_bounds_exclusive_paths_and_proves_finite_loop_counts() -
 	.verify()?
 	.synthesize_rotations(&worker()?, 1e-12, 42, Limits::default())?;
 	expect_eq!(
-		report.operator_error_bound,
+		report.operator_error_bound().cloned(),
 		Some(std::ops::Mul::mul(
 			quest_math::dyadic_from_bits(1e-12_f64.to_bits(), Limits::default())?,
 			quest_math::RBig::from(2),
@@ -143,7 +143,7 @@ fn structured_synthesis_bounds_exclusive_paths_and_proves_finite_loop_counts() -
 	)?
 	.verify()?
 	.synthesize_rotations(&worker()?, 1e-12, 42, Limits::default())?;
-	expect_true!(dynamic.operator_error_bound.is_none());
+	expect_true!(dynamic.operator_error_bound().is_none());
 	let unbound =
 		Program::parse("qubit q; input float theta; rz(theta) q;", "dynamic.qasm")?.verify()?;
 	expect_true!(

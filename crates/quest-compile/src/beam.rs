@@ -6,15 +6,13 @@ use crate::{
 	Angle, ApproximationMode, BoundAngleTarget, BoundGate, BoundRegion, BudgetCategory,
 	BudgetLease, BudgetLedger, CostComparison, CostProfile, DependencyKind, Error, ExactOptions,
 	ExpansionLimits, Gate, Instruction, LinearCandidateStrategy, LinearOptions, Operation,
-	OptimizationEvidence, OptimizationOptions, OptimizationTarget, OptimizerInput,
-	OptimizerSnapshot, ParityOptions, QuantumRegion, RBig, RoundingStatus, StopReason,
-	StructuredTerminalError, TargetForecast, TerminalOptions, TerminalStatus,
+	OptimizationOptions, OptimizationTarget, OptimizerInput, OptimizerSnapshot, ParityOptions,
+	PassClaim, QuantumRegion, RBig, ScopedClaim, StopReason, StructuredTerminalError,
+	TargetForecast, TerminalOptions, TerminalStatus,
 };
 #[cfg(feature = "workers")]
 use crate::{ApproximateBeamPasses, MeetInTheMiddlePasses, RotationSynthesisPasses, ZxPasses};
-use crate::{
-	BoundParityPasses, CompilerError, ExactPasses, LinearPasses, ParityPasses, TerminalPasses,
-};
+use crate::{BoundParityPasses, CompilerError, ExactPasses, LinearPasses, ParityPasses};
 #[cfg(feature = "workers")]
 use dashu_base::BitTest;
 use quest_language::quantum::model::{Occurrence, SemanticOperation};
@@ -28,18 +26,30 @@ pub mod approx;
 #[cfg(feature = "workers")]
 pub mod mitm;
 mod ownership;
+mod path;
 mod publication;
 mod scoring;
 #[cfg(feature = "workers")]
 mod worker;
 use ownership::{Candidate, reserve_candidate, same_evidence};
+#[cfg(feature = "workers")]
+pub use path::BeamCertificate;
+#[cfg(feature = "workers")]
+use path::certified_kind;
 use publication::run_inner;
-use scoring::{budget_stop, forecast_stop, precedes, score_candidate};
+use scoring::{
+	budget_stop, forecast_stop, precedes, score_candidate, score_generated, terminal_stop,
+};
 #[cfg(feature = "workers")]
 use worker::{
 	ApproxEvidence, ApproxHistory, ExactHistory, WorkerContext, admitted_epsilon, bind_candidate,
 	exact_mitm_hint, mitm_status, rotation_count, zx_generation,
 };
+
+const MAX_ROUNDS: usize = 8;
+// One selected change per round and the final terminal treatment.
+const MAX_STEPS: usize = MAX_ROUNDS + 1;
+pub const SELECTED_STEP_BYTES: usize = size_of::<[ScopedClaim; MAX_STEPS]>();
 
 /// Immutable, validated search shape. All ceilings are hard maxima per request.
 #[derive(Debug, Clone, Copy)]
@@ -53,7 +63,7 @@ impl Default for BeamOptions {
 	fn default() -> Self {
 		Self {
 			width: 4,
-			rounds: 8,
+			rounds: MAX_ROUNDS,
 			candidates: 128,
 			workers: 16,
 		}
@@ -103,7 +113,9 @@ impl BeamOptions {
 /// Search accounting tied to the immutable original input publication.
 #[derive(Debug, Clone)]
 pub struct BeamReport {
-	pub(crate) input_snapshot: OptimizerSnapshot,
+	claim: ScopedClaim,
+	selected_steps: Vec<ScopedClaim>,
+	fusion: Option<crate::FusionStatus>,
 	pub(crate) rounds: usize,
 	pub(crate) generated: usize,
 	pub(crate) admitted: usize,
@@ -136,9 +148,32 @@ pub struct BeamReport {
 }
 impl BeamReport {
 	#[must_use]
-	pub const fn input_snapshot(&self) -> OptimizerSnapshot {
-		self.input_snapshot
+	pub const fn claim(&self) -> &ScopedClaim {
+		&self.claim
 	}
+	/// Configured fusion limit or completion for the selected terminal pass.
+	/// Returns `None` when no terminal fusion was attempted.
+	#[must_use]
+	pub const fn fusion_status(&self) -> Option<crate::FusionStatus> {
+		self.fusion
+	}
+	/// Selected executable changes in application order. Trial terminal
+	/// products on ancestors never contribute to an expanded candidate.
+	#[must_use]
+	pub fn selected_steps(&self) -> &[ScopedClaim] {
+		&self.selected_steps
+	}
+	/// A whole-program bound requires checked composition across all steps.
+	#[cfg(feature = "workers")]
+	#[must_use]
+	pub const fn operator_error_bound(&self) -> Option<&RBig> {
+		if matches!(self.claim.kind(), PassClaim::GlobalCertified) {
+			self.cumulative_error.as_ref()
+		} else {
+			None
+		}
+	}
+
 	#[must_use]
 	pub const fn rounds(&self) -> usize {
 		self.rounds
@@ -245,14 +280,22 @@ pub enum BeamMitmStatus {
 pub struct BeamRun {
 	pub(crate) input: OptimizerInput,
 	pub(crate) stop_reason: StopReason,
-	pub(crate) evidence: OptimizationEvidence,
-	pub(crate) rounding: RoundingStatus,
 	pub(crate) report: BeamReport,
 	pub(crate) allowances: Vec<BudgetLease>,
 }
 
 fn source_angle(target: Option<&BoundAngleTarget>, radians: f64) -> Result<Angle> {
-	Ok(match target {
+	let angle = match target {
+		Some(BoundAngleTarget::RationalPi { denominator, .. }) if denominator.is_zero() => {
+			return Err(Error::ZeroDenominator);
+		}
+		Some(BoundAngleTarget::AffinePi {
+			radians_denominator,
+			pi_denominator,
+			..
+		}) if radians_denominator.is_zero() || pi_denominator.is_zero() => {
+			return Err(Error::ZeroDenominator);
+		}
 		Some(BoundAngleTarget::DyadicRadians { bits }) => Angle::radians(f64::from_bits(*bits)),
 		Some(BoundAngleTarget::RationalPi {
 			numerator,
@@ -271,7 +314,14 @@ fn source_angle(target: Option<&BoundAngleTarget>, radians: f64) -> Result<Angle
 			RBig::from_parts_signed(pi_numerator.clone(), pi_denominator.clone()),
 		),
 		None => Angle::radians(radians),
-	}?)
+	}?;
+	// A compiled replacement can keep a previous instruction's target.
+	// Only reconstruct a symbolic source when it binds to the actual bits.
+	let (value, _) = angle.evaluate_target(&BTreeMap::new())?;
+	if value.to_bits() != radians.to_bits() {
+		return Err(Error::InvalidId);
+	}
+	Ok(angle)
 }
 
 fn source_gate(gate: &BoundGate, targets: &[Option<BoundAngleTarget>]) -> Result<Gate> {
@@ -356,8 +406,12 @@ fn bound_as_ideal(bound: &BoundRegion) -> Result<Option<QuantumRegion>> {
 		.try_reserve_exact(bound.instructions().len())
 		.map_err(|_| Error::Budget("beam bound adapter storage"))?;
 	for instruction in bound.instructions() {
-		let Some(operation) = source_operation(instruction)? else {
-			return Ok(None);
+		let operation = match source_operation(instruction) {
+			Ok(Some(operation)) => operation,
+			Ok(None) | Err(Error::InvalidId | Error::ZeroDenominator | Error::NonFinite) => {
+				return Ok(None);
+			}
+			Err(error) => return Err(error),
 		};
 		occurrences.push(Occurrence {
 			id: instruction.id(),
@@ -408,14 +462,15 @@ fn generation(
 	generator: Generator,
 	maximum_work: usize,
 	maximum_output: usize,
-) -> Result<(QuantumRegion, usize, bool)> {
+	max_bytes: usize,
+) -> Result<(QuantumRegion, usize, PassClaim)> {
 	match generator {
 		Generator::Exact => {
 			let (candidate, report) = source.clone().optimize_exact_with_options(ExactOptions {
 				max_work: maximum_work.min(4_000_000),
-				max_bytes: 64 * 1024 * 1024,
+				max_bytes,
 			})?;
-			Ok((candidate, report.work, !report.rewrites.is_empty()))
+			Ok((candidate, report.work, report.claim().kind()))
 		}
 		Generator::Gaussian | Generator::Pmh => {
 			let strategy = if matches!(generator, Generator::Gaussian) {
@@ -425,18 +480,20 @@ fn generation(
 			};
 			let options = LinearOptions {
 				max_work: maximum_work.min(1_000_000),
+				max_bytes,
 				..LinearOptions::default()
 			};
 			let (candidate, report) =
 				source
 					.clone()
 					.resynthesize_linear_candidate(options, strategy, maximum_output)?;
-			Ok((candidate, report.work, report.accepted_windows > 0))
+			Ok((candidate, report.work, report.claim().kind()))
 		}
 		Generator::Parity(offset) => {
 			let options = ParityOptions {
 				linear: LinearOptions {
 					max_work: maximum_work.min(1_000_000),
+					max_bytes,
 					..LinearOptions::default()
 				},
 				..ParityOptions::default()
@@ -445,7 +502,7 @@ fn generation(
 				source
 					.clone()
 					.parity_candidate_from(offset, options, maximum_output)?;
-			Ok((candidate, report.work, report.candidate_window.is_some()))
+			Ok((candidate, report.work, report.claim().kind()))
 		}
 	}
 }
@@ -671,49 +728,55 @@ fn run_region(
 	mut report: BeamReport,
 	#[cfg(feature = "workers")] worker: Option<WorkerContext<'_>>,
 ) -> CompilerResult<BeamRun> {
-	let root_lease = match reserve_candidate(&source, ledger) {
+	let root_lease = match ownership::frontier(&source, ledger) {
 		Ok(value) => value,
-		Err(Error::Budget(_)) => {
+		Err(error) => {
 			return Ok(BeamRun {
 				input: OptimizerInput::Region { source, bound },
-				stop_reason: StopReason::StorageLimit,
-				evidence: OptimizationEvidence::OriginalInput,
-				rounding: RoundingStatus::Unchanged,
+				stop_reason: budget_stop(error)?,
 				report,
 				allowances: Vec::new(),
 			});
 		}
-		Err(error) => return Err(error.into()),
 	};
-	let (
-		original_score,
-		original_terminal,
-		original_rounding,
-		mut original_allowances,
-		original_status,
-	) = match score_candidate(&bound, config, ledger) {
+	let mut original = match score_candidate(&bound, config, ledger) {
 		Ok(value) => value,
 		Err(error) => {
 			return Ok(BeamRun {
 				input: OptimizerInput::Region { source, bound },
 				stop_reason: forecast_stop(error)?,
-				evidence: OptimizationEvidence::OriginalInput,
-				rounding: RoundingStatus::Unchanged,
 				report,
 				allowances: Vec::new(),
 			});
 		}
 	};
+	if matches!(
+		original.status,
+		TerminalStatus::WorkLimit | TerminalStatus::StorageLimit
+	) {
+		report.fusion = original.fusion;
+		let selected = original.terminal.unwrap_or(bound);
+		report.select(
+			[original.claim],
+			OptimizerSnapshot::Bound(selected.snapshot_id()),
+		)?;
+		return Ok(BeamRun {
+			input: OptimizerInput::Region {
+				source,
+				bound: selected,
+			},
+			stop_reason: terminal_stop(original.status),
+			report,
+			allowances: original.ownership.publication,
+		});
+	}
+	let mut stop_reason = terminal_stop(original.status);
+	original.ownership.frontier = Some(root_lease);
 	let mut pool = vec![Candidate {
 		source: Box::new(source.as_ref().clone()),
-		score: original_score,
+		scored: original,
 		bound,
-		terminal_bound: original_terminal,
-		rounding: original_rounding,
-		allowances: {
-			original_allowances.push(root_lease);
-			original_allowances
-		},
+		parent: None,
 		expanded: false,
 		bound_only: false,
 		#[cfg(feature = "workers")]
@@ -723,13 +786,11 @@ fn run_region(
 		#[cfg(feature = "workers")]
 		error_bound: Some(RBig::from(0)),
 	}];
-	let mut evidence = OptimizationEvidence::OriginalInput;
-	let mut stop_reason = if original_status == TerminalStatus::Unscorable {
-		StopReason::Unscorable
-	} else {
-		StopReason::Complete
+	let mut selection = scoring::Selection {
+		best: 0,
+		target: config.target(),
+		ledger,
 	};
-	let mut best = 0usize;
 	#[cfg(feature = "workers")]
 	let mut worker = worker;
 	#[cfg(feature = "workers")]
@@ -744,12 +805,11 @@ fn run_region(
 			u64::try_from(bytes).map_err(|_| Error::Budget("beam worker report"))?,
 		) {
 			Ok(value) => Some(value),
-			Err(Error::Budget(_)) => {
-				stop_reason = StopReason::StorageLimit;
+			Err(error) => {
+				stop_reason = budget_stop(error)?;
 				worker = None;
 				None
 			}
-			Err(error) => return Err(error.into()),
 		}
 	} else {
 		None
@@ -773,18 +833,17 @@ fn run_region(
 					let current_id = *frontier.get(cursor).ok_or(Error::InvalidId)?;
 					let previous_id = *frontier.get(previous).ok_or(Error::InvalidId)?;
 					let ahead = match precedes(
-						&pool.get(current_id).ok_or(Error::InvalidId)?.score,
-						&pool.get(previous_id).ok_or(Error::InvalidId)?.score,
+						&pool.get(current_id).ok_or(Error::InvalidId)?.scored.cost,
+						&pool.get(previous_id).ok_or(Error::InvalidId)?.scored.cost,
 						config.target(),
 						ledger,
 						&mut report.unscorable_comparisons,
 					) {
 						Ok(value) => value,
-						Err(Error::Budget(_)) => {
-							stop_reason = StopReason::WorkLimit;
+						Err(error) => {
+							stop_reason = budget_stop(error)?;
 							break 'rounds;
 						}
-						Err(error) => return Err(error.into()),
 					};
 					if !ahead {
 						break;
@@ -830,11 +889,10 @@ fn run_region(
 						.min(parent.limits().max_operations);
 					let lease = match reserve_candidate(parent, ledger) {
 						Ok(value) => value,
-						Err(Error::Budget(_)) => {
-							stop_reason = StopReason::StorageLimit;
+						Err(error) => {
+							stop_reason = budget_stop(error)?;
 							break;
 						}
-						Err(error) => return Err(error.into()),
 					};
 					let (remaining, _) = ledger.remaining()?;
 					let ceiling = if matches!(generator, Generator::Exact) {
@@ -853,14 +911,19 @@ fn run_region(
 						generator,
 						usize::try_from(maximum).map_err(|_| Error::Budget("beam work"))?,
 						maximum_output,
+						usize::try_from(lease.bytes()).map_err(|_| Error::StorageLimit)?,
 					);
 					report.generated = report
 						.generated
 						.checked_add(1)
 						.ok_or(Error::Budget("beam candidates"))?;
-					let (candidate, actual, changed) = match result {
+					let (candidate, actual, kind) = match result {
 						Ok(value) => value,
-						Err(Error::Budget(_)) => {
+						Err(Error::WorkLimit) if maximum == remaining => {
+							stop_reason = StopReason::WorkLimit;
+							break 'rounds;
+						}
+						Err(Error::WorkLimit | Error::StorageLimit | Error::Budget(_)) => {
 							report.generator_budget_exhaustions = report
 								.generator_budget_exhaustions
 								.checked_add(1)
@@ -871,7 +934,7 @@ fn run_region(
 						Err(error) => return Err(error.into()),
 					};
 					work.commit(u64::try_from(actual).map_err(|_| Error::Budget("beam work"))?)?;
-					if !changed {
+					if kind == PassClaim::Unchanged {
 						continue;
 					}
 					let parent_evidence = pool.get(index).ok_or(Error::InvalidId)?;
@@ -887,20 +950,18 @@ fn run_region(
 					match duplicate {
 						Ok(true) => continue,
 						Ok(false) => (),
-						Err(Error::Budget(_)) => {
-							stop_reason = StopReason::WorkLimit;
+						Err(error) => {
+							stop_reason = budget_stop(error)?;
 							break;
 						}
-						Err(error) => return Err(error.into()),
 					}
 					let binding_work = candidate.binding_work_estimate()?;
 					let binding_allowance = match ledger.reserve_work_allowance(binding_work) {
 						Ok(value) => value,
-						Err(Error::Budget(_)) => {
-							stop_reason = StopReason::WorkLimit;
+						Err(error) => {
+							stop_reason = budget_stop(error)?;
 							break;
 						}
-						Err(error) => return Err(error.into()),
 					};
 					let mut candidate_bound = candidate.clone().bind(&pairs)?;
 					let source = &pool.get(index).ok_or(Error::InvalidId)?.bound;
@@ -909,35 +970,24 @@ fn run_region(
 						source.binding_storage().clone(),
 					)?;
 					binding_allowance.commit(binding_work)?;
-					let (cost, terminal_bound, rounding, mut terminal_allowances, terminal_status) =
-						match score_candidate(&candidate_bound, config, ledger) {
-							Ok(value) => value,
-							Err(Error::Budget(reason)) => {
-								stop_reason = budget_stop(reason);
-								break 'rounds;
-							}
-							Err(error) => return Err(error.into()),
-						};
-					if terminal_status == TerminalStatus::Unscorable {
-						stop_reason = StopReason::Unscorable;
-					}
-					report.admitted = report
-						.admitted
-						.checked_add(1)
-						.ok_or(Error::Budget("beam candidates"))?;
-					report.maximum_frontier_operations = report
-						.maximum_frontier_operations
-						.max(candidate.schedule().len());
-					pool.push(Candidate {
+					let scored = match score_generated(
+						&candidate,
+						&candidate_bound,
+						lease,
+						config,
+						ledger,
+					) {
+						Ok(value) => value,
+						Err(error) => {
+							stop_reason = budget_stop(error)?;
+							break 'rounds;
+						}
+					};
+					let contender = Candidate {
 						source: Box::new(candidate),
 						bound: candidate_bound,
-						score: cost,
-						terminal_bound,
-						rounding,
-						allowances: {
-							terminal_allowances.push(lease);
-							terminal_allowances
-						},
+						scored,
+						parent: Some((index, kind)),
 						expanded: false,
 						bound_only: false,
 						#[cfg(feature = "workers")]
@@ -954,25 +1004,12 @@ fn run_region(
 							.clone(),
 						#[cfg(feature = "workers")]
 						error_bound: pool.get(index).ok_or(Error::InvalidId)?.error_bound.clone(),
-					});
-					let latest = pool
-						.len()
-						.checked_sub(1)
-						.ok_or(Error::Budget("beam candidates"))?;
-					match precedes(
-						&pool.get(latest).ok_or(Error::InvalidId)?.score,
-						&pool.get(best).ok_or(Error::InvalidId)?.score,
-						config.target(),
-						ledger,
-						&mut report.unscorable_comparisons,
-					) {
-						Ok(true) => best = latest,
-						Ok(false) => (),
-						Err(Error::Budget(_)) => {
-							stop_reason = StopReason::WorkLimit;
-							break 'rounds;
-						}
-						Err(error) => return Err(error.into()),
+					};
+					if let Err(error) =
+						selection.admit(contender, &mut pool, &mut report, &mut stop_reason)
+					{
+						stop_reason = budget_stop(error)?;
+						break 'rounds;
 					}
 				}
 				'bound_parity: {
@@ -992,11 +1029,10 @@ fn run_region(
 						.min(parent.source.limits().max_operations);
 					let lease = match reserve_candidate(&parent.source, ledger) {
 						Ok(value) => value,
-						Err(Error::Budget(_)) => {
-							stop_reason = StopReason::StorageLimit;
+						Err(error) => {
+							stop_reason = budget_stop(error)?;
 							break 'rounds;
 						}
-						Err(error) => return Err(error.into()),
 					};
 					let (remaining, _) = ledger.remaining()?;
 					let maximum = remaining.min(1_000_000);
@@ -1009,6 +1045,12 @@ fn run_region(
 						linear: LinearOptions {
 							max_work: usize::try_from(maximum)
 								.map_err(|_| Error::Budget("beam work"))?,
+							// This pass accepts a total allowance. The parent keeps
+							// its matrix payload admitted throughout the scratch lease.
+							max_bytes: usize::try_from(lease.bytes())
+								.map_err(|_| Error::StorageLimit)?
+								.checked_add(parent.source.matrix_bytes())
+								.ok_or(Error::StorageLimit)?,
 							..LinearOptions::default()
 						},
 						..ParityOptions::default()
@@ -1025,7 +1067,11 @@ fn run_region(
 						.ok_or(Error::Budget("beam candidates"))?;
 					let (candidate_bound, pass) = match result {
 						Ok(value) => value,
-						Err(Error::Budget(_)) => {
+						Err(Error::WorkLimit) if maximum == remaining => {
+							stop_reason = StopReason::WorkLimit;
+							break 'rounds;
+						}
+						Err(Error::WorkLimit | Error::StorageLimit | Error::Budget(_)) => {
 							report.generator_budget_exhaustions = report
 								.generator_budget_exhaustions
 								.checked_add(1)
@@ -1051,31 +1097,11 @@ fn run_region(
 					match duplicate {
 						Ok(true) => break 'bound_parity,
 						Ok(false) => (),
-						Err(Error::Budget(_)) => {
-							stop_reason = StopReason::WorkLimit;
+						Err(error) => {
+							stop_reason = budget_stop(error)?;
 							break 'rounds;
 						}
-						Err(error) => return Err(error.into()),
 					}
-					let (cost, terminal_bound, rounding, mut terminal_allowances, terminal_status) =
-						match score_candidate(&candidate_bound, config, ledger) {
-							Ok(value) => value,
-							Err(Error::Budget(reason)) => {
-								stop_reason = budget_stop(reason);
-								break 'rounds;
-							}
-							Err(error) => return Err(error.into()),
-						};
-					if terminal_status == TerminalStatus::Unscorable {
-						stop_reason = StopReason::Unscorable;
-					}
-					report.admitted = report
-						.admitted
-						.checked_add(1)
-						.ok_or(Error::Budget("beam candidates"))?;
-					report.maximum_frontier_operations = report
-						.maximum_frontier_operations
-						.max(candidate_bound.instructions().len());
 					let materialized_source = bound_as_ideal(&candidate_bound)?;
 					let can_expand = materialized_source.is_some();
 					let parent_source = materialized_source.map_or_else(
@@ -1086,16 +1112,24 @@ fn run_region(
 						},
 						|source| Ok(Box::new(source)),
 					)?;
-					pool.push(Candidate {
+					let scored = match score_generated(
+						&parent_source,
+						&candidate_bound,
+						lease,
+						config,
+						ledger,
+					) {
+						Ok(value) => value,
+						Err(error) => {
+							stop_reason = budget_stop(error)?;
+							break 'rounds;
+						}
+					};
+					let contender = Candidate {
 						source: parent_source,
 						bound: candidate_bound,
-						score: cost,
-						terminal_bound,
-						rounding,
-						allowances: {
-							terminal_allowances.push(lease);
-							terminal_allowances
-						},
+						scored,
+						parent: Some((index, pass.claim().kind())),
 						expanded: false,
 						bound_only: !can_expand,
 						#[cfg(feature = "workers")]
@@ -1112,25 +1146,12 @@ fn run_region(
 							.clone(),
 						#[cfg(feature = "workers")]
 						error_bound: pool.get(index).ok_or(Error::InvalidId)?.error_bound.clone(),
-					});
-					let latest = pool
-						.len()
-						.checked_sub(1)
-						.ok_or(Error::Budget("beam candidates"))?;
-					match precedes(
-						&pool.get(latest).ok_or(Error::InvalidId)?.score,
-						&pool.get(best).ok_or(Error::InvalidId)?.score,
-						config.target(),
-						ledger,
-						&mut report.unscorable_comparisons,
-					) {
-						Ok(true) => best = latest,
-						Ok(false) => (),
-						Err(Error::Budget(_)) => {
-							stop_reason = StopReason::WorkLimit;
-							break 'rounds;
-						}
-						Err(error) => return Err(error.into()),
+					};
+					if let Err(error) =
+						selection.admit(contender, &mut pool, &mut report, &mut stop_reason)
+					{
+						stop_reason = budget_stop(error)?;
+						break 'rounds;
 					}
 				}
 				#[cfg(feature = "workers")]
@@ -1167,11 +1188,10 @@ fn run_region(
 								.min(parent.source.limits().max_operations);
 							let lease = match reserve_candidate(&parent.source, ledger) {
 								Ok(value) => value,
-								Err(Error::Budget(_)) => {
-									stop_reason = StopReason::StorageLimit;
+								Err(error) => {
+									stop_reason = budget_stop(error)?;
 									break 'rounds;
 								}
-								Err(error) => return Err(error.into()),
 							};
 							let (worker_work, worker_bytes) = ledger.remaining()?;
 							if worker_bytes
@@ -1192,11 +1212,10 @@ fn run_region(
 									.map_err(|_| Error::Budget("beam worker storage"))?,
 							) {
 								Ok(value) => value,
-								Err(Error::Budget(_)) => {
-									stop_reason = StopReason::WorkLimit;
+								Err(error) => {
+									stop_reason = budget_stop(error)?;
 									break 'rounds;
 								}
-								Err(error) => return Err(error.into()),
 							};
 							let seed = worker
 								.seed
@@ -1284,54 +1303,44 @@ fn run_region(
 								ledger,
 							) {
 								Ok(value) => value,
-								Err(Error::Budget(reason)) => {
-									stop_reason = budget_stop(reason);
+								Err(error) => {
+									stop_reason = budget_stop(error)?;
 									break 'rounds;
 								}
-								Err(error) => return Err(error.into()),
 							};
-							let (cost, terminal_bound, rounding, mut terminal_allowances, status) =
-								match score_candidate(&candidate_bound, config, ledger) {
-									Ok(value) => value,
-									Err(Error::Budget(reason)) => {
-										stop_reason = budget_stop(reason);
-										break 'rounds;
-									}
-									Err(error) => return Err(error.into()),
-								};
-							if status == TerminalStatus::Unscorable {
-								stop_reason = StopReason::Unscorable;
-							}
+							let scored = match score_generated(
+								&candidate,
+								&candidate_bound,
+								lease,
+								config,
+								ledger,
+							) {
+								Ok(value) => value,
+								Err(error) => {
+									stop_reason = budget_stop(error)?;
+									break 'rounds;
+								}
+							};
 							let mut history = pool
 								.get(index)
 								.ok_or(Error::InvalidId)?
 								.exact_history
 								.clone();
 							let proof = Arc::new(proof);
+							let kind = pass.claim().kind();
 							for certificate in pass.accepted {
 								history = Some(Arc::new(ExactHistory {
+									output: candidate_bound.snapshot_id(),
 									parent: history,
 									certificate: Arc::new(certificate),
 									_proof_allowance: Arc::clone(&proof),
 								}));
 							}
-							report.admitted = report
-								.admitted
-								.checked_add(1)
-								.ok_or(Error::Budget("beam candidates"))?;
-							report.maximum_frontier_operations = report
-								.maximum_frontier_operations
-								.max(candidate.schedule().len());
-							pool.push(Candidate {
+							let contender = Candidate {
 								source: Box::new(candidate),
 								bound: candidate_bound,
-								score: cost,
-								terminal_bound,
-								rounding,
-								allowances: {
-									terminal_allowances.push(lease);
-									terminal_allowances
-								},
+								scored,
+								parent: Some((index, kind)),
 								expanded: false,
 								bound_only: false,
 								exact_history: history,
@@ -1345,25 +1354,12 @@ fn run_region(
 									.ok_or(Error::InvalidId)?
 									.error_bound
 									.clone(),
-							});
-							let latest = pool
-								.len()
-								.checked_sub(1)
-								.ok_or(Error::Budget("beam candidates"))?;
-							match precedes(
-								&pool.get(latest).ok_or(Error::InvalidId)?.score,
-								&pool.get(best).ok_or(Error::InvalidId)?.score,
-								config.target(),
-								ledger,
-								&mut report.unscorable_comparisons,
-							) {
-								Ok(true) => best = latest,
-								Ok(false) => (),
-								Err(Error::Budget(_)) => {
-									stop_reason = StopReason::WorkLimit;
-									break 'rounds;
-								}
-								Err(error) => return Err(error.into()),
+							};
+							if let Err(error) =
+								selection.admit(contender, &mut pool, &mut report, &mut stop_reason)
+							{
+								stop_reason = budget_stop(error)?;
+								break 'rounds;
 							}
 						}
 					}
@@ -1405,11 +1401,10 @@ fn run_region(
 							.min(parent.source.limits().max_operations);
 						let candidate_lease = match reserve_candidate(&parent.source, ledger) {
 							Ok(value) => value,
-							Err(Error::Budget(_)) => {
-								stop_reason = StopReason::StorageLimit;
+							Err(error) => {
+								stop_reason = budget_stop(error)?;
 								break 'rounds;
 							}
-							Err(error) => return Err(error.into()),
 						};
 						let (remaining_work, remaining_bytes) = ledger.remaining()?;
 						let maximum = remaining_work.min(1_000_000);
@@ -1533,25 +1528,26 @@ fn run_region(
 							ledger,
 						) {
 							Ok(value) => value,
-							Err(Error::Budget(reason)) => {
-								stop_reason = budget_stop(reason);
+							Err(error) => {
+								stop_reason = budget_stop(error)?;
 								break 'rounds;
 							}
-							Err(error) => return Err(error.into()),
 						};
-						let (cost, terminal_bound, rounding, mut terminal_allowances, status) =
-							match score_candidate(&candidate_bound, config, ledger) {
-								Ok(value) => value,
-								Err(Error::Budget(reason)) => {
-									stop_reason = budget_stop(reason);
-									break 'rounds;
-								}
-								Err(error) => return Err(error.into()),
-							};
-						if status == TerminalStatus::Unscorable {
-							stop_reason = StopReason::Unscorable;
-						}
+						let scored = match score_generated(
+							&candidate,
+							&candidate_bound,
+							candidate_lease,
+							config,
+							ledger,
+						) {
+							Ok(value) => value,
+							Err(error) => {
+								stop_reason = budget_stop(error)?;
+								break 'rounds;
+							}
+						};
 						let history = Some(Arc::new(ExactHistory {
+							output: candidate_bound.snapshot_id(),
 							parent: pool
 								.get(index)
 								.ok_or(Error::InvalidId)?
@@ -1560,23 +1556,11 @@ fn run_region(
 							certificate: Arc::new(certificate),
 							_proof_allowance: Arc::new(proof),
 						}));
-						report.admitted = report
-							.admitted
-							.checked_add(1)
-							.ok_or(Error::Budget("beam candidates"))?;
-						report.maximum_frontier_operations = report
-							.maximum_frontier_operations
-							.max(candidate.schedule().len());
-						pool.push(Candidate {
+						let contender = Candidate {
 							source: Box::new(candidate),
 							bound: candidate_bound,
-							score: cost,
-							terminal_bound,
-							rounding,
-							allowances: {
-								terminal_allowances.push(candidate_lease);
-								terminal_allowances
-							},
+							scored,
+							parent: Some((index, pass.claim().kind())),
 							expanded: false,
 							bound_only: false,
 							exact_history: history,
@@ -1590,25 +1574,12 @@ fn run_region(
 								.ok_or(Error::InvalidId)?
 								.error_bound
 								.clone(),
-						});
-						let latest = pool
-							.len()
-							.checked_sub(1)
-							.ok_or(Error::Budget("beam candidates"))?;
-						match precedes(
-							&pool.get(latest).ok_or(Error::InvalidId)?.score,
-							&pool.get(best).ok_or(Error::InvalidId)?.score,
-							config.target(),
-							ledger,
-							&mut report.unscorable_comparisons,
-						) {
-							Ok(true) => best = latest,
-							Ok(false) => (),
-							Err(Error::Budget(_)) => {
-								stop_reason = StopReason::WorkLimit;
-								break 'rounds;
-							}
-							Err(error) => return Err(error.into()),
+						};
+						if let Err(error) =
+							selection.admit(contender, &mut pool, &mut report, &mut stop_reason)
+						{
+							stop_reason = budget_stop(error)?;
+							break 'rounds;
 						}
 					}
 				}
@@ -1654,11 +1625,10 @@ fn run_region(
 					let _arithmetic =
 						match ledger.reserve(BudgetCategory::Verification, 100_000, 1024 * 1024) {
 							Ok(value) => value,
-							Err(Error::Budget(_)) => {
-								stop_reason = StopReason::WorkLimit;
+							Err(error) => {
+								stop_reason = budget_stop(error)?;
 								break 'rounds;
 							}
-							Err(error) => return Err(error.into()),
 						};
 					let Some((epsilon, exact_epsilon)) =
 						admitted_epsilon(budget, spent, 1, worker.limits)?
@@ -1698,11 +1668,10 @@ fn run_region(
 					proof_limits.gates = proof_limits.gates.min(available_output);
 					let candidate_lease = match reserve_candidate(&parent.source, ledger) {
 						Ok(value) => value,
-						Err(Error::Budget(_)) => {
-							stop_reason = StopReason::StorageLimit;
+						Err(error) => {
+							stop_reason = budget_stop(error)?;
 							break 'rounds;
 						}
-						Err(error) => return Err(error.into()),
 					};
 					let (remaining_work, remaining_bytes) = ledger.remaining()?;
 					if remaining_work < 1_000_000 {
@@ -1779,7 +1748,7 @@ fn run_region(
 						return Err(Error::Budget("beam synthesis output").into());
 					}
 					if matches!(config.approximation(), ApproximationMode::Global(_))
-						&& pass.operator_error_bound.is_none()
+						&& pass.operator_error_bound().is_none()
 					{
 						return Err(Error::Budget("beam global synthesis proof").into());
 					}
@@ -1790,48 +1759,37 @@ fn run_region(
 						ledger,
 					) {
 						Ok(value) => value,
-						Err(Error::Budget(reason)) => {
-							stop_reason = budget_stop(reason);
+						Err(error) => {
+							stop_reason = budget_stop(error)?;
 							break 'rounds;
 						}
-						Err(error) => return Err(error.into()),
 					};
-					let (cost, terminal_bound, rounding, mut terminal_allowances, status) =
-						match score_candidate(&candidate_bound, config, ledger) {
-							Ok(value) => value,
-							Err(Error::Budget(reason)) => {
-								stop_reason = budget_stop(reason);
-								break 'rounds;
-							}
-							Err(error) => return Err(error.into()),
-						};
-					if status == TerminalStatus::Unscorable {
-						stop_reason = StopReason::Unscorable;
-					}
+					let scored = match score_generated(
+						&candidate,
+						&candidate_bound,
+						candidate_lease,
+						config,
+						ledger,
+					) {
+						Ok(value) => value,
+						Err(error) => {
+							stop_reason = budget_stop(error)?;
+							break 'rounds;
+						}
+					};
 					let mut rotations = pass.rotations.into_iter();
 					let certificate = rotations.next().ok_or(Error::InvalidId)?;
 					let history = Some(Arc::new(ApproxHistory {
+						output: candidate_bound.snapshot_id(),
 						parent: parent.approx_history.clone(),
 						certificate: ApproxEvidence::Synthesis(Arc::new(certificate)),
 						_proof_allowance: Arc::new(proof),
 					}));
-					report.admitted = report
-						.admitted
-						.checked_add(1)
-						.ok_or(Error::Budget("beam candidates"))?;
-					report.maximum_frontier_operations = report
-						.maximum_frontier_operations
-						.max(candidate.schedule().len());
-					pool.push(Candidate {
+					let contender = Candidate {
 						source: Box::new(candidate),
 						bound: candidate_bound,
-						score: cost,
-						terminal_bound,
-						rounding,
-						allowances: {
-							terminal_allowances.push(candidate_lease);
-							terminal_allowances
-						},
+						scored,
+						parent: Some((index, certified_kind(config, &next_error)?)),
 						expanded: false,
 						bound_only: false,
 						exact_history: pool
@@ -1841,25 +1799,12 @@ fn run_region(
 							.clone(),
 						approx_history: history,
 						error_bound: Some(next_error),
-					});
-					let latest = pool
-						.len()
-						.checked_sub(1)
-						.ok_or(Error::Budget("beam candidates"))?;
-					match precedes(
-						&pool.get(latest).ok_or(Error::InvalidId)?.score,
-						&pool.get(best).ok_or(Error::InvalidId)?.score,
-						config.target(),
-						ledger,
-						&mut report.unscorable_comparisons,
-					) {
-						Ok(true) => best = latest,
-						Ok(false) => (),
-						Err(Error::Budget(_)) => {
-							stop_reason = StopReason::WorkLimit;
-							break 'rounds;
-						}
-						Err(error) => return Err(error.into()),
+					};
+					if let Err(error) =
+						selection.admit(contender, &mut pool, &mut report, &mut stop_reason)
+					{
+						stop_reason = budget_stop(error)?;
+						break 'rounds;
 					}
 				}
 				#[cfg(feature = "workers")]
@@ -1908,11 +1853,10 @@ fn run_region(
 							1024 * 1024,
 						) {
 							Ok(value) => value,
-							Err(Error::Budget(_)) => {
-								stop_reason = StopReason::WorkLimit;
+							Err(error) => {
+								stop_reason = budget_stop(error)?;
 								break 'rounds;
 							}
-							Err(error) => return Err(error.into()),
 						};
 						let Some((epsilon, exact_epsilon)) =
 							admitted_epsilon(budget.value(), spent, count, worker.limits)?
@@ -1939,11 +1883,10 @@ fn run_region(
 							.min(parent.source.limits().max_operations);
 						let candidate_lease = match reserve_candidate(&parent.source, ledger) {
 							Ok(value) => value,
-							Err(Error::Budget(_)) => {
-								stop_reason = StopReason::StorageLimit;
+							Err(error) => {
+								stop_reason = budget_stop(error)?;
 								break 'rounds;
 							}
-							Err(error) => return Err(error.into()),
 						};
 						let (remaining_work, remaining_bytes) = ledger.remaining()?;
 						let maximum = remaining_work.min(1_000_000);
@@ -2065,25 +2008,26 @@ fn run_region(
 							ledger,
 						) {
 							Ok(value) => value,
-							Err(Error::Budget(reason)) => {
-								stop_reason = budget_stop(reason);
+							Err(error) => {
+								stop_reason = budget_stop(error)?;
 								break 'rounds;
 							}
-							Err(error) => return Err(error.into()),
 						};
-						let (cost, terminal_bound, rounding, mut terminal_allowances, status) =
-							match score_candidate(&candidate_bound, config, ledger) {
-								Ok(value) => value,
-								Err(Error::Budget(reason)) => {
-									stop_reason = budget_stop(reason);
-									break 'rounds;
-								}
-								Err(error) => return Err(error.into()),
-							};
-						if status == TerminalStatus::Unscorable {
-							stop_reason = StopReason::Unscorable;
-						}
+						let scored = match score_generated(
+							&candidate,
+							&candidate_bound,
+							candidate_lease,
+							config,
+							ledger,
+						) {
+							Ok(value) => value,
+							Err(error) => {
+								stop_reason = budget_stop(error)?;
+								break 'rounds;
+							}
+						};
 						let history = Some(Arc::new(ApproxHistory {
+							output: candidate_bound.snapshot_id(),
 							parent: pool
 								.get(index)
 								.ok_or(Error::InvalidId)?
@@ -2092,23 +2036,11 @@ fn run_region(
 							certificate: ApproxEvidence::Mitm(Arc::new(certificate)),
 							_proof_allowance: Arc::new(proof),
 						}));
-						report.admitted = report
-							.admitted
-							.checked_add(1)
-							.ok_or(Error::Budget("beam candidates"))?;
-						report.maximum_frontier_operations = report
-							.maximum_frontier_operations
-							.max(candidate.schedule().len());
-						pool.push(Candidate {
+						let contender = Candidate {
 							source: Box::new(candidate),
 							bound: candidate_bound,
-							score: cost,
-							terminal_bound,
-							rounding,
-							allowances: {
-								terminal_allowances.push(candidate_lease);
-								terminal_allowances
-							},
+							scored,
+							parent: Some((index, certified_kind(config, &next_error)?)),
 							expanded: false,
 							bound_only: false,
 							exact_history: pool
@@ -2118,25 +2050,12 @@ fn run_region(
 								.clone(),
 							approx_history: history,
 							error_bound: Some(next_error),
-						});
-						let latest = pool
-							.len()
-							.checked_sub(1)
-							.ok_or(Error::Budget("beam candidates"))?;
-						match precedes(
-							&pool.get(latest).ok_or(Error::InvalidId)?.score,
-							&pool.get(best).ok_or(Error::InvalidId)?.score,
-							config.target(),
-							ledger,
-							&mut report.unscorable_comparisons,
-						) {
-							Ok(true) => best = latest,
-							Ok(false) => (),
-							Err(Error::Budget(_)) => {
-								stop_reason = StopReason::WorkLimit;
-								break 'rounds;
-							}
-							Err(error) => return Err(error.into()),
+						};
+						if let Err(error) =
+							selection.admit(contender, &mut pool, &mut report, &mut stop_reason)
+						{
+							stop_reason = budget_stop(error)?;
+							break 'rounds;
 						}
 					}
 				}
@@ -2157,6 +2076,8 @@ fn run_region(
 			stop_reason = StopReason::RoundLimit;
 		}
 	}
+	let best = selection.best;
+	report.select_candidate(&pool, best)?;
 	let selected = pool.swap_remove(best);
 	#[cfg(feature = "workers")]
 	{
@@ -2188,30 +2109,13 @@ fn run_region(
 		report.approx_regions.reverse();
 		report.cumulative_error.clone_from(&selected.error_bound);
 	}
-	// Slot zero holds the original. The pool grows only by appending and each
-	// replacement of best has already paid for a strict, comparable improvement.
-	if best != 0 {
-		evidence = OptimizationEvidence::ExactVerified;
-		#[cfg(feature = "workers")]
-		if selected.approx_history.is_some() {
-			evidence = if matches!(config.approximation(), ApproximationMode::Global(budget)
-                    if selected.error_bound.as_ref().is_some_and(|error| error <= budget.value())
-                    && source.occurrences().iter().all(|item| item.operation.exact_unitary()))
-			{
-				OptimizationEvidence::GlobalCertified
-			} else {
-				OptimizationEvidence::LocalCertified
-			};
-		}
-	}
 	// The original ideal publication remains the binding and conversion authority.
 	// A beam candidate is published only as a bound execution snapshot.
-	let rounding = selected.rounding;
-	let bound = selected.terminal_bound.unwrap_or(selected.bound);
+	let bound = selected.scored.terminal.unwrap_or(selected.bound);
 	#[cfg(feature = "workers")]
-	let mut allowances = selected.allowances;
+	let mut allowances = selected.scored.ownership.publication;
 	#[cfg(not(feature = "workers"))]
-	let allowances = selected.allowances;
+	let allowances = selected.scored.ownership.publication;
 	#[cfg(feature = "workers")]
 	if let Some(lease) = worker_report_allowance {
 		allowances.push(lease);
@@ -2219,15 +2123,13 @@ fn run_region(
 	Ok(BeamRun {
 		input: OptimizerInput::Region { source, bound },
 		stop_reason,
-		evidence,
-		rounding,
 		report,
 		allowances,
 	})
 }
 
 pub fn run(
-	input: OptimizerInput,
+	input: (OptimizerInput, BudgetLease),
 	config: &OptimizationOptions,
 	ledger: &BudgetLedger,
 	beam: BeamOptions,
@@ -2243,7 +2145,7 @@ pub fn run(
 }
 #[cfg(feature = "workers")]
 pub fn run_with_workers(
-	input: OptimizerInput,
+	input: (OptimizerInput, BudgetLease),
 	config: &OptimizationOptions,
 	ledger: &BudgetLedger,
 	beam: BeamOptions,
@@ -2321,6 +2223,7 @@ mod tests {
 		let proof = Arc::new(ledger.reserve(BudgetCategory::Worker, 0, 1024)?);
 		let history = || {
 			Arc::new(ExactHistory {
+				output: bound.snapshot_id(),
 				parent: None,
 				certificate: Arc::clone(&certificate),
 				_proof_allowance: Arc::clone(&proof),
@@ -2341,10 +2244,15 @@ mod tests {
 		let make = |history: Arc<ExactHistory>| Candidate {
 			source: Box::new(source.clone()),
 			bound: bound.clone(),
-			score: score.clone(),
-			terminal_bound: None,
-			rounding: RoundingStatus::Unchanged,
-			allowances: Vec::new(),
+			parent: None,
+			scored: scoring::Scored {
+				cost: score.clone(),
+				terminal: None,
+				claim: ScopedClaim::unchanged(OptimizerSnapshot::Bound(bound.snapshot_id())),
+				ownership: ownership::CandidateStorage::default(),
+				status: TerminalStatus::Complete,
+				fusion: None,
+			},
 			expanded: false,
 			bound_only: false,
 			exact_history: Some(history),

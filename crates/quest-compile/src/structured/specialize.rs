@@ -174,6 +174,7 @@ impl Program<Verified> {
 			output: after,
 			bindings: records,
 		});
+		result.refresh_evidence()?;
 		if result.retained_bytes()? > limits.storage_bytes {
 			return Err(LanguageError::Budget("immutable input storage"));
 		}

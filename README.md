@@ -212,7 +212,13 @@ turn. The U gate follows OpenQASM 3.1's scalar phase convention. See
 
 Explicit passes provide phase-correct local rewrites, bounded CNOT synthesis, exact affine parity folding, and numerical fusion after binding. `NativeSynthesis` is the default in-process Rust rotation generator for explicit `synthesize_rotations` calls. Optional process clients and QuiZX integration retain the same independent candidate checks. Construction and macro expansion never run synthesis.
 
-`export_source` preserves the immutable original textual program. `export_compiled` persists optimized SSA, captures, payloads and evidence; `load_compiled` validates that artifact without replacing its executable with re-lowered source. Local rotation error bounds, exact operator equality, and numerical fusion rounding changes remain distinct claims. See [optimization](docs/book/src/optimization.md).
+`export_source` preserves the immutable original textual program. `export_compiled` persists optimized SSA, captures, payloads and evidence. `load_compiled` validates that artifact without replacing its executable with re-lowered source.
+
+Use `report.claim()` or `outcome.claim()` to identify the selected
+[guarantee and both executable snapshots](docs/book/src/optimization.md#reading-a-pass-report).
+Read `outcome.budget()` for cumulative work, peak bytes and retained
+bytes. [Fusion limits](docs/book/src/optimization.md#sizing-fusion-and-search)
+include temporary matrices and charge work for rejected products.
 
 Target order is semantic: target zero is the least significant local matrix bit.
 Global phase is explicit, so controlled `Rz(2*pi)` cannot be erased as identity.

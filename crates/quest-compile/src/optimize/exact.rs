@@ -4,23 +4,6 @@ use crate::{Error, Gate, ProvenanceGraph, ProvenanceId, QuantumRegion, Result};
 use quest_language::quantum::model::{Occurrence, SemanticOperation};
 use std::{sync::Arc, time::Instant};
 
-fn semantic_matrix_bytes(occurrences: &[Occurrence]) -> Result<usize> {
-	occurrences.iter().try_fold(0usize, |sum, o| {
-		let bytes = match &o.operation {
-			SemanticOperation::Numerical { matrix, .. } => matrix.bytes(),
-			SemanticOperation::Channel { kraus, .. } => {
-				kraus.iter().try_fold(0usize, |sum, k| {
-					sum.checked_add(k.bytes())
-						.ok_or(Error::Budget("program matrices"))
-				})?
-			}
-			_ => 0,
-		};
-		sum.checked_add(bytes)
-			.ok_or(Error::Budget("program matrices"))
-	})
-}
-
 fn identity(op: &SemanticOperation) -> bool {
 	match op {
 		SemanticOperation::Gate { gate: Gate::Id, .. } => true,
@@ -210,12 +193,13 @@ impl ExactPasses for QuantumRegion {
 			.min(self.limits().max_provenance_bytes);
 		let start = Instant::now();
 		let mut report = OptimizationReport::new(
+			crate::OptimizerSnapshot::Region(self.snapshot_id()),
 			self.occurrences().len(),
 			self.dependency_depth(),
 			Arc::clone(self.provenance_arc()),
 		);
 		let mut provenance = ProvenanceGraph::edit(Arc::clone(self.provenance_arc()), graph_limit)?;
-		report.matrix_bytes = semantic_matrix_bytes(self.occurrences())?;
+		report.matrix_bytes = self.matrix_bytes();
 		report.peak_matrix_bytes = report.matrix_bytes;
 		if !self.explicit_edges().is_empty() {
 			report.elapsed = start.elapsed();
@@ -269,17 +253,17 @@ impl ExactPasses for QuantumRegion {
 		report.after_operations = output.len();
 		report.elapsed = start.elapsed();
 		report.work = work.used;
+		if report.rewrites.is_empty() {
+			return Ok((self, report));
+		}
 		report.provenance = Arc::new(provenance);
-		let p = Self::from_parts(
-			self.owner(),
-			self.num_qubits(),
-			self.num_bits(),
-			self.parameter_storage().clone(),
+		let (p, claim) = crate::optimize::publish_region(
+			&self,
 			output,
-			self.explicit_edges().clone(),
-			self.limits(),
-			Arc::clone(&report.provenance),
+			&report.provenance,
+			crate::PassClaim::ExactAlgebra,
 		)?;
+		report.claim = claim;
 		report.after_depth = p.dependency_depth();
 		report.elapsed = start.elapsed();
 		Ok((p, report))

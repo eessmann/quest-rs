@@ -55,6 +55,9 @@ pub struct ProvenanceGraph {
 	inputs: Vec<ProvenanceId>,
 	next_occurrence: usize,
 	evidence: Vec<Arc<super::evidence::CompilationEvidence>>,
+	// Immutable records are visited once on append. Editing a history only
+	// copies the handles and this checked total.
+	record_bytes: usize,
 }
 impl ProvenanceGraph {
 	#[must_use]
@@ -74,16 +77,11 @@ impl ProvenanceGraph {
 			.ok_or(Error::Budget("provenance evidence storage"))
 	}
 	fn evidence_bytes(&self) -> Result<usize> {
-		self.evidence.iter().try_fold(
-			self.evidence
-				.capacity()
-				.checked_mul(size_of::<Arc<super::evidence::CompilationEvidence>>())
-				.ok_or(Error::Budget("provenance evidence storage"))?,
-			|n, item| {
-				n.checked_add(item.retained_bytes())
-					.ok_or(Error::Budget("provenance evidence storage"))
-			},
-		)
+		self.evidence
+			.capacity()
+			.checked_mul(size_of::<Arc<super::evidence::CompilationEvidence>>())
+			.and_then(|bytes| bytes.checked_add(self.record_bytes))
+			.ok_or(Error::Budget("provenance evidence storage"))
 	}
 	/// Versioned compiler evidence remains attached across graph edits and binding.
 	/// Records are typed historical data; compiler artifact admission independently checks their mathematical content.
@@ -99,9 +97,14 @@ impl ProvenanceGraph {
 		record: Arc<super::evidence::CompilationEvidence>,
 		max_bytes: usize,
 	) -> Result<()> {
+		let extra = record.retained_bytes();
+		let record_bytes = self
+			.record_bytes
+			.checked_add(extra)
+			.ok_or(Error::Budget("provenance evidence storage"))?;
 		let need = self
 			.retained_bytes()?
-			.checked_add(record.retained_bytes())
+			.checked_add(extra)
 			.and_then(|n| n.checked_add(size_of::<Arc<super::evidence::CompilationEvidence>>()))
 			.ok_or(Error::Budget("provenance evidence storage"))?;
 		if need > max_bytes {
@@ -110,10 +113,15 @@ impl ProvenanceGraph {
 		self.evidence
 			.try_reserve_exact(1)
 			.map_err(|_| Error::Budget("provenance evidence allocation"))?;
-		self.evidence.push(record);
-		if self.retained_bytes()? > max_bytes {
+		if self
+			.retained_bytes()?
+			.checked_add(extra)
+			.is_none_or(|n| n > max_bytes)
+		{
 			return Err(Error::Budget("provenance evidence storage"));
 		}
+		self.evidence.push(record);
+		self.record_bytes = record_bytes;
 		Ok(())
 	}
 	fn bytes(nodes: usize, inputs: usize) -> Result<usize> {
@@ -246,6 +254,7 @@ impl ProvenanceGraph {
 			Err(graph) => {
 				let mut result = Self {
 					next_occurrence: graph.next_occurrence,
+					record_bytes: graph.record_bytes,
 					..Self::default()
 				};
 				result

@@ -2,9 +2,11 @@
 //! The native score predicts preferences; it is not a wall-clock estimate.
 
 mod budget;
+mod claim;
 mod cost;
 mod projection;
 pub use budget::*;
+pub use claim::{PassClaim, ScopedClaim};
 pub use cost::*;
 pub use projection::validate_mandatory_projection;
 
@@ -125,11 +127,22 @@ impl OptimizerInput {
 			Self::VerifiedStructured(_) => OptimizerInputKind::VerifiedStructured,
 		}
 	}
+	/// Original finite binding authority, retained separately from execution.
+	#[must_use]
+	pub const fn source_snapshot_id(&self) -> Option<RegionSnapshotId> {
+		match self {
+			Self::Region { source, .. } => Some(source.snapshot_id()),
+			Self::Bound(bound) => Some(bound.source_snapshot_id()),
+			Self::VerifiedStructured(_) => None,
+		}
+	}
+	/// Identity of the executable, including the bound form of an ideal request.
 	#[must_use]
 	pub const fn snapshot_id(&self) -> OptimizerSnapshot {
 		match self {
-			Self::Region { source, .. } => OptimizerSnapshot::Region(source.snapshot_id()),
-			Self::Bound(program) => OptimizerSnapshot::Bound(program.snapshot_id()),
+			Self::Region { bound, .. } | Self::Bound(bound) => {
+				OptimizerSnapshot::Bound(bound.snapshot_id())
+			}
 			Self::VerifiedStructured(program) => {
 				OptimizerSnapshot::Structured(program.ssa().snapshot())
 			}
@@ -153,22 +166,6 @@ pub enum StopReason {
 	Timeout,
 }
 
-/// Evidence attached to the published result.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OptimizationEvidence {
-	OriginalInput,
-	ExactVerified,
-	LocalCertified,
-	GlobalCertified,
-}
-
-/// Native numerical fusion may change rounding without an ideal certificate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RoundingStatus {
-	Unchanged,
-	NumericalFusionChanged,
-}
-
 /// Immutable publication of the best fully admitted result.
 #[derive(Debug)]
 pub struct OptimizationOutcome {
@@ -176,10 +173,10 @@ pub struct OptimizationOutcome {
 	options: OptimizationOptions,
 	budget: BudgetUsage,
 	stop_reason: StopReason,
-	evidence: OptimizationEvidence,
-	rounding: RoundingStatus,
+	claim: ScopedClaim,
 	search_report: Option<crate::BeamReport>,
-	_input_allowance: BudgetLease,
+	_authority: Option<BudgetLease>,
+	_report: BudgetLease,
 	_search_allowances: Vec<BudgetLease>,
 }
 impl OptimizationOutcome {
@@ -195,13 +192,14 @@ impl OptimizationOutcome {
 	pub const fn stop_reason(&self) -> StopReason {
 		self.stop_reason
 	}
+	/// Guarantee for the admitted executable and the returned publication.
 	#[must_use]
-	pub const fn evidence(&self) -> OptimizationEvidence {
-		self.evidence
+	pub const fn claim(&self) -> &ScopedClaim {
+		&self.claim
 	}
 	#[must_use]
-	pub const fn rounding(&self) -> RoundingStatus {
-		self.rounding
+	pub const fn source_snapshot_id(&self) -> Option<RegionSnapshotId> {
+		self.input.source_snapshot_id()
 	}
 	#[must_use]
 	pub const fn search_report(&self) -> Option<&crate::BeamReport> {
@@ -228,8 +226,16 @@ pub struct Optimizer {
 	options: OptimizationOptions,
 	ledger: BudgetLedger,
 	input_allowance: BudgetLease,
+	authority: Option<BudgetLease>,
+	report: BudgetLease,
 }
 impl Optimizer {
+	/// Executable snapshot admitted before any search or terminal treatment.
+	#[must_use]
+	pub const fn snapshot_id(&self) -> OptimizerSnapshot {
+		self.input.snapshot_id()
+	}
+
 	/// Bind the quantum region without discarding original parameter obligations.
 	/// # Errors
 	/// Rejects invalid bindings, deployment mismatch, or unsupported global composition.
@@ -239,25 +245,22 @@ impl Optimizer {
 		options: OptimizationOptions,
 	) -> Result<Self> {
 		let ledger = BudgetLedger::new(options.limits);
-		let allowance = reserve_input(
-			&ledger,
-			InputReservation {
-				operations: program.schedule().len(),
-				edges: program.dependency_count(),
-				provenance_bytes: program.provenance().retained_bytes()?,
-				bindings: bindings.len(),
-				extra_bytes: program.retained_bytes()?,
-				extra_work: program.binding_work_estimate()?,
-				copies: 2,
-			},
+		let authority = ledger.admit_program(
+			program.storage_walk_bytes(),
+			program.storage_walk_work(),
+			0,
+			|walk| program.retained_bytes_with(walk),
 		)?;
+		let binding = reserve_binding(&ledger, &program, bindings.len(), authority.bytes())?;
 		let source = Box::new(program.clone());
 		let bound = program.bind(bindings)?;
+		let allowance = ledger.publish_bound(&bound, binding)?;
 		Self::admit(
 			OptimizerInput::Region { source, bound },
 			options,
 			ledger,
 			allowance,
+			Some(authority),
 		)
 	}
 	/// Admit a bound circuit while retaining its own pass APIs.
@@ -265,19 +268,14 @@ impl Optimizer {
 	/// Rejects deployment mismatch or unsupported global composition.
 	pub fn from_bound(program: BoundRegion, options: OptimizationOptions) -> Result<Self> {
 		let ledger = BudgetLedger::new(options.limits);
-		let allowance = reserve_input(
-			&ledger,
-			InputReservation {
-				operations: program.instructions().len(),
-				edges: program.dependencies().len(),
-				provenance_bytes: program.provenance().retained_bytes()?,
-				bindings: program.binding_storage().len(),
-				extra_bytes: program.retained_bytes()?,
-				extra_work: 0,
-				copies: 1,
-			},
-		)?;
-		Self::admit(OptimizerInput::Bound(program), options, ledger, allowance)
+		let allowance = ledger.admit_bound(&program, 0)?;
+		Self::admit(
+			OptimizerInput::Bound(program),
+			options,
+			ledger,
+			allowance,
+			None,
+		)
 	}
 	/// Admit independently verified structured SSA. Its original syntax stays owned.
 	/// # Errors
@@ -287,26 +285,13 @@ impl Optimizer {
 		options: OptimizationOptions,
 	) -> Result<Self> {
 		let ledger = BudgetLedger::new(options.limits);
-		let retained = program
-			.retained_bytes()
-			.map_err(|_| Error::Budget("structured input storage"))?;
-		let allowance = reserve_input(
-			&ledger,
-			InputReservation {
-				operations: 0,
-				edges: 0,
-				provenance_bytes: 0,
-				bindings: 0,
-				extra_bytes: retained,
-				extra_work: 0,
-				copies: 1,
-			},
-		)?;
+		let allowance = ledger.admit_structured(&program, 0)?;
 		Self::admit(
 			OptimizerInput::VerifiedStructured(program),
 			options,
 			ledger,
 			allowance,
+			None,
 		)
 	}
 	fn admit(
@@ -314,6 +299,7 @@ impl Optimizer {
 		options: OptimizationOptions,
 		ledger: BudgetLedger,
 		input_allowance: BudgetLease,
+		authority: Option<BudgetLease>,
 	) -> Result<Self> {
 		match &input {
 			OptimizerInput::Region { bound: program, .. } | OptimizerInput::Bound(program) => {
@@ -368,11 +354,23 @@ impl Optimizer {
 				}
 			}
 		}
+		let report_bytes = const {
+			size_of::<crate::BeamReport>()
+				+ crate::beam::SELECTED_STEP_BYTES
+				+ 4 * size_of::<BudgetLease>()
+		};
+		let report = ledger.reserve(
+			BudgetCategory::Provenance,
+			0,
+			u64::try_from(report_bytes).map_err(|_| Error::StorageLimit)?,
+		)?;
 		Ok(Self {
 			input,
 			options,
 			ledger,
 			input_allowance,
+			authority,
+			report,
 		})
 	}
 	#[must_use]
@@ -392,15 +390,15 @@ impl Optimizer {
 	#[must_use]
 	pub fn finish_without_search(self) -> OptimizationOutcome {
 		OptimizationOutcome {
+			claim: ScopedClaim::unchanged(self.input.snapshot_id()),
 			input: self.input,
 			options: self.options,
 			budget: self.ledger.usage(),
 			stop_reason: StopReason::NoSearchConfigured,
-			evidence: OptimizationEvidence::OriginalInput,
-			rounding: RoundingStatus::Unchanged,
 			search_report: None,
-			_input_allowance: self.input_allowance,
-			_search_allowances: Vec::new(),
+			_authority: self.authority,
+			_report: self.report,
+			_search_allowances: vec![self.input_allowance],
 		}
 	}
 	/// Run deterministic bounded algebraic search, then publish the best fully admitted result.
@@ -410,16 +408,21 @@ impl Optimizer {
 		self,
 		options: crate::BeamOptions,
 	) -> std::result::Result<OptimizationOutcome, crate::CompilerError> {
-		let result = crate::beam::run(self.input, &self.options, &self.ledger, options)?;
+		let result = crate::beam::run(
+			(self.input, self.input_allowance),
+			&self.options,
+			&self.ledger,
+			options,
+		)?;
 		Ok(OptimizationOutcome {
 			input: result.input,
 			options: self.options,
 			budget: self.ledger.usage(),
 			stop_reason: result.stop_reason,
-			evidence: result.evidence,
-			rounding: result.rounding,
+			claim: *result.report.claim(),
 			search_report: Some(result.report),
-			_input_allowance: self.input_allowance,
+			_authority: self.authority,
+			_report: self.report,
 			_search_allowances: result.allowances,
 		})
 	}
@@ -435,7 +438,7 @@ impl Optimizer {
 		limits: quest_math::Limits,
 	) -> std::result::Result<OptimizationOutcome, crate::CompilerError> {
 		let result = crate::beam::run_with_workers(
-			self.input,
+			(self.input, self.input_allowance),
 			&self.options,
 			&self.ledger,
 			options,
@@ -448,69 +451,44 @@ impl Optimizer {
 			options: self.options,
 			budget: self.ledger.usage(),
 			stop_reason: result.stop_reason,
-			evidence: result.evidence,
-			rounding: result.rounding,
+			claim: *result.report.claim(),
 			search_report: Some(result.report),
-			_input_allowance: self.input_allowance,
+			_authority: self.authority,
+			_report: self.report,
 			_search_allowances: result.allowances,
 		})
 	}
 }
 
-#[derive(Clone, Copy)]
-struct InputReservation {
-	operations: usize,
-	edges: usize,
-	provenance_bytes: usize,
+/// Source authority is already live. Reserve the clone, binding environment,
+/// bound instructions, graph and validation indices before lowering the copy.
+fn reserve_binding(
+	ledger: &BudgetLedger,
+	program: &QuantumRegion,
 	bindings: usize,
-	extra_bytes: usize,
-	extra_work: u64,
-	copies: usize,
-}
-fn reserve_input(ledger: &BudgetLedger, estimate: InputReservation) -> Result<BudgetLease> {
-	let InputReservation {
-		operations,
-		edges,
-		provenance_bytes,
-		bindings,
-		extra_bytes,
-		extra_work,
-		copies,
-	} = estimate;
-	let per_operation = std::mem::size_of::<crate::Instruction>()
-		.checked_add(std::mem::size_of::<
-			quest_language::quantum::model::Occurrence,
-		>())
-		.and_then(|n| n.checked_add(std::mem::size_of::<[usize; 8]>()))
-		.ok_or(Error::Budget("optimizer input storage"))?;
-	let per_edge = std::mem::size_of::<crate::DependencyEdge>()
-		.checked_mul(4)
-		.ok_or(Error::Budget("optimizer input storage"))?;
-	let bytes = operations
-		.checked_mul(per_operation)
-		.and_then(|n| n.checked_add(edges.checked_mul(per_edge)?))
-		.and_then(|n| n.checked_add(provenance_bytes))
-		.and_then(|n| n.checked_add(extra_bytes))
+	metadata: u64,
+) -> Result<BudgetLease> {
+	let count = program.schedule().len();
+	let extra = count
+		.checked_mul(const { size_of::<crate::Instruction>() + 256 })
 		.and_then(|n| {
-			n.checked_add(bindings.checked_mul(std::mem::size_of::<(ParameterId, f64)>())?)
+			n.checked_add(
+				program
+					.dependency_count()
+					.checked_mul(const { 4 * size_of::<crate::DependencyEdge>() })?,
+			)
 		})
-		.and_then(|n| n.checked_mul(copies))
-		.and_then(|n| n.checked_add(128))
-		.ok_or(Error::Budget("optimizer input storage"))?;
-	let work = operations
-		.checked_mul(8)
-		.and_then(|n| n.checked_add(edges.checked_mul(2)?))
-		.and_then(|n| n.checked_add(bindings.checked_mul(2)?))
-		.and_then(|n| n.checked_add(extra_bytes.div_ceil(64)))
-		.and_then(|n| n.checked_add(1))
-		.ok_or(Error::Budget("optimizer binding work"))?;
-	let work = u64::try_from(work)
-		.map_err(|_| Error::Budget("optimizer binding work"))?
-		.checked_add(extra_work)
-		.ok_or(Error::Budget("optimizer binding work"))?;
-	ledger.reserve(
-		BudgetCategory::Provenance,
-		work,
-		u64::try_from(bytes).map_err(|_| Error::Budget("optimizer input storage"))?,
-	)
+		.and_then(|n| n.checked_add(bindings.checked_mul(128)?))
+		.and_then(|n| n.checked_add(program.storage_walk_bytes()))
+		.ok_or(Error::StorageLimit)?;
+	let bytes = metadata
+		.checked_mul(2)
+		.and_then(|n| n.checked_add(u64::try_from(extra).ok()?))
+		.ok_or(Error::StorageLimit)?;
+	let work = program
+		.binding_work_estimate()?
+		.checked_add(u64::try_from(bindings).map_err(|_| Error::WorkLimit)?)
+		.and_then(|n| n.checked_add(bytes.div_ceil(64)))
+		.ok_or(Error::WorkLimit)?;
+	ledger.reserve(BudgetCategory::Candidate, work, bytes)
 }

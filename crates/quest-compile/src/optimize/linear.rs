@@ -78,8 +78,9 @@ pub struct LinearRewrite {
 	pub provenance: ProvenanceId,
 	pub outputs: Vec<OccurrenceId>,
 }
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct LinearReport {
+	claim: crate::ScopedClaim,
 	pub before_operations: usize,
 	pub after_operations: usize,
 	pub considered_windows: usize,
@@ -90,6 +91,12 @@ pub struct LinearReport {
 	pub rewrites: Vec<LinearRewrite>,
 	pub provenance: Arc<ProvenanceGraph>,
 }
+impl LinearReport {
+	#[must_use]
+	pub const fn claim(&self) -> &crate::ScopedClaim {
+		&self.claim
+	}
+}
 
 pub struct Work {
 	pub used: usize,
@@ -97,12 +104,9 @@ pub struct Work {
 }
 impl Work {
 	pub fn charge(&mut self, amount: usize) -> Result<()> {
-		self.used = self
-			.used
-			.checked_add(amount)
-			.ok_or(Error::Budget("linear work"))?;
+		self.used = self.used.checked_add(amount).ok_or(Error::WorkLimit)?;
 		if self.used > self.maximum {
-			return Err(Error::Budget("linear work"));
+			return Err(Error::WorkLimit);
 		}
 		Ok(())
 	}
@@ -412,7 +416,7 @@ pub fn program_preflight(program: &QuantumRegion, options: LinearOptions) -> Res
 		.checked_add(program.provenance_arc().copy_work()?)
 		.is_none_or(|work| work > options.max_work)
 	{
-		return Err(Error::Budget("linear scan work"));
+		return Err(Error::WorkLimit);
 	}
 	// One root per operation and one immediate-input edge per window member.
 	// Reports and rewritten occurrences share history instead of copying leaves.
@@ -526,7 +530,15 @@ impl LinearPasses for QuantumRegion {
 			before_operations: self.occurrences().len(),
 			after_operations: self.occurrences().len(),
 			provenance: Arc::clone(self.provenance_arc()),
-			..LinearReport::default()
+			claim: crate::ScopedClaim::unchanged(crate::OptimizerSnapshot::Region(
+				self.snapshot_id(),
+			)),
+			accepted_windows: 0,
+			considered_windows: 0,
+			gaussian_operations: 0,
+			pmh_operations: 0,
+			work: 0,
+			rewrites: Vec::new(),
 		};
 		if !self.explicit_edges().is_empty() {
 			return Ok((self, report));
@@ -622,17 +634,17 @@ impl LinearPasses for QuantumRegion {
 		}
 		report.work = work.used;
 		report.after_operations = output.len();
+		if report.rewrites.is_empty() {
+			return Ok((self, report));
+		}
 		report.provenance = Arc::new(provenance);
-		let result = Self::from_parts(
-			self.owner(),
-			self.num_qubits(),
-			self.num_bits(),
-			self.parameter_storage().clone(),
+		let (result, claim) = crate::optimize::publish_region(
+			&self,
 			output,
-			self.explicit_edges().clone(),
-			self.limits(),
-			Arc::clone(&report.provenance),
+			&report.provenance,
+			crate::PassClaim::ExactReplayed,
 		)?;
+		report.claim = claim;
 		Ok((result, report))
 	}
 }

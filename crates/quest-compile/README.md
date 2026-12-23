@@ -27,9 +27,17 @@ these capabilities in the common program.
 
 Import `quest_compile::prelude::*` for finite compiler extension traits. Passes
 retain full phase and signed controls, preserve source traps and effects, and
-independently verify transformed publications. Numerical fusion changes rounding
-and grants no exact cancellation authority. Optional candidate generators remain
-separate from independent certification.
+validate transformed publications. Each pass report exposes a read-only
+`claim()` between two snapshots. A checked algebraic rewrite and an independent
+replay give different guarantees. A numerical product can change rounding and
+has no certified error bound. Earlier certificates remain scoped to their
+original targets and replacements.
+
+The [optimization guide](../../docs/book/src/optimization.md) covers migration,
+automatic Native V2 fusion and global approximation requirements. Portable
+`fuse` bounds product work separately. Terminal search charges a shared
+`BudgetLedger` for live inputs, candidates and scratch. Inspect `usage()` for
+cumulative work, peak bytes and current retained bytes.
 
 `export_source` retains original QASM syntax. `export_compiled` persists optimized
 SSA, captures, exact targets, payloads and source evidence in a versioned digest

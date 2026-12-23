@@ -10,7 +10,7 @@ use crate::{
 };
 use dashu_base::Signed;
 use dashu_int::IBig;
-use quest_language::quantum::model::{Instruction, Occurrence, Operation, SemanticOperation};
+use quest_language::quantum::model::{Instruction, Occurrence, SemanticOperation};
 use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Clone)]
@@ -573,33 +573,6 @@ fn semantic(operation: AffineOp, owner: u64) -> SemanticOperation {
 		},
 	}
 }
-fn same_affine_operation(expected: &Operation, actual: &Operation) -> bool {
-	match (expected, actual) {
-		(
-			Operation::Gate {
-				gate: first,
-				targets: first_targets,
-				controls: first_controls,
-			},
-			Operation::Gate {
-				gate: second,
-				targets: second_targets,
-				controls: second_controls,
-			},
-		) => first == second && first_targets == second_targets && first_controls == second_controls,
-		(
-			Operation::GlobalPhase {
-				radians: first,
-				controls: first_controls,
-			},
-			Operation::GlobalPhase {
-				radians: second,
-				controls: second_controls,
-			},
-		) => first.to_bits() == second.to_bits() && first_controls == second_controls,
-		_ => false,
-	}
-}
 #[expect(
 	clippy::suspicious_operation_groupings,
 	reason = "A bound source identity is compared to the original source publication identity"
@@ -617,10 +590,14 @@ fn validate_source(
 	{
 		return Err(Error::InvalidId);
 	}
-	let overlap = source
-		.retained_bytes()?
-		.checked_add(bound.retained_bytes()?)
+	// The programs share immutable matrix allocations. Only their metadata
+	// and the identity walk need additional scratch during replay.
+	let source_metadata = source.retained_bytes()?.checked_sub(source.matrix_bytes());
+	let bound_metadata = bound.retained_bytes()?.checked_sub(bound.matrix_bytes());
+	let overlap = source_metadata
+		.and_then(|n| n.checked_add(bound_metadata?))
 		.and_then(|n| n.checked_mul(3))
+		.and_then(|n| n.checked_add(source.storage_walk_bytes().max(bound.storage_walk_bytes())))
 		.ok_or(Error::Budget("symbolic parity overlap"))?;
 	if overlap > options.linear.max_bytes {
 		return Err(Error::Budget("symbolic parity overlap"));
@@ -642,24 +619,10 @@ fn validate_source(
 		return Err(Error::Binding);
 	}
 	let rebound = source.clone().bind(&pairs)?; // Replays every original source obligation.
-	// BoundRegion has no public mutator. Its source snapshot identity and
-	// binding map establish immutable lineage; rebind checks all original
-	// finite-conversion obligations. Compare the eligible affine payloads
-	// structurally, with scalar bit identity, before using them in a proof.
-	for ((item, expected), actual) in source
-		.occurrences()
-		.iter()
-		.zip(rebound.instructions())
-		.zip(bound.instructions())
-	{
-		if expected.id() != actual.id()
-			|| expected.provenance() != actual.provenance()
-			|| expected.angle_targets() != actual.angle_targets()
-			|| (eligible(&item.operation)
-				&& !same_affine_operation(expected.operation(), actual.operation()))
-		{
-			return Err(Error::InvalidId);
-		}
+	// We rebuild even the untouched prefix and suffix from the ideal source.
+	// A compiled replacement may share its source ID while changing either.
+	if !super::super::replay::matches_binding(&rebound, bound) {
+		return Err(Error::InvalidId);
 	}
 	Ok(pairs)
 }
@@ -710,6 +673,14 @@ impl BoundParityPasses for QuantumRegion {
 		if start_offset > self.occurrences().len() {
 			return Err(Error::InvalidId);
 		}
+		// The executable check below requires every matrix to share the
+		// source's storage. Keep this payload allowance out of all scratch.
+		let mut options = options;
+		options.linear.max_bytes = options
+			.linear
+			.max_bytes
+			.checked_sub(self.matrix_bytes())
+			.ok_or(Error::Budget("symbolic parity overlap"))?;
 		let narrowed = linear::program_preflight(self, options.linear)?;
 		let mut work = linear::program_work(self, options.linear)?;
 		work.charge(
@@ -724,12 +695,11 @@ impl BoundParityPasses for QuantumRegion {
 			linear: narrowed,
 			..options
 		};
-		let mut report = ParityReport {
-			before_operations: bound.instructions().len(),
-			after_operations: bound.instructions().len(),
-			provenance: Arc::clone(bound.provenance_arc()),
-			..ParityReport::default()
-		};
+		let mut report = ParityReport::new(
+			crate::OptimizerSnapshot::Bound(bound.snapshot_id()),
+			bound.instructions().len(),
+			Arc::clone(bound.provenance_arc()),
+		);
 		let Some(offset) = self
 			.occurrences()
 			.iter()
@@ -771,15 +741,31 @@ impl BoundParityPasses for QuantumRegion {
 			.occurrences()
 			.get(offset..end)
 			.ok_or(Error::InvalidId)?;
-		let bound_window = bound
+		// Independent operations may be scheduled in a different order
+		// after taking an adjoint. Only occurrence identity joins them.
+		let length = bound.instructions().len();
+		let height = usize::try_from(length.checked_ilog2().unwrap_or(0))
+			.map_err(|_| Error::WorkLimit)?
+			.saturating_add(2);
+		work.charge(
+			length
+				.checked_add(count)
+				.and_then(|n| n.checked_mul(height))
+				.ok_or(Error::WorkLimit)?,
+		)?;
+		let by_id = bound
 			.instructions()
-			.get(offset..end)
-			.ok_or(Error::InvalidId)?;
+			.iter()
+			.map(|instruction| (instruction.id(), instruction))
+			.collect::<BTreeMap<_, _>>();
 		let input = window
 			.iter()
-			.zip(bound_window)
-			.map(|(item, instruction)| adapt(item, instruction, options, &mut work))
+			.map(|item| {
+				let instruction = by_id.get(&item.id).ok_or(Error::InvalidId)?;
+				adapt(item, instruction, options, &mut work)
+			})
 			.collect::<Result<Vec<_>>>();
+		drop(by_id);
 		let input = match input {
 			Ok(input) => input,
 			Err(Error::Unsupported("signed-zero symbolic parity")) => {
@@ -862,6 +848,10 @@ impl BoundParityPasses for QuantumRegion {
 				report.work = work.used;
 				report.rewrites.push(rewrite);
 				report.provenance = provenance;
+				report.claim = report.claim.changed(
+					crate::OptimizerSnapshot::Bound(result.snapshot_id()),
+					crate::PassClaim::ExactReplayed,
+				);
 				Ok((result, report))
 			}
 			Err(error) if fallback(&error) => {

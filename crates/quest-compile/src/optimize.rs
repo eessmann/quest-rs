@@ -4,9 +4,11 @@ mod fusion;
 mod linear;
 mod numerical;
 mod parity;
+mod replay;
 mod terminal;
 
 pub use exact::{ExactOptions, ExactPasses};
+pub use fusion::FusionStatus;
 pub use linear::{
 	Cnot, LinearCandidateStrategy, LinearOptions, LinearPasses, LinearReport, LinearRewrite,
 	LinearSynthesis, synthesize_cnot,
@@ -23,6 +25,33 @@ pub use terminal::*;
 use crate::{OccurrenceId, ProvenanceGraph, ProvenanceId};
 use quest_language::{Axis, GateKind};
 use std::{sync::Arc, time::Duration};
+
+/// Publish a verified symbolic replacement with the source's binding obligations.
+/// The caller supplies the guarantee established by its own rule or verifier.
+pub fn publish_region(
+	source: &crate::QuantumRegion,
+	output: Vec<crate::Occurrence>,
+	provenance: &Arc<ProvenanceGraph>,
+	kind: crate::PassClaim,
+) -> crate::Result<(crate::QuantumRegion, crate::ScopedClaim)> {
+	let program = crate::QuantumRegion::from_parts(
+		source.owner(),
+		source.num_qubits(),
+		source.num_bits(),
+		source.parameter_storage().clone(),
+		output,
+		source.explicit_edges().clone(),
+		source.limits(),
+		Arc::clone(provenance),
+	)?;
+	let claim =
+		crate::ScopedClaim::unchanged(crate::OptimizerSnapshot::Region(source.snapshot_id()))
+			.changed(
+				crate::OptimizerSnapshot::Region(program.snapshot_id()),
+				kind,
+			);
+	Ok((program, claim))
+}
 
 /// Gates known to commute with rotations around one Pauli axis on the same
 /// target. Intrinsic controls have to be separated before applying this rule.
@@ -59,28 +88,42 @@ pub struct Rewrite {
 }
 #[derive(Debug, Clone)]
 pub struct OptimizationReport {
+	claim: crate::ScopedClaim,
 	pub before_operations: usize,
 	pub after_operations: usize,
 	pub before_depth: usize,
 	pub after_depth: usize,
 	pub removed: Vec<ProvenanceId>,
 	pub provenance: Arc<ProvenanceGraph>,
+	/// Non-product work, including scheduling, proof and provenance.
 	pub work: usize,
 	pub rewrites: Vec<Rewrite>,
 	/// Elapsed time of the compiler pass.
 	pub elapsed: Duration,
+	/// Distinct padded matrix payloads retained in the returned program.
 	pub matrix_bytes: usize,
-	/// Conservative peak payload and temporary matrix allocation during the
-	/// pass; shared immutable inputs are counted once per occurrence.
+	/// Peak distinct input, product and scratch matrix bytes in this pass.
 	pub peak_matrix_bytes: usize,
-	/// Numeric fusion changes rounding; no certified approximation bound is claimed.
-	pub numerical_rounding_changed: bool,
+	/// Cumulative product work, including rejected or nonfinite results.
+	pub matrix_work: usize,
+	/// Local limits encountered during numerical fusion. Empty for exact passes.
+	pub fusion_status: Option<FusionStatus>,
 	/// Numerical fusion reports both estimates, even if no pair was fused.
 	/// Exact passes leave this empty.
 	pub logical: Option<LogicalChange>,
 }
 impl OptimizationReport {
-	const fn new(before: usize, depth: usize, provenance: Arc<ProvenanceGraph>) -> Self {
+	#[must_use]
+	pub const fn claim(&self) -> &crate::ScopedClaim {
+		&self.claim
+	}
+
+	const fn new(
+		input: crate::OptimizerSnapshot,
+		before: usize,
+		depth: usize,
+		provenance: Arc<ProvenanceGraph>,
+	) -> Self {
 		Self {
 			before_operations: before,
 			after_operations: before,
@@ -93,7 +136,9 @@ impl OptimizationReport {
 			elapsed: Duration::ZERO,
 			matrix_bytes: 0,
 			peak_matrix_bytes: 0,
-			numerical_rounding_changed: false,
+			matrix_work: 0,
+			fusion_status: None,
+			claim: crate::ScopedClaim::unchanged(input),
 			logical: None,
 		}
 	}

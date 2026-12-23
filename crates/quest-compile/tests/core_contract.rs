@@ -101,13 +101,15 @@ fn channel_admission_counts_existing_payloads_and_residual_scratch() -> Result<(
 	)?;
 	let q = b.qubit(0)?;
 	b.numerical(matrix.clone(), &[q], &[])?;
-	// The resident 128-byte payload, new payload and completeness sum require
-	// 384 bytes during admission, although the final two payloads would fit.
+	// Independent storage would need two 128-byte payloads and a Gram sum.
+	let separate = BoundGate::Id.matrix(MatrixPolicy::default())?;
 	expect_true!(matches!(
-		b.channel(vec![matrix], &[q], 1e-12),
+		b.channel(vec![separate], &[q], 1e-12),
 		Err(Error::Budget(_))
 	));
-	expect_eq!(b.gate(Gate::X, &[q], &[])?.index(), 1);
+	// The failed admission leaves the original identity and next ID intact.
+	expect_eq!(b.channel(vec![matrix], &[q], 1e-12)?.index(), 1);
+	expect_eq!(b.finish()?.matrix_bytes(), 128);
 	Ok(())
 }
 

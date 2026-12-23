@@ -210,13 +210,27 @@ fn finite_synthesis_evidence_survives_normal_import_and_compiled_export() -> Res
 	use quest_compile::{Gate, NativeSynthesis, QuantumRegionBuilder, prelude::*};
 	let mut b = QuantumRegionBuilder::new(1, 0)?;
 	b.gate(Gate::Rz(Angle::pi(0, 1)?), &[b.qubit(0)?], &[])?;
-	let (region, report) = b.finish()?.synthesize_rotations(
+	let source = b.finish()?;
+	let input = source.snapshot_id();
+	let (region, report) = source.synthesize_rotations(
 		&NativeSynthesis::default(),
 		0.1,
 		23,
 		quest_compile::certified::Limits::default(),
 	)?;
 	expect_eq!(report.rotations.len(), 1);
+	expect_eq!(
+		report.claim().kind(),
+		quest_compile::PassClaim::GlobalCertified
+	);
+	expect_eq!(
+		report.claim().input(),
+		quest_compile::OptimizerSnapshot::Region(input)
+	);
+	expect_eq!(
+		report.claim().output(),
+		quest_compile::OptimizerSnapshot::Region(region.snapshot_id())
+	);
 	let program = Program::<Constructed>::from_region(region, &[])?
 		.verify()?
 		.lower()?

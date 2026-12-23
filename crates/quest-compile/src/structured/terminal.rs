@@ -1,11 +1,11 @@
 //! Transactional terminal fusion for mixed executable regions.
+mod fragment;
 use super::exact::{self, Context, ResolvedGate, Wire};
 use crate::TerminalPasses;
 use crate::{
 	Angle, ApproximationMode, BoundGate, BudgetCategory, BudgetLease, BudgetLedger, Control,
-	ControlState, CostProfile, Gate, LanguageError, MatrixPolicy, OptimizationOptions,
-	OracleFragment, Program, QuantumRegionBuilder, StructuredQuantumError, TerminalOptions,
-	TerminalStatus, Verified,
+	ControlState, CostProfile, Gate, LanguageError, OptimizationOptions, Program,
+	QuantumRegionBuilder, StructuredQuantumError, TerminalOptions, TerminalStatus, Verified,
 };
 use quest_language::{
 	GateKind,
@@ -25,13 +25,48 @@ pub enum StructuredTerminalError {
 	Quantum(#[from] StructuredQuantumError),
 }
 type Result<T> = std::result::Result<T, StructuredTerminalError>;
+impl StructuredTerminalError {
+	pub(super) fn exhaustion(self) -> Result<TerminalStatus> {
+		use crate::Error;
+		let circuit = match &self {
+			Self::Circuit(error) | Self::Quantum(StructuredQuantumError::Circuit(error)) => error,
+			Self::Language(error) | Self::Quantum(StructuredQuantumError::Language(error)) => {
+				match error {
+					LanguageError::Circuit(error) => error.as_ref(),
+					LanguageError::Budget(_) => return Ok(TerminalStatus::StorageLimit),
+					LanguageError::Semantic(error)
+						if error.kind == quest_language::semantic::ErrorKind::Resource =>
+					{
+						let resource = error
+							.resource
+							.map(|usage| usage.resource)
+							.or(error.overflow_resource);
+						return Ok(
+							if resource == Some(quest_language::ResourceKind::OptimizationWork) {
+								TerminalStatus::WorkLimit
+							} else {
+								TerminalStatus::StorageLimit
+							},
+						);
+					}
+					_ => return Err(self),
+				}
+			}
+		};
+		match circuit {
+			Error::WorkLimit => Ok(TerminalStatus::WorkLimit),
+			Error::StorageLimit | Error::Budget(_) => Ok(TerminalStatus::StorageLimit),
+			_ => Err(self),
+		}
+	}
+}
 #[derive(Debug, Clone)]
 pub struct StructuredTerminalReport {
-	input: ssa::SnapshotId,
-	output: ssa::SnapshotId,
+	claim: crate::ScopedClaim,
 	windows: usize,
 	rewrites: Vec<StructuredFusion>,
 	status: TerminalStatus,
+	fusion: Option<crate::FusionStatus>,
 }
 /// Immediate source occurrences and the fixed ordered oracle interface.
 #[derive(Debug, Clone)]
@@ -40,14 +75,39 @@ pub struct StructuredFusion {
 	pub interface: Vec<ssa::Place>,
 	pub capture: usize,
 }
+const REPORT_BYTES: usize = size_of::<StructuredTerminalReport>();
+
+fn report_storage(rewrites: &[StructuredFusion], capacity: usize) -> usize {
+	let fixed = capacity.saturating_mul(size_of::<StructuredFusion>());
+	rewrites.iter().fold(fixed, |total, rewrite| {
+		let bytes = total
+			.saturating_add(
+				rewrite
+					.inputs
+					.capacity()
+					.saturating_mul(size_of::<crate::StructuredOccurrence>()),
+			)
+			.saturating_add(
+				rewrite
+					.interface
+					.capacity()
+					.saturating_mul(size_of::<ssa::Place>()),
+			);
+		rewrite.interface.iter().fold(bytes, |total, place| {
+			total.saturating_add(
+				place
+					.indices
+					.capacity()
+					.saturating_mul(size_of::<ssa::ValueId>()),
+			)
+		})
+	})
+}
+
 impl StructuredTerminalReport {
 	#[must_use]
-	pub const fn input_snapshot(&self) -> ssa::SnapshotId {
-		self.input
-	}
-	#[must_use]
-	pub const fn output_snapshot(&self) -> ssa::SnapshotId {
-		self.output
+	pub const fn claim(&self) -> &crate::ScopedClaim {
+		&self.claim
 	}
 	#[must_use]
 	pub const fn fused_windows(&self) -> usize {
@@ -57,9 +117,11 @@ impl StructuredTerminalReport {
 	pub const fn status(&self) -> TerminalStatus {
 		self.status
 	}
+	/// First configured limit reached across the attempted windows, or
+	/// completion when all fit. No window attempted returns `None`.
 	#[must_use]
-	pub const fn rounding_changed(&self) -> bool {
-		self.windows != 0
+	pub const fn fusion_status(&self) -> Option<crate::FusionStatus> {
+		self.fusion
 	}
 	#[must_use]
 	pub fn rewrites(&self) -> &[StructuredFusion] {
@@ -70,7 +132,7 @@ impl StructuredTerminalReport {
 pub struct StructuredTerminalOutcome {
 	program: Program<Verified>,
 	report: StructuredTerminalReport,
-	allowances: Vec<BudgetLease>,
+	allowance: BudgetLease,
 }
 impl StructuredTerminalOutcome {
 	#[must_use]
@@ -85,8 +147,11 @@ impl StructuredTerminalOutcome {
 	pub fn into_program(self) -> Program<Verified> {
 		self.program
 	}
-	pub(crate) fn into_parts(self) -> (Program<Verified>, Vec<BudgetLease>) {
-		(self.program, self.allowances)
+	pub(super) const fn metadata(&self) -> u64 {
+		self.allowance.bytes()
+	}
+	pub(super) fn into_parts(self) -> (Program<Verified>, StructuredTerminalReport, BudgetLease) {
+		(self.program, self.report, self.allowance)
 	}
 }
 fn count(value: usize) -> Result<u64> {
@@ -131,51 +196,60 @@ impl Program<Verified> {
 		ledger: &BudgetLedger,
 	) -> Result<StructuredTerminalOutcome> {
 		validate_target(&self, options)?;
+		let input = ledger.admit_structured(&self, REPORT_BYTES)?;
+		self.fuse_terminal_admitted(terminal, options, ledger, input, REPORT_BYTES)
+	}
+
+	pub(super) fn fuse_terminal_admitted(
+		self,
+		terminal: TerminalOptions,
+		options: &OptimizationOptions,
+		ledger: &BudgetLedger,
+		input: BudgetLease,
+		report_bytes: usize,
+	) -> Result<StructuredTerminalOutcome> {
 		let snapshot = self.ssa().snapshot();
-		let retained = self.retained_bytes()?;
-		let input = ledger.reserve(BudgetCategory::Candidate, 0, count(retained)?)?;
+		let metadata = input.bytes();
 		let mut outcome = StructuredTerminalOutcome {
 			program: self,
 			report: StructuredTerminalReport {
-				input: snapshot,
-				output: snapshot,
+				claim: crate::ScopedClaim::unchanged(crate::OptimizerSnapshot::Structured(
+					snapshot,
+				)),
 				windows: 0,
 				rewrites: Vec::new(),
 				status: TerminalStatus::Complete,
+				fusion: None,
 			},
-			allowances: vec![input],
+			allowance: input,
 		};
 		if !matches!(options.target().profile(), CostProfile::NativeV2(_))
 			|| matches!(options.approximation(), ApproximationMode::Global(_))
 		{
 			return Ok(outcome);
 		}
-		match transform(&outcome.program, terminal, options, ledger) {
-			Ok(Some((program, rewrites, status, allowances))) => {
-				outcome.report.output = program.ssa().snapshot();
+		match transform(
+			&outcome.program,
+			terminal,
+			options,
+			ledger,
+			metadata,
+			report_bytes,
+			&mut outcome.report.fusion,
+		) {
+			Ok((Some((program, rewrites, publication)), status)) => {
+				outcome.report.claim = outcome.report.claim.changed(
+					crate::OptimizerSnapshot::Structured(program.ssa().snapshot()),
+					crate::PassClaim::NumericalRounding,
+				);
 				outcome.program = program;
 				outcome.report.windows = rewrites.len();
 				outcome.report.rewrites = rewrites;
 				outcome.report.status = status;
-				outcome.allowances.extend(allowances);
+				outcome.allowance = publication;
 			}
-			Ok(None) => (),
-			Err(
-				StructuredTerminalError::Circuit(crate::Error::Budget(reason))
-				| StructuredTerminalError::Language(LanguageError::Budget(reason)),
-			) => {
-				outcome.report.status = if reason.contains("work") {
-					TerminalStatus::WorkLimit
-				} else {
-					TerminalStatus::StorageLimit
-				};
-			}
-			Err(StructuredTerminalError::Language(LanguageError::Semantic(error)))
-				if error.kind == quest_language::semantic::ErrorKind::Resource =>
-			{
-				outcome.report.status = TerminalStatus::StorageLimit;
-			}
-			Err(error) => return Err(error),
+			Ok((None, status)) => outcome.report.status = status,
+			Err(error) => outcome.report.status = error.exhaustion()?,
 		}
 		Ok(outcome)
 	}
@@ -258,12 +332,7 @@ pub(crate) fn append_local_gate(
 	Ok(())
 }
 
-type Publication = (
-	Program<Verified>,
-	Vec<StructuredFusion>,
-	TerminalStatus,
-	Vec<BudgetLease>,
-);
+type Publication = (Program<Verified>, Vec<StructuredFusion>, BudgetLease);
 #[expect(
 	clippy::too_many_lines,
 	reason = "Keep SSA and native-fragment preparation in a single atomic publication transaction"
@@ -273,12 +342,14 @@ fn transform(
 	terminal: TerminalOptions,
 	options: &OptimizationOptions,
 	ledger: &BudgetLedger,
-) -> Result<Option<Publication>> {
-	let retained = source.retained_bytes()?;
-	let extra = retained
-		.checked_mul(8)
-		.ok_or(LanguageError::Budget("structured terminal storage"))?;
-	let mut allowances = vec![ledger.reserve(BudgetCategory::Candidate, 0, count(extra)?)?];
+	metadata: u64,
+	report_bytes: usize,
+	fusion: &mut Option<crate::FusionStatus>,
+) -> Result<(Option<Publication>, TerminalStatus)> {
+	// SSA, constants, gates and verifier tables. Existing matrix payloads remain
+	// borrowed from the input and need no second reservation.
+	let mut scratch = ledger.reserve(BudgetCategory::Candidate, 0, metadata.saturating_mul(8))?;
+	let mut allowances = Vec::new();
 	let scan_items = source
 		.ssa()
 		.blocks()
@@ -297,19 +368,15 @@ fn transform(
 						.and_then(|n| n.checked_add(modifiers.len())),
 					_ => Some(0),
 				}
-				.ok_or(LanguageError::Budget("terminal scan work"))?;
+				.ok_or(crate::Error::WorkLimit)?;
 				sum.checked_add(extra)
 					.and_then(|n| n.checked_add(1))
-					.ok_or(LanguageError::Budget("terminal scan work"))
+					.ok_or(crate::Error::WorkLimit)
 			})
 		})?;
 	ledger.reserve(
 		BudgetCategory::Verification,
-		count(
-			scan_items
-				.checked_mul(64)
-				.ok_or(LanguageError::Budget("terminal scan work"))?,
-		)?,
+		count(scan_items.checked_mul(64).ok_or(crate::Error::WorkLimit)?)?,
 		0,
 	)?;
 	let constants = source
@@ -393,13 +460,13 @@ fn transform(
 			}
 			let operands = gates.iter().try_fold(0usize, |sum, gate| {
 				sum.checked_add(gate.wires.len())
-					.ok_or(LanguageError::Budget("terminal interface work"))
+					.ok_or(crate::Error::WorkLimit)
 			})?;
 			let interface_work = operands
 				.checked_mul(operands)
 				.and_then(|n| n.checked_add(gates.len().checked_mul(256)?))
-				.ok_or(LanguageError::Budget("terminal interface work"))?;
-			let scratch = ledger.reserve(
+				.ok_or(crate::Error::WorkLimit)?;
+			let _interface = ledger.reserve(
 				BudgetCategory::Candidate,
 				count(interface_work)?,
 				count(
@@ -430,11 +497,14 @@ fn transform(
 			}
 			let bound = local_program(&gates, &wires)?;
 			let candidate = bound.schedule_and_fuse_embedded(terminal, options.target(), ledger)?;
+			if matches!(fusion, None | Some(crate::FusionStatus::Complete)) {
+				*fusion = Some(candidate.report().fusion_status());
+			}
 			status = match candidate.report().status() {
 				TerminalStatus::Complete => status,
 				other => other,
 			};
-			if !candidate.report().rounding_changed() {
+			if candidate.report().claim().kind() != crate::PassClaim::NumericalRounding {
 				output.extend_from_slice(
 					instructions
 						.get(offset..end)
@@ -443,27 +513,13 @@ fn transform(
 				offset = end;
 				continue;
 			}
-			let bytes = candidate
-				.program()
-				.retained_bytes()?
-				.checked_mul(4)
-				.and_then(|n| n.checked_add(wires.len().checked_mul(2048)?))
-				.and_then(|n| n.checked_add(gates.len().checked_mul(256)?))
-				.ok_or(LanguageError::Budget("terminal fragment storage"))?;
-			let lease = ledger.reserve(
-				BudgetCategory::Candidate,
-				count(
-					gates
-						.len()
-						.checked_mul(128)
-						.ok_or(LanguageError::Budget("terminal fragment work"))?,
-				)?,
-				count(bytes)?,
-			)?;
-			let fragment = OracleFragment::from_program(
-				candidate.into_program(),
-				1e-10,
-				MatrixPolicy::default(),
+			let fragment = fragment::freeze(
+				candidate,
+				gates.len(),
+				wires.len(),
+				ledger,
+				&mut scratch,
+				&mut allowances,
 			)?;
 			let region = raw
 				.append_oracle_region(capture, wires.len(), &mut values, compile)
@@ -530,8 +586,6 @@ fn transform(
 			capture = capture
 				.checked_add(1)
 				.ok_or(LanguageError::Budget("terminal capture"))?;
-			allowances.push(lease);
-			drop(scratch);
 			offset = end;
 		}
 		raw.blocks
@@ -539,15 +593,20 @@ fn transform(
 			.ok_or(crate::Error::InvalidId)?
 			.instructions = output;
 	}
+	drop(constants);
 	if rewrites.is_empty() {
-		return Ok(Some((source.clone(), Vec::new(), status, Vec::new())));
+		return Ok((None, status));
 	}
 	charge_verification(&raw, ledger)?;
 	let verified = raw.verify(compile).map_err(LanguageError::from)?;
-	let published = source
-		.clone()
-		.publish_oracles(verified, bank, compile.storage_bytes)?;
-	Ok(Some((published, rewrites, status, allowances)))
+	let published = source.clone().publish_oracles(verified, bank)?;
+	let publication = ledger.publish_structured(
+		&published,
+		scratch,
+		report_bytes.saturating_add(report_storage(&rewrites, rewrites.capacity())),
+		compile.storage_bytes,
+	)?;
+	Ok((Some((published, rewrites, publication)), status))
 }
 
 #[expect(
@@ -557,7 +616,7 @@ fn transform(
 pub(crate) fn charge_verification(raw: &ssa::Program, ledger: &BudgetLedger) -> Result<()> {
 	let nodes = raw.blocks.iter().try_fold(0usize, |sum, block| {
 		sum.checked_add(block.instructions.len())
-			.ok_or(LanguageError::Budget("terminal verification work"))
+			.ok_or(crate::Error::WorkLimit)
 	})?;
 	let blocks = raw.blocks.len();
 	let work = nodes
@@ -568,7 +627,7 @@ pub(crate) fn charge_verification(raw: &ssa::Program, ledger: &BudgetLedger) -> 
 				.and_then(|b| b.checked_mul(blocks))
 				.and_then(|b| n.checked_add(b))
 		})
-		.ok_or(LanguageError::Budget("terminal verification work"))?;
+		.ok_or(crate::Error::WorkLimit)?;
 	ledger.reserve(BudgetCategory::Verification, count(work)?, 0)?;
 	Ok(())
 }

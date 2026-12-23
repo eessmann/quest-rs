@@ -64,8 +64,9 @@ impl ParitySynthesis {
 		&self.operations
 	}
 }
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct ParityReport {
+	claim: crate::ScopedClaim,
 	pub before_operations: usize,
 	pub after_operations: usize,
 	pub considered_windows: usize,
@@ -76,6 +77,31 @@ pub struct ParityReport {
 	pub rewrites: Vec<LinearRewrite>,
 	pub provenance: Arc<ProvenanceGraph>,
 }
+
+impl ParityReport {
+	const fn new(
+		input: crate::OptimizerSnapshot,
+		before_operations: usize,
+		provenance: Arc<ProvenanceGraph>,
+	) -> Self {
+		Self {
+			claim: crate::ScopedClaim::unchanged(input),
+			before_operations,
+			after_operations: before_operations,
+			provenance,
+			accepted_windows: 0,
+			considered_windows: 0,
+			candidate_window: None,
+			work: 0,
+			rewrites: Vec::new(),
+		}
+	}
+	#[must_use]
+	pub const fn claim(&self) -> &crate::ScopedClaim {
+		&self.claim
+	}
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct Signature {
 	rows: Vec<u64>,
@@ -580,12 +606,11 @@ impl ParityPasses for QuantumRegion {
 		if self.occurrences().len() > max_output_operations {
 			return Err(Error::Budget("parity candidate output"));
 		}
-		let mut report = ParityReport {
-			before_operations: self.occurrences().len(),
-			after_operations: self.occurrences().len(),
-			provenance: Arc::clone(self.provenance_arc()),
-			..ParityReport::default()
-		};
+		let mut report = ParityReport::new(
+			crate::OptimizerSnapshot::Region(self.snapshot_id()),
+			self.occurrences().len(),
+			Arc::clone(self.provenance_arc()),
+		);
 		let options = ParityOptions {
 			linear: linear::program_preflight(&self, options.linear)?,
 			..options
@@ -668,16 +693,13 @@ impl ParityPasses for QuantumRegion {
 		report.work = work.used;
 		report.rewrites.push(rewrite);
 		report.provenance = Arc::new(graph);
-		let result = Self::from_parts(
-			self.owner(),
-			self.num_qubits(),
-			self.num_bits(),
-			self.parameter_storage().clone(),
+		let (result, claim) = crate::optimize::publish_region(
+			&self,
 			output,
-			self.explicit_edges().clone(),
-			self.limits(),
-			Arc::clone(&report.provenance),
+			&report.provenance,
+			crate::PassClaim::ExactAlgebra,
 		)?;
+		report.claim = claim;
 		Ok((result, report))
 	}
 	/// Fold bounded contiguous rational-pi affine windows. Effects, unsupported
@@ -689,12 +711,11 @@ impl ParityPasses for QuantumRegion {
 		if options.linear.max_window_operations == 0 {
 			return Err(Error::Budget("parity window"));
 		}
-		let mut report = ParityReport {
-			before_operations: self.occurrences().len(),
-			after_operations: self.occurrences().len(),
-			provenance: Arc::clone(self.provenance_arc()),
-			..ParityReport::default()
-		};
+		let mut report = ParityReport::new(
+			crate::OptimizerSnapshot::Region(self.snapshot_id()),
+			self.occurrences().len(),
+			Arc::clone(self.provenance_arc()),
+		);
 		if !self.explicit_edges().is_empty() {
 			return Ok((self, report));
 		}
@@ -769,17 +790,17 @@ impl ParityPasses for QuantumRegion {
 		}
 		report.work = work.used;
 		report.after_operations = output.len();
+		if report.rewrites.is_empty() {
+			return Ok((self, report));
+		}
 		report.provenance = Arc::new(provenance);
-		let result = Self::from_parts(
-			self.owner(),
-			self.num_qubits(),
-			self.num_bits(),
-			self.parameter_storage().clone(),
+		let (result, claim) = crate::optimize::publish_region(
+			&self,
 			output,
-			self.explicit_edges().clone(),
-			self.limits(),
-			Arc::clone(&report.provenance),
+			&report.provenance,
+			crate::PassClaim::ExactAlgebra,
 		)?;
+		report.claim = claim;
 		Ok((result, report))
 	}
 }

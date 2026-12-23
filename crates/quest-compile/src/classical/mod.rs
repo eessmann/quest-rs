@@ -23,8 +23,7 @@ impl Default for OptimizationLimits {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OptimizationReport {
-	pub input_snapshot: SnapshotId,
-	pub output_snapshot: SnapshotId,
+	claim: crate::ScopedClaim,
 	pub constants_folded: usize,
 	pub branches_simplified: usize,
 	pub unreachable_blocks_removed: usize,
@@ -34,10 +33,14 @@ pub struct OptimizationReport {
 	pub work: usize,
 }
 impl OptimizationReport {
+	#[must_use]
+	pub const fn claim(&self) -> &crate::ScopedClaim {
+		&self.claim
+	}
+
 	const fn new(snapshot: SnapshotId) -> Self {
 		Self {
-			input_snapshot: snapshot,
-			output_snapshot: snapshot,
+			claim: crate::ScopedClaim::unchanged(crate::OptimizerSnapshot::Structured(snapshot)),
 			constants_folded: 0,
 			branches_simplified: 0,
 			unreachable_blocks_removed: 0,
@@ -67,7 +70,7 @@ impl Budget {
 }
 /// Consume an immutable verified program and publish only a reverified transformed result.
 ///
-/// No program clone is required. Failure consumes the input without exposing a partial candidate.
+/// Preserve the original snapshot on a no-op. Failure exposes no partial candidate.
 /// Export syntax, sources and host captures remain with their external owning wrapper.
 ///
 /// # Errors
@@ -78,7 +81,8 @@ pub fn optimize(
 ) -> Result<(VerifiedProgram, OptimizationReport), SemanticError> {
 	preflight(&program, limits)?;
 	let mut report = OptimizationReport::new(program.snapshot());
-	let mut program = program.into_unverified();
+	let original = program;
+	let mut program = original.program().clone();
 	let mut budget = Budget {
 		remaining: limits.work,
 		limit: limits.work,
@@ -98,7 +102,18 @@ pub fn optimize(
 		..limits.compile
 	};
 	let verified = program.verify(compile)?;
-	report.output_snapshot = verified.snapshot();
+	if report.constants_folded == 0
+		&& report.branches_simplified == 0
+		&& report.unreachable_blocks_removed == 0
+		&& report.common_expressions_removed == 0
+		&& report.dead_instructions_removed == 0
+	{
+		return Ok((original, report));
+	}
+	report.claim = report.claim.changed(
+		crate::OptimizerSnapshot::Structured(verified.snapshot()),
+		crate::PassClaim::ExactAlgebra,
+	);
 	Ok((verified, report))
 }
 fn preflight(program: &VerifiedProgram, limits: OptimizationLimits) -> Result<(), SemanticError> {
@@ -110,7 +125,7 @@ fn preflight(program: &VerifiedProgram, limits: OptimizationLimits) -> Result<()
 	})?;
 	let working = program
 		.retained_bytes()?
-		.checked_mul(2)
+		.checked_mul(3)
 		.and_then(|size| {
 			nodes
 				.checked_mul(512)

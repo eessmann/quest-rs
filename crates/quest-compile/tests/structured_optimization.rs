@@ -20,9 +20,19 @@ fn exact_quantum_windows_cancel_across_constant_indices_and_keep_loop_cfg() -> R
 	let blocks = original.ssa().blocks().len();
 	let input_snapshot = original.ssa().snapshot();
 	let (optimized, report) = original.optimize_quantum(StructuredQuantumOptions::default())?;
-	expect_eq!(report.input_snapshot, input_snapshot);
-	expect_eq!(report.output_snapshot, optimized.ssa().snapshot());
-	expect_ne!(report.input_snapshot, report.output_snapshot);
+	expect_eq!(
+		report.claim().kind(),
+		quest_compile::PassClaim::ExactAlgebra
+	);
+	expect_eq!(
+		report.claim().input(),
+		quest_compile::OptimizerSnapshot::Structured(input_snapshot)
+	);
+	expect_eq!(
+		report.claim().output(),
+		quest_compile::OptimizerSnapshot::Structured(optimized.ssa().snapshot())
+	);
+	expect_ne!(report.claim().input(), report.claim().output());
 	expect_eq!(gates(&optimized), 1);
 	expect_eq!(optimized.ssa().blocks().len(), blocks);
 	expect_eq!(report.before_gates, 5);
@@ -30,6 +40,32 @@ fn exact_quantum_windows_cancel_across_constant_indices_and_keep_loop_cfg() -> R
 	optimized.lower()?.plan()?;
 	Ok(())
 }
+#[gtest]
+fn unchanged_structured_cleanup_keeps_the_verified_snapshot() -> Result<()> {
+	let program = Program::<Constructed>::parse("qubit q; h q;", "unchanged.qasm")?.verify()?;
+	let snapshot = program.ssa().snapshot();
+	let (program, report) = program.optimize_quantum(StructuredQuantumOptions::default())?;
+	expect_eq!(program.ssa().snapshot(), snapshot);
+	expect_eq!(report.claim().kind(), quest_compile::PassClaim::Unchanged);
+	expect_eq!(report.claim().input(), report.claim().output());
+	Ok(())
+}
+
+#[gtest]
+fn identity_elimination_is_algebraic_even_in_linear_mode() -> Result<()> {
+	let program = Program::<Constructed>::parse("qubit q; id q;", "identity.qasm")?.verify()?;
+	let (program, report) = program.optimize_quantum(StructuredQuantumOptions {
+		parity: false,
+		..StructuredQuantumOptions::default()
+	})?;
+	expect_eq!(gates(&program), 0);
+	expect_eq!(
+		report.claim().kind(),
+		quest_compile::PassClaim::ExactAlgebra
+	);
+	Ok(())
+}
+
 #[gtest]
 fn float_parameters_only_allow_structural_inverse_and_never_ideal_pi_folding() -> Result<()> {
 	let source = "qubit q; rz(pi) q; rz(pi) q; barrier q; rx(0.2) q; inv @ rx(0.2) q;";

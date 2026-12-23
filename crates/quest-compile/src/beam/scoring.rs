@@ -1,22 +1,30 @@
 //! Compare forecasts and account for terminal treatment under a shared budget.
 use super::{
-	ApproximationMode, BoundRegion, BudgetCategory, BudgetLease, BudgetLedger, CostComparison,
-	CostProfile, Error, OptimizationOptions, OptimizationTarget, Result, RoundingStatus,
-	StopReason, TargetForecast, TerminalOptions, TerminalPasses, TerminalStatus,
+	ApproximationMode, BeamReport, BoundRegion, BudgetCategory, BudgetLease, BudgetLedger,
+	Candidate, CostComparison, CostProfile, Error, OptimizationOptions, OptimizationTarget, Result,
+	ScopedClaim, StopReason, TargetForecast, TerminalOptions, TerminalStatus,
 };
-pub(super) fn budget_stop(reason: &str) -> StopReason {
-	if reason.contains("byte") || reason.contains("storage") || reason.contains("allocation") {
-		StopReason::StorageLimit
-	} else {
-		StopReason::WorkLimit
+pub(super) const fn budget_stop(error: Error) -> Result<StopReason> {
+	match error {
+		Error::StorageLimit => Ok(StopReason::StorageLimit),
+		Error::WorkLimit | Error::Budget(_) => Ok(StopReason::WorkLimit),
+		error => Err(error),
 	}
 }
 
-pub(super) fn forecast_stop(error: Error) -> Result<StopReason> {
+pub(super) const fn terminal_stop(status: TerminalStatus) -> StopReason {
+	match status {
+		TerminalStatus::WorkLimit => StopReason::WorkLimit,
+		TerminalStatus::StorageLimit => StopReason::StorageLimit,
+		TerminalStatus::Complete => StopReason::Complete,
+		TerminalStatus::Unscorable => StopReason::Unscorable,
+	}
+}
+
+pub(super) const fn forecast_stop(error: Error) -> Result<StopReason> {
 	match error {
-		Error::Budget(reason) => Ok(budget_stop(reason)),
 		Error::Unsupported(_) => Ok(StopReason::Unscorable),
-		error => Err(error),
+		error => budget_stop(error),
 	}
 }
 
@@ -40,67 +48,124 @@ pub(super) fn precedes(
 	}
 }
 
-pub(super) type ScoredPublication = (
-	TargetForecast,
-	Option<BoundRegion>,
-	RoundingStatus,
-	Vec<BudgetLease>,
-	TerminalStatus,
-);
+/// Keep terminal selection, budget ownership and status together through
+/// every handoff, even for an unchanged executable.
+pub(super) struct Scored {
+	pub(super) cost: TargetForecast,
+	pub(super) terminal: Option<BoundRegion>,
+	pub(super) claim: ScopedClaim,
+	pub(super) ownership: super::ownership::CandidateStorage,
+	pub(super) status: TerminalStatus,
+	pub(super) fusion: Option<crate::FusionStatus>,
+}
 
 pub(super) fn score_candidate(
 	bound: &BoundRegion,
 	config: &OptimizationOptions,
 	ledger: &BudgetLedger,
-) -> Result<ScoredPublication> {
+) -> Result<Scored> {
+	let unchanged = ScopedClaim::unchanged(crate::OptimizerSnapshot::Bound(bound.snapshot_id()));
 	if !matches!(config.target().profile(), CostProfile::NativeV2(_))
 		|| matches!(config.approximation(), ApproximationMode::Global(_))
 	{
-		return Ok((
-			config.target().forecast_bound(bound, ledger)?,
-			None,
-			RoundingStatus::Unchanged,
-			Vec::new(),
-			TerminalStatus::Complete,
-		));
+		return Ok(Scored {
+			cost: config.target().forecast_bound(bound, ledger)?,
+			terminal: None,
+			claim: unchanged,
+			ownership: super::ownership::CandidateStorage::default(),
+			status: TerminalStatus::Complete,
+			fusion: None,
+		});
 	}
-	let retained = bound.retained_bytes()?;
-	let copy = ledger.reserve(
-		BudgetCategory::Candidate,
-		0,
-		u64::try_from(retained).map_err(|_| Error::Budget("beam terminal storage"))?,
+	let result = crate::optimize::TerminalSearch::run(
+		bound,
+		TerminalOptions::default(),
+		config.target(),
+		ledger,
 	)?;
-	let terminal =
-		bound
-			.clone()
-			.schedule_and_fuse(TerminalOptions::default(), config.target(), ledger)?;
-	if terminal.report().status() == TerminalStatus::Complete
-		&& let Some(score) = terminal.report().published_cost().cloned()
-	{
-		let rounding = if terminal.report().rounding_changed() {
-			RoundingStatus::NumericalFusionChanged
-		} else {
-			RoundingStatus::Unchanged
-		};
-		let (program, allowances) = terminal.into_parts();
-		return Ok((
-			score,
-			Some(program),
-			rounding,
-			allowances,
-			TerminalStatus::Complete,
-		));
+	let status = result.report.status();
+	let score = result
+		.report
+		.published_cost()
+		.cloned()
+		.ok_or(match status {
+			TerminalStatus::WorkLimit => Error::WorkLimit,
+			TerminalStatus::StorageLimit => Error::StorageLimit,
+			_ => Error::Unsupported("unscorable input forecast"),
+		})?;
+	let mut ownership = super::ownership::CandidateStorage::default();
+	let terminal = result.winner.map(|(program, lease)| {
+		ownership.publication.push(lease);
+		program
+	});
+	Ok(Scored {
+		cost: score,
+		terminal,
+		claim: *result.report.claim(),
+		ownership,
+		status,
+		fusion: Some(result.report.fusion_status()),
+	})
+}
+
+pub(super) fn score_generated(
+	source: &crate::QuantumRegion,
+	bound: &BoundRegion,
+	reservation: BudgetLease,
+	config: &OptimizationOptions,
+	ledger: &BudgetLedger,
+) -> Result<Scored> {
+	let frontier = super::ownership::frontier(source, ledger)?;
+	let executable = ledger.publish_bound(bound, reservation)?;
+	let mut scored = score_candidate(bound, config, ledger)?;
+	scored.ownership.frontier = Some(frontier);
+	if scored.terminal.is_some() {
+		scored.ownership.prefix = Some(executable);
+	} else {
+		scored.ownership.publication.push(executable);
 	}
-	let status = terminal.report().status();
-	let original = terminal.report().original_cost().cloned();
-	drop(terminal);
-	drop(copy);
-	let score = match original {
-		Some(score) => score,
-		None if status == TerminalStatus::Unscorable => {
-			return Err(Error::Unsupported("unscorable input forecast"));
+	Ok(scored)
+}
+
+/// All generators retain their own evidence. They use the same target
+/// comparison and incumbent update after admission succeeds.
+pub(super) struct Selection<'a> {
+	pub(super) best: usize,
+	pub(super) target: &'a OptimizationTarget,
+	pub(super) ledger: &'a BudgetLedger,
+}
+
+impl Selection<'_> {
+	pub(super) fn admit(
+		&mut self,
+		candidate: Candidate,
+		pool: &mut Vec<Candidate>,
+		report: &mut BeamReport,
+		stop: &mut StopReason,
+	) -> Result<()> {
+		if candidate.scored.status != TerminalStatus::Complete {
+			*stop = terminal_stop(candidate.scored.status);
 		}
-		None => config.target().forecast_bound(bound, ledger)?,
-	};
-	Ok((score, None, RoundingStatus::Unchanged, Vec::new(), status))
+		report.admitted = report
+			.admitted
+			.checked_add(1)
+			.ok_or(Error::Budget("beam candidates"))?;
+		report.maximum_frontier_operations = report
+			.maximum_frontier_operations
+			.max(candidate.bound.instructions().len());
+		let latest = pool.len();
+		let incumbent = pool.get(self.best).ok_or(Error::InvalidId)?;
+		let improves = precedes(
+			&candidate.scored.cost,
+			&incumbent.scored.cost,
+			self.target,
+			self.ledger,
+			&mut report.unscorable_comparisons,
+		)?;
+		pool.push(candidate);
+		if improves {
+			self.best = latest;
+		}
+		Ok(())
+	}
 }

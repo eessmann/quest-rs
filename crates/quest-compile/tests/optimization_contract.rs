@@ -241,7 +241,7 @@ fn fusion_width_includes_shared_signed_controls() -> Result<()> {
 	let (unchanged, report) = bound.clone().fuse(FusionOptions::default())?;
 	expect_eq!(unchanged.instructions().len(), 2);
 	expect_eq!(report.peak_matrix_bytes, 0);
-	expect_false!(report.numerical_rounding_changed);
+	expect_eq!(report.claim().kind(), quest_compile::PassClaim::Unchanged);
 
 	let (fused, _) = bound.fuse(FusionOptions {
 		max_qubits: 5,
@@ -333,10 +333,9 @@ fn reports_dependency_depth_before_and_after_exact_rewrites_and_fusion() -> Resu
 	expect_eq!(report.after_depth, 1);
 
 	let mut b = QuantumRegionBuilder::new(2, 0)?;
-	let first = b.gate(Gate::H, &[b.qubit(0)?], &[])?;
+	b.gate(Gate::H, &[b.qubit(0)?], &[])?;
 	b.gate(Gate::X, &[b.qubit(0)?], &[])?;
-	let last = b.gate(Gate::Z, &[b.qubit(1)?], &[])?;
-	b.depend(first, last)?;
+	b.gate(Gate::Z, &[b.qubit(1)?], &[])?;
 	let (p, report) = b.finish()?.bind(&[])?.fuse(FusionOptions::default())?;
 	expect_eq!(report.before_depth, 2);
 	expect_eq!(report.after_depth, 1);

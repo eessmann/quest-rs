@@ -46,7 +46,7 @@ fn worker_timeout_discards_request_and_preserves_prior_exact_improvement() -> Re
 		certified::Limits::default(),
 	)?;
 	expect_eq!(outcome.stop_reason(), StopReason::Timeout);
-	expect_eq!(outcome.evidence(), OptimizationEvidence::ExactVerified);
+	expect_eq!(outcome.claim().kind(), PassClaim::ExactAlgebra);
 	let report = outcome.search_report().ok_or(Error::InvalidId)?;
 	expect_true!(report.exact_regions().is_empty());
 	let OptimizerInput::Region { source, bound } = outcome.into_input() else {

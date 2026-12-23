@@ -40,48 +40,68 @@ impl CommunicationCost {
 	/// # Errors
 	/// Rejects unsupported dynamic effects or shared work/storage exhaustion.
 	pub fn from_plan(plan: &RegionPlan, ledger: &BudgetLedger) -> Result<Self> {
+		Self::from_operations(
+			plan.instructions()
+				.iter()
+				.map(crate::Instruction::operation),
+			ledger,
+		)
+	}
+
+	pub(super) fn from_operations<'a>(
+		operations: impl Iterator<Item = &'a Operation> + Clone,
+		ledger: &BudgetLedger,
+	) -> Result<Self> {
 		const TRACE_HEADER_BYTES: u64 = 128;
-		let (remaining_work, remaining_bytes) = ledger.remaining()?;
-		let count_allowance = ledger.reserve_work_allowance(remaining_work)?;
+		let (_, remaining_bytes) = ledger.remaining()?;
 		let max_tokens = remaining_bytes.saturating_sub(TRACE_HEADER_BYTES) / 16;
 		let mut count = TraceWriter::Count {
 			tokens: 0,
 			work: 0,
-			max_work: remaining_work,
+			ledger,
 			max_tokens,
 		};
-		write_plan_trace(plan, &mut count)?;
+		write_plan_trace(operations.clone(), &mut count)?;
 		let tokens = count.len();
 		let TraceWriter::Count { work, .. } = count else {
 			return Err(Error::Budget("communication trace state"));
 		};
-		count_allowance.commit(work)?;
 		let bytes = tokens
 			.checked_mul(16)
 			.and_then(|payload| payload.checked_add(usize::try_from(TRACE_HEADER_BYTES).ok()?))
-			.ok_or(Error::Budget("communication trace storage"))?;
-		let allowance = ledger.reserve(
+			.ok_or(Error::StorageLimit)?;
+		let mut allowance = ledger.reserve(
 			BudgetCategory::Candidate,
 			work,
-			u64::try_from(bytes).map_err(|_| Error::Budget("communication trace storage"))?,
+			u64::try_from(bytes).map_err(|_| Error::StorageLimit)?,
 		)?;
 		let mut storage = Vec::new();
 		storage
 			.try_reserve_exact(tokens)
-			.map_err(|_| Error::Budget("communication trace allocation"))?;
+			.map_err(|_| Error::StorageLimit)?;
 		if storage
 			.capacity()
 			.checked_mul(std::mem::size_of::<u64>())
-			.ok_or(Error::Budget("communication trace storage"))?
+			.ok_or(Error::StorageLimit)?
 			> bytes
 		{
-			return Err(Error::Budget("communication trace storage"));
+			return Err(Error::StorageLimit);
 		}
 		let mut writer = TraceWriter::Write(storage);
-		write_plan_trace(plan, &mut writer)?;
+		write_plan_trace(operations, &mut writer)?;
 		let TraceWriter::Write(tokens) = writer else {
 			return Err(Error::Budget("communication trace state"));
 		};
+		let retained = tokens
+			.capacity()
+			.checked_mul(size_of::<u64>())
+			.ok_or(Error::StorageLimit)?;
+		allowance.shrink(
+			u64::try_from(retained)
+				.map_err(|_| Error::StorageLimit)?
+				.checked_add(TRACE_HEADER_BYTES)
+				.ok_or(Error::StorageLimit)?,
+		)?;
 		Ok(Self::Opaque(Arc::new(OpaqueTrace {
 			tokens,
 			_allowance: allowance,
@@ -89,16 +109,16 @@ impl CommunicationCost {
 	}
 }
 
-enum TraceWriter {
+enum TraceWriter<'a> {
 	Count {
 		tokens: usize,
 		work: u64,
-		max_work: u64,
+		ledger: &'a BudgetLedger,
 		max_tokens: u64,
 	},
 	Write(Vec<u64>),
 }
-impl TraceWriter {
+impl TraceWriter<'_> {
 	const fn len(&self) -> usize {
 		match self {
 			Self::Count { tokens, .. } => *tokens,
@@ -109,18 +129,16 @@ impl TraceWriter {
 		if let Self::Count {
 			tokens,
 			work,
-			max_work,
+			ledger,
 			max_tokens,
 		} = self
 		{
+			ledger.charge_work(added_work)?;
 			*tokens = tokens
 				.checked_add(added_tokens)
 				.filter(|next| u64::try_from(*next).is_ok_and(|n| n <= *max_tokens))
-				.ok_or(Error::Budget("communication trace storage"))?;
-			*work = work
-				.checked_add(added_work)
-				.filter(|next| *next <= *max_work)
-				.ok_or(Error::Budget("communication trace work"))?;
+				.ok_or(Error::StorageLimit)?;
+			*work = work.checked_add(added_work).ok_or(Error::WorkLimit)?;
 		}
 		Ok(())
 	}
@@ -132,7 +150,7 @@ impl TraceWriter {
 			Self::Count { .. } => self.count(1, 1)?,
 			Self::Write(tokens) => {
 				if tokens.len() >= tokens.capacity() {
-					return Err(Error::Budget("communication trace storage"));
+					return Err(Error::StorageLimit);
 				}
 				tokens.push(value);
 			}
@@ -177,14 +195,17 @@ impl TraceWriter {
 	}
 }
 
-fn write_plan_trace(plan: &RegionPlan, writer: &mut TraceWriter) -> Result<()> {
+fn write_plan_trace<'a>(
+	operations: impl Iterator<Item = &'a Operation>,
+	writer: &mut TraceWriter<'_>,
+) -> Result<()> {
 	writer.token(2)?; // Version 2 frames oracle bodies and records matrix dispatch mode.
-	for instruction in plan.instructions() {
-		write_operation_trace(instruction.operation(), writer, 0)?;
+	for operation in operations {
+		write_operation_trace(operation, writer, 0)?;
 	}
 	Ok(())
 }
-fn trace_targets(writer: &mut TraceWriter, targets: &[QubitId]) -> Result<()> {
+fn trace_targets(writer: &mut TraceWriter<'_>, targets: &[QubitId]) -> Result<()> {
 	writer.token(
 		u64::try_from(targets.len()).map_err(|_| Error::Budget("communication trace targets"))?,
 	)?;
@@ -196,7 +217,7 @@ fn trace_targets(writer: &mut TraceWriter, targets: &[QubitId]) -> Result<()> {
 	}
 	Ok(())
 }
-fn trace_controls(writer: &mut TraceWriter, controls: &[Control]) -> Result<()> {
+fn trace_controls(writer: &mut TraceWriter<'_>, controls: &[Control]) -> Result<()> {
 	writer.token(
 		u64::try_from(controls.len()).map_err(|_| Error::Budget("communication trace controls"))?,
 	)?;
@@ -230,7 +251,7 @@ const fn gate_tag(gate: &BoundGate) -> u64 {
 		BoundGate::U { .. } => 16,
 	}
 }
-fn write_operation_trace(op: &Operation, writer: &mut TraceWriter, depth: usize) -> Result<()> {
+fn write_operation_trace(op: &Operation, writer: &mut TraceWriter<'_>, depth: usize) -> Result<()> {
 	writer.visit()?;
 	if depth > 64 {
 		return Err(Error::Budget("communication trace oracle nesting"));

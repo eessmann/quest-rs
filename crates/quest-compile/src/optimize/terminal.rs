@@ -1,11 +1,12 @@
 //! Bounded commutation proofs and terminal numerical fusion.
-use super::fusion::{FusionPair, matrix_bytes};
+mod search;
+use super::fusion::{FusionStatus, FusionUsage, MatrixLeases, Order, Prepared};
 use crate::{
 	BoundGate, BoundRegion, BoundSnapshotId, BudgetCategory, BudgetLease, BudgetLedger, Control,
-	CostComparison, CostProfile, DependencyEdge, DependencyKind, Error, Instruction, MatrixPolicy,
-	OccurrenceId, Operation, OptimizationTarget, ProvenanceGraph, QubitId, Result, TargetForecast,
-	validate_mandatory_projection,
+	CostComparison, CostProfile, DependencyKind, Error, Instruction, OccurrenceId, Operation,
+	OptimizationTarget, QubitId, Result, TargetForecast,
 };
+pub use search::TerminalSearch;
 use std::{
 	collections::{BTreeMap, BTreeSet},
 	sync::Arc,
@@ -93,7 +94,9 @@ pub enum TerminalStatus {
 /// Scores use identical expected executions, deployment and terminal treatment for both orders.
 #[derive(Debug)]
 pub struct TerminalReport {
+	claim: crate::ScopedClaim,
 	status: TerminalStatus,
+	fusion: FusionUsage,
 	original: Option<TargetForecast>,
 	baseline: Option<TargetForecast>,
 	published: Option<TargetForecast>,
@@ -101,6 +104,21 @@ pub struct TerminalReport {
 	fusions: usize,
 }
 impl TerminalReport {
+	/// Cumulative matrix work across all attempted orders, including rejected pairs.
+	#[must_use]
+	pub const fn matrix_work(&self) -> usize {
+		self.fusion.matrix_work
+	}
+	/// Largest single-order peak of distinct inputs, products and temporary matrices.
+	#[must_use]
+	pub const fn peak_matrix_bytes(&self) -> usize {
+		self.fusion.peak
+	}
+	/// Configured per-order limits, independent of request-wide search completion.
+	#[must_use]
+	pub const fn fusion_status(&self) -> FusionStatus {
+		self.fusion.status
+	}
 	#[must_use]
 	pub const fn status(&self) -> TerminalStatus {
 		self.status
@@ -122,8 +140,8 @@ impl TerminalReport {
 		self.reordered
 	}
 	#[must_use]
-	pub const fn rounding_changed(&self) -> bool {
-		self.fusions != 0
+	pub const fn claim(&self) -> &crate::ScopedClaim {
+		&self.claim
 	}
 	#[must_use]
 	pub const fn fusions(&self) -> usize {
@@ -134,7 +152,8 @@ impl TerminalReport {
 pub struct TerminalOutcome {
 	program: BoundRegion,
 	report: TerminalReport,
-	allowances: Vec<BudgetLease>,
+	allowance: BudgetLease,
+	_report: BudgetLease,
 }
 impl TerminalOutcome {
 	#[must_use]
@@ -150,7 +169,7 @@ impl TerminalOutcome {
 		self.program
 	}
 	pub(crate) fn into_parts(self) -> (BoundRegion, Vec<BudgetLease>) {
-		(self.program, self.allowances)
+		(self.program, vec![self.allowance])
 	}
 }
 
@@ -279,7 +298,7 @@ impl TerminalPasses for BoundRegion {
 			})
 			.and_then(|n| n.checked_add(16 * 1024))
 			.ok_or(Error::Budget("schedule storage"))?;
-		let allowance =
+		let mut allowance =
 			ledger.reserve(BudgetCategory::Candidate, as_u64(count)?, as_u64(bytes)?)?;
 		charge(
 			ledger,
@@ -389,6 +408,13 @@ impl TerminalPasses for BoundRegion {
 			}
 			start = end;
 		}
+		drop(mandatory);
+		allowance.shrink(as_u64(
+			order
+				.capacity()
+				.checked_mul(size_of::<OccurrenceId>())
+				.ok_or(Error::StorageLimit)?,
+		)?)?;
 		Ok(CommutationSchedule {
 			snapshot: self.snapshot_id(),
 			order,
@@ -422,232 +448,63 @@ impl TerminalPasses for BoundRegion {
 		if self.num_qubits() > target.deployment().width() {
 			return Err(Error::Budget("terminal embedded width"));
 		}
-		let retained = self.retained_bytes()?;
-		let input = ledger.reserve(BudgetCategory::Candidate, 0, as_u64(retained)?)?;
-		let mut outcome = TerminalOutcome {
-			program: self,
-			report: TerminalReport {
-				status: TerminalStatus::Complete,
-				original: None,
-				baseline: None,
-				published: None,
-				reordered: false,
-				fusions: 0,
-			},
-			allowances: vec![input],
-		};
-		if !matches!(target.profile(), CostProfile::NativeV2(_)) {
-			outcome.report.status = TerminalStatus::Unscorable;
-			return Ok(outcome);
-		}
-		let result = terminal_search(&mut outcome, options, target, ledger);
-		match result {
-			Ok(()) => (),
-			Err(Error::Budget(reason)) => {
-				outcome.report.status = if reason.contains("work") {
-					TerminalStatus::WorkLimit
-				} else {
-					TerminalStatus::StorageLimit
-				}
-			}
-			Err(Error::Unsupported(_)) => outcome.report.status = TerminalStatus::Unscorable,
-			Err(error) => return Err(error),
-		}
-		Ok(outcome)
-	}
-}
-
-fn terminal_search(
-	outcome: &mut TerminalOutcome,
-	options: TerminalOptions,
-	target: &OptimizationTarget,
-	ledger: &BudgetLedger,
-) -> Result<()> {
-	// Cover simultaneous original, baseline, candidate, cloned plan, maps and
-	// provenance before creating them. Matrix temporaries have their own cap.
-	let operands = outcome
-		.program
-		.instructions()
-		.iter()
-		.try_fold(0usize, |sum, item| {
-			sum.checked_add(item.operation.qubits().count())
-				.ok_or(Error::Budget("terminal operands"))
-		})?;
-	let operand_bytes = operands
-		.checked_mul(256)
-		.ok_or(Error::Budget("terminal operand storage"))?;
-	let extra = outcome
-		.program
-		.retained_bytes()?
-		.checked_mul(4)
-		.and_then(|n| {
-			outcome
-				.program
-				.instructions()
-				.len()
-				.checked_mul(1024)
-				.and_then(|e| n.checked_add(e))
+		let input = ledger.admit_bound(&self, 0)?;
+		let result = TerminalSearch::run(&self, options, target, ledger)?;
+		let (program, allowance) = result.winner.unwrap_or((self, input));
+		Ok(TerminalOutcome {
+			program,
+			allowance,
+			report: result.report,
+			_report: result.report_storage,
 		})
-		.and_then(|n| {
-			options
-				.matrix_bytes
-				.checked_mul(2)
-				.and_then(|m| n.checked_add(m))
-		})
-		.and_then(|n| n.checked_add(operand_bytes))
-		.ok_or(Error::Budget("terminal storage"))?;
-	let allowance = ledger.reserve(BudgetCategory::Candidate, 0, as_u64(extra)?)?;
-	outcome.allowances.push(allowance);
-	let original_cost = target.forecast_bound(&outcome.program, ledger)?;
-	outcome.report.original = Some(original_cost.clone());
-	outcome.report.published = Some(original_cost.clone());
-	let original = outcome.program.clone();
-	let order = original
-		.instructions()
-		.iter()
-		.map(|i| i.id)
-		.collect::<Vec<_>>();
-	let (baseline, fusions, unscorable) = fuse_order(&original, &order, options, target, ledger)?;
-	if unscorable {
-		outcome.report.status = TerminalStatus::Unscorable;
 	}
-	let baseline_cost = target.forecast_bound(&baseline, ledger)?;
-	outcome.report.baseline = Some(baseline_cost.clone());
-	let mut best_cost = original_cost;
-	let comparison = target.compare_in_search(&baseline_cost, &best_cost, ledger)?;
-	if comparison == CostComparison::Unscorable {
-		outcome.report.status = TerminalStatus::Unscorable;
-	}
-	if comparison == CostComparison::Better {
-		best_cost = baseline_cost;
-		outcome.program = baseline;
-		outcome.report.fusions = fusions;
-		outcome.report.published = Some(best_cost.clone());
-	}
-	let schedule = original.commutation_schedule(options, ledger)?;
-	if schedule.order == order {
-		return Ok(());
-	}
-	let (candidate, fusions, unscorable) =
-		fuse_order(&original, &schedule.order, options, target, ledger)?;
-	if unscorable {
-		outcome.report.status = TerminalStatus::Unscorable;
-	}
-	let candidate_cost = target.forecast_bound(&candidate, ledger)?;
-	let comparison = target.compare_in_search(&candidate_cost, &best_cost, ledger)?;
-	if comparison == CostComparison::Unscorable {
-		outcome.report.status = TerminalStatus::Unscorable;
-	}
-	if comparison == CostComparison::Better {
-		outcome.program = candidate;
-		outcome.report.fusions = fusions;
-		outcome.report.reordered = true;
-		outcome.report.published = Some(candidate_cost);
-	}
-	Ok(())
 }
 
-fn pair_cost(
-	source: &BoundRegion,
-	instructions: Vec<Instruction>,
-	target: &OptimizationTarget,
-	ledger: &BudgetLedger,
-) -> Result<TargetForecast> {
-	// This temporary scoring view has no publication history. A previous fused
-	// candidate may already reference a node in the transaction's private graph.
-	let mut instructions = instructions;
-	if let Some(origin) = source.instructions().first() {
-		for instruction in &mut instructions {
-			instruction.provenance = origin.provenance();
-		}
-	}
-	let mut program = source.clone().replace_compiled(
-		instructions,
-		vec![],
-		Arc::clone(source.provenance_arc()),
-	)?;
-
-	program.retain_source(source.source_snapshot_id(), BTreeMap::new())?;
-	target.forecast_bound(&program, ledger)
+struct FusedOrder {
+	program: BoundRegion,
+	fusions: usize,
+	unscorable: bool,
+	matrices: MatrixLeases,
+	provenance: Option<BudgetLease>,
 }
 
-#[expect(
-	clippy::too_many_lines,
-	reason = "Keep terminal replacement, provenance, storage and mandatory dependency publication in one transaction"
-)]
 fn fuse_order(
 	source: &BoundRegion,
 	order: &[OccurrenceId],
 	options: TerminalOptions,
 	target: &OptimizationTarget,
 	ledger: &BudgetLedger,
-) -> Result<(BoundRegion, usize, bool)> {
-	charge(
-		ledger,
-		source
-			.provenance_arc()
-			.copy_work()?
-			.checked_add(
-				order
-					.len()
-					.checked_mul(256)
-					.ok_or(Error::Budget("fusion work"))?,
-			)
-			.ok_or(Error::Budget("fusion work"))?,
-	)?;
-	let mut program = source.clone();
+	usage: &mut FusionUsage,
+) -> Result<FusedOrder> {
+	let mut prepared = Prepared::new(source, usize::MAX, options.provenance_bytes, Some(ledger))?;
 	let by_id = source
 		.instructions()
 		.iter()
 		.map(|i| (i.id, i))
 		.collect::<BTreeMap<_, _>>();
-	let protected = source
-		.dependencies()
-		.iter()
-		.filter(|e| e.kind != DependencyKind::Quantum)
-		.flat_map(|e| [e.before, e.after])
-		.collect::<BTreeSet<_>>();
-	let mut mapping = source
-		.instructions()
-		.iter()
-		.map(|i| (i.id, Some(i.id)))
-		.collect::<BTreeMap<_, _>>();
-	let cap = options
-		.provenance_bytes
-		.min(source.limits().max_provenance_bytes);
-	let mut provenance = ProvenanceGraph::edit(Arc::clone(source.provenance_arc()), cap)?;
-	let mut next_occurrence = provenance.next_occurrence();
+	let mut next_occurrence = prepared.history.next_occurrence();
 	let mut output: Vec<Instruction> = Vec::new();
 	output
 		.try_reserve_exact(order.len())
 		.map_err(|_| Error::Budget("fusion allocation"))?;
 	let mut cluster = 0usize;
 	let mut window = 0usize;
-	// Existing payloads remain live while the candidate is built. Each
-	// ordering has its own temporary allowance in the terminal ledger.
-	let source_bytes = source
-		.instructions()
-		.iter()
-		.try_fold(0usize, |total, instruction| {
-			total
-				.checked_add(matrix_bytes(instruction.operation())?)
-				.ok_or(Error::Budget("program matrices"))
-		})?;
-	let policy = MatrixPolicy {
-		max_bytes: options.matrix_bytes.min(
-			source
-				.limits()
-				.max_matrix_bytes
-				.saturating_sub(source_bytes),
-		),
-	};
-	let mut products = 0usize;
+	let mut budget = Order::new(
+		source,
+		options.matrix_bytes,
+		usize::MAX,
+		usize::MAX,
+		usage,
+		Some(ledger),
+	)?;
 	let mut fusions = 0usize;
 	let mut unscorable = false;
 	for id in order {
 		let instruction = *by_id.get(id).ok_or(Error::InvalidId)?;
-		let eligible =
-			matches!(instruction.operation, Operation::Gate { .. }) && !protected.contains(id);
+		let eligible = matches!(
+			instruction.operation,
+			Operation::Gate { .. } | Operation::Numerical { .. }
+		);
 		if !eligible || window >= options.window {
 			cluster = 0;
 			window = 0;
@@ -656,56 +513,29 @@ fn fuse_order(
 			.checked_add(1)
 			.ok_or(Error::Budget("fusion window"))?;
 		if eligible && cluster > 0 && cluster < options.cluster {
-			let previous = output.last().ok_or(Error::InvalidId)?;
-			if let Some(pair) = FusionPair::new(
-				&previous.operation,
-				&instruction.operation,
-				options.matrix_qubits,
-			) && let Some(storage) = pair.storage(policy, products, policy.max_bytes)
+			let previous = output.last_mut().ok_or(Error::InvalidId)?;
+			if let Some(product) =
+				budget.propose(previous, instruction, options.matrix_qubits, |_, _| true)?
 			{
-				let dim = pair.dimension();
-				let work = dim
-					.checked_mul(dim)
-					.and_then(|n| n.checked_mul(dim))
-					.and_then(|n| n.checked_mul(16))
-					.ok_or(Error::Budget("fusion matrix work"))?;
-				charge(ledger, work)?;
-				let replacement = Instruction {
-					id: previous.id,
-					provenance: previous.provenance,
-					source: previous.source.clone(),
-					angle_targets: Arc::from([]),
-					operation: pair.compose(policy)?,
-				};
-				let before = pair_cost(
-					source,
-					vec![previous.clone(), instruction.clone()],
+				let comparison = compare_pair(
+					source.num_qubits(),
+					previous,
+					instruction,
+					product.trial(),
 					target,
 					ledger,
 				)?;
-				let after = pair_cost(source, vec![replacement.clone()], target, ledger)?;
-				let comparison = target.compare_in_search(&after, &before, ledger)?;
 				unscorable |= comparison == CostComparison::Unscorable;
-				if comparison == CostComparison::Better {
-					charge(ledger, mapping.len())?;
-					let mut replacement = replacement;
-					replacement.id = OccurrenceId {
-						owner: previous.id.owner,
-						index: next_occurrence,
-					};
+				let id = OccurrenceId {
+					owner: previous.id.owner,
+					index: next_occurrence,
+				};
+				if comparison == CostComparison::Better
+					&& product.commit(previous, &mut prepared, id)?.is_some()
+				{
 					next_occurrence = next_occurrence
 						.checked_add(1)
 						.ok_or(Error::Budget("fusion occurrence identity"))?;
-					replacement.provenance =
-						provenance.rewrite(&[previous.provenance, instruction.provenance], cap)?;
-					for (original, mapped) in &mut mapping {
-						if *mapped == Some(previous.id) || original == id {
-							*mapped = Some(replacement.id);
-						}
-					}
-					products = storage.retain(products, matrix_bytes(&previous.operation)?)?;
-					output.pop();
-					output.push(replacement);
 					cluster = cluster
 						.checked_add(1)
 						.ok_or(Error::Budget("fusion cluster"))?;
@@ -719,41 +549,59 @@ fn fuse_order(
 		output.push(instruction.clone());
 		cluster = usize::from(eligible);
 	}
-	let mut dependencies = source
-		.dependencies()
-		.iter()
-		.filter(|e| e.kind != DependencyKind::Quantum)
-		.copied()
-		.collect::<Vec<_>>();
-	let mut last = BTreeMap::new();
-	for instruction in &output {
-		for wire in instruction.operation.qubits() {
-			if let Some(before) = last.insert(wire, instruction.id) {
-				dependencies.push(DependencyEdge {
-					before,
-					after: instruction.id,
-					kind: DependencyKind::Quantum,
-				});
-			}
-		}
-	}
-	validate_mandatory_projection(
-		source.dependencies(),
-		&mapping.into_iter().collect::<Vec<_>>(),
-		&dependencies,
+	drop(by_id);
+	prepared.history.retain_next_occurrence(next_occurrence);
+	let (program, provenance) = publish_order(source, order, output, prepared, fusions)?;
+	Ok(FusedOrder {
+		program,
+		fusions,
+		unscorable,
+		matrices: budget.into_leases(),
+		provenance,
+	})
+}
+
+/// An isolated score has no publication history. Both forecasts borrow
+/// only the operands of this attempt and share the same deployment.
+fn compare_pair(
+	width: usize,
+	earlier: &Instruction,
+	later: &Instruction,
+	product: &Instruction,
+	target: &OptimizationTarget,
+	ledger: &BudgetLedger,
+) -> Result<CostComparison> {
+	let before = target.forecast_operations(
+		width,
+		[earlier.operation(), later.operation()].into_iter(),
 		ledger,
 	)?;
+	let after = target.forecast_operations(width, std::iter::once(product.operation()), ledger)?;
+	target.compare_in_search(&after, &before, ledger)
+}
 
-	provenance.retain_next_occurrence(next_occurrence);
-
-	let changed = fusions != 0
-		|| order
+fn publish_order(
+	source: &BoundRegion,
+	order: &[OccurrenceId],
+	output: Vec<Instruction>,
+	prepared: Prepared,
+	fusions: usize,
+) -> Result<(BoundRegion, Option<BudgetLease>)> {
+	let dependencies =
+		prepared
+			.trace
+			.verify(source, order.iter().copied(), &output, &prepared.history)?;
+	let program = source.clone();
+	if fusions == 0
+		&& order
 			.iter()
 			.copied()
-			.ne(source.instructions().iter().map(|i| i.id));
-	if changed {
-		program = program.replace_compiled(output, dependencies, Arc::new(provenance))?;
+			.eq(source.instructions().iter().map(Instruction::id))
+	{
+		return Ok((program, None));
 	}
-	program.clone().plan()?;
-	Ok((program, fusions, unscorable))
+	let program = program.replace_compiled(output, dependencies, Arc::new(prepared.history))?;
+	let mut graph = prepared.provenance.ok_or(Error::InvalidId)?;
+	graph.shrink(as_u64(program.provenance().retained_bytes()?)?)?;
+	Ok((program, Some(graph)))
 }
