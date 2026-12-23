@@ -17,10 +17,11 @@ namespace quest_sys {
 #if QUEST_SYS_MPI_ENABLED
 namespace {
 // The abort request and stderr reach the launcher on separate channels. MPICH's
-// launcher reads the request first and exits on it, which drops a log line
-// still in the stderr pipe. What it has already read it forwards before the
-// request, so wait until the pipe is empty. The bound keeps a launcher that has
-// stopped reading from holding up the abort; its line may then be lost.
+// launcher reads the request first and can exit on it before it forwards a log
+// line still in the stderr pipe. What it has already read it forwards before
+// the request, so wait until the pipe is empty. The wait depends on the reader
+// alone, never on a peer. The bound keeps a reader that has stopped from
+// holding up the abort; its line may then be lost.
 void await_log_delivery() noexcept {
   struct stat log{};
   if (fstat(STDERR_FILENO, &log) != 0 || !S_ISFIFO(log.st_mode))
