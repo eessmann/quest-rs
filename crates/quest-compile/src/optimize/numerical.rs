@@ -296,33 +296,41 @@ impl NumericalPasses for BoundRegion {
 			block_len = 1;
 		}
 		report.work = work.used;
-		if report.rewrites.is_empty() {
-			report.matrix_bytes = before.matrix_bytes;
-			report.logical = Some(LogicalChange {
-				before,
-				after: before,
-			});
-			report.elapsed = start.elapsed();
-			return Ok((self, report));
+		if !report.rewrites.is_empty() {
+			let dependencies = products.verify(
+				&self,
+				self.instructions().iter().map(Instruction::id),
+				&output,
+				&provenance,
+			)?;
+			report.provenance = Arc::new(provenance);
+			self = self.replace_compiled(output, dependencies, Arc::clone(&report.provenance))?;
 		}
-		let dependencies = products.verify(
-			&self,
-			self.instructions().iter().map(Instruction::id),
-			&output,
-			&provenance,
-		)?;
-		report.provenance = Arc::new(provenance);
-		report.after_operations = output.len();
-		self = self.replace_compiled(output, dependencies, Arc::clone(&report.provenance))?;
-		report.claim = report.claim.changed(
-			crate::OptimizerSnapshot::Bound(self.snapshot_id()),
-			crate::PassClaim::NumericalRounding,
-		);
-		let after = self.logical_estimate(profile)?;
-		report.matrix_bytes = after.matrix_bytes;
-		report.logical = Some(LogicalChange { before, after });
-		report.after_depth = after.dependency_depth;
-		report.elapsed = start.elapsed();
-		Ok((self, report))
+		report.finish_fusion(self, before, start)
+	}
+}
+
+impl OptimizationReport {
+	fn finish_fusion(
+		mut self,
+		program: BoundRegion,
+		before: LogicalEstimate,
+		start: Instant,
+	) -> Result<(BoundRegion, Self)> {
+		let after = if self.rewrites.is_empty() {
+			before
+		} else {
+			self.claim = self.claim.changed(
+				crate::OptimizerSnapshot::Bound(program.snapshot_id()),
+				crate::PassClaim::NumericalRounding,
+			);
+			program.logical_estimate(before.profile)?
+		};
+		self.after_operations = program.instructions().len();
+		self.matrix_bytes = after.matrix_bytes;
+		self.logical = Some(LogicalChange { before, after });
+		self.after_depth = after.dependency_depth;
+		self.elapsed = start.elapsed();
+		Ok((program, self))
 	}
 }

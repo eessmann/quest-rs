@@ -80,6 +80,7 @@ pub struct StructuredQuantumReport {
 	pub before_gates: usize,
 	pub after_gates: usize,
 	pub windows: usize,
+	pub identities_removed: usize,
 	pub inverse_pairs: usize,
 	pub resynthesized_windows: usize,
 	pub work: usize,
@@ -252,6 +253,10 @@ fn cancel(
 	let mut output: Vec<ResolvedGate> = vec![];
 	for gate in input {
 		if gate.gate == G::Id {
+			report.identities_removed = report
+				.identities_removed
+				.checked_add(1)
+				.ok_or(LanguageError::Budget("quantum report"))?;
 			continue;
 		}
 		let mut previous = None;
@@ -906,6 +911,7 @@ fn optimize(
 		before_gates: 0,
 		after_gates: 0,
 		windows: 0,
+		identities_removed: 0,
 		inverse_pairs: 0,
 		resynthesized_windows: 0,
 		work: 0,
@@ -963,7 +969,11 @@ fn optimize(
 	if report.rewrites.is_empty() {
 		return Ok((original, report));
 	}
-	let kind = if report.inverse_pairs == 0 && !options.parity {
+	let kind = if report.identities_removed == 0
+		&& report.inverse_pairs == 0
+		&& !options.parity
+		&& report.resynthesized_windows > 0
+	{
 		crate::PassClaim::ExactReplayed
 	} else {
 		crate::PassClaim::ExactAlgebra

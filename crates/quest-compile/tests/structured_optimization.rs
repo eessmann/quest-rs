@@ -52,6 +52,21 @@ fn unchanged_structured_cleanup_keeps_the_verified_snapshot() -> Result<()> {
 }
 
 #[gtest]
+fn identity_elimination_is_algebraic_even_in_linear_mode() -> Result<()> {
+	let program = Program::<Constructed>::parse("qubit q; id q;", "identity.qasm")?.verify()?;
+	let (program, report) = program.optimize_quantum(StructuredQuantumOptions {
+		parity: false,
+		..StructuredQuantumOptions::default()
+	})?;
+	expect_eq!(gates(&program), 0);
+	expect_eq!(
+		report.claim().kind(),
+		quest_compile::PassClaim::ExactAlgebra
+	);
+	Ok(())
+}
+
+#[gtest]
 fn float_parameters_only_allow_structural_inverse_and_never_ideal_pi_folding() -> Result<()> {
 	let source = "qubit q; rz(pi) q; rz(pi) q; barrier q; rx(0.2) q; inv @ rx(0.2) q;";
 	let original = Program::<Constructed>::parse(source, "float.qasm")?.verify()?;

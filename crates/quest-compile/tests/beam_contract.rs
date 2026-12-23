@@ -730,6 +730,19 @@ fn approximation_across_rounds_spends_one_exact_budget_against_original() -> Res
 		.ok_or(quest_compile::Error::InvalidId)?;
 	expect_eq!(outcome.claim().kind(), PassClaim::LocalCertified);
 	expect_eq!(report.approx_regions().len(), 2);
+	let [first, second] = report.selected_steps() else {
+		return fail!("expected two distinct selected replacements");
+	};
+	expect_eq!(first.output(), second.input());
+	expect_true!(report.operator_error_bound().is_none());
+	for (step, expected) in report.selected_steps().iter().zip(report.approx_regions()) {
+		let Some(quest_compile::BeamCertificate::Approximate(certificate)) =
+			report.certificate_for(step)
+		else {
+			return fail!("missing certificate for a selected replacement");
+		};
+		expect_eq!(certificate.occurrence, expected.occurrence);
+	}
 	expect_true!(
 		report
 			.cumulative_error()
