@@ -1,0 +1,311 @@
+//! Numbers recorded from the separate comparison paths each lift had before they shared one.
+//!
+//! The recorded decimals are the only reference: they pin what a lift's classical integration,
+//! its paired history rows and its declared query costs were. Burgers and the regularization
+//! use transcendental functions, so the comparisons allow a few units of roundoff.
+#![allow(
+	clippy::arithmetic_side_effects,
+	clippy::panic_in_result_fn,
+	clippy::unreadable_literal,
+	reason = "Comparison against recorded decimals on small fixed lifts"
+)]
+use mathcore::multivariate::PolynomialLimits;
+use quest_cfd::{
+	CfdError,
+	carleman::{CarlemanLimits, SymmetricCarleman},
+	carleman_recipe::{CarlemanRecipeLimits, StatelessCarleman},
+	cases::{Case, CaseId, CaseRequest},
+	configuration::ConfigurationGrid,
+	paired_history::{
+		PairedHistoryLimits, PairedHistoryRequest, PairedLift, run_paired_history_row,
+	},
+	validation::compare_full_dg_transport,
+};
+use quest_numerics::SparseLimits;
+
+fn assert_close(name: &str, actual: &[f64], golden: &[f64], tolerance: f64) {
+	assert!(
+		actual.len() == golden.len()
+			&& actual
+				.iter()
+				.zip(golden)
+				.all(|(a, b)| (a - b).abs() <= tolerance),
+		"{name}: {actual:?}"
+	);
+}
+fn case(id: CaseId, cells: Option<u32>) -> Result<Case, CfdError> {
+	CaseRequest {
+		cells,
+		..CaseRequest::new(id)
+	}
+	.admit()?
+	.assemble()
+}
+
+#[test]
+fn the_kvn_lifted_reference_keeps_its_recorded_expectations() -> Result<(), CfdError> {
+	let case = case(CaseId::Smoke, None)?;
+	let grid = ConfigurationGrid::uniform(5, -1., 1., 2, 1, 2000)?;
+	let initial = grid.initial_bump(case.initial_state(), 1.2)?;
+	let report = compare_full_dg_transport(
+		case.model(),
+		&grid,
+		&initial,
+		0.001,
+		4,
+		SparseLimits::default(),
+	)?;
+	let lifted = report.lifted;
+	assert_close(
+		"lifted means",
+		&lifted.coordinate_means,
+		&KVN_LIFTED_MEANS,
+		1e-13,
+	);
+	assert_close(
+		"classical means",
+		&report.trajectory_mean_coordinates,
+		&KVN_CLASSICAL_MEANS,
+		1e-13,
+	);
+	assert_close(
+		"lifted energy, classical energy, coordinate error, energy error",
+		&[
+			lifted.mean_kinetic_energy,
+			report.trajectory_mean_kinetic_energy,
+			report.coordinate_mean_error,
+			report.energy_error,
+		],
+		&KVN_ENERGIES_AND_ERRORS,
+		1e-13,
+	);
+	Ok(())
+}
+
+#[test]
+fn the_carleman_lifted_reference_keeps_its_recorded_recovery() -> Result<(), CfdError> {
+	let case = case(CaseId::Burgers, None)?;
+	let ode = case.polynomial_ode(PolynomialLimits::default())?.ode;
+	let scale = ode
+		.experimental_scaling(case.initial_state(), 0.01)?
+		.scale
+		.ok_or(CfdError::Assembly("nonzero Burgers scale"))?;
+	assert_close("scale", &[scale], &[CARLEMAN_SCALE], 1e-15);
+	let classical = case
+		.model()
+		.integrate(case.initial_state(), 0.001, 10, 1_000_000_000)?;
+	assert_close("classical", &classical, &CARLEMAN_CLASSICAL, 1e-14);
+	for (order, golden) in (1..).zip(CARLEMAN_RECOVERED) {
+		let hierarchy =
+			SymmetricCarleman::new(ode.clone(), order, scale, CarlemanLimits::default())?;
+		let lifted = hierarchy.integrate_rk4(case.initial_state(), 0.001, 10)?;
+		assert_close(
+			&format!("order {order}"),
+			&hierarchy.recover(&lifted)?,
+			&golden,
+			1e-14,
+		);
+	}
+	Ok(())
+}
+
+#[test]
+fn paired_rows_keep_their_recorded_means_and_energies() -> Result<(), CfdError> {
+	for (lift, golden) in [
+		(PairedLift::Kvn, PAIRED_KVN),
+		(PairedLift::Carleman { order: 2 }, PAIRED_CARLEMAN_2),
+		(PairedLift::Carleman { order: 3 }, PAIRED_CARLEMAN_3),
+	] {
+		let row = run_paired_history_row(
+			PairedHistoryRequest::History {
+				lift,
+				slabs: 1,
+				temporal_order: 1,
+			},
+			PairedHistoryLimits::default(),
+		)?;
+		assert_eq!(row.observations.len(), golden.len());
+		for (observation, golden) in row.observations.iter().zip(golden) {
+			let mut actual = observation.coordinate_mean.to_vec();
+			actual.push(observation.energy);
+			assert_close(&format!("{lift:?}"), &actual, &golden, 1e-12);
+		}
+	}
+	Ok(())
+}
+
+#[test]
+fn the_paired_classical_row_keeps_its_recorded_means_and_energies() -> Result<(), CfdError> {
+	let row = run_paired_history_row(
+		PairedHistoryRequest::EnsembleReference { steps: 256 },
+		PairedHistoryLimits::default(),
+	)?;
+	assert_eq!(row.observations.len(), PAIRED_CLASSICAL.len());
+	for (observation, golden) in row.observations.iter().zip(PAIRED_CLASSICAL) {
+		let mut actual = observation.coordinate_mean.to_vec();
+		actual.push(observation.energy);
+		assert_close("classical row", &actual, &golden, 1e-13);
+	}
+	Ok(())
+}
+
+/// What the distributed history example declared by hand for one lifted point.
+#[test]
+fn a_lifted_point_keeps_its_recorded_query_costs() -> Result<(), CfdError> {
+	let case = case(CaseId::Burgers, Some(2))?;
+	let ode = case.polynomial_ode(PolynomialLimits::default())?.ode;
+	for (order, golden) in (1..).zip(POINT_QUERY_BYTES_AND_WORK) {
+		let resources =
+			StatelessCarleman::new(ode.clone(), order, 0.1, CarlemanRecipeLimits::default())?
+				.resources();
+		assert_eq!(
+			(
+				resources.query_bytes,
+				resources.index_work + 8 * case.initial_state().len()
+			),
+			golden,
+			"order {order}"
+		);
+	}
+	Ok(())
+}
+
+const KVN_LIFTED_MEANS: [f64; 5] = [
+	0.06444435830170972,
+	-0.03699286831555745,
+	0.02405066030850017,
+	0.041910942815827516,
+	-0.012646921641198185,
+];
+const KVN_CLASSICAL_MEANS: [f64; 5] = [
+	0.0644443583017098,
+	-0.03720955688347768,
+	0.02405066030850018,
+	0.042136069395476525,
+	-0.012863605123231599,
+];
+const KVN_ENERGIES_AND_ERRORS: [f64; 4] = [
+	0.09131424519255665,
+	0.09162381007360296,
+	0.0003802468194711216,
+	0.00030956488104630364,
+];
+const CARLEMAN_SCALE: f64 = 0.008886099114058446;
+const CARLEMAN_CLASSICAL: [f64; 8] = [
+	-7.188505415747049e-8,
+	0.0015452904638452907,
+	0.0015453223338456486,
+	0.0022006255478083073,
+	0.0022008111366494964,
+	0.001567113410146926,
+	0.0015671506462769194,
+	7.39085749518124e-8,
+];
+/// One row per lift order, from one.
+const CARLEMAN_RECOVERED: [[f64; 8]; 3] = [
+	[
+		0.0,
+		0.0015454608346321783,
+		0.0015454608346321783,
+		0.0022007205264679324,
+		0.0022007205264679324,
+		0.00156697671727138,
+		0.00156697671727138,
+		1.6948131340835698e-19,
+	],
+	[
+		-7.189565806897996e-8,
+		0.0015452904512687873,
+		0.0015453223331650784,
+		0.0022006255731317676,
+		0.0022008111623674415,
+		0.0015671134104120945,
+		0.001567150633790924,
+		7.389756586139028e-8,
+	],
+	[
+		-7.188505303586116e-8,
+		0.0015452904638453217,
+		0.0015453223338429535,
+		0.002200625547806007,
+		0.002200811136651663,
+		0.0015671134101497147,
+		0.0015671506462769731,
+		7.390857379334734e-8,
+	],
+];
+/// Coordinate means, then the mean energy, at a quarter of the horizon and at its end.
+const PAIRED_KVN: [[f64; 6]; 2] = [
+	[
+		0.007626278593771445,
+		-0.005662012801274303,
+		0.0037912104307578375,
+		0.00950888203035534,
+		-0.0018672168053163617,
+		0.026621123534507414,
+	],
+	[
+		0.00762627859377145,
+		-0.005548402217664468,
+		0.003791210430757829,
+		0.009317017861940573,
+		-0.0017939596024746844,
+		0.025778933779116567,
+	],
+];
+const PAIRED_CARLEMAN_2: [[f64; 6]; 2] = [
+	[
+		0.007626278593771462,
+		-0.005667781673466908,
+		0.003791210430757831,
+		0.009518515025359504,
+		-0.001873805862986449,
+		0.026646567140673955,
+	],
+	[
+		0.007626278593771462,
+		-0.005574245352972601,
+		0.003791210430757831,
+		0.009359133911853515,
+		-0.0018210301753589428,
+		0.025958791195293856,
+	],
+];
+const PAIRED_CARLEMAN_3: [[f64; 6]; 2] = [
+	[
+		0.007626278593771462,
+		-0.005667788335727199,
+		0.003791210430757831,
+		0.00951852620223549,
+		-0.0018738058894151501,
+		0.02664656685221438,
+	],
+	[
+		0.007626278593771462,
+		-0.005574227169538258,
+		0.003791210430757831,
+		0.009359103376011688,
+		-0.0018210301709342144,
+		0.025958792046430666,
+	],
+];
+const PAIRED_CLASSICAL: [[f64; 6]; 2] = [
+	[
+		0.007626278593771458,
+		-0.00566865361549849,
+		0.0037912104307578306,
+		0.009519749598725707,
+		-0.0018746156999465081,
+		0.026663644416747602,
+	],
+	[
+		0.007626278593771458,
+		-0.005574208750203776,
+		0.0037912104307578306,
+		0.00935909706788428,
+		-0.001821009712004343,
+		0.02595805278639234,
+	],
+];
+/// Per lift order from one, over four physical coordinates.
+const POINT_QUERY_BYTES_AND_WORK: [(usize, usize); 3] = [(680, 672), (680, 1472), (680, 2592)];
