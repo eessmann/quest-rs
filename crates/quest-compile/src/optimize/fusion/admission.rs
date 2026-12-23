@@ -26,6 +26,7 @@ pub enum FusionStatus {
 #[derive(Debug, Default)]
 pub(in crate::optimize) struct FusionUsage {
 	pub matrix_work: usize,
+	pub work: usize,
 	pub peak: usize,
 	pub status: FusionStatus,
 }
@@ -37,6 +38,8 @@ pub(in crate::optimize) struct Order<'a> {
 	limit: usize,
 	retained: usize,
 	max_work: usize,
+	max_preparation: usize,
+	evidence: usize,
 	usage: &'a mut FusionUsage,
 	request: Option<&'a BudgetLedger>,
 	leases: MatrixLeases,
@@ -47,6 +50,7 @@ impl<'a> Order<'a> {
 		source: &BoundRegion,
 		max_bytes: usize,
 		max_work: usize,
+		max_preparation: usize,
 		usage: &'a mut FusionUsage,
 		request: Option<&'a BudgetLedger>,
 	) -> Result<Self> {
@@ -68,10 +72,19 @@ impl<'a> Order<'a> {
 			limit: max_bytes.min(available),
 			retained: 0,
 			max_work,
+			max_preparation,
+			evidence: source.provenance().evidence().len(),
 			usage,
 			request,
 			leases,
 		})
+	}
+
+	pub const fn stopped(&self) -> bool {
+		matches!(
+			self.usage.status,
+			FusionStatus::MatrixWork | FusionStatus::ProvenanceWork | FusionStatus::ProvenanceBytes
+		)
 	}
 
 	pub fn into_leases(self) -> MatrixLeases {
@@ -102,9 +115,32 @@ impl<'a> Order<'a> {
 
 	pub fn propose(
 		&mut self,
-		pair: FusionPair<'_>,
+		earlier: &Instruction,
+		later: &Instruction,
+		max_qubits: usize,
 		profitable: impl FnOnce(usize, usize) -> bool,
 	) -> Result<Option<Proposal<'_, 'a>>> {
+		let work = super::prepare::proposal_work(earlier, later, self.evidence)?;
+		let Some(total) = self
+			.usage
+			.work
+			.checked_add(work)
+			.filter(|n| *n <= self.max_preparation)
+		else {
+			self.usage.status = FusionStatus::ProvenanceWork;
+			return Ok(None);
+		};
+		if let Some(ledger) = self.request {
+			ledger.reserve(
+				BudgetCategory::Verification,
+				u64::try_from(work).map_err(|_| Error::Budget("fusion proposal work"))?,
+				0,
+			)?;
+		}
+		self.usage.work = total;
+		let Some(pair) = FusionPair::new(earlier, later, max_qubits) else {
+			return Ok(None);
+		};
 		let Some(storage) = self.storage(&pair) else {
 			self.usage.status = FusionStatus::MatrixBytes;
 			return Ok(None);
@@ -120,9 +156,9 @@ impl<'a> Order<'a> {
 
 	fn reserve(&mut self, dimension: usize, storage: Storage) -> Result<Option<Reserved<'_, 'a>>> {
 		let work = dimension.checked_pow(3).and_then(|n| n.checked_mul(16));
-		let Some(total) = work
-			.and_then(|work| self.usage.matrix_work.checked_add(work))
-			.filter(|n| *n <= self.max_work)
+		let Some((work, total)) = work
+			.and_then(|work| Some((work, self.usage.matrix_work.checked_add(work)?)))
+			.filter(|(_, total)| *total <= self.max_work)
 		else {
 			self.usage.status = FusionStatus::MatrixWork;
 			return Ok(None);
@@ -132,8 +168,7 @@ impl<'a> Order<'a> {
 			.map(|ledger| {
 				ledger.reserve(
 					BudgetCategory::Candidate,
-					u64::try_from(work.ok_or(Error::Budget("fusion work"))?)
-						.map_err(|_| Error::Budget("fusion work"))?,
+					u64::try_from(work).map_err(|_| Error::Budget("fusion work"))?,
 					u64::try_from(storage.added).map_err(|_| Error::Budget("fusion storage"))?,
 				)
 			})

@@ -84,3 +84,63 @@ fn per_order_limit_includes_prior_blocks_on_both_paths() -> Result<()> {
 	}
 	Ok(())
 }
+
+#[gtest]
+fn portable_product_work_stops_before_the_next_kernel_and_preserves_the_verified_prefix()
+-> Result<()> {
+	let mut builder = QuantumRegionBuilder::new(2, 0)?;
+	for (gate, wire) in [(Gate::H, 0), (Gate::X, 0), (Gate::Z, 1), (Gate::X, 1)] {
+		builder.gate(gate, &[builder.qubit(wire)?], &[])?;
+	}
+	let source = builder.finish()?.bind(&[])?;
+	expect_eq!(FusionOptions::default().max_matrix_work, 10_000_000);
+	// A two-dimensional kernel costs 128, a four-dimensional one 1024.
+	for (limit, charged, peak, operations) in
+		[(127, 0, 0, 4), (1151, 128, 384, 3), (1152, 1152, 1152, 2)]
+	{
+		let (program, report) = source.clone().fuse(FusionOptions {
+			max_matrix_work: limit,
+			..FusionOptions::default()
+		})?;
+		expect_eq!(report.matrix_work, charged);
+		expect_eq!(report.peak_matrix_bytes, peak);
+		expect_eq!(report.fusion_status, Some(FusionStatus::MatrixWork));
+		expect_eq!(program.instructions().len(), operations);
+		expect_eq!(program.snapshot_id() == source.snapshot_id(), charged == 0);
+		program.plan()?;
+	}
+	Ok(())
+}
+
+#[gtest]
+fn witness_projection_and_scoring_are_metered_before_optional_rewrites() -> Result<()> {
+	let mut builder = QuantumRegionBuilder::new(1, 0)?;
+	let q = builder.qubit(0)?;
+	for gate in [Gate::H, Gate::X, Gate::Z] {
+		builder.gate(gate, &[q], &[])?;
+	}
+	let source = builder.finish()?.bind(&[])?;
+	let (_, ordinary) = source.clone().fuse(FusionOptions::default())?;
+	let mut depends = QuantumRegionBuilder::new(1, 0)?;
+	let q = depends.qubit(0)?;
+	let a = depends.gate(Gate::H, &[q], &[])?;
+	let b = depends.gate(Gate::X, &[q], &[])?;
+	let c = depends.gate(Gate::Z, &[q], &[])?;
+	depends.depend(a, b)?;
+	depends.depend(a, c)?;
+	let (_, with_edges) = depends
+		.finish()?
+		.bind(&[])?
+		.fuse(FusionOptions::default())?;
+	expect_gt!(with_edges.work, ordinary.work);
+	expect_eq!(with_edges.matrix_work, ordinary.matrix_work);
+	let (prefix, exhausted) = source.fuse(FusionOptions {
+		max_provenance_work: ordinary.work.saturating_sub(1),
+		..FusionOptions::default()
+	})?;
+	expect_eq!(exhausted.fusion_status, Some(FusionStatus::ProvenanceWork));
+	expect_lt!(exhausted.work, ordinary.work);
+	expect_eq!(prefix.instructions().len(), 2);
+	prefix.plan()?;
+	Ok(())
+}
