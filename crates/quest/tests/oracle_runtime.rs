@@ -243,12 +243,24 @@ fn nested_shared_fragment_orientation_uses_one_native_matrix_pair() -> googletes
 			let controls = [Control::new(builder.qubit(1)?, ControlState::Zero)];
 			builder.oracle(&nested, &targets, &controls)?;
 			builder.oracle(&nested.adjoint(), &targets, &controls)?;
-			let mut prepared = environment.prepare(
+			let mut library = quest::dispatch_recipe::GateRecipeLibrary::default();
+			let mut prepared = environment.prepare_with_library(
 				quest::Program::from_region(builder.finish()?, &[])?
 					.verify()?
 					.lower()?
 					.plan()?,
+				&mut library,
 			)?;
+			let report = prepared.preparation_report();
+			// One H and one scalar phase in the leaf. H is self-adjoint,
+			// while the two directions of the phase use distinct angles.
+			expect_eq!(prepared.prepared_static_gates(), 0);
+			expect_eq!(report.static_gates, 2);
+			expect_eq!(report.private_decompositions, 0);
+			expect_eq!(report.shared_decompositions, 3);
+			expect_eq!(library.len(), 3);
+			expect_eq!(report.matrix_variants, 1);
+			expect_eq!(report.matrix_pairs, 1);
 			expect_eq!(prepared.prepared_oracle_bodies(), 2);
 			expect_eq!(prepared.prepared_oracle_matrix_variants(), 1);
 			let mut register = environment.state_vector(QubitCount::new(3)?)?;

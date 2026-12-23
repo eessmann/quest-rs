@@ -15,8 +15,8 @@
 //!   resources passed numerical admission ([`NumericalStamp`]). Run admission is pure
 //!   and returns a [`RunToken`], which native effects require.
 //!
-//! Per-apply execution cost is not shared here (ADR-0005). Nothing in this module is
-//! public: it changes no public API. The module is private, so outside `quest` neither
+//! Per-apply execution cost is not shared here (ADR-0005). Only the preparation
+//! report is public. The module is private, so outside `quest` neither
 //! a run token nor a measured entry can even be named:
 //! ```compile_fail,E0603
 //! fn forge(token: quest::preparation::RunToken<'_>) {}
@@ -40,7 +40,7 @@ mod stamp;
 pub use ledger::tests as ledger_tests;
 #[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
 pub use ledger::{Admitted, PreparationInputs};
-pub use ledger::{ChannelId, MatrixId, OracleId, Pools, Requests, ResetId};
+pub use ledger::{ChannelId, MatrixId, OracleId, Pools, PreparationReport, Requests, ResetId};
 #[cfg(feature = "qsvt")]
 pub use measured::{Measured, Retained};
 #[cfg(feature = "qsvt")]

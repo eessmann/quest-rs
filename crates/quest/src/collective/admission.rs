@@ -293,6 +293,50 @@ mod unitary_controls_tests {
 		Ok(())
 	}
 
+	#[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
+	#[googletest::gtest]
+	fn a_library_hit_still_needs_lookup_storage_before_commit() -> googletest::Result<()> {
+		use googletest::prelude::*;
+		use quest_compile::{Gate, QuantumRegionBuilder, dispatch_recipe::GateRecipeLibrary};
+		let environment = crate::Environment::builder().build()?;
+		let resources = &environment.resources;
+		let mut builder = QuantumRegionBuilder::new(2, 0)?;
+		for wire in [0, 1, 0] {
+			builder.gate(Gate::H, &[builder.qubit(wire)?], &[])?;
+		}
+		let plan = builder.finish()?.bind(&[])?.plan()?;
+		admit(&plan, 2, 4096)?;
+		let mut library = GateRecipeLibrary::default();
+		let mut inputs = resources.preparation_inputs()?;
+		let first = resources.admit_plan_with_library(plan.clone(), &inputs, Some(&mut library))?;
+		let held = resources.allocated_bytes();
+		let report = first.preparation_report();
+		expect_eq!(report.static_gates, 3);
+		expect_eq!(report.shared_decompositions, 1);
+		expect_eq!(report.retained_bytes, held);
+		let library_bytes = library.retained_bytes();
+		// Even the warm walk must fit the temporary lookup alongside the
+		// retained slots. A rejected walk leaves the first admission intact.
+		inputs.available = held;
+		expect_true!(matches!(
+			resources.admit_plan_with_library(plan.clone(), &inputs, Some(&mut library)),
+			Err(Error::Budget { .. })
+		));
+		expect_eq!(resources.allocated_bytes(), held);
+		expect_eq!(library.retained_bytes(), library_bytes);
+		let second = resources.admit_plan_with_library(
+			plan,
+			&resources.preparation_inputs()?,
+			Some(&mut library),
+		)?;
+		expect_eq!(second.preparation_report(), report);
+		drop(first);
+		expect_eq!(resources.allocated_bytes(), held);
+		drop(second);
+		expect_eq!(resources.allocated_bytes(), 0);
+		Ok(())
+	}
+
 	#[test]
 	fn dense_unitary_uses_target_count_and_general_keeps_embedding_bound() {
 		let values = faer::Mat::from_fn(2, 2, |r, c| crate::Complex64::new(f64::from(r != c), 0.));

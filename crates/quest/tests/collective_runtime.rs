@@ -545,3 +545,92 @@ fn collective_rejects_different_cache_sharing_before_materialization() -> google
 		},
 	)
 }
+
+#[gtest]
+fn rank_local_recipe_hits_preserve_the_collective_schedule_and_recovery() -> googletest::Result<()>
+{
+	ranks(
+		"rank_local_recipe_hits_preserve_the_collective_schedule_and_recovery",
+		"2",
+		|| {
+			use quest::dispatch_recipe::{GateRecipeKey, GateRecipeLibrary, RecipeLimits};
+			let runtime = MpiRuntime::initialize()?;
+			let comm = runtime.world()?;
+			quest_test_support::mpi::assert_rank_count(comm.size())?;
+			let budget = 8 << 20;
+			let env = CollectiveEnvironment::builder(&comm)
+				.memory_budget(MemoryBudget::new(budget))
+				.build()?;
+			let mut library = GateRecipeLibrary::new(RecipeLimits::new(100, 1, 4096)?);
+			let share = comm.rank() == 0;
+			let action = if share {
+				quest::BoundGate::X
+			} else {
+				quest::BoundGate::H
+			};
+			let key = GateRecipeKey::new(&quest::GateAction::Gate(action))?;
+			library.get_or_insert(key)?.or_fail()?;
+			let mut leaf = QuantumRegionBuilder::new(1, 0)?;
+			leaf.global_phase(Angle::radians(0.25)?, &[])?;
+			let leaf = OracleFragment::builder(leaf.finish()?.bind(&[])?)
+				.matrix_tolerance(1e-12)?
+				.build()?;
+			let mut builder = QuantumRegionBuilder::new(3, 0)?;
+			let (a, b, c) = (builder.qubit(0)?, builder.qubit(1)?, builder.qubit(2)?);
+			let negative = [Control::new(c, ControlState::Zero)];
+			builder.global_phase(Angle::radians(0.25)?, &negative)?;
+			builder.gate(Gate::X, &[a], &[])?;
+			builder.gate(Gate::X, &[b], &[Control::new(a, ControlState::One)])?;
+			builder.oracle(&leaf.adjoint(), &[b], &negative)?;
+			let values = faer::Mat::from_fn(2, 2, |r, c| Complex64::new(f64::from(r != c), 0.));
+			let matrix = NumericalOperator::from_view(&values, MatrixPolicy::default())?
+				.admit_unitary(1e-12, MatrixPolicy::default(), 64)?;
+			for sign in [ControlState::One, ControlState::Zero] {
+				builder.numerical(matrix.clone(), &[b], &[Control::new(a, sign)])?;
+			}
+			let plan = quest::Program::from_region(builder.finish()?, &[])?
+				.verify()?
+				.lower()?
+				.plan()?;
+			let mut prepared = env.prepare_coherent_with_library(plan.clone(), &mut library)?;
+			let report = prepared.preparation_report();
+			expect_eq!(report.static_gates, 4);
+			expect_eq!(report.private_decompositions, if share { 2 } else { 3 });
+			expect_eq!(report.shared_decompositions, usize::from(share));
+			expect_eq!(report.matrix_variants, 2);
+			expect_eq!(report.matrix_pairs, 1);
+			expect_eq!(report.retained_bytes, env.view().allocated_bytes());
+
+			// Only rank one runs out of room. Both ranks must release all new
+			// reservations and retain their first owner's handles.
+			let held = env.reserve_external_bytes(if share {
+				0
+			} else {
+				budget.saturating_sub(report.retained_bytes)
+			})?;
+			let before = env.view().allocated_bytes();
+			expect_true!(
+				env.prepare_coherent_with_library(plan.clone(), &mut library)
+					.is_err()
+			);
+			expect_eq!(env.view().allocated_bytes(), before);
+			drop(held);
+			drop(library);
+			let ordinary = env.prepare_coherent(plan)?;
+			expect_eq!(ordinary.preparation_report().private_decompositions, 3);
+			expect_eq!(ordinary.preparation_report().shared_decompositions, 0);
+			drop(ordinary);
+			let mut state = env.state_vector_local(QubitCount::new(3)?)?;
+			prepared.run(&mut state)?;
+			let expected = if share { 1. } else { 0. };
+			let amplitudes = state.read_local_amplitudes(1, 1)?;
+			let actual = amplitudes.first().or_fail()?;
+			expect_that!(actual.re, near(expected, 1e-13));
+			expect_that!(actual.im, near(0., 1e-13));
+			drop(state);
+			drop(prepared);
+			expect_eq!(env.view().allocated_bytes(), 0);
+			Ok(())
+		},
+	)
+}

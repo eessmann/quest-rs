@@ -199,13 +199,23 @@ impl crate::environment::RuntimeResources {
 	/// Preparation admission: walk the plan once into ledger requests, building each
 	/// prepared op with its ids in place, then reserve what the ledger admitted.
 	/// `inputs` is the caller's one native read; nothing native is allocated here.
+	#[cfg(any(test, feature = "qsvt"))]
 	pub(crate) fn admit_plan(
 		&self,
 		plan: RegionPlan,
 		inputs: &PreparationInputs,
 	) -> Result<AdmittedPlan<'_>> {
+		self.admit_plan_with_library(plan, inputs, None)
+	}
+
+	pub(crate) fn admit_plan_with_library(
+		&self,
+		plan: RegionPlan,
+		inputs: &PreparationInputs,
+		library: Option<&mut quest_compile::dispatch_recipe::GateRecipeLibrary>,
+	) -> Result<AdmittedPlan<'_>> {
 		QubitCount::new(plan.num_qubits())?;
-		let mut requests = Requests::new(inputs, plan.num_qubits())?;
+		let mut requests = Requests::new(inputs, plan.num_qubits())?.with_library(library);
 		requests.fixed(
 			plan.instructions()
 				.len()
@@ -259,6 +269,10 @@ pub struct AdmittedPlan<'env> {
 }
 #[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
 impl<'env> AdmittedPlan<'env> {
+	#[cfg(any(test, all(feature = "mpi", quest_native_mpi)))]
+	pub(crate) const fn preparation_report(&self) -> crate::PreparationReport {
+		self.admitted.preparation_report()
+	}
 	/// Every signed descriptor's physical pair, numbered by first request.
 	pub(crate) fn matrix_pair_ids(&self) -> impl ExactSizeIterator<Item = usize> {
 		self.admitted.matrix_pair_ids()
@@ -346,7 +360,7 @@ impl<'env> PreparedRegion<'env> {
 /// The one walk: charge, request, build. Operand storage is charged once per
 /// instruction; `walk_native` charges what each prepared op adds.
 #[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
-fn walk(op: &Operation, requests: &mut Requests) -> Result<PreparedOp> {
+fn walk(op: &Operation, requests: &mut Requests<'_>) -> Result<PreparedOp> {
 	requests.fixed(op.operand_storage_bytes()?)?;
 	walk_native(op, requests)
 }
@@ -355,7 +369,7 @@ fn walk(op: &Operation, requests: &mut Requests) -> Result<PreparedOp> {
 	clippy::too_many_lines,
 	reason = "One walk charges, requests and builds the prepared op for every operation kind"
 )]
-fn walk_native(op: &Operation, requests: &mut Requests) -> Result<PreparedOp> {
+fn walk_native(op: &Operation, requests: &mut Requests<'_>) -> Result<PreparedOp> {
 	let control_bytes = |count: usize| {
 		count
 			.checked_mul(const { 3 * size_of::<i32>() + size_of::<usize>() })
@@ -397,7 +411,8 @@ fn walk_native(op: &Operation, requests: &mut Requests) -> Result<PreparedOp> {
 			let targets = wires(targets, targets.len())?;
 			let controls = NativeControls::new(controls, targets.first().copied())?;
 			Ok(PreparedOp::Gate(StaticGate::new(
-				GateAction::Gate(gate.clone()),
+				requests,
+				&GateAction::Gate(gate.clone()),
 				targets,
 				controls,
 			)?))
@@ -405,7 +420,8 @@ fn walk_native(op: &Operation, requests: &mut Requests) -> Result<PreparedOp> {
 		Operation::GlobalPhase { radians, controls } => {
 			requests.fixed(StaticGate::operand_bytes(0, controls.len())?)?;
 			Ok(PreparedOp::Gate(StaticGate::new(
-				GateAction::GlobalPhase(*radians),
+				requests,
+				&GateAction::GlobalPhase(*radians),
 				Vec::new(),
 				NativeControls::new(controls, None)?,
 			)?))
