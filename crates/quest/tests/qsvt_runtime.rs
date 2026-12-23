@@ -1,4 +1,6 @@
 #![cfg(feature = "qsvt")]
+#[path = "support/prepared_source.rs"]
+mod support;
 use googletest::prelude::*;
 use quest::{Complex64, Environment, QubitCount};
 use quest_qsp::{PhaseSequence, WxSymmetric};
@@ -39,12 +41,11 @@ fn prepared_transform_preserves_phase_mass_and_reuses_resources() -> googletest:
 				let width = transform.operands().num_qubits();
 				let baseline = environment.allocated_bytes();
 				{
-					let _admitted = environment.qsvt().transform(transform.clone()).admit()?;
+					let _prepared = environment.qsvt().transform(transform.clone()).prepare()?;
 					expect_gt!(environment.allocated_bytes(), baseline);
 				}
 				expect_eq!(environment.allocated_bytes(), baseline);
-				let admitted = environment.qsvt().transform(transform).admit()?;
-				let mut prepared = admitted.prepare()?;
+				let mut prepared = environment.qsvt().transform(transform).prepare()?;
 				let mut register = environment.state_vector(QubitCount::new(width)?)?;
 				let bytes = environment.allocated_bytes();
 				for _ in 0..3 {
@@ -67,6 +68,49 @@ fn prepared_transform_preserves_phase_mass_and_reuses_resources() -> googletest:
 			};
 			expect_false!(quest_sys::is_quest_env_init());
 			expect_that!(snapshot[(0, 0)].norm_sqr(), near(1.0, 1e-12));
+			Ok(())
+		},
+	)
+}
+
+/// Each call is one collective step, so every rank of a distributed run takes the same
+/// number of steps. The probe between two calls consumes one number itself.
+#[gtest]
+#[allow(
+	clippy::arithmetic_side_effects,
+	reason = "offsets of small sequence numbers"
+)]
+fn preparing_running_and_conditioning_are_one_step_each() -> googletest::Result<()> {
+	support::isolated(
+		"preparing_running_and_conditioning_are_one_step_each",
+		|environment| {
+			let matrix = faer::Mat::from_fn(1, 1, |_, _| Complex64::new(0.3, 0.4));
+			let encoding = DenseEncodingBuilder::new(matrix.as_ref(), NumericalPolicy::default())?
+				.normalization(1.0)?
+				.build()?;
+			let transform = TransformBuilder::new()
+				.encoding(encoding)
+				.standard(PhaseSequence::<WxSymmetric>::builder(vec![0.2, 0.2]).build()?)
+				.build()?;
+			let mut register =
+				environment.state_vector(QubitCount::new(transform.operands().num_qubits())?)?;
+			let start = support::next_sequence(environment)?;
+			let mut prepared = environment.qsvt().transform(transform.clone()).prepare()?;
+			expect_that!(support::next_sequence(environment)?, eq(start + 2));
+			let result = prepared.run(&mut register)?;
+			expect_that!(support::next_sequence(environment)?, eq(start + 4));
+			let _ = result.condition()?.release();
+			expect_that!(support::next_sequence(environment)?, eq(start + 6));
+			let mut overlap = environment
+				.qsvt()
+				.transform(transform)
+				.overlap()
+				.input(vec![Complex64::new(1.0, 0.0)])
+				.reference(vec![Complex64::new(1.0, 0.0)])
+				.prepare()?;
+			expect_that!(support::next_sequence(environment)?, eq(start + 8));
+			overlap.run()?;
+			expect_that!(support::next_sequence(environment)?, eq(start + 10));
 			Ok(())
 		},
 	)
@@ -289,7 +333,7 @@ fn complex_isometry_projection_matches_canonical_projector_and_adjoint_decode()
 			let expected = transform.materialize_block()?;
 			let embedding = transform.input().materialize_isometry(2, policy)?;
 			let amplitudes: Vec<_> = (0..embedding.nrows()).map(|r| embedding[(r, 0)]).collect();
-			let mut prepared = environment.qsvt().transform(transform).prepare()?;
+			let mut prepared = environment.qsvt().transform(transform.clone()).prepare()?;
 			let mut register = environment.state_vector(QubitCount::new(2)?)?;
 			register.init_pure(&amplitudes)?;
 			let result = prepared.run(&mut register)?;
@@ -300,6 +344,18 @@ fn complex_isometry_projection_matches_canonical_projector_and_adjoint_decode()
 				result.mass().retained(),
 				near(expected[(0, 0)].norm_sqr(), 2e-12)
 			);
+			// The overlap packs its vectors through the same dense isometries.
+			let observed = environment
+				.qsvt()
+				.transform(transform)
+				.overlap()
+				.input(vec![Complex64::new(1.0, 0.0)])
+				.reference(vec![Complex64::new(0.0, 1.0)])
+				.prepare()?
+				.run()?;
+			let overlap = Complex64::new(0.0, -1.0).mul(expected[(0, 0)]);
+			expect_that!(observed.overlap().re, near(overlap.re, 2e-12));
+			expect_that!(observed.overlap().im, near(overlap.im, 2e-12));
 			Ok(())
 		},
 	)

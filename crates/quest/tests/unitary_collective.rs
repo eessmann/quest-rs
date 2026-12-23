@@ -79,7 +79,7 @@ fn native_unitary_controls_fit_mpi_target_bound_and_reject_evidence_disagreement
 	quest_test_support::mpi::assert_rank_count(comm.size())?;
 	{
 		let env = CollectiveEnvironment::builder(&comm).build()?;
-		let general = env.prepare(program(matrix(false, 1e-12)?, true, false)?);
+		let general = env.prepare_coherent(program(matrix(false, 1e-12)?, true, false)?);
 		if comm.size() > 1 {
 			expect_true!(general.is_err());
 		} else {
@@ -87,15 +87,15 @@ fn native_unitary_controls_fit_mpi_target_bound_and_reject_evidence_disagreement
 		}
 		drop(general);
 		// Whole-fragment admission cannot grant individual matrix evidence.
-		let general_oracle = env.prepare(program(matrix(false, 1e-12)?, true, true)?);
+		let general_oracle = env.prepare_coherent(program(matrix(false, 1e-12)?, true, true)?);
 		if comm.size() > 1 {
 			expect_true!(general_oracle.is_err());
 		} else {
 			expect_true!(general_oracle.is_ok());
 		}
 		drop(general_oracle);
-		let mut forward = env.prepare(program(matrix(true, 1e-12)?, true, false)?)?;
-		let mut inverse = env.prepare(program(matrix(true, 1e-12)?, true, true)?)?;
+		let mut forward = env.prepare_coherent(program(matrix(true, 1e-12)?, true, false)?)?;
+		let mut inverse = env.prepare_coherent(program(matrix(true, 1e-12)?, true, true)?)?;
 		let mut state = env.state_vector_local(QubitCount::new(4)?)?;
 		let local = state.deployment().local_amplitudes();
 		let start = local
@@ -145,7 +145,7 @@ fn native_unitary_controls_fit_mpi_target_bound_and_reject_evidence_disagreement
 					1e-12
 				};
 				expect_true!(
-					env.prepare(program(matrix(admitted, tolerance)?, false, false)?)
+					env.prepare_coherent(program(matrix(admitted, tolerance)?, false, false)?)
 						.is_err()
 				);
 				expect_eq!(env.view().allocated_bytes(), before);

@@ -127,8 +127,8 @@ mod environment;
 pub(crate) mod mpi;
 #[cfg(all(feature = "mpi", quest_native_mpi))]
 pub use environment::{
-	CollectiveEnvironment, CollectiveEnvironmentBuilder, CollectivePreparedProgram,
-	CollectiveRegister, CollectiveReservation,
+	CollectiveEnvironment, CollectiveEnvironmentBuilder, CollectiveRegister, CollectiveReservation,
+	PreparedCoherentProgram,
 };
 #[cfg(all(feature = "mpi", quest_native_mpi))]
 pub use mpi::{

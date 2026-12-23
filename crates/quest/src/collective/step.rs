@@ -231,20 +231,15 @@ impl<'s> Engine<'s> {
 		}
 	}
 
-	fn require_equal_with<R>(&mut self, encode: impl FnOnce(&mut CommonInput<'_>) -> R) -> R {
-		let mut sink = CommonInput {
-			digest: self.common(),
-			written: 0,
+	fn require_equal_with(&mut self, encode: impl FnOnce(&mut CommonInput<'_>)) {
+		let Some(digest) = self.common() else {
+			return;
 		};
-		if let Some(digest) = sink.digest.as_mut() {
-			digest.update([1]);
-		}
-		let result = encode(&mut sink);
-		let written = sink.written;
-		if let Some(digest) = self.common() {
-			digest.update(written.to_le_bytes());
-		}
-		result
+		digest.update([1]);
+		let mut sink = CommonInput { digest, written: 0 };
+		encode(&mut sink);
+		let CommonInput { digest, written } = sink;
+		digest.update(written.to_le_bytes());
 	}
 
 	fn round(&mut self, kind: Kind, vote: bool) -> Verdict {
@@ -469,18 +464,26 @@ impl Frame {
 
 /// A byte sink for a streamed common input; see [`Step::require_equal_with`].
 pub struct CommonInput<'a> {
-	digest: Option<&'a mut Sha256>,
+	digest: &'a mut Sha256,
 	written: u64,
 }
 impl CommonInput<'_> {
 	/// Append bytes to this common input.
 	pub fn write_bytes(&mut self, bytes: &[u8]) {
-		if let Some(digest) = self.digest.as_mut() {
-			digest.update(bytes);
-		}
+		self.digest.update(bytes);
 		self.written = self
 			.written
 			.saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+	}
+	/// Append a `usize`, which is never wider than 64 bits on a supported target.
+	#[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
+	pub(crate) fn write_word(&mut self, value: usize) {
+		self.write_bytes(&u64::try_from(value).unwrap_or(u64::MAX).to_le_bytes());
+	}
+	/// Append the exact bits of a real number.
+	#[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
+	pub(crate) fn write_float(&mut self, value: f64) {
+		self.write_bytes(&value.to_bits().to_le_bytes());
 	}
 }
 impl io::Write for CommonInput<'_> {
@@ -558,10 +561,10 @@ impl<'s, S: ?Sized> Step<'s, S> {
 	pub fn require_equal(&mut self, bytes: &[u8]) {
 		self.engine.require_equal(bytes);
 	}
-	/// Stream a common input into its digest, for encodings too large to buffer.
-	/// The closure's result is returned unchanged.
-	pub fn require_equal_with<R>(&mut self, encode: impl FnOnce(&mut CommonInput<'_>) -> R) -> R {
-		self.engine.require_equal_with(encode)
+	/// Stream a common input into its digest, for encodings too large to buffer. On a
+	/// single process there is nothing to compare, so `encode` is never called.
+	pub fn require_equal_with(&mut self, encode: impl FnOnce(&mut CommonInput<'_>)) {
+		self.engine.require_equal_with(encode);
 	}
 	/// End a phase. A local `Err` is this rank's "no" vote and comes back unchanged;
 	/// its peers receive a [`Rejection`]. Once rejected, later agreements return the

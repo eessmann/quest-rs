@@ -369,12 +369,9 @@ fn execute(
 	let environment = context.measure("environment", Stage::Preparation, || {
 		Ok(Environment::builder().build()?)
 	})?;
-	let admitted = context.measure("lowering_and_admission", Stage::Lowering, || {
-		Ok(environment.qsvt().transform(transform).admit()?)
-	})?;
 	let (mut prepared, mut register) =
 		context.measure("preparation", Stage::Preparation, || {
-			let prepared = admitted.prepare()?;
+			let prepared = environment.qsvt().transform(transform).prepare()?;
 			let mut register = environment.state_vector(QubitCount::new(width)?)?;
 			register.init_pure(&amplitudes)?;
 			Ok((prepared, register))
@@ -507,21 +504,15 @@ pub fn overlap(args: &OverlapArgs, context: &mut Context<'_>) -> Result<Value> {
 	let environment = context.measure("environment", Stage::Preparation, || {
 		Ok(Environment::builder().build()?)
 	})?;
-	let admitted = context.measure("lowering_and_admission", Stage::Lowering, || {
+	let mut prepared = context.measure("preparation", Stage::Preparation, || {
 		Ok(environment
 			.qsvt()
 			.transform(transform)
 			.overlap()
 			.input(input)
 			.reference(reference)
-			.admit()?)
+			.prepare()?)
 	})?;
-	let mut prepared =
-		context.measure(
-			"preparation",
-			Stage::Preparation,
-			|| Ok(admitted.prepare()?),
-		)?;
 	let observed = context.measure("execution", Stage::Execution, || Ok(prepared.run()?))?;
 	crate::set(
 		&mut report,

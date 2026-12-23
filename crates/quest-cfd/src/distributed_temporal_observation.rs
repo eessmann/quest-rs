@@ -7,7 +7,8 @@
 )]
 use super::{
 	PreparedHistoryInverse, ProbabilityReadoutLimits, ProbabilityReadoutRequest,
-	ProbabilityReadoutResources, capacity, common, native, plus, probability::readout_bytes, times,
+	ProbabilityReadoutResources, capacity, common, native, plus, probability::readout_bytes, qsvt,
+	times,
 };
 use crate::{
 	CfdError,
@@ -20,9 +21,9 @@ use crate::{
 use quest::{
 	Outcome,
 	collective::{CollectiveEnvironment, CollectiveRegister, ExecutionContext, Operation},
-	qsvt::replay_native::CollectiveReplayGateExecutor,
+	qsvt::replay_native::ReplayGateExecutor,
 };
-use quest_qsvt::{ReplayEncoding, ReplayGate, ReplayKind};
+use quest_qsvt::ReplayEncoding;
 
 /// Incremental composition admission. Previously constructed source costs are reported separately.
 #[derive(Clone, Copy, Debug)]
@@ -108,32 +109,6 @@ const fn invalid() -> CfdError {
 fn word(value: usize) -> Result<u64, CfdError> {
 	u64::try_from(value).map_err(|_| invalid())
 }
-fn validate_gate(gate: ReplayGate, width: usize) -> quest_qsvt::Result<()> {
-	let bad = || quest_qsvt::Error::Encoding("temporal mapped native gate");
-	let extent = 1usize
-		.checked_shl(u32::try_from(width).map_err(|_| bad())?)
-		.ok_or_else(bad)?;
-	if gate.control_mask >= extent || gate.control_value & !gate.control_mask != 0 {
-		return Err(bad());
-	}
-	match gate.kind {
-		ReplayKind::Phase(angle) => {
-			if !angle.is_finite() || gate.target.is_some() {
-				return Err(bad());
-			}
-		}
-		ReplayKind::H | ReplayKind::X | ReplayKind::Ry(_) => {
-			let target = gate.target.ok_or_else(bad)?;
-			if target >= width
-				|| gate.control_mask & (1usize << target) != 0
-				|| matches!(gate.kind,ReplayKind::Ry(a) if !a.is_finite())
-			{
-				return Err(bad());
-			}
-		}
-	}
-	Ok(())
-}
 fn original_branches(
 	env: &CollectiveEnvironment<'_, '_>,
 	state: &CollectiveRegister<'_, '_, '_>,
@@ -193,7 +168,7 @@ fn original_branches(
 		}
 	})
 }
-impl<'env> PreparedHistoryInverse<'env, '_, '_> {
+impl<'env, 'comm, 'runtime> PreparedHistoryInverse<'env, 'comm, 'runtime> {
 	/// Simulate joint inverse/time postselection in place, then reduce a diagonal observable over
 	/// the interpolated configuration.
 	///
@@ -213,7 +188,7 @@ impl<'env> PreparedHistoryInverse<'env, '_, '_> {
 	)]
 	pub fn observe_temporal_postselected(
 		&self,
-		state: &mut CollectiveRegister<'env, '_, '_>,
+		state: &mut CollectiveRegister<'env, 'comm, 'runtime>,
 		encoding: &TemporalEncoding,
 		observable: &(impl CoordinateObservable + ?Sized),
 		limits: TemporalReadoutLimits,
@@ -378,22 +353,7 @@ impl<'env> PreparedHistoryInverse<'env, '_, '_> {
 		})?;
 		let mut receipt = receipt;
 		let _owner = env.reserve_external_bytes(own_extra).map_err(native)?;
-		let mut executor = CollectiveReplayGateExecutor::new(state).map_err(native)?;
-		stage(env, Operation::TemporalReplayCheck, |_| {
-			let mut gates = 0usize;
-			encoding.visit_replay(false, &mut |gate| {
-				validate_gate(gate, width)?;
-				gates = gates
-					.checked_add(1)
-					.ok_or(quest_qsvt::Error::Budget("temporal gate count"))?;
-				Ok(())
-			})?;
-			if gates == source.replay_gates {
-				Ok(())
-			} else {
-				Err(invalid())
-			}
-		})?;
+		let mut executor = ReplayGateExecutor::new(env, self.count).map_err(qsvt)?;
 		// This immutable two-pass read validates EVERY configuration value, even when
 		// its amplitude is zero. Its live reservation also preflights post-commit replay.
 		let original = self.reduce_probability_observable(state, request, observable)?;
@@ -421,21 +381,27 @@ impl<'env> PreparedHistoryInverse<'env, '_, '_> {
 				Err(invalid())
 			}
 		})?;
-		// The first projector is the commit point: the projections, the replay and the
-		// final readout are one native effect, so any later failure, including a nested
-		// step's rejection, aborts the job.
+		// Every gate is admitted here. The first projector is the commit point: the
+		// projections, the replay and the final readout are one native effect, so any
+		// later failure, including a nested step's rejection, aborts the job.
 		env.step(Operation::TemporalProject, &[], |step| {
-			step.commit((), |(), _| {
+			let gates = executor
+				.admit(state, |visit| encoding.visit_replay(false, visit))
+				.map_err(qsvt)?;
+			if gates.gates() != source.replay_gates {
+				return Err(invalid());
+			}
+			step.commit(gates, |gates, effect| {
 				for bit in 0..width {
 					if workspace & (1usize << bit) != 0 {
 						state.project(bit, Outcome::Zero).map_err(native)?;
 					}
 				}
-				encoding.visit_replay(false, &mut |gate| {
-					executor.apply(state, gate).map_err(|_| {
-						quest_qsvt::Error::Encoding("temporal native replay after projection")
+				executor
+					.apply_admitted(effect, state, &gates, |visit| {
+						encoding.visit_replay(false, visit)
 					})
-				})?;
+					.map_err(qsvt)?;
 				for bit in 0..descriptor.layout.num_qubits {
 					if descriptor.layout.workspace_mask & (1usize << bit) != 0 {
 						state.project(bit, Outcome::Zero).map_err(native)?;

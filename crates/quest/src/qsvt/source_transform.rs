@@ -129,7 +129,7 @@ pub struct PreparedSourceTransform<'env, S: PreparedSource<'env>> {
 	source: S,
 	schedule: Measured<'env, TransformSchedule>,
 	layout: Measured<'env, TransformLayout>,
-	executor: ReplayGateExecutor<'env>,
+	executor: ReplayGateExecutor<'env, S::Context>,
 	stamp: Stamp<'env>,
 	limits: ExecutionLimits,
 	id: Sequence,
@@ -204,7 +204,7 @@ impl<'env, S: PreparedSource<'env>> PreparedSourceTransform<'env, S> {
 				response,
 			)?;
 			let schedule = Measured::owned(resources, schedule)?;
-			let executor = ReplayGateExecutor::with_resources(resources, count)?;
+			let executor = ReplayGateExecutor::prepare_locally(context, count)?;
 			let node_peak = step.agree_max(resources.allocated_bytes())?;
 			context
 				.placement()
@@ -398,7 +398,7 @@ impl<'env, S: PreparedSource<'env>> Part<'env> for PreparedSourceTransform<'env,
 				)?,
 				TransformStep::Hadamard | TransformStep::ResponseRotation(_) => {
 					layout.response_gates(step, controls, |gate| {
-						executor.apply_admitted(token, effect.register(register), gate)
+						executor.apply_gate(token, effect.register(register), gate)
 					})?;
 				}
 			}

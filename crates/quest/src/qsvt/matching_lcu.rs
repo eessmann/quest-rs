@@ -97,7 +97,7 @@ pub struct PreparedMatchingLcu<'env, C: MatchingContext + 'env> {
 	plan: Measured<'env, LcuPlan>,
 	targets: Measured<'env, Vec<usize>>,
 	count: QubitCount,
-	executor: ReplayGateExecutor<'env>,
+	executor: ReplayGateExecutor<'env, C>,
 	stamp: Stamp<'env>,
 	limits: ExecutionLimits,
 	id: Sequence,
@@ -171,7 +171,7 @@ impl<'env, C: MatchingContext> PreparedMatchingLcu<'env, C> {
 			step.require_equal_with(|sink| {
 				plan.encode(&mut |bytes: &[u8]| sink.write_bytes(bytes));
 			});
-			let executor = ReplayGateExecutor::with_resources(resources, count)?;
+			let executor = ReplayGateExecutor::prepare_locally(environment, count)?;
 			let node_peak = step.agree_max(compile_peak.max(resources.allocated_bytes()))?;
 			environment
 				.placement()
@@ -375,7 +375,7 @@ impl<'env, C: MatchingContext> Part<'env> for PreparedMatchingLcu<'env, C> {
 			|step| -> Result<()> {
 				match step {
 					LcuStep::Gate(gate) => {
-						executor.apply_admitted(token, effect.register(register), gate)?;
+						executor.apply_gate(token, effect.register(register), gate)?;
 					}
 					LcuStep::Child { index, .. } => {
 						let original = plan.surviving_indices().get(index).ok_or(MISSING_CHILD)?;

@@ -1,40 +1,54 @@
-//! Full semantic values and canonical cache-sharing graph; addresses are never serialized.
-use crate::{Error, Result};
+//! Full semantic values and canonical cache-sharing graph, streamed into a step's common
+//! input; addresses are never serialized.
+use crate::{
+	Error, Result,
+	collective::{CommonInput, Step},
+};
 use quest_compile::{
 	BoundGate, Control, ControlState, Operation, OracleFragment, QubitId, RegionPlan,
 };
 
-pub fn encode(plan: &RegionPlan, limit: usize) -> Result<Vec<u8>> {
+/// Make a fallible encoding a common input of `step`. A single process never encodes it.
+pub fn require_equal<S: ?Sized>(
+	step: &mut Step<'_, S>,
+	encode: impl FnOnce(&mut CommonInput<'_>) -> Result<()>,
+) -> Result<()> {
+	let mut outcome = Ok(());
+	step.require_equal_with(|sink| outcome = encode(sink));
+	outcome
+}
+/// Stream `plan`. The encoding delimits itself, and `limit` bounds the tables that
+/// number its shared matrices and oracle bodies.
+pub fn encode(plan: &RegionPlan, limit: usize, sink: &mut CommonInput<'_>) -> Result<()> {
 	let mut out = Encoder {
-		bytes: Vec::new(),
+		sink,
 		limit,
 		scratch_bytes: 0,
 		matrices: Vec::new(),
 		oracles: Vec::new(),
 	};
-	out.word(3)?; // Versioned canonical execution payload with numerical evidence.
-	out.word(plan.num_qubits())?;
-	out.word(plan.num_bits())?;
-	out.word(plan.instructions().len())?;
+	out.word(3); // Versioned canonical execution payload with numerical evidence.
+	out.word(plan.num_qubits());
+	out.word(plan.num_bits());
+	out.word(plan.instructions().len());
 	for instruction in plan.instructions() {
 		out.operation(instruction.operation(), 0)?;
 	}
-	Ok(out.bytes)
+	Ok(())
 }
-struct Encoder<'a> {
-	bytes: Vec<u8>,
+struct Encoder<'a, 's, 'd> {
+	sink: &'s mut CommonInput<'d>,
 	limit: usize,
 	scratch_bytes: usize,
 	matrices: Vec<usize>,
 	oracles: Vec<&'a OracleFragment>,
 }
-impl<'a> Encoder<'a> {
-	fn admit_storage(&self, additional: usize) -> Result<()> {
+impl<'a> Encoder<'a, '_, '_> {
+	/// Charge one more table entry of `additional` bytes.
+	fn admit_entry(&mut self, additional: usize) -> Result<()> {
 		let requested = self
-			.bytes
-			.len()
-			.checked_add(self.scratch_bytes)
-			.and_then(|n| n.checked_add(additional))
+			.scratch_bytes
+			.checked_add(additional)
 			.ok_or(Error::Overflow)?;
 		if requested > self.limit {
 			return Err(Error::Budget {
@@ -42,27 +56,25 @@ impl<'a> Encoder<'a> {
 				available: self.limit,
 			});
 		}
+		self.scratch_bytes = requested;
 		Ok(())
 	}
 	fn matrix_identity(&mut self, address: usize) -> Result<()> {
 		let index = if let Some(index) = self.matrices.iter().position(|&seen| seen == address) {
 			index
 		} else {
-			self.admit_storage(size_of::<usize>())?;
+			self.admit_entry(size_of::<usize>())?;
 			self.matrices
 				.try_reserve_exact(1)
 				.map_err(|_| Error::Allocation)?;
-			self.scratch_bytes = self
-				.scratch_bytes
-				.checked_add(size_of::<usize>())
-				.ok_or(Error::Overflow)?;
 			let index = self.matrices.len();
 			self.matrices.push(address);
 			index
 		};
 		// Only the deterministic first-occurrence index crosses ranks. Every
 		// matrix's full numerical content is still encoded independently.
-		self.word(index)
+		self.word(index);
+		Ok(())
 	}
 	fn oracle_identity(&mut self, fragment: &'a OracleFragment) -> Result<()> {
 		let index = if let Some(index) = self
@@ -72,54 +84,40 @@ impl<'a> Encoder<'a> {
 		{
 			index
 		} else {
-			self.admit_storage(size_of::<&OracleFragment>())?;
+			self.admit_entry(size_of::<&OracleFragment>())?;
 			self.oracles
 				.try_reserve_exact(1)
 				.map_err(|_| Error::Allocation)?;
-			self.scratch_bytes = self
-				.scratch_bytes
-				.checked_add(size_of::<&OracleFragment>())
-				.ok_or(Error::Overflow)?;
 			let index = self.oracles.len();
 			self.oracles.push(fragment);
 			index
 		};
-		self.word(index)
-	}
-	fn raw(&mut self, value: &[u8]) -> Result<()> {
-		self.admit_storage(value.len())?;
-		self.bytes
-			.try_reserve_exact(value.len())
-			.map_err(|_| Error::Allocation)?;
-		self.bytes.extend_from_slice(value);
+		self.word(index);
 		Ok(())
 	}
-	fn word(&mut self, value: usize) -> Result<()> {
-		self.raw(
-			&u64::try_from(value)
-				.map_err(|_| Error::Overflow)?
-				.to_le_bytes(),
-		)
+	fn raw(&mut self, value: &[u8]) {
+		self.sink.write_bytes(value);
 	}
-	fn float(&mut self, value: f64) -> Result<()> {
-		self.raw(&value.to_bits().to_le_bytes())
+	fn word(&mut self, value: usize) {
+		self.sink.write_word(value);
 	}
-	fn targets(&mut self, values: &[QubitId]) -> Result<()> {
-		self.word(values.len())?;
+	fn float(&mut self, value: f64) {
+		self.sink.write_float(value);
+	}
+	fn targets(&mut self, values: &[QubitId]) {
+		self.word(values.len());
 		for value in values {
-			self.word(value.index())?;
+			self.word(value.index());
 		}
-		Ok(())
 	}
-	fn controls(&mut self, values: &[Control]) -> Result<()> {
-		self.word(values.len())?;
+	fn controls(&mut self, values: &[Control]) {
+		self.word(values.len());
 		for value in values {
-			self.word(value.qubit().index())?;
-			self.word(usize::from(value.state() == ControlState::One))?;
+			self.word(value.qubit().index());
+			self.word(usize::from(value.state() == ControlState::One));
 		}
-		Ok(())
 	}
-	fn gate(&mut self, gate: &BoundGate) -> Result<()> {
+	fn gate(&mut self, gate: &BoundGate) {
 		let (tag, angles): (usize, &[f64]) = match gate {
 			BoundGate::Id => (0, &[]),
 			BoundGate::X => (1, &[]),
@@ -138,17 +136,17 @@ impl<'a> Encoder<'a> {
 			BoundGate::Rz(a) => (14, std::slice::from_ref(a)),
 			BoundGate::Phase(a) => (15, std::slice::from_ref(a)),
 			BoundGate::U { theta, phi, lambda } => {
-				self.word(16)?;
-				self.float(*theta)?;
-				self.float(*phi)?;
-				return self.float(*lambda);
+				self.word(16);
+				self.float(*theta);
+				self.float(*phi);
+				self.float(*lambda);
+				return;
 			}
 		};
-		self.word(tag)?;
+		self.word(tag);
 		for angle in angles {
-			self.float(*angle)?;
+			self.float(*angle);
 		}
-		Ok(())
 	}
 	fn operation(&mut self, operation: &'a Operation, depth: usize) -> Result<()> {
 		if depth > 256 {
@@ -160,34 +158,36 @@ impl<'a> Encoder<'a> {
 				targets,
 				controls,
 			} => {
-				self.word(0)?;
-				self.gate(gate)?;
-				self.targets(targets)?;
-				self.controls(controls)
+				self.word(0);
+				self.gate(gate);
+				self.targets(targets);
+				self.controls(controls);
+				Ok(())
 			}
 			Operation::GlobalPhase { radians, controls } => {
-				self.word(1)?;
-				self.float(*radians)?;
-				self.controls(controls)
+				self.word(1);
+				self.float(*radians);
+				self.controls(controls);
+				Ok(())
 			}
 			Operation::Numerical {
 				matrix,
 				targets,
 				controls,
 			} => {
-				self.word(2)?;
+				self.word(2);
 				self.matrix_identity(matrix.view().as_ptr().addr())?;
-				self.targets(targets)?;
-				self.controls(controls)?;
+				self.targets(targets);
+				self.controls(controls);
 				for word in matrix.evidence_identity() {
-					self.raw(&word.to_le_bytes())?;
+					self.raw(&word.to_le_bytes());
 				}
-				self.word(matrix.dimension())?;
+				self.word(matrix.dimension());
 				let view = matrix.view();
 				for row in 0..matrix.dimension() {
 					for col in 0..matrix.dimension() {
-						self.float(view[(row, col)].re)?;
-						self.float(view[(row, col)].im)?;
+						self.float(view[(row, col)].re);
+						self.float(view[(row, col)].im);
 					}
 				}
 				Ok(())
@@ -197,21 +197,22 @@ impl<'a> Encoder<'a> {
 				targets,
 				controls,
 			} => {
-				self.word(3)?;
+				self.word(3);
 				self.oracle_identity(fragment)?;
-				self.targets(targets)?;
-				self.controls(controls)?;
-				self.word(fragment.num_qubits())?;
-				self.word(usize::from(fragment.is_adjoint()))?;
-				self.word(fragment.operations().len())?;
+				self.targets(targets);
+				self.controls(controls);
+				self.word(fragment.num_qubits());
+				self.word(usize::from(fragment.is_adjoint()));
+				self.word(fragment.operations().len());
 				for operation in fragment.operations() {
 					self.operation(operation, depth.checked_add(1).ok_or(Error::Overflow)?)?;
 				}
 				Ok(())
 			}
 			Operation::Barrier { qubits } => {
-				self.word(4)?;
-				self.targets(qubits)
+				self.word(4);
+				self.targets(qubits);
+				Ok(())
 			}
 			Operation::Measure { .. }
 			| Operation::Reset { .. }

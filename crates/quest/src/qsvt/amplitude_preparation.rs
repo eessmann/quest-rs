@@ -10,7 +10,8 @@ use crate::{
 		Sequence, Step,
 	},
 	environment::{Reservation, RuntimeResources},
-	preparation::{NumericalStamp, RunToken},
+	preparation::NumericalStamp,
+	qsvt::replay_native::{ReplayAdmission, ReplayGateExecutor},
 	values::reserve_vec,
 };
 use quest_qsvt::{
@@ -21,6 +22,8 @@ mod tree;
 mod wire;
 use wire::broadcast;
 type AmplitudeStep<'s, 'comm, 'runtime> = Step<'s, CollectiveEnvironment<'comm, 'runtime>>;
+type AmplitudeExecutor<'env, 'comm, 'runtime> =
+	ReplayGateExecutor<'env, CollectiveEnvironment<'comm, 'runtime>>;
 
 /// One disjoint contiguous partition of the declared padded input.
 /// Values contain only logical amplitudes in this partition; padding is implicit.
@@ -548,7 +551,7 @@ fn capacity(
 	}
 	Ok(())
 }
-impl<'env> PreparedAmplitudes<'env, '_, '_> {
+impl<'env, 'comm, 'runtime> PreparedAmplitudes<'env, 'comm, 'runtime> {
 	#[must_use]
 	pub const fn norm(&self) -> f64 {
 		self.norm
@@ -695,34 +698,28 @@ impl<'env> PreparedAmplitudes<'env, '_, '_> {
 			})
 		})
 	}
-	/// Run admission against the register, then layout, capacity and replay work.
-	fn native_executor<'register>(
+	/// Run admission against the register, then layout, capacity, replay work and every
+	/// gate of the stream.
+	fn admit_replay(
 		&self,
 		step: &mut AmplitudeStep<'_, '_, '_>,
-		register: &CollectiveRegister<'register, '_, '_>,
+		register: &CollectiveRegister<'_, 'comm, 'runtime>,
 		targets: &[usize],
 		mask: usize,
 		value: usize,
 		adjoint: bool,
 	) -> Result<(
-		super::replay_native::ReplayGateExecutor<'register>,
-		RunToken<'env>,
+		AmplitudeExecutor<'env, 'comm, 'runtime>,
+		ReplayAdmission<'env>,
 	)> {
-		let token = self
-			.stamp
+		self.stamp
 			.admit_run(register.shape(), &self.stamp.environment().fingerprint()?)?;
 		step.require_equal(&self.id.get().to_le_bytes());
 		step.require_equal(&register.id.get().to_le_bytes());
-		let executor = super::replay_native::ReplayGateExecutor::new(&register.inner)?;
-		self.admit(
-			step,
-			targets,
-			mask,
-			value,
-			adjoint,
-			Some(register.num_qubits().get()),
-		)?;
 		let width = register.num_qubits().get();
+		let executor =
+			ReplayGateExecutor::prepare_locally(self.environment, register.num_qubits())?;
+		self.admit(step, targets, mask, value, adjoint, Some(width))?;
 		let dispatches = self
 			.resources
 			.elementary_gates
@@ -742,11 +739,21 @@ impl<'env> PreparedAmplitudes<'env, '_, '_> {
 		if dispatches > self.limits.max_native_dispatches || work > self.limits.max_query_work {
 			return Err(Error::Value("amplitude native replay work budget"));
 		}
-		crate::native_admission::admit_dense_partition(
-			register.deployment().local_amplitudes(),
-			1,
-		)?;
-		Ok((executor, token))
+		// Only the effect may move coefficients between ranks. Preparation proved them
+		// finite, and no gate's validity or cost depends on another property of its angle,
+		// so a zero stands in for each.
+		let admission = executor
+			.admit(register, |visit| {
+				visit_preparation_gates(
+					self.levels.len(),
+					self.phase,
+					adjoint,
+					&mut |_, _, _| Ok(0.),
+					&mut |gate| visit(map_preparation_gate(gate, targets, mask, value)?),
+				)
+			})
+			.map_err(replay_error)?;
+		Ok((executor, admission))
 	}
 	/// Collectively check complete native replay admission without changing state or coefficients.
 	///
@@ -760,7 +767,7 @@ impl<'env> PreparedAmplitudes<'env, '_, '_> {
 	/// configuration (`ConfigurationChanged`), layout, capacity or replay work.
 	pub fn admit_apply(
 		&self,
-		register: &CollectiveRegister<'_, '_, '_>,
+		register: &CollectiveRegister<'_, 'comm, 'runtime>,
 		targets: &[usize],
 		mask: usize,
 		value: usize,
@@ -768,8 +775,7 @@ impl<'env> PreparedAmplitudes<'env, '_, '_> {
 	) -> Result<()> {
 		self.environment
 			.step(Operation::AmplitudeAdmitApply, &[], |step| {
-				let admitted =
-					self.native_executor(step, register, targets, mask, value, adjoint)?;
+				let admitted = self.admit_replay(step, register, targets, mask, value, adjoint)?;
 				drop(admitted);
 				step.commit((), |(), _| Ok(()))
 			})
@@ -782,7 +788,7 @@ impl<'env> PreparedAmplitudes<'env, '_, '_> {
 	/// and layout/budget mismatch; subsequent failure is fatal.
 	pub fn apply(
 		&mut self,
-		register: &mut CollectiveRegister<'_, '_, '_>,
+		register: &mut CollectiveRegister<'_, 'comm, 'runtime>,
 		targets: &[usize],
 		mask: usize,
 		value: usize,
@@ -790,26 +796,22 @@ impl<'env> PreparedAmplitudes<'env, '_, '_> {
 	) -> Result<()> {
 		let environment = self.environment;
 		environment.step(Operation::AmplitudeApply, &[], |step| {
-			let admitted = self.native_executor(step, register, targets, mask, value, adjoint)?;
-			step.commit(admitted, |(mut executor, token), effect| {
-				debug_assert!(
-					token.is_for(register.shape()),
-					"replay runs only on the register its run admission admitted"
-				);
-				self.replay(
-					&mut effect.lane(),
-					targets,
-					mask,
-					value,
-					adjoint,
-					&mut |gate| {
-						executor.apply(&mut register.inner, gate).map_err(|_| {
-							quest_qsvt::Error::Encoding("native amplitude replay failed")
-						})
-					},
-				)
-				.map_err(|_| Error::Value("amplitude native replay failed"))
+			let admitted = self.admit_replay(step, register, targets, mask, value, adjoint)?;
+			step.commit(admitted, |(mut executor, admission), effect| {
+				let native = effect.register(register);
+				executor
+					.apply_native(native, &admission, |visit| {
+						self.replay(&mut effect.lane(), targets, mask, value, adjoint, visit)
+					})
+					.map_err(replay_error)
 			})
 		})
+	}
+}
+/// The runtime error behind a failed replay.
+fn replay_error(error: super::Error) -> Error {
+	match error {
+		super::Error::Runtime(error) => error,
+		_ => Error::Value("amplitude native replay failed"),
 	}
 }

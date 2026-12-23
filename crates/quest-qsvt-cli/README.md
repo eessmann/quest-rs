@@ -213,9 +213,10 @@ They exclude setup, run admission, MPI agreement, caller initialization,
 snapshots and later conditioning. Errors do not report a complete count. Native
 API calls are distinct from backend kernels and MPI messages.
 
-Local execution separates lowering/admission from native preparation. The
-collective facade currently exposes combined admission/preparation, reported as
-`collective_admission_and_preparation`.
+Lowering, admission and native preparation are one step, so reports time them as
+one stage: `preparation` in local execution, and
+`collective_admission_and_preparation` in distributed execution. An embedded run
+allocates and initializes its register in the same stage.
 
 Every report includes application stage wall times and their total, through
 scientific output writing, optional trace serialization/writing, and owner

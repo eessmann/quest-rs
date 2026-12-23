@@ -28,7 +28,7 @@
 //! register.init_zero().unwrap();
 //! ```
 //! Prepared caches also borrow their owner:
-//! ```compile_fail
+//! ```compile_fail,E0505
 //! use quest::collective::{CollectiveEnvironment, MpiRuntime};
 //! let runtime = MpiRuntime::initialize().unwrap();
 //! let comm = runtime.world().unwrap();
@@ -36,7 +36,7 @@
 //! let region = quest::QuantumRegionBuilder::new(2, 0).unwrap().finish().unwrap();
 //! let plan = quest::Program::from_region(region, &[]).unwrap()
 //!     .verify().unwrap().lower().unwrap().plan().unwrap();
-//! let prepared = env.prepare(plan).unwrap();
+//! let prepared = env.prepare_coherent(plan).unwrap();
 //! drop(env);
 //! let _ = prepared.plan();
 //! ```
@@ -366,13 +366,14 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 	}
 	/// Prepare a common executable program with a static coherent MPI schedule.
 	/// Runtime inputs, branching and irreversible quantum effects are rejected
-	/// collectively before native allocation.
+	/// collectively before native allocation: only [`Environment::prepare`](crate::Environment::prepare)
+	/// interprets them.
 	/// # Errors
 	/// A rejection: unsupported effects, unequal payloads or any rank's admission failure.
-	pub fn prepare(
+	pub fn prepare_coherent(
 		&self,
 		program: Program<Executable>,
-	) -> Result<CollectivePreparedProgram<'_, 'comm, 'runtime>> {
+	) -> Result<PreparedCoherentProgram<'_, 'comm, 'runtime>> {
 		self.step(Operation::Prepare, &[], |step| {
 			let output_bytes = crate::output_storage::estimated_bytes(program.ssa())?;
 			let program_bytes = program
@@ -403,7 +404,9 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 				.plan()?;
 			crate::collective_admission::admit(&plan, step.ranks(), slice)?;
 			let output = coherent_output(&program, limits)?;
-			step.require_equal(&crate::collective_payload::encode(&plan, slice)?);
+			crate::collective_payload::require_equal(step, |sink| {
+				crate::collective_payload::encode(&plan, slice, sink)
+			})?;
 			step.require_equal(&crate::output_storage::encode(&output, slice)?);
 			drop(output_storage);
 			drop(payload_storage);
@@ -415,7 +418,7 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 			step.commit(admission, |admission, effect| {
 				let inner = admission.materialize()?;
 				drop(region_storage);
-				Ok(CollectivePreparedProgram {
+				Ok(PreparedCoherentProgram {
 					inner,
 					program,
 					output,
@@ -676,7 +679,7 @@ fn qubit_outcome(qubit: usize, outcome: Outcome) -> [u8; 9] {
 }
 
 /// Immutable coherent plan and native caches borrowing their collective owner.
-pub struct CollectivePreparedProgram<'env, 'comm, 'runtime> {
+pub struct PreparedCoherentProgram<'env, 'comm, 'runtime> {
 	inner: crate::execution::PreparedRegion<'env>,
 	program: Program<Executable>,
 	output: RunOutput,
@@ -685,7 +688,7 @@ pub struct CollectivePreparedProgram<'env, 'comm, 'runtime> {
 	pub(crate) environment: &'env CollectiveEnvironment<'comm, 'runtime>,
 	pub(crate) id: Sequence,
 }
-impl CollectivePreparedProgram<'_, '_, '_> {
+impl PreparedCoherentProgram<'_, '_, '_> {
 	#[must_use]
 	pub const fn plan(&self) -> &Program<Executable> {
 		&self.program

@@ -258,9 +258,10 @@ output and solve are rejected rather than approximated by local execution.
 
 ## Timing and traces
 
-Local execution separates lowering/admission from native preparation. The
-collective facade currently exposes combined admission/preparation, reported as
-`collective_admission_and_preparation`.
+Lowering, admission and native preparation are one step, so reports time them as
+one stage: `preparation` in local execution, and
+`collective_admission_and_preparation` in distributed execution. An embedded run
+allocates and initializes its register in the same stage.
 
 Every successful report includes application stage wall times and their total,
 including runtime/pool admission, scientific output, optional trace writing and

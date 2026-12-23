@@ -42,17 +42,26 @@ absolute probability ledger. The native weighted-sum primitive may allocate
 small internal argument vectors; the API makes no claim of zero native heap
 allocations during a run.
 
-`admit()` and `prepare()` are separate owning stages for timing and budget
-inspection. Admission includes lowering, projector construction and input
-packing. Preparation materializes native storage. The Criterion
-`qsvt_execution` benchmark separately measures construction, admission, native
-preparation, repeated execution, conditioning alone, execution plus conditioning, and the combined
-construction-through-execution path. Register initialization is benchmark
-setup; mathematical synthesis and certification are separate QSP benchmarks.
+`prepare()`, `run()` and `condition()` are one collective step each. The
+admission of `prepare()` lowers the circuits, constructs the projectors, packs
+the inputs and reserves the whole budget; its native effect then materializes
+native storage. The Criterion `qsvt_execution` benchmark separately measures
+construction, repeated execution, conditioning alone, execution plus
+conditioning, and the combined construction-through-execution path. Register
+initialization is benchmark setup; mathematical synthesis and certification are
+separate QSP benchmarks.
+
+The same `PreparedTransform` and `PreparedOverlap` run on a plain `Environment`
+and on a `CollectiveEnvironment` over MPI; both have a `qsvt()` builder. On more
+than one rank, the transform and an overlap's vectors must be equal on every
+rank, and every dense operation must fit each rank's partition: idle high operand
+qubits make room for it, and an overlap adds its own. A failure of either is a
+rejection on every rank. `logical_snapshot()` and `physical_snapshot()` read the
+whole state, so only a plain `Environment` offers them.
 
 For distributed execution, enable both Cargo feature `mpi` and a QuEST install
-configured with MPI and SUBCOMM. The public `quest::collective` module is absent
-otherwise. Cargo resolves optional dependencies before the native capability
+configured with MPI and SUBCOMM. `CollectiveEnvironment` is absent otherwise.
+Cargo resolves optional dependencies before the native capability
 probe: explicitly enabling `mpi` still builds rsmpi even if a serial QuEST
 package makes the public API disappear. Leave that feature disabled for a
 toolchain without MPI. rsmpi supplies the caller-owned `MPI_THREAD_MULTIPLE` universe;

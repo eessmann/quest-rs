@@ -601,20 +601,14 @@ fn execute_native(
 	timings.backend_preparation_seconds = started.elapsed().as_secs_f64();
 	let started = std::time::Instant::now();
 	if let Some((preparation, targets)) = preparation {
-		let mut executor =
-			quest::qsvt::replay_native::ReplayGateExecutor::new(&register).map_err(native_error)?;
+		let replay_error = |e| CfdError::Unsupported(format!("QuEST RHS preparation failed: {e}"));
 		register.init_zero().map_err(native_error)?;
-		let mut native_failure = None;
-		let outcome = preparation.visit_mapped_gates(targets, 0, 0, false, &mut |gate| {
-			executor.apply(&mut register, gate).map_err(|error| {
-				native_failure = Some(error);
-				quest_qsvt::Error::Encoding("native RHS preparation failed")
+		quest::qsvt::replay_native::ReplayGateExecutor::new(&environment, prepared.num_qubits())
+			.map_err(replay_error)?
+			.replay(&mut register, |visit| {
+				preparation.visit_mapped_gates(targets, 0, 0, false, visit)
 			})
-		});
-		if let Some(error) = native_failure {
-			return Err(native_error(error));
-		}
-		outcome?;
+			.map_err(replay_error)?;
 		timings.rhs_preparation_seconds = started.elapsed().as_secs_f64();
 	} else {
 		register.init_pure(state).map_err(native_error)?;

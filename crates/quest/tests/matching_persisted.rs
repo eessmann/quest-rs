@@ -15,11 +15,10 @@ use quest::{
 	qsvt::{
 		matching::preprocess::{ProducerLimits, produce_matching},
 		persisted_matching::{PersistenceLimits, load_matching, publish_produced},
-		replay_native::CollectiveReplayGateExecutor,
 		source_transform::{Controls, ExecutionLimits, PreparedSource},
 	},
 };
-use quest_qsvt::{MatchingEncoding, NumericalPolicy, ReplayKind};
+use quest_qsvt::{MatchingEncoding, NumericalPolicy};
 use std::path::PathBuf;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -229,57 +228,6 @@ fn persisted_matching_loads_and_restarts_collectively() -> TestResult {
 		.memory_budget(MemoryBudget::new(8_388_608))
 		.build()?;
 	let mut register = environment.state_vector_local(QubitCount::new(7)?)?;
-	let mut primitive = CollectiveReplayGateExecutor::new(&register)?;
-	// Identity and malformed primitive checks do not mutate the initial state.
-	register.init_zero()?;
-	let initial_zero =
-		register.read_local_amplitudes(0, register.deployment().local_amplitudes())?;
-	assert!(
-		primitive
-			.apply(
-				&mut register,
-				quest_qsvt::ReplayGate {
-					kind: ReplayKind::Ry(f64::NAN),
-					target: Some(0),
-					control_mask: 0,
-					control_value: 0
-				}
-			)
-			.is_err()
-	);
-	assert!(
-		primitive
-			.apply(
-				&mut register,
-				quest_qsvt::ReplayGate {
-					kind: ReplayKind::X,
-					target: Some(0),
-					control_mask: 1,
-					control_value: 1
-				}
-			)
-			.is_err()
-	);
-	assert_eq!(
-		register.read_local_amplitudes(0, initial_zero.len())?,
-		initial_zero
-	);
-	let mut narrow = environment.state_vector_local(QubitCount::new(6)?)?;
-	assert!(
-		primitive
-			.apply(
-				&mut narrow,
-				quest_qsvt::ReplayGate {
-					kind: ReplayKind::X,
-					target: Some(0),
-					control_mask: 0,
-					control_value: 0
-				}
-			)
-			.is_err()
-	);
-	drop(narrow);
-	drop(primitive);
 	let mut fused = environment.prepare_matching(
 		loaded.shard().clone(),
 		QubitCount::new(7)?,

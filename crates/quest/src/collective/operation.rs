@@ -66,7 +66,7 @@ operations! {
 	ChartLiftConstraints,
 	ChartMultipliersFromForce,
 	ChartMultiplierForce,
-	// quest::qsvt::collective
+	// quest::qsvt
 	QsvtPrepareTransform,
 	QsvtRun,
 	QsvtCondition,
@@ -91,7 +91,7 @@ operations! {
 	SourceTransformApply,
 	// quest::qsvt::replay_native
 	ReplayExecutor,
-	ReplayGate,
+	Replay,
 	// quest::qsvt::persisted_matching
 	PublishMatching,
 	LoadMatching,
@@ -149,7 +149,6 @@ operations! {
 	ProbabilityReplay,
 	TemporalAdmit,
 	TemporalBudget,
-	TemporalReplayCheck,
 	TemporalBranchStart,
 	TemporalBranchChunk,
 	TemporalBranches,
