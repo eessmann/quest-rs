@@ -57,14 +57,14 @@ fn collective_rejects_different_classical_results_and_step_counts() -> googletes
 						.verify()?
 						.lower()?
 						.plan()?;
-					verify_that!(env.prepare(program).is_err(), eq(true))?;
+					verify_that!(env.prepare_coherent(program).is_err(), eq(true))?;
 					verify_that!(env.view().allocated_bytes(), eq(0))?;
 				}
 				let too_small = quest::Program::parse("qubit q; h q;", "mixed amplitudes")?
 					.verify()?
 					.lower()?
 					.plan()?;
-				verify_that!(env.prepare(too_small).is_err(), eq(true))?;
+				verify_that!(env.prepare_coherent(too_small).is_err(), eq(true))?;
 				let program = quest::Program::parse(
 					"qubit[2] q; h q[0]; output int result=7;",
 					"common result",
@@ -72,7 +72,7 @@ fn collective_rejects_different_classical_results_and_step_counts() -> googletes
 				.verify()?
 				.lower()?
 				.plan()?;
-				let mut prepared = env.prepare(program)?;
+				let mut prepared = env.prepare_coherent(program)?;
 				let mut register = env.state_vector(QubitCount::new(2)?)?;
 				let result = prepared.run(&mut register)?;
 				verify_that!(
@@ -127,7 +127,7 @@ fn collective_prepared_bell_oracle_and_projection_preserve_mpi() -> googletest::
 				expect_eq!(deployment.nodes(), usize::try_from(env.size())?);
 				expect_eq!(deployment.local_amplitudes(), 2);
 				expect_eq!(deployment.compiler_snapshot()?.nodes(), 2);
-				let mut prepared = env.prepare(
+				let mut prepared = env.prepare_coherent(
 					quest::Program::from_bound_region((bell()?).into_region())?
 						.verify()?
 						.lower()?
@@ -149,7 +149,7 @@ fn collective_prepared_bell_oracle_and_projection_preserve_mpi() -> googletest::
 					Complex64::new(0., 0.),
 				];
 				register.init_pure_from_root(0, (env.rank() == 0).then_some(values.as_slice()))?;
-				let mut call = env.prepare(
+				let mut call = env.prepare_coherent(
 					quest::Program::from_bound_region((oracle(0.37)?).into_region())?
 						.verify()?
 						.lower()?
@@ -184,7 +184,7 @@ fn collective_mismatched_payload_and_preflight_recover_together() -> googletest:
 			{
 				let env = CollectiveEnvironment::builder(&comm).build()?;
 				verify_that!(
-					env.prepare(
+					env.prepare_coherent(
 						quest::Program::from_bound_region(
 							(oracle(if rank == 0 { 0.37 } else { 0.38 })?).into_region()
 						)?
@@ -206,7 +206,7 @@ fn collective_mismatched_payload_and_preflight_recover_together() -> googletest:
 				let mut plan = QuantumRegionBuilder::new(2, 1)?;
 				plan.measure(plan.qubit(0)?, plan.bit(0)?)?;
 				verify_that!(
-					env.prepare(
+					env.prepare_coherent(
 						quest::Program::from_region(plan.finish()?, &[])?
 							.verify()?
 							.lower()?
@@ -215,7 +215,7 @@ fn collective_mismatched_payload_and_preflight_recover_together() -> googletest:
 					.is_err(),
 					eq(true)
 				)?;
-				let mut prepared = env.prepare(
+				let mut prepared = env.prepare_coherent(
 					quest::Program::from_bound_region((bell()?).into_region())?
 						.verify()?
 						.lower()?
@@ -245,7 +245,7 @@ fn collective_budget_failure_precedes_native_allocation() -> googletest::Result<
 				verify_that!(env.state_vector(QubitCount::new(4)?).is_err(), eq(true))?;
 				verify_that!(env.view().allocated_bytes(), eq(0))?;
 				verify_that!(
-					env.prepare(
+					env.prepare_coherent(
 						quest::Program::from_bound_region((bell()?).into_region())?
 							.verify()?
 							.lower()?
@@ -276,7 +276,7 @@ fn collective_subgroups_execute_independent_schedules() -> googletest::Result<()
 				let mut register = env.state_vector(QubitCount::new(2)?)?;
 				register.init_zero()?;
 				if group == 0 {
-					let mut prepared = env.prepare(
+					let mut prepared = env.prepare_coherent(
 						quest::Program::from_bound_region((bell()?).into_region())?
 							.verify()?
 							.lower()?
@@ -288,7 +288,7 @@ fn collective_subgroups_execute_independent_schedules() -> googletest::Result<()
 						near(0.5, 1e-13)
 					)?;
 				} else {
-					let mut prepared = env.prepare(
+					let mut prepared = env.prepare_coherent(
 						quest::Program::from_bound_region((oracle(0.2)?).into_region())?
 							.verify()?
 							.lower()?
@@ -385,7 +385,7 @@ fn collective_compares_full_semantics_and_prepared_identity() -> googletest::Res
 				let env = CollectiveEnvironment::builder(&comm).build()?;
 				for case in 0..6 {
 					verify_that!(
-						env.prepare(
+						env.prepare_coherent(
 							quest::Program::from_bound_region(
 								(differing_semantics(case, different)?).into_region()
 							)?
@@ -399,13 +399,13 @@ fn collective_compares_full_semantics_and_prepared_identity() -> googletest::Res
 					verify_that!(env.view().allocated_bytes(), eq(0))?;
 				}
 				let mut register = env.state_vector(QubitCount::new(2)?)?;
-				let mut first = env.prepare(
+				let mut first = env.prepare_coherent(
 					quest::Program::from_bound_region((bell()?).into_region())?
 						.verify()?
 						.lower()?
 						.plan()?,
 				)?;
-				let mut second = env.prepare(
+				let mut second = env.prepare_coherent(
 					quest::Program::from_bound_region((oracle(0.4)?).into_region())?
 						.verify()?
 						.lower()?
@@ -449,7 +449,7 @@ fn collective_rejects_different_cache_sharing_before_materialization() -> google
 				p.numerical(first, &[p.qubit(0)?], &[])?;
 				p.numerical(second, &[p.qubit(1)?], &[])?;
 				verify_that!(
-					env.prepare(
+					env.prepare_coherent(
 						quest::Program::from_region(p.finish()?, &[])?
 							.verify()?
 							.lower()?
@@ -472,7 +472,7 @@ fn collective_rejects_different_cache_sharing_before_materialization() -> google
 				p.oracle(&first, &[p.qubit(0)?], &[])?;
 				p.oracle(&second, &[p.qubit(1)?], &[])?;
 				verify_that!(
-					env.prepare(
+					env.prepare_coherent(
 						quest::Program::from_region(p.finish()?, &[])?
 							.verify()?
 							.lower()?
@@ -483,7 +483,7 @@ fn collective_rejects_different_cache_sharing_before_materialization() -> google
 				)?;
 				let mut register = env.state_vector(QubitCount::new(2)?)?;
 				register.init_zero()?;
-				let mut prepared = env.prepare(
+				let mut prepared = env.prepare_coherent(
 					quest::Program::from_bound_region((bell()?).into_region())?
 						.verify()?
 						.lower()?

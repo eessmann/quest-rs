@@ -69,7 +69,7 @@ For the current two-color controlled source, `D=8N`. At eight ranks the persiste
 - [ ] Write a P2/P4/P8 regression with a budget between the audited restricted total and the old four-array reservation. Ordinary allocation must fail while restricted allocation succeeds; dropping it restores the exact baseline. Add P1 fallback, multiple-live-owner and one-rank-budget-failure/recovery cases.
 - [ ] Reserve the complete constructor payload and conservative metadata allowance collectively **before** `Register::allocate_admitted`. Do not allocate under the old four-array policy and shrink afterward: that cannot admit a legitimately tighter budget.
 - [ ] Collectively verify the actual CPU/statevector/distributed deployment, local length, host array bytes and zero device bytes before publishing the owner. Unexpected native storage or post-allocation failures use the existing containment policy; do not expose an undercharged register or silently increase its budget after allocation.
-- [ ] Add compile-fail coverage showing that the owner cannot enter `CollectivePreparedProgram::run`, escape as a general register, outlive its environment, or move to another thread. Keep unsupported-profile builds testable and their rejection collective; an unavailable optional threshold alone must not disable a valid conservative admission.
+- [ ] Add compile-fail coverage showing that the owner cannot enter `PreparedCoherentProgram::run`, escape as a general register, outlive its environment, or move to another thread. Keep unsupported-profile builds testable and their rejection collective; an unavailable optional threshold alone must not disable a valid conservative admission.
 
 ## Task 3: Preserve storage ownership across local amplitude transfer
 

@@ -294,7 +294,7 @@ its sequence counter, and children from `duplicate`, `split` or
 `split_power_of_two` start their own. Application messages through
 `MpiThreadView` are outside any step and remain the application's to order.
 
-`state_vector`, `prepare`, and `CollectivePreparedProgram::run` share the
+`state_vector`, `prepare_coherent`, and `PreparedCoherentProgram::run` share the
 local facade's resource accounting and execution implementation. Preparation
 compares complete canonical semantic bytes, including all complex matrix entries,
 ordered targets, signed controls, phases, nested oracle bodies and adjoints.
