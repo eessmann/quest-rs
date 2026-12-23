@@ -1,4 +1,7 @@
 //! Stage timings exclude cloning immutable inputs via per-iteration setup.
+#[path = "compiler/terminal.rs"]
+mod terminal;
+
 use criterion::{BatchSize, Criterion};
 use quest_compile::{
 	Angle, BoundGate, BudgetLedger, Constructed, Control, ControlState, CostProfile,
@@ -179,6 +182,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 	replay(&mut criterion)?;
 	recipes(&mut criterion)?;
 	costs(&mut criterion)?;
+	terminal::benchmarks(&mut criterion)?;
 	bench_stage(
 		&mut criterion,
 		"compiler/construction_and_admission",
