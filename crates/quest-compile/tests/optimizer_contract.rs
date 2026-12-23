@@ -147,7 +147,10 @@ fn failed_opaque_trace_spends_bounded_work_in_shared_ledger() -> Result<()> {
 	expect_eq!(ledger.usage().work, 4);
 	expect_true!(CommunicationCost::from_plan(&plan, &ledger).is_err());
 	let small = BudgetLedger::new(OptimizationLimits::new(100_000, 128)?);
-	expect_true!(matches!(CommunicationCost::from_plan(&plan, &small), Err(quest_compile::Error::StorageLimit)));
+	expect_true!(matches!(
+		CommunicationCost::from_plan(&plan, &small),
+		Err(quest_compile::Error::StorageLimit)
+	));
 	expect_eq!(small.usage().work, 1);
 	expect_eq!(small.usage().retained_bytes, 0);
 	Ok(())

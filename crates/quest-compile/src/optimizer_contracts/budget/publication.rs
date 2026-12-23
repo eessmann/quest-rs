@@ -90,9 +90,16 @@ impl BudgetLedger {
 		let mut state = lock(&self.state);
 		// Bound both lookups, insertions and eventual removal before changing
 		// the shared index. Every live handle pays for its own visits.
-		let height = state.matrices.len().saturating_add(count).checked_ilog2().unwrap_or(0);
-		let work = u64::try_from(count).map_err(|_| Error::WorkLimit)?
-			.saturating_mul(u64::from(height).saturating_add(2)).saturating_mul(4);
+		let height = state
+			.matrices
+			.len()
+			.saturating_add(count)
+			.checked_ilog2()
+			.unwrap_or(0);
+		let work = u64::try_from(count)
+			.map_err(|_| Error::WorkLimit)?
+			.saturating_mul(u64::from(height).saturating_add(2))
+			.saturating_mul(4);
 		state.reserve(self.limits, work, 0)?;
 		let handles = count.checked_mul(HANDLE_BYTES).ok_or(Error::StorageLimit)?;
 		let extra = walk.matrices().try_fold(handles, |sum, key| {
