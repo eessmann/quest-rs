@@ -425,3 +425,172 @@ fn semantic_storage_exhaustion_keeps_the_original_publication() -> Result<()> {
 	expect_eq!(outcome.report().fused_windows(), 0);
 	Ok(())
 }
+
+#[gtest]
+fn published_oracle_releases_terminal_scratch_and_then_its_own_storage() -> Result<()> {
+	let program = Program::<Constructed>::parse("qubit q; h q; x q;", "lease.qasm")?.verify()?;
+	let ledger = BudgetLedger::new(OptimizationLimits::default());
+	let outcome = program.fuse_terminal(
+		TerminalOptions::default(),
+		&options(1, ApproximationMode::Disabled)?,
+		&ledger,
+	)?;
+	expect_eq!(outcome.report().fused_windows(), 1);
+	let retained = u64::try_from(outcome.program().retained_bytes()?)?;
+	let usage = ledger.usage();
+	// One two-gate rewrite, a single interface and one matrix allocation key.
+	expect_gt!(usage.retained_bytes, retained);
+	expect_lt!(usage.retained_bytes, retained.saturating_add(4096));
+	drop(outcome);
+	expect_eq!(ledger.usage().retained_bytes, 0);
+	expect_eq!(ledger.usage().work, usage.work);
+	Ok(())
+}
+
+#[gtest]
+fn nested_oracle_matrix_is_charged_until_the_last_publication_drops() -> Result<()> {
+	let program = Program::<Constructed>::parse("qubit q; h q; x q;", "nested.qasm")?.verify()?;
+	let plan = program
+		.fuse_terminal(
+			TerminalOptions::default(),
+			&options(1, ApproximationMode::Disabled)?,
+			&BudgetLedger::new(OptimizationLimits::default()),
+		)?
+		.into_program()
+		.lower()?
+		.plan()?;
+	let fragment = plan
+		.oracle_captures()
+		.values()
+		.next()
+		.ok_or(Error::InvalidId)?;
+	let mut builder = QuantumRegionBuilder::new(1, 0)?;
+	builder.oracle(fragment, &[builder.qubit(0)?], &[])?;
+	let outer =
+		OracleFragment::from_program(builder.finish()?.bind(&[])?, 1e-10, MatrixPolicy::default())?;
+	let nested = circuit! { oracle pair[1] = ${outer}; qubit q; pair q; }?.verify()?;
+	let mode = ApproximationMode::global(RBig::from_parts_signed(1.into(), 100.into()))?;
+	let options = options(1, mode)?;
+	let ledger = BudgetLedger::new(OptimizationLimits::default());
+	let first = nested
+		.clone()
+		.fuse_terminal(TerminalOptions::default(), &options, &ledger)?;
+	let one = ledger.usage();
+	let second = nested
+		.clone()
+		.fuse_terminal(TerminalOptions::default(), &options, &ledger)?;
+	let both = ledger.usage();
+	expect_gt!(both.retained_bytes, one.retained_bytes);
+	expect_le!(
+		both.retained_bytes.saturating_add(128),
+		one.retained_bytes.saturating_mul(2)
+	);
+	drop(first);
+	expect_eq!(ledger.usage().retained_bytes, one.retained_bytes);
+	drop(second);
+	expect_eq!(ledger.usage().retained_bytes, 0);
+	let tiny = BudgetLedger::new(OptimizationLimits::new(1, 1024 * 1024)?);
+	let result = nested.fuse_terminal(TerminalOptions::default(), &options, &tiny);
+	expect_true!(matches!(
+		result,
+		Err(StructuredTerminalError::Circuit(Error::WorkLimit))
+	));
+	expect_eq!(tiny.usage().retained_bytes, 0);
+	Ok(())
+}
+
+#[gtest]
+fn structured_oracle_rechecks_a_four_wire_product_before_publication() -> Result<()> {
+	let options = OptimizationOptions::new(
+		OptimizationTarget::once(
+			DeploymentSnapshot::new(
+				DeploymentKind::StateVector,
+				4,
+				false,
+				false,
+				false,
+				0,
+				1,
+				16,
+			)?,
+			CostProfile::NativeV2(quest_compile::NativeWeights {
+				dispatch: std::num::NonZeroU32::MAX,
+				..quest_compile::NativeWeights::default()
+			}),
+		)?,
+		OptimizationLimits::default(),
+		ApproximationMode::Disabled,
+	)?;
+	let mut builder = QuantumRegionBuilder::new(4, 0)?;
+	builder.gate(Gate::Swap, &[builder.qubit(0)?, builder.qubit(1)?], &[])?;
+	builder.gate(Gate::Swap, &[builder.qubit(2)?, builder.qubit(3)?], &[])?;
+	let reference = BudgetLedger::new(OptimizationLimits::default());
+	let finite = builder.finish()?.bind(&[])?.schedule_and_fuse(
+		TerminalOptions::default(),
+		options.target(),
+		&reference,
+	)?;
+	assert_eq!(finite.report().fusions(), 1);
+	let program = Program::<Constructed>::parse(
+		"qubit a; qubit b; qubit c; qubit d; swap a,b; swap c,d;",
+		"validation.qasm",
+	)?
+	.verify()?;
+	let snapshot = program.ssa().snapshot();
+	// Even after admitting the finite product, a 16-by-16 Gram check costs 65,536 units.
+	let work = reference.usage().work.saturating_add(65_535);
+	let ledger = BudgetLedger::new(OptimizationLimits::new(work, 256 * 1024 * 1024)?);
+	let outcome = program
+		.clone()
+		.fuse_terminal(TerminalOptions::default(), &options, &ledger)?;
+	expect_eq!(outcome.report().status(), TerminalStatus::WorkLimit);
+	expect_eq!(outcome.report().claim().kind(), PassClaim::Unchanged);
+	expect_eq!(outcome.program().ssa().snapshot(), snapshot);
+	expect_ge!(ledger.usage().work, reference.usage().work);
+	drop(outcome);
+	expect_eq!(ledger.usage().retained_bytes, 0);
+	let full = BudgetLedger::new(OptimizationLimits::default());
+	let outcome = program.fuse_terminal(TerminalOptions::default(), &options, &full)?;
+	expect_eq!(outcome.report().fused_windows(), 1);
+	expect_gt!(full.usage().work, work);
+	Ok(())
+}
+
+#[gtest]
+fn structured_comparison_exhaustion_preserves_the_admitted_rounded_baseline() -> Result<()> {
+	let source = "qubit q; h q; h q; barrier q; h q; x q;";
+	let program = Program::<Constructed>::parse(source, "comparison.qasm")?.verify()?;
+	let snapshot = program.ssa().snapshot();
+	let options = options(1, ApproximationMode::Disabled)?;
+	let full = BudgetLedger::new(OptimizationLimits::default());
+	let winner = program.clone().optimize_structured(&options, &full)?;
+	expect_true!(winner.report().exact_report().is_some());
+	let retained = u64::try_from(winner.program().retained_bytes()?)?;
+	expect_gt!(full.usage().retained_bytes, retained);
+	expect_lt!(full.usage().retained_bytes, retained.saturating_add(4096));
+	drop(winner);
+	expect_eq!(full.usage().retained_bytes, 0);
+	let ledger = BudgetLedger::new(OptimizationLimits::new(
+		full.usage().work.saturating_sub(1),
+		256 * 1024 * 1024,
+	)?);
+	let outcome = program.optimize_structured(&options, &ledger)?;
+	expect_eq!(outcome.report().status(), TerminalStatus::WorkLimit);
+	expect_eq!(
+		outcome.report().claim().kind(),
+		PassClaim::NumericalRounding
+	);
+	expect_eq!(
+		outcome.report().claim().input(),
+		OptimizerSnapshot::Structured(snapshot)
+	);
+	expect_eq!(
+		outcome.report().claim().output(),
+		OptimizerSnapshot::Structured(outcome.program().ssa().snapshot())
+	);
+	expect_true!(outcome.report().exact_report().is_none());
+	let plan = outcome.into_program().lower()?.plan()?;
+	expect_eq!(plan.oracle_captures().len(), 2);
+	expect_eq!(ledger.usage().retained_bytes, 0);
+	Ok(())
+}

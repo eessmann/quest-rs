@@ -122,9 +122,9 @@ impl Budget {
 		self.used = self
 			.used
 			.checked_add(amount)
-			.ok_or(LanguageError::Budget("quantum optimization work"))?;
+			.ok_or(crate::Error::WorkLimit)?;
 		if self.used > self.limit {
-			return Err(LanguageError::Budget("quantum optimization work").into());
+			return Err(crate::Error::WorkLimit.into());
 		}
 		Ok(())
 	}
@@ -453,7 +453,7 @@ fn resynthesize(
 		let remaining = budget
 			.limit
 			.checked_sub(budget.used)
-			.ok_or(LanguageError::Budget("quantum work"))?;
+			.ok_or(crate::Error::WorkLimit)?;
 		let linear = LinearOptions {
 			max_work: remaining.min(options.linear.max_work),
 			..options.linear
@@ -464,7 +464,7 @@ fn resynthesize(
 			.checked_mul(width)
 			.and_then(|n| n.checked_mul(16))
 			.and_then(|n| n.checked_add(operations.len().checked_mul(128)?))
-			.ok_or(LanguageError::Budget("quantum adapter work"))?;
+			.ok_or(crate::Error::WorkLimit)?;
 		budget.charge(forecast)?;
 		let result = if options.parity {
 			crate::fold_parity(
