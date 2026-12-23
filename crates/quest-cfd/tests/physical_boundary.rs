@@ -93,7 +93,11 @@ fn full_polynomial_time_extraction_matches_direct_drift_and_temporal_quadrature(
 		for (a, (&time, &mass)) in times.iter().zip(&masses).enumerate() {
 			let direct = problem.drift(time, &vec![0.; space.dimension()])?;
 			for (axis, value) in direct.iter().enumerate() {
-				let row = a * space.dimension() + hierarchy.physical_coordinate_index(axis)?;
+				let row = a * space.dimension()
+					+ hierarchy
+						.layout()
+						.degree_one(axis)
+						.ok_or(CfdError::Assembly("degree-one row"))?;
 				assert!(
 					(history
 						.rhs_value(row, |_| Ok(quest_numerics::Complex64::default()))?

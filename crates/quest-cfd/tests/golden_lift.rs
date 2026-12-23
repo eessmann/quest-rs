@@ -101,7 +101,7 @@ fn the_carleman_lifted_reference_keeps_its_recorded_recovery() -> Result<(), Cfd
 		let lifted = hierarchy.integrate_rk4(case.initial_state(), 0.001, 10)?;
 		assert_close(
 			&format!("order {order}"),
-			&hierarchy.recover(&lifted)?,
+			&hierarchy.layout().coordinates(&lifted, scale)?,
 			&golden,
 			1e-14,
 		);

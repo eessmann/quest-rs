@@ -7,7 +7,10 @@
 	clippy::indexing_slicing,
 	reason = "Admitted dimensions/degrees bound exponent indices; binomial and resource arithmetic is checked, numerical results checked for finiteness"
 )]
-use crate::{CfdError, polynomial::PolynomialOde, stream_history::HistoryRowDynamics};
+use crate::{
+	CfdError, carleman::CarlemanLayout, polynomial::PolynomialOde,
+	stream_history::HistoryRowDynamics,
+};
 use quest_numerics::Complex64;
 use std::sync::Arc;
 /// Admission for executable indices and each independent scalar/row query.
@@ -56,9 +59,8 @@ pub struct CarlemanRecipeResources {
 #[derive(Clone, Debug)]
 pub struct StatelessCarleman {
 	ode: Arc<PolynomialOde>,
-	order: usize,
+	layout: CarlemanLayout,
 	scale: f64,
-	dimension: usize,
 	resources: CarlemanRecipeResources,
 }
 fn add(a: usize, b: usize) -> Result<usize, CfdError> {
@@ -157,11 +159,16 @@ impl StatelessCarleman {
 				"stateless Carleman dimensions/depth/scale/terms",
 			));
 		}
+		// Counted here as well, because both hierarchies share the layout and nothing else.
 		let dimension = machine(
 			binomial(add(m, order)?, order)?
 				.checked_sub(1)
 				.ok_or(CfdError::InvalidInput("zero Carleman dimension"))?,
 		)?;
+		let layout = CarlemanLayout::new(m, order)?;
+		if layout.dimension() != dimension {
+			return Err(CfdError::Assembly("stateless Carleman dimension"));
+		}
 		if dimension > limits.max_dimension {
 			return Err(CfdError::InvalidInput(
 				"stateless Carleman dimension budget",
@@ -228,9 +235,8 @@ impl StatelessCarleman {
 		}
 		Ok(Self {
 			ode,
-			order,
+			layout,
 			scale,
-			dimension,
 			resources: CarlemanRecipeResources {
 				dimension,
 				physical_dimension: m,
@@ -249,7 +255,7 @@ impl StatelessCarleman {
 	}
 	#[must_use]
 	pub const fn dimension(&self) -> usize {
-		self.dimension
+		self.layout.dimension()
 	}
 	#[must_use]
 	pub fn physical_dimension(&self) -> usize {
@@ -257,7 +263,12 @@ impl StatelessCarleman {
 	}
 	#[must_use]
 	pub const fn order(&self) -> usize {
-		self.order
+		self.layout.order()
+	}
+	/// Where the physical coordinates and their squares are.
+	#[must_use]
+	pub const fn layout(&self) -> CarlemanLayout {
+		self.layout
 	}
 	#[must_use]
 	pub const fn scale(&self) -> f64 {
@@ -278,13 +289,13 @@ impl StatelessCarleman {
 					.map_err(|_| CfdError::InvalidInput("Carleman exponent width"))?,
 			)
 		})?;
-		if degree == 0 || degree > self.order {
+		if degree == 0 || degree > self.order() {
 			return Err(CfdError::InvalidInput("Carleman exponent degree"));
 		}
 		Ok(degree)
 	}
 	const fn row(&self, row: usize) -> Result<(), CfdError> {
-		if row < self.dimension {
+		if row < self.dimension() {
 			Ok(())
 		} else {
 			Err(CfdError::InvalidInput("stateless Carleman row index"))
@@ -324,7 +335,7 @@ impl StatelessCarleman {
 		let m = self.physical_dimension();
 		let mut offset = row;
 		let mut degree = 1;
-		while degree <= self.order {
+		while degree <= self.order() {
 			let count = compositions(m, degree)?;
 			if offset < count {
 				break;
@@ -332,7 +343,7 @@ impl StatelessCarleman {
 			offset -= count;
 			degree += 1;
 		}
-		if degree > self.order {
+		if degree > self.order() {
 			return Err(CfdError::InvalidInput("Carleman degree decode"));
 		}
 		let mut powers = exponent_buffer(m)?;
@@ -380,32 +391,10 @@ impl StatelessCarleman {
 			Err(CfdError::InvalidInput("Carleman initial scalar overflow"))
 		}
 	}
-	/// Degree-one coordinate index; no physical, mean or auxiliary coordinate is omitted.
-	/// # Errors
-	/// Rejects an axis outside the complete physical ODE.
-	pub fn physical_coordinate_index(&self, axis: usize) -> Result<usize, CfdError> {
-		if axis < self.physical_dimension() {
-			Ok(axis)
-		} else {
-			Err(CfdError::InvalidInput("Carleman physical coordinate index"))
-		}
-	}
-	/// Recover one physical coordinate from its degree-one hierarchy amplitude.
-	/// # Errors
-	/// Rejects invalid axis/amplitude or scaling overflow.
-	pub fn recover_entry(&self, axis: usize, amplitude: f64) -> Result<f64, CfdError> {
-		self.physical_coordinate_index(axis)?;
-		let value = self.scale * amplitude;
-		if amplitude.is_finite() && value.is_finite() {
-			Ok(value)
-		} else {
-			Err(CfdError::InvalidInput("Carleman physical scalar recovery"))
-		}
-	}
 }
 impl HistoryRowDynamics for StatelessCarleman {
 	fn dimension(&self) -> usize {
-		self.dimension
+		self.dimension()
 	}
 	fn max_row_entries(&self) -> usize {
 		self.resources.maximum_row_entries
@@ -450,7 +439,7 @@ impl HistoryRowDynamics for StatelessCarleman {
 					)
 				})?;
 				let target_degree = add(degree - 1, term_degree)?;
-				if target_degree == 0 || target_degree > self.order {
+				if target_degree == 0 || target_degree > self.order() {
 					continue;
 				}
 				beta.copy_from_slice(&alpha);

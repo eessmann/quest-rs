@@ -343,7 +343,7 @@ fn reference_carleman(
 		CarlemanLimits::default(),
 	)?;
 	let lifted = hierarchy.integrate_rk4(initial, dt, steps)?;
-	let recovered = hierarchy.recover(&lifted)?;
+	let recovered = hierarchy.layout().coordinates(&lifted, hierarchy.scale())?;
 	let reference = model.integrate(initial, dt, steps, max_work)?;
 	let error = recovered
 		.iter()
@@ -495,7 +495,7 @@ fn carleman_observables(
 	let time = layout.horizon();
 	let final_state = layout.final_node().values(&result.solution)?;
 	let real: Vec<_> = final_state.iter().map(|z| z.re).collect();
-	let physical = hierarchy.recover(&real)?;
+	let physical = hierarchy.layout().coordinates(&real, hierarchy.scale())?;
 	let solution_norm = result
 		.solution
 		.iter()

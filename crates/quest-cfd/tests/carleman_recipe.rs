@@ -90,13 +90,6 @@ fn stateless_indices_rows_sources_and_lift_match_stored_normalization() -> Resul
 				);
 			}
 		}
-		for (axis, &value) in state.iter().enumerate() {
-			assert_eq!(recipe.physical_coordinate_index(axis)?, axis);
-			assert!(
-				(recipe.recover_entry(axis, recipe.lift_entry(axis, &state)?)? - value).abs()
-					< 1e-14
-			);
-		}
 	}
 	Ok(())
 }
@@ -266,8 +259,6 @@ fn constructor_and_scalar_queries_reject_budgets_domains_and_overflow() -> Resul
 		assert!(valid.rank(&p).is_err());
 	}
 	assert!(valid.unrank(valid.dimension()).is_err());
-	assert!(valid.physical_coordinate_index(3).is_err());
-	assert!(valid.recover_entry(0, f64::NAN).is_err());
 	assert!(valid.lift_entry(0, &[0., 0.]).is_err());
 	assert!(valid.lift_entry(0, &[0., 0., f64::NAN]).is_err());
 	assert!(valid.lift_entry(0, &[f64::MAX, 0., 0.]).is_err());

@@ -99,7 +99,8 @@ fn frozen_initial_state_keeps_all_twenty_four_carleman_coordinates() {
 	assert_eq!(lift.dimension(), 24);
 	assert_eq!(lift.physical_dimension(), 24);
 	for (a, b) in lift
-		.recover(&lift.lift(&initial).unwrap())
+		.layout()
+		.coordinates(&lift.lift(&initial).unwrap(), lift.scale())
 		.unwrap()
 		.iter()
 		.zip(&initial)
