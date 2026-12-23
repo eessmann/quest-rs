@@ -1,11 +1,11 @@
 //! Bounded commutation proofs and terminal numerical fusion.
 mod search;
 pub(crate) use search::TerminalSearch;
-use super::fusion::{FusionPair, FusionStatus, FusionUsage, MatrixLeases, Order, Products};
+use super::fusion::{FusionStatus, FusionUsage, MatrixLeases, Order, Prepared};
 use crate::{
 	BoundGate, BoundRegion, BoundSnapshotId, BudgetCategory, BudgetLease, BudgetLedger, Control,
 	CostComparison, CostProfile, DependencyKind, Error, Instruction, OccurrenceId, Operation,
-	OptimizationTarget, ProvenanceGraph, QubitId, Result, TargetForecast,
+	OptimizationTarget, QubitId, Result, TargetForecast,
 };
 use std::{
 	collections::{BTreeMap, BTreeSet},
@@ -460,6 +460,7 @@ struct FusedOrder {
 	fusions: usize,
 	unscorable: bool,
 	matrices: MatrixLeases,
+	provenance: Option<BudgetLease>,
 }
 
 fn fuse_order(
@@ -470,31 +471,14 @@ fn fuse_order(
 	ledger: &BudgetLedger,
 	usage: &mut FusionUsage,
 ) -> Result<FusedOrder> {
-	charge(
-		ledger,
-		source
-			.provenance_arc()
-			.copy_work()?
-			.checked_add(
-				order
-					.len()
-					.checked_mul(256)
-					.ok_or(Error::Budget("fusion work"))?,
-			)
-			.ok_or(Error::Budget("fusion work"))?,
-	)?;
+	let mut prepared = Prepared::new(source, usize::MAX, options.provenance_bytes, Some(ledger))?;
 	let mut program = source.clone();
 	let by_id = source
 		.instructions()
 		.iter()
 		.map(|i| (i.id, i))
 		.collect::<BTreeMap<_, _>>();
-	let mut trace = Products::new(order.len())?;
-	let cap = options
-		.provenance_bytes
-		.min(source.limits().max_provenance_bytes);
-	let mut provenance = ProvenanceGraph::edit(Arc::clone(source.provenance_arc()), cap)?;
-	let mut next_occurrence = provenance.next_occurrence();
+	let mut next_occurrence = prepared.history.next_occurrence();
 	let mut output: Vec<Instruction> = Vec::new();
 	output
 		.try_reserve_exact(order.len())
@@ -504,6 +488,7 @@ fn fuse_order(
 	let mut budget = Order::new(
 		source,
 		options.matrix_bytes,
+		usize::MAX,
 		usize::MAX,
 		usage,
 		Some(ledger),
@@ -525,8 +510,8 @@ fn fuse_order(
 			.ok_or(Error::Budget("fusion window"))?;
 		if eligible && cluster > 0 && cluster < options.cluster {
 			let previous = output.last_mut().ok_or(Error::InvalidId)?;
-			if let Some(pair) = FusionPair::new(previous, instruction, options.matrix_qubits)
-				&& let Some(product) = budget.propose(pair, |_, _| true)?
+			if let Some(product) =
+				budget.propose(previous, instruction, options.matrix_qubits, |_, _| true)?
 			{
 				let before = target.forecast_operations(
 					source.num_qubits(),
@@ -548,9 +533,11 @@ fn fuse_order(
 					next_occurrence = next_occurrence
 						.checked_add(1)
 						.ok_or(Error::Budget("fusion occurrence identity"))?;
-					let history =
-						provenance.rewrite(&[previous.provenance, instruction.provenance], cap)?;
-					product.commit(previous, cluster > 1, &mut trace, id, history)?;
+					let history = prepared.history.rewrite(
+						&[previous.provenance, instruction.provenance],
+						prepared.graph_limit,
+					)?;
+					product.commit(previous, cluster > 1, &mut prepared.trace, id, history)?;
 					cluster = cluster
 						.checked_add(1)
 						.ok_or(Error::Budget("fusion cluster"))?;
@@ -564,23 +551,31 @@ fn fuse_order(
 		output.push(instruction.clone());
 		cluster = usize::from(eligible);
 	}
-	let dependencies = trace.verify(source, order.iter().copied(), &output, &provenance)?;
+	let dependencies =
+		prepared
+			.trace
+			.verify(source, order.iter().copied(), &output, &prepared.history)?;
 
-	provenance.retain_next_occurrence(next_occurrence);
+	prepared.history.retain_next_occurrence(next_occurrence);
 
 	let changed = fusions != 0
 		|| order
 			.iter()
 			.copied()
 			.ne(source.instructions().iter().map(|i| i.id));
-	if changed {
-		program = program.replace_compiled(output, dependencies, Arc::new(provenance))?;
-	}
-	program.clone().plan()?;
+	let provenance = if changed {
+		program = program.replace_compiled(output, dependencies, Arc::new(prepared.history))?;
+		let mut graph = prepared.provenance.ok_or(Error::InvalidId)?;
+		graph.shrink(as_u64(program.provenance().retained_bytes()?)?)?;
+		Some(graph)
+	} else {
+		None
+	};
 	Ok(FusedOrder {
 		program,
 		fusions,
 		unscorable,
 		matrices: budget.into_leases(),
+		provenance,
 	})
 }

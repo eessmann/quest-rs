@@ -1,9 +1,11 @@
 //! Operand admission and ordered composition shared by the two numerical passes.
 mod admission;
 mod order;
+mod prepare;
 pub use admission::FusionStatus;
 pub(super) use admission::{FusionUsage, MatrixLeases, Order};
 pub(super) use order::Products;
+pub(super) use prepare::Prepared;
 
 use crate::{
 	Control, ControlState, Error, Instruction, MatrixPolicy, NumericalOperator, Operation, QubitId,

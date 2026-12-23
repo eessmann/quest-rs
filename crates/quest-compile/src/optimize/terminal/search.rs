@@ -96,13 +96,14 @@ impl Search<'_> {
 
 	fn consider(&self, result: &mut TerminalSearch, order: &[OccurrenceId], reordered: bool, scratch: u64) -> Result<()> {
 		let mut storage = self.ledger.reserve(BudgetCategory::Candidate, 0, scratch)?;
-		let FusedOrder { program, matrices, fusions, unscorable } = fuse_order(
+		let FusedOrder { program, matrices, provenance, fusions, unscorable } = fuse_order(
 			self.source, order, self.options, self.target, self.ledger, &mut result.report.fusion,
 		)?;
 		let report = &mut result.report;
 		if unscorable {
 			report.status = TerminalStatus::Unscorable;
 		}
+		if let Some(graph) = provenance { storage.absorb(graph)?; }
 		for (_, product) in matrices {
 			storage.absorb(product)?;
 		}
