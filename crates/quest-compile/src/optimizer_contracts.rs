@@ -245,7 +245,12 @@ impl Optimizer {
 		options: OptimizationOptions,
 	) -> Result<Self> {
 		let ledger = BudgetLedger::new(options.limits);
-		let authority = ledger.admit_program(program.storage_walk_bytes(), program.storage_walk_work(), 0, |walk| program.retained_bytes_with(walk))?;
+		let authority = ledger.admit_program(
+			program.storage_walk_bytes(),
+			program.storage_walk_work(),
+			0,
+			|walk| program.retained_bytes_with(walk),
+		)?;
 		let binding = reserve_binding(&ledger, &program, bindings.len(), authority.bytes())?;
 		let source = Box::new(program.clone());
 		let bound = program.bind(bindings)?;
@@ -264,7 +269,13 @@ impl Optimizer {
 	pub fn from_bound(program: BoundRegion, options: OptimizationOptions) -> Result<Self> {
 		let ledger = BudgetLedger::new(options.limits);
 		let allowance = ledger.admit_bound(&program, 0)?;
-		Self::admit(OptimizerInput::Bound(program), options, ledger, allowance, None)
+		Self::admit(
+			OptimizerInput::Bound(program),
+			options,
+			ledger,
+			allowance,
+			None,
+		)
 	}
 	/// Admit independently verified structured SSA. Its original syntax stays owned.
 	/// # Errors
@@ -343,14 +354,23 @@ impl Optimizer {
 				}
 			}
 		}
-		let report_bytes = const { size_of::<crate::BeamReport>() + crate::beam::SELECTED_STEP_BYTES + 4 * size_of::<BudgetLease>() };
-		let report = ledger.reserve(BudgetCategory::Provenance, 0, u64::try_from(report_bytes).map_err(|_| Error::StorageLimit)?)?;
+		let report_bytes = const {
+			size_of::<crate::BeamReport>()
+				+ crate::beam::SELECTED_STEP_BYTES
+				+ 4 * size_of::<BudgetLease>()
+		};
+		let report = ledger.reserve(
+			BudgetCategory::Provenance,
+			0,
+			u64::try_from(report_bytes).map_err(|_| Error::StorageLimit)?,
+		)?;
 		Ok(Self {
 			input,
 			options,
 			ledger,
 			input_allowance,
-			authority, report,
+			authority,
+			report,
 		})
 	}
 	#[must_use]
@@ -388,7 +408,12 @@ impl Optimizer {
 		self,
 		options: crate::BeamOptions,
 	) -> std::result::Result<OptimizationOutcome, crate::CompilerError> {
-		let result = crate::beam::run((self.input, self.input_allowance), &self.options, &self.ledger, options)?;
+		let result = crate::beam::run(
+			(self.input, self.input_allowance),
+			&self.options,
+			&self.ledger,
+			options,
+		)?;
 		Ok(OptimizationOutcome {
 			input: result.input,
 			options: self.options,
@@ -437,17 +462,31 @@ impl Optimizer {
 
 /// Source authority is already live. Reserve the clone, binding environment,
 /// bound instructions, graph and validation indices before lowering the copy.
-fn reserve_binding(ledger: &BudgetLedger, program: &QuantumRegion, bindings: usize, metadata: u64) -> Result<BudgetLease> {
+fn reserve_binding(
+	ledger: &BudgetLedger,
+	program: &QuantumRegion,
+	bindings: usize,
+	metadata: u64,
+) -> Result<BudgetLease> {
 	let count = program.schedule().len();
-	let extra = count.checked_mul(const { size_of::<crate::Instruction>() + 256 })
-		.and_then(|n| n.checked_add(program.dependency_count().checked_mul(const { 4 * size_of::<crate::DependencyEdge>() })?))
+	let extra = count
+		.checked_mul(const { size_of::<crate::Instruction>() + 256 })
+		.and_then(|n| {
+			n.checked_add(
+				program
+					.dependency_count()
+					.checked_mul(const { 4 * size_of::<crate::DependencyEdge>() })?,
+			)
+		})
 		.and_then(|n| n.checked_add(bindings.checked_mul(128)?))
 		.and_then(|n| n.checked_add(program.storage_walk_bytes()))
 		.ok_or(Error::StorageLimit)?;
-	let bytes = metadata.checked_mul(2)
+	let bytes = metadata
+		.checked_mul(2)
 		.and_then(|n| n.checked_add(u64::try_from(extra).ok()?))
 		.ok_or(Error::StorageLimit)?;
-	let work = program.binding_work_estimate()?
+	let work = program
+		.binding_work_estimate()?
 		.checked_add(u64::try_from(bindings).map_err(|_| Error::WorkLimit)?)
 		.and_then(|n| n.checked_add(bytes.div_ceil(64)))
 		.ok_or(Error::WorkLimit)?;

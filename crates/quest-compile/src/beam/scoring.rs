@@ -74,14 +74,21 @@ pub(super) fn score_candidate(
 		));
 	}
 	let result = crate::optimize::TerminalSearch::run(
-		bound, TerminalOptions::default(), config.target(), ledger,
+		bound,
+		TerminalOptions::default(),
+		config.target(),
+		ledger,
 	)?;
 	let status = result.report.status();
-	let score = result.report.published_cost().cloned().ok_or(match status {
-		TerminalStatus::WorkLimit => Error::WorkLimit,
-		TerminalStatus::StorageLimit => Error::StorageLimit,
-		_ => Error::Unsupported("unscorable input forecast"),
-	})?;
+	let score = result
+		.report
+		.published_cost()
+		.cloned()
+		.ok_or(match status {
+			TerminalStatus::WorkLimit => Error::WorkLimit,
+			TerminalStatus::StorageLimit => Error::StorageLimit,
+			_ => Error::Unsupported("unscorable input forecast"),
+		})?;
 	let claim = *result.report.claim();
 	let (program, allowances) = result.winner.map_or_else(
 		|| (None, Vec::new()),
@@ -114,7 +121,15 @@ pub(super) fn score_generated(
 		publication.push(executable);
 		None
 	};
-	Ok((cost, terminal, claim, super::ownership::CandidateStorage {
-		publication, _frontier: Some(frontier), _prefix: prefix,
-	}, status))
+	Ok((
+		cost,
+		terminal,
+		claim,
+		super::ownership::CandidateStorage {
+			publication,
+			_frontier: Some(frontier),
+			_prefix: prefix,
+		},
+		status,
+	))
 }

@@ -12,9 +12,7 @@ use crate::{
 };
 #[cfg(feature = "workers")]
 use crate::{ApproximateBeamPasses, MeetInTheMiddlePasses, RotationSynthesisPasses, ZxPasses};
-use crate::{
-	BoundParityPasses, CompilerError, ExactPasses, LinearPasses, ParityPasses,
-};
+use crate::{BoundParityPasses, CompilerError, ExactPasses, LinearPasses, ParityPasses};
 #[cfg(feature = "workers")]
 use dashu_base::BitTest;
 use quest_language::quantum::model::{Occurrence, SemanticOperation};
@@ -39,7 +37,9 @@ pub use path::BeamCertificate;
 #[cfg(feature = "workers")]
 use path::certified_kind;
 use publication::run_inner;
-use scoring::{budget_stop, forecast_stop, precedes, score_candidate, score_generated, terminal_stop};
+use scoring::{
+	budget_stop, forecast_stop, precedes, score_candidate, score_generated, terminal_stop,
+};
 #[cfg(feature = "workers")]
 use worker::{
 	ApproxEvidence, ApproxHistory, ExactHistory, WorkerContext, admitted_epsilon, bind_candidate,
@@ -465,7 +465,7 @@ fn generation(
 			let options = ParityOptions {
 				linear: LinearOptions {
 					max_work: maximum_work.min(1_000_000),
-				max_bytes,
+					max_bytes,
 					..LinearOptions::default()
 				},
 				..ParityOptions::default()
@@ -728,11 +728,20 @@ fn run_region(
 			});
 		}
 	};
-	if matches!(original_status, TerminalStatus::WorkLimit | TerminalStatus::StorageLimit) {
+	if matches!(
+		original_status,
+		TerminalStatus::WorkLimit | TerminalStatus::StorageLimit
+	) {
 		let selected = original_terminal.unwrap_or(bound);
-		report.select([original_terminal_claim], OptimizerSnapshot::Bound(selected.snapshot_id()))?;
+		report.select(
+			[original_terminal_claim],
+			OptimizerSnapshot::Bound(selected.snapshot_id()),
+		)?;
 		return Ok(BeamRun {
-			input: OptimizerInput::Region { source, bound: selected },
+			input: OptimizerInput::Region {
+				source,
+				bound: selected,
+			},
 			stop_reason: terminal_stop(original_status),
 			report,
 			allowances: original_allowances,
@@ -936,19 +945,14 @@ fn run_region(
 						source.binding_storage().clone(),
 					)?;
 					binding_allowance.commit(binding_work)?;
-					let (
-						cost,
-						terminal_bound,
-						terminal_claim,
-						storage,
-						terminal_status,
-					) = match score_generated(&candidate, &candidate_bound, lease, config, ledger) {
-						Ok(value) => value,
-						Err(error) => {
-							stop_reason = budget_stop(error)?;
-							break 'rounds;
-						}
-					};
+					let (cost, terminal_bound, terminal_claim, storage, terminal_status) =
+						match score_generated(&candidate, &candidate_bound, lease, config, ledger) {
+							Ok(value) => value,
+							Err(error) => {
+								stop_reason = budget_stop(error)?;
+								break 'rounds;
+							}
+						};
 					if terminal_status != TerminalStatus::Complete {
 						stop_reason = terminal_stop(terminal_status);
 					}
@@ -1036,7 +1040,8 @@ fn run_region(
 						linear: LinearOptions {
 							max_work: usize::try_from(maximum)
 								.map_err(|_| Error::Budget("beam work"))?,
-							max_bytes: usize::try_from(lease.bytes()).map_err(|_| Error::StorageLimit)?,
+							max_bytes: usize::try_from(lease.bytes())
+								.map_err(|_| Error::StorageLimit)?,
 							..LinearOptions::default()
 						},
 						..ParityOptions::default()
@@ -1094,19 +1099,20 @@ fn run_region(
 						},
 						|source| Ok(Box::new(source)),
 					)?;
-					let (
-						cost,
-						terminal_bound,
-						terminal_claim,
-						storage,
-						terminal_status,
-					) = match score_generated(&parent_source, &candidate_bound, lease, config, ledger) {
-						Ok(value) => value,
-						Err(error) => {
-							stop_reason = budget_stop(error)?;
-							break 'rounds;
-						}
-					};
+					let (cost, terminal_bound, terminal_claim, storage, terminal_status) =
+						match score_generated(
+							&parent_source,
+							&candidate_bound,
+							lease,
+							config,
+							ledger,
+						) {
+							Ok(value) => value,
+							Err(error) => {
+								stop_reason = budget_stop(error)?;
+								break 'rounds;
+							}
+						};
 					if terminal_status != TerminalStatus::Complete {
 						stop_reason = terminal_stop(terminal_status);
 					}
@@ -1315,19 +1321,20 @@ fn run_region(
 									break 'rounds;
 								}
 							};
-							let (
-								cost,
-								terminal_bound,
-								terminal_claim,
-								storage,
-								status,
-							) = match score_generated(&candidate, &candidate_bound, lease, config, ledger) {
-								Ok(value) => value,
-								Err(error) => {
-									stop_reason = budget_stop(error)?;
-									break 'rounds;
-								}
-							};
+							let (cost, terminal_bound, terminal_claim, storage, status) =
+								match score_generated(
+									&candidate,
+									&candidate_bound,
+									lease,
+									config,
+									ledger,
+								) {
+									Ok(value) => value,
+									Err(error) => {
+										stop_reason = budget_stop(error)?;
+										break 'rounds;
+									}
+								};
 							if status != TerminalStatus::Complete {
 								stop_reason = terminal_stop(status);
 							}
@@ -1566,7 +1573,13 @@ fn run_region(
 							}
 						};
 						let (cost, terminal_bound, terminal_claim, storage, status) =
-							match score_generated(&candidate, &candidate_bound, candidate_lease, config, ledger) {
+							match score_generated(
+								&candidate,
+								&candidate_bound,
+								candidate_lease,
+								config,
+								ledger,
+							) {
 								Ok(value) => value,
 								Err(error) => {
 									stop_reason = budget_stop(error)?;
@@ -1817,7 +1830,13 @@ fn run_region(
 						}
 					};
 					let (cost, terminal_bound, terminal_claim, storage, status) =
-						match score_generated(&candidate, &candidate_bound, candidate_lease, config, ledger) {
+						match score_generated(
+							&candidate,
+							&candidate_bound,
+							candidate_lease,
+							config,
+							ledger,
+						) {
 							Ok(value) => value,
 							Err(error) => {
 								stop_reason = budget_stop(error)?;
@@ -2086,7 +2105,13 @@ fn run_region(
 							}
 						};
 						let (cost, terminal_bound, terminal_claim, storage, status) =
-							match score_generated(&candidate, &candidate_bound, candidate_lease, config, ledger) {
+							match score_generated(
+								&candidate,
+								&candidate_bound,
+								candidate_lease,
+								config,
+								ledger,
+							) {
 								Ok(value) => value,
 								Err(error) => {
 									stop_reason = budget_stop(error)?;

@@ -2,10 +2,9 @@
 #[cfg(feature = "workers")]
 use super::WorkerContext;
 use super::{
-	BeamOptions, BeamReport, BeamRun, BoundRegion, BudgetLedger, CompilerResult,
-	Error, OptimizationOptions, OptimizerInput,
-	OptimizerSnapshot, ScopedClaim, bound_as_ideal, forecast_stop,
-	run_region, score_candidate, structured_error, terminal_stop,
+	BeamOptions, BeamReport, BeamRun, BoundRegion, BudgetLedger, CompilerResult, Error,
+	OptimizationOptions, OptimizerInput, OptimizerSnapshot, ScopedClaim, bound_as_ideal,
+	forecast_stop, run_region, score_candidate, structured_error, terminal_stop,
 };
 
 pub(super) fn run_inner(
@@ -106,7 +105,7 @@ pub(super) fn run_inner(
 				stop_reason,
 				report,
 				allowances,
-			})
+			});
 		}
 	}?;
 	if result.input.snapshot_id() == snapshot {
@@ -124,7 +123,12 @@ pub(super) fn run_bound(
 	#[cfg(feature = "workers")] worker: Option<WorkerContext<'_>>,
 ) -> CompilerResult<BeamRun> {
 	let fallback = |bound, report, error| -> CompilerResult<BeamRun> {
-		Ok(BeamRun { input: OptimizerInput::Bound(bound), stop_reason: forecast_stop(error)?, report, allowances: Vec::new() })
+		Ok(BeamRun {
+			input: OptimizerInput::Bound(bound),
+			stop_reason: forecast_stop(error)?,
+			report,
+			allowances: Vec::new(),
+		})
 	};
 	let preparation = match super::ownership::reserve_adapter(&bound, ledger) {
 		Ok(lease) => lease,

@@ -86,7 +86,7 @@ impl LedgerState {
 		Ok(())
 	}
 
-	fn release(&mut self, bytes: u64) {
+	const fn release(&mut self, bytes: u64) {
 		self.usage.retained_bytes = self.usage.retained_bytes.saturating_sub(bytes);
 	}
 }
@@ -172,6 +172,7 @@ impl WorkAllowance {
 		let refund = self.reserved.checked_sub(actual).ok_or(Error::WorkLimit)?;
 		let mut state = lock(&self.state);
 		state.usage.work = state.usage.work.saturating_sub(refund);
+		drop(state);
 		Ok(())
 	}
 }
@@ -189,7 +190,10 @@ impl BudgetLease {
 		if !Arc::ptr_eq(&self.state, &other.state) || !other.matrices.is_empty() {
 			return Err(Error::InvalidId);
 		}
-		self.bytes = self.bytes.checked_add(other.bytes).ok_or(Error::StorageLimit)?;
+		self.bytes = self
+			.bytes
+			.checked_add(other.bytes)
+			.ok_or(Error::StorageLimit)?;
 		other.bytes = 0;
 		Ok(())
 	}

@@ -1,12 +1,12 @@
 //! Bounded commutation proofs and terminal numerical fusion.
 mod search;
-pub(crate) use search::TerminalSearch;
 use super::fusion::{FusionStatus, FusionUsage, MatrixLeases, Order, Prepared};
 use crate::{
 	BoundGate, BoundRegion, BoundSnapshotId, BudgetCategory, BudgetLease, BudgetLedger, Control,
 	CostComparison, CostProfile, DependencyKind, Error, Instruction, OccurrenceId, Operation,
 	OptimizationTarget, QubitId, Result, TargetForecast,
 };
+pub use search::TerminalSearch;
 use std::{
 	collections::{BTreeMap, BTreeSet},
 	sync::Arc,
@@ -409,7 +409,12 @@ impl TerminalPasses for BoundRegion {
 			start = end;
 		}
 		drop(mandatory);
-		allowance.shrink(as_u64(order.capacity().checked_mul(size_of::<OccurrenceId>()).ok_or(Error::StorageLimit)?)?)?;
+		allowance.shrink(as_u64(
+			order
+				.capacity()
+				.checked_mul(size_of::<OccurrenceId>())
+				.ok_or(Error::StorageLimit)?,
+		)?)?;
 		Ok(CommutationSchedule {
 			snapshot: self.snapshot_id(),
 			order,
