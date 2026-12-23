@@ -37,6 +37,21 @@ jobs:
       - run: cargo run --locked -p xtask -- generate-quest-bindings --check
       - run: mdbook build docs/book
 
+  # The fixture tests need no native library, so this job skips devenv.
+  fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -m venv "$RUNNER_TEMP/venv"
+      - run: '"$RUNNER_TEMP/venv/bin/python" -m pip install -r docs/verification/fixtures/requirements.txt'
+      - run: '"$RUNNER_TEMP/venv/bin/python" docs/verification/fixtures/run_tests.py'
+
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 90

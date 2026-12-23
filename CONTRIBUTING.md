@@ -47,6 +47,14 @@ cargo run --locked -p xtask -- check-native-consumers
 mdbook build docs/book
 ```
 
+The measurement fixtures' Python tests need Python 3.12 or later and `tomli-w`:
+
+```sh
+python3 -m venv /tmp/quest-measurement-tools
+/tmp/quest-measurement-tools/bin/python -m pip install -r docs/verification/fixtures/requirements.txt
+/tmp/quest-measurement-tools/bin/python docs/verification/fixtures/run_tests.py
+```
+
 For Linux all-feature acceptance, use either a system-installed MPI/SUBCOMM
 QuEST with matching MPICH and serial HDF5, or `devenv --clean shell`, which
 selects these dependencies together. Run:
