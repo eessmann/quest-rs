@@ -44,6 +44,15 @@ pub struct CaseDimensions {
 	pub constraint_rank: usize,
 }
 
+/// The horizon and slab count of a history that names neither.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub struct HistoryDefaults {
+	/// Final physical time.
+	pub horizon: f64,
+	/// Equal causal time slabs.
+	pub slabs: usize,
+}
+
 /// What assembly needs, with every value already checked.
 #[derive(Clone, Debug)]
 pub(super) enum Plan {
@@ -358,6 +367,21 @@ impl AdmittedCase {
 			dt,
 			steps,
 			max_work: ReferenceRequest::DEFAULT_MAX_WORK,
+		}
+	}
+
+	/// The horizon and slab count of an unqualified history.
+	#[must_use]
+	pub const fn history_defaults(&self) -> HistoryDefaults {
+		match self.plan {
+			Plan::Burgers { .. } | Plan::Kdv { .. } => HistoryDefaults {
+				horizon: 0.1,
+				slabs: 2,
+			},
+			Plan::Smoke { .. } | Plan::Box { .. } | Plan::Cylinder { .. } => HistoryDefaults {
+				horizon: 0.01,
+				slabs: 1,
+			},
 		}
 	}
 

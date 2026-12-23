@@ -2525,7 +2525,6 @@ dependencies = [
  "clap",
  "quest-build",
  "quest-cfd",
- "quest-mathcore",
  "quest-numerics",
  "quest-rs",
  "serde_json",

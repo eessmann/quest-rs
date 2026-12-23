@@ -15,7 +15,6 @@ pub mod history;
 pub mod history_spectrum;
 pub mod solve;
 pub mod temporal_layout;
-pub mod validation;
 
 /// Invalid data or a failed numerical certificate.
 #[derive(Debug, thiserror::Error)]
@@ -38,6 +37,13 @@ pub enum CfdError {
 	#[error("case {case} takes no {parameter}")]
 	InapplicableParameter {
 		case: cases::CaseId,
+		parameter: &'static str,
+	},
+	/// A lift request sets a field that its lift, over its initial ensemble, does not take.
+	#[error("the {lift} lift of a {ensemble} ensemble takes no {parameter}")]
+	InapplicableLiftParameter {
+		lift: lift::LiftKind,
+		ensemble: lift::EnsembleKind,
 		parameter: &'static str,
 	},
 	/// A classical integration stopped before its last step.
@@ -108,6 +114,8 @@ pub mod classical_history;
 pub mod polynomial;
 
 pub mod kdv;
+
+pub mod lift;
 
 pub mod physical_model;
 pub mod physical_space;

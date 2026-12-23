@@ -20,10 +20,12 @@ configuration DG1 on three cells per coordinate, domain `[-1,1]^5`, compact bump
 width 1.2, horizon 0.001 and four classical RK4 reference steps. It is a coarse
 discretization experiment, not a resolved Navier–Stokes benchmark.
 
-The comparison evolves the full mass-weighted configuration amplitude and an
-independent ensemble of trajectories of the identical nonlinear DG ODE. Each
-trajectory begins at an initial configuration quadrature point with that point's
-normalized probability weight. Coordinate means and physical kinetic energy are
+The comparison is the KvN lift's lifted reference (`Lift::lifted_reference`). It
+evolves the full mass-weighted configuration amplitude and an independent ensemble
+of trajectories of the identical nonlinear DG ODE. Each trajectory begins at an
+initial configuration quadrature point with that point's normalized probability
+weight. `--max-work` admits the amplitude's integration, and all of the
+trajectories together. Coordinate means and physical kinetic energy are
 weak observables; their discrepancies do not bound full amplitude or field error.
 Classical RK4 time refinement checks the reference integration. It does not replace
 the separate temporal DG history studies.
@@ -56,7 +58,10 @@ The first [recorded campaign](../../../docs/verification/data/2026-10-05-cfd-his
 contains two exploratory domain changes at fixed cell count, which also change
 spacing. These are coupled probes, not isolated domain evidence. The corrected
 [fixed-spacing domain runs](../../../docs/verification/data/2026-10-05-cfd-history/kvn-fixed-spacing-domain.json)
-are separate receipts; the current driver uses that corrected protocol. All receipts
+are separate receipts; the current driver uses that corrected protocol. Those
+receipts have the first report schema. The example now writes
+`quest-cfd-full-kvn-refinement-v2`, whose `comparison` is a lifted reference with a
+tagged readout. All receipts
 record the binary identity, arguments, memory cap and process RSS separately from
 managed storage limits. A successful JSON experiment has `classical_validation`
 status; model/admission failures have `rejected` status even when the example exits

@@ -69,14 +69,16 @@ pub struct HistoryStreamResources {
 /// Storage does not grow with the time horizon's number of coefficients. A
 /// single row iterator is admitted at a time by its caller's aggregate budget;
 /// simultaneous independent iterators each own and charge a row buffer.
-pub struct TemporalHistoryRecipe<'a, D: HistoryRowDynamics> {
+///
+/// Without a named `D` it streams any dynamics, which is how a lift hands out its history.
+pub struct TemporalHistoryRecipe<'a, D: HistoryRowDynamics + ?Sized = dyn HistoryRowDynamics + 'a> {
 	dynamics: &'a D,
 	layout: TemporalLayout,
 	max_generator_entries: usize,
 	limits: HistoryStreamLimits,
 	resources: HistoryStreamResources,
 }
-impl<'a, D: HistoryRowDynamics> TemporalHistoryRecipe<'a, D> {
+impl<'a, D: HistoryRowDynamics + ?Sized> TemporalHistoryRecipe<'a, D> {
 	/// Admit index space and one row's simultaneous resources before any allocation.
 	/// # Errors
 	/// Rejects dimension, count or ordinal overflow and storage budgets.
@@ -207,14 +209,14 @@ impl<'a, D: HistoryRowDynamics> TemporalHistoryRecipe<'a, D> {
 	}
 }
 /// Bounded iterator storage is one row, regardless of total or local matrix size.
-pub struct HistoryRows<'r, 'a, D: HistoryRowDynamics> {
+pub struct HistoryRows<'r, 'a, D: HistoryRowDynamics + ?Sized> {
 	recipe: &'r TemporalHistoryRecipe<'a, D>,
 	range: Range<usize>,
 	buffer: Vec<SparseEntry>,
 	offset: usize,
 	failed: bool,
 }
-impl<D: HistoryRowDynamics> HistoryRows<'_, '_, D> {
+impl<D: HistoryRowDynamics + ?Sized> HistoryRows<'_, '_, D> {
 	/// Actual owned row buffer capacity plus iterator metadata, without borrowed kernels.
 	/// # Errors
 	/// Rejects capacity accounting overflow.
@@ -290,7 +292,7 @@ impl<D: HistoryRowDynamics> HistoryRows<'_, '_, D> {
 			})
 	}
 }
-impl<D: HistoryRowDynamics> Iterator for HistoryRows<'_, '_, D> {
+impl<D: HistoryRowDynamics + ?Sized> Iterator for HistoryRows<'_, '_, D> {
 	type Item = Result<SparseEntry, CfdError>;
 	fn next(&mut self) -> Option<Self::Item> {
 		if self.failed {

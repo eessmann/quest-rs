@@ -125,7 +125,7 @@ fn known_constant_singular_value_and_complete_burgers_window()
 		.iter()
 		.map(|z| z.re)
 		.collect();
-	let physical = lift.recover(&endpoint)?;
+	let physical = lift.layout().coordinates(&endpoint, lift.scale())?;
 	eprintln!(
 		"BURGER_HISTORY_REFERENCE_JSON={}",
 		serde_json::json!({

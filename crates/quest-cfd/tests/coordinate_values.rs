@@ -237,13 +237,13 @@ fn a_physical_observable_hashes_its_kernel_coefficients() -> Result<(), CfdError
 }
 
 /// Recorded on `x86_64` from the accessors that `costs()` replaced. The energy never declared
-/// query bytes, and its callers charged none.
+/// query bytes, and its callers charged none. The bump has since gained its norm, eight bytes.
 #[test]
 fn declared_costs_match_the_values_recorded_before_the_traits() -> Result<(), CfdError> {
 	let limits = KvnRecipeLimits::default();
 	let grid = ConfigurationGrid::uniform(5, -0.3, 0.3, 1, 2, 243)?;
 	let bump = CompactBumpRecipe::new(&grid, vec![0.; 5], 0.25, limits)?;
-	assert_eq!(bump.costs(), costs(568, 256, 640));
+	assert_eq!(bump.costs(), costs(576, 256, 640));
 	let energy = KvnKineticEnergy::new(&grid, &PeriodicBdm1::assemble(0.01)?, limits)?;
 	assert_eq!(energy.costs(), costs(520, 0, 384));
 	let model =

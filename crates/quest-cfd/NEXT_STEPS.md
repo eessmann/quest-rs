@@ -229,13 +229,13 @@ flowchart LR
 ### Task 1 — Separate numerical errors and automate full-DG refinements
 
 **Files:** Extend [configuration](src/configuration.rs),
-[validation](src/validation.rs), [history](src/history.rs) and
+[lift](src/lift.rs), [history](src/history.rs) and
 [CLI](../quest-cfd-cli/src/main.rs). Proposed: `src/campaign.rs`,
 `tests/campaign.rs` and a workspace
 `docs/verification/fixtures/quest-cfd/refine.py` driver.
 
 **Interfaces:** Consume `ConfigurationGrid`, `HistorySystem`,
-`compare_full_dg_transport` and `SolveReport`. Produce versioned campaign records
+`Lift::lifted_reference` and `SolveReport`. Produce versioned campaign records
 that retain all approximation parameters, the complete physical dimension,
 operator/source identity, error convention, status, budgets and timings.
 
@@ -257,7 +257,7 @@ operator/source identity, error convention, status, budgets and timings.
 which error is decreasing, which remains unresolved, and why. Convergence of a
 constant-drift wave alone does not pass this gate.
 
-**Check:** `cargo test -p quest-cfd --test kvn_history --test transport`, followed
+**Check:** `cargo test -p quest-cfd --test kvn_history --test lift`, followed
 by the proposed campaign target once added.
 
 ### Task 2 — Higher physical BDM order and scalable complete constraints

@@ -5,93 +5,16 @@ use quest::{
 	collective::{CollectiveEnvironment, MpiRuntime},
 };
 use quest_cfd::{
-	CfdError,
-	carleman_recipe::{CarlemanRecipeLimits, StatelessCarleman},
 	cases::{CaseId, CaseRequest},
-	coordinate_values::{AmplitudeRecipe, CoordinateObservable, DataIdentity, QueryCosts},
 	distributed_history::{
 		DistributedHistoryLimits, DistributedHistoryOutcome, prepare_history_inverse,
 	},
-	probability_observation::{DiagonalRange, HistoryProjection},
-	stream_history::{HistoryStreamLimits, TemporalHistoryRecipe},
+	lift::{CarlemanDegreeOne, LiftAdapter, LiftKind, LiftLimits, LiftOutcome, LiftRequest},
+	probability_observation::HistoryProjection,
+	stream_history::HistoryStreamLimits,
 	temporal_layout::{TemporalGrid, TemporalOrder},
 };
-use quest_numerics::Complex64;
 use quest_qsvt::reciprocal::{SpectralBounds, SpectralEvidence};
-/// The complete Carleman lift of one physical state.
-struct LiftedState<'a> {
-	hierarchy: &'a StatelessCarleman,
-	state: &'a [f64],
-}
-/// The hierarchy's shape and scale, as hashed words.
-fn hierarchy_words(hierarchy: &StatelessCarleman) -> [u64; 3] {
-	let count = |count| u64::try_from(count).unwrap_or(u64::MAX);
-	[
-		count(hierarchy.dimension()),
-		count(hierarchy.physical_dimension()),
-		hierarchy.scale().to_bits(),
-	]
-}
-impl AmplitudeRecipe for LiftedState<'_> {
-	fn dimension(&self) -> usize {
-		self.hierarchy.dimension()
-	}
-	fn costs(&self) -> QueryCosts {
-		let resources = self.hierarchy.resources();
-		QueryCosts {
-			retained_bytes: size_of_val(self.state),
-			query_bytes: resources.query_bytes,
-			query_work: self
-				.state
-				.len()
-				.saturating_mul(8)
-				.saturating_add(resources.index_work),
-		}
-	}
-	fn identity(&self) -> DataIdentity {
-		DataIdentity::hasher("example-lifted-state")
-			.words(hierarchy_words(self.hierarchy))
-			.words(self.state.iter().map(|value| value.to_bits()))
-			.finish()
-	}
-	fn amplitude(&self, index: usize) -> Result<Complex64, CfdError> {
-		Ok(self.hierarchy.lift_entry(index, self.state)?.into())
-	}
-}
-/// The unscaled physical coordinates' sum: the lift puts its degree-one rows first.
-struct DegreeOneSum<'a> {
-	hierarchy: &'a StatelessCarleman,
-	range: DiagonalRange,
-}
-impl CoordinateObservable for DegreeOneSum<'_> {
-	fn dimension(&self) -> usize {
-		self.hierarchy.dimension()
-	}
-	fn costs(&self) -> QueryCosts {
-		QueryCosts {
-			retained_bytes: size_of::<Self>(),
-			query_bytes: 0,
-			query_work: 2,
-		}
-	}
-	fn selection_work(&self) -> usize {
-		1
-	}
-	fn identity(&self) -> DataIdentity {
-		DataIdentity::hasher("example-degree-one-sum")
-			.words(hierarchy_words(self.hierarchy))
-			.finish()
-	}
-	fn range(&self) -> DiagonalRange {
-		self.range
-	}
-	fn value(&self, index: usize) -> Result<Option<f64>, CfdError> {
-		if index >= self.dimension() {
-			return Err(CfdError::InvalidInput("lifted row index"));
-		}
-		Ok((index < self.hierarchy.physical_dimension()).then_some(self.hierarchy.scale()))
-	}
-}
 #[derive(Parser)]
 struct Args {
 	#[arg(long, default_value_t = 2)]
@@ -142,24 +65,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 	}
 	.admit()?
 	.assemble()?;
-	let initial = case.initial_state().to_vec();
-	let hierarchy = StatelessCarleman::new(
-		case.polynomial_ode(mathcore::multivariate::PolynomialLimits::default())?
-			.ode,
-		args.lift_order,
-		0.1,
-		CarlemanRecipeLimits::default(),
+	let request = LiftRequest {
+		carleman_order: Some(args.lift_order),
+		carleman_scale: Some(0.1),
+		..LiftRequest::new(LiftKind::Carleman)
+	};
+	let grid = TemporalGrid::new(
+		args.horizon,
+		args.slabs,
+		TemporalOrder::try_from(args.temporal_order)?,
 	)?;
-	drop(case);
-	let recipe = TemporalHistoryRecipe::new(
-		&hierarchy,
-		&TemporalGrid::new(
-			args.horizon,
-			args.slabs,
-			TemporalOrder::try_from(args.temporal_order)?,
-		)?,
-		HistoryStreamLimits::default(),
-	)?;
+	let LiftOutcome::Lifted(lift) = request.admit()?.lift(&case, &grid, LiftLimits::default())?
+	else {
+		return Err("the Burgers initial state is not at rest".into());
+	};
+	let LiftAdapter::Carleman(carleman) = lift.adapter() else {
+		return Err("a Carleman request gave another lift".into());
+	};
+	let recipe = lift.streamed_history(HistoryStreamLimits::default())?;
 	let source_seconds = source_started.elapsed().as_secs_f64();
 	let spectrum=SpectralBounds::new(args.spectral_lower,args.spectral_upper,SpectralEvidence::CallerPremise{description:"command-line premise for the complete Burgers/Carleman temporal history; independently validate before use".into()})?;
 	let defaults = DistributedHistoryLimits::default();
@@ -173,16 +96,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 		},
 		..defaults
 	};
-	let outcome = prepare_history_inverse(
-		&env,
-		&recipe,
-		&LiftedState {
-			hierarchy: &hierarchy,
-			state: &initial,
-		},
-		&spectrum,
-		limits,
-	)?;
+	let outcome = prepare_history_inverse(&env, &recipe, lift.initial(), &spectrum, limits)?;
 	let DistributedHistoryOutcome::Prepared(mut prepared) = outcome else {
 		if comm.rank() == 0 {
 			println!("zero RHS: no normalized state, inverse production or quantum mutation");
@@ -200,14 +114,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 	let reduction = prepared.reduce_observable(
 		&state,
 		HistoryProjection::TemporalNode(recipe.layout().final_node()),
-		&DegreeOneSum {
-			hierarchy: &hierarchy,
-			range: DiagonalRange::new(hierarchy.scale(), hierarchy.scale())?,
-		},
+		&CarlemanDegreeOne::sum(carleman.layout(), carleman.scale())?,
 	)?;
 	if comm.rank() == 0 {
-		println!("physical/stateless source preparation seconds: {source_seconds}");
-		println!("stateless Carleman source: {:?}", hierarchy.resources());
+		println!("physical/lifted source preparation seconds: {source_seconds}");
+		println!("streamed Carleman source: {:?}", recipe.resources());
+		println!("lifted initial state: {:?}", lift.initial().costs());
 		println!(
 			"streamed CPU/MPI inverse; caller spectral premise; finite Carleman order; no CFD convergence certificate"
 		);

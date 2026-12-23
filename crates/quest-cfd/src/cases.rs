@@ -28,7 +28,7 @@ mod box_case;
 mod contract;
 mod reference;
 
-pub use admission::{AdmittedCase, CaseDimensions, CaseRequest};
+pub use admission::{AdmittedCase, CaseDimensions, CaseRequest, HistoryDefaults};
 pub use box_case::{BoxObservables, BoxPressure, VelocityProbe};
 pub use contract::BenchmarkContract;
 pub use reference::{

@@ -214,6 +214,16 @@ impl ConfigurationGrid {
 	pub const fn axis_dimension(&self) -> usize {
 		self.nodes.len()
 	}
+	/// Number of cells on each axis.
+	#[must_use]
+	pub const fn cells(&self) -> usize {
+		self.cells
+	}
+	/// Nodal polynomial order of each cell.
+	#[must_use]
+	pub const fn order(&self) -> usize {
+		self.nodes.len() / self.cells - 1
+	}
 	/// One retained one-dimensional central-DG derivative row, including duplicates.
 	#[must_use]
 	pub fn axis_derivative_row(&self, row: usize) -> Option<&[(usize, f64)]> {

@@ -64,7 +64,7 @@ fn full_five_coordinate_generated_kvn_reaches_distributed_history_inverse()
 	let grid = ConfigurationGrid::uniform(5, -0.3, 0.3, 1, 2, 243)?;
 	let energy = KvnKineticEnergy::new(&grid, &flow, KvnRecipeLimits::default())?;
 	drop(flow);
-	let dynamics = KvnHistoryRecipe::new(&grid, &ode, KvnRecipeLimits::default())?;
+	let dynamics = KvnHistoryRecipe::new(&grid, ode, KvnRecipeLimits::default())?;
 	let bump = CompactBumpRecipe::new(&grid, vec![0.; 5], 0.25, KvnRecipeLimits::default())?;
 	let time = 0.001;
 	let history = TemporalHistoryRecipe::new(

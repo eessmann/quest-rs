@@ -26,8 +26,8 @@ The first command counts sources. `--inverse-plan` additionally constructs the
 reciprocal polynomial, synthesizes binary64 QSP phases and counts the actual
 inverse schedule. It does not execute that schedule. `--sample-error` requires an
 explicit joint inverse/selection success lower bound and its provenance. The CLI
-observable is a bounded conditional basis-coordinate population, not physical
-velocity reconstruction. The library accepts any deterministic coordinate observable,
+observable is a bounded conditional basis-coordinate population, not a physical
+velocity. The library accepts any deterministic coordinate observable,
 with the temporal nodes to read it at, and takes its range, work and bytes from its own
 declarations. The observable is streamed twice for range and repeat-digest checks; no
 observable table is allocated. The report echoes its identity. Future statistical claims still depend on the
@@ -49,7 +49,8 @@ quantum execution certificate follows from successful construction.
 
 The checked-in [successful receipt](../../../docs/verification/data/2026-10-05-cfd-resource-curves/results.json)
 and [count-rejected receipt](../../../docs/verification/data/2026-10-05-cfd-resource-curves/rejected.json)
-contain twelve actual constructions of the same complete five-coordinate,
+contain twelve actual constructions (in the example's first report schema; it now
+writes each row's lift evidence) of the same complete five-coordinate,
 two-triangle periodic BDM1 physical model with viscosity 0.01. The physical order is fixed at one, temporal DG order is one or two, the horizon
 is 0.001, and the symmetric Carleman lift order is fixed at two. Configuration DG
 order is one or two. All five independent physical coordinates are retained.
@@ -77,9 +78,10 @@ retains the nonlinear generator.
 The initial KvN bump touches the configuration boundary, so none of these rows
 establishes boundary-resolved physical accuracy. Carleman truncation accuracy is
 also unestablished. KvN sampling uses the actual full-coordinate conditional
-kinetic-energy recipe. Carleman sampling uses first degree-one monomial
-population conditioned on the degree-one/last-node sector; this is neither
-amplitude reconstruction nor the same observable as KvN energy.
+kinetic-energy recipe. Carleman sampling uses the first physical coordinate's
+population conditioned on the degree-one/last-node sector
+(`CarlemanDegreeOne::indicator`); this is neither moment recovery nor the same
+observable as KvN energy.
 
 The recorded sampling lower bound 0.001 is an **illustrative external hypothesis**,
 not a certified probability for these cases. Both lifts request absolute

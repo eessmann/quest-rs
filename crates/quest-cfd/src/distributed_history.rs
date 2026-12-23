@@ -243,7 +243,7 @@ const fn policy(bytes: usize) -> NumericalPolicy {
 /// Rejects malformed common metadata, an initial recipe of another dimension or one that differs
 /// by rank, recipe/row errors, work/storage/node limits, inadequate reciprocal/QSP evidence,
 /// native deployment or preparation admission.
-pub fn prepare_history_inverse<'env, 'comm, 'runtime, D: HistoryRowDynamics>(
+pub fn prepare_history_inverse<'env, 'comm, 'runtime, D: HistoryRowDynamics + ?Sized>(
 	env: &'env CollectiveEnvironment<'comm, 'runtime>,
 	recipe: &TemporalHistoryRecipe<'_, D>,
 	initial: &(impl AmplitudeRecipe + ?Sized),
@@ -279,7 +279,7 @@ pub(crate) fn prepare_history_inverse_from_factory<'env, 'comm, 'runtime, D, F, 
 	source_factory: F,
 ) -> Result<DistributedHistoryOutcome<'env, 'comm, 'runtime>, CfdError>
 where
-	D: HistoryRowDynamics,
+	D: HistoryRowDynamics + ?Sized,
 	F: FnOnce(std::ops::Range<usize>) -> Result<I, CfdError>,
 	I: Iterator<Item = quest_numerics::Result<quest_numerics::sparse_stream::SparseEntry>>,
 {
