@@ -130,7 +130,7 @@ impl Case {
 	}
 }
 
-pub(super) fn benchmarks(criterion: &mut Criterion) -> Result<()> {
+pub fn benchmarks(criterion: &mut Criterion) -> Result<()> {
 	let deployment =
 		DeploymentSnapshot::new(DeploymentKind::StateVector, 1, false, false, false, 0, 1, 2)?;
 	let once = OptimizationTarget::once(deployment, CostProfile::default())?;

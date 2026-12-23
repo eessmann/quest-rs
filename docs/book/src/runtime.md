@@ -60,7 +60,7 @@ so that a later replay sees the original operands.
 |---|---|
 | Text and includes | Source bytes, tokens, nesting, include depth/count |
 | Semantic admission and SSA | Nodes, blocks, slots, qubits, owned storage |
-| Optimization | Work, rounds, retained storage, output IR limits |
+| [Optimization](optimization.md#sizing-fusion-and-search) | Work, rounds, matrix products, peak and retained bytes, output IR limits |
 | Native planning/preparation | Register, host/device, scratch and cache resources |
 | Interpretation | Steps, call frames, classical storage |
 | Worker process | Input/output bytes, elapsed time, bounded engine problem size |
