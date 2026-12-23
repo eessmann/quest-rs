@@ -561,30 +561,6 @@ fn terminal_search(
 	Ok(())
 }
 
-fn pair_cost(
-	source: &BoundRegion,
-	instructions: Vec<Instruction>,
-	target: &OptimizationTarget,
-	ledger: &BudgetLedger,
-) -> Result<TargetForecast> {
-	// This temporary scoring view has no publication history. A previous fused
-	// candidate may already reference a node in the transaction's private graph.
-	let mut instructions = instructions;
-	if let Some(origin) = source.instructions().first() {
-		for instruction in &mut instructions {
-			instruction.provenance = origin.provenance();
-		}
-	}
-	let mut program = source.clone().replace_compiled(
-		instructions,
-		vec![],
-		Arc::clone(source.provenance_arc()),
-	)?;
-
-	program.retain_source(source.source_snapshot_id(), BTreeMap::new())?;
-	target.forecast_bound(&program, ledger)
-}
-
 #[expect(
 	clippy::too_many_lines,
 	reason = "Keep terminal replacement, provenance, storage and mandatory dependency publication in one transaction"
@@ -682,13 +658,16 @@ fn fuse_order(
 					}
 					Err(error) => return Err(error),
 				};
-				let before = pair_cost(
-					source,
-					vec![previous.clone(), instruction.clone()],
-					target,
+				let before = target.forecast_operations(
+					source.num_qubits(),
+					[previous.operation(), instruction.operation()].into_iter(),
 					ledger,
 				)?;
-				let after = pair_cost(source, vec![product.trial().clone()], target, ledger)?;
+				let after = target.forecast_operations(
+					source.num_qubits(),
+					std::iter::once(product.trial().operation()),
+					ledger,
+				)?;
 				let comparison = target.compare_in_search(&after, &before, ledger)?;
 				unscorable |= comparison == CostComparison::Unscorable;
 				if comparison == CostComparison::Better {
