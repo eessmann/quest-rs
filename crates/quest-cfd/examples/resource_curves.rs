@@ -8,9 +8,12 @@ use quest_cfd::{
 		ConstructedResourceLimits, InverseResourceRequest, ObservationResourceRequest,
 		constructed_history_resources,
 	},
+	coordinate_values::{CoordinateObservable, DataIdentity, QueryCosts},
 	history::HistorySystem,
 	kvn_recipe::KvnRecipeLimits,
-	probability_observation::{DiagonalRange, KvnKineticEnergy, SamplingRequest},
+	probability_observation::{
+		DiagonalRange, HistoryProjection, KvnKineticEnergy, SamplingRequest,
+	},
 	temporal_layout::{TemporalGrid, TemporalOrder},
 };
 use quest_numerics::{Complex64, SparseLimits};
@@ -21,9 +24,46 @@ const CENTER: [f64; 5] = [0.04, -0.03, 0.02, 0.05, -0.01];
 fn smoke() -> Result<Case, CfdError> {
 	CaseRequest::new(CaseId::Smoke).admit()?.assemble()
 }
-const fn sampling(range: DiagonalRange) -> SamplingRequest<'static> {
+/// The first degree-one monomial's population among the degree-one monomials, which the public
+/// symmetric ordering puts first.
+struct FirstDegreeOne {
+	lifted: usize,
+	physical: usize,
+	range: DiagonalRange,
+}
+impl CoordinateObservable for FirstDegreeOne {
+	fn dimension(&self) -> usize {
+		self.lifted
+	}
+	fn costs(&self) -> QueryCosts {
+		QueryCosts {
+			retained_bytes: size_of::<Self>(),
+			query_bytes: 0,
+			query_work: 4,
+		}
+	}
+	fn selection_work(&self) -> usize {
+		2
+	}
+	fn identity(&self) -> DataIdentity {
+		DataIdentity::hasher("example-first-degree-one")
+			.words(
+				[self.lifted, self.physical].map(|count| u64::try_from(count).unwrap_or(u64::MAX)),
+			)
+			.finish()
+	}
+	fn range(&self) -> DiagonalRange {
+		self.range
+	}
+	fn value(&self, index: usize) -> Result<Option<f64>, CfdError> {
+		if index >= self.lifted {
+			return Err(CfdError::InvalidInput("monomial index"));
+		}
+		Ok((index < self.physical).then(|| f64::from(u8::from(index == 0))))
+	}
+}
+const fn sampling() -> SamplingRequest<'static> {
 	SamplingRequest {
-		range,
 		absolute_error: 0.05,
 		failure_probability: 0.05,
 		joint_success_lower_bound: 0.001,
@@ -56,18 +96,23 @@ fn kvn(
 	drop(case);
 	let build_seconds = started.elapsed().as_secs_f64();
 	let layout = history.layout();
-	let final_node = layout.final_node();
-	let query = |index: usize| {
-		let (_, configuration) = layout.locate(index)?;
-		Ok((final_node.contains(index), energy.value(configuration)?))
-	};
-	let observation=inverse.then(||ObservationResourceRequest {sampling:sampling(energy.range()),description:"full mass-orthonormal KvN kinetic energy conditional on inverse/last stored temporal node; ensemble-to-trajectory bias unestablished",retained_bytes:energy.retained_bytes(),scratch_bytes:0,selection_query_work:1,observable_query_work:u64::try_from(energy.query_work()).unwrap_or(u64::MAX),max_validation_work:1_000_000_000,query:&query});
+	let observation = inverse.then(|| ObservationResourceRequest {
+		sampling: sampling(),
+		description: "full mass-orthonormal KvN kinetic energy conditional on inverse/last stored temporal node; ensemble-to-trajectory bias unestablished",
+		selection: HistoryProjection::TemporalNode(layout.final_node()),
+		observable: &energy,
+		max_validation_work: 1_000_000_000,
+	});
 	let result = constructed_history_resources(
 		&history,
 		ConstructedResourceLimits {
-			// The borrowed grid and energy owner are also live in count-only runs.
-			// Sampling requests declare this same payload themselves when enabled.
-			external_retained_bytes: if inverse { 0 } else { energy.retained_bytes() },
+			// The borrowed grid and energy owner are also live in count-only runs. The energy
+			// declares this same payload itself when a sampling request passes it.
+			external_retained_bytes: if inverse {
+				0
+			} else {
+				energy.costs().retained_bytes
+			},
 			..limits
 		},
 		inverse.then_some(InverseResourceRequest::default()),
@@ -106,17 +151,18 @@ fn carleman(
 	drop(case);
 	let build_seconds = started.elapsed().as_secs_f64();
 	let layout = history.layout();
-	let final_node = layout.final_node();
-	// The public symmetric ordering groups all degree-one monomials first.
-	let query = |index: usize| {
-		let (_, monomial) = layout.locate(index)?;
-		Ok((
-			final_node.contains(index) && monomial < physical,
-			f64::from(u8::from(monomial == 0)),
-		))
+	let population = FirstDegreeOne {
+		lifted,
+		physical,
+		range: DiagonalRange::new(0., 1.)?,
 	};
-	let range = DiagonalRange::new(0., 1.)?;
-	let observation=inverse.then(||ObservationResourceRequest {sampling:sampling(range),description:"normalized first degree-one monomial population conditional on inverse/degree-one/last temporal node; not amplitude reconstruction or KvN-energy equality",retained_bytes:0,scratch_bytes:0,selection_query_work:3,observable_query_work:1,max_validation_work:1_000_000_000,query:&query});
+	let observation = inverse.then(|| ObservationResourceRequest {
+		sampling: sampling(),
+		description: "normalized first degree-one monomial population conditional on inverse/degree-one/last temporal node; not amplitude reconstruction or KvN-energy equality",
+		selection: HistoryProjection::TemporalNode(layout.final_node()),
+		observable: &population,
+		max_validation_work: 1_000_000_000,
+	});
 	let result = constructed_history_resources(
 		&history,
 		limits,

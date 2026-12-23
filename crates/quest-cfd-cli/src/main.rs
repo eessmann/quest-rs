@@ -22,11 +22,12 @@ use quest_cfd::{
 		ConstructedResourceLimits, InverseResourceRequest, ObservationResourceRequest,
 		constructed_history_resources,
 	},
+	coordinate_values::BasisIndicator,
 	cylinder::CylinderMesh,
 	history::HistorySystem,
 	physical_model::PhysicalModel,
 	polynomial::{PolynomialOde, ScalingEvidence},
-	probability_observation::{DiagonalRange, SamplingRequest},
+	probability_observation::{HistoryProjection, SamplingRequest},
 	resources::{ResourceRequest, estimate, estimate_carleman, estimate_symbolic},
 	solve::{
 		RhsPreparation, SolveBackend, SolveBudget, solve_history_with_backend,
@@ -570,19 +571,11 @@ fn resource_build(
 	}
 	let history = history.ok_or(CfdError::Assembly("missing resource history"))?;
 	let layout = history.layout();
-	let final_node = layout.final_node();
-	// A real bounded index recipe, deliberately not a physical-coordinate reconstruction.
-	let query = |index: usize| {
-		let (_, configuration) = layout.locate(index)?;
-		Ok((
-			final_node.contains(index),
-			f64::from(u8::from(configuration == 0)),
-		))
-	};
+	// One basis coordinate's population, deliberately not a physical-coordinate reconstruction.
+	let population = BasisIndicator::new(layout.configuration_dimension(), 0)?;
 	let observation = if let Some(error) = costs.sample_error {
 		Some(ObservationResourceRequest {
 			sampling: SamplingRequest {
-				range: DiagonalRange::new(0., 1.)?,
 				absolute_error: error,
 				failure_probability: costs.sample_failure,
 				joint_success_lower_bound: costs.joint_success_lower_bound.ok_or(
@@ -597,12 +590,9 @@ fn resource_build(
 				systematic_bias_bound: costs.systematic_bias_bound,
 			},
 			description: "conditional normalized population of first lifted/configuration basis coordinate in last stored temporal node; not physical-coordinate reconstruction",
-			retained_bytes: 0,
-			scratch_bytes: 0,
-			selection_query_work: 1,
-			observable_query_work: 2,
+			selection: HistoryProjection::TemporalNode(layout.final_node()),
+			observable: &population,
 			max_validation_work: 1_000_000_000,
-			query: &query,
 		})
 	} else {
 		None

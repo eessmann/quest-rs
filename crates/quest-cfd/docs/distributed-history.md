@@ -38,8 +38,10 @@ baseline, not an arbitrarily large physical mesh factory. The generic adapter al
 accepts other immutable `HistoryRowDynamics` implementations with declared kernel,
 row scratch and query costs. All ranks must describe one common generator. Before
 querying the RHS they agree on the temporal layout's words (horizon, slab width and
-count, order, dimensions and coordinate order) and on the stream's row shape and
-ordinal slots. That agreement cannot certify arbitrary caller
+count, order, dimensions and coordinate order), on the stream's row shape and
+ordinal slots, and on the identity of the initial state's amplitude recipe. That
+recipe covers one temporal node block and declares its own query costs, and the
+prepared report echoes its identity. The agreement cannot certify arbitrary caller
 generator coefficients. Coefficient ownership may differ by rank. Producer input
 uses conjugate-transposed entries with unchanged stable ordinals to encode H†.
 
@@ -53,14 +55,16 @@ color, response and padding sectors.
 The reciprocal target satisfies `p(x) ≈ c/x` for singular values of H/α. The clean
 success amplitudes after applying the inverse to b/‖b‖ therefore approximate
 `(c α / ‖b‖) H⁻¹b`. Physical readout multiplies amplitudes by **‖b‖/(c α)** and squared
-norms by its square. Scalar observable weights can additionally decode Carleman
+norms by its square. The observable's real values can additionally decode Carleman
 scaling; the example multiplies degree-one amplitudes by the hierarchy scale.
 `reduce_observable` reads fixed bounded local chunks, reduces five scalar sums and
 reports total mass, inverse success, selected mass, conditional selected fraction,
-physical selected squared norm and a complex linear observable. Successful logical
-indices alone reach the caller's time/degree callback. It rejects nonfinite callback
-values, intermediate sums and every final scaled component collectively. It does
-not discard failed or padded amplitudes from the native state.
+physical selected squared norm and a complex linear observable. It takes a
+`HistoryProjection` and a coordinate observable, and queries the observable only at
+successful logical indices of the kept nodes, by the index within the node block. It
+rejects values outside the observable's range, nonfinite intermediate sums and every
+nonfinite final scaled component collectively. It does not discard failed or padded
+amplitudes from the native state.
 
 The report separates geometric approximation, exact converted-projector response
 certification, conversion diagnostics and an optional explicit native-execution
@@ -105,7 +109,7 @@ The focused tests compare a bounded independent stored complex forced history an
 classical solution against the streamed path at 1/2/4/8 ranks and split groups.
 They independently check orientation and physical scaling, and exercise arbitrary
 native workspace/padding states, signed controls, forward/adjoint round trips,
-collective callback errors, metadata mismatch, rejected budgets, failed preflight,
+collective recipe and observable errors, metadata mismatch, rejected budgets, failed preflight,
 overflow and zero RHS. Stored histories and reference solutions occur only in
 these bounded tests. Local MPI equivalence does not establish multihost behavior,
 theorem-certified CFD convergence or a quantum speed advantage.
@@ -119,7 +123,7 @@ derivative neighbor to emit the same mass-scaled central split generator as the
 stored reference. It retains no configuration-wide drift table or generator.
 `CompactBumpRecipe` supplies mass-weighted initial amplitudes by scalar query;
 construction rejects absent sampled support or complete floating underflow.
-Neither callback performs symbolic lowering during replay.
+Neither performs symbolic lowering during replay.
 
 Run the focused pure and collective consumers with:
 

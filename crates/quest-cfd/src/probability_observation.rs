@@ -6,8 +6,14 @@
 	reason = "Admitted dimensions and finite interval arithmetic bound scalar observation formulas"
 )]
 use crate::{
-	CfdError, configuration::ConfigurationGrid, kvn_recipe::KvnRecipeLimits,
-	physical_model::PhysicalModel, temporal_layout::TemporalNode,
+	CfdError,
+	configuration::ConfigurationGrid,
+	coordinate_values::{
+		CoordinateObservable, DataIdentity, ObservableDeclaration, QueryCosts, count_word,
+	},
+	kvn_recipe::KvnRecipeLimits,
+	physical_model::PhysicalModel,
+	temporal_layout::{TemporalLayout, TemporalNode},
 };
 use quest_numerics::Interval;
 /// Supplied finite closed range of a real diagonal observable, checked on queried values.
@@ -43,7 +49,6 @@ impl DiagonalRange {
 /// The joint postselection bound must come from caller evidence, never simulator frequency.
 #[derive(Clone, Copy, Debug)]
 pub struct SamplingRequest<'a> {
-	pub range: DiagonalRange,
 	pub absolute_error: f64,
 	pub failure_probability: f64,
 	pub joint_success_lower_bound: f64,
@@ -71,6 +76,29 @@ pub struct SamplingPlan<'a> {
 	pub total_error_bound: Option<f64>,
 	pub quantum_measurements_executed: bool,
 }
+/// Work charged to every attempted shot for turning the measured bits into success flags, a
+/// temporal node and a configuration index, before the observable's own selection.
+pub const SHOT_DECODE_WORK: usize = 16;
+impl SamplingPlan<'_> {
+	/// The plan's classical work: decoding and selection on every attempted shot, and one whole
+	/// query of the observable on every selected shot.
+	pub(crate) fn classical_work(
+		&self,
+		observable: &ObservableDeclaration,
+	) -> Result<[u64; 2], CfdError> {
+		let charge = |shots: u64, work: Option<usize>| {
+			work.and_then(|work| shots.checked_mul(count_word(work)))
+				.ok_or(CfdError::InvalidInput("sampling classical work overflow"))
+		};
+		Ok([
+			charge(
+				self.attempted_shots,
+				observable.selection_work.checked_add(SHOT_DECODE_WORK),
+			)?,
+			charge(self.selected_shots, Some(observable.costs.query_work))?,
+		])
+	}
+}
 #[allow(
 	clippy::cast_possible_truncation,
 	clippy::cast_sign_loss,
@@ -87,7 +115,8 @@ fn ceiling_count(value: f64, limit: u64) -> Result<u64, CfdError> {
 	}
 	Ok(count)
 }
-/// Outward Hoeffding mean bound plus an independent conservative binomial lower-tail bound.
+/// Outward Hoeffding mean bound plus an independent conservative binomial lower-tail bound,
+/// for samples in `range`. A caller with an observable passes that observable's own range.
 ///
 /// Reserve delta/2 each for estimation error and failure to collect N successes.
 /// `N >= range² ln(4/delta)/(2 epsilon²); M*p_min >= max(2N,8 ln(2/delta))`.
@@ -102,7 +131,10 @@ fn ceiling_count(value: f64, limit: u64) -> Result<u64, CfdError> {
 	clippy::float_cmp,
 	reason = "Admitted counts at most 2^53 are exact; equal endpoints establish a constant range without epsilon proofs"
 )]
-pub fn plan_sampling(request: SamplingRequest<'_>) -> Result<SamplingPlan<'_>, CfdError> {
+pub fn plan_sampling<'a>(
+	request: &SamplingRequest<'a>,
+	range: DiagonalRange,
+) -> Result<SamplingPlan<'a>, CfdError> {
 	let r = request;
 	if r.success_bound_provenance.len() > r.max_provenance_bytes
 		|| r.success_bound_provenance.trim().is_empty()
@@ -120,9 +152,9 @@ pub fn plan_sampling(request: SamplingRequest<'_>) -> Result<SamplingPlan<'_>, C
 		return Err(CfdError::InvalidInput("sampling premises or provenance"));
 	}
 	let delta = Interval::point(r.failure_probability)?;
-	let width = Interval::point(r.range.upper)?.checked_sub(Interval::point(r.range.lower)?)?;
+	let width = Interval::point(range.upper)?.checked_sub(Interval::point(range.lower)?)?;
 	// Constant outcomes have zero statistical variation even when epsilon² underflows.
-	let count = if r.range.lower == r.range.upper {
+	let count = if range.lower == range.upper {
 		0.
 	} else {
 		width
@@ -159,7 +191,7 @@ pub fn plan_sampling(request: SamplingRequest<'_>) -> Result<SamplingPlan<'_>, C
 	Ok(SamplingPlan {
 		selected_shots: selected,
 		attempted_shots: attempted,
-		range: r.range,
+		range,
 		statistical_absolute_error: r.absolute_error,
 		failure_probability: r.failure_probability,
 		caller_joint_success_lower_bound: r.joint_success_lower_bound,
@@ -169,11 +201,55 @@ pub fn plan_sampling(request: SamplingRequest<'_>) -> Result<SamplingPlan<'_>, C
 		quantum_measurements_executed: false,
 	})
 }
-/// Generic coefficient projections have no physical-time interpretation.
+/// Which temporal nodes of a history a readout keeps.
+///
+/// A readout locates each history index through its own layout, drops the nodes its projection
+/// does not keep, and queries its observable at the index within the node block.
 #[derive(Clone, Copy, Debug, serde::Serialize)]
 pub enum HistoryProjection {
+	/// Every node. The whole history has no physical-time interpretation.
 	CoefficientProjection,
 	TemporalNode(TemporalNode),
+}
+impl HistoryProjection {
+	/// Reject a node of any other layout.
+	pub(crate) fn admit(&self, layout: &TemporalLayout) -> Result<(), CfdError> {
+		match self {
+			Self::TemporalNode(node) if node.layout() != *layout => Err(CfdError::InvalidInput(
+				"history projection from another temporal layout",
+			)),
+			_ => Ok(()),
+		}
+	}
+	/// Where a history index falls in its node block, if this projection keeps that node.
+	pub(crate) fn configuration_index(
+		&self,
+		layout: &TemporalLayout,
+		index: usize,
+	) -> Result<Option<usize>, CfdError> {
+		let (node, configuration) = layout.locate(index)?;
+		Ok(match self {
+			Self::CoefficientProjection => Some(configuration),
+			Self::TemporalNode(kept) => (*kept == node).then_some(configuration),
+		})
+	}
+	/// How many history coordinates this projection keeps.
+	pub(crate) const fn kept(&self, layout: &TemporalLayout) -> usize {
+		match self {
+			Self::CoefficientProjection => layout.dimension(),
+			Self::TemporalNode(_) => layout.configuration_dimension(),
+		}
+	}
+	/// This projection as common input: every rank must keep the same nodes.
+	#[cfg(feature = "distributed")]
+	pub(crate) fn words(&self) -> [u64; 11] {
+		let mut words = [0; 11];
+		if let Self::TemporalNode(node) = self {
+			words[..3].copy_from_slice(&[1, count_word(node.slab()), count_word(node.node())]);
+			words[3..].copy_from_slice(&node.layout().words());
+		}
+		words
+	}
 }
 /// Compare the model's energy with `1/2 sum a_i²` at zero, on every axis and at one dense state,
 /// so that a lifting, another scale or a coupled chart is caught.
@@ -212,7 +288,7 @@ pub struct KvnKineticEnergy<'a> {
 	range: DiagonalRange,
 	retained_bytes: usize,
 	query_work: usize,
-	construction_work: usize,
+	identity: DataIdentity,
 }
 impl<'a> KvnKineticEnergy<'a> {
 	/// Observe `model`'s energy on a configuration grid over all its coordinates.
@@ -270,29 +346,36 @@ impl<'a> KvnKineticEnergy<'a> {
 			range,
 			retained_bytes,
 			query_work,
-			construction_work,
+			identity: DataIdentity::hasher("kvn-kinetic-energy")
+				.identity(grid.identity())
+				.finish(),
 		})
 	}
-	#[must_use]
-	pub const fn range(&self) -> DiagonalRange {
+}
+impl CoordinateObservable for KvnKineticEnergy<'_> {
+	fn dimension(&self) -> usize {
+		self.grid.dimension()
+	}
+	/// Retained bytes include the borrowed grid; a query allocates nothing.
+	fn costs(&self) -> QueryCosts {
+		QueryCosts {
+			retained_bytes: self.retained_bytes,
+			query_bytes: 0,
+			query_work: self.query_work,
+		}
+	}
+	/// Every node is selected.
+	fn selection_work(&self) -> usize {
+		1
+	}
+	fn identity(&self) -> DataIdentity {
+		self.identity
+	}
+	fn range(&self) -> DiagonalRange {
 		self.range
 	}
-	#[must_use]
-	pub const fn retained_bytes(&self) -> usize {
-		self.retained_bytes
-	}
-	#[must_use]
-	pub const fn query_work(&self) -> usize {
-		self.query_work
-	}
-	#[must_use]
-	pub const fn construction_work(&self) -> usize {
-		self.construction_work
-	}
 	/// No tensor-wide table or point-vector allocation; every coordinate is visited.
-	/// # Errors
-	/// Rejects invalid indices, node metadata, overflow or range violations.
-	pub fn value(&self, mut index: usize) -> Result<f64, CfdError> {
+	fn value(&self, mut index: usize) -> Result<Option<f64>, CfdError> {
 		if index >= self.grid.dimension() {
 			return Err(CfdError::InvalidInput("energy configuration index"));
 		}
@@ -309,7 +392,7 @@ impl<'a> KvnKineticEnergy<'a> {
 		if !self.range.contains(energy) {
 			return Err(CfdError::InvalidInput("energy observable range/overflow"));
 		}
-		Ok(energy)
+		Ok(Some(energy))
 	}
 }
 

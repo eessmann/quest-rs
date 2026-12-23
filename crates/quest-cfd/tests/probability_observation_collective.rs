@@ -9,44 +9,18 @@
 use quest::collective::{CollectiveEnvironment, MpiRuntime};
 use quest_cfd::{
 	CfdError,
+	coordinate_values::{QueryCosts, StoredAmplitudes},
 	distributed_history::{
 		DistributedHistoryLimits, DistributedHistoryOutcome, ProbabilityReadoutLimits,
 		ProbabilityReadoutRequest, prepare_history_inverse,
 	},
-	probability_observation::{DiagonalRange, HistoryProjection},
-	stream_history::{HistoryRowDynamics, HistoryStreamLimits, TemporalHistoryRecipe},
+	probability_observation::{DiagonalRange, HistoryProjection, SamplingRequest, plan_sampling},
+	stream_history::{HistoryStreamLimits, TemporalHistoryRecipe},
 	temporal_layout::{TemporalGrid, TemporalOrder},
 };
 use quest_numerics::Complex64;
-struct Zero(usize);
-impl HistoryRowDynamics for Zero {
-	fn dimension(&self) -> usize {
-		self.0
-	}
-	fn max_row_entries(&self) -> usize {
-		0
-	}
-	fn retained_bytes(&self) -> Result<usize, CfdError> {
-		Ok(0)
-	}
-	fn row_query_bytes(&self) -> usize {
-		0
-	}
-	fn row_query_work(&self) -> usize {
-		1
-	}
-	fn visit_row(
-		&self,
-		_: f64,
-		_: usize,
-		_: &mut dyn FnMut(usize, Complex64) -> Result<(), CfdError>,
-	) -> Result<(), CfdError> {
-		Ok(())
-	}
-	fn source_entry(&self, _: f64, _: usize) -> Result<Complex64, CfdError> {
-		Ok(Complex64::new(0., 0.))
-	}
-}
+mod support;
+use support::{FREE, Still, TestObservable, layout};
 #[test]
 fn probability_observation_preserves_all_branches_and_collective_admission()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -81,7 +55,7 @@ fn probability_observation_preserves_all_branches_and_collective_admission()
 		.memory_budget(quest::MemoryBudget::new(16 * 1024 * 1024))
 		.build()?;
 	let history = TemporalHistoryRecipe::new(
-		&Zero(3),
+		&Still { dimension: 3 },
 		&TemporalGrid::new(0.1, 1, TemporalOrder::Dg1)?,
 		HistoryStreamLimits::default(),
 	)?;
@@ -95,7 +69,7 @@ fn probability_observation_preserves_all_branches_and_collective_admission()
 	let DistributedHistoryOutcome::Prepared(prepared) = prepare_history_inverse(
 		&env,
 		&history,
-		|_| Ok(Complex64::new(1., 0.)),
+		&StoredAmplitudes::new(&[Complex64::new(1., 0.); 3]),
 		&spectral,
 		DistributedHistoryLimits {
 			approximation_tolerance: 0.1,
@@ -132,17 +106,21 @@ fn probability_observation_preserves_all_branches_and_collective_admission()
 	let node = history.layout().node(0, 1)?;
 	assert_eq!(node.layout(), prepared.layout());
 	let request = ProbabilityReadoutRequest {
-		range: DiagonalRange::new(1., 3.)?,
 		projection: HistoryProjection::TemporalNode(node),
-		source_identity: 719,
 		limits: ProbabilityReadoutLimits {
 			chunk_amplitudes: 7,
 			..Default::default()
 		},
 	};
-	let select = |i| Ok((true, if i == 3 { 1. } else { 3. }));
+	let range = DiagonalRange::new(1., 3.)?;
+	let mut observable = TestObservable::new(3, range, |i| Ok(Some(if i == 0 { 1. } else { 3. })))
+		.costing(QueryCosts {
+			query_work: 17,
+			..FREE
+		});
+	observable.selection_work = 5;
 	let before = env.view().allocated_bytes();
-	let got = prepared.reduce_probability_observable(&state, request, select)?;
+	let got = prepared.reduce_probability_observable(&state, request, &observable)?;
 	assert!((got.total_probability_mass - 1.).abs() < 1e-13);
 	assert!((got.inverse_success_probability - 0.6).abs() < 1e-13);
 	assert!((got.selected_probability - 0.5).abs() < 1e-13);
@@ -174,7 +152,7 @@ fn probability_observation_preserves_all_branches_and_collective_admission()
 				.reduce_probability_observable(
 					&state,
 					ProbabilityReadoutRequest { limits, ..request },
-					select
+					&observable
 				)
 				.is_err()
 		);
@@ -182,73 +160,59 @@ fn probability_observation_preserves_all_branches_and_collective_admission()
 	}
 	assert!(
 		prepared
-			.reduce_probability_observable(&state, request, |i| Ok((
-				true,
-				if i == 3 { 4. } else { 2. }
-			)))
+			.reduce_probability_observable(
+				&state,
+				request,
+				&TestObservable::new(3, range, |i| Ok(Some(if i == 0 { 4. } else { 2. })))
+			)
 			.is_err()
 	);
 	assert!(
 		prepared
-			.reduce_probability_observable(&state, request, |i| if i == 3 {
-				Err(CfdError::InvalidInput("one owner error"))
-			} else {
-				Ok((true, 2.))
-			})
+			.reduce_probability_observable(
+				&state,
+				request,
+				&TestObservable::new(3, range, |i| if i == 0 {
+					Err(CfdError::InvalidInput("one owner error"))
+				} else {
+					Ok(Some(2.))
+				})
+			)
 			.is_err()
 	);
-	let wrong = TemporalHistoryRecipe::new(
-		&Zero(2),
-		&TemporalGrid::new(0.1, 1, TemporalOrder::Dg2)?,
-		HistoryStreamLimits::default(),
-	)?;
-	assert_ne!(wrong.layout(), prepared.layout());
+	let wrong = layout(2, &TemporalGrid::new(0.1, 1, TemporalOrder::Dg2)?)?;
+	assert_ne!(wrong, prepared.layout());
 	assert!(
 		prepared
 			.reduce_probability_observable(
 				&state,
 				ProbabilityReadoutRequest {
-					projection: HistoryProjection::TemporalNode(wrong.layout().node(0, 1)?),
+					projection: HistoryProjection::TemporalNode(wrong.node(0, 1)?),
 					..request
 				},
-				select
+				&observable
 			)
 			.is_err()
 	);
-	if env.size() > 1 {
-		assert!(
-			prepared
-				.reduce_probability_observable(
-					&state,
-					ProbabilityReadoutRequest {
-						source_identity: if env.rank() == 0 { 1 } else { 2 },
-						..request
-					},
-					select
-				)
-				.is_err()
-		);
-	}
 
-	// Changing a callback between the two passes is collectively rejected.
+	// Changing an observable between the two passes is collectively rejected.
 	let changed = std::cell::Cell::new(false);
 	assert!(
 		prepared
-			.reduce_probability_observable(&state, request, |i| {
-				let value = if i == 3 {
-					let previous = changed.replace(true);
-					if previous { 2. } else { 1. }
-				} else {
-					2.
-				};
-				Ok((true, value))
-			})
+			.reduce_probability_observable(
+				&state,
+				request,
+				&TestObservable::new(3, range, |i| {
+					let first = i == 0 && !changed.replace(true);
+					Ok(Some(if first { 1. } else { 2. }))
+				})
+			)
 			.is_err()
 	);
 	// Probability conditioning is separate from raw amplitudes and inverse scale.
 	let doubled = values.iter().map(|z| 2. * z).collect::<Vec<_>>();
 	state.write_local_amplitudes(0, &doubled)?;
-	let scaled = prepared.reduce_probability_observable(&state, request, select)?;
+	let scaled = prepared.reduce_probability_observable(&state, request, &observable)?;
 	assert!((scaled.total_probability_mass - 4.).abs() < 1e-12);
 	assert!((scaled.selected_probability - got.selected_probability).abs() < 1e-13);
 	assert!((scaled.conditional_expectation.ok_or("scaled mean")? - 2.2).abs() < 1e-13);
@@ -259,9 +223,8 @@ fn probability_observation_preserves_all_branches_and_collective_admission()
 			< 1e-12
 	);
 	state.write_local_amplitudes(0, &values)?;
-	let plan = quest_cfd::probability_observation::plan_sampling(
-		quest_cfd::probability_observation::SamplingRequest {
-			range: request.range,
+	let plan = plan_sampling(
+		&SamplingRequest {
 			absolute_error: 0.1,
 			failure_probability: 0.05,
 			joint_success_lower_bound: 0.1,
@@ -271,8 +234,9 @@ fn probability_observation_preserves_all_branches_and_collective_admission()
 			max_provenance_bytes: 4096,
 			systematic_bias_bound: None,
 		},
+		range,
 	)?;
-	let cost = prepared.sampling_cost(&plan, 5, 17)?;
+	let cost = prepared.sampling_cost(&plan, &observable)?;
 	assert_eq!(cost.attempted_state_preparations, plan.attempted_shots);
 	assert_eq!(
 		cost.inverse_matching_oracle_calls,
@@ -283,7 +247,11 @@ fn probability_observation_preserves_all_branches_and_collective_admission()
 		plan.selected_shots * 17
 	);
 	assert!(!cost.quantum_measurements_executed);
-	let empty = prepared.reduce_probability_observable(&state, request, |_| Ok((false, 2.)))?;
+	let empty = prepared.reduce_probability_observable(
+		&state,
+		request,
+		&TestObservable::new(3, range, |_| Ok(None)),
+	)?;
 	assert!(empty.conditional_expectation.is_none() && empty.conditional_variance.is_none());
 	assert_eq!(env.view().allocated_bytes(), before);
 	Ok(())

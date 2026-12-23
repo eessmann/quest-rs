@@ -9,6 +9,7 @@ use quest_cfd::{
 	CfdError,
 	box_geometry::BoxGeometry,
 	configuration::ConfigurationGrid,
+	coordinate_values::CoordinateObservable,
 	kvn_recipe::KvnRecipeLimits,
 	physical_model::PhysicalModel,
 	physical_observation::{
@@ -90,7 +91,9 @@ fn full_configuration_recipe_matches_physical_field_and_rejects_missing_coordina
 		let state = grid
 			.point(index)
 			.ok_or(CfdError::InvalidInput("test grid index"))?;
-		let value = recipe.value(index)?;
+		let value = recipe
+			.value(index)?
+			.ok_or(CfdError::InvalidInput("test selection"))?;
 		assert!((value - model.enstrophy(&state)?).abs() < 1e-10);
 		assert!(recipe.range().contains(value));
 	}
@@ -280,13 +283,13 @@ fn resource_rejections_and_constant_field_reference_are_explicit() -> Result<(),
 		assert!(enstrophy.configuration(&grid, limits).is_err());
 	}
 	let recipe = enstrophy.configuration(&grid, KvnRecipeLimits::default())?;
-	assert!(recipe.retained_bytes() > resources.retained_bytes);
+	assert!(recipe.costs().retained_bytes > resources.retained_bytes);
 	assert!(
 		enstrophy
 			.configuration(
 				&grid,
 				KvnRecipeLimits {
-					max_bytes: recipe.retained_bytes() + recipe.query_bytes() - 1,
+					max_bytes: recipe.costs().retained_bytes + recipe.costs().query_bytes - 1,
 					..Default::default()
 				}
 			)
@@ -297,7 +300,7 @@ fn resource_rejections_and_constant_field_reference_are_explicit() -> Result<(),
 			.configuration(
 				&grid,
 				KvnRecipeLimits {
-					max_query_work: recipe.query_work() - 1,
+					max_query_work: recipe.costs().query_work - 1,
 					..Default::default()
 				}
 			)
