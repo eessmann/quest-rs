@@ -27,8 +27,7 @@ pub enum StructuredTerminalError {
 type Result<T> = std::result::Result<T, StructuredTerminalError>;
 #[derive(Debug, Clone)]
 pub struct StructuredTerminalReport {
-	input: ssa::SnapshotId,
-	output: ssa::SnapshotId,
+	claim: crate::ScopedClaim,
 	windows: usize,
 	rewrites: Vec<StructuredFusion>,
 	status: TerminalStatus,
@@ -42,12 +41,8 @@ pub struct StructuredFusion {
 }
 impl StructuredTerminalReport {
 	#[must_use]
-	pub const fn input_snapshot(&self) -> ssa::SnapshotId {
-		self.input
-	}
-	#[must_use]
-	pub const fn output_snapshot(&self) -> ssa::SnapshotId {
-		self.output
+	pub const fn claim(&self) -> &crate::ScopedClaim {
+		&self.claim
 	}
 	#[must_use]
 	pub const fn fused_windows(&self) -> usize {
@@ -56,10 +51,6 @@ impl StructuredTerminalReport {
 	#[must_use]
 	pub const fn status(&self) -> TerminalStatus {
 		self.status
-	}
-	#[must_use]
-	pub const fn rounding_changed(&self) -> bool {
-		self.windows != 0
 	}
 	#[must_use]
 	pub fn rewrites(&self) -> &[StructuredFusion] {
@@ -137,8 +128,9 @@ impl Program<Verified> {
 		let mut outcome = StructuredTerminalOutcome {
 			program: self,
 			report: StructuredTerminalReport {
-				input: snapshot,
-				output: snapshot,
+				claim: crate::ScopedClaim::unchanged(crate::OptimizerSnapshot::Structured(
+					snapshot,
+				)),
 				windows: 0,
 				rewrites: Vec::new(),
 				status: TerminalStatus::Complete,
@@ -152,7 +144,12 @@ impl Program<Verified> {
 		}
 		match transform(&outcome.program, terminal, options, ledger) {
 			Ok(Some((program, rewrites, status, allowances))) => {
-				outcome.report.output = program.ssa().snapshot();
+				if !rewrites.is_empty() {
+					outcome.report.claim = outcome.report.claim.changed(
+						crate::OptimizerSnapshot::Structured(program.ssa().snapshot()),
+						crate::PassClaim::NumericalRounding,
+					);
+				}
 				outcome.program = program;
 				outcome.report.windows = rewrites.len();
 				outcome.report.rewrites = rewrites;
@@ -434,7 +431,7 @@ fn transform(
 				TerminalStatus::Complete => status,
 				other => other,
 			};
-			if !candidate.report().rounding_changed() {
+			if candidate.report().claim().kind() != crate::PassClaim::NumericalRounding {
 				output.extend_from_slice(
 					instructions
 						.get(offset..end)

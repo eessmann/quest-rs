@@ -30,7 +30,7 @@ fn explicit_synthesis_retains_target_identity_control_phase_and_local_certificat
 			.finish()?
 			.synthesize_rotations(&worker()?, 1e-12, 42, Limits::default())?;
 	expect_eq!(report.rotations.len(), 1);
-	expect_true!(report.operator_error_bound.is_some());
+	expect_true!(report.operator_error_bound().is_some());
 	expect_true!(candidate.schedule().len() > 1);
 	let certificate_root = report.rotations[0].provenance;
 	expect_ne!(certificate_root, report.rotations[0].input);
@@ -70,7 +70,7 @@ fn explicit_synthesis_retains_target_identity_control_phase_and_local_certificat
 		builder
 			.finish()?
 			.synthesize_rotations(&worker()?, 1e-12, 43, Limits::default())?;
-	expect_true!(report.operator_error_bound.is_none());
+	expect_true!(report.operator_error_bound().is_none());
 	expect_eq!(report.rotations.len(), 1);
 	Ok(())
 }

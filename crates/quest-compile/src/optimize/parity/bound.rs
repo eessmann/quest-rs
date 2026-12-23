@@ -724,12 +724,11 @@ impl BoundParityPasses for QuantumRegion {
 			linear: narrowed,
 			..options
 		};
-		let mut report = ParityReport {
-			before_operations: bound.instructions().len(),
-			after_operations: bound.instructions().len(),
-			provenance: Arc::clone(bound.provenance_arc()),
-			..ParityReport::default()
-		};
+		let mut report = ParityReport::new(
+			crate::OptimizerSnapshot::Bound(bound.snapshot_id()),
+			bound.instructions().len(),
+			Arc::clone(bound.provenance_arc()),
+		);
 		let Some(offset) = self
 			.occurrences()
 			.iter()
@@ -862,6 +861,10 @@ impl BoundParityPasses for QuantumRegion {
 				report.work = work.used;
 				report.rewrites.push(rewrite);
 				report.provenance = provenance;
+				report.claim = report.claim.changed(
+					crate::OptimizerSnapshot::Bound(result.snapshot_id()),
+					crate::PassClaim::ExactReplayed,
+				);
 				Ok((result, report))
 			}
 			Err(error) if fallback(&error) => {

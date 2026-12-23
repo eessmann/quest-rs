@@ -3,8 +3,8 @@ use googletest::{Result, prelude::*};
 use quest_compile::prelude::*;
 use quest_compile::{
 	ApproximationMode, BeamOptions, BoundGate, CostProfile, DeploymentKind, DeploymentSnapshot,
-	Gate, NativeWeights, Operation, OptimizationEvidence, OptimizationLimits, OptimizationOptions,
-	OptimizationTarget, Optimizer, OptimizerInput, QuantumRegionBuilder,
+	Gate, NativeWeights, Operation, OptimizationLimits, OptimizationOptions, OptimizationTarget,
+	Optimizer, OptimizerInput, PassClaim, QuantumRegionBuilder,
 };
 
 fn options(width: usize) -> quest_compile::Result<OptimizationOptions> {
@@ -80,7 +80,7 @@ fn distributed_beam_keeps_both_h_gates_when_cancellation_changes_the_trace() -> 
 				.ok_or(quest_compile::Error::InvalidId)?;
 			expect_eq!(outcome.stop_reason(), StopReason::Unscorable);
 			expect_gt!(report.unscorable_comparisons(), 0);
-			expect_eq!(outcome.evidence(), OptimizationEvidence::OriginalInput);
+			expect_eq!(outcome.claim().kind(), PassClaim::Unchanged);
 			check_published_h_gates(outcome.into_input(), 2)?;
 		}
 	}
@@ -91,7 +91,7 @@ fn distributed_beam_keeps_both_h_gates_when_cancellation_changes_the_trace() -> 
 fn distributed_clifford_beam_removes_an_identity_with_an_unchanged_trace() -> Result<()> {
 	for optimizer in distributed_optimizers([Gate::H, Gate::Id], CostProfile::CliffordTV2)? {
 		let outcome = optimizer.search(BeamOptions::default())?;
-		expect_eq!(outcome.evidence(), OptimizationEvidence::ExactVerified);
+		expect_eq!(outcome.claim().kind(), PassClaim::ExactAlgebra);
 		check_published_h_gates(outcome.into_input(), 1)?;
 	}
 	Ok(())
@@ -105,7 +105,7 @@ fn deterministic_beam_publishes_verified_exact_improvement() -> Result<()> {
 	builder.gate(Gate::H, &[q], &[])?;
 	let optimizer = Optimizer::from_region(builder.finish()?, &[], options(1)?)?;
 	let outcome = optimizer.search(BeamOptions::default())?;
-	expect_eq!(outcome.evidence(), OptimizationEvidence::ExactVerified);
+	expect_eq!(outcome.claim().kind(), PassClaim::ExactAlgebra);
 	expect_gt!(
 		outcome
 			.search_report()
@@ -142,6 +142,82 @@ fn beam_admits_replayed_longer_linear_candidate_before_scoring() -> Result<()> {
 }
 
 #[gtest]
+fn native_baseline_and_algebraic_prefix_both_publish_rounded_products() -> Result<()> {
+	use quest_compile::{Error, OptimizerSnapshot, RBig};
+	for prefix in [false, true] {
+		let mut builder = QuantumRegionBuilder::new(1, 0)?;
+		let q = builder.qubit(0)?;
+		if prefix {
+			builder.gate(Gate::H, &[q], &[])?;
+			builder.gate(Gate::H, &[q], &[])?;
+			builder.barrier(&[q])?;
+		}
+		builder.gate(Gate::H, &[q], &[])?;
+		builder.gate(Gate::X, &[q], &[])?;
+		let region = builder.finish()?;
+		for mode in [
+			ApproximationMode::Disabled,
+			ApproximationMode::local(RBig::from(1))?,
+		] {
+			let target = OptimizationTarget::once(
+				options(1)?.target().deployment(),
+				CostProfile::NativeV2(NativeWeights::default()),
+			)?;
+			let config = OptimizationOptions::new(target, OptimizationLimits::default(), mode)?;
+			let bound = region.clone().bind(&[])?;
+			let id = bound.snapshot_id();
+			for optimizer in [
+				Optimizer::from_region(region.clone(), &[], config.clone())?,
+				Optimizer::from_bound(bound, config)?,
+			] {
+				let input = optimizer.snapshot_id();
+				let outcome = optimizer.search(BeamOptions::default())?;
+				let claim = *outcome.claim();
+				expect_eq!(claim.kind(), PassClaim::NumericalRounding);
+				expect_eq!(outcome.source_snapshot_id(), Some(region.snapshot_id()));
+				let report = outcome.search_report().ok_or(Error::InvalidId)?;
+				expect_eq!(claim.input(), input);
+				let steps = report.selected_steps();
+				if prefix {
+					let [exact, numerical] = steps else {
+						return fail!("expected exact and rounded steps");
+					};
+					expect_eq!(exact.input(), claim.input());
+					expect_eq!(exact.kind(), PassClaim::ExactAlgebra);
+					expect_eq!(exact.output(), numerical.input());
+					expect_eq!(numerical.kind(), PassClaim::NumericalRounding);
+					expect_eq!(numerical.output(), claim.output());
+				} else {
+					expect_eq!(steps, &[claim]);
+				}
+				let bound = match outcome.into_input() {
+					OptimizerInput::Region { bound, .. } => bound,
+					OptimizerInput::Bound(bound) => {
+						expect_eq!(claim.input(), OptimizerSnapshot::Bound(id));
+						bound
+					}
+					OptimizerInput::VerifiedStructured(_) => {
+						return fail!("expected finite program");
+					}
+				};
+				expect_eq!(
+					claim.output(),
+					OptimizerSnapshot::Bound(bound.snapshot_id())
+				);
+				expect_eq!(bound.instructions().len(), if prefix { 2 } else { 1 });
+				expect_true!(
+					bound
+						.instructions()
+						.iter()
+						.any(|op| matches!(op.operation(), Operation::Numerical { .. }))
+				);
+			}
+		}
+	}
+	Ok(())
+}
+
+#[gtest]
 fn ideal_source_remains_original_binding_authority() -> Result<()> {
 	use quest_compile::Angle;
 	let mut builder = QuantumRegionBuilder::new(1, 0)?;
@@ -170,7 +246,7 @@ fn bound_entry_rewrites_discrete_clifford_window() -> Result<()> {
 	let original = builder.finish()?.bind(&[])?;
 	let source_snapshot = original.source_snapshot_id();
 	let outcome = Optimizer::from_bound(original, options(1)?)?.search(BeamOptions::default())?;
-	expect_eq!(outcome.evidence(), OptimizationEvidence::ExactVerified);
+	expect_eq!(outcome.claim().kind(), PassClaim::ExactAlgebra);
 	let OptimizerInput::Bound(bound) = outcome.into_input() else {
 		return Err(quest_compile::Error::InvalidId.into());
 	};
@@ -227,11 +303,11 @@ fn beam_reports_round_and_candidate_caps_without_losing_best() -> Result<()> {
 	let round = Optimizer::from_region(ideal.clone(), &[], options(1)?)?
 		.search(BeamOptions::new(1, 1, 128, 1)?)?;
 	expect_eq!(round.stop_reason(), StopReason::RoundLimit);
-	expect_eq!(round.evidence(), OptimizationEvidence::ExactVerified);
+	expect_eq!(round.claim().kind(), PassClaim::ExactAlgebra);
 	let candidate =
 		Optimizer::from_region(ideal, &[], options(1)?)?.search(BeamOptions::new(1, 8, 1, 1)?)?;
 	expect_eq!(candidate.stop_reason(), StopReason::CandidateLimit);
-	expect_eq!(candidate.evidence(), OptimizationEvidence::ExactVerified);
+	expect_eq!(candidate.claim().kind(), PassClaim::ExactAlgebra);
 	Ok(())
 }
 
@@ -330,6 +406,7 @@ fn worker_search_retains_exact_certificate_and_original_authority() -> Result<()
 		.ok_or(quest_compile::Error::InvalidId)?;
 	expect_eq!(report.worker_requests(), 1);
 	expect_eq!(report.exact_regions().len(), 1);
+	expect_eq!(outcome.claim().kind(), PassClaim::ExactReplayed);
 	let OptimizerInput::Region { source, bound } = outcome.into_input() else {
 		return Err(quest_compile::Error::InvalidId.into());
 	};
@@ -359,6 +436,7 @@ fn bound_worker_search_uses_discrete_source_and_preserves_bound_authority() -> R
 		.ok_or(quest_compile::Error::InvalidId)?;
 	expect_eq!(report.worker_requests(), 1);
 	expect_eq!(report.exact_regions().len(), 1);
+	expect_eq!(outcome.claim().kind(), PassClaim::ExactReplayed);
 	let OptimizerInput::Bound(bound) = outcome.into_input() else {
 		return Err(quest_compile::Error::InvalidId.into());
 	};
@@ -394,7 +472,7 @@ fn synthesis_keeps_local_certificate_and_exact_cumulative_allowance() -> Result<
 	let report = outcome
 		.search_report()
 		.ok_or(quest_compile::Error::InvalidId)?;
-	expect_eq!(outcome.evidence(), OptimizationEvidence::LocalCertified);
+	expect_eq!(outcome.claim().kind(), PassClaim::LocalCertified);
 	expect_eq!(report.local_rotations().len(), 1);
 	expect_true!(
 		report
@@ -405,6 +483,81 @@ fn synthesis_keeps_local_certificate_and_exact_cumulative_allowance() -> Result<
 		return Err(quest_compile::Error::InvalidId.into());
 	};
 	expect_eq!(bound.instructions().len(), 0);
+	Ok(())
+}
+
+#[cfg(all(feature = "workers", target_os = "linux"))]
+#[gtest]
+fn certified_prefix_survives_native_selection_with_its_own_scope() -> Result<()> {
+	use quest_compile::{Angle, BeamCertificate, Error, RBig};
+	let (path, client) = worker_script(
+		r#"#!/bin/sh
+cat >/dev/null
+printf '%s' '{"version":3,"seed":0,"outcome":{"Candidate":{"sequence":{"qubits":1,"operations":[]},"engine":"beam-approx-fixture","precision_bits":256}}}'
+"#,
+	)?;
+	let mut builder = QuantumRegionBuilder::new(1, 0)?;
+	let q = builder.qubit(0)?;
+	builder.gate(Gate::Rz(Angle::radians(0.1)?), &[q], &[])?;
+	builder.barrier(&[q])?;
+	for theta in [0.2, 0.3] {
+		builder.gate(
+			Gate::U {
+				theta: Angle::radians(theta)?,
+				phi: Angle::radians(0.4)?,
+				lambda: Angle::radians(0.5)?,
+			},
+			&[q],
+			&[],
+		)?;
+	}
+	let source = builder.finish()?;
+	let budget = RBig::from_parts_signed(1.into(), 2.into());
+	for mode in [
+		ApproximationMode::local(budget.clone())?,
+		ApproximationMode::global(budget.clone())?,
+	] {
+		let global = matches!(mode, ApproximationMode::Global(_));
+		let target = OptimizationTarget::once(
+			options(1)?.target().deployment(),
+			CostProfile::NativeV2(NativeWeights::default()),
+		)?;
+		let config = OptimizationOptions::new(target, OptimizationLimits::default(), mode)?;
+		let outcome = Optimizer::from_region(source.clone(), &[], config)?.search_with_workers(
+			BeamOptions::new(1, 1, 16, 1)?,
+			&client,
+			0,
+			quest_math::Limits::default(),
+		)?;
+		let report = outcome.search_report().ok_or(Error::InvalidId)?;
+		let first = report.selected_steps().first().ok_or(Error::InvalidId)?;
+		let Some(BeamCertificate::Rotation(rotation)) = report.certificate_for(first) else {
+			return fail!("expected the certificate of the accepted rotation");
+		};
+		expect_true!(rotation.certificate.candidate().operations.is_empty());
+		expect_eq!(first.input(), outcome.claim().input());
+		if global {
+			expect_eq!(report.selected_steps(), &[*outcome.claim()]);
+			expect_eq!(outcome.claim().kind(), PassClaim::GlobalCertified);
+			expect_true!(
+				report
+					.operator_error_bound()
+					.is_some_and(|value| value <= &budget)
+			);
+		} else {
+			let [local, rounded] = report.selected_steps() else {
+				return fail!("expected synthesis followed by fusion");
+			};
+			expect_eq!(local.kind(), PassClaim::LocalCertified);
+			expect_eq!(local.output(), rounded.input());
+			expect_eq!(rounded.output(), outcome.claim().output());
+			expect_eq!(outcome.claim().kind(), PassClaim::NumericalRounding);
+			expect_true!(report.certificate_for(rounded).is_none());
+			expect_true!(report.operator_error_bound().is_none());
+			expect_true!(report.cumulative_error().is_some());
+		}
+	}
+	std::fs::remove_file(path)?;
 	Ok(())
 }
 
@@ -436,7 +589,7 @@ fn rational_pi_rotation_does_not_spend_exact_mitm_slot_before_synthesis() -> Res
 		.ok_or(quest_compile::Error::InvalidId)?;
 	expect_eq!(report.worker_requests(), 1);
 	expect_eq!(report.local_rotations().len(), 1);
-	expect_eq!(outcome.evidence(), OptimizationEvidence::LocalCertified);
+	expect_eq!(outcome.claim().kind(), PassClaim::LocalCertified);
 	Ok(())
 }
 
@@ -464,6 +617,7 @@ fn beam_keeps_parent_certified_exact_mitm_region() -> Result<()> {
 		[BeamMitmStatus::Candidate { .. }]
 	));
 	expect_eq!(report.exact_regions().len(), 1);
+	expect_eq!(outcome.claim().kind(), PassClaim::ExactReplayed);
 	let OptimizerInput::Region { bound, .. } = outcome.into_input() else {
 		return Err(quest_compile::Error::InvalidId.into());
 	};
@@ -525,7 +679,7 @@ fn beam_keeps_parent_certified_approx_mitm_region_and_rational_budget() -> Resul
 	let report = outcome
 		.search_report()
 		.ok_or(quest_compile::Error::InvalidId)?;
-	expect_eq!(outcome.evidence(), OptimizationEvidence::LocalCertified);
+	expect_eq!(outcome.claim().kind(), PassClaim::LocalCertified);
 	expect_true!(matches!(
 		report.approx_mitm_statuses(),
 		[BeamMitmStatus::Candidate { .. }]
@@ -574,8 +728,21 @@ fn approximation_across_rounds_spends_one_exact_budget_against_original() -> Res
 	let report = outcome
 		.search_report()
 		.ok_or(quest_compile::Error::InvalidId)?;
-	expect_eq!(outcome.evidence(), OptimizationEvidence::LocalCertified);
+	expect_eq!(outcome.claim().kind(), PassClaim::LocalCertified);
 	expect_eq!(report.approx_regions().len(), 2);
+	let [first, second] = report.selected_steps() else {
+		return fail!("expected two distinct selected replacements");
+	};
+	expect_eq!(first.output(), second.input());
+	expect_true!(report.operator_error_bound().is_none());
+	for (step, expected) in report.selected_steps().iter().zip(report.approx_regions()) {
+		let Some(quest_compile::BeamCertificate::Approximate(certificate)) =
+			report.certificate_for(step)
+		else {
+			return fail!("missing certificate for a selected replacement");
+		};
+		expect_eq!(certificate.occurrence, expected.occurrence);
+	}
 	expect_true!(
 		report
 			.cumulative_error()
@@ -715,7 +882,7 @@ fn opaque_measurements_retain_the_input_when_no_trace_can_be_built() -> Result<(
 		] {
 			let outcome = optimizer.search(BeamOptions::default())?;
 			expect_eq!(outcome.stop_reason(), quest_compile::StopReason::Unscorable);
-			expect_eq!(outcome.evidence(), OptimizationEvidence::OriginalInput);
+			expect_eq!(outcome.claim().kind(), PassClaim::Unchanged);
 			match outcome.into_input() {
 				OptimizerInput::Bound(bound) => expect_eq!(bound.snapshot_id(), snapshot),
 				OptimizerInput::Region { bound, .. } => expect_eq!(bound.instructions().len(), 1),

@@ -3,7 +3,7 @@ use googletest::{Result, prelude::*};
 use quest_compile::optimizer::{Client, WorkerLimits};
 #[allow(unused_imports)]
 use quest_compile::prelude::*;
-use quest_compile::{Gate, QuantumRegionBuilder};
+use quest_compile::{Gate, PassClaim, QuantumRegionBuilder};
 use quest_math::Limits;
 
 #[cfg(all(target_os = "linux", feature = "macros"))]
@@ -47,9 +47,15 @@ fn numerical_oracle_calls_keep_local_certificates_without_a_global_bound() -> Re
 		let program = program.verify()?;
 		let input_snapshot = program.ssa().snapshot();
 		let (output, report) = program.synthesize_rotations(&client, 0.15, 0, Limits::default())?;
-		expect_eq!(report.input_snapshot, input_snapshot);
-		expect_eq!(report.output_snapshot, output.ssa().snapshot());
-		expect_ne!(report.input_snapshot, report.output_snapshot);
+		expect_eq!(
+			report.claim().input(),
+			quest_compile::OptimizerSnapshot::Structured(input_snapshot)
+		);
+		expect_eq!(
+			report.claim().output(),
+			quest_compile::OptimizerSnapshot::Structured(output.ssa().snapshot())
+		);
+		expect_ne!(report.claim().input(), report.claim().output());
 		expect_eq!(report.rotations.len(), 1);
 		expect_true!(
 			report.rotations[0]
@@ -58,11 +64,41 @@ fn numerical_oracle_calls_keep_local_certificates_without_a_global_bound() -> Re
 				.operations
 				.is_empty()
 		);
-		expect_true!(report.operator_error_bound.is_none());
+		expect_eq!(report.claim().kind(), PassClaim::LocalCertified);
+		expect_true!(report.operator_error_bound().is_none());
+	}
+	for channel in [false, true] {
+		let mut builder = QuantumRegionBuilder::new(1, 0)?;
+		let q = builder.qubit(0)?;
+		builder.gate(Gate::Rz(quest_compile::Angle::radians(0.2)?), &[q], &[])?;
+		if channel {
+			let identity = faer::Mat::<num_complex::Complex64>::identity(2, 2);
+			builder.channel(
+				vec![NumericalOperator::from_view(
+					&identity,
+					MatrixPolicy::default(),
+				)?],
+				&[q],
+				1e-12,
+			)?;
+		} else {
+			builder.numerical(
+				NumericalOperator::from_view(&matrix, MatrixPolicy::default())?,
+				&[q],
+				&[],
+			)?;
+		}
+		let program =
+			quest_compile::Program::from_bound_region(builder.finish()?.bind(&[])?)?.verify()?;
+		let (_, report) = program.synthesize_rotations(&client, 0.15, 0, Limits::default())?;
+		expect_eq!(report.rotations.len(), 1);
+		expect_eq!(report.claim().kind(), PassClaim::LocalCertified);
+		expect_true!(report.operator_error_bound().is_none());
 	}
 	let unitary = circuit! { qubit q; rz(0.2) q; }?.verify()?;
 	let (_, report) = unitary.synthesize_rotations(&client, 0.15, 0, Limits::default())?;
-	expect_true!(report.operator_error_bound.is_some());
+	expect_eq!(report.claim().kind(), PassClaim::GlobalCertified);
+	expect_true!(report.operator_error_bound().is_some());
 	// The admitted local error is within epsilon, but the numerical oracle amplifies it.
 	let operator_error = 2.0 * (0.2_f64 / 4.0).sin();
 	expect_lt!(2.0_f64.sqrt() * operator_error, 0.15);
@@ -85,6 +121,8 @@ fn explicit_synthesis_validates_epsilon_even_without_any_rotation() -> Result<()
 	}
 	let (unchanged, report) = program.synthesize_rotations(&client, 1e-12, 0, Limits::default())?;
 	expect_eq!(unchanged.schedule().len(), 1);
+	expect_eq!(report.claim().kind(), PassClaim::Unchanged);
+	expect_eq!(report.claim().input(), report.claim().output());
 	expect_true!(report.rotations.is_empty());
 	Ok(())
 }
@@ -161,6 +199,7 @@ fn zx_candidate_accepts_a_longer_certified_region_with_fresh_identities() -> Res
 	);
 	let (candidate, report) = original.zx_candidate_from(2, &client, 0, Limits::default(), 1, 5)?;
 	expect_eq!(report.accepted.len(), 1);
+	expect_eq!(report.claim().kind(), PassClaim::ExactReplayed);
 	expect_eq!(report.candidate_window, Some((2, 3)));
 	expect_eq!(candidate.schedule().len(), 5);
 	expect_eq!(&candidate.schedule()[0..2], retained.as_slice());

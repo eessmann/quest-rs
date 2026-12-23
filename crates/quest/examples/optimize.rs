@@ -25,10 +25,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 	let outcome =
 		Optimizer::from_region(builder.finish()?, &[], options)?.search(BeamOptions::default())?;
 	println!(
-		"status={:?}, evidence={:?}, rounding={:?}, budget={:?}",
+		"status={:?}, claim={:?}, budget={:?}",
 		outcome.stop_reason(),
-		outcome.evidence(),
-		outcome.rounding(),
+		outcome.claim(),
 		outcome.budget()
 	);
 	let OptimizerInput::Region { bound, .. } = outcome.into_input() else {

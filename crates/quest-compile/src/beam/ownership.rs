@@ -2,8 +2,8 @@
 #[cfg(feature = "workers")]
 use super::{ApproxHistory, Arc, ExactHistory, RBig};
 use super::{
-	BoundRegion, BudgetCategory, BudgetLease, BudgetLedger, Error, QuantumRegion, Result,
-	RoundingStatus, TargetForecast,
+	BoundRegion, BudgetCategory, BudgetLease, BudgetLedger, Error, PassClaim, QuantumRegion,
+	Result, ScopedClaim, TargetForecast,
 };
 
 pub(super) fn reserve_candidate(
@@ -27,7 +27,9 @@ pub(super) struct Candidate {
 	pub(super) bound: BoundRegion,
 	pub(super) score: TargetForecast,
 	pub(super) terminal_bound: Option<BoundRegion>,
-	pub(super) rounding: RoundingStatus,
+	/// The accepted generator and its parent before optional terminal treatment.
+	pub(super) parent: Option<(usize, PassClaim)>,
+	pub(super) terminal_claim: ScopedClaim,
 	pub(super) allowances: Vec<BudgetLease>,
 	pub(super) expanded: bool,
 	pub(super) bound_only: bool,

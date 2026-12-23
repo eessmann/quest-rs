@@ -92,6 +92,7 @@ pub enum TerminalStatus {
 /// Scores use identical expected executions, deployment and terminal treatment for both orders.
 #[derive(Debug)]
 pub struct TerminalReport {
+	claim: crate::ScopedClaim,
 	status: TerminalStatus,
 	original: Option<TargetForecast>,
 	baseline: Option<TargetForecast>,
@@ -121,8 +122,8 @@ impl TerminalReport {
 		self.reordered
 	}
 	#[must_use]
-	pub const fn rounding_changed(&self) -> bool {
-		self.fusions != 0
+	pub const fn claim(&self) -> &crate::ScopedClaim {
+		&self.claim
 	}
 	#[must_use]
 	pub const fn fusions(&self) -> usize {
@@ -423,9 +424,12 @@ impl TerminalPasses for BoundRegion {
 		}
 		let retained = self.retained_bytes()?;
 		let input = ledger.reserve(BudgetCategory::Candidate, 0, as_u64(retained)?)?;
+		let claim =
+			crate::ScopedClaim::unchanged(crate::OptimizerSnapshot::Bound(self.snapshot_id()));
 		let mut outcome = TerminalOutcome {
 			program: self,
 			report: TerminalReport {
+				claim,
 				status: TerminalStatus::Complete,
 				original: None,
 				baseline: None,
@@ -451,6 +455,17 @@ impl TerminalPasses for BoundRegion {
 			}
 			Err(Error::Unsupported(_)) => outcome.report.status = TerminalStatus::Unscorable,
 			Err(error) => return Err(error),
+		}
+		if outcome.report.fusions != 0 || outcome.report.reordered {
+			let kind = if outcome.report.fusions != 0 {
+				crate::PassClaim::NumericalRounding
+			} else {
+				crate::PassClaim::ExactAlgebra
+			};
+			outcome.report.claim = claim.changed(
+				crate::OptimizerSnapshot::Bound(outcome.program.snapshot_id()),
+				kind,
+			);
 		}
 		Ok(outcome)
 	}

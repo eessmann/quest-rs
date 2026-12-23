@@ -58,14 +58,28 @@ pub struct RotationCertificate {
 }
 #[derive(Debug, Clone)]
 pub struct SynthesisReport {
+	claim: crate::ScopedClaim,
 	pub rotations: Vec<RotationCertificate>,
 	/// Sum of requested certified local bounds, only through exact unitary operations.
 	/// None retains local certificates without claiming a whole-program bound.
-	pub operator_error_bound: Option<RBig>,
+	operator_error_bound: Option<RBig>,
 	pub provenance: Arc<ProvenanceGraph>,
 	pub before_operations: usize,
 	pub after_operations: usize,
 }
+impl SynthesisReport {
+	/// Whole-program error only when all effects admit composition.
+	#[must_use]
+	pub const fn operator_error_bound(&self) -> Option<&RBig> {
+		self.operator_error_bound.as_ref()
+	}
+
+	#[must_use]
+	pub const fn claim(&self) -> &crate::ScopedClaim {
+		&self.claim
+	}
+}
+
 #[derive(Debug, Clone)]
 pub struct ExactRegionCertificate {
 	pub occurrences: Vec<ProvenanceId>,
@@ -79,8 +93,9 @@ pub struct SkippedCandidate {
 	pub occurrences: Vec<ProvenanceId>,
 	pub reason: String,
 }
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct ZxReport {
+	claim: crate::ScopedClaim,
 	pub provenance: Arc<ProvenanceGraph>,
 	pub accepted: Vec<ExactRegionCertificate>,
 	pub skipped: Vec<SkippedCandidate>,
@@ -89,6 +104,28 @@ pub struct ZxReport {
 	/// Original occurrence offsets of the selected beam candidate region.
 	pub candidate_window: Option<(usize, usize)>,
 }
+impl ZxReport {
+	#[cfg(feature = "workers")]
+	fn new(source: &QuantumRegion) -> Self {
+		Self {
+			claim: crate::ScopedClaim::unchanged(crate::OptimizerSnapshot::Region(
+				source.snapshot_id(),
+			)),
+			provenance: Arc::clone(source.provenance_arc()),
+			before_operations: source.occurrences().len(),
+			after_operations: source.occurrences().len(),
+			accepted: Vec::new(),
+			skipped: Vec::new(),
+			candidate_window: None,
+		}
+	}
+
+	#[must_use]
+	pub const fn claim(&self) -> &crate::ScopedClaim {
+		&self.claim
+	}
+}
+
 /// # Errors
 /// Rejects invalid semantic candidates, incompatible interfaces, and configured resource limits.
 pub fn target_angle(angle: &Angle, limits: Limits) -> Result<AngleTarget, WorkerError> {
@@ -409,6 +446,9 @@ impl RotationSynthesisPasses for QuantumRegion {
 			return Err(WorkerError::Ordering);
 		}
 		let mut report = SynthesisReport {
+			claim: crate::ScopedClaim::unchanged(crate::OptimizerSnapshot::Region(
+				self.snapshot_id(),
+			)),
 			rotations: Vec::new(),
 			operator_error_bound: self
 				.occurrences()
@@ -516,16 +556,18 @@ impl RotationSynthesisPasses for QuantumRegion {
 		}
 		report.after_operations = output.len();
 		report.provenance = budget.finish(graph, next)?;
-		let program = Self::from_parts(
-			self.owner(),
-			self.num_qubits(),
-			self.num_bits(),
-			self.parameter_storage().clone(),
-			output,
-			self.explicit_edges().clone(),
-			self.limits(),
-			Arc::clone(&report.provenance),
-		)?;
+		if report.rotations.is_empty() {
+			report.operator_error_bound = None;
+			return Ok((self, report));
+		}
+		let kind = if report.operator_error_bound.is_some() {
+			crate::PassClaim::GlobalCertified
+		} else {
+			crate::PassClaim::LocalCertified
+		};
+		let (program, claim) =
+			crate::optimize::publish_region(&self, output, &report.provenance, kind)?;
+		report.claim = claim;
 		Ok((program, report))
 	}
 }
@@ -807,12 +849,7 @@ impl ZxPasses for QuantumRegion {
 		if max_requests == 0 {
 			return Err(WorkerError::Budget("ZX candidate requests"));
 		}
-		let mut report = ZxReport {
-			provenance: Arc::clone(self.provenance_arc()),
-			before_operations: self.occurrences().len(),
-			after_operations: self.occurrences().len(),
-			..ZxReport::default()
-		};
+		let mut report = ZxReport::new(&self);
 		let mut budget = ProvenanceBudget::new(limits);
 		let mut graph = budget.edit(&self)?;
 		let mut next = graph.next_occurrence();
@@ -871,16 +908,13 @@ impl ZxPasses for QuantumRegion {
 			report.after_operations = output.len();
 			report.candidate_window = Some((offset, end));
 			report.provenance = budget.finish(graph, next)?;
-			let program = Self::from_parts(
-				self.owner(),
-				self.num_qubits(),
-				self.num_bits(),
-				self.parameter_storage().clone(),
+			let (program, claim) = crate::optimize::publish_region(
+				&self,
 				output,
-				self.explicit_edges().clone(),
-				self.limits(),
-				Arc::clone(&report.provenance),
+				&report.provenance,
+				crate::PassClaim::ExactReplayed,
 			)?;
+			report.claim = claim;
 			return Ok((program, report));
 		}
 		Ok((self, report))
@@ -898,12 +932,7 @@ impl ZxPasses for QuantumRegion {
 		seed: u64,
 		limits: Limits,
 	) -> Result<(Self, ZxReport), WorkerError> {
-		let mut report = ZxReport {
-			provenance: Arc::clone(self.provenance_arc()),
-			before_operations: self.occurrences().len(),
-			after_operations: self.occurrences().len(),
-			..ZxReport::default()
-		};
+		let mut report = ZxReport::new(&self);
 		if !self.explicit_edges().is_empty() || self.occurrences().len() > 16_384 {
 			report.skipped.push(SkippedCandidate {
 				occurrences: vec![],
@@ -986,16 +1015,16 @@ impl ZxPasses for QuantumRegion {
 		}
 		report.after_operations = output.len();
 		report.provenance = budget.finish(graph, next)?;
-		let program = Self::from_parts(
-			self.owner(),
-			self.num_qubits(),
-			self.num_bits(),
-			self.parameter_storage().clone(),
+		if report.accepted.is_empty() {
+			return Ok((self, report));
+		}
+		let (program, claim) = crate::optimize::publish_region(
+			&self,
 			output,
-			self.explicit_edges().clone(),
-			self.limits(),
-			Arc::clone(&report.provenance),
+			&report.provenance,
+			crate::PassClaim::ExactReplayed,
 		)?;
+		report.claim = claim;
 		Ok((program, report))
 	}
 }
