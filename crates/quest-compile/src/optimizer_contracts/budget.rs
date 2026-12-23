@@ -1,9 +1,6 @@
 //! Per-request work and storage reservations.
 use crate::{Error, Result};
-use std::sync::{
-	Arc,
-	atomic::{AtomicU64, Ordering},
-};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// Hard ceilings shared by every stage of one optimizer request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,63 +50,74 @@ pub enum BudgetCategory {
 	Worker,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Cumulative work, greatest simultaneous byte reservation and current live bytes.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct BudgetUsage {
 	pub work: u64,
+	pub peak_bytes: u64,
 	pub retained_bytes: u64,
 }
 
 #[derive(Debug, Default)]
 struct LedgerState {
-	work: AtomicU64,
-	bytes: AtomicU64,
+	usage: BudgetUsage,
+}
+
+impl LedgerState {
+	fn reserve(&mut self, limits: OptimizationLimits, work: u64, bytes: u64) -> Result<()> {
+		let retained = self
+			.usage
+			.retained_bytes
+			.checked_add(bytes)
+			.filter(|&n| n <= limits.max_bytes)
+			.ok_or(Error::StorageLimit)?;
+		self.usage.work = self
+			.usage
+			.work
+			.checked_add(work)
+			.filter(|&n| n <= limits.max_work)
+			.ok_or(Error::WorkLimit)?;
+		self.usage.retained_bytes = retained;
+		self.usage.peak_bytes = self.usage.peak_bytes.max(retained);
+		Ok(())
+	}
+
+	fn release(&mut self, bytes: u64) {
+		self.usage.retained_bytes = self.usage.retained_bytes.saturating_sub(bytes);
+	}
+}
+
+type SharedState = Arc<Mutex<LedgerState>>;
+
+fn lock(state: &SharedState) -> MutexGuard<'_, LedgerState> {
+	state.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Clones share cumulative work and concurrent retained-byte admission.
 #[derive(Debug, Clone)]
 pub struct BudgetLedger {
 	limits: OptimizationLimits,
-	state: Arc<LedgerState>,
+	state: SharedState,
 }
 impl BudgetLedger {
 	#[must_use]
 	pub fn new(limits: OptimizationLimits) -> Self {
 		Self {
 			limits,
-			state: Arc::new(LedgerState::default()),
+			state: SharedState::default(),
 		}
 	}
 	#[must_use]
 	pub fn usage(&self) -> BudgetUsage {
-		BudgetUsage {
-			work: self.state.work.load(Ordering::Acquire),
-			retained_bytes: self.state.bytes.load(Ordering::Acquire),
-		}
+		lock(&self.state).usage
 	}
-	/// Reserve retained bytes before work. Failed work admission releases bytes.
+
+	/// Atomically admit work and live storage. A failed reservation changes neither.
 	/// Work remains spent after a successful reservation, even if its lease drops.
 	/// # Errors
 	/// Rejects either shared ceiling before publishing an allowance.
 	pub fn reserve(&self, category: BudgetCategory, work: u64, bytes: u64) -> Result<BudgetLease> {
-		self.state
-			.bytes
-			.try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
-				old.checked_add(bytes)
-					.filter(|next| *next <= self.limits.max_bytes)
-			})
-			.map_err(|_| Error::Budget("optimizer retained bytes"))?;
-		if self
-			.state
-			.work
-			.try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
-				old.checked_add(work)
-					.filter(|next| *next <= self.limits.max_work)
-			})
-			.is_err()
-		{
-			self.state.bytes.fetch_sub(bytes, Ordering::AcqRel);
-			return Err(Error::Budget("optimizer work"));
-		}
+		lock(&self.state).reserve(self.limits, work, bytes)?;
 		Ok(BudgetLease {
 			category,
 			bytes,
@@ -117,13 +125,7 @@ impl BudgetLedger {
 		})
 	}
 	pub(crate) fn reserve_work_allowance(&self, maximum: u64) -> Result<WorkAllowance> {
-		self.state
-			.work
-			.try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
-				old.checked_add(maximum)
-					.filter(|next| *next <= self.limits.max_work)
-			})
-			.map_err(|_| Error::Budget("optimizer work"))?;
+		lock(&self.state).reserve(self.limits, maximum, 0)?;
 		Ok(WorkAllowance {
 			reserved: maximum,
 			state: Arc::clone(&self.state),
@@ -135,11 +137,11 @@ impl BudgetLedger {
 			self.limits
 				.max_work
 				.checked_sub(usage.work)
-				.ok_or(Error::Budget("optimizer work"))?,
+				.ok_or(Error::WorkLimit)?,
 			self.limits
 				.max_bytes
 				.checked_sub(usage.retained_bytes)
-				.ok_or(Error::Budget("optimizer retained bytes"))?,
+				.ok_or(Error::StorageLimit)?,
 		))
 	}
 }
@@ -148,15 +150,13 @@ impl BudgetLedger {
 /// admission can refund a measured unused portion.
 pub struct WorkAllowance {
 	reserved: u64,
-	state: Arc<LedgerState>,
+	state: SharedState,
 }
 impl WorkAllowance {
 	pub(crate) fn commit(self, actual: u64) -> Result<()> {
-		let refund = self
-			.reserved
-			.checked_sub(actual)
-			.ok_or(Error::Budget("optimizer work"))?;
-		self.state.work.fetch_sub(refund, Ordering::AcqRel);
+		let refund = self.reserved.checked_sub(actual).ok_or(Error::WorkLimit)?;
+		let mut state = lock(&self.state);
+		state.usage.work = state.usage.work.saturating_sub(refund);
 		Ok(())
 	}
 }
@@ -165,15 +165,12 @@ impl WorkAllowance {
 pub struct BudgetLease {
 	category: BudgetCategory,
 	bytes: u64,
-	state: Arc<LedgerState>,
+	state: SharedState,
 }
 impl BudgetLease {
 	pub(crate) fn shrink(&mut self, bytes: u64) -> Result<()> {
-		let refund = self
-			.bytes
-			.checked_sub(bytes)
-			.ok_or(Error::Budget("optimizer lease shrink"))?;
-		self.state.bytes.fetch_sub(refund, Ordering::AcqRel);
+		let refund = self.bytes.checked_sub(bytes).ok_or(Error::StorageLimit)?;
+		lock(&self.state).release(refund);
 		self.bytes = bytes;
 		Ok(())
 	}
@@ -188,6 +185,6 @@ impl BudgetLease {
 }
 impl Drop for BudgetLease {
 	fn drop(&mut self) {
-		self.state.bytes.fetch_sub(self.bytes, Ordering::AcqRel);
+		lock(&self.state).release(self.bytes);
 	}
 }

@@ -49,13 +49,21 @@ fn shared_ledger_admits_categories_under_one_limit_and_releases_bytes() -> Resul
 	let candidate = ledger.reserve(BudgetCategory::Candidate, 2, 80)?;
 	let verification = ledger.reserve(BudgetCategory::Verification, 2, 40)?;
 	expect_eq!(ledger.usage().retained_bytes, 120);
-	expect_true!(ledger.reserve(BudgetCategory::Frontier, 1, 9).is_err());
+	expect_eq!(ledger.usage().peak_bytes, 120);
+	expect_true!(matches!(
+		ledger.reserve(BudgetCategory::Frontier, 1, 9),
+		Err(quest_compile::Error::StorageLimit)
+	));
 	drop(candidate);
 	let provenance = ledger.reserve(BudgetCategory::Provenance, 2, 80)?;
 	expect_eq!(ledger.usage().work, 6);
-	expect_true!(ledger.reserve(BudgetCategory::Worker, 1, 1).is_err());
+	expect_true!(matches!(
+		ledger.reserve(BudgetCategory::Worker, 1, 1),
+		Err(quest_compile::Error::WorkLimit)
+	));
 	drop(verification);
 	drop(provenance);
+	expect_eq!(ledger.usage().peak_bytes, 120);
 	expect_eq!(ledger.usage().retained_bytes, 0);
 	Ok(())
 }
