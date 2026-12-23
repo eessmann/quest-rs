@@ -14,6 +14,7 @@ use std::{mem::size_of, sync::Arc};
 /// contains a transformed program and a parent-owned exact certificate.
 #[derive(Debug)]
 pub struct ExactMitmReport {
+	claim: crate::ScopedClaim,
 	pub provenance: Arc<ProvenanceGraph>,
 	pub before_operations: usize,
 	pub after_operations: usize,
@@ -21,6 +22,12 @@ pub struct ExactMitmReport {
 	/// Conservatively reserved local scan, proof-copy, and output work units.
 	pub local_work: u64,
 	pub outcome: Option<MitmResult<ExactRegionCertificate>>,
+}
+impl ExactMitmReport {
+	#[must_use]
+	pub const fn claim(&self) -> &crate::ScopedClaim {
+		&self.claim
+	}
 }
 
 #[derive(Clone, Copy)]
@@ -192,6 +199,9 @@ impl MeetInTheMiddlePasses for QuantumRegion {
 			.ok_or(WorkerError::Budget("exact MITM scan work"))?;
 		let weights = scan_weights(self.occurrences())?;
 		let mut report = ExactMitmReport {
+			claim: crate::ScopedClaim::unchanged(crate::OptimizerSnapshot::Region(
+				self.snapshot_id(),
+			)),
 			provenance: Arc::clone(self.provenance_arc()),
 			before_operations: self.occurrences().len(),
 			after_operations: self.occurrences().len(),
@@ -289,16 +299,13 @@ impl MeetInTheMiddlePasses for QuantumRegion {
 						seed,
 						certificate,
 					}));
-					let program = Self::from_parts(
-						self.owner(),
-						self.num_qubits(),
-						self.num_bits(),
-						self.parameter_storage().clone(),
+					let (program, claim) = crate::optimize::publish_region(
+						&self,
 						output,
-						self.explicit_edges().clone(),
-						self.limits(),
-						Arc::clone(&report.provenance),
+						&report.provenance,
+						crate::PassClaim::ExactReplayed,
 					)?;
+					report.claim = claim;
 					return Ok((program, report));
 				}
 				MitmResult::NoCandidate { explored } => {

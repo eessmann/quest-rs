@@ -3,8 +3,8 @@
 use super::WorkerContext;
 use super::{
 	BeamOptions, BeamReport, BeamRun, BoundRegion, BudgetCategory, BudgetLedger, CompilerResult,
-	CostComparison, Error, ExactOptions, ExactPasses, OptimizationEvidence, OptimizationOptions,
-	OptimizerInput, RoundingStatus, StopReason, TerminalStatus, bound_as_ideal, forecast_stop,
+	CostComparison, Error, ExactOptions, ExactPasses, OptimizationOptions, OptimizerInput,
+	OptimizerSnapshot, ScopedClaim, StopReason, TerminalStatus, bound_as_ideal, forecast_stop,
 	run_region, score_candidate, structured_error,
 };
 
@@ -15,8 +15,13 @@ pub(super) fn run_inner(
 	beam: BeamOptions,
 	#[cfg(feature = "workers")] worker: Option<WorkerContext<'_>>,
 ) -> CompilerResult<BeamRun> {
+	let mut selected_steps = Vec::new();
+	selected_steps
+		.try_reserve_exact(super::MAX_STEPS)
+		.map_err(|_| Error::Budget("selected step storage"))?;
 	let report = BeamReport {
-		input_snapshot: input.snapshot_id(),
+		claim: ScopedClaim::unchanged(input.snapshot_id()),
+		selected_steps,
 		rounds: 0,
 		generated: 0,
 		admitted: 0,
@@ -78,33 +83,31 @@ pub(super) fn run_inner(
 				.report()
 				.exact_report()
 				.map_or(0, |exact| exact.rewrites.len());
-			let rounding = if outcome
-				.report()
-				.terminal_report()
-				.is_some_and(crate::StructuredTerminalReport::rounding_changed)
-			{
-				RoundingStatus::NumericalFusionChanged
-			} else {
-				RoundingStatus::Unchanged
-			};
+			let selected = outcome.report();
+			report.select(
+				selected
+					.exact_report()
+					.map(crate::StructuredQuantumReport::claim)
+					.into_iter()
+					.chain(
+						selected
+							.terminal_report()
+							.map(crate::StructuredTerminalReport::claim),
+					)
+					.copied(),
+				crate::OptimizerSnapshot::Structured(outcome.program().ssa().snapshot()),
+			)?;
 			let stop_reason = match outcome.report().status() {
 				TerminalStatus::WorkLimit => StopReason::WorkLimit,
 				TerminalStatus::StorageLimit => StopReason::StorageLimit,
 				TerminalStatus::Unscorable => StopReason::Unscorable,
 				TerminalStatus::Complete => StopReason::Complete,
 			};
-			let evidence = if outcome.report().exact_report().is_some() {
-				OptimizationEvidence::ExactVerified
-			} else {
-				OptimizationEvidence::OriginalInput
-			};
 			let (program, structured, allowances) = outcome.into_parts();
 			report.structured = Some(structured);
 			Ok(BeamRun {
 				input: OptimizerInput::VerifiedStructured(program),
 				stop_reason,
-				evidence,
-				rounding,
 				report,
 				allowances,
 			})
@@ -165,15 +168,13 @@ pub(super) fn run_bound(
 			return Ok(result);
 		}
 	}
-	let (original_score, published, mut rounding, mut allowances, original_status) =
+	let (original_score, published, mut terminal_claim, mut allowances, original_status) =
 		match score_candidate(&bound, config, ledger) {
 			Ok(value) => value,
 			Err(error) => {
 				return Ok(BeamRun {
 					input: OptimizerInput::Bound(bound),
 					stop_reason: forecast_stop(error)?,
-					evidence: OptimizationEvidence::OriginalInput,
-					rounding: RoundingStatus::Unchanged,
 					report,
 					allowances: Vec::new(),
 				});
@@ -181,7 +182,7 @@ pub(super) fn run_bound(
 		};
 	report.rounds = 1;
 	report.generated = 1;
-	let mut evidence = OptimizationEvidence::OriginalInput;
+	let mut prefix = None;
 	let mut stop_reason = if original_status == TerminalStatus::Unscorable {
 		StopReason::Unscorable
 	} else {
@@ -259,7 +260,7 @@ pub(super) fn run_bound(
 							let (
 								cost,
 								terminal,
-								candidate_rounding,
+								candidate_claim,
 								mut candidate_allowances,
 								candidate_status,
 							) = score_candidate(&rebound, config, ledger)?;
@@ -279,8 +280,12 @@ pub(super) fn run_bound(
 							{
 								Ok(CostComparison::Better) => {
 									selected = terminal.unwrap_or(rebound);
-									rounding = candidate_rounding;
-									evidence = OptimizationEvidence::ExactVerified;
+									terminal_claim = candidate_claim;
+									prefix = Some(
+										report
+											.claim
+											.changed(terminal_claim.input(), pass.claim().kind()),
+									);
 									allowances.clear();
 									allowances.append(&mut candidate_allowances);
 									allowances.push(candidate_lease);
@@ -304,11 +309,13 @@ pub(super) fn run_bound(
 			}
 		}
 	}
+	report.select(
+		prefix.into_iter().chain([terminal_claim]),
+		OptimizerSnapshot::Bound(selected.snapshot_id()),
+	)?;
 	Ok(BeamRun {
 		input: OptimizerInput::Bound(selected),
 		stop_reason,
-		evidence,
-		rounding,
 		report,
 		allowances,
 	})

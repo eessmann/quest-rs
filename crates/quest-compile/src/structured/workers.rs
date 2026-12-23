@@ -47,14 +47,26 @@ pub struct StructuredRotationCertificate {
 }
 #[derive(Debug, Clone)]
 pub struct StructuredSynthesisReport {
-	pub input_snapshot: ssa::SnapshotId,
-	pub output_snapshot: ssa::SnapshotId,
+	claim: crate::ScopedClaim,
 	pub rotations: Vec<StructuredRotationCertificate>,
 	/// An exact classical trace count, or maximum-path count through an acyclic CFG.
 	/// A trace must complete without inputs or quantum observations within fixed budgets.
 	/// Unproved cycles or observations retain local certificates without a global claim.
-	pub operator_error_bound: Option<RBig>,
+	operator_error_bound: Option<RBig>,
 }
+impl StructuredSynthesisReport {
+	/// Whole-program error only when all effects admit composition.
+	#[must_use]
+	pub const fn operator_error_bound(&self) -> Option<&RBig> {
+		self.operator_error_bound.as_ref()
+	}
+
+	#[must_use]
+	pub const fn claim(&self) -> &crate::ScopedClaim {
+		&self.claim
+	}
+}
+
 #[derive(Debug, Clone)]
 pub struct StructuredExactCertificate {
 	pub occurrences: Vec<StructuredOccurrence>,
@@ -70,17 +82,22 @@ pub struct StructuredSkippedCandidate {
 }
 #[derive(Debug, Clone)]
 pub struct StructuredZxReport {
-	pub input_snapshot: ssa::SnapshotId,
-	pub output_snapshot: ssa::SnapshotId,
+	claim: crate::ScopedClaim,
 	pub accepted: Vec<StructuredExactCertificate>,
 	pub skipped: Vec<StructuredSkippedCandidate>,
 }
+impl StructuredZxReport {
+	#[must_use]
+	pub const fn claim(&self) -> &crate::ScopedClaim {
+		&self.claim
+	}
+}
+
 #[cfg(feature = "workers")]
 impl StructuredZxReport {
 	const fn new(snapshot: ssa::SnapshotId) -> Self {
 		Self {
-			input_snapshot: snapshot,
-			output_snapshot: snapshot,
+			claim: crate::ScopedClaim::unchanged(crate::OptimizerSnapshot::Structured(snapshot)),
 			accepted: Vec::new(),
 			skipped: Vec::new(),
 		}
@@ -354,6 +371,10 @@ fn trace_count(
 	steps: usize,
 ) -> Option<usize> {
 	use quest_language::vm::{Interpreter, InterpreterLimits, RunInputs};
+	// Reachable payloads and captured bodies have no composable norm proof.
+	if program.requirements().payload() || program.requirements().oracle() {
+		return None;
+	}
 	let mut backend = RotationCounter::default();
 	// Quantum gates cannot affect classical execution without an observation.
 	// Completing this bounded trace proves the same count for every quantum input.
@@ -390,7 +411,7 @@ fn bound(
 		let mut count = *weights.get(&id).unwrap_or(&0);
 		for item in &block.instructions {
 			match &item.kind {
-				K::Measure { .. } | K::Reset { .. } => return None,
+				K::Measure { .. } | K::Reset { .. } | K::Payload { .. } => return None,
 				K::Call { modifiers, .. }
 					if modifiers
 						.iter()
@@ -520,6 +541,7 @@ impl Program<Verified> {
 			return Err(LanguageError::Unsupported("synthesis tolerance must lie in (0,1)").into());
 		}
 		check_input(self.ssa())?;
+		let input = self.ssa().snapshot();
 		let multiplicity = trace_count(self.ssa(), self.captures(), 1_000_000);
 		let mut exact_values = BTreeMap::new();
 		for instruction in self.ssa().blocks().iter().flat_map(|b| &b.instructions) {
@@ -535,14 +557,15 @@ impl Program<Verified> {
 		let constants = constants(self.ssa(), self.captures());
 		self.transform_ssa(|verified| {
 			let snapshot = verified.snapshot();
-			let mut program = verified.into_unverified();
+			let mut program = verified.program().clone();
 			let mut allocator = program
 				.value_allocator(CompileLimits::default())
 				.map_err(LanguageError::from)?;
 			let mut replacements = BTreeMap::new();
 			let mut report = StructuredSynthesisReport {
-				input_snapshot: snapshot,
-				output_snapshot: snapshot,
+				claim: crate::ScopedClaim::unchanged(crate::OptimizerSnapshot::Structured(
+					snapshot,
+				)),
 				rotations: Vec::new(),
 				operator_error_bound: None,
 			};
@@ -616,6 +639,9 @@ impl Program<Verified> {
 				}
 				block.instructions = output;
 			}
+			if report.rotations.is_empty() {
+				return Ok((verified, report));
+			}
 			exact::remap(
 				&mut program,
 				&replacements,
@@ -631,7 +657,15 @@ impl Program<Verified> {
 			let program = program
 				.verify(CompileLimits::default())
 				.map_err(LanguageError::from)?;
-			report.output_snapshot = program.snapshot();
+			let kind = if report.operator_error_bound.is_some() {
+				crate::PassClaim::GlobalCertified
+			} else {
+				crate::PassClaim::LocalCertified
+			};
+			report.claim = report.claim.changed(
+				crate::OptimizerSnapshot::Structured(program.snapshot()),
+				kind,
+			);
 			Ok((program, report))
 		})
 		.and_then(|(program, report)| {
@@ -649,8 +683,8 @@ impl Program<Verified> {
 							memory: rotation.occurrence.memory,
 							interface: rotation.interface.clone(),
 							outputs: rotation.outputs.clone(),
-							input: report.input_snapshot,
-							output: report.output_snapshot,
+							input,
+							output: program.ssa().snapshot(),
 						},
 						algorithm: client.algorithm().into(),
 						seed: rotation.seed,
@@ -694,7 +728,7 @@ impl Program<Verified> {
 		let constants = constants(self.ssa(), self.captures());
 		self.transform_ssa(|verified| {
 			let snapshot = verified.snapshot();
-			let mut program = verified.into_unverified();
+			let mut program = verified.program().clone();
 			let allocator = program
 				.value_allocator(CompileLimits::default())
 				.map_err(LanguageError::from)?;
@@ -719,6 +753,9 @@ impl Program<Verified> {
 				mut report,
 				..
 			} = edit;
+			if report.accepted.is_empty() {
+				return Ok((verified, report));
+			}
 			exact::remap(
 				&mut program,
 				&replacements,
@@ -730,7 +767,10 @@ impl Program<Verified> {
 			let program = program
 				.verify(CompileLimits::default())
 				.map_err(LanguageError::from)?;
-			report.output_snapshot = program.snapshot();
+			report.claim = report.claim.changed(
+				crate::OptimizerSnapshot::Structured(program.snapshot()),
+				crate::PassClaim::ExactReplayed,
+			);
 			Ok((program, report))
 		})
 	}

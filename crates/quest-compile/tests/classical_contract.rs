@@ -16,7 +16,20 @@ fn compile(source: &str) -> Result<VerifiedProgram> {
 #[gtest]
 fn folds_constants_and_executable_branches_without_removing_gate_occurrences() -> Result<()> {
 	let original = compile("qubit q;int n=1+2;if(n==3){x q;x q;}else{z q;}output int result=n;")?;
+	let snapshot = original.snapshot();
 	let (optimized, report) = optimize(original, OptimizationLimits::default())?;
+	verify_eq!(
+		report.claim().input(),
+		quest_compile::OptimizerSnapshot::Structured(snapshot)
+	)?;
+	verify_eq!(
+		report.claim().output(),
+		quest_compile::OptimizerSnapshot::Structured(optimized.snapshot())
+	)?;
+	verify_eq!(
+		report.claim().kind(),
+		quest_compile::PassClaim::ExactAlgebra
+	)?;
 	verify_that!(report.constants_folded, gt(0))?;
 	verify_that!(report.branches_simplified, gt(0))?;
 	verify_eq!(
@@ -30,6 +43,16 @@ fn folds_constants_and_executable_branches_without_removing_gate_occurrences() -
 	)?;
 	Ok(())
 }
+#[gtest]
+fn unchanged_classical_program_keeps_its_verified_snapshot() -> Result<()> {
+	let original = compile("qubit q; x q;")?;
+	let snapshot = original.snapshot();
+	let (result, report) = optimize(original, OptimizationLimits::default())?;
+	verify_eq!(result.snapshot(), snapshot)?;
+	verify_eq!(report.claim().kind(), quest_compile::PassClaim::Unchanged)?;
+	Ok(())
+}
+
 #[gtest]
 fn cse_keeps_first_potential_trap_and_does_not_remove_unused_division() -> Result<()> {
 	let original =

@@ -11,7 +11,15 @@ fn structured_pipeline_runs_exact_cleanup_before_terminal_fusion() -> Result<()>
 		&options(1, ApproximationMode::Disabled)?,
 		&BudgetLedger::new(OptimizationLimits::default()),
 	)?;
-	expect_eq!(outcome.report().input_snapshot(), snapshot);
+	expect_eq!(
+		outcome.report().claim().input(),
+		OptimizerSnapshot::Structured(snapshot)
+	);
+	expect_eq!(
+		outcome.report().claim().output(),
+		OptimizerSnapshot::Structured(outcome.program().ssa().snapshot())
+	);
+	expect_eq!(outcome.report().claim().kind(), PassClaim::ExactAlgebra);
 	expect_true!(outcome.report().flow_usage().is_some());
 	expect_true!(outcome.report().exact_report().is_some());
 	expect_eq!(
@@ -48,8 +56,7 @@ fn structured_clifford_search_keeps_exact_cleanup_and_skips_numerical_fusion() -
 	let outcome =
 		Optimizer::from_verified_structured(program, options)?.search(BeamOptions::default())?;
 	expect_eq!(outcome.stop_reason(), StopReason::Complete);
-	expect_eq!(outcome.evidence(), OptimizationEvidence::ExactVerified);
-	expect_eq!(outcome.rounding(), RoundingStatus::Unchanged);
+	expect_eq!(outcome.claim().kind(), PassClaim::ExactAlgebra);
 	let OptimizerInput::VerifiedStructured(published) = outcome.into_input() else {
 		return Err(Error::InvalidId.into());
 	};
@@ -64,6 +71,42 @@ fn structured_clifford_search_keeps_exact_cleanup_and_skips_numerical_fusion() -
 		})
 		.collect::<Vec<_>>();
 	expect_eq!(gates, [language::GateKind::H, language::GateKind::X]);
+	Ok(())
+}
+
+#[gtest]
+fn structured_beam_scopes_fusion_to_the_selected_executable() -> Result<()> {
+	for source in [
+		"qubit q; h q; x q;",
+		"qubit q; h q; h q; barrier q; h q; x q;",
+	] {
+		let program = Program::<Constructed>::parse(source, "mixed.qasm")?.verify()?;
+		let snapshot = program.ssa().snapshot();
+		let outcome =
+			Optimizer::from_verified_structured(program, options(1, ApproximationMode::Disabled)?)?
+				.search(BeamOptions::default())?;
+		let claim = *outcome.claim();
+		expect_eq!(claim.input(), OptimizerSnapshot::Structured(snapshot));
+		expect_eq!(claim.kind(), PassClaim::NumericalRounding);
+		let report = outcome.search_report().ok_or(Error::InvalidId)?;
+		let steps = report.selected_steps();
+		if source.contains("barrier") {
+			let [exact, terminal] = steps else {
+				return fail!("expected two selected changes");
+			};
+			expect_eq!(exact.kind(), PassClaim::ExactAlgebra);
+			expect_eq!(exact.output(), terminal.input());
+		} else {
+			expect_eq!(steps.len(), 1);
+		}
+		let OptimizerInput::VerifiedStructured(program) = outcome.into_input() else {
+			return fail!("expected structured publication");
+		};
+		expect_eq!(
+			claim.output(),
+			OptimizerSnapshot::Structured(program.ssa().snapshot())
+		);
+	}
 	Ok(())
 }
 
@@ -198,6 +241,10 @@ fn structured_terminal_publishes_ssa_and_oracles_together() -> Result<()> {
 		&ledger,
 	)?;
 	expect_eq!(outcome.report().fused_windows(), 1);
+	expect_eq!(
+		outcome.report().claim().kind(),
+		PassClaim::NumericalRounding
+	);
 	expect_ne!(outcome.program().ssa().snapshot(), snapshot);
 	let plan = outcome.into_program().lower()?.plan()?;
 	expect_eq!(plan.oracle_captures().len(), 1);

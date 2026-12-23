@@ -2,9 +2,11 @@
 //! The native score predicts preferences; it is not a wall-clock estimate.
 
 mod budget;
+mod claim;
 mod cost;
 mod projection;
 pub use budget::*;
+pub use claim::{PassClaim, ScopedClaim};
 pub use cost::*;
 pub use projection::validate_mandatory_projection;
 
@@ -125,11 +127,22 @@ impl OptimizerInput {
 			Self::VerifiedStructured(_) => OptimizerInputKind::VerifiedStructured,
 		}
 	}
+	/// Original finite binding authority, retained separately from execution.
+	#[must_use]
+	pub const fn source_snapshot_id(&self) -> Option<RegionSnapshotId> {
+		match self {
+			Self::Region { source, .. } => Some(source.snapshot_id()),
+			Self::Bound(bound) => Some(bound.source_snapshot_id()),
+			Self::VerifiedStructured(_) => None,
+		}
+	}
+	/// Identity of the executable, including the bound form of an ideal request.
 	#[must_use]
 	pub const fn snapshot_id(&self) -> OptimizerSnapshot {
 		match self {
-			Self::Region { source, .. } => OptimizerSnapshot::Region(source.snapshot_id()),
-			Self::Bound(program) => OptimizerSnapshot::Bound(program.snapshot_id()),
+			Self::Region { bound, .. } | Self::Bound(bound) => {
+				OptimizerSnapshot::Bound(bound.snapshot_id())
+			}
 			Self::VerifiedStructured(program) => {
 				OptimizerSnapshot::Structured(program.ssa().snapshot())
 			}
@@ -153,22 +166,6 @@ pub enum StopReason {
 	Timeout,
 }
 
-/// Evidence attached to the published result.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OptimizationEvidence {
-	OriginalInput,
-	ExactVerified,
-	LocalCertified,
-	GlobalCertified,
-}
-
-/// Native numerical fusion may change rounding without an ideal certificate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RoundingStatus {
-	Unchanged,
-	NumericalFusionChanged,
-}
-
 /// Immutable publication of the best fully admitted result.
 #[derive(Debug)]
 pub struct OptimizationOutcome {
@@ -176,8 +173,7 @@ pub struct OptimizationOutcome {
 	options: OptimizationOptions,
 	budget: BudgetUsage,
 	stop_reason: StopReason,
-	evidence: OptimizationEvidence,
-	rounding: RoundingStatus,
+	claim: ScopedClaim,
 	search_report: Option<crate::BeamReport>,
 	_input_allowance: BudgetLease,
 	_search_allowances: Vec<BudgetLease>,
@@ -195,13 +191,14 @@ impl OptimizationOutcome {
 	pub const fn stop_reason(&self) -> StopReason {
 		self.stop_reason
 	}
+	/// Guarantee for the admitted executable and the returned publication.
 	#[must_use]
-	pub const fn evidence(&self) -> OptimizationEvidence {
-		self.evidence
+	pub const fn claim(&self) -> &ScopedClaim {
+		&self.claim
 	}
 	#[must_use]
-	pub const fn rounding(&self) -> RoundingStatus {
-		self.rounding
+	pub const fn source_snapshot_id(&self) -> Option<RegionSnapshotId> {
+		self.input.source_snapshot_id()
 	}
 	#[must_use]
 	pub const fn search_report(&self) -> Option<&crate::BeamReport> {
@@ -230,6 +227,12 @@ pub struct Optimizer {
 	input_allowance: BudgetLease,
 }
 impl Optimizer {
+	/// Executable snapshot admitted before any search or terminal treatment.
+	#[must_use]
+	pub const fn snapshot_id(&self) -> OptimizerSnapshot {
+		self.input.snapshot_id()
+	}
+
 	/// Bind the quantum region without discarding original parameter obligations.
 	/// # Errors
 	/// Rejects invalid bindings, deployment mismatch, or unsupported global composition.
@@ -392,12 +395,11 @@ impl Optimizer {
 	#[must_use]
 	pub fn finish_without_search(self) -> OptimizationOutcome {
 		OptimizationOutcome {
+			claim: ScopedClaim::unchanged(self.input.snapshot_id()),
 			input: self.input,
 			options: self.options,
 			budget: self.ledger.usage(),
 			stop_reason: StopReason::NoSearchConfigured,
-			evidence: OptimizationEvidence::OriginalInput,
-			rounding: RoundingStatus::Unchanged,
 			search_report: None,
 			_input_allowance: self.input_allowance,
 			_search_allowances: Vec::new(),
@@ -416,8 +418,7 @@ impl Optimizer {
 			options: self.options,
 			budget: self.ledger.usage(),
 			stop_reason: result.stop_reason,
-			evidence: result.evidence,
-			rounding: result.rounding,
+			claim: *result.report.claim(),
 			search_report: Some(result.report),
 			_input_allowance: self.input_allowance,
 			_search_allowances: result.allowances,
@@ -448,8 +449,7 @@ impl Optimizer {
 			options: self.options,
 			budget: self.ledger.usage(),
 			stop_reason: result.stop_reason,
-			evidence: result.evidence,
-			rounding: result.rounding,
+			claim: *result.report.claim(),
 			search_report: Some(result.report),
 			_input_allowance: self.input_allowance,
 			_search_allowances: result.allowances,
@@ -496,6 +496,7 @@ fn reserve_input(ledger: &BudgetLedger, estimate: InputReservation) -> Result<Bu
 		})
 		.and_then(|n| n.checked_mul(copies))
 		.and_then(|n| n.checked_add(128))
+		.and_then(|n| n.checked_add(crate::beam::SELECTED_STEP_BYTES))
 		.ok_or(Error::Budget("optimizer input storage"))?;
 	let work = operations
 		.checked_mul(8)

@@ -283,11 +283,16 @@ fn consuming_entrypoints_preserve_input_kind_and_expose_no_search() -> Result<()
 	let result = Optimizer::from_region(ideal, &[], options.clone())?.finish_without_search();
 	expect_eq!(result.input_kind(), OptimizerInputKind::Region);
 	expect_eq!(result.stop_reason(), StopReason::NoSearchConfigured);
-	expect_eq!(result.snapshot_id(), OptimizerSnapshot::Region(snapshot));
+	expect_eq!(result.source_snapshot_id(), Some(snapshot));
+	expect_eq!(result.claim().kind(), quest_compile::PassClaim::Unchanged);
+	expect_eq!(result.claim().input(), result.claim().output());
+	let executable = result.snapshot_id();
+	expect_eq!(result.claim().output(), executable);
 	expect_true!(result.budget().work > 0);
 	match result.into_input() {
 		OptimizerInput::Region { source, bound } => {
 			expect_eq!(source.schedule().len(), 0);
+			expect_eq!(executable, OptimizerSnapshot::Bound(bound.snapshot_id()));
 			expect_eq!(bound.instructions().len(), 0);
 		}
 		_ => {

@@ -223,6 +223,7 @@ impl NumericalPasses for BoundRegion {
 		work.charge(self.instructions().len())?;
 		work.charge(self.provenance_arc().copy_work()?)?;
 		let mut report = OptimizationReport::new(
+			crate::OptimizerSnapshot::Bound(self.snapshot_id()),
 			self.instructions().len(),
 			self.dependency_depth(),
 			Arc::clone(self.provenance_arc()),
@@ -298,7 +299,6 @@ impl NumericalPasses for BoundRegion {
 					provenance: history,
 					output: Some(previous.id),
 				});
-				report.numerical_rounding_changed = true;
 				output.push(Instruction {
 					id: previous.id,
 					provenance: history,
@@ -315,6 +315,15 @@ impl NumericalPasses for BoundRegion {
 			block_len = 1;
 		}
 		report.work = work.used;
+		if report.rewrites.is_empty() {
+			report.matrix_bytes = before.matrix_bytes;
+			report.logical = Some(LogicalChange {
+				before,
+				after: before,
+			});
+			report.elapsed = start.elapsed();
+			return Ok((self, report));
+		}
 		// Fusion always retains the first ID in each adjacent block. Resolve
 		// only this pass's occurrence mapping, not historical source identities.
 		report.provenance = Arc::new(provenance);
@@ -337,6 +346,10 @@ impl NumericalPasses for BoundRegion {
 			.collect();
 		report.after_operations = output.len();
 		self = self.replace_compiled(output, dependencies, Arc::clone(&report.provenance))?;
+		report.claim = report.claim.changed(
+			crate::OptimizerSnapshot::Bound(self.snapshot_id()),
+			crate::PassClaim::NumericalRounding,
+		);
 		let after = self.logical_estimate(profile)?;
 		report.matrix_bytes = after.matrix_bytes;
 		report.logical = Some(LogicalChange { before, after });

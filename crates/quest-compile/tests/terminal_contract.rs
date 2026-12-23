@@ -63,13 +63,22 @@ fn terminal_fusion_improves_native_score_and_marks_rounding() -> Result<()> {
 	let q = b.qubit(0)?;
 	b.gate(Gate::X, &[q], &[])?;
 	b.gate(Gate::Z, &[q], &[])?;
-	let outcome = b.finish()?.bind(&[])?.schedule_and_fuse(
-		TerminalOptions::default(),
-		&target(1)?,
-		&ledger(),
-	)?;
+	let bound = b.finish()?.bind(&[])?;
+	let snapshot = bound.snapshot_id();
+	let outcome = bound.schedule_and_fuse(TerminalOptions::default(), &target(1)?, &ledger())?;
 	expect_eq!(outcome.program().instructions().len(), 1);
-	expect_true!(outcome.report().rounding_changed());
+	expect_eq!(
+		outcome.report().claim().input(),
+		OptimizerSnapshot::Bound(snapshot)
+	);
+	expect_eq!(
+		outcome.report().claim().output(),
+		OptimizerSnapshot::Bound(outcome.program().snapshot_id())
+	);
+	expect_eq!(
+		outcome.report().claim().kind(),
+		PassClaim::NumericalRounding
+	);
 	if let Operation::Numerical { matrix, .. } = outcome.program().instructions()[0].operation() {
 		expect_eq!(matrix.view()[(0, 1)].re, 1.0);
 		expect_eq!(matrix.view()[(1, 0)].re, -1.0);
@@ -126,7 +135,7 @@ fn matrix_limit_includes_external_controls() -> Result<()> {
 		&ledger(),
 	)?;
 	expect_eq!(outcome.program().instructions().len(), 2);
-	expect_false!(outcome.report().rounding_changed());
+	expect_eq!(outcome.report().claim().kind(), PassClaim::Unchanged);
 	Ok(())
 }
 
@@ -149,7 +158,7 @@ fn terminal_fusion_respects_the_source_matrix_budget() -> Result<()> {
 		&ledger(),
 	)?;
 	expect_eq!(outcome.program().instructions().len(), 2);
-	expect_false!(outcome.report().rounding_changed());
+	expect_eq!(outcome.report().claim().kind(), PassClaim::Unchanged);
 	Ok(())
 }
 
@@ -250,7 +259,7 @@ fn expected_executions_and_preparation_can_reject_a_shorter_matrix_program() -> 
 			.bind(&[])?
 			.schedule_and_fuse(TerminalOptions::default(), &rare, &ledger())?;
 	expect_eq!(outcome.program().instructions().len(), 2);
-	expect_false!(outcome.report().rounding_changed());
+	expect_eq!(outcome.report().claim().kind(), PassClaim::Unchanged);
 	Ok(())
 }
 
@@ -352,7 +361,10 @@ fn fusion_preserves_ordered_targets_signed_controls_and_relative_global_phase() 
 	let p = b.finish()?.bind(&[])?;
 	let before = full_operator(&p)?;
 	let outcome = p.schedule_and_fuse(TerminalOptions::default(), &target(3)?, &ledger())?;
-	expect_true!(outcome.report().rounding_changed());
+	expect_eq!(
+		outcome.report().claim().kind(),
+		PassClaim::NumericalRounding
+	);
 	let after = full_operator(outcome.program())?;
 	for (before, after) in before.iter().zip(&after) {
 		expect_lt!(std::ops::Sub::sub(*before, *after).norm(), 1e-13);

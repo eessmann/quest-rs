@@ -38,6 +38,14 @@ fn candidate_generation_is_independent_of_local_shortening() -> Result<()> {
 		64,
 	)?;
 	expect_eq!(report.accepted_windows, 1);
+	expect_eq!(
+		report.claim().kind(),
+		quest_compile::PassClaim::ExactReplayed
+	);
+	expect_eq!(
+		report.claim().output(),
+		quest_compile::OptimizerSnapshot::Region(candidate.snapshot_id())
+	);
 	expect_true!(candidate.schedule().iter().all(|id| !old_ids.contains(id)));
 	let sequence = candidate
 		.bind(&[])?

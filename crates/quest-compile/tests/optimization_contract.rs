@@ -241,7 +241,7 @@ fn fusion_width_includes_shared_signed_controls() -> Result<()> {
 	let (unchanged, report) = bound.clone().fuse(FusionOptions::default())?;
 	expect_eq!(unchanged.instructions().len(), 2);
 	expect_eq!(report.peak_matrix_bytes, 0);
-	expect_false!(report.numerical_rounding_changed);
+	expect_eq!(report.claim().kind(), quest_compile::PassClaim::Unchanged);
 
 	let (fused, _) = bound.fuse(FusionOptions {
 		max_qubits: 5,

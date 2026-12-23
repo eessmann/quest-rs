@@ -29,7 +29,7 @@ pub enum StructuredSkippedStage {
 
 #[derive(Debug, Clone)]
 pub struct StructuredPipelineReport {
-	input: ssa::SnapshotId,
+	claim: crate::ScopedClaim,
 	flow: Option<QuantumFlowUsage>,
 	exact: Option<StructuredQuantumReport>,
 	terminal: Option<StructuredTerminalReport>,
@@ -38,8 +38,8 @@ pub struct StructuredPipelineReport {
 }
 impl StructuredPipelineReport {
 	#[must_use]
-	pub const fn input_snapshot(&self) -> ssa::SnapshotId {
-		self.input
+	pub const fn claim(&self) -> &crate::ScopedClaim {
+		&self.claim
 	}
 	#[must_use]
 	pub const fn flow_usage(&self) -> Option<QuantumFlowUsage> {
@@ -238,7 +238,9 @@ impl Program<Verified> {
 		super::terminal::validate_target(&self, options)?;
 		let blocks = self.ssa().blocks().len();
 		let mut report = StructuredPipelineReport {
-			input: self.ssa().snapshot(),
+			claim: crate::ScopedClaim::unchanged(crate::OptimizerSnapshot::Structured(
+				self.ssa().snapshot(),
+			)),
 			flow: None,
 			exact: None,
 			terminal: None,
@@ -310,6 +312,7 @@ impl Program<Verified> {
 			}
 		};
 		drop(copy);
+		report.claim = *baseline.report().claim();
 		report.terminal = Some(baseline.report().clone());
 		report.status = baseline.report().status();
 		if let Some((candidate, exact_report, allowance)) = candidate {
@@ -340,6 +343,7 @@ impl Program<Verified> {
 				ledger,
 			) {
 				Ok(CostComparison::Better) => {
+					report.claim = exact_report.claim().then(*outcome.report().claim())?;
 					report.terminal = Some(outcome.report().clone());
 					report.status = outcome.report().status();
 					report.exact = Some(exact_report);

@@ -39,6 +39,7 @@ pub(super) struct WorkerContext<'a> {
 #[cfg(feature = "workers")]
 #[derive(Debug)]
 pub(super) struct ExactHistory {
+	pub(super) output: crate::BoundSnapshotId,
 	pub(super) parent: Option<Arc<Self>>,
 	pub(super) certificate: Arc<crate::ExactRegionCertificate>,
 	pub(super) _proof_allowance: Arc<BudgetLease>,
@@ -46,6 +47,7 @@ pub(super) struct ExactHistory {
 #[cfg(feature = "workers")]
 #[derive(Debug)]
 pub(super) struct ApproxHistory {
+	pub(super) output: crate::BoundSnapshotId,
 	pub(super) parent: Option<Arc<Self>>,
 	pub(super) certificate: ApproxEvidence,
 	pub(super) _proof_allowance: Arc<BudgetLease>,

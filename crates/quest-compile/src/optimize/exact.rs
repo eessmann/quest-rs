@@ -210,6 +210,7 @@ impl ExactPasses for QuantumRegion {
 			.min(self.limits().max_provenance_bytes);
 		let start = Instant::now();
 		let mut report = OptimizationReport::new(
+			crate::OptimizerSnapshot::Region(self.snapshot_id()),
 			self.occurrences().len(),
 			self.dependency_depth(),
 			Arc::clone(self.provenance_arc()),
@@ -269,17 +270,17 @@ impl ExactPasses for QuantumRegion {
 		report.after_operations = output.len();
 		report.elapsed = start.elapsed();
 		report.work = work.used;
+		if report.rewrites.is_empty() {
+			return Ok((self, report));
+		}
 		report.provenance = Arc::new(provenance);
-		let p = Self::from_parts(
-			self.owner(),
-			self.num_qubits(),
-			self.num_bits(),
-			self.parameter_storage().clone(),
+		let (p, claim) = crate::optimize::publish_region(
+			&self,
 			output,
-			self.explicit_edges().clone(),
-			self.limits(),
-			Arc::clone(&report.provenance),
+			&report.provenance,
+			crate::PassClaim::ExactAlgebra,
 		)?;
+		report.claim = claim;
 		report.after_depth = p.dependency_depth();
 		report.elapsed = start.elapsed();
 		Ok((p, report))
