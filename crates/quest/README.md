@@ -229,7 +229,7 @@ evidence and an ordered control profile. Every use supplies its own wire mapping
 and selects the forward or adjoint direction.
 
 An individually validated dense non-diagonal unitary passes its control states
-to QuEST at dispatch. All its signed descriptors can use one native forward
+to `QuEST` at dispatch. All its signed descriptors can use one native forward
 and adjoint pair. General, diagonal and scalar operators embed the controls
 in the matrix entries and need a pair for each profile. Equal entries in
 separate storage, different evidence and separate owners each require
@@ -245,7 +245,7 @@ subset of descriptors used by reachable oracle bodies. Both expose
 These caches preserve the existing environment borrow, thread confinement,
 numerical configuration snapshot, and transactional native preparation. Coherent
 oracle execution supports both state vectors and density matrices. The retained
-oracle path reuses its Rust matrix and operand buffers; the general structured
+oracle path reuses its Rust matrix and operand buffers. The general structured
 interpreter and existing C++ bridge keep their own documented allocation behavior.
 
 ## Collective MPI ownership and execution
