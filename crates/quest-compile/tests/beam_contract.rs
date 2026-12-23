@@ -811,7 +811,7 @@ fn budget_after_zx_worker_proof_returns_a_complete_prior_publication() -> Result
 		)?;
 		let optimizer = match Optimizer::from_region(worker_input()?, &[], configured) {
 			Ok(value) => value,
-			Err(Error::Budget(_)) => continue,
+			Err(Error::WorkLimit | Error::StorageLimit) => continue,
 			Err(error) => return Err(error.into()),
 		};
 		let outcome = optimizer.search_with_workers(

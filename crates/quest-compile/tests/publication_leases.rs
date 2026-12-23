@@ -89,3 +89,70 @@ fn a_winning_baseline_survives_exhaustion_on_the_reordered_challenger() -> Resul
 	expect_eq!(run(bytes)?.0, (TerminalStatus::StorageLimit,false,1));
 	Ok(())
 }
+
+#[gtest]
+fn bound_search_transfers_the_last_admitted_order_and_its_guarantee() -> Result<()> {
+	let target = target(CostProfile::default(), 2)?;
+	let full = BudgetLedger::new(OptimizationLimits::default());
+	let complete = competing()?.schedule_and_fuse(TerminalOptions::default(), &target, &full)?;
+	expect_eq!(complete.report().status(), TerminalStatus::Complete);
+	let configured = |limits| OptimizationOptions::new(target.clone(), limits, ApproximationMode::Disabled);
+	let admission = Optimizer::from_bound(competing()?, configured(OptimizationLimits::default())?)?.finish_without_search().budget();
+	let limit = admission.work.saturating_add(5 * 8192).saturating_add(full.usage().work).saturating_sub(1);
+	let optimizer = Optimizer::from_bound(competing()?, configured(OptimizationLimits::new(limit, 256 * 1024 * 1024)?)?)?;
+	let ledger = optimizer.ledger().clone();
+	let snapshot = optimizer.snapshot_id();
+	let outcome = optimizer.search(BeamOptions::default())?;
+	expect_eq!(outcome.stop_reason(), StopReason::WorkLimit);
+	expect_eq!(outcome.claim().input(), snapshot);
+	expect_eq!(outcome.claim().output(), outcome.snapshot_id());
+	expect_eq!(outcome.claim().kind(), PassClaim::NumericalRounding);
+	expect_eq!(outcome.budget(), ledger.usage());
+	expect_lt!(outcome.budget().retained_bytes, 64 * 1024);
+	let OptimizerInput::Bound(published) = outcome.into_input() else { return fail!("expected bound publication"); };
+	expect_lt!(published.instructions().len(), 5);
+	expect_eq!(ledger.usage().retained_bytes, 0);
+	Ok(())
+}
+
+#[gtest]
+fn beam_releases_generator_scratch_losers_and_replaced_input() -> Result<()> {
+	let mut builder = QuantumRegionBuilder::new(1, 0)?;
+	let q = builder.qubit(0)?;
+	builder.gate(Gate::H, &[q], &[])?;
+	builder.gate(Gate::H, &[q], &[])?;
+	let options = OptimizationOptions::new(target(CostProfile::default(), 1)?, OptimizationLimits::default(), ApproximationMode::Disabled)?;
+	let optimizer = Optimizer::from_region(builder.finish()?, &[], options)?;
+	let ledger = optimizer.ledger().clone();
+	let outcome = optimizer.search(BeamOptions::default())?;
+	expect_eq!(outcome.claim().kind(), PassClaim::ExactAlgebra);
+	expect_eq!(ledger.usage(), outcome.budget());
+	expect_lt!(outcome.budget().retained_bytes, 64 * 1024);
+	expect_lt!(outcome.budget().retained_bytes, outcome.budget().peak_bytes);
+	drop(outcome);
+	expect_eq!(ledger.usage().retained_bytes, 0);
+	Ok(())
+}
+
+#[gtest]
+fn input_admission_rejects_one_byte_short_and_shares_payload_across_bound_callers() -> Result<()> {
+	let options = |limits| OptimizationOptions::new(target(CostProfile::CliffordTV2, 1)?, limits, ApproximationMode::Disabled);
+	let source = one_matrix()?;
+	let optimizer = Optimizer::from_bound(source.clone(), options(OptimizationLimits::default())?)?;
+	let ledger = optimizer.ledger().clone();
+	let usage = ledger.usage();
+	let short = OptimizationLimits::new(usage.work, usage.peak_bytes.saturating_sub(1))?;
+	expect_true!(matches!(Optimizer::from_bound(source.clone(), options(short)?), Err(Error::StorageLimit)));
+	let exact = OptimizationLimits::new(usage.work, usage.peak_bytes)?;
+	let admitted = Optimizer::from_bound(source.clone(), options(exact)?)?;
+	expect_eq!(admitted.ledger().usage(), usage);
+	let outcome = optimizer.finish_without_search();
+	let first = ledger.usage().retained_bytes;
+	let alias = source.clone().schedule_and_fuse(TerminalOptions::default(), options(OptimizationLimits::default())?.target(), &ledger)?;
+	let shared = ledger.usage().retained_bytes.saturating_sub(first);
+	drop(outcome);
+	expect_gt!(ledger.usage().retained_bytes, shared);
+	drop(alias);
+	expect_eq!(ledger.usage().retained_bytes, 0);
+	Ok(())
+}
