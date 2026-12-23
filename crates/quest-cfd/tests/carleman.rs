@@ -109,7 +109,7 @@ fn the_layout_recovers_a_lifted_point_and_its_squares() {
 		);
 		assert!(layout.coordinates(&lifted[1..], 0.5).is_err());
 		assert!(layout.coordinates(&lifted, f64::MAX).is_ok());
-		let mut broken = lifted.clone();
+		let mut broken = lifted;
 		broken[0] = f64::MAX;
 		assert!(layout.coordinates(&broken, 2.).is_err());
 		broken[0] = f64::NAN;

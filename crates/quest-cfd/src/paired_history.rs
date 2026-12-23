@@ -705,7 +705,7 @@ pub fn run_paired_history_row(
 			let (observations, residual, peak, work, source_work) = match lift {
 				PairedLift::Kvn => {
 					let recipe =
-						KvnHistoryRecipe::new(&ensemble.grid, &ode, KvnRecipeLimits::default())?;
+						KvnHistoryRecipe::new(&ensemble.grid, ode, KvnRecipeLimits::default())?;
 					let (_, _, diagnostic_work) = nonlinear_action_work(&ensemble.grid)?;
 					source_work(&recipe, &grid, diagnostic_work, limits)?;
 					result.nonlinear_initial_action =
