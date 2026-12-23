@@ -5,7 +5,7 @@ use crate::{
 	environment::RuntimeResources,
 	error::BackendResult,
 	preparation::{Measured, Retained},
-	qsvt::matching::bit,
+	qsvt::matching::{bit, occupy},
 };
 use quest_qsvt::{
 	CompactProjector, EncodingDescriptor, ReplayGate, ReplayKind, replay_transform::TransformStep,
@@ -102,13 +102,12 @@ impl TransformLayout {
 		if targets.len() != descriptor.layout.num_qubits || response >= count.get() {
 			return Err(Error::Value("transform response/source width"));
 		}
-		let mut active = bit(response)?;
-		for &target in targets {
-			if target >= count.get() || active & bit(target)? != 0 {
-				return Err(Error::Value("transform response/target overlap"));
-			}
-			active |= bit(target)?;
-		}
+		let active = occupy(
+			bit(response)?,
+			targets,
+			count,
+			"transform response/target overlap",
+		)?;
 		Ok(Self {
 			count,
 			response,
@@ -215,13 +214,11 @@ impl TransformLayout {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	#[test]
-	#[allow(
-		clippy::panic_in_result_fn,
-		reason = "Independent fixed basis enumeration asserts compact projector semantics and returned capacities"
-	)]
+	use googletest::prelude::*;
+
+	#[gtest]
 	fn compact_projectors_preserve_offset_fixed_value_and_logical_bit_order()
-	-> crate::qsvt::Result<()> {
+	-> googletest::Result<()> {
 		let d = EncodingDescriptor {
 			rows: 2,
 			cols: 2,
@@ -252,17 +249,25 @@ mod tests {
 			construction_identity: 2,
 		};
 		let layout = TransformLayout::new(&d, QubitCount::new(6)?, &[3, 0, 2], 4)?;
-		assert!(layout.retained_bytes()? >= 3 * size_of::<(usize, usize)>());
+		expect_that!(
+			layout.retained_bytes()?,
+			ge(size_of::<[(usize, usize); 3]>())
+		);
 		for basis in 0..64 {
 			let logical = ((basis >> 3) & 1) | ((basis & 1) << 1) | (((basis >> 2) & 1) << 2);
-			assert_eq!(
+			expect_eq!(
 				layout.left.contains(basis),
-				logical & 4 == 4 && (1..3).contains(&(logical & 3))
+				logical & 4 == 4 && (1..3).contains(&(logical & 3)),
+				"basis {basis}"
 			);
-			assert_eq!(layout.right.contains(basis), logical & 5 == 5);
+			expect_eq!(
+				layout.right.contains(basis),
+				logical & 5 == 5,
+				"basis {basis}"
+			);
 		}
-		assert!(layout.admit_controls(Controls::new(1 << 5, 0)?).is_ok());
-		assert!(layout.admit_controls(Controls::new(1 << 3, 0)?).is_err());
+		expect_true!(layout.admit_controls(Controls::new(1 << 5, 0)?).is_ok());
+		expect_true!(layout.admit_controls(Controls::new(1 << 3, 0)?).is_err());
 		Ok(())
 	}
 }

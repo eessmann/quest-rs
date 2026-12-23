@@ -10,6 +10,10 @@ use quest::qsvt::{
 	source_transform::{Controls, ExecutionEnvelope, ExecutionLimits},
 };
 
+#[path = "support/envelope_components.rs"]
+mod envelope_components;
+use envelope_components::COMPONENTS;
+
 /// Seven distinct components, so that no two can be swapped unnoticed.
 const FIRST: ExecutionEnvelope = ExecutionEnvelope {
 	rank_work: 1,
@@ -29,18 +33,6 @@ const SECOND: ExecutionEnvelope = ExecutionEnvelope {
 	aggregate_application_bytes: 60,
 	live_peak_bytes: 70,
 };
-type Component = fn(&mut ExecutionEnvelope) -> &mut usize;
-const COMPONENTS: [(&str, Component); 7] = [
-	("rank work", |e| &mut e.rank_work),
-	("aggregate work", |e| &mut e.aggregate_work),
-	("native dispatches", |e| &mut e.native_dispatches),
-	("control calls", |e| &mut e.control_calls),
-	("rank application bytes", |e| &mut e.rank_application_bytes),
-	("aggregate application bytes", |e| {
-		&mut e.aggregate_application_bytes
-	}),
-	("live peak bytes", |e| &mut e.live_peak_bytes),
-];
 
 #[gtest]
 fn flows_add_and_the_live_peak_is_a_maximum() -> googletest::Result<()> {

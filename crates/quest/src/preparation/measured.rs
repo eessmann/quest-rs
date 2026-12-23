@@ -63,13 +63,13 @@ impl<'env, T: Retained> Measured<'env, T> {
 	) -> Result<Reservation<'env>> {
 		resources.reserve(value.retained_bytes()?)
 	}
-}
-impl<'env, T> Measured<'env, T> {
 	/// A value with the reservation [`Self::charge`] made for it.
 	#[cfg(feature = "qsvt")]
 	pub(crate) const fn holding(value: T, reservation: Reservation<'env>) -> Self {
 		Self { value, reservation }
 	}
+}
+impl<T> Measured<'_, T> {
 	/// The charge this entry holds.
 	pub(crate) const fn bytes(&self) -> usize {
 		self.reservation.bytes()

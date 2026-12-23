@@ -1,5 +1,4 @@
 //! What one apply may use, as one composable value and one ceiling (ADR-0005).
-use super::part::word;
 use crate::{
 	collective::CommonInput,
 	qsvt::{Error, Result},
@@ -108,7 +107,7 @@ impl ExecutionLimits {
 	/// These limits as a common input.
 	pub(in crate::qsvt) fn encode(&self, sink: &mut CommonInput<'_>) {
 		for (_, ceiling) in self.ceiling.components() {
-			sink.write_bytes(&word(ceiling).to_le_bytes());
+			sink.write_word(ceiling);
 		}
 	}
 	/// Return `envelope` if no component exceeds the ceiling's.

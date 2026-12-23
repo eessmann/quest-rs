@@ -8,6 +8,8 @@
 )]
 #[path = "../examples/support/mpi.rs"]
 mod coordination;
+#[path = "support/envelope_components.rs"]
+mod envelope_components;
 #[path = "support/prepared_source.rs"]
 mod support;
 
@@ -261,7 +263,7 @@ fn an_apply_over_any_ceiling_is_rejected_on_every_rank() -> Result<()> {
 			let exact = weighted_transform(&environment, ExecutionLimits { ceiling })?;
 			exact.admit(&register, false, Controls::NONE)?;
 			drop(exact);
-			for (name, component) in support::COMPONENTS {
+			for (name, component) in envelope_components::COMPONENTS {
 				let mut below: ExecutionEnvelope = ceiling;
 				*component(&mut below) = component(&mut below)
 					.checked_sub(1)

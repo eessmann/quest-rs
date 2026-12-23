@@ -3,10 +3,7 @@ use super::{LoadedMatching, PersistenceError, Result};
 use crate::{
 	MemoryBudget, QubitCount,
 	collective::{CollectiveEnvironment, ExecutionContext, NodePlacement, Operation, Step},
-	qsvt::{
-		matching::collective::PreparedMatching,
-		source_transform::{ExecutionLimits, part::word},
-	},
+	qsvt::{matching::collective::PreparedMatching, source_transform::ExecutionLimits},
 };
 use quest_qsvt::{Canonical, NumericalPolicy};
 /// Independent source conversion and whole-live native preparation limits.
@@ -242,11 +239,11 @@ impl LoadedMatching {
 					limits.max_application_payload_bytes,
 					limits.policy.max_bytes,
 				] {
-					sink.write_bytes(&word(n).to_le_bytes());
+					sink.write_word(n);
 				}
 				limits.execution.encode(sink);
 				for &target in &targets {
-					sink.write_bytes(&word(target).to_le_bytes());
+					sink.write_word(target);
 				}
 			});
 			let planned = add(add(source, target_bytes)?, STACK_ALLOWANCE)?;

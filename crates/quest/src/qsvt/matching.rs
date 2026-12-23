@@ -77,13 +77,7 @@ impl<'env> MatchingLayout<'env> {
 		if targets.len() != descriptor.layout.num_qubits {
 			return Err(crate::Error::Value("matching target count"));
 		}
-		let mut active_mask = 0;
-		for &target in &targets {
-			if target >= count.get() || active_mask & bit(target)? != 0 {
-				return Err(crate::Error::Value("invalid matching targets"));
-			}
-			active_mask |= bit(target)?;
-		}
+		let active_mask = occupy(0, &targets, count, "invalid matching targets")?;
 		Ok(Self {
 			count,
 			targets: Measured::owned(resources, targets)?,
@@ -218,6 +212,21 @@ impl<'env> MatchingLayout<'env> {
 		}
 		Ok(())
 	}
+}
+/// The mask of `taken` and `targets` together, on a register of `count` qubits.
+/// Rejects a target that is outside the register, repeated or already taken.
+pub(super) fn occupy(
+	taken: usize,
+	targets: &[usize],
+	count: QubitCount,
+	rejection: &'static str,
+) -> crate::Result<usize> {
+	targets.iter().try_fold(taken, |mask, &target| {
+		if target >= count.get() || mask & bit(target)? != 0 {
+			return Err(crate::Error::Value(rejection));
+		}
+		Ok(mask | bit(target)?)
+	})
 }
 pub(super) fn bit(position: usize) -> crate::Result<usize> {
 	1usize

@@ -2,6 +2,7 @@
 use crate::matching_directory::{
 	self, MatchingDirectory, ReplayLimits, ReplayStatistics, ShardDirectory,
 };
+use crate::owned_replay::{hadamard, require_finite};
 use crate::{
 	Complex64, CyclicPartition, EncodingBuilder, EncodingDescriptor, Error, ExplicitUnitaryPremise,
 	FrozenMatchingRecord, Left, LogicalSpace, MatchingHeader, MatchingShard, Normalization,
@@ -379,7 +380,7 @@ impl<D: MatchingDirectory> MatchingEncoding<D> {
 				.ok_or(Error::Budget("matching reference state"))?,
 			policy,
 		)?;
-		check_finite(state)?;
+		require_finite(state)?;
 		let mut output = reserve(dimension)?;
 		output.resize(dimension, Complex64::new(0.0, 0.0));
 		self.hadamard_colors(state)?;
@@ -388,7 +389,7 @@ impl<D: MatchingDirectory> MatchingEncoding<D> {
 		}
 		state.copy_from_slice(&output);
 		self.hadamard_colors(state)?;
-		check_finite(state)
+		require_finite(state)
 	}
 	/// Rotate each source's flag pair and move it to its destination, or undo both.
 	fn apply_color(
@@ -454,26 +455,7 @@ impl<D: MatchingDirectory> MatchingEncoding<D> {
 			let mask = bit(width
 				.checked_add(color_bit)
 				.ok_or(Error::Budget("matching color bit"))?)?;
-			for index in 0..state.len() {
-				if index & mask != 0 {
-					continue;
-				}
-				let other = index | mask;
-				let a = *state
-					.get(index)
-					.ok_or(Error::Encoding("matching H state"))?;
-				let b = *state
-					.get(other)
-					.ok_or(Error::Encoding("matching H state"))?;
-				*state
-					.get_mut(index)
-					.ok_or(Error::Encoding("matching H state"))? =
-					a.add(b).mul(std::f64::consts::FRAC_1_SQRT_2);
-				*state
-					.get_mut(other)
-					.ok_or(Error::Encoding("matching H state"))? =
-					a.sub(b).mul(std::f64::consts::FRAC_1_SQRT_2);
-			}
+			hadamard(state, mask);
 		}
 		Ok(())
 	}
@@ -506,13 +488,6 @@ impl<D: MatchingDirectory> ReplayEncoding for MatchingEncoding<D> {
 			self.limits,
 			visitor,
 		)
-	}
-}
-fn check_finite(state: &[Complex64]) -> Result<()> {
-	if state.iter().all(|z| z.re.is_finite() && z.im.is_finite()) {
-		Ok(())
-	} else {
-		Err(Error::NonFinite)
 	}
 }
 /// The success and failure amplitudes of one system state in one colour block.

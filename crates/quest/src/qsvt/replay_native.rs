@@ -4,10 +4,7 @@
 //! communicating. So a stream is admitted by one local dry run, which validates every
 //! gate before any of them runs, and applied by an effect that opens no step
 //! (ADR-0009). [`ReplayGateExecutor::replay`] is one collective step around both halves.
-use super::{
-	Result,
-	source_transform::{ExecutionEnvelope, part::word},
-};
+use super::{Result, source_transform::ExecutionEnvelope};
 use crate::{
 	QubitCount, Register, RegisterDeployment, StateVector,
 	collective::{Effect, ExecutionContext, NativeRegister, Operation, Sequence},
@@ -65,7 +62,7 @@ impl<'env, C: ExecutionContext> ReplayGateExecutor<'env, C> {
 	/// A rejection: insufficient memory on any rank, or widths that differ between ranks.
 	pub fn new(environment: &'env C, count: QubitCount) -> Result<Self> {
 		environment.step(Operation::ReplayExecutor, &[], |step| {
-			step.require_equal(&word(count.get()).to_le_bytes());
+			step.require_equal_with(|sink| sink.write_word(count.get()));
 			let executor = Self::prepare_locally(environment, count)?;
 			step.commit(executor, |executor, _| Ok(executor))
 		})

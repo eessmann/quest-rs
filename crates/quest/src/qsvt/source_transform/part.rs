@@ -70,14 +70,14 @@ where
 	P::Context: 'r,
 {
 	step.require_equal_with(|sink| {
-		for word in [
+		for identity in [
 			part.identity().get(),
 			register.identity().map_or(0, Sequence::get),
-			u64::from(adjoint),
-			word(controls.mask()),
-			word(controls.value()),
 		] {
-			sink.write_bytes(&word.to_le_bytes());
+			sink.write_bytes(&identity.to_le_bytes());
+		}
+		for value in [usize::from(adjoint), controls.mask(), controls.value()] {
+			sink.write_word(value);
 		}
 	});
 	let token = part.stamp().admit_run(register.shape())?;
@@ -91,11 +91,6 @@ where
 		.placement()
 		.admit_node_peak(node_peak, step.ranks())?;
 	Ok((token, admission))
-}
-
-/// A common input's word. `usize` is never wider than 64 bits on a supported target.
-pub fn word(value: usize) -> u64 {
-	u64::try_from(value).unwrap_or(u64::MAX)
 }
 
 /// One step with an empty effect.

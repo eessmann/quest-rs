@@ -5,7 +5,7 @@ use crate::qsvt::{
 	Result,
 	source_transform::{
 		Controls, ExecutionLimits, PreparedSource, RoutingTelemetry,
-		part::{Admission, Part, PartRegister, admit_call, word},
+		part::{Admission, Part, PartRegister, admit_call},
 	},
 };
 use crate::{
@@ -379,9 +379,9 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 			step.require_equal_with(|sink| {
 				header.encode(&mut |bytes: &[u8]| sink.write_bytes(bytes));
 				limits.encode(sink);
-				sink.write_bytes(&word(count.get()).to_le_bytes());
+				sink.write_word(count.get());
 				for &target in &*layout.targets {
-					sink.write_bytes(&word(target).to_le_bytes());
+					sink.write_word(target);
 				}
 			});
 			let shard = Measured::owned(resources, shard)?;

@@ -4,11 +4,11 @@
 //! keeps its own shard and native scratch state.
 use super::{
 	Result,
-	matching::MatchingContext,
+	matching::{MatchingContext, occupy},
 	replay_native::ReplayGateExecutor,
 	source_transform::{
 		Controls, ExecutionEnvelope, ExecutionLimits, PreparedSource, RoutingTelemetry,
-		part::{Admission, Part, PartRegister, word},
+		part::{Admission, Part, PartRegister},
 		rollup,
 	},
 };
@@ -45,7 +45,7 @@ impl MatchingLcuLimits {
 			plan.preparation.max_compile_work,
 			plan.preparation.max_gates,
 		] {
-			sink.write_bytes(&word(value).to_le_bytes());
+			sink.write_word(value);
 		}
 		self.execution.encode(sink);
 	}
@@ -74,14 +74,7 @@ fn mapped_targets<'env>(
 		let mut out = reserve_vec(length)?;
 		out.extend_from_slice(matching);
 		out.extend_from_slice(selectors);
-		let mut mask = 0usize;
-		for &target in &out {
-			let bit = super::matching::bit(target)?;
-			if target >= count.get() || mask & bit != 0 {
-				return Err(Error::Value("weighted matching target overlap/width"));
-			}
-			mask |= bit;
-		}
+		occupy(0, &out, count, "weighted matching target overlap/width")?;
 		Ok(out)
 	})
 }
@@ -124,18 +117,14 @@ impl<'env, C: MatchingContext> PreparedMatchingLcu<'env, C> {
 		environment.step(Operation::PrepareMatchingLcu, &[], |step| {
 			let terms = consumed.as_ref().ok_or(MISSING_TERMS)?;
 			step.require_equal_with(|sink| {
-				sink.write_bytes(&word(terms.len()).to_le_bytes());
+				sink.write_word(terms.len());
 				for (weight, matching) in terms {
-					for word in [
-						weight.re.to_bits(),
-						weight.im.to_bits(),
-						matching.identity().get(),
-					] {
-						sink.write_bytes(&word.to_le_bytes());
-					}
+					sink.write_float(weight.re);
+					sink.write_float(weight.im);
+					sink.write_bytes(&matching.identity().get().to_le_bytes());
 				}
 				for &selector in &selectors {
-					sink.write_bytes(&word(selector).to_le_bytes());
+					sink.write_word(selector);
 				}
 				limits.encode(sink);
 			});
