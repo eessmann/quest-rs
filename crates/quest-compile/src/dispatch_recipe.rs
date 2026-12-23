@@ -13,7 +13,10 @@ pub use oracle::{
 	oracle_profile_storage_bytes,
 };
 
-use crate::{Control, ControlState, Error, GateAction, Operation, RegionPlan, Result};
+use crate::{
+	BudgetCategory, BudgetLease, BudgetLedger, Control, ControlState, Error, GateAction, Operation,
+	RegionPlan, Result,
+};
 use std::collections::BTreeSet;
 
 /// Finite ceilings applied before recursively expanding oracle work or publishing payloads.
@@ -101,9 +104,12 @@ impl PreparedRecipeInventory {
 	) -> Result<Self> {
 		Self::from_operations(
 			plan.num_qubits(),
-			plan.instructions().iter().map(crate::Instruction::operation),
+			plan.instructions()
+				.iter()
+				.map(crate::Instruction::operation),
 			density,
 			limits,
+			None,
 		)
 	}
 
@@ -112,6 +118,7 @@ impl PreparedRecipeInventory {
 		operations: impl Iterator<Item = &'a Operation>,
 		density: bool,
 		limits: RecipeLimits,
+		ledger: Option<&BudgetLedger>,
 	) -> Result<Self> {
 		let mut walk = InventoryWalker {
 			profiles: BTreeSet::new(),
@@ -131,6 +138,13 @@ impl PreparedRecipeInventory {
 			density,
 			width,
 			limits,
+			meter: ledger
+				.map(|ledger| {
+					ledger
+						.reserve(BudgetCategory::Verification, 0, 0)
+						.map(|storage| (ledger, storage))
+				})
+				.transpose()?,
 			work: 0,
 			storage_bytes: 0,
 		};
@@ -185,7 +199,8 @@ impl PreparedRecipeInventory {
 		self.retained_bytes
 	}
 }
-struct InventoryWalker {
+struct InventoryWalker<'a> {
+	meter: Option<(&'a BudgetLedger, BudgetLease)>,
 	profiles: BTreeSet<MatrixKey>,
 	pairs: BTreeSet<MatrixKey>,
 	result: PreparedRecipeInventory,
@@ -195,7 +210,7 @@ struct InventoryWalker {
 	work: usize,
 	storage_bytes: usize,
 }
-impl InventoryWalker {
+impl InventoryWalker<'_> {
 	fn operation(
 		&mut self,
 		op: &Operation,
@@ -203,13 +218,7 @@ impl InventoryWalker {
 		depth: usize,
 		scratch_live: usize,
 	) -> Result<()> {
-		self.work = self
-			.work
-			.checked_add(1)
-			.ok_or(Error::Budget("dispatch recipe work"))?;
-		if self.work > self.limits.work {
-			return Err(Error::Budget("dispatch recipe work"));
-		}
+		self.charge_work(1)?;
 		if depth > 64 {
 			return Err(Error::Budget("oracle nesting"));
 		}
@@ -235,7 +244,7 @@ impl InventoryWalker {
 							.ok_or(Error::Budget("dispatch recipe storage"))?,
 					)
 					.ok_or(Error::Budget("dispatch recipe storage"))?;
-				self.check_scratch(scratch)?;
+				let _scratch = self.scratch(scratch, scratch_live)?;
 				let profile = extended_profile(inherited, controls, self.width)?;
 				let recipe = MatrixRecipe::new(matrix, &profile)?;
 				let calls = recipe.native_apply_calls(self.density);
@@ -266,7 +275,7 @@ impl InventoryWalker {
 				let next_scratch = scratch_live
 					.checked_add(profile_len)
 					.ok_or(Error::Budget("dispatch recipe storage"))?;
-				self.check_scratch(next_scratch)?;
+				let _scratch = self.scratch(next_scratch, scratch_live)?;
 				let profile = extended_profile(inherited, controls, self.width)?;
 				if profile
 					.len()
@@ -326,13 +335,23 @@ impl InventoryWalker {
 		// Include the first node and the amortized tree storage for each key.
 		let key_bytes = const { size_of::<MatrixKey>() + 128 };
 		let roots = if self.profiles.is_empty() { 2048 } else { 0 };
+		let added = key_bytes
+			.checked_add(roots)
+			.and_then(|n| n.checked_add(if new_pair { key_bytes } else { 0 }))
+			.ok_or(Error::StorageLimit)?;
+		// Native handles exist only in the forecast. Compiler scratch consists
+		// of the two lookup trees and the live inherited control profiles.
+		if let Some((ledger, lease)) = &mut self.meter {
+			ledger.extend(
+				lease,
+				u64::try_from(added).map_err(|_| Error::StorageLimit)?,
+			)?;
+		}
 		self.storage_bytes = self
 			.storage_bytes
-			.checked_add(roots)
-			.and_then(|n| n.checked_add(key_bytes))
-			.and_then(|n| n.checked_add(if new_pair { key_bytes } else { 0 }))
-			.and_then(|n| n.checked_add(payload))
-			.ok_or(Error::Budget("dispatch recipe storage"))?;
+			.checked_add(added)
+			.and_then(|n| n.checked_add(if self.meter.is_some() { 0 } else { payload }))
+			.ok_or(Error::StorageLimit)?;
 		self.check_scratch(scratch)?;
 		self.profiles.insert(profile);
 		self.result.unique_matrices = next;
@@ -398,7 +417,28 @@ impl InventoryWalker {
 			.ok_or(Error::Budget("state pass count overflow"))?;
 		Ok(())
 	}
+	fn scratch(&self, requested: usize, live: usize) -> Result<Option<BudgetLease>> {
+		self.check_scratch(requested)?;
+		self.meter
+			.as_ref()
+			.map(|(ledger, _)| {
+				let bytes = requested.checked_sub(live).ok_or(Error::StorageLimit)?;
+				ledger.reserve(
+					BudgetCategory::Verification,
+					0,
+					u64::try_from(bytes).map_err(|_| Error::StorageLimit)?,
+				)
+			})
+			.transpose()
+	}
 	fn charge_work(&mut self, count: usize) -> Result<()> {
+		if let Some((ledger, _)) = self.meter.as_ref() {
+			ledger.reserve(
+				BudgetCategory::Verification,
+				u64::try_from(count).map_err(|_| Error::WorkLimit)?,
+				0,
+			)?;
+		}
 		self.work = self
 			.work
 			.checked_add(count)

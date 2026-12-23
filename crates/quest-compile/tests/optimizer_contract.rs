@@ -609,3 +609,34 @@ fn plan_cost_derives_u_signed_flips_and_density_scalar_noop() -> Result<()> {
 	expect_eq!(cost.arithmetic(), 19);
 	Ok(())
 }
+
+#[gtest]
+fn native_forecast_reserves_only_inventory_scratch_and_releases_it() -> Result<()> {
+	let mut b = QuantumRegionBuilder::new(1, 0)?;
+	let q = b.qubit(0)?;
+	let matrix = quest_compile::BoundGate::H.matrix(MatrixPolicy::default())?;
+	b.numerical(matrix, &[q], &[])?;
+	let plan = b.finish()?.bind(&[])?.plan()?;
+	let deployment =
+		DeploymentSnapshot::new(DeploymentKind::StateVector, 1, false, false, false, 0, 1, 2)?;
+	let target = OptimizationTarget::once(deployment, CostProfile::default())?;
+	let ledger = BudgetLedger::new(OptimizationLimits::default());
+	let score = target.forecast(&plan, &ledger)?;
+	let usage = ledger.usage();
+	expect_eq!(usage.retained_bytes, 0);
+	expect_gt!(usage.peak_bytes, 0);
+	expect_lt!(usage.peak_bytes, 8192);
+	let exact = BudgetLedger::new(OptimizationLimits::new(usage.work, usage.peak_bytes)?);
+	expect_eq!(target.forecast(&plan, &exact)?, score);
+	let short = BudgetLedger::new(OptimizationLimits::new(
+		usage.work,
+		usage.peak_bytes.saturating_sub(1),
+	)?);
+	expect_true!(matches!(
+		target.forecast(&plan, &short),
+		Err(quest_compile::Error::StorageLimit)
+	));
+	expect_eq!(short.usage().retained_bytes, 0);
+	expect_gt!(short.usage().work, 0);
+	Ok(())
+}

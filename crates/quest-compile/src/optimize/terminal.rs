@@ -438,8 +438,7 @@ impl TerminalPasses for BoundRegion {
 		if self.num_qubits() > target.deployment().width() {
 			return Err(Error::Budget("terminal embedded width"));
 		}
-		let retained = self.retained_bytes()?;
-		let input = ledger.reserve(BudgetCategory::Candidate, 0, as_u64(retained)?)?;
+		let input = ledger.admit_bound(&self, size_of::<TerminalOutcome>())?;
 		let claim =
 			crate::ScopedClaim::unchanged(crate::OptimizerSnapshot::Bound(self.snapshot_id()));
 		let mut outcome = TerminalOutcome {
@@ -463,12 +462,9 @@ impl TerminalPasses for BoundRegion {
 		let result = terminal_search(&mut outcome, options, target, ledger);
 		match result {
 			Ok(()) => (),
-			Err(Error::Budget(reason)) => {
-				outcome.report.status = if reason.contains("work") {
-					TerminalStatus::WorkLimit
-				} else {
-					TerminalStatus::StorageLimit
-				}
+			Err(Error::WorkLimit) => outcome.report.status = TerminalStatus::WorkLimit,
+			Err(Error::StorageLimit | Error::Budget(_)) => {
+				outcome.report.status = TerminalStatus::StorageLimit
 			}
 			Err(Error::Unsupported(_)) => outcome.report.status = TerminalStatus::Unscorable,
 			Err(error) => return Err(error),

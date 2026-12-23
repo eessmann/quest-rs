@@ -1,7 +1,7 @@
 //! `QuEST` dispatch inventory and exact, dimensionless Native V2 scoring.
 use super::{CommunicationCost, DeploymentKind, DeploymentSnapshot, OpaqueTrace};
 use crate::{
-	BudgetCategory, BudgetLedger, Error, Operation, RBig, Result,
+	BudgetLedger, Error, Operation, RBig, Result,
 	dispatch_recipe::{PreparedRecipeInventory, RecipeLimits},
 };
 use dashu_int::IBig;
@@ -81,18 +81,14 @@ impl NativeCost {
 		deployment: DeploymentSnapshot,
 		ledger: &BudgetLedger,
 	) -> Result<Self> {
-		let (work, bytes) = ledger.remaining()?;
-		let _storage = ledger.reserve(BudgetCategory::Verification, 0, bytes)?;
-		let allowance = ledger.reserve_work_allowance(work)?;
-		let limits = RecipeLimits::new(
-			usize::try_from(work).map_err(|_| Error::Budget("recipe work"))?,
-			RecipeLimits::default().profiles(),
-			usize::try_from(bytes).map_err(|_| Error::Budget("recipe storage"))?,
-		)?;
 		let density = deployment.kind() == DeploymentKind::DensityMatrix;
-		let inventory = PreparedRecipeInventory::from_operations(width, operations, density, limits)?;
-		allowance
-			.commit(u64::try_from(inventory.work()).map_err(|_| Error::Budget("recipe work"))?)?;
+		let inventory = PreparedRecipeInventory::from_operations(
+			width,
+			operations,
+			density,
+			RecipeLimits::default(),
+			Some(ledger),
+		)?;
 		Ok(Self {
 			payload_bytes: u64::try_from(inventory.payload_bytes())
 				.map_err(|_| Error::Budget("payload cost"))?,

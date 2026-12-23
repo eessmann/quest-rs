@@ -1,5 +1,8 @@
 //! Per-request work and storage reservations.
+mod publication;
 use crate::{Error, Result};
+use quest_language::quantum::MatrixStorage;
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// Hard ceilings shared by every stage of one optimizer request.
@@ -61,6 +64,7 @@ pub struct BudgetUsage {
 #[derive(Debug, Default)]
 struct LedgerState {
 	usage: BudgetUsage,
+	matrices: BTreeMap<MatrixStorage, usize>,
 }
 
 impl LedgerState {
@@ -121,8 +125,19 @@ impl BudgetLedger {
 		Ok(BudgetLease {
 			category,
 			bytes,
+			matrices: Vec::new(),
 			state: Arc::clone(&self.state),
 		})
+	}
+	/// Grow an existing reservation before extending a live allocation.
+	pub(crate) fn extend(&self, lease: &mut BudgetLease, bytes: u64) -> Result<()> {
+		if !Arc::ptr_eq(&self.state, &lease.state) {
+			return Err(Error::InvalidId);
+		}
+		let total = lease.bytes.checked_add(bytes).ok_or(Error::StorageLimit)?;
+		lock(&self.state).reserve(self.limits, 0, bytes)?;
+		lease.bytes = total;
+		Ok(())
 	}
 	pub(crate) fn reserve_work_allowance(&self, maximum: u64) -> Result<WorkAllowance> {
 		lock(&self.state).reserve(self.limits, maximum, 0)?;
@@ -165,6 +180,7 @@ impl WorkAllowance {
 pub struct BudgetLease {
 	category: BudgetCategory,
 	bytes: u64,
+	matrices: Vec<MatrixStorage>,
 	state: SharedState,
 }
 impl BudgetLease {
@@ -185,6 +201,8 @@ impl BudgetLease {
 }
 impl Drop for BudgetLease {
 	fn drop(&mut self) {
-		lock(&self.state).release(self.bytes);
+		let mut state = lock(&self.state);
+		state.release(self.bytes);
+		state.release_matrices(&mut self.matrices);
 	}
 }
