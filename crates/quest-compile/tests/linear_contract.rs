@@ -140,11 +140,15 @@ fn cnot_cancellations_and_preflight_bounds_are_checked() -> Result<()> {
 		)
 		.is_err()
 	);
+	let exhausted = LinearOptions {
+		max_work: 0,
+		..LinearOptions::default()
+	};
+	expect_true!(matches!(
+		synthesize_cnot(2, &source, exhausted),
+		Err(quest_compile::Error::WorkLimit)
+	));
 	for options in [
-		LinearOptions {
-			max_work: 0,
-			..LinearOptions::default()
-		},
 		LinearOptions {
 			max_bytes: 0,
 			..LinearOptions::default()

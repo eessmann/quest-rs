@@ -580,6 +580,7 @@ fn transform(
 			.ok_or(crate::Error::InvalidId)?
 			.instructions = output;
 	}
+	drop(constants);
 	if rewrites.is_empty() {
 		return Ok((None, status));
 	}

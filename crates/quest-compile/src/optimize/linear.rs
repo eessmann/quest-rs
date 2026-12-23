@@ -104,12 +104,9 @@ pub struct Work {
 }
 impl Work {
 	pub fn charge(&mut self, amount: usize) -> Result<()> {
-		self.used = self
-			.used
-			.checked_add(amount)
-			.ok_or(Error::Budget("linear work"))?;
+		self.used = self.used.checked_add(amount).ok_or(Error::WorkLimit)?;
 		if self.used > self.maximum {
-			return Err(Error::Budget("linear work"));
+			return Err(Error::WorkLimit);
 		}
 		Ok(())
 	}

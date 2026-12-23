@@ -114,6 +114,7 @@ impl BudgetLedger {
 			*refs = refs.saturating_add(1);
 			owner.matrices.push(key.clone());
 		}
+		drop(state);
 		owner.bytes = metadata;
 		Ok(())
 	}
@@ -128,7 +129,7 @@ impl LedgerState {
 				if *refs == 0 {
 					self.matrices.remove(&key);
 					if self.matrices.is_empty() {
-						self.matrices = Default::default();
+						self.matrices = std::collections::BTreeMap::default();
 					}
 					refund = refund
 						.saturating_add(INDEX_BYTES)

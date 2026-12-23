@@ -114,12 +114,16 @@ fn structured_beam_scopes_fusion_to_the_selected_executable() -> Result<()> {
 fn structured_pipeline_exhaustion_retains_original_publication() -> Result<()> {
 	let program = Program::<Constructed>::parse("qubit q; h q; h q;", "pipeline.qasm")?.verify()?;
 	let snapshot = program.ssa().snapshot();
-	let outcome = program.optimize_structured(
-		&options(1, ApproximationMode::Disabled)?,
-		&BudgetLedger::new(OptimizationLimits::new(1, 256 * 1024 * 1024)?),
-	)?;
-	expect_eq!(outcome.report().status(), TerminalStatus::WorkLimit);
-	expect_eq!(outcome.program().ssa().snapshot(), snapshot);
+	// Exhaustion before and during the SSA analysis must both identify work.
+	for work in [1, 2] {
+		let ledger = BudgetLedger::new(OptimizationLimits::new(work, 256 * 1024 * 1024)?);
+		let outcome = program
+			.clone()
+			.optimize_structured(&options(1, ApproximationMode::Disabled)?, &ledger)?;
+		expect_eq!(outcome.report().status(), TerminalStatus::WorkLimit);
+		expect_eq!(outcome.program().ssa().snapshot(), snapshot);
+		expect_eq!(ledger.usage().work, work);
+	}
 	Ok(())
 }
 
@@ -592,5 +596,41 @@ fn structured_comparison_exhaustion_preserves_the_admitted_rounded_baseline() ->
 	let plan = outcome.into_program().lower()?.plan()?;
 	expect_eq!(plan.oracle_captures().len(), 2);
 	expect_eq!(ledger.usage().retained_bytes, 0);
+	Ok(())
+}
+
+#[gtest]
+fn structured_terminal_replays_the_peak_and_falls_back_one_byte_short() -> Result<()> {
+	let program = Program::<Constructed>::parse("qubit q; h q; x q;", "peak.qasm")?.verify()?;
+	let options = options(1, ApproximationMode::Disabled)?;
+	let run = |ledger: &BudgetLedger| {
+		program
+			.clone()
+			.fuse_terminal(TerminalOptions::default(), &options, ledger)
+	};
+	let full = BudgetLedger::new(OptimizationLimits::default());
+	let winner = run(&full)?;
+	let usage = full.usage();
+	expect_gt!(usage.peak_bytes, usage.retained_bytes);
+	expect_eq!(winner.report().status(), TerminalStatus::Complete);
+	let exact = BudgetLedger::new(OptimizationLimits::new(usage.work, usage.peak_bytes)?);
+	let replay = run(&exact)?;
+	expect_eq!(replay.report().claim().kind(), PassClaim::NumericalRounding);
+	expect_eq!(replay.report().status(), TerminalStatus::Complete);
+	expect_eq!(exact.usage(), usage);
+	let short = BudgetLedger::new(OptimizationLimits::new(
+		usage.work,
+		usage.peak_bytes.saturating_sub(1),
+	)?);
+	let fallback = run(&short)?;
+	expect_eq!(fallback.report().status(), TerminalStatus::StorageLimit);
+	expect_eq!(fallback.report().claim().kind(), PassClaim::Unchanged);
+	expect_eq!(
+		fallback.program().ssa().snapshot(),
+		program.ssa().snapshot()
+	);
+	expect_lt!(short.usage().peak_bytes, usage.peak_bytes);
+	drop(fallback);
+	expect_eq!(short.usage().retained_bytes, 0);
 	Ok(())
 }
