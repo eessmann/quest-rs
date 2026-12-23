@@ -75,3 +75,7 @@ quest-build = { workspace = true }
 [[bench]]
 name = "runtime"
 harness = false
+
+[[example]]
+name = "mpi_prepared_reuse"
+required-features = ["mpi"]

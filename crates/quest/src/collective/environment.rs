@@ -56,6 +56,7 @@ use super::{
 use crate::{
 	Complex64, EnvironmentView, Error, Executable, MemoryBudget, Outcome, Probability, Program,
 	QubitCount, Register, Result, RunOutput, StateVector,
+	dispatch_recipe::GateRecipeLibrary,
 	environment::{Reservation, RuntimeResources},
 	error::BackendResult,
 	preparation::RegisterShape,
@@ -374,6 +375,29 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 		&self,
 		program: Program<Executable>,
 	) -> Result<PreparedCoherentProgram<'_, 'comm, 'runtime>> {
+		self.prepare_coherent_using(program, None)
+	}
+
+	/// Prepare with this rank's library of pure gate decompositions. Its
+	/// contents and growth limits can differ between ranks. Each owner
+	/// still admits the common native schedule independently.
+	///
+	/// # Errors
+	/// As for [`Self::prepare_coherent`]. Rejection can leave valid entries
+	/// in a local library.
+	pub fn prepare_coherent_with_library(
+		&self,
+		program: Program<Executable>,
+		library: &mut GateRecipeLibrary,
+	) -> Result<PreparedCoherentProgram<'_, 'comm, 'runtime>> {
+		self.prepare_coherent_using(program, Some(library))
+	}
+
+	fn prepare_coherent_using(
+		&self,
+		program: Program<Executable>,
+		library: Option<&mut GateRecipeLibrary>,
+	) -> Result<PreparedCoherentProgram<'_, 'comm, 'runtime>> {
 		self.step(Operation::Prepare, &[], |step| {
 			let output_bytes = crate::output_storage::estimated_bytes(program.ssa())?;
 			let program_bytes = program
@@ -412,7 +436,13 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 			// Every rank admits over one agreed fingerprint.
 			let inputs = self.resources.preparation_inputs()?;
 			step.require_equal(&inputs.fingerprint_bytes());
-			let admission = self.resources.admit_plan(plan, &inputs)?;
+			let admission = self.resources.admit_plan(plan, &inputs, library)?;
+			let mut report = admission.preparation_report();
+			report.retained_bytes = report
+				.retained_bytes
+				.checked_add(program_bytes)
+				.ok_or(Error::Overflow)?;
+			super::admission::agree_matrix_pairs(step, &admission);
 			step.commit(admission, |admission, effect| {
 				let inner = admission.materialize()?;
 				drop(region_storage);
@@ -421,6 +451,7 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 					program,
 					output,
 					output_bytes,
+					report,
 					_program_storage: program_storage,
 					environment: self,
 					id: effect.sequence(),
@@ -682,11 +713,18 @@ pub struct PreparedCoherentProgram<'env, 'comm, 'runtime> {
 	program: Program<Executable>,
 	output: RunOutput,
 	output_bytes: usize,
+	report: crate::PreparationReport,
 	_program_storage: crate::environment::Reservation<'env>,
 	pub(crate) environment: &'env CollectiveEnvironment<'comm, 'runtime>,
 	pub(crate) id: Sequence,
 }
 impl PreparedCoherentProgram<'_, '_, '_> {
+	/// This rank's retained resources, including the structured plan and
+	/// common output in addition to the finite region.
+	#[must_use]
+	pub const fn preparation_report(&self) -> crate::PreparationReport {
+		self.report
+	}
 	#[must_use]
 	pub const fn plan(&self) -> &Program<Executable> {
 		&self.program
@@ -694,6 +732,16 @@ impl PreparedCoherentProgram<'_, '_, '_> {
 	#[must_use]
 	pub const fn prepared_oracle_bodies(&self) -> usize {
 		self.inner.prepared_oracle_bodies()
+	}
+	/// Distinct signed matrix descriptors across direct uses and oracle bodies.
+	#[must_use]
+	pub const fn prepared_matrix_variants(&self) -> usize {
+		self.inner.prepared_matrix_variants()
+	}
+	/// Physical forward and adjoint pairs allocated on this rank.
+	#[must_use]
+	pub const fn prepared_matrix_pairs(&self) -> usize {
+		self.inner.prepared_matrix_pairs()
 	}
 	/// The sequence number of the step that prepared this program.
 	#[must_use]

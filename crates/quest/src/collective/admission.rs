@@ -5,6 +5,24 @@ use quest_compile::{
 	dispatch_recipe::{DispatchStep, GateRecipe, NativeDispatch, PrimitiveGate},
 };
 
+/// The semantic payload already binds all values, evidence and signed controls.
+///
+/// Bind the admitted physical pair mapping too. First uses give native allocation
+/// order, independently of addresses and the ordering of the lookup trees.
+#[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
+pub fn agree_matrix_pairs<S: ?Sized>(
+	step: &mut super::Step<'_, S>,
+	plan: &crate::execution::AdmittedPlan<'_>,
+) {
+	step.require_equal_with(|sink| {
+		let ids = plan.matrix_pair_ids();
+		sink.write_word(ids.len());
+		for id in ids {
+			sink.write_word(id);
+		}
+	});
+}
+
 pub fn admit(plan: &RegionPlan, ranks: usize, limit: usize) -> Result<()> {
 	let local = 1usize
 		.checked_shl(u32::try_from(plan.num_qubits()).map_err(|_| Error::Overflow)?)
@@ -73,7 +91,9 @@ impl<'a> Admission<'a> {
 				controls,
 			} => {
 				if !matrix.is_diagonal() {
-					if matrix.unitary_evidence().is_some() {
+					if quest_compile::dispatch_recipe::MatrixRecipe::new(matrix, &[])?
+						.uses_native_controls()
+					{
 						self.targets(targets.len().max(1))?;
 					} else {
 						self.targets(
@@ -221,6 +241,155 @@ mod tests {
 #[cfg(test)]
 mod unitary_controls_tests {
 	use super::*;
+	#[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
+	#[googletest::gtest]
+	fn admitted_pair_order_uses_first_request_and_rejects_insufficient_storage_before_commit()
+	-> googletest::Result<()> {
+		use googletest::prelude::*;
+		use quest_compile::{MatrixPolicy, NumericalOperator, QuantumRegionBuilder};
+		let environment = crate::Environment::builder().build()?;
+		let resources = &environment.resources;
+		let build =
+			|share: bool| -> crate::Result<RegionPlan> {
+				let source =
+					faer::Mat::from_fn(2, 2, |r, c| crate::Complex64::new(f64::from(r != c), 0.));
+				let unitary =
+					|| {
+						NumericalOperator::from_view(&source, MatrixPolicy::default())?
+							.admit_unitary(1e-12, MatrixPolicy::default(), 64)
+					};
+				let first = unitary()?;
+				let last = if share { first.clone() } else { unitary()? };
+				let mut builder = QuantumRegionBuilder::new(3, 0)?;
+				let target = builder.qubit(0)?;
+				let control = builder.qubit(2)?;
+				builder.numerical(first.clone(), &[target], &[])?;
+				builder.numerical(unitary()?, &[target], &[])?;
+				builder.numerical(
+					last,
+					&[target],
+					&[Control::new(control, ControlState::Zero)],
+				)?;
+				builder.numerical(first, &[target], &[])?;
+				Ok(builder.finish()?.bind(&[])?.plan()?)
+			};
+		for shared in [true, false, true] {
+			let before = resources.allocated_bytes();
+			let plan = build(shared)?;
+			admit(&plan, 4, 4096)?;
+			let mut inputs = resources.preparation_inputs()?;
+			let admission = resources.admit_plan(plan.clone(), &inputs, None)?;
+			let expected = if shared { [0, 1, 0] } else { [0, 1, 2] };
+			expect_eq!(admission.matrix_pair_ids().collect::<Vec<_>>(), expected);
+			let reserved = resources.allocated_bytes().saturating_sub(before);
+			drop(admission);
+			inputs.available = reserved.saturating_sub(1);
+			expect_true!(matches!(
+				resources.admit_plan(plan, &inputs, None),
+				Err(Error::Budget { .. })
+			));
+			expect_eq!(resources.allocated_bytes(), before);
+		}
+		Ok(())
+	}
+
+	#[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
+	#[googletest::gtest]
+	fn releasing_matrix_uploads_makes_room_for_a_second_owner() -> googletest::Result<()> {
+		use googletest::prelude::*;
+		use quest_compile::{MatrixPolicy, NumericalOperator, QuantumRegionBuilder};
+		const UPLOAD: usize =
+			size_of::<crate::execution::MatrixUpload>() + size_of::<[[crate::Complex64; 4]; 2]>();
+		let env = crate::Environment::builder().build()?;
+		let resources = &env.resources;
+		let mut builder = QuantumRegionBuilder::new(1, 0)?;
+		let swap = NumericalOperator::from_fn(2, MatrixPolicy::default(), |r, c| {
+			crate::Complex64::new(f64::from(r != c), 0.)
+		})?;
+		builder.numerical(swap, &[builder.qubit(0)?], &[])?;
+		let plan = builder.finish()?.bind(&[])?.plan()?;
+		let mut inputs = resources.preparation_inputs()?;
+		let first = resources.admit_plan(plan.clone(), &inputs, None)?;
+		let held = first.preparation_report().retained_bytes;
+		// Lookup trees and request tuples are gone before commit. Both
+		// row-major transfers must still be charged until materialization.
+		expect_eq!(resources.allocated_bytes().checked_sub(held), Some(UPLOAD));
+
+		// Leave precisely one more walk's peak once the first upload drops.
+		inputs.available = held;
+		let Err(Error::Budget {
+			requested: peak, ..
+		}) = resources.admit_plan(plan.clone(), &inputs, None)
+		else {
+			return fail!("expected the matrix request to exceed its retained charge");
+		};
+		expect_gt!(peak, resources.allocated_bytes());
+		let spare = resources
+			.memory_budget()
+			.bytes()
+			.checked_sub(held)
+			.and_then(|n| n.checked_sub(peak))
+			.or_fail()?;
+		let guard = resources.reserve(spare)?;
+		expect_true!(matches!(
+			resources.admit_plan(plan.clone(), &resources.preparation_inputs()?, None),
+			Err(Error::Budget { .. })
+		));
+		let first = first.materialize()?;
+		expect_eq!(resources.preparation_inputs()?.available, peak);
+		let second = resources
+			.admit_plan(plan, &resources.preparation_inputs()?, None)?
+			.materialize()?;
+		drop(guard);
+		expect_eq!(resources.allocated_bytes().checked_sub(held), Some(held));
+		drop(first);
+		expect_eq!(resources.allocated_bytes(), held);
+		drop(second);
+		expect_eq!(resources.allocated_bytes(), 0);
+		Ok(())
+	}
+
+	#[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
+	#[googletest::gtest]
+	fn a_library_hit_still_needs_lookup_storage_before_commit() -> googletest::Result<()> {
+		use googletest::prelude::*;
+		use quest_compile::{Gate, QuantumRegionBuilder, dispatch_recipe::GateRecipeLibrary};
+		let environment = crate::Environment::builder().build()?;
+		let resources = &environment.resources;
+		let mut builder = QuantumRegionBuilder::new(2, 0)?;
+		for wire in [0, 1, 0] {
+			builder.gate(Gate::H, &[builder.qubit(wire)?], &[])?;
+		}
+		let plan = builder.finish()?.bind(&[])?.plan()?;
+		admit(&plan, 2, 4096)?;
+		let mut library = GateRecipeLibrary::default();
+		let mut inputs = resources.preparation_inputs()?;
+		let first = resources.admit_plan(plan.clone(), &inputs, Some(&mut library))?;
+		let held = resources.allocated_bytes();
+		let report = first.preparation_report();
+		expect_eq!(report.static_gates, 3);
+		expect_eq!(report.shared_decompositions, 1);
+		expect_eq!(report.retained_bytes, held);
+		let library_bytes = library.retained_bytes();
+		// Even the warm walk must fit the temporary lookup alongside the
+		// retained slots. A rejected walk leaves the first admission intact.
+		inputs.available = held;
+		expect_true!(matches!(
+			resources.admit_plan(plan.clone(), &inputs, Some(&mut library)),
+			Err(Error::Budget { .. })
+		));
+		expect_eq!(resources.allocated_bytes(), held);
+		expect_eq!(library.retained_bytes(), library_bytes);
+		let second =
+			resources.admit_plan(plan, &resources.preparation_inputs()?, Some(&mut library))?;
+		expect_eq!(second.preparation_report(), report);
+		drop(first);
+		expect_eq!(resources.allocated_bytes(), held);
+		drop(second);
+		expect_eq!(resources.allocated_bytes(), 0);
+		Ok(())
+	}
+
 	#[test]
 	fn dense_unitary_uses_target_count_and_general_keeps_embedding_bound() {
 		let values = faer::Mat::from_fn(2, 2, |r, c| crate::Complex64::new(f64::from(r != c), 0.));

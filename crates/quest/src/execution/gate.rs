@@ -1,21 +1,24 @@
 //! Lower an action once its operands are known and execute the resulting
 //! `QuEST` calls in recipe order. Static gates own their admitted operands.
 use super::NativeControls;
-use crate::{Error, Register, RegisterKind, Result, error::BackendResult, values::reserve_vec};
+use crate::{
+	Error, Register, RegisterKind, Result, error::BackendResult, preparation::Requests,
+	values::reserve_vec,
+};
 use quest_compile::{
 	GateAction,
-	dispatch_recipe::{DispatchStep, GateRecipe, NativeDispatch, PrimitiveGate},
+	dispatch_recipe::{DispatchStep, GateDecomposition, GateRecipe, NativeDispatch, PrimitiveGate},
 	language::vm::GateRequest,
 };
 
 pub(super) struct StaticGate {
-	recipe: GateRecipe,
+	decomposition: GateDecomposition,
 	targets: Vec<i32>,
 	controls: NativeControls,
 }
 
 impl StaticGate {
-	/// Heap buffers only. The enclosing slot already includes the inline recipe.
+	/// Heap buffers only. The enclosing slot already includes the decomposition handle.
 	pub(super) fn operand_bytes(targets: usize, controls: usize) -> Result<usize> {
 		// NativeControls reserves wires, states, phase targets and zero indices.
 		let control_bytes = controls
@@ -29,19 +32,23 @@ impl StaticGate {
 	}
 
 	pub(super) fn new(
-		action: GateAction,
+		requests: &mut Requests<'_>,
+		action: &GateAction,
 		targets: Vec<i32>,
 		controls: NativeControls,
 	) -> Result<Self> {
-		let recipe = GateRecipe::lower(action, controls.zeros.len())?;
 		Ok(Self {
-			recipe,
+			decomposition: requests.gate(action)?,
 			targets,
 			controls,
 		})
 	}
 
-	pub(super) fn prepare(request: GateRequest<'_>, qubits: usize) -> Result<Self> {
+	pub(super) fn prepare(
+		requests: &mut Requests<'_>,
+		request: GateRequest<'_>,
+		qubits: usize,
+	) -> Result<Self> {
 		let check = |wire: usize| {
 			if wire >= qubits {
 				return Err(Error::RegisterMismatch);
@@ -61,11 +68,14 @@ impl StaticGate {
 				.map(|control| Ok((check(control.qubit)?, control.positive))),
 			targets.first().copied(),
 		)?;
-		Self::new(request.action()?, targets, controls)
+		Self::new(requests, &request.action()?, targets, controls)
 	}
 
 	pub(super) fn execute<K: RegisterKind>(&self, register: &mut Register<'_, K>) -> Result<()> {
-		execute_recipe(register, &self.recipe, &self.targets, &self.controls)
+		let recipe = self
+			.decomposition
+			.with_zero_controls(self.controls.zeros.len())?;
+		execute_recipe(register, &recipe, &self.targets, &self.controls)
 	}
 }
 

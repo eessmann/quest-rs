@@ -16,7 +16,7 @@ use crate::{Complex64, Error, Result};
 use crate::{Outcome, QubitCount, environment::Reservation};
 use crate::{
 	error::BackendResult,
-	register::{Register, RegisterKind, matrix},
+	register::{Register, RegisterKind},
 	values::reserve_vec,
 };
 use cxx::UniquePtr;
@@ -57,6 +57,11 @@ pub fn admit_native_unitary(matrix: &quest_compile::NumericalOperator, epsilon: 
 	Ok(())
 }
 
+#[derive(Clone, Copy)]
+pub struct MatrixDispatch<'a> {
+	pub(crate) pair: &'a NativeMatrix,
+	pub(crate) states: &'a [i32],
+}
 pub enum NativeMatrix {
 	Dense {
 		forward: UniquePtr<quest_sys::CompMatr>,
@@ -66,7 +71,6 @@ pub enum NativeMatrix {
 	UnitaryDense {
 		forward: UniquePtr<quest_sys::CompMatr>,
 		adjoint: UniquePtr<quest_sys::CompMatr>,
-		states: Vec<i32>,
 		target_count: usize,
 	},
 	Diagonal {
@@ -199,9 +203,10 @@ impl crate::environment::RuntimeResources {
 		&self,
 		plan: RegionPlan,
 		inputs: &PreparationInputs,
+		library: Option<&mut quest_compile::dispatch_recipe::GateRecipeLibrary>,
 	) -> Result<AdmittedPlan<'_>> {
 		QubitCount::new(plan.num_qubits())?;
-		let mut requests = Requests::new(inputs, plan.num_qubits())?;
+		let mut requests = Requests::new(inputs, plan.num_qubits())?.with_library(library);
 		requests.fixed(
 			plan.instructions()
 				.len()
@@ -209,7 +214,6 @@ impl crate::environment::RuntimeResources {
 					const {
 						size_of::<quest_compile::Instruction>()
 							+ size_of::<PreparedOp>()
-							+ size_of::<NativeMatrix>()
 							+ size_of::<UniquePtr<quest_sys::KrausMap>>()
 					},
 				)
@@ -231,7 +235,7 @@ impl crate::environment::RuntimeResources {
 		let mut bits = reserve_vec(plan.num_bits())?;
 		bits.resize(plan.num_bits(), false);
 		let admitted = requests.admit()?;
-		let reservation = self.reserve(admitted.bytes()?)?;
+		let (reservation, uploads) = admitted.reserve(self)?;
 		let stamp = NumericalStamp::new(self, plan.num_qubits(), &admitted, inputs);
 		Ok(AdmittedPlan {
 			plan,
@@ -240,6 +244,7 @@ impl crate::environment::RuntimeResources {
 			admitted,
 			stamp,
 			reservation,
+			_uploads: uploads,
 		})
 	}
 }
@@ -253,9 +258,19 @@ pub struct AdmittedPlan<'env> {
 	admitted: crate::preparation::Admitted,
 	stamp: NumericalStamp<'env>,
 	reservation: Reservation<'env>,
+	_uploads: Reservation<'env>,
 }
 #[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
 impl<'env> AdmittedPlan<'env> {
+	#[cfg(any(test, all(feature = "mpi", quest_native_mpi)))]
+	pub(crate) const fn preparation_report(&self) -> crate::PreparationReport {
+		self.admitted.preparation_report()
+	}
+	/// Every signed descriptor's physical pair, numbered by first request.
+	pub(crate) fn matrix_pair_ids(&self) -> impl ExactSizeIterator<Item = usize> {
+		self.admitted.matrix_pair_ids()
+	}
+
 	#[cfg(feature = "qsvt")]
 	pub(crate) fn dispatch_scratch(&self) -> Result<Reservation<'_>> {
 		self.stamp
@@ -290,6 +305,14 @@ impl<'env> PreparedRegion<'env> {
 	#[cfg(all(feature = "mpi", quest_native_mpi))]
 	pub const fn prepared_oracle_bodies(&self) -> usize {
 		self.pools.oracle_bodies()
+	}
+	#[cfg(all(feature = "mpi", quest_native_mpi))]
+	pub(crate) const fn prepared_matrix_variants(&self) -> usize {
+		self.pools.matrix_variants()
+	}
+	#[cfg(all(feature = "mpi", quest_native_mpi))]
+	pub(crate) const fn prepared_matrix_pairs(&self) -> usize {
+		self.pools.matrix_pairs()
 	}
 	#[cfg(feature = "qsvt")]
 	pub(crate) const fn stamp(&self) -> &NumericalStamp<'env> {
@@ -330,7 +353,7 @@ impl<'env> PreparedRegion<'env> {
 /// The one walk: charge, request, build. Operand storage is charged once per
 /// instruction; `walk_native` charges what each prepared op adds.
 #[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
-fn walk(op: &Operation, requests: &mut Requests) -> Result<PreparedOp> {
+fn walk(op: &Operation, requests: &mut Requests<'_>) -> Result<PreparedOp> {
 	requests.fixed(op.operand_storage_bytes()?)?;
 	walk_native(op, requests)
 }
@@ -339,7 +362,7 @@ fn walk(op: &Operation, requests: &mut Requests) -> Result<PreparedOp> {
 	clippy::too_many_lines,
 	reason = "One walk charges, requests and builds the prepared op for every operation kind"
 )]
-fn walk_native(op: &Operation, requests: &mut Requests) -> Result<PreparedOp> {
+fn walk_native(op: &Operation, requests: &mut Requests<'_>) -> Result<PreparedOp> {
 	let control_bytes = |count: usize| {
 		count
 			.checked_mul(const { 3 * size_of::<i32>() + size_of::<usize>() })
@@ -381,7 +404,8 @@ fn walk_native(op: &Operation, requests: &mut Requests) -> Result<PreparedOp> {
 			let targets = wires(targets, targets.len())?;
 			let controls = NativeControls::new(controls, targets.first().copied())?;
 			Ok(PreparedOp::Gate(StaticGate::new(
-				GateAction::Gate(gate.clone()),
+				requests,
+				&GateAction::Gate(gate.clone()),
 				targets,
 				controls,
 			)?))
@@ -389,7 +413,8 @@ fn walk_native(op: &Operation, requests: &mut Requests) -> Result<PreparedOp> {
 		Operation::GlobalPhase { radians, controls } => {
 			requests.fixed(StaticGate::operand_bytes(0, controls.len())?)?;
 			Ok(PreparedOp::Gate(StaticGate::new(
-				GateAction::GlobalPhase(*radians),
+				requests,
+				&GateAction::GlobalPhase(*radians),
 				Vec::new(),
 				NativeControls::new(controls, None)?,
 			)?))
@@ -499,72 +524,92 @@ pub fn prepare_kraus(
 	Ok(map)
 }
 
-pub fn prepare_numerical(
-	numerical: &quest_compile::NumericalOperator,
-	controls: &[bool],
-) -> Result<NativeMatrix> {
-	let recipe = MatrixRecipe::new(numerical, controls)?;
-	if recipe.uses_native_controls() {
-		// Preparation admission already held its unitary evidence to the snapshot's
-		// validation epsilon, and run admission holds the fingerprint unchanged.
-		let mut states = reserve_vec(controls.len())?;
-		states.extend(controls.iter().copied().map(i32::from));
-		return Ok(NativeMatrix::UnitaryDense {
-			forward: native_matrix(numerical.view())?,
-			adjoint: native_matrix(numerical.view().adjoint())?,
-			states,
-			target_count: numerical.num_qubits(),
-		});
-	}
-	let dim = recipe.dimension();
-	if recipe.is_diagonal() {
-		let mut values = reserve_vec(dim)?;
+/// Both row-major transfers and all conversions are prepared before collective
+/// commit. Materialization only creates and fills the two native handles.
+pub struct MatrixUpload {
+	forward: Vec<quest_sys::QuestComplex>,
+	adjoint: Vec<quest_sys::QuestComplex>,
+	qubits: usize,
+	width: i32,
+	dimension: i64,
+	diagonal: bool,
+	native_controls: bool,
+}
+impl MatrixUpload {
+	pub(crate) fn new(recipe: MatrixRecipe<'_>) -> Result<Self> {
+		let dim = recipe.native_dimension();
+		let entries = if recipe.is_diagonal() {
+			dim
+		} else {
+			dim.checked_mul(dim).ok_or(Error::Overflow)?
+		};
+		let mut forward = crate::values::matrix_buffer(entries)?;
+		let mut adjoint = crate::values::matrix_buffer(entries)?;
+		let mut push = |row, col| {
+			let v = recipe.value(row, col);
+			forward.push(quest_sys::QuestComplex { re: v.re, im: v.im });
+			let v = recipe.adjoint_value(row, col);
+			adjoint.push(quest_sys::QuestComplex { re: v.re, im: v.im });
+		};
 		for row in 0..dim {
-			let v = recipe.value(row, row);
-			values.push(quest_sys::QuestComplex { re: v.re, im: v.im });
+			if recipe.is_diagonal() {
+				push(row, row);
+			} else {
+				for col in 0..dim {
+					push(row, col);
+				}
+			}
 		}
-		let qubits = usize::try_from(dim.ilog2()).map_err(|_| Error::Overflow)?;
-		let width = i32::try_from(qubits).map_err(|_| Error::Overflow)?;
-		let mut forward =
-			quest_sys::create_diag_matr(width).context("allocating native diagonal")?;
-		quest_sys::set_diag_matr(forward.pin_mut(), &values)
-			.context("transferring native diagonal")?;
-		for (row, value) in values.iter_mut().enumerate() {
-			let adjoint = recipe.adjoint_value(row, row);
-			*value = quest_sys::QuestComplex {
-				re: adjoint.re,
-				im: adjoint.im,
-			};
-		}
-		let mut adjoint =
-			quest_sys::create_diag_matr(width).context("allocating diagonal adjoint")?;
-		quest_sys::set_diag_matr(adjoint.pin_mut(), &values)
-			.context("transferring diagonal adjoint")?;
-		return Ok(NativeMatrix::Diagonal {
+		Ok(Self {
 			forward,
 			adjoint,
-			qubits,
-		});
+			qubits: usize::try_from(dim.ilog2()).map_err(|_| Error::Overflow)?,
+			width: i32::try_from(dim.ilog2()).map_err(|_| Error::Overflow)?,
+			dimension: i64::try_from(dim).map_err(|_| Error::Overflow)?,
+			diagonal: recipe.is_diagonal(),
+			native_controls: recipe.uses_native_controls(),
+		})
 	}
-	let mut extended = matrix(dim, dim)?;
-	for row in 0..dim {
-		for col in 0..dim {
-			extended[(row, col)] = recipe.value(row, col);
+	pub(crate) fn materialize(&self) -> Result<NativeMatrix> {
+		let qubits = self.qubits;
+		if self.diagonal {
+			let upload = |values| -> Result<_> {
+				let mut native = quest_sys::create_diag_matr(self.width)
+					.context("allocating native diagonal")?;
+				quest_sys::set_diag_matr(native.pin_mut(), values)
+					.context("transferring native diagonal")?;
+				Ok(native)
+			};
+			return Ok(NativeMatrix::Diagonal {
+				forward: upload(&self.forward)?,
+				adjoint: upload(&self.adjoint)?,
+				qubits,
+			});
 		}
+		let forward = upload_dense(&self.forward, self.width, self.dimension)?;
+		let adjoint = upload_dense(&self.adjoint, self.width, self.dimension)?;
+		Ok(if self.native_controls {
+			NativeMatrix::UnitaryDense {
+				forward,
+				adjoint,
+				target_count: qubits,
+			}
+		} else {
+			NativeMatrix::Dense {
+				forward,
+				adjoint,
+				qubits,
+			}
+		})
 	}
-	Ok(NativeMatrix::Dense {
-		forward: native_matrix(extended.as_ref())?,
-		adjoint: native_matrix(extended.as_ref().adjoint())?,
-		qubits: usize::try_from(dim.ilog2()).map_err(|_| Error::Overflow)?,
-	})
 }
 pub fn execute_matrix<K: RegisterKind>(
-	matrix: &NativeMatrix,
+	MatrixDispatch { pair, states }: MatrixDispatch<'_>,
 	register: &mut Register<'_, K>,
 	targets: &[i32],
 	inverse: bool,
 ) -> Result<()> {
-	match matrix {
+	match pair {
 		NativeMatrix::Dense {
 			forward,
 			adjoint,
@@ -588,7 +633,6 @@ pub fn execute_matrix<K: RegisterKind>(
 		NativeMatrix::UnitaryDense {
 			forward,
 			adjoint,
-			states,
 			target_count,
 		} => {
 			let target_wires = targets
@@ -660,20 +704,25 @@ pub fn reset_channel() -> Result<UniquePtr<quest_sys::KrausMap>> {
 	.context("preparing reset channel")?;
 	Ok(map)
 }
+#[cfg(feature = "qsvt")]
 pub fn native_matrix<T: faer::traits::Conjugate<Canonical = Complex64>>(
 	view: faer::MatRef<'_, T>,
 ) -> Result<UniquePtr<quest_sys::CompMatr>> {
 	let values = crate::register::pack_matrix(view)?;
-	let mut native = quest_sys::create_comp_matr(
-		i32::try_from(view.nrows().ilog2()).map_err(|_| Error::Overflow)?,
-	)
-	.context("allocating native matrix")?;
-	quest_sys::set_comp_matr_flat(
-		native.pin_mut(),
+	upload_dense(
 		&values,
+		i32::try_from(view.nrows().ilog2()).map_err(|_| Error::Overflow)?,
 		i64::try_from(view.nrows()).map_err(|_| Error::Overflow)?,
 	)
-	.context("transferring row-major matrix")?;
+}
+fn upload_dense(
+	values: &[quest_sys::QuestComplex],
+	width: i32,
+	dimension: i64,
+) -> Result<UniquePtr<quest_sys::CompMatr>> {
+	let mut native = quest_sys::create_comp_matr(width).context("allocating native matrix")?;
+	quest_sys::set_comp_matr_flat(native.pin_mut(), values, dimension)
+		.context("transferring row-major matrix")?;
 	Ok(native)
 }
 #[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]

@@ -9,6 +9,7 @@
 - [Imports and canonical export](imports.md)
 - [Typed builders and verified SSA](ssa.md)
 - [Runtime limits, effects, and ownership](runtime.md)
+- [Reusing preparations in a parameter sweep](prepared-reuse.md)
 - [Optimization and certificates](optimization.md)
 - [Explicit Clifford+T synthesis](gate-synthesis.md)
 - [Owned diagnostics](diagnostics.md)

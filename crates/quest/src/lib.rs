@@ -31,6 +31,7 @@ pub use environment::{
 pub use error::{Error, Result, StructuredExecutionError};
 pub use faer;
 pub use num_complex::Complex64;
+pub use preparation::PreparationReport;
 pub use quest_compile::*;
 pub use register::{DensityMatrix, Register, RegisterDeployment, RegisterKind, StateVector};
 pub use values::{MemoryBudget, Outcome, Probability, QubitCount, Shots};

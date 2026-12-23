@@ -2572,6 +2572,7 @@ dependencies = [
  "num-complex",
  "num-traits",
  "petgraph 0.8.3",
+ "proptest",
  "quest-math",
  "quest-mathcore",
  "quest-symbolic",

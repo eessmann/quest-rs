@@ -1,5 +1,7 @@
 //! Bounded decomposition for the `QuEST` target.
+use super::GateRecipeStorage;
 use crate::{BoundGate, Error, GateAction, Result};
+use std::sync::Arc;
 
 /// A primitive gate with a single native dispatch.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -111,14 +113,18 @@ impl GateRecipe {
 	/// # Errors
 	/// Rejects non-finite parameters and unrepresentable dispatch counts.
 	pub fn lower(action: GateAction, zero_controls: usize) -> Result<Self> {
-		match &action {
-			GateAction::Gate(gate) if gate.parameters().any(|x| !x.is_finite()) => {
-				return Err(Error::NonFinite);
-			}
-			GateAction::GlobalPhase(x) if !x.is_finite() => return Err(Error::NonFinite),
-			_ => {}
-		}
+		Self::validate(&action)?;
 		Self::bind(Sequence::decompose(action), zero_controls)
+	}
+
+	pub(super) fn validate(action: &GateAction) -> Result<()> {
+		match action {
+			GateAction::Gate(gate) if gate.parameters().any(|x| !x.is_finite()) => {
+				Err(Error::NonFinite)
+			}
+			GateAction::GlobalPhase(x) if !x.is_finite() => Err(Error::NonFinite),
+			_ => Ok(()),
+		}
 	}
 
 	/// Reuse the decomposition of a shared oracle body under inherited controls.
@@ -205,5 +211,58 @@ impl GateRecipe {
 		} else {
 			self.native_calls
 		}
+	}
+}
+
+#[derive(Debug)]
+struct Allocation {
+	sequence: Sequence,
+	storage: Option<GateRecipeStorage>,
+}
+
+impl Drop for Allocation {
+	fn drop(&mut self) {
+		if let Some(storage) = &self.storage {
+			storage.release(GateDecomposition::ALLOCATION_BYTES);
+		}
+	}
+}
+
+/// A shared sequence for one resolved action. Its operands and control
+/// profile belong to the caller. Cloning retains the same allocation.
+#[derive(Debug, Clone)]
+pub struct GateDecomposition(Arc<Allocation>);
+
+impl GateDecomposition {
+	/// Modeled heap bytes for the sequence, optional accounting handle and
+	/// both reference counts. Charge once until the last handle drops.
+	/// Handle slots are accounted separately.
+	pub const ALLOCATION_BYTES: usize = size_of::<([usize; 2], Allocation)>();
+
+	pub(super) fn lower(action: GateAction, storage: Option<GateRecipeStorage>) -> Result<Self> {
+		let allocation = Allocation {
+			sequence: Sequence::decompose(action),
+			storage,
+		};
+		if let Some(storage) = &allocation.storage {
+			// Dropping the allocation rolls this back even on allocation failure.
+			storage.charge(Self::ALLOCATION_BYTES);
+		}
+		Arc::try_new(allocation)
+			.map(Self)
+			.map_err(|_| Error::Budget("gate decomposition allocation"))
+	}
+
+	/// Whether two handles retain the same allocation.
+	#[must_use]
+	pub fn shares_storage_with(&self, other: &Self) -> bool {
+		Arc::ptr_eq(&self.0, &other.0)
+	}
+
+	/// Bind the control profile for this use without allocating.
+	/// # Errors
+	/// Rejects an unrepresentable expanded dispatch count.
+	pub fn with_zero_controls(&self, zero_controls: usize) -> Result<GateRecipe> {
+		GateRecipe::bind(self.0.sequence, zero_controls)
 	}
 }

@@ -222,31 +222,40 @@ boundaries. The [contributor guide](../../CONTRIBUTING.md) covers development;
 the [verification index](../../docs/verification/README.md) records tested
 configurations and results.
 
-Shared `OracleFragment` calls remain retained in the common program. Preparation builds each shared body once and caches numerical matrices by
-payload identity and the signed control profiles needed by reachable calls.
-Ordinary payloads and reachable oracle bodies share one native pool and one
-admission inventory per prepared owner. Forward and adjoint native matrices
-belong to one cached variant. Targets and
-orientation are applied during execution using preallocated remapping buffers;
-repeated calls do not flatten or rebuild the body. The prepared owner exposes
-`prepared_oracle_bodies()` and `prepared_oracle_matrix_variants()` for inspecting
-oracle resources, and `prepared_matrix_variants()` for the total shared native
-pool. Independently prepared owners retain their own pools and environment
-reservations.
+For parameter sweeps, `prepare_with_library` and `prepare_coherent_with_library`
+borrow a bounded `dispatch_recipe::GateRecipeLibrary`. Each rank can keep
+its own entries. Both owner types expose `preparation_report()`. Add
+`library.retained_bytes()` once to the owner charges. If the library may
+drop first, save the observer returned by `library.storage()` after
+preparation. Its `retained_bytes()` tracks the shared storage that
+survives the library. The
+[parameter sweep guide](../../docs/book/src/prepared-reuse.md) shows
+how to choose limits and interpret counts.
 
-Numerical controls use the existing general linear-operator path. Preparation
-embeds each required control profile once, preserving negative controls and the
-phase of controlled global phases without granting approximate matrices exact
-inverse privileges. An additional control doubles the matrix dimension (and
-quadruples dense storage); the memory forecast includes all distinct variants
-and rejects excessive widths before native allocation. Structured target indices
-may vary at execution; signed control counts and states come from the admitted
-SSA call graph. Uncalled captures require no native cache.
+Preparation builds each reachable shared `OracleFragment` body once. Direct
+payloads and oracle bodies use the same matrix pool within one prepared owner.
+Each signed descriptor identifies retained matrix storage, exact numerical
+evidence and an ordered control profile. Every use supplies its own wire mapping
+and selects the forward or adjoint direction.
+
+An individually validated dense non-diagonal unitary passes its control states
+to `QuEST` at dispatch. All its signed descriptors can use one native forward
+and adjoint pair. General, diagonal and scalar operators embed the controls
+in the matrix entries and need a pair for each profile. Equal entries in
+separate storage, different evidence and separate owners each require
+independent pairs. Preparation checks the numerical policy and dimensions
+on every request.
+
+Both local and collective prepared programs expose `prepared_matrix_variants()`
+for the descriptor count and `prepared_matrix_pairs()` for the physical pair
+count. Local programs also expose `prepared_oracle_matrix_variants()` for the
+subset of descriptors used by reachable oracle bodies. Both expose
+`prepared_oracle_bodies()` for the number of shared bodies.
 
 These caches preserve the existing environment borrow, thread confinement,
 numerical configuration snapshot, and transactional native preparation. Coherent
 oracle execution supports both state vectors and density matrices. The retained
-oracle path reuses its Rust matrix and operand buffers; the general structured
+oracle path reuses its Rust matrix and operand buffers. The general structured
 interpreter and existing C++ bridge keep their own documented allocation behavior.
 
 ## Collective MPI ownership and execution

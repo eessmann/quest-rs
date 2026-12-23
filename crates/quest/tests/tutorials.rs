@@ -51,3 +51,63 @@ fn optional_synthesis_tutorial_uses_an_explicit_worker_path() -> Result<()> {
 	}
 	Ok(())
 }
+
+#[path = "../examples/prepared_reuse.rs"]
+mod reuse;
+
+#[gtest]
+fn both_bindings_keep_their_phase_and_their_own_matrix_pair() -> Result<()> {
+	use proptest::{
+		prop_assert, prop_assert_eq,
+		test_runner::{Config, RngAlgorithm, TestRng, TestRunner},
+	};
+	use quest::{
+		Complex64, QubitCount, RunInputs,
+		dispatch_recipe::{GateRecipeLibrary, RecipeLimits},
+	};
+	use std::{f64::consts::FRAC_1_SQRT_2, ops::Sub};
+
+	let env = quest::Environment::builder().build()?;
+	let mut runner = TestRunner::new_with_rng(
+		Config {
+			cases: 32,
+			failure_persistence: None,
+			..Config::default()
+		},
+		TestRng::deterministic_rng(RngAlgorithm::ChaCha),
+	);
+	runner.run(&(0.01..3_f64, -3_f64..-0.01), |(a, b)| {
+		let mut state = env.state_vector(QubitCount::new(1)?)?;
+		let baseline = env.allocated_bytes();
+		let mut library = GateRecipeLibrary::new(RecipeLimits::new(100, 2, 4096)?);
+		let [first, second] = reuse::prepare_pair(&env, &mut library, a, b)?;
+		let left = first.preparation_report();
+		let right = second.preparation_report();
+		prop_assert_eq!(library.len(), 2);
+		prop_assert_eq!(
+			(left.shared_decompositions, left.private_decompositions),
+			(2, 0)
+		);
+		prop_assert_eq!(
+			(right.shared_decompositions, right.private_decompositions),
+			(1, 1)
+		);
+		prop_assert_eq!((left.matrix_pairs, right.matrix_pairs), (1, 1));
+		prop_assert_eq!(
+			env.allocated_bytes().checked_sub(baseline),
+			left.retained_bytes.checked_add(right.retained_bytes)
+		);
+		drop(library);
+		for (mut owner, angle) in [(second, b), (first, a)] {
+			state.init_zero()?;
+			owner.run(&mut state, &RunInputs::default())?;
+			for (index, phase) in [(0, angle / 2.), (1, -angle / 2.)] {
+				let expected = Complex64::from_polar(FRAC_1_SQRT_2, phase);
+				prop_assert!(state.amplitude(index)?.sub(expected).norm() < 1e-13);
+			}
+		}
+		prop_assert_eq!(env.allocated_bytes(), baseline);
+		Ok(())
+	})?;
+	Ok(())
+}

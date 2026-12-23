@@ -1,7 +1,7 @@
 use googletest::prelude::*;
 use quest_language::{
 	GateKind, SourceId, SourceSnapshot,
-	classical::{ScalarValue, Width},
+	classical::{FloatWidth, ScalarValue, Width},
 	semantic::{CompileLimits, admit},
 	syntax::parse_source,
 	vm::{
@@ -326,6 +326,128 @@ fn intrinsic_and_explicit_controls_measurement_reset_and_barrier_are_dispatched(
 			.raw_bits()?,
 		1
 	);
+	Ok(())
+}
+
+fn captured_rotations() -> Result<quest_language::ssa::VerifiedProgram> {
+	let mut builder = quest_language::semantic::builder::Builder::new()?;
+	let targets = [builder.qubit("q", 2)?];
+	let angle = [builder.capture(0)?];
+	builder.gate(GateKind::Rx, &angle, &targets)?;
+	builder.gate(GateKind::Rz, &angle, &targets)?;
+	Ok(builder.finish(CompileLimits::default())?.into_ssa()?)
+}
+
+#[gtest]
+fn dispatch_ids_isolate_publications_and_survive_clone_and_replay() -> Result<()> {
+	use proptest::{
+		prelude::*,
+		test_runner::{Config, RngAlgorithm, TestRng, TestRunner},
+	};
+	let program = captured_rotations()?;
+	let reverified = program.program().clone().verify(CompileLimits::default())?;
+	let mut runner = TestRunner::new_with_rng(
+		Config {
+			failure_persistence: None,
+			..Config::default()
+		},
+		TestRng::deterministic_rng(RngAlgorithm::ChaCha),
+	);
+	runner.run(&(-3.0f64..3.0), |angle| {
+		let mut published = std::collections::BTreeSet::new();
+		for (ssa, value) in [
+			(&program, angle),
+			(&program, -angle),
+			(&program, angle),
+			(&reverified, angle),
+		] {
+			let captures = [ScalarValue::floating(FloatWidth::F64, value)?];
+			let dispatch = prepare_dispatch(ssa, &captures, InterpreterLimits::default())?;
+			let ids = dispatch.gates().map(|(id, _)| id).collect::<Vec<_>>();
+			prop_assert_eq!(ids.len(), 4);
+			prop_assert!(ids.is_sorted());
+			prop_assert!(ids.iter().all(|&id| published.insert(id)));
+			let cloned = dispatch.clone();
+			prop_assert!(cloned.gates().map(|(id, _)| id).eq(ids.iter().copied()));
+			for replay in [&dispatch, &cloned] {
+				let mut backend = RecordingBackend::default();
+				Interpreter::default().run_prepared(
+					ssa,
+					replay,
+					&mut backend,
+					&RunInputs::default(),
+					&captures,
+				)?;
+				prop_assert!(backend.prepared.iter().map(|(id, _)| id).eq(&ids));
+				for gate in &backend.gates {
+					prop_assert_eq!(gate.parameters.as_slice(), &[value.to_bits()]);
+				}
+			}
+		}
+		Ok(())
+	})?;
+	Ok(())
+}
+
+#[gtest]
+fn retained_bytes_include_the_publication_even_without_static_gates() -> Result<()> {
+	let program = compile("input float theta; qubit q; rx(theta) q;")?;
+	let dispatch = prepare_dispatch(&program, &[], InterpreterLimits::default())?;
+	verify_eq!(dispatch.occurrences(), 0)?;
+	expect_ge!(dispatch.retained_bytes(), std::mem::size_of_val(&dispatch));
+	Ok(())
+}
+
+#[gtest]
+fn prepared_zero_power_occurrence_retains_its_request_index() -> Result<()> {
+	let program = compile("qubit q; pow(0) @ x q;")?;
+	let dispatch = prepare_dispatch(&program, &[], InterpreterLimits::default())?;
+	verify_eq!(dispatch.occurrences(), 1)?;
+	verify_eq!(dispatch.gates().count(), 0)?;
+	// Even an empty occurrence retains its identity and a request vector.
+	let entry = size_of::<(quest_language::ssa::ValueId, Vec<()>)>();
+	expect_ge!(
+		dispatch.retained_bytes(),
+		std::mem::size_of_val(&dispatch).saturating_add(entry)
+	);
+	Ok(())
+}
+
+#[gtest]
+fn prepared_dispatch_shares_the_vm_budget_and_releases_incomplete_gates() -> Result<()> {
+	let program = compile("qubit q; pow(2) @ x q; h q;")?;
+	let one_lane = compile("qubit q; pow(0) @ x q; h q;")?;
+	let allowance =
+		prepare_dispatch(&one_lane, &[], InterpreterLimits::default())?.retained_bytes();
+	let storage_bytes = quest_language::vm::runtime_storage(&program, 1)
+		.and_then(|scratch| scratch.checked_add(allowance))
+		.ok_or_else(|| std::io::Error::other("fixture storage overflow"))?;
+	let limits = InterpreterLimits {
+		storage_bytes,
+		call_frames: 1,
+		..InterpreterLimits::default()
+	};
+	let dispatch = prepare_dispatch(&program, &[], limits)?;
+	expect_le!(dispatch.retained_bytes(), allowance);
+	let gates = dispatch
+		.gates()
+		.map(|(_, gate)| gate.gate)
+		.collect::<Vec<_>>();
+	expect_eq!(gates, vec![GateKind::H]);
+	let mut backend = RecordingBackend::default();
+	Interpreter::new(limits).run_prepared(
+		&program,
+		&dispatch,
+		&mut backend,
+		&RunInputs::default(),
+		&[],
+	)?;
+	let executed = backend
+		.gates
+		.iter()
+		.map(|gate| gate.gate)
+		.collect::<Vec<_>>();
+	expect_eq!(executed, vec![GateKind::X, GateKind::X, GateKind::H]);
 	Ok(())
 }
 

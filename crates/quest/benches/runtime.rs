@@ -1,4 +1,6 @@
 //! Preparation and warm execution are distinct measurements. Failed samples abort the run.
+#[path = "runtime/reuse.rs"]
+mod reuse;
 use criterion::{BatchSize, Criterion};
 use quest::{
 	Angle, BudgetLedger, Control, ControlState, CostProfile, Environment, Gate, OptimizationLimits,
@@ -120,6 +122,7 @@ fn cost_execution(
 fn main() -> Result<(), Box<dyn std::error::Error>> {
 	let environment = Environment::builder().build()?;
 	let mut criterion = Criterion::default().configure_from_args();
+	reuse::measure(&mut criterion, &environment)?;
 	for pair in [false, true] {
 		cost_execution(&mut criterion, &environment, pair)?;
 	}

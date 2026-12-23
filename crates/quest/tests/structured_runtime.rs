@@ -272,8 +272,11 @@ fn prepared_static_dispatch_is_reused_with_dynamic_inputs_and_full_phase() -> Re
 			.verify()?
 			.lower()?
 			.plan()?;
-			let mut prepared = environment.prepare(program)?;
+			let mut library = quest::dispatch_recipe::GateRecipeLibrary::default();
+			let mut prepared = environment.prepare_with_library(program, &mut library)?;
 			expect_eq!(prepared.prepared_static_gates(), 3);
+			expect_eq!(prepared.preparation_report().shared_decompositions, 3);
+			let library_bytes = library.retained_bytes();
 			let prepared_bytes = environment.allocated_bytes();
 			let mut actual = environment.state_vector(QubitCount::new(3)?)?;
 			let mut fixed = environment.state_vector(QubitCount::new(3)?)?;
@@ -347,6 +350,8 @@ fn prepared_static_dispatch_is_reused_with_dynamic_inputs_and_full_phase() -> Re
 			drop(fixed);
 			drop(actual);
 			expect_eq!(environment.allocated_bytes(), prepared_bytes);
+			expect_eq!(library.len(), 3);
+			expect_eq!(library.retained_bytes(), library_bytes);
 			expect_eq!(prepared.prepared_static_gates(), 3);
 			Ok(())
 		},
@@ -500,6 +505,155 @@ fn native_preparation_rejects_63_qubits_before_reservation() -> Result<()> {
 				Err(quest::Error::QubitCount(63))
 			));
 			expect_eq!(environment.allocated_bytes(), before);
+			Ok(())
+		},
+	)
+}
+
+#[gtest]
+fn broadcast_and_signed_controls_retain_one_private_decomposition() -> Result<()> {
+	isolated(
+		"broadcast_and_signed_controls_retain_one_private_decomposition",
+		|| {
+			let environment = Environment::builder().build()?;
+			let plan = circuit! {
+				qubit[3] q;
+				x q;
+				ctrl @ x q[0], q[1];
+				negctrl @ x q[1], q[2];
+			}?
+			.verify()?
+			.lower()?
+			.plan()?;
+			let mut prepared = environment.prepare(plan)?;
+			let report = prepared.preparation_report();
+			expect_eq!(report.static_gates, 5);
+			expect_eq!(report.private_decompositions, 1);
+			expect_eq!(report.shared_decompositions, 0);
+			expect_eq!(report.retained_bytes, environment.allocated_bytes());
+			let mut state = environment.state_vector(QubitCount::new(3)?)?;
+			prepared.run(&mut state, &RunInputs::default())?;
+			expect_eq!(state.amplitude(1)?, Complex64::new(1., 0.));
+			Ok(())
+		},
+	)
+}
+
+#[gtest]
+fn bound_owners_share_constants_and_keep_one_private_copy_per_miss() -> Result<()> {
+	isolated(
+		"bound_owners_share_constants_and_keep_one_private_copy_per_miss",
+		|| {
+			use quest::dispatch_recipe::{GateDecomposition, GateRecipeLibrary, RecipeLimits};
+			let environment = Environment::builder().build()?;
+			let plan = |angle: f64| -> Result<_> {
+				Ok(circuit! {
+					qubit q;
+					x q;
+					rz(${angle}) q;
+					rz(${angle}) q;
+				}?
+				.verify()?
+				.lower()?
+				.plan()?)
+			};
+			let private = environment.prepare(plan(0.25)?)?;
+			let bytes = private.preparation_report().retained_bytes;
+			expect_eq!(private.preparation_report().private_decompositions, 2);
+			drop(private);
+
+			let mut library = GateRecipeLibrary::new(RecipeLimits::new(100, 2, 4096)?);
+			let mut first = environment.prepare_with_library(plan(0.25)?, &mut library)?;
+			let full_bytes = library.retained_bytes();
+			expect_gt!(full_bytes, 0);
+			let mut second = environment.prepare_with_library(plan(-0.5)?, &mut library)?;
+			expect_eq!(library.len(), 2);
+			expect_eq!(library.retained_bytes(), full_bytes);
+			let shared = first.preparation_report();
+			let mixed = second.preparation_report();
+			expect_eq!(shared.shared_decompositions, 2);
+			expect_eq!(shared.private_decompositions, 0);
+			expect_eq!(mixed.shared_decompositions, 1);
+			expect_eq!(mixed.private_decompositions, 1);
+			let allocation = GateDecomposition::ALLOCATION_BYTES;
+			expect_eq!(bytes.checked_sub(mixed.retained_bytes), Some(allocation));
+			expect_eq!(
+				mixed.retained_bytes.checked_sub(shared.retained_bytes),
+				Some(allocation)
+			);
+			expect_eq!(
+				shared.retained_bytes.checked_add(mixed.retained_bytes),
+				Some(environment.allocated_bytes())
+			);
+			drop(library);
+
+			let mut state = environment.state_vector(QubitCount::new(1)?)?;
+			for (owner, angle) in [(&mut second, -0.5), (&mut first, 0.25)] {
+				state.init_zero()?;
+				owner.run(&mut state, &RunInputs::default())?;
+				let actual = state.amplitude(1)?;
+				expect_that!(actual.re, near(f64::cos(angle), 1e-14));
+				expect_that!(actual.im, near(f64::sin(angle), 1e-14));
+			}
+			drop(state);
+			drop(first);
+			expect_eq!(environment.allocated_bytes(), mixed.retained_bytes);
+			drop(second);
+			expect_eq!(environment.allocated_bytes(), 0);
+			Ok(())
+		},
+	)
+}
+
+#[gtest]
+fn overlapping_owners_release_only_their_last_shared_action() -> Result<()> {
+	isolated(
+		"overlapping_owners_release_only_their_last_shared_action",
+		|| {
+			use quest::dispatch_recipe::{GateDecomposition, GateRecipeLibrary, GateRecipeStorage};
+			let env = Environment::builder().build()?;
+			for reverse in [false, true] {
+				let mut library = GateRecipeLibrary::default();
+				let mut prepare = |angle: f64| -> Result<_> {
+					let plan = circuit! {
+						qubit q;
+						x q;
+						rz(${angle}) q;
+					}?
+					.verify()?
+					.lower()?
+					.plan()?;
+					Ok(env.prepare_with_library(plan, &mut library)?)
+				};
+				drop(prepare(0.75)?);
+				let left = prepare(0.25)?;
+				let right = prepare(-0.5)?;
+				for owner in [&left, &right] {
+					expect_eq!(owner.preparation_report().shared_decompositions, 2);
+				}
+				expect_eq!(library.len(), 4);
+				let storage = library.storage().or_fail()?;
+				drop(library);
+				let live = |n: usize| {
+					n.checked_mul(GateDecomposition::ALLOCATION_BYTES)
+						.and_then(|bytes| bytes.checked_add(GateRecipeStorage::ALLOCATION_BYTES))
+				};
+				expect_eq!(Some(storage.retained_bytes()), live(3));
+				let (first, last) = if reverse {
+					(right, left)
+				} else {
+					(left, right)
+				};
+				drop(first);
+				expect_eq!(Some(storage.retained_bytes()), live(2));
+				expect_eq!(
+					env.allocated_bytes(),
+					last.preparation_report().retained_bytes
+				);
+				drop(last);
+				expect_eq!(Some(storage.retained_bytes()), live(0));
+				expect_eq!(env.allocated_bytes(), 0);
+			}
 			Ok(())
 		},
 	)

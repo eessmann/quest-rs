@@ -260,11 +260,23 @@ The optional operations that a run may reach from the entry region. Both sides o
 **Gate action**:
 The operation on the selected subspace after resolving parameters and any adjoint. It is a bound gate on ordered targets or a scalar phase. Signed controls select the subspace.
 
+A **gate decomposition** holds the immutable primitive steps for a resolved **gate action**. QuEST can reuse them across wires and signed controls. The kind and ordered parameter bits identify the action.
+
 **Gate recipe**:
-The sequence of native operations a backend uses to realize one **gate action** under a particular control profile.
+The sequence of native operations a backend uses to realize one **gate action** under a particular control profile. QuEST binds the number of negative controls to a **gate decomposition** to determine any extra X operations.
+
+A **gate recipe library** is a caller's bounded collection of **gate decompositions** available to separate preparations. Each **prepared owner** can keep a private copy of an action that does not fit.
+
+A **dispatch publication** is one preparation of static lane requests for a verified snapshot and typed captures. Clones preserve its IDs. A fresh preparation creates new IDs even for identical captures.
 
 **Prepared dispatch**:
 The static gate requests resolved for one verified program and one set of captured values. Each request belongs to a gate occurrence and a lane within that occurrence. Running the program again can reuse the requests while still applying each gate every time it is reached.
+
+An **oracle profile** pairs a retained oracle body with the ordered control states it inherits through a call path. One canonical body may have several profiles.
+
+A **signed matrix descriptor** is a request for particular retained matrix storage and numerical evidence under an ordered sequence of control states. Each occurrence supplies its target and control wires separately.
+
+A **native matrix pair** holds the physical forward and adjoint handles for one matrix within one **prepared owner**. Multiple **signed matrix descriptors** can refer to the same pair when QuEST accepts their controls separately.
 
 **Prepared owner**:
 Something that holds resources bound to one environment, ready for repeated runs.

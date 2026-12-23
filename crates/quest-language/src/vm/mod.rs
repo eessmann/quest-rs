@@ -212,6 +212,7 @@ pub enum RuntimeCause<E> {
 	StepLimit,
 	FrameLimit,
 	StorageLimit,
+	DispatchIdExhausted,
 	Allocation,
 	InvalidVerifiedProgram(&'static str),
 	Unsupported(&'static str),
@@ -237,6 +238,7 @@ impl<E: fmt::Display> fmt::Display for RuntimeCause<E> {
 			Self::StepLimit => formatter.write_str("interpreter step limit exceeded"),
 			Self::FrameLimit => formatter.write_str("interpreter call-frame limit exceeded"),
 			Self::StorageLimit => formatter.write_str("interpreter storage limit exceeded"),
+			Self::DispatchIdExhausted => formatter.write_str("dispatch publication IDs exhausted"),
 			Self::Allocation => formatter.write_str("interpreter allocation failed"),
 			Self::InvalidVerifiedProgram(message) => {
 				write!(
@@ -888,9 +890,9 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 				..
 			} => {
 				if let Some(result) = instruction.results.first()
-					&& let Some(requests) = self.prepared.and_then(|p| p.requests.get(&result.id))
+					&& let Some(requests) = self.prepared.and_then(|p| p.requests_for(result.id))
 				{
-					self.replay_prepared(result.id, requests, sink)?;
+					self.replay_prepared(requests, sink)?;
 				} else {
 					self.execute_gate(frame, *gate, arguments, operands, modifiers, sink)?;
 				}
@@ -1069,12 +1071,17 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 
 fn gate_storage(request: &OwnedGate) -> Option<usize> {
 	size_of::<OwnedGate>()
-		.checked_add(request.parameters.len().checked_mul(size_of::<f64>())?)?
-		.checked_add(request.targets.len().checked_mul(size_of::<usize>())?)?
+		.checked_add(
+			request
+				.parameters
+				.capacity()
+				.checked_mul(size_of::<f64>())?,
+		)?
+		.checked_add(request.targets.capacity().checked_mul(size_of::<usize>())?)?
 		.checked_add(
 			request
 				.controls
-				.len()
+				.capacity()
 				.checked_mul(size_of::<QuantumControl>())?,
 		)
 }
@@ -1117,11 +1124,13 @@ impl<E> RuntimeCause<E> {
 			Self::Assertion(message) => crate::DiagnosticCause::InvalidControlFlow {
 				reason: message.clone(),
 			},
-			Self::StepLimit | Self::FrameLimit | Self::StorageLimit | Self::Allocation => {
-				crate::DiagnosticCause::ResourceFailure {
-					reason: reason.to_owned(),
-				}
-			}
+			Self::StepLimit
+			| Self::FrameLimit
+			| Self::StorageLimit
+			| Self::DispatchIdExhausted
+			| Self::Allocation => crate::DiagnosticCause::ResourceFailure {
+				reason: reason.to_owned(),
+			},
 			Self::Unsupported(capability) => crate::DiagnosticCause::UnsupportedCapability {
 				capability: (*capability).into(),
 			},

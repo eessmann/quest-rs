@@ -150,6 +150,7 @@ impl<'env, C: ExecutionContext> PreparationBuilder<'env, C, SuppliedTransform> {
 			payload::require_equal(step, resources, &transform, &plans, None)?;
 			let stages =
 				AdmittedStages::admit(resources, &transform, plans, step.ranks(), &inputs, false)?;
+			stages.agree_matrix_pairs(step);
 			step.commit((stages, transform), |(stages, transform), effect| {
 				Ok(PreparedTransform {
 					environment,

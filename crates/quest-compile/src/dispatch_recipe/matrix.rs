@@ -1,6 +1,18 @@
 use crate::{Error, NumericalOperator, Result};
 use num_complex::Complex64;
 
+/// Process-local identity for a signed descriptor or a physical native pair.
+///
+/// Compare keys only while retaining their source operators. Never serialize
+/// them or use their ordering to decide native allocation order across ranks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MatrixKey {
+	storage: usize,
+	evidence: [u64; 3],
+	controls: usize,
+	active: usize,
+}
+
 /// The facade's exact signed-control embedding and two native matrix variants.
 #[derive(Debug, Clone, Copy)]
 pub struct MatrixRecipe<'a> {
@@ -80,6 +92,28 @@ impl<'a> MatrixRecipe<'a> {
 	#[must_use]
 	pub fn storage_identity(self) -> usize {
 		self.source.view().as_ptr().addr()
+	}
+	/// Retained storage, exact evidence and the entire ordered control profile.
+	/// The checked dimension guarantees that all signed states fit in `active`.
+	#[must_use]
+	pub fn profile_key(self) -> MatrixKey {
+		MatrixKey {
+			storage: self.storage_identity(),
+			evidence: self.source.evidence_identity(),
+			controls: self.controls.len(),
+			active: self.active,
+		}
+	}
+	/// Only a dense unitary with individual evidence receives its controls
+	/// separately at dispatch. Every embedding keeps its signed profile.
+	#[must_use]
+	pub fn pair_key(self) -> MatrixKey {
+		let mut key = self.profile_key();
+		if self.uses_native_controls() {
+			key.controls = 0;
+			key.active = 0;
+		}
+		key
 	}
 	/// Bytes of native forward and adjoint entries, excluding padding and GPU mirrors.
 	/// # Errors
