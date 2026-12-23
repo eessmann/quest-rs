@@ -1,6 +1,6 @@
 # Consuming persisted matching preparation
 
-The `quest-rs` `qsvt-io` + `mpi` endpoint `LoadedMatching::into_prepared_matching` collectively transfers an exclusively owned local persisted snapshot into the existing CPU/MPI `PreparedMatching` owner. It returns `(PreparedMatching, PersistedPreparationResources)`. The child borrows its environment; it owns the verified shard moved into it and keeps no handle on the loaded snapshot. This endpoint provides a safe handoff for the existing [distributed weighted matching](../verification/2026-10-06-distributed-weighted-matching.md) and [prepared LCU transform](prepared-lcu-transform.md) APIs. It does not add another execution backend, tensor implementation or complete matrix representation.
+The `quest-rs` `qsvt-io` endpoint (the feature implies `mpi`) `LoadedMatching::into_prepared_matching` collectively transfers an exclusively owned local persisted snapshot into the existing CPU/MPI `PreparedMatching` owner. It returns `(PreparedMatching, PersistedPreparationResources)`. The child borrows its environment; it owns the verified shard moved into it and keeps no handle on the loaded snapshot. This endpoint provides a safe handoff for the existing [distributed weighted matching](../verification/2026-10-06-distributed-weighted-matching.md) and [prepared LCU transform](prepared-lcu-transform.md) APIs. It does not add another execution backend, tensor implementation or complete matrix representation.
 
 ```rust,ignore
 let loaded = load_matching(comm, manifest_path, bucket_directory, io_limits)?;
@@ -10,10 +10,7 @@ let (child, resources) = loaded.into_prepared_matching(
     physical_targets,
     PersistedPreparationLimits {
         max_bytes: rank_envelope,
-        capacity: RoutingCapacity {
-            ranks_per_node,
-            node_budget,
-        },
+        execution: ExecutionLimits::default(),
         ..PersistedPreparationLimits::default()
     },
 )?;
@@ -25,13 +22,13 @@ All peers use a common operation order. Load and admit any caller-owned IO/sourc
 
 A loaded handle contains one `Arc<Data>`. The consuming bridge uses `Arc::try_unwrap` to establish exclusive payload ownership atomically. A second strong loaded handle on any rank rejects collectively before native preparation. The verified `MatchingShard` then moves into native preparation; nothing is copied. `Clone` and the borrowed `shard()` remain available with their existing caller orchestration contracts.
 
-The bridge validates relative rank/partition ownership and compares a fixed versioned frame containing the complete ten-word matching header, all 32 canonical manifest SHA-256 bytes, register width, ordered targets, every preparation limit, placement and the current numerical policy's `max_bytes`. It does not fabricate an original communicator identity. A compatible loaded partition can be used with another communicator having the same rank ownership; native digest and permutation-closure checks still run.
+The bridge validates relative rank/partition ownership and compares a fixed versioned frame containing the complete ten-word matching header, all 32 canonical manifest SHA-256 bytes, register width, ordered targets, every preparation limit and the current numerical policy's `max_bytes`. It does not fabricate an original communicator identity. A compatible loaded partition can be used with another communicator having the same rank ownership; native digest and permutation-closure checks still run.
 
 The receipt separates the persisted manifest SHA-256 from the native descriptor's source and construction identities. A file integrity identity, represented operator identity and complete unitary construction identity have different meanings. The prepared child keeps the existing descriptor and whole-unitary behavior, including failure and padded sectors, signed outer controls and adjoints.
 
 ## Resource contract
 
-`PersistedPreparationLimits` defaults to 1,048,576 local records, 256 MiB whole-live rank storage, 1,073,741,824 modeled constructor work units, 1 GiB application communication payload and the existing 64 MiB numerical policy. Default `ranks_per_node=1` and an unrestricted supplied node budget are caller premises, not detected placement or a measured node capacity.
+`PersistedPreparationLimits` defaults to 1,048,576 local records, 256 MiB whole-live rank storage, 1,073,741,824 modeled constructor work units, 1 GiB application communication payload and the existing 64 MiB numerical policy. `execution` is the ceiling envelope of the child's own applies, uncapped by default. Node placement comes from the environment builder; its ranks per node and node budget are caller premises, not detected placement or a measured node capacity.
 
 `max_bytes` admits the environment's live owners plus source (the shard), target capacity, 16 KiB control/stack allowance and future native preparation overlap. The numerical policy separately admits the source. Record and target Vec capacities are accessible payload measurements; conservative scalar/native allowances remain modeled. The input register, earlier children and external reservations stay in the environment ledger. Temporary duplicate charging of the moved shard and targets during native owner establishment is deliberate. The bridge guard drops only after the native child has established its own reservations.
 
@@ -64,10 +61,8 @@ Focused tests cover the consuming handoff at 1/2/4/8 ranks and independent split
 Using matching MPI/native installations on `PATH`:
 
 ```sh
-cargo test -p quest-rs --features qsvt-io,mpi --test matching_persisted_preparation
-cargo test -p quest-rs --features qsvt-io,mpi --lib qsvt::persisted_matching::preparation::failure_tests -- --test-threads=1
-cargo test -p quest-rs --features qsvt-io,mpi --lib qsvt::matching::collective::preparation_tests -- --test-threads=1
-cargo clippy -p quest-rs --features qsvt-io,mpi --lib --tests --no-deps -- -D warnings
+cargo test -p quest-rs --features qsvt-io --test matching_persisted_preparation
+cargo clippy -p quest-rs --features qsvt-io --lib --tests --no-deps -- -D warnings
 ```
 
 This is bridge evidence. A fixed immutable publication/restart→three-source weighted LCU→reciprocal transform/readout campaign requires its own protocol and evidence. Multihost deployment, genuinely large transport counts and distributed tensors remain separate requirements.

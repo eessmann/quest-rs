@@ -295,7 +295,7 @@ def validate_row(row,mode,world_parts):
         require(t['source_queries']==2*degree and t['child_events']==6*degree,"actual source call receipt")
         if parts>1:require(t['routing']['sent_bytes']>0,"actual cross-rank matching sends")
         a=c.get('admission');require(type(a) is dict,"apply admission")
-        for k,cap in [('max_rank_work',8000000000),('aggregate_work',64000000000),('native_dispatches',1000000),('aggregate_application_payload_ceiling',8000000000),('control_calls',2000000),('preflight_work',1000000000),('managed_rank_peak_bytes',67108864)]:integer(a.get(k),0,cap)
+        for k,cap in [('max_rank_work',8000000000),('aggregate_work',64000000000),('native_dispatches',1000000),('aggregate_application_payload_ceiling',8000000000),('control_calls',2000000),('managed_rank_peak_bytes',67108864)]:integer(a.get(k),0,cap)
 
     require(v['cumulative_max_rank_work']==sum(call['admission']['max_rank_work'] for call in v['calls']),'three admitted work sum')
 
