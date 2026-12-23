@@ -377,10 +377,19 @@ impl StatelessCarleman {
 		if state.len() != self.physical_dimension() || state.iter().any(|x| !x.is_finite()) {
 			return Err(CfdError::InvalidInput("complete Carleman initial state"));
 		}
+		self.monomial(row, |axis, power| (state[axis] / self.scale).powi(power))
+	}
+	/// One row's normalization, times a factor for each axis and that axis's power.
+	pub(crate) fn monomial(
+		&self,
+		row: usize,
+		factor: impl Fn(usize, i32) -> f64,
+	) -> Result<f64, CfdError> {
 		let powers = self.unrank(row)?;
 		let mut value = normalization(&powers);
-		for (&x, &power) in state.iter().zip(&powers) {
-			value *= (x / self.scale).powi(
+		for (axis, &power) in powers.iter().enumerate() {
+			value *= factor(
+				axis,
 				i32::try_from(power)
 					.map_err(|_| CfdError::InvalidInput("initial exponent width"))?,
 			);

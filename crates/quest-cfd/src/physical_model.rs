@@ -2,7 +2,7 @@
 use crate::{
 	CfdError,
 	polynomial::{PolynomialEvidence, PolynomialProduct, PolynomialSnapshot, snapshot_quadratic},
-	reference_rk4,
+	reference_rk4::{self, Rk4Attempt},
 };
 use mathcore::multivariate::PolynomialLimits;
 use std::sync::Arc;
@@ -19,6 +19,18 @@ pub struct IntegrationFailure {
 	pub progress: Rk4Progress,
 	/// The last accepted state.
 	pub state: Vec<f64>,
+}
+
+/// The final state of an attempt that accepted every step.
+pub(crate) fn finished(attempt: Rk4Attempt) -> Result<Vec<f64>, CfdError> {
+	match attempt.outcome {
+		Ok(()) => Ok(attempt.state),
+		Err(source) => Err(CfdError::Integration(Box::new(IntegrationFailure {
+			source,
+			progress: attempt.progress,
+			state: attempt.state,
+		}))),
+	}
 }
 
 /// Total modeled work of `steps` steps, or a rejection beyond `max_work`.
@@ -121,13 +133,6 @@ pub trait PhysicalModel {
 			|_, state| self.drift(state),
 			|_, _, state| self.accept(state),
 		);
-		match attempt.outcome {
-			Ok(()) => Ok(attempt.state),
-			Err(source) => Err(CfdError::Integration(Box::new(IntegrationFailure {
-				source,
-				progress: attempt.progress,
-				state: attempt.state,
-			}))),
-		}
+		finished(attempt)
 	}
 }

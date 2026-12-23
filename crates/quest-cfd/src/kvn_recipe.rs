@@ -252,6 +252,7 @@ impl<G: Deref<Target = ConfigurationGrid>, O: Deref<Target = PolynomialOde>> His
 /// the norm comes from the bump's axis factors and not from a pass over the grid.
 /// A bounded axis scan rejects empty sampled support and complete floating-point
 /// underflow before any global state allocation. The center's actual capacity is charged.
+#[derive(Clone, Debug)]
 pub struct CompactBumpRecipe<G> {
 	grid: G,
 	center: Vec<f64>,
@@ -331,6 +332,16 @@ impl<G: Deref<Target = ConfigurationGrid>> CompactBumpRecipe<G> {
 		}
 		out.log_norm = log_norm;
 		Ok(out)
+	}
+	/// Where the bump is centred.
+	#[must_use]
+	pub fn center(&self) -> &[f64] {
+		&self.center
+	}
+	/// The bump's radius on every axis.
+	#[must_use]
+	pub const fn width(&self) -> f64 {
+		self.width
 	}
 	/// One axis's greatest log-amplitude, and its squared norm relative to that amplitude.
 	fn axis_scan(&self, axis: usize) -> Result<(f64, f64), CfdError> {

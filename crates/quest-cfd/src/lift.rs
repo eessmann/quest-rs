@@ -1,407 +1,420 @@
-//! The two lifts behind one value: request one, admit it, and lift a case onto a temporal grid.
+//! The two lifts behind one value: admit one flat request, and lift a case onto a temporal grid.
+//!
+//! A lift carries a case's nonlinear ODE as a linear system over more coordinates. Its stored and
+//! streamed histories are built independently of each other from one request. What it reads out
+//! stays one of two variants, because the two lifts read out different things (ADR-0013).
+//!
+//! ```
+//! use quest_cfd::{
+//!     cases::{CaseId, CaseRequest, ReferenceRequest},
+//!     lift::{LiftKind, LiftLimits, LiftOutcome, LiftReadout, LiftRequest},
+//!     temporal_layout::{TemporalGrid, TemporalOrder},
+//! };
+//!
+//! let case = CaseRequest::new(CaseId::Burgers).admit()?.assemble()?;
+//! let request = LiftRequest {
+//!     carleman_order: Some(2),
+//!     ..LiftRequest::new(LiftKind::Carleman)
+//! };
+//! let grid = TemporalGrid::new(0.01, 1, TemporalOrder::Dg1)?;
+//! let LiftOutcome::Lifted(lift) = request.admit()?.lift(&case, &grid, LiftLimits::default())?
+//! else {
+//!     panic!("Burgers starts in motion");
+//! };
+//! assert_eq!(lift.dimension(), 44);
+//! let reference = lift.lifted_reference(ReferenceRequest {
+//!     dt: 0.001,
+//!     steps: 10,
+//!     max_work: ReferenceRequest::DEFAULT_MAX_WORK,
+//! })?;
+//! assert!(reference.coordinate_error < 1e-7);
+//! assert!(matches!(
+//!     reference.lifted,
+//!     LiftReadout::Moments(moments) if !moments.truncation.accuracy_established()
+//! ));
+//! # Ok::<(), quest_cfd::CfdError>(())
+//! ```
+#![allow(
+	clippy::arithmetic_side_effects,
+	reason = "Admitted layouts bound every sum of node blocks; readouts reject nonfinite results"
+)]
 use crate::{
 	CfdError,
-	cases::CaseDimensions,
-	resources::{
-		ResourceEstimate, ResourceRequest, SymbolicEstimate, estimate, estimate_carleman,
-		estimate_symbolic,
+	cases::ReferenceRequest,
+	coordinate_values::AmplitudeRecipe,
+	history::HistorySystem,
+	physical_model::{PhysicalModel, admit_work, finished},
+	polynomial::{CoefficientEvidence, PolynomialEvidence, ScalingEvidence},
+	reference_rk4,
+	stream_history::{HistoryRowDynamics, HistoryStreamLimits, TemporalHistoryRecipe},
+	temporal_layout::{
+		InterpolationWeights, TemporalGrid, TemporalLayout, TemporalNode, TemporalNodeSide,
 	},
 };
+use quest_numerics::{Complex64, SparseLimits};
+use std::borrow::Cow;
 
-/// Greatest nodal order of the configuration grid under a sampled ensemble.
-pub const MAX_CONFIGURATION_ORDER: usize = 2;
-/// Greatest monomial degree of a Carleman lift.
-pub const MAX_CARLEMAN_ORDER: usize = 64;
+pub mod carleman;
+pub mod ensemble;
+pub mod kvn;
+mod request;
 
-/// Which lift carries the case's nonlinear ODE.
-#[derive(
-	Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+pub use carleman::{CarlemanDegreeOne, CarlemanLift, MomentReadout, TruncationStatus};
+pub use ensemble::{EnsembleReference, InitialEnsemble, SampledEnsemble};
+pub use kvn::{EnsembleReadout, KvnLift};
+pub use request::{
+	AdmittedLift, EnsembleKind, EstimateAllowances, LiftEstimate, LiftKind, LiftLimits,
+	LiftRequest, MAX_CARLEMAN_ORDER, MAX_CONFIGURATION_ORDER,
+};
+
+use carleman::CarlemanEvidence;
+use ensemble::EnsembleEvidence;
+use kvn::KvnEvidence;
+
+/// What lifting a case came to.
+#[allow(
+	clippy::large_enum_variant,
+	reason = "one value per lifted case, matched by its caller"
 )]
-#[serde(rename_all = "lowercase")]
-pub enum LiftKind {
-	/// The ensemble's density as a wavefunction on its configuration grid.
-	#[default]
-	Kvn,
-	/// The normalized monomials of the scaled physical state, up to a truncation order.
-	Carleman,
+pub enum LiftOutcome<'case> {
+	/// A lift, ready for its histories.
+	Lifted(Lift<'case>),
+	/// The trajectory stays at zero, so no normalized history exists and nothing was built.
+	ExactZero(ZeroTrajectory),
 }
-impl LiftKind {
-	/// Both lifts.
-	pub const ALL: [Self; 2] = [Self::Kvn, Self::Carleman];
-
-	/// The lift's command-line and report name.
-	#[must_use]
-	pub const fn name(self) -> &'static str {
-		match self {
-			Self::Kvn => "kvn",
-			Self::Carleman => "carleman",
-		}
-	}
+/// A point at rest under a polynomial ODE with no forcing.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct ZeroTrajectory {
+	/// Every coordinate that stays zero.
+	pub physical_dimension: usize,
+	/// How that was decided.
+	pub evidence: ZeroEvidence,
 }
-impl std::fmt::Display for LiftKind {
-	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-		f.pad(self.name())
-	}
-}
-impl std::str::FromStr for LiftKind {
-	type Err = CfdError;
-	fn from_str(name: &str) -> Result<Self, CfdError> {
-		Self::ALL
-			.into_iter()
-			.find(|kind| kind.name() == name)
-			.ok_or_else(|| CfdError::Unsupported(format!("unknown lift {name}")))
-	}
+/// Why a trajectory is exactly zero.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct ZeroEvidence {
+	/// The point has no norm to scale by, and neither has the forcing.
+	pub scaling: ScalingEvidence,
+	/// How the polynomial ODE was obtained.
+	pub polynomial: PolynomialEvidence,
+	/// Bounds on its coefficients up to the horizon.
+	pub coefficients: CoefficientEvidence,
 }
 
-/// What a lift transports.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum EnsembleKind {
-	/// One physical state.
-	Point,
-	/// A compact bump around a centre, sampled on a configuration grid.
-	Sampled,
+/// One case, lifted onto one temporal grid.
+pub struct Lift<'case> {
+	model: &'case dyn PhysicalModel,
+	ensemble: InitialEnsemble,
+	grid: TemporalGrid,
+	layout: TemporalLayout,
+	adapter: Adapter<'case>,
+	evidence: LiftEvidence,
 }
-impl EnsembleKind {
-	/// Both kinds of initial ensemble.
-	pub const ALL: [Self; 2] = [Self::Point, Self::Sampled];
-
-	/// The kind's command-line and report name.
-	#[must_use]
-	pub const fn name(self) -> &'static str {
-		match self {
-			Self::Point => "point",
-			Self::Sampled => "sampled",
-		}
-	}
+enum Adapter<'case> {
+	Kvn(KvnLift<'case>),
+	Carleman(Box<CarlemanLift<'case>>),
 }
-impl std::fmt::Display for EnsembleKind {
-	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-		f.pad(self.name())
-	}
-}
-impl std::str::FromStr for EnsembleKind {
-	type Err = CfdError;
-	fn from_str(name: &str) -> Result<Self, CfdError> {
-		Self::ALL
-			.into_iter()
-			.find(|kind| kind.name() == name)
-			.ok_or_else(|| CfdError::Unsupported(format!("unknown initial ensemble {name}")))
-	}
+/// The lift behind a [`Lift`], for a caller that needs what only one of them has.
+#[derive(Clone, Copy)]
+pub enum LiftAdapter<'a> {
+	/// Its grid and its kinetic energy.
+	Kvn(&'a KvnLift<'a>),
+	/// Its layout, its scale and its degree-one observables.
+	Carleman(&'a CarlemanLift<'a>),
 }
 
-/// A lift by kind, with any fields it takes; a missing one takes its default.
-///
-/// The request describes only what to build. [`LiftLimits`] says how much it may use.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct LiftRequest {
+/// How a lift was built.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct LiftEvidence {
 	/// Which lift.
 	pub kind: LiftKind,
-	/// What it transports: by default a sampled ensemble for KvN, and a point for Carleman.
-	pub ensemble: Option<EnsembleKind>,
-	/// The point, or the centre of the sampled ensemble; by default the case's initial state.
-	pub center: Option<Vec<f64>>,
-	/// Half the width of the sampled ensemble's grid, which is centred on the origin.
-	pub configuration_extent: Option<f64>,
-	/// Cells on each axis of the sampled ensemble's grid.
-	pub configuration_cells: Option<usize>,
-	/// Nodal order of the sampled ensemble's grid.
-	pub configuration_order: Option<usize>,
-	/// Radius of the sampled ensemble's bump on each axis.
-	pub regularization_width: Option<f64>,
-	/// Truncation order of a Carleman lift.
-	pub carleman_order: Option<usize>,
-	/// Physical scale of a Carleman lift, in place of the one derived from its ensemble.
-	pub carleman_scale: Option<f64>,
-	/// Lift a point only with a certified Carleman truncation bound, at the scale it certifies.
-	pub certify_carleman: bool,
+	/// The model's complete coordinate count.
+	pub physical_dimension: usize,
+	/// Lifted coordinates in one node block.
+	pub lifted_dimension: usize,
+	/// Always true: neither lift reduces the physical model.
+	pub all_independent_coordinates_retained: bool,
+	/// What it transports.
+	pub initial_ensemble: EnsembleEvidence,
+	/// How the polynomial ODE was obtained.
+	pub polynomial: PolynomialEvidence,
+	/// What only this kind of lift has, its initial readout included.
+	#[serde(flatten)]
+	pub adapter: AdapterEvidence,
+}
+/// The evidence only one lift has.
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(untagged)]
+pub enum AdapterEvidence {
+	/// The configuration grid and the initial ensemble expectation.
+	Kvn(Box<KvnEvidence>),
+	/// The truncation, the scale and the initial moment recovery.
+	Carleman(Box<CarlemanEvidence>),
 }
 
-/// A checked lift: every field it takes has a value, and nothing is assembled yet.
-#[derive(Clone, Debug)]
-pub struct AdmittedLift {
-	request: LiftRequest,
-	plan: Plan,
-}
-
-/// What lifting needs, with every value already checked.
-#[derive(Clone, Copy, Debug)]
-enum Plan {
-	Kvn(Sampling),
-	Carleman {
-		sampling: Option<Sampling>,
-		order: usize,
-	},
-}
-
-/// How a sampled ensemble samples its bump.
-#[derive(Clone, Copy, Debug)]
-struct Sampling {
-	extent: f64,
-	cells: usize,
-	order: usize,
-	width: f64,
-}
-
-impl LiftRequest {
-	/// A lift at its defaults.
-	#[must_use]
-	pub const fn new(kind: LiftKind) -> Self {
-		Self {
-			kind,
-			ensemble: None,
-			center: None,
-			configuration_extent: None,
-			configuration_cells: None,
-			configuration_order: None,
-			regularization_width: None,
-			carleman_order: None,
-			carleman_scale: None,
-			certify_carleman: false,
-		}
-	}
-
-	/// Check every field against the lift and its ensemble, before anything is assembled.
-	///
-	/// # Errors
-	/// Rejects a field the lift does not take, naming it; a KvN lift of a point; certification
-	/// beside an explicit scale; and malformed or unsupported values.
-	pub fn admit(&self) -> Result<AdmittedLift, CfdError> {
-		let ensemble = self.ensemble.unwrap_or(match self.kind {
-			LiftKind::Kvn => EnsembleKind::Sampled,
-			LiftKind::Carleman => EnsembleKind::Point,
-		});
-		if (self.kind, ensemble) == (LiftKind::Kvn, EnsembleKind::Point) {
-			return Err(CfdError::InvalidInput(
-				"a KvN lift needs a sampled ensemble, not a point",
-			));
-		}
-		self.takes(ensemble)?;
-		if self
-			.center
-			.as_ref()
-			.is_some_and(|center| center.iter().any(|x| !x.is_finite()))
-		{
-			return Err(CfdError::InvalidInput("center must be finite"));
-		}
-		let sampling = match ensemble {
-			EnsembleKind::Point => None,
-			EnsembleKind::Sampled => Some(self.sampling()?),
+impl<'case> Lift<'case> {
+	fn new(
+		model: &'case dyn PhysicalModel,
+		grid: &TemporalGrid,
+		ensemble: InitialEnsemble,
+		polynomial: PolynomialEvidence,
+		adapter: Adapter<'case>,
+		evidence: AdapterEvidence,
+	) -> Result<Self, CfdError> {
+		let (kind, lifted_dimension) = match &adapter {
+			Adapter::Kvn(lift) => (LiftKind::Kvn, lift.grid().dimension()),
+			Adapter::Carleman(lift) => (LiftKind::Carleman, lift.layout().dimension()),
 		};
-		let plan = match (self.kind, sampling) {
-			(LiftKind::Kvn, Some(sampling)) => Plan::Kvn(sampling),
-			_ => Plan::Carleman {
-				sampling,
-				order: self.truncation_order()?,
+		Ok(Self {
+			layout: TemporalLayout::new(grid, lifted_dimension)?,
+			evidence: LiftEvidence {
+				kind,
+				physical_dimension: model.dimension(),
+				lifted_dimension,
+				all_independent_coordinates_retained: true,
+				initial_ensemble: ensemble.evidence(),
+				polynomial,
+				adapter: evidence,
 			},
-		};
-		let mut request = Self {
-			ensemble: Some(ensemble),
-			..self.clone()
-		};
-		if let Some(sampling) = sampling {
-			request.configuration_extent = Some(sampling.extent);
-			request.configuration_cells = Some(sampling.cells);
-			request.configuration_order = Some(sampling.order);
-			request.regularization_width = Some(sampling.width);
-		}
-		if let Plan::Carleman { order, .. } = plan {
-			request.carleman_order = Some(order);
-		}
-		Ok(AdmittedLift { request, plan })
+			model,
+			ensemble,
+			grid: *grid,
+			adapter,
+		})
 	}
-
-	/// Reject the first given field that the lift of this ensemble does not take.
-	fn takes(&self, ensemble: EnsembleKind) -> Result<(), CfdError> {
-		let sampled = ensemble == EnsembleKind::Sampled;
-		let carleman = self.kind == LiftKind::Carleman;
-		match [
-			(
-				"configuration_extent",
-				self.configuration_extent.is_some(),
-				sampled,
-			),
-			(
-				"configuration_cells",
-				self.configuration_cells.is_some(),
-				sampled,
-			),
-			(
-				"configuration_order",
-				self.configuration_order.is_some(),
-				sampled,
-			),
-			(
-				"regularization_width",
-				self.regularization_width.is_some(),
-				sampled,
-			),
-			("carleman_order", self.carleman_order.is_some(), carleman),
-			("carleman_scale", self.carleman_scale.is_some(), carleman),
-			(
-				"certify_carleman",
-				self.certify_carleman,
-				carleman && !sampled,
-			),
-		]
-		.into_iter()
-		.find(|&(_, given, applicable)| given && !applicable)
-		{
-			Some((parameter, ..)) => Err(CfdError::InapplicableLiftParameter {
-				lift: self.kind,
-				ensemble,
-				parameter,
-			}),
-			None => Ok(()),
-		}
-	}
-
-	fn sampling(&self) -> Result<Sampling, CfdError> {
-		let sampling = Sampling {
-			extent: self.configuration_extent.unwrap_or(1.),
-			cells: self.configuration_cells.unwrap_or(2),
-			order: self.configuration_order.unwrap_or(1),
-			width: self.regularization_width.unwrap_or(1.2),
-		};
-		if !positive(sampling.extent) {
-			return Err(CfdError::InvalidInput(
-				"configuration_extent must be finite and positive",
-			));
-		}
-		if !positive(sampling.width) {
-			return Err(CfdError::InvalidInput(
-				"regularization_width must be finite and positive",
-			));
-		}
-		if sampling.cells == 0 {
-			return Err(CfdError::InvalidInput(
-				"configuration_cells must be positive",
-			));
-		}
-		if !(1..=MAX_CONFIGURATION_ORDER).contains(&sampling.order) {
-			return Err(CfdError::InvalidInput("configuration_order must be 1 or 2"));
-		}
-		Ok(sampling)
-	}
-
-	fn truncation_order(&self) -> Result<usize, CfdError> {
-		if self.carleman_scale.is_some_and(|scale| !positive(scale)) {
-			return Err(CfdError::InvalidInput(
-				"carleman_scale must be finite and positive",
-			));
-		}
-		if self.certify_carleman && self.carleman_scale.is_some() {
-			return Err(CfdError::InvalidInput(
-				"certify_carleman chooses its own scale, so it conflicts with carleman_scale",
-			));
-		}
-		Some(self.carleman_order.unwrap_or(4))
-			.filter(|order| (1..=MAX_CARLEMAN_ORDER).contains(order))
-			.ok_or(CfdError::InvalidInput(
-				"carleman_order must be from 1 to 64",
-			))
-	}
-}
-fn positive(value: f64) -> bool {
-	value.is_finite() && value > 0.
-}
-
-impl AdmittedLift {
-	/// The request with every field that has a fixed default filled in.
-	///
-	/// A missing centre is the case's initial state, and a missing Carleman scale comes from the
-	/// ensemble and the horizon.
+	/// Lifted coordinates in one node block.
 	#[must_use]
-	pub const fn request(&self) -> &LiftRequest {
-		&self.request
+	pub const fn dimension(&self) -> usize {
+		self.layout.configuration_dimension()
 	}
-
-	/// The size of this lift's history, from a case's dimensions alone.
-	///
+	/// The layout that both of its histories have.
+	#[must_use]
+	pub const fn layout(&self) -> TemporalLayout {
+		self.layout
+	}
+	/// What it transports.
+	#[must_use]
+	pub const fn ensemble(&self) -> &InitialEnsemble {
+		&self.ensemble
+	}
+	/// How it was built.
+	#[must_use]
+	pub const fn evidence(&self) -> &LiftEvidence {
+		&self.evidence
+	}
+	/// The lift behind this value.
+	#[must_use]
+	pub const fn adapter(&self) -> LiftAdapter<'_> {
+		match &self.adapter {
+			Adapter::Kvn(lift) => LiftAdapter::Kvn(lift),
+			Adapter::Carleman(lift) => LiftAdapter::Carleman(lift),
+		}
+	}
+	/// Assemble the stored history, with its own dynamics and its own initial vector.
 	/// # Errors
-	/// Rejects a certified truncation, which needs the assembled case, and malformed counts.
-	pub fn estimate(
+	/// Rejects a stored lift beyond its limits and a history beyond `limits`.
+	pub fn stored_history(&self, limits: SparseLimits) -> Result<HistorySystem, CfdError> {
+		match &self.adapter {
+			Adapter::Kvn(lift) => lift.stored_history(&self.grid, limits),
+			Adapter::Carleman(lift) => lift.stored_history(&self.grid, limits),
+		}
+	}
+	/// Generate the history a row at a time. Its initial state is [`initial`](Self::initial).
+	/// # Errors
+	/// Rejects a history beyond `limits`.
+	pub fn streamed_history(
 		&self,
-		dimensions: CaseDimensions,
-		allowances: &EstimateAllowances,
-	) -> Result<LiftEstimate, CfdError> {
-		if self.request.certify_carleman {
+		limits: HistoryStreamLimits,
+	) -> Result<TemporalHistoryRecipe<'_>, CfdError> {
+		let dynamics: &dyn HistoryRowDynamics = match &self.adapter {
+			Adapter::Kvn(lift) => lift.streamed(),
+			Adapter::Carleman(lift) => lift.streamed(),
+		};
+		TemporalHistoryRecipe::new(dynamics, &self.grid, limits)
+	}
+	/// The streamed history's initial state, one amplitude at a time.
+	#[must_use]
+	pub fn initial(&self) -> &dyn AmplitudeRecipe {
+		match &self.adapter {
+			Adapter::Kvn(lift) => lift.ensemble().bump(),
+			Adapter::Carleman(lift) => lift.initial(),
+		}
+	}
+	/// Read a whole history vector at one time.
+	/// # Errors
+	/// Rejects a time of another layout, a vector that is not one whole history, and a node block
+	/// that is zero or not finite.
+	pub fn read(&self, at: ReadoutTime, history: &[Complex64]) -> Result<LiftReadout, CfdError> {
+		if at.layout() != self.layout {
 			return Err(CfdError::InvalidInput(
-				"an estimate assembles nothing, so certify_carleman does not apply to it",
+				"readout time from another temporal layout",
 			));
 		}
-		let request = |configuration_coefficients_per_axis| ResourceRequest {
-			local_velocity_dimension: dimensions.local_velocity,
-			constraint_rank: dimensions.constraint_rank,
-			configuration_coefficients_per_axis,
-			time_elements: allowances.time_elements,
-			temporal_coefficients: allowances.temporal_coefficients,
-			auxiliary_qubits: allowances.auxiliary_qubits,
-			statevector_budget_bytes: allowances.statevector_budget_bytes.clone(),
+		self.observe(at.time(), at.side(), &at.state(history)?)
+	}
+	fn observe(
+		&self,
+		time: f64,
+		side: TemporalNodeSide,
+		state: &[Complex64],
+	) -> Result<LiftReadout, CfdError> {
+		Ok(match &self.adapter {
+			Adapter::Kvn(lift) => LiftReadout::Ensemble(lift.read(time, side, state)?),
+			Adapter::Carleman(lift) => LiftReadout::Moments(lift.read(time, side, state)?),
+		})
+	}
+	/// Integrate the stored lifted dynamics classically to the horizon, and compare the readout
+	/// with the same ensemble's classical reference.
+	///
+	/// This measures the lift's own error, apart from any temporal discretization or quantum
+	/// solve. The work limit admits each of the two integrations.
+	/// # Errors
+	/// Rejects steps that do not end at the horizon, work beyond the limit, a stored lift beyond
+	/// its limits, and numerical failures.
+	pub fn lifted_reference(&self, request: ReferenceRequest) -> Result<LiftedReference, CfdError> {
+		let horizon = self.grid.horizon();
+		let time = request.dt * f64::from(request.steps);
+		if !time.is_finite() || (time - horizon).abs() > 1e-12 * horizon {
+			return Err(CfdError::InvalidInput(
+				"lifted reference steps must end at the lift's horizon",
+			));
+		}
+		let (state, integration_modeled_work) = match &self.adapter {
+			Adapter::Kvn(lift) => lift.integrate(request)?,
+			Adapter::Carleman(lift) => lift.integrate(request)?,
 		};
-		match self.plan {
-			Plan::Kvn(sampling) => {
-				let configuration_coefficients_per_axis = sampling
-					.order
-					.checked_add(1)
-					.and_then(|nodes| nodes.checked_mul(sampling.cells))
-					.and_then(|nodes| u32::try_from(nodes).ok())
-					.ok_or(CfdError::InvalidInput("configuration axis overflow"))?;
-				let request = request(configuration_coefficients_per_axis);
-				let (decimal, decimal_rejection) = match estimate(&request) {
-					Ok(estimate) => (Some(estimate), None),
-					Err(error) => (None, Some(error.to_string())),
-				};
-				Ok(LiftEstimate::Kvn {
-					configuration_coefficients_per_axis,
-					decimal,
-					decimal_rejection,
-					symbolic: estimate_symbolic(&request)?,
-				})
+		let classical = self.ensemble.classical_reference(self.model, request)?;
+		let lifted_state: Vec<_> = state.into_iter().map(Complex64::from).collect();
+		let lifted = self.observe(horizon, TemporalNodeSide::SlabRight, &lifted_state)?;
+		let (coordinates, energy, classical_energy) = match &lifted {
+			LiftReadout::Ensemble(readout) => (
+				&readout.coordinate_means,
+				readout.mean_energy,
+				classical.mean_energy,
+			),
+			LiftReadout::Moments(readout) => (
+				&readout.coordinates,
+				readout.energy,
+				classical.energy_of_means,
+			),
+		};
+		Ok(LiftedReference {
+			method: "classical RK4 of the lift's stored linear system and of its initial ensemble's trajectories; no quantum execution",
+			dt: request.dt,
+			steps: request.steps,
+			integration_modeled_work,
+			coordinate_error: coordinates
+				.iter()
+				.zip(&classical.coordinate_means)
+				.fold(0_f64, |norm, (a, b)| norm.hypot(a - b)),
+			energy_error: (energy - classical_energy).abs(),
+			lifted,
+			classical,
+			lifted_state,
+		})
+	}
+}
+
+/// When to read a history: at one of its nodes, or between a slab's nodes.
+#[derive(Clone, Copy, Debug)]
+pub enum ReadoutTime {
+	/// One temporal node's own block.
+	Node(TemporalNode),
+	/// A slab's node blocks, summed with its nodal basis values.
+	Interpolated(InterpolationWeights),
+}
+impl ReadoutTime {
+	const fn layout(&self) -> TemporalLayout {
+		match self {
+			Self::Node(node) => node.layout(),
+			Self::Interpolated(weights) => weights.layout(),
+		}
+	}
+	const fn time(&self) -> f64 {
+		match self {
+			Self::Node(node) => node.time(),
+			Self::Interpolated(weights) => weights.time(),
+		}
+	}
+	const fn side(&self) -> TemporalNodeSide {
+		match self {
+			Self::Node(node) => node.side(),
+			Self::Interpolated(weights) => weights.side(),
+		}
+	}
+	fn state<'a>(&self, history: &'a [Complex64]) -> Result<Cow<'a, [Complex64]>, CfdError> {
+		match self {
+			Self::Node(node) => node.values(history).map(Cow::Borrowed),
+			Self::Interpolated(weights) => {
+				let layout = weights.layout();
+				let mut state = vec![Complex64::new(0., 0.); layout.configuration_dimension()];
+				for (node, weight) in weights.weights().iter().enumerate() {
+					let block = layout.node(weights.slab(), node)?.values(history)?;
+					for (sum, value) in state.iter_mut().zip(block) {
+						*sum += weight * value;
+					}
+				}
+				Ok(Cow::Owned(state))
 			}
-			Plan::Carleman { order, .. } => Ok(LiftEstimate::Carleman {
-				order,
-				// A Carleman estimate reads no configuration axis.
-				representation: estimate_carleman(&request(0), order)?,
-			}),
 		}
 	}
 }
 
-/// What an estimate assumes beside the lift: a history's size, ancillas and a memory budget.
+/// What a lift reads out. The two variants never share a field (ADR-0013).
 #[derive(Clone, Debug, serde::Serialize)]
-pub struct EstimateAllowances {
-	/// Number of causal time elements.
-	pub time_elements: u64,
-	/// Number of temporal DG coefficients per time element.
-	pub temporal_coefficients: u32,
-	/// Encoding and solver ancillas, which no estimate constructs or checks.
-	pub auxiliary_qubits: usize,
-	/// Exact byte budget for a complex-f64 statevector simulator, as a decimal integer.
-	pub statevector_budget_bytes: String,
+#[serde(tag = "readout", rename_all = "lowercase")]
+pub enum LiftReadout {
+	/// A `KvN` lift's ensemble expectation.
+	Ensemble(EnsembleReadout),
+	/// A Carleman lift's moment recovery.
+	Moments(MomentReadout),
 }
 
-/// How large a lift's history is. Never a constructed encoding, nor evidence of accuracy.
+/// A lift's own linear system integrated classically, against its ensemble's classical reference.
 #[derive(Clone, Debug, serde::Serialize)]
-#[serde(tag = "lift", rename_all = "lowercase")]
-pub enum LiftEstimate {
-	/// The complete tensor configuration grid.
-	Kvn {
-		/// Nodes on each axis of the sampled ensemble's grid.
-		configuration_coefficients_per_axis: u32,
-		/// The sizes as decimal integers, when they are small enough to write out.
-		decimal: Option<ResourceEstimate>,
-		/// Why there are none.
-		decimal_rejection: Option<String>,
-		/// The sizes as powers, which are always small enough.
-		symbolic: SymbolicEstimate,
-	},
-	/// Every monomial up to the truncation order.
-	Carleman {
-		/// The truncation order.
-		order: usize,
-		/// The sizes, whatever the truncation's accuracy.
-		representation: ResourceEstimate,
-	},
+pub struct LiftedReference {
+	/// What was integrated, and how.
+	pub method: &'static str,
+	/// Step size of both integrations.
+	pub dt: f64,
+	/// RK4 steps of both integrations.
+	pub steps: u32,
+	/// Modeled work of the lifted integration alone.
+	pub integration_modeled_work: usize,
+	/// The lift's readout at the horizon.
+	pub lifted: LiftReadout,
+	/// The same ensemble's trajectories at the horizon.
+	pub classical: EnsembleReference,
+	/// Norm of the difference between the coordinates.
+	pub coordinate_error: f64,
+	/// Difference between the energies: of the mean energies for a `KvN` lift, and of the
+	/// energies of the mean coordinates for a Carleman lift.
+	pub energy_error: f64,
+	/// The lifted state at the horizon, for diagnostics.
+	#[serde(skip)]
+	pub lifted_state: Vec<Complex64>,
+}
+
+/// Integrate a lift's own linear system by RK4, returning its modeled work too.
+fn integrate_lifted(
+	initial: Vec<f64>,
+	entries: usize,
+	request: ReferenceRequest,
+	drift: impl FnMut(f64, &[f64]) -> Result<Vec<f64>, CfdError>,
+) -> Result<(Vec<f64>, usize), CfdError> {
+	// Four drift calls of a multiply-add per entry, and the vector updates between them.
+	let work_per_step = entries
+		.saturating_add(initial.len().saturating_mul(4))
+		.saturating_mul(8);
+	let work = admit_work(work_per_step, request.steps, request.max_work)?;
+	let scratch_bytes = initial.len().saturating_mul(128);
+	let attempt = reference_rk4::integrate(
+		initial,
+		request.dt,
+		request.steps,
+		scratch_bytes,
+		drift,
+		|_, _, _| Ok(()),
+	);
+	Ok((finished(attempt)?, work))
 }
