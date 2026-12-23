@@ -88,7 +88,7 @@ distributed history storage.
 
 Receipts include actual producer edges/colors/work/transport, coherent RHS gate,
 query, table and message counts, normalization α, degree, physical scale, managed
-memory envelopes and wall times. Stage times distinguish physical/stateless source
+memory envelopes and wall times. Stage times distinguish physical/lifted source
 creation, RHS compilation, sparse preprocessing, reciprocal construction, phase
 synthesis, projector certification, native preparation, initial-state preparation,
 last and cumulative inverse replays, and scalar readout. Repetitions reuse the
