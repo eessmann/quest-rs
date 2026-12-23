@@ -1,7 +1,7 @@
 //! Bound-region fusion with logical work and matrix storage estimates.
 use super::{
 	OptimizationReport, Rewrite, RewriteKind,
-	fusion::{FusionPair, matrix_bytes},
+	fusion::{FusionPair, Products, matrix_bytes},
 	linear::Work,
 };
 use crate::{
@@ -206,10 +206,6 @@ impl NumericalPasses for BoundRegion {
 	/// result carries all original occurrence identities as provenance.
 	/// # Errors
 	/// Rejects invalid retained identifiers or resource-accounting overflow; configured fusion limits skip candidates.
-	#[expect(
-		clippy::too_many_lines,
-		reason = "Fusion admission and retained-memory accounting remain visible in one transaction"
-	)]
 	fn fuse_with_profile(
 		mut self,
 		options: FusionOptions,
@@ -238,11 +234,7 @@ impl NumericalPasses for BoundRegion {
 			.ok_or(Error::Budget("fusion provenance storage"))?
 			.min(self.limits().max_provenance_bytes);
 		let mut provenance = ProvenanceGraph::edit(Arc::clone(self.provenance_arc()), graph_limit)?;
-		let mut representatives = self
-			.instructions()
-			.iter()
-			.map(|item| (item.id, item.id))
-			.collect::<std::collections::BTreeMap<_, _>>();
+		let mut products = Products::new(self.instructions().len())?;
 		let before = self.logical_estimate(profile)?;
 		let policy = MatrixPolicy {
 			max_bytes: options.max_matrix_bytes.min(self.limits().max_matrix_bytes),
@@ -256,11 +248,7 @@ impl NumericalPasses for BoundRegion {
 		for instruction in self.instructions().iter().cloned() {
 			if block_len < options.max_fused_operations
 				&& let Some(previous) = output.last()
-				&& let Some(pair) = FusionPair::new(
-					&previous.operation,
-					&instruction.operation,
-					options.max_qubits,
-				)
+				&& let Some(pair) = FusionPair::new(previous, &instruction, options.max_qubits)
 				&& let Some(storage) =
 					pair.storage(policy, resident_bytes, self.limits().max_matrix_bytes)
 				&& profitable(
@@ -272,8 +260,8 @@ impl NumericalPasses for BoundRegion {
 				) {
 				report.peak_matrix_bytes = report.peak_matrix_bytes.max(storage.peak);
 				// Numeric overflow does not invalidate the unfused input.
-				let operation = match pair.compose(policy) {
-					Ok(operation) => operation,
+				let product = match pair.compose(policy) {
+					Ok(product) => product,
 					Err(Error::NonFinite | Error::Budget(_)) => {
 						output.push(instruction);
 						block_len = 1;
@@ -291,7 +279,6 @@ impl NumericalPasses for BoundRegion {
 				let inputs = vec![previous.provenance, instruction.provenance];
 				work.charge(inputs.len())?;
 				let history = provenance.rewrite(&inputs, graph_limit)?;
-				representatives.insert(instruction.id, previous.id);
 				report.rewrites.push(Rewrite {
 					kind: RewriteKind::NumericalFusion,
 					inputs,
@@ -299,13 +286,7 @@ impl NumericalPasses for BoundRegion {
 					output: Some(previous.id),
 				});
 				report.numerical_rounding_changed = true;
-				output.push(Instruction {
-					id: previous.id,
-					provenance: history,
-					source: previous.source,
-					angle_targets: Arc::from([]),
-					operation,
-				});
+				output.push(products.accept(product, previous.id, history));
 				block_len = block_len
 					.checked_add(1)
 					.ok_or(Error::Budget("fusion block length"))?;
@@ -315,26 +296,13 @@ impl NumericalPasses for BoundRegion {
 			block_len = 1;
 		}
 		report.work = work.used;
-		// Fusion always retains the first ID in each adjacent block. Resolve
-		// only this pass's occurrence mapping, not historical source identities.
+		let dependencies = products.verify(
+			&self,
+			self.instructions().iter().map(Instruction::id),
+			&output,
+			&provenance,
+		)?;
 		report.provenance = Arc::new(provenance);
-
-		let dependencies = self
-			.dependencies()
-			.iter()
-			.map(|edge| {
-				let before = *representatives.get(&edge.before).ok_or(Error::InvalidId)?;
-				let after = *representatives.get(&edge.after).ok_or(Error::InvalidId)?;
-				Ok(crate::DependencyEdge {
-					before,
-					after,
-					kind: edge.kind,
-				})
-			})
-			.collect::<Result<Vec<_>>>()?
-			.into_iter()
-			.filter(|edge| edge.before != edge.after)
-			.collect();
 		report.after_operations = output.len();
 		self = self.replace_compiled(output, dependencies, Arc::clone(&report.provenance))?;
 		let after = self.logical_estimate(profile)?;

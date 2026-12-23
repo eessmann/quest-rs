@@ -333,10 +333,9 @@ fn reports_dependency_depth_before_and_after_exact_rewrites_and_fusion() -> Resu
 	expect_eq!(report.after_depth, 1);
 
 	let mut b = QuantumRegionBuilder::new(2, 0)?;
-	let first = b.gate(Gate::H, &[b.qubit(0)?], &[])?;
+	b.gate(Gate::H, &[b.qubit(0)?], &[])?;
 	b.gate(Gate::X, &[b.qubit(0)?], &[])?;
-	let last = b.gate(Gate::Z, &[b.qubit(1)?], &[])?;
-	b.depend(first, last)?;
+	b.gate(Gate::Z, &[b.qubit(1)?], &[])?;
 	let (p, report) = b.finish()?.bind(&[])?.fuse(FusionOptions::default())?;
 	expect_eq!(report.before_depth, 2);
 	expect_eq!(report.after_depth, 1);

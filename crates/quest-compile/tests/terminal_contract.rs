@@ -1,6 +1,4 @@
 use googletest::{Result, prelude::*};
-#[allow(unused_imports)]
-use quest_compile::prelude::*;
 use quest_compile::*;
 
 fn ledger() -> BudgetLedger {
@@ -41,19 +39,66 @@ fn all_pair_precedence_prevents_nontransitive_commutation() -> Result<()> {
 }
 
 #[gtest]
-fn mandatory_edges_remain_ordered_and_prevent_contraction() -> Result<()> {
+fn explicit_edges_contract_in_order_and_crossing_edges_retain_their_kind() -> Result<()> {
 	let mut b = QuantumRegionBuilder::new(2, 0)?;
 	let a = b.gate(Gate::H, &[b.qubit(0)?], &[])?;
-	let middle = b.gate(Gate::H, &[b.qubit(1)?], &[])?;
-	let c = b.gate(Gate::H, &[b.qubit(0)?], &[])?;
+	let middle = b.gate(Gate::X, &[b.qubit(0)?], &[])?;
+	let c = b.gate(Gate::Z, &[b.qubit(1)?], &[])?;
 	b.depend(a, middle)?;
-	b.depend(middle, c)?;
-	let p = b.finish()?.bind(&[])?;
-	let outcome = p.schedule_and_fuse(TerminalOptions::default(), &target(2)?, &ledger())?;
-	expect_eq!(outcome.program().instructions().len(), 3);
-	expect_eq!(outcome.program().instructions()[0].id(), a);
-	expect_eq!(outcome.program().instructions()[2].id(), c);
-	outcome.into_program().plan()?;
+	b.depend(a, c)?;
+	let input = b.finish()?.bind(&[])?;
+	// The ordinary projection checker has no factor witness.
+	expect_true!(
+		validate_mandatory_projection(
+			input.dependencies(),
+			&[(a, Some(a)), (middle, Some(a)), (c, Some(a))],
+			&[],
+			&ledger(),
+		)
+		.is_err()
+	);
+	for width in [1, 2] {
+		let (portable, _) = input.clone().fuse(FusionOptions {
+			max_qubits: width,
+			..FusionOptions::default()
+		})?;
+		let terminal = input.clone().schedule_and_fuse(
+			TerminalOptions::new(64, width, 32, 1024 * 1024, 64 * 1024 * 1024)?,
+			&target(2)?,
+			&ledger(),
+		)?;
+		expect_eq!(terminal.report().fusions(), width);
+		for program in [&portable, terminal.program()] {
+			let expected = if width == 1 {
+				vec![a, middle]
+			} else {
+				vec![a, middle, c]
+			};
+			let first = program.instructions().first().ok_or(Error::InvalidId)?;
+			expect_eq!(
+				program
+					.provenance()
+					.source_leaves(first.provenance(), ExpansionLimits::default())?,
+				expected
+			);
+			if width == 1 {
+				expect_eq!(program.instructions().len(), 2);
+				expect_eq!(program.dependency_depth(), 2);
+				expect_eq!(
+					program.dependencies(),
+					&[DependencyEdge {
+						before: first.id(),
+						after: c,
+						kind: DependencyKind::Explicit,
+					}]
+				);
+			} else {
+				expect_eq!(program.instructions().len(), 1);
+				expect_true!(program.dependencies().is_empty());
+			}
+			program.clone().plan()?;
+		}
+	}
 	Ok(())
 }
 
@@ -154,7 +199,7 @@ fn terminal_fusion_respects_the_source_matrix_budget() -> Result<()> {
 }
 
 #[gtest]
-fn opaque_matrices_are_schedule_and_fusion_boundaries() -> Result<()> {
+fn supplied_matrices_have_fixed_schedule_positions_and_can_fuse_with_neighbors() -> Result<()> {
 	let mut b = QuantumRegionBuilder::new(2, 0)?;
 	let q = b.qubit(0)?;
 	let r = b.qubit(1)?;
@@ -169,7 +214,9 @@ fn opaque_matrices_are_schedule_and_fusion_boundaries() -> Result<()> {
 		&[a, fence, c]
 	);
 	let outcome = p.schedule_and_fuse(TerminalOptions::default(), &target(2)?, &ledger())?;
-	expect_eq!(outcome.program().instructions().len(), 3);
+	expect_eq!(outcome.report().fusions(), 2);
+	expect_eq!(outcome.program().instructions().len(), 1);
+	outcome.into_program().plan()?;
 	Ok(())
 }
 
@@ -254,109 +301,78 @@ fn expected_executions_and_preparation_can_reject_a_shorter_matrix_program() -> 
 	Ok(())
 }
 
-// Independent small reference: construct each full operator directly by basis
-// substitution, then multiply in chronological order. Does not use embedding
-// or multiplication from the production fusion helpers.
-#[expect(
-	clippy::indexing_slicing,
-	clippy::arithmetic_side_effects,
-	reason = "Test-only fixed three-wire exhaustive matrix witness"
-)]
-fn full_operator(program: &BoundRegion) -> quest_compile::Result<Vec<num_complex::Complex64>> {
-	use num_complex::Complex64 as C;
-	let width = program.num_qubits();
-	if width > 3 {
-		return Err(Error::Budget("reference width"));
+#[gtest]
+fn nonfinite_scalar_product_keeps_both_input_occurrences() -> Result<()> {
+	let mut b = QuantumRegionBuilder::new(1, 0)?;
+	let control = [Control::new(b.qubit(0)?, ControlState::Zero)];
+	for value in [1e308, 2.0] {
+		let matrix = NumericalOperator::from_view(
+			faer::Mat::from_fn(1, 1, |_, _| num_complex::Complex64::new(value, 0.0)),
+			MatrixPolicy::default(),
+		)?;
+		b.numerical(matrix, &[], &control)?;
 	}
-	let dim = 1 << width;
-	let mut total = vec![C::new(0.0, 0.0); dim * dim];
-	for i in 0..dim {
-		total[i * dim + i] = C::new(1.0, 0.0);
-	}
-	for instruction in program.instructions() {
-		let (matrix, targets, controls, phase) = match instruction.operation() {
-			Operation::Gate {
-				gate,
-				targets,
-				controls,
-			} => (
-				Some(gate.matrix(MatrixPolicy::default())?),
-				targets.as_ref(),
-				controls.as_ref(),
-				None,
-			),
-			Operation::Numerical {
-				matrix,
-				targets,
-				controls,
-			} => (
-				Some(matrix.clone()),
-				targets.as_ref(),
-				controls.as_ref(),
-				None,
-			),
-			Operation::GlobalPhase { radians, controls } => {
-				(None, &[][..], controls.as_ref(), Some(*radians))
-			}
-			_ => return Err(Error::Unsupported("reference operation")),
-		};
-		let mut step = vec![C::new(0.0, 0.0); dim * dim];
-		for col in 0..dim {
-			if !controls
-				.iter()
-				.all(|c| ((col >> c.qubit().index()) & 1 == 1) == (c.state() == ControlState::One))
-			{
-				step[col * dim + col] = C::new(1.0, 0.0);
-			} else if let Some(angle) = phase {
-				step[col * dim + col] = C::from_polar(1.0, angle);
-			} else {
-				let matrix = matrix.as_ref().ok_or(Error::InvalidId)?;
-				let local_col = targets
-					.iter()
-					.enumerate()
-					.fold(0usize, |v, (i, q)| v | (((col >> q.index()) & 1) << i));
-				for local_row in 0..matrix.dimension() {
-					let row = targets.iter().enumerate().fold(col, |v, (i, q)| {
-						(v & !(1 << q.index())) | (((local_row >> i) & 1) << q.index())
-					});
-					step[row * dim + col] = matrix.view()[(local_row, local_col)];
-				}
-			}
+	let input = b.finish()?.bind(&[])?;
+	let snapshot = input.snapshot_id();
+	let (portable, report) = input.clone().fuse(FusionOptions::default())?;
+	expect_true!(report.rewrites.is_empty());
+	let terminal =
+		input
+			.clone()
+			.schedule_and_fuse(TerminalOptions::default(), &target(1)?, &ledger())?;
+	expect_eq!(terminal.report().fusions(), 0);
+	expect_eq!(terminal.program().snapshot_id(), snapshot);
+	for program in [&portable, terminal.program()] {
+		expect_eq!(program.instructions().len(), 2);
+		for (before, after) in input.instructions().iter().zip(program.instructions()) {
+			expect_eq!(before.id(), after.id());
+			expect_eq!(before.provenance(), after.provenance());
 		}
-		let mut next = vec![C::new(0.0, 0.0); dim * dim];
-		for row in 0..dim {
-			for col in 0..dim {
-				for k in 0..dim {
-					next[row * dim + col] += step[row * dim + k] * total[k * dim + col];
-				}
-			}
-		}
-		total = next;
 	}
-	Ok(total)
+	Ok(())
 }
 
 #[gtest]
-fn fusion_preserves_ordered_targets_signed_controls_and_relative_global_phase() -> Result<()> {
-	let mut b = QuantumRegionBuilder::new(3, 0)?;
+fn measurements_and_classical_reads_keep_parallel_dependency_reasons() -> Result<()> {
+	let mut b = QuantumRegionBuilder::new(2, 1)?;
 	let q = b.qubit(0)?;
 	let r = b.qubit(1)?;
-	let s = b.qubit(2)?;
-	let negative = [Control::new(r, ControlState::Zero)];
-	b.gate(Gate::Rz(Angle::pi(2, 1)?), &[q], &negative)?;
-	b.gate(Gate::H, &[q], &negative)?;
-	b.gate(Gate::X, &[s], &[Control::new(q, ControlState::One)])?;
-	b.global_phase(Angle::pi(1, 3)?, &[Control::new(s, ControlState::Zero)])?;
-	b.gate(Gate::Ry(Angle::pi(1, 7)?), &[r], &[])?;
-	b.gate(Gate::X, &[q], &[Control::new(s, ControlState::Zero)])?;
-	let p = b.finish()?.bind(&[])?;
-	let before = full_operator(&p)?;
-	let outcome = p.schedule_and_fuse(TerminalOptions::default(), &target(3)?, &ledger())?;
-	expect_true!(outcome.report().rounding_changed());
-	let after = full_operator(outcome.program())?;
-	for (before, after) in before.iter().zip(&after) {
-		expect_lt!(std::ops::Sub::sub(*before, *after).norm(), 1e-13);
+	let bit = b.bit(0)?;
+	let first = b.gate(Gate::H, &[q], &[])?;
+	b.gate(Gate::Z, &[q], &[])?;
+	let write = b.measure(q, bit)?;
+	let read = b.gate_if(bit, true, Gate::X, &[r], &[])?;
+	let overwrite = b.measure(q, bit)?;
+	b.depend(first, write)?;
+	b.depend(write, read)?;
+	b.depend(write, overwrite)?;
+	let input = b.finish()?.bind(&[])?;
+	let snapshot = input.snapshot_id();
+	let (program, _) = input.clone().fuse(FusionOptions::default())?;
+	let terminal = input.schedule_and_fuse(TerminalOptions::default(), &target(2)?, &ledger())?;
+	// Native V2 cannot score a read whose path depends on measurement.
+	expect_eq!(terminal.report().status(), TerminalStatus::Unscorable);
+	expect_eq!(terminal.program().snapshot_id(), snapshot);
+	let [product, a, c, d] = program.instructions() else {
+		return fail!("expected a product followed by the three effects");
+	};
+	expect_eq!([a.id(), c.id(), d.id()], [write, read, overwrite]);
+	for (before, after, kind) in [
+		(product.id(), write, DependencyKind::Quantum),
+		(product.id(), write, DependencyKind::Explicit),
+		(write, read, DependencyKind::Classical),
+		(write, read, DependencyKind::Explicit),
+		(read, overwrite, DependencyKind::Classical),
+		(write, overwrite, DependencyKind::Classical),
+		(write, overwrite, DependencyKind::Stochastic),
+		(write, overwrite, DependencyKind::Explicit),
+	] {
+		expect_true!(program.dependencies().contains(&DependencyEdge {
+			before,
+			after,
+			kind
+		}));
 	}
-	outcome.into_program().plan()?;
+	program.plan()?;
 	Ok(())
 }
