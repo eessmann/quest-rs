@@ -19,6 +19,10 @@ pub enum Error {
 	ZeroDenominator,
 	#[error("exact symbolic angle rejected: {0}")]
 	Symbolic(#[from] quest_symbolic::Error),
+	#[error("work limit exceeded")]
+	WorkLimit,
+	#[error("storage limit exceeded")]
+	StorageLimit,
 	#[error("resource budget exceeded: {0}")]
 	Budget(&'static str),
 	#[error("matrix must be a nonempty square with power-of-two dimension")]

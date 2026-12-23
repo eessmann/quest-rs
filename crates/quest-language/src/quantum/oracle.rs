@@ -9,6 +9,8 @@ struct OracleBody {
 	operations: Box<[Operation]>,
 	queries: usize,
 	depth: usize,
+	walk_bytes: usize,
+	walk_work: usize,
 }
 
 /// Shared coherent circuit data with an explicit numerical adjoint view.
@@ -122,6 +124,10 @@ impl OracleFragment {
 		Ok(Self {
 			body: Arc::new(OracleBody {
 				qubits: program.num_qubits(),
+				walk_bytes: program
+					.storage_walk_bytes()
+					.saturating_add(super::storage::INDEX_BYTES),
+				walk_work: program.storage_walk_work().saturating_add(1),
 				tolerance,
 				operations: program
 					.instructions
@@ -147,6 +153,16 @@ impl OracleFragment {
 	#[must_use]
 	pub fn query_count(&self) -> usize {
 		self.body.queries
+	}
+	/// Scratch bound for this body, all nested bodies and their matrix identities.
+	#[must_use]
+	pub fn storage_walk_bytes(&self) -> usize {
+		self.body.walk_bytes
+	}
+	/// Bound visits using the admitted body graph, without expanding shared calls.
+	#[must_use]
+	pub fn storage_walk_work(&self) -> usize {
+		self.body.walk_work
 	}
 	/// Retained bytes across shared oracle bodies and their matrix allocations.
 	/// Each body retains metadata for every operand and operation.

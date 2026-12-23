@@ -235,6 +235,16 @@ impl OptimizationTarget {
 		bound: &BoundRegion,
 		ledger: &BudgetLedger,
 	) -> Result<TargetForecast> {
+		if matches!(self.profile, CostProfile::NativeV2(_)) {
+			return self.forecast_operations(
+				bound.num_qubits(),
+				bound
+					.instructions()
+					.iter()
+					.map(crate::Instruction::operation),
+				ledger,
+			);
+		}
 		let items = bound
 			.instructions()
 			.len()
@@ -248,8 +258,15 @@ impl OptimizationTarget {
 			u64::try_from(work).map_err(|_| Error::Budget("forecast work"))?,
 			0,
 		)?;
+		let _walk = ledger.reserve(
+			BudgetCategory::Verification,
+			u64::try_from(bound.storage_walk_work()).map_err(|_| Error::WorkLimit)?,
+			u64::try_from(bound.storage_walk_bytes()).map_err(|_| Error::StorageLimit)?,
+		)?;
 		let bytes = bound
 			.retained_bytes()?
+			.checked_sub(bound.matrix_bytes())
+			.ok_or(Error::StorageLimit)?
 			.checked_add(
 				bound
 					.instructions()
@@ -331,6 +348,26 @@ impl OptimizationTarget {
 		baseline: &TargetForecast,
 		ledger: &BudgetLedger,
 	) -> Result<CostComparison> {
+		// Two exact scores and their cross products. Cost terms are at most
+		// 96 bits each, with a 64-bit deployment divisor and a 10-bit KiB scale.
+		let _scores = if matches!(self.profile, CostProfile::NativeV2(_)) {
+			let bits = self
+				.expected_executions
+				.numerator()
+				.bit_len()
+				.max(self.expected_executions.denominator().bit_len());
+			let limbs = u64::try_from(bits.div_ceil(64))
+				.map_err(|_| Error::WorkLimit)?
+				.saturating_add(4);
+			let work = limbs.saturating_mul(limbs).saturating_mul(16);
+			Some(ledger.reserve(
+				BudgetCategory::Verification,
+				work,
+				limbs.saturating_mul(512),
+			)?)
+		} else {
+			None
+		};
 		if let (CommunicationCost::Opaque(a), CommunicationCost::Opaque(b)) =
 			(&candidate.communication, &baseline.communication)
 			&& !Arc::ptr_eq(a, b)

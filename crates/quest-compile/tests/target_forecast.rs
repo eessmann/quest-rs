@@ -315,7 +315,7 @@ fn small_matrix_forecast_reserves_cache_storage_before_insertion() -> Result<()>
 	let ledger = BudgetLedger::new(OptimizationLimits::new(4096, 256)?);
 	expect_true!(matches!(
 		target.forecast(&matrix_plan(1)?, &ledger),
-		Err(Error::Budget("dispatch recipe storage"))
+		Err(Error::StorageLimit)
 	));
 	expect_eq!(ledger.usage().retained_bytes, 0);
 	Ok(())

@@ -3,13 +3,10 @@ mod forecast;
 use crate::{
 	BudgetCategory, BudgetLease, BudgetLedger, CostComparison, LanguageError, OptimizationOptions,
 	Program, StructuredQuantumOptions, StructuredQuantumReport, StructuredTerminalError,
-	StructuredTerminalReport, TerminalOptions, TerminalStatus, Verified,
+	StructuredTerminalOutcome, StructuredTerminalReport, TerminalOptions, TerminalStatus, Verified,
 };
 use forecast::compare;
-use quest_language::{
-	semantic::ErrorKind,
-	ssa::{self, QuantumFlow, QuantumFlowLimits, QuantumFlowUsage},
-};
+use quest_language::ssa::{self, QuantumFlow, QuantumFlowLimits, QuantumFlowUsage};
 use std::sync::Arc;
 
 type Result<T> = std::result::Result<T, StructuredTerminalError>;
@@ -96,38 +93,12 @@ impl StructuredPipelineOutcome {
 fn amount(value: usize) -> Result<u64> {
 	u64::try_from(value).map_err(|_| LanguageError::Budget("structured pipeline count").into())
 }
-fn exhausted(error: &StructuredTerminalError) -> Option<TerminalStatus> {
-	match error {
-		StructuredTerminalError::Circuit(crate::Error::Budget(reason))
-		| StructuredTerminalError::Language(LanguageError::Budget(reason)) => {
-			Some(if reason.contains("work") {
-				TerminalStatus::WorkLimit
-			} else {
-				TerminalStatus::StorageLimit
-			})
-		}
-		StructuredTerminalError::Quantum(
-			crate::StructuredQuantumError::Circuit(crate::Error::Budget(reason))
-			| crate::StructuredQuantumError::Language(LanguageError::Budget(reason)),
-		) => Some(if reason.contains("work") {
-			TerminalStatus::WorkLimit
-		} else {
-			TerminalStatus::StorageLimit
-		}),
-		StructuredTerminalError::Language(LanguageError::Semantic(error))
-		| StructuredTerminalError::Quantum(crate::StructuredQuantumError::Language(
-			LanguageError::Semantic(error),
-		)) if error.kind == ErrorKind::Resource => Some(TerminalStatus::StorageLimit),
-		_ => None,
-	}
-}
-
 fn analyze(program: &Program<Verified>, ledger: &BudgetLedger) -> Result<QuantumFlowUsage> {
 	let (work, bytes) = ledger.remaining()?;
 	let work = work.min(1_000_000);
 	let bytes = bytes.min(64 * 1024 * 1024);
 	if work == 0 {
-		return Err(LanguageError::Budget("structured analysis work").into());
+		return Err(crate::Error::WorkLimit.into());
 	}
 	if bytes == 0 {
 		return Err(LanguageError::Budget("structured analysis storage").into());
@@ -138,84 +109,147 @@ fn analyze(program: &Program<Verified>, ledger: &BudgetLedger) -> Result<Quantum
 		1_000_000,
 		200_000,
 		1_000_000,
-		usize::try_from(work).map_err(|_| LanguageError::Budget("structured analysis work"))?,
+		usize::try_from(work).map_err(|_| crate::Error::WorkLimit)?,
 		usize::try_from(bytes).map_err(|_| LanguageError::Budget("structured analysis storage"))?,
 	)
 	.map_err(LanguageError::from)?;
-	let analysis = QuantumFlow::analyze(program.ssa(), limits).map_err(|error| {
-		if error.kind == ErrorKind::Resource && error.message.contains("work") {
-			LanguageError::Budget("structured analysis work")
-		} else {
-			LanguageError::from(error)
-		}
-	})?;
+	let analysis = QuantumFlow::analyze(program.ssa(), limits).map_err(LanguageError::from)?;
 	let usage = analysis.usage();
 	allowance.commit(amount(usage.work)?)?;
 	Ok(usage)
 }
 
+struct Candidate {
+	program: Program<Verified>,
+	exact: StructuredQuantumReport,
+	proof_bytes: usize,
+	lease: BudgetLease,
+}
+
+fn proof_bytes(report: &StructuredQuantumReport) -> usize {
+	let rewrites = report
+		.rewrites
+		.capacity()
+		.saturating_mul(size_of::<crate::StructuredQuantumRewrite>());
+	report.rewrites.iter().fold(rewrites, |bytes, rewrite| {
+		bytes
+			.saturating_add(
+				rewrite
+					.inputs
+					.capacity()
+					.saturating_mul(size_of::<crate::StructuredOccurrence>()),
+			)
+			.saturating_add(
+				rewrite
+					.outputs
+					.capacity()
+					.saturating_mul(size_of::<ssa::ValueId>()),
+			)
+	})
+}
+
 fn exact_candidate(
 	program: &Program<Verified>,
+	metadata: u64,
 	ledger: &BudgetLedger,
-) -> Result<(Program<Verified>, StructuredQuantumReport, BudgetLease)> {
+) -> Result<Option<Candidate>> {
 	super::terminal::charge_verification(program.ssa().program(), ledger)?;
 	let (work, bytes) = ledger.remaining()?;
 	let work = work.min(1_000_000);
-	let bytes = bytes.min(64 * 1024 * 1024);
-	if amount(
-		program
-			.retained_bytes()?
-			.checked_mul(2)
-			.ok_or(LanguageError::Budget("structured exact storage"))?,
-	)? > bytes
-	{
-		return Err(LanguageError::Budget("structured exact storage").into());
+	// The original holds all immutable payloads throughout exact cleanup.
+	// Leave room for the final walk of the unchanged payload graph.
+	let bytes = bytes
+		.saturating_sub(amount(program.storage_walk_bytes())?)
+		.min(64 * 1024 * 1024);
+	if metadata.saturating_mul(2) > bytes {
+		return Err(crate::Error::StorageLimit.into());
 	}
-	let mut allowance = ledger.reserve(BudgetCategory::Candidate, 0, bytes)?;
+	let storage = ledger.reserve(BudgetCategory::Candidate, 0, bytes)?;
 	let work_allowance = ledger.reserve_work_allowance(work)?;
 	let options = StructuredQuantumOptions {
-		work: usize::try_from(work).map_err(|_| LanguageError::Budget("structured exact work"))?,
-		storage_bytes: usize::try_from(bytes)
-			.map_err(|_| LanguageError::Budget("structured exact storage"))?,
+		work: usize::try_from(work).map_err(|_| crate::Error::WorkLimit)?,
+		storage_bytes: usize::try_from(bytes.saturating_sub(metadata))
+			.map_err(|_| crate::Error::StorageLimit)?,
 		..StructuredQuantumOptions::default()
 	};
-	let (candidate, report) = program.clone().optimize_quantum(options)?;
-	work_allowance.commit(amount(report.work)?)?;
-	let retained = report.rewrites.iter().try_fold(
-		candidate
-			.retained_bytes()?
-			.checked_add(std::mem::size_of::<StructuredQuantumReport>())
-			.and_then(|bytes| {
-				bytes.checked_add(
-					report
-						.rewrites
-						.capacity()
-						.checked_mul(std::mem::size_of::<crate::StructuredQuantumRewrite>())?,
-				)
-			})
-			.ok_or(LanguageError::Budget("structured exact report"))?,
-		|bytes, rewrite| {
-			bytes
-				.checked_add(
-					rewrite
-						.inputs
-						.capacity()
-						.checked_mul(std::mem::size_of::<crate::StructuredOccurrence>())
-						.ok_or(LanguageError::Budget("structured exact report"))?,
-				)
-				.and_then(|bytes| {
-					bytes.checked_add(
-						rewrite
-							.outputs
-							.capacity()
-							.checked_mul(std::mem::size_of::<ssa::ValueId>())?,
-					)
-				})
-				.ok_or(LanguageError::Budget("structured exact report"))
-		},
-	)?;
-	allowance.shrink(amount(retained)?)?;
-	Ok((candidate, report, allowance))
+	let (candidate, exact) = program.clone().optimize_quantum(options)?;
+	work_allowance.commit(amount(exact.work)?)?;
+	if exact.claim().kind() == crate::PassClaim::Unchanged {
+		return Ok(None);
+	}
+	let proof_bytes = proof_bytes(&exact);
+	let lease = ledger.publish_structured(&candidate, storage, proof_bytes, usize::MAX)?;
+	Ok(Some(Candidate {
+		program: candidate,
+		exact,
+		proof_bytes,
+		lease,
+	}))
+}
+
+impl StructuredPipelineReport {
+	/// Admit the fixed report before moving a previously admitted input.
+	pub(crate) fn reserve(ledger: &BudgetLedger) -> crate::Result<BudgetLease> {
+		// One Arc and the vector for the two possible skipped stages.
+		let fixed = const {
+			size_of::<StructuredPipelineReport>()
+				+ size_of::<[usize; 2]>()
+				+ size_of::<[BudgetLease; 2]>()
+				+ size_of::<[StructuredSkippedStage; 2]>()
+		};
+		ledger.reserve(
+			BudgetCategory::Provenance,
+			0,
+			u64::try_from(fixed).map_err(|_| crate::Error::StorageLimit)?,
+		)
+	}
+
+	fn finish(
+		self,
+		program: Program<Verified>,
+		input: BudgetLease,
+		report: BudgetLease,
+	) -> StructuredPipelineOutcome {
+		StructuredPipelineOutcome {
+			program,
+			report: Arc::new(self),
+			allowances: vec![input, report],
+		}
+	}
+
+	fn select(
+		&mut self,
+		baseline: StructuredTerminalOutcome,
+		candidate: Candidate,
+		blocks: usize,
+		options: &OptimizationOptions,
+		ledger: &BudgetLedger,
+	) -> Result<StructuredTerminalOutcome> {
+		let challenger = candidate.program.fuse_terminal_admitted(
+			TerminalOptions::default(),
+			options,
+			ledger,
+			candidate.lease,
+			candidate.proof_bytes,
+		)?;
+		if challenger.report().status() != TerminalStatus::Complete {
+			self.status = challenger.report().status();
+		}
+		match compare(&challenger, &baseline, blocks, options, ledger) {
+			Ok(CostComparison::Better) => {
+				self.exact = Some(candidate.exact);
+				return Ok(challenger);
+			}
+			Ok(CostComparison::Unscorable) => self
+				.skipped
+				.push(StructuredSkippedStage::StaticCostComparison),
+			Ok(_) => self
+				.skipped
+				.push(StructuredSkippedStage::NoStrictImprovement),
+			Err(error) => self.status = error.exhaustion()?,
+		}
+		Ok(baseline)
+	}
 }
 
 impl Program<Verified> {
@@ -224,16 +258,25 @@ impl Program<Verified> {
 	/// only when every comparable block is no worse and at least one improves.
 	/// Worker search remains available on finite ideal/bound circuit entrypoints.
 	/// # Errors
-	/// Rejects malformed publications; deterministic exhaustion retains the last
-	/// fully admitted publication and records an incomplete status.
-	#[expect(
-		clippy::too_many_lines,
-		reason = "Keep transactional stage selection and proof ownership together"
-	)]
+	/// Rejects malformed publications and mandatory admission failure. Optional
+	/// exhaustion retains the last fully admitted publication and records its status.
 	pub fn optimize_structured(
 		self,
 		options: &OptimizationOptions,
 		ledger: &BudgetLedger,
+	) -> Result<StructuredPipelineOutcome> {
+		super::terminal::validate_target(&self, options)?;
+		let input = ledger.admit_structured(&self, 0)?;
+		let report = StructuredPipelineReport::reserve(ledger)?;
+		self.optimize_structured_admitted(options, ledger, input, report)
+	}
+
+	pub(crate) fn optimize_structured_admitted(
+		self,
+		options: &OptimizationOptions,
+		ledger: &BudgetLedger,
+		input: BudgetLease,
+		report_lease: BudgetLease,
 	) -> Result<StructuredPipelineOutcome> {
 		super::terminal::validate_target(&self, options)?;
 		let blocks = self.ssa().blocks().len();
@@ -245,135 +288,48 @@ impl Program<Verified> {
 			exact: None,
 			terminal: None,
 			status: TerminalStatus::Complete,
-			skipped: vec![StructuredSkippedStage::WorkerSearch],
+			skipped: Vec::with_capacity(2),
 		};
-		let input = ledger.reserve(
-			BudgetCategory::Candidate,
-			0,
-			amount(self.retained_bytes()?)?,
-		)?;
-		let original = |program, report| StructuredPipelineOutcome {
-			program,
-			report: Arc::new(report),
-			allowances: vec![input],
-		};
-		match analyze(&self, ledger) {
-			Ok(usage) => report.flow = Some(usage),
+		report.skipped.push(StructuredSkippedStage::WorkerSearch);
+		let candidate = analyze(&self, ledger).and_then(|usage| {
+			report.flow = Some(usage);
+			if options.target().deployment().distributed() {
+				report
+					.skipped
+					.push(StructuredSkippedStage::UnknownCommunication);
+				Ok(None)
+			} else {
+				exact_candidate(&self, input.bytes(), ledger)
+			}
+		});
+		let candidate = match candidate {
+			Ok(candidate) => candidate,
 			Err(error) => {
-				let Some(status) = exhausted(&error) else {
-					return Err(error);
-				};
-				report.status = status;
-				return Ok(original(self, report));
-			}
-		}
-		let candidate = if options.target().deployment().distributed() {
-			report
-				.skipped
-				.push(StructuredSkippedStage::UnknownCommunication);
-			None
-		} else {
-			match exact_candidate(&self, ledger) {
-				Ok(candidate) => Some(candidate),
-				Err(error) => {
-					let Some(status) = exhausted(&error) else {
-						return Err(error);
-					};
-					report.status = status;
-					return Ok(original(self, report));
-				}
+				report.status = error.exhaustion()?;
+				return Ok(report.finish(self, input, report_lease));
 			}
 		};
-		let copy = match ledger.reserve(
-			BudgetCategory::Candidate,
-			0,
-			amount(self.retained_bytes()?)?,
-		) {
-			Ok(copy) => copy,
-			Err(error) => {
-				report.status = TerminalStatus::StorageLimit;
-				if !matches!(error, crate::Error::Budget(_)) {
-					return Err(error.into());
-				}
-				return Ok(original(self, report));
-			}
-		};
-		let baseline = match self
-			.clone()
-			.fuse_terminal(TerminalOptions::default(), options, ledger)
-		{
-			Ok(baseline) => baseline,
-			Err(error) => {
-				let Some(status) = exhausted(&error) else {
-					return Err(error);
-				};
-				report.status = status;
-				return Ok(original(self, report));
-			}
-		};
-		drop(copy);
-		report.claim = *baseline.report().claim();
-		report.terminal = Some(baseline.report().clone());
+		let baseline =
+			self.fuse_terminal_admitted(TerminalOptions::default(), options, ledger, input, 0)?;
 		report.status = baseline.report().status();
-		if let Some((candidate, exact_report, allowance)) = candidate {
-			let outcome = match candidate.fuse_terminal(TerminalOptions::default(), options, ledger)
+		let selected = match candidate {
+			Some(candidate)
+				if !matches!(
+					report.status,
+					TerminalStatus::WorkLimit | TerminalStatus::StorageLimit
+				) =>
 			{
-				Ok(outcome) => outcome,
-				Err(error) => {
-					let Some(status) = exhausted(&error) else {
-						return Err(error);
-					};
-					report.status = status;
-					let (program, allowances) = baseline.into_parts();
-					return Ok(StructuredPipelineOutcome {
-						program,
-						report: Arc::new(report),
-						allowances,
-					});
-				}
-			};
-			if outcome.report().status() != TerminalStatus::Complete {
-				report.status = outcome.report().status();
+				report.select(baseline, candidate, blocks, options, ledger)?
 			}
-			match compare(
-				outcome.program(),
-				baseline.program(),
-				blocks,
-				options,
-				ledger,
-			) {
-				Ok(CostComparison::Better) => {
-					report.claim = exact_report.claim().then(*outcome.report().claim())?;
-					report.terminal = Some(outcome.report().clone());
-					report.status = outcome.report().status();
-					report.exact = Some(exact_report);
-					let (program, mut allowances) = outcome.into_parts();
-					allowances.push(allowance);
-					return Ok(StructuredPipelineOutcome {
-						program,
-						report: Arc::new(report),
-						allowances,
-					});
-				}
-				Ok(CostComparison::Unscorable) => report
-					.skipped
-					.push(StructuredSkippedStage::StaticCostComparison),
-				Ok(_) => report
-					.skipped
-					.push(StructuredSkippedStage::NoStrictImprovement),
-				Err(error) => {
-					let Some(status) = exhausted(&error) else {
-						return Err(error);
-					};
-					report.status = status;
-				}
-			}
-		}
-		let (program, allowances) = baseline.into_parts();
-		Ok(StructuredPipelineOutcome {
-			program,
-			report: Arc::new(report),
-			allowances,
-		})
+			_ => baseline,
+		};
+		let (program, terminal, lease) = selected.into_parts();
+		report.claim = if let Some(exact) = &report.exact {
+			exact.claim().then(*terminal.claim())?
+		} else {
+			*terminal.claim()
+		};
+		report.terminal = Some(terminal);
+		Ok(report.finish(program, lease, report_lease))
 	}
 }

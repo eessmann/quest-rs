@@ -49,13 +49,21 @@ fn shared_ledger_admits_categories_under_one_limit_and_releases_bytes() -> Resul
 	let candidate = ledger.reserve(BudgetCategory::Candidate, 2, 80)?;
 	let verification = ledger.reserve(BudgetCategory::Verification, 2, 40)?;
 	expect_eq!(ledger.usage().retained_bytes, 120);
-	expect_true!(ledger.reserve(BudgetCategory::Frontier, 1, 9).is_err());
+	expect_eq!(ledger.usage().peak_bytes, 120);
+	expect_true!(matches!(
+		ledger.reserve(BudgetCategory::Frontier, 1, 9),
+		Err(quest_compile::Error::StorageLimit)
+	));
 	drop(candidate);
 	let provenance = ledger.reserve(BudgetCategory::Provenance, 2, 80)?;
 	expect_eq!(ledger.usage().work, 6);
-	expect_true!(ledger.reserve(BudgetCategory::Worker, 1, 1).is_err());
+	expect_true!(matches!(
+		ledger.reserve(BudgetCategory::Worker, 1, 1),
+		Err(quest_compile::Error::WorkLimit)
+	));
 	drop(verification);
 	drop(provenance);
+	expect_eq!(ledger.usage().peak_bytes, 120);
 	expect_eq!(ledger.usage().retained_bytes, 0);
 	Ok(())
 }
@@ -131,13 +139,20 @@ fn deployment_rejects_inconsistent_local_state_and_density_sizes() {
 
 #[gtest]
 fn failed_opaque_trace_spends_bounded_work_in_shared_ledger() -> Result<()> {
-	let ledger = BudgetLedger::new(OptimizationLimits::new(4, 128)?);
+	let ledger = BudgetLedger::new(OptimizationLimits::new(4, 1024)?);
 	let mut builder = QuantumRegionBuilder::new(1, 0)?;
 	builder.gate(Gate::H, &[builder.qubit(0)?], &[])?;
 	let plan = builder.finish()?.bind(&[])?.plan()?;
 	expect_true!(CommunicationCost::from_plan(&plan, &ledger).is_err());
 	expect_eq!(ledger.usage().work, 4);
 	expect_true!(CommunicationCost::from_plan(&plan, &ledger).is_err());
+	let small = BudgetLedger::new(OptimizationLimits::new(100_000, 128)?);
+	expect_true!(matches!(
+		CommunicationCost::from_plan(&plan, &small),
+		Err(quest_compile::Error::StorageLimit)
+	));
+	expect_eq!(small.usage().work, 1);
+	expect_eq!(small.usage().retained_bytes, 0);
 	Ok(())
 }
 
@@ -599,5 +614,36 @@ fn plan_cost_derives_u_signed_flips_and_density_scalar_noop() -> Result<()> {
 	expect_eq!(cost.dispatches(), 12);
 	expect_eq!(cost.state_passes(), 11);
 	expect_eq!(cost.arithmetic(), 19);
+	Ok(())
+}
+
+#[gtest]
+fn native_forecast_reserves_only_inventory_scratch_and_releases_it() -> Result<()> {
+	let mut b = QuantumRegionBuilder::new(1, 0)?;
+	let q = b.qubit(0)?;
+	let matrix = quest_compile::BoundGate::H.matrix(MatrixPolicy::default())?;
+	b.numerical(matrix, &[q], &[])?;
+	let plan = b.finish()?.bind(&[])?.plan()?;
+	let deployment =
+		DeploymentSnapshot::new(DeploymentKind::StateVector, 1, false, false, false, 0, 1, 2)?;
+	let target = OptimizationTarget::once(deployment, CostProfile::default())?;
+	let ledger = BudgetLedger::new(OptimizationLimits::default());
+	let score = target.forecast(&plan, &ledger)?;
+	let usage = ledger.usage();
+	expect_eq!(usage.retained_bytes, 0);
+	expect_gt!(usage.peak_bytes, 0);
+	expect_lt!(usage.peak_bytes, 8192);
+	let exact = BudgetLedger::new(OptimizationLimits::new(usage.work, usage.peak_bytes)?);
+	expect_eq!(target.forecast(&plan, &exact)?, score);
+	let short = BudgetLedger::new(OptimizationLimits::new(
+		usage.work,
+		usage.peak_bytes.saturating_sub(1),
+	)?);
+	expect_true!(matches!(
+		target.forecast(&plan, &short),
+		Err(quest_compile::Error::StorageLimit)
+	));
+	expect_eq!(short.usage().retained_bytes, 0);
+	expect_gt!(short.usage().work, 0);
 	Ok(())
 }
