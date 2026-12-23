@@ -274,11 +274,6 @@ impl<'env, S: PreparedSource<'env>> PreparedSourceTransform<'env, S> {
 	pub fn num_qubits(&self) -> QubitCount {
 		self.source.num_qubits()
 	}
-	/// The sequence number of the step that prepared this transform.
-	#[must_use]
-	pub const fn identity(&self) -> Sequence {
-		self.id
-	}
 }
 const MISSING_SOURCE: Error = Error::Runtime(crate::Error::Value("the prepared source moved"));
 

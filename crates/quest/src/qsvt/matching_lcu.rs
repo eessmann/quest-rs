@@ -1,6 +1,6 @@
 //! A prepared weighted sum of matchings: one owner for both execution contexts.
 //!
-//! PREP and the selector metadata are small and replicated on every rank; each child
+//! PREP and the selector metadata are small and replicated on every rank; each matching
 //! keeps its own shard and native scratch state.
 use super::{
 	Result,
@@ -55,15 +55,15 @@ impl Retained for LcuPlan {
 		self.retained_bytes().map_err(|_| Error::Overflow)
 	}
 }
-/// The child targets then the selectors: a measured entry of its own, charged
+/// The matchings' targets then the selectors: a measured entry of its own, charged
 /// before its allocation.
 fn mapped_targets<'env>(
 	resources: &'env RuntimeResources,
-	child: &[usize],
+	matching: &[usize],
 	selectors: &[usize],
 	count: QubitCount,
 ) -> crate::Result<Measured<'env, Vec<usize>>> {
-	let length = child
+	let length = matching
 		.len()
 		.checked_add(selectors.len())
 		.ok_or(Error::Overflow)?;
@@ -72,7 +72,7 @@ fn mapped_targets<'env>(
 		.ok_or(Error::Overflow)?;
 	Measured::new(resources, bytes, || {
 		let mut out = reserve_vec(length)?;
-		out.extend_from_slice(child);
+		out.extend_from_slice(matching);
 		out.extend_from_slice(selectors);
 		let mut mask = 0usize;
 		for &target in &out {
@@ -88,8 +88,8 @@ fn mapped_targets<'env>(
 
 /// The weighted sum of matchings over one execution context: a prepared source.
 ///
-/// Every supplied child is retained with its native scratch state. A child of weight
-/// zero is validated and charged but never queried. The children share the sum's
+/// Every supplied matching is retained with its native scratch state. One of weight
+/// zero is validated and charged but never queried. The matchings share the sum's
 /// environment, register width and matching targets.
 pub struct PreparedMatchingLcu<'env, C: MatchingContext + 'env> {
 	environment: &'env C,
@@ -102,11 +102,11 @@ pub struct PreparedMatchingLcu<'env, C: MatchingContext + 'env> {
 	limits: ExecutionLimits,
 	id: Sequence,
 }
-/// Each surviving child's admission, by its position in the plan's selection.
+/// Each surviving matching's admission, by its position in the plan's selection.
 pub struct MatchingLcuAdmission<'env, A> {
 	adjoint: bool,
 	controls: Controls,
-	children: Measured<'env, Vec<Option<A>>>,
+	matchings: Measured<'env, Vec<Option<A>>>,
 }
 impl<'env, C: MatchingContext> PreparedMatchingLcu<'env, C> {
 	/// One collective step: the raw input and the compiled plan are common inputs, and
@@ -118,18 +118,18 @@ impl<'env, C: MatchingContext> PreparedMatchingLcu<'env, C> {
 		limits: MatchingLcuLimits,
 	) -> Result<Self> {
 		let resources = environment.resources();
-		// Held out here: a child may own collective resources, whose drop would open a
+		// Held out here: a matching may own collective resources, whose drop would open a
 		// step during this one's admission.
 		let mut consumed = Some(terms);
 		environment.step(Operation::PrepareMatchingLcu, &[], |step| {
 			let terms = consumed.as_ref().ok_or(MISSING_TERMS)?;
 			step.require_equal_with(|sink| {
 				sink.write_bytes(&word(terms.len()).to_le_bytes());
-				for (weight, child) in terms {
+				for (weight, matching) in terms {
 					for word in [
 						weight.re.to_bits(),
 						weight.im.to_bits(),
-						child.identity().get(),
+						matching.identity().get(),
 					] {
 						sink.write_bytes(&word.to_le_bytes());
 					}
@@ -147,10 +147,10 @@ impl<'env, C: MatchingContext> PreparedMatchingLcu<'env, C> {
 			}
 			let count = first.num_qubits();
 			let stamp = Stamp::state_vector(resources, count.get());
-			for (_, child) in terms {
-				stamp.covers(child.stamp())?;
-				if child.targets() != first.targets() {
-					return Err(Error::Value("weighted matching child layout").into());
+			for (_, matching) in terms {
+				stamp.covers(matching.stamp())?;
+				if matching.targets() != first.targets() {
+					return Err(Error::Value("weighted matching layouts differ").into());
 				}
 			}
 			let targets = mapped_targets(resources, first.targets(), &selectors, count)?;
@@ -159,8 +159,8 @@ impl<'env, C: MatchingContext> PreparedMatchingLcu<'env, C> {
 			let plan = Measured::new(resources, limits.plan.max_bytes, || -> Result<_> {
 				compile_peak = resources.allocated_bytes();
 				let mut descriptors = reserve_vec(terms.len())?;
-				for (weight, child) in terms {
-					descriptors.push((*weight, child.descriptor().clone()));
+				for (weight, matching) in terms {
+					descriptors.push((*weight, matching.descriptor().clone()));
 				}
 				Ok(LcuPlan::new(descriptors, limits.plan)?)
 			})?;
@@ -194,20 +194,20 @@ impl<'env, C: MatchingContext> PreparedMatchingLcu<'env, C> {
 			)
 		})
 	}
-	/// The compiled selector plan; child records stay in their own owners.
+	/// The compiled selector plan; matching records stay in their own owners.
 	#[must_use]
 	pub fn plan(&self) -> &LcuPlan {
 		&self.plan
 	}
 }
 const MISSING_TERMS: super::Error =
-	super::Error::Runtime(Error::Value("the weighted matching children moved"));
+	super::Error::Runtime(Error::Value("the weighted matchings moved"));
 
 impl Environment {
-	/// Prepare a complete weighted matching unitary. All children must share this
+	/// Prepare a complete weighted matching unitary. All matchings must share this
 	/// environment, complete register width and physical matching targets.
 	/// # Errors
-	/// Rejects incompatible children, maps, weights and simultaneous live budgets.
+	/// Rejects incompatible matchings, maps, weights and simultaneous live budgets.
 	pub fn prepare_matching_lcu<'env>(
 		&'env self,
 		terms: Vec<(Complex64, super::matching::PreparedMatching<'env>)>,
@@ -219,10 +219,10 @@ impl Environment {
 }
 #[cfg(all(feature = "mpi", quest_native_mpi))]
 impl<'comm, 'runtime> crate::collective::CollectiveEnvironment<'comm, 'runtime> {
-	/// Prepare a complete weighted matching unitary from children in the same order on
+	/// Prepare a complete weighted matching unitary from matchings in the same order on
 	/// every rank: one collective step.
 	/// # Errors
-	/// A rejection: incompatible children, maps, weights or budgets on any rank, or
+	/// A rejection: incompatible matchings, maps, weights or budgets on any rank, or
 	/// inputs that differ between ranks.
 	pub fn prepare_matching_lcu<'env>(
 		&'env self,
@@ -253,26 +253,29 @@ impl<'env, C: MatchingContext> PreparedSource<'env> for PreparedMatchingLcu<'env
 			self.targets.bytes(),
 			self.executor.retained_bytes(),
 		];
-		let children = self.terms.iter().map(|(_, child)| child.retained_bytes());
+		let matchings = self
+			.terms
+			.iter()
+			.map(|(_, matching)| matching.retained_bytes());
 		own.into_iter()
 			.map(Ok)
-			.chain(children)
+			.chain(matchings)
 			.try_fold(0_usize, |sum, bytes| {
 				Ok(sum.checked_add(bytes?).ok_or(Error::Overflow)?)
 			})
 	}
 }
 impl<C: MatchingContext> PreparedMatchingLcu<'_, C> {
-	/// The supplied term a selected child came from.
+	/// The supplied term a selected matching came from.
 	fn original(&self, selected: usize) -> crate::Result<usize> {
 		self.plan
 			.surviving_indices()
 			.get(selected)
 			.copied()
-			.ok_or(MISSING_CHILD)
+			.ok_or(MISSING_MATCHING)
 	}
 }
-const MISSING_CHILD: Error = Error::Value("weighted matching child index");
+const MISSING_MATCHING: Error = Error::Value("weighted matching index");
 
 impl<'env, C: MatchingContext> Part<'env> for PreparedMatchingLcu<'env, C> {
 	type Context = C;
@@ -302,10 +305,10 @@ impl<'env, C: MatchingContext> Part<'env> for PreparedMatchingLcu<'env, C> {
 		let bytes = selected
 			.checked_mul(size_of::<Option<<C::Matching<'env> as Part<'env>>::Admitted>>())
 			.ok_or(Error::Overflow)?;
-		let mut children = Measured::new(self.environment.resources(), bytes, || {
-			let mut children = reserve_vec(selected)?;
-			children.resize_with(selected, || None);
-			Ok::<_, Error>(children)
+		let mut matchings = Measured::new(self.environment.resources(), bytes, || {
+			let mut matchings = reserve_vec(selected)?;
+			matchings.resize_with(selected, || None);
+			Ok::<_, Error>(matchings)
 		})?;
 		let rollup = rollup(deployment.nodes())?;
 		let mut envelope = ExecutionEnvelope::default();
@@ -323,14 +326,16 @@ impl<'env, C: MatchingContext> Part<'env> for PreparedMatchingLcu<'env, C> {
 						control_mask,
 						control_value,
 					} => {
-						let (_, child) =
-							self.terms.get(self.original(index)?).ok_or(MISSING_CHILD)?;
-						let admission = child.admit_locally(
+						let (_, matching) = self
+							.terms
+							.get(self.original(index)?)
+							.ok_or(MISSING_MATCHING)?;
+						let admission = matching.admit_locally(
 							deployment,
 							adjoint,
 							Controls::new(control_mask, control_value)?,
 						)?;
-						*children.scratch().get_mut(index).ok_or(MISSING_CHILD)? =
+						*matchings.scratch().get_mut(index).ok_or(MISSING_MATCHING)? =
 							Some(admission.admitted);
 						admission.envelope.then(rollup)?
 					}
@@ -344,7 +349,7 @@ impl<'env, C: MatchingContext> Part<'env> for PreparedMatchingLcu<'env, C> {
 			admitted: MatchingLcuAdmission {
 				adjoint,
 				controls,
-				children,
+				matchings,
 			},
 		})
 	}
@@ -378,14 +383,17 @@ impl<'env, C: MatchingContext> Part<'env> for PreparedMatchingLcu<'env, C> {
 						executor.apply_gate(token, effect.register(register), gate)?;
 					}
 					LcuStep::Child { index, .. } => {
-						let original = plan.surviving_indices().get(index).ok_or(MISSING_CHILD)?;
-						let (_, child) = terms.get_mut(*original).ok_or(MISSING_CHILD)?;
+						let original = plan
+							.surviving_indices()
+							.get(index)
+							.ok_or(MISSING_MATCHING)?;
+						let (_, matching) = terms.get_mut(*original).ok_or(MISSING_MATCHING)?;
 						let admitted = admitted
-							.children
+							.matchings
 							.get(index)
 							.and_then(Option::as_ref)
-							.ok_or(MISSING_CHILD)?;
-						telemetry.part(child.apply_admitted(effect, token, register, admitted)?);
+							.ok_or(MISSING_MATCHING)?;
+						telemetry.part(matching.apply_admitted(effect, token, register, admitted)?);
 					}
 				}
 				Ok(())

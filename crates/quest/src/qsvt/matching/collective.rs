@@ -102,7 +102,7 @@ fn admit_coverage(step: &mut MatchingStep<'_, '_, '_>, shard: &MatchingShard) ->
 	let total = step.exchange(|lane| reduce_coverage(lane, shard.partition(), own))?;
 	total
 		.check(shard.header())
-		.map_err(|_| crate::Error::Value("matching payload differs from manifest"))
+		.map_err(|_| crate::Error::Value("matching payload differs from its header"))
 }
 fn admit_validation_capacity(
 	step: &mut MatchingStep<'_, '_, '_>,
@@ -307,7 +307,7 @@ fn admit_rank_peak(
 
 /// The matching unitary prepared over MPI: a prepared source.
 ///
-/// This rank owns only its immutable coefficient partition, the scalar manifest, the
+/// This rank owns only its immutable coefficient partition, the matching header, the
 /// mapped targets, bounded routing buffers and one local scratch state partition for
 /// the permutation's output.
 pub struct PreparedMatching<'env, 'comm, 'runtime> {
@@ -335,7 +335,7 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 	/// `limits` govern this matching's standalone applies; a transform or weighted sum
 	/// that owns it checks its own.
 	/// # Errors
-	/// Rejects inconsistent manifests/layouts/limits, malformed shards, GPU execution or
+	/// Rejects inconsistent headers/layouts/limits, malformed shards, GPU execution or
 	/// budgets collectively.
 	pub fn prepare_matching(
 		&self,

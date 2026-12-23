@@ -1,12 +1,12 @@
 //! Checked whole-register ceilings for the fixed 64-pair matching router.
 use crate::{Error, Result, qsvt::source_transform::ExecutionEnvelope};
 
-/// What the ceilings of one matching apply depend on.
+/// What the **execution envelope** of one matching apply depends on.
 ///
 /// Complete ceilings, before outer controls can skip active rounds. Native MPI
 /// protocol/validation traffic and allocator metadata are excluded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MatchingExecutionCost {
+pub struct MatchingShape {
 	/// Qubits of the whole register.
 	pub width: usize,
 	pub ranks: usize,
@@ -22,7 +22,7 @@ fn add(a: usize, b: usize) -> Result<usize> {
 fn mul(a: usize, b: usize) -> Result<usize> {
 	a.checked_mul(b).ok_or(Error::Overflow)
 }
-impl MatchingExecutionCost {
+impl MatchingShape {
 	/// The matching's own flows. The live peak is zero: only the ledger knows it.
 	/// # Errors
 	/// Rejects inconsistent shape and checked count/work overflow.

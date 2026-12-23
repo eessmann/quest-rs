@@ -139,9 +139,9 @@ impl LoadedMatching {
 	/// Consume an exclusively owned persisted snapshot into the existing CPU/MPI owner.
 	///
 	/// All ranks call in common order. Aliases reject collectively. Loading guards
-	/// remain caller-owned through this handoff. This method charges source, clone,
-	/// target and native overlap in addition to those guards; temporary duplication
-	/// is deliberate. Release the caller's guard only when its separately owned
+	/// remain caller-owned through this handoff. This method charges the source,
+	/// targets and native overlap in addition to those guards. The moved shard is
+	/// deliberately charged twice while native preparation takes it over. Release the caller's guard only when its separately owned
 	/// loading resources have dropped.
 	/// Native MPI failure retains the underlying job-abort contract, not recoverability.
 	/// # Errors

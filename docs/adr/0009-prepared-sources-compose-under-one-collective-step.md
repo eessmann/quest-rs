@@ -8,7 +8,7 @@ The composite calls its parts' halves inside its own single step. It folds their
 
 ## Considered Options
 
-- **Nested self-contained steps**, as before. Every query called the source's public apply, which re-admitted and opened its own steps inside the parent's effect. A degree-d transform over K children opened roughly 2d(1+3K) nested steps, each with a handshake. A nested failure could also return `Err` after the register had changed ([issue #21](https://github.com/eessmann/quest-rs/issues/21)). Under ADR-0003 a nested rejection must abort anyway, so admitting again inside the effect buys nothing.
+- **Nested self-contained steps**, as before. Every query called the source's public apply, which re-admitted and opened its own steps inside the composite's effect. A degree-d transform over a weighted sum of K matchings opened roughly 2d(1+3K) nested steps, each with a handshake. A nested failure could also return `Err` after the register had changed ([issue #21](https://github.com/eessmann/quest-rs/issues/21)). Under ADR-0003 a nested rejection must abort anyway, so admitting again inside the effect buys nothing.
 - **Each level checks its own limits on every query.** Instead, the caller sets the ceiling for the apply it invokes, and a part's own limits govern only its standalone apply.
 
 ## Consequences

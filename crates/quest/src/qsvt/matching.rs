@@ -19,11 +19,11 @@ use std::{collections::BTreeSet, ops::Range};
 mod batched;
 #[cfg(all(feature = "mpi", quest_native_mpi))]
 pub mod collective;
-mod cost;
 mod local_batch;
+mod shape;
 #[cfg(all(feature = "mpi", quest_native_mpi))]
 mod staging;
-pub use cost::MatchingExecutionCost;
+pub use shape::MatchingShape;
 #[cfg(all(feature = "mpi", quest_native_mpi))]
 pub mod preprocess;
 
@@ -114,7 +114,7 @@ impl<'env> MatchingLayout<'env> {
 		if mask >= self.count.dimension() || mask & self.active_mask != 0 {
 			return Err(crate::Error::Value("invalid matching outer controls").into());
 		}
-		let cost = MatchingExecutionCost {
+		let envelope = MatchingShape {
 			width: self.count.get(),
 			ranks: deployment.nodes(),
 			flag: self.flag()?,
@@ -142,7 +142,7 @@ impl<'env> MatchingLayout<'env> {
 		Ok(Admission {
 			envelope: ExecutionEnvelope {
 				live_peak_bytes: resources.allocated_bytes(),
-				..cost
+				..envelope
 			},
 			admitted: MatchingAdmission {
 				adjoint,

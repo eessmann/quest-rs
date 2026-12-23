@@ -201,7 +201,8 @@ impl RunToken<'_> {
 			&& self.density == register.density
 	}
 }
-/// A run token is never `Clone`: this fails to compile if it ever becomes one.
+/// A run token is never `Clone`, and so never `Copy`: this fails to compile if it ever
+/// becomes one.
 const _: fn() = || {
 	trait AmbiguousIfClone<A> {
 		fn check() {}

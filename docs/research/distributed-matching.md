@@ -120,7 +120,7 @@ Timing, memory and traffic are different measurements.
 
 Weighted native composition and its owning QSVT transform now expose
 [cumulative routing receipts](prepared-routing-telemetry.md) across all selected
-children and source queries. A completed receipt sums event counters and takes
+matchings and source queries. A completed receipt sums event counters and takes
 maxima for peak batch sizes; reaching an inherited counter limit marks it as
 inexact lower bounds. A rejected apply returns no receipt. The [persisted-resource bridge](persisted-matching-preparation.md)
 can transfer exclusive loaded resources into this native execution path.
