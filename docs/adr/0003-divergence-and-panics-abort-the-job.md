@@ -19,4 +19,6 @@ Every abort first logs one line with the rank, the step's operation and the caus
 
 A library installs a process-wide panic hook. While MPI is live, even a panic that unrelated code would catch aborts the job.
 
+The log line and the abort request reach the MPI launcher on separate channels, and MPICH's launcher can exit on the request without reading the rest of stderr. So when stderr is a pipe, the aborting rank first waits until its reader has emptied the pipe, for at most two seconds. Peers may be blocked on this rank meanwhile. That is safe: the wait makes no MPI call and depends only on the reader, never on a peer, the aborting thread returns to no caller, and the abort then ends the blocked peers. A reader that takes nothing for two seconds can still lose the line, but it cannot hold up the abort. A peer that aborts at the same moment may lose its own line once the first request arrives.
+
 Decided in [Collective step: responsibilities, adapters and abort contract](https://github.com/eessmann/quest-rs/issues/5), drawing on [Prior art for collective agreement and abort protocols](https://github.com/eessmann/quest-rs/issues/6). The exchange rule was narrowed from "a phase that has already communicated" in [Collective step: interface sketch against real call sites](https://github.com/eessmann/quest-rs/issues/11).
