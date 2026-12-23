@@ -6,16 +6,21 @@
 use googletest::prelude::*;
 use quest::Error;
 use quest::collective::{MpiCommunicator, MpiRuntime, Operation, Rejection, RejectionCause};
-use quest_test_support::mpi::{MpiTest, RunOutput};
+use quest_test_support::{
+	mpi::{MpiTest, RunOutput},
+	witness::{self, WitnessDirectory},
+};
+use std::{io::Read as _, path::PathBuf, thread, time::Duration};
 
 const CASE: &str = "QUEST_COLLECTIVE_STEP_MPI_CASE";
+const WITNESSES: &str = "QUEST_COLLECTIVE_STEP_MPI_WITNESSES";
 
 fn child(name: &str) -> bool {
 	std::env::var(CASE).as_deref() == Ok(name)
 }
 
 fn launch(name: &str, ranks: usize) -> googletest::Result<RunOutput> {
-	Ok(MpiTest::new(ranks, std::time::Duration::from_secs(60))?
+	Ok(MpiTest::new(ranks, Duration::from_secs(60))?
 		.args(["--exact", name, "--nocapture", "--test-threads=1"])
 		.env(CASE, name)
 		.output()?)
@@ -254,6 +259,79 @@ fn failure_after_the_commit_point_aborts() -> googletest::Result<()> {
 		"rank 0 in Project #0",
 		"failure after the commit point: invalid value: the native effect failed",
 	)
+}
+
+/// Give this rank a stderr pipe whose reader is late, or never reads at all. A late
+/// reader leaves its witness just before it takes the log line.
+fn read_stderr_late(delay: Option<Duration>) -> std::io::Result<()> {
+	let witnesses = std::env::var_os(WITNESSES).map(PathBuf::from);
+	let (mut reader, writer) = std::io::pipe()?;
+	rustix::stdio::dup2_stderr(&writer)?;
+	thread::spawn(move || {
+		let Some((delay, witnesses)) = delay.zip(witnesses) else {
+			loop {
+				thread::park();
+			}
+		};
+		thread::sleep(delay);
+		witness::write(&witnesses, "unread-line", b"the abort is waiting\n")?;
+		reader.read(&mut [0_u8; 4096])
+	});
+	Ok(())
+}
+
+/// Rank 1 fails after the commit point while its stderr has a late reader.
+fn late_reader_fixture(
+	name: &str,
+	delay: Option<Duration>,
+) -> googletest::Result<Option<(WitnessDirectory, RunOutput)>> {
+	if !child(name) {
+		let witnesses = WitnessDirectory::new()?;
+		let output = MpiTest::new(2, Duration::from_secs(60))?
+			.args(["--exact", name, "--nocapture", "--test-threads=1"])
+			.env(CASE, name)
+			.env(WITNESSES, witnesses.path())
+			.output()?;
+		verify_that!(output.status.success(), eq(false))
+			.with_failure_message(|| transcript(&output))?;
+		verify_that!(output.status.timed_out, eq(false))
+			.with_failure_message(|| transcript(&output))?;
+		return Ok(Some((witnesses, output)));
+	}
+	aborts(name, 2, |_, world| {
+		let rank = world.rank();
+		let _: std::result::Result<(), Error> = world.step(Operation::Project, &[], |step| {
+			step.commit((), |(), _| {
+				if rank == 1 {
+					read_stderr_late(delay).map_err(|_| Error::Value("no stderr pipe"))?;
+					return Err(Error::Value("the native effect failed"));
+				}
+				Ok(())
+			})
+		});
+		committed(world)?;
+		Ok(())
+	})
+	.map(|_| None)
+}
+
+/// ADR-0003: the abort request must not overtake the log line. MPICH's launcher reads
+/// the two on separate channels and drops the line when the request comes first.
+#[gtest]
+fn abort_waits_until_its_log_line_is_read() -> googletest::Result<()> {
+	let name = "abort_waits_until_its_log_line_is_read";
+	let Some((witnesses, output)) = late_reader_fixture(name, Some(Duration::from_millis(200)))?
+	else {
+		return Ok(());
+	};
+	verify_that!(witnesses.path().join("unread-line").exists(), eq(true))
+		.with_failure_message(|| transcript(&output))
+}
+
+/// ADR-0003: a reader that never takes the log line cannot hold up the abort.
+#[gtest]
+fn abort_does_not_wait_for_a_stalled_reader() -> googletest::Result<()> {
+	late_reader_fixture("abort_does_not_wait_for_a_stalled_reader", None).map(|_| ())
 }
 
 #[expect(

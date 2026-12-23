@@ -103,7 +103,9 @@ The minimal C++ handoff converts a borrowed MPI Fortran handle and retains
 QuEST's one-attempt lifecycle guard. QuEST duplicates that context and frees its
 duplicate on drop, leaving the rsmpi-owned universe active. A native failure
 inside the bridge logs one line and aborts the job; the plain job abort is
-silent, because the collective step logs its own line first.
+silent, because the collective step logs its own line first. Either way the
+abort waits up to two seconds for the launcher to read a line still in the
+stderr pipe, because MPICH's launcher drops it otherwise.
 
 rsmpi generally ignores MPI return codes and its destructors can panic.
 Consequently all exposed contexts retain MPI's fatal handler.
