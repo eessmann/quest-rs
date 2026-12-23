@@ -1,6 +1,10 @@
 //! Operand admission and ordered composition shared by the two numerical passes.
+mod order;
+pub(super) use order::Products;
+
 use crate::{
-	Control, ControlState, Error, MatrixPolicy, NumericalOperator, Operation, QubitId, Result,
+	Control, ControlState, Error, Instruction, MatrixPolicy, NumericalOperator, Operation, QubitId,
+	Result,
 };
 
 pub fn matrix_bytes(operation: &Operation) -> Result<usize> {
@@ -32,30 +36,34 @@ impl FusionStorage {
 /// A pair whose complete wire interface fits the pass limit. The dense product
 /// can be smaller because identical signed controls stay outside both factors.
 pub struct FusionPair<'a> {
-	earlier: &'a Operation,
-	later: &'a Operation,
+	earlier: &'a Instruction,
+	later: &'a Instruction,
 	targets: Vec<QubitId>,
 	controls: &'a [Control],
 	dimension: usize,
 }
 
 impl<'a> FusionPair<'a> {
-	pub fn new(earlier: &'a Operation, later: &'a Operation, max_qubits: usize) -> Option<Self> {
+	pub fn new(
+		earlier: &'a Instruction,
+		later: &'a Instruction,
+		max_qubits: usize,
+	) -> Option<Self> {
 		let controls = |op: &'a Operation| match op {
 			Operation::Gate { controls, .. } | Operation::Numerical { controls, .. } => {
 				Some(controls.as_ref())
 			}
 			_ => None,
 		};
-		let first = controls(earlier)?;
-		let retained = if first == controls(later)? {
+		let first = controls(earlier.operation())?;
+		let retained = if first == controls(later.operation())? {
 			first
 		} else {
 			&[]
 		};
 		let limit = max_qubits.checked_sub(retained.len())?;
 		let mut targets = Vec::new();
-		for operation in [earlier, later] {
+		for operation in [earlier.operation(), later.operation()] {
 			let operands = operation.operands();
 			let embedded = if retained.is_empty() {
 				operands.controls()
@@ -98,9 +106,11 @@ impl<'a> FusionPair<'a> {
 
 	/// Count live buffers in addition to the already resident input matrices.
 	fn temporary_matrices(&self) -> usize {
-		if self.matches_interface(self.earlier) && self.matches_interface(self.later) {
+		if self.matches_interface(self.earlier.operation())
+			&& self.matches_interface(self.later.operation())
+		{
 			// One result plus one realization per symbolic gate.
-			match (self.earlier, self.later) {
+			match (self.earlier.operation(), self.later.operation()) {
 				(Operation::Gate { .. }, Operation::Gate { .. }) => 3,
 				(Operation::Numerical { .. }, Operation::Numerical { .. }) => 1,
 				_ => 2,
@@ -156,13 +166,17 @@ impl<'a> FusionPair<'a> {
 		Ok(matrix.embedded(&positions, &controls, self.targets.len(), policy)?)
 	}
 
-	pub fn compose(self, policy: MatrixPolicy) -> Result<Operation> {
-		let left = self.realize(self.later, policy)?;
-		let right = self.realize(self.earlier, policy)?;
-		Ok(Operation::Numerical {
-			matrix: left.product(&right, policy)?,
-			targets: self.targets.into(),
-			controls: self.controls.into(),
-		})
+	pub fn compose(self, policy: MatrixPolicy) -> Result<order::Product> {
+		let left = self.realize(self.later.operation(), policy)?;
+		let right = self.realize(self.earlier.operation(), policy)?;
+		Ok(order::Product::new(
+			self.earlier,
+			self.later,
+			Operation::Numerical {
+				matrix: left.product(&right, policy)?,
+				targets: self.targets.into(),
+				controls: self.controls.into(),
+			},
+		))
 	}
 }

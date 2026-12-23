@@ -4,142 +4,35 @@ use proptest::{
 	prelude::*,
 	test_runner::{Config, RngAlgorithm, TestRng, TestRunner},
 };
-#[allow(unused_imports)]
-use quest_compile::prelude::*;
 use quest_compile::*;
 
-// Independent scalar oracle. The tested faer realization/product code is never
-// used for the original gate path; basis wiring and amplitudes are explicit.
-#[expect(
-	clippy::arithmetic_side_effects,
-	reason = "Independent floating point fixtures and bounded test indices cannot overflow integers"
-)]
-fn scalar_gate(gate: &BoundGate) -> quest_compile::Result<Vec<Vec<C>>> {
-	let zero = C::new(0.0, 0.0);
-	let one = C::new(1.0, 0.0);
-	let imaginary = C::new(0.0, 1.0);
-	Ok(match gate {
-		BoundGate::X => vec![vec![zero, one], vec![one, zero]],
-		BoundGate::Y => vec![vec![zero, -imaginary], vec![imaginary, zero]],
-		BoundGate::Z => vec![vec![one, zero], vec![zero, -one]],
-		BoundGate::H => {
-			let h = one / 2.0f64.sqrt();
-			vec![vec![h, h], vec![h, -h]]
-		}
-		BoundGate::S => vec![vec![one, zero], vec![zero, imaginary]],
-		BoundGate::Sdg => vec![vec![one, zero], vec![zero, -imaginary]],
-		BoundGate::Rx(a) => {
-			let cosine = C::new((a / 2.0).cos(), 0.0);
-			let sine = -imaginary * (a / 2.0).sin();
-			vec![vec![cosine, sine], vec![sine, cosine]]
-		}
-		BoundGate::Rz(a) => vec![
-			vec![(-imaginary * (a / 2.0)).exp(), zero],
-			vec![zero, (imaginary * (a / 2.0)).exp()],
-		],
-		BoundGate::Phase(a) => vec![vec![one, zero], vec![zero, (imaginary * a).exp()]],
-		_ => return Err(Error::NotUnitary),
-	})
-}
-#[expect(
-	clippy::arithmetic_side_effects,
-	reason = "Independent floating point fixtures and bounded test indices cannot overflow integers"
-)]
-fn scalar_run(plan: &RegionPlan, mut state: Vec<C>) -> quest_compile::Result<Vec<C>> {
-	for instruction in plan.instructions() {
-		let (targets, controls, matrix) = match instruction.operation() {
-			Operation::Gate {
-				gate,
-				targets,
-				controls,
-			} => (targets, controls, scalar_gate(gate)?),
-			Operation::Numerical {
-				matrix,
-				targets,
-				controls,
-			} => (
-				targets,
-				controls,
-				(0..matrix.dimension())
-					.map(|r| {
-						(0..matrix.dimension())
-							.map(|c| matrix.view()[(r, c)])
-							.collect()
-					})
-					.collect(),
-			),
-			Operation::GlobalPhase { radians, controls } => {
-				for (index, x) in state.iter_mut().enumerate() {
-					if controls.iter().all(|c| {
-						((index >> c.qubit().index()) & 1)
-							== usize::from(c.state() == ControlState::One)
-					}) {
-						*x *= C::new(0.0, *radians).exp();
-					}
-				}
-				continue;
-			}
-			Operation::Barrier { .. } => continue,
-			_ => return Err(Error::NotUnitary),
-		};
-		let mask = targets.iter().fold(0usize, |m, q| m | (1 << q.index()));
-		for base in 0..state.len() {
-			if base & mask != 0
-				|| !controls.iter().all(|c| {
-					((base >> c.qubit().index()) & 1) == usize::from(c.state() == ControlState::One)
-				}) {
-				continue;
-			}
-			let indices = (0..matrix.len())
-				.map(|local| {
-					targets.iter().enumerate().fold(base, |index, (bit, q)| {
-						index | (((local >> bit) & 1) << q.index())
-					})
-				})
-				.collect::<Vec<_>>();
-			let input = indices
-				.iter()
-				.map(|&index| state.get(index).copied().ok_or(Error::InvalidId))
-				.collect::<quest_compile::Result<Vec<_>>>()?;
-			for (row, &index) in indices.iter().enumerate() {
-				*state.get_mut(index).ok_or(Error::InvalidId)? = matrix
-					.get(row)
-					.ok_or(Error::InvalidId)?
-					.iter()
-					.zip(&input)
-					.map(|(m, x)| m * x)
-					.sum();
-			}
-		}
-	}
-	Ok(state)
-}
+#[path = "differential/products.rs"]
+mod products;
+#[path = "differential/reference.rs"]
+mod reference;
+use reference::{scalar_run, worst_column};
 
-#[gtest]
-#[expect(
-	clippy::unnecessary_wraps,
-	reason = "The googletest harness requires a Result return"
-)]
-#[expect(
-	clippy::arithmetic_side_effects,
-	reason = "Independent floating point fixtures and bounded test indices cannot overflow integers"
-)]
-fn randomized_exact_pass_and_fusion_preserve_complex_state_including_phase() -> Result<()> {
-	let mut runner = TestRunner::new_with_rng(
+fn runner() -> TestRunner {
+	TestRunner::new_with_rng(
 		Config {
 			cases: 96,
 			failure_persistence: None,
 			..Config::default()
 		},
 		TestRng::deterministic_rng(RngAlgorithm::ChaCha),
-	);
+	)
+}
+
+#[gtest]
+fn randomized_exact_pass_and_fusion_preserve_all_complex_columns() {
+	let mut runner = runner();
 	let control = prop_oneof![
 		2 => Just(None),
 		1 => Just(Some(ControlState::Zero)),
 		1 => Just(Some(ControlState::One)),
 	];
 	let gate = (
-		0u8..9,
+		0u8..10,
 		-8i16..9,
 		0usize..3,
 		proptest::array::uniform2(control),
@@ -157,6 +50,7 @@ fn randomized_exact_pass_and_fusion_preserve_complex_state_including_phase() -> 
 				5 => Gate::Sdg,
 				6 => Gate::Rx(Angle::pi(n.into(), 4)?),
 				7 => Gate::Rz(Angle::pi(n.into(), 4)?),
+				8 => Gate::Ry(Angle::pi(n.into(), 4)?),
 				_ => Gate::Phase(Angle::pi(n.into(), 4)?),
 			};
 			let controls = (0..3)
@@ -170,7 +64,8 @@ fn randomized_exact_pass_and_fusion_preserve_complex_state_including_phase() -> 
 		let program = builder.finish()?;
 		let original = program.clone().bind(&[])?.plan()?;
 		let (exact, _) = program.optimize_exact()?;
-		let (fused, _) = exact.bind(&[])?.fuse(FusionOptions {
+		let bound = exact.bind(&[])?;
+		let (fused, _) = bound.clone().fuse(FusionOptions {
 			max_qubits,
 			..FusionOptions::default()
 		})?;
@@ -180,18 +75,13 @@ fn randomized_exact_pass_and_fusion_preserve_complex_state_including_phase() -> 
 				prop_assert!(op.qubits().count() <= max_qubits);
 			}
 		}
-		let state = (0..8)
-			.map(|i| C::new(f64::from(i + 1) / 11.0, f64::from(3 * i + 1) / 19.0))
-			.collect::<Vec<_>>();
-		let a = scalar_run(&original, state.clone())?;
-		let b = scalar_run(&optimized, state)?;
-		for (a, b) in a.iter().zip(&b) {
-			prop_assert!((*a - *b).norm() < 2e-12, "{a:?} != {b:?}");
+		for plan in [original, bound.plan()?] {
+			let (error, column) = worst_column(&plan, &optimized)?;
+			prop_assert!(error < 2e-12, "error {error} in column {column}");
 		}
 		Ok(())
 	});
 	expect_true!(result.is_ok(), "{result:?}");
-	Ok(())
 }
 
 #[gtest]
@@ -256,10 +146,6 @@ fn channels_are_effectful_and_completeness_is_checked() -> Result<()> {
 }
 
 #[gtest]
-#[expect(
-	clippy::arithmetic_side_effects,
-	reason = "Independent bounded scalar fixture arithmetic"
-)]
 fn union_fusion_preserves_ordered_operands_and_signed_controls() -> Result<()> {
 	let mut builder = QuantumRegionBuilder::new(4, 0)?;
 	let q0 = builder.qubit(0)?;
@@ -282,13 +168,55 @@ fn union_fusion_preserves_ordered_operands_and_signed_controls() -> Result<()> {
 	} else {
 		fail!("expected union matrix")?;
 	}
-	let state = (0..16)
-		.map(|i| C::new(f64::from(i) / 17.0, f64::from(7 - i) / 23.0))
-		.collect::<Vec<_>>();
-	let left = scalar_run(&original.plan()?, state.clone())?;
-	let right = scalar_run(&fused.plan()?, state)?;
-	for (a, b) in left.iter().zip(right) {
-		expect_lt!((*a - b).norm(), 1e-13);
+	let (error, column) = worst_column(&original.plan()?, &fused.plan()?)?;
+	expect_lt!(error, 1e-13, "column {column}");
+	Ok(())
+}
+
+#[gtest]
+fn both_passes_preserve_conditional_complex_phase_and_leave_explicit_phases_separate() -> Result<()>
+{
+	let mut builder = QuantumRegionBuilder::new(2, 0)?;
+	let q = builder.qubit(0)?;
+	let negative = [Control::new(builder.qubit(1)?, ControlState::Zero)];
+	builder.gate(Gate::Rz(Angle::pi(2, 1)?), &[q], &negative)?;
+	let h = builder.gate(Gate::H, &[q], &negative)?;
+	let phase = builder.global_phase(Angle::pi(1, 3)?, &negative)?;
+	let y = builder.gate(Gate::Ry(Angle::pi(1, 7)?), &[q], &negative)?;
+	builder.depend(h, phase)?;
+	builder.depend(phase, y)?;
+	builder.gate(
+		Gate::U {
+			theta: Angle::pi(1, 2)?,
+			phi: Angle::pi(0, 1)?,
+			lambda: Angle::pi(1, 1)?,
+		},
+		&[q],
+		&negative,
+	)?;
+	let input = builder.finish()?.bind(&[])?;
+	let original = input.clone().plan()?;
+	let (portable, report) = input.clone().fuse(FusionOptions::default())?;
+	expect_eq!(report.rewrites.len(), 2);
+	let target = OptimizationTarget::once(
+		DeploymentSnapshot::new(DeploymentKind::StateVector, 2, false, false, false, 0, 1, 4)?,
+		CostProfile::NativeV2(NativeWeights::default()),
+	)?;
+	let ledger = BudgetLedger::new(OptimizationLimits::default());
+	let terminal = input.schedule_and_fuse(TerminalOptions::default(), &target, &ledger)?;
+	expect_eq!(terminal.report().fusions(), 2);
+	for program in [portable, terminal.into_program()] {
+		let [a, p, b] = program.instructions() else {
+			return fail!("expected one product on each side of the phase");
+		};
+		expect_eq!(p.id(), phase);
+		expect_true!(matches!(p.operation(), Operation::GlobalPhase { .. }));
+		for item in [a, b] {
+			expect_true!(matches!(item.operation(), Operation::Numerical { .. }));
+			expect_eq!(item.operation().operands().controls(), &negative);
+		}
+		let (error, column) = worst_column(&original, &program.plan()?)?;
+		expect_lt!(error, 1e-13, "column {column}");
 	}
 	Ok(())
 }

@@ -1,0 +1,174 @@
+//! Supplied matrices exercised through both consuming public passes.
+use super::{runner, worst_column};
+use googletest::{Result, prelude::*};
+use num_complex::Complex64 as C;
+use proptest::prelude::*;
+use quest_compile::*;
+use std::num::NonZeroU32;
+
+fn run_passes(
+	input: &BoundRegion,
+	width: usize,
+) -> quest_compile::Result<[(BoundRegion, usize); 2]> {
+	let (portable, report) = input.clone().fuse(FusionOptions {
+		max_qubits: width,
+		..FusionOptions::default()
+	})?;
+	let qubits = input.num_qubits();
+	// Make a forecast dispatch reduction to win even on a four-wire expansion.
+	let target = OptimizationTarget::once(
+		DeploymentSnapshot::new(
+			DeploymentKind::StateVector,
+			qubits,
+			false,
+			false,
+			false,
+			0,
+			1,
+			1 << qubits,
+		)?,
+		CostProfile::NativeV2(NativeWeights {
+			dispatch: NonZeroU32::new(128).ok_or(Error::InvalidId)?,
+			..NativeWeights::default()
+		}),
+	)?;
+	let ledger = BudgetLedger::new(OptimizationLimits::default());
+	let terminal = input.clone().schedule_and_fuse(
+		TerminalOptions::new(64, width, 32, 1024 * 1024, 64 * 1024 * 1024)?,
+		&target,
+		&ledger,
+	)?;
+	let count = terminal.report().fusions();
+	Ok([
+		(portable, report.rewrites.len()),
+		(terminal.into_program(), count),
+	])
+}
+
+// Bounded dyadic entries give exact products. The fixtures have
+// asymmetric complex off-diagonal entries.
+fn asymmetric(x: i8, y: i8) -> quest_compile::Result<NumericalOperator> {
+	Ok(NumericalOperator::from_view(
+		faer::Mat::from_fn(4, 4, |r, c| match (r, c) {
+			(2, 0) => C::new(f64::from(x) / 4.0, 0.5),
+			(0, 1) => C::new(0.25, f64::from(y) / 4.0),
+			(1, 3) => C::new(1.0, -0.5),
+			(3, 2) => C::new(-0.5, 0.25),
+			(0, 0) => C::new(2.0, 0.0),
+			_ => C::default(),
+		}),
+		MatrixPolicy::default(),
+	)?)
+}
+
+#[gtest]
+fn both_passes_preserve_permuted_matrices_and_every_control_sector() {
+	let cases = (proptest::array::uniform4(-8i8..=8), any::<bool>());
+	let result = runner().run(&cases, |([x, y, u, v], reverse)| {
+		for profile in 0..3 {
+			let mut b = QuantumRegionBuilder::new(4, 0)?;
+			let (a, c) = if reverse {
+				(b.qubit(0)?, b.qubit(2)?)
+			} else {
+				(b.qubit(2)?, b.qubit(0)?)
+			};
+			let q1 = b.qubit(1)?;
+			let q3 = b.qubit(3)?;
+			let zero = Control::new(q1, ControlState::Zero);
+			let one = Control::new(q3, ControlState::One);
+			let first = b.numerical(asymmetric(x, y)?, &[a, c], &[one, zero])?;
+			let (targets, other) = match profile {
+				0 => ([c, a], one),
+				1 => ([c, a], Control::new(q3, ControlState::Zero)),
+				_ => ([c, q3], Control::new(a, ControlState::One)),
+			};
+			let last = b.numerical(asymmetric(u, v)?, &targets, &[zero, other])?;
+			b.depend(first, last)?;
+			let input = b.finish()?.bind(&[])?;
+			for (program, count) in run_passes(&input, 3)? {
+				prop_assert_eq!(count, 0);
+				prop_assert_eq!(program.instructions().len(), 2);
+			}
+			let original = input.clone().plan()?;
+			for (program, count) in run_passes(&input, 4)? {
+				prop_assert_eq!(count, 1);
+				let [product] = program.instructions() else {
+					return Err(TestCaseError::fail("expected one accepted product"));
+				};
+				let operands = product.operation().operands();
+				if profile == 0 {
+					prop_assert_eq!(operands.targets(), &[a, c]);
+					prop_assert_eq!(operands.controls(), &[zero, one]);
+				} else {
+					prop_assert_eq!(operands.targets(), &[a, c, q1, q3]);
+					prop_assert!(operands.controls().is_empty());
+				}
+				let (error, column) = worst_column(&original, &program.plan()?)?;
+				prop_assert_eq!(error, 0.0, "profile {} column {}", profile, column);
+			}
+		}
+		Ok(())
+	});
+	expect_true!(result.is_ok(), "{result:?}");
+}
+
+#[gtest]
+fn controlled_scalar_phase_and_scale_keep_the_inactive_subspace_unchanged() -> Result<()> {
+	let mut b = QuantumRegionBuilder::new(1, 0)?;
+	let negative = [Control::new(b.qubit(0)?, ControlState::Zero)];
+	for value in [C::new(0.0, 1.0), C::new(2.0, 0.0)] {
+		let matrix = NumericalOperator::from_view(
+			faer::Mat::from_fn(1, 1, |_, _| value),
+			MatrixPolicy::default(),
+		)?;
+		b.numerical(matrix, &[], &negative)?;
+	}
+	let input = b.finish()?.bind(&[])?;
+	let original = input.clone().plan()?;
+	for (program, count) in run_passes(&input, 1)? {
+		expect_eq!(count, 1);
+		let [product] = program.instructions() else {
+			return fail!("expected one conditional scalar");
+		};
+		let Operation::Numerical {
+			matrix,
+			targets,
+			controls,
+		} = product.operation()
+		else {
+			return fail!("expected a matrix product");
+		};
+		expect_true!(targets.is_empty());
+		expect_eq!(controls.as_ref(), &negative);
+		expect_eq!(matrix.view()[(0, 0)], C::new(0.0, 2.0));
+		let (error, column) = worst_column(&original, &program.plan()?)?;
+		expect_eq!(error, 0.0, "column {column}");
+	}
+	Ok(())
+}
+
+#[gtest]
+fn products_of_admitted_input_matrices_need_their_own_unitary_check() -> Result<()> {
+	let mut b = QuantumRegionBuilder::new(1, 0)?;
+	let policy = MatrixPolicy::default();
+	let x = NumericalOperator::from_view(
+		faer::Mat::from_fn(2, 2, |r, c| C::new(f64::from(r != c), 0.0)),
+		policy,
+	)?
+	.admit_unitary(1e-12, policy, 1024)?;
+	let q = b.qubit(0)?;
+	b.numerical(x.clone(), &[q], &[])?;
+	b.numerical(x, &[q], &[])?;
+	let input = b.finish()?.bind(&[])?;
+	for (program, count) in run_passes(&input, 1)? {
+		expect_eq!(count, 1);
+		let [product] = program.instructions() else {
+			return fail!("expected a single product");
+		};
+		let Operation::Numerical { matrix, .. } = product.operation() else {
+			return fail!("expected a matrix product");
+		};
+		expect_true!(matrix.unitary_evidence().is_none());
+	}
+	Ok(())
+}

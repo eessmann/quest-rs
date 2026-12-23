@@ -1,10 +1,9 @@
 //! Bounded commutation proofs and terminal numerical fusion.
-use super::fusion::{FusionPair, matrix_bytes};
+use super::fusion::{FusionPair, Products, matrix_bytes};
 use crate::{
 	BoundGate, BoundRegion, BoundSnapshotId, BudgetCategory, BudgetLease, BudgetLedger, Control,
-	CostComparison, CostProfile, DependencyEdge, DependencyKind, Error, Instruction, MatrixPolicy,
-	OccurrenceId, Operation, OptimizationTarget, ProvenanceGraph, QubitId, Result, TargetForecast,
-	validate_mandatory_projection,
+	CostComparison, CostProfile, DependencyKind, Error, Instruction, MatrixPolicy, OccurrenceId,
+	Operation, OptimizationTarget, ProvenanceGraph, QubitId, Result, TargetForecast,
 };
 use std::{
 	collections::{BTreeMap, BTreeSet},
@@ -601,17 +600,7 @@ fn fuse_order(
 		.iter()
 		.map(|i| (i.id, i))
 		.collect::<BTreeMap<_, _>>();
-	let protected = source
-		.dependencies()
-		.iter()
-		.filter(|e| e.kind != DependencyKind::Quantum)
-		.flat_map(|e| [e.before, e.after])
-		.collect::<BTreeSet<_>>();
-	let mut mapping = source
-		.instructions()
-		.iter()
-		.map(|i| (i.id, Some(i.id)))
-		.collect::<BTreeMap<_, _>>();
+	let mut trace = Products::new(order.len())?;
 	let cap = options
 		.provenance_bytes
 		.min(source.limits().max_provenance_bytes);
@@ -646,8 +635,10 @@ fn fuse_order(
 	let mut unscorable = false;
 	for id in order {
 		let instruction = *by_id.get(id).ok_or(Error::InvalidId)?;
-		let eligible =
-			matches!(instruction.operation, Operation::Gate { .. }) && !protected.contains(id);
+		let eligible = matches!(
+			instruction.operation,
+			Operation::Gate { .. } | Operation::Numerical { .. }
+		);
 		if !eligible || window >= options.window {
 			cluster = 0;
 			window = 0;
@@ -657,11 +648,8 @@ fn fuse_order(
 			.ok_or(Error::Budget("fusion window"))?;
 		if eligible && cluster > 0 && cluster < options.cluster {
 			let previous = output.last().ok_or(Error::InvalidId)?;
-			if let Some(pair) = FusionPair::new(
-				&previous.operation,
-				&instruction.operation,
-				options.matrix_qubits,
-			) && let Some(storage) = pair.storage(policy, products, policy.max_bytes)
+			if let Some(pair) = FusionPair::new(previous, instruction, options.matrix_qubits)
+				&& let Some(storage) = pair.storage(policy, products, policy.max_bytes)
 			{
 				let dim = pair.dimension();
 				let work = dim
@@ -670,12 +658,14 @@ fn fuse_order(
 					.and_then(|n| n.checked_mul(16))
 					.ok_or(Error::Budget("fusion matrix work"))?;
 				charge(ledger, work)?;
-				let replacement = Instruction {
-					id: previous.id,
-					provenance: previous.provenance,
-					source: previous.source.clone(),
-					angle_targets: Arc::from([]),
-					operation: pair.compose(policy)?,
+				let product = match pair.compose(policy) {
+					Ok(product) => product,
+					Err(Error::NonFinite) => {
+						output.push(instruction.clone());
+						cluster = 1;
+						continue;
+					}
+					Err(error) => return Err(error),
 				};
 				let before = pair_cost(
 					source,
@@ -683,29 +673,27 @@ fn fuse_order(
 					target,
 					ledger,
 				)?;
-				let after = pair_cost(source, vec![replacement.clone()], target, ledger)?;
+				let after = pair_cost(source, vec![product.trial().clone()], target, ledger)?;
 				let comparison = target.compare_in_search(&after, &before, ledger)?;
 				unscorable |= comparison == CostComparison::Unscorable;
 				if comparison == CostComparison::Better {
-					charge(ledger, mapping.len())?;
-					let mut replacement = replacement;
-					replacement.id = OccurrenceId {
+					let id = OccurrenceId {
 						owner: previous.id.owner,
 						index: next_occurrence,
 					};
 					next_occurrence = next_occurrence
 						.checked_add(1)
 						.ok_or(Error::Budget("fusion occurrence identity"))?;
-					replacement.provenance =
+					let history =
 						provenance.rewrite(&[previous.provenance, instruction.provenance], cap)?;
-					for (original, mapped) in &mut mapping {
-						if *mapped == Some(previous.id) || original == id {
-							*mapped = Some(replacement.id);
-						}
-					}
-					products = storage.retain(products, matrix_bytes(&previous.operation)?)?;
+					let released = if cluster > 1 {
+						matrix_bytes(&previous.operation)?
+					} else {
+						0
+					};
+					products = storage.retain(products, released)?;
 					output.pop();
-					output.push(replacement);
+					output.push(trace.accept(product, id, history));
 					cluster = cluster
 						.checked_add(1)
 						.ok_or(Error::Budget("fusion cluster"))?;
@@ -719,30 +707,7 @@ fn fuse_order(
 		output.push(instruction.clone());
 		cluster = usize::from(eligible);
 	}
-	let mut dependencies = source
-		.dependencies()
-		.iter()
-		.filter(|e| e.kind != DependencyKind::Quantum)
-		.copied()
-		.collect::<Vec<_>>();
-	let mut last = BTreeMap::new();
-	for instruction in &output {
-		for wire in instruction.operation.qubits() {
-			if let Some(before) = last.insert(wire, instruction.id) {
-				dependencies.push(DependencyEdge {
-					before,
-					after: instruction.id,
-					kind: DependencyKind::Quantum,
-				});
-			}
-		}
-	}
-	validate_mandatory_projection(
-		source.dependencies(),
-		&mapping.into_iter().collect::<Vec<_>>(),
-		&dependencies,
-		ledger,
-	)?;
+	let dependencies = trace.verify(source, order.iter().copied(), &output, &provenance)?;
 
 	provenance.retain_next_occurrence(next_occurrence);
 
