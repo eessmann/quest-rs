@@ -4,23 +4,6 @@ use crate::{Error, Gate, ProvenanceGraph, ProvenanceId, QuantumRegion, Result};
 use quest_language::quantum::model::{Occurrence, SemanticOperation};
 use std::{sync::Arc, time::Instant};
 
-fn semantic_matrix_bytes(occurrences: &[Occurrence]) -> Result<usize> {
-	occurrences.iter().try_fold(0usize, |sum, o| {
-		let bytes = match &o.operation {
-			SemanticOperation::Numerical { matrix, .. } => matrix.bytes(),
-			SemanticOperation::Channel { kraus, .. } => {
-				kraus.iter().try_fold(0usize, |sum, k| {
-					sum.checked_add(k.bytes())
-						.ok_or(Error::Budget("program matrices"))
-				})?
-			}
-			_ => 0,
-		};
-		sum.checked_add(bytes)
-			.ok_or(Error::Budget("program matrices"))
-	})
-}
-
 fn identity(op: &SemanticOperation) -> bool {
 	match op {
 		SemanticOperation::Gate { gate: Gate::Id, .. } => true,
@@ -216,7 +199,7 @@ impl ExactPasses for QuantumRegion {
 			Arc::clone(self.provenance_arc()),
 		);
 		let mut provenance = ProvenanceGraph::edit(Arc::clone(self.provenance_arc()), graph_limit)?;
-		report.matrix_bytes = semantic_matrix_bytes(self.occurrences())?;
+		report.matrix_bytes = self.matrix_bytes();
 		report.peak_matrix_bytes = report.matrix_bytes;
 		if !self.explicit_edges().is_empty() {
 			report.elapsed = start.elapsed();

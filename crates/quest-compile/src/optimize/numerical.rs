@@ -1,12 +1,9 @@
 //! Bound-region fusion with logical work and matrix storage estimates.
 use super::{
 	OptimizationReport, Rewrite, RewriteKind,
-	fusion::{FusionPair, Products, matrix_bytes},
-	linear::Work,
+	fusion::{FusionUsage, Order, Prepared, matrix_bytes},
 };
-use crate::{
-	BoundRegion, Error, Instruction, MatrixPolicy, Operation, ProvenanceGraph, ProvenanceId, Result,
-};
+use crate::{BoundRegion, Error, Instruction, Operation, Result};
 use std::{sync::Arc, time::Instant};
 
 /// Weights for the portable numerical fusion heuristic.
@@ -30,7 +27,7 @@ pub struct LogicalEstimate {
 	pub estimated_passes: usize,
 	/// Work per amplitude or density entry, including the profile multiplier.
 	pub arithmetic_per_element: usize,
-	/// Matrix payload charged by fusion, counting shared inputs once per occurrence.
+	/// Logical matrix payload, counting shared inputs once per occurrence.
 	pub matrix_bytes: usize,
 	/// Largest top-level numerical operator, in qubits.
 	pub maximum_matrix_qubits: usize,
@@ -108,10 +105,14 @@ fn profitable(
 pub struct FusionOptions {
 	/// Maximum distinct wires in a fused operation, including external controls.
 	pub max_qubits: usize,
+	/// All new products and temporary matrices live at once in this order.
 	pub max_matrix_bytes: usize,
+	/// Cumulative 16 × dimension³ units per attempted product, even on failure.
+	pub max_matrix_work: usize,
 	pub max_fused_operations: usize,
+	/// Space for the edited graph, reports, witness and verifier scratch.
 	pub max_provenance_bytes: usize,
-	/// Bounds instruction visits and history copying/appending, independently of matrix work.
+	/// Preparation, verification, scoring and history work, independent of products.
 	pub max_provenance_work: usize,
 }
 impl Default for FusionOptions {
@@ -119,6 +120,7 @@ impl Default for FusionOptions {
 		Self {
 			max_qubits: 4,
 			max_matrix_bytes: 1024 * 1024,
+			max_matrix_work: 10_000_000,
 			max_fused_operations: 32,
 			max_provenance_bytes: 64 * 1024 * 1024,
 			max_provenance_work: 4_000_000,
@@ -205,88 +207,67 @@ impl NumericalPasses for BoundRegion {
 	/// Effects and conditionals terminate blocks. The numerical
 	/// result carries all original occurrence identities as provenance.
 	/// # Errors
-	/// Rejects invalid retained identifiers or resource-accounting overflow; configured fusion limits skip candidates.
+	/// Rejects invalid inputs, resource-accounting overflow or an insufficient
+	/// allowance for the initial report, history and ordering witness. Optional
+	/// exhaustion preserves prior rewrites in the verified result.
 	fn fuse_with_profile(
 		mut self,
 		options: FusionOptions,
 		profile: SimulatorProfile,
 	) -> Result<(Self, OptimizationReport)> {
 		let start = Instant::now();
-		let mut work = Work {
-			used: 0,
-			maximum: options.max_provenance_work,
-		};
-		work.charge(self.instructions().len())?;
-		work.charge(self.provenance_arc().copy_work()?)?;
+		let mut prepared = Prepared::new(
+			&self,
+			options.max_provenance_work,
+			options.max_provenance_bytes,
+			None,
+		)?;
+		let before = self.logical_estimate(profile)?;
 		let mut report = OptimizationReport::new(
 			crate::OptimizerSnapshot::Bound(self.snapshot_id()),
 			self.instructions().len(),
-			self.dependency_depth(),
+			before.dependency_depth,
 			Arc::clone(self.provenance_arc()),
 		);
-		let report_bytes = self
-			.instructions()
-			.len()
-			.checked_mul(const { 2 * size_of::<Rewrite>() + 8 * size_of::<ProvenanceId>() })
-			.ok_or(Error::Budget("fusion report storage"))?;
-		let graph_limit = options
-			.max_provenance_bytes
-			.checked_sub(report_bytes)
-			.ok_or(Error::Budget("fusion provenance storage"))?
-			.min(self.limits().max_provenance_bytes);
-		let mut provenance = ProvenanceGraph::edit(Arc::clone(self.provenance_arc()), graph_limit)?;
-		let mut products = Products::new(self.instructions().len())?;
-		let before = self.logical_estimate(profile)?;
-		let policy = MatrixPolicy {
-			max_bytes: options.max_matrix_bytes.min(self.limits().max_matrix_bytes),
+		let mut usage = FusionUsage {
+			work: prepared.work,
+			..FusionUsage::default()
 		};
-		// The source owns every input matrix until replace_compiled. Only an
-		// intermediate product can be released while extending the current block.
-		let mut resident_bytes = before.matrix_bytes;
-		report.peak_matrix_bytes = resident_bytes;
+		let mut order = Order::new(
+			&self,
+			options.max_matrix_bytes,
+			options.max_matrix_work,
+			options.max_provenance_work,
+			&mut usage,
+			None,
+		)?;
 		let mut output: Vec<Instruction> = vec![];
 		let mut block_len = 0usize;
 		for instruction in self.instructions().iter().cloned() {
 			if block_len < options.max_fused_operations
-				&& let Some(previous) = output.last()
-				&& let Some(pair) = FusionPair::new(previous, &instruction, options.max_qubits)
-				&& let Some(storage) =
-					pair.storage(policy, resident_bytes, self.limits().max_matrix_bytes)
-				&& profitable(
-					&previous.operation,
-					&instruction.operation,
-					pair.dimension(),
-					storage.result,
-					profile,
-				) {
-				report.peak_matrix_bytes = report.peak_matrix_bytes.max(storage.peak);
-				// Numeric overflow does not invalidate the unfused input.
-				let product = match pair.compose(policy) {
-					Ok(product) => product,
-					Err(Error::NonFinite | Error::Budget(_)) => {
-						output.push(instruction);
-						block_len = 1;
-						continue;
-					}
-					Err(error) => return Err(error),
-				};
-				let released = if block_len > 1 {
-					matrix_bytes(&previous.operation)?
-				} else {
-					0
-				};
-				resident_bytes = storage.retain(resident_bytes, released)?;
-				let previous = output.pop().ok_or(Error::InvalidId)?;
-				let inputs = vec![previous.provenance, instruction.provenance];
-				work.charge(inputs.len())?;
-				let history = provenance.rewrite(&inputs, graph_limit)?;
+				&& let Some(previous) = output.last_mut()
+				&& let Some(proposal) = order.propose(
+					previous,
+					&instruction,
+					options.max_qubits,
+					|dimension, bytes| {
+						profitable(
+							previous.operation(),
+							instruction.operation(),
+							dimension,
+							bytes,
+							profile,
+						)
+					},
+				)?
+				&& let Some(inputs) = proposal.commit(previous, &mut prepared, previous.id)?
+			{
 				report.rewrites.push(Rewrite {
 					kind: RewriteKind::NumericalFusion,
-					inputs,
-					provenance: history,
+					inputs: inputs.into(),
+					provenance: previous.provenance,
 					output: Some(previous.id),
 				});
-				output.push(products.accept(product, previous.id, history));
 				block_len = block_len
 					.checked_add(1)
 					.ok_or(Error::Budget("fusion block length"))?;
@@ -295,15 +276,18 @@ impl NumericalPasses for BoundRegion {
 			output.push(instruction);
 			block_len = 1;
 		}
-		report.work = work.used;
+		report.work = usage.work;
+		report.matrix_work = usage.matrix_work;
+		report.peak_matrix_bytes = usage.peak;
+		report.fusion_status = Some(usage.status);
 		if !report.rewrites.is_empty() {
-			let dependencies = products.verify(
+			let dependencies = prepared.trace.verify(
 				&self,
 				self.instructions().iter().map(Instruction::id),
 				&output,
-				&provenance,
+				&prepared.history,
 			)?;
-			report.provenance = Arc::new(provenance);
+			report.provenance = Arc::new(prepared.history);
 			self = self.replace_compiled(output, dependencies, Arc::clone(&report.provenance))?;
 		}
 		report.finish_fusion(self, before, start)
@@ -327,7 +311,7 @@ impl OptimizationReport {
 			program.logical_estimate(before.profile)?
 		};
 		self.after_operations = program.instructions().len();
-		self.matrix_bytes = after.matrix_bytes;
+		self.matrix_bytes = program.matrix_bytes();
 		self.logical = Some(LogicalChange { before, after });
 		self.after_depth = after.dependency_depth;
 		self.elapsed = start.elapsed();

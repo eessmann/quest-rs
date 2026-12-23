@@ -7,6 +7,7 @@ mod parity;
 mod terminal;
 
 pub use exact::{ExactOptions, ExactPasses};
+pub use fusion::FusionStatus;
 pub use linear::{
 	Cnot, LinearCandidateStrategy, LinearOptions, LinearPasses, LinearReport, LinearRewrite,
 	LinearSynthesis, synthesize_cnot,
@@ -93,14 +94,19 @@ pub struct OptimizationReport {
 	pub after_depth: usize,
 	pub removed: Vec<ProvenanceId>,
 	pub provenance: Arc<ProvenanceGraph>,
+	/// Non-product work, including scheduling, proof and provenance.
 	pub work: usize,
 	pub rewrites: Vec<Rewrite>,
 	/// Elapsed time of the compiler pass.
 	pub elapsed: Duration,
+	/// Distinct padded matrix payloads retained in the returned program.
 	pub matrix_bytes: usize,
-	/// Conservative peak payload and temporary matrix allocation during the
-	/// pass; shared immutable inputs are counted once per occurrence.
+	/// Peak distinct input, product and scratch matrix bytes in this pass.
 	pub peak_matrix_bytes: usize,
+	/// Cumulative product work, including rejected or nonfinite results.
+	pub matrix_work: usize,
+	/// Local limits encountered during numerical fusion. Empty for exact passes.
+	pub fusion_status: Option<FusionStatus>,
 	/// Numerical fusion reports both estimates, even if no pair was fused.
 	/// Exact passes leave this empty.
 	pub logical: Option<LogicalChange>,
@@ -129,6 +135,8 @@ impl OptimizationReport {
 			elapsed: Duration::ZERO,
 			matrix_bytes: 0,
 			peak_matrix_bytes: 0,
+			matrix_work: 0,
+			fusion_status: None,
 			claim: crate::ScopedClaim::unchanged(input),
 			logical: None,
 		}

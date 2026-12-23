@@ -99,6 +99,22 @@ impl PreparedRecipeInventory {
 		density: bool,
 		limits: RecipeLimits,
 	) -> Result<Self> {
+		Self::from_operations(
+			plan.num_qubits(),
+			plan.instructions()
+				.iter()
+				.map(crate::Instruction::operation),
+			density,
+			limits,
+		)
+	}
+
+	pub(crate) fn from_operations<'a>(
+		width: usize,
+		operations: impl Iterator<Item = &'a Operation>,
+		density: bool,
+		limits: RecipeLimits,
+	) -> Result<Self> {
 		let mut walk = InventoryWalker {
 			profiles: BTreeSet::new(),
 			pairs: BTreeSet::new(),
@@ -115,13 +131,13 @@ impl PreparedRecipeInventory {
 				retained_bytes: 0,
 			},
 			density,
-			width: plan.num_qubits(),
+			width,
 			limits,
 			work: 0,
 			storage_bytes: 0,
 		};
-		for instruction in plan.instructions() {
-			walk.operation(instruction.operation(), &[], 0, 0)?;
+		for operation in operations {
+			walk.operation(operation, &[], 0, 0)?;
 		}
 		walk.result.work = walk.work;
 		walk.result.retained_bytes = walk.storage_bytes;

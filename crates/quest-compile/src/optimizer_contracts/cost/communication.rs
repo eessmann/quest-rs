@@ -40,6 +40,18 @@ impl CommunicationCost {
 	/// # Errors
 	/// Rejects unsupported dynamic effects or shared work/storage exhaustion.
 	pub fn from_plan(plan: &RegionPlan, ledger: &BudgetLedger) -> Result<Self> {
+		Self::from_operations(
+			plan.instructions()
+				.iter()
+				.map(crate::Instruction::operation),
+			ledger,
+		)
+	}
+
+	pub(super) fn from_operations<'a>(
+		operations: impl Iterator<Item = &'a Operation> + Clone,
+		ledger: &BudgetLedger,
+	) -> Result<Self> {
 		const TRACE_HEADER_BYTES: u64 = 128;
 		let (remaining_work, remaining_bytes) = ledger.remaining()?;
 		let count_allowance = ledger.reserve_work_allowance(remaining_work)?;
@@ -50,7 +62,7 @@ impl CommunicationCost {
 			max_work: remaining_work,
 			max_tokens,
 		};
-		write_plan_trace(plan, &mut count)?;
+		write_plan_trace(operations.clone(), &mut count)?;
 		let tokens = count.len();
 		let TraceWriter::Count { work, .. } = count else {
 			return Err(Error::Budget("communication trace state"));
@@ -78,7 +90,7 @@ impl CommunicationCost {
 			return Err(Error::Budget("communication trace storage"));
 		}
 		let mut writer = TraceWriter::Write(storage);
-		write_plan_trace(plan, &mut writer)?;
+		write_plan_trace(operations, &mut writer)?;
 		let TraceWriter::Write(tokens) = writer else {
 			return Err(Error::Budget("communication trace state"));
 		};
@@ -177,10 +189,13 @@ impl TraceWriter {
 	}
 }
 
-fn write_plan_trace(plan: &RegionPlan, writer: &mut TraceWriter) -> Result<()> {
+fn write_plan_trace<'a>(
+	operations: impl Iterator<Item = &'a Operation>,
+	writer: &mut TraceWriter,
+) -> Result<()> {
 	writer.token(2)?; // Version 2 frames oracle bodies and records matrix dispatch mode.
-	for instruction in plan.instructions() {
-		write_operation_trace(instruction.operation(), writer, 0)?;
+	for operation in operations {
+		write_operation_trace(operation, writer, 0)?;
 	}
 	Ok(())
 }

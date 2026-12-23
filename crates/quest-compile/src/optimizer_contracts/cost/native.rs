@@ -1,7 +1,7 @@
 //! `QuEST` dispatch inventory and exact, dimensionless Native V2 scoring.
 use super::{CommunicationCost, DeploymentKind, DeploymentSnapshot, OpaqueTrace};
 use crate::{
-	BudgetCategory, BudgetLedger, Error, RBig, RegionPlan, Result,
+	BudgetCategory, BudgetLedger, Error, Operation, RBig, Result,
 	dispatch_recipe::{PreparedRecipeInventory, RecipeLimits},
 };
 use dashu_int::IBig;
@@ -75,8 +75,9 @@ impl NativeCost {
 		self.overhead
 	}
 
-	pub(super) fn from_plan(
-		plan: &RegionPlan,
+	pub(super) fn from_operations<'a>(
+		width: usize,
+		operations: impl Iterator<Item = &'a Operation>,
 		deployment: DeploymentSnapshot,
 		ledger: &BudgetLedger,
 	) -> Result<Self> {
@@ -89,7 +90,8 @@ impl NativeCost {
 			usize::try_from(bytes).map_err(|_| Error::Budget("recipe storage"))?,
 		)?;
 		let density = deployment.kind() == DeploymentKind::DensityMatrix;
-		let inventory = PreparedRecipeInventory::from_plan_with_limits(plan, density, limits)?;
+		let inventory =
+			PreparedRecipeInventory::from_operations(width, operations, density, limits)?;
 		allowance
 			.commit(u64::try_from(inventory.work()).map_err(|_| Error::Budget("recipe work"))?)?;
 		Ok(Self {
