@@ -22,6 +22,9 @@ use faer::{Accum, Mat, MatRef, Par, mat::AsMatRef, traits::Conjugate};
 use num_complex::Complex64;
 use std::sync::Arc;
 
+mod storage;
+pub use storage::MatrixStorage;
+
 #[derive(Debug, Clone, Copy)]
 pub struct MatrixPolicy {
 	pub max_bytes: usize,
@@ -131,9 +134,6 @@ fn checked_diagonal(matrix: MatRef<'_, Complex64>) -> Result<bool> {
 }
 
 impl NumericalOperator {
-	pub(crate) fn storage_identity(&self) -> usize {
-		Arc::as_ptr(&self.matrix).addr()
-	}
 	/// # Errors
 	/// Rejects invalid matrix shape, nonfinite entries, or a matrix exceeding the allocation budget.
 	pub fn from_view<T: Conjugate<Canonical = Complex64>>(
@@ -421,13 +421,35 @@ pub struct UnitaryAdmission {
 	pub tolerance: f64,
 }
 
+/// Count distinct Kraus allocations and one Gram matrix against the policy.
+/// # Errors
+/// Rejects invalid dimensions, nonfinite values, failed numerical admission, and allocation limits.
+pub fn check_channel(
+	kraus: &[NumericalOperator],
+	tolerance: f64,
+	policy: MatrixPolicy,
+) -> Result<()> {
+	let mut seen = std::collections::BTreeSet::new();
+	let max_bytes = kraus
+		.iter()
+		.try_fold(policy.max_bytes, |remaining, matrix| {
+			if seen.insert(matrix.storage()) {
+				remaining
+					.checked_sub(matrix.bytes())
+					.ok_or(Error::Budget("matrix bytes"))
+			} else {
+				Ok(remaining)
+			}
+		})?;
+	check_channel_gram(kraus, tolerance, MatrixPolicy { max_bytes })
+}
+
 #[expect(
 	clippy::arithmetic_side_effects,
 	reason = "Complex subtraction cannot panic; residual finiteness is checked"
 )]
-/// # Errors
-/// Rejects invalid dimensions, nonfinite values, failed numerical admission, and allocation limits.
-pub fn check_channel(
+/// The caller has admitted the distinct inputs. Only Gram scratch remains.
+pub(crate) fn check_channel_gram(
 	kraus: &[NumericalOperator],
 	tolerance: f64,
 	policy: MatrixPolicy,
@@ -439,13 +461,6 @@ pub fn check_channel(
 	if kraus.iter().any(|x| x.dimension() != dim) {
 		return Err(Error::MatrixDimension);
 	}
-	policy.check(
-		dim,
-		kraus
-			.len()
-			.checked_add(1)
-			.ok_or(Error::Budget("channel operators"))?,
-	)?;
 	let mut sum = allocate(dim, policy, |_, _| Complex64::new(0.0, 0.0))?;
 	for k in kraus {
 		multiply_into(&mut sum, k.view().adjoint(), k.view(), Accum::Add);

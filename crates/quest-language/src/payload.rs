@@ -26,33 +26,17 @@ impl QuantumPayload {
 	pub const fn requires_density_matrix(&self) -> bool {
 		matches!(self, Self::Channel { .. })
 	}
+	/// Include each operator handle and each distinct padded matrix allocation.
 	#[must_use]
 	pub fn retained_bytes(&self) -> Option<usize> {
-		match self {
-			Self::Matrix {
-				matrix,
-				control_states,
-			} => matrix.bytes().checked_add(control_states.len()),
-			Self::Channel { kraus } => kraus
-				.iter()
-				.try_fold(0usize, |n, m| n.checked_add(m.bytes())),
-		}
+		self.retained_bytes_with(&mut crate::quantum::RetainedStorage::default())
 	}
-}
 
-impl QuantumPayload {
+	/// Count this payload together with the other live payloads in the walk.
 	pub fn retained_bytes_with(
 		&self,
 		storage: &mut crate::quantum::RetainedStorage,
 	) -> Option<usize> {
-		match self {
-			Self::Matrix {
-				matrix,
-				control_states,
-			} => storage.matrix(matrix).checked_add(control_states.len()),
-			Self::Channel { kraus } => kraus
-				.iter()
-				.try_fold(0usize, |n, m| n.checked_add(storage.matrix(m))),
-		}
+		storage.payload(self).ok()
 	}
 }

@@ -2,6 +2,7 @@ use super::{
 	Angle, BitId, Control, Error, Gate, GateDefinitionId, Instruction, MatrixPolicy,
 	NumericalOperator, OccurrenceId, Operation, ParameterId, QubitId, Result, SourceSpan,
 	model::{Occurrence, SemanticOperation},
+	storage::{StagedStorage, StorageUsage},
 };
 use petgraph::{
 	Direction,
@@ -56,6 +57,7 @@ pub struct ProgramLimits {
 	pub max_qubits: usize,
 	pub max_bits: usize,
 	pub max_operations: usize,
+	/// Distinct live padded matrix payloads, including Gram scratch during channel admission.
 	pub max_matrix_bytes: usize,
 	/// Maximum retained rewrite-history storage.
 	pub max_provenance_bytes: usize,
@@ -83,7 +85,7 @@ pub struct QuantumRegionBuilder {
 	explicit_edges: Vec<(OccurrenceId, OccurrenceId)>,
 	limits: ProgramLimits,
 	source: Option<SourceSpan>,
-	matrix_bytes: usize,
+	storage: super::RetainedStorage,
 	provenance: super::ProvenanceGraph,
 }
 impl QuantumRegionBuilder {
@@ -114,7 +116,7 @@ impl QuantumRegionBuilder {
 			explicit_edges: vec![],
 			limits,
 			source: None,
-			matrix_bytes: 0,
+			storage: super::RetainedStorage::default(),
 			provenance: super::ProvenanceGraph::default(),
 		})
 	}
@@ -209,11 +211,16 @@ impl QuantumRegionBuilder {
 	) -> Result<OccurrenceId> {
 		fragment.check_operands(targets, controls)?;
 		let controls = self.operands(targets, controls)?;
-		self.push(SemanticOperation::Oracle {
+		let mut staged = self.storage.stage();
+		staged.oracle(fragment)?;
+		let pending = staged.finish(self.limits.max_matrix_bytes)?;
+		let id = self.push(SemanticOperation::Oracle {
 			fragment: fragment.clone(),
 			targets: targets.into(),
 			controls,
-		})
+		})?;
+		self.storage.commit(pending);
+		Ok(id)
 	}
 	/// # Errors
 	/// Rejects invalid identifiers, arity or parameter mismatches, overlapping operands, and exhausted expansion limits.
@@ -509,19 +516,15 @@ impl QuantumRegionBuilder {
 			});
 		}
 		let controls = self.operands(targets, controls)?;
-		let bytes = self
-			.matrix_bytes
-			.checked_add(matrix.bytes())
-			.ok_or(Error::Budget("program matrix bytes"))?;
-		if bytes > self.limits.max_matrix_bytes {
-			return Err(Error::Budget("program matrix bytes"));
-		}
+		let mut staged = self.storage.stage();
+		staged.matrix(&matrix)?;
+		let pending = staged.finish(self.limits.max_matrix_bytes)?;
 		let id = self.push(SemanticOperation::Numerical {
 			matrix,
 			targets: targets.into(),
 			controls,
 		})?;
-		self.matrix_bytes = bytes;
+		self.storage.commit(pending);
 		Ok(id)
 	}
 	/// # Errors
@@ -540,28 +543,23 @@ impl QuantumRegionBuilder {
 				actual: targets.len(),
 			});
 		}
-		super::matrix::check_channel(
+		let mut staged = self.storage.stage();
+		for matrix in &kraus {
+			staged.matrix(matrix)?;
+		}
+		let pending = staged.finish(self.limits.max_matrix_bytes)?;
+		super::matrix::check_channel_gram(
 			&kraus,
 			tolerance,
 			MatrixPolicy {
-				max_bytes: self
-					.limits
-					.max_matrix_bytes
-					.saturating_sub(self.matrix_bytes),
+				max_bytes: pending.remaining,
 			},
 		)?;
-		let bytes = kraus.iter().try_fold(self.matrix_bytes, |acc, k| {
-			acc.checked_add(k.bytes())
-				.ok_or(Error::Budget("program matrix bytes"))
-		})?;
-		if bytes > self.limits.max_matrix_bytes {
-			return Err(Error::Budget("program matrix bytes"));
-		}
 		let id = self.push(SemanticOperation::Channel {
 			kraus: kraus.into(),
 			targets: targets.into(),
 		})?;
-		self.matrix_bytes = bytes;
+		self.storage.commit(pending);
 		Ok(id)
 	}
 	/// Adds an explicit order constraint. Acyclicity is established at finish.
@@ -579,6 +577,8 @@ impl QuantumRegionBuilder {
 	/// # Errors
 	/// Rejects cyclic dependencies or invalid retained identifiers.
 	pub fn finish(self) -> Result<QuantumRegion> {
+		// The occurrences own all handles. Reconstruction builds a fresh index.
+		drop(self.storage);
 		QuantumRegion::from_parts(
 			self.owner,
 			self.num_qubits,
@@ -629,6 +629,7 @@ impl BoundSnapshotId {
 
 #[derive(Debug, Clone)]
 pub struct QuantumRegion {
+	storage: StorageUsage,
 	pub(crate) owner: u64,
 	snapshot_id: RegionSnapshotId,
 	pub(crate) num_qubits: usize,
@@ -644,6 +645,21 @@ pub struct QuantumRegion {
 }
 /// A general admitted program, without exact-unitary privileges.
 impl QuantumRegion {
+	/// Distinct padded matrix bytes, including nested oracle and channel data.
+	#[must_use]
+	pub const fn matrix_bytes(&self) -> usize {
+		self.storage.matrix_bytes
+	}
+	/// Conservative scratch for the identity indices in a retained storage walk.
+	#[must_use]
+	pub const fn storage_walk_bytes(&self) -> usize {
+		self.storage.walk_bytes
+	}
+	/// Operation and payload visits in a fresh retained storage walk.
+	#[must_use]
+	pub const fn storage_walk_work(&self) -> usize {
+		self.storage.walk_work
+	}
 	/// Conservative bind-work allowance derived from every original source DAG.
 	/// # Errors
 	/// Rejects work arithmetic overflow.
@@ -667,6 +683,15 @@ impl QuantumRegion {
 	/// # Errors
 	/// Rejects size arithmetic overflow.
 	pub fn retained_bytes(&self) -> Result<usize> {
+		self.retained_bytes_with(&mut super::RetainedStorage::default())
+	}
+	/// Include metadata for this region and payloads new to the walk.
+	/// # Errors
+	/// Rejects storage arithmetic overflow.
+	pub fn retained_bytes_with(&self, storage: &mut super::RetainedStorage) -> Result<usize> {
+		storage.measure(|walk| self.measure(walk))
+	}
+	fn measure(&self, storage: &mut StagedStorage<'_>) -> Result<usize> {
 		let mut bytes = size_of::<Self>();
 		add_retained(
 			&mut bytes,
@@ -686,7 +711,7 @@ impl QuantumRegion {
 				.ok_or(Error::Budget("ideal storage"))?,
 		)?;
 		for occurrence in &self.occurrences {
-			add_retained(&mut bytes, occurrence.operation.retained_bytes()?)?;
+			add_retained(&mut bytes, occurrence.operation.measure(storage)?)?;
 			if let Some(source) = &occurrence.source {
 				add_retained(
 					&mut bytes,
@@ -793,21 +818,20 @@ impl QuantumRegion {
 			return Err(Error::Budget("operation count"));
 		}
 		let mut ids = BTreeSet::new();
-		let mut matrix_bytes = 0usize;
+		let mut staged = validator.storage.stage();
+		let mut bytes = 0usize;
 		for occurrence in &occurrences {
 			if occurrence.id.owner != owner || !ids.insert(occurrence.id) {
 				return Err(Error::InvalidId);
 			}
 			validator.validate_operation(&occurrence.operation, 0)?;
-			matrix_bytes = matrix_bytes
-				.checked_add(occurrence.operation.retained_bytes()?)
-				.ok_or(Error::Budget("region storage"))?;
+			add_retained(&mut bytes, occurrence.operation.measure(&mut staged)?)?;
 		}
-		// The operation storage includes scalar/operand metadata as well as matrices.
-		let storage_limit = limits
-			.max_matrix_bytes
-			.saturating_add(limits.max_operations.saturating_mul(4096));
-		if matrix_bytes > storage_limit {
+		let storage = staged.admit(limits.max_matrix_bytes)?;
+		let metadata = bytes
+			.checked_sub(storage.matrix_bytes)
+			.ok_or(Error::Budget("region storage"))?;
+		if metadata.div_ceil(4096) > limits.max_operations {
 			return Err(Error::Budget("region storage"));
 		}
 		if provenance.retained_bytes()? > limits.max_provenance_bytes {
@@ -885,6 +909,7 @@ impl QuantumRegion {
 		}
 		Ok(Self {
 			owner,
+			storage,
 			snapshot_id: fresh_snapshot_id()?,
 			num_qubits,
 			num_bits,
@@ -1016,6 +1041,8 @@ impl QuantumRegion {
 			.collect::<Result<Vec<_>>>()?;
 		let dependencies = self.dependencies();
 		Ok(BoundRegion {
+			// Binding clones each immutable matrix and oracle handle in place.
+			storage: self.storage,
 			num_qubits: self.num_qubits,
 			num_bits: self.num_bits,
 			source_snapshot_id: self.snapshot_id,
@@ -1133,6 +1160,7 @@ impl UnitaryCircuit {
 
 #[derive(Debug, Clone)]
 pub struct BoundRegion {
+	storage: StorageUsage,
 	pub(crate) num_qubits: usize,
 	pub(crate) num_bits: usize,
 	pub(crate) source_snapshot_id: RegionSnapshotId,
@@ -1144,6 +1172,21 @@ pub struct BoundRegion {
 	pub(crate) provenance: Arc<super::ProvenanceGraph>,
 }
 impl BoundRegion {
+	/// Distinct padded matrix bytes, including nested oracle and channel data.
+	#[must_use]
+	pub const fn matrix_bytes(&self) -> usize {
+		self.storage.matrix_bytes
+	}
+	/// Conservative scratch for the identity indices in a retained storage walk.
+	#[must_use]
+	pub const fn storage_walk_bytes(&self) -> usize {
+		self.storage.walk_bytes
+	}
+	/// Operation and payload visits in a fresh retained storage walk.
+	#[must_use]
+	pub const fn storage_walk_work(&self) -> usize {
+		self.storage.walk_work
+	}
 	/// Conservative live bound-program bytes used by optimizer admission.
 	/// # Errors
 	/// Rejects size arithmetic overflow.
@@ -1153,6 +1196,9 @@ impl BoundRegion {
 	/// # Errors
 	/// Rejects invalid semantic candidates, incompatible interfaces, and configured resource limits.
 	pub fn retained_bytes_with(&self, storage: &mut super::RetainedStorage) -> Result<usize> {
+		storage.measure(|walk| self.measure(walk))
+	}
+	fn measure(&self, storage: &mut StagedStorage<'_>) -> Result<usize> {
 		let mut bytes = size_of::<Self>();
 		add_retained(
 			&mut bytes,
@@ -1253,6 +1299,10 @@ impl BoundRegion {
 	/// # Errors
 	/// Rejects duplicate or unknown instruction IDs and dependencies out of order.
 	pub fn plan(self) -> Result<RegionPlan> {
+		self.check_plan()?;
+		Ok(RegionPlan(self))
+	}
+	fn check_plan(&self) -> Result<()> {
 		let positions: BTreeMap<_, _> = self
 			.instructions
 			.iter()
@@ -1269,7 +1319,7 @@ impl BoundRegion {
 				return Err(Error::Cycle);
 			}
 		}
-		Ok(RegionPlan(self))
+		Ok(())
 	}
 }
 
@@ -1442,13 +1492,18 @@ impl BoundRegion {
 		self.dependencies = dependencies;
 		self.provenance = provenance;
 		self.snapshot_id = fresh_bound_snapshot_id()?;
-		self.clone().plan()?;
-		if self.retained_bytes()?
-			> self
-				.limits
-				.max_matrix_bytes
-				.saturating_add(self.limits.max_provenance_bytes)
-				.saturating_add(self.limits.max_operations.saturating_mul(512))
+		self.check_plan()?;
+		let mut staged = validator.storage.stage();
+		let bytes = self.measure(&mut staged)?;
+		self.storage = staged.admit(self.limits.max_matrix_bytes)?;
+		let history = self.provenance.retained_bytes()?;
+		let metadata = bytes
+			.checked_sub(self.storage.matrix_bytes)
+			.and_then(|bytes| bytes.checked_sub(history))
+			.and_then(|bytes| bytes.checked_sub(size_of::<Self>()))
+			.ok_or(Error::Budget("compiled region storage"))?;
+		if history > self.limits.max_provenance_bytes
+			|| metadata.div_ceil(512) > self.limits.max_operations
 		{
 			return Err(Error::Budget("compiled region storage"));
 		}
