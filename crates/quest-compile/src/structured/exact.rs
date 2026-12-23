@@ -76,16 +76,23 @@ pub struct StructuredQuantumRewrite {
 }
 #[derive(Debug, Clone)]
 pub struct StructuredQuantumReport {
-	pub input_snapshot: ssa::SnapshotId,
-	pub output_snapshot: ssa::SnapshotId,
+	claim: crate::ScopedClaim,
 	pub before_gates: usize,
 	pub after_gates: usize,
 	pub windows: usize,
+	pub identities_removed: usize,
 	pub inverse_pairs: usize,
 	pub resynthesized_windows: usize,
 	pub work: usize,
 	pub rewrites: Vec<StructuredQuantumRewrite>,
 }
+impl StructuredQuantumReport {
+	#[must_use]
+	pub const fn claim(&self) -> &crate::ScopedClaim {
+		&self.claim
+	}
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Wire {
 	pub slot: SlotId,
@@ -246,6 +253,10 @@ fn cancel(
 	let mut output: Vec<ResolvedGate> = vec![];
 	for gate in input {
 		if gate.gate == G::Id {
+			report.identities_removed = report
+				.identities_removed
+				.checked_add(1)
+				.ok_or(LanguageError::Budget("quantum report"))?;
 			continue;
 		}
 		let mut previous = None;
@@ -816,6 +827,7 @@ pub fn remap(
 				| K::Gate { memory, .. }
 				| K::Measure { memory, .. }
 				| K::Reset { memory, .. }
+				| K::Payload { memory, .. }
 				| K::Barrier { memory, .. } => *memory = resolve(*memory, replacements, budget)?,
 				_ => {}
 			}
@@ -892,13 +904,14 @@ fn optimize(
 		}
 	}
 	let snapshot = program.snapshot();
-	let mut program = program.into_unverified();
+	let original = program;
+	let mut program = original.program().clone();
 	let mut report = StructuredQuantumReport {
-		input_snapshot: snapshot,
-		output_snapshot: snapshot,
+		claim: crate::ScopedClaim::unchanged(crate::OptimizerSnapshot::Structured(snapshot)),
 		before_gates: 0,
 		after_gates: 0,
 		windows: 0,
+		identities_removed: 0,
 		inverse_pairs: 0,
 		resynthesized_windows: 0,
 		work: 0,
@@ -953,7 +966,22 @@ fn optimize(
 		..options.compile
 	};
 	let program = program.verify(compile).map_err(LanguageError::from)?;
-	report.output_snapshot = program.snapshot();
+	if report.rewrites.is_empty() {
+		return Ok((original, report));
+	}
+	let kind = if report.identities_removed == 0
+		&& report.inverse_pairs == 0
+		&& !options.parity
+		&& report.resynthesized_windows > 0
+	{
+		crate::PassClaim::ExactReplayed
+	} else {
+		crate::PassClaim::ExactAlgebra
+	};
+	report.claim = report.claim.changed(
+		crate::OptimizerSnapshot::Structured(program.snapshot()),
+		kind,
+	);
 	Ok((program, report))
 }
 impl Program<Verified> {

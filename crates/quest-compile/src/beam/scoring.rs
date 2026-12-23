@@ -1,8 +1,8 @@
 //! Compare forecasts and account for terminal treatment under a shared budget.
 use super::{
 	ApproximationMode, BoundRegion, BudgetCategory, BudgetLease, BudgetLedger, CostComparison,
-	CostProfile, Error, OptimizationOptions, OptimizationTarget, Result, RoundingStatus,
-	StopReason, TargetForecast, TerminalOptions, TerminalPasses, TerminalStatus,
+	CostProfile, Error, OptimizationOptions, OptimizationTarget, Result, ScopedClaim, StopReason,
+	TargetForecast, TerminalOptions, TerminalPasses, TerminalStatus,
 };
 pub(super) fn budget_stop(reason: &str) -> StopReason {
 	if reason.contains("byte") || reason.contains("storage") || reason.contains("allocation") {
@@ -43,7 +43,7 @@ pub(super) fn precedes(
 pub(super) type ScoredPublication = (
 	TargetForecast,
 	Option<BoundRegion>,
-	RoundingStatus,
+	ScopedClaim,
 	Vec<BudgetLease>,
 	TerminalStatus,
 );
@@ -53,13 +53,14 @@ pub(super) fn score_candidate(
 	config: &OptimizationOptions,
 	ledger: &BudgetLedger,
 ) -> Result<ScoredPublication> {
+	let unchanged = ScopedClaim::unchanged(crate::OptimizerSnapshot::Bound(bound.snapshot_id()));
 	if !matches!(config.target().profile(), CostProfile::NativeV2(_))
 		|| matches!(config.approximation(), ApproximationMode::Global(_))
 	{
 		return Ok((
 			config.target().forecast_bound(bound, ledger)?,
 			None,
-			RoundingStatus::Unchanged,
+			unchanged,
 			Vec::new(),
 			TerminalStatus::Complete,
 		));
@@ -77,16 +78,12 @@ pub(super) fn score_candidate(
 	if terminal.report().status() == TerminalStatus::Complete
 		&& let Some(score) = terminal.report().published_cost().cloned()
 	{
-		let rounding = if terminal.report().rounding_changed() {
-			RoundingStatus::NumericalFusionChanged
-		} else {
-			RoundingStatus::Unchanged
-		};
+		let claim = *terminal.report().claim();
 		let (program, allowances) = terminal.into_parts();
 		return Ok((
 			score,
 			Some(program),
-			rounding,
+			claim,
 			allowances,
 			TerminalStatus::Complete,
 		));
@@ -102,5 +99,5 @@ pub(super) fn score_candidate(
 		}
 		None => config.target().forecast_bound(bound, ledger)?,
 	};
-	Ok((score, None, RoundingStatus::Unchanged, Vec::new(), status))
+	Ok((score, None, unchanged, Vec::new(), status))
 }

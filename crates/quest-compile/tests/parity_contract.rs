@@ -148,6 +148,10 @@ fn program_candidate_expands_a_window_after_a_fence_with_fresh_ids() -> Result<(
 		.clone()
 		.parity_candidate(ParityOptions::default(), 6)?;
 	expect_eq!(candidate.schedule().len(), 6);
+	expect_eq!(
+		report.claim().kind(),
+		quest_compile::PassClaim::ExactAlgebra
+	);
 	expect_eq!(report.accepted_windows, 1);
 	let ids = candidate
 		.schedule()
@@ -206,6 +210,18 @@ fn bound_symbolic_parity_cancels_only_after_original_binding_and_keeps_source_id
 		ideal.parity_bound_candidate_from(&bound, 0, ParityOptions::default(), 2)?;
 	expect_eq!(report.accepted_windows, 1);
 	expect_eq!(candidate.instructions().len(), 0);
+	expect_eq!(
+		report.claim().kind(),
+		quest_compile::PassClaim::ExactReplayed
+	);
+	expect_eq!(
+		report.claim().input(),
+		quest_compile::OptimizerSnapshot::Bound(bound.snapshot_id())
+	);
+	expect_eq!(
+		report.claim().output(),
+		quest_compile::OptimizerSnapshot::Bound(candidate.snapshot_id())
+	);
 	expect_eq!(candidate.source_snapshot_id(), bound.source_snapshot_id());
 	candidate.plan()?;
 	Ok(())

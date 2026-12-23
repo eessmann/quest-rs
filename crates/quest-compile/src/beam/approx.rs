@@ -28,6 +28,7 @@ pub struct ApproxRegionCertificate {
 /// One worker request at an original occurrence, including typed terminal outcomes.
 #[derive(Debug)]
 pub struct ApproxMitmReport {
+	claim: crate::ScopedClaim,
 	pub provenance: Arc<ProvenanceGraph>,
 	pub before_operations: usize,
 	pub after_operations: usize,
@@ -36,6 +37,12 @@ pub struct ApproxMitmReport {
 	/// Conservatively reserved local scan, source replay, lift and output work.
 	pub local_work: u64,
 	pub outcome: Option<MitmResult<ApproxRegionCertificate>>,
+}
+impl ApproxMitmReport {
+	#[must_use]
+	pub const fn claim(&self) -> &crate::ScopedClaim {
+		&self.claim
+	}
 }
 
 fn bound_identity(angle: &AngleTarget) -> BoundAngleTarget {
@@ -194,6 +201,9 @@ impl ApproximateBeamPasses for QuantumRegion {
 			.filter(|remaining| *remaining > 0)
 			.ok_or(WorkerError::Budget("approx MITM output work"))?;
 		let mut report = ApproxMitmReport {
+			claim: crate::ScopedClaim::unchanged(crate::OptimizerSnapshot::Region(
+				self.snapshot_id(),
+			)),
 			provenance: Arc::clone(self.provenance_arc()),
 			before_operations: self.occurrences().len(),
 			after_operations: self.occurrences().len(),
@@ -328,16 +338,13 @@ impl ApproximateBeamPasses for QuantumRegion {
 						original_target: identity,
 						certificate: lifted,
 					}));
-					let program = Self::from_parts(
-						self.owner(),
-						self.num_qubits(),
-						self.num_bits(),
-						self.parameter_storage().clone(),
+					let (program, claim) = crate::optimize::publish_region(
+						&self,
 						output,
-						self.explicit_edges().clone(),
-						self.limits(),
-						Arc::clone(&report.provenance),
+						&report.provenance,
+						crate::PassClaim::LocalCertified,
 					)?;
+					report.claim = claim;
 					return Ok((program, report));
 				}
 				MitmResult::NoCandidate { explored } => {

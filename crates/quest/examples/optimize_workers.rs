@@ -32,10 +32,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 		certified::Limits::default(),
 	)?;
 	println!(
-		"status={:?}, evidence={:?}, rounding={:?}",
+		"status={:?}, claim={:?}",
 		outcome.stop_reason(),
-		outcome.evidence(),
-		outcome.rounding()
+		outcome.claim()
 	);
 	if let Some(report) = outcome.search_report() {
 		println!(

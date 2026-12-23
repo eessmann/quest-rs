@@ -219,6 +219,7 @@ impl NumericalPasses for BoundRegion {
 		work.charge(self.instructions().len())?;
 		work.charge(self.provenance_arc().copy_work()?)?;
 		let mut report = OptimizationReport::new(
+			crate::OptimizerSnapshot::Bound(self.snapshot_id()),
 			self.instructions().len(),
 			self.dependency_depth(),
 			Arc::clone(self.provenance_arc()),
@@ -286,7 +287,6 @@ impl NumericalPasses for BoundRegion {
 					provenance: history,
 					output: Some(previous.id),
 				});
-				report.numerical_rounding_changed = true;
 				output.push(products.accept(product, previous.id, history));
 				block_len = block_len
 					.checked_add(1)
@@ -297,20 +297,41 @@ impl NumericalPasses for BoundRegion {
 			block_len = 1;
 		}
 		report.work = work.used;
-		let dependencies = products.verify(
-			&self,
-			self.instructions().iter().map(Instruction::id),
-			&output,
-			&provenance,
-		)?;
-		report.provenance = Arc::new(provenance);
-		report.after_operations = output.len();
-		self = self.replace_compiled(output, dependencies, Arc::clone(&report.provenance))?;
-		let after = self.logical_estimate(profile)?;
-		report.matrix_bytes = self.matrix_bytes();
-		report.logical = Some(LogicalChange { before, after });
-		report.after_depth = after.dependency_depth;
-		report.elapsed = start.elapsed();
-		Ok((self, report))
+		if !report.rewrites.is_empty() {
+			let dependencies = products.verify(
+				&self,
+				self.instructions().iter().map(Instruction::id),
+				&output,
+				&provenance,
+			)?;
+			report.provenance = Arc::new(provenance);
+			self = self.replace_compiled(output, dependencies, Arc::clone(&report.provenance))?;
+		}
+		report.finish_fusion(self, before, start)
+	}
+}
+
+impl OptimizationReport {
+	fn finish_fusion(
+		mut self,
+		program: BoundRegion,
+		before: LogicalEstimate,
+		start: Instant,
+	) -> Result<(BoundRegion, Self)> {
+		let after = if self.rewrites.is_empty() {
+			before
+		} else {
+			self.claim = self.claim.changed(
+				crate::OptimizerSnapshot::Bound(program.snapshot_id()),
+				crate::PassClaim::NumericalRounding,
+			);
+			program.logical_estimate(before.profile)?
+		};
+		self.after_operations = program.instructions().len();
+		self.matrix_bytes = program.matrix_bytes();
+		self.logical = Some(LogicalChange { before, after });
+		self.after_depth = after.dependency_depth;
+		self.elapsed = start.elapsed();
+		Ok((program, self))
 	}
 }

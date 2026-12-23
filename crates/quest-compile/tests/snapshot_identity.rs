@@ -3,6 +3,27 @@ mod snapshot_tests {
 	use googletest::{Result, prelude::*};
 	use quest_compile::*;
 	#[gtest]
+	fn unchanged_passes_preserve_the_executable_snapshot() -> Result<()> {
+		let mut builder = QuantumRegionBuilder::new(1, 0)?;
+		builder.gate(Gate::H, &[builder.qubit(0)?], &[])?;
+		let source = builder.finish()?;
+		let original = source.snapshot_id();
+		let (ideal, exact) = source.optimize_exact()?;
+		expect_eq!(ideal.snapshot_id(), original);
+		expect_eq!(exact.claim().kind(), PassClaim::Unchanged);
+		expect_eq!(exact.claim().input(), OptimizerSnapshot::Region(original));
+		expect_eq!(exact.claim().output(), exact.claim().input());
+		let bound = ideal.bind(&[])?;
+		let input = bound.snapshot_id();
+		let (bound, fusion) = bound.fuse(FusionOptions::default())?;
+		expect_eq!(bound.snapshot_id(), input);
+		expect_eq!(fusion.claim().kind(), PassClaim::Unchanged);
+		expect_eq!(fusion.claim().input(), OptimizerSnapshot::Bound(input));
+		expect_eq!(fusion.claim().output(), fusion.claim().input());
+		Ok(())
+	}
+
+	#[gtest]
 	fn independently_published_rewrites_get_distinct_snapshot_tokens() -> Result<()> {
 		let mut builder = QuantumRegionBuilder::new(1, 0)?;
 		let qubit = builder.qubit(0)?;
@@ -11,7 +32,16 @@ mod snapshot_tests {
 		let original = builder.finish()?;
 		let clone = original.clone();
 		expect_eq!(original.snapshot_id(), clone.snapshot_id());
-		let left = clone.optimize_exact()?.0;
+		let (left, exact) = clone.optimize_exact()?;
+		expect_eq!(exact.claim().kind(), PassClaim::ExactAlgebra);
+		expect_eq!(
+			exact.claim().input(),
+			OptimizerSnapshot::Region(original.snapshot_id())
+		);
+		expect_eq!(
+			exact.claim().output(),
+			OptimizerSnapshot::Region(left.snapshot_id())
+		);
 		let right = original.clone().optimize_exact()?.0;
 		expect_ne!(left.snapshot_id(), right.snapshot_id());
 		expect_ne!(left.snapshot_id(), original.snapshot_id());
@@ -21,7 +51,16 @@ mod snapshot_tests {
 		expect_ne!(first_bound.snapshot_id(), second_bound.snapshot_id());
 		let bound_clone = first_bound.clone();
 		expect_eq!(first_bound.snapshot_id(), bound_clone.snapshot_id());
-		let fused = bound_clone.fuse(quest_compile::FusionOptions::default())?.0;
+		let (fused, fusion) = bound_clone.fuse(FusionOptions::default())?;
+		expect_eq!(fusion.claim().kind(), PassClaim::NumericalRounding);
+		expect_eq!(
+			fusion.claim().input(),
+			OptimizerSnapshot::Bound(first_bound.snapshot_id())
+		);
+		expect_eq!(
+			fusion.claim().output(),
+			OptimizerSnapshot::Bound(fused.snapshot_id())
+		);
 		expect_ne!(first_bound.snapshot_id(), fused.snapshot_id());
 		expect_eq!(first_bound.source_snapshot_id(), fused.source_snapshot_id());
 		Ok(())

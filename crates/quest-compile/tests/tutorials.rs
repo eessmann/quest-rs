@@ -145,7 +145,10 @@ fn ideal_builder_separates_exact_rewrites_binding_and_numerical_fusion() -> Resu
 		parity_report.after_operations,
 		le(parity_report.before_operations)
 	)?;
-	verify_that!(fusion_report.numerical_rounding_changed, eq(true))?;
+	verify_that!(
+		fusion_report.claim().kind(),
+		eq(quest_compile::PassClaim::NumericalRounding)
+	)?;
 	verify_eq!(fused.plan()?.num_qubits(), 1)?;
 	Ok(())
 }
