@@ -26,7 +26,7 @@ pub fn matrix_bytes(operation: &Operation) -> Result<usize> {
 
 /// A pair whose complete wire interface fits the pass limit. The dense product
 /// can be smaller because identical signed controls stay outside both factors.
-pub struct FusionPair<'a> {
+struct FusionPair<'a> {
 	earlier: &'a Instruction,
 	later: &'a Instruction,
 	targets: Vec<QubitId>,
@@ -35,11 +35,7 @@ pub struct FusionPair<'a> {
 }
 
 impl<'a> FusionPair<'a> {
-	pub fn new(
-		earlier: &'a Instruction,
-		later: &'a Instruction,
-		max_qubits: usize,
-	) -> Option<Self> {
+	fn new(earlier: &'a Instruction, later: &'a Instruction, max_qubits: usize) -> Option<Self> {
 		let controls = |op: &'a Operation| match op {
 			Operation::Gate { controls, .. } | Operation::Numerical { controls, .. } => {
 				Some(controls.as_ref())

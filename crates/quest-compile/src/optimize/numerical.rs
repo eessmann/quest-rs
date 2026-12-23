@@ -27,7 +27,7 @@ pub struct LogicalEstimate {
 	pub estimated_passes: usize,
 	/// Work per amplitude or density entry, including the profile multiplier.
 	pub arithmetic_per_element: usize,
-	/// Matrix payload charged by fusion, counting shared inputs once per occurrence.
+	/// Logical matrix payload, counting shared inputs once per occurrence.
 	pub matrix_bytes: usize,
 	/// Largest top-level numerical operator, in qubits.
 	pub maximum_matrix_qubits: usize,
@@ -110,6 +110,7 @@ pub struct FusionOptions {
 	/// Cumulative 16 × dimension³ units per attempted product, even on failure.
 	pub max_matrix_work: usize,
 	pub max_fused_operations: usize,
+	/// Space for the edited graph, reports, witness and verifier scratch.
 	pub max_provenance_bytes: usize,
 	/// Preparation, verification, scoring and history work, independent of products.
 	pub max_provenance_work: usize,
@@ -206,7 +207,9 @@ impl NumericalPasses for BoundRegion {
 	/// Effects and conditionals terminate blocks. The numerical
 	/// result carries all original occurrence identities as provenance.
 	/// # Errors
-	/// Rejects invalid retained identifiers or resource-accounting overflow; configured fusion limits skip candidates.
+	/// Rejects invalid inputs, resource-accounting overflow or an insufficient
+	/// allowance for the initial report, history and ordering witness. Optional
+	/// exhaustion preserves prior rewrites in the verified result.
 	fn fuse_with_profile(
 		mut self,
 		options: FusionOptions,
@@ -241,8 +244,7 @@ impl NumericalPasses for BoundRegion {
 		let mut output: Vec<Instruction> = vec![];
 		let mut block_len = 0usize;
 		for instruction in self.instructions().iter().cloned() {
-			if !order.stopped()
-				&& block_len < options.max_fused_operations
+			if block_len < options.max_fused_operations
 				&& let Some(previous) = output.last_mut()
 				&& let Some(proposal) = order.propose(
 					previous,
@@ -257,22 +259,15 @@ impl NumericalPasses for BoundRegion {
 							profile,
 						)
 					},
-				)? {
-				let inputs = vec![previous.provenance, instruction.provenance];
-				let history = prepared.history.rewrite(&inputs, prepared.graph_limit)?;
+				)?
+				&& let Some(inputs) = proposal.commit(previous, &mut prepared, previous.id)?
+			{
 				report.rewrites.push(Rewrite {
 					kind: RewriteKind::NumericalFusion,
-					inputs,
-					provenance: history,
+					inputs: inputs.into(),
+					provenance: previous.provenance,
 					output: Some(previous.id),
 				});
-				proposal.commit(
-					previous,
-					block_len > 1,
-					&mut prepared.trace,
-					previous.id,
-					history,
-				)?;
 				block_len = block_len
 					.checked_add(1)
 					.ok_or(Error::Budget("fusion block length"))?;
