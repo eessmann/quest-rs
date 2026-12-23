@@ -1,6 +1,10 @@
 //! The replay gate executor on a plain `Environment`: what its two halves and `replay`
 //! do on either context.
 #![cfg(feature = "qsvt")]
+#![allow(
+	clippy::arithmetic_side_effects,
+	reason = "differences of small sequence numbers"
+)]
 #[path = "support/prepared_source.rs"]
 mod support;
 
@@ -154,11 +158,12 @@ fn both_halves_run_inside_the_callers_step() -> Result<()> {
 		let mut register = environment.state_vector(count)?;
 		let mut executor = ReplayGateExecutor::new(environment, count)?;
 		register.init_zero()?;
+		let mut gates = [0; 2];
 		let before = support::next_sequence(environment)?;
 		environment.step(Operation::Replay, &[], |step| -> quest::qsvt::Result<_> {
 			let first = executor.admit(&register, stream(&[HADAMARD]))?;
 			let second = executor.admit(&register, stream(&[CONTROLLED_X, HADAMARD]))?;
-			assert_eq!((first.gates(), second.gates()), (1, 2));
+			gates = [first.gates(), second.gates()];
 			step.commit((first, second), |(first, second), effect| {
 				executor.apply_admitted(effect, &mut register, &first, stream(&[HADAMARD]))?;
 				executor.apply_admitted(
@@ -170,6 +175,7 @@ fn both_halves_run_inside_the_callers_step() -> Result<()> {
 			})
 		})?;
 		verify_that!(support::next_sequence(environment)? - before, eq(2))?;
+		verify_that!(gates, eq([1, 2]))?;
 		is_state(&register, [0.5, 0.5, 0.5, -0.5])
 	})
 }

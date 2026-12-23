@@ -85,20 +85,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 	criterion.bench_function("qsvt/construction", |b| {
 		b.iter(|| black_box(checked(fixture())));
 	});
-	criterion.bench_function("qsvt/lowering_projection_admission", |b| {
-		b.iter_batched(
-			|| transform.clone(),
-			|t| black_box(checked(environment.qsvt().transform(t).admit())),
-			BatchSize::PerIteration,
-		);
-	});
-	criterion.bench_function("qsvt/native_preparation", |b| {
-		b.iter_batched(
-			|| checked(environment.qsvt().transform(transform.clone()).admit()),
-			|a| black_box(checked(a.prepare())),
-			BatchSize::PerIteration,
-		);
-	});
 	criterion.bench_function("qsvt/repeated_execution_subnormalized", |b| {
 		b.iter_batched(
 			|| checked(register.borrow_mut().init_zero()),

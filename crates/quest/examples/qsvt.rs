@@ -21,10 +21,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 		let environment = Environment::builder().build()?;
 		let mut register =
 			environment.state_vector(QubitCount::new(transform.operands().num_qubits())?)?;
-		// Admission lowers/validates the immutable circuit and reserves the full
-		// budget. Preparation alone allocates and transfers native resources.
-		let admitted = environment.qsvt().transform(transform.clone()).admit()?;
-		let mut prepared = admitted.prepare()?;
+		// One step: lower and validate the immutable circuit and reserve the full
+		// budget, and only then allocate and transfer native resources.
+		let mut prepared = environment.qsvt().transform(transform.clone()).prepare()?;
 		register.init_zero()?;
 		let result = prepared.run(&mut register)?;
 		println!("absolute retained mass: {}", result.mass().retained());

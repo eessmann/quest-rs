@@ -39,7 +39,7 @@ impl PreparationInputs {
 		}
 	}
 	/// The fingerprint as a common input, so collective ranks admit one snapshot.
-	#[cfg(all(feature = "mpi", quest_native_mpi))]
+	#[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
 	pub(crate) fn fingerprint_bytes(&self) -> Vec<u8> {
 		let fingerprint = &self.fingerprint;
 		let mut bytes = Vec::with_capacity(28);

@@ -1,15 +1,15 @@
 //! Hadamard observations with a reusable reference, working state and scratch.
 use super::{
-	PreparationBuilder, Result, SuppliedTransform,
-	continuation::{AdmittedContinuation, PreparedContinuation},
+	NativeDispatchReport, PreparationBuilder, Result, SuppliedTransform, payload,
 	projection::PreparedProjection,
+	stages::{AdmittedStages, Plans, PreparedStages, rank_bits},
 };
-use crate::execution::PreparedRegion;
-use crate::preparation::{PreparationInputs, RegisterShape, RunToken};
-use crate::{Complex64, Environment, QubitCount, Register, StateVector};
 use crate::{
+	Complex64, QubitCount, Register, StateVector,
+	collective::{ExecutionContext, Operation, Sequence},
 	environment::{Reservation, RuntimeResources},
 	error::BackendResult,
+	preparation::{RegisterShape, RunToken},
 	values::{bytes_for, reserve_vec},
 };
 use quest_compile::{Control, ControlState, OracleFragment, QuantumRegionBuilder};
@@ -17,17 +17,17 @@ use quest_qsvt::ValidatedTransform;
 use std::ops::{Add, Div, Mul, Sub};
 
 pub struct MissingVector;
-pub struct SuppliedVector(pub(super) Vec<Complex64>);
+pub struct SuppliedVector(Vec<Complex64>);
 /// Supply both ordered logical vectors before preparing the experiment.
-pub struct OverlapBuilder<'env, I = MissingVector, R = MissingVector> {
-	environment: &'env Environment,
+pub struct OverlapBuilder<'env, C, I = MissingVector, R = MissingVector> {
+	environment: &'env C,
 	transform: ValidatedTransform,
 	input: I,
 	reference: R,
 }
-impl<'env> PreparationBuilder<'env, SuppliedTransform> {
+impl<'env, C> PreparationBuilder<'env, C, SuppliedTransform> {
 	#[must_use]
-	pub fn overlap(self) -> OverlapBuilder<'env> {
+	pub fn overlap(self) -> OverlapBuilder<'env, C> {
 		OverlapBuilder {
 			environment: self.environment,
 			transform: self.transform.0,
@@ -36,9 +36,9 @@ impl<'env> PreparationBuilder<'env, SuppliedTransform> {
 		}
 	}
 }
-impl<'env, R> OverlapBuilder<'env, MissingVector, R> {
+impl<'env, C, R> OverlapBuilder<'env, C, MissingVector, R> {
 	#[must_use]
-	pub fn input(self, input: Vec<Complex64>) -> OverlapBuilder<'env, SuppliedVector, R> {
+	pub fn input(self, input: Vec<Complex64>) -> OverlapBuilder<'env, C, SuppliedVector, R> {
 		OverlapBuilder {
 			environment: self.environment,
 			transform: self.transform,
@@ -47,9 +47,12 @@ impl<'env, R> OverlapBuilder<'env, MissingVector, R> {
 		}
 	}
 }
-impl<'env, I> OverlapBuilder<'env, I, MissingVector> {
+impl<'env, C, I> OverlapBuilder<'env, C, I, MissingVector> {
 	#[must_use]
-	pub fn reference(self, reference: Vec<Complex64>) -> OverlapBuilder<'env, I, SuppliedVector> {
+	pub fn reference(
+		self,
+		reference: Vec<Complex64>,
+	) -> OverlapBuilder<'env, C, I, SuppliedVector> {
 		OverlapBuilder {
 			environment: self.environment,
 			transform: self.transform,
@@ -58,83 +61,87 @@ impl<'env, I> OverlapBuilder<'env, I, MissingVector> {
 		}
 	}
 }
-impl<'env> OverlapBuilder<'env, SuppliedVector, SuppliedVector> {
-	/// Lower controlled circuits, pack input data and reserve the complete budget.
-	/// No native matrix or register is allocated by this stage.
+impl<'env, C: ExecutionContext> OverlapBuilder<'env, C, SuppliedVector, SuppliedVector> {
+	/// Freeze all input data and prepare the controlled main and continuation circuits,
+	/// in one collective step.
+	///
+	/// The three internal registers include `log2(ranks)` idle high qubits, so that
+	/// controlled dense matrices fit each rank's partition. Their complete storage is
+	/// part of the aggregate admission.
 	/// # Errors
-	/// Rejects vector dimensions/norms, unsupported instructions and resource limits.
-	pub fn admit(self) -> Result<AdmittedOverlap<'env>> {
-		let resources = &self.environment.resources;
-		AdmittedOverlap::new(
-			resources,
-			self.transform,
-			&self.input.0,
-			&self.reference.0,
-			&resources.preparation_inputs()?,
-		)
-	}
-	/// Freeze all input data and prepare controlled main/continuation circuits.
-	/// # Errors
-	/// Rejects vector dimensions/norms, budgets, native admission and transfer failures.
-	pub fn prepare(self) -> Result<PreparedOverlap<'env>> {
-		self.admit()?.prepare()
+	/// A rejection: transforms, vectors or numerical configurations that differ between
+	/// ranks, vector dimensions or norms, unsupported instructions or the memory budget.
+	/// On a single process also a native allocation or transfer failure; under MPI that
+	/// is a job abort.
+	pub fn prepare(self) -> Result<PreparedOverlap<'env, C>> {
+		let Self {
+			environment,
+			transform,
+			input: SuppliedVector(input),
+			reference: SuppliedVector(reference),
+		} = self;
+		environment.step(Operation::QsvtPrepareOverlap, &[], |step| {
+			let resources = environment.resources();
+			let width = transform.operands().num_qubits();
+			let padding = rank_bits(step.ranks())?;
+			let plans = Plans::lower(&transform, |program| {
+				controlled_plan(resources, program, width, padding)
+			})?;
+			// Every rank admits over one agreed fingerprint.
+			let inputs = resources.preparation_inputs()?;
+			step.require_equal(&inputs.fingerprint_bytes());
+			payload::require_equal(
+				step,
+				resources,
+				&transform,
+				&plans,
+				Some([&input, &reference]),
+			)?;
+			let registers =
+				AdmittedRegisters::admit(resources, &transform, &input, &reference, padding)?;
+			let stages =
+				AdmittedStages::admit(resources, &transform, plans, step.ranks(), &inputs, true)?;
+			let outer = i32::try_from(width).map_err(|_| crate::Error::Overflow)?;
+			step.commit(
+				(registers, stages, transform),
+				|(registers, stages, transform), effect| {
+					let [initial, working, scratch] = registers.materialize()?;
+					Ok(PreparedOverlap {
+						environment,
+						id: effect.sequence(),
+						initial,
+						working,
+						scratch,
+						stages: stages.materialize()?,
+						outer,
+						transform,
+					})
+				},
+			)
+		})
 	}
 }
-/// Packed binary64 input, lowered controlled circuits and aggregate reservations.
-/// Native allocation is deferred until this owning stage is consumed.
-pub struct AdmittedOverlap<'env> {
-	initial: Reservation<'env>,
-	working: Reservation<'env>,
-	scratch: Reservation<'env>,
-	main: crate::execution::AdmittedPlan<'env>,
-	continuation: AdmittedContinuation<'env>,
-	input: super::projection::AdmittedProjection<'env>,
-	output: super::projection::AdmittedProjection<'env>,
-	outer: i32,
-	transform: ValidatedTransform,
-	dispatches: super::NativeDispatchReport,
-	reservation: Reservation<'env>,
+/// The reference branch's packed amplitudes, and the reservations of the three
+/// registers. Nothing here is native.
+struct AdmittedRegisters<'env> {
+	/// The initial, working and scratch registers.
+	storage: [Reservation<'env>; 3],
 	amplitudes: Vec<quest_sys::QuestComplex>,
+	/// Covers `amplitudes`, and the buffers they were packed from.
+	_packing: Reservation<'env>,
 	count: QubitCount,
 }
-impl<'env> AdmittedOverlap<'env> {
-	/// Materialize native matrices and the three reusable register workspaces.
-	/// # Errors
-	/// Reports native failures; every successful earlier allocation is released.
-	pub fn prepare(self) -> Result<PreparedOverlap<'env>> {
-		self.materialize()
-	}
-	pub(super) fn new(
+impl<'env> AdmittedRegisters<'env> {
+	fn admit(
 		resources: &'env RuntimeResources,
-		transform: ValidatedTransform,
-		input_values: &[Complex64],
-		reference_values: &[Complex64],
-		inputs: &PreparationInputs,
-	) -> Result<Self> {
-		Self::with_padding(
-			resources,
-			transform,
-			input_values,
-			reference_values,
-			0,
-			inputs,
-		)
-	}
-	/// Every region is admitted over one fingerprint snapshot and against what the
-	/// reservations before it left. The main region's stamp must cover the
-	/// continuation's: each run then admits once, at the root.
-	pub(super) fn with_padding(
-		resources: &'env RuntimeResources,
-		transform: ValidatedTransform,
-		input_values: &[Complex64],
-		reference_values: &[Complex64],
+		transform: &ValidatedTransform,
+		input: &[Complex64],
+		reference: &[Complex64],
 		padding: usize,
-		inputs: &PreparationInputs,
 	) -> Result<Self> {
-		check_vector(input_values, transform.input().logical_dimension())?;
-		check_vector(reference_values, transform.output().logical_dimension())?;
+		check_vector(input, transform.input().logical_dimension())?;
+		check_vector(reference, transform.output().logical_dimension())?;
 		let width = transform.operands().num_qubits();
-		let outer = i32::try_from(width).map_err(|_| crate::Error::Overflow)?;
 		let count = QubitCount::new(
 			width
 				.checked_add(1)
@@ -146,7 +153,7 @@ impl<'env> AdmittedOverlap<'env> {
 		let branches = local.checked_mul(2).ok_or(crate::Error::Overflow)?;
 		let coordinate_inputs = transform.input().space().is_coordinate_space()
 			&& transform.output().space().is_coordinate_space();
-		let preparation_bytes = if coordinate_inputs {
+		let packing_bytes = if coordinate_inputs {
 			// Only the unpacked and packed state buffers coexist; no isometry.
 			bytes_for(dimension, 2)?
 		} else {
@@ -163,16 +170,16 @@ impl<'env> AdmittedOverlap<'env> {
 				4,
 			)?
 		};
-		let reservation = resources.reserve(preparation_bytes)?;
+		let packing = resources.reserve(packing_bytes)?;
 		let policy = quest_qsvt::NumericalPolicy {
-			max_bytes: preparation_bytes,
+			max_bytes: packing_bytes,
 		};
 		let mut amplitudes = reserve_vec(dimension)?;
 		amplitudes.resize(dimension, Complex64::new(0.0, 0.0));
 		pack_branch(
 			amplitudes.get_mut(..local).ok_or(crate::Error::Overflow)?,
 			transform.output(),
-			reference_values,
+			reference,
 			width,
 			policy,
 		)?;
@@ -181,67 +188,29 @@ impl<'env> AdmittedOverlap<'env> {
 				.get_mut(local..branches)
 				.ok_or(crate::Error::Overflow)?,
 			transform.input(),
-			input_values,
+			input,
 			width,
 			policy,
 		)?;
 		let amplitudes = crate::register::pack(amplitudes.into_iter(), dimension)?;
-		let initial = Register::<StateVector>::admit_allocation(resources, count)?;
-		let working = Register::<StateVector>::admit_allocation(resources, count)?;
-		let scratch = Register::<StateVector>::admit_allocation(resources, count)?;
-		let main = resources.admit_plan(
-			controlled_plan_padded(resources, transform.main(), width, padding)?,
-			&inputs.remaining_in(resources),
-		)?;
-		let continuation = AdmittedContinuation::new(
-			resources,
-			&transform,
-			&inputs.remaining_in(resources),
-			|p| controlled_plan_padded(resources, p, width, padding),
-		)?;
-		if let Some(part) = continuation.program() {
-			main.stamp().covers(part.stamp())?;
-		}
-		let input = super::projection::AdmittedProjection::new(resources, transform.input())?;
-		let output = super::projection::AdmittedProjection::new(resources, transform.output())?;
-		let dispatches = super::dispatch_schedule(&main, &continuation, &input, &output, true)?;
+		let storage = || Register::<StateVector>::admit_allocation(resources, count);
 		Ok(Self {
-			initial,
-			working,
-			scratch,
-			main,
-			continuation,
-			input,
-			output,
-			outer,
-			transform,
-			dispatches,
-			reservation,
+			storage: [storage()?, storage()?, storage()?],
 			amplitudes,
+			_packing: packing,
 			count,
 		})
 	}
-	pub(super) fn materialize(self) -> Result<PreparedOverlap<'env>> {
-		let mut initial = Register::allocate_admitted(self.initial, self.count)?;
+	fn materialize(self) -> Result<[Register<'env, StateVector>; 3]> {
+		let [initial, working, scratch] = self.storage;
+		let mut initial = Register::allocate_admitted(initial, self.count)?;
 		quest_sys::init_arbitrary_pure_state(initial.pin(), &self.amplitudes)
 			.context("initializing Hadamard reference")?;
-		let working = Register::allocate_admitted(self.working, self.count)?;
-		let scratch = Register::allocate_admitted(self.scratch, self.count)?;
-		let result = PreparedOverlap {
+		Ok([
 			initial,
-			working,
-			scratch,
-			main: self.main.materialize()?,
-			continuation: self.continuation.materialize()?,
-			input: self.input.materialize()?,
-			output: self.output.materialize()?,
-			outer: self.outer,
-			transform: self.transform,
-			dispatches: self.dispatches,
-		};
-		drop(self.amplitudes);
-		drop(self.reservation);
-		Ok(result)
+			Register::allocate_admitted(working, self.count)?,
+			Register::allocate_admitted(scratch, self.count)?,
+		])
 	}
 }
 // Scatter exact coordinate embeddings; numerical embeddings retain their admitted
@@ -291,7 +260,7 @@ fn check_vector(vector: &[Complex64], dimension: usize) -> Result<()> {
 	}
 	Ok(())
 }
-pub(super) fn controlled_plan_padded(
+fn controlled_plan(
 	resources: &RuntimeResources,
 	program: &quest_compile::BoundRegion,
 	width: usize,
@@ -329,68 +298,64 @@ pub(super) fn controlled_plan_padded(
 /// branch uses a native scratch state and exact linear recombination; the
 /// reference branch survives intermediate postselection. Native weighted-sum
 /// calls may allocate small QuEST-internal argument vectors.
-pub struct PreparedOverlap<'env> {
+pub struct PreparedOverlap<'env, C> {
+	environment: &'env C,
+	id: Sequence,
 	initial: Register<'env, StateVector>,
 	working: Register<'env, StateVector>,
 	scratch: Register<'env, StateVector>,
-	main: PreparedRegion<'env>,
-	continuation: PreparedContinuation<'env>,
-	input: PreparedProjection<'env>,
-	output: PreparedProjection<'env>,
+	stages: PreparedStages<'env>,
 	outer: i32,
 	transform: ValidatedTransform,
-	dispatches: super::NativeDispatchReport,
 }
-impl<'env> PreparedOverlap<'env> {
+impl<C: ExecutionContext> PreparedOverlap<'_, C> {
 	#[must_use]
 	pub const fn transform(&self) -> &ValidatedTransform {
 		&self.transform
 	}
-	/// Observe real and imaginary interference from the same transformed state.
+	/// Observe real and imaginary interference from the same transformed state, in one
+	/// collective step.
 	/// # Errors
-	/// Reports preflight and completed-prefix native circuit failures.
+	/// A rejection: a changed numerical configuration. On a single process also the
+	/// completed stage prefix and its native failure; under MPI that is a job abort.
 	pub fn run(&mut self) -> Result<OverlapObservation> {
-		let token = self.admit_run()?;
-		self.run_admitted(&token)
+		self.environment
+			.step(Operation::QsvtRunOverlap, &[self.id], |step| {
+				let token = self.stages.admit_run(RegisterShape::of(&self.working))?;
+				step.commit(token, |token, _| self.run_admitted(&token))
+			})
 	}
-	/// One run admission for the owner tree, on the overlap's own working register.
-	pub(super) fn admit_run(&self) -> crate::Result<RunToken<'env>> {
-		let stamp = self.main.stamp();
-		self.main.admit_run(
-			RegisterShape::of(&self.working),
-			&stamp.environment().fingerprint()?,
-		)
-	}
-	pub(super) fn run_admitted(&mut self, token: &RunToken<'_>) -> Result<OverlapObservation> {
+	fn run_admitted(&mut self, token: &RunToken<'_>) -> Result<OverlapObservation> {
 		let mut completed = 0usize;
 		quest_sys::set_qureg_to_clone(self.working.pin(), &self.initial.native)
 			.context("restoring Hadamard state")
 			.map_err(|source| super::at(super::Stage::InputProjection, completed, source))?;
 		conditional_projection(
-			&self.input,
+			&self.stages.input,
 			&mut self.working,
 			&mut self.scratch,
 			self.outer,
 		)
 		.map_err(|source| super::at(super::Stage::InputProjection, completed, source))?;
 		completed = completed.saturating_add(1);
-		self.main
+		self.stages
+			.main
 			.run_admitted(&mut self.working, token)
 			.map_err(|source| super::at(super::Stage::Main, completed, source))?;
 		completed = completed.saturating_add(1);
-		if let Some(bridge) = self.continuation.bridge() {
+		if let Some(bridge) = self.stages.continuation.bridge() {
 			conditional_projection(bridge, &mut self.working, &mut self.scratch, self.outer)
 				.map_err(|source| super::at(super::Stage::BridgeProjection, completed, source))?;
 			completed = completed.saturating_add(1);
 		}
-		if let Some(continuation) = self.continuation.program_mut() {
+		if let Some(continuation) = self.stages.continuation.program_mut() {
 			continuation
 				.run_admitted(&mut self.working, token)
 				.map_err(|source| super::at(super::Stage::Continuation, completed, source))?;
 			completed = completed.saturating_add(1);
 		}
 		conditional_projection(
-			&self.output,
+			&self.stages.output,
 			&mut self.working,
 			&mut self.scratch,
 			self.outer,
@@ -426,7 +391,7 @@ impl<'env> PreparedOverlap<'env> {
 				}
 			}
 			Ok(OverlapObservation {
-				dispatches: self.dispatches,
+				dispatches: self.stages.dispatches,
 				retained_mass,
 				active_mass,
 				real_zero,
@@ -459,7 +424,7 @@ fn conditional_projection(
 }
 #[derive(Debug, Clone, Copy)]
 pub struct OverlapObservation {
-	dispatches: super::NativeDispatchReport,
+	dispatches: NativeDispatchReport,
 	retained_mass: f64,
 	active_mass: f64,
 	real_zero: f64,
@@ -469,7 +434,7 @@ pub struct OverlapObservation {
 impl OverlapObservation {
 	/// Native API calls in this successful run, per process/rank.
 	#[must_use]
-	pub const fn native_dispatches(self) -> super::NativeDispatchReport {
+	pub const fn native_dispatches(self) -> NativeDispatchReport {
 		self.dispatches
 	}
 	#[must_use]

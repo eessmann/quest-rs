@@ -66,7 +66,7 @@ operations! {
 	ChartLiftConstraints,
 	ChartMultipliersFromForce,
 	ChartMultiplierForce,
-	// quest::qsvt::collective
+	// quest::qsvt
 	QsvtPrepareTransform,
 	QsvtRun,
 	QsvtCondition,

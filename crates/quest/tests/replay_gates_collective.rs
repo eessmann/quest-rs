@@ -1,5 +1,9 @@
 //! The replay gate executor over MPI: what distribution adds to `replay_gates`.
 #![cfg(all(feature = "qsvt", feature = "mpi", quest_native_mpi))]
+#![allow(
+	clippy::arithmetic_side_effects,
+	reason = "differences of small sequence numbers"
+)]
 #[path = "support/prepared_source.rs"]
 mod support;
 

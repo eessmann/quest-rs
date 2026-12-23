@@ -12,9 +12,12 @@ use quest::collective::CollectiveEnvironment;
 )]
 #![doc = include_str!("../README.md")]
 pub mod collective;
-#[cfg(any(test, all(feature = "mpi", quest_native_mpi)))]
+#[cfg_attr(
+	not(any(test, feature = "qsvt", all(feature = "mpi", quest_native_mpi))),
+	expect(dead_code, reason = "only coherent owners admit a whole plan")
+)]
 mod collective_admission;
-#[cfg(all(feature = "mpi", quest_native_mpi))]
+#[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
 mod collective_payload;
 mod environment;
 mod error;

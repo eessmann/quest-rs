@@ -403,7 +403,9 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 				.plan()?;
 			crate::collective_admission::admit(&plan, step.ranks(), slice)?;
 			let output = coherent_output(&program, limits)?;
-			step.require_equal(&crate::collective_payload::encode(&plan, slice)?);
+			crate::collective_payload::require_equal(step, |sink| {
+				crate::collective_payload::encode(&plan, slice, sink)
+			})?;
 			step.require_equal(&crate::output_storage::encode(&output, slice)?);
 			drop(output_storage);
 			drop(payload_storage);

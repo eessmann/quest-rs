@@ -29,21 +29,6 @@ impl<B, P> Continuation<B, P> {
 	}
 }
 impl<'env> AdmittedContinuation<'env> {
-	pub fn new(
-		resources: &'env crate::environment::RuntimeResources,
-		transform: &quest_qsvt::ValidatedTransform,
-		inputs: &crate::preparation::PreparationInputs,
-		plan: impl FnOnce(&quest_compile::BoundRegion) -> crate::Result<quest_compile::RegionPlan>,
-	) -> super::Result<Self> {
-		match transform.continuation_stage() {
-			quest_qsvt::TransformContinuation::Direct => Ok(Self::Direct),
-			quest_qsvt::TransformContinuation::Projected { bridge, program } => {
-				let program = resources.admit_plan(plan(program)?, inputs)?;
-				let bridge = AdmittedProjection::new(resources, bridge)?;
-				Ok(Self::Projected { bridge, program })
-			}
-		}
-	}
 	pub fn materialize(self) -> super::Result<PreparedContinuation<'env>> {
 		match self {
 			Self::Direct => Ok(Continuation::Direct),

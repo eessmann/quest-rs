@@ -56,7 +56,7 @@ fn successful_run_counts_native_decompositions_and_hadamard_readout() -> Result<
 	// positive response 2*(1+5). Source body costs 26 or16 (U, phase, Sx, matrix).
 	// H/Rz/H add3 =>32+42+3=77 circuit calls. Two cube projectors +3 probabilities.
 	let env = Environment::builder().build()?;
-	let mut prepared = env.qsvt().transform(transform.clone()).admit()?.prepare()?;
+	let mut prepared = env.qsvt().transform(transform.clone()).prepare()?;
 	let mut register = env.state_vector(QubitCount::new(3)?)?;
 	for _ in 0..2 {
 		register.init_zero()?;
@@ -78,7 +78,6 @@ fn successful_run_counts_native_decompositions_and_hadamard_readout() -> Result<
 		.overlap()
 		.input(vec![C::new(1.0, 0.0)])
 		.reference(vec![C::new(1.0, 0.0)])
-		.admit()?
 		.prepare()?;
 	let observed = overlap.run()?;
 	let report = observed.native_dispatches();
