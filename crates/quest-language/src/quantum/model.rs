@@ -577,51 +577,6 @@ impl SemanticOperation {
 		};
 		Ok(work)
 	}
-	/// # Errors
-	/// Rejects invalid semantic candidates, incompatible interfaces, and configured resource limits.
-	pub fn retained_bytes(&self) -> Result<usize> {
-		let operands = self.operands();
-		let array = |count: usize, element: usize| {
-			count
-				.checked_mul(element)
-				.and_then(|bytes| bytes.checked_add(const { 3 * std::mem::size_of::<usize>() }))
-				.ok_or(Error::Budget("ideal operand storage"))
-		};
-		let mut bytes = array(operands.targets().len(), std::mem::size_of::<QubitId>())?
-			.checked_add(array(
-				operands.controls().len(),
-				std::mem::size_of::<Control>(),
-			)?)
-			.ok_or(Error::Budget("ideal operand storage"))?;
-		let extra = match self {
-			Self::Gate { gate, .. } => gate.angles().try_fold(0usize, |total, angle| {
-				total
-					.checked_add(angle.retained_bytes()?)
-					.ok_or(Error::Budget("ideal angle storage"))
-			})?,
-			Self::GlobalPhase { angle, .. } => angle.retained_bytes()?,
-			Self::Numerical { matrix, .. } => matrix.bytes(),
-			Self::Oracle { fragment, .. } => {
-				super::OracleFragment::shared_storage_bytes([fragment])?
-			}
-			Self::Channel { kraus, .. } => kraus.iter().try_fold(
-				array(kraus.len(), std::mem::size_of::<NumericalOperator>())?,
-				|total, matrix| {
-					total
-						.checked_add(matrix.bytes())
-						.ok_or(Error::Budget("ideal channel storage"))
-				},
-			)?,
-			Self::Conditional { operation, .. } => std::mem::size_of::<Self>()
-				.checked_add(operation.retained_bytes()?)
-				.ok_or(Error::Budget("ideal conditional storage"))?,
-			Self::Measure { .. } | Self::Reset { .. } | Self::Barrier { .. } => 0,
-		};
-		bytes = bytes
-			.checked_add(extra)
-			.ok_or(Error::Budget("ideal storage"))?;
-		Ok(bytes)
-	}
 	#[must_use]
 	pub fn operands(&self) -> Operands<'_> {
 		operand_view!(self)
