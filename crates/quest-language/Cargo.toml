@@ -25,6 +25,7 @@ petgraph = { workspace = true, features = ["stable_graph"] }
 [dev-dependencies]
 serde_json.workspace = true
 googletest.workspace = true
+proptest.workspace = true
 
 [features]
 templates = ["serde", "dep:serde_json"]
