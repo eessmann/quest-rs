@@ -1,8 +1,8 @@
 //! Compact owning source descriptions and whole-unitary lazy replay.
 use crate::matching::{admit, bit};
 use crate::{
-	Complex64, Error, LogicalSpace, MatchingEncoding, MatchingHeader, NumericalPolicy,
-	OracleFragment, ReplayGate, ReplayKind, Result, StructuredStencilEncoding, TensorShiftEncoding,
+	Complex64, Error, LogicalSpace, MatchingHeader, NumericalPolicy, OracleFragment, ReplayGate,
+	ReplayKind, Result, StructuredStencilEncoding, TensorShiftEncoding,
 };
 use std::ops::Range;
 
@@ -302,6 +302,26 @@ pub trait ReplayEncoding: Clone + std::fmt::Debug {
 		adjoint: bool,
 		visitor: &mut dyn FnMut(ReplayGate) -> Result<()>,
 	) -> Result<()>;
+	/// Whole-unitary scalar reference on one register of the source's own width.
+	/// The default replays the source's gates; an encoding with a direct kernel
+	/// overrides it, so that the kernel and the gate stream can check each other.
+	/// # Errors
+	/// Rejects shape, storage and nonfinite amplitudes, and propagates replay failures.
+	fn apply_reference(
+		&self,
+		block: &mut [Complex64],
+		adjoint: bool,
+		policy: NumericalPolicy,
+	) -> Result<()> {
+		admit_state(
+			block,
+			self.descriptor()?.layout.num_qubits,
+			self.retained_bytes()?,
+			policy,
+		)?;
+		self.visit_replay(adjoint, &mut |gate| apply_gate(block, gate))?;
+		require_finite(block)
+	}
 	/// Compatibility adapter with bounded conventional circuit storage.
 	/// # Errors
 	/// Rejects gate count/storage overflow and compiler admission failures.
@@ -343,21 +363,6 @@ pub trait ReplayEncoding: Clone + std::fmt::Debug {
 		self.visit_replay(adjoint, &mut |gate| {
 			visitor(gate.mapped(targets, outer_mask, outer_value)?)
 		})
-	}
-}
-impl ReplayEncoding for MatchingEncoding {
-	fn descriptor(&self) -> Result<EncodingDescriptor> {
-		EncodingDescriptor::from_matching_header(MatchingHeader::from_encoding(self)?)
-	}
-	fn retained_bytes(&self) -> Result<usize> {
-		Ok(self.resources().retained_bytes)
-	}
-	fn visit_replay(
-		&self,
-		adjoint: bool,
-		visitor: &mut dyn FnMut(ReplayGate) -> Result<()>,
-	) -> Result<()> {
-		self.visit_gates(adjoint, visitor)
 	}
 }
 impl ReplayEncoding for TensorShiftEncoding {
@@ -484,10 +489,29 @@ pub fn admit_state(
 			.ok_or(Error::Budget("owned replay state storage"))?,
 		policy,
 	)?;
+	require_finite(state)
+}
+pub fn require_finite(state: &[Complex64]) -> Result<()> {
 	if state.iter().any(|z| !z.re.is_finite() || !z.im.is_finite()) {
 		return Err(Error::NonFinite);
 	}
 	Ok(())
+}
+/// Hadamard on the single bit `mask`, for the direct reference kernels.
+#[allow(
+	clippy::arithmetic_side_effects,
+	reason = "Finite binary64 butterfly over disjoint halves of an admitted register"
+)]
+pub fn hadamard(state: &mut [Complex64], mask: usize) {
+	for pair in state.chunks_exact_mut(mask.saturating_mul(2).max(1)) {
+		let (low, high) = pair.split_at_mut(mask);
+		for (a, b) in low.iter_mut().zip(high) {
+			(*a, *b) = (
+				(*a + *b) * std::f64::consts::FRAC_1_SQRT_2,
+				(*a - *b) * std::f64::consts::FRAC_1_SQRT_2,
+			);
+		}
+	}
 }
 #[allow(
 	clippy::arithmetic_side_effects,

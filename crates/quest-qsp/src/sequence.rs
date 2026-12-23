@@ -162,7 +162,7 @@ impl PhaseSequence<WxSymmetric> {
 /// This result grants no exact phase identity or source-certificate privilege.
 #[derive(Debug, Clone)]
 pub struct ConvertedProjectorPhases {
-	values: Vec<f64>,
+	pub(crate) values: Vec<f64>,
 	roundoff_estimate: f64,
 }
 impl ConvertedProjectorPhases {

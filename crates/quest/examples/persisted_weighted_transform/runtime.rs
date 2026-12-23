@@ -21,10 +21,7 @@ use quest::{
 		},
 	},
 };
-use quest_qsvt::{
-	NumericalPolicy, matching_resource::ResourceReplayLimits, portfolio::LcuPlanLimits,
-	state_preparation::PreparationLimits,
-};
+use quest_qsvt::{NumericalPolicy, portfolio::LcuPlanLimits, state_preparation::PreparationLimits};
 use quest_qsvt_io::sharded_matching::ShardIoLimits;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -281,14 +278,8 @@ pub const fn persistence() -> PersistenceLimits {
 		},
 		max_local_records: 64,
 		max_bytes: policy::LOAD_BYTES,
+		max_work: 268_000_000,
 		max_communication_bytes: 64 * 1024 * 1024,
-		replay: ResourceReplayLimits {
-			max_bytes: policy::BRIDGE_BYTES,
-			max_queries: 16_000_000,
-			max_work: 268_000_000,
-			max_communication_bytes: 64 * 1024 * 1024,
-			max_gates: 1_000_000,
-		},
 	}
 }
 pub fn producer() -> ProducerLimits {
@@ -393,7 +384,7 @@ pub fn protocol_frame(n: usize, count: usize, parts: usize) -> Result<([u8; 1024
 		Ok(())
 	};
 	for value in [
-		1,
+		2,
 		n,
 		count,
 		parts,
@@ -444,12 +435,8 @@ pub fn protocol_frame(n: usize, count: usize, parts: usize) -> Result<([u8; 1024
 		usize::try_from(i.io.max_file_bytes)?,
 		i.max_local_records,
 		i.max_bytes,
+		i.max_work,
 		i.max_communication_bytes,
-		i.replay.max_bytes,
-		i.replay.max_queries,
-		i.replay.max_work,
-		i.replay.max_communication_bytes,
-		i.replay.max_gates,
 		b.max_local_records,
 		b.max_bytes,
 		b.max_constructor_work,

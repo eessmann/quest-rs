@@ -3,7 +3,8 @@
 The reusable entry points are
 `CollectiveEnvironment::prepare_matching` and
 `CollectiveEnvironment::prepare_matching_transform`. They accept an owned
-`MatchingShard`; the transform additionally accepts a compact `MatchingSchedule`.
+`MatchingShard`; the transform additionally accepts a compact `TransformSchedule`
+whose descriptor equals `EncodingDescriptor::from_matching_header(shard.header())`.
 Neither prepared object retains a complete sparse matrix or portable gate stream.
 
 ## Source preparation
@@ -60,11 +61,11 @@ require an explicit streaming repartition and are rejected by the direct loader.
 Opening a bucket hashes a bounded copy into a private disk snapshot, then validates
 its fixed schema. External links, external raw storage, virtual datasets and
 filters are rejected. Subsequent replay reads the admitted snapshot. Forward and
-reverse record visits retain only one chunk. The resource-backed gate-stream adapter
-uses those immutable resources for bounded portable forward/adjoint replay, with
-its permutation-walk work separately admitted. It does not retain the full gate
-stream. Native and portable consumers remain independently checked; record
-iteration alone is not evidence of a unitary circuit.
+reverse record visits retain only one chunk. Record iteration alone is not
+evidence of a unitary circuit: a loaded matching reaches execution only through
+native preparation, and its gate stream is generated from a local
+[matching directory](../adr/0015-the-matching-gate-stream-has-one-generator-over-a-local-directory-that-marks-cycle-leaders.md),
+never across ranks.
 
 Manifest admission counts the encoded input concurrently with decoded receipts
 and strings. Chunk admission includes disk records, decoded records and transfer

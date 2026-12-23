@@ -1,45 +1,26 @@
 //! Loader Rust payload boundaries; opaque IO/native/allocator costs are separate.
-use super::{
-	Data, LoadStep, LoadedMatching, PersistenceError, PersistenceLimits, ResourceLoadLimits,
-	Result, word,
-};
+use super::{Data, LoadStep, LoadedMatching, PersistenceError, PersistenceLimits, Result, word};
 use crate::Error;
 use quest_qsvt::FrozenMatchingRecord;
-/// Observed logical calls made while admitting the portable replay recipe.
-///
-/// A forward lookup performed by `next_record` is included in `forward_calls`.
-/// Broadcasts count this library's checked broadcast calls, not MPI-internal
-/// collectives or measured wire bytes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct LoadDirectoryStatistics {
-	pub next_record_calls: u64,
-	pub forward_calls: u64,
-	pub reverse_calls: u64,
-	pub broadcasts: u64,
-}
 
 /// Rank-local observations of a successful immutable load.
 ///
 /// Timings are wall-clock durations, include collective waiting, and are not
-/// rank maxima. `total` covers loading plus any successful portable admission;
-/// caller idle time, shard cloning and native preparation are outside this scope.
+/// rank maxima. Caller idle time and native preparation are outside this scope.
 /// Unlisted bookkeeping is included in `total`, so the phases need not sum to it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LoadStatistics {
-	/// Whether these observations include successful portable gate admission.
-	pub replay_admitted: bool,
 	pub manifest_and_admission: std::time::Duration,
 	/// Owned bucket reads, local record validation and global payload summary.
 	pub read_validate: std::time::Duration,
+	/// Building and checking the reverse directory, which is then dropped.
 	pub reverse_directory: std::time::Duration,
-	pub replay_admission: std::time::Duration,
 	pub total: std::time::Duration,
 	pub local_records: usize,
 	pub local_reverse_records: usize,
 	pub local_record_capacity: usize,
 	pub local_reverse_capacity: usize,
 	pub reverse_broadcasts: u64,
-	pub admission: LoadDirectoryStatistics,
 }
 
 fn fixed() -> Result<usize> {
@@ -57,12 +38,7 @@ fn fixed() -> Result<usize> {
 		Ok(a.checked_add(b).ok_or(Error::Overflow)?)
 	})
 }
-pub(super) fn peak(
-	records: usize,
-	reverse: usize,
-	l: impl Into<ResourceLoadLimits>,
-) -> Result<usize> {
-	let l = l.into();
+pub(super) fn peak(records: usize, reverse: usize, l: PersistenceLimits) -> Result<usize> {
 	let a = records
 		.checked_mul(size_of::<FrozenMatchingRecord>())
 		.ok_or(Error::Overflow)?;
@@ -81,12 +57,7 @@ pub(super) fn peak(
 		Ok(a.checked_add(b).ok_or(Error::Overflow)?)
 	})
 }
-pub(super) fn admit(
-	records: usize,
-	reverse: usize,
-	l: impl Into<ResourceLoadLimits>,
-) -> Result<()> {
-	let l = l.into();
+pub(super) fn admit(records: usize, reverse: usize, l: PersistenceLimits) -> Result<()> {
 	let requested = peak(records, reverse, l)?;
 	if requested > l.max_bytes {
 		return Err(Error::Budget {
@@ -102,53 +73,6 @@ pub(super) fn start(
 	rank: usize,
 	parts: usize,
 	l: PersistenceLimits,
-) -> Result<()> {
-	let frame = (|| {
-		if !parts.is_power_of_two() || rank >= parts {
-			return Err(PersistenceError::Collective("loader communicator shape"));
-		}
-		admit(0, 0, l)?;
-		let floor = parts
-			.checked_mul(512)
-			.and_then(|n| n.checked_add(4096))
-			.and_then(|n| n.checked_add(l.io.max_manifest_bytes))
-			.ok_or(Error::Overflow)?;
-		if floor > l.replay.max_work {
-			return Err(PersistenceError::Collective("loader coordinator work"));
-		}
-		let words = [
-			1,
-			word(parts)?,
-			word(l.max_local_records)?,
-			word(l.max_bytes)?,
-			word(l.max_communication_bytes)?,
-			word(l.io.chunk_records)?,
-			word(l.io.max_buffer_bytes)?,
-			word(l.io.max_manifest_bytes)?,
-			word(l.io.max_buckets)?,
-			word(l.io.max_records)?,
-			l.io.max_file_bytes,
-			word(l.replay.max_bytes)?,
-			word(l.replay.max_queries)?,
-			word(l.replay.max_work)?,
-			word(l.replay.max_communication_bytes)?,
-			word(l.replay.max_gates)?,
-		];
-		let mut frame = [0u8; 128];
-		for (word, slot) in words.into_iter().zip(frame.as_chunks_mut::<8>().0) {
-			slot.copy_from_slice(&word.to_le_bytes());
-		}
-		Ok(frame)
-	})()?;
-	step.require_equal(&frame);
-	Ok(())
-}
-
-pub(super) fn start_resource(
-	step: &mut LoadStep<'_, '_>,
-	rank: usize,
-	parts: usize,
-	l: ResourceLoadLimits,
 ) -> Result<()> {
 	let frame = (|| {
 		if !parts.is_power_of_two() || rank >= parts {

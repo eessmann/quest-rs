@@ -22,10 +22,9 @@ mod experiment {
 		collective::{CollectiveEnvironment, MpiRuntime, NodePlacement},
 		qsvt::{
 			matching::preprocess::{ProducerLimits, produce_matching},
-			persisted_matching::{PersistenceLimits, load_matching_resource, publish_produced},
+			persisted_matching::{PersistenceLimits, load_matching, publish_produced},
 		},
 	};
-	use quest_qsvt::matching_resource::ResourceReplayLimits;
 	use quest_qsvt_io::sharded_matching::ShardIoLimits;
 	use serde_json::{Value, json};
 	use std::time::Instant;
@@ -238,13 +237,7 @@ mod experiment {
 			},
 			max_bytes: rank_budget,
 			max_local_records: local_limit,
-			replay: ResourceReplayLimits {
-				max_bytes: rank_budget,
-				max_queries: work_limit,
-				max_work: work_limit,
-				max_communication_bytes: work_limit,
-				max_gates: work_limit,
-			},
+			max_work: work_limit,
 			max_communication_bytes: work_limit,
 		};
 		let manifest = directory.join("manifest.json");
@@ -255,24 +248,12 @@ mod experiment {
 		drop(produced);
 		barrier(&comm)?;
 		let start = Instant::now();
-		let loaded = load_matching_resource(&comm, &manifest, directory, limits.into())?;
+		let loaded = load_matching(&comm, &manifest, directory, limits)?;
 		let header = loaded.header();
 		let retained = loaded.retained_bytes();
 		let load_statistics = loaded.load_statistics();
-
-		// Placement-aware receipts use only the resource needed by native execution.
-		// Keep the legacy no-placement invocation's admitted portable replay receipt.
-		let (shard, replay_bound) = if placement.is_some() {
-			let shard = loaded.shard().clone();
-			drop(loaded);
-			(shard, None)
-		} else {
-			let loaded = loaded.admit_replay(&comm, limits.replay)?;
-			let bound = loaded.recipe().statistics().communication_bytes;
-			let shard = loaded.shard().clone();
-			drop(loaded);
-			(shard, Some(bound))
-		};
+		let shard = loaded.shard().clone();
+		drop(loaded);
 		stages.insert("load".into(), finish(&comm, start)?);
 		barrier(&comm)?;
 		let start = Instant::now();
@@ -378,10 +359,9 @@ mod experiment {
 			"local_native_amplitudes":local_amplitudes,"global_native_amplitudes":global_amplitudes,
 			"producer_sent_payload_bytes":preprocessing.sent_bytes,
 			"producer_global_edges":preprocessing.global_edges,"colors":header.num_colors,
-			"persisted_recipe_single_replay_communication_upper_bound_bytes":replay_bound,
 			"persistence_load_measured_communication": if placement.is_some() {
 				"logical broadcast calls only; wire bytes and MPI-internal communication unmeasured"
-			} else { "not instrumented; recipe replay bound is not a load measurement" },
+			} else { "not instrumented" },
 			"execution_sent_bytes":sent,"execution_received_bytes":received,
 			"execution_coordination_calls":coordination,"execution_local_pair_candidates":candidates,
 			"execution_batches":batches,"execution_roundtrip_seconds":iteration_seconds,"norm":norm,"maximum_sample_error":error,"stages":stages
@@ -401,9 +381,7 @@ mod experiment {
 					}
 				})?;
 			let object = receipt.as_object_mut().ok_or("receipt object")?;
-			object.insert("schema_version".into(), json!(5));
-			object.insert("loading_route".into(), json!("resource-only-native"));
-			object.insert("portable_replay_admission".into(), json!("unrun"));
+			object.insert("schema_version".into(), json!(7));
 			object.insert(
 				"load_statistics".into(),
 				super::support::load_statistics(load_statistics),

@@ -33,7 +33,7 @@ $case.stack_bytes_per_worker == 8388608 and
 ($active_hosts | unique | length) == $case.active_nodes and
 all($active_hosts[]; . as $host | ($hosts | index($host)) != null) and
 all(.[];
-    (.schema_version | integer) and .schema_version == 6 and
+    (.schema_version | integer) and .schema_version == 8 and
     .evidence_kind == "scaling-only" and .capacity_closed == false and
     (.rank | integer) and (.ranks | integer) and .ranks == $case.active_nodes and
     (.dimension | integer) and .dimension == $case.dimension and

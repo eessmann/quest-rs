@@ -94,6 +94,39 @@ impl CertifiedProjectorPhases {
 	pub fn attempts(&self) -> &[CertificationAttempt] {
 		&self.attempts
 	}
+	/// What the certificate keeps while it lives: the converted phases, the
+	/// frozen source arrays in full even when shared, the attempts and itself.
+	/// The attempts' modeled peaks also cover verifier memory that is already freed.
+	/// Allocator bookkeeping, the source's accounting guards and the limbs of the
+	/// two scalar bounds are excluded.
+	/// # Errors
+	/// Rejects integer overflow in retained-storage accounting.
+	pub fn retained_bytes(&self) -> crate::Result<usize> {
+		fn array<T>(values: &Vec<T>) -> Option<usize> {
+			values
+				.capacity()
+				.checked_mul(size_of::<T>())?
+				.checked_add(size_of::<Vec<T>>())?
+				.checked_add(size_of::<[usize; 2]>())
+		}
+		[
+			array(&self.source.admitted.target),
+			array(&self.source.admitted.source),
+			array(&self.source.a_star),
+			array(&self.source.controls),
+			array(&self.source.phases),
+			self.converted
+				.values
+				.capacity()
+				.checked_mul(size_of::<f64>()),
+			self.attempts
+				.capacity()
+				.checked_mul(size_of::<CertificationAttempt>()),
+		]
+		.into_iter()
+		.try_fold(size_of::<Self>(), |total, bytes| total.checked_add(bytes?))
+		.ok_or(crate::Error::Budget("certified projector retained storage"))
+	}
 }
 fn conversion_policy(
 	candidate: &FrozenCandidate<RealParityWx>,

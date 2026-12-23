@@ -41,8 +41,10 @@ T gates, hardware depth, native dispatch work or coherent qRAM costs.
 PREP/UNPREP costs per orientation are 2,8,2,8,2,8 respectively; the remaining
 primitives include SELECT, scalar phases, matching completion and QROM
 location/value/unlookup work. Each portfolio inventory separately reports named
-queries, resource-directory/admission queries, table entries, precision,
-preparation compile work and constructor compile work. Uniform matching has no
+queries, directory queries, table entries, precision,
+preparation compile work and constructor compile work. The recorded runs predate
+the current accounting, whose single `directory_queries` counts admission and one
+replay together; they list `admission_queries` separately. Uniform matching has no
 public compile-work/table/query inventory; its missing fields stay unavailable.
 Named query types differ and parent constructor work does not universally sum
 all child construction/preparation work. Per-matching construction timing includes

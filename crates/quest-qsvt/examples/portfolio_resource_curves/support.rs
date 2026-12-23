@@ -205,7 +205,7 @@ pub fn run(limits: Limits) -> Result<Campaign> {
 		let started = Instant::now();
 		let base = MatchingEncoding::from_sparse(&matrix, policy)?;
 		let base_seconds = started.elapsed().as_secs_f64();
-		let base_cost = base.resources();
+		let base_peak = MatchingEncoding::construction_peak_bytes(&matrix)?;
 		let prep = usize::try_from(base.num_colors().ilog2())
 			.map_err(|_| Error::Budget("color width"))?
 			.checked_mul(2)
@@ -217,7 +217,7 @@ pub fn run(limits: Limits) -> Result<Campaign> {
 			base_seconds,
 			None,
 			prep,
-			base_cost.construction_peak_bytes,
+			base_peak,
 			limits,
 		)?);
 		let started = Instant::now();
@@ -225,9 +225,7 @@ pub fn run(limits: Limits) -> Result<Campaign> {
 		let elapsed = base_seconds + started.elapsed().as_secs_f64();
 		let costs = per_matching.resources();
 		// This constructor's envelope already includes its retained prerequisite base.
-		let peak = base_cost
-			.construction_peak_bytes
-			.max(costs.construction_peak_bytes);
+		let peak = base_peak.max(costs.construction_peak_bytes);
 		campaign.rows.push(measure(
 			"per-matching",
 			&per_matching,

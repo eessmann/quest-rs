@@ -43,16 +43,11 @@ pub fn load_statistics(
 			"manifest_and_admission":stats.manifest_and_admission.as_secs_f64(),
 			"read_validate":stats.read_validate.as_secs_f64(),
 			"reverse_directory":stats.reverse_directory.as_secs_f64(),
-			"replay_admission":stats.replay_admission.as_secs_f64(),
 			"total":stats.total.as_secs_f64()
 		},
 		"local_records":stats.local_records,"local_reverse_records":stats.local_reverse_records,
 		"local_record_capacity":stats.local_record_capacity,"local_reverse_capacity":stats.local_reverse_capacity,
-		"reverse_broadcasts":stats.reverse_broadcasts,"replay_admitted":stats.replay_admitted,
-		"admission":{
-			"next_record_calls":stats.admission.next_record_calls,"forward_calls":stats.admission.forward_calls,
-			"reverse_calls":stats.admission.reverse_calls,"broadcasts":stats.admission.broadcasts
-		}
+		"reverse_broadcasts":stats.reverse_broadcasts
 	})
 }
 

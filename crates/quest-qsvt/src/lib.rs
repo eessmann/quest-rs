@@ -11,8 +11,8 @@ pub use pauli::{PauliDecomposition, PauliLimits, decompose_pauli};
 mod dense;
 mod encoding;
 mod matching;
+pub mod matching_directory;
 mod matching_record;
-pub mod matching_resource;
 mod matching_shard;
 mod record_fingerprint;
 pub use record_fingerprint::{
@@ -32,9 +32,7 @@ pub use owned_replay::{
 mod structured;
 pub use structured::{ShiftRegister, TensorShiftEncoding};
 mod structured_stencil;
-pub use matching::{
-	Matching, MatchingEdge, MatchingEncoding, MatchingErrorMetadata, MatchingResources,
-};
+pub use matching::{MatchingEncoding, MatchingErrorMetadata};
 pub use replay::{ReplayGate, ReplayKind};
 pub use structured_stencil::{StructuredStencilEncoding, StructuredStencilTerm};
 mod projection;

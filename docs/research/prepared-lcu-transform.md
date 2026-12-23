@@ -2,7 +2,7 @@
 
 The CPU and MPI `prepare_matching_lcu_transform` adapters consume a reviewed `PreparedMatchingLcu`, a separate physical response target, a compact `TransformSchedule`, and `TransformExecutionLimits`. They reuse the same semantic phase order and literal adjoint interpreter as portable `ReplayTransform`; no matching header is fabricated for the composite source. MPI children retain genuinely sharded coefficient owners and their original K native scratches. There is no production global matrix, circuit, coefficient list or state copy.
 
-Prepare children with the complete register width already including response and spectator qubits. Prepare the weighted source with its selector targets, obtain its actual descriptor from `source.plan().descriptor()`, and construct a schedule with `TransformSchedule::from_phase_sequence(descriptor, sequence, policy)`. The descriptor-only certified factory borrows `CertifiedProjectorPhases`, copies its exact angles/readout and retains its scalar response attestation. The full certificate and its polynomial provenance remain separate caller-owned resources. Neither factory reruns synthesis or replaces the QSP convention algorithm. Existing matching and owning replay constructors delegate to these factories while preserving their source/certificate ownership admission.
+Prepare children with the complete register width already including response and spectator qubits. Prepare the weighted source with its selector targets, obtain its actual descriptor from `source.plan().descriptor()`, and construct a schedule with `TransformSchedule::from_phase_sequence(descriptor, sequence, policy)`. The descriptor-only certified factory borrows `CertifiedProjectorPhases`, copies its exact angles/readout and retains its scalar response attestation. The full certificate and its polynomial provenance remain separate caller-owned resources. Neither factory reruns synthesis or replaces the QSP convention algorithm. The owning `ReplayTransform` constructors delegate to these factories, whose admission also covers the source and certificate the transform keeps.
 
 The native constructor binds both source operator and whole-unitary construction identities, normalization, complete left/right projectors, numerical error options, target mapping and response bit. MPI additionally compares limits, all rounded phase metadata and every immutable forward/adjoint semantic step. Clean selector projectors, rectangular padding, color/flag failures and inactive signed controls remain coherent. Compact projector free bits are packed in source logical order, including nonzero fixed values and nonzero range starts, before mapping to physical targets. A response Z rotation uses two controlled scalar phases; this preserves relative phase under outer controls.
 
@@ -34,7 +34,7 @@ With a matching native QuEST installation and MPI compiler/launcher on PATH:
 export QUEST_ROOT=/path/to/installed/quest
 export MPICC=/path/to/matching/mpicc
 export PATH=/path/to/matching/mpi/bin:$PATH
-cargo test -p quest-qsvt --all-features --test transform_schedule_factories --test owned_replay --test replay_transform --test reciprocal_review
+cargo test -p quest-qsvt --all-features --test transform_schedule_factories --test owned_replay --test certified_replay_transform --test reciprocal_review
 cargo test -p quest-rs --features qsvt,mpi --test matching_lcu_transform --test matching_lcu_transform_collective --test qsvt_matching_transform
 cargo test -p quest-rs --features qsvt,mpi --lib qsvt::matching_lcu -- --test-threads=1
 ```
