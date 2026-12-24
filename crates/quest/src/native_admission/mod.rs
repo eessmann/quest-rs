@@ -7,7 +7,7 @@ mod chunks;
 mod matrix;
 
 pub use chunks::CountChunks;
-pub use matrix::{MatrixAdmission, MatrixKind, MatrixRequest};
-pub(crate) use matrix::{admit_dense_partition, matrix_elements};
 #[cfg(feature = "qsvt")]
 pub(crate) use matrix::power;
+pub use matrix::{MatrixAdmission, MatrixKind, MatrixRequest};
+pub(crate) use matrix::{admit_dense_partition, matrix_elements};
