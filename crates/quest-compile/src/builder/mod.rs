@@ -108,7 +108,7 @@ impl ProgramBuilder {
 		tolerance: f64,
 		policy: crate::MatrixPolicy,
 	) -> Result<(), LanguageError> {
-		crate::matrix::check_channel(&kraus, tolerance, policy)?;
+		quest_language::matrix::check_channel(&kraus, tolerance, policy)?;
 		if kraus
 			.first()
 			.is_none_or(|matrix| matrix.num_qubits() != targets.len())

@@ -384,6 +384,7 @@ fn exhausted_structured_transaction_keeps_original_snapshot_and_bank() -> Result
 	Ok(())
 }
 
+#[cfg(feature = "macros")]
 #[gtest]
 fn synthetic_capture_is_fresh_beside_existing_oracle_and_scalar_captures() -> Result<()> {
 	let mut builder = QuantumRegionBuilder::new(1, 0)?;
@@ -465,6 +466,7 @@ fn published_oracle_releases_terminal_scratch_and_then_its_own_storage() -> Resu
 	Ok(())
 }
 
+#[cfg(feature = "macros")]
 #[gtest]
 fn nested_oracle_matrix_is_charged_until_the_last_publication_drops() -> Result<()> {
 	let program = Program::<Constructed>::parse("qubit q; h q; x q;", "nested.qasm")?.verify()?;
