@@ -51,7 +51,10 @@ fn real_worker_rotates_zx_and_exact_mitm_across_windows_and_releases_leases() ->
 		BeamOptions::new(1, 1, 32, 4)?,
 		&real_worker()?,
 		5,
-		certified::Limits::default(),
+		certified::Limits {
+			bytes: 8 * 1024 * 1024,
+			..certified::Limits::default()
+		},
 	)?;
 	let report = outcome.search_report().ok_or(Error::InvalidId)?;
 	expect_eq!(report.worker_requests(), 4);
