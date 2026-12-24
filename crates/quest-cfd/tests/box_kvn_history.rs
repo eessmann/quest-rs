@@ -1,5 +1,5 @@
 #![cfg(feature = "distributed")]
-use quest_cfd::box_kvn_history::BoxKvnHistoryLimits;
+use quest_cfd::histories::box_kvn_history::BoxKvnHistoryLimits;
 #[test]
 fn source_admission_has_separate_rank_aggregate_disk_and_call_limits() {
 	let l = BoxKvnHistoryLimits::default();

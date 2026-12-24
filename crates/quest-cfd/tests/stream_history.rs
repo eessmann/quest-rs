@@ -7,10 +7,10 @@
 )]
 use quest_cfd::{
 	CfdError,
-	history::{HistoryDynamics, HistorySystem},
-	physical_model::PhysicalModel,
-	stream_history::{HistoryRowDynamics, HistoryStreamLimits, TemporalHistoryRecipe},
-	temporal_layout::{TemporalGrid, TemporalOrder},
+	cases::physical_model::PhysicalModel,
+	histories::history::{HistoryDynamics, HistorySystem},
+	histories::stream_history::{HistoryRowDynamics, HistoryStreamLimits, TemporalHistoryRecipe},
+	histories::temporal_layout::{TemporalGrid, TemporalOrder},
 };
 use quest_numerics::{Complex64, SparseFormat, SparseLimits, SparseMatrix};
 struct Dynamics;
@@ -165,8 +165,8 @@ fn very_long_history_queries_only_local_rows_without_full_rhs_or_operator()
 fn complete_burgers_hierarchy_stream_matches_materialized_history()
 -> Result<(), Box<dyn std::error::Error>> {
 	use quest_cfd::{
-		burgers::BurgersDg,
-		carleman::{CarlemanLimits, SymmetricCarleman},
+		cases::burgers::BurgersDg,
+		lifting::carleman::{CarlemanLimits, SymmetricCarleman},
 	};
 	let physical = BurgersDg::new(4, 1, 0.1)?;
 	let initial = physical.initial_state(0.01)?;

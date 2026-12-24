@@ -10,10 +10,10 @@
 )]
 use crate::{
 	CfdError,
+	cases::physical_model::PhysicalModel,
 	cases::{BenchmarkContract, CaseId},
+	geometry::simplex::{BoundaryFacet, SimplexBdm, SimplexPressureRecovery},
 	invalid_parameter,
-	physical_model::PhysicalModel,
-	simplex::{BoundaryFacet, SimplexBdm, SimplexPressureRecovery},
 };
 
 /// Center, radius and channel walls of the DFG geometry.

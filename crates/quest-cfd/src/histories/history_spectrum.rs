@@ -7,7 +7,7 @@
 	clippy::indexing_slicing,
 	reason = "Checked square/cubic admission bounds all dense reference indices"
 )]
-use crate::{CfdError, history::HistorySystem};
+use crate::{CfdError, histories::history::HistorySystem};
 use quest_numerics::{Complex64, Interval, SparseLimits, SparseMatrix};
 use quest_qsvt::reciprocal::{SpectralBounds, SpectralEvidence};
 

@@ -20,7 +20,7 @@ const fn invalid() -> CfdError {
 }
 fn audit(vectors: &[&Vec<f64>], bytes: usize) -> Result<(), CfdError> {
 	let total = vectors.iter().try_fold(0usize, |sum, v| {
-		crate::storage::bytes::<f64>(v.capacity())
+		crate::resources::storage::bytes::<f64>(v.capacity())
 			.and_then(|n| sum.checked_add(n))
 			.ok_or_else(invalid)
 	})?;
@@ -257,14 +257,14 @@ mod tests {
 	fn polynomial_lifting_derivative_is_part_of_the_integrated_dynamics()
 	-> Result<(), crate::CfdError> {
 		use crate::{
-			box_geometry::BoxGeometry,
-			physical_model::PhysicalModel as _,
+			cases::physical_model::PhysicalModel as _,
+			geometry::box_geometry::BoxGeometry,
 			physical_space::{
 				BoundaryLimits, BoundaryTimeCoefficient, PhysicalSpace, PolynomialBoundary,
 			},
 		};
 		let space = PhysicalSpace::box_mesh(
-			BoxGeometry::new(2, 1, 1., crate::simplex::BoxBoundary::Periodic)?,
+			BoxGeometry::new(2, 1, 1., crate::geometry::simplex::BoxBoundary::Periodic)?,
 			0.02,
 			1,
 		)?;

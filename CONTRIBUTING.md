@@ -28,7 +28,7 @@ the public packages. Common implementation locations are:
 - `crates/quest-numerics/` and `crates/quest-polynomial/`: checked arithmetic, enclosures, AD, root coverage, static expressions and approximation certificates.
 - `crates/quest-synthesis/` and `crates/quest-math/`: bounded candidate generation and independent exact verification.
 - `crates/quest-qsp/` and `crates/quest-qsvt/`: response synthesis, frozen numerical certification and typed transformation routes.
-- `crates/quest-cfd/src/` groups configuration spaces, lifting, histories and readout by physical responsibility. Public module imports are collected in `lib.rs`.
+- `crates/quest-cfd/src/` organizes `geometry`, `polynomial`, `physical_space`, `configuration_space`, `cases`, `lift` (value/adapters), `lifting` (recipes/certificates), `histories`, `readout`, `resources` and `solve` as domain directories. `lib.rs` exports those modules and `CfdError` directly.
 - `crates/quest-build/`: installed native configuration and executable runtime paths.
 - `crates/quest-sys/src/cxx_bindings/`: C++ adapters and the low-level CXX bridge.
 - `crates/xtask/`: binding generator, templates and native consumer validation.

@@ -13,24 +13,24 @@ use quest::{
 };
 use quest_cfd::{
 	CfdError,
-	box_geometry::BoxGeometry,
-	configuration::ConfigurationGrid,
-	coordinate_values::{CoordinateObservable, StoredAmplitudes},
-	distributed_history::{
+	cases::physical_model::PhysicalModel,
+	configuration_space::configuration::ConfigurationGrid,
+	geometry::box_geometry::BoxGeometry,
+	geometry::simplex::BoxBoundary,
+	histories::distributed_history::{
 		DistributedHistoryLimits, DistributedHistoryOutcome, TemporalReadoutLimits,
 		prepare_history_inverse,
 	},
-	kvn_recipe::KvnRecipeLimits,
-	physical_model::PhysicalModel,
-	physical_observation::{
+	histories::stream_history::{HistoryRowDynamics, HistoryStreamLimits, TemporalHistoryRecipe},
+	histories::temporal_layout::{TemporalGrid, TemporalNodeSide, TemporalOrder},
+	lifting::kvn_recipe::KvnRecipeLimits,
+	physical_space::PhysicalSpace,
+	readout::coordinate_values::{CoordinateObservable, StoredAmplitudes},
+	readout::physical_observation::{
 		PhysicalObservableKind, PhysicalObservableLimits, PreparedPhysicalObservable,
 	},
-	physical_space::PhysicalSpace,
-	simplex::BoxBoundary,
-	stream_history::{HistoryRowDynamics, HistoryStreamLimits, TemporalHistoryRecipe},
-	temporal_encoding::{TemporalEncoding, TemporalEncodingLimits},
-	temporal_layout::{TemporalGrid, TemporalNodeSide, TemporalOrder},
-	temporal_observation::{TemporalInterpolation, TemporalInterpolationLimits},
+	readout::temporal_encoding::{TemporalEncoding, TemporalEncodingLimits},
+	readout::temporal_observation::{TemporalInterpolation, TemporalInterpolationLimits},
 };
 use quest_numerics::Complex64;
 use quest_qsvt::reciprocal::{SpectralBounds, SpectralEvidence};
@@ -63,7 +63,7 @@ impl HistoryRowDynamics for Zero {
 		Ok(Complex64::new(0., 0.))
 	}
 }
-impl quest_cfd::history::HistoryDynamics for Zero {
+impl quest_cfd::histories::history::HistoryDynamics for Zero {
 	fn dimension(&self) -> usize {
 		3
 	}
@@ -382,7 +382,7 @@ fn projected_temporal_composition_preserves_interference_scaling_and_rejects_bef
 	)?;
 	let dg2_encoding =
 		TemporalEncoding::new(&dg2_interpolation, TemporalEncodingLimits::default())?;
-	let stored = quest_cfd::history::HistorySystem::assemble_dynamics(
+	let stored = quest_cfd::histories::history::HistorySystem::assemble_dynamics(
 		&Zero,
 		&initial,
 		&dg2_grid,

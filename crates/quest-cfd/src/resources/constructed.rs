@@ -4,11 +4,11 @@
 //! primitives are not a Clifford+T decomposition or native dispatch-work count.
 use crate::{
 	CfdError,
-	coordinate_values::{
+	histories::history::HistorySystem,
+	readout::coordinate_values::{
 		CoordinateObservable, DataIdentity, FNV1A_START, ObservableDeclaration, count_word, fnv1a,
 	},
-	history::HistorySystem,
-	probability_observation::{HistoryProjection, SamplingRequest, plan_sampling},
+	readout::probability_observation::{HistoryProjection, SamplingRequest, plan_sampling},
 };
 use quest_numerics::SparseLimits;
 use quest_qsvt::NumericalPolicy;

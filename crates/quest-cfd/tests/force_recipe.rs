@@ -6,13 +6,13 @@
 	reason = "Bounded independent full-force comparisons and implicit large-grid probes"
 )]
 use quest_cfd::{
-	box_geometry::BoxGeometry,
-	physical_model::PhysicalModel,
+	cases::physical_model::PhysicalModel,
+	geometry::box_geometry::BoxGeometry,
+	geometry::simplex::BoxBoundary,
 	physical_space::{
 		BoxConstraintRecipe, BoxForceRecipe, ConstraintRecipeLimits, ForceRecipeLimits,
 		PhysicalSpace,
 	},
-	simplex::BoxBoundary,
 };
 
 #[test]

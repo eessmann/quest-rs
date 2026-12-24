@@ -12,11 +12,11 @@ use mathcore::{
 };
 use quest_cfd::{
 	CfdError,
-	carleman::{CarlemanLimits, OrderedCarlemanReference, SymmetricCarleman},
-	carleman_recipe::{CarlemanRecipeLimits, StatelessCarleman},
+	histories::stream_history::HistoryRowDynamics,
+	histories::temporal_layout::{TemporalGrid, TemporalOrder},
+	lifting::carleman::{CarlemanLimits, OrderedCarlemanReference, SymmetricCarleman},
+	lifting::carleman_recipe::{CarlemanRecipeLimits, StatelessCarleman},
 	polynomial::PolynomialOde,
-	stream_history::HistoryRowDynamics,
-	temporal_layout::{TemporalGrid, TemporalOrder},
 };
 use std::sync::Arc;
 fn ode() -> Result<Arc<PolynomialOde>, CfdError> {
@@ -148,8 +148,8 @@ fn diagonal_ode(m: usize) -> Result<Arc<PolynomialOde>, CfdError> {
 fn massive_index_space_queries_retain_fixed_memory_and_roundtrip() -> Result<(), CfdError> {
 	use dashu_int::UBig;
 	use quest_cfd::{
-		carleman::symmetric_dimension,
-		stream_history::{HistoryStreamLimits, TemporalHistoryRecipe},
+		histories::stream_history::{HistoryStreamLimits, TemporalHistoryRecipe},
+		lifting::carleman::symmetric_dimension,
 	};
 	let ode = diagonal_ode(64)?;
 	let first = StatelessCarleman::new(Arc::clone(&ode), 1, 2., CarlemanRecipeLimits::default())?;
@@ -290,7 +290,7 @@ fn constructor_and_scalar_queries_reject_budgets_domains_and_overflow() -> Resul
 
 #[test]
 fn temporal_rows_and_scalar_rhs_match_stored_dg1_and_dg2() -> Result<(), CfdError> {
-	use quest_cfd::stream_history::{HistoryStreamLimits, TemporalHistoryRecipe};
+	use quest_cfd::histories::stream_history::{HistoryStreamLimits, TemporalHistoryRecipe};
 	let ode = ode()?;
 	let stored = SymmetricCarleman::new(Arc::clone(&ode), 3, 0.7, CarlemanLimits::default())?;
 	let generated = StatelessCarleman::new(ode, 3, 0.7, CarlemanRecipeLimits::default())?;

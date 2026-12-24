@@ -7,7 +7,7 @@
 )]
 use crate::{
 	CfdError,
-	physical_model::PhysicalModel,
+	cases::physical_model::PhysicalModel,
 	polynomial::{PolynomialEvidence, PolynomialOde, PolynomialProduct},
 };
 use mathcore::{

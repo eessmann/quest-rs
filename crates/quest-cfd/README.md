@@ -222,7 +222,7 @@ one temporal grid:
 ```rust
 use quest_cfd::{
     lift::{LiftKind, LiftLimits, LiftOutcome, LiftRequest},
-    temporal_layout::{TemporalGrid, TemporalOrder},
+    histories::temporal_layout::{TemporalGrid, TemporalOrder},
 };
 
 let request = LiftRequest { carleman_order: Some(3), ..LiftRequest::new(LiftKind::Carleman) };

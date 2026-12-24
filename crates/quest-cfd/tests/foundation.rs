@@ -4,11 +4,11 @@
 	clippy::indexing_slicing,
 	clippy::suboptimal_flops
 )]
-use quest_cfd::{box_geometry::BoxGeometry, physical_model::PhysicalModel};
+use quest_cfd::{cases::physical_model::PhysicalModel, geometry::box_geometry::BoxGeometry};
 
 #[test]
 fn full_bdm_chart_has_exactly_five_independent_modes() {
-	let model = quest_cfd::PeriodicBdm1::assemble(0.0).unwrap();
+	let model = quest_cfd::geometry::bdm::PeriodicBdm1::assemble(0.0).unwrap();
 	let d = model.diagnostics();
 	assert_eq!(d.local_velocity_dimension, 12);
 	assert_eq!(d.constraint_rank, 7);
@@ -19,7 +19,7 @@ fn full_bdm_chart_has_exactly_five_independent_modes() {
 
 #[test]
 fn inviscid_full_drift_is_nonlinear_nonzero_and_energy_conserving() {
-	let model = quest_cfd::PeriodicBdm1::assemble(0.0).unwrap();
+	let model = quest_cfd::geometry::bdm::PeriodicBdm1::assemble(0.0).unwrap();
 	let state = [0.7, -0.4, 0.9, 0.3, -0.2];
 	let drift = model.drift(&state).unwrap();
 	assert!(drift.iter().map(|v| v * v).sum::<f64>() > 1e-4);
@@ -40,7 +40,7 @@ fn inviscid_full_drift_is_nonlinear_nonzero_and_energy_conserving() {
 
 #[test]
 fn viscosity_dissipates_but_preserves_both_uniform_mean_flows() {
-	let model = quest_cfd::PeriodicBdm1::assemble(0.01).unwrap();
+	let model = quest_cfd::geometry::bdm::PeriodicBdm1::assemble(0.01).unwrap();
 	let state = [0.7, -0.4, 0.9, 0.3, -0.2];
 	let drift = model.drift(&state).unwrap();
 	assert!(state.iter().zip(&drift).map(|(a, b)| a * b).sum::<f64>() < -1e-3);
@@ -60,7 +60,7 @@ fn viscosity_dissipates_but_preserves_both_uniform_mean_flows() {
 
 #[test]
 fn pressure_and_normal_multipliers_close_all_twelve_momentum_equations() {
-	let model = quest_cfd::PeriodicBdm1::assemble(0.03).unwrap();
+	let model = quest_cfd::geometry::bdm::PeriodicBdm1::assemble(0.03).unwrap();
 	let state = [0.7, -0.4, 0.9, 0.3, -0.2];
 	let p = model.reconstruct_pressure(&state).unwrap();
 	assert!(p.momentum_residual < 1e-11, "{p:?}");
@@ -70,9 +70,9 @@ fn pressure_and_normal_multipliers_close_all_twelve_momentum_equations() {
 
 #[test]
 fn invalid_inputs_and_nonconforming_velocities_are_rejected() {
-	assert!(quest_cfd::PeriodicBdm1::assemble(-1.0).is_err());
-	assert!(quest_cfd::PeriodicBdm1::assemble(f64::NAN).is_err());
-	let model = quest_cfd::PeriodicBdm1::assemble(0.01).unwrap();
+	assert!(quest_cfd::geometry::bdm::PeriodicBdm1::assemble(-1.0).is_err());
+	assert!(quest_cfd::geometry::bdm::PeriodicBdm1::assemble(f64::NAN).is_err());
+	let model = quest_cfd::geometry::bdm::PeriodicBdm1::assemble(0.01).unwrap();
 	assert!(model.drift(&[0.0; 4]).is_err());
 	assert!(model.drift(&[f64::NAN; 5]).is_err());
 	assert!(model.drift(&[f64::MAX; 5]).is_err());
@@ -85,7 +85,7 @@ fn invalid_inputs_and_nonconforming_velocities_are_rejected() {
 
 #[test]
 fn classical_reference_converges_under_time_refinement() {
-	let model = quest_cfd::PeriodicBdm1::assemble(0.001).unwrap();
+	let model = quest_cfd::geometry::bdm::PeriodicBdm1::assemble(0.001).unwrap();
 	let initial = [0.7, -0.4, 0.9, 0.3, -0.2];
 	let coarse = model.integrate(&initial, 0.01, 10, usize::MAX).unwrap();
 	let medium = model.integrate(&initial, 0.005, 20, usize::MAX).unwrap();
@@ -103,14 +103,14 @@ fn classical_reference_converges_under_time_refinement() {
 
 #[test]
 fn overflowing_finite_velocity_cannot_escape_coordinate_validation() {
-	let model = quest_cfd::PeriodicBdm1::assemble(0.).unwrap();
+	let model = quest_cfd::geometry::bdm::PeriodicBdm1::assemble(0.).unwrap();
 	assert!(model.coordinates(&[f64::MAX; 12]).is_err());
 }
 
 #[test]
 fn independent_nodal_and_monomial_assemblies_agree_on_complete_inviscid_dynamics() {
-	use quest_cfd::simplex::{BoxBoundary, SimplexBdm};
-	let monomial = quest_cfd::PeriodicBdm1::assemble(0.).unwrap();
+	use quest_cfd::geometry::simplex::{BoxBoundary, SimplexBdm};
+	let monomial = quest_cfd::geometry::bdm::PeriodicBdm1::assemble(0.).unwrap();
 	let initial = [0.7, -0.4, 0.9, 0.3, -0.2];
 	let c = monomial.coefficients(&initial).unwrap();
 	let nodal = SimplexBdm::box_mesh(

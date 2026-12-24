@@ -10,8 +10,8 @@ use mathcore::{
 	multivariate::{PolynomialLimits, SparsePolynomial},
 };
 use quest_cfd::{
-	box_geometry::BoxGeometry,
-	physical_model::PhysicalModel,
+	cases::physical_model::PhysicalModel,
+	geometry::box_geometry::BoxGeometry,
 	polynomial::{PolynomialEvidence, PolynomialOde, SnapshotEvidence},
 };
 use std::sync::Arc;
@@ -167,7 +167,7 @@ fn extracted(model: &dyn PhysicalModel) -> (Arc<PolynomialOde>, SnapshotEvidence
 }
 #[test]
 fn periodic_bdm_snapshot_retains_every_coordinate_and_reports_rounding() {
-	let model = quest_cfd::PeriodicBdm1::assemble(0.01).unwrap();
+	let model = quest_cfd::geometry::bdm::PeriodicBdm1::assemble(0.01).unwrap();
 	let (ode, evidence) = extracted(&model);
 	assert_eq!(ode.dimension(), 5);
 	assert_eq!(evidence.physical_dimension, 5);
@@ -182,7 +182,7 @@ fn periodic_bdm_snapshot_retains_every_coordinate_and_reports_rounding() {
 }
 #[test]
 fn simplex_cavity_snapshot_keeps_stationary_boundary_forcing() {
-	use quest_cfd::simplex::{BoxBoundary, SimplexBdm};
+	use quest_cfd::geometry::simplex::{BoxBoundary, SimplexBdm};
 	let model = SimplexBdm::box_mesh(
 		BoxGeometry::new(2, 2, 1., BoxBoundary::Cavity { lid_speed: 1. }).unwrap(),
 		0.01,

@@ -13,8 +13,8 @@
 
 use crate::{
 	CfdError,
-	coordinate_values::{DataIdentity, count_word},
-	physical_model::PhysicalModel,
+	cases::physical_model::PhysicalModel,
+	readout::coordinate_values::{DataIdentity, count_word},
 };
 use quest_numerics::{Complex64, SparseFormat, SparseLimits, SparseMatrix};
 
@@ -387,7 +387,7 @@ impl ConfigurationGrid {
 		{
 			return Err(CfdError::InvalidInput("invalid initial regularization"));
 		}
-		let mut result = crate::storage::reserved(self.dimension, || {
+		let mut result = crate::resources::storage::reserved(self.dimension, || {
 			CfdError::InvalidInput("initial state allocation failed")
 		})?;
 		for index in 0..self.dimension {
@@ -407,7 +407,7 @@ impl ConfigurationGrid {
 			});
 			result.push(Complex64::new(value, 0.0));
 		}
-		crate::storage::normalize(&mut result, || {
+		crate::resources::storage::normalize(&mut result, || {
 			CfdError::InvalidInput("initial regularization unresolved or underflowed")
 		})?;
 		Ok(result)

@@ -6,7 +6,7 @@
 )]
 use crate::{
 	CfdError,
-	temporal_layout::{TemporalGrid, TemporalLayout},
+	histories::temporal_layout::{TemporalGrid, TemporalLayout},
 };
 use quest_numerics::{Complex64, sparse_stream::SparseEntry};
 use std::ops::Range;

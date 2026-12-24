@@ -10,13 +10,13 @@
 )]
 use crate::{
 	CfdError,
-	coordinate_values::{
+	histories::stream_history::{HistoryRowDynamics, TemporalHistoryRecipe},
+	histories::temporal_layout::TemporalLayout,
+	readout::coordinate_values::{
 		AmplitudeRecipe, CoordinateObservable, DataIdentity, ObservableDeclaration, admit_recipe,
 	},
-	probability_observation::HistoryProjection,
+	readout::probability_observation::HistoryProjection,
 	stage,
-	stream_history::{HistoryRowDynamics, TemporalHistoryRecipe},
-	temporal_layout::TemporalLayout,
 };
 use quest::qsvt::{
 	amplitude_preparation::{

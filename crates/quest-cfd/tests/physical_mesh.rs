@@ -4,7 +4,7 @@
 	reason = "Independent numerical fixture assertions fail tests directly"
 )]
 use quest_cfd::{
-	physical_model::PhysicalModel,
+	cases::physical_model::PhysicalModel,
 	physical_space::{AffineMeshView, DirichletFacet, PhysicalMeshLimits, PhysicalSpace},
 };
 

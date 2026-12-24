@@ -5,8 +5,8 @@
 	reason = "Independent small resolution and concentration checks with exact delta-state moments"
 )]
 use quest_cfd::{
-	configuration::ConfigurationGrid,
-	configuration_diagnostics::{concentration, regularization_resolution},
+	configuration_space::configuration::ConfigurationGrid,
+	configuration_space::configuration_diagnostics::{concentration, regularization_resolution},
 };
 use quest_numerics::Complex64;
 

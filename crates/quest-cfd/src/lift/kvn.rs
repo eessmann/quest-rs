@@ -4,18 +4,18 @@
 	clippy::suboptimal_flops,
 	reason = "The generator's own dimension bounds its rows and columns"
 )]
-use super::{LiftLimits, ensemble::SampledEnsemble, integrate_lifted};
+use super::{LiftLimits, ensemble::SampledEnsemble, value::integrate_lifted};
 use crate::{
 	CfdError,
 	cases::ReferenceRequest,
-	configuration::{ConfigurationGrid, ConfigurationObservables},
-	coordinate_values::AmplitudeRecipe as _,
-	history::HistorySystem,
-	kvn_recipe::{KvnHistoryRecipe, KvnRecipeLimits},
-	physical_model::PhysicalModel,
+	cases::physical_model::PhysicalModel,
+	configuration_space::configuration::{ConfigurationGrid, ConfigurationObservables},
+	histories::history::HistorySystem,
+	histories::temporal_layout::{TemporalGrid, TemporalNodeSide},
+	lifting::kvn_recipe::{KvnHistoryRecipe, KvnRecipeLimits},
 	polynomial::PolynomialOde,
-	probability_observation::KvnKineticEnergy,
-	temporal_layout::{TemporalGrid, TemporalNodeSide},
+	readout::coordinate_values::AmplitudeRecipe as _,
+	readout::probability_observation::KvnKineticEnergy,
 };
 use quest_numerics::{Complex64, SparseLimits, SparseMatrix};
 use std::sync::Arc;
@@ -50,7 +50,7 @@ impl<'case> KvnLift<'case> {
 	fn describe(&self) -> Result<KvnEvidence, CfdError> {
 		let grid = self.grid();
 		let bump = self.ensemble.bump();
-		let mut initial = crate::storage::reserved(grid.dimension(), || {
+		let mut initial = crate::resources::storage::reserved(grid.dimension(), || {
 			CfdError::InvalidInput("initial ensemble readout allocation")
 		})?;
 		for index in 0..grid.dimension() {

@@ -5,9 +5,9 @@
 	reason = "A checked-in case must assemble and observe its own kind"
 )]
 use quest_cfd::{
+	cases::physical_model::PhysicalModel,
 	cases::{CaseId, CaseObservables, CaseRequest, ReferenceRequest},
-	cylinder::{CylinderFlow, CylinderMesh},
-	physical_model::PhysicalModel,
+	geometry::cylinder::{CylinderFlow, CylinderMesh},
 };
 
 #[test]

@@ -7,9 +7,9 @@
 )]
 use quest_cfd::{
 	CfdError,
-	coordinate_values::StoredAmplitudes,
-	temporal_layout::{TemporalGrid, TemporalOrder},
-	temporal_observation::{TemporalInterpolation, TemporalInterpolationLimits},
+	histories::temporal_layout::{TemporalGrid, TemporalOrder},
+	readout::coordinate_values::StoredAmplitudes,
+	readout::temporal_observation::{TemporalInterpolation, TemporalInterpolationLimits},
 };
 use quest_numerics::Complex64;
 use std::cell::RefCell;

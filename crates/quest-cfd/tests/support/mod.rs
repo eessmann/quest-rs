@@ -6,10 +6,10 @@
 )]
 use quest_cfd::{
 	CfdError,
-	coordinate_values::{AmplitudeRecipe, CoordinateObservable, DataIdentity, QueryCosts},
-	probability_observation::DiagonalRange,
-	stream_history::{HistoryRowDynamics, HistoryStreamLimits, TemporalHistoryRecipe},
-	temporal_layout::{TemporalGrid, TemporalLayout},
+	histories::stream_history::{HistoryRowDynamics, HistoryStreamLimits, TemporalHistoryRecipe},
+	histories::temporal_layout::{TemporalGrid, TemporalLayout},
+	readout::coordinate_values::{AmplitudeRecipe, CoordinateObservable, DataIdentity, QueryCosts},
+	readout::probability_observation::DiagonalRange,
 };
 use quest_numerics::Complex64;
 use std::cell::Cell;

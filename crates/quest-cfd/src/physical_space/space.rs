@@ -1,77 +1,30 @@
-//! Complete bounded BDM1/P0 and BDM2/P1 physical spaces on affine simplices.
+//! Complete bounded BDM1/P0 and BDM2/P1 `PhysicalSpace` assembly and evaluation.
 #![allow(
 	clippy::arithmetic_side_effects,
 	clippy::indexing_slicing,
 	clippy::suboptimal_flops,
 	reason = "Bounded full physical dimensions and independently verified finite-element formulas"
 )]
-mod affine_lifting;
-pub use affine_lifting::{CanonicalLiftingLimits, CanonicalLiftingResources, CanonicalLiftings};
-mod basis;
-mod boundary;
-pub use boundary::{
-	BoundaryExtractionLimits, BoundaryFacetLayout, BoundaryLimits, BoundaryResources,
-	BoundaryTimeCoefficient, ConvectionPower, NaturalTractionTimeCoefficient, PolynomialBoundary,
+
+use super::{
+	basis::{self, Basis, facet_nodes, quadrature},
+	chart::{complete_chart, mass_apply},
+	mesh,
 };
-mod chart;
-mod constraint_qr;
-mod constraint_recipe;
-mod force_recipe;
-mod time_data;
-pub use force_recipe::{BoxForceRecipe, ForceRecipeLimits};
-pub use time_data::{
-	BoxTimeCoefficient, BoxTimeDataLimits, BoxTimeDataResources, BoxTimeDataShard,
-	BoxTimeEvaluation,
-};
-#[cfg(feature = "distributed")]
-mod time_collective;
-#[cfg(feature = "distributed")]
-pub use time_collective::{
-	DistributedTimeBoxDrift, DistributedTimeForceResources, DistributedTimePressure,
-	PreparedTimeBoxForce,
-};
-#[cfg(feature = "distributed")]
-mod force_collective;
-#[cfg(feature = "distributed")]
-pub use force_collective::{
-	DistributedBoxDrift, DistributedForceLimits, DistributedForceResources, PreparedBoxForce,
-};
-#[cfg(feature = "distributed")]
-mod constraint_pressure;
-#[cfg(feature = "distributed")]
-pub use constraint_pressure::{
-	DistributedPhysicalPressure, DistributedPressureLimits, DistributedPressureResources,
-};
-#[cfg(feature = "distributed")]
-pub use constraint_recipe::{BoxConstraintOutcome, PreparedBoxConstraints};
-pub use constraint_recipe::{BoxConstraintRecipe, ConstraintRecipeLimits, ConstraintSourceCosts};
-mod mesh;
-mod mesh_geometry;
-mod mesh_topology;
-mod mixed_mesh;
-pub use mesh::{
-	AffineMeshView, DirichletFacet, PhysicalGeometryKind, PhysicalMeshAttempt, PhysicalMeshLimits,
-	PhysicalMeshQueryResources, PhysicalMeshResources, TranslationalPeriodicFacet,
-};
-pub use mixed_mesh::{ExteriorCondition, ExteriorFacet, MixedAffineMeshView};
-mod observables;
-mod pressure_observables;
-pub use pressure_observables::{BoxBoundarySide, MechanicalTractionLimits};
-mod operators;
-mod pressure;
 use crate::{
-	AssemblyDiagnostics, CfdError,
-	box_geometry::BoxGeometry,
-	simplex::{BoxBoundary, Cell, Face},
+	CfdError,
+	geometry::{
+		bdm::AssemblyDiagnostics,
+		box_geometry::BoxGeometry,
+		simplex::{BoxBoundary, Cell, Face},
+	},
 };
-use basis::{Basis, facet_nodes, quadrature};
-use chart::{complete_chart, mass_apply};
-pub use pressure::{GeneralPressureRecovery, PhysicalPressureRecovery, PressureNormalization};
-type Point = [f64; 3];
-fn dot(a: &[f64], b: &[f64]) -> f64 {
+
+pub(super) type Point = [f64; 3];
+pub(super) fn dot(a: &[f64], b: &[f64]) -> f64 {
 	a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
-fn reserved<T>(capacity: usize) -> Result<Vec<T>, CfdError> {
+pub(super) fn reserved<T>(capacity: usize) -> Result<Vec<T>, CfdError> {
 	let mut output = Vec::new();
 	output
 		.try_reserve_exact(capacity)
@@ -79,51 +32,51 @@ fn reserved<T>(capacity: usize) -> Result<Vec<T>, CfdError> {
 	Ok(output)
 }
 #[derive(Clone, Debug)]
-struct VolumeSample {
-	bary: Vec<f64>,
-	point: Point,
-	weight: f64,
-	values: Vec<f64>,
-	gradients: Vec<Point>,
+pub(super) struct VolumeSample {
+	pub(super) bary: Vec<f64>,
+	pub(super) point: Point,
+	pub(super) weight: f64,
+	pub(super) values: Vec<f64>,
+	pub(super) gradients: Vec<Point>,
 }
 #[derive(Clone, Debug)]
-struct FacetSample {
-	weight: f64,
-	left_bary: Vec<f64>,
-	left_values: Vec<f64>,
-	right_values: Vec<f64>,
-	left_gradients: Vec<Point>,
-	right_gradients: Vec<Point>,
-	prescribed: Point,
+pub(super) struct FacetSample {
+	pub(super) weight: f64,
+	pub(super) left_bary: Vec<f64>,
+	pub(super) left_values: Vec<f64>,
+	pub(super) right_values: Vec<f64>,
+	pub(super) left_gradients: Vec<Point>,
+	pub(super) right_gradients: Vec<Point>,
+	pub(super) prescribed: Point,
 }
 #[derive(Clone, Debug)]
-struct FaceLayout {
-	normal_start: Option<usize>,
-	dirichlet: Option<usize>,
-	natural: Option<usize>,
+pub(super) struct FaceLayout {
+	pub(super) normal_start: Option<usize>,
+	pub(super) dirichlet: Option<usize>,
+	pub(super) natural: Option<usize>,
 }
 /// Full homogeneous constraint chart of the broken vector polynomial space.
 #[derive(Clone, Debug)]
 pub struct PhysicalSpace {
-	dimension: usize,
-	order: usize,
-	viscosity: f64,
-	boundary: BoxBoundary,
-	mesh_metadata: Option<mesh::MeshMetadata>,
-	cells: Vec<Cell>,
-	faces: Vec<Face>,
-	face_layout: Vec<FaceLayout>,
-	basis: Basis,
-	volume: Vec<Vec<VolumeSample>>,
-	facets: Vec<Vec<FacetSample>>,
-	constraints: Vec<Vec<f64>>,
-	normal_count: usize,
-	chart: Vec<Vec<f64>>,
-	diagnostics: AssemblyDiagnostics,
-	sip: Vec<Vec<f64>>,
-	boundary_force: Vec<f64>,
+	pub(super) dimension: usize,
+	pub(super) order: usize,
+	pub(super) viscosity: f64,
+	pub(super) boundary: BoxBoundary,
+	pub(super) mesh_metadata: Option<mesh::MeshMetadata>,
+	pub(super) cells: Vec<Cell>,
+	pub(super) faces: Vec<Face>,
+	pub(super) face_layout: Vec<FaceLayout>,
+	pub(super) basis: Basis,
+	pub(super) volume: Vec<Vec<VolumeSample>>,
+	pub(super) facets: Vec<Vec<FacetSample>>,
+	pub(super) constraints: Vec<Vec<f64>>,
+	pub(super) normal_count: usize,
+	pub(super) chart: Vec<Vec<f64>>,
+	pub(super) diagnostics: AssemblyDiagnostics,
+	pub(super) sip: Vec<Vec<f64>>,
+	pub(super) boundary_force: Vec<f64>,
 }
-fn facet_bary(nodes: &[usize], coordinates: &[f64], dimension: usize) -> Vec<f64> {
+pub(super) fn facet_bary(nodes: &[usize], coordinates: &[f64], dimension: usize) -> Vec<f64> {
 	let mut bary = vec![0.; dimension + 1];
 	for (&node, &value) in nodes.iter().zip(coordinates) {
 		bary[node] = value;
@@ -162,7 +115,7 @@ impl PhysicalSpace {
 					.into(),
 			));
 		}
-		let (cells, faces) = crate::simplex::mesh(geometry)?;
+		let (cells, faces) = crate::geometry::simplex::mesh(geometry)?;
 		Self::assemble_cells_faces(
 			geometry.dimension(),
 			order,
@@ -178,7 +131,7 @@ impl PhysicalSpace {
 		clippy::too_many_lines,
 		reason = "Shared bounded physical assembly preserves existing box arithmetic and order"
 	)]
-	fn assemble_cells_faces(
+	pub(super) fn assemble_cells_faces(
 		dimension: usize,
 		order: usize,
 		viscosity: f64,

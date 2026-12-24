@@ -5,8 +5,8 @@
 )]
 use super::*;
 use crate::{
-	coordinate_values::StoredAmplitudes,
-	temporal_layout::{TemporalGrid, TemporalOrder},
+	histories::temporal_layout::{TemporalGrid, TemporalOrder},
+	readout::coordinate_values::StoredAmplitudes,
 };
 use quest::collective::MpiRuntime;
 use std::cell::Cell;
@@ -55,7 +55,7 @@ fn zero_rhs_skips_factory() -> Result<(), Box<dyn std::error::Error>> {
 	let recipe = TemporalHistoryRecipe::new(
 		&Still { dimension: 3 },
 		&TemporalGrid::new(0.1, 1, TemporalOrder::Dg1)?,
-		crate::stream_history::HistoryStreamLimits::default(),
+		crate::histories::stream_history::HistoryStreamLimits::default(),
 	)?;
 	let before = env.view().allocated_bytes();
 	let invoked = Cell::new(false);
@@ -94,7 +94,7 @@ fn one_rank_factory_failure_rejects_collectively() -> Result<(), Box<dyn std::er
 	let recipe = TemporalHistoryRecipe::new(
 		&Still { dimension: 3 },
 		&TemporalGrid::new(0.1, 1, TemporalOrder::Dg1)?,
-		crate::stream_history::HistoryStreamLimits::default(),
+		crate::histories::stream_history::HistoryStreamLimits::default(),
 	)?;
 	let before = env.view().allocated_bytes();
 	let invoked = Cell::new(false);

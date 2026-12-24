@@ -10,7 +10,7 @@
 	clippy::many_single_char_names,
 	reason = "Fixed d<=3, p<=2 element algebra; global counts and public indices are checked"
 )]
-use crate::{CfdError, box_geometry::BoxGeometry};
+use crate::{CfdError, geometry::box_geometry::BoxGeometry};
 const PERMUTATIONS: [[usize; 3]; 6] = [
 	[0, 1, 2],
 	[0, 2, 1],

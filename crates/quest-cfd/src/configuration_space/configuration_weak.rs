@@ -9,12 +9,13 @@
 	reason = "Checked admissions bound fixed-array indexing; every published numerical result is finite-checked"
 )]
 use crate::{
-	CfdError, PeriodicBdm1,
-	configuration::ConfigurationGrid,
-	kvn_recipe::{KvnHistoryRecipe, KvnRecipeLimits},
-	physical_model::PhysicalModel,
+	CfdError,
+	cases::physical_model::PhysicalModel,
+	configuration_space::configuration::ConfigurationGrid,
+	geometry::bdm::PeriodicBdm1,
+	histories::stream_history::HistoryRowDynamics,
+	lifting::kvn_recipe::{KvnHistoryRecipe, KvnRecipeLimits},
 	polynomial::{PolynomialSnapshot, SnapshotEvidence},
-	stream_history::HistoryRowDynamics,
 };
 use mathcore::multivariate::PolynomialLimits;
 use quest_numerics::Complex64;

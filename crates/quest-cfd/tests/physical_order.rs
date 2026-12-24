@@ -5,8 +5,8 @@
 	reason = "Bounded independent complete-space rank, conservation and physical refinement references use indexed arithmetic"
 )]
 use quest_cfd::{
-	box_geometry::BoxGeometry, physical_model::PhysicalModel, physical_space::PhysicalSpace,
-	simplex::BoxBoundary,
+	cases::physical_model::PhysicalModel, geometry::box_geometry::BoxGeometry,
+	geometry::simplex::BoxBoundary, physical_space::PhysicalSpace,
 };
 #[test]
 fn periodic_two_triangle_bdm2_retains_ten_independent_modes() {
@@ -78,7 +78,7 @@ fn pressure_has_weighted_gauge_and_recovers_complete_momentum() {
 fn complete_p1_matches_independent_existing_assembly_and_pressure() {
 	for dimension in [2, 3] {
 		for boundary in [BoxBoundary::Periodic, BoxBoundary::Cavity { lid_speed: 1. }] {
-			let old = quest_cfd::simplex::SimplexBdm::box_mesh(
+			let old = quest_cfd::geometry::simplex::SimplexBdm::box_mesh(
 				BoxGeometry::new(dimension, 1, 1., boundary).unwrap(),
 				0.03,
 			)

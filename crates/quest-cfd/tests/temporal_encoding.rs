@@ -8,10 +8,10 @@
 mod whole_unitary;
 use quest_cfd::{
 	CfdError,
-	stream_history::{HistoryRowDynamics, HistoryStreamLimits, TemporalHistoryRecipe},
-	temporal_encoding::{TemporalEncoding, TemporalEncodingLimits},
-	temporal_layout::{TemporalGrid, TemporalNodeSide, TemporalOrder},
-	temporal_observation::{TemporalInterpolation, TemporalInterpolationLimits},
+	histories::stream_history::{HistoryRowDynamics, HistoryStreamLimits, TemporalHistoryRecipe},
+	histories::temporal_layout::{TemporalGrid, TemporalNodeSide, TemporalOrder},
+	readout::temporal_encoding::{TemporalEncoding, TemporalEncodingLimits},
+	readout::temporal_observation::{TemporalInterpolation, TemporalInterpolationLimits},
 };
 use quest_numerics::{Complex64, SparseFormat, SparseLimits, SparseMatrix};
 use quest_qsp::{PhaseSequence, WxSymmetric};

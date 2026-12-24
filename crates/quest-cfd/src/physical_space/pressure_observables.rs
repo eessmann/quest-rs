@@ -1,5 +1,5 @@
 use super::{CfdError, PhysicalSpace, Point, dot, reserved};
-use crate::{physical_model::PhysicalModel, simplex::PressureProbeLimits};
+use crate::{cases::physical_model::PhysicalModel, geometry::simplex::PressureProbeLimits};
 
 /// Exterior box side. Periodic boxes have no exterior sides.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]

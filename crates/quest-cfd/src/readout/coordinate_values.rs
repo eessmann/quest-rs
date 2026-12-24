@@ -5,7 +5,7 @@
 //! about slabs or temporal nodes. Each declares what one read costs and carries an identity
 //! derived from its data (ADR-0012). Consumers admit those declarations on the call that receives
 //! the recipe or observable, and trust them: a wrong declaration misbudgets a classical query.
-use crate::{CfdError, probability_observation::DiagonalRange};
+use crate::{CfdError, readout::probability_observation::DiagonalRange};
 use quest_numerics::Complex64;
 use std::num::NonZeroU64;
 

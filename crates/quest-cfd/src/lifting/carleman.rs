@@ -5,7 +5,7 @@
 	clippy::suboptimal_flops,
 	reason = "Checked lift admission bounds indices and finite numerical normalization formulas"
 )]
-use crate::{CfdError, history::HistoryDynamics, polynomial::PolynomialOde};
+use crate::{CfdError, histories::history::HistoryDynamics, polynomial::PolynomialOde};
 use dashu_int::{UBig, ops::BitTest};
 use mathcore::{RBig, multivariate::SparsePolynomial};
 use quest_numerics::{Complex64, arithmetic::F64Backend};
@@ -588,7 +588,7 @@ impl SymmetricCarleman {
 		dt: f64,
 		steps: u32,
 	) -> Result<Vec<f64>, CfdError> {
-		let attempt = crate::reference_rk4::integrate(
+		let attempt = crate::cases::reference_rk4::integrate(
 			self.lift(initial)?,
 			dt,
 			steps,
@@ -656,7 +656,7 @@ impl SymmetricCarleman {
 		Ok(residual.sqrt())
 	}
 }
-impl crate::stream_history::HistoryRowDynamics for SymmetricCarleman {
+impl crate::histories::stream_history::HistoryRowDynamics for SymmetricCarleman {
 	fn dimension(&self) -> usize {
 		self.dimension()
 	}

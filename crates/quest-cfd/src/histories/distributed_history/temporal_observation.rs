@@ -12,11 +12,11 @@ use super::{
 };
 use crate::{
 	CfdError,
-	coordinate_values::{CoordinateObservable, DataIdentity, ObservableDeclaration},
-	probability_observation::HistoryProjection,
+	histories::temporal_layout::TemporalNodeSide,
+	readout::coordinate_values::{CoordinateObservable, DataIdentity, ObservableDeclaration},
+	readout::probability_observation::HistoryProjection,
+	readout::temporal_encoding::TemporalEncoding,
 	stage,
-	temporal_encoding::TemporalEncoding,
-	temporal_layout::TemporalNodeSide,
 };
 use quest::{
 	Outcome,

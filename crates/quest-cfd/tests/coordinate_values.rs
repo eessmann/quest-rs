@@ -6,30 +6,31 @@
 	reason = "Bounded adapter fixtures use explicit test assertions"
 )]
 use quest_cfd::{
-	CfdError, PeriodicBdm1,
-	box_geometry::BoxGeometry,
-	configuration::ConfigurationGrid,
-	constructed_resources::{
-		ConstructedResourceLimits, ConstructedResourceReport, InverseResourceRequest,
-		ObservationResourceRequest, constructed_history_resources,
-	},
-	coordinate_values::{
+	CfdError,
+	cases::physical_model::PhysicalModel,
+	configuration_space::configuration::ConfigurationGrid,
+	geometry::bdm::PeriodicBdm1,
+	geometry::box_geometry::BoxGeometry,
+	geometry::simplex::BoxBoundary,
+	histories::history::HistorySystem,
+	histories::temporal_layout::{TemporalGrid, TemporalOrder},
+	lifting::kvn_recipe::{CompactBumpRecipe, KvnRecipeLimits},
+	physical_space::PhysicalSpace,
+	readout::coordinate_values::{
 		AmplitudeRecipe, BasisIndicator, ConstantObservable, CoordinateObservable, DataIdentity,
 		QueryCosts, StoredAmplitudes,
 	},
-	history::HistorySystem,
-	kvn_recipe::{CompactBumpRecipe, KvnRecipeLimits},
-	physical_model::PhysicalModel,
-	physical_observation::{
+	readout::physical_observation::{
 		PhysicalObservableKind, PhysicalObservableLimits, PreparedPhysicalObservable,
 	},
-	physical_space::PhysicalSpace,
-	probability_observation::{
+	readout::probability_observation::{
 		DiagonalRange, HistoryProjection, KvnKineticEnergy, SHOT_DECODE_WORK, SamplingRequest,
 	},
-	simplex::BoxBoundary,
-	temporal_layout::{TemporalGrid, TemporalOrder},
-	temporal_observation::{TemporalInterpolation, TemporalInterpolationLimits},
+	readout::temporal_observation::{TemporalInterpolation, TemporalInterpolationLimits},
+	resources::constructed::{
+		ConstructedResourceLimits, ConstructedResourceReport, InverseResourceRequest,
+		ObservationResourceRequest, constructed_history_resources,
+	},
 };
 use quest_numerics::{Complex64, SparseFormat, SparseLimits, SparseMatrix};
 use std::cell::RefCell;

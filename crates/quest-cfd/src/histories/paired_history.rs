@@ -8,19 +8,19 @@
 )]
 use crate::{
 	CfdError,
+	cases::physical_model::PhysicalModel,
 	cases::{Case, CaseId, CaseRequest, ReferenceRequest},
-	classical_history::{ReferenceBudget, solve_reference},
-	configuration::ConfigurationGrid,
-	coordinate_values::DataIdentity,
+	configuration_space::configuration::ConfigurationGrid,
+	histories::classical_history::{ReferenceBudget, solve_reference},
+	histories::stream_history::{HistoryRowDynamics as _, HistoryStreamLimits},
+	histories::temporal_layout::{TemporalGrid, TemporalLayout, TemporalOrder},
 	lift::{
 		AdapterEvidence, AdmittedLift, EnsembleKind, EnsembleReference, InitialEnsemble, KvnLift,
 		Lift, LiftAdapter, LiftKind, LiftLimits, LiftOutcome, LiftReadout, LiftRequest,
 		ReadoutTime,
 	},
-	physical_model::PhysicalModel,
 	polynomial::PolynomialEvidence,
-	stream_history::{HistoryRowDynamics as _, HistoryStreamLimits},
-	temporal_layout::{TemporalGrid, TemporalLayout, TemporalOrder},
+	readout::coordinate_values::DataIdentity,
 };
 use quest_numerics::{Complex64, SparseLimits};
 use serde::{Deserialize, Serialize};
@@ -446,7 +446,7 @@ fn solve_history(
 			relative_residual: 1e-10,
 		},
 	)?;
-	let mut observations = crate::storage::reserved(2, invalid)?;
+	let mut observations = crate::resources::storage::reserved(2, invalid)?;
 	for (slab, fraction) in [(0, real(layout.slabs())? / 4.), (layout.slabs() - 1, 1.)] {
 		let weights = layout.interpolation(slab, fraction)?;
 		let readout = lift.read(ReadoutTime::Interpolated(weights), &reference.solution)?;
@@ -592,7 +592,7 @@ mod tests {
 	use super::*;
 	#[test]
 	fn the_fixed_model_fits_its_reservation() -> Result<(), CfdError> {
-		assert!(crate::PeriodicBdm1::assemble(0.01)?.retained_bytes()? <= MODEL);
+		assert!(crate::geometry::bdm::PeriodicBdm1::assemble(0.01)?.retained_bytes()? <= MODEL);
 		Ok(())
 	}
 	#[test]

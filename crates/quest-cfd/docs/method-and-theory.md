@@ -106,7 +106,7 @@ The chart is a mathematically complete representation, but global constraint eli
 
 ## 5. Pressure remains a physical diagnostic
 
-The physical construction is implemented in [bdm.rs](../src/bdm.rs) and [simplex.rs](../src/simplex.rs); their broader case boundaries are described in the [foundation](../foundation.md).
+The physical construction is implemented in [geometry/bdm.rs](../src/geometry/bdm.rs) and [geometry/simplex/](../src/geometry/simplex/); their broader case boundaries are described in the [foundation](../foundation.md).
 
 Pressure has disappeared from the coordinate ODE because kernel tests annihilate constraint reactions. It has not disappeared from the fluid model. The code reconstructs the full acceleration, forms $r_h(c)-M\dot c$, and fits it using all normal-trace reactions and integrated-divergence rows. The P0 pressure is recovered with the implementation's sign convention, while hybrid normal multipliers represent the other constraint forces.
 
