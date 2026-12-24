@@ -1,5 +1,7 @@
 use super::{Error, Result};
-use crate::{Complex64, NumericalPolicy, Route, ValidatedTransform, matrix};
+use crate::encoding::matrix;
+use crate::transform::{Route, ValidatedTransform};
+use crate::{Complex64, NumericalPolicy};
 use faer::{
 	Mat, MatRef, Par,
 	dyn_stack::{MemBuffer, MemStack},

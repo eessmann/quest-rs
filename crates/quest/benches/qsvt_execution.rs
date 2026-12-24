@@ -1,7 +1,9 @@
 use criterion::{BatchSize, Criterion};
 use quest::{Complex64 as C, Environment, QubitCount};
 use quest_qsp::{PhaseSequence, WxSymmetric};
-use quest_qsvt::{DenseEncodingBuilder, NumericalPolicy, TransformBuilder, ValidatedTransform};
+use quest_qsvt::NumericalPolicy;
+use quest_qsvt::encoding::DenseEncodingBuilder;
+use quest_qsvt::transform::{TransformBuilder, ValidatedTransform};
 use std::{
 	cell::RefCell,
 	hint::black_box,

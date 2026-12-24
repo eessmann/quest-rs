@@ -7,10 +7,11 @@ use crate::{
 	environment::RuntimeResources,
 };
 use quest_compile::{QuantumRegionBuilder, RegionPlan};
-use quest_qsvt::{
+use quest_qsvt::encoding::{
 	LogicalSpace, OracleUnitarityEvidence, ProjectedEncoding, Projection, ProjectionSpace,
-	ProjectorKind, Route, ValidatedTransform,
+	ProjectorKind,
 };
+use quest_qsvt::transform::{Route, ValidatedTransform};
 
 /// The transform, the lowered `plans` that will run and an overlap's input and reference
 /// vectors must be equal on every rank. A single process never encodes them.

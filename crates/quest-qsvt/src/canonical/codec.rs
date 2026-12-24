@@ -1,5 +1,6 @@
 //! The canonical bytes ranks compare a common input by.
-use crate::{CompactProjector, EncodingDescriptor, MatchingHeader};
+use crate::matching::MatchingHeader;
+use crate::replay::{CompactProjector, EncodingDescriptor};
 
 /// A value with one byte encoding, streamed so that no buffer grows with it.
 ///
@@ -91,14 +92,14 @@ impl Canonical for EncodingDescriptor {
 			source_identity,
 			construction_identity,
 		} = self;
-		let crate::EncodingLayout {
+		let crate::replay::EncodingLayout {
 			num_qubits,
 			system_mask,
 			workspace_mask,
 			clean_workspace_mask,
 			clean_workspace_value,
 		} = *layout;
-		let crate::EncodingErrors {
+		let crate::replay::EncodingErrors {
 			preparation,
 			encoding,
 			binary64_parameters,

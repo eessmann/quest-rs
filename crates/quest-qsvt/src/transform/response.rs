@@ -332,8 +332,8 @@ impl RouteMeaning {
 /// Controls whose polynomial variable and block extraction are explicit types.
 ///
 /// ```compile_fail
-/// fn wrong(builder: quest_qsvt::TransformBuilder<quest_qsvt::SuppliedEncoding>,
-///          controls: quest_qsvt::RouteResponse<quest_qsvt::HermitianArgument>) {
+/// fn wrong(builder: quest_qsvt::transform::TransformBuilder<quest_qsvt::transform::SuppliedEncoding>,
+///          controls: quest_qsvt::transform::RouteResponse<quest_qsvt::transform::HermitianArgument>) {
 ///     builder.multiplication_even(controls);
 /// }
 /// ```

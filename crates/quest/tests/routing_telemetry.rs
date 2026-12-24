@@ -19,11 +19,9 @@ use quest::{
 	},
 };
 use quest_qsp::{PhaseSequence, WxSymmetric};
-use quest_qsvt::{
-	NumericalPolicy,
-	portfolio::LcuStep,
-	replay_transform::{TransformSchedule, TransformStep},
-};
+use quest_qsvt::NumericalPolicy;
+use quest_qsvt::portfolio::LcuStep;
+use quest_qsvt::replay::{TransformSchedule, TransformStep};
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 fn children<'env, 'comm, 'runtime>(

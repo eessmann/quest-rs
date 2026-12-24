@@ -4,13 +4,13 @@
 	reason = "Bounded per-color angle rescaling and fixed record storage factors"
 )]
 use super::{PortfolioLimits, PortfolioResources, WeightedLcu, add, admit, bits, count, hash, mul};
-use crate::{
-	Complex64, CyclicPartition, EncodingDescriptor, Error, FrozenMatchingRecord, MatchingEncoding,
-	MatchingHeader, MatchingShard, NumericalPolicy, RecordCoverage, ReplayEncoding, ReplayGate,
-	Result,
-	matching_directory::{ReplayLimits, ShardDirectory},
-	replay_reference,
+use crate::matching::{
+	CyclicPartition, FrozenMatchingRecord, MatchingEncoding, MatchingHeader, MatchingShard,
+	RecordCoverage,
 };
+use crate::matching_directory::{ReplayLimits, ShardDirectory};
+use crate::replay::{EncodingDescriptor, ReplayEncoding, ReplayGate, replay_reference};
+use crate::{Complex64, Error, NumericalPolicy, Result};
 use std::sync::Arc;
 #[derive(Clone, Debug)]
 enum Source {

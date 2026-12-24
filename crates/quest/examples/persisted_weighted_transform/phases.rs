@@ -8,11 +8,9 @@ use super::{
 	runtime,
 };
 use quest::{collective::CollectiveEnvironment, qsvt::matching_lcu::PreparedMatchingLcu};
-use quest_qsvt::{
-	NumericalPolicy,
-	reciprocal::{ReciprocalPolynomial, SpectralBounds, SpectralEvidence},
-	replay_transform::TransformSchedule,
-};
+use quest_qsvt::NumericalPolicy;
+use quest_qsvt::reciprocal::{ReciprocalPolynomial, SpectralBounds, SpectralEvidence};
+use quest_qsvt::replay::TransformSchedule;
 use quest_qsvt_io::{IoPolicy, QspInput, read_qsp_json, write_qsp_json};
 use serde_json::{Value, json};
 use std::{path::Path, time::Instant};

@@ -5,7 +5,8 @@ use crate::{
 	collective::{CollectiveEnvironment, ExecutionContext, NodePlacement, Operation, Step},
 	qsvt::{matching::collective::PreparedMatching, source_transform::ExecutionLimits},
 };
-use quest_qsvt::{Canonical, NumericalPolicy};
+use quest_qsvt::NumericalPolicy;
+use quest_qsvt::canonical::Canonical;
 /// Independent source conversion and whole-live native preparation limits.
 /// Node placement comes from the environment.
 #[derive(Clone, Copy, Debug)]
@@ -79,7 +80,7 @@ fn work(records: usize, parts: usize, width: usize) -> Result<usize> {
 				records,
 				mul(
 					if parts == 1 { 2 } else { 1 },
-					quest_qsvt::record_fingerprint_work(7)?,
+					quest_qsvt::matching::record_fingerprint_work(7)?,
 				)?,
 			)?,
 		)?,
@@ -165,7 +166,8 @@ impl LoadedMatching {
 			let header = loaded.header();
 			header.validate()?;
 			if environment.resources.capabilities().gpu
-				|| quest_qsvt::CyclicPartition::new(rank, parts).ok() != Some(loaded.partition())
+				|| quest_qsvt::matching::CyclicPartition::new(rank, parts).ok()
+					!= Some(loaded.partition())
 				|| targets.len() > count.get()
 				|| targets.len() != header.num_qubits()?
 				|| loaded.records().len() > limits.max_local_records
@@ -262,7 +264,8 @@ impl LoadedMatching {
 				manifest_identity,
 				..
 			} = data;
-			let descriptor = quest_qsvt::EncodingDescriptor::from_matching_header(shard.header())?;
+			let descriptor =
+				quest_qsvt::replay::EncodingDescriptor::from_matching_header(shard.header())?;
 			// These are conservative admitted whole-stage caps, not a measured high-water
 			// mark. Native preparation audits its actual temporary/routing capacities too.
 			let resources = PersistedPreparationResources {

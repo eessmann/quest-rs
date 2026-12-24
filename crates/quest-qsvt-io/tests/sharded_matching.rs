@@ -1,6 +1,7 @@
 use googletest::prelude::*;
 use quest_numerics::{SparseLimits, SparseMatrix};
-use quest_qsvt::{CyclicPartition, MatchingEncoding, MatchingShard, NumericalPolicy};
+use quest_qsvt::NumericalPolicy;
+use quest_qsvt::matching::{CyclicPartition, MatchingEncoding, MatchingShard};
 use quest_qsvt_io::{
 	Complex64,
 	sharded_matching::{MatchingBucketReceipt, MatchingManifest, ShardIoLimits, write_bucket},

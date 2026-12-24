@@ -10,9 +10,8 @@ use crate::{
 	Error,
 	collective::{MpiCommunicator, Operation, Step},
 };
-use quest_qsvt::{
-	CyclicPartition, FrozenMatchingRecord, MatchingHeader, MatchingShard, NumericalPolicy,
-};
+use quest_qsvt::NumericalPolicy;
+use quest_qsvt::matching::{CyclicPartition, FrozenMatchingRecord, MatchingHeader, MatchingShard};
 use quest_qsvt_io::sharded_matching::{
 	MatchingBucketReceipt, MatchingManifest, ShardIoLimits, write_bucket,
 };
@@ -316,7 +315,9 @@ pub fn load_matching(
 					.checked_mul(4)
 					.and_then(|n| n.checked_add(parts.checked_mul(32)?))
 					.and_then(|n| n.checked_add(128))
-					.and_then(|n| n.checked_add(quest_qsvt::record_fingerprint_work(7).ok()?))
+					.and_then(|n| {
+						n.checked_add(quest_qsvt::matching::record_fingerprint_work(7).ok()?)
+					})
 					.ok_or(Error::Overflow)?,
 			)
 			.and_then(|n| n.checked_add(limits.io.max_manifest_bytes))

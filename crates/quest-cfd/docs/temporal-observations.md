@@ -100,7 +100,7 @@ construction is:
 ```rust,ignore
 use quest_cfd::temporal_observation::{TemporalInterpolation, TemporalInterpolationLimits};
 use quest_cfd::temporal_encoding::{TemporalEncoding, TemporalEncodingLimits};
-use quest_qsvt::ReplayEncoding;
+use quest_qsvt::replay::ReplayEncoding;
 
 let weights = history.layout().interpolation(0, 0.25)?;
 let interpolation = TemporalInterpolation::new(weights, TemporalInterpolationLimits::default())?;

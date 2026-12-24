@@ -14,10 +14,8 @@ use crate::{
 	qsvt::replay_native::{ReplayAdmission, ReplayGateExecutor},
 	values::reserve_vec,
 };
-use quest_qsvt::{
-	ReplayGate,
-	state_preparation::{map_preparation_gate, visit_preparation_gates},
-};
+use quest_qsvt::replay::ReplayGate;
+use quest_qsvt::state_preparation::{map_preparation_gate, visit_preparation_gates};
 mod tree;
 mod wire;
 use wire::broadcast;

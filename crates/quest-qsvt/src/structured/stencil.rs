@@ -1,10 +1,12 @@
 //! Weighted arithmetic tensor-shift stencils without CSR or basis enumeration.
-use crate::{
-	Complex64, EncodingBuilder, Error, ExplicitUnitaryPremise, Left, LogicalSpace, Normalization,
-	NumericalPolicy, OracleFragment, ProjectedEncoding, ReplayGate, ReplayKind, Result, Right,
-	TensorShiftEncoding,
-	matching::{admit, bit},
+use crate::encoding::{
+	EncodingBuilder, ExplicitUnitaryPremise, Left, LogicalSpace, Normalization, ProjectedEncoding,
+	Right,
 };
+use crate::matching::{admit, bit};
+use crate::replay::{ReplayGate, ReplayKind};
+use crate::structured::TensorShiftEncoding;
+use crate::{Complex64, Error, NumericalPolicy, OracleFragment, Result};
 use std::ops::{Mul, Neg};
 use std::sync::Arc;
 /// Immutable coefficient and reversible arithmetic source recipe.
@@ -90,7 +92,7 @@ impl StructuredStencilEncoding {
 				)
 			})
 			.and_then(|n| n.checked_add(size_of::<Self>()))
-			.and_then(|n| n.checked_add(crate::RECORD_FINGERPRINT_SCRATCH_BYTES))
+			.and_then(|n| n.checked_add(crate::matching::RECORD_FINGERPRINT_SCRATCH_BYTES))
 			.ok_or(Error::Budget("stencil construction storage"))?;
 		admit(peak, policy)?;
 		terms.retain(|(w, _)| w.re != 0.0 || w.im != 0.0);
@@ -122,7 +124,7 @@ impl StructuredStencilEncoding {
 		}
 		let identity_work = frozen
 			.len()
-			.checked_mul(crate::record_fingerprint_work(3)?)
+			.checked_mul(crate::matching::record_fingerprint_work(3)?)
 			.ok_or(Error::Budget("stencil identity work"))?;
 		let mut result = Self {
 			system_qubits,
@@ -135,7 +137,7 @@ impl StructuredStencilEncoding {
 			source_identity: 0,
 			identity_work,
 		};
-		result.source_identity = crate::owned_replay::stencil_source_identity(&result)?;
+		result.source_identity = crate::replay::stencil_source_identity(&result)?;
 		let mut count = 0_usize;
 		result.visit_gates(false, |_| result_count(&mut count))?;
 		result.gate_count = count;

@@ -13,7 +13,7 @@ use crate::{
 	values::{bytes_for, reserve_vec},
 };
 use quest_compile::{Control, ControlState, OracleFragment, QuantumRegionBuilder};
-use quest_qsvt::ValidatedTransform;
+use quest_qsvt::transform::ValidatedTransform;
 use std::ops::{Add, Div, Mul, Sub};
 
 pub struct MissingVector;
@@ -218,7 +218,7 @@ impl<'env> AdmittedRegisters<'env> {
 // dense definition. Caller-owned overlap vectors and the state buffer are explicit.
 fn pack_branch(
 	amplitudes: &mut [Complex64],
-	projection: &quest_qsvt::Projection,
+	projection: &quest_qsvt::encoding::Projection,
 	coefficients: &[Complex64],
 	width: usize,
 	policy: quest_qsvt::NumericalPolicy,

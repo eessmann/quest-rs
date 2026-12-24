@@ -1,7 +1,9 @@
 use faer::{MatRef, mat};
 use googletest::prelude::*;
 use quest_qsp::{PhaseSequence, WxImaginaryU00, WxLaurent, WxSymmetric};
-use quest_qsvt::{Complex64, DenseEncodingBuilder, NumericalPolicy, TransformBuilder};
+use quest_qsvt::encoding::DenseEncodingBuilder;
+use quest_qsvt::transform::TransformBuilder;
+use quest_qsvt::{Complex64, NumericalPolicy};
 use std::ops::{Mul, Sub};
 
 fn check(actual: MatRef<'_, Complex64>, input: MatRef<'_, Complex64>, scale: f64, constant: bool) {

@@ -11,7 +11,8 @@ use prepared_source::Layout;
 use quest::qsvt::matching::collective::PreparedMatching;
 use quest::qsvt::source_transform::{Controls, ExecutionLimits, PreparedSource};
 use quest::{MemoryBudget, QubitCount};
-use quest_qsvt::{FrozenMatchingRecord, MatchingEncoding, MatchingShard, NumericalPolicy};
+use quest_qsvt::NumericalPolicy;
+use quest_qsvt::matching::{FrozenMatchingRecord, MatchingEncoding, MatchingShard};
 
 #[path = "matching_collective/buffer_reuse.rs"]
 mod buffer_reuse;
@@ -116,11 +117,11 @@ fn reject_balanced_sign_flip(environment: &CollectiveEnvironment<'_, '_>) -> Res
 	let positive = (0..4)
 		.map(|source| FrozenMatchingRecord::edge(0, source, source ^ 1, 0.0, quarter))
 		.collect::<quest_qsvt::Result<Vec<_>>>()?;
-	let mut summary = quest_qsvt::RecordCoverage::default();
+	let mut summary = quest_qsvt::matching::RecordCoverage::default();
 	for record in &positive {
 		summary.add(record)?;
 	}
-	let header = quest_qsvt::MatchingHeader {
+	let header = quest_qsvt::matching::MatchingHeader {
 		rows: 4,
 		cols: 4,
 		system_qubits: 2,
@@ -134,7 +135,7 @@ fn reject_balanced_sign_flip(environment: &CollectiveEnvironment<'_, '_>) -> Res
 	};
 	let rank = usize::try_from(comm.rank())?;
 	let parts = usize::try_from(comm.size())?;
-	let part = quest_qsvt::CyclicPartition::new(rank, parts)?;
+	let part = quest_qsvt::matching::CyclicPartition::new(rank, parts)?;
 	let changed = positive
 		.into_iter()
 		.map(|r| r.column())
@@ -144,7 +145,7 @@ fn reject_balanced_sign_flip(environment: &CollectiveEnvironment<'_, '_>) -> Res
 	let baseline = environment.view().allocated_bytes();
 	let changed = MatchingShard::from_parts(
 		header,
-		quest_qsvt::CyclicPartition::new(rank, parts)?,
+		quest_qsvt::matching::CyclicPartition::new(rank, parts)?,
 		changed,
 		policy,
 	);
@@ -343,7 +344,7 @@ fn reject_malformed(
 		expect_true!(
 			MatchingShard::from_parts(
 				shard.header(),
-				quest_qsvt::CyclicPartition::new(0, 1)?,
+				quest_qsvt::matching::CyclicPartition::new(0, 1)?,
 				changed,
 				policy
 			)
@@ -352,7 +353,7 @@ fn reject_malformed(
 		expect_true!(
 			MatchingShard::from_parts(
 				shard.header(),
-				quest_qsvt::CyclicPartition::new(0, 1)?,
+				quest_qsvt::matching::CyclicPartition::new(0, 1)?,
 				vec![],
 				policy
 			)

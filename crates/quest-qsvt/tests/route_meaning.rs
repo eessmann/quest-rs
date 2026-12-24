@@ -1,7 +1,7 @@
 use googletest::prelude::*;
 use quest_polynomial::{Chebyshev, Complex64, Limits, Monomial, Polynomial};
 use quest_qsp::{SynthesisAlgorithm, SynthesisBuilder};
-use quest_qsvt::{GramArgument, HermitianArgument, RouteTarget};
+use quest_qsvt::transform::{GramArgument, HermitianArgument, RouteTarget};
 
 #[gtest]
 fn basis_conversion_and_gram_reduction_keep_distinct_mathematical_targets() -> Result<()> {

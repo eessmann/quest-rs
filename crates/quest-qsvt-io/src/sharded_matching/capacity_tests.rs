@@ -120,7 +120,7 @@ fn identity_shard() -> Result<MatchingShard> {
 		FrozenMatchingRecord::edge(0, 0, 0, 0.0, 0.0)?,
 		FrozenMatchingRecord::edge(0, 1, 1, 0.0, 0.0)?,
 	];
-	let mut coverage = quest_qsvt::RecordCoverage::default();
+	let mut coverage = quest_qsvt::matching::RecordCoverage::default();
 	for record in &records {
 		coverage.add(record)?;
 	}

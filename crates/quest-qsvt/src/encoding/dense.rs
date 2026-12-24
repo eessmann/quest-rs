@@ -1,7 +1,7 @@
-use crate::{
-	Complex64, EncodingBuilder, Error, Left, LogicalSpace, Missing, Normalization, NumericalPolicy,
-	ProjectedEncoding, Result, Right, matrix,
+use crate::encoding::{
+	EncodingBuilder, Left, LogicalSpace, Missing, Normalization, ProjectedEncoding, Right, matrix,
 };
+use crate::{Complex64, Error, NumericalPolicy, Result};
 use faer::{
 	Mat, MatRef, Par,
 	dyn_stack::{MemBuffer, MemStack},
@@ -17,7 +17,7 @@ pub struct DenseNormalization(Normalization);
 /// retained independently; zero padding never changes their interpretation.
 /// ```compile_fail
 /// # fn example(matrix: faer::MatRef<'_, quest_qsvt::Complex64>) -> quest_qsvt::Result<()> {
-/// quest_qsvt::DenseEncodingBuilder::new(matrix, quest_qsvt::NumericalPolicy::default())?.build();
+/// quest_qsvt::encoding::DenseEncodingBuilder::new(matrix, quest_qsvt::NumericalPolicy::default())?.build();
 /// # Ok(()) }
 /// ```
 #[derive(Debug)]

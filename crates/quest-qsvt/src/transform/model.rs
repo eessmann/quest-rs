@@ -1,20 +1,11 @@
-mod response;
-mod routes;
-pub use response::{
-	ArgumentDomain, ComponentSelection, EvenResponse, FullResponse, GramArgument,
-	HermitianArgument, OddResponse, ResponseArgument, ResponseComponent, ResponseEvidence,
-	RouteMeaning, RouteResponse, RouteTarget,
-};
-
-use crate::{
-	Complex64, Error, Missing, Normalization, OperandLayout, ProjectedEncoding, Projection, Result,
-	materialize_program, matrix,
-};
+use crate::encoding::{Normalization, OperandLayout, ProjectedEncoding, Projection, matrix};
+use crate::materialize::materialize_program;
+use crate::{Complex64, Error, Result};
 use faer::Mat;
 use quest_compile::BoundRegion;
 use quest_qsp::{
-	ControlSequence, ConvertedProjectorPhases, PhaseConvention, PhaseSequence, WxImaginaryU00,
-	WxLaurent, WxSymmetric,
+	ConvertedProjectorPhases, PhaseConvention, PhaseSequence, WxImaginaryU00, WxLaurent,
+	WxSymmetric,
 };
 
 /// Explicit construction and logical-extraction route.
@@ -82,7 +73,7 @@ pub enum TransformContinuation {
 /// Owned staged transform. Projection and continuation cannot be implicitly
 /// discarded to obtain an oracle. All matrices and circuit bodies are immutable.
 /// ```compile_fail
-/// fn invalid(transform: quest_qsvt::ValidatedTransform) -> quest_compile::Result<()> {
+/// fn invalid(transform: quest_qsvt::transform::ValidatedTransform) -> quest_compile::Result<()> {
 ///     let mut body = quest_compile::QuantumRegionBuilder::new(3, 0)?;
 ///     body.oracle(&transform, &[], &[])?;
 ///     Ok(())
@@ -92,7 +83,7 @@ pub enum TransformContinuation {
 pub struct ValidatedTransform {
 	pub(super) encoding: ProjectedEncoding,
 	pub(super) route: Route,
-	pub(super) meaning: Option<crate::RouteMeaning>,
+	pub(super) meaning: Option<crate::transform::RouteMeaning>,
 	pub(super) convention: &'static str,
 	pub(super) degree: usize,
 	pub(super) layout: OperandLayout,
@@ -109,7 +100,7 @@ pub struct ValidatedTransform {
 impl ValidatedTransform {
 	/// Immutable generalized target, variable, component selection and evidence.
 	#[must_use]
-	pub const fn route_meaning(&self) -> Option<&crate::RouteMeaning> {
+	pub const fn route_meaning(&self) -> Option<&crate::transform::RouteMeaning> {
 		self.meaning.as_ref()
 	}
 
@@ -263,237 +254,5 @@ impl StandardConvention for WxLaurent {
 impl StandardConvention for WxImaginaryU00 {
 	fn projector_phases(sequence: &PhaseSequence<Self>) -> ConvertedProjectorPhases {
 		sequence.projector_phases_with_diagnostics()
-	}
-}
-
-/// Builder state retaining an owned encoding; constructed by `encoding()`.
-#[derive(Debug)]
-pub struct SuppliedEncoding(ProjectedEncoding);
-/// Builder state retaining a typed standard phase sequence.
-#[derive(Debug)]
-pub struct StandardRecipe<C: StandardConvention>(PhaseSequence<C>);
-/// Builder state holding independently certified, already converted projector phases.
-#[cfg(feature = "certification")]
-#[derive(Debug)]
-pub struct CertifiedStandardRecipe(
-	std::sync::Arc<quest_qsp::certification::CertifiedProjectorPhases>,
-);
-/// Builder state retaining generalized controls and an explicit route.
-#[derive(Debug)]
-pub struct GeneralizedRecipe {
-	controls: ControlSequence,
-	meaning: crate::RouteMeaning,
-	route: Route,
-}
-
-/// Consuming builder: supply one encoding and one typed sequence/route before
-/// `build` becomes available. Physical operands can be supplied independently.
-/// ```compile_fail
-/// quest_qsvt::TransformBuilder::new().build();
-/// ```
-#[derive(Debug)]
-pub struct TransformBuilder<E = Missing, R = Missing> {
-	encoding: E,
-	recipe: R,
-	layout: Option<OperandLayout>,
-}
-impl Default for TransformBuilder {
-	fn default() -> Self {
-		Self::new()
-	}
-}
-impl TransformBuilder {
-	/// Begin with neither encoding nor route supplied.
-	#[must_use]
-	pub const fn new() -> Self {
-		Self {
-			encoding: Missing,
-			recipe: Missing,
-			layout: None,
-		}
-	}
-}
-impl<R> TransformBuilder<Missing, R> {
-	/// Consume the source encoding. Clone it explicitly when building several routes.
-	#[must_use]
-	pub fn encoding(self, encoding: ProjectedEncoding) -> TransformBuilder<SuppliedEncoding, R> {
-		TransformBuilder {
-			encoding: SuppliedEncoding(encoding),
-			recipe: self.recipe,
-			layout: self.layout,
-		}
-	}
-}
-impl<E, R> TransformBuilder<E, R> {
-	/// Choose physical operands; `build()` checks source width and auxiliary use.
-	/// Omit this to use [`OperandLayout::canonical`].
-	#[must_use]
-	pub fn operands(mut self, layout: OperandLayout) -> Self {
-		self.layout = Some(layout);
-		self
-	}
-}
-impl<E> TransformBuilder<E, Missing> {
-	/// Use the actual converted payload certified against its original real polynomial.
-	/// This factory retains the immutable evidence and emits its readout angle unchanged.
-	#[cfg(feature = "certification")]
-	#[must_use]
-	pub fn certified_standard(
-		self,
-		certificate: quest_qsp::certification::CertifiedProjectorPhases,
-	) -> TransformBuilder<E, CertifiedStandardRecipe> {
-		TransformBuilder {
-			encoding: self.encoding,
-			recipe: CertifiedStandardRecipe(std::sync::Arc::new(certificate)),
-			layout: self.layout,
-		}
-	}
-
-	/// Select a standard route with an admitted, convention-typed QSP sequence.
-	///
-	/// Even degree extracts on the right space; odd degree maps right to left.
-	/// Numerical phase-conversion diagnostics are retained separately from any
-	/// upstream polynomial certificate.
-	#[must_use]
-	pub fn standard<C: StandardConvention>(
-		self,
-		sequence: PhaseSequence<C>,
-	) -> TransformBuilder<E, StandardRecipe<C>> {
-		TransformBuilder {
-			encoding: self.encoding,
-			recipe: StandardRecipe(sequence),
-			layout: self.layout,
-		}
-	}
-	fn generalized<V: crate::ResponseArgument, P: crate::ResponseComponent>(
-		self,
-		response: crate::RouteResponse<V, P>,
-		route: Route,
-	) -> TransformBuilder<E, GeneralizedRecipe> {
-		TransformBuilder {
-			encoding: self.encoding,
-			recipe: {
-				let (controls, meaning) = response.into_parts();
-				GeneralizedRecipe {
-					controls,
-					meaning,
-					route,
-				}
-			},
-			layout: self.layout,
-		}
-	}
-	/// Select `p(B)` on a common logical space, for `B = A / alpha`.
-	///
-	/// Building requires numerical whole-oracle Hermiticity, projector
-	/// agreement, and ordered left/right basis agreement at fixed `1e-12`.
-	#[must_use]
-	pub fn direct(
-		self,
-		controls: crate::RouteResponse<crate::HermitianArgument>,
-	) -> TransformBuilder<E, GeneralizedRecipe> {
-		self.generalized(controls, Route::DirectHermitian)
-	}
-	/// Select `p([[0, B], [B†, 0]])` on the joint left-then-right logical space.
-	#[must_use]
-	pub fn hermitianized_full(
-		self,
-		controls: crate::RouteResponse<crate::HermitianArgument>,
-	) -> TransformBuilder<E, GeneralizedRecipe> {
-		self.generalized(controls, Route::HermitianizedFull)
-	}
-	/// Select the right-right block of the Hermitianized polynomial response.
-	#[must_use]
-	pub fn hermitianized_even(
-		self,
-		controls: crate::RouteResponse<crate::HermitianArgument, crate::EvenResponse>,
-	) -> TransformBuilder<E, GeneralizedRecipe> {
-		self.generalized(controls, Route::HermitianizedEven)
-	}
-	/// Select the left-right block of the Hermitianized polynomial response.
-	#[must_use]
-	pub fn hermitianized_odd(
-		self,
-		controls: crate::RouteResponse<crate::HermitianArgument, crate::OddResponse>,
-	) -> TransformBuilder<E, GeneralizedRecipe> {
-		self.generalized(controls, Route::HermitianizedOdd)
-	}
-	/// Select the reduced response `p(B†B)` on the right logical space.
-	/// The supplied control degree remains the transform's reported degree.
-	#[must_use]
-	pub fn multiplication_even(
-		self,
-		controls: crate::RouteResponse<crate::GramArgument>,
-	) -> TransformBuilder<E, GeneralizedRecipe> {
-		self.generalized(controls, Route::MultiplicationEven)
-	}
-	/// Select `B p(B†B)` from right to left, for `B = A / alpha`.
-	///
-	/// Retains a bridge projection and a forward source continuation even when
-	/// the supplied reduced control degree is zero.
-	#[must_use]
-	pub fn multiplication_odd(
-		self,
-		controls: crate::RouteResponse<crate::GramArgument>,
-	) -> TransformBuilder<E, GeneralizedRecipe> {
-		self.generalized(controls, Route::MultiplicationOdd)
-	}
-}
-impl<C: StandardConvention> TransformBuilder<SuppliedEncoding, StandardRecipe<C>> {
-	/// # Errors
-	/// Rejects invalid layouts, finite conversion failures, and construction budgets.
-	pub fn build(self) -> Result<ValidatedTransform> {
-		let encoding = self.encoding.0;
-		let layout = checked_layout(self.layout, &encoding, Route::Standard)?;
-		routes::standard(encoding, &self.recipe.0, layout)
-	}
-}
-impl TransformBuilder<SuppliedEncoding, GeneralizedRecipe> {
-	/// # Errors
-	/// Rejects route premises, layout mismatches, and construction budgets.
-	pub fn build(self) -> Result<ValidatedTransform> {
-		let encoding = self.encoding.0;
-		let layout = checked_layout(self.layout, &encoding, self.recipe.route)?;
-		let mut result =
-			routes::generalized(encoding, &self.recipe.controls, self.recipe.route, layout)?;
-		result.meaning = Some(self.recipe.meaning);
-		Ok(result)
-	}
-}
-fn checked_layout(
-	layout: Option<OperandLayout>,
-	encoding: &ProjectedEncoding,
-	route: Route,
-) -> Result<OperandLayout> {
-	let layout = match layout {
-		Some(layout) => layout,
-		None => OperandLayout::canonical(encoding.num_qubits(), route.auxiliary())?,
-	};
-	if layout.source().len() != encoding.num_qubits()
-		|| layout.auxiliary().is_some() != route.auxiliary()
-	{
-		return Err(Error::Encoding("operand layout does not match route"));
-	}
-	Ok(layout)
-}
-
-#[cfg(feature = "certification")]
-impl TransformBuilder<SuppliedEncoding, CertifiedStandardRecipe> {
-	/// # Errors
-	/// Rejects invalid operand layouts or numerical construction resources.
-	pub fn build(self) -> Result<ValidatedTransform> {
-		let encoding = self.encoding.0;
-		let layout = checked_layout(self.layout, &encoding, Route::Standard)?;
-		let certificate = self.recipe.0;
-		let mut result = routes::standard_projector(
-			encoding,
-			certificate.values(),
-			certificate.readout_phase(),
-			"reflection-signal-real-readout",
-			0.0,
-			layout,
-		)?;
-		result.projector_certificate = Some(certificate);
-		Ok(result)
 	}
 }

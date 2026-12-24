@@ -5,12 +5,11 @@
 )]
 use crate::{CfdError, history::HistorySystem, invalid_parameter};
 use quest_numerics::{Complex64, SparseLimits};
-use quest_qsvt::{
-	MatchingEncoding, NumericalPolicy,
-	reciprocal::ReciprocalPolynomial,
-	replay_transform::ReplayTransform,
-	state_preparation::{AmplitudePreparation, PreparationLimits},
-};
+use quest_qsvt::NumericalPolicy;
+use quest_qsvt::matching::MatchingEncoding;
+use quest_qsvt::reciprocal::ReciprocalPolynomial;
+use quest_qsvt::replay::ReplayTransform;
+use quest_qsvt::state_preparation::{AmplitudePreparation, PreparationLimits};
 
 /// Explicit simulator selection. Native execution requires the `quantum` feature.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
