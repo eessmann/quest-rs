@@ -19,8 +19,12 @@ mod ownership;
 mod path;
 mod proposal;
 mod publication;
+#[cfg(feature = "workers")]
+mod schedule;
 mod scoring;
 mod search;
+#[cfg(feature = "workers")]
+mod trace;
 #[cfg(feature = "workers")]
 mod worker;
 
@@ -28,6 +32,8 @@ use ownership::Candidate;
 #[cfg(feature = "workers")]
 pub use path::BeamCertificate;
 use publication::run_inner;
+#[cfg(feature = "workers")]
+pub use trace::{BeamWorkerDisposition, BeamWorkerFamily, BeamWorkerTraceEntry};
 #[cfg(feature = "workers")]
 use worker::{ApproxEvidence, ApproxHistory, ExactHistory, WorkerContext};
 
@@ -111,6 +117,8 @@ pub struct BeamReport {
 	#[cfg(feature = "workers")]
 	pub(crate) worker_requests: usize,
 	#[cfg(feature = "workers")]
+	pub(crate) worker_trace: Vec<BeamWorkerTraceEntry>,
+	#[cfg(feature = "workers")]
 	pub(crate) exact_regions: Vec<Arc<crate::ExactRegionCertificate>>,
 	#[cfg(feature = "workers")]
 	retained_exact_history: Option<Arc<ExactHistory>>,
@@ -189,10 +197,18 @@ impl BeamReport {
 	}
 	#[cfg(feature = "workers")]
 	#[must_use]
-	/// Conservatively admitted worker request slots. A failed MITM preflight
-	/// may consume a slot; a successful no-window probe refunds it.
+	/// Actual dispatched worker requests under the shared hard cap.
+	/// Missing windows and ordering exclusions do not consume a slot;
+	/// declines and timeouts do.
 	pub const fn worker_requests(&self) -> usize {
 		self.worker_requests
+	}
+	#[cfg(feature = "workers")]
+	#[must_use]
+	/// Bounded ordered trace of actually dispatched worker requests, kept
+	/// distinct from winner evidence on the finally published path.
+	pub fn worker_trace(&self) -> &[BeamWorkerTraceEntry] {
+		&self.worker_trace
 	}
 	#[cfg(feature = "workers")]
 	#[must_use]

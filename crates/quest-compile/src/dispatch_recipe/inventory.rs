@@ -1,18 +1,5 @@
-//! Pure description of the native dispatch and numerical preparation used by the facade.
-//! Counts describe API calls and payloads, not backend kernels or allocator peaks.
-mod gate;
-mod library;
-mod matrix;
-mod oracle;
-
-pub use gate::{DispatchStep, GateDecomposition, GateRecipe, NativeDispatch, PrimitiveGate};
-pub use library::{GateRecipeKey, GateRecipeLibrary, GateRecipeStorage};
-pub use matrix::{MatrixKey, MatrixRecipe};
-pub use oracle::{
-	OracleProfile, discover_oracle_profiles, discover_oracle_profiles_with_limits,
-	oracle_profile_storage_bytes,
-};
-
+//! Pure payload and dispatch inventory walking under checked limits.
+use super::{GateRecipe, MatrixKey, MatrixRecipe};
 use crate::{
 	BudgetCategory, BudgetLease, BudgetLedger, Control, ControlState, Error, GateAction, Operation,
 	RegionPlan, Result,
@@ -22,9 +9,9 @@ use std::collections::BTreeSet;
 /// Finite ceilings applied before recursively expanding oracle work or publishing payloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecipeLimits {
-	work: usize,
-	profiles: usize,
-	storage_bytes: usize,
+	pub(super) work: usize,
+	pub(super) profiles: usize,
+	pub(super) storage_bytes: usize,
 }
 impl Default for RecipeLimits {
 	fn default() -> Self {

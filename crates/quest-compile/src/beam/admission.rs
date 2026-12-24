@@ -65,7 +65,6 @@ pub(super) struct WorkerReservation {
 	pub(super) proof: BudgetLease,
 	pub(super) work: Option<WorkAllowance>,
 	pub(super) maximum: u64,
-	pub(super) seed: u64,
 }
 
 #[cfg(feature = "workers")]
@@ -74,8 +73,6 @@ pub(super) fn reserve_worker(
 	ledger: &BudgetLedger,
 	work_mode: WorkerWork,
 	proof_bytes: usize,
-	worker_seed: u64,
-	worker_requests: usize,
 	storage_label: &'static str,
 ) -> Result<ReservationOutcome<WorkerReservation>> {
 	let lease = match reserve_candidate(parent, ledger) {
@@ -111,15 +108,11 @@ pub(super) fn reserve_worker(
 			(Some(work), proof, maximum)
 		}
 	};
-	let seed = worker_seed
-		.checked_add(u64::try_from(worker_requests).map_err(|_| Error::Budget("beam worker seed"))?)
-		.ok_or(Error::Budget("beam worker seed"))?;
 	Ok(ReservationOutcome::Admitted(WorkerReservation {
 		lease,
 		proof,
 		work,
 		maximum,
-		seed,
 	}))
 }
 

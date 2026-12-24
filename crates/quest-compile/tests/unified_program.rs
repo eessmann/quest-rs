@@ -1,4 +1,4 @@
-#![cfg(feature = "synthesis")]
+#![cfg(all(feature = "macros", feature = "synthesis"))]
 use googletest::prelude::*;
 use quest_compile::language::{
 	GateKind,
