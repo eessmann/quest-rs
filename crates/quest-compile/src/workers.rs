@@ -425,10 +425,6 @@ impl RotationSynthesisPasses for QuantumRegion {
 	/// the smaller of `limits.bytes` and 64 MiB across the invocation.
 	/// # Errors
 	/// Rejects unbound rotation angles, unsupported ordering, budgets and failed certificates.
-	#[expect(
-		clippy::too_many_lines,
-		reason = "Atomic candidate generation, independent admission and provenance publication remain together"
-	)]
 	fn synthesize_rotations(
 		self,
 		client: &impl crate::RotationGenerator,
@@ -436,140 +432,168 @@ impl RotationSynthesisPasses for QuantumRegion {
 		seed: u64,
 		limits: Limits,
 	) -> Result<(Self, SynthesisReport), WorkerError> {
-		if !epsilon_per_rotation.is_finite()
-			|| epsilon_per_rotation <= 0.0
-			|| epsilon_per_rotation >= 1.0
-		{
-			return Err(WorkerError::Budget("rotation tolerance"));
-		}
-		if !self.explicit_edges().is_empty() {
-			return Err(WorkerError::Ordering);
-		}
-		let mut report = SynthesisReport {
-			claim: crate::ScopedClaim::unchanged(crate::OptimizerSnapshot::Region(
-				self.snapshot_id(),
-			)),
-			rotations: Vec::new(),
-			operator_error_bound: self
-				.occurrences()
-				.iter()
-				.all(|o| o.operation.exact_unitary())
-				.then(|| RBig::from(0)),
-			provenance: Arc::clone(self.provenance_arc()),
-			before_operations: self.occurrences().len(),
-			after_operations: 0,
-		};
-		let epsilon = quest_math::dyadic_from_bits(epsilon_per_rotation.to_bits(), limits)?;
-		let mut budget = ProvenanceBudget::new(limits);
-		let mut graph = budget.edit(&self)?;
-		let mut next = graph.next_occurrence();
-		let mut output = Vec::new();
-		for occurrence in self.occurrences() {
-			if let Some(target) = rotation(&occurrence.operation, limits)? {
-				if report.rotations.len() >= 32 {
-					return Err(WorkerError::Budget("synthesis requests"));
-				}
-				let request_seed = seed
-					.checked_add(
-						u64::try_from(report.rotations.len())
-							.map_err(|_| WorkerError::Budget("seed"))?,
-					)
-					.ok_or(WorkerError::Budget("seed"))?;
-				let certificate = crate::generator::generate_checked(
-					client,
-					&target,
-					epsilon_per_rotation,
-					request_seed,
-					limits,
-				)?;
-				let SemanticOperation::Gate {
-					targets, controls, ..
-				} = &occurrence.operation
-				else {
-					return Err(Error::NotUnitary.into());
-				};
-				let interface = occurrence.operation.qubits().collect::<Vec<_>>();
-				let added_controls = positional_controls(controls)?;
-				let lifted = quest_math::lift_controlled_rotation(
-					&certificate,
-					interface.len(),
-					0,
-					&added_controls,
-					limits,
-				)?;
-				admit_output(
-					output.len(),
-					lifted.sequence().operations.len(),
-					self.limits().max_operations,
-				)?;
-				let (replacement, provenance) = replacement(
-					lifted.sequence(),
-					&interface,
-					std::slice::from_ref(occurrence),
-					&mut next,
-					&mut budget,
-					&mut graph,
-				)?;
-				output.extend(replacement);
-				if let Some(bound) = &mut report.operator_error_bound {
-					*bound = std::ops::Add::add(&*bound, &epsilon);
-				}
-				report.rotations.push(RotationCertificate {
-					occurrence: occurrence.id,
-					input: occurrence.provenance,
-					provenance,
-					targets: targets.clone(),
-					controls: controls.clone(),
-					seed: request_seed,
-					certificate,
-				});
-			} else {
-				admit_output(output.len(), 1, self.limits().max_operations)?;
-				budget.charge(1)?;
-				output.push(occurrence.clone());
-			}
-		}
-		for certificate in &report.rotations {
-			let evidence = crate::CompilationEvidence {
-				version: 3,
-				scope: crate::EvidenceScope::HistoricalLocalCertificate,
-				location: crate::EvidenceLocation::Finite {
-					occurrence: certificate.occurrence,
-					targets: certificate.targets.to_vec(),
-					controls: certificate.controls.to_vec(),
-					outputs: output
-						.iter()
-						.filter(|o| o.provenance == certificate.provenance)
-						.map(|o| o.id)
-						.collect(),
-					input: self.snapshot_id(),
-					output: certificate.provenance,
-				},
-				algorithm: client.algorithm().into(),
-				seed: certificate.seed,
-				target: certificate.certificate.target().clone(),
-				candidate: certificate.certificate.candidate().clone(),
-				epsilon_bits: epsilon_per_rotation.to_bits(),
-				limits,
-			};
-			graph.append_evidence(Arc::new(evidence), budget.remaining)?;
-		}
-		report.after_operations = output.len();
-		report.provenance = budget.finish(graph, next)?;
-		if report.rotations.is_empty() {
-			report.operator_error_bound = None;
-			return Ok((self, report));
-		}
-		let kind = if report.operator_error_bound.is_some() {
-			crate::PassClaim::GlobalCertified
-		} else {
-			crate::PassClaim::LocalCertified
-		};
-		let (program, claim) =
-			crate::optimize::publish_region(&self, output, &report.provenance, kind)?;
-		report.claim = claim;
-		Ok((program, report))
+		let mut dispatched = None;
+		synthesize_rotations_tracked(
+			self,
+			client,
+			epsilon_per_rotation,
+			seed,
+			limits,
+			&mut dispatched,
+		)
 	}
+}
+
+#[expect(
+	clippy::redundant_pub_crate,
+	clippy::too_many_lines,
+	reason = "Internal beam dispatch tracking helper must not enter the public facade; generation, admission and publication remain atomic"
+)]
+pub(crate) fn synthesize_rotations_tracked(
+	source: QuantumRegion,
+	client: &impl crate::RotationGenerator,
+	epsilon_per_rotation: f64,
+	seed: u64,
+	limits: Limits,
+	dispatched: &mut Option<(usize, usize)>,
+) -> Result<(QuantumRegion, SynthesisReport), WorkerError> {
+	if !epsilon_per_rotation.is_finite()
+		|| epsilon_per_rotation <= 0.0
+		|| epsilon_per_rotation >= 1.0
+	{
+		return Err(WorkerError::Budget("rotation tolerance"));
+	}
+	if !source.explicit_edges().is_empty() {
+		return Err(WorkerError::Ordering);
+	}
+	let mut report = SynthesisReport {
+		claim: crate::ScopedClaim::unchanged(crate::OptimizerSnapshot::Region(
+			source.snapshot_id(),
+		)),
+		rotations: Vec::new(),
+		operator_error_bound: source
+			.occurrences()
+			.iter()
+			.all(|o| o.operation.exact_unitary())
+			.then(|| RBig::from(0)),
+		provenance: Arc::clone(source.provenance_arc()),
+		before_operations: source.occurrences().len(),
+		after_operations: 0,
+	};
+	let epsilon = quest_math::dyadic_from_bits(epsilon_per_rotation.to_bits(), limits)?;
+	let mut budget = ProvenanceBudget::new(limits);
+	let mut graph = budget.edit(&source)?;
+	let mut next = graph.next_occurrence();
+	let mut output = Vec::new();
+	for (offset, occurrence) in source.occurrences().iter().enumerate() {
+		if let Some(target) = rotation(&occurrence.operation, limits)? {
+			if report.rotations.len() >= 32 {
+				return Err(WorkerError::Budget("synthesis requests"));
+			}
+			let request_seed = seed
+				.checked_add(
+					u64::try_from(report.rotations.len())
+						.map_err(|_| WorkerError::Budget("seed"))?,
+				)
+				.ok_or(WorkerError::Budget("seed"))?;
+			let end = offset
+				.checked_add(1)
+				.ok_or(WorkerError::Budget("synthesis window"))?;
+			*dispatched = Some((offset, end));
+			let certificate = crate::generator::generate_checked(
+				client,
+				&target,
+				epsilon_per_rotation,
+				request_seed,
+				limits,
+			)?;
+			let SemanticOperation::Gate {
+				targets, controls, ..
+			} = &occurrence.operation
+			else {
+				return Err(Error::NotUnitary.into());
+			};
+			let interface = occurrence.operation.qubits().collect::<Vec<_>>();
+			let added_controls = positional_controls(controls)?;
+			let lifted = quest_math::lift_controlled_rotation(
+				&certificate,
+				interface.len(),
+				0,
+				&added_controls,
+				limits,
+			)?;
+			admit_output(
+				output.len(),
+				lifted.sequence().operations.len(),
+				source.limits().max_operations,
+			)?;
+			let (replacement, provenance) = replacement(
+				lifted.sequence(),
+				&interface,
+				std::slice::from_ref(occurrence),
+				&mut next,
+				&mut budget,
+				&mut graph,
+			)?;
+			output.extend(replacement);
+			if let Some(bound) = &mut report.operator_error_bound {
+				*bound = std::ops::Add::add(&*bound, &epsilon);
+			}
+			report.rotations.push(RotationCertificate {
+				occurrence: occurrence.id,
+				input: occurrence.provenance,
+				provenance,
+				targets: targets.clone(),
+				controls: controls.clone(),
+				seed: request_seed,
+				certificate,
+			});
+		} else {
+			admit_output(output.len(), 1, source.limits().max_operations)?;
+			budget.charge(1)?;
+			output.push(occurrence.clone());
+		}
+	}
+	for certificate in &report.rotations {
+		let evidence = crate::CompilationEvidence {
+			version: 3,
+			scope: crate::EvidenceScope::HistoricalLocalCertificate,
+			location: crate::EvidenceLocation::Finite {
+				occurrence: certificate.occurrence,
+				targets: certificate.targets.to_vec(),
+				controls: certificate.controls.to_vec(),
+				outputs: output
+					.iter()
+					.filter(|o| o.provenance == certificate.provenance)
+					.map(|o| o.id)
+					.collect(),
+				input: source.snapshot_id(),
+				output: certificate.provenance,
+			},
+			algorithm: client.algorithm().into(),
+			seed: certificate.seed,
+			target: certificate.certificate.target().clone(),
+			candidate: certificate.certificate.candidate().clone(),
+			epsilon_bits: epsilon_per_rotation.to_bits(),
+			limits,
+		};
+		graph.append_evidence(Arc::new(evidence), budget.remaining)?;
+	}
+	report.after_operations = output.len();
+	report.provenance = budget.finish(graph, next)?;
+	if report.rotations.is_empty() {
+		report.operator_error_bound = None;
+		return Ok((source, report));
+	}
+	let kind = if report.operator_error_bound.is_some() {
+		crate::PassClaim::GlobalCertified
+	} else {
+		crate::PassClaim::LocalCertified
+	};
+	let (program, claim) =
+		crate::optimize::publish_region(&source, output, &report.provenance, kind)?;
+	report.claim = claim;
+	Ok((program, report))
 }
 
 #[cfg(feature = "workers")]
@@ -837,87 +861,20 @@ impl ZxPasses for QuantumRegion {
 		max_output_operations: usize,
 		expanded: bool,
 	) -> Result<(Self, ZxReport), WorkerError> {
-		if start_offset > self.occurrences().len() {
-			return Err(Error::InvalidId.into());
-		}
-		if !self.explicit_edges().is_empty() {
-			return Err(WorkerError::Ordering);
-		}
-		if self.occurrences().len() > 16_384 || self.occurrences().len() > max_output_operations {
-			return Err(WorkerError::Budget("candidate input/output operations"));
-		}
-		if max_requests == 0 {
-			return Err(WorkerError::Budget("ZX candidate requests"));
-		}
-		let mut report = ZxReport::new(&self);
-		let mut budget = ProvenanceBudget::new(limits);
-		let mut graph = budget.edit(&self)?;
-		let mut next = graph.next_occurrence();
-		for offset in start_offset..self.occurrences().len() {
-			let QuantumWindow {
-				end,
-				interface,
-				sequence,
-			} = quantum_window(self.occurrences(), offset, limits)?;
-			let Some(sequence) = sequence else { continue };
-			let region = self
-				.occurrences()
-				.get(offset..end)
-				.ok_or(Error::InvalidId)?;
-			let certificate = if expanded {
-				client.optimize_zx_expanded(&sequence, seed, limits)?
-			} else {
-				client.optimize_zx_baseline(&sequence, seed, limits)?
-			};
-			let outside = self
-				.occurrences()
-				.len()
-				.checked_sub(region.len())
-				.ok_or(WorkerError::Budget("candidate output operations"))?;
-			admit_output(
-				outside,
-				certificate.candidate().operations.len(),
-				max_output_operations.min(self.limits().max_operations),
-			)?;
-			let ids = budget.copy(region)?;
-			let (replacement, provenance) = candidate_replacement(
-				certificate.candidate(),
-				&interface,
-				region,
-				&mut next,
-				&mut budget,
-				&mut graph,
-			)?;
-			let size = outside
-				.checked_add(replacement.len())
-				.ok_or(WorkerError::Budget("candidate output operations"))?;
-			let mut output = Vec::new();
-			output
-				.try_reserve_exact(size)
-				.map_err(|_| WorkerError::Budget("candidate allocation"))?;
-			output.extend_from_slice(self.occurrences().get(..offset).ok_or(Error::InvalidId)?);
-			output.extend(replacement);
-			output.extend_from_slice(self.occurrences().get(end..).ok_or(Error::InvalidId)?);
-			report.accepted.push(ExactRegionCertificate {
-				occurrences: ids,
-				provenance,
-				interface,
-				seed,
-				certificate,
-			});
-			report.after_operations = output.len();
-			report.candidate_window = Some((offset, end));
-			report.provenance = budget.finish(graph, next)?;
-			let (program, claim) = crate::optimize::publish_region(
-				&self,
-				output,
-				&report.provenance,
-				crate::PassClaim::ExactReplayed,
-			)?;
-			report.claim = claim;
-			return Ok((program, report));
-		}
-		Ok((self, report))
+		let mut dispatched = None;
+		let mut local_work = 0u64;
+		zx_candidate_from_mode_tracked(
+			self,
+			start_offset,
+			client,
+			seed,
+			limits,
+			max_requests,
+			max_output_operations,
+			expanded,
+			&mut dispatched,
+			&mut local_work,
+		)
 	}
 	/// Optional bounded ZX regions. Failures and unprofitable candidates retain
 	/// every original occurrence and are recorded as skipped. Each replacement
@@ -1027,6 +984,139 @@ impl ZxPasses for QuantumRegion {
 		report.claim = claim;
 		Ok((program, report))
 	}
+}
+
+#[cfg(feature = "workers")]
+#[expect(
+	clippy::redundant_pub_crate,
+	reason = "Internal beam eligibility helper must not enter the public facade"
+)]
+pub(crate) fn has_zx_window(
+	source: &QuantumRegion,
+	start_offset: usize,
+	limits: Limits,
+) -> Result<bool, WorkerError> {
+	if !source.explicit_edges().is_empty() {
+		return Ok(false);
+	}
+	for offset in start_offset..source.occurrences().len() {
+		if quantum_window(source.occurrences(), offset, limits)?
+			.sequence
+			.is_some()
+		{
+			return Ok(true);
+		}
+	}
+	Ok(false)
+}
+
+#[cfg(feature = "workers")]
+#[expect(
+	clippy::redundant_pub_crate,
+	clippy::too_many_arguments,
+	reason = "Internal beam dispatch tracking helper must not enter the public facade and reports window and local probe work separately"
+)]
+pub(crate) fn zx_candidate_from_mode_tracked(
+	source: QuantumRegion,
+	start_offset: usize,
+	client: &Client,
+	seed: u64,
+	limits: Limits,
+	max_requests: usize,
+	max_output_operations: usize,
+	expanded: bool,
+	dispatched: &mut Option<(usize, usize)>,
+	local_work: &mut u64,
+) -> Result<(QuantumRegion, ZxReport), WorkerError> {
+	if start_offset > source.occurrences().len() {
+		return Err(Error::InvalidId.into());
+	}
+	if !source.explicit_edges().is_empty() {
+		return Err(WorkerError::Ordering);
+	}
+	if source.occurrences().len() > 16_384 || source.occurrences().len() > max_output_operations {
+		return Err(WorkerError::Budget("candidate input/output operations"));
+	}
+	if max_requests == 0 {
+		return Err(WorkerError::Budget("ZX candidate requests"));
+	}
+	let mut report = ZxReport::new(&source);
+	let mut budget = ProvenanceBudget::new(limits);
+	let mut graph = budget.edit(&source)?;
+	let mut next = graph.next_occurrence();
+	for offset in start_offset..source.occurrences().len() {
+		let QuantumWindow {
+			end,
+			interface,
+			sequence,
+		} = quantum_window(source.occurrences(), offset, limits)?;
+		let scanned = u64::try_from(end.saturating_sub(offset).max(1))
+			.ok()
+			.and_then(|count| count.checked_mul(128))
+			.ok_or(WorkerError::Budget("ZX scan work"))?;
+		*local_work = local_work
+			.checked_add(scanned)
+			.ok_or(WorkerError::Budget("ZX scan work"))?;
+		let Some(sequence) = sequence else { continue };
+		let region = source
+			.occurrences()
+			.get(offset..end)
+			.ok_or(Error::InvalidId)?;
+		*dispatched = Some((offset, end));
+		let certificate = if expanded {
+			client.optimize_zx_expanded(&sequence, seed, limits)?
+		} else {
+			client.optimize_zx_baseline(&sequence, seed, limits)?
+		};
+		let outside = source
+			.occurrences()
+			.len()
+			.checked_sub(region.len())
+			.ok_or(WorkerError::Budget("candidate output operations"))?;
+		admit_output(
+			outside,
+			certificate.candidate().operations.len(),
+			max_output_operations.min(source.limits().max_operations),
+		)?;
+		let ids = budget.copy(region)?;
+		let (replacement, provenance) = candidate_replacement(
+			certificate.candidate(),
+			&interface,
+			region,
+			&mut next,
+			&mut budget,
+			&mut graph,
+		)?;
+		let size = outside
+			.checked_add(replacement.len())
+			.ok_or(WorkerError::Budget("candidate output operations"))?;
+		let mut output = Vec::new();
+		output
+			.try_reserve_exact(size)
+			.map_err(|_| WorkerError::Budget("candidate allocation"))?;
+		output.extend_from_slice(source.occurrences().get(..offset).ok_or(Error::InvalidId)?);
+		output.extend(replacement);
+		output.extend_from_slice(source.occurrences().get(end..).ok_or(Error::InvalidId)?);
+		report.accepted.push(ExactRegionCertificate {
+			occurrences: ids,
+			provenance,
+			interface,
+			seed,
+			certificate,
+		});
+		report.after_operations = output.len();
+		report.candidate_window = Some((offset, end));
+		report.provenance = budget.finish(graph, next)?;
+		let (program, claim) = crate::optimize::publish_region(
+			&source,
+			output,
+			&report.provenance,
+			crate::PassClaim::ExactReplayed,
+		)?;
+		report.claim = claim;
+		return Ok((program, report));
+	}
+	Ok((source, report))
 }
 
 impl From<quest_language::angle::Error> for WorkerError {

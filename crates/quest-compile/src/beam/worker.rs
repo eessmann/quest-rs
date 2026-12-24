@@ -1,8 +1,8 @@
 //! Worker admission, bounded hints, and retained independent certificates.
 #[cfg(feature = "workers")]
-use crate::{
-	BeamMitmStatus, BeamReport, BudgetLease, Error, Gate, QuantumRegion, RBig, Result, ZxPasses,
-};
+use super::trace::{MAX_TRACE_TEXT_CHARS, bounded_text};
+#[cfg(feature = "workers")]
+use crate::{BeamMitmStatus, BeamReport, BudgetLease, Error, Gate, QuantumRegion, RBig, Result};
 #[cfg(feature = "workers")]
 use dashu_base::BitTest;
 #[cfg(feature = "workers")]
@@ -20,7 +20,7 @@ pub(super) fn mitm_status<T>(result: &MitmResult<T>, window: (usize, usize)) -> 
 			explored: *explored,
 		},
 		MitmResult::Incomplete { reason, explored } => BeamMitmStatus::Incomplete {
-			reason: reason.chars().take(256).collect(),
+			reason: reason.chars().take(MAX_TRACE_TEXT_CHARS).collect(),
 			explored: *explored,
 		},
 		MitmResult::Exhausted { explored } => BeamMitmStatus::Exhausted {
@@ -41,23 +41,26 @@ pub(super) fn record_worker_decline(
 	report: &mut BeamReport,
 	code: &str,
 	message: &str,
-) -> Result<()> {
+) -> Result<(String, String)> {
 	report.worker_declines = report
 		.worker_declines
 		.checked_add(1)
 		.ok_or(Error::Budget("beam worker declines"))?;
+	let bounded_code = bounded_text(code)?;
+	let bounded_message = bounded_text(message)?;
 	let mut summary = String::new();
 	summary
-		.try_reserve_exact(1024)
+		.try_reserve_exact(const { MAX_TRACE_TEXT_CHARS * 4 })
 		.map_err(|_| Error::Budget("beam worker report"))?;
 	summary.extend(
-		code.chars()
+		bounded_code
+			.chars()
 			.chain(": ".chars())
-			.chain(message.chars())
-			.take(256),
+			.chain(bounded_message.chars())
+			.take(MAX_TRACE_TEXT_CHARS),
 	);
 	report.worker_failures.push(summary);
-	Ok(())
+	Ok((bounded_code, bounded_message))
 }
 
 #[cfg(feature = "workers")]
@@ -128,6 +131,10 @@ pub(super) fn attach_approx_history(
 }
 
 #[cfg(feature = "workers")]
+#[expect(
+	clippy::too_many_arguments,
+	reason = "Tracked ZX generation reports both actual dispatch window and local probe work"
+)]
 pub(super) fn zx_generation(
 	source: &QuantumRegion,
 	offset: usize,
@@ -135,21 +142,21 @@ pub(super) fn zx_generation(
 	worker: WorkerContext<'_>,
 	seed: u64,
 	max_output: usize,
+	dispatched: &mut Option<(usize, usize)>,
+	local_work: &mut u64,
 ) -> std::result::Result<(QuantumRegion, crate::ZxReport), crate::WorkerError> {
-	if expanded {
-		source.clone().zx_expanded_candidate_from(
-			offset,
-			worker.client,
-			seed,
-			worker.limits,
-			1,
-			max_output,
-		)
-	} else {
-		source
-			.clone()
-			.zx_candidate_from(offset, worker.client, seed, worker.limits, 1, max_output)
-	}
+	crate::workers::zx_candidate_from_mode_tracked(
+		source.clone(),
+		offset,
+		worker.client,
+		seed,
+		worker.limits,
+		1,
+		max_output,
+		expanded,
+		dispatched,
+		local_work,
+	)
 }
 
 #[cfg(feature = "workers")]
@@ -167,6 +174,26 @@ pub(super) fn rotation_count(source: &QuantumRegion) -> usize {
 			)
 		})
 		.count()
+}
+
+#[cfg(feature = "workers")]
+pub(super) fn single_rotation_offset(source: &QuantumRegion) -> Option<usize> {
+	let mut found = None;
+	for (index, item) in source.occurrences().iter().enumerate() {
+		if matches!(
+			&item.operation,
+			SemanticOperation::Gate {
+				gate: Gate::Rx(_) | Gate::Ry(_) | Gate::Rz(_),
+				..
+			}
+		) {
+			if found.is_some() {
+				return None;
+			}
+			found = Some(index);
+		}
+	}
+	found
 }
 
 #[cfg(feature = "workers")]
