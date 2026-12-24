@@ -7,7 +7,7 @@
 	reason = "Tiny manufactured triangle fields have exact displayed mass, curl and weighted-normal integrals"
 )]
 use quest_cfd::{
-	physical_model::PhysicalModel,
+	cases::physical_model::PhysicalModel,
 	physical_space::{
 		BoundaryLimits, BoundaryTimeCoefficient, ExteriorCondition, ExteriorFacet,
 		MechanicalTractionLimits, MixedAffineMeshView, PhysicalMeshLimits, PhysicalSpace,

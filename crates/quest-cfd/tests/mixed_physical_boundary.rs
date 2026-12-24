@@ -7,8 +7,8 @@
 	reason = "Bounded manufactured fixture algebra and test assertions"
 )]
 use quest_cfd::{
-	box_geometry::BoxGeometry,
-	physical_model::PhysicalModel,
+	cases::physical_model::PhysicalModel,
+	geometry::box_geometry::BoxGeometry,
 	physical_space::{
 		BoundaryLimits, BoundaryTimeCoefficient, ExteriorCondition, ExteriorFacet,
 		MixedAffineMeshView, NaturalTractionTimeCoefficient, PhysicalMeshLimits, PhysicalSpace,
@@ -360,7 +360,12 @@ fn natural_capacity_shapes_and_pressure_limits_are_enforced()
 		.is_err()
 	);
 	let closed = PhysicalSpace::box_mesh(
-		BoxGeometry::new(2, 1, 1., quest_cfd::simplex::BoxBoundary::Periodic)?,
+		BoxGeometry::new(
+			2,
+			1,
+			1.,
+			quest_cfd::geometry::simplex::BoxBoundary::Periodic,
+		)?,
 		0.01,
 		2,
 	)?;

@@ -1,0 +1,107 @@
+//! Snapshot identifiers, program limits, dependency edges, and checked byte accumulation.
+use super::super::{Error, OccurrenceId, Result};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_PROGRAM: AtomicU64 = AtomicU64::new(1);
+static NEXT_SNAPSHOT: AtomicU64 = AtomicU64::new(1);
+static NEXT_BOUND_SNAPSHOT: AtomicU64 = AtomicU64::new(1);
+
+pub(super) fn fresh_program_owner() -> Result<u64> {
+	NEXT_PROGRAM
+		.try_update(Ordering::Relaxed, Ordering::Relaxed, |x| x.checked_add(1))
+		.map_err(|_| Error::Budget("program identifiers"))
+}
+
+/// Mint an identity for a newly published immutable program snapshot.
+/// # Errors
+/// Rejects exhausted snapshot identifiers.
+pub fn fresh_snapshot_id() -> Result<RegionSnapshotId> {
+	let id = NEXT_SNAPSHOT
+		.try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+			value.checked_add(1)
+		})
+		.map_err(|_| Error::Budget("snapshot identifiers"))?;
+	Ok(RegionSnapshotId(id))
+}
+/// Mint an identity for one new bound publication.
+/// # Errors
+/// Rejects exhausted bound snapshot identifiers.
+pub fn fresh_bound_snapshot_id() -> Result<BoundSnapshotId> {
+	let id = NEXT_BOUND_SNAPSHOT
+		.try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+			value.checked_add(1)
+		})
+		.map_err(|_| Error::Budget("bound snapshot identifiers"))?;
+	Ok(BoundSnapshotId(id))
+}
+
+pub(super) fn add_retained(total: &mut usize, addition: usize) -> Result<()> {
+	*total = total
+		.checked_add(addition)
+		.ok_or(Error::Budget("program storage"))?;
+	Ok(())
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ProgramLimits {
+	pub max_qubits: usize,
+	pub max_bits: usize,
+	pub max_operations: usize,
+	/// Distinct live padded matrix payloads, including Gram scratch during channel admission.
+	pub max_matrix_bytes: usize,
+	/// Maximum retained rewrite-history storage.
+	pub max_provenance_bytes: usize,
+}
+impl ProgramLimits {
+	// Use the same metadata ceiling for ideal and compiled operations.
+	// Matrix payloads and history have independent limits.
+	pub(super) const fn fits_metadata(self, bytes: usize) -> bool {
+		bytes.div_ceil(4096) <= self.max_operations
+	}
+}
+impl Default for ProgramLimits {
+	fn default() -> Self {
+		Self {
+			max_qubits: 1024,
+			max_bits: 1 << 20,
+			max_operations: 1 << 20,
+			max_matrix_bytes: 64 * 1024 * 1024,
+			max_provenance_bytes: 64 * 1024 * 1024,
+		}
+	}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DependencyKind {
+	Quantum,
+	Classical,
+	Stochastic,
+	Explicit,
+}
+/// A retained mandatory ordering edge and the reason it exists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DependencyEdge {
+	pub before: OccurrenceId,
+	pub after: OccurrenceId,
+	pub kind: DependencyKind,
+}
+/// Identity of the admitted ideal program from which a bound plan arose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct RegionSnapshotId(u64);
+impl RegionSnapshotId {
+	#[must_use]
+	pub const fn value(self) -> u64 {
+		self.0
+	}
+}
+/// Identity of one immutable bound program publication.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct BoundSnapshotId(u64);
+impl BoundSnapshotId {
+	#[must_use]
+	pub const fn value(self) -> u64 {
+		self.0
+	}
+}

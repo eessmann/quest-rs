@@ -85,7 +85,7 @@ pub(super) fn analyze(
 		}
 	}
 	Err(SemanticError::limit(
-		quest_language::ResourceKind::OptimizationRounds,
+		quest_language::diagnostic::ResourceKind::OptimizationRounds,
 		limits.rounds.saturating_add(1),
 		limits.rounds,
 		"constant analysis round budget exceeded",

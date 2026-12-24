@@ -1,8 +1,8 @@
 //! Each case's parameter table: what it takes, its defaults, and what it rejects.
 use super::{BenchmarkContract, Case, CaseId, ReferenceRequest};
 use crate::{
-	CfdError, box_geometry::BoxGeometry, cylinder::CylinderMesh, invalid_parameter, kdv::KdvMode,
-	simplex::BoxBoundary,
+	CfdError, cases::kdv::KdvMode, geometry::box_geometry::BoxGeometry,
+	geometry::cylinder::CylinderMesh, geometry::simplex::BoxBoundary, invalid_parameter,
 };
 
 const REYNOLDS: u32 = 100;

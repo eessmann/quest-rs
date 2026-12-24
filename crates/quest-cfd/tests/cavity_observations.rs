@@ -7,7 +7,7 @@
 use quest_cfd::{
 	CfdError,
 	cases::{CaseId, CaseObservables, CaseRequest, ReferenceRequest},
-	cavity_observations::cavity_3d_probes,
+	readout::cavity_observations::cavity_3d_probes,
 };
 
 #[test]

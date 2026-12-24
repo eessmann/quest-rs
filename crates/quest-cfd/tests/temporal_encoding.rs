@@ -8,17 +8,16 @@
 mod whole_unitary;
 use quest_cfd::{
 	CfdError,
-	stream_history::{HistoryRowDynamics, HistoryStreamLimits, TemporalHistoryRecipe},
-	temporal_encoding::{TemporalEncoding, TemporalEncodingLimits},
-	temporal_layout::{TemporalGrid, TemporalNodeSide, TemporalOrder},
-	temporal_observation::{TemporalInterpolation, TemporalInterpolationLimits},
+	histories::stream_history::{HistoryRowDynamics, HistoryStreamLimits, TemporalHistoryRecipe},
+	histories::temporal_layout::{TemporalGrid, TemporalNodeSide, TemporalOrder},
+	readout::temporal_encoding::{TemporalEncoding, TemporalEncodingLimits},
+	readout::temporal_observation::{TemporalInterpolation, TemporalInterpolationLimits},
 };
 use quest_numerics::{Complex64, SparseFormat, SparseLimits, SparseMatrix};
 use quest_qsp::{PhaseSequence, WxSymmetric};
-use quest_qsvt::{
-	EncodingDescriptor, MatchingEncoding, NumericalPolicy, ReplayEncoding,
-	replay_transform::ReplayTransform,
-};
+use quest_qsvt::NumericalPolicy;
+use quest_qsvt::matching::MatchingEncoding;
+use quest_qsvt::replay::{EncodingDescriptor, ReplayEncoding, ReplayTransform};
 struct Zero(usize);
 impl HistoryRowDynamics for Zero {
 	fn dimension(&self) -> usize {
@@ -83,15 +82,16 @@ fn structured_time_map_matches_independent_weights_and_complex_interference()
 	let matrix =
 		SparseMatrix::from_triplets(3, 18, SparseFormat::Csr, entries, SparseLimits::default())?;
 	let reference = MatchingEncoding::from_sparse(&matrix, policy)?;
-	let actual = quest_qsvt::materialize_oracle(&encoding.replay_oracle(policy)?, policy)?;
+	let actual =
+		quest_qsvt::materialize::materialize_oracle(&encoding.replay_oracle(policy)?, policy)?;
 	whole_unitary::whole_register(&encoding)?;
 	let descriptor = encoding.descriptor()?;
 	let left = descriptor
 		.left
-		.logical_space::<quest_qsvt::Left>(descriptor.layout.num_qubits, policy)?;
+		.logical_space::<quest_qsvt::encoding::Left>(descriptor.layout.num_qubits, policy)?;
 	let right = descriptor
 		.right
-		.logical_space::<quest_qsvt::Right>(descriptor.layout.num_qubits, policy)?;
+		.logical_space::<quest_qsvt::encoding::Right>(descriptor.layout.num_qubits, policy)?;
 	for row in 0..3 {
 		for col in 0..18 {
 			let value = if col >= 9 && col % 3 == row {
@@ -228,7 +228,7 @@ fn time_recipe_storage_is_constant_and_zero_weights_keep_dummy_failure_sectors()
 		right_trace.descriptor()?.source_identity
 	);
 	let descriptor = small.descriptor()?;
-	let unitary = quest_qsvt::materialize_oracle(
+	let unitary = quest_qsvt::materialize::materialize_oracle(
 		&small.replay_oracle(NumericalPolicy::default())?,
 		NumericalPolicy::default(),
 	)?;
@@ -310,7 +310,7 @@ fn native_temporal_projection_replays_arbitrary_whole_register_states()
 				v | (((index >> b) & 1) << t)
 			})
 	};
-	let matrix = quest_qsvt::materialize_oracle(
+	let matrix = quest_qsvt::materialize::materialize_oracle(
 		&source.replay_oracle(NumericalPolicy::default())?,
 		NumericalPolicy::default(),
 	)?;

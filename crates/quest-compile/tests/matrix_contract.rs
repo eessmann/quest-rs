@@ -204,7 +204,7 @@ fn openqasm31_u_adjoint_keeps_the_conjugated_specification_phase() -> Result<()>
 	reason = "Independent finite complex fixture compares every matrix entry"
 )]
 fn registry_u_decomposition_reconstructs_the_full_specification_matrix() -> Result<()> {
-	use quest_language::{Decomposition, GateKind};
+	use quest_language::{GateKind, gates::Decomposition};
 	let Decomposition::Sequence(steps) = GateKind::U.definition().decomposition else {
 		fail!("U must expose its complete primitive sequence")?;
 		return Ok(());

@@ -3,7 +3,7 @@
 //! reference is removed. Independent allocations never share an entry.
 use super::{BudgetCategory, BudgetLease, BudgetLedger, LedgerState, lock};
 use crate::{BoundRegion, Error, Result};
-use quest_language::quantum::{MatrixStorage, RetainedStorage};
+use quest_language::{matrix::MatrixStorage, quantum::RetainedStorage};
 
 // One full B-tree node per entry covers the initial sparse node and splits.
 const INDEX_BYTES: usize = 12 * size_of::<(MatrixStorage, usize)>() + 128;

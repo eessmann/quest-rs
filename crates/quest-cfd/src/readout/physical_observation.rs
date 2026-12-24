@@ -11,13 +11,13 @@
 )]
 use crate::{
 	CfdError,
-	configuration::ConfigurationGrid,
-	coordinate_values::{CoordinateObservable, DataIdentity, QueryCosts, count_word},
-	kvn_recipe::KvnRecipeLimits,
-	physical_model::PhysicalModel,
+	cases::physical_model::PhysicalModel,
+	configuration_space::configuration::ConfigurationGrid,
+	geometry::simplex::SimplexBdm,
+	lifting::kvn_recipe::KvnRecipeLimits,
 	physical_space::{BoxBoundarySide, PhysicalSpace, PolynomialBoundary},
-	probability_observation::DiagonalRange,
-	simplex::SimplexBdm,
+	readout::coordinate_values::{CoordinateObservable, DataIdentity, QueryCosts, count_word},
+	readout::probability_observation::DiagonalRange,
 };
 use mathcore::{
 	arithmetic::ExactConstant,
@@ -362,7 +362,7 @@ impl PreparedPhysicalObservable {
 	) -> Result<(), CfdError> {
 		if let PhysicalObservableKind::BoundaryForceComponent { label, .. } = kind
 			&& (BoxBoundarySide::from_label(label)?.axis() >= model.physical_dimension()
-				|| model.boundary() == crate::simplex::BoxBoundary::Periodic)
+				|| model.boundary() == crate::geometry::simplex::BoxBoundary::Periodic)
 		{
 			return Err(invalid());
 		}

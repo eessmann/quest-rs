@@ -21,7 +21,7 @@ pub fn parse_tokens(tokens: &[Token], limits: ParseLimits) -> Result<Module, Par
 	if tokens.len() > limits.tokens {
 		return Err(ParseError::budget_limit(
 			"token budget exceeded",
-			crate::ResourceKind::SyntaxTokens,
+			crate::diagnostic::ResourceKind::SyntaxTokens,
 			tokens.len(),
 			limits.tokens,
 		));
@@ -115,7 +115,7 @@ impl Parser<'_> {
 		if self.depth >= self.limits.nesting {
 			return Err(ParseError::budget_limit(
 				"syntax nesting budget exceeded",
-				crate::ResourceKind::SyntaxNesting,
+				crate::diagnostic::ResourceKind::SyntaxNesting,
 				self.depth.saturating_add(1),
 				self.limits.nesting,
 			));
@@ -565,7 +565,7 @@ impl Parser<'_> {
 			if operations >= self.limits.nesting {
 				return Err(ParseError::budget_limit(
 					"expression depth budget exceeded",
-					crate::ResourceKind::SyntaxNesting,
+					crate::diagnostic::ResourceKind::SyntaxNesting,
 					operations,
 					self.limits.nesting,
 				));
@@ -635,7 +635,7 @@ impl Parser<'_> {
 				if count >= self.limits.nesting {
 					return Err(ParseError::budget_limit(
 						"index depth exceeded",
-						crate::ResourceKind::SyntaxNesting,
+						crate::diagnostic::ResourceKind::SyntaxNesting,
 						count,
 						self.limits.nesting,
 					));

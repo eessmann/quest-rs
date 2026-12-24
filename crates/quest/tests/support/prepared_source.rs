@@ -14,11 +14,10 @@ use quest::qsvt::source_transform::Controls;
 use quest::{Complex64, Environment, QubitCount, Register, StateVector};
 use quest_numerics::{SparseFormat, SparseLimits, SparseMatrix};
 use quest_qsp::{PhaseSequence, WxSymmetric};
-use quest_qsvt::{
-	CyclicPartition, MatchingEncoding, MatchingShard, NumericalPolicy, ReplayEncoding,
-	portfolio::{PortfolioLimits, WeightedLcu},
-	replay_transform::ReplayTransform,
-};
+use quest_qsvt::NumericalPolicy;
+use quest_qsvt::matching::{CyclicPartition, MatchingEncoding, MatchingShard};
+use quest_qsvt::portfolio::{PortfolioLimits, WeightedLcu};
+use quest_qsvt::replay::{ReplayEncoding, ReplayTransform};
 use std::ops::Range;
 
 const CHILD: &str = "QUEST_PREPARED_SOURCE_TEST";

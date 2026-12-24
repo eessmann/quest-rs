@@ -1,19 +1,20 @@
 //! One flat request for either lift, admitted once.
 use super::{
-	Adapter, AdapterEvidence, Lift, LiftOutcome, ZeroEvidence, ZeroTrajectory,
+	AdapterEvidence, Lift, LiftOutcome, ZeroEvidence, ZeroTrajectory,
 	carleman::{CarlemanLift, CarlemanPlan},
 	ensemble::{InitialEnsemble, SampledEnsemble},
 	kvn::KvnLift,
+	value::Adapter,
 };
 use crate::{
 	CfdError,
 	cases::{Case, CaseDimensions},
+	histories::temporal_layout::TemporalGrid,
 	invalid_parameter,
 	resources::{
 		ResourceEstimate, ResourceRequest, SymbolicEstimate, estimate, estimate_carleman,
 		estimate_symbolic,
 	},
-	temporal_layout::TemporalGrid,
 };
 use mathcore::multivariate::PolynomialLimits;
 use quest_numerics::SparseLimits;

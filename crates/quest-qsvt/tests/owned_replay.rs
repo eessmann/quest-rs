@@ -5,12 +5,13 @@
 )]
 mod portfolio_support;
 use quest_qsp::{PhaseSequence, WxSymmetric};
-use quest_qsvt::{
-	Complex64, MatchingEncoding, NumericalPolicy, OperandLayout, ProjectedEncoding, ReplayEncoding,
-	ShiftRegister, StructuredStencilEncoding, TensorShiftEncoding, TransformBuilder,
-	materialize_program,
-	replay_transform::{ReplayTransform, TransformSchedule},
-};
+use quest_qsvt::encoding::{OperandLayout, ProjectedEncoding};
+use quest_qsvt::matching::MatchingEncoding;
+use quest_qsvt::materialize::materialize_program;
+use quest_qsvt::replay::{ReplayEncoding, ReplayTransform, TransformSchedule};
+use quest_qsvt::structured::{ShiftRegister, StructuredStencilEncoding, TensorShiftEncoding};
+use quest_qsvt::transform::TransformBuilder;
+use quest_qsvt::{Complex64, NumericalPolicy};
 
 fn shift(width: usize, offset: usize) -> quest_qsvt::Result<TensorShiftEncoding> {
 	TensorShiftEncoding::new(
@@ -254,7 +255,7 @@ fn schedules_reject_descriptor_mismatches_and_preserve_compact_large_spaces()
 #[derive(Clone, Debug)]
 struct RestrictedShift(TensorShiftEncoding);
 impl ReplayEncoding for RestrictedShift {
-	fn descriptor(&self) -> quest_qsvt::Result<quest_qsvt::EncodingDescriptor> {
+	fn descriptor(&self) -> quest_qsvt::Result<quest_qsvt::replay::EncodingDescriptor> {
 		let mut result = self.0.descriptor()?;
 		result.rows = 2;
 		result.cols = 3;
@@ -272,12 +273,12 @@ impl ReplayEncoding for RestrictedShift {
 		adjoint: bool,
 		policy: NumericalPolicy,
 	) -> quest_qsvt::Result<()> {
-		quest_qsvt::replay_reference(self, block, adjoint, policy)
+		quest_qsvt::replay::replay_reference(self, block, adjoint, policy)
 	}
 	fn visit_replay(
 		&self,
 		adjoint: bool,
-		visitor: &mut dyn FnMut(quest_qsvt::ReplayGate) -> quest_qsvt::Result<()>,
+		visitor: &mut dyn FnMut(quest_qsvt::replay::ReplayGate) -> quest_qsvt::Result<()>,
 	) -> quest_qsvt::Result<()> {
 		self.0.visit_gates(adjoint, visitor)
 	}
@@ -290,21 +291,21 @@ fn external_source_with_rectangular_offset_projectors_drives_shared_schedule()
 	let policy = NumericalPolicy::default();
 	let encoding = RestrictedShift(shift(2, 1)?);
 	let descriptor = encoding.descriptor()?;
-	let projected = quest_qsvt::EncodingBuilder::new()
+	let projected = quest_qsvt::encoding::EncodingBuilder::new()
 		.oracle(encoding.replay_oracle(policy)?)
 		.left(
 			descriptor
 				.left
-				.logical_space::<quest_qsvt::Left>(2, policy)?,
+				.logical_space::<quest_qsvt::encoding::Left>(2, policy)?,
 		)
 		.right(
 			descriptor
 				.right
-				.logical_space::<quest_qsvt::Right>(2, policy)?,
+				.logical_space::<quest_qsvt::encoding::Right>(2, policy)?,
 		)
 		.normalization(descriptor.normalization)?
 		.policy(policy)
-		.unitarity_assumption(quest_qsvt::ExplicitUnitaryPremise::new(
+		.unitarity_assumption(quest_qsvt::encoding::ExplicitUnitaryPremise::new(
 			"Exact reversible modular shift",
 		)?)
 		.build()?;
@@ -316,7 +317,7 @@ fn external_source_with_rectangular_offset_projectors_drives_shared_schedule()
 		.build()?;
 	let expected = materialize_program(portable.main(), policy)?;
 	let replay = ReplayTransform::new(encoding, sequence, policy)?;
-	let actual = quest_qsvt::materialize_oracle(&replay.to_oracle(policy)?, policy)?;
+	let actual = quest_qsvt::materialize::materialize_oracle(&replay.to_oracle(policy)?, policy)?;
 	for row in 0..8 {
 		for col in 0..8 {
 			googletest::expect_true!((actual[(row, col)] - expected[(row, col)]).norm() < 1e-11);

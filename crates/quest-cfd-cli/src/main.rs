@@ -6,23 +6,23 @@ use clap::{
 use quest_cfd::{
 	CfdError,
 	cases::{AdmittedCase, Case, CaseId, CaseRequest, ReferenceRequest},
-	constructed_resources::{
-		ConstructedResourceLimits, InverseResourceRequest, ObservationResourceRequest,
-		constructed_history_resources,
-	},
-	coordinate_values::BasisIndicator,
-	cylinder::CylinderMesh,
-	history::HistorySystem,
+	geometry::cylinder::CylinderMesh,
+	histories::history::HistorySystem,
+	histories::temporal_layout::{TemporalGrid, TemporalOrder},
 	lift::{
 		EnsembleKind, EstimateAllowances, Lift, LiftKind, LiftLimits, LiftOutcome, LiftRequest,
 		ReadoutTime, ZeroTrajectory,
 	},
-	probability_observation::{HistoryProjection, SamplingRequest},
+	readout::coordinate_values::BasisIndicator,
+	readout::probability_observation::{HistoryProjection, SamplingRequest},
+	resources::constructed::{
+		ConstructedResourceLimits, InverseResourceRequest, ObservationResourceRequest,
+		constructed_history_resources,
+	},
 	solve::{
 		RhsPreparation, SolveBackend, SolveBudget, solve_history_with_backend,
 		solve_history_with_reference_spectrum,
 	},
-	temporal_layout::{TemporalGrid, TemporalOrder},
 };
 use quest_numerics::SparseLimits;
 use serde_json::{Value, json};
@@ -471,7 +471,7 @@ fn solve(
 				&history,
 				budget,
 				backend,
-				quest_cfd::history_spectrum::ReferenceSpectrumBudget::default(),
+				quest_cfd::histories::history_spectrum::ReferenceSpectrumBudget::default(),
 			)?;
 			(result, Some(evidence))
 		} else {

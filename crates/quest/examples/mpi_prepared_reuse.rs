@@ -14,7 +14,7 @@ mod measurement {
 	use quest::{
 		QubitCount,
 		collective::{CollectiveEnvironment, MpiCommunicator, MpiRuntime},
-		dispatch_recipe::GateRecipeLibrary,
+		preparation::GateRecipeLibrary,
 	};
 	use std::time::Instant;
 

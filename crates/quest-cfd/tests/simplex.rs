@@ -4,11 +4,11 @@
 	clippy::indexing_slicing,
 	clippy::suboptimal_flops
 )]
-use quest_cfd::{box_geometry::BoxGeometry, physical_model::PhysicalModel};
+use quest_cfd::{cases::physical_model::PhysicalModel, geometry::box_geometry::BoxGeometry};
 
 #[test]
 fn periodic_refinement_retains_every_bdm1_degree() {
-	use quest_cfd::simplex::{BoxBoundary, SimplexBdm};
+	use quest_cfd::geometry::simplex::{BoxBoundary, SimplexBdm};
 	// N triangles: periodic BDM1 has 3N global H(div) coefficients and N-1 divergence constraints.
 	let independent = |dimension, subdivisions| {
 		SimplexBdm::box_mesh(
@@ -26,7 +26,7 @@ fn periodic_refinement_retains_every_bdm1_degree() {
 
 #[test]
 fn full_3d_convection_and_sip_obey_energy_and_continuity() {
-	use quest_cfd::simplex::{BoxBoundary, SimplexBdm};
+	use quest_cfd::geometry::simplex::{BoxBoundary, SimplexBdm};
 	for dimension in [2, 3] {
 		let model = SimplexBdm::box_mesh(
 			BoxGeometry::new(dimension, 1, 1., BoxBoundary::Periodic).unwrap(),
@@ -83,7 +83,7 @@ fn full_3d_convection_and_sip_obey_energy_and_continuity() {
 
 #[test]
 fn moving_lid_drives_complete_2d_and_3d_cavity_from_rest() {
-	use quest_cfd::simplex::{BoxBoundary, SimplexBdm};
+	use quest_cfd::geometry::simplex::{BoxBoundary, SimplexBdm};
 	for dimension in [2, 3] {
 		let model = SimplexBdm::box_mesh(
 			BoxGeometry::new(dimension, 1, 1., BoxBoundary::Cavity { lid_speed: 1. }).unwrap(),
@@ -108,7 +108,7 @@ fn moving_lid_drives_complete_2d_and_3d_cavity_from_rest() {
 
 #[test]
 fn box_mesh_rejects_unbudgeted_full_spaces_instead_of_reducing_them() {
-	use quest_cfd::simplex::{BoxBoundary, SimplexBdm};
+	use quest_cfd::geometry::simplex::{BoxBoundary, SimplexBdm};
 	assert!(
 		SimplexBdm::box_mesh(
 			BoxGeometry::new(3, 3, 1., BoxBoundary::Periodic).unwrap(),
@@ -128,7 +128,7 @@ fn box_mesh_rejects_unbudgeted_full_spaces_instead_of_reducing_them() {
 
 #[test]
 fn full_simplex_pressure_recovery_closes_momentum_and_gauge() {
-	use quest_cfd::simplex::{BoxBoundary, SimplexBdm};
+	use quest_cfd::geometry::simplex::{BoxBoundary, SimplexBdm};
 	for dimension in [2, 3] {
 		for boundary in [BoxBoundary::Periodic, BoxBoundary::Cavity { lid_speed: 1. }] {
 			let model =
@@ -148,7 +148,7 @@ fn full_simplex_pressure_recovery_closes_momentum_and_gauge() {
 
 #[test]
 fn taylor_green_projection_converges_under_independent_mesh_refinement() {
-	use quest_cfd::simplex::{BoxBoundary, SimplexBdm};
+	use quest_cfd::geometry::simplex::{BoxBoundary, SimplexBdm};
 	let field = |p: [f64; 3]| [p[0].sin() * p[1].cos(), -p[0].cos() * p[1].sin(), 0.];
 	let mut errors = Vec::new();
 	for n in [2, 4, 8] {
@@ -168,7 +168,7 @@ fn taylor_green_projection_converges_under_independent_mesh_refinement() {
 
 #[test]
 fn physical_probes_and_enstrophy_recover_uniform_flow() {
-	use quest_cfd::simplex::{BoxBoundary, SimplexBdm};
+	use quest_cfd::geometry::simplex::{BoxBoundary, SimplexBdm};
 	let model = SimplexBdm::box_mesh(
 		BoxGeometry::new(3, 1, 2., BoxBoundary::Periodic).unwrap(),
 		0.,

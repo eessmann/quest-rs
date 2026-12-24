@@ -19,11 +19,10 @@
 mod beam;
 mod builder;
 pub mod classical;
+mod diagnostics;
 pub mod dispatch_recipe;
-mod error;
 #[cfg(any(feature = "workers", feature = "synthesis"))]
 mod generator;
-mod matrix;
 mod optimize;
 mod optimizer_contracts;
 mod oracle;
@@ -32,13 +31,15 @@ mod structured;
 mod workers;
 
 #[cfg(feature = "workers")]
-pub use beam::{BeamCertificate, BeamMitmStatus, approx::*, mitm::*};
+pub use beam::{
+	BeamCertificate, BeamMitmStatus, BeamWorkerDisposition, BeamWorkerFamily, BeamWorkerTraceEntry,
+	approx::*, mitm::*,
+};
 pub use beam::{BeamOptions, BeamReport};
 pub use builder::{AngleCapture, CapturedAngle, ProgramBuilder, capture_angle};
-pub use error::CompilerError;
+pub use diagnostics::{CompilerError, LanguageError};
 #[cfg(any(feature = "workers", feature = "synthesis"))]
 pub use generator::*;
-pub use matrix::*;
 pub use optimize::{
 	AffinePhaseOperation, BoundParityPasses, Cnot, CommutationSchedule, ExactOptions, ExactPasses,
 	FusionOptions, FusionStatus, LinearCandidateStrategy, LinearOptions, LinearPasses,
@@ -50,9 +51,18 @@ pub use optimize::{
 pub use optimizer_contracts::*;
 pub use oracle::OracleExport;
 pub use structured::*;
+#[cfg(feature = "workers")]
+pub use workers::ZxPasses;
 #[cfg(any(feature = "workers", feature = "synthesis"))]
-pub use workers::*;
+pub use workers::{
+	ExactRegionCertificate, RotationCertificate, RotationSynthesisPasses, SkippedCandidate,
+	SynthesisReport, WorkerError, ZxReport,
+};
 
+pub use quest_language::angle::{Angle, BoundAngleTarget, ParameterId};
+pub use quest_language::matrix::{
+	MatrixPolicy, NumericalOperator, UnitaryAdmission, UnitaryEvidence,
+};
 pub use quest_language::payload::QuantumPayload;
 pub use quest_language::quantum::{
 	Error, NeedsOracleTolerance, OracleBuilder, OracleFragment, OracleTolerance, Result,
@@ -94,3 +104,14 @@ pub mod prelude {
 extern crate self as quest_compile;
 #[cfg(feature = "macros")]
 pub use quest_macros::{circuit, circuit_file};
+
+#[doc(hidden)]
+pub mod __macro_support {
+	pub use crate::builder::capture_angle;
+	pub use crate::diagnostics::LanguageError;
+	pub use crate::structured::{Constructed, MacroLocation, Program};
+	pub use quest_language::quantum::OracleFragment;
+	pub use quest_language::semantic::template::load as load_template;
+	pub use quest_language::semantic::{CompileLimits, SemanticError, TypedModule};
+	pub use quest_language::{SourceId, SourceMap, SourceSnapshot, SourceSpan};
+}

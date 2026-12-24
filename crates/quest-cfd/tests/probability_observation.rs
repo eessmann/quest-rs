@@ -5,13 +5,16 @@
 	reason = "Independent finite-distribution and analytic sampling checks"
 )]
 use quest_cfd::{
-	CfdError, PeriodicBdm1,
-	box_geometry::BoxGeometry,
-	configuration::ConfigurationGrid,
-	coordinate_values::CoordinateObservable,
-	kvn_recipe::KvnRecipeLimits,
-	physical_model::PhysicalModel,
-	probability_observation::{DiagonalRange, KvnKineticEnergy, SamplingRequest, plan_sampling},
+	CfdError,
+	cases::physical_model::PhysicalModel,
+	configuration_space::configuration::ConfigurationGrid,
+	geometry::bdm::PeriodicBdm1,
+	geometry::box_geometry::BoxGeometry,
+	lifting::kvn_recipe::KvnRecipeLimits,
+	readout::coordinate_values::CoordinateObservable,
+	readout::probability_observation::{
+		DiagonalRange, KvnKineticEnergy, SamplingRequest, plan_sampling,
+	},
 };
 #[test]
 fn sampling_plan_reserves_both_conditional_mean_and_postselection_tails()
@@ -158,7 +161,12 @@ fn kinetic_energy_uses_every_mass_orthonormal_coordinate() -> Result<(), Box<dyn
 fn box_energy_is_integrated_energy_without_dividing_by_volume()
 -> Result<(), Box<dyn std::error::Error>> {
 	let model = quest_cfd::physical_space::PhysicalSpace::box_mesh(
-		BoxGeometry::new(2, 1, 2., quest_cfd::simplex::BoxBoundary::Periodic)?,
+		BoxGeometry::new(
+			2,
+			1,
+			2.,
+			quest_cfd::geometry::simplex::BoxBoundary::Periodic,
+		)?,
 		0.1,
 		2,
 	)?;
@@ -175,9 +183,9 @@ fn box_energy_is_integrated_energy_without_dividing_by_volume()
 #[test]
 fn a_model_with_another_energy_is_rejected() -> Result<(), Box<dyn std::error::Error>> {
 	use quest_cfd::{
-		burgers::BurgersDg,
-		cylinder::{CylinderFlow, CylinderMesh},
-		kdv::KdvDg,
+		cases::burgers::BurgersDg,
+		cases::kdv::KdvDg,
+		geometry::cylinder::{CylinderFlow, CylinderMesh},
 	};
 	let limits = KvnRecipeLimits {
 		max_dimension: usize::MAX,

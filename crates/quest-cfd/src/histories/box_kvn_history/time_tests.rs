@@ -10,18 +10,18 @@
 )]
 use super::*;
 use crate::{
-	box_geometry::BoxGeometry,
-	coordinate_values::StoredAmplitudes,
-	history::{HistoryDynamics, HistorySystem},
-	physical_model::PhysicalModel,
+	cases::physical_model::PhysicalModel,
+	geometry::box_geometry::BoxGeometry,
+	geometry::simplex::BoxBoundary,
+	histories::history::{HistoryDynamics, HistorySystem},
+	histories::temporal_layout::TemporalOrder,
 	physical_space::{
 		BoundaryLimits, BoundaryTimeCoefficient, BoxConstraintOutcome, BoxConstraintRecipe,
 		BoxForceRecipe, BoxTimeCoefficient, BoxTimeDataLimits, BoxTimeDataShard,
 		ConstraintRecipeLimits, DistributedForceLimits, ForceRecipeLimits, PhysicalSpace,
 		PolynomialBoundary,
 	},
-	simplex::BoxBoundary,
-	temporal_layout::TemporalOrder,
+	readout::coordinate_values::StoredAmplitudes,
 };
 use quest::{
 	collective::MpiRuntime,

@@ -10,14 +10,15 @@
 	reason = "Bit-exact comparison against recorded trajectories on small fixed models"
 )]
 use quest_cfd::{
-	CfdError, PeriodicBdm1,
-	box_geometry::BoxGeometry,
-	burgers::BurgersDg,
-	carleman::{CarlemanLimits, SymmetricCarleman},
-	kdv::KdvDg,
-	physical_model::PhysicalModel,
+	CfdError,
+	cases::burgers::BurgersDg,
+	cases::kdv::KdvDg,
+	cases::physical_model::PhysicalModel,
+	geometry::bdm::PeriodicBdm1,
+	geometry::box_geometry::BoxGeometry,
+	geometry::simplex::{BoxBoundary, SimplexBdm},
+	lifting::carleman::{CarlemanLimits, SymmetricCarleman},
 	physical_space::PhysicalSpace,
-	simplex::{BoxBoundary, SimplexBdm},
 };
 
 const DT: f64 = 0.001;

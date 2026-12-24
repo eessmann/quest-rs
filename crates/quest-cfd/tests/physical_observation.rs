@@ -7,16 +7,16 @@
 )]
 use quest_cfd::{
 	CfdError,
-	box_geometry::BoxGeometry,
-	configuration::ConfigurationGrid,
-	coordinate_values::CoordinateObservable,
-	kvn_recipe::KvnRecipeLimits,
-	physical_model::PhysicalModel,
-	physical_observation::{
+	cases::physical_model::PhysicalModel,
+	configuration_space::configuration::ConfigurationGrid,
+	geometry::box_geometry::BoxGeometry,
+	geometry::simplex::{BoxBoundary, SimplexBdm},
+	lifting::kvn_recipe::KvnRecipeLimits,
+	physical_space::PhysicalSpace,
+	readout::coordinate_values::CoordinateObservable,
+	readout::physical_observation::{
 		PhysicalObservableKind, PhysicalObservableLimits, PreparedPhysicalObservable,
 	},
-	physical_space::PhysicalSpace,
-	simplex::{BoxBoundary, SimplexBdm},
 };
 #[test]
 fn prepared_enstrophy_and_probes_keep_every_bdm_coordinate() -> Result<(), CfdError> {
@@ -147,8 +147,10 @@ fn full_configuration_recipe_matches_physical_field_and_rejects_missing_coordina
 }
 #[test]
 fn pressure_difference_and_solid_force_preserve_original_gauge_and_sign() -> Result<(), CfdError> {
-	let case =
-		quest_cfd::cylinder::CylinderFlow::new(100, quest_cfd::cylinder::CylinderMesh::default())?;
+	let case = quest_cfd::geometry::cylinder::CylinderFlow::new(
+		100,
+		quest_cfd::geometry::cylinder::CylinderMesh::default(),
+	)?;
 	let model = &case.model;
 	let first = [0.15, 0.2, 0.];
 	let second = [0.25, 0.2, 0.];

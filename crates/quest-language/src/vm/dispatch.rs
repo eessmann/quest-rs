@@ -2,9 +2,14 @@
 //! Buffered requests are admitted before insertion; completed backend effects
 //! remain observable if a subsequent dispatch fails.
 use super::{
-	DispatchId, Engine, Frame, GateBuffer, GateKind, GateModifier, GateRequest, ModifierValues,
-	OracleRequest, OwnedGate, Place, QuantumBackend, QuantumControl, QuantumKind, RuntimeCause,
-	Sink, ValueError, ValueId, VmResult, gate_storage, scalar_value, unique_qubits, validate_gate,
+	DispatchId, Engine, Frame, GateBuffer, GateRequest, ModifierValues, OracleRequest, OwnedGate,
+	QuantumBackend, QuantumControl, QuantumKind, RuntimeCause, Sink, VmResult, gate_storage,
+	scalar_value, unique_qubits, validate_gate,
+};
+use crate::{
+	GateKind,
+	classical::ValueError,
+	ssa::{GateModifier, Place, ValueId},
 };
 use std::{borrow::Cow, collections::TryReserveError};
 

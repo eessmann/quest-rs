@@ -11,7 +11,7 @@ prepare a new owner. Choose how to store the gate decompositions.
 | Several plans sharing constant actions | `prepare_with_library` | `prepare_coherent_with_library` |
 
 All four methods already deduplicate actions within an owner. Lending a
-`GateRecipeLibrary` lets another preparation find those actions too.
+`quest::preparation::GateRecipeLibrary` lets another preparation find those actions too.
 Every occurrence still executes in order.
 
 ## Bind twice and run in reverse order

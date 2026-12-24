@@ -25,10 +25,9 @@ use quest::qsvt::{
 	},
 };
 use quest::{Complex64, MemoryBudget, QubitCount};
-use quest_qsvt::{
-	MatchingEncoding, NumericalPolicy, ReplayEncoding,
-	replay_transform::{ReplayTransform, TransformSchedule},
-};
+use quest_qsvt::NumericalPolicy;
+use quest_qsvt::matching::MatchingEncoding;
+use quest_qsvt::replay::{ReplayEncoding, ReplayTransform, TransformSchedule};
 use support::{Amplitudes, DEGREE, Layout};
 
 type Environment<'comm, 'runtime> = CollectiveEnvironment<'comm, 'runtime>;

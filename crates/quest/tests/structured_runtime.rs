@@ -73,7 +73,7 @@ fn runtime_loop_capture_once_and_step_failure_report_prefix() -> Result<()> {
 						.outputs
 						.get("count")
 						.and_then(|value| value.as_scalar())
-						.map(quest::language::classical::ScalarValue::to_i128),
+						.map(quest_compile::language::classical::ScalarValue::to_i128),
 					Some(Ok(3))
 				);
 				expect_that!(
@@ -100,7 +100,7 @@ fn runtime_loop_capture_once_and_step_failure_report_prefix() -> Result<()> {
 				};
 				expect_true!(matches!(
 					error.cause,
-					quest::language::vm::RuntimeCause::StepLimit
+					quest_compile::language::vm::RuntimeCause::StepLimit
 				));
 				expect_gt!(error.completed_quantum, 0);
 				expect_false!(error.context.is_empty());
@@ -114,7 +114,7 @@ fn runtime_loop_capture_once_and_step_failure_report_prefix() -> Result<()> {
 				);
 				expect_true!(matches!(
 					macro_diagnostic.provenance.entity,
-					Some(quest::language::Entity::Operation(_))
+					Some(quest_compile::language::diagnostic::Entity::Operation(_))
 				));
 				expect_false!(macro_diagnostic.provenance.execution.is_empty());
 
@@ -138,7 +138,8 @@ fn runtime_loop_capture_once_and_step_failure_report_prefix() -> Result<()> {
 			source_diagnostic.validate_sources()?;
 			#[cfg(feature = "codespan-reporting")]
 			expect_true!(
-				quest::language::render_plain(&source_diagnostic)?.contains("runtime.qasm")
+				quest_compile::language::diagnostic::render_plain(&source_diagnostic)?
+					.contains("runtime.qasm")
 			);
 			expect_false!(
 				source_diagnostic
@@ -149,7 +150,7 @@ fn runtime_loop_capture_once_and_step_failure_report_prefix() -> Result<()> {
 			expect_eq!(
 				source_diagnostic
 					.sources
-					.get(quest::language::SourceId::new(1))
+					.get(quest_compile::language::SourceId::new(1))
 					.or_fail()?
 					.name(),
 				"runtime.qasm"
@@ -254,7 +255,7 @@ fn prepared_static_dispatch_is_reused_with_dynamic_inputs_and_full_phase() -> Re
 	isolated(
 		"prepared_static_dispatch_is_reused_with_dynamic_inputs_and_full_phase",
 		|| {
-			use quest::language::{
+			use quest_compile::language::{
 				classical::{FloatWidth, ScalarValue, ValueError, Width},
 				vm::RuntimeCause,
 			};
@@ -272,7 +273,7 @@ fn prepared_static_dispatch_is_reused_with_dynamic_inputs_and_full_phase() -> Re
 			.verify()?
 			.lower()?
 			.plan()?;
-			let mut library = quest::dispatch_recipe::GateRecipeLibrary::default();
+			let mut library = quest::preparation::GateRecipeLibrary::default();
 			let mut prepared = environment.prepare_with_library(program, &mut library)?;
 			expect_eq!(prepared.prepared_static_gates(), 3);
 			expect_eq!(prepared.preparation_report().shared_decompositions, 3);
@@ -367,7 +368,7 @@ fn controlled_inverse_u_and_sx_preserve_both_branch_phases() -> Result<()> {
 	isolated(
 		"controlled_inverse_u_and_sx_preserve_both_branch_phases",
 		|| {
-			use quest::language::classical::{FloatWidth, ScalarValue};
+			use quest_compile::language::classical::{FloatWidth, ScalarValue};
 			let environment = Environment::builder().build()?;
 			let (theta, phi, lambda) = (0.7_f64, -0.4_f64, 0.2_f64);
 			let plan = circuit! {
@@ -437,7 +438,7 @@ fn immutable_specialization_reuses_dispatch_and_rejects_runtime_rebinding() -> R
 	isolated(
 		"immutable_specialization_reuses_dispatch_and_rejects_runtime_rebinding",
 		|| {
-			use quest::language::classical::{FloatWidth, ScalarValue};
+			use quest_compile::language::classical::{FloatWidth, ScalarValue};
 			let environment = Environment::builder().build()?;
 			let source =
 				"input float theta; qubit q; output float observed = theta; h q; rx(theta) q;";
@@ -544,7 +545,9 @@ fn bound_owners_share_constants_and_keep_one_private_copy_per_miss() -> Result<(
 	isolated(
 		"bound_owners_share_constants_and_keep_one_private_copy_per_miss",
 		|| {
-			use quest::dispatch_recipe::{GateDecomposition, GateRecipeLibrary, RecipeLimits};
+			use quest_compile::dispatch_recipe::{
+				GateDecomposition, GateRecipeLibrary, RecipeLimits,
+			};
 			let environment = Environment::builder().build()?;
 			let plan = |angle: f64| -> Result<_> {
 				Ok(circuit! {
@@ -610,7 +613,9 @@ fn overlapping_owners_release_only_their_last_shared_action() -> Result<()> {
 	isolated(
 		"overlapping_owners_release_only_their_last_shared_action",
 		|| {
-			use quest::dispatch_recipe::{GateDecomposition, GateRecipeLibrary, GateRecipeStorage};
+			use quest_compile::dispatch_recipe::{
+				GateDecomposition, GateRecipeLibrary, GateRecipeStorage,
+			};
 			let env = Environment::builder().build()?;
 			for reverse in [false, true] {
 				let mut library = GateRecipeLibrary::default();

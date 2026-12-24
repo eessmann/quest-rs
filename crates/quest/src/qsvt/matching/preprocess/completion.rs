@@ -5,7 +5,7 @@ use super::{
 	transport::{Packet, Router, index, number},
 };
 use crate::{Error, Result};
-use quest_qsvt::FrozenMatchingRecord;
+use quest_qsvt::matching::FrozenMatchingRecord;
 use std::{
 	cell::RefCell,
 	ops::{Div, Mul},

@@ -6,7 +6,8 @@ use crate::{
 	values::{bytes_for, reserve_vec},
 };
 use cxx::UniquePtr;
-use quest_qsvt::{NumericalPolicy, Projection, ProjectionSpace, ProjectorKind};
+use quest_qsvt::NumericalPolicy;
+use quest_qsvt::encoding::{Projection, ProjectionSpace, ProjectorKind};
 
 enum NativeProjector {
 	Identity,

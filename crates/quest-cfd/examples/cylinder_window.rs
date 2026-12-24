@@ -8,10 +8,10 @@
 use clap::Parser;
 use quest_cfd::{
 	CfdError,
+	cases::physical_model::PhysicalModel,
 	cases::{BenchmarkContract, CaseId},
-	cylinder::{CylinderFlow, CylinderMesh},
-	observations::{ForceSample, SheddingPolicy, SheddingStatistics, analyze_shedding},
-	physical_model::PhysicalModel,
+	geometry::cylinder::{CylinderFlow, CylinderMesh},
+	readout::observations::{ForceSample, SheddingPolicy, SheddingStatistics, analyze_shedding},
 };
 
 #[derive(Clone, Debug, Parser, serde::Serialize)]

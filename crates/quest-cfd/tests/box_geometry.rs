@@ -5,12 +5,12 @@
 )]
 use quest_cfd::{
 	CfdError,
-	box_geometry::BoxGeometry,
+	geometry::box_geometry::BoxGeometry,
+	geometry::simplex::{BoxBoundary, SimplexBdm},
 	physical_space::{
 		BoxConstraintRecipe, BoxForceRecipe, ConstraintRecipeLimits, ForceRecipeLimits,
 		PhysicalSpace,
 	},
-	simplex::{BoxBoundary, SimplexBdm},
 };
 
 const LID: BoxBoundary = BoxBoundary::Cavity { lid_speed: 0.7 };

@@ -1,12 +1,12 @@
 use googletest::prelude::*;
 use quest_qsp::{ControlSequence, PhaseSequence, WxSymmetric};
-use quest_qsvt::{
-	Complex64, DenseEncodingBuilder, NumericalPolicy, TransformBuilder,
-	analysis::{
-		Assumption, BlockEncodingBound, ErrorBudget, Reference, ReferenceParity, StandardPremises,
-		Status,
-	},
+use quest_qsvt::analysis::{
+	Assumption, BlockEncodingBound, ErrorBudget, Reference, ReferenceParity, StandardPremises,
+	Status,
 };
+use quest_qsvt::encoding::DenseEncodingBuilder;
+use quest_qsvt::transform::TransformBuilder;
+use quest_qsvt::{Complex64, NumericalPolicy};
 use std::ops::{Mul, Sub};
 fn claim() -> quest_qsvt::analysis::Result<Assumption> {
 	Assumption::stated(
@@ -21,7 +21,7 @@ fn bound(alpha: f64, error: f64) -> quest_qsvt::analysis::Result<BlockEncodingBo
 		.full_oracle_error(0.001, claim()?)?
 		.build()
 }
-fn transform(phase: f64) -> quest_qsvt::Result<quest_qsvt::ValidatedTransform> {
+fn transform(phase: f64) -> quest_qsvt::Result<quest_qsvt::transform::ValidatedTransform> {
 	let matrix = faer::Mat::from_fn(1, 1, |_, _| Complex64::new(0.3, 0.4));
 	let encoding = DenseEncodingBuilder::new(matrix.as_ref(), NumericalPolicy::default())?
 		.normalization(1.)?
@@ -32,7 +32,7 @@ fn transform(phase: f64) -> quest_qsvt::Result<quest_qsvt::ValidatedTransform> {
 		.build()
 }
 fn premises(
-	transform: &quest_qsvt::ValidatedTransform,
+	transform: &quest_qsvt::transform::ValidatedTransform,
 ) -> quest_qsvt::analysis::Result<StandardPremises<'_>> {
 	Ok(StandardPremises::for_transform(transform)?
 		.assume_projected_unitary_subspaces(claim()?)
@@ -135,13 +135,13 @@ fn generalized_reports_use_physical_queries_without_standard_theorem_privileges(
 	let source = transform(0.2)?;
 	let t = TransformBuilder::new()
 		.encoding(source.encoding().clone())
-		.hermitianized_full(
-			quest_qsvt::RouteResponse::<quest_qsvt::HermitianArgument>::imported(
-				ControlSequence::builder()
-					.angles(&[0.2, 0.3], &[0.4, 0.5])?
-					.build()?,
-			),
-		)
+		.hermitianized_full(quest_qsvt::transform::RouteResponse::<
+			quest_qsvt::transform::HermitianArgument,
+		>::imported(
+			ControlSequence::builder()
+				.angles(&[0.2, 0.3], &[0.4, 0.5])?
+				.build()?,
+		))
 		.build()?;
 	expect_true!(StandardPremises::for_transform(&t).is_err());
 	let report = t
@@ -314,7 +314,7 @@ fn seeded_matrix_diagnostic_observes_spectral_error_without_claiming_an_upper_bo
 #[gtest]
 fn diagnostic_budget_covers_oracle_decomposition_metadata_before_materializing()
 -> googletest::Result<()> {
-	use quest_qsvt::{EncodingBuilder, Left, LogicalSpace, Right};
+	use quest_qsvt::encoding::{EncodingBuilder, Left, LogicalSpace, Right};
 	let policy = NumericalPolicy::default();
 	let mut body = quest_compile::QuantumRegionBuilder::new(1, 0)?;
 	for _ in 0..200 {

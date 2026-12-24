@@ -7,16 +7,16 @@
 )]
 use quest_cfd::{
 	CfdError,
-	box_geometry::BoxGeometry,
-	physical_model::PhysicalModel,
-	physical_observation::{
-		PhysicalObservableKind, PhysicalObservableLimits, PreparedPhysicalObservable,
-	},
+	cases::physical_model::PhysicalModel,
+	geometry::box_geometry::BoxGeometry,
+	geometry::simplex::{BoxBoundary, PressureProbeLimits},
 	physical_space::{
 		BoundaryLimits, BoundaryTimeCoefficient, BoxBoundarySide, MechanicalTractionLimits,
 		PhysicalSpace, PolynomialBoundary,
 	},
-	simplex::{BoxBoundary, PressureProbeLimits},
+	readout::physical_observation::{
+		PhysicalObservableKind, PhysicalObservableLimits, PreparedPhysicalObservable,
+	},
 };
 
 fn no_slip_box(dimension: usize, viscosity: f64, order: usize) -> Result<PhysicalSpace, CfdError> {

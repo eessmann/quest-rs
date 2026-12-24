@@ -7,11 +7,11 @@
 	reason = "Independent bounded numerical references and manufactured convergence comparisons"
 )]
 use quest_cfd::{
-	PeriodicBdm1,
-	configuration::ConfigurationGrid,
-	history::HistorySystem,
-	physical_model::PhysicalModel,
-	temporal_layout::{TemporalGrid, TemporalOrder},
+	cases::physical_model::PhysicalModel,
+	configuration_space::configuration::ConfigurationGrid,
+	geometry::bdm::PeriodicBdm1,
+	histories::history::HistorySystem,
+	histories::temporal_layout::{TemporalGrid, TemporalOrder},
 };
 
 #[test]

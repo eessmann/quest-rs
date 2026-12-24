@@ -21,7 +21,9 @@ use quest::{
 		source_transform::{ExecutionEnvelope, ExecutionLimits, PreparedSource, TransformLimits},
 	},
 };
-use quest_qsvt::{NumericalPolicy, portfolio::LcuPlanLimits, state_preparation::PreparationLimits};
+use quest_qsvt::NumericalPolicy;
+use quest_qsvt::portfolio::LcuPlanLimits;
+use quest_qsvt::state_preparation::PreparationLimits;
 use quest_qsvt_io::sharded_matching::ShardIoLimits;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -547,10 +549,10 @@ pub fn finish(comm: &MpiCommunicator<'_>, start: Instant) -> Result<Value> {
 		Ok(json!({"seconds":start.elapsed().as_secs_f64(),"memory":memory()?}))
 	})
 }
-pub fn header(h: quest_qsvt::MatchingHeader) -> Value {
+pub fn header(h: quest_qsvt::matching::MatchingHeader) -> Value {
 	json!({"rows":h.rows,"cols":h.cols,"system_qubits":h.system_qubits,"color_qubits":h.color_qubits,"num_colors":h.num_colors,"beta":h.beta,"alpha":h.alpha,"source_identity":h.source_identity,"record_count":h.record_count,"record_digest":h.record_digest})
 }
-pub fn validate_header(h: quest_qsvt::MatchingHeader, n: usize) -> Result<()> {
+pub fn validate_header(h: quest_qsvt::matching::MatchingHeader, n: usize) -> Result<()> {
 	h.validate()?;
 	if h.rows != n
 		|| h.cols != n

@@ -10,7 +10,7 @@ use mathcore::{
 use quest_numerics::arithmetic::F64Backend;
 use quest_polynomial::{ExactMonomialTarget, Function, Limits};
 use quest_qsp::SynthesisBuilder;
-use quest_qsvt::{HermitianArgument, RouteTarget};
+use quest_qsvt::transform::{HermitianArgument, RouteTarget};
 use std::ops::Mul;
 
 #[gtest]

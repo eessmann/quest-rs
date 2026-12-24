@@ -1,9 +1,9 @@
 //! The one matching gate stream generator, and the admission that dry-runs it.
 use super::{MatchingDirectory, OrderedRecord, ReplayLimits, ReplayStatistics};
 use crate::matching::bit;
-use crate::{
-	Error, FrozenMatchingRecord, MatchingHeader, RecordCoverage, ReplayGate, ReplayKind, Result,
-};
+use crate::matching::{FrozenMatchingRecord, MatchingHeader, RecordCoverage};
+use crate::replay::{ReplayGate, ReplayKind};
+use crate::{Error, Result};
 use std::f64::consts::PI;
 use std::ops::{Neg, Sub};
 
@@ -68,7 +68,7 @@ fn scan<D: MatchingDirectory>(
 	limits: ReplayLimits,
 ) -> Result<ReplayStatistics> {
 	let mut statistics = ReplayStatistics::default();
-	let hashing = crate::record_fingerprint_work(7)?;
+	let hashing = crate::matching::record_fingerprint_work(7)?;
 	let mut coverage = RecordCoverage::default();
 	for color in 0..header.num_colors {
 		let mut bound = None;

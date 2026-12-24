@@ -1,5 +1,5 @@
 use super::{BoundGate, Result};
-pub use crate::matrix::{MatrixPolicy, NumericalOperator};
+use crate::matrix::{MatrixPolicy, NumericalOperator};
 use num_complex::Complex64;
 impl BoundGate {
 	/// Numeric realization of the pinned ideal gate; target 0 is the local LSB.

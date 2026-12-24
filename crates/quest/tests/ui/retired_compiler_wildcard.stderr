@@ -1,0 +1,12 @@
+error[E0432]: unresolved import `quest::language`
+ --> tests/ui/retired_compiler_wildcard.rs:1:5
+  |
+1 | use quest::language;
+  |     ^^^^^^^--------
+  |            |
+  |            no `language` in the root
+  |
+help: consider importing this crate instead
+  |
+1 | use quest_compile::language;
+  |          ++++++++

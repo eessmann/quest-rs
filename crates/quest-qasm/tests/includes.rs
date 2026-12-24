@@ -116,7 +116,10 @@ fn conflicting_source_identity_and_nested_include_are_rejected() {
 
 #[gtest]
 fn parser_budgets_keep_exact_resource_metadata() -> Result<()> {
-	use quest_language::{ResourceKind, ResourceUsage, syntax::ParseLimits};
+	use quest_language::{
+		diagnostic::{ResourceKind, ResourceUsage},
+		syntax::ParseLimits,
+	};
 	for (limits, resource, requested, limit) in [
 		(
 			ParseLimits {

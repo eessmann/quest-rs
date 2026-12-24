@@ -7,13 +7,13 @@
 )]
 use crate::{
 	CfdError,
-	configuration::ConfigurationGrid,
-	coordinate_values::{
+	cases::physical_model::PhysicalModel,
+	configuration_space::configuration::ConfigurationGrid,
+	histories::temporal_layout::{TemporalLayout, TemporalNode},
+	lifting::kvn_recipe::KvnRecipeLimits,
+	readout::coordinate_values::{
 		CoordinateObservable, DataIdentity, ObservableDeclaration, QueryCosts, count_word,
 	},
-	kvn_recipe::KvnRecipeLimits,
-	physical_model::PhysicalModel,
-	temporal_layout::{TemporalLayout, TemporalNode},
 };
 use quest_numerics::Interval;
 /// Supplied finite closed range of a real diagonal observable, checked on queried values.

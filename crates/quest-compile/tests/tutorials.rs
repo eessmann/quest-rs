@@ -171,7 +171,10 @@ fn structured_macro_builds_bell_program() -> Result<()> {
 // ANCHOR: owned_diagnostic
 #[gtest]
 fn owned_diagnostic_retains_source_and_typed_cause() -> Result<()> {
-	use quest_compile::language::{Diagnostic, DiagnosticCause, Label, LabelStyle, Stage};
+	use quest_compile::language::{
+		Diagnostic, DiagnosticCause, Stage,
+		diagnostic::{Label, LabelStyle},
+	};
 	let source = SourceSnapshot::new(SourceId::new(9), "example.qasm", "x missing;");
 	let mut diagnostic = Diagnostic::new(
 		Stage::Admission,

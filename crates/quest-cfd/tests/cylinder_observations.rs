@@ -4,7 +4,7 @@
 	clippy::indexing_slicing,
 	reason = "Independent bounded pressure probes and observation diagnostics"
 )]
-use quest_cfd::cylinder::{CylinderFlow, CylinderMesh};
+use quest_cfd::geometry::cylinder::{CylinderFlow, CylinderMesh};
 
 #[test]
 fn cylinder_snapshot_has_declared_pressure_difference_and_gauge_invariance()
@@ -54,7 +54,7 @@ fn cylinder_observations_revalidate_public_metadata() -> Result<(), Box<dyn std:
 
 #[test]
 fn pressure_probe_budgets_admit_before_point_work() -> Result<(), Box<dyn std::error::Error>> {
-	use quest_cfd::simplex::PressureProbeLimits;
+	use quest_cfd::geometry::simplex::PressureProbeLimits;
 	let case = CylinderFlow::new(100, CylinderMesh::default())?;
 	let snapshot = case.snapshot_at(&case.initial_state, 0.)?;
 	let pressure = &snapshot.pressure.cell_pressure;

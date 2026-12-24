@@ -6,8 +6,8 @@
 	reason = "Small independent boundary trace and momentum references"
 )]
 use quest_cfd::{
-	physical_model::PhysicalModel,
-	simplex::{BoundaryFacet, SimplexBdm},
+	cases::physical_model::PhysicalModel,
+	geometry::simplex::{BoundaryFacet, SimplexBdm},
 };
 fn channel() -> SimplexBdm {
 	let vertices = [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]];

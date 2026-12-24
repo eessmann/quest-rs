@@ -16,7 +16,8 @@ use crate::{
 use quest_numerics::sparse_stream::{
 	MemoryOnly, RunStore, SparseEntry, StreamBuilder, StreamLimits,
 };
-use quest_qsvt::{CyclicPartition, MatchingHeader, MatchingShard, NumericalPolicy, RecordCoverage};
+use quest_qsvt::NumericalPolicy;
+use quest_qsvt::matching::{CyclicPartition, MatchingHeader, MatchingShard, RecordCoverage};
 use std::ops::Mul;
 mod color;
 mod completion;
@@ -204,11 +205,13 @@ fn produce<S: RunStore>(
 			.records
 			.len()
 			.checked_mul(passes)
-			.and_then(|n| n.checked_mul(quest_qsvt::record_fingerprint_work(7).ok()?))
+			.and_then(|n| n.checked_mul(quest_qsvt::matching::record_fingerprint_work(7).ok()?))
 			.ok_or(Error::Overflow)?;
 		let source = edges
 			.len()
-			.checked_mul(quest_qsvt::record_fingerprint_work(4).map_err(|_| Error::Overflow)?)
+			.checked_mul(
+				quest_qsvt::matching::record_fingerprint_work(4).map_err(|_| Error::Overflow)?,
+			)
 			.ok_or(Error::Overflow)?;
 		router.work(columns.checked_add(source).ok_or(Error::Overflow)?)
 	})();
@@ -390,7 +393,7 @@ fn canonicalize<S: RunStore>(
 	Ok(edges)
 }
 fn source_digest(entry: SparseEntry) -> crate::Result<u64> {
-	Ok(quest_qsvt::record_fingerprint(
+	Ok(quest_qsvt::matching::record_fingerprint(
 		0x5350_454e_5452_5932,
 		[
 			number(entry.row)?,

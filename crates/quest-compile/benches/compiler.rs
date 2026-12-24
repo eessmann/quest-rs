@@ -1,4 +1,8 @@
 //! Stage timings exclude cloning immutable inputs via per-iteration setup.
+#[path = "compiler/beam.rs"]
+mod beam;
+#[path = "../tests/differential/reference.rs"]
+mod reference;
 #[path = "compiler/terminal.rs"]
 mod terminal;
 
@@ -183,6 +187,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 	recipes(&mut criterion)?;
 	costs(&mut criterion)?;
 	terminal::benchmarks(&mut criterion)?;
+	beam::benchmarks(&mut criterion)?;
 	bench_stage(
 		&mut criterion,
 		"compiler/construction_and_admission",

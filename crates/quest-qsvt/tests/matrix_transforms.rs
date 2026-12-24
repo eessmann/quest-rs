@@ -1,9 +1,9 @@
 use faer::{Mat, MatRef, mat};
 use googletest::prelude::*;
 use quest_qsp::{ControlSequence, PhaseSequence, WxLaurent, WxSymmetric};
-use quest_qsvt::{
-	Complex64, DenseEncodingBuilder, NumericalPolicy, OperandLayout, TransformBuilder,
-};
+use quest_qsvt::encoding::{DenseEncodingBuilder, OperandLayout};
+use quest_qsvt::transform::TransformBuilder;
+use quest_qsvt::{Complex64, NumericalPolicy};
 use std::ops::{Add, Div, Mul, Sub};
 
 fn product(left: MatRef<'_, Complex64>, right: MatRef<'_, Complex64>) -> Mat<Complex64> {
@@ -141,16 +141,16 @@ fn rectangular_complex_generalized_routes_match_independent_matrix_polynomials()
 	let layout = OperandLayout::new(5, vec![4, 1, 3], 2, Some(0))?;
 	let full = TransformBuilder::new()
 		.encoding(encoding.clone())
-		.hermitianized_full(
-			quest_qsvt::RouteResponse::<quest_qsvt::HermitianArgument>::imported(controls.clone()),
-		)
+		.hermitianized_full(quest_qsvt::transform::RouteResponse::<
+			quest_qsvt::transform::HermitianArgument,
+		>::imported(controls.clone()))
 		.operands(layout.clone())
 		.build()?;
 	expect_matrix(full.materialize_block()?.as_ref(), expected.as_ref());
 	let even = TransformBuilder::new()
 		.encoding(encoding.clone())
 		.hermitianized_even(
-			quest_qsvt::RouteResponse::<quest_qsvt::HermitianArgument>::imported(controls.clone())
+			quest_qsvt::transform::RouteResponse::<quest_qsvt::transform::HermitianArgument>::imported(controls.clone())
 				.even_component(),
 		)
 		.operands(layout.clone())
@@ -162,7 +162,7 @@ fn rectangular_complex_generalized_routes_match_independent_matrix_polynomials()
 	let odd = TransformBuilder::new()
 		.encoding(encoding.clone())
 		.hermitianized_odd(
-			quest_qsvt::RouteResponse::<quest_qsvt::HermitianArgument>::imported(controls.clone())
+			quest_qsvt::transform::RouteResponse::<quest_qsvt::transform::HermitianArgument>::imported(controls.clone())
 				.odd_component(),
 		)
 		.operands(layout.clone())
@@ -175,17 +175,17 @@ fn rectangular_complex_generalized_routes_match_independent_matrix_polynomials()
 	let reduced = chebyshev(&coefficients, gram.as_ref());
 	let even = TransformBuilder::new()
 		.encoding(encoding.clone())
-		.multiplication_even(
-			quest_qsvt::RouteResponse::<quest_qsvt::GramArgument>::imported(controls.clone()),
-		)
+		.multiplication_even(quest_qsvt::transform::RouteResponse::<
+			quest_qsvt::transform::GramArgument,
+		>::imported(controls.clone()))
 		.operands(layout.clone())
 		.build()?;
 	expect_matrix(even.materialize_block()?.as_ref(), reduced.as_ref());
 	let odd = TransformBuilder::new()
 		.encoding(encoding)
-		.multiplication_odd(
-			quest_qsvt::RouteResponse::<quest_qsvt::GramArgument>::imported(controls),
-		)
+		.multiplication_odd(quest_qsvt::transform::RouteResponse::<
+			quest_qsvt::transform::GramArgument,
+		>::imported(controls))
 		.operands(layout)
 		.build()?;
 	expect_matrix(
@@ -265,7 +265,7 @@ fn standard_degree_three_preserves_wx_conventions_on_rectangular_complex_inputs(
 #[gtest]
 fn complex_isometry_and_dense_projector_routes_preserve_ordered_logical_bases() -> Result<()> {
 	use quest_compile::{Gate, OracleFragment, QuantumRegionBuilder};
-	use quest_qsvt::{EncodingBuilder, Left, LogicalSpace, Right};
+	use quest_qsvt::encoding::{EncodingBuilder, Left, LogicalSpace, Right};
 	let policy = NumericalPolicy::default();
 	let scale = std::f64::consts::FRAC_1_SQRT_2;
 	let zero = Complex64::new(0.0, 0.0);
@@ -294,7 +294,7 @@ fn complex_isometry_and_dense_projector_routes_preserve_ordered_logical_bases() 
 	let oracle = OracleFragment::builder(body.finish()?.bind(&[])?)
 		.matrix_tolerance(1e-12)?
 		.build()?;
-	let source = quest_qsvt::materialize_oracle(&oracle, policy)?;
+	let source = quest_qsvt::materialize::materialize_oracle(&oracle, policy)?;
 	let block = product(
 		adjoint(left_basis.as_ref()).as_ref(),
 		product(source.as_ref(), right_basis.as_ref()).as_ref(),
@@ -327,9 +327,9 @@ fn complex_isometry_and_dense_projector_routes_preserve_ordered_logical_bases() 
 	);
 	let transform = TransformBuilder::new()
 		.encoding(encoding)
-		.multiplication_odd(
-			quest_qsvt::RouteResponse::<quest_qsvt::GramArgument>::imported(controls),
-		)
+		.multiplication_odd(quest_qsvt::transform::RouteResponse::<
+			quest_qsvt::transform::GramArgument,
+		>::imported(controls))
 		.build()?;
 	expect_matrix(transform.materialize_block()?.as_ref(), expected.as_ref());
 	Ok(())

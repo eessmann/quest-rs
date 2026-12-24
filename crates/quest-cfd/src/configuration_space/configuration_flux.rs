@@ -11,8 +11,8 @@
 )]
 use crate::{
 	CfdError,
-	configuration::ConfigurationGrid,
-	kvn_recipe::{KvnHistoryRecipe, KvnRecipeLimits},
+	configuration_space::configuration::ConfigurationGrid,
+	lifting::kvn_recipe::{KvnHistoryRecipe, KvnRecipeLimits},
 	polynomial::PolynomialOde,
 };
 use quest_numerics::Complex64;

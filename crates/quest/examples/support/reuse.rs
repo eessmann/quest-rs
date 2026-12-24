@@ -2,7 +2,7 @@
 use quest::{
 	Angle, Complex64, Control, ControlState, Executable, Gate, MatrixPolicy, NumericalOperator,
 	OracleFragment, PreparationReport, Program, QuantumRegionBuilder,
-	dispatch_recipe::{GateRecipeLibrary, RecipeLimits},
+	preparation::{GateRecipeLibrary, RecipeLimits},
 };
 use std::ops::Sub;
 

@@ -617,7 +617,7 @@ fn backend_failures_retain_location_context_and_completed_prefix() -> Result<()>
 	expect_eq!(diagnostic.stage, quest_language::Stage::Execution);
 	expect_true!(matches!(
 		diagnostic.provenance.entity,
-		Some(quest_language::Entity::Operation(_))
+		Some(quest_language::diagnostic::Entity::Operation(_))
 	));
 	expect_false!(diagnostic.provenance.execution.is_empty());
 	expect_eq!(diagnostic.labels.len(), 1);

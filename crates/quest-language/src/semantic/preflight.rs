@@ -1,7 +1,7 @@
 //! Iterative resource admission before recursive typing and definition cloning.
 use super::{CompileLimits, SemanticError};
 use crate::{
-	ResourceKind,
+	diagnostic::ResourceKind,
 	syntax::{self, ExpressionKind as E, StatementKind as S},
 };
 

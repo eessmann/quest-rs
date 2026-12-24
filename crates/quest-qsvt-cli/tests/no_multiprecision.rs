@@ -4,7 +4,9 @@ use num_complex::Complex64 as C;
 use quest::{Environment, QubitCount};
 use quest_polynomial::{Chebyshev, Limits, Polynomial};
 use quest_qsp::{PhaseSequence, Policy, SynthesisBuilder, WxSymmetric};
-use quest_qsvt::{DenseEncodingBuilder, NumericalPolicy, TransformBuilder};
+use quest_qsvt::NumericalPolicy;
+use quest_qsvt::encoding::DenseEncodingBuilder;
+use quest_qsvt::transform::TransformBuilder;
 
 #[gtest]
 fn production_failure_and_native_execution_are_independent_of_cold_verification() -> Result<()> {

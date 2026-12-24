@@ -14,7 +14,7 @@ use quest_cfd::{
 		AdmittedCase, BoxObservables, BoxPressure, Case, CaseId, CaseObservables, CaseRequest,
 		ReferenceRequest,
 	},
-	cylinder::CylinderMesh,
+	geometry::cylinder::CylinderMesh,
 };
 
 /// Every case the catalogue can execute.
@@ -552,7 +552,7 @@ fn cavity_references_probe_the_flow_the_lid_drives_from_rest() {
 
 #[test]
 fn cylinder_reference_observes_its_own_final_state() {
-	use quest_cfd::cylinder::CylinderFlow;
+	use quest_cfd::geometry::cylinder::CylinderFlow;
 	let reference = assemble(CaseRequest::new(CaseId::Shedding2d))
 		.reference(steps(1e-6, 2))
 		.unwrap();

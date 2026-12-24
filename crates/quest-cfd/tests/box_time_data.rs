@@ -7,14 +7,14 @@
 	reason = "Tiny complete independent physical references"
 )]
 use quest_cfd::{
-	box_geometry::BoxGeometry,
-	physical_model::PhysicalModel,
+	cases::physical_model::PhysicalModel,
+	geometry::box_geometry::BoxGeometry,
+	geometry::simplex::BoxBoundary,
 	physical_space::{
 		BoundaryLimits, BoundaryTimeCoefficient, BoxConstraintRecipe, BoxForceRecipe,
 		BoxTimeCoefficient, BoxTimeDataLimits, BoxTimeDataShard, ConstraintRecipeLimits,
 		ForceRecipeLimits, PhysicalSpace, PolynomialBoundary,
 	},
-	simplex::BoxBoundary,
 };
 
 #[test]

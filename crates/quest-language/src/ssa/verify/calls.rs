@@ -1,6 +1,6 @@
 //! Check call frames for every region and collect backend requirements for the entry.
 use crate::{
-	ResourceKind,
+	diagnostic::ResourceKind,
 	semantic::{ErrorKind, SemanticError},
 	ssa::{BackendRequirements, BlockId, InstructionKind, Program},
 };

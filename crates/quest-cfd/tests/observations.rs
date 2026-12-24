@@ -4,7 +4,7 @@
 	clippy::indexing_slicing,
 	reason = "Independent sampled analytic signals"
 )]
-use quest_cfd::observations::{ForceSample, SheddingPolicy, analyze_shedding};
+use quest_cfd::readout::observations::{ForceSample, SheddingPolicy, analyze_shedding};
 #[test]
 fn periodic_lift_has_measured_frequency_but_constant_or_unresolved_lift_does_not()
 -> Result<(), Box<dyn std::error::Error>> {

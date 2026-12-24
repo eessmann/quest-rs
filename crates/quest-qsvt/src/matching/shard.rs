@@ -1,8 +1,8 @@
 //! Owned sparse matching shards; no shard retains its source encoding.
-use crate::{
-	CyclicPartition, Error, FrozenMatchingRecord, MatchingEncoding, MatchingHeader,
-	NumericalPolicy, RecordCoverage, Result,
+use crate::matching::{
+	CyclicPartition, FrozenMatchingRecord, MatchingEncoding, MatchingHeader, RecordCoverage,
 };
+use crate::{Error, NumericalPolicy, Result};
 
 /// The frozen matching records one part of a cyclic partition owns, with
 /// their matching header.
@@ -37,7 +37,7 @@ impl MatchingShard {
 		};
 		let count = owned().count();
 		let bytes = storage_bytes(count)?
-			.checked_add(crate::RECORD_FINGERPRINT_SCRATCH_BYTES)
+			.checked_add(crate::matching::RECORD_FINGERPRINT_SCRATCH_BYTES)
 			.ok_or(Error::Budget("matching hash scratch"))?;
 		if bytes > policy.max_bytes {
 			return Err(Error::Budget("matching shard storage"));
@@ -66,7 +66,7 @@ impl MatchingShard {
 		let whole = partition.count() == 1;
 		let peak = storage_bytes(records.capacity())?
 			.checked_add(if whole {
-				crate::RECORD_FINGERPRINT_SCRATCH_BYTES
+				crate::matching::RECORD_FINGERPRINT_SCRATCH_BYTES
 			} else {
 				0
 			})

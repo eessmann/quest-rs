@@ -14,15 +14,15 @@ mod mpi_support;
 mod support;
 use quest_cfd::{
 	CfdError,
-	classical_history::{ReferenceBudget, solve_reference},
-	coordinate_values::{ConstantObservable, StoredAmplitudes},
-	distributed_history::{
+	histories::classical_history::{ReferenceBudget, solve_reference},
+	histories::distributed_history::{
 		DistributedHistoryLimits, DistributedHistoryOutcome, prepare_history_inverse,
 	},
-	history::{HistoryDynamics, HistorySystem},
-	probability_observation::{DiagonalRange, HistoryProjection},
-	stream_history::{HistoryRowDynamics, HistoryStreamLimits, TemporalHistoryRecipe},
-	temporal_layout::{TemporalGrid, TemporalOrder},
+	histories::history::{HistoryDynamics, HistorySystem},
+	histories::stream_history::{HistoryRowDynamics, HistoryStreamLimits, TemporalHistoryRecipe},
+	histories::temporal_layout::{TemporalGrid, TemporalOrder},
+	readout::coordinate_values::{ConstantObservable, StoredAmplitudes},
+	readout::probability_observation::{DiagonalRange, HistoryProjection},
 };
 use quest_numerics::{Complex64, SparseLimits};
 use support::{TestObservable, TestRecipe};

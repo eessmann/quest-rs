@@ -309,9 +309,12 @@ mod tests {
 			} else {
 				vec![[0., 0., 0.], [2., 0., 0.], [1., 3., 0.], [0., 1., 4.]]
 			};
-			let cell =
-				crate::simplex::physical_cell(vertices, vec![[0; 3]; dimension + 1], dimension)
-					.unwrap();
+			let cell = crate::geometry::simplex::physical_cell(
+				vertices,
+				vec![[0; 3]; dimension + 1],
+				dimension,
+			)
+			.unwrap();
 			let determinant = if dimension == 2 { 6. } else { 24. };
 			let reference = |b: &[f64]| {
 				[

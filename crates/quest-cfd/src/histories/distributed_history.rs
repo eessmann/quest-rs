@@ -10,13 +10,13 @@
 )]
 use crate::{
 	CfdError,
-	coordinate_values::{
+	histories::stream_history::{HistoryRowDynamics, TemporalHistoryRecipe},
+	histories::temporal_layout::TemporalLayout,
+	readout::coordinate_values::{
 		AmplitudeRecipe, CoordinateObservable, DataIdentity, ObservableDeclaration, admit_recipe,
 	},
-	probability_observation::HistoryProjection,
+	readout::probability_observation::HistoryProjection,
 	stage,
-	stream_history::{HistoryRowDynamics, TemporalHistoryRecipe},
-	temporal_layout::TemporalLayout,
 };
 use quest::qsvt::{
 	amplitude_preparation::{
@@ -34,9 +34,11 @@ use quest::{
 	collective::{CollectiveEnvironment, CollectiveRegister, ExecutionContext, Operation, Step},
 };
 type HistoryStep<'s, 'comm, 'runtime> = Step<'s, CollectiveEnvironment<'comm, 'runtime>>;
+use quest_qsvt::NumericalPolicy;
+use quest_qsvt::matching::MatchingHeader;
 use quest_qsvt::reciprocal::{ReciprocalPolynomial, SpectralBounds, SpectralEvidence};
-use quest_qsvt::replay_transform::TransformSchedule;
-use quest_qsvt::{EncodingDescriptor, MatchingHeader, NumericalPolicy};
+use quest_qsvt::replay::EncodingDescriptor;
+use quest_qsvt::replay::TransformSchedule;
 
 mod probability;
 pub use probability::{

@@ -8,7 +8,8 @@
 	dead_code,
 	reason = "Each including test crate uses only some of the harnesses"
 )]
-use quest_qsvt::{Complex64, ReplayEncoding, ReplayGate, ReplayKind};
+use quest_qsvt::Complex64;
+use quest_qsvt::replay::{ReplayEncoding, ReplayGate, ReplayKind};
 /// Independent interpreter of one replay primitive on a whole register.
 pub fn apply(state: &mut [Complex64], g: ReplayGate) -> quest_qsvt::Result<()> {
 	assert_eq!(g.control_value & !g.control_mask, 0);

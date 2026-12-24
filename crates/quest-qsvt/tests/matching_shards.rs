@@ -1,6 +1,7 @@
 use googletest::prelude::*;
 use quest_numerics::{SparseFormat, SparseLimits, SparseMatrix};
-use quest_qsvt::{Complex64, CyclicPartition, MatchingEncoding, MatchingShard, NumericalPolicy};
+use quest_qsvt::matching::{CyclicPartition, MatchingEncoding, MatchingShard};
+use quest_qsvt::{Complex64, NumericalPolicy};
 
 #[gtest]
 fn matching_shards_own_coefficients_and_completion_without_parent_storage() -> quest_qsvt::Result<()>

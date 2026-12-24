@@ -12,13 +12,13 @@ use quest::{
 	distributed_constraints::{ConstraintLimits, RankPolicy},
 };
 use quest_cfd::{
-	box_geometry::BoxGeometry,
-	physical_model::PhysicalModel,
+	cases::physical_model::PhysicalModel,
+	geometry::box_geometry::BoxGeometry,
+	geometry::simplex::BoxBoundary,
 	physical_space::{
 		BoxConstraintOutcome, BoxConstraintRecipe, BoxForceRecipe, ConstraintRecipeLimits,
 		DistributedForceLimits, DistributedPressureLimits, ForceRecipeLimits, PhysicalSpace,
 	},
-	simplex::BoxBoundary,
 };
 #[path = "../../quest/examples/support/mpi.rs"]
 mod support;

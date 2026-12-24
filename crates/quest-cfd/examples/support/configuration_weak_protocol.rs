@@ -7,9 +7,11 @@
 )]
 use quest_cfd::{
 	CfdError,
-	configuration::ConfigurationGrid,
-	configuration_diagnostics::{concentration, regularization_resolution},
-	configuration_weak::{PeriodicWeakSource, WeakLimits, WeakReport, WeakRequest, WeakResources},
+	configuration_space::configuration::ConfigurationGrid,
+	configuration_space::configuration_diagnostics::{concentration, regularization_resolution},
+	configuration_space::configuration_weak::{
+		PeriodicWeakSource, WeakLimits, WeakReport, WeakRequest, WeakResources,
+	},
 };
 use quest_numerics::Complex64;
 use serde::Serialize;

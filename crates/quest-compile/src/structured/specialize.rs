@@ -1,7 +1,6 @@
 //! Immutable named input binding over the checked executable graph.
-use super::{
-	CompileLimits, Executable, LanguageError, Program, ScalarValue, Verified, artifact, ssa,
-};
+use super::{CompileLimits, Executable, Program, ScalarValue, Verified, artifact, ssa};
+use crate::LanguageError;
 use quest_language::vm::{ClassicalValue, RunInputs};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

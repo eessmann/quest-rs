@@ -597,12 +597,12 @@ fn dominates_by_charged_reachability(
 fn charge(used: &mut usize, amount: usize, limit: usize) -> Result<(), SemanticError> {
 	*used = used.checked_add(amount).ok_or_else(|| {
 		let mut error = SemanticError::budget("quantum flow work overflow");
-		error.overflow_resource = Some(crate::ResourceKind::OptimizationWork);
+		error.overflow_resource = Some(crate::diagnostic::ResourceKind::OptimizationWork);
 		error
 	})?;
 	if *used > limit {
 		return Err(SemanticError::limit(
-			crate::ResourceKind::OptimizationWork,
+			crate::diagnostic::ResourceKind::OptimizationWork,
 			*used,
 			limit,
 			"quantum flow work limit",

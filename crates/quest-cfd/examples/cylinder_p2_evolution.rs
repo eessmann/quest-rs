@@ -1,5 +1,5 @@
 //! One fixed complete evolution row, with no retry or resource relaxation.
-use quest_cfd::cylinder_high_order::{
+use quest_cfd::geometry::cylinder_high_order::{
 	CylinderEnergySample, CylinderEvolutionReport, CylinderEvolutionRequest,
 	CylinderInitialCondition, CylinderPhysicalLimits, CylinderPhysicalSource,
 	CylinderWorkflowResources, Rk4Progress,

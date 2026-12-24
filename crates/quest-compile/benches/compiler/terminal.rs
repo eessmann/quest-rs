@@ -1,8 +1,5 @@
 //! End-to-end terminal searches. Check decisions and amplitudes outside timing.
-#[path = "../../tests/differential/reference.rs"]
-mod reference;
-
-use super::bench_stage;
+use super::{bench_stage, reference};
 use criterion::Criterion;
 use quest_compile::{
 	BoundGate, BoundRegion, BudgetLedger, CostProfile, DeploymentKind, DeploymentSnapshot,

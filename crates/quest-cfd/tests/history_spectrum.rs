@@ -4,10 +4,10 @@
 	reason = "Independent small spectral bounds and rejecting resource fixtures"
 )]
 use quest_cfd::{
-	history::HistorySystem,
-	history_spectrum::{ReferenceSpectrumBudget, reference_spectrum},
-	physical_model::PhysicalModel,
-	temporal_layout::{TemporalGrid, TemporalOrder},
+	cases::physical_model::PhysicalModel,
+	histories::history::HistorySystem,
+	histories::history_spectrum::{ReferenceSpectrumBudget, reference_spectrum},
+	histories::temporal_layout::{TemporalGrid, TemporalOrder},
 };
 use quest_numerics::{Complex64, SparseFormat, SparseLimits, SparseMatrix};
 
@@ -64,8 +64,8 @@ fn interval_reference_certifies_complex_nonnormal_dg1_and_dg2()
 fn known_constant_singular_value_and_complete_burgers_window()
 -> Result<(), Box<dyn std::error::Error>> {
 	use quest_cfd::{
-		burgers::BurgersDg,
-		carleman::{CarlemanLimits, SymmetricCarleman},
+		cases::burgers::BurgersDg,
+		lifting::carleman::{CarlemanLimits, SymmetricCarleman},
 	};
 	let zero =
 		SparseMatrix::from_triplets(1, 1, SparseFormat::Csr, vec![], SparseLimits::default())?;
@@ -114,9 +114,9 @@ fn known_constant_singular_value_and_complete_burgers_window()
 	);
 	// Independent direct-history reference for the executed native fixture;
 	// this result never enters the inverse circuit or its spectral checker.
-	let direct = quest_cfd::classical_history::solve_reference(
+	let direct = quest_cfd::histories::classical_history::solve_reference(
 		&history,
-		quest_cfd::classical_history::ReferenceBudget::default(),
+		quest_cfd::histories::classical_history::ReferenceBudget::default(),
 	)?;
 	let endpoint: Vec<_> = history
 		.layout()

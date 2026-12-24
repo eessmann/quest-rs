@@ -12,18 +12,18 @@ use quest::{
 	collective::{CollectiveEnvironment, MpiRuntime},
 };
 use quest_cfd::{
-	PeriodicBdm1,
-	configuration::ConfigurationGrid,
-	coordinate_values::{AmplitudeRecipe, ConstantObservable, CoordinateObservable},
-	distributed_history::{
+	cases::physical_model::PhysicalModel,
+	configuration_space::configuration::ConfigurationGrid,
+	geometry::bdm::PeriodicBdm1,
+	histories::distributed_history::{
 		DistributedHistoryLimits, DistributedHistoryOutcome, ProbabilityReadoutLimits,
 		ProbabilityReadoutRequest, prepare_history_inverse,
 	},
-	kvn_recipe::{CompactBumpRecipe, KvnHistoryRecipe, KvnRecipeLimits},
-	physical_model::PhysicalModel,
-	probability_observation::{HistoryProjection, KvnKineticEnergy},
-	stream_history::{HistoryRowDynamics, HistoryStreamLimits, TemporalHistoryRecipe},
-	temporal_layout::{TemporalGrid, TemporalOrder},
+	histories::stream_history::{HistoryRowDynamics, HistoryStreamLimits, TemporalHistoryRecipe},
+	histories::temporal_layout::{TemporalGrid, TemporalOrder},
+	lifting::kvn_recipe::{CompactBumpRecipe, KvnHistoryRecipe, KvnRecipeLimits},
+	readout::coordinate_values::{AmplitudeRecipe, ConstantObservable, CoordinateObservable},
+	readout::probability_observation::{HistoryProjection, KvnKineticEnergy},
 };
 use quest_qsvt::reciprocal::{SpectralBounds, SpectralEvidence};
 #[test]

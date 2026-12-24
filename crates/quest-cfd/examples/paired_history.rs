@@ -1,5 +1,5 @@
 //! One bounded paired-history campaign row; the external runner enforces OS/time caps.
-use quest_cfd::paired_history::{
+use quest_cfd::histories::paired_history::{
 	PairedHistoryLimits, PairedHistoryRequest, run_paired_history_row,
 };
 use serde_json::json;

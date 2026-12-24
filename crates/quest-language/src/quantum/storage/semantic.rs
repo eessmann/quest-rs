@@ -1,5 +1,8 @@
 use super::{RetainedStorage, StagedStorage};
-use crate::quantum::{Control, Error, NumericalOperator, QubitId, Result, SemanticOperation};
+use crate::{
+	matrix::NumericalOperator,
+	quantum::{Control, Error, QubitId, Result, SemanticOperation},
+};
 
 impl SemanticOperation {
 	/// # Errors

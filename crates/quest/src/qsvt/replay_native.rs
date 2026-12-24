@@ -13,7 +13,7 @@ use crate::{
 	preparation::{Measured, RegisterShape, Retained, RunToken, Stamp},
 };
 use quest_compile::{BoundGate, GateAction, dispatch_recipe::GateRecipe};
-use quest_qsvt::{ReplayGate, ReplayKind};
+use quest_qsvt::replay::{ReplayGate, ReplayKind};
 
 const fn action(kind: ReplayKind) -> GateAction {
 	match kind {

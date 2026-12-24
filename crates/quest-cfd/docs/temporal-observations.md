@@ -98,9 +98,9 @@ Given the temporal layout of an already admitted stored or streamed history,
 construction is:
 
 ```rust,ignore
-use quest_cfd::temporal_observation::{TemporalInterpolation, TemporalInterpolationLimits};
-use quest_cfd::temporal_encoding::{TemporalEncoding, TemporalEncodingLimits};
-use quest_qsvt::ReplayEncoding;
+use quest_cfd::readout::temporal_observation::{TemporalInterpolation, TemporalInterpolationLimits};
+use quest_cfd::readout::temporal_encoding::{TemporalEncoding, TemporalEncodingLimits};
+use quest_qsvt::replay::ReplayEncoding;
 
 let weights = history.layout().interpolation(0, 0.25)?;
 let interpolation = TemporalInterpolation::new(weights, TemporalInterpolationLimits::default())?;

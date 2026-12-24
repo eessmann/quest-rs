@@ -7,13 +7,13 @@
 )]
 use quest_cfd::{
 	CfdError,
-	box_geometry::BoxGeometry,
-	carleman_recipe::{CarlemanRecipeLimits, StatelessCarleman},
-	physical_model::PhysicalModel,
+	cases::physical_model::PhysicalModel,
+	geometry::box_geometry::BoxGeometry,
+	geometry::simplex::BoxBoundary,
+	histories::stream_history::{HistoryStreamLimits, TemporalHistoryRecipe},
+	histories::temporal_layout::{TemporalGrid, TemporalOrder},
+	lifting::carleman_recipe::{CarlemanRecipeLimits, StatelessCarleman},
 	physical_space::{BoundaryLimits, BoundaryTimeCoefficient, PhysicalSpace, PolynomialBoundary},
-	simplex::BoxBoundary,
-	stream_history::{HistoryStreamLimits, TemporalHistoryRecipe},
-	temporal_layout::{TemporalGrid, TemporalOrder},
 };
 
 #[test]

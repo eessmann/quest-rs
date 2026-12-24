@@ -7,10 +7,10 @@
 	reason = "Bounded independent dense constraint references use indexed arithmetic and exactly representable fixture counts"
 )]
 use quest_cfd::{
-	box_geometry::BoxGeometry,
-	physical_model::PhysicalModel,
+	cases::physical_model::PhysicalModel,
+	geometry::box_geometry::BoxGeometry,
+	geometry::simplex::BoxBoundary,
 	physical_space::{BoxConstraintRecipe, ConstraintRecipeLimits, PhysicalSpace},
-	simplex::BoxBoundary,
 };
 #[test]
 fn generated_mass_and_full_constraints_match_dense_physical_kernel() {

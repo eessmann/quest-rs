@@ -1,18 +1,29 @@
 //! Worker admission, bounded hints, and retained independent certificates.
-use super::{
-	Arc, BeamMitmStatus, BitTest, BoundRegion, BudgetLease, BudgetLedger, Error, Gate, MitmResult,
-	ParameterId, QuantumRegion, RBig, Result, SemanticOperation, ZxPasses,
-};
+#[cfg(feature = "workers")]
+use super::trace::{MAX_TRACE_TEXT_CHARS, bounded_text};
+#[cfg(feature = "workers")]
+use crate::{BeamMitmStatus, BeamReport, BudgetLease, Error, Gate, QuantumRegion, RBig, Result};
+#[cfg(feature = "workers")]
+use dashu_base::BitTest;
+#[cfg(feature = "workers")]
+use quest_language::quantum::model::SemanticOperation;
+#[cfg(feature = "workers")]
+use quest_optimizer_client::MitmResult;
+#[cfg(feature = "workers")]
+use std::sync::Arc;
 
 #[cfg(feature = "workers")]
-pub(super) fn mitm_status<T>(result: &MitmResult<T>, window: (usize, usize)) -> BeamMitmStatus {
-	match result {
+pub(super) fn mitm_status<T>(
+	result: &MitmResult<T>,
+	window: (usize, usize),
+) -> Result<BeamMitmStatus> {
+	Ok(match result {
 		MitmResult::Candidate(_) => BeamMitmStatus::Candidate { window },
 		MitmResult::NoCandidate { explored } => BeamMitmStatus::NoCandidate {
 			explored: *explored,
 		},
 		MitmResult::Incomplete { reason, explored } => BeamMitmStatus::Incomplete {
-			reason: reason.chars().take(256).collect(),
+			reason: bounded_text(reason)?,
 			explored: *explored,
 		},
 		MitmResult::Exhausted { explored } => BeamMitmStatus::Exhausted {
@@ -25,7 +36,34 @@ pub(super) fn mitm_status<T>(result: &MitmResult<T>, window: (usize, usize)) -> 
 			precision_bits: *precision_bits,
 			explored: *explored,
 		},
-	}
+	})
+}
+
+#[cfg(feature = "workers")]
+pub(super) fn record_worker_decline(
+	report: &mut BeamReport,
+	code: &str,
+	message: &str,
+) -> Result<(String, String)> {
+	report.worker_declines = report
+		.worker_declines
+		.checked_add(1)
+		.ok_or(Error::Budget("beam worker declines"))?;
+	let bounded_code = bounded_text(code)?;
+	let bounded_message = bounded_text(message)?;
+	let mut summary = String::new();
+	summary
+		.try_reserve_exact(const { MAX_TRACE_TEXT_CHARS * 4 })
+		.map_err(|_| Error::Budget("beam worker report"))?;
+	summary.extend(
+		bounded_code
+			.chars()
+			.chain(": ".chars())
+			.chain(bounded_message.chars())
+			.take(MAX_TRACE_TEXT_CHARS),
+	);
+	report.worker_failures.push(summary);
+	Ok((bounded_code, bounded_message))
 }
 
 #[cfg(feature = "workers")]
@@ -44,6 +82,7 @@ pub(super) struct ExactHistory {
 	pub(super) certificate: Arc<crate::ExactRegionCertificate>,
 	pub(super) _proof_allowance: Arc<BudgetLease>,
 }
+
 #[cfg(feature = "workers")]
 #[derive(Debug)]
 pub(super) struct ApproxHistory {
@@ -61,6 +100,44 @@ pub(super) enum ApproxEvidence {
 }
 
 #[cfg(feature = "workers")]
+pub(super) fn attach_exact_history(
+	mut parent: Option<Arc<ExactHistory>>,
+	output: crate::BoundSnapshotId,
+	certificates: impl IntoIterator<Item = crate::ExactRegionCertificate>,
+	proof: BudgetLease,
+) -> Option<Arc<ExactHistory>> {
+	let proof = Arc::new(proof);
+	for certificate in certificates {
+		parent = Some(Arc::new(ExactHistory {
+			output,
+			parent,
+			certificate: Arc::new(certificate),
+			_proof_allowance: Arc::clone(&proof),
+		}));
+	}
+	parent
+}
+
+#[cfg(feature = "workers")]
+pub(super) fn attach_approx_history(
+	parent: Option<Arc<ApproxHistory>>,
+	output: crate::BoundSnapshotId,
+	evidence: ApproxEvidence,
+	proof: BudgetLease,
+) -> Arc<ApproxHistory> {
+	Arc::new(ApproxHistory {
+		output,
+		parent,
+		certificate: evidence,
+		_proof_allowance: Arc::new(proof),
+	})
+}
+
+#[cfg(feature = "workers")]
+#[expect(
+	clippy::too_many_arguments,
+	reason = "Tracked ZX generation reports both actual dispatch window and local probe work"
+)]
 pub(super) fn zx_generation(
 	source: &QuantumRegion,
 	offset: usize,
@@ -68,21 +145,23 @@ pub(super) fn zx_generation(
 	worker: WorkerContext<'_>,
 	seed: u64,
 	max_output: usize,
+	max_local_work: u64,
+	dispatched: &mut Option<(usize, usize)>,
+	local_work: &mut u64,
 ) -> std::result::Result<(QuantumRegion, crate::ZxReport), crate::WorkerError> {
-	if expanded {
-		source.clone().zx_expanded_candidate_from(
-			offset,
-			worker.client,
-			seed,
-			worker.limits,
-			1,
-			max_output,
-		)
-	} else {
-		source
-			.clone()
-			.zx_candidate_from(offset, worker.client, seed, worker.limits, 1, max_output)
-	}
+	crate::workers::zx_candidate_from_mode_tracked(
+		source.clone(),
+		offset,
+		worker.client,
+		seed,
+		worker.limits,
+		1,
+		max_output,
+		max_local_work,
+		expanded,
+		dispatched,
+		local_work,
+	)
 }
 
 #[cfg(feature = "workers")]
@@ -100,6 +179,26 @@ pub(super) fn rotation_count(source: &QuantumRegion) -> usize {
 			)
 		})
 		.count()
+}
+
+#[cfg(feature = "workers")]
+pub(super) fn single_rotation_offset(source: &QuantumRegion) -> Option<usize> {
+	let mut found = None;
+	for (index, item) in source.occurrences().iter().enumerate() {
+		if matches!(
+			&item.operation,
+			SemanticOperation::Gate {
+				gate: Gate::Rx(_) | Gate::Ry(_) | Gate::Rz(_),
+				..
+			}
+		) {
+			if found.is_some() {
+				return None;
+			}
+			found = Some(index);
+		}
+	}
+	found
 }
 
 #[cfg(feature = "workers")]
@@ -178,22 +277,4 @@ pub(super) fn admitted_epsilon(
 		return Err(Error::Budget("beam approximation rounding"));
 	}
 	Ok(Some((epsilon, exact)))
-}
-
-#[cfg(feature = "workers")]
-pub(super) fn bind_candidate(
-	candidate: &QuantumRegion,
-	pairs: &[(ParameterId, f64)],
-	parent: &BoundRegion,
-	ledger: &BudgetLedger,
-) -> Result<BoundRegion> {
-	let binding_work = candidate.binding_work_estimate()?;
-	let binding_allowance = ledger.reserve_work_allowance(binding_work)?;
-	let mut bound = candidate.clone().bind(pairs)?;
-	binding_allowance.commit(binding_work)?;
-	bound.retain_source(
-		parent.source_snapshot_id(),
-		parent.binding_storage().clone(),
-	)?;
-	Ok(bound)
 }

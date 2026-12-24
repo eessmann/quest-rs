@@ -264,6 +264,25 @@ _Avoid_: benchmark repetitions, shots
 **Opaque communication**:
 Distributed work whose traffic volume is unknown. Two candidates on the same deployment can cancel this unknown contribution only when they have the same ordered communication trace.
 
+**Candidate proposal**:
+A proposed replacement for a parent circuit produced by one local generator or optional external worker, carrying its own resource reservations and proof kind before admission and comparison against the incumbent.
+_Avoid_: raw candidate, mutation
+
+**Worker sweep**:
+One round-robin pass across the eligible external worker families for one ranked parent circuit. Each eligible family receives at most one turn in fixed order: ZX simplification (ordinary windows before expanded windows, sharing one turn), exact meet-in-the-middle, rotation synthesis, and approximate meet-in-the-middle. Each turn either advances to the next window or retires its mode.
+_Avoid_: worker batch, generator loop
+
+**Worker request cap**:
+One shared hard limit on the total number of external worker requests actually dispatched during a beam search across all families, modes, and parents. Missing windows and ordering exclusions consume no slot and no seed; dispatched requests consume both even when declined or timed out. Local generators remain available after the cap is reached.
+_Avoid_: fractional quota, per-family budget
+
+**Request trace**:
+The bounded, ordered record of external worker requests actually dispatched during a search, reserved before dispatch and capturing each request's round, parent ordinal, family and mode, seed, window, and disposition. It stays separate from the certificates attached to the winning path.
+_Avoid_: winner history, debug log
+
+**Request disposition**:
+The typed outcome of one dispatched worker request, distinguishing an admitted improvement, an admitted non-improvement, a local admission rejection, a non-candidate meet-in-the-middle status, a worker decline, and a timeout.
+
 ## Preparation
 
 **Backend requirements**:

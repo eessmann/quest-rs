@@ -22,14 +22,16 @@ fn facade_reports_preserve_exact_resource_usage() {
 		available: 11,
 	}
 	.report();
-	expect_eq!(report.stage, quest::language::Stage::Preparation);
+	expect_eq!(report.stage, quest_compile::language::Stage::Preparation);
 	expect_eq!(
 		report.cause,
-		quest::language::DiagnosticCause::ResourceLimit(quest::language::ResourceUsage {
-			resource: quest::language::ResourceKind::PreparationBytes,
-			requested: 17,
-			limit: 11,
-		})
+		quest_compile::language::DiagnosticCause::ResourceLimit(
+			quest_compile::language::diagnostic::ResourceUsage {
+				resource: quest_compile::language::diagnostic::ResourceKind::PreparationBytes,
+				requested: 17,
+				limit: 11,
+			}
+		)
 	);
 }
 
@@ -519,7 +521,7 @@ fn execution_failure_reports_completed_prefix_and_keeps_partial_state() -> googl
 				error,
 				Error::StructuredExecution(ref detail)
 					if detail.runtime().completed_quantum == 1
-					&& matches!(detail.runtime().cause, quest::language::vm::RuntimeCause::Backend(_))
+					&& matches!(detail.runtime().cause, quest_compile::language::vm::RuntimeCause::Backend(_))
 			));
 			expect_that!(register.total_probability().or_fail()?, eq(0.));
 			drop(register);

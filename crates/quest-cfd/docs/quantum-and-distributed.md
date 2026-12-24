@@ -48,7 +48,7 @@ $$
 B=\sum_{t=0}^{L-1}w_tS_t,
 $$
 
-the shifts can be described without enumerating basis states. [`TensorShiftEncoding`](../../quest-qsvt/src/structured.rs) combines modular additions on disjoint registers. Controlled ripple-carry gates implement the additions, and reversing them implements the adjoint.
+the shifts can be described without enumerating basis states. [`TensorShiftEncoding`](../../quest-qsvt/src/structured/shift.rs) combines modular additions on disjoint registers. Controlled ripple-carry gates implement the additions, and reversing them implements the adjoint.
 
 [`StructuredStencilEncoding`](../../quest-qsvt/src/structured/stencil.rs) freezes the complex weights and shift recipes. It removes zero-weight terms, pads the number of labels to $K=2^{\lceil\log_2\max(1,L)\rceil}$, and uses $\beta=\max_t|w_t|$, $\alpha=K\beta$. Uniform color preparation, a color-conditioned flag rotation and phase, and the selected arithmetic shift yield the block $B/\alpha$. Unused labels produce failure amplitudes. Coincident shifts can add in the matrix, so $\beta$ here is the largest **term weight**, not necessarily the largest assembled matrix entry.
 
@@ -79,7 +79,7 @@ costs remain explicit.
 
 ## 4. Stored sparse matrices: weighted matchings
 
-For a supplied sparse matrix, [`MatchingEncoding::from_sparse`](../../quest-qsvt/src/matching.rs) consumes canonical entries: duplicates have been summed deterministically and exact zeros removed by the [sparse numerical layer](../../quest-numerics/src/sparse.rs). In row-major order, it greedily colors the bipartite row-column graph. Each color has at most one entry per row and per column. If the maximum row and column degrees are $\Delta_r$ and $\Delta_c$, the nonempty construction uses
+For a supplied sparse matrix, [`MatchingEncoding::from_sparse`](../../quest-qsvt/src/matching/) consumes canonical entries: duplicates have been summed deterministically and exact zeros removed by the [sparse numerical layer](../../quest-numerics/src/sparse.rs). In row-major order, it greedily colors the bipartite row-column graph. Each color has at most one entry per row and per column. If the maximum row and column degrees are $\Delta_r$ and $\Delta_c$, the nonempty construction uses
 
 $$
 K_0\leq\Delta_r+\Delta_c-1,\qquad
@@ -117,11 +117,11 @@ Logical row and column range restrictions remove rectangular padding. Dummy colo
 
 ## 5. Compact replay and projector ownership
 
-The owning encoding holds an admitted [matching directory](../../quest-qsvt/src/matching_directory.rs): frozen matching records looked up by source, by destination and in source order, with each cycle leader marked. One generator turns any directory into the gate stream, so no dense $U$ or stored gate sequence is required. It walks each permutation cycle once from its leader and realizes the leader's transpositions by Gray-code ladders, at a cost linear in the touched columns. Admission checks the records against the header and dry-runs both orientations before any gate is emitted. The budgeted `replay_oracle` conversion is available for small consumers that need expanded instructions, and `apply_reference` applies the same unitary directly, without the stream, as its independent check.
+The owning encoding holds an admitted [matching directory](../../quest-qsvt/src/matching_directory/): frozen matching records looked up by source, by destination and in source order, with each cycle leader marked. One generator turns any directory into the gate stream, so no dense $U$ or stored gate sequence is required. It walks each permutation cycle once from its leader and realizes the leader's transpositions by Gray-code ladders, at a cost linear in the touched columns. Admission checks the records against the header and dry-runs both orientations before any gate is emitted. The budgeted `replay_oracle` conversion is available for small consumers that need expanded instructions, and `apply_reference` applies the same unitary directly, without the stream, as its independent check.
 
 `LogicalSpace::constrained_range` represents fixed ancilla bits plus a range in packed free-bit coordinates. Free physical bits in ascending order determine the logical coordinate order. This expresses flag/color success and unpadded ranges without a projector table of length $2^Q$.
 
-[`ReplayTransform`](../../quest-qsvt/src/replay_transform.rs) owns the encoding and actual projector-phase payload. It lends its `TransformSchedule`, which retains the encoding's scalar descriptor, phases, readout, conversion roundoff, and optional response bound without retaining the full coefficient source. Semantic steps are visited lazily. Native execution consumes a copy of that schedule with an owned matching shard, and rejects a schedule whose descriptor differs from the one the shard's header gives. Construction from arbitrary phases makes no certification claim; `from_certified_projector` preserves the exact admitted phase values and readout covered by the supplied certificate, and charges what that certificate keeps rather than its verification peak.
+[`ReplayTransform`](../../quest-qsvt/src/replay/transform.rs) owns the encoding and actual projector-phase payload. It lends its `TransformSchedule`, which retains the encoding's scalar descriptor, phases, readout, conversion roundoff, and optional response bound without retaining the full coefficient source. Semantic steps are visited lazily. Native execution consumes a copy of that schedule with an owned matching shard, and rejects a schedule whose descriptor differs from the one the shard's header gives. Construction from arbitrary phases makes no certification claim; `from_certified_projector` preserves the exact admitted phase values and readout covered by the supplied certificate, and charges what that certificate keeps rather than its verification peak.
 
 The scalar reference walks the schedule's steps over the encoding's direct kernel and never lowers to gates, so it checks the gate lowering independently. `TransformSchedule::input_state` and `success_amplitudes` place the input in the success sector and read the result from it.
 
@@ -135,7 +135,7 @@ $$
 A^{-1}=W\Sigma^{-1}V^\dagger.
 $$
 
-The [history solver](../src/solve.rs) therefore constructs an encoding of $A^\dagger=W\Sigma V^\dagger$. Its odd response approximates $c\alpha A^{-1}$, taking the normalized RHS to unnormalized successful amplitudes
+The [history solver](../src/solve/) therefore constructs an encoding of $A^\dagger=W\Sigma V^\dagger$. Its odd response approximates $c\alpha A^{-1}$, taking the normalized RHS to unnormalized successful amplitudes
 
 $$
 y\approx c\alpha A^{-1}b/\|b\|_2.
@@ -149,7 +149,7 @@ $$
 
 The decoded result belongs to the history's mass-scaled configuration coordinates. It is not automatically an unweighted physical field or a normalized final-time probability distribution.
 
-[`GeometricReciprocal`](../../quest-qsvt/src/reciprocal.rs) uses the odd polynomial
+[`GeometricReciprocal`](../../quest-qsvt/src/reciprocal/) uses the odd polynomial
 
 $$
 g_b(x)=c\,\frac{1-(1-x^2)^b}{x},\qquad g_b(0)=0,
@@ -212,9 +212,9 @@ An immutable [`MatchingShard`](../../quest-qsvt/src/matching/shard.rs) owns reco
 
 The scalar header includes dimensions, layout, normalization, source identity, expected completed-record count, and a commutative record digest. Collective preparation checks agreement, ownership, aggregate count/digest, and permutation validity. The compatibility FNV identity and wrapping digest detect ordinary inconsistency; they are not cryptographic authentication. The [sharded producer and persistence layer](../../../docs/research/distributed-matching.md) additionally retain SHA-256 file integrity and a canonical semantic digest. It consumes locally generated COO or CSR partitions, preserves duplicate ordinals, performs bounded canonicalization and synchronous endpoint-arbitrated coloring, and completes permutations through distributed path records. A complete CSR is never required before partitioning. Immutable serial-HDF5 logical buckets can be reloaded at a different compatible rank count; manifest publication follows collective success. Neither digest proves the physical discretization correct.
 
-The [local native API](../../quest/src/qsvt/matching.rs) and [collective runtime](../../quest/src/qsvt/matching/collective.rs) prepare owned coefficients, reusable buffers, and a native scratch partition. `CollectiveEnvironment::state_vector_local` admits local state storage explicitly. Bounded local reads and writes avoid a whole-state gather; `init_pure_from_root` is a separate full-host initialization path, not a distributed RHS generator. The prepared objects borrow their live environment and communicator/runtime, so those owners must outlive execution and destruction. This CPU/MPI lane uses the initializing MPI thread; the fused accelerator path is unsupported.
+The [local native API](../../quest/src/qsvt/matching/mod.rs) and [collective runtime](../../quest/src/qsvt/matching/collective/mod.rs) prepare owned coefficients, reusable buffers, and a native scratch partition. `CollectiveEnvironment::state_vector_local` admits local state storage explicitly. Bounded local reads and writes avoid a whole-state gather; `init_pure_from_root` is a separate full-host initialization path, not a distributed RHS generator. The prepared objects borrow their live environment and communicator/runtime, so those owners must outlive execution and destruction. This CPU/MPI lane uses the initializing MPI thread; the fused accelerator path is unsupported.
 
-[Batched routing](../../quest/src/qsvt/matching/batched.rs) selects at most 64 flag pairs per bounded batch, with at most 128 amplitude records per rank and 5120-byte wire buffers. Each rank traverses its own state partition, routes requests to coefficient owners and results to destination owners. Native indexed access handles whole local batches. Outputs go into scratch while reads see the unchanged input, preserving permutations across batches; scratch is installed after completion. The [transform executor](../../quest/src/qsvt/source_transform.rs) also streams compact projector phases, and runs each application as one collective step. A persisted matching reaches execution only through this fused preparation; its gate stream is generated from local directories alone.
+[Batched routing](../../quest/src/qsvt/matching/batched/mod.rs) selects at most 64 flag pairs per bounded batch, with at most 128 amplitude records per rank and 5120-byte wire buffers. Each rank traverses its own state partition, routes requests to coefficient owners and results to destination owners. Native indexed access handles whole local batches. Outputs go into scratch while reads see the unchanged input, preserving permutations across batches; scratch is installed after completion. The [transform executor](../../quest/src/qsvt/source_transform/mod.rs) also streams compact projector phases, and runs each application as one collective step. A persisted matching reaches execution only through this fused preparation; its gate stream is generated from local directories alone.
 
 [Cumulative composition telemetry](../../../docs/research/prepared-routing-telemetry.md)
 collects every successful matching child and QSVT source query in a completed
@@ -227,7 +227,7 @@ observations require separately admitted work.
 
 Bounded buffers do not imply scalable communication. Owner batches remain serialized with all-peer rounds, so local traversal removes replicated global scans without establishing a speedup. A separate transport context carries chunked sends and receives; checked native adapters contain buffer access. Rank/node admission accounts native partitions, immutable resources and scratch, while measured RSS remains separate. Count conversions are checked, but actual huge-count jobs and multi-host behavior remain open acceptance. Preparation errors can be agreed before mutation. A transport/native failure or panic during collective mutation triggers job abort to avoid stranded peers; the current abort uses `MPI_COMM_WORLD`, including when work used a split communicator. This is neither rollback nor recoverable task isolation.
 
-Native dense gates have separate limits: inspected QuEST 4.3.0 replicates every `CompMatr`, and a $k$-target dense gate requires $2^k\leq2^n/P$ on an $n$-qubit distributed statevector. `DiagMatr` is also replicated; the full-state diagonal density-matrix path gathers its diagonal. [Native admission](../../quest/src/native_admission.rs) reports these constraints, native indices and peak storage. The matching route avoids a dense $U$ while retaining the complete simulated state partition.
+Native dense gates have separate limits: inspected QuEST 4.3.0 replicates every `CompMatr`, and a $k$-target dense gate requires $2^k\leq2^n/P$ on an $n$-qubit distributed statevector. `DiagMatr` is also replicated; the full-state diagonal density-matrix path gathers its diagonal. [Native admission](../../quest/src/native_admission/mod.rs) reports these constraints, native indices and peak storage. The matching route avoids a dense $U$ while retaining the complete simulated state partition.
 
 ## 10. Reading the recorded evidence
 

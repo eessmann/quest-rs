@@ -1,8 +1,10 @@
-use crate::{
-	Complex64, Error, LogicalSpace, NumericalPolicy, OperandLayout, OracleFragment,
-	ProjectedEncoding, Projection, QueryCounts, Result, Route, StandardConvention,
-	TransformContinuation, TransformEvidence, ValidatedTransform, materialize_oracle, matrix,
+use crate::encoding::{LogicalSpace, OperandLayout, ProjectedEncoding, Projection, matrix};
+use crate::materialize::materialize_oracle;
+use crate::transform::{
+	QueryCounts, Route, StandardConvention, TransformContinuation, TransformEvidence,
+	ValidatedTransform,
 };
+use crate::{Complex64, Error, NumericalPolicy, OracleFragment, Result};
 use faer::MatRef;
 use quest_compile::{
 	Angle, BoundRegion, Control, ControlState, Gate, NumericalOperator, ProgramLimits,

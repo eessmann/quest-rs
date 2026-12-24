@@ -229,7 +229,7 @@ flowchart LR
 ### Task 1 — Separate numerical errors and automate full-DG refinements
 
 **Files:** Extend [configuration](src/configuration_space/configuration.rs),
-[lift](src/lift.rs), [history](src/histories/history.rs) and
+[lift](src/lift/), [history](src/histories/history.rs) and
 [CLI](../quest-cfd-cli/src/main.rs). Proposed: `src/campaign.rs`,
 `tests/campaign.rs` and a workspace
 `docs/verification/fixtures/quest-cfd/refine.py` driver.
@@ -262,9 +262,9 @@ by the proposed campaign target once added.
 
 ### Task 2 — Higher physical BDM order and scalable complete constraints
 
-**Files:** Extend [simplex](src/simplex.rs), [physical cases](src/cases.rs),
-[resource accounting](src/resources.rs), [simplex tests](tests/simplex.rs) and
-[lifting tests](tests/lifting.rs). Proposed: `src/physical_space.rs`,
+**Files:** Extend [simplex](src/geometry/simplex/), [physical cases](src/cases/),
+[resource accounting](src/resources/sizing.rs), [simplex tests](tests/simplex.rs) and
+[lifting tests](tests/lifting.rs). Proposed: `src/physical_space/`,
 `src/constraints.rs`, `tests/physical_order.rs`.
 
 **Interfaces:** Generalize the current BDM1 chart while preserving a complete
@@ -293,8 +293,8 @@ efficient coherent quantum drift oracle.
 
 ### Task 3 — Time-dependent lifting and the approved 3D wake boundaries
 
-**Files:** Extend [boundary assembly](src/simplex.rs),
-[cylinder](src/cylinder.rs), [benchmark contracts](cases), and
+**Files:** Extend [boundary assembly](src/geometry/simplex/),
+[cylinder](src/geometry/cylinder.rs), [benchmark contracts](cases), and
 [cylinder tests](tests/cylinder.rs). Proposed: `src/boundary.rs`,
 `tests/boundary_dynamics.rs`.
 
@@ -326,8 +326,8 @@ operator and passes classical refinement. Simply removing the rejection fails.
 
 ### Task 4 — Useful history spectral evidence and reciprocal error budgets
 
-**Files:** Extend [history](src/histories/history.rs), [solver](src/solve.rs),
-`crates/quest-qsvt/src/reciprocal.rs`, [history tests](tests/kvn_history.rs) and
+**Files:** Extend [history](src/histories/history.rs), [solver](src/solve/),
+`crates/quest-qsvt/src/reciprocal/`, [history tests](tests/kvn_history.rs) and
 [solve tests](tests/solve.rs). Proposed: `tests/history_bounds.rs`.
 
 **Interfaces:** Continue consuming `SpectralBounds`, `SpectralEvidence`,
@@ -352,7 +352,7 @@ preconditioner and state preparation.
 
 ### Task 5 — Complete paper-specific structured encodings
 
-**Files:** Extend `crates/quest-qsvt/src/structured.rs`,
+**Files:** Extend `crates/quest-qsvt/src/structured/shift.rs`,
 `crates/quest-qsvt/src/structured/stencil.rs` and their tests. Proposed in that crate:
 `src/structured_base.rs`, `tests/structured_base.rs`.
 
@@ -408,7 +408,7 @@ generates the matching gate stream from local directories only, and a loaded
 matching reaches execution through fused native preparation. The original task
 follows for reference.
 
-**Files:** Extend `crates/quest-qsvt/src/replay.rs`, `replay_transform.rs`,
+**Files:** Extend `crates/quest-qsvt/src/replay/gate.rs`, `crates/quest-qsvt/src/replay/schedule.rs`, `crates/quest-qsvt/src/replay/transform.rs`,
 `crates/quest/src/qsvt/source_transform.rs` and their tests. Proposed:
 `crates/quest/tests/sharded_replay.rs`.
 
@@ -428,7 +428,7 @@ while retaining only admitted chunks and owned source data per rank.
 
 ### Task 8 — Distributed CFD solve, RHS preparation and observables
 
-**Files:** Extend [solver](src/solve.rs), [CLI](../quest-cfd-cli/src/main.rs),
+**Files:** Extend [solver](src/solve/), [CLI](../quest-cfd-cli/src/main.rs),
 [configuration observables](src/configuration_space/configuration.rs),
 `crates/quest/src/collective/mod.rs` and native matching execution. Proposed:
 `src/observables.rs`, `tests/distributed_solve.rs`.
@@ -533,7 +533,7 @@ separate result. If suitable hosts are unavailable, mark this gate unverified.
 ### Task 10 — Publish all six benchmark campaigns and full resource curves
 
 **Files:** Extend [benchmark contracts](cases), [case outputs](src/cases/reference.rs),
-[cylinder outputs](src/cylinder.rs), [resources](src/resources.rs) and campaign
+[cylinder outputs](src/geometry/cylinder.rs), [resources](src/resources/sizing.rs) and campaign
 fixtures/receipts. Preserve source provenance and contract revisions.
 
 | Family | Configurations | Required campaign outputs |
