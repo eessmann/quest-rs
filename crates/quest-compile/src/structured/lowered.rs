@@ -1,9 +1,6 @@
 //! Lowered and executable structured program stages.
-use super::{
-	CompileLimits, LanguageError, MacroLocation, Program, ScalarValue, SourceMap, Verified, ssa,
-	syntax,
-};
-use crate::diagnostics::language_failure;
+use super::{CompileLimits, MacroLocation, Program, ScalarValue, SourceMap, Verified, ssa, syntax};
+use crate::{LanguageError, diagnostics::language_failure};
 use std::sync::Arc;
 
 /// Verified SSA with a checked register width.

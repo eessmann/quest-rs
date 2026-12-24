@@ -743,6 +743,32 @@ esac
 	Ok(())
 }
 
+#[gtest]
+fn candidate_cap_hit_mid_sweep_reports_candidate_limit_not_worker_limit() -> Result<()> {
+	let script = r#"#!/bin/sh
+input=$(cat)
+seed=$(printf '%s' "$input" | sed -n 's/.*"seed":\([0-9]*\).*/\1/p')
+printf '{"version":3,"seed":%s,"outcome":{"Candidate":{"sequence":{"qubits":1,"operations":[{"gate":"Z","targets":[0],"controls":[]}]},"engine":"x-to-z","precision_bits":256}}}' "$seed"
+"#;
+	let (_script, client) = scripted_worker(script, WorkerLimits::default())?;
+	let program = single_window_circuit()?;
+
+	// Local generators (Exact, Gaussian, Pmh, Parity) + bound parity generate 5 candidates.
+	// With candidates=6 and workers=4, ZxOrdinary takes the 6th candidate slot and 1st worker
+	// slot; ExactMitm then sees candidate exhaustion mid-sweep with 3 worker slots still free.
+	let outcome = Optimizer::from_region(program, &[], clifford_options(1)?)?.search_with_workers(
+		BeamOptions::new(1, 1, 6, 4)?,
+		&client,
+		10,
+		certified_limits(),
+	)?;
+	let report = outcome.search_report().ok_or(Error::InvalidId)?;
+	expect_eq!(report.generated(), 6);
+	expect_eq!(report.worker_requests(), 1);
+	expect_eq!(outcome.stop_reason(), StopReason::CandidateLimit);
+	Ok(())
+}
+
 fn certified_limits() -> quest_math::Limits {
 	// Smaller proof allowance so multi-dispatch sweep tests can hold multiple
 	// live proof leases within the default 256 MiB optimizer ledger.

@@ -120,7 +120,6 @@ pub(super) fn reserve_worker(
 pub(super) struct ApproxAllowance {
 	pub(super) epsilon: f64,
 	pub(super) next_error: RBig,
-	pub(super) arithmetic: BudgetLease,
 }
 
 #[cfg(feature = "workers")]
@@ -155,7 +154,7 @@ pub(super) fn reserve_approx_allowance(
 	let Some(spent) = parent.error_bound.as_ref() else {
 		return Ok(ApproxAdmission::Skip);
 	};
-	let arithmetic = match ledger.reserve(BudgetCategory::Verification, 100_000, 1024 * 1024) {
+	let _arithmetic = match ledger.reserve(BudgetCategory::Verification, 100_000, 1024 * 1024) {
 		Ok(value) => value,
 		Err(error) => return Ok(ApproxAdmission::Stopped(budget_stop(error)?)),
 	};
@@ -174,7 +173,6 @@ pub(super) fn reserve_approx_allowance(
 	Ok(ApproxAdmission::Admitted(ApproxAllowance {
 		epsilon,
 		next_error,
-		arithmetic,
 	}))
 }
 

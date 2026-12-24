@@ -45,15 +45,23 @@ enum Flow {
 }
 
 enum AdmissionOutcome {
-	Continue(#[cfg(feature = "workers")] BeamWorkerDisposition),
-	StopSearch(#[cfg(feature = "workers")] BeamWorkerDisposition),
+	Admitted {
+		#[cfg(feature = "workers")]
+		improves: bool,
+	},
+	Duplicate,
+	Rejected {
+		stop: bool,
+	},
 }
 
 #[cfg(feature = "workers")]
+#[derive(Clone, Copy)]
 enum TurnOutcome {
 	Dispatched(usize),
 	NoDispatch,
-	Blocked,
+	CandidateLimit,
+	WorkerLimit,
 	StopSearch,
 }
 
@@ -75,7 +83,6 @@ enum AttachedEvidence {
 		certificate: crate::RotationCertificate,
 		next_error: RBig,
 		proof: BudgetLease,
-		arithmetic: BudgetLease,
 	},
 	Approx {
 		certificate: crate::ApproxRegionCertificate,
@@ -487,6 +494,55 @@ impl<'a> SearchOwner<'a> {
 	}
 
 	#[cfg(feature = "workers")]
+	fn advance_turn(
+		&mut self,
+		state: &mut ParentWorkerState,
+		family: BeamWorkerFamily,
+		offset: usize,
+		outcome: TurnOutcome,
+		worker: WorkerContext<'_>,
+	) -> CompilerResult<Option<Flow>> {
+		match outcome {
+			TurnOutcome::Dispatched(end) => {
+				match family {
+					BeamWorkerFamily::ZxOrdinary => {
+						state.zx_ordinary.advance(offset, end, state.len)?;
+					}
+					BeamWorkerFamily::ZxExpanded => {
+						state.zx_expanded.advance(offset, end, state.len)?;
+					}
+					BeamWorkerFamily::ExactMitm => {
+						state.exact_mitm.advance(offset, end, state.len)?;
+					}
+					BeamWorkerFamily::RotationSynthesis => state.rotation_active = false,
+					BeamWorkerFamily::ApproxMitm => {
+						state.approx_mitm.advance(offset, end, state.len)?;
+					}
+				}
+				Ok(None)
+			}
+			TurnOutcome::NoDispatch => {
+				match family {
+					BeamWorkerFamily::ZxOrdinary => state.zx_ordinary = ModeCursor::Retired,
+					BeamWorkerFamily::ZxExpanded => state.zx_expanded = ModeCursor::Retired,
+					BeamWorkerFamily::ExactMitm => state.exact_mitm = ModeCursor::Retired,
+					BeamWorkerFamily::RotationSynthesis => state.rotation_active = false,
+					BeamWorkerFamily::ApproxMitm => state.approx_mitm = ModeCursor::Retired,
+				}
+				Ok(None)
+			}
+			TurnOutcome::CandidateLimit => Ok(Some(Flow::Continue)),
+			TurnOutcome::WorkerLimit => {
+				if self.any_mode_eligible(state, worker)? {
+					self.record_stop_reason(StopReason::WorkerLimit);
+				}
+				Ok(Some(Flow::Continue))
+			}
+			TurnOutcome::StopSearch => Ok(Some(Flow::StopSearch)),
+		}
+	}
+
+	#[cfg(feature = "workers")]
 	fn run_worker_sweep(
 		&mut self,
 		state: &mut ParentWorkerState,
@@ -496,98 +552,61 @@ impl<'a> SearchOwner<'a> {
 		if !state.has_active_mode() {
 			return Ok(Flow::Continue);
 		}
-		if self.report.generated >= self.beam.candidates() {
-			return Ok(Flow::Continue);
-		}
-		if self.report.worker_requests >= self.beam.workers() {
-			if self.any_mode_eligible(state, worker)? {
-				self.record_stop_reason(StopReason::WorkerLimit);
-			}
-			return Ok(Flow::Continue);
+		if let Some(limit) = self.check_worker_slot() {
+			return Ok(self
+				.advance_turn(state, BeamWorkerFamily::ZxOrdinary, 0, limit, worker)?
+				.unwrap_or(Flow::Continue));
 		}
 		// 1. ZX turn: ordinary and expanded ZX share one turn per sweep, ordinary first.
-		let mut try_expanded = false;
-		match state.zx_ordinary {
-			ModeCursor::Active { offset } => {
-				match self.step_zx(state.parent, offset, false, pairs, worker)? {
-					TurnOutcome::Dispatched(end) => {
-						state.zx_ordinary.advance(offset, end, state.len)?;
-					}
-					TurnOutcome::NoDispatch => {
-						state.zx_ordinary = ModeCursor::Retired;
-						try_expanded = true;
-					}
-					TurnOutcome::Blocked => {
-						if self.any_mode_eligible(state, worker)? {
-							self.record_stop_reason(StopReason::WorkerLimit);
-						}
-						return Ok(Flow::Continue);
-					}
-					TurnOutcome::StopSearch => return Ok(Flow::StopSearch),
-				}
+		let mut try_expanded = matches!(state.zx_ordinary, ModeCursor::Retired);
+		if let ModeCursor::Active { offset } = state.zx_ordinary {
+			let outcome = self.step_zx(state.parent, offset, false, pairs, worker)?;
+			if matches!(outcome, TurnOutcome::NoDispatch) {
+				try_expanded = true;
 			}
-			ModeCursor::Retired => try_expanded = true,
+			if let Some(flow) =
+				self.advance_turn(state, BeamWorkerFamily::ZxOrdinary, offset, outcome, worker)?
+			{
+				return Ok(flow);
+			}
 		}
 		if try_expanded && let ModeCursor::Active { offset } = state.zx_expanded {
-			match self.step_zx(state.parent, offset, true, pairs, worker)? {
-				TurnOutcome::Dispatched(end) => {
-					state.zx_expanded.advance(offset, end, state.len)?;
-				}
-				TurnOutcome::NoDispatch => state.zx_expanded = ModeCursor::Retired,
-				TurnOutcome::Blocked => {
-					if self.any_mode_eligible(state, worker)? {
-						self.record_stop_reason(StopReason::WorkerLimit);
-					}
-					return Ok(Flow::Continue);
-				}
-				TurnOutcome::StopSearch => return Ok(Flow::StopSearch),
+			let outcome = self.step_zx(state.parent, offset, true, pairs, worker)?;
+			if let Some(flow) =
+				self.advance_turn(state, BeamWorkerFamily::ZxExpanded, offset, outcome, worker)?
+			{
+				return Ok(flow);
 			}
 		}
 		// 2. Exact meet-in-the-middle turn.
 		if let ModeCursor::Active { offset } = state.exact_mitm {
-			match self.step_exact_mitm(state.parent, offset, pairs, worker)? {
-				TurnOutcome::Dispatched(end) => {
-					state.exact_mitm.advance(offset, end, state.len)?;
-				}
-				TurnOutcome::NoDispatch => state.exact_mitm = ModeCursor::Retired,
-				TurnOutcome::Blocked => {
-					if self.any_mode_eligible(state, worker)? {
-						self.record_stop_reason(StopReason::WorkerLimit);
-					}
-					return Ok(Flow::Continue);
-				}
-				TurnOutcome::StopSearch => return Ok(Flow::StopSearch),
+			let outcome = self.step_exact_mitm(state.parent, offset, pairs, worker)?;
+			if let Some(flow) =
+				self.advance_turn(state, BeamWorkerFamily::ExactMitm, offset, outcome, worker)?
+			{
+				return Ok(flow);
 			}
 		}
 		// 3. Rotation synthesis turn (at most once per parent).
 		if state.rotation_active {
-			match self.step_rotation_synthesis(state.parent, pairs, worker)? {
-				TurnOutcome::Dispatched(_) | TurnOutcome::NoDispatch => {
-					state.rotation_active = false;
-				}
-				TurnOutcome::Blocked => {
-					if self.any_mode_eligible(state, worker)? {
-						self.record_stop_reason(StopReason::WorkerLimit);
-					}
-					return Ok(Flow::Continue);
-				}
-				TurnOutcome::StopSearch => return Ok(Flow::StopSearch),
+			let outcome = self.step_rotation_synthesis(state.parent, pairs, worker)?;
+			if let Some(flow) = self.advance_turn(
+				state,
+				BeamWorkerFamily::RotationSynthesis,
+				0,
+				outcome,
+				worker,
+			)? {
+				return Ok(flow);
 			}
 		}
 		// 4. Approximate meet-in-the-middle turn.
 		if let ModeCursor::Active { offset } = state.approx_mitm {
-			match self.step_approx_mitm(state.parent, offset, pairs, worker)? {
-				TurnOutcome::Dispatched(end) => {
-					state.approx_mitm.advance(offset, end, state.len)?;
-				}
-				TurnOutcome::NoDispatch => state.approx_mitm = ModeCursor::Retired,
-				TurnOutcome::Blocked => {
-					if self.any_mode_eligible(state, worker)? {
-						self.record_stop_reason(StopReason::WorkerLimit);
-					}
-					return Ok(Flow::Continue);
-				}
-				TurnOutcome::StopSearch => return Ok(Flow::StopSearch),
+			let outcome = self.step_approx_mitm(state.parent, offset, pairs, worker)?;
+			if let Some(flow) =
+				self.advance_turn(state, BeamWorkerFamily::ApproxMitm, offset, outcome, worker)?
+			{
+				return Ok(flow);
 			}
 		}
 		Ok(Flow::Continue)
@@ -612,9 +631,14 @@ impl<'a> SearchOwner<'a> {
 	}
 
 	#[cfg(feature = "workers")]
-	const fn worker_slot_available(&self) -> bool {
-		self.report.generated < self.beam.candidates()
-			&& self.report.worker_requests < self.beam.workers()
+	const fn check_worker_slot(&self) -> Option<TurnOutcome> {
+		if self.report.generated >= self.beam.candidates() {
+			Some(TurnOutcome::CandidateLimit)
+		} else if self.report.worker_requests >= self.beam.workers() {
+			Some(TurnOutcome::WorkerLimit)
+		} else {
+			None
+		}
 	}
 
 	#[cfg(feature = "workers")]
@@ -724,8 +748,8 @@ impl<'a> SearchOwner<'a> {
 		family: MitmFamily,
 		outcome: MitmResult<T>,
 		window: (usize, usize),
-	) -> (Option<T>, BeamMitmStatus) {
-		let status = mitm_status(&outcome, window);
+	) -> Result<(Option<T>, BeamMitmStatus)> {
+		let status = mitm_status(&outcome, window)?;
 		match family {
 			MitmFamily::Exact => self.report.exact_mitm_statuses.push(status.clone()),
 			MitmFamily::Approx => self.report.approx_mitm_statuses.push(status.clone()),
@@ -742,7 +766,7 @@ impl<'a> SearchOwner<'a> {
 			MitmResult::Candidate(certificate) => Some(certificate),
 			_ => None,
 		};
-		(certificate, status)
+		Ok((certificate, status))
 	}
 
 	fn run_local_generators(
@@ -813,8 +837,10 @@ impl<'a> SearchOwner<'a> {
 				},
 				pairs,
 			)? {
-				AdmissionOutcome::Continue(..) => (),
-				AdmissionOutcome::StopSearch(..) => return Ok(Flow::StopSearch),
+				AdmissionOutcome::Rejected { stop: true } => return Ok(Flow::StopSearch),
+				AdmissionOutcome::Admitted { .. }
+				| AdmissionOutcome::Duplicate
+				| AdmissionOutcome::Rejected { stop: false } => (),
 			}
 		}
 		Ok(Flow::Continue)
@@ -899,8 +925,10 @@ impl<'a> SearchOwner<'a> {
 				},
 				pairs,
 			)? {
-				AdmissionOutcome::Continue(..) => Flow::Continue,
-				AdmissionOutcome::StopSearch(..) => Flow::StopSearch,
+				AdmissionOutcome::Rejected { stop: true } => Flow::StopSearch,
+				AdmissionOutcome::Admitted { .. }
+				| AdmissionOutcome::Duplicate
+				| AdmissionOutcome::Rejected { stop: false } => Flow::Continue,
 			},
 		)
 	}
@@ -914,8 +942,8 @@ impl<'a> SearchOwner<'a> {
 		pairs: &[(ParameterId, f64)],
 		worker: WorkerContext<'_>,
 	) -> CompilerResult<TurnOutcome> {
-		if !self.worker_slot_available() {
-			return Ok(TurnOutcome::Blocked);
+		if let Some(limit) = self.check_worker_slot() {
+			return Ok(limit);
 		}
 		let family = if expanded {
 			BeamWorkerFamily::ZxExpanded
@@ -957,6 +985,7 @@ impl<'a> SearchOwner<'a> {
 				worker,
 				seed,
 				maximum_output,
+				reservation.maximum,
 				&mut dispatched,
 				&mut local_work,
 			)
@@ -968,14 +997,14 @@ impl<'a> SearchOwner<'a> {
 				if dispatched.is_none()
 					&& let Some(work) = reservation.work
 				{
-					work.commit(local_work.min(reservation.maximum))?;
+					work.commit(local_work)?;
 				}
 				return self.classify_worker_error(index, family, seed, dispatched, error);
 			}
 		};
 		let work = reservation.work.ok_or(Error::InvalidId)?;
 		let Some((start, end)) = dispatched else {
-			work.commit(local_work.min(reservation.maximum))?;
+			work.commit(local_work)?;
 			return Ok(TurnOutcome::NoDispatch);
 		};
 		work.commit(reservation.maximum)?;
@@ -1019,14 +1048,30 @@ impl<'a> SearchOwner<'a> {
 	) -> Result<TurnOutcome> {
 		let next_offset = window.map_or(0, |(_, end)| end);
 		match self.admit_proposal(proposal, pairs)? {
-			AdmissionOutcome::Continue(disposition) => {
+			AdmissionOutcome::Admitted { improves } => {
+				let disposition = if improves {
+					BeamWorkerDisposition::AdmittedImproved
+				} else {
+					BeamWorkerDisposition::AdmittedNotImproved
+				};
 				self.record_dispatch(index, family, seed, window, disposition)?;
 				Ok(TurnOutcome::Dispatched(next_offset))
 			}
-			AdmissionOutcome::StopSearch(disposition) => {
-				self.record_dispatch(index, family, seed, window, disposition)?;
-				Ok(TurnOutcome::StopSearch)
+			AdmissionOutcome::Rejected { stop } => {
+				self.record_dispatch(
+					index,
+					family,
+					seed,
+					window,
+					BeamWorkerDisposition::RejectedAdmission,
+				)?;
+				Ok(if stop {
+					TurnOutcome::StopSearch
+				} else {
+					TurnOutcome::Dispatched(next_offset)
+				})
 			}
+			AdmissionOutcome::Duplicate => Err(Error::InvalidId),
 		}
 	}
 
@@ -1038,8 +1083,8 @@ impl<'a> SearchOwner<'a> {
 		pairs: &[(ParameterId, f64)],
 		worker: WorkerContext<'_>,
 	) -> CompilerResult<TurnOutcome> {
-		if !self.worker_slot_available() {
-			return Ok(TurnOutcome::Blocked);
+		if let Some(limit) = self.check_worker_slot() {
+			return Ok(limit);
 		}
 		let (max_output, reservation) = {
 			let parent = self.pool.get(index).ok_or(Error::InvalidId)?;
@@ -1110,7 +1155,7 @@ impl<'a> SearchOwner<'a> {
 		work.commit(reservation.maximum)?;
 		let outcome = pass.outcome.take().ok_or(Error::InvalidId)?;
 		let (certificate, status) =
-			self.record_mitm_outcome(MitmFamily::Exact, outcome, (start, end));
+			self.record_mitm_outcome(MitmFamily::Exact, outcome, (start, end))?;
 		let Some(certificate) = certificate else {
 			self.record_dispatch(
 				index,
@@ -1152,8 +1197,8 @@ impl<'a> SearchOwner<'a> {
 		) {
 			return Ok(TurnOutcome::NoDispatch);
 		}
-		if !self.worker_slot_available() {
-			return Ok(TurnOutcome::Blocked);
+		if let Some(limit) = self.check_worker_slot() {
+			return Ok(limit);
 		}
 		let Some(prepared) = self.prepare_rotation_synthesis(index, worker)? else {
 			return Ok(
@@ -1216,7 +1261,6 @@ impl<'a> SearchOwner<'a> {
 				next_error: prepared.approx.next_error,
 				lease: prepared.reservation.lease,
 				proof: prepared.reservation.proof,
-				arithmetic: prepared.approx.arithmetic,
 			},
 			pairs,
 		)?)
@@ -1277,11 +1321,7 @@ impl<'a> SearchOwner<'a> {
 			}
 		};
 		Ok(Some(PreparedRotationSynthesis {
-			approx: ApproxAdmissionValues {
-				epsilon: approx.epsilon,
-				next_error: approx.next_error,
-				arithmetic: approx.arithmetic,
-			},
+			approx,
 			window,
 			maximum_output,
 			proof_limits,
@@ -1320,7 +1360,6 @@ impl<'a> SearchOwner<'a> {
 				return Ok(Err(TurnOutcome::StopSearch));
 			}
 		};
-		drop(approx.arithmetic);
 		let maximum_output = max_output_for(
 			parent.source.schedule().len(),
 			parent.source.limits().max_operations,
@@ -1355,8 +1394,8 @@ impl<'a> SearchOwner<'a> {
 		pairs: &[(ParameterId, f64)],
 		worker: WorkerContext<'_>,
 	) -> CompilerResult<TurnOutcome> {
-		if !self.worker_slot_available() {
-			return Ok(TurnOutcome::Blocked);
+		if let Some(limit) = self.check_worker_slot() {
+			return Ok(limit);
 		}
 		let (epsilon, next_error, maximum_output, reservation) =
 			match self.prepare_approx_mitm(index, worker)? {
@@ -1410,7 +1449,7 @@ impl<'a> SearchOwner<'a> {
 		work.commit(reservation.maximum)?;
 		let outcome = pass.outcome.take().ok_or(Error::InvalidId)?;
 		let (certificate, status) =
-			self.record_mitm_outcome(MitmFamily::Approx, outcome, (start, end));
+			self.record_mitm_outcome(MitmFamily::Approx, outcome, (start, end))?;
 		let Some(certificate) = certificate else {
 			self.record_dispatch(
 				index,
@@ -1456,18 +1495,12 @@ impl<'a> SearchOwner<'a> {
 				let parent_entry = self.pool.get(parent).ok_or(Error::InvalidId)?;
 				match is_duplicate_ideal(&self.pool, parent_entry, &source, self.selection.ledger) {
 					Ok(true) => {
-						return Ok(AdmissionOutcome::Continue(
-							#[cfg(feature = "workers")]
-							BeamWorkerDisposition::Duplicate,
-						));
+						return Ok(AdmissionOutcome::Duplicate);
 					}
 					Ok(false) => (),
 					Err(error) => {
 						self.record_stop_reason(budget_stop(error)?);
-						return Ok(AdmissionOutcome::StopSearch(
-							#[cfg(feature = "workers")]
-							BeamWorkerDisposition::RejectedAdmission,
-						));
+						return Ok(AdmissionOutcome::Rejected { stop: true });
 					}
 				}
 				self.admit_ideal(
@@ -1540,7 +1573,6 @@ impl<'a> SearchOwner<'a> {
 				next_error,
 				lease,
 				proof,
-				arithmetic,
 			} => (
 				parent,
 				source,
@@ -1550,7 +1582,6 @@ impl<'a> SearchOwner<'a> {
 					certificate,
 					next_error,
 					proof,
-					arithmetic,
 				},
 			),
 			Proposal::ApproxMitm {
@@ -1588,18 +1619,12 @@ impl<'a> SearchOwner<'a> {
 		let parent_entry = self.pool.get(parent).ok_or(Error::InvalidId)?;
 		match is_duplicate_bound(&self.pool, parent_entry, &bound, self.selection.ledger) {
 			Ok(true) => {
-				return Ok(AdmissionOutcome::Continue(
-					#[cfg(feature = "workers")]
-					BeamWorkerDisposition::Duplicate,
-				));
+				return Ok(AdmissionOutcome::Duplicate);
 			}
 			Ok(false) => (),
 			Err(error) => {
 				self.record_stop_reason(budget_stop(error)?);
-				return Ok(AdmissionOutcome::StopSearch(
-					#[cfg(feature = "workers")]
-					BeamWorkerDisposition::RejectedAdmission,
-				));
+				return Ok(AdmissionOutcome::Rejected { stop: true });
 			}
 		}
 		let materialized = bound_as_ideal(&bound)?;
@@ -1644,24 +1669,16 @@ impl<'a> SearchOwner<'a> {
 			Ok(value) => value,
 			Err(error) => {
 				self.record_stop_reason(budget_stop(error)?);
-				return Ok(if stop_on_bind_error {
-					AdmissionOutcome::StopSearch(
-						#[cfg(feature = "workers")]
-						BeamWorkerDisposition::RejectedAdmission,
-					)
-				} else {
-					AdmissionOutcome::Continue(
-						#[cfg(feature = "workers")]
-						BeamWorkerDisposition::RejectedAdmission,
-					)
+				return Ok(AdmissionOutcome::Rejected {
+					stop: stop_on_bind_error,
 				});
 			}
 		};
 		#[cfg(feature = "workers")]
-		let (exact_history, approx_history, error_bound, _arith) = {
+		let (exact_history, approx_history, error_bound) = {
 			let (prev_exact, prev_approx, prev_error) = parent_entry_clone(&self.pool, parent)?;
 			match evidence {
-				AttachedEvidence::None => (prev_exact, prev_approx, prev_error, None),
+				AttachedEvidence::None => (prev_exact, prev_approx, prev_error),
 				AttachedEvidence::Exact {
 					certificates,
 					proof,
@@ -1669,13 +1686,11 @@ impl<'a> SearchOwner<'a> {
 					attach_exact_history(prev_exact, bound.snapshot_id(), certificates, proof),
 					prev_approx,
 					prev_error,
-					None,
 				),
 				AttachedEvidence::Rotation {
 					certificate,
 					next_error,
 					proof,
-					arithmetic,
 				} => (
 					prev_exact,
 					Some(attach_approx_history(
@@ -1685,7 +1700,6 @@ impl<'a> SearchOwner<'a> {
 						proof,
 					)),
 					Some(next_error),
-					Some(arithmetic),
 				),
 				AttachedEvidence::Approx {
 					certificate,
@@ -1700,7 +1714,6 @@ impl<'a> SearchOwner<'a> {
 						proof,
 					)),
 					Some(next_error),
-					None,
 				),
 			}
 		};
@@ -1762,10 +1775,7 @@ impl<'a> SearchOwner<'a> {
 				Ok(value) => value,
 				Err(error) => {
 					self.record_stop_reason(budget_stop(error)?);
-					return Ok(AdmissionOutcome::StopSearch(
-						#[cfg(feature = "workers")]
-						BeamWorkerDisposition::RejectedAdmission,
-					));
+					return Ok(AdmissionOutcome::Rejected { stop: true });
 				}
 			};
 		let contender = Candidate {
@@ -1791,21 +1801,14 @@ impl<'a> SearchOwner<'a> {
 			Ok(improves) => {
 				#[cfg(not(feature = "workers"))]
 				let _ = improves;
-				Ok(AdmissionOutcome::Continue(
+				Ok(AdmissionOutcome::Admitted {
 					#[cfg(feature = "workers")]
-					if improves {
-						BeamWorkerDisposition::AdmittedImproved
-					} else {
-						BeamWorkerDisposition::AdmittedNotImproved
-					},
-				))
+					improves,
+				})
 			}
 			Err(error) => {
 				self.record_stop_reason(budget_stop(error)?);
-				Ok(AdmissionOutcome::StopSearch(
-					#[cfg(feature = "workers")]
-					BeamWorkerDisposition::RejectedAdmission,
-				))
+				Ok(AdmissionOutcome::Rejected { stop: true })
 			}
 		}
 	}
@@ -1858,18 +1861,11 @@ impl<'a> SearchOwner<'a> {
 
 #[cfg(feature = "workers")]
 struct PreparedRotationSynthesis {
-	approx: ApproxAdmissionValues,
+	approx: super::admission::ApproxAllowance,
 	window: Option<(usize, usize)>,
 	maximum_output: usize,
 	proof_limits: quest_math::Limits,
 	reservation: super::admission::WorkerReservation,
-}
-
-#[cfg(feature = "workers")]
-struct ApproxAdmissionValues {
-	epsilon: f64,
-	next_error: RBig,
-	arithmetic: BudgetLease,
 }
 
 #[cfg(feature = "workers")]

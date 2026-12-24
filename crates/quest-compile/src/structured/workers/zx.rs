@@ -1,11 +1,12 @@
 //! Exact structured SSA window optimization via the optional ZX worker.
 use super::super::exact::{self, Context, ResolvedGate};
-use super::super::{LanguageError, Program, Verified};
+use super::super::{Program, Verified};
 use super::common::{
 	StructuredExactCertificate, StructuredSkippedCandidate, StructuredWorkerError,
 	StructuredZxReport, as_sequence, budget, check_input, constants, emit, interface, lower,
 	source,
 };
+use crate::LanguageError;
 use quest_language::{
 	semantic::CompileLimits,
 	ssa::{self, InstructionKind as K, ValueId},

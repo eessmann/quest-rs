@@ -269,7 +269,7 @@ A proposed replacement for a parent circuit produced by one local generator or o
 _Avoid_: raw candidate, mutation
 
 **Worker sweep**:
-One round-robin pass across the eligible external worker families for one ranked parent circuit. Each eligible family receives at most one turn in fixed order: ZX simplification (ordinary windows before expanded windows, sharing one turn), exact meet-in-the-middle, rotation synthesis, and approximate meet-in-the-middle. Each turn either advances its window cursor or retires its mode.
+One round-robin pass across the eligible external worker families for one ranked parent circuit. Each eligible family receives at most one turn in fixed order: ZX simplification (ordinary windows before expanded windows, sharing one turn), exact meet-in-the-middle, rotation synthesis, and approximate meet-in-the-middle. Each turn either advances to the next window or retires its mode.
 _Avoid_: worker batch, generator loop
 
 **Worker request cap**:
@@ -281,7 +281,7 @@ The bounded, ordered record of external worker requests actually dispatched duri
 _Avoid_: winner history, debug log
 
 **Request disposition**:
-The typed outcome of one dispatched worker request, distinguishing an admitted improvement, an admitted non-improvement, a duplicate, a local admission rejection, a non-candidate meet-in-the-middle status, a worker decline, and a timeout.
+The typed outcome of one dispatched worker request, distinguishing an admitted improvement, an admitted non-improvement, a local admission rejection, a non-candidate meet-in-the-middle status, a worker decline, and a timeout.
 
 ## Preparation
 

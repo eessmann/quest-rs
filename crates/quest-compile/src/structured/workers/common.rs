@@ -1,7 +1,7 @@
 //! Shared structured worker errors, reports, and SSA window lowering helpers.
 use super::super::exact::{self, ResolvedGate, Wire};
-use super::super::{LanguageError, ScalarValue, StructuredOccurrence};
-use crate::RBig;
+use super::super::{ScalarValue, StructuredOccurrence};
+use crate::{LanguageError, RBig};
 use quest_language::{
 	GateKind as G, SourceSpan,
 	ssa::{self, InstructionKind as K, ValueId},

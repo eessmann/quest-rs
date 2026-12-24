@@ -222,7 +222,7 @@ separately from the mathematical claim.
 For bounded beam scheduling — local-first expansion, rotating worker sweeps
 under one shared request cap, pre-admitted request traces, and fallback rules —
 see [ADR 0023](https://github.com/eessmann/quest-rs/blob/main/docs/adr/0023-schedule-bounded-beam-search-and-organize-crate-domains.md)
-and the [domain import migration guide](https://github.com/eidf114/eidf114/ees-eidfstaff/Projects/quest-rs/blob/main/docs/domain-import-migration.md).
+and the [domain import migration guide](https://github.com/eessmann/quest-rs/blob/main/docs/domain-import-migration.md).
 
 `outcome.budget()` records `work`, `peak_bytes` and `retained_bytes`
 at optimizer publication. To follow live usage, clone `optimizer.ledger()`

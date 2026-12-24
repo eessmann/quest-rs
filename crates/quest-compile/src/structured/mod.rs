@@ -22,7 +22,6 @@ mod verified;
 #[cfg(any(feature = "workers", feature = "synthesis"))]
 mod workers;
 
-pub use crate::LanguageError;
 pub use artifact::{
 	AngleData, ArtifactError, ArtifactLimits, CompilationEvidence, EvidenceScope,
 	FiniteSourceEvidence, HistoryEvidence, OccurrenceEvidence,
