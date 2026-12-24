@@ -1,5 +1,6 @@
 //! Optional plain-text rendering of owned diagnostic snapshots.
-use crate::{Diagnostic, LabelStyle, Severity, SourceError};
+use super::{Diagnostic, LabelStyle, Severity};
+use crate::{SourceError, SourceSpan};
 use codespan_reporting::{diagnostic as backend, files::SimpleFiles, term};
 use std::collections::BTreeMap;
 
@@ -22,7 +23,7 @@ pub fn render_plain(diagnostic: &Diagnostic) -> Result<String, RenderError> {
 	for source in diagnostic.sources.iter() {
 		identifiers.insert(source.id(), files.add(source.name(), source.text()));
 	}
-	let file_id = |span: crate::SourceSpan| {
+	let file_id = |span: SourceSpan| {
 		identifiers
 			.get(&span.source())
 			.copied()

@@ -1,10 +1,15 @@
 //! Runtime storage admission, typed values, and checked reference aliases.
 //! Storage estimates and execution share these shape calculations.
 use super::{
-	Address, BTreeSet, Binding, ClassicalValue, Frame, GateKind, Interface, PreparedArgument,
-	QuantumControl, Rc, RefCell, RunOutput, RuntimeCause, RuntimeValue, ScalarType, ScalarValue,
-	SlotId, Type, ValueError, ValueId, VerifiedProgram, ssa,
+	Address, Binding, ClassicalValue, Frame, PreparedArgument, QuantumControl, RunOutput,
+	RuntimeCause, RuntimeValue,
 };
+use crate::{
+	GateKind,
+	classical::{ScalarType, ScalarValue, ValueError},
+	ssa::{self, Interface, SlotId, Type, ValueId, VerifiedProgram},
+};
+use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 
 /// Conservative VM frame/storage reservation for explicit runtime frame limits.
 ///

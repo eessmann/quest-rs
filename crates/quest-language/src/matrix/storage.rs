@@ -1,5 +1,7 @@
 //! Identity of the backing allocation, independent of numerical evidence.
-use super::{Complex64, Mat, NumericalOperator};
+use super::NumericalOperator;
+use faer::Mat;
+use num_complex::Complex64;
 use std::{cmp::Ordering, sync::Arc};
 
 /// A key for one live matrix allocation. Holding this key retains the matrix.

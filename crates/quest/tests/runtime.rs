@@ -25,11 +25,13 @@ fn facade_reports_preserve_exact_resource_usage() {
 	expect_eq!(report.stage, quest::language::Stage::Preparation);
 	expect_eq!(
 		report.cause,
-		quest::language::DiagnosticCause::ResourceLimit(quest::language::ResourceUsage {
-			resource: quest::language::ResourceKind::PreparationBytes,
-			requested: 17,
-			limit: 11,
-		})
+		quest::language::DiagnosticCause::ResourceLimit(
+			quest::language::diagnostic::ResourceUsage {
+				resource: quest::language::diagnostic::ResourceKind::PreparationBytes,
+				requested: 17,
+				limit: 11,
+			}
+		)
 	);
 }
 

@@ -128,14 +128,18 @@ impl SharedExpression {
 		limits: CompileLimits,
 	) -> Result<(), SemanticError> {
 		for (kind, actual, limit) in [
-			(crate::ResourceKind::CompileNodes, nodes, limits.nodes),
 			(
-				crate::ResourceKind::StorageBytes,
+				crate::diagnostic::ResourceKind::CompileNodes,
+				nodes,
+				limits.nodes,
+			),
+			(
+				crate::diagnostic::ResourceKind::StorageBytes,
 				bytes,
 				limits.storage_bytes,
 			),
 			(
-				crate::ResourceKind::SyntaxNesting,
+				crate::diagnostic::ResourceKind::SyntaxNesting,
 				depth,
 				limits.call_depth.saturating_mul(4).min(256),
 			),

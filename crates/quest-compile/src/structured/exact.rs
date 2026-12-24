@@ -231,7 +231,7 @@ pub fn gate(item: &ssa::Instruction, context: &Context<'_>) -> Option<ResolvedGa
 const fn self_inverse(gate: G) -> bool {
 	matches!(
 		gate.definition().adjoint,
-		quest_language::Adjoint::SelfInverse
+		quest_language::gates::Adjoint::SelfInverse
 	)
 }
 fn inverses(left: &ResolvedGate, right: &ResolvedGate) -> bool {

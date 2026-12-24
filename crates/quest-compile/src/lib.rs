@@ -56,6 +56,7 @@ pub use structured::*;
 #[cfg(any(feature = "workers", feature = "synthesis"))]
 pub use workers::*;
 
+pub use quest_language::angle::{Angle, BoundAngleTarget, ParameterId};
 pub use quest_language::payload::QuantumPayload;
 pub use quest_language::quantum::{
 	Error, NeedsOracleTolerance, OracleBuilder, OracleFragment, OracleTolerance, Result,

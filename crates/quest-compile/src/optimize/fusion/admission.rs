@@ -5,7 +5,7 @@ use crate::{
 	BoundRegion, BudgetCategory, BudgetLease, BudgetLedger, Error, Instruction, MatrixPolicy,
 	OccurrenceId, Operation, ProvenanceId, Result,
 };
-use quest_language::quantum::MatrixStorage;
+use quest_language::matrix::MatrixStorage;
 
 /// Limits on fusion within an order, separate from request-wide search limits.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

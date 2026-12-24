@@ -59,7 +59,7 @@ impl Budget {
 	pub fn tick(&mut self) -> Result<(), SemanticError> {
 		self.remaining = self.remaining.checked_sub(1).ok_or_else(|| {
 			SemanticError::limit(
-				quest_language::ResourceKind::OptimizationWork,
+				quest_language::diagnostic::ResourceKind::OptimizationWork,
 				self.limit.saturating_add(1),
 				self.limit,
 				"optimization work budget exceeded",
@@ -134,7 +134,7 @@ fn preflight(program: &VerifiedProgram, limits: OptimizationLimits) -> Result<()
 		.ok_or_else(|| SemanticError::budget("optimizer storage estimate overflow"))?;
 	if working > limits.storage_bytes {
 		return Err(SemanticError::limit(
-			quest_language::ResourceKind::StorageBytes,
+			quest_language::diagnostic::ResourceKind::StorageBytes,
 			working,
 			limits.storage_bytes,
 			"optimizer working storage budget exceeded",

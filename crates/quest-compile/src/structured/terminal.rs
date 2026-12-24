@@ -42,7 +42,9 @@ impl StructuredTerminalError {
 							.map(|usage| usage.resource)
 							.or(error.overflow_resource);
 						return Ok(
-							if resource == Some(quest_language::ResourceKind::OptimizationWork) {
+							if resource
+								== Some(quest_language::diagnostic::ResourceKind::OptimizationWork)
+							{
 								TerminalStatus::WorkLimit
 							} else {
 								TerminalStatus::StorageLimit
