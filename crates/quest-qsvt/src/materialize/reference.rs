@@ -1,4 +1,5 @@
-use crate::{Complex64, Error, NumericalPolicy, OracleFragment, Result, matrix};
+use crate::encoding::matrix;
+use crate::{Complex64, Error, NumericalPolicy, OracleFragment, Result};
 use faer::{Mat, MatRef};
 use quest_compile::{BoundRegion, Control, ControlState, Operation, QuantumRegionBuilder, QubitId};
 use std::ops::{Add, Mul};

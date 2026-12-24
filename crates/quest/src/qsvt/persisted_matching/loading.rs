@@ -1,7 +1,7 @@
 //! Loader Rust payload boundaries; opaque IO/native/allocator costs are separate.
 use super::{Data, LoadStep, LoadedMatching, PersistenceError, PersistenceLimits, Result, word};
 use crate::Error;
-use quest_qsvt::FrozenMatchingRecord;
+use quest_qsvt::matching::FrozenMatchingRecord;
 
 /// Rank-local observations of a successful immutable load.
 ///

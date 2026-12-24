@@ -7,12 +7,15 @@
 mod portfolio_support;
 use googletest::prelude::*;
 use quest_numerics::{SparseFormat, SparseLimits, SparseMatrix};
-use quest_qsvt::{
-	Complex64, CyclicPartition, EncodingDescriptor, Error, FrozenMatchingRecord, MatchingEncoding,
-	MatchingHeader, MatchingShard, NumericalPolicy, RecordCoverage, ReplayEncoding, ReplayGate,
-	ReplayKind,
-	matching_directory::{MatchingDirectory, OrderedRecord, ReplayLimits, ShardDirectory},
+use quest_qsvt::matching::{
+	CyclicPartition, FrozenMatchingRecord, MatchingEncoding, MatchingHeader, MatchingShard,
+	RecordCoverage,
 };
+use quest_qsvt::matching_directory::{
+	MatchingDirectory, OrderedRecord, ReplayLimits, ShardDirectory,
+};
+use quest_qsvt::replay::{EncodingDescriptor, ReplayEncoding, ReplayGate, ReplayKind};
+use quest_qsvt::{Complex64, Error, NumericalPolicy};
 
 /// One listed column: its source, its destination and, for an edge, θ and φ.
 type Column = (usize, usize, Option<(f64, f64)>);
@@ -611,7 +614,7 @@ fn admission_rejects_each_exceeded_limit_before_any_gate() -> googletest::Result
 #[gtest]
 fn record_hashes_are_charged_before_the_first_is_computed() -> googletest::Result<()> {
 	let directory = two_colors()?;
-	let hash = quest_qsvt::record_fingerprint_work(7)?;
+	let hash = quest_qsvt::matching::record_fingerprint_work(7)?;
 	let encoding = MatchingEncoding::new(directory.clone(), ReplayLimits::default())?;
 	expect_that!(encoding.statistics().work, ge(6 * hash));
 	rejects(

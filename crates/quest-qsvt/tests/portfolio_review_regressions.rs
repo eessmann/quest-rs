@@ -5,14 +5,14 @@
 	reason = "Bounded independent extracted blocks and callback visit counters"
 )]
 mod portfolio_support;
-use quest_qsvt::{
-	CompactProjector, Complex64, EncodingDescriptor, EncodingErrors, EncodingLayout,
-	NumericalPolicy, ReplayEncoding, ReplayGate, ReplayKind, Result,
-	portfolio::{
-		KroneckerSum, LcuPlan, LcuPlanLimits, PortfolioLimits, TensorProduct, WeightedLcu,
-	},
-	replay_reference,
+use quest_qsvt::portfolio::{
+	KroneckerSum, LcuPlan, LcuPlanLimits, PortfolioLimits, TensorProduct, WeightedLcu,
 };
+use quest_qsvt::replay::{
+	CompactProjector, EncodingDescriptor, EncodingErrors, EncodingLayout, ReplayEncoding,
+	ReplayGate, ReplayKind, replay_reference,
+};
+use quest_qsvt::{Complex64, NumericalPolicy, Result};
 use std::sync::{
 	Arc,
 	atomic::{AtomicUsize, Ordering::Relaxed},
@@ -115,11 +115,11 @@ fn check_identity_block<E: ReplayEncoding>(e: &E, expected: f64) -> Result<()> {
 	let p = NumericalPolicy::default();
 	let left = d
 		.left
-		.logical_space::<quest_qsvt::Left>(d.layout.num_qubits, p)?;
+		.logical_space::<quest_qsvt::encoding::Left>(d.layout.num_qubits, p)?;
 	let right = d
 		.right
-		.logical_space::<quest_qsvt::Right>(d.layout.num_qubits, p)?;
-	let u = quest_qsvt::materialize_oracle(&e.replay_oracle(p)?, p)?;
+		.logical_space::<quest_qsvt::encoding::Right>(d.layout.num_qubits, p)?;
+	let u = quest_qsvt::materialize::materialize_oracle(&e.replay_oracle(p)?, p)?;
 	for i in 0..d.rows {
 		for j in 0..d.cols {
 			assert!(

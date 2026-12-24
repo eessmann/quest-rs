@@ -1,4 +1,5 @@
-use crate::{Complex64, Error, NumericalPolicy, Result, matrix};
+use crate::encoding::matrix;
+use crate::{Complex64, Error, NumericalPolicy, Result};
 use faer::{Mat, MatRef, mat::AsMatRef, traits::Conjugate};
 use std::{marker::PhantomData, ops::Range, sync::Arc};
 

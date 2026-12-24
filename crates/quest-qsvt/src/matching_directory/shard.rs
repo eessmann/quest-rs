@@ -1,7 +1,8 @@
 //! The standard in-memory matching directory: a whole shard and its inverse index.
 use super::{MatchingDirectory, OrderedRecord};
 use crate::matching::reserve;
-use crate::{Error, FrozenMatchingRecord, MatchingColumn, MatchingHeader, MatchingShard, Result};
+use crate::matching::{FrozenMatchingRecord, MatchingColumn, MatchingHeader, MatchingShard};
+use crate::{Error, Result};
 
 /// A whole shard, its inverse index and its cycle leaders.
 ///

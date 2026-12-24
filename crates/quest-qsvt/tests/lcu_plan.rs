@@ -4,12 +4,11 @@
 	clippy::panic_in_result_fn,
 	reason = "Bounded independent full-unitary matrices and explicit failure assertions"
 )]
-use quest_qsvt::{
-	Complex64, EncodingDescriptor, NumericalPolicy, ReplayEncoding, ReplayGate, ReplayKind,
-	ShiftRegister, TensorShiftEncoding,
-	portfolio::{LcuPlan, LcuPlanLimits, LcuStep, PortfolioLimits, WeightedLcu},
-	state_preparation::{AmplitudePreparation, PreparationLimits},
-};
+use quest_qsvt::portfolio::{LcuPlan, LcuPlanLimits, LcuStep, PortfolioLimits, WeightedLcu};
+use quest_qsvt::replay::{EncodingDescriptor, ReplayEncoding, ReplayGate, ReplayKind};
+use quest_qsvt::state_preparation::{AmplitudePreparation, PreparationLimits};
+use quest_qsvt::structured::{ShiftRegister, TensorShiftEncoding};
+use quest_qsvt::{Complex64, NumericalPolicy};
 
 fn child(offset: usize) -> quest_qsvt::Result<TensorShiftEncoding> {
 	TensorShiftEncoding::new(

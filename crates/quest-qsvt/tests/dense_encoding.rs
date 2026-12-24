@@ -1,6 +1,7 @@
 use faer::mat;
 use googletest::prelude::*;
-use quest_qsvt::{Complex64, DenseEncodingBuilder, NumericalPolicy};
+use quest_qsvt::encoding::DenseEncodingBuilder;
+use quest_qsvt::{Complex64, NumericalPolicy};
 use std::ops::Sub;
 
 #[gtest]

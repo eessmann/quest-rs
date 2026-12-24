@@ -67,7 +67,7 @@ impl<'a> Router<'a> {
 		let retained = limits
 			.stream
 			.max_bytes
-			.checked_add(quest_qsvt::RECORD_FINGERPRINT_SCRATCH_BYTES)
+			.checked_add(quest_qsvt::matching::RECORD_FINGERPRINT_SCRATCH_BYTES)
 			.ok_or(Error::Overflow)?;
 		if limits.batch_entries == 0
 			|| i32::try_from(

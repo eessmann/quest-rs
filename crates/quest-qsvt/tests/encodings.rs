@@ -1,8 +1,9 @@
 use faer::mat;
 use googletest::prelude::*;
 use quest_compile::{Gate, OracleFragment, QuantumRegionBuilder};
-use quest_qsvt::ExplicitUnitaryPremise;
-use quest_qsvt::{EncodingBuilder, Left, LogicalSpace, NumericalPolicy, Right};
+use quest_qsvt::NumericalPolicy;
+use quest_qsvt::encoding::ExplicitUnitaryPremise;
+use quest_qsvt::encoding::{EncodingBuilder, Left, LogicalSpace, Right};
 
 #[gtest]
 fn explicit_unitary_premise_keeps_large_coordinate_encodings_compact() -> Result<()> {
@@ -39,18 +40,18 @@ fn explicit_unitary_premise_keeps_large_coordinate_encodings_compact() -> Result
 	let controls = quest_qsp::ControlSequence::builder()
 		.angles(&[0.2, 0.3], &[0.1, 0.4])?
 		.build()?;
-	let full = quest_qsvt::TransformBuilder::new()
+	let full = quest_qsvt::transform::TransformBuilder::new()
 		.encoding(encoding.clone())
-		.hermitianized_full(
-			quest_qsvt::RouteResponse::<quest_qsvt::HermitianArgument>::imported(controls.clone()),
-		)
+		.hermitianized_full(quest_qsvt::transform::RouteResponse::<
+			quest_qsvt::transform::HermitianArgument,
+		>::imported(controls.clone()))
 		.build()?;
 	expect_that!(full.input().logical_dimension(), eq(3));
-	let transform = quest_qsvt::TransformBuilder::new()
+	let transform = quest_qsvt::transform::TransformBuilder::new()
 		.encoding(encoding)
-		.multiplication_odd(
-			quest_qsvt::RouteResponse::<quest_qsvt::GramArgument>::imported(controls),
-		)
+		.multiplication_odd(quest_qsvt::transform::RouteResponse::<
+			quest_qsvt::transform::GramArgument,
+		>::imported(controls))
 		.build()?;
 	expect_that!(transform.main().num_qubits(), eq(32));
 	expect_true!(transform.bridge().is_some());

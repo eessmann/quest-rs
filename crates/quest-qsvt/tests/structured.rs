@@ -1,5 +1,7 @@
 use googletest::{expect_that, expect_true, gtest, matchers::eq};
-use quest_qsvt::{NumericalPolicy, ShiftRegister, TensorShiftEncoding, materialize_oracle};
+use quest_qsvt::NumericalPolicy;
+use quest_qsvt::materialize::materialize_oracle;
+use quest_qsvt::structured::{ShiftRegister, TensorShiftEncoding};
 #[gtest]
 fn tensor_shift_gate_arithmetic_matches_modular_indices() -> googletest::Result<()> {
 	let plan = TensorShiftEncoding::new(

@@ -13,11 +13,11 @@ use super::{
 	PortfolioLimits, PortfolioResources, Qrom, add, admit, bits, count_with_work, hash, mul,
 	targets, word,
 };
-use crate::{
-	Complex64, EncodingDescriptor, EncodingErrors, Error, NumericalPolicy, ReplayEncoding,
-	ReplayGate, ReplayKind, Result,
-	owned_replay::{admit_state, hadamard, require_finite},
+use crate::replay::{
+	EncodingDescriptor, EncodingErrors, ReplayEncoding, ReplayGate, ReplayKind,
+	{admit_state, hadamard, require_finite},
 };
+use crate::{Complex64, Error, NumericalPolicy, Result};
 use std::sync::Arc;
 #[derive(Clone, Copy, Debug)]
 struct Value {

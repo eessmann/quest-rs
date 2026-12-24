@@ -3,14 +3,14 @@
 	dead_code,
 	reason = "Shared example/test receipt fields and reporting entry points"
 )]
-use quest_qsvt::{
-	Complex64, EncodingDescriptor, Error, MatchingEncoding, NumericalPolicy, ReplayEncoding,
-	ReplayGate, ReplayKind, Result, ShiftRegister, TensorShiftEncoding,
-	portfolio::{
-		ArithmeticStencil, ArithmeticStencilTerm, Boundary, PerMatchingBounds, PortfolioLimits,
-		PortfolioResources, SparseAccessEncoding, StructuredScheme, WeightedLcu,
-	},
+use quest_qsvt::matching::MatchingEncoding;
+use quest_qsvt::portfolio::{
+	ArithmeticStencil, ArithmeticStencilTerm, Boundary, PerMatchingBounds, PortfolioLimits,
+	PortfolioResources, SparseAccessEncoding, StructuredScheme, WeightedLcu,
 };
+use quest_qsvt::replay::{EncodingDescriptor, ReplayEncoding, ReplayGate, ReplayKind};
+use quest_qsvt::structured::{ShiftRegister, TensorShiftEncoding};
+use quest_qsvt::{Complex64, Error, NumericalPolicy, Result};
 use std::time::Instant;
 
 #[derive(Clone, Copy, Debug)]

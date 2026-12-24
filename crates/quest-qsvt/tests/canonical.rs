@@ -1,12 +1,13 @@
 //! What ranks compare a common input by: its canonical bytes.
 use googletest::prelude::*;
 use quest_qsp::{PhaseSequence, WxSymmetric};
-use quest_qsvt::{
-	Canonical, CompactProjector, Complex64, EncodingDescriptor, EncodingErrors, EncodingLayout,
-	MatchingHeader, NumericalPolicy,
-	portfolio::{LcuPlan, LcuPlanLimits},
-	replay_transform::TransformSchedule,
+use quest_qsvt::canonical::Canonical;
+use quest_qsvt::matching::MatchingHeader;
+use quest_qsvt::portfolio::{LcuPlan, LcuPlanLimits};
+use quest_qsvt::replay::{
+	CompactProjector, EncodingDescriptor, EncodingErrors, EncodingLayout, TransformSchedule,
 };
+use quest_qsvt::{Complex64, NumericalPolicy};
 
 fn bytes(value: &impl Canonical) -> Vec<u8> {
 	let mut bytes = Vec::new();

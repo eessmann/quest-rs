@@ -7,8 +7,8 @@ use crate::{
 	preparation::{Measured, Retained},
 	qsvt::matching::{bit, occupy},
 };
-use quest_qsvt::{
-	CompactProjector, EncodingDescriptor, ReplayGate, ReplayKind, replay_transform::TransformStep,
+use quest_qsvt::replay::{
+	CompactProjector, EncodingDescriptor, ReplayGate, ReplayKind, TransformStep,
 };
 /// Amplitudes one projector pass holds on the stack at a time.
 const CHUNK: usize = 256;
@@ -223,7 +223,7 @@ mod tests {
 			rows: 2,
 			cols: 2,
 			normalization: 1.,
-			layout: quest_qsvt::EncodingLayout {
+			layout: quest_qsvt::replay::EncodingLayout {
 				num_qubits: 3,
 				system_mask: 3,
 				workspace_mask: 4,
@@ -240,7 +240,7 @@ mod tests {
 				fixed_value: 5,
 				logical_range: 0..2,
 			},
-			errors: quest_qsvt::EncodingErrors {
+			errors: quest_qsvt::replay::EncodingErrors {
 				preparation: None,
 				encoding: None,
 				binary64_parameters: true,

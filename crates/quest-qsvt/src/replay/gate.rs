@@ -1,8 +1,6 @@
 //! Replay primitives shared by every gate stream; one primitive is live at a time.
-use crate::{
-	Error, NumericalPolicy, OracleFragment, Result,
-	matching::{admit, bit},
-};
+use crate::matching::{admit, bit};
+use crate::{Error, NumericalPolicy, OracleFragment, Result};
 use quest_compile::{Angle, Control, ControlState, Gate, QuantumRegionBuilder};
 /// Replay primitive family. Phase means a conditional scalar phase.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -29,7 +27,7 @@ pub struct ReplayGate {
 	pub control_value: usize,
 }
 impl ReplayGate {
-	pub(super) fn mapped(
+	pub(crate) fn mapped(
 		self,
 		targets: &[usize],
 		outer_mask: usize,

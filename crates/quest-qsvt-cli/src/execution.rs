@@ -6,10 +6,11 @@ use faer::{
 use num_complex::Complex64 as C;
 use quest::{Environment, QubitCount};
 use quest_compile::{NumericalOperator, OracleFragment, QuantumRegionBuilder};
-use quest_qsvt::{
-	DenseEncodingBuilder, EncodingBuilder, Left, LogicalSpace, NumericalPolicy, ProjectedEncoding,
-	Right, TransformBuilder, ValidatedTransform,
+use quest_qsvt::NumericalPolicy;
+use quest_qsvt::encoding::{
+	DenseEncodingBuilder, EncodingBuilder, Left, LogicalSpace, ProjectedEncoding, Right,
 };
+use quest_qsvt::transform::{TransformBuilder, ValidatedTransform};
 use quest_qsvt_io::{
 	IoPolicy, QspInput,
 	hdf5::{self, StoredBlockEncoding},
@@ -51,9 +52,9 @@ pub fn encoding(block: &StoredBlockEncoding) -> Result<ProjectedEncoding> {
 		.build()?)
 }
 #[cfg(feature = "certification")]
-fn certified_response<V: quest_qsvt::ResponseArgument>(
+fn certified_response<V: quest_qsvt::transform::ResponseArgument>(
 	certificate: quest_qsp::certification::Certified<quest_qsp::UnitCircleResponse>,
-) -> Result<quest_qsvt::RouteResponse<V>> {
+) -> Result<quest_qsvt::transform::RouteResponse<V>> {
 	// The explicitly chosen CLI route assigns Hermitian x or Gram y meaning to
 	// this coefficient transfer. It is not a Laurent variable substitution.
 	let (offset, length) = certificate.candidate().source_storage();
@@ -75,18 +76,18 @@ fn certified_response<V: quest_qsvt::ResponseArgument>(
 	)
 	.map_err(quest_qsvt_io::Error::from)?;
 	Ok(
-		quest_qsvt::RouteTarget::<V>::from_unit_circle_coefficients(polynomial)?
+		quest_qsvt::transform::RouteTarget::<V>::from_unit_circle_coefficients(polynomial)?
 			.bind_certified(certificate)?,
 	)
 }
 #[cfg(feature = "certification")]
 fn compiled_transform(
-	builder: TransformBuilder<quest_qsvt::SuppliedEncoding>,
+	builder: TransformBuilder<quest_qsvt::transform::SuppliedEncoding>,
 	route: TransformRoute,
 	compiled: quest_qsvt_io::CompiledInput,
 ) -> Result<ValidatedTransform> {
 	use quest_qsp::artifact::LoadedCertified;
-	use quest_qsvt::{GramArgument, HermitianArgument};
+	use quest_qsvt::transform::{GramArgument, HermitianArgument};
 	match compiled.into_certified() {
 		LoadedCertified::RealParityWx(certificate) => {
 			if !matches!(route, TransformRoute::Standard) {
@@ -176,7 +177,7 @@ pub fn transform(
 ) -> Result<ValidatedTransform> {
 	let route = resolve_route(route, &input);
 	let auxiliary = !matches!(route, TransformRoute::Standard | TransformRoute::Direct);
-	let layout = quest_qsvt::OperandLayout::canonical(source.num_qubits(), auxiliary)?
+	let layout = quest_qsvt::encoding::OperandLayout::canonical(source.num_qubits(), auxiliary)?
 		.with_idle_high_qubits(idle)?;
 	let builder = TransformBuilder::new().encoding(source).operands(layout);
 	#[cfg(feature = "certification")]
@@ -201,44 +202,40 @@ pub fn transform(
 					return Err(Error::Input("standard route requires tagged Wx phases"));
 				}
 				TransformRoute::Direct => builder
-					.direct(
-						quest_qsvt::RouteResponse::<quest_qsvt::HermitianArgument>::imported(
-							controls,
-						),
-					)
+					.direct(quest_qsvt::transform::RouteResponse::<
+						quest_qsvt::transform::HermitianArgument,
+					>::imported(controls))
 					.build()?,
-				TransformRoute::HermitianizedFull => {
-					builder
-						.hermitianized_full(quest_qsvt::RouteResponse::<
-							quest_qsvt::HermitianArgument,
-						>::imported(controls))
-						.build()?
-				}
+				TransformRoute::HermitianizedFull => builder
+					.hermitianized_full(quest_qsvt::transform::RouteResponse::<
+						quest_qsvt::transform::HermitianArgument,
+					>::imported(controls))
+					.build()?,
 				TransformRoute::HermitianizedEven => builder
 					.hermitianized_even(
-						quest_qsvt::RouteResponse::<quest_qsvt::HermitianArgument>::imported(
-							controls,
-						)
+						quest_qsvt::transform::RouteResponse::<
+							quest_qsvt::transform::HermitianArgument,
+						>::imported(controls)
 						.even_component(),
 					)
 					.build()?,
 				TransformRoute::HermitianizedOdd => builder
 					.hermitianized_odd(
-						quest_qsvt::RouteResponse::<quest_qsvt::HermitianArgument>::imported(
-							controls,
-						)
+						quest_qsvt::transform::RouteResponse::<
+							quest_qsvt::transform::HermitianArgument,
+						>::imported(controls)
 						.odd_component(),
 					)
 					.build()?,
 				TransformRoute::MultiplicationEven => builder
-					.multiplication_even(
-						quest_qsvt::RouteResponse::<quest_qsvt::GramArgument>::imported(controls),
-					)
+					.multiplication_even(quest_qsvt::transform::RouteResponse::<
+						quest_qsvt::transform::GramArgument,
+					>::imported(controls))
 					.build()?,
 				TransformRoute::MultiplicationOdd => builder
-					.multiplication_odd(
-						quest_qsvt::RouteResponse::<quest_qsvt::GramArgument>::imported(controls),
-					)
+					.multiplication_odd(quest_qsvt::transform::RouteResponse::<
+						quest_qsvt::transform::GramArgument,
+					>::imported(controls))
 					.build()?,
 			})
 		}
@@ -256,10 +253,10 @@ pub fn transform_report(transform: &ValidatedTransform) -> Value {
 		transform
 			.route_meaning()
 			.map_or("none", |meaning| match meaning.evidence() {
-				quest_qsvt::ResponseEvidence::Imported => "imported",
-				quest_qsvt::ResponseEvidence::Candidate(_) => "candidate",
+				quest_qsvt::transform::ResponseEvidence::Imported => "imported",
+				quest_qsvt::transform::ResponseEvidence::Candidate(_) => "candidate",
 				#[cfg(feature = "certification")]
-				quest_qsvt::ResponseEvidence::Certified(_) => "certified",
+				quest_qsvt::transform::ResponseEvidence::Certified(_) => "certified",
 			});
 	let counts = transform.query_counts();
 	json!({"certified_projector_payload":certified_projector,"response_evidence":response_evidence,"route":format!("{:?}",transform.route()),"degree":transform.degree(),
@@ -884,7 +881,10 @@ mod compiled_tests {
 	#[test]
 	fn route_binding_preserves_empty_source_identity_and_absolute_support() -> googletest::Result<()>
 	{
-		let empty = certified_response::<quest_qsvt::HermitianArgument>(certificate(0, vec![])?)?;
+		let empty = certified_response::<quest_qsvt::transform::HermitianArgument>(certificate(
+			0,
+			vec![],
+		)?)?;
 		googletest::verify_eq!(
 			empty
 				.meaning()
@@ -893,7 +893,7 @@ mod compiled_tests {
 				.coefficients(),
 			[]
 		)?;
-		let zero = certified_response::<quest_qsvt::GramArgument>(certificate(
+		let zero = certified_response::<quest_qsvt::transform::GramArgument>(certificate(
 			0,
 			vec![C::new(0.0, 0.0)],
 		)?)?;
@@ -905,7 +905,7 @@ mod compiled_tests {
 				.len(),
 			1
 		)?;
-		let offset = certified_response::<quest_qsvt::HermitianArgument>(certificate(
+		let offset = certified_response::<quest_qsvt::transform::HermitianArgument>(certificate(
 			2,
 			vec![C::new(0.2, 0.0)],
 		)?)?;

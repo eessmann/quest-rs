@@ -33,7 +33,8 @@ use crate::{
 use faer::Mat;
 pub use hadamard::{OverlapBuilder, OverlapObservation, PreparedOverlap};
 pub use quest_qsvt as model;
-use quest_qsvt::{Projection, ValidatedTransform};
+use quest_qsvt::encoding::Projection;
+use quest_qsvt::transform::ValidatedTransform;
 pub use reporting::NativeDispatchReport;
 use stages::{AdmittedStages, Plans, PreparedStages};
 use std::ops::Div;
@@ -168,7 +169,7 @@ fn plan(program: &quest_compile::BoundRegion) -> crate::Result<quest_compile::Re
 /// Environment-bound native matrices and scratch, reusable for successive states.
 ///
 /// ```compile_fail,E0597
-/// # fn f(transform: quest::qsvt::model::ValidatedTransform) -> Result<(), Box<dyn std::error::Error>> {
+/// # fn f(transform: quest::qsvt::model::transform::ValidatedTransform) -> Result<(), Box<dyn std::error::Error>> {
 /// let prepared = {
 ///     let env = quest::Environment::builder().build()?;
 ///     env.qsvt().transform(transform).prepare()?

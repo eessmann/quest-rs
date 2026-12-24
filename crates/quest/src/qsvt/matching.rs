@@ -13,7 +13,8 @@ use crate::{
 	preparation::{Measured, RegisterShape, Retained, RunToken, Stamp},
 	values::reserve_vec,
 };
-use quest_qsvt::{EncodingDescriptor, MatchingHeader, MatchingShard};
+use quest_qsvt::matching::{MatchingHeader, MatchingShard};
+use quest_qsvt::replay::EncodingDescriptor;
 use std::{collections::BTreeSet, ops::Range};
 #[cfg(all(feature = "mpi", quest_native_mpi))]
 mod batched;

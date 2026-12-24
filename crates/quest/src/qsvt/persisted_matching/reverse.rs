@@ -1,7 +1,7 @@
 //! The reverse directory, built only to check that every permutation closes.
 use super::{LoadStep, PersistenceError, PersistenceLimits, Result, index, reserve, word};
 use crate::{Error, collective::MpiCollectiveLane, qsvt::matching::preprocess::ReverseRecord};
-use quest_qsvt::{CyclicPartition, FrozenMatchingRecord, MatchingShard};
+use quest_qsvt::matching::{CyclicPartition, FrozenMatchingRecord, MatchingShard};
 
 #[allow(
 	clippy::too_many_lines,

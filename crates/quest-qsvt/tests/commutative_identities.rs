@@ -3,14 +3,13 @@
 	clippy::panic_in_result_fn,
 	reason = "Bounded independent integer maps, fixed public operator fixtures and explicit rejection assertions"
 )]
-use quest_qsvt::{
-	Complex64, NumericalPolicy, ReplayEncoding, ShiftRegister, StructuredStencilEncoding,
-	TensorShiftEncoding,
-	portfolio::{
-		ArithmeticStencil, ArithmeticStencilTerm, Boundary, LcuPlan, LcuPlanLimits,
-		PortfolioLimits, StructuredScheme, WeightedLcu,
-	},
+use quest_qsvt::portfolio::{
+	ArithmeticStencil, ArithmeticStencilTerm, Boundary, LcuPlan, LcuPlanLimits, PortfolioLimits,
+	StructuredScheme, WeightedLcu,
 };
+use quest_qsvt::replay::ReplayEncoding;
+use quest_qsvt::structured::{ShiftRegister, StructuredStencilEncoding, TensorShiftEncoding};
+use quest_qsvt::{Complex64, NumericalPolicy};
 fn shift(width: usize, offset: usize) -> quest_qsvt::Result<TensorShiftEncoding> {
 	TensorShiftEncoding::new(
 		width,
@@ -126,7 +125,7 @@ fn cached_legacy_ids_retain_original_hash_cost_and_admit_stack() -> quest_qsvt::
 	let records = vec![ShiftRegister::new(0, 2, 1)?];
 	let required = records.capacity() * size_of::<ShiftRegister>() * 2
 		+ size_of::<TensorShiftEncoding>()
-		+ quest_qsvt::RECORD_FINGERPRINT_SCRATCH_BYTES;
+		+ quest_qsvt::matching::RECORD_FINGERPRINT_SCRATCH_BYTES;
 	assert!(
 		TensorShiftEncoding::new(
 			2,
@@ -147,7 +146,7 @@ fn cached_legacy_ids_retain_original_hash_cost_and_admit_stack() -> quest_qsvt::
 	let clone = source.clone();
 	assert_eq!(
 		source.source_fingerprint_work(),
-		quest_qsvt::record_fingerprint_work(3)?
+		quest_qsvt::matching::record_fingerprint_work(3)?
 	);
 	assert_eq!(
 		source.source_fingerprint_work(),
@@ -160,7 +159,7 @@ fn cached_legacy_ids_retain_original_hash_cost_and_admit_stack() -> quest_qsvt::
 			2,
 			vec![(Complex64::new(0., 1.), source.clone())],
 			NumericalPolicy {
-				max_bytes: quest_qsvt::RECORD_FINGERPRINT_SCRATCH_BYTES
+				max_bytes: quest_qsvt::matching::RECORD_FINGERPRINT_SCRATCH_BYTES
 			},
 		)
 		.is_err()
@@ -172,7 +171,7 @@ fn cached_legacy_ids_retain_original_hash_cost_and_admit_stack() -> quest_qsvt::
 	)?;
 	assert_eq!(
 		stencil.source_fingerprint_work(),
-		quest_qsvt::record_fingerprint_work(3)?
+		quest_qsvt::matching::record_fingerprint_work(3)?
 	);
 	let cloned_stencil = stencil.clone();
 	let original_work = stencil.source_fingerprint_work();
@@ -188,7 +187,7 @@ fn record_hash_work_is_admitted_before_portfolio_compilation() -> quest_qsvt::Re
 		(Complex64::new(0., 1.), shift(2, 0)?.descriptor()?),
 		(Complex64::new(0., -1.), shift(2, 1)?.descriptor()?),
 	];
-	let hash_work = 2 * quest_qsvt::record_fingerprint_work(3)?;
+	let hash_work = 2 * quest_qsvt::matching::record_fingerprint_work(3)?;
 	assert!(
 		LcuPlan::new(
 			metadata.clone(),

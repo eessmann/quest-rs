@@ -4,10 +4,9 @@
 	clippy::suboptimal_flops,
 	reason = "Independent bounded state-vector comparisons"
 )]
-use quest_qsvt::{
-	Complex64, ReplayGate, ReplayKind,
-	state_preparation::{AmplitudePreparation, PreparationLimits},
-};
+use quest_qsvt::Complex64;
+use quest_qsvt::replay::{ReplayGate, ReplayKind};
+use quest_qsvt::state_preparation::{AmplitudePreparation, PreparationLimits};
 fn apply(state: &mut [Complex64], gate: ReplayGate) -> quest_qsvt::Result<()> {
 	let target = gate.target.map_or(0, |n| 1 << n);
 	for i in 0..state.len() {

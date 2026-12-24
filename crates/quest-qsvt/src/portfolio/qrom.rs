@@ -1,6 +1,7 @@
 //! Explicit bounded XOR QROM; table traversal and every controlled-X are charged.
 use super::{PortfolioLimits, PortfolioResources, add, admit, bits, mul};
-use crate::{Error, ReplayGate, ReplayKind, Result};
+use crate::replay::{ReplayGate, ReplayKind};
+use crate::{Error, Result};
 use std::sync::Arc;
 #[derive(Debug)]
 struct Data {

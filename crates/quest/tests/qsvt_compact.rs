@@ -4,10 +4,11 @@ use googletest::prelude::*;
 use quest::{Complex64, Environment, MemoryBudget, QubitCount};
 use quest_compile::{OracleFragment, QuantumRegionBuilder};
 use quest_qsp::{PhaseSequence, WxSymmetric};
-use quest_qsvt::{
-	EncodingBuilder, ExplicitUnitaryPremise, Left, LogicalSpace, NumericalPolicy, OperandLayout,
-	Right, TransformBuilder,
+use quest_qsvt::NumericalPolicy;
+use quest_qsvt::encoding::{
+	EncodingBuilder, ExplicitUnitaryPremise, Left, LogicalSpace, OperandLayout, Right,
 };
+use quest_qsvt::transform::TransformBuilder;
 use std::ops::{Mul, Sub};
 
 fn isolated(name: &str, body: impl FnOnce() -> googletest::Result<()>) -> googletest::Result<()> {
@@ -26,7 +27,7 @@ fn identity_encoding(
 	width: usize,
 	left: LogicalSpace<Left>,
 	right: LogicalSpace<Right>,
-) -> quest_qsvt::Result<quest_qsvt::ProjectedEncoding> {
+) -> quest_qsvt::Result<quest_qsvt::encoding::ProjectedEncoding> {
 	let oracle = OracleFragment::builder(QuantumRegionBuilder::new(width, 0)?.finish()?.bind(&[])?)
 		.matrix_tolerance(1e-12)?
 		.build()?;

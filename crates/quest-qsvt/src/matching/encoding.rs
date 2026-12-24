@@ -1,25 +1,14 @@
-//! The one matching encoding, over any admitted matching directory.
-mod fingerprint;
-mod record;
-mod shard;
-
-pub use fingerprint::{
-	RECORD_FINGERPRINT_SCRATCH_BYTES, record_fingerprint, record_fingerprint_work,
+use super::{CyclicPartition, FrozenMatchingRecord, MatchingHeader, MatchingShard, RecordCoverage};
+use crate::encoding::{
+	EncodingBuilder, ExplicitUnitaryPremise, Left, LogicalSpace, Normalization, ProjectedEncoding,
+	Right,
 };
-pub use record::{
-	CyclicPartition, FrozenMatchingRecord, MatchingColumn, MatchingHeader, RecordCoverage,
-};
-pub use shard::MatchingShard;
-
 use crate::matching_directory::{
 	self, MatchingDirectory, ReplayLimits, ReplayStatistics, ShardDirectory,
 };
-use crate::owned_replay::{hadamard, require_finite};
-use crate::{
-	Complex64, EncodingBuilder, EncodingDescriptor, Error, ExplicitUnitaryPremise, Left,
-	LogicalSpace, Normalization, NumericalPolicy, ProjectedEncoding, ReplayEncoding, ReplayGate,
-	Result, Right,
-};
+use crate::replay::{EncodingDescriptor, ReplayEncoding, ReplayGate};
+use crate::replay::{hadamard, require_finite};
+use crate::{Complex64, Error, NumericalPolicy, Result};
 use quest_numerics::SparseMatrix;
 use std::{
 	ops::{Add, Div, Mul, Sub},
@@ -142,7 +131,7 @@ fn color_entries(matrix: &SparseMatrix) -> Result<ColoredEntries> {
 		u64::try_from(matrix.rows()).map_err(|_| Error::Budget("source identity"))?,
 		u64::try_from(matrix.cols()).map_err(|_| Error::Budget("source identity"))?,
 	] {
-		identity = crate::owned_replay::fingerprint_word(identity, component);
+		identity = crate::replay::fingerprint_word(identity, component);
 	}
 	for (position, &(row, col, value)) in entries.iter().enumerate() {
 		let magnitude = value.norm();
@@ -156,7 +145,7 @@ fn color_entries(matrix: &SparseMatrix) -> Result<ColoredEntries> {
 			value.re.to_bits(),
 			value.im.to_bits(),
 		] {
-			identity = crate::owned_replay::fingerprint_word(identity, component);
+			identity = crate::replay::fingerprint_word(identity, component);
 		}
 		let color = (0..num_matchings)
 			.find(|&candidate| {

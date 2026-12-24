@@ -5,7 +5,7 @@
 //! Collective ownership and permutation admission remains the runtime's job.
 use crate::{Error, Result};
 use hdf5_metno::{Dataset, File, H5Type, LinkType, plist::dataset_create::Layout};
-use quest_qsvt::{CyclicPartition, FrozenMatchingRecord, MatchingHeader, MatchingShard};
+use quest_qsvt::matching::{CyclicPartition, FrozenMatchingRecord, MatchingHeader, MatchingShard};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{

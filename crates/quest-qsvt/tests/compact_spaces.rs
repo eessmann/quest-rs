@@ -1,5 +1,6 @@
 use googletest::prelude::*;
-use quest_qsvt::{Left, LogicalSpace, NumericalPolicy, Right};
+use quest_qsvt::NumericalPolicy;
+use quest_qsvt::encoding::{Left, LogicalSpace, Right};
 use std::ops::Sub;
 
 #[gtest]
@@ -92,9 +93,9 @@ fn identity_encoding(
 	width: usize,
 	left: LogicalSpace<Left>,
 	right: LogicalSpace<Right>,
-) -> quest_qsvt::Result<quest_qsvt::ProjectedEncoding> {
+) -> quest_qsvt::Result<quest_qsvt::encoding::ProjectedEncoding> {
 	use quest_compile::{OracleFragment, QuantumRegionBuilder};
-	use quest_qsvt::{EncodingBuilder, ExplicitUnitaryPremise};
+	use quest_qsvt::encoding::{EncodingBuilder, ExplicitUnitaryPremise};
 	let oracle = OracleFragment::builder(QuantumRegionBuilder::new(width, 0)?.finish()?.bind(&[])?)
 		.matrix_tolerance(1e-12)?
 		.build()?;
@@ -111,7 +112,9 @@ fn identity_encoding(
 fn coherent_compact_phases_match_ordered_coordinates_including_failure_sectors()
 -> googletest::Result<()> {
 	use quest_qsp::{PhaseSequence, WxSymmetric};
-	use quest_qsvt::{OperandLayout, TransformBuilder, materialize_program};
+	use quest_qsvt::encoding::OperandLayout;
+	use quest_qsvt::materialize::materialize_program;
+	use quest_qsvt::transform::TransformBuilder;
 	let policy = NumericalPolicy::default();
 	let compact = identity_encoding(
 		3,
@@ -157,7 +160,7 @@ fn coherent_compact_phases_match_ordered_coordinates_including_failure_sectors()
 #[gtest]
 fn coherent_reflections_admit_large_logical_spaces_without_dense_work() -> googletest::Result<()> {
 	use quest_qsp::{PhaseSequence, WxSymmetric};
-	use quest_qsvt::TransformBuilder;
+	use quest_qsvt::transform::TransformBuilder;
 	let policy = NumericalPolicy::default();
 	for range in [false, true] {
 		let dimension = 1usize << 40;
@@ -182,7 +185,7 @@ fn coherent_reflections_admit_large_logical_spaces_without_dense_work() -> googl
 
 #[gtest]
 fn compact_joint_spaces_keep_left_then_right_basis_order() -> googletest::Result<()> {
-	use quest_qsvt::ProjectionSpace;
+	use quest_qsvt::encoding::ProjectionSpace;
 	let policy = NumericalPolicy::default();
 	let joint = ProjectionSpace::Joint {
 		left: LogicalSpace::logical_range(8, 3..5, policy)?,

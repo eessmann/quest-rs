@@ -13,11 +13,13 @@ use super::{
 	PortfolioLimits, PortfolioResources, add, admit, bits, count_with_work, hash, mul, targets,
 	word,
 };
-use crate::{
-	CompactProjector, Complex64, EncodingDescriptor, EncodingErrors, EncodingLayout, Error,
-	NumericalPolicy, ReplayEncoding, ReplayGate, ReplayKind, Result, ShiftRegister,
-	TensorShiftEncoding, replay_reference, state_preparation::AmplitudePreparation,
+use crate::replay::{
+	CompactProjector, EncodingDescriptor, EncodingErrors, EncodingLayout, ReplayEncoding,
+	ReplayGate, ReplayKind, replay_reference,
 };
+use crate::state_preparation::AmplitudePreparation;
+use crate::structured::{ShiftRegister, TensorShiftEncoding};
+use crate::{Complex64, Error, NumericalPolicy, Result};
 use std::sync::Arc;
 /// Per-axis boundary convention. Zero boundary discards every wrapped entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,8 +96,8 @@ impl ArithmeticStencil {
 		let identity_work = mul(
 			terms.len(),
 			add(
-				crate::record_fingerprint_work(add(3, mul(2, widths.len())?)?)?,
-				mul(widths.len(), crate::record_fingerprint_work(3)?)?,
+				crate::matching::record_fingerprint_work(add(3, mul(2, widths.len())?)?)?,
+				mul(widths.len(), crate::matching::record_fingerprint_work(3)?)?,
 			)?,
 		)?;
 		let compile_floor = add(tuple_work, identity_work)?;
@@ -142,7 +144,7 @@ impl ArithmeticStencil {
 				// Validate conversion before the infallible streaming hash iterator.
 				word(w)?;
 			}
-			let term_hash = crate::record_fingerprint(
+			let term_hash = crate::matching::record_fingerprint(
 				0x4152_4952_4543_5632,
 				[
 					term.weight.re.to_bits(),

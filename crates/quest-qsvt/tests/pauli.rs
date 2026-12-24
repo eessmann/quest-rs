@@ -7,7 +7,8 @@
 	reason = "Small analytic fixtures deliberately use direct indices, exact expectations and failing assertions"
 )]
 use faer::Mat;
-use quest_qsvt::{Complex64, PauliLimits, decompose_pauli};
+use quest_qsvt::Complex64;
+use quest_qsvt::encoding::{PauliLimits, decompose_pauli};
 const fn c(x: f64) -> Complex64 {
 	Complex64::new(x, 0.0)
 }

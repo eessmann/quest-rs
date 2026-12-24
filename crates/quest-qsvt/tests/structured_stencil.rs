@@ -1,8 +1,7 @@
 use googletest::{expect_that, expect_true, gtest, matchers::eq};
-use quest_qsvt::{
-	Complex64, NumericalPolicy, ShiftRegister, StructuredStencilEncoding, TensorShiftEncoding,
-	materialize_oracle,
-};
+use quest_qsvt::materialize::materialize_oracle;
+use quest_qsvt::structured::{ShiftRegister, StructuredStencilEncoding, TensorShiftEncoding};
+use quest_qsvt::{Complex64, NumericalPolicy};
 use std::ops::{Add, Div, Mul, Neg, Sub};
 fn shift(width: usize, offset: usize) -> quest_qsvt::Result<TensorShiftEncoding> {
 	TensorShiftEncoding::new(
@@ -103,8 +102,10 @@ fn weighted_complex_stencil_and_whole_unitary_match_independent_formula() -> goo
 	for (f, b) in forward.iter().rev().zip(inverse) {
 		let mut expected = *f;
 		expected.kind = match f.kind {
-			quest_qsvt::ReplayKind::Ry(a) => quest_qsvt::ReplayKind::Ry(a.neg()),
-			quest_qsvt::ReplayKind::Phase(a) => quest_qsvt::ReplayKind::Phase(a.neg()),
+			quest_qsvt::replay::ReplayKind::Ry(a) => quest_qsvt::replay::ReplayKind::Ry(a.neg()),
+			quest_qsvt::replay::ReplayKind::Phase(a) => {
+				quest_qsvt::replay::ReplayKind::Phase(a.neg())
+			}
 			k => k,
 		};
 		expect_that!(b, eq(expected));

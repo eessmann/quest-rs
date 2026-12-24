@@ -17,7 +17,9 @@ use quest::qsvt::{
 	source_transform::{ExecutionLimits, PreparedSource},
 };
 use quest_numerics::sparse_stream::SparseEntry;
-use quest_qsvt::{MatchingShard, NumericalPolicy, ReplayEncoding};
+use quest_qsvt::NumericalPolicy;
+use quest_qsvt::matching::MatchingShard;
+use quest_qsvt::replay::ReplayEncoding;
 
 #[gtest]
 fn a_weighted_sum_is_its_portable_unitary_across_ranks() -> Result<()> {
