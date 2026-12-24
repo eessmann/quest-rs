@@ -9,6 +9,8 @@ tests supply the guide's code snippets.
 | Installation and native dependencies | [Build instructions](../README.md#build) |
 | Grace Hopper with manual/Spack dependencies | [Grace Hopper setup](grace-hopper.md) |
 | Public interfaces and examples | [Interface matrix](book/src/interfaces.md) |
+| Domain import migration guide | [Domain import migration](domain-import-migration.md) |
+| Beam scheduling and crate domains | [ADR 0023](adr/0023-schedule-bounded-beam-search-and-organize-crate-domains.md) |
 | Register ownership and execution | [Runtime guide](book/src/runtime.md) |
 | Structured OpenQASM programs | [Language guide](book/src/language.md) |
 | Circuit transformations and certificates | [Optimization guide](book/src/optimization.md) |

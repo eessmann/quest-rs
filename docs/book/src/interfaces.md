@@ -17,7 +17,7 @@ The macro checks grammar and types at expansion time and emits a reusable checke
 
 A `QuantumRegion` is a finite capability for exact symbolic construction and compiler passes. It can contain effects, so its name grants no unitarity proof. Bind all its original parameter obligations before embedding it with `ProgramBuilder::region`, or import a whole capability with `Program::from_region`. Numerical matrix tolerance never grants symbolic unitarity.
 
-`quest-language` owns syntax, typed values, SSA, exact angles, finite graphs and verification. `quest-compile` owns the canonical compiler API, macros, transformations, compilation stages and artifacts; `quest` adds native runtime ownership.
+`quest-language` owns syntax, typed values, SSA, exact angles, finite graphs and verification. `quest-compile` owns the canonical compiler API, macros, transformations, compilation stages and artifacts; `quest` adds native runtime ownership and re-exports the curated everyday compiler surface. See the [domain import migration guide](https://github.com/eessmann/quest-rs/blob/main/docs/domain-import-migration.md) for canonical module roots, specialist paths, removed aliases, and renamed macro consumers.
 
 ```rust
 {{#include ../../../crates/quest-compile/tests/tutorials.rs:macro_bell}}

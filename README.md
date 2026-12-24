@@ -10,6 +10,7 @@ Bell/teleportation/feedback tutorials, include/export workflows, verified SSA,
 and optimization certificates. The runnable source is
 [examples/tutorials.rs](crates/quest/examples/tutorials.rs).
 The [documentation index](docs/README.md) links setup guides, crate references,
+the [domain import migration guide](docs/domain-import-migration.md),
 and verification results. See [Contributing](CONTRIBUTING.md) for development
 commands and repository conventions.
 

@@ -35,6 +35,12 @@ the public packages. Common implementation locations are:
 - `crates/quest/examples/` and `crates/quest-sys/examples/`: runnable examples.
 - `docs/book/`: user guide, with source snippets from examples and tests.
 
+See the [domain import migration guide](docs/domain-import-migration.md) and
+[ADR 0023](docs/adr/0023-schedule-bounded-beam-search-and-organize-crate-domains.md)
+for the domain layout across `quest-language`, `quest-compile`, `quest`,
+`quest-qsvt`, and `quest-cfd`, the curated `quest` compiler surface, and
+bounded beam worker scheduling.
+
 ### Following a circuit through the compiler
 
 The structured path consumes `Program<Constructed>`, `Program<Verified>`,
