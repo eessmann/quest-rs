@@ -11,7 +11,7 @@ impl Compiler {
 	pub fn body(&mut self, statements: &[Statement], scoped: bool) -> Result<(), SemanticError> {
 		if self.depth >= self.limits.call_depth.saturating_mul(4) {
 			return Err(SemanticError::limit(
-				crate::ResourceKind::SyntaxNesting,
+				crate::diagnostic::ResourceKind::SyntaxNesting,
 				self.depth.saturating_add(1),
 				self.limits.call_depth.saturating_mul(4),
 				"statement nesting budget exceeded",

@@ -36,7 +36,7 @@ fn source_spans_reject_reversal_bounds_and_split_utf8() -> Result<()> {
 
 #[gtest]
 fn exact_u_decomposition_keeps_global_phase_and_execution_order() -> Result<()> {
-	use quest_language::{Adjoint, Decomposition, ParameterTransform};
+	use quest_language::gates::{Adjoint, Decomposition, ParameterTransform};
 	let definition = GateKind::U.definition();
 	verify_eq!(
 		definition.adjoint,
@@ -100,8 +100,11 @@ fn source_identity_cannot_replace_an_existing_snapshot() -> Result<()> {
 #[gtest]
 fn diagnostic_keeps_typed_budget_and_cross_source_expansion_context() -> Result<()> {
 	use quest_language::{
-		Diagnostic, DiagnosticCause, DiagnosticCode, Entity, Label, LabelStyle, Provenance,
-		ResourceKind, ResourceUsage, Stage, TraceFrame, TraceKind,
+		Diagnostic, DiagnosticCause, DiagnosticCode, Stage,
+		diagnostic::{
+			Entity, Label, LabelStyle, Provenance, ResourceKind, ResourceUsage, TraceFrame,
+			TraceKind,
+		},
 	};
 	let definition = SourceSnapshot::new(SourceId::new(1), "library", "gate example");
 	let call = SourceSnapshot::new(SourceId::new(2), "main", "example q;");
@@ -152,7 +155,8 @@ fn diagnostic_keeps_typed_budget_and_cross_source_expansion_context() -> Result<
 #[gtest]
 fn source_errors_convert_without_inventing_structured_fields() -> Result<()> {
 	use quest_language::{
-		DiagnosticCause, LanguageFailureKind, ResourceKind, SourceMap, Stage,
+		DiagnosticCause, SourceMap, Stage,
+		diagnostic::{LanguageFailureKind, ResourceKind},
 		semantic::{ErrorKind, SemanticError},
 		syntax::{ParseError, ParseErrorKind},
 	};
@@ -202,7 +206,10 @@ fn source_errors_convert_without_inventing_structured_fields() -> Result<()> {
 #[cfg(feature = "codespan-reporting")]
 #[gtest]
 fn renderer_uses_snapshots_and_preserves_multiple_labels() -> Result<()> {
-	use quest_language::{Diagnostic, DiagnosticCause, Label, LabelStyle, Stage};
+	use quest_language::{
+		Diagnostic, DiagnosticCause, Stage,
+		diagnostic::{Label, LabelStyle},
+	};
 	let source = SourceSnapshot::new(SourceId::new(5), "nonexistent.qasm", "x missing;\n");
 	let mut diagnostic = Diagnostic::new(
 		Stage::Admission,
@@ -222,7 +229,7 @@ fn renderer_uses_snapshots_and_preserves_multiple_labels() -> Result<()> {
 		message: "gate invocation".into(),
 	});
 	diagnostic.sources.insert(source)?;
-	let rendered = quest_language::render_plain(&diagnostic)?;
+	let rendered = quest_language::diagnostic::render_plain(&diagnostic)?;
 	verify_that!(rendered, contains_substring("nonexistent.qasm"))?;
 	verify_that!(rendered, contains_substring("not declared"))?;
 	verify_that!(rendered, contains_substring("gate invocation"))?;
@@ -233,7 +240,8 @@ fn renderer_uses_snapshots_and_preserves_multiple_labels() -> Result<()> {
 #[gtest]
 fn diagnostic_checks_trace_and_replacement_spans_without_labels() -> Result<()> {
 	use quest_language::{
-		Diagnostic, DiagnosticCause, Replacement, Stage, Suggestion, TraceFrame, TraceKind,
+		Diagnostic, DiagnosticCause, Stage,
+		diagnostic::{Replacement, Suggestion, TraceFrame, TraceKind},
 	};
 	let source = SourceSnapshot::new(SourceId::new(99), "input", "include x;");
 	let mut diagnostic = Diagnostic::new(
@@ -315,8 +323,10 @@ fn serde_rejects_reversed_spans_and_duplicate_snapshot_identities() -> Result<()
 #[gtest]
 fn diagnostic_roundtrip_preserves_sources_causes_and_suggestions() -> Result<()> {
 	use quest_language::{
-		Diagnostic, DiagnosticCause, Entity, ExecutionContext, InstructionOccurrence, IrOccurrence,
-		Replacement, Stage, Suggestion,
+		Diagnostic, DiagnosticCause, Stage,
+		diagnostic::{
+			Entity, ExecutionContext, InstructionOccurrence, IrOccurrence, Replacement, Suggestion,
+		},
 	};
 	let source = SourceSnapshot::new(SourceId::new(42), "memory", "bad");
 	let mut diagnostic = Diagnostic::new(
@@ -366,7 +376,7 @@ fn diagnostic_roundtrip_preserves_sources_causes_and_suggestions() -> Result<()>
 
 #[gtest]
 fn registry_adjoint_and_decomposition_references_are_well_formed() -> Result<()> {
-	use quest_language::{Adjoint, Decomposition};
+	use quest_language::gates::{Adjoint, Decomposition};
 	for &kind in GateKind::ALL {
 		let definition = kind.definition();
 		verify_eq!(GateKind::lookup(definition.name), Some(kind))?;
@@ -412,7 +422,10 @@ fn registry_adjoint_and_decomposition_references_are_well_formed() -> Result<()>
 #[cfg(all(feature = "serde", feature = "codespan-reporting"))]
 #[gtest]
 fn renderer_rejects_deserialized_spans_splitting_utf8() -> Result<()> {
-	use quest_language::{Diagnostic, DiagnosticCause, Label, LabelStyle, Stage};
+	use quest_language::{
+		Diagnostic, DiagnosticCause, Stage,
+		diagnostic::{Label, LabelStyle},
+	};
 	let source = SourceSnapshot::new(SourceId::new(0), "input", "α");
 	let span = serde_json::from_str(r#"{"source":0,"start":1,"end":2}"#)?;
 	let mut diagnostic = Diagnostic::new(
@@ -426,6 +439,9 @@ fn renderer_rejects_deserialized_spans_splitting_utf8() -> Result<()> {
 		style: LabelStyle::Primary,
 		message: "invalid".into(),
 	});
-	verify_that!(quest_language::render_plain(&diagnostic), err(anything()))?;
+	verify_that!(
+		quest_language::diagnostic::render_plain(&diagnostic),
+		err(anything())
+	)?;
 	Ok(())
 }

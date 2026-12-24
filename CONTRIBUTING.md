@@ -45,7 +45,7 @@ Use the following map to locate the code responsible for each decision.
 | Decision | Implementation |
 | --- | --- |
 | Capture DSL inputs and import finite regions | [Builder](crates/quest-compile/src/builder.rs) and [import](crates/quest-compile/src/builder/import.rs) |
-| Verify structured control flow or finite quantum dependencies | [SSA verification](crates/quest-language/src/ssa/verify.rs) and [quantum regions](crates/quest-language/src/quantum/) |
+| Verify structured control flow or finite quantum dependencies | [SSA verification](crates/quest-language/src/ssa/verify/mod.rs) and [quantum regions](crates/quest-language/src/quantum/) |
 | Derive reachable backend requirements and check typed handlers | [Call graph](crates/quest-language/src/ssa/verify/calls.rs) and [interpreter](crates/quest-language/src/vm/mod.rs) |
 | Preserve exact semantics during rewrites | [Structured passes](crates/quest-compile/src/structured/) and [region passes](crates/quest-compile/src/optimize/) |
 | Track executable guarantees | [Scoped claims](crates/quest-compile/src/optimizer_contracts/claim.rs) and [selected steps](crates/quest-compile/src/beam/path.rs) |
@@ -53,7 +53,7 @@ Use the following map to locate the code responsible for each decision.
 | Choose and compose bounded numerical candidates | [Logical estimates](crates/quest-compile/src/optimize/numerical.rs), [fusion](crates/quest-compile/src/optimize/fusion.rs) and [terminal scoring](crates/quest-compile/src/optimize/terminal.rs) |
 | Account for work, deployment and opaque communication | [Optimizer budgets](crates/quest-compile/src/optimizer_contracts/budget.rs) and [target forecasts](crates/quest-compile/src/optimizer_contracts/cost.rs) |
 | Resolve static lanes and replay borrowed requests | [Prepared dispatch](crates/quest-language/src/vm/prepared.rs) and [interpreter dispatch](crates/quest-language/src/vm/dispatch.rs) |
-| Resolve gate meaning and adjoints | [Gate actions](crates/quest-language/src/quantum/model.rs) and [requests](crates/quest-language/src/vm/dispatch.rs) |
+| Resolve gate meaning and adjoints | [Gate actions](crates/quest-language/src/quantum/model/gate.rs) and [requests](crates/quest-language/src/vm/dispatch.rs) |
 | Describe QuEST calls and execute signed controls | [Gate recipes](crates/quest-compile/src/dispatch_recipe/gate.rs) and [native executor](crates/quest/src/execution/gate.rs) |
 | Reuse prepared native resources and execute | [Preparation ledger](crates/quest/src/preparation/ledger.rs) and [execution](crates/quest/src/execution.rs) |
 

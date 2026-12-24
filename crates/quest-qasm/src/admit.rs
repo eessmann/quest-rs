@@ -1,6 +1,7 @@
 use crate::{ExportLimits, ImportLimits, IncludeEdge, IncludeResolver, ParsedModule, Result};
 use quest_language::{
-	SourceMap, SourceSnapshot, Stage, TraceFrame, TraceKind,
+	SourceMap, SourceSnapshot, Stage,
+	diagnostic::{TraceFrame, TraceKind},
 	semantic::{CompileLimits, SemanticError, TypedModule},
 };
 

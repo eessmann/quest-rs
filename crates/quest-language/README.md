@@ -5,7 +5,7 @@ frontend, and circuit representation. This crate has no circuit, macro, native
 QuEST, filesystem-resolution, or global diagnostic-hook dependency. Unsafe code
 is forbidden and the workspace's strict Clippy policy applies.
 
-`GateKind::lookup(name)` resolves built-in spellings. `GateKind::definition()`
+`GateKind::lookup(name)` (from the crate root or `gates`) resolves built-in spellings. `GateKind::definition()`
 provides canonical name, Rust adapter variant, parameter and target counts,
 intrinsic controls, effect classification, adjoint parameter mapping, and an
 exact decomposition. These definitions are emitted from one registry. Controls
@@ -26,9 +26,12 @@ without replacing an entry. Spans are half-open byte ranges checked against
 snapshot length and character boundaries. Consumers revalidate serialized spans
 against the owned snapshot; deserialization alone cannot establish text bounds.
 
-`Diagnostic` owns typed causes, stable `QL0001`–`QL0011` codes, stages, resource
+`Diagnostic` (from the crate root or `diagnostic`) owns typed causes, stable `QL0001`–`QL0011` codes, stages, resource
 quantities, sources, multiple labels, entity provenance, definition/call/include
-traces, typed interpreter call frames, notes, and replacement suggestions. An
+traces, typed interpreter call frames, notes, and replacement suggestions. Specialist
+gate-definition and diagnostic types live under `gates` and `diagnostic`
+respectively; `matrix`, `payload`, `angle`, and `rational` are dedicated domain
+modules without forwarding paths through `quantum`. An
 occurrence remains available when a macro has compiler coordinates but no source
 text snapshot; it becomes a validated label only when that snapshot exists.
 Collections may be populated during construction; `validate_sources()` checks
@@ -41,7 +44,7 @@ Optional features:
 
 - `serde`: serialization of diagnostic/source data and semantic gate identities;
   deserialization rejects reversed spans and duplicate source identities.
-- `codespan-reporting`: `render_plain` returns text using owned snapshots, with
+- `codespan-reporting`: `diagnostic::render_plain` returns text using owned snapshots, with
   labels, traces, notes, and suggestions. It never reads display filenames.
 
 `semantic::admit(Module, CompileLimits)` performs scoped type and definite

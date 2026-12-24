@@ -1,5 +1,6 @@
 //! Immutable coherent fragments. Calls retain their identity through planning.
-use super::{BoundGate, BoundRegion, Control, Error, MatrixPolicy, Operation, QubitId, Result};
+use super::{BoundGate, BoundRegion, Control, Error, Operation, QubitId, Result};
+use crate::matrix::MatrixPolicy;
 use std::{collections::BTreeSet, sync::Arc};
 
 #[derive(Debug)]

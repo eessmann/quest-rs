@@ -1,0 +1,479 @@
+//! Admitted finite quantum region with dependency graph, Kahn scheduling, and parameter binding.
+use super::{
+	BoundRegion, DependencyEdge, DependencyKind, ProgramLimits, QuantumRegionBuilder,
+	RegionSnapshotId, UnitaryCircuit, fresh_bound_snapshot_id, fresh_snapshot_id,
+	snapshot::add_retained,
+};
+use crate::{
+	angle::ParameterId,
+	quantum::{
+		BitId, Error, Instruction, OccurrenceId, ProvenanceGraph, QubitId, Result, RetainedStorage,
+		model::{Occurrence, SemanticOperation},
+		storage::{StagedStorage, StorageUsage},
+	},
+};
+use petgraph::{
+	Direction,
+	stable_graph::{NodeIndex, StableDiGraph},
+	visit::{EdgeRef, IntoEdgeReferences},
+};
+use std::{
+	cmp::Reverse,
+	collections::{BTreeMap, BTreeSet, BinaryHeap},
+	mem::size_of,
+	sync::Arc,
+};
+
+#[derive(Debug, Clone)]
+pub struct QuantumRegion {
+	storage: StorageUsage,
+	pub(crate) owner: u64,
+	snapshot_id: RegionSnapshotId,
+	pub(crate) num_qubits: usize,
+	pub(crate) num_bits: usize,
+	pub(crate) parameters: Vec<String>,
+	pub(crate) occurrences: Vec<Occurrence>,
+	pub(crate) explicit_edges: Vec<(OccurrenceId, OccurrenceId)>,
+	pub(crate) limits: ProgramLimits,
+	pub(crate) provenance: Arc<ProvenanceGraph>,
+	graph: StableDiGraph<OccurrenceId, DependencyKind>,
+	nodes: BTreeMap<OccurrenceId, NodeIndex>,
+	schedule: Vec<OccurrenceId>,
+}
+
+/// A general admitted program, without exact-unitary privileges.
+impl QuantumRegion {
+	/// Distinct padded matrix bytes, including nested oracle and channel data.
+	#[must_use]
+	pub const fn matrix_bytes(&self) -> usize {
+		self.storage.matrix_bytes
+	}
+	/// Conservative scratch for the identity indices in a retained storage walk.
+	#[must_use]
+	pub const fn storage_walk_bytes(&self) -> usize {
+		self.storage.walk_bytes
+	}
+	/// Operation and payload visits in a fresh retained storage walk.
+	#[must_use]
+	pub const fn storage_walk_work(&self) -> usize {
+		self.storage.walk_work
+	}
+	/// Conservative bind-work allowance derived from every original source DAG.
+	/// # Errors
+	/// Rejects work arithmetic overflow.
+	pub fn binding_work_estimate(&self) -> Result<u64> {
+		let count = u64::try_from(self.parameters.len())
+			.map_err(|_| Error::Budget("binding work"))?
+			.checked_add(
+				u64::try_from(self.schedule.len()).map_err(|_| Error::Budget("binding work"))?,
+			)
+			.and_then(|count| count.checked_add(u64::try_from(self.graph.edge_count()).ok()?))
+			.ok_or(Error::Budget("binding work"))?;
+		let mut work = count.checked_mul(64).ok_or(Error::Budget("binding work"))?;
+		for occurrence in &self.occurrences {
+			work = work
+				.checked_add(occurrence.operation.binding_work_estimate()?)
+				.ok_or(Error::Budget("binding work"))?;
+		}
+		Ok(work)
+	}
+	/// Conservative live ideal-program bytes used for pre-bind reservation.
+	/// # Errors
+	/// Rejects size arithmetic overflow.
+	pub fn retained_bytes(&self) -> Result<usize> {
+		self.retained_bytes_with(&mut RetainedStorage::default())
+	}
+	/// Include metadata for this region and payloads new to the walk.
+	/// # Errors
+	/// Rejects storage arithmetic overflow.
+	pub fn retained_bytes_with(&self, storage: &mut RetainedStorage) -> Result<usize> {
+		storage.measure(|walk| self.measure(walk))
+	}
+	fn measure(&self, storage: &mut StagedStorage<'_>) -> Result<usize> {
+		let mut bytes = size_of::<Self>();
+		add_retained(
+			&mut bytes,
+			self.parameters
+				.capacity()
+				.checked_mul(size_of::<String>())
+				.ok_or(Error::Budget("ideal storage"))?,
+		)?;
+		for name in &self.parameters {
+			add_retained(&mut bytes, name.capacity())?;
+		}
+		add_retained(
+			&mut bytes,
+			self.occurrences
+				.capacity()
+				.checked_mul(size_of::<Occurrence>())
+				.ok_or(Error::Budget("ideal storage"))?,
+		)?;
+		for occurrence in &self.occurrences {
+			add_retained(&mut bytes, occurrence.operation.measure(storage)?)?;
+			if let Some(source) = &occurrence.source {
+				add_retained(
+					&mut bytes,
+					source
+						.source()
+						.len()
+						.checked_add(const { 3 * size_of::<usize>() })
+						.ok_or(Error::Budget("ideal storage"))?,
+				)?;
+			}
+		}
+		add_retained(
+			&mut bytes,
+			self.explicit_edges
+				.capacity()
+				.checked_mul(size_of::<(OccurrenceId, OccurrenceId)>())
+				.ok_or(Error::Budget("ideal storage"))?,
+		)?;
+		add_retained(
+			&mut bytes,
+			self.schedule
+				.capacity()
+				.checked_mul(size_of::<OccurrenceId>())
+				.ok_or(Error::Budget("ideal storage"))?,
+		)?;
+		let (nodes, edges) = self.graph.capacity();
+		add_retained(
+			&mut bytes,
+			nodes
+				.checked_mul(size_of::<(OccurrenceId, [usize; 6])>())
+				.ok_or(Error::Budget("ideal graph storage"))?,
+		)?;
+		add_retained(
+			&mut bytes,
+			edges
+				.checked_mul(size_of::<(DependencyKind, [usize; 8])>())
+				.ok_or(Error::Budget("ideal graph storage"))?,
+		)?;
+		add_retained(
+			&mut bytes,
+			self.nodes
+				.len()
+				.checked_mul(
+					const { size_of::<(OccurrenceId, NodeIndex)>() + 5 * size_of::<usize>() },
+				)
+				.ok_or(Error::Budget("ideal graph storage"))?,
+		)?;
+		add_retained(&mut bytes, self.provenance.retained_bytes()?)?;
+		Ok(bytes)
+	}
+	#[must_use]
+	pub const fn snapshot_id(&self) -> RegionSnapshotId {
+		self.snapshot_id
+	}
+	#[must_use]
+	pub fn dependency_count(&self) -> usize {
+		self.graph.edge_count()
+	}
+	/// Borrowed graph order is converted into owned, typed mandatory edges.
+	#[must_use]
+	pub fn dependencies(&self) -> Vec<DependencyEdge> {
+		self.graph
+			.edge_references()
+			.map(|edge| DependencyEdge {
+				before: self.graph[edge.source()],
+				after: self.graph[edge.target()],
+				kind: *edge.weight(),
+			})
+			.collect()
+	}
+	#[must_use]
+	pub fn provenance(&self) -> &ProvenanceGraph {
+		&self.provenance
+	}
+	#[expect(
+		clippy::too_many_arguments,
+		reason = "Central reconstruction validates the graph, source history, resources, and occurrence identities together"
+	)]
+	/// # Errors
+	/// Rejects invalid semantic candidates, incompatible interfaces, and configured resource limits.
+	#[expect(
+		clippy::too_many_lines,
+		reason = "Validate ownership, payloads, dependencies and publication together"
+	)]
+	pub fn from_parts(
+		owner: u64,
+		num_qubits: usize,
+		num_bits: usize,
+		parameters: Vec<String>,
+		occurrences: Vec<Occurrence>,
+		explicit_edges: Vec<(OccurrenceId, OccurrenceId)>,
+		limits: ProgramLimits,
+		provenance: Arc<ProvenanceGraph>,
+	) -> Result<Self> {
+		let mut validator = QuantumRegionBuilder::with_limits(num_qubits, num_bits, limits)?;
+		validator.owner = owner;
+		if parameters.iter().any(String::is_empty)
+			|| parameters.iter().collect::<BTreeSet<_>>().len() != parameters.len()
+		{
+			return Err(Error::ParameterName);
+		}
+		validator.parameters.clone_from(&parameters);
+		if occurrences.len() > limits.max_operations {
+			return Err(Error::Budget("operation count"));
+		}
+		let mut ids = BTreeSet::new();
+		let mut staged = validator.storage.stage();
+		let mut bytes = 0usize;
+		for occurrence in &occurrences {
+			if occurrence.id.owner != owner || !ids.insert(occurrence.id) {
+				return Err(Error::InvalidId);
+			}
+			validator.validate_operation(&occurrence.operation, 0)?;
+			add_retained(&mut bytes, occurrence.operation.measure(&mut staged)?)?;
+		}
+		let storage = staged.admit(limits.max_matrix_bytes)?;
+		let metadata = bytes
+			.checked_sub(storage.matrix_bytes)
+			.ok_or(Error::Budget("region storage"))?;
+		if !limits.fits_metadata(metadata) {
+			return Err(Error::Budget("region storage"));
+		}
+		if provenance.retained_bytes()? > limits.max_provenance_bytes {
+			return Err(Error::Budget("provenance storage"));
+		}
+		for item in &occurrences {
+			provenance.node(item.provenance)?;
+		}
+		let mut graph = StableDiGraph::new();
+		let mut nodes = BTreeMap::new();
+		let mut quantum = BTreeMap::new();
+		let mut writes = BTreeMap::new();
+		let mut readers: BTreeMap<BitId, Vec<NodeIndex>> = BTreeMap::new();
+		let mut stochastic = None;
+		for occurrence in &occurrences {
+			let node = graph.add_node(occurrence.id);
+			nodes.insert(occurrence.id, node);
+			for q in occurrence.operation.qubits() {
+				if let Some(previous) = quantum.insert(q, node) {
+					graph.add_edge(previous, node, DependencyKind::Quantum);
+				}
+			}
+			match &occurrence.operation {
+				SemanticOperation::Measure { bit, .. } => {
+					if let Some(previous) = writes.insert(*bit, node) {
+						graph.add_edge(previous, node, DependencyKind::Classical);
+					}
+					for reader in readers.remove(bit).unwrap_or_default() {
+						graph.add_edge(reader, node, DependencyKind::Classical);
+					}
+				}
+				SemanticOperation::Conditional { bit, .. } => {
+					if let Some(previous) = writes.get(bit) {
+						graph.add_edge(*previous, node, DependencyKind::Classical);
+					}
+					readers.entry(*bit).or_default().push(node);
+				}
+				_ => {}
+			}
+			if occurrence.operation.stochastic()
+				&& let Some(previous) = stochastic.replace(node)
+			{
+				graph.add_edge(previous, node, DependencyKind::Stochastic);
+			}
+		}
+		for (a, b) in &explicit_edges {
+			let a = *nodes.get(a).ok_or(Error::InvalidId)?;
+			let b = *nodes.get(b).ok_or(Error::InvalidId)?;
+			graph.add_edge(a, b, DependencyKind::Explicit);
+		}
+		// Kahn scheduling uses public occurrence order, never reusable graph slots.
+		let mut degrees = BTreeMap::new();
+		let mut ready = BinaryHeap::new();
+		for node in graph.node_indices() {
+			let degree = graph.edges_directed(node, Direction::Incoming).count();
+			degrees.insert(node, degree);
+			if degree == 0 {
+				ready.push(Reverse((graph[node], node)));
+			}
+		}
+		let mut schedule = Vec::with_capacity(occurrences.len());
+		while let Some(Reverse((id, node))) = ready.pop() {
+			schedule.push(id);
+			for edge in graph.edges_directed(node, Direction::Outgoing) {
+				let target = edge.target();
+				let degree = degrees.get_mut(&target).ok_or(Error::Cycle)?;
+				*degree = degree.checked_sub(1).ok_or(Error::Cycle)?;
+				if *degree == 0 {
+					ready.push(Reverse((graph[target], target)));
+				}
+			}
+		}
+		if schedule.len() != occurrences.len() {
+			return Err(Error::Cycle);
+		}
+		Ok(Self {
+			owner,
+			storage,
+			snapshot_id: fresh_snapshot_id()?,
+			num_qubits,
+			num_bits,
+			parameters,
+			occurrences,
+			explicit_edges,
+			limits,
+			provenance,
+			graph,
+			nodes,
+			schedule,
+		})
+	}
+	#[must_use]
+	pub const fn num_qubits(&self) -> usize {
+		self.num_qubits
+	}
+	#[must_use]
+	pub const fn num_bits(&self) -> usize {
+		self.num_bits
+	}
+	/// # Errors
+	/// Rejects an index outside this program's qubit range.
+	pub const fn qubit(&self, index: usize) -> Result<QubitId> {
+		if index >= self.num_qubits {
+			Err(Error::InvalidId)
+		} else {
+			Ok(QubitId {
+				owner: self.owner,
+				index,
+			})
+		}
+	}
+	/// # Errors
+	/// Rejects an index outside this program's classical bit range.
+	pub const fn bit(&self, index: usize) -> Result<BitId> {
+		if index >= self.num_bits {
+			Err(Error::InvalidId)
+		} else {
+			Ok(BitId {
+				owner: self.owner,
+				index,
+			})
+		}
+	}
+	pub fn parameters(&self) -> impl ExactSizeIterator<Item = (ParameterId, &str)> {
+		self.parameters.iter().enumerate().map(|(index, name)| {
+			(
+				ParameterId {
+					owner: self.owner,
+					index,
+				},
+				name.as_str(),
+			)
+		})
+	}
+	#[must_use]
+	pub fn schedule(&self) -> &[OccurrenceId] {
+		&self.schedule
+	}
+	/// Longest dependency path, counting each operation (including barriers
+	/// and effects) as one layer. Explicit ordering constraints are included.
+	#[must_use]
+	pub fn dependency_depth(&self) -> usize {
+		let mut depths = BTreeMap::new();
+		for id in &self.schedule {
+			// Every scheduled ID and predecessor is admitted by build().
+			let depth = self
+				.nodes
+				.get(id)
+				.into_iter()
+				.flat_map(|node| self.graph.edges_directed(*node, Direction::Incoming))
+				.filter_map(|edge| self.graph.node_weight(edge.source()))
+				.filter_map(|predecessor| depths.get(predecessor).copied())
+				.max()
+				.unwrap_or(0usize)
+				.saturating_add(1);
+			depths.insert(*id, depth);
+		}
+		depths.values().copied().max().unwrap_or(0)
+	}
+	/// # Errors
+	/// Rejects occurrence identifiers that do not belong to this program.
+	pub fn has_dependency(&self, before: OccurrenceId, after: OccurrenceId) -> Result<bool> {
+		let a = *self.nodes.get(&before).ok_or(Error::InvalidId)?;
+		let b = *self.nodes.get(&after).ok_or(Error::InvalidId)?;
+		Ok(petgraph::algo::has_path_connecting(&self.graph, a, b, None))
+	}
+	/// # Errors
+	/// Rejects effects and numerical operators without exact unitary semantics.
+	pub fn into_unitary(self) -> Result<UnitaryCircuit> {
+		if self.occurrences.iter().all(|o| o.operation.exact_unitary()) {
+			Ok(UnitaryCircuit(self))
+		} else {
+			Err(Error::NotUnitary)
+		}
+	}
+	/// # Errors
+	/// Rejects missing, duplicate, foreign, or nonfinite bindings and nonfinite angle evaluation.
+	pub fn bind(self, bindings: &[(ParameterId, f64)]) -> Result<BoundRegion> {
+		let mut values = BTreeMap::new();
+		for (id, value) in bindings {
+			if id.owner != self.owner
+				|| id.index >= self.parameters.len()
+				|| !value.is_finite()
+				|| values.insert(*id, *value).is_some()
+			{
+				return Err(Error::Binding);
+			}
+		}
+		if values.len() != self.parameters.len() {
+			return Err(Error::Binding);
+		}
+		let by_id: BTreeMap<_, _> = self.occurrences.iter().map(|o| (o.id, o)).collect();
+		let instructions = self
+			.schedule
+			.iter()
+			.map(|id| {
+				let o = by_id.get(id).ok_or(Error::InvalidId)?;
+				let (operation, angle_targets) = o.operation.bind(&values)?;
+				Ok(Instruction {
+					id: *id,
+					provenance: o.provenance,
+					source: o.source.clone(),
+					operation,
+					angle_targets: angle_targets.into(),
+				})
+			})
+			.collect::<Result<Vec<_>>>()?;
+		let dependencies = self.dependencies();
+		Ok(BoundRegion {
+			// Binding clones each immutable matrix and oracle handle in place.
+			storage: self.storage,
+			num_qubits: self.num_qubits,
+			num_bits: self.num_bits,
+			source_snapshot_id: self.snapshot_id,
+			snapshot_id: fresh_bound_snapshot_id()?,
+			instructions,
+			bindings: values,
+			provenance: self.provenance,
+			limits: self.limits,
+			dependencies,
+		})
+	}
+	#[must_use]
+	pub const fn owner(&self) -> u64 {
+		self.owner
+	}
+	#[must_use]
+	pub const fn parameter_storage(&self) -> &Vec<String> {
+		&self.parameters
+	}
+	#[must_use]
+	pub const fn occurrences(&self) -> &Vec<Occurrence> {
+		&self.occurrences
+	}
+	#[must_use]
+	pub const fn explicit_edges(&self) -> &Vec<(OccurrenceId, OccurrenceId)> {
+		&self.explicit_edges
+	}
+	#[must_use]
+	pub const fn limits(&self) -> ProgramLimits {
+		self.limits
+	}
+	#[must_use]
+	pub const fn provenance_arc(&self) -> &Arc<ProvenanceGraph> {
+		&self.provenance
+	}
+}

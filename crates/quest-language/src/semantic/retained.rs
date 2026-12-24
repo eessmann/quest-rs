@@ -14,7 +14,7 @@ pub fn sum(values: impl IntoIterator<Item = usize>) -> Result<usize, SemanticErr
 }
 fn overflow() -> SemanticError {
 	let mut error = SemanticError::budget("retained allocation size overflow");
-	error.overflow_resource = Some(crate::ResourceKind::StorageBytes);
+	error.overflow_resource = Some(crate::diagnostic::ResourceKind::StorageBytes);
 	error
 }
 impl<T: Heap> Heap for Vec<T> {

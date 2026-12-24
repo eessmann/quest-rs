@@ -114,7 +114,7 @@ struct Loader<'a, R> {
 	sources: SourceMap,
 	includes: Vec<IncludeEdge>,
 	active: Vec<(SourceId, String)>,
-	trace: Vec<quest_language::TraceFrame>,
+	trace: Vec<quest_language::diagnostic::TraceFrame>,
 	total_bytes: usize,
 	include_count: usize,
 }
@@ -129,9 +129,9 @@ impl<R: IncludeResolver> Loader<'_, R> {
 		diagnostic.sources = self.sources.clone();
 		diagnostic.provenance.trace.clone_from(&self.trace);
 		if let Some(span) = span {
-			diagnostic.labels.push(quest_language::Label {
+			diagnostic.labels.push(quest_language::diagnostic::Label {
 				span,
-				style: quest_language::LabelStyle::Primary,
+				style: quest_language::diagnostic::LabelStyle::Primary,
 				message: message.into(),
 			});
 		}
@@ -154,26 +154,26 @@ impl<R: IncludeResolver> Loader<'_, R> {
 	}
 	fn budget(
 		&self,
-		resource: quest_language::ResourceKind,
+		resource: quest_language::diagnostic::ResourceKind,
 		requested: usize,
 		limit: usize,
 		span: Option<SourceSpan>,
 	) -> Box<quest_language::Diagnostic> {
 		let cause = match (u64::try_from(requested), u64::try_from(limit)) {
-			(Ok(requested), Ok(limit)) => {
-				quest_language::DiagnosticCause::ResourceLimit(quest_language::ResourceUsage {
+			(Ok(requested), Ok(limit)) => quest_language::DiagnosticCause::ResourceLimit(
+				quest_language::diagnostic::ResourceUsage {
 					resource,
 					requested,
 					limit,
-				})
-			}
+				},
+			),
 			_ => quest_language::DiagnosticCause::ResourceOverflow(resource),
 		};
 		self.diagnostic(cause, "OpenQASM import resource limit exceeded", span)
 	}
 	fn overflow(
 		&self,
-		resource: quest_language::ResourceKind,
+		resource: quest_language::diagnostic::ResourceKind,
 		span: Option<SourceSpan>,
 	) -> Box<quest_language::Diagnostic> {
 		self.diagnostic(
@@ -223,10 +223,12 @@ impl<R: IncludeResolver> Loader<'_, R> {
 		self.total_bytes = self
 			.total_bytes
 			.checked_add(source.text().len())
-			.ok_or_else(|| self.overflow(quest_language::ResourceKind::SourceBytes, None))?;
+			.ok_or_else(|| {
+				self.overflow(quest_language::diagnostic::ResourceKind::SourceBytes, None)
+			})?;
 		if self.total_bytes > self.limits.source_bytes {
 			return Err(self.budget(
-				quest_language::ResourceKind::SourceBytes,
+				quest_language::diagnostic::ResourceKind::SourceBytes,
 				self.total_bytes,
 				self.limits.source_bytes,
 				None,
@@ -245,22 +247,28 @@ impl<R: IncludeResolver> Loader<'_, R> {
 		for statement in &module.statements {
 			if let quest_language::syntax::StatementKind::Include(path) = &statement.kind {
 				self.include_count = self.include_count.checked_add(1).ok_or_else(|| {
-					self.overflow(quest_language::ResourceKind::IncludeCount, statement.span)
+					self.overflow(
+						quest_language::diagnostic::ResourceKind::IncludeCount,
+						statement.span,
+					)
 				})?;
 				if self.include_count > self.limits.include_count {
 					return Err(self.budget(
-						quest_language::ResourceKind::IncludeCount,
+						quest_language::diagnostic::ResourceKind::IncludeCount,
 						self.include_count,
 						self.limits.include_count,
 						statement.span,
 					));
 				}
 				let next_depth = depth.checked_add(1).ok_or_else(|| {
-					self.overflow(quest_language::ResourceKind::IncludeDepth, statement.span)
+					self.overflow(
+						quest_language::diagnostic::ResourceKind::IncludeDepth,
+						statement.span,
+					)
 				})?;
 				if next_depth > self.limits.include_depth {
 					return Err(self.budget(
-						quest_language::ResourceKind::IncludeDepth,
+						quest_language::diagnostic::ResourceKind::IncludeDepth,
 						next_depth,
 						self.limits.include_depth,
 						statement.span,
@@ -278,8 +286,8 @@ impl<R: IncludeResolver> Loader<'_, R> {
 					target: target.id(),
 					path: path.clone(),
 				});
-				self.trace.push(quest_language::TraceFrame {
-					kind: quest_language::TraceKind::Include,
+				self.trace.push(quest_language::diagnostic::TraceFrame {
+					kind: quest_language::diagnostic::TraceKind::Include,
 					span,
 					message: path.clone(),
 				});
