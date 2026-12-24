@@ -8,6 +8,7 @@ and [tutorial validation guide](../book/src/validation.md) for current commands.
 
 | Record | Scope |
 | --- | --- |
+| [Bounded beam search and crate domains, 2026-12-24](2026-12-24-beam-search-and-domains.md) | CPU Criterion timings for local vs bounded worker beam search, terminal regression check, request traces, work and peak/retained storage |
 | [Optimizer claims and bounded fusion, 2026-12-23](2026-12-23-optimizer-publication.md) | CPU Criterion timings, independent column checks, product work, peak and retained storage across terminal searches |
 | [Prepared resource reuse, 2026-12-23](2026-12-23-prepared-reuse.md) | Retained bytes, Criterion preparation and warm execution, and synchronized local two-rank MPI timings |
 | [Optimizer forecasts and prepared execution, 2026-12-23](2026-12-23-optimizer-forecasts.md) | Native V2 and Clifford+T V2, exact decision thresholds, MPI comparisons and single-core Criterion timings |
