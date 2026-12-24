@@ -6,15 +6,15 @@
 	dead_code,
 	reason = "Fixed four-dimensional fixture, bounded scalar states and printed receipt fields"
 )]
-use quest_qsvt::{
-	Complex64, Error, MatchingEncoding, NumericalPolicy, ReplayEncoding, ReplayGate, ReplayKind,
-	Result, ShiftRegister, TensorShiftEncoding,
-	portfolio::{
-		ArithmeticStencil, ArithmeticStencilTerm, Boundary, KroneckerSum, PerMatchingBounds,
-		PortfolioLimits, PortfolioResources, SparseAccessEncoding, StructuredScheme, TensorProduct,
-		WeightedLcu,
-	},
+use quest_qsvt::matching::MatchingEncoding;
+use quest_qsvt::portfolio::{
+	ArithmeticStencil, ArithmeticStencilTerm, Boundary, KroneckerSum, PerMatchingBounds,
+	PortfolioLimits, PortfolioResources, SparseAccessEncoding, StructuredScheme, TensorProduct,
+	WeightedLcu,
 };
+use quest_qsvt::replay::{ReplayEncoding, ReplayGate, ReplayKind};
+use quest_qsvt::structured::{ShiftRegister, TensorShiftEncoding};
+use quest_qsvt::{Complex64, Error, NumericalPolicy, Result};
 use std::time::Instant;
 #[derive(Debug)]
 pub struct Receipt {
@@ -131,14 +131,18 @@ fn receipt<E: ReplayEncoding>(
 		.elementary_gates
 		.checked_sub(preparation_gates)
 		.ok_or(Error::Encoding("fixture prep count"))?;
-	let left = descriptor.left.logical_space::<quest_qsvt::Left>(
-		descriptor.layout.num_qubits,
-		NumericalPolicy::default(),
-	)?;
-	let right = descriptor.right.logical_space::<quest_qsvt::Right>(
-		descriptor.layout.num_qubits,
-		NumericalPolicy::default(),
-	)?;
+	let left = descriptor
+		.left
+		.logical_space::<quest_qsvt::encoding::Left>(
+			descriptor.layout.num_qubits,
+			NumericalPolicy::default(),
+		)?;
+	let right = descriptor
+		.right
+		.logical_space::<quest_qsvt::encoding::Right>(
+			descriptor.layout.num_qubits,
+			NumericalPolicy::default(),
+		)?;
 	if left.logical_dimension() != 4 || right.logical_dimension() != 4 {
 		return Err(Error::Encoding("comparison block shape"));
 	}

@@ -1,7 +1,9 @@
 //! Scope-based native QSVT, consuming postselection and reusable Hadamard resources.
 use quest::{Complex64, Environment, QubitCount};
 use quest_qsp::{PhaseSequence, WxSymmetric};
-use quest_qsvt::{DenseEncodingBuilder, NumericalPolicy, TransformBuilder};
+use quest_qsvt::NumericalPolicy;
+use quest_qsvt::encoding::DenseEncodingBuilder;
+use quest_qsvt::transform::TransformBuilder;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
 	// ANCHOR: construct

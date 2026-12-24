@@ -17,10 +17,9 @@ use crate::{
 	environment::Reservation,
 	preparation::{Measured, RunToken, Stamp},
 };
-use quest_qsvt::{
-	Canonical, CyclicPartition, EncodingDescriptor, FrozenMatchingRecord, MatchingShard,
-	RecordCoverage,
-};
+use quest_qsvt::canonical::Canonical;
+use quest_qsvt::matching::{CyclicPartition, FrozenMatchingRecord, MatchingShard, RecordCoverage};
+use quest_qsvt::replay::EncodingDescriptor;
 type MatchingStep<'s, 'comm, 'runtime> = Step<'s, CollectiveEnvironment<'comm, 'runtime>>;
 fn transfer(
 	lane: &mut MpiCollectiveLane<'_>,
@@ -248,7 +247,7 @@ pub(crate) fn preparation_scratch_bytes(
 ) -> crate::Result<usize> {
 	let validation = records
 		.checked_mul(size_of::<(usize, usize)>())
-		.and_then(|n| n.checked_add(quest_qsvt::RECORD_FINGERPRINT_SCRATCH_BYTES))
+		.and_then(|n| n.checked_add(quest_qsvt::matching::RECORD_FINGERPRINT_SCRATCH_BYTES))
 		.ok_or(crate::Error::Overflow)?;
 	let state = owned_scratch_bytes(count, parts)?;
 	let runtime = RoutingWorkspace::bytes()?
@@ -391,7 +390,9 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 					.records()
 					.len()
 					.checked_mul(size_of::<(usize, usize)>())
-					.and_then(|n| n.checked_add(quest_qsvt::RECORD_FINGERPRINT_SCRATCH_BYTES))
+					.and_then(|n| {
+						n.checked_add(quest_qsvt::matching::RECORD_FINGERPRINT_SCRATCH_BYTES)
+					})
 					.ok_or(crate::Error::Overflow)?,
 			)?;
 			admit_coverage(step, &shard)?;

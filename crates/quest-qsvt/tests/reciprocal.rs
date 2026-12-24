@@ -2,10 +2,8 @@
 	clippy::arithmetic_side_effects,
 	reason = "Independent numerical test comparisons"
 )]
-use quest_qsvt::{
-	NumericalPolicy,
-	reciprocal::{ReciprocalPolynomial, SpectralBounds, SpectralEvidence},
-};
+use quest_qsvt::NumericalPolicy;
+use quest_qsvt::reciprocal::{ReciprocalPolynomial, SpectralBounds, SpectralEvidence};
 
 #[googletest::gtest]
 fn reciprocal_is_odd_bounded_and_has_independent_error_bound() -> googletest::Result<()> {

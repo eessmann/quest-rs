@@ -7,10 +7,8 @@ use quest::qsvt::amplitude_preparation::{
 	AmplitudeShard, DistributedPreparationLimits, PreparationOutcome,
 };
 use quest::{Complex64, QubitCount};
-use quest_qsvt::{
-	ReplayGate, ReplayKind,
-	state_preparation::{AmplitudePreparation, PreparationLimits},
-};
+use quest_qsvt::replay::{ReplayGate, ReplayKind};
+use quest_qsvt::state_preparation::{AmplitudePreparation, PreparationLimits};
 use std::ops::{Add, Div, Mul, Sub};
 fn rhs(index: usize) -> quest::Result<Complex64> {
 	Ok(Complex64::new(

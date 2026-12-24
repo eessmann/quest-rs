@@ -4,10 +4,10 @@
 	reason = "Bounded sparse matching reference"
 )]
 mod portfolio_support;
-use quest_qsvt::{
-	Complex64, MatchingEncoding, NumericalPolicy, ReplayEncoding,
-	portfolio::{PerMatchingBounds, PortfolioLimits},
-};
+use quest_qsvt::matching::MatchingEncoding;
+use quest_qsvt::portfolio::{PerMatchingBounds, PortfolioLimits};
+use quest_qsvt::replay::ReplayEncoding;
+use quest_qsvt::{Complex64, NumericalPolicy};
 #[googletest::gtest]
 fn per_color_bounds_reduce_normalization_and_preserve_complex_rectangular_operator()
 -> googletest::Result<()> {
@@ -37,16 +37,18 @@ fn per_color_bounds_reduce_normalization_and_preserve_complex_rectangular_operat
 	googletest::expect_true!(d.normalization < base.normalization().get());
 	// Five completed columns over three colors, each admitted on its own: 14 R + 7 K.
 	googletest::expect_eq!(e.resources().directory_queries, 91);
-	let u = quest_qsvt::materialize_oracle(
+	let u = quest_qsvt::materialize::materialize_oracle(
 		&e.replay_oracle(NumericalPolicy::default())?,
 		NumericalPolicy::default(),
 	)?;
-	let l = d
-		.left
-		.logical_space::<quest_qsvt::Left>(d.layout.num_qubits, NumericalPolicy::default())?;
-	let r = d
-		.right
-		.logical_space::<quest_qsvt::Right>(d.layout.num_qubits, NumericalPolicy::default())?;
+	let l = d.left.logical_space::<quest_qsvt::encoding::Left>(
+		d.layout.num_qubits,
+		NumericalPolicy::default(),
+	)?;
+	let r = d.right.logical_space::<quest_qsvt::encoding::Right>(
+		d.layout.num_qubits,
+		NumericalPolicy::default(),
+	)?;
 	for i in 0..2 {
 		for j in 0..3 {
 			let expected = match (i, j) {

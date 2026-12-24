@@ -28,11 +28,10 @@ use crate::{
 };
 use layout::TransformLayout;
 use part::{Admission, Part, PartRegister};
-use quest_qsvt::{
-	Canonical, CyclicPartition, EncodingDescriptor, MatchingEncoding, MatchingShard,
-	NumericalPolicy,
-	replay_transform::{ReplayTransform, TransformSchedule, TransformStep},
-};
+use quest_qsvt::NumericalPolicy;
+use quest_qsvt::canonical::Canonical;
+use quest_qsvt::matching::{CyclicPartition, MatchingEncoding, MatchingShard};
+use quest_qsvt::replay::{EncodingDescriptor, ReplayTransform, TransformSchedule, TransformStep};
 
 /// A prepared owner that applies one block encoding's oracle, or its adjoint, for a
 /// transform to query or on its own.

@@ -31,7 +31,10 @@ mod structured;
 mod workers;
 
 #[cfg(feature = "workers")]
-pub use beam::{BeamCertificate, BeamMitmStatus, approx::*, mitm::*};
+pub use beam::{
+	BeamCertificate, BeamMitmStatus, BeamWorkerDisposition, BeamWorkerFamily, BeamWorkerTraceEntry,
+	approx::*, mitm::*,
+};
 pub use beam::{BeamOptions, BeamReport};
 pub use builder::{AngleCapture, CapturedAngle, ProgramBuilder, capture_angle};
 pub use diagnostics::{CompilerError, LanguageError};

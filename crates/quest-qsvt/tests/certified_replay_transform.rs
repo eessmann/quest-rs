@@ -8,12 +8,12 @@ use quest_numerics::{SparseFormat, SparseLimits, SparseMatrix};
 use quest_qsp::certification::{
 	CertificationAttempt, CertificationBuilder, CertificationPolicy, CertifiedProjectorPhases,
 };
-use quest_qsvt::{
-	Canonical, Complex64, MatchingEncoding, NumericalPolicy, ReplayEncoding, ShiftRegister,
-	TensorShiftEncoding,
-	reciprocal::{ReciprocalPolynomial, SpectralBounds, SpectralEvidence},
-	replay_transform::{ReplayTransform, TransformSchedule},
-};
+use quest_qsvt::canonical::Canonical;
+use quest_qsvt::matching::MatchingEncoding;
+use quest_qsvt::reciprocal::{ReciprocalPolynomial, SpectralBounds, SpectralEvidence};
+use quest_qsvt::replay::{ReplayEncoding, ReplayTransform, TransformSchedule};
+use quest_qsvt::structured::{ShiftRegister, TensorShiftEncoding};
+use quest_qsvt::{Complex64, NumericalPolicy};
 
 fn certificate() -> googletest::Result<CertifiedProjectorPhases> {
 	let bounds = SpectralBounds::new(

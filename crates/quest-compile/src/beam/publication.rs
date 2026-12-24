@@ -28,6 +28,8 @@ fn initial_report(snapshot: OptimizerSnapshot) -> CompilerResult<BeamReport> {
 		#[cfg(feature = "workers")]
 		worker_requests: 0,
 		#[cfg(feature = "workers")]
+		worker_trace: Vec::new(),
+		#[cfg(feature = "workers")]
 		exact_regions: Vec::new(),
 		#[cfg(feature = "workers")]
 		retained_exact_history: None,

@@ -3,10 +3,11 @@ use googletest::{
 	matchers::{eq, some},
 };
 use quest_numerics::{SparseFormat, SparseLimits, SparseMatrix};
-use quest_qsvt::{
-	Complex64, MatchingEncoding, NumericalPolicy, ReplayEncoding,
-	matching_directory::MatchingDirectory, materialize_oracle,
-};
+use quest_qsvt::matching::MatchingEncoding;
+use quest_qsvt::matching_directory::MatchingDirectory;
+use quest_qsvt::materialize::materialize_oracle;
+use quest_qsvt::replay::ReplayEncoding;
+use quest_qsvt::{Complex64, NumericalPolicy};
 use std::ops::Sub;
 fn sparse(
 	rows: usize,
@@ -196,7 +197,7 @@ fn mapped_matrix(
 	width: usize,
 ) -> quest_qsvt::Result<faer::Mat<Complex64>> {
 	use quest_compile::{Angle, Control, ControlState, Gate, QuantumRegionBuilder};
-	use quest_qsvt::ReplayKind;
+	use quest_qsvt::replay::ReplayKind;
 	let mut body = QuantumRegionBuilder::new(width, 0)?;
 	encoding.visit_mapped_replay(targets, mask, value, adjoint, &mut |primitive| {
 		let mut controls = Vec::new();
@@ -241,7 +242,10 @@ fn mapped_matrix(
 		}
 		Ok(())
 	})?;
-	quest_qsvt::materialize_program(&body.finish()?.bind(&[])?, NumericalPolicy::default())
+	quest_qsvt::materialize::materialize_program(
+		&body.finish()?.bind(&[])?,
+		NumericalPolicy::default(),
+	)
 }
 
 #[gtest]

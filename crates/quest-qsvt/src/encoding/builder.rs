@@ -1,11 +1,4 @@
-mod dense;
-mod projection;
-mod space;
-
-pub use dense::{DenseEncodingBuilder, DenseNormalization};
-pub use projection::{OperandLayout, Projection, ProjectionControl, ProjectionSpace};
-pub use space::{Left, LogicalSpace, ProjectorKind, Right};
-
+use super::{Left, LogicalSpace, Right};
 use crate::{Error, NumericalPolicy, OracleFragment, Result};
 use std::sync::Arc;
 
@@ -38,13 +31,13 @@ pub struct Present<T>(T);
 /// any order. Only a fully supplied builder can publish an encoding.
 ///
 /// ```compile_fail
-/// quest_qsvt::EncodingBuilder::new().normalization(1.0).unwrap().build();
+/// quest_qsvt::encoding::EncodingBuilder::new().normalization(1.0).unwrap().build();
 /// ```
 /// The right interface cannot be substituted for a left interface:
 /// ```compile_fail
-/// let right=quest_qsvt::LogicalSpace::<quest_qsvt::Right>::coordinates(
+/// let right=quest_qsvt::encoding::LogicalSpace::<quest_qsvt::encoding::Right>::coordinates(
 ///     2,&[0],quest_qsvt::NumericalPolicy::default()).unwrap();
-/// quest_qsvt::EncodingBuilder::new().left(right);
+/// quest_qsvt::encoding::EncodingBuilder::new().left(right);
 /// ```
 #[derive(Debug)]
 pub struct EncodingBuilder<O = Missing, L = Missing, R = Missing, A = Missing, U = CheckUnitarity> {
@@ -217,7 +210,7 @@ impl CompleteEncoding<CheckUnitarity> {
 	/// Rejects dimensions, numerical admission failures, and construction budgets.
 	pub fn build(self) -> Result<ProjectedEncoding> {
 		let (oracle, left, right, normalization, policy) = self.parts()?;
-		let matrix = crate::materialize_oracle(&oracle, policy)?;
+		let matrix = crate::materialize::materialize_oracle(&oracle, policy)?;
 		let numerical =
 			quest_compile::NumericalOperator::from_view(matrix.as_ref(), policy.matrix_policy())?;
 		let residual = numerical.unitarity_residual(policy.matrix_policy())?;
@@ -319,11 +312,13 @@ impl ProjectedEncoding {
 	/// Rejects cold construction budgets and numerical dimension mismatches.
 	pub fn logical_matrix(&self) -> Result<faer::Mat<crate::Complex64>> {
 		use std::ops::Mul;
-		let oracle = crate::materialize_oracle(&self.oracle, self.policy)?;
+		let oracle = crate::materialize::materialize_oracle(&self.oracle, self.policy)?;
 		let left = self.left.isometry_snapshot(self.policy)?;
 		let right = self.right.isometry_snapshot(self.policy)?;
-		let applied = crate::matrix::multiply(oracle.as_ref(), right.as_ref(), self.policy)?;
-		let mut block = crate::matrix::multiply(left.adjoint(), applied.as_ref(), self.policy)?;
+		let applied =
+			crate::encoding::matrix::multiply(oracle.as_ref(), right.as_ref(), self.policy)?;
+		let mut block =
+			crate::encoding::matrix::multiply(left.adjoint(), applied.as_ref(), self.policy)?;
 		for col in 0..block.ncols() {
 			for row in 0..block.nrows() {
 				block[(row, col)] = block[(row, col)].mul(self.normalization.get());

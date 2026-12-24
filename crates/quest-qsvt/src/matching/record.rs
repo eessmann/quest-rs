@@ -386,7 +386,10 @@ impl RecordCoverage {
 			.ok_or(Error::Budget("matching record count"))?;
 		self.digest = self
 			.digest
-			.wrapping_add(crate::record_fingerprint(COLUMN_DIGEST_DOMAIN, column));
+			.wrapping_add(crate::matching::record_fingerprint(
+				COLUMN_DIGEST_DOMAIN,
+				column,
+			));
 		Ok(())
 	}
 	/// Coverage of the union of two disjoint record sets. Associative and

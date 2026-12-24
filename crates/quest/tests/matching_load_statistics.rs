@@ -97,7 +97,8 @@ fn loader_reports_actual_phase_work_without_replicating_records() -> TestResult 
 	// The reverse directory proved closure and was dropped: the records remain.
 	assert_eq!(
 		loaded.retained_bytes(),
-		stats.local_record_capacity * size_of::<quest_qsvt::FrozenMatchingRecord>() + 4096
+		stats.local_record_capacity * size_of::<quest_qsvt::matching::FrozenMatchingRecord>()
+			+ 4096
 	);
 	Ok(())
 }

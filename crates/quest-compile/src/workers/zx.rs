@@ -334,87 +334,20 @@ impl ZxPasses for QuantumRegion {
 		max_output_operations: usize,
 		expanded: bool,
 	) -> Result<(Self, ZxReport), WorkerError> {
-		if start_offset > self.occurrences().len() {
-			return Err(Error::InvalidId.into());
-		}
-		if !self.explicit_edges().is_empty() {
-			return Err(WorkerError::Ordering);
-		}
-		if self.occurrences().len() > 16_384 || self.occurrences().len() > max_output_operations {
-			return Err(WorkerError::Budget("candidate input/output operations"));
-		}
-		if max_requests == 0 {
-			return Err(WorkerError::Budget("ZX candidate requests"));
-		}
-		let mut report = ZxReport::new(&self);
-		let mut budget = ProvenanceBudget::new(limits);
-		let mut graph = budget.edit(&self)?;
-		let mut next = graph.next_occurrence();
-		for offset in start_offset..self.occurrences().len() {
-			let QuantumWindow {
-				end,
-				interface,
-				sequence,
-			} = quantum_window(self.occurrences(), offset, limits)?;
-			let Some(sequence) = sequence else { continue };
-			let region = self
-				.occurrences()
-				.get(offset..end)
-				.ok_or(Error::InvalidId)?;
-			let certificate = if expanded {
-				client.optimize_zx_expanded(&sequence, seed, limits)?
-			} else {
-				client.optimize_zx_baseline(&sequence, seed, limits)?
-			};
-			let outside = self
-				.occurrences()
-				.len()
-				.checked_sub(region.len())
-				.ok_or(WorkerError::Budget("candidate output operations"))?;
-			admit_output(
-				outside,
-				certificate.candidate().operations.len(),
-				max_output_operations.min(self.limits().max_operations),
-			)?;
-			let ids = budget.copy(region)?;
-			let (replacement, provenance) = candidate_replacement(
-				certificate.candidate(),
-				&interface,
-				region,
-				&mut next,
-				&mut budget,
-				&mut graph,
-			)?;
-			let size = outside
-				.checked_add(replacement.len())
-				.ok_or(WorkerError::Budget("candidate output operations"))?;
-			let mut output = Vec::new();
-			output
-				.try_reserve_exact(size)
-				.map_err(|_| WorkerError::Budget("candidate allocation"))?;
-			output.extend_from_slice(self.occurrences().get(..offset).ok_or(Error::InvalidId)?);
-			output.extend(replacement);
-			output.extend_from_slice(self.occurrences().get(end..).ok_or(Error::InvalidId)?);
-			report.accepted.push(ExactRegionCertificate {
-				occurrences: ids,
-				provenance,
-				interface,
-				seed,
-				certificate,
-			});
-			report.after_operations = output.len();
-			report.candidate_window = Some((offset, end));
-			report.provenance = budget.finish(graph, next)?;
-			let (program, claim) = crate::optimize::publish_region(
-				&self,
-				output,
-				&report.provenance,
-				crate::PassClaim::ExactReplayed,
-			)?;
-			report.claim = claim;
-			return Ok((program, report));
-		}
-		Ok((self, report))
+		let mut dispatched = None;
+		let mut local_work = 0u64;
+		zx_candidate_from_mode_tracked(
+			self,
+			start_offset,
+			client,
+			seed,
+			limits,
+			max_requests,
+			max_output_operations,
+			expanded,
+			&mut dispatched,
+			&mut local_work,
+		)
 	}
 	/// Optional bounded ZX regions. Failures and unprofitable candidates retain
 	/// every original occurrence and are recorded as skipped. Each replacement
@@ -524,4 +457,137 @@ impl ZxPasses for QuantumRegion {
 		report.claim = claim;
 		Ok((program, report))
 	}
+}
+
+#[cfg(feature = "workers")]
+#[expect(
+	clippy::redundant_pub_crate,
+	reason = "Internal beam eligibility helper must not enter the public facade"
+)]
+pub(crate) fn has_zx_window(
+	source: &QuantumRegion,
+	start_offset: usize,
+	limits: Limits,
+) -> Result<bool, WorkerError> {
+	if !source.explicit_edges().is_empty() {
+		return Ok(false);
+	}
+	for offset in start_offset..source.occurrences().len() {
+		if quantum_window(source.occurrences(), offset, limits)?
+			.sequence
+			.is_some()
+		{
+			return Ok(true);
+		}
+	}
+	Ok(false)
+}
+
+#[cfg(feature = "workers")]
+#[expect(
+	clippy::redundant_pub_crate,
+	clippy::too_many_arguments,
+	reason = "Internal beam dispatch tracking helper must not enter the public facade and reports window and local probe work separately"
+)]
+pub(crate) fn zx_candidate_from_mode_tracked(
+	source: QuantumRegion,
+	start_offset: usize,
+	client: &Client,
+	seed: u64,
+	limits: Limits,
+	max_requests: usize,
+	max_output_operations: usize,
+	expanded: bool,
+	dispatched: &mut Option<(usize, usize)>,
+	local_work: &mut u64,
+) -> Result<(QuantumRegion, ZxReport), WorkerError> {
+	if start_offset > source.occurrences().len() {
+		return Err(Error::InvalidId.into());
+	}
+	if !source.explicit_edges().is_empty() {
+		return Err(WorkerError::Ordering);
+	}
+	if source.occurrences().len() > 16_384 || source.occurrences().len() > max_output_operations {
+		return Err(WorkerError::Budget("candidate input/output operations"));
+	}
+	if max_requests == 0 {
+		return Err(WorkerError::Budget("ZX candidate requests"));
+	}
+	let mut report = ZxReport::new(&source);
+	let mut budget = ProvenanceBudget::new(limits);
+	let mut graph = budget.edit(&source)?;
+	let mut next = graph.next_occurrence();
+	for offset in start_offset..source.occurrences().len() {
+		let QuantumWindow {
+			end,
+			interface,
+			sequence,
+		} = quantum_window(source.occurrences(), offset, limits)?;
+		let scanned = u64::try_from(end.saturating_sub(offset).max(1))
+			.ok()
+			.and_then(|count| count.checked_mul(128))
+			.ok_or(WorkerError::Budget("ZX scan work"))?;
+		*local_work = local_work
+			.checked_add(scanned)
+			.ok_or(WorkerError::Budget("ZX scan work"))?;
+		let Some(sequence) = sequence else { continue };
+		let region = source
+			.occurrences()
+			.get(offset..end)
+			.ok_or(Error::InvalidId)?;
+		*dispatched = Some((offset, end));
+		let certificate = if expanded {
+			client.optimize_zx_expanded(&sequence, seed, limits)?
+		} else {
+			client.optimize_zx_baseline(&sequence, seed, limits)?
+		};
+		let outside = source
+			.occurrences()
+			.len()
+			.checked_sub(region.len())
+			.ok_or(WorkerError::Budget("candidate output operations"))?;
+		admit_output(
+			outside,
+			certificate.candidate().operations.len(),
+			max_output_operations.min(source.limits().max_operations),
+		)?;
+		let ids = budget.copy(region)?;
+		let (replacement, provenance) = candidate_replacement(
+			certificate.candidate(),
+			&interface,
+			region,
+			&mut next,
+			&mut budget,
+			&mut graph,
+		)?;
+		let size = outside
+			.checked_add(replacement.len())
+			.ok_or(WorkerError::Budget("candidate output operations"))?;
+		let mut output = Vec::new();
+		output
+			.try_reserve_exact(size)
+			.map_err(|_| WorkerError::Budget("candidate allocation"))?;
+		output.extend_from_slice(source.occurrences().get(..offset).ok_or(Error::InvalidId)?);
+		output.extend(replacement);
+		output.extend_from_slice(source.occurrences().get(end..).ok_or(Error::InvalidId)?);
+		report.accepted.push(ExactRegionCertificate {
+			occurrences: ids,
+			provenance,
+			interface,
+			seed,
+			certificate,
+		});
+		report.after_operations = output.len();
+		report.candidate_window = Some((offset, end));
+		report.provenance = budget.finish(graph, next)?;
+		let (program, claim) = crate::optimize::publish_region(
+			&source,
+			output,
+			&report.provenance,
+			crate::PassClaim::ExactReplayed,
+		)?;
+		report.claim = claim;
+		return Ok((program, report));
+	}
+	Ok((source, report))
 }

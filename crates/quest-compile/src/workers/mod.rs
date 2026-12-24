@@ -18,6 +18,12 @@ pub(crate) use support::candidate_replacement;
 )]
 pub(crate) use support::{ProvenanceBudget, admit_output, rotation, target_angle};
 use support::{positional_controls, replacement};
+#[cfg(feature = "workers")]
+#[expect(
+	clippy::redundant_pub_crate,
+	reason = "Shared only with sibling beam scheduler"
+)]
+pub(crate) use synthesis::synthesize_rotations_tracked;
 pub use synthesis::{RotationCertificate, RotationSynthesisPasses, SynthesisReport};
 #[cfg(feature = "workers")]
 pub use zx::ZxPasses;
@@ -25,9 +31,9 @@ pub use zx::{ExactRegionCertificate, SkippedCandidate, ZxReport};
 #[cfg(feature = "workers")]
 #[expect(
 	clippy::redundant_pub_crate,
-	reason = "Shared only with sibling beam MITM adapter"
+	reason = "Shared only with sibling beam scheduler and MITM adapter"
 )]
-pub(crate) use zx::{QuantumWindow, quantum_window};
+pub(crate) use zx::{QuantumWindow, has_zx_window, quantum_window, zx_candidate_from_mode_tracked};
 
 #[cfg(test)]
 mod review_tests {
@@ -35,9 +41,9 @@ mod review_tests {
 	use super::zx::quarter_turns;
 	use super::*;
 	use crate::Angle;
-	use googletest::{Result, prelude::*};
 	use quest_math::{AngleTarget, Limits};
 
+	use googletest::{Result, prelude::*};
 	#[cfg(feature = "workers")]
 	#[gtest]
 	fn zx_quarter_turn_admission_retains_pi_conversion_obligation() -> Result<()> {

@@ -12,7 +12,9 @@ use quest::qsvt::{
 };
 use quest::{Complex64, MemoryBudget, QubitCount, collective::CollectiveEnvironment};
 use quest_compile::{Angle, Control, ControlState, Gate, QuantumRegionBuilder};
-use quest_qsvt::{FrozenMatchingRecord, MatchingHeader, NumericalPolicy, materialize_program};
+use quest_qsvt::NumericalPolicy;
+use quest_qsvt::matching::{FrozenMatchingRecord, MatchingHeader};
+use quest_qsvt::materialize::materialize_program;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 /// One input entry the test fed the producer: row, column, colour and value.

@@ -1,6 +1,5 @@
-use crate::{
-	Complex64, Error, Left, LogicalSpace, NumericalPolicy, ProjectedEncoding, Result, Right, matrix,
-};
+use crate::encoding::{Left, LogicalSpace, ProjectedEncoding, Right, matrix};
+use crate::{Complex64, Error, NumericalPolicy, Result};
 use faer::Mat;
 use std::collections::BTreeSet;
 

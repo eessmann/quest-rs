@@ -23,7 +23,7 @@ use quest::{
 	collective::{CollectiveEnvironment, CollectiveRegister, ExecutionContext, Operation},
 	qsvt::replay_native::ReplayGateExecutor,
 };
-use quest_qsvt::ReplayEncoding;
+use quest_qsvt::replay::ReplayEncoding;
 
 /// Incremental composition admission. Previously constructed source costs are reported separately.
 #[derive(Clone, Copy, Debug)]

@@ -5,9 +5,9 @@ use quest_compile::{
 	Angle, Control, ControlState, Gate, NumericalOperator, OracleFragment, QuantumRegionBuilder,
 };
 use quest_qsp::{PhaseSequence, WxSymmetric};
-use quest_qsvt::{
-	EncodingBuilder, Left, LogicalSpace, NumericalPolicy, OperandLayout, Right, TransformBuilder,
-};
+use quest_qsvt::NumericalPolicy;
+use quest_qsvt::encoding::{EncodingBuilder, Left, LogicalSpace, OperandLayout, Right};
+use quest_qsvt::transform::TransformBuilder;
 
 // One native test in this binary: QuEST initialization cannot be repeated.
 #[gtest]

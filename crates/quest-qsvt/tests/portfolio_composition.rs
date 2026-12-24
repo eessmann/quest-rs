@@ -5,10 +5,10 @@
 	reason = "Small independently computed matrices"
 )]
 mod portfolio_support;
-use quest_qsvt::{
-	Complex64, NumericalPolicy, ReplayEncoding, ShiftRegister, TensorShiftEncoding,
-	portfolio::{KroneckerSum, PortfolioLimits, TensorProduct, WeightedLcu},
-};
+use quest_qsvt::portfolio::{KroneckerSum, PortfolioLimits, TensorProduct, WeightedLcu};
+use quest_qsvt::replay::ReplayEncoding;
+use quest_qsvt::structured::{ShiftRegister, TensorShiftEncoding};
+use quest_qsvt::{Complex64, NumericalPolicy};
 fn shift(n: usize, k: usize) -> quest_qsvt::Result<TensorShiftEncoding> {
 	TensorShiftEncoding::new(
 		n,
@@ -17,7 +17,7 @@ fn shift(n: usize, k: usize) -> quest_qsvt::Result<TensorShiftEncoding> {
 	)
 }
 fn matrix<E: ReplayEncoding>(e: &E) -> quest_qsvt::Result<faer::Mat<Complex64>> {
-	quest_qsvt::materialize_oracle(
+	quest_qsvt::materialize::materialize_oracle(
 		&e.replay_oracle(NumericalPolicy::default())?,
 		NumericalPolicy::default(),
 	)
@@ -44,15 +44,14 @@ fn paired_complex_coefficient_signs_change_lcu_operator_identity() -> googletest
 		negative.descriptor()?.construction_identity
 	);
 	let policy = NumericalPolicy::default();
-	let transform = quest_qsvt::replay_transform::ReplayTransform::new(
+	let transform = quest_qsvt::replay::ReplayTransform::new(
 		positive,
 		quest_qsp::PhaseSequence::<quest_qsp::WxSymmetric>::builder(vec![0., 0.]).build()?,
 		policy,
 	)?;
 	let schedule = transform.schedule().clone();
 	googletest::expect_true!(
-		quest_qsvt::replay_transform::ReplayTransform::from_schedule(negative, schedule, policy)
-			.is_err()
+		quest_qsvt::replay::ReplayTransform::from_schedule(negative, schedule, policy).is_err()
 	);
 	Ok(())
 }
@@ -70,9 +69,10 @@ fn weighted_complex_lcu_extracts_sum_and_preserves_every_failure_branch() -> goo
 	portfolio_support::whole_register(&e)?;
 	let d = e.descriptor()?;
 	let u = matrix(&e)?;
-	let left = d
-		.left
-		.logical_space::<quest_qsvt::Left>(d.layout.num_qubits, NumericalPolicy::default())?;
+	let left = d.left.logical_space::<quest_qsvt::encoding::Left>(
+		d.layout.num_qubits,
+		NumericalPolicy::default(),
+	)?;
 	for i in 0..2 {
 		for j in 0..2 {
 			let expected = if i == j {
@@ -104,8 +104,8 @@ fn weighted_complex_lcu_extracts_sum_and_preserves_every_failure_branch() -> goo
 	googletest::expect_eq!(v.len(), a.len());
 	for (f, r) in v.iter().rev().zip(a) {
 		let expected = match f.kind {
-			quest_qsvt::ReplayKind::Ry(x) => quest_qsvt::ReplayKind::Ry(-x),
-			quest_qsvt::ReplayKind::Phase(x) => quest_qsvt::ReplayKind::Phase(-x),
+			quest_qsvt::replay::ReplayKind::Ry(x) => quest_qsvt::replay::ReplayKind::Ry(-x),
+			quest_qsvt::replay::ReplayKind::Phase(x) => quest_qsvt::replay::ReplayKind::Phase(-x),
 			k => k,
 		};
 		googletest::expect_true!(
@@ -141,13 +141,14 @@ fn tensor_and_kronecker_sum_use_independent_clean_workspaces() -> googletest::Re
 	let sum = KroneckerSum::new(a, b, PortfolioLimits::default())?;
 	portfolio_support::whole_register(&product)?;
 	portfolio_support::whole_register(&sum)?;
-	let check = |d: quest_qsvt::EncodingDescriptor,
+	let check = |d: quest_qsvt::replay::EncodingDescriptor,
 	             u: faer::Mat<Complex64>,
 	             sum: bool|
 	 -> quest_qsvt::Result<()> {
-		let s = d
-			.left
-			.logical_space::<quest_qsvt::Left>(d.layout.num_qubits, NumericalPolicy::default())?;
+		let s = d.left.logical_space::<quest_qsvt::encoding::Left>(
+			d.layout.num_qubits,
+			NumericalPolicy::default(),
+		)?;
 		for i in 0..4 {
 			for j in 0..4 {
 				let av = if i % 2 == j % 2 {

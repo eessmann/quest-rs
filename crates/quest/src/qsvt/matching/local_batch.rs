@@ -3,7 +3,8 @@ use super::{MatchingAdmission, MatchingLayout, Result};
 use crate::{
 	Register, StateVector, error::BackendResult, preparation::Retained, values::reserve_vec,
 };
-use quest_qsvt::{Complex64, MatchingColumn, MatchingShard};
+use quest_qsvt::Complex64;
+use quest_qsvt::matching::{MatchingColumn, MatchingShard};
 const PAIRS: usize = 64;
 
 pub(super) struct Workspace {

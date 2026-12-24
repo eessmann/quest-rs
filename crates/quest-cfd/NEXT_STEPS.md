@@ -327,7 +327,7 @@ operator and passes classical refinement. Simply removing the rejection fails.
 ### Task 4 — Useful history spectral evidence and reciprocal error budgets
 
 **Files:** Extend [history](src/histories/history.rs), [solver](src/solve.rs),
-`crates/quest-qsvt/src/reciprocal.rs`, [history tests](tests/kvn_history.rs) and
+`crates/quest-qsvt/src/reciprocal/`, [history tests](tests/kvn_history.rs) and
 [solve tests](tests/solve.rs). Proposed: `tests/history_bounds.rs`.
 
 **Interfaces:** Continue consuming `SpectralBounds`, `SpectralEvidence`,
@@ -352,7 +352,7 @@ preconditioner and state preparation.
 
 ### Task 5 — Complete paper-specific structured encodings
 
-**Files:** Extend `crates/quest-qsvt/src/structured.rs`,
+**Files:** Extend `crates/quest-qsvt/src/structured/shift.rs`,
 `crates/quest-qsvt/src/structured/stencil.rs` and their tests. Proposed in that crate:
 `src/structured_base.rs`, `tests/structured_base.rs`.
 
@@ -408,7 +408,7 @@ generates the matching gate stream from local directories only, and a loaded
 matching reaches execution through fused native preparation. The original task
 follows for reference.
 
-**Files:** Extend `crates/quest-qsvt/src/replay.rs`, `replay_transform.rs`,
+**Files:** Extend `crates/quest-qsvt/src/replay/gate.rs`, `crates/quest-qsvt/src/replay/schedule.rs`, `crates/quest-qsvt/src/replay/transform.rs`,
 `crates/quest/src/qsvt/source_transform.rs` and their tests. Proposed:
 `crates/quest/tests/sharded_replay.rs`.
 
