@@ -257,7 +257,9 @@ fn rejected_reciprocal_retains_the_attempted_stage_memory_envelope() -> Result<(
 }
 #[test]
 fn inverse_descriptor_binds_actual_nonhermitian_adjoint() -> Result<(), CfdError> {
-	use quest_qsvt::{MatchingEncoding, NumericalPolicy, ReplayEncoding};
+	use quest_qsvt::NumericalPolicy;
+	use quest_qsvt::matching::MatchingEncoding;
+	use quest_qsvt::replay::ReplayEncoding;
 	let h = history(false)?;
 	let direct =
 		MatchingEncoding::from_sparse(h.operator(), NumericalPolicy::default())?.descriptor()?;
@@ -270,12 +272,14 @@ fn inverse_descriptor_binds_actual_nonhermitian_adjoint() -> Result<(), CfdError
 	assert_ne!(direct.source_identity, adjoint.source_identity);
 	assert_ne!(direct.construction_identity, adjoint.construction_identity);
 	assert_ne!(direct, adjoint);
-	let left = adjoint
-		.left
-		.logical_space::<quest_qsvt::Left>(source.num_qubits(), NumericalPolicy::default())?;
-	let right = adjoint
-		.right
-		.logical_space::<quest_qsvt::Right>(source.num_qubits(), NumericalPolicy::default())?;
+	let left = adjoint.left.logical_space::<quest_qsvt::encoding::Left>(
+		source.num_qubits(),
+		NumericalPolicy::default(),
+	)?;
+	let right = adjoint.right.logical_space::<quest_qsvt::encoding::Right>(
+		source.num_qubits(),
+		NumericalPolicy::default(),
+	)?;
 	// Only this N=4 fixture allocates a 16-amplitude whole-U reference. Extract
 	// the block independently from original H entries, rather than an adjoint CSR.
 	assert_eq!(h.operator().rows(), 4);

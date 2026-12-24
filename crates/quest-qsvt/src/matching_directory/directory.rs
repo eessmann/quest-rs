@@ -1,14 +1,7 @@
-//! The matching gate stream, generated from a local matching directory.
-//!
-//! A directory answers record lookups and marks each cycle's leader, so the one
-//! generator walks every cycle once and stores nothing. Admission checks every
-//! claim the stream relies on before any gate is emitted (ADR-0015).
-use crate::{Error, FrozenMatchingRecord, MatchingHeader, Result};
-
-mod shard;
-mod stream;
-pub use shard::ShardDirectory;
-pub(crate) use stream::{admit, visit};
+use crate::{
+	Error, Result,
+	matching::{FrozenMatchingRecord, MatchingHeader},
+};
 
 /// One record in a directory's source order, and whether its source is the
 /// smallest in its cycle of the colour's completed permutation.
@@ -21,7 +14,7 @@ pub struct OrderedRecord {
 /// by destination and in source order.
 ///
 /// A directory is immutable: every answer stays the same for its whole
-/// lifetime. The trait is open because [`crate::MatchingEncoding::new`] checks
+/// lifetime. The trait is open because [`crate::matching::MatchingEncoding::new`] checks
 /// the answers against each other and against the header.
 pub trait MatchingDirectory: std::fmt::Debug {
 	fn header(&self) -> MatchingHeader;
@@ -80,7 +73,7 @@ pub struct ReplayStatistics {
 	pub retained_bytes: usize,
 }
 impl ReplayStatistics {
-	const fn check(self, limits: ReplayLimits) -> Result<()> {
+	pub(super) const fn check(self, limits: ReplayLimits) -> Result<()> {
 		if self.queries > limits.max_queries {
 			return Err(Error::Budget("matching replay queries"));
 		}
@@ -96,7 +89,7 @@ impl ReplayStatistics {
 		Ok(())
 	}
 	/// The cost of this stage followed by the next one.
-	fn then(self, next: Self) -> Result<Self> {
+	pub(super) fn then(self, next: Self) -> Result<Self> {
 		Ok(Self {
 			queries: sum(self.queries, next.queries)?,
 			work: sum(self.work, next.work)?,
@@ -104,20 +97,24 @@ impl ReplayStatistics {
 			retained_bytes: self.retained_bytes.max(next.retained_bytes),
 		})
 	}
-	fn query<D: MatchingDirectory>(&mut self, directory: &D, limits: ReplayLimits) -> Result<()> {
+	pub(super) fn query<D: MatchingDirectory>(
+		&mut self,
+		directory: &D,
+		limits: ReplayLimits,
+	) -> Result<()> {
 		self.queries = sum(self.queries, 1)?;
 		self.work(directory.query_work_bound().max(1), limits)
 	}
-	fn gate(&mut self, limits: ReplayLimits) -> Result<()> {
+	pub(super) fn gate(&mut self, limits: ReplayLimits) -> Result<()> {
 		self.gates = sum(self.gates, 1)?;
 		self.work(1, limits)
 	}
-	fn work(&mut self, units: usize, limits: ReplayLimits) -> Result<()> {
+	pub(super) fn work(&mut self, units: usize, limits: ReplayLimits) -> Result<()> {
 		self.work = sum(self.work, units)?;
 		self.check(limits)
 	}
 }
-fn sum(a: usize, b: usize) -> Result<usize> {
+pub(super) fn sum(a: usize, b: usize) -> Result<usize> {
 	a.checked_add(b)
 		.ok_or(Error::Budget("matching replay count"))
 }

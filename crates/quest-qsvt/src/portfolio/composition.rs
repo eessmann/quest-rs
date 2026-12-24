@@ -8,10 +8,10 @@ use super::{
 	LcuPlan, LcuPlanLimits, LcuStep, PortfolioLimits, PortfolioResources, add, admit, bits,
 	count_with_work, full_projectors, hash, mul, targets, word,
 };
-use crate::{
-	Complex64, EncodingDescriptor, EncodingErrors, Error, NumericalPolicy, ReplayEncoding,
-	ReplayGate, ReplayKind, Result, replay_reference,
+use crate::replay::{
+	EncodingDescriptor, EncodingErrors, ReplayEncoding, ReplayGate, ReplayKind, replay_reference,
 };
+use crate::{Complex64, Error, NumericalPolicy, Result};
 use std::sync::Arc;
 #[derive(Debug)]
 struct LcuData<E> {

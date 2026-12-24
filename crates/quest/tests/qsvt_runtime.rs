@@ -4,7 +4,9 @@ mod support;
 use googletest::prelude::*;
 use quest::{Complex64, Environment, QubitCount};
 use quest_qsp::{PhaseSequence, WxSymmetric};
-use quest_qsvt::{DenseEncodingBuilder, NumericalPolicy, TransformBuilder};
+use quest_qsvt::NumericalPolicy;
+use quest_qsvt::encoding::DenseEncodingBuilder;
+use quest_qsvt::transform::TransformBuilder;
 use std::ops::Mul;
 
 fn isolated(name: &str, body: impl FnOnce() -> googletest::Result<()>) -> googletest::Result<()> {
@@ -122,7 +124,7 @@ fn rectangular_generalized_routes_match_full_subnormalized_references() -> googl
 		"rectangular_generalized_routes_match_full_subnormalized_references",
 		|| {
 			use quest_qsp::ControlSequence;
-			use quest_qsvt::OperandLayout;
+			use quest_qsvt::encoding::OperandLayout;
 			let environment = Environment::builder().build()?;
 			let matrix = faer::Mat::from_fn(2, 3, |r, c| {
 				Complex64::new(
@@ -147,39 +149,35 @@ fn rectangular_generalized_routes_match_full_subnormalized_references() -> googl
 			};
 			let transforms = [
 				build()
-					.hermitianized_full(
-						quest_qsvt::RouteResponse::<quest_qsvt::HermitianArgument>::imported(
-							controls.clone(),
-						),
-					)
+					.hermitianized_full(quest_qsvt::transform::RouteResponse::<
+						quest_qsvt::transform::HermitianArgument,
+					>::imported(controls.clone()))
 					.build()?,
 				build()
 					.hermitianized_even(
-						quest_qsvt::RouteResponse::<quest_qsvt::HermitianArgument>::imported(
-							controls.clone(),
-						)
+						quest_qsvt::transform::RouteResponse::<
+							quest_qsvt::transform::HermitianArgument,
+						>::imported(controls.clone())
 						.even_component(),
 					)
 					.build()?,
 				build()
 					.hermitianized_odd(
-						quest_qsvt::RouteResponse::<quest_qsvt::HermitianArgument>::imported(
-							controls.clone(),
-						)
+						quest_qsvt::transform::RouteResponse::<
+							quest_qsvt::transform::HermitianArgument,
+						>::imported(controls.clone())
 						.odd_component(),
 					)
 					.build()?,
 				build()
-					.multiplication_even(
-						quest_qsvt::RouteResponse::<quest_qsvt::GramArgument>::imported(
-							controls.clone(),
-						),
-					)
+					.multiplication_even(quest_qsvt::transform::RouteResponse::<
+						quest_qsvt::transform::GramArgument,
+					>::imported(controls.clone()))
 					.build()?,
 				build()
-					.multiplication_odd(
-						quest_qsvt::RouteResponse::<quest_qsvt::GramArgument>::imported(controls),
-					)
+					.multiplication_odd(quest_qsvt::transform::RouteResponse::<
+						quest_qsvt::transform::GramArgument,
+					>::imported(controls))
 					.build()?,
 			];
 			for transform in transforms {
@@ -253,13 +251,13 @@ fn hadamard_overlap_retains_complex_phase_and_probability_ledger() -> googletest
 				.build()?;
 			let transform = TransformBuilder::new()
 				.encoding(encoding)
-				.multiplication_odd(
-					quest_qsvt::RouteResponse::<quest_qsvt::GramArgument>::imported(
-						quest_qsp::ControlSequence::builder()
-							.angles(&[std::f64::consts::FRAC_PI_2], &[0.0])?
-							.build()?,
-					),
-				)
+				.multiplication_odd(quest_qsvt::transform::RouteResponse::<
+					quest_qsvt::transform::GramArgument,
+				>::imported(
+					quest_qsp::ControlSequence::builder()
+						.angles(&[std::f64::consts::FRAC_PI_2], &[0.0])?
+						.build()?,
+				))
 				.build()?;
 			let expected = transform.materialize_block()?[(0, 0)];
 			let mut prepared = environment
@@ -297,7 +295,7 @@ fn complex_isometry_projection_matches_canonical_projector_and_adjoint_decode()
 	isolated(
 		"complex_isometry_projection_matches_canonical_projector_and_adjoint_decode",
 		|| {
-			use quest_qsvt::{EncodingBuilder, Left, LogicalSpace, Right};
+			use quest_qsvt::encoding::{EncodingBuilder, Left, LogicalSpace, Right};
 			let environment = Environment::builder().build()?;
 			let policy = NumericalPolicy::default();
 			let matrix = faer::Mat::from_fn(1, 1, |_, _| Complex64::new(0.3, 0.4));

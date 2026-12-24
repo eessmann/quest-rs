@@ -24,7 +24,9 @@ result is the normalized block `A / alpha`, with its complex phase preserved.
 ```rust
 use faer::mat;
 use quest_qsp::{PhaseSequence, WxSymmetric};
-use quest_qsvt::{Complex64, DenseEncodingBuilder, NumericalPolicy, TransformBuilder};
+use quest_qsvt::{Complex64, NumericalPolicy};
+use quest_qsvt::encoding::DenseEncodingBuilder;
+use quest_qsvt::transform::TransformBuilder;
 
 fn main() -> quest_qsvt::Result<()> {
     let matrix = mat![[Complex64::new(0.3, 0.4)]];
@@ -81,7 +83,8 @@ one-dimensional right interface:
 
 ```rust
 use quest_compile::{Gate, OracleFragment, QuantumRegionBuilder};
-use quest_qsvt::{EncodingBuilder, Left, LogicalSpace, NumericalPolicy, Right};
+use quest_qsvt::NumericalPolicy;
+use quest_qsvt::encoding::{EncodingBuilder, Left, LogicalSpace, Right};
 
 fn main() -> quest_qsvt::Result<()> {
     let policy = NumericalPolicy::default();
@@ -161,7 +164,9 @@ finite, immutable matrices are admitted by its builder. For example:
 ```rust
 use faer::mat;
 use quest_qsp::ControlSequence;
-use quest_qsvt::{Complex64, DenseEncodingBuilder, NumericalPolicy, TransformBuilder};
+use quest_qsvt::{Complex64, NumericalPolicy};
+use quest_qsvt::encoding::DenseEncodingBuilder;
+use quest_qsvt::transform::TransformBuilder;
 
 fn main() -> quest_qsvt::Result<()> {
     let matrix = mat![[Complex64::new(0.3, 0.4)]];
@@ -171,7 +176,7 @@ fn main() -> quest_qsvt::Result<()> {
     let controls = ControlSequence::builder().angles(&[0.31], &[0.47])?.build()?;
     let transform = TransformBuilder::new()
         .encoding(encoding)
-        .multiplication_odd(quest_qsvt::RouteResponse::<quest_qsvt::GramArgument>::imported(controls))
+        .multiplication_odd(quest_qsvt::transform::RouteResponse::<quest_qsvt::transform::GramArgument>::imported(controls))
         .build()?;
     assert_eq!(transform.degree(), 0);
     assert!(transform.bridge().is_some());

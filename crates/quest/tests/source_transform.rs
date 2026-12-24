@@ -24,11 +24,10 @@ use quest::qsvt::{
 use quest::{Complex64, Environment, QubitCount};
 use quest_numerics::{SparseFormat, SparseLimits, SparseMatrix};
 use quest_qsp::{PhaseSequence, WxSymmetric};
-use quest_qsvt::{
-	CyclicPartition, MatchingEncoding, MatchingShard, NumericalPolicy, ReplayEncoding,
-	reciprocal::{ReciprocalPolynomial, SpectralBounds, SpectralEvidence},
-	replay_transform::{ReplayTransform, TransformSchedule},
-};
+use quest_qsvt::NumericalPolicy;
+use quest_qsvt::matching::{CyclicPartition, MatchingEncoding, MatchingShard};
+use quest_qsvt::reciprocal::{ReciprocalPolynomial, SpectralBounds, SpectralEvidence};
+use quest_qsvt::replay::{ReplayEncoding, ReplayTransform, TransformSchedule};
 use support::{DEGREE, Layout};
 
 fn compare<'env, S>(

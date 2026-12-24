@@ -5,7 +5,7 @@ use super::{MatchingAdmission, MatchingLayout, collective::get, staging::Routing
 use crate::collective::MpiCollectiveLane;
 use crate::qsvt::source_transform::RoutingStatistics;
 use crate::{Complex64, preparation::Retained, values::reserve_vec};
-use quest_qsvt::MatchingShard;
+use quest_qsvt::matching::MatchingShard;
 
 const PAIR_LIMIT: usize = 64;
 const PACKET_BYTES: usize = 40;

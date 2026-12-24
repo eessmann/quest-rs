@@ -10,7 +10,9 @@ use quest::qsvt::{
 	source_transform::{ExecutionLimits, PreparedSource},
 };
 use quest::{Complex64, Environment};
-use quest_qsvt::{MatchingEncoding, NumericalPolicy, ReplayEncoding};
+use quest_qsvt::NumericalPolicy;
+use quest_qsvt::matching::MatchingEncoding;
+use quest_qsvt::replay::ReplayEncoding;
 
 fn prepare<'env>(
 	environment: &'env Environment,

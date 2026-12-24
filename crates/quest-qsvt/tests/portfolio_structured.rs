@@ -4,12 +4,11 @@
 	reason = "Small independent projected matrix references"
 )]
 mod portfolio_support;
-use quest_qsvt::{
-	Complex64, NumericalPolicy, ReplayEncoding,
-	portfolio::{
-		ArithmeticStencil, ArithmeticStencilTerm, Boundary, PortfolioLimits, StructuredScheme,
-	},
+use quest_qsvt::portfolio::{
+	ArithmeticStencil, ArithmeticStencilTerm, Boundary, PortfolioLimits, StructuredScheme,
 };
+use quest_qsvt::replay::ReplayEncoding;
+use quest_qsvt::{Complex64, NumericalPolicy};
 #[googletest::gtest]
 fn arithmetic_base_and_justified_prep_encode_toeplitz_and_circulants() -> googletest::Result<()> {
 	for boundary in [Boundary::Periodic, Boundary::Zero] {
@@ -37,11 +36,11 @@ fn arithmetic_base_and_justified_prep_encode_toeplitz_and_circulants() -> google
 			)?;
 			portfolio_support::whole_register(&source)?;
 			let d = source.descriptor()?;
-			let u = quest_qsvt::materialize_oracle(
+			let u = quest_qsvt::materialize::materialize_oracle(
 				&source.replay_oracle(NumericalPolicy::default())?,
 				NumericalPolicy::default(),
 			)?;
-			let s = d.left.logical_space::<quest_qsvt::Left>(
+			let s = d.left.logical_space::<quest_qsvt::encoding::Left>(
 				d.layout.num_qubits,
 				NumericalPolicy::default(),
 			)?;
@@ -81,8 +80,10 @@ fn arithmetic_base_and_justified_prep_encode_toeplitz_and_circulants() -> google
 			googletest::expect_eq!(f.len(), r.len());
 			for (a, b) in f.iter().rev().zip(r) {
 				let kind = match a.kind {
-					quest_qsvt::ReplayKind::Ry(x) => quest_qsvt::ReplayKind::Ry(-x),
-					quest_qsvt::ReplayKind::Phase(x) => quest_qsvt::ReplayKind::Phase(-x),
+					quest_qsvt::replay::ReplayKind::Ry(x) => quest_qsvt::replay::ReplayKind::Ry(-x),
+					quest_qsvt::replay::ReplayKind::Phase(x) => {
+						quest_qsvt::replay::ReplayKind::Phase(-x)
+					}
 					k => k,
 				};
 				googletest::expect_true!(
@@ -118,13 +119,14 @@ fn tensor_zero_boundary_flags_union_of_invalid_axes_and_reports_actual_costs()
 	)?;
 	portfolio_support::whole_register(&source)?;
 	let d = source.descriptor()?;
-	let u = quest_qsvt::materialize_oracle(
+	let u = quest_qsvt::materialize::materialize_oracle(
 		&source.replay_oracle(NumericalPolicy::default())?,
 		NumericalPolicy::default(),
 	)?;
-	let s = d
-		.left
-		.logical_space::<quest_qsvt::Left>(d.layout.num_qubits, NumericalPolicy::default())?;
+	let s = d.left.logical_space::<quest_qsvt::encoding::Left>(
+		d.layout.num_qubits,
+		NumericalPolicy::default(),
+	)?;
 	for i in 0..4 {
 		for j in 0..4 {
 			let expected = if i == j {

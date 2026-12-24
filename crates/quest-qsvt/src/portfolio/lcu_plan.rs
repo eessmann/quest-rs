@@ -1,17 +1,19 @@
 //! Shared bounded selector semantics for portable and native weighted oracles.
 use super::{add, bits, charge_work, hash, mul, word};
-use crate::{
-	Canonical, Complex64, EncodingDescriptor, EncodingErrors, Error, ReplayGate, ReplayKind,
-	Result, canonical,
-	state_preparation::{AmplitudePreparation, PreparationLimits},
-};
+use crate::canonical::Canonical;
+use crate::replay::{EncodingDescriptor, EncodingErrors, ReplayGate, ReplayKind};
+use crate::state_preparation::{AmplitudePreparation, PreparationLimits};
+use crate::{Complex64, Error, Result, canonical};
 use std::{
 	ops::{Add, Mul, Sub},
 	sync::Arc,
 };
 
 pub(super) fn metadata_work_floor(input_terms: usize) -> Result<usize> {
-	mul(input_terms, add(128, crate::record_fingerprint_work(3)?)?)
+	mul(
+		input_terms,
+		add(128, crate::matching::record_fingerprint_work(3)?)?,
+	)
 }
 
 /// Independent finite replicated-metadata and selector compilation limits.
@@ -139,7 +141,7 @@ impl LcuPlan {
 			charge_work(
 				&mut work,
 				add(
-					add(128, crate::record_fingerprint_work(3)?)?,
+					add(128, crate::matching::record_fingerprint_work(3)?)?,
 					mul(4, d.layout.num_qubits)?,
 				)?,
 				limits.max_compile_work,
@@ -161,7 +163,7 @@ impl LcuPlan {
 				return Err(Error::NonFinite);
 			}
 			nominal = nominal.add(mass);
-			source = source.wrapping_add(crate::record_fingerprint(
+			source = source.wrapping_add(crate::matching::record_fingerprint(
 				0x4c43_5552_4543_5632,
 				[d.source_identity, weight.re.to_bits(), weight.im.to_bits()],
 			));
@@ -355,12 +357,7 @@ impl LcuPlan {
 		adjoint: bool,
 		mut visitor: impl FnMut(LcuStep) -> std::result::Result<(), VisitorError>,
 	) -> std::result::Result<(), VisitorError> {
-		crate::owned_replay::validate_mapping(
-			self.0.descriptor.layout.num_qubits,
-			targets,
-			mask,
-			value,
-		)?;
+		crate::replay::validate_mapping(self.0.descriptor.layout.num_qubits, targets, mask, value)?;
 		let labels = targets
 			.get(self.0.child_width..)
 			.ok_or(Error::Encoding("LCU selector mapping"))?;

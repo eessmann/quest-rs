@@ -1,7 +1,9 @@
 use googletest::{expect_true, gtest};
 use quest_numerics::{SparseFormat, SparseLimits, SparseMatrix};
 use quest_qsp::{PhaseSequence, WxSymmetric};
-use quest_qsvt::{Complex64, MatchingEncoding, NumericalPolicy, replay_transform::ReplayTransform};
+use quest_qsvt::matching::MatchingEncoding;
+use quest_qsvt::replay::ReplayTransform;
+use quest_qsvt::{Complex64, NumericalPolicy};
 #[gtest]
 fn replay_rejects_nonfinite_amplitudes_generated_by_unitary_arithmetic() -> googletest::Result<()> {
 	let matrix =
@@ -22,10 +24,10 @@ fn replay_rejects_nonfinite_amplitudes_generated_by_unitary_arithmetic() -> goog
 #[gtest]
 fn certified_schedule_uses_the_frozen_projector_payload() -> googletest::Result<()> {
 	use quest_qsp::certification::CertificationBuilder;
-	use quest_qsvt::{
-		OperandLayout, TransformBuilder, materialize_program,
-		reciprocal::{ReciprocalPolynomial, SpectralBounds, SpectralEvidence},
-	};
+	use quest_qsvt::encoding::OperandLayout;
+	use quest_qsvt::materialize::materialize_program;
+	use quest_qsvt::reciprocal::{ReciprocalPolynomial, SpectralBounds, SpectralEvidence};
+	use quest_qsvt::transform::TransformBuilder;
 	use std::ops::{Mul, Sub};
 	let policy = NumericalPolicy::default();
 	let matrix = SparseMatrix::from_triplets(

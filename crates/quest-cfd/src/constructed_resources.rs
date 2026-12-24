@@ -11,12 +11,13 @@ use crate::{
 	probability_observation::{HistoryProjection, SamplingRequest, plan_sampling},
 };
 use quest_numerics::SparseLimits;
-use quest_qsvt::{
-	EncodingDescriptor, MatchingEncoding, NumericalPolicy, ReplayEncoding, ReplayGate, ReplayKind,
-	reciprocal::ReciprocalPolynomial,
-	replay_transform::{ReplayTransform, TransformStep},
-	state_preparation::{AmplitudePreparation, PreparationLimits},
+use quest_qsvt::NumericalPolicy;
+use quest_qsvt::matching::MatchingEncoding;
+use quest_qsvt::reciprocal::ReciprocalPolynomial;
+use quest_qsvt::replay::{
+	EncodingDescriptor, ReplayEncoding, ReplayGate, ReplayKind, ReplayTransform, TransformStep,
 };
+use quest_qsvt::state_preparation::{AmplitudePreparation, PreparationLimits};
 use serde::Serialize;
 use std::time::Instant;
 
@@ -251,7 +252,7 @@ fn charge_peak(
 	Ok(())
 }
 fn descriptor(d: EncodingDescriptor) -> Result<DescriptorCost, CfdError> {
-	let projector = |p: quest_qsvt::CompactProjector| ProjectorCost {
+	let projector = |p: quest_qsvt::replay::CompactProjector| ProjectorCost {
 		fixed_mask: p.fixed_mask,
 		fixed_value: p.fixed_value,
 		logical_start: p.logical_range.start,

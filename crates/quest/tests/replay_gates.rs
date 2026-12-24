@@ -15,7 +15,7 @@ use quest::qsvt::{
 	replay_native::{GateVisitor, ReplayGateExecutor},
 };
 use quest::{Complex64, QubitCount};
-use quest_qsvt::{ReplayGate, ReplayKind};
+use quest_qsvt::replay::{ReplayGate, ReplayKind};
 use std::{cell::Cell, f64::consts::FRAC_1_SQRT_2};
 use support::Amplitudes;
 

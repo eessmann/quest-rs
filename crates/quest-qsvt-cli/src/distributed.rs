@@ -9,7 +9,8 @@ use quest::{
 	QubitCount,
 	collective::{CollectiveEnvironment, MpiCommunicator, MpiRuntime, Operation},
 };
-use quest_qsvt::{NumericalPolicy, ValidatedTransform};
+use quest_qsvt::NumericalPolicy;
+use quest_qsvt::transform::ValidatedTransform;
 use quest_qsvt_io::{
 	IoPolicy, QspInput,
 	hdf5::{self, StoredBlockEncoding},

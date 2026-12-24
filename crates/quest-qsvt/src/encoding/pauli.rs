@@ -61,7 +61,7 @@ impl PauliDecomposition {
 			.checked_shl(self.num_qubits)
 			.ok_or(Error::Budget("Pauli dimension"))?;
 		admit(dimension, limits)?;
-		let mut output = crate::matrix::allocate(
+		let mut output = crate::encoding::matrix::allocate(
 			dimension,
 			dimension,
 			NumericalPolicy {

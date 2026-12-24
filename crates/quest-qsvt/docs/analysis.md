@@ -63,7 +63,8 @@ normalization, route, and transform identity, and encloses the stated formula.
 It does not prove these assumptions from finite construction residuals.
 
 ```rust
-use quest_qsvt::{ValidatedTransform, analysis};
+use quest_qsvt::analysis;
+use quest_qsvt::transform::ValidatedTransform;
 use analysis::{Assumption, BlockEncodingBound, StandardPremises, TransformReport};
 
 fn conditional_standard_report<'t>(
@@ -146,7 +147,8 @@ dimension. The following helper runs dense-SVD mode; add
 power-iteration observations instead. Both modes materialize dense operators.
 
 ```rust
-use quest_qsvt::{Complex64, NumericalPolicy, ValidatedTransform, analysis};
+use quest_qsvt::{Complex64, NumericalPolicy, analysis};
+use quest_qsvt::transform::ValidatedTransform;
 use analysis::{EmpiricalEvidence, Reference};
 
 fn compare_reference(

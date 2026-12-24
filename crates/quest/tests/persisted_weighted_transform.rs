@@ -28,12 +28,11 @@ use quest::{
 	collective::{CollectiveEnvironment, MpiRuntime},
 	qsvt::source_transform::{Controls, PreparedSourceTransform},
 };
-use quest_qsvt::{
-	CyclicPartition, MatchingEncoding, MatchingShard, NumericalPolicy, ReplayEncoding,
-	matching_directory::{ReplayLimits, ShardDirectory},
-	portfolio::{PortfolioLimits, WeightedLcu},
-	replay_transform::{ReplayTransform, TransformSchedule},
-};
+use quest_qsvt::NumericalPolicy;
+use quest_qsvt::matching::{CyclicPartition, MatchingEncoding, MatchingShard};
+use quest_qsvt::matching_directory::{ReplayLimits, ShardDirectory};
+use quest_qsvt::portfolio::{PortfolioLimits, WeightedLcu};
+use quest_qsvt::replay::{ReplayEncoding, ReplayTransform, TransformSchedule};
 use quest_qsvt_io::sharded_matching::MatchingManifest;
 use std::path::Path;
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;

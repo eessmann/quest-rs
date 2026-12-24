@@ -1,12 +1,13 @@
-//! Reversible arithmetic tensor shifts, without enumerated permutations or PREP tables.
-mod stencil;
-pub use stencil::{StructuredStencilEncoding, StructuredStencilTerm};
+use crate::{Error, NumericalPolicy, OracleFragment, Result};
 
-use crate::{
-	EncodingBuilder, Error, ExplicitUnitaryPremise, Left, LogicalSpace, Normalization,
-	NumericalPolicy, OracleFragment, ProjectedEncoding, ReplayGate, ReplayKind, Result, Right,
-	matching::{admit, bit},
+use crate::encoding::{
+	EncodingBuilder, ExplicitUnitaryPremise, Left, LogicalSpace, Normalization, ProjectedEncoding,
+	Right,
 };
+
+use crate::matching::{admit, bit};
+
+use crate::replay::{ReplayGate, ReplayKind};
 use quest_compile::{Control, ControlState, Gate, QuantumRegionBuilder};
 use std::sync::Arc;
 /// Modular addition on one contiguous range of physical bits.
@@ -85,7 +86,7 @@ impl TensorShiftEncoding {
 			.checked_mul(size_of::<ShiftRegister>())
 			.and_then(|b| b.checked_mul(2))
 			.and_then(|b| b.checked_add(size_of::<Self>()))
-			.and_then(|b| b.checked_add(crate::RECORD_FINGERPRINT_SCRATCH_BYTES))
+			.and_then(|b| b.checked_add(crate::matching::RECORD_FINGERPRINT_SCRATCH_BYTES))
 			.ok_or(Error::Budget("structured shift storage"))?;
 		admit(bytes, policy)?;
 		let mut occupied = 0_usize;
@@ -105,7 +106,7 @@ impl TensorShiftEncoding {
 			occupied |= mask;
 			if shift.offset != 0 {
 				identity_work = identity_work
-					.checked_add(crate::record_fingerprint_work(3)?)
+					.checked_add(crate::matching::record_fingerprint_work(3)?)
 					.ok_or(Error::Budget("structured identity work"))?;
 			}
 		}
@@ -116,7 +117,7 @@ impl TensorShiftEncoding {
 			source_identity: 0,
 			identity_work,
 		};
-		result.source_identity = crate::owned_replay::shift_source_identity(&result)?;
+		result.source_identity = crate::replay::shift_source_identity(&result)?;
 		let mut count = 0_usize;
 		result.visit_gates(false, |_| {
 			count = count

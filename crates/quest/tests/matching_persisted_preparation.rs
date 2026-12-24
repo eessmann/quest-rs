@@ -20,7 +20,8 @@ use quest::{
 		source_transform::{Controls, PreparedSource},
 	},
 };
-use quest_qsvt::{MatchingEncoding, NumericalPolicy};
+use quest_qsvt::NumericalPolicy;
+use quest_qsvt::matching::MatchingEncoding;
 use std::path::PathBuf;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 

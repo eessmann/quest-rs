@@ -4,10 +4,9 @@
 	reason = "Explicit tiny reversible table and block reference"
 )]
 mod portfolio_support;
-use quest_qsvt::{
-	Complex64, NumericalPolicy, ReplayEncoding,
-	portfolio::{PortfolioLimits, Qrom, SparseAccessEncoding},
-};
+use quest_qsvt::portfolio::{PortfolioLimits, Qrom, SparseAccessEncoding};
+use quest_qsvt::replay::ReplayEncoding;
+use quest_qsvt::{Complex64, NumericalPolicy};
 #[googletest::gtest]
 fn qrom_xor_lookup_unlookup_is_reversible_on_dirty_outputs() -> googletest::Result<()> {
 	let q = Qrom::new(vec![1, 2, 3], 2, PortfolioLimits::default())?;
@@ -49,12 +48,14 @@ fn explicit_sparse_access_lookup_value_unlookup_extracts_quantized_complex_matri
 	let source = SparseAccessEncoding::new(&a, 2, PortfolioLimits::default())?;
 	portfolio_support::whole_register(&source)?;
 	let d = source.descriptor()?;
-	let l = d
-		.left
-		.logical_space::<quest_qsvt::Left>(d.layout.num_qubits, NumericalPolicy::default())?;
-	let r = d
-		.right
-		.logical_space::<quest_qsvt::Right>(d.layout.num_qubits, NumericalPolicy::default())?;
+	let l = d.left.logical_space::<quest_qsvt::encoding::Left>(
+		d.layout.num_qubits,
+		NumericalPolicy::default(),
+	)?;
+	let r = d.right.logical_space::<quest_qsvt::encoding::Right>(
+		d.layout.num_qubits,
+		NumericalPolicy::default(),
+	)?;
 	for j in 0..2 {
 		let mut state = vec![Complex64::default(); 1 << d.layout.num_qubits];
 		state[r.coordinate_at(j).unwrap()] = 1.0.into();

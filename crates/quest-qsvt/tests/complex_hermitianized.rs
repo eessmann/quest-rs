@@ -1,10 +1,9 @@
 use faer::mat;
 use googletest::prelude::*;
 use quest_qsp::ControlSequence;
-use quest_qsvt::{
-	Complex64, DenseEncodingBuilder, NumericalPolicy, OperandLayout, RouteResponse,
-	TransformBuilder,
-};
+use quest_qsvt::encoding::{DenseEncodingBuilder, OperandLayout};
+use quest_qsvt::transform::{RouteResponse, TransformBuilder};
+use quest_qsvt::{Complex64, NumericalPolicy};
 
 #[gtest]
 fn imaginary_odd_polynomial_preserves_its_phase_on_both_hermitianized_blocks() -> Result<()> {

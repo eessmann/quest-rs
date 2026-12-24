@@ -1,8 +1,8 @@
 //! Frozen matching records, matching headers, record coverage and cyclic partitions.
 use googletest::prelude::*;
-use quest_qsvt::{
-	CyclicPartition, FrozenMatchingRecord, MatchingHeader, MatchingShard, NumericalPolicy,
-	RecordCoverage,
+use quest_qsvt::NumericalPolicy;
+use quest_qsvt::matching::{
+	CyclicPartition, FrozenMatchingRecord, MatchingHeader, MatchingShard, RecordCoverage,
 };
 
 #[gtest]

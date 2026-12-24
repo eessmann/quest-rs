@@ -14,7 +14,8 @@ use crate::{
 	preparation::{PreparationInputs, RegisterShape, RunToken},
 };
 use quest_compile::{BoundRegion, RegionPlan};
-use quest_qsvt::{Projection, ProjectionSpace, ValidatedTransform};
+use quest_qsvt::encoding::{Projection, ProjectionSpace};
+use quest_qsvt::transform::ValidatedTransform;
 
 /// A composite's lowered circuits, as they run.
 pub struct Plans {

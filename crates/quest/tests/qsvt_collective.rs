@@ -14,10 +14,12 @@ use quest::qsvt::Error;
 use quest::{Complex64, MemoryBudget, QubitCount};
 use quest_compile::{Gate, OracleFragment, QuantumRegionBuilder};
 use quest_qsp::{ControlSequence, PhaseSequence, WxSymmetric};
-use quest_qsvt::{
-	DenseEncodingBuilder, EncodingBuilder, GramArgument, Left, LogicalSpace, NumericalPolicy,
-	OperandLayout, ProjectedEncoding, Right, RouteResponse, TransformBuilder, ValidatedTransform,
+use quest_qsvt::NumericalPolicy;
+use quest_qsvt::encoding::{
+	DenseEncodingBuilder, EncodingBuilder, Left, LogicalSpace, OperandLayout, ProjectedEncoding,
+	Right,
 };
+use quest_qsvt::transform::{GramArgument, RouteResponse, TransformBuilder, ValidatedTransform};
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2};
 use support::Amplitudes;
 

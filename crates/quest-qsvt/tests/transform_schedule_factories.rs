@@ -4,8 +4,11 @@
 	reason = "Small frozen phase fixtures assert complete copied payloads"
 )]
 use quest_qsp::{PhaseSequence, WxSymmetric};
-use quest_qsvt::replay_transform::TransformSchedule;
-use quest_qsvt::{NumericalPolicy, ReplayEncoding, StandardConvention, TensorShiftEncoding};
+use quest_qsvt::NumericalPolicy;
+use quest_qsvt::replay::ReplayEncoding;
+use quest_qsvt::replay::TransformSchedule;
+use quest_qsvt::structured::TensorShiftEncoding;
+use quest_qsvt::transform::StandardConvention;
 #[test]
 fn descriptor_factory_retains_converted_payload_and_rejects_capacity() -> quest_qsvt::Result<()> {
 	let p = NumericalPolicy::default();

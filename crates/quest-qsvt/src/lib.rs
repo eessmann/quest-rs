@@ -2,55 +2,20 @@
 #![doc = include_str!("../README.md")]
 
 pub mod analysis;
-mod canonical;
-mod encoding;
-mod matching;
+pub mod canonical;
+pub mod encoding;
+pub mod matching;
 pub mod matching_directory;
-mod materialize;
-mod matrix;
-mod owned_replay;
-mod pauli;
+pub mod materialize;
 pub mod portfolio;
 pub mod reciprocal;
-mod replay;
-pub mod replay_transform;
+pub mod replay;
 pub mod state_preparation;
-mod structured;
-mod transform;
+pub mod structured;
+pub mod transform;
 
-pub use canonical::Canonical;
-pub use encoding::{
-	AssumeUnitarity, CheckUnitarity, DenseEncodingBuilder, DenseNormalization, EncodingBuilder,
-	ExplicitUnitaryPremise, Left, LogicalSpace, Missing, Normalization, OperandLayout,
-	OracleUnitarityEvidence, Present, ProjectedEncoding, Projection, ProjectionControl,
-	ProjectionSpace, ProjectorKind, Right,
-};
-pub use matching::{
-	CyclicPartition, FrozenMatchingRecord, MatchingColumn, MatchingEncoding, MatchingErrorMetadata,
-	MatchingHeader, MatchingShard, RECORD_FINGERPRINT_SCRATCH_BYTES, RecordCoverage,
-	record_fingerprint, record_fingerprint_work,
-};
-pub use materialize::{materialize_oracle, materialize_program};
 pub use num_complex::Complex64;
-pub use owned_replay::{
-	CompactProjector, EncodingDescriptor, EncodingErrors, EncodingLayout, ReplayEncoding,
-	replay_reference,
-};
-pub use pauli::{PauliDecomposition, PauliLimits, decompose_pauli};
 pub use quest_compile::{MatrixPolicy, OracleFragment};
-pub use replay::{ReplayGate, ReplayKind};
-pub use structured::{
-	ShiftRegister, StructuredStencilEncoding, StructuredStencilTerm, TensorShiftEncoding,
-};
-#[cfg(feature = "certification")]
-pub use transform::CertifiedStandardRecipe;
-pub use transform::{
-	ArgumentDomain, ComponentSelection, EvenResponse, FullResponse, GeneralizedRecipe,
-	GramArgument, HermitianArgument, OddResponse, QueryCounts, ResponseArgument, ResponseComponent,
-	ResponseEvidence, Route, RouteMeaning, RouteResponse, RouteTarget, StandardConvention,
-	StandardRecipe, SuppliedEncoding, TransformBuilder, TransformContinuation, TransformEvidence,
-	ValidatedTransform,
-};
 
 /// Fallible construction or cold-reference result.
 pub type Result<T> = std::result::Result<T, Error>;
@@ -103,7 +68,7 @@ impl NumericalPolicy {
 			max_bytes: self.max_bytes,
 		}
 	}
-	fn check(self, rows: usize, cols: usize, copies: usize) -> Result<usize> {
+	pub(crate) fn check(self, rows: usize, cols: usize, copies: usize) -> Result<usize> {
 		let bytes = rows
 			.checked_next_multiple_of(4)
 			.and_then(|r| r.checked_mul(cols))

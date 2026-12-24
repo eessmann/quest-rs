@@ -19,10 +19,9 @@ use crate::{
 	preparation::{Measured, Retained, RunToken, Stamp},
 	values::reserve_vec,
 };
-use quest_qsvt::{
-	Canonical, EncodingDescriptor,
-	portfolio::{LcuPlan, LcuPlanLimits, LcuStep},
-};
+use quest_qsvt::canonical::Canonical;
+use quest_qsvt::portfolio::{LcuPlan, LcuPlanLimits, LcuStep};
+use quest_qsvt::replay::EncodingDescriptor;
 
 /// What a weighted sum may be compiled from, and what one standalone apply may use.
 #[derive(Debug, Clone, Copy, Default)]
