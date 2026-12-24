@@ -55,7 +55,7 @@ Use the following map to locate the code responsible for each decision.
 | Resolve static lanes and replay borrowed requests | [Prepared dispatch](crates/quest-language/src/vm/prepared.rs) and [interpreter dispatch](crates/quest-language/src/vm/dispatch.rs) |
 | Resolve gate meaning and adjoints | [Gate actions](crates/quest-language/src/quantum/model/gate.rs) and [requests](crates/quest-language/src/vm/dispatch.rs) |
 | Describe QuEST calls and execute signed controls | [Gate recipes](crates/quest-compile/src/dispatch_recipe/gate.rs) and [native executor](crates/quest/src/execution/gate.rs) |
-| Reuse prepared native resources and execute | [Preparation ledger](crates/quest/src/preparation/ledger.rs) and [execution](crates/quest/src/execution.rs) |
+| Reuse prepared native resources and execute | [Preparation ledger](crates/quest/src/preparation/ledger.rs) and [execution](crates/quest/src/execution/mod.rs) |
 
 Keep backend costs separate from proofs of equivalence. For example, a
 change to a native gate decomposition belongs in the dispatch recipe shared

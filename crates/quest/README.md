@@ -142,7 +142,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 The primary macro shares the documented `OpenQASM` 3.1 simulator profile with the
-text frontend in `quest::qasm`. It supports typed classical control, user gates,
+text frontend in `quest_compile::qasm`. It supports typed classical control, user gates,
 nonrecursive subroutines, signed controls, integer powers and once-evaluated
 `${rust_expression}` captures. Pure consumers use `quest-compile`; its default
 `macros` feature reexports `circuit!`. Optional `codespan-reporting` and `serde`
@@ -223,7 +223,7 @@ the [verification index](../../docs/verification/README.md) records tested
 configurations and results.
 
 For parameter sweeps, `prepare_with_library` and `prepare_coherent_with_library`
-borrow a bounded `dispatch_recipe::GateRecipeLibrary`. Each rank can keep
+borrow a bounded `quest::preparation::GateRecipeLibrary`. Each rank can keep
 its own entries. Both owner types expose `preparation_report()`. Add
 `library.retained_bytes()` once to the owner charges. If the library may
 drop first, save the observer returned by `library.storage()` after

@@ -20,7 +20,7 @@ note: required because it appears within the type `quest_sys::ffi::Qureg`
   |              ^^^^^
   = note: required for `cxx::unique_ptr::UniquePtr<quest_sys::ffi::Qureg>` to implement `Send`
 note: required because it appears within the type `Register<'_, quest::StateVector>`
- --> src/register.rs
+ --> src/register/mod.rs
   |
   | pub struct Register<'env, K: RegisterKind> {
   |            ^^^^^^^^

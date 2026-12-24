@@ -1,7 +1,7 @@
 //! Two bindings share a pure H decomposition. Each owner admits a native X pair.
 use quest::{
 	Angle, Complex64, Environment, Gate, MatrixPolicy, NumericalOperator, PreparedProgram, Program,
-	QuantumRegionBuilder, dispatch_recipe::GateRecipeLibrary,
+	QuantumRegionBuilder, preparation::GateRecipeLibrary,
 };
 
 /// # Errors
@@ -38,7 +38,7 @@ pub fn prepare_pair<'env>(
 
 #[cfg(not(test))]
 fn main() -> quest::Result<()> {
-	use quest::{QubitCount, RunInputs, dispatch_recipe::RecipeLimits};
+	use quest::{QubitCount, RunInputs, preparation::RecipeLimits};
 
 	let env = Environment::builder().build()?;
 	let mut library = GateRecipeLibrary::new(RecipeLimits::new(100, 2, 4096)?);

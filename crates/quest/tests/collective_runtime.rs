@@ -553,7 +553,7 @@ fn rank_local_recipe_hits_preserve_the_collective_schedule_and_recovery() -> goo
 		"rank_local_recipe_hits_preserve_the_collective_schedule_and_recovery",
 		"2",
 		|| {
-			use quest::dispatch_recipe::{GateRecipeKey, GateRecipeLibrary, RecipeLimits};
+			use quest_compile::dispatch_recipe::{GateRecipeKey, GateRecipeLibrary, RecipeLimits};
 			let runtime = MpiRuntime::initialize()?;
 			let comm = runtime.world()?;
 			quest_test_support::mpi::assert_rank_count(comm.size())?;
@@ -564,11 +564,11 @@ fn rank_local_recipe_hits_preserve_the_collective_schedule_and_recovery() -> goo
 			let mut library = GateRecipeLibrary::new(RecipeLimits::new(100, 1, 4096)?);
 			let share = comm.rank() == 0;
 			let action = if share {
-				quest::BoundGate::X
+				quest_compile::BoundGate::X
 			} else {
-				quest::BoundGate::H
+				quest_compile::BoundGate::H
 			};
-			let key = GateRecipeKey::new(&quest::GateAction::Gate(action))?;
+			let key = GateRecipeKey::new(&quest_compile::GateAction::Gate(action))?;
 			library.get_or_insert(key)?.or_fail()?;
 			let mut leaf = QuantumRegionBuilder::new(1, 0)?;
 			leaf.global_phase(Angle::radians(0.25)?, &[])?;

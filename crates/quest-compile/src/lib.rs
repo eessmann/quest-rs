@@ -104,3 +104,14 @@ pub mod prelude {
 extern crate self as quest_compile;
 #[cfg(feature = "macros")]
 pub use quest_macros::{circuit, circuit_file};
+
+#[doc(hidden)]
+pub mod __macro_support {
+	pub use crate::builder::capture_angle;
+	pub use crate::diagnostics::LanguageError;
+	pub use crate::structured::{Constructed, MacroLocation, Program};
+	pub use quest_language::quantum::OracleFragment;
+	pub use quest_language::semantic::template::load as load_template;
+	pub use quest_language::semantic::{CompileLimits, SemanticError, TypedModule};
+	pub use quest_language::{SourceId, SourceMap, SourceSnapshot, SourceSpan};
+}

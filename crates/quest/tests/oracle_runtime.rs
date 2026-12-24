@@ -1,9 +1,9 @@
 use googletest::prelude::*;
 use quest::{
-	Angle, BoundGate, Complex64, Control, ControlState, Environment, Gate, MatrixPolicy,
-	MemoryBudget, NumericalOperator, Operation, OracleFragment, QuantumRegionBuilder, QubitCount,
-	RunInputs, circuit,
+	Angle, Complex64, Control, ControlState, Environment, Gate, MatrixPolicy, MemoryBudget,
+	NumericalOperator, OracleFragment, QuantumRegionBuilder, QubitCount, RunInputs, circuit,
 };
+use quest_compile::{BoundGate, Operation};
 
 fn isolated(name: &str, body: impl FnOnce() -> googletest::Result<()>) -> googletest::Result<()> {
 	if std::env::var("QUEST_ORACLE_TEST").as_deref() == Ok(name) {
@@ -34,7 +34,7 @@ fn fragment() -> quest::Result<OracleFragment> {
 fn append_expanded(
 	builder: &mut QuantumRegionBuilder,
 	body: &OracleFragment,
-	targets: &[quest::QubitId],
+	targets: &[quest_compile::QubitId],
 	controls: &[Control],
 ) -> quest::Result<()> {
 	for operation in body.decompose(targets, controls, MatrixPolicy::default())? {
@@ -243,7 +243,7 @@ fn nested_shared_fragment_orientation_uses_one_native_matrix_pair() -> googletes
 			let controls = [Control::new(builder.qubit(1)?, ControlState::Zero)];
 			builder.oracle(&nested, &targets, &controls)?;
 			builder.oracle(&nested.adjoint(), &targets, &controls)?;
-			let mut library = quest::dispatch_recipe::GateRecipeLibrary::default();
+			let mut library = quest::preparation::GateRecipeLibrary::default();
 			let mut prepared = environment.prepare_with_library(
 				quest::Program::from_region(builder.finish()?, &[])?
 					.verify()?
