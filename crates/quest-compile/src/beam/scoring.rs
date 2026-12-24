@@ -29,6 +29,25 @@ pub(super) const fn forecast_stop(error: Error) -> Result<StopReason> {
 	}
 }
 
+/// Higher-precedence stop reasons preserve the last admitted result and
+/// cannot be overwritten by lower-precedence limits.
+pub(super) const fn stop_precedence(reason: StopReason) -> u8 {
+	match reason {
+		StopReason::Timeout => 5,
+		StopReason::WorkLimit | StopReason::StorageLimit => 4,
+		StopReason::WorkerLimit => 3,
+		StopReason::GeneratorLimit | StopReason::Unscorable => 2,
+		StopReason::CandidateLimit | StopReason::RoundLimit => 1,
+		StopReason::NoSearchConfigured | StopReason::Complete | StopReason::Exhausted => 0,
+	}
+}
+
+pub(super) const fn record_stop_reason(current: &mut StopReason, next: StopReason) {
+	if stop_precedence(next) > stop_precedence(*current) {
+		*current = next;
+	}
+}
+
 pub(super) fn precedes(
 	a: &TargetForecast,
 	b: &TargetForecast,
@@ -143,9 +162,9 @@ impl Selection<'_> {
 		pool: &mut Vec<Candidate>,
 		report: &mut BeamReport,
 		stop: &mut StopReason,
-	) -> Result<()> {
+	) -> Result<bool> {
 		if candidate.scored.status != TerminalStatus::Complete {
-			*stop = terminal_stop(candidate.scored.status);
+			record_stop_reason(stop, terminal_stop(candidate.scored.status));
 		}
 		report.admitted = report
 			.admitted
@@ -167,6 +186,6 @@ impl Selection<'_> {
 		if improves {
 			self.best = latest;
 		}
-		Ok(())
+		Ok(improves)
 	}
 }
