@@ -32,8 +32,6 @@ pub enum BeamWorkerDisposition {
 	AdmittedImproved,
 	/// Checked proposal admitted into the pool without beating the incumbent.
 	AdmittedNotImproved,
-	/// Checked proposal matched an existing pool entry with the same evidence.
-	Duplicate,
 	/// Checked proposal could not be bound or admitted under local resource limits.
 	RejectedAdmission,
 	/// Worker returned a non-candidate typed MITM outcome.

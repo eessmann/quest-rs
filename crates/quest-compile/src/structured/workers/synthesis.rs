@@ -1,11 +1,11 @@
 //! Single-qubit rotation synthesis for verified structured SSA.
 use super::super::exact::{self, Context, ResolvedGate, Wire};
-use super::super::{LanguageError, Program, ScalarValue, Verified};
+use super::super::{Program, ScalarValue, Verified};
 use super::common::{
 	StructuredRotationCertificate, StructuredSynthesisReport, StructuredWorkerError, budget,
 	check_input, constants, emit, interface, lower, source,
 };
-use crate::RBig;
+use crate::{LanguageError, RBig};
 use quest_language::{
 	GateKind as G,
 	semantic::CompileLimits,

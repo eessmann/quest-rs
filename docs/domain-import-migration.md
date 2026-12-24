@@ -138,11 +138,11 @@ Only `CfdError` remains at the crate root. Import every domain family directly:
 | --- | --- |
 | `box_geometry`, `cylinder`, `cylinder_high_order`, `simplex` | `quest_cfd::geometry::{box_geometry, cylinder, cylinder_high_order, simplex}` |
 | `burgers`, `kdv`, `physical_model` | `quest_cfd::cases::{burgers, kdv, physical_model}` |
-| `bdm` (`AssemblyDiagnostics`, `PeriodicBdm1`, `PressureRecovery`) | `quest_cfd::physical_space::bdm` |
+| `bdm` (`AssemblyDiagnostics`, `PeriodicBdm1`, `PressureRecovery`) | `quest_cfd::geometry::bdm` |
 | `cavity_observations`, `observations` | `quest_cfd::readout::{cavity_observations, observations}` |
-| `constructed_resources`, `storage`, flat `resources.rs` | `quest_cfd::resources::{constructed, sizing, storage}` |
+| `constructed_resources`, `storage`, flat `resources.rs` | `quest_cfd::resources::constructed` (`pub mod`), sizing items re-exported at `quest_cfd::resources::*` (`sizing` itself is private); `storage` is `pub(crate)` |
 | Root re-exports from `configuration_space`, `histories`, `lifting`, `readout` | Import from `quest_cfd::{configuration_space, histories, lifting, readout}` directly |
-| `reference_rk4` | `quest_cfd::cases::reference::*` (via `Case::reference`) |
+| `reference_rk4` | Private `cases::reference` types are re-exported at `quest_cfd::cases::*` (via `Case::reference`); `reference_rk4` is `pub(crate)` |
 
 ## Renamed macro consumers (`__macro_support`)
 
@@ -168,8 +168,9 @@ keep the macro call importing `circuit!` / `circuit_file!` from that renamed
 crate. The procedural macro resolves its generated helper paths through the
 resolved crate root's `__macro_support` without requiring an unrenamed
 `quest_compile` or `quest` dependency in scope. See
-`crates/quest-compile/tests/macro_renamed.rs` for the standalone consumer
-regression test.
+`crates/quest-compile/tests/macro_renamed.rs` and
+`crates/quest/tests/macro_renamed.rs` for the standalone consumer
+regression tests.
 
 ## Preserved optimizer and standalone pass calls
 

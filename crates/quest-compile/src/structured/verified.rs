@@ -1,8 +1,9 @@
 //! Verified SSA stage, classical optimization hooks, and lowering entry point.
 use super::{
-	CompilationEvidence, FiniteSourceEvidence, InputSpecialization, LanguageError, Lowered,
-	MacroLocation, Program, ScalarValue, SourceMap, ssa, storage, syntax,
+	CompilationEvidence, FiniteSourceEvidence, InputSpecialization, Lowered, MacroLocation,
+	Program, ScalarValue, SourceMap, ssa, storage, syntax,
 };
+use crate::LanguageError;
 use std::sync::Arc;
 
 /// SSA has independent ownership, dominance, signature and effect verification.

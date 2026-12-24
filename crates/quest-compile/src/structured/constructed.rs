@@ -1,9 +1,10 @@
 //! Constructed program stage and checked source/token admission.
 use super::{
-	CompilationEvidence, CompileLimits, FiniteSourceEvidence, InputSpecialization, LanguageError,
-	Program, ScalarValue, SourceId, SourceMap, SourceSnapshot, TypedModule, Verified, semantic,
-	ssa, storage, syntax,
+	CompilationEvidence, CompileLimits, FiniteSourceEvidence, InputSpecialization, Program,
+	ScalarValue, SourceId, SourceMap, SourceSnapshot, TypedModule, Verified, semantic, ssa,
+	storage, syntax,
 };
+use crate::LanguageError;
 use std::sync::Arc;
 
 /// Admitted structured source with captures evaluated during Rust construction.

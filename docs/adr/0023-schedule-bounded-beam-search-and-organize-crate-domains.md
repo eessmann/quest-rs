@@ -61,7 +61,7 @@ Reserve ledger storage and exact vector capacity for the bounded **request
 trace** and failure summary buffers before any dispatch occurs. A worker-free
 search never allocates either buffer. Each trace entry records round, stable
 parent ordinal, family and mode, seed, optional window, and typed
-disposition (`AdmittedImproved`, `AdmittedNotImproved`, `Duplicate`,
+disposition (`AdmittedImproved`, `AdmittedNotImproved`,
 `RejectedAdmission`, `MitmOutcome`, `Declined`, or `Timeout`).
 
 Keep the request trace strictly distinct from winner evidence on the

@@ -116,7 +116,6 @@ pub(super) enum Proposal {
 		next_error: RBig,
 		lease: BudgetLease,
 		proof: BudgetLease,
-		arithmetic: BudgetLease,
 	},
 	#[cfg(feature = "workers")]
 	ApproxMitm {

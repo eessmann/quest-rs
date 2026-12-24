@@ -1,6 +1,6 @@
 //! Preflight structured payload walks without expanding repeated oracle calls.
-use super::{LanguageError, Program, Verified, artifact, source_storage};
-use crate::{BudgetLease, BudgetLedger, Error};
+use super::{Program, Verified, artifact, source_storage};
+use crate::{BudgetLease, BudgetLedger, Error, LanguageError};
 use quest_language::quantum::RetainedStorage;
 
 /// Cache bounds when a publication changes. Request admission must be

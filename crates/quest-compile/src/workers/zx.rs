@@ -344,6 +344,7 @@ impl ZxPasses for QuantumRegion {
 			limits,
 			max_requests,
 			max_output_operations,
+			u64::MAX,
 			expanded,
 			&mut dispatched,
 			&mut local_work,
@@ -497,6 +498,7 @@ pub(crate) fn zx_candidate_from_mode_tracked(
 	limits: Limits,
 	max_requests: usize,
 	max_output_operations: usize,
+	max_local_work: u64,
 	expanded: bool,
 	dispatched: &mut Option<(usize, usize)>,
 	local_work: &mut u64,
@@ -527,9 +529,13 @@ pub(crate) fn zx_candidate_from_mode_tracked(
 			.ok()
 			.and_then(|count| count.checked_mul(128))
 			.ok_or(WorkerError::Budget("ZX scan work"))?;
-		*local_work = local_work
+		let next_work = local_work
 			.checked_add(scanned)
 			.ok_or(WorkerError::Budget("ZX scan work"))?;
+		if next_work > max_local_work {
+			return Err(WorkerError::Budget("ZX scan work"));
+		}
+		*local_work = next_work;
 		let Some(sequence) = sequence else { continue };
 		let region = source
 			.occurrences()
@@ -590,4 +596,43 @@ pub(crate) fn zx_candidate_from_mode_tracked(
 		return Ok((program, report));
 	}
 	Ok((source, report))
+}
+
+#[cfg(all(test, feature = "workers", target_os = "linux"))]
+mod tests {
+	use super::*;
+	use crate::{Gate, QuantumRegionBuilder};
+	use googletest::prelude::*;
+	use quest_optimizer_client::WorkerLimits;
+
+	#[gtest]
+	fn zx_tracked_scan_enforces_local_work_allowance_without_clamping() -> googletest::Result<()> {
+		let mut builder = QuantumRegionBuilder::new(1, 0)?;
+		let q = builder.qubit(0)?;
+		builder.gate(Gate::H, &[q], &[])?;
+		builder.gate(Gate::X, &[q], &[])?;
+		builder.gate(Gate::H, &[q], &[])?;
+		let source = builder.finish()?;
+		let client = Client::new("/nonexistent-quest-worker", WorkerLimits::default())?;
+		let mut dispatched = None;
+		let mut local_work = 0u64;
+		// Scanning a 3-gate window charges 3 * 128 = 384 local work units.
+		let err = zx_candidate_from_mode_tracked(
+			source,
+			0,
+			&client,
+			0,
+			Limits::default(),
+			1,
+			64,
+			383,
+			false,
+			&mut dispatched,
+			&mut local_work,
+		);
+		expect_true!(matches!(err, Err(WorkerError::Budget("ZX scan work"))));
+		expect_eq!(dispatched, None);
+		expect_eq!(local_work, 0);
+		Ok(())
+	}
 }

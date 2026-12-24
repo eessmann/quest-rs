@@ -13,14 +13,17 @@ use quest_optimizer_client::MitmResult;
 use std::sync::Arc;
 
 #[cfg(feature = "workers")]
-pub(super) fn mitm_status<T>(result: &MitmResult<T>, window: (usize, usize)) -> BeamMitmStatus {
-	match result {
+pub(super) fn mitm_status<T>(
+	result: &MitmResult<T>,
+	window: (usize, usize),
+) -> Result<BeamMitmStatus> {
+	Ok(match result {
 		MitmResult::Candidate(_) => BeamMitmStatus::Candidate { window },
 		MitmResult::NoCandidate { explored } => BeamMitmStatus::NoCandidate {
 			explored: *explored,
 		},
 		MitmResult::Incomplete { reason, explored } => BeamMitmStatus::Incomplete {
-			reason: reason.chars().take(MAX_TRACE_TEXT_CHARS).collect(),
+			reason: bounded_text(reason)?,
 			explored: *explored,
 		},
 		MitmResult::Exhausted { explored } => BeamMitmStatus::Exhausted {
@@ -33,7 +36,7 @@ pub(super) fn mitm_status<T>(result: &MitmResult<T>, window: (usize, usize)) -> 
 			precision_bits: *precision_bits,
 			explored: *explored,
 		},
-	}
+	})
 }
 
 #[cfg(feature = "workers")]
@@ -142,6 +145,7 @@ pub(super) fn zx_generation(
 	worker: WorkerContext<'_>,
 	seed: u64,
 	max_output: usize,
+	max_local_work: u64,
 	dispatched: &mut Option<(usize, usize)>,
 	local_work: &mut u64,
 ) -> std::result::Result<(QuantumRegion, crate::ZxReport), crate::WorkerError> {
@@ -153,6 +157,7 @@ pub(super) fn zx_generation(
 		worker.limits,
 		1,
 		max_output,
+		max_local_work,
 		expanded,
 		dispatched,
 		local_work,
