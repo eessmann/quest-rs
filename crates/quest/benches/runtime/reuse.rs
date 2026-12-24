@@ -2,7 +2,7 @@
 use super::{
 	BatchSize, Criterion, Duration, Environment, Instant, QubitCount, RunInputs, black_box, checked,
 };
-use quest::dispatch_recipe::GateRecipeLibrary;
+use quest::preparation::GateRecipeLibrary;
 #[path = "../../examples/support/reuse.rs"]
 mod workloads;
 

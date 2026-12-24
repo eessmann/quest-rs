@@ -233,7 +233,7 @@ impl Frontend {
 			.map(|(index, expression)| {
 				if oracle_captures.contains(&index) {
 					Ok(quote! {
-						#__oracles.insert(#index, { let #__value: #root::OracleFragment = #expression; #__value });
+						#__oracles.insert(#index, { let #__value: #root::__macro_support::OracleFragment = #expression; #__value });
 					})
 				} else {
 					let index = scalar_indices
@@ -241,7 +241,7 @@ impl Frontend {
 						.copied()
 						.ok_or_else(|| self.error(None, "missing scalar capture mapping"))?;
 					Ok(quote! {
-						let #__value = #root::capture_angle(#expression)?;
+						let #__value = #root::__macro_support::capture_angle(#expression)?;
 						if let Some(exact) = #__value.exact() { #__exact.insert(#index, exact.clone()); }
 						#__captures.push(#__value.scalar());
 					})
@@ -253,31 +253,31 @@ impl Frontend {
 			let id = source.id().value();
 			let name = source.name();
 			let text = source.text();
-			quote! { #__sources.insert(#root::language::SourceSnapshot::new(
-			#root::language::SourceId::new(#id), #name, #text))?; }
+			quote! { #__sources.insert(#root::__macro_support::SourceSnapshot::new(
+			#root::__macro_support::SourceId::new(#id), #name, #text))?; }
 		});
 		let locations = self.locations.iter().map(|location| {
             let span = emit_span(location.span, &root); let file = &location.file;
             let line = location.line; let column = location.column;
-            quote! { #__locations.push(#root::MacroLocation { span: #span, file: #file.into(), line: #line, column: #column }); }
+            quote! { #__locations.push(#root::__macro_support::MacroLocation { span: #span, file: #file.into(), line: #line, column: #column }); }
         });
 		let location_count = self.locations.len();
 		Ok(quote! {
-					(|| -> ::std::result::Result<#root::Program<#root::Constructed>, #root::LanguageError> {
+					(|| -> ::std::result::Result<#root::__macro_support::Program<#root::__macro_support::Constructed>, #root::__macro_support::LanguageError> {
 						let mut #__oracles = ::std::collections::BTreeMap::new();
 						let mut #__exact = ::std::collections::BTreeMap::new();
 						let mut #__captures = ::std::vec::Vec::new();
-						#__captures.try_reserve_exact(#capture_count).map_err(|_| #root::LanguageError::Budget("captures"))?;
+						#__captures.try_reserve_exact(#capture_count).map_err(|_| #root::__macro_support::LanguageError::Budget("captures"))?;
 						#(#capture_statements)*
-		static #__cache: ::std::sync::OnceLock<::std::result::Result<#root::language::semantic::TypedModule, #root::language::semantic::SemanticError>> = ::std::sync::OnceLock::new();
-		let #__template = #__cache.get_or_init(|| #root::language::semantic::template::load(
-			#template, #root::language::semantic::CompileLimits::default())).clone()?;
-						let mut #__sources = #root::language::SourceMap::default();
+		static #__cache: ::std::sync::OnceLock<::std::result::Result<#root::__macro_support::TypedModule, #root::__macro_support::SemanticError>> = ::std::sync::OnceLock::new();
+		let #__template = #__cache.get_or_init(|| #root::__macro_support::load_template(
+			#template, #root::__macro_support::CompileLimits::default())).clone()?;
+						let mut #__sources = #root::__macro_support::SourceMap::default();
 						#(#sources)*
 						let mut #__locations = ::std::vec::Vec::new();
-						#__locations.try_reserve_exact(#location_count).map_err(|_| #root::LanguageError::Budget("source locations"))?;
+						#__locations.try_reserve_exact(#location_count).map_err(|_| #root::__macro_support::LanguageError::Budget("source locations"))?;
 						#(#locations)*
-						#root::Program::<#root::Constructed>::from_template(#__template, #__captures, #__sources, #__locations).with_angle_captures(#__exact).with_oracles(#__oracles)
+						#root::__macro_support::Program::<#root::__macro_support::Constructed>::from_template(#__template, #__captures, #__sources, #__locations).with_angle_captures(#__exact).with_oracles(#__oracles)
 					})()
 				})
 	}
@@ -319,7 +319,7 @@ fn emit_span(span: SourceSpan, root: &TokenStream) -> TokenStream {
 	let range = span.range();
 	let start = range.start;
 	let end = range.end;
-	quote! { #root::language::SourceSpan::location(#root::language::SourceId::new(#id), #start..#end)? }
+	quote! { #root::__macro_support::SourceSpan::location(#root::__macro_support::SourceId::new(#id), #start..#end)? }
 }
 fn normalize(path: &Path) -> PathBuf {
 	let mut normalized = PathBuf::new();

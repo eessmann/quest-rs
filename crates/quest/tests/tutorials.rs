@@ -63,7 +63,7 @@ fn both_bindings_keep_their_phase_and_their_own_matrix_pair() -> Result<()> {
 	};
 	use quest::{
 		Complex64, QubitCount, RunInputs,
-		dispatch_recipe::{GateRecipeLibrary, RecipeLimits},
+		preparation::{GateRecipeLibrary, RecipeLimits},
 	};
 	use std::{f64::consts::FRAC_1_SQRT_2, ops::Sub};
 
