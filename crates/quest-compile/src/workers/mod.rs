@@ -1,0 +1,79 @@
+//! Optional candidate replacements. Certificates are owned independently of native resources.
+//! Internal helpers remain crate-private for sibling beam adapters.
+mod error;
+mod support;
+mod synthesis;
+mod zx;
+
+pub use error::WorkerError;
+#[cfg(feature = "workers")]
+#[expect(
+	clippy::redundant_pub_crate,
+	reason = "Shared only with sibling beam adapters"
+)]
+pub(crate) use support::candidate_replacement;
+#[expect(
+	clippy::redundant_pub_crate,
+	reason = "Shared only with sibling beam and structured worker adapters"
+)]
+pub(crate) use support::{ProvenanceBudget, admit_output, rotation, target_angle};
+use support::{positional_controls, replacement};
+pub use synthesis::{RotationCertificate, RotationSynthesisPasses, SynthesisReport};
+#[cfg(feature = "workers")]
+pub use zx::ZxPasses;
+pub use zx::{ExactRegionCertificate, SkippedCandidate, ZxReport};
+#[cfg(feature = "workers")]
+#[expect(
+	clippy::redundant_pub_crate,
+	reason = "Shared only with sibling beam MITM adapter"
+)]
+pub(crate) use zx::{QuantumWindow, quantum_window};
+
+#[cfg(test)]
+mod review_tests {
+	#[cfg(feature = "workers")]
+	use super::zx::quarter_turns;
+	use super::*;
+	use crate::Angle;
+	use googletest::{Result, prelude::*};
+	use quest_math::{AngleTarget, Limits};
+
+	#[cfg(feature = "workers")]
+	#[gtest]
+	fn zx_quarter_turn_admission_retains_pi_conversion_obligation() -> Result<()> {
+		let huge = dashu_int::IBig::from(10).pow(400);
+		let angle = Angle::rational_pi(crate::RBig::from(huge))?;
+		expect_eq!(quarter_turns(&angle), None);
+		Ok(())
+	}
+	#[gtest]
+	fn borrowed_negative_targets_preserve_identity_and_apply_leaf_bit_limits() -> Result<()> {
+		let value = Angle::pi(3, 8)?;
+		let negative = value.negated()?;
+		expect_eq!(
+			target_angle(&negative, Limits::default())?,
+			AngleTarget::RationalPi {
+				numerator: (-3).into(),
+				denominator: 8.into()
+			}
+		);
+		expect_true!(
+			target_angle(
+				&negative,
+				Limits {
+					coefficient_bits: 2,
+					..Limits::default()
+				}
+			)
+			.is_err()
+		);
+		let zero = Angle::radians(0.0)?.negated()?;
+		expect_eq!(
+			target_angle(&zero, Limits::default())?,
+			AngleTarget::DyadicRadians {
+				bits: (-0.0f64).to_bits()
+			}
+		);
+		Ok(())
+	}
+}

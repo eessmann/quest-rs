@@ -1,7 +1,7 @@
 use googletest::prelude::*;
-use quest_compile::{
-	Angle, ArtifactLimits, Constructed, Executable, Program, ProgramBuilder, circuit,
-};
+#[cfg(feature = "macros")]
+use quest_compile::circuit;
+use quest_compile::{Angle, ArtifactLimits, Constructed, Executable, Program, ProgramBuilder};
 #[gtest]
 fn source_and_compiled_exports_remain_distinct_and_load_retains_optimized_ssa() -> Result<()> {
 	let source = Program::<Constructed>::parse("qubit q;h q;h q;", "artifact.qasm")?.verify()?;
@@ -44,6 +44,7 @@ fn source_and_compiled_exports_remain_distinct_and_load_retains_optimized_ssa() 
 	);
 	Ok(())
 }
+#[cfg(feature = "macros")]
 #[gtest]
 fn macro_and_builder_exact_captures_roundtrip_and_bad_envelopes_fail() -> Result<()> {
 	let macro_program = circuit! {qubit q;rz(${Angle::pi(1,4)?}) q;}?
@@ -84,6 +85,7 @@ fn macro_and_builder_exact_captures_roundtrip_and_bad_envelopes_fail() -> Result
 	clippy::format_collect,
 	reason = "The fixture recomputes the published hexadecimal digest"
 )]
+#[cfg(any(feature = "macros", feature = "synthesis"))]
 fn mutate_artifact(encoded: &str, change: impl FnOnce(&mut serde_json::Value)) -> Result<String> {
 	use sha2::{Digest, Sha256};
 	let mut envelope: serde_json::Value = serde_json::from_str(encoded)?;
@@ -102,6 +104,7 @@ fn mutate_artifact(encoded: &str, change: impl FnOnce(&mut serde_json::Value)) -
 	envelope["digest"] = digest.into();
 	Ok(serde_json::to_string(&envelope)?)
 }
+#[cfg(feature = "macros")]
 #[gtest]
 fn artifact_load_rechecks_ir_and_capture_evidence_even_with_valid_digest() -> Result<()> {
 	let program = circuit! {qubit q;rz(${Angle::pi(1,4)?}) q;}?
@@ -172,7 +175,7 @@ fn matrix_channel_oracle_and_finite_provenance_roundtrip() -> Result<()> {
 	Ok(())
 }
 
-#[cfg(feature = "synthesis")]
+#[cfg(all(feature = "macros", feature = "synthesis"))]
 #[gtest]
 fn synthesis_artifact_retains_and_rechecks_certificate_evidence() -> Result<()> {
 	let program = circuit! {qubit q;rz(${Angle::pi(0,1)?}) q;}?.verify()?;
@@ -283,6 +286,7 @@ fn artifact_admission_bounds_deserialization_and_aggregate_matrix_reconstruction
 }
 
 #[cfg(feature = "synthesis")]
+#[cfg(feature = "macros")]
 #[gtest]
 fn historical_local_evidence_never_grants_current_executable_equivalence() -> Result<()> {
 	let p = circuit! {qubit q;rz(${Angle::pi(0,1)?}) q;}?.verify()?;
@@ -331,6 +335,7 @@ fn historical_local_evidence_never_grants_current_executable_equivalence() -> Re
 	Ok(())
 }
 
+#[cfg(feature = "macros")]
 #[gtest]
 fn artifact_unknown_fields_are_incompatible_even_with_recomputed_digest() -> Result<()> {
 	let p = circuit! {qubit q;h q;}?.verify()?.lower()?.plan()?;
