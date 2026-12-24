@@ -1,9 +1,10 @@
 //! Compare forecasts and account for terminal treatment under a shared budget.
 use super::{
-	ApproximationMode, BeamReport, BoundRegion, BudgetCategory, BudgetLease, BudgetLedger,
-	Candidate, CostComparison, CostProfile, Error, OptimizationOptions, OptimizationTarget, Result,
-	ScopedClaim, StopReason, TargetForecast, TerminalOptions, TerminalStatus,
+	BeamReport, BoundRegion, BudgetLease, BudgetLedger, Candidate, Error, OptimizationOptions,
+	OptimizationTarget, Result, ScopedClaim, StopReason, TargetForecast, TerminalOptions,
+	TerminalStatus,
 };
+use crate::{ApproximationMode, BudgetCategory, CostComparison, CostProfile};
 pub(super) const fn budget_stop(error: Error) -> Result<StopReason> {
 	match error {
 		Error::StorageLimit => Ok(StopReason::StorageLimit),

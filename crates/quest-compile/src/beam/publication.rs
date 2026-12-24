@@ -1,10 +1,12 @@
 //! Input routing and publication of accepted execution snapshots.
 #[cfg(feature = "workers")]
 use super::WorkerContext;
+use super::adapter::{bound_as_ideal, structured_error};
+use super::scoring::{forecast_stop, score_candidate, terminal_stop};
+use super::search::SearchOwner;
 use super::{
 	BeamOptions, BeamReport, BeamRun, BoundRegion, BudgetLedger, CompilerResult, Error,
-	OptimizationOptions, OptimizerInput, OptimizerSnapshot, ScopedClaim, bound_as_ideal,
-	forecast_stop, run_region, score_candidate, structured_error, terminal_stop,
+	OptimizationOptions, OptimizerInput, OptimizerSnapshot, ScopedClaim,
 };
 
 fn initial_report(snapshot: OptimizerSnapshot) -> CompilerResult<BeamReport> {
@@ -58,7 +60,7 @@ pub(super) fn run_inner(
 	let snapshot = input.snapshot_id();
 	let report = initial_report(snapshot)?;
 	let mut result = match input {
-		OptimizerInput::Region { source, bound } => run_region(
+		OptimizerInput::Region { source, bound } => SearchOwner::run_region(
 			source,
 			bound,
 			config,
@@ -158,7 +160,7 @@ pub(super) fn run_bound(
 		let original_source = bound.source_snapshot_id();
 		let mut bound = bound;
 		bound.retain_source(ideal.snapshot_id(), bound.binding_storage().clone())?;
-		let mut result = run_region(
+		let mut result = SearchOwner::run_region(
 			Box::new(ideal),
 			bound,
 			config,
