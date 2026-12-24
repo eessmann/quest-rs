@@ -145,8 +145,8 @@ fn export_budgets_report_exact_resource_usage() -> Result<()> {
 	.ok_or_else(|| std::io::Error::other("header exceeds budget"))?;
 	expect_eq!(
 		error.cause,
-		quest_language::DiagnosticCause::ResourceLimit(quest_language::ResourceUsage {
-			resource: quest_language::ResourceKind::ExportBytes,
+		quest_language::DiagnosticCause::ResourceLimit(quest_language::diagnostic::ResourceUsage {
+			resource: quest_language::diagnostic::ResourceKind::ExportBytes,
 			requested: 14,
 			limit: 4
 		})
@@ -163,8 +163,8 @@ fn export_budgets_report_exact_resource_usage() -> Result<()> {
 	.ok_or_else(|| std::io::Error::other("statement exceeds nesting budget"))?;
 	expect_eq!(
 		error.cause,
-		quest_language::DiagnosticCause::ResourceLimit(quest_language::ResourceUsage {
-			resource: quest_language::ResourceKind::ExportNesting,
+		quest_language::DiagnosticCause::ResourceLimit(quest_language::diagnostic::ResourceUsage {
+			resource: quest_language::diagnostic::ResourceKind::ExportNesting,
 			requested: 1,
 			limit: 0
 		})

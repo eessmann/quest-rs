@@ -7,7 +7,7 @@ use std::sync::Arc;
 #[gtest]
 fn checked_gate_adapter_uses_registry_arity_and_finite_parameters() -> Result<()> {
 	use quest_compile::language::{
-		Adjoint, Decomposition,
+		gates::{Adjoint, Decomposition},
 		vm::{GateRequest, QuantumControl},
 	};
 

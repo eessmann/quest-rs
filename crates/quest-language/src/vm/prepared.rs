@@ -1,10 +1,14 @@
 //! Reusable dispatch recipes derived using the interpreter's own gate resolver.
 use super::{
-	Binding, Engine, Fault, Frame, GateBuffer, GateRequest, InstructionKind, InterpreterLimits,
-	OwnedGate, QuantumBackend, QuantumKind, Rc, RefCell, RunInputs, RuntimeCause, RuntimeError,
-	RuntimeValue, ScalarType, ScalarValue, Sink, ValueId, VerifiedProgram, ssa,
+	Binding, Engine, Fault, Frame, GateBuffer, GateRequest, InterpreterLimits, OwnedGate,
+	QuantumBackend, QuantumKind, RunInputs, RuntimeCause, RuntimeError, RuntimeValue, Sink,
+};
+use crate::{
+	classical::{ScalarType, ScalarValue},
+	ssa::{self, InstructionKind, ValueId, VerifiedProgram},
 };
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::{cell::RefCell, rc::Rc};
 
 /// Process-local identity of one static gate lane.
 ///

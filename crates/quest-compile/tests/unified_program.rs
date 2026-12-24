@@ -572,8 +572,8 @@ fn oracle_admission_follows_the_entry_call_graph_across_both_branch_outcomes() -
 	use quest_compile::{
 		OracleFragment,
 		language::{
-			ResourceKind,
 			classical::ScalarValue,
+			diagnostic::ResourceKind,
 			semantic::CompileLimits,
 			ssa::Terminator,
 			vm::{ClassicalValue, InterpreterLimits, prepare_dispatch},

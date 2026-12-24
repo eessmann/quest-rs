@@ -1,110 +1,17 @@
-//! Immutable numerical payloads with optional checked numerical unitary evidence.
-//!
-//! Numerical evidence never grants exact symbolic inverse or cancellation semantics.
-#[derive(Debug, thiserror::Error)]
-pub enum Error {
-	#[error("invalid finite numerical value")]
-	NonFinite,
-	#[error("resource budget exceeded: {0}")]
-	Budget(&'static str),
-	#[error("matrix must be a nonempty square with power-of-two dimension")]
-	MatrixShape,
-	#[error("matrix dimension mismatch")]
-	MatrixDimension,
-	#[error("unitarity residual {residual} exceeds tolerance {tolerance}")]
-	Unitarity { residual: f64, tolerance: f64 },
-	#[error("channel completeness residual {residual} exceeds tolerance {tolerance}")]
-	ChannelCompleteness { residual: f64, tolerance: f64 },
-}
-pub type Result<T> = std::result::Result<T, Error>;
-
-use faer::{Accum, Mat, MatRef, Par, mat::AsMatRef, traits::Conjugate};
+//! Immutable finite numerical operator storage and checked operations.
+use super::{
+	Error, MatrixPolicy, Result, UnitaryAdmission, UnitaryEvidence, allocate, policy::multiply_into,
+};
+use faer::{Accum, Mat, MatRef, mat::AsMatRef, traits::Conjugate};
 use num_complex::Complex64;
 use std::sync::Arc;
-
-mod storage;
-pub use storage::MatrixStorage;
-
-#[derive(Debug, Clone, Copy)]
-pub struct MatrixPolicy {
-	pub max_bytes: usize,
-}
-impl Default for MatrixPolicy {
-	fn default() -> Self {
-		Self {
-			max_bytes: 64 * 1024 * 1024,
-		}
-	}
-}
-impl MatrixPolicy {
-	/// # Errors
-	/// Rejects invalid dimensions, nonfinite values, failed numerical admission, and allocation limits.
-	pub fn check(self, dim: usize, copies: usize) -> Result<usize> {
-		// faer 0.24 aligns POD columns to 64 bytes (four Complex64 values).
-		let rows = dim
-			.checked_next_multiple_of(4)
-			.ok_or(Error::Budget("matrix column padding"))?;
-		let bytes = rows
-			.checked_mul(dim)
-			.and_then(|n| n.checked_mul(size_of::<Complex64>()))
-			.filter(|n| isize::try_from(*n).is_ok())
-			.ok_or(Error::Budget("matrix dimension overflow"))?;
-		if bytes
-			.checked_mul(copies)
-			.ok_or(Error::Budget("matrix scratch overflow"))?
-			> self.max_bytes
-		{
-			return Err(Error::Budget("matrix bytes"));
-		}
-		Ok(bytes)
-	}
-}
-
-/// # Errors
-/// Rejects invalid dimensions, nonfinite values, failed numerical admission, and allocation limits.
-pub fn allocate(
-	dim: usize,
-	policy: MatrixPolicy,
-	value: impl FnMut(usize, usize) -> Complex64,
-) -> Result<Mat<Complex64>> {
-	policy.check(dim, 1)?;
-	let mut matrix = Mat::new();
-	matrix
-		.try_reserve(dim, dim)
-		.map_err(|_| Error::Budget("matrix allocation failed"))?;
-	// The reservation above makes resize initialization allocation-free.
-	matrix.resize_with(dim, dim, value);
-	Ok(matrix)
-}
-
-// Column matvec kernels avoid hidden GEMM packing allocations. faer 0.24's
-// sequential col-major/row-major matvec paths use no dynamic scratch. Inputs
-// here are admitted owned column-major matrices, or their adjoint views.
-fn multiply_into<T: Conjugate<Canonical = Complex64>>(
-	out: &mut Mat<Complex64>,
-	lhs: impl AsMatRef<T = T, Rows = usize, Cols = usize>,
-	rhs: MatRef<'_, Complex64>,
-	accum: Accum,
-) {
-	let lhs = lhs.as_mat_ref();
-	for col in 0..rhs.ncols() {
-		faer::linalg::matmul::matmul(
-			out.as_mut().submatrix_mut(0, col, lhs.nrows(), 1),
-			accum,
-			lhs,
-			rhs.submatrix(0, col, rhs.nrows(), 1),
-			Complex64::new(1.0, 0.0),
-			Par::Seq,
-		);
-	}
-}
 
 /// Immutable, finite numerical data. Approximate admission never makes this an
 /// exact symbolic gate, and therefore this type deliberately has no `inverse`.
 #[derive(Debug, Clone)]
 pub struct NumericalOperator {
-	matrix: Arc<Mat<Complex64>>,
-	bytes: usize,
+	pub(super) matrix: Arc<Mat<Complex64>>,
+	pub(super) bytes: usize,
 	num_qubits: usize,
 	diagonal: bool,
 	unitary: Option<UnitaryEvidence>,
@@ -247,10 +154,7 @@ impl NumericalOperator {
 			return Err(Error::Budget("unitary validation work"));
 		}
 		let checked = self.check_unitary(tolerance, policy)?;
-		self.unitary = Some(UnitaryEvidence {
-			residual: checked.residual,
-			tolerance: checked.tolerance,
-		});
+		self.unitary = Some(UnitaryEvidence::new(checked.residual, checked.tolerance));
 		Ok(self)
 	}
 	/// Independent per-operator numerical evidence, never inferred from an enclosing oracle.
@@ -263,7 +167,11 @@ impl NumericalOperator {
 	pub const fn evidence_identity(&self) -> [u64; 3] {
 		match self.unitary {
 			None => [0, 0, 0],
-			Some(evidence) => [1, evidence.residual.to_bits(), evidence.tolerance.to_bits()],
+			Some(evidence) => [
+				1,
+				evidence.residual().to_bits(),
+				evidence.tolerance().to_bits(),
+			],
 		}
 	}
 
@@ -395,88 +303,4 @@ impl NumericalOperator {
 			tolerance,
 		})
 	}
-}
-
-/// Immutable provenance of bounded per-operator Gram/Frobenius validation.
-/// Only `NumericalOperator::admit_unitary` can attach this evidence to storage.
-#[derive(Debug, Clone, Copy)]
-pub struct UnitaryEvidence {
-	residual: f64,
-	tolerance: f64,
-}
-impl UnitaryEvidence {
-	#[must_use]
-	pub const fn residual(self) -> f64 {
-		self.residual
-	}
-	#[must_use]
-	pub const fn tolerance(self) -> f64 {
-		self.tolerance
-	}
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct UnitaryAdmission {
-	pub residual: f64,
-	pub tolerance: f64,
-}
-
-/// Count distinct Kraus allocations and one Gram matrix against the policy.
-/// # Errors
-/// Rejects invalid dimensions, nonfinite values, failed numerical admission, and allocation limits.
-pub fn check_channel(
-	kraus: &[NumericalOperator],
-	tolerance: f64,
-	policy: MatrixPolicy,
-) -> Result<()> {
-	let mut seen = std::collections::BTreeSet::new();
-	let max_bytes = kraus
-		.iter()
-		.try_fold(policy.max_bytes, |remaining, matrix| {
-			if seen.insert(matrix.storage()) {
-				remaining
-					.checked_sub(matrix.bytes())
-					.ok_or(Error::Budget("matrix bytes"))
-			} else {
-				Ok(remaining)
-			}
-		})?;
-	check_channel_gram(kraus, tolerance, MatrixPolicy { max_bytes })
-}
-
-#[expect(
-	clippy::arithmetic_side_effects,
-	reason = "Complex subtraction cannot panic; residual finiteness is checked"
-)]
-/// The caller has admitted the distinct inputs. Only Gram scratch remains.
-pub(crate) fn check_channel_gram(
-	kraus: &[NumericalOperator],
-	tolerance: f64,
-	policy: MatrixPolicy,
-) -> Result<()> {
-	if !tolerance.is_finite() || tolerance < 0.0 {
-		return Err(Error::NonFinite);
-	}
-	let dim = kraus.first().ok_or(Error::MatrixShape)?.dimension();
-	if kraus.iter().any(|x| x.dimension() != dim) {
-		return Err(Error::MatrixDimension);
-	}
-	let mut sum = allocate(dim, policy, |_, _| Complex64::new(0.0, 0.0))?;
-	for k in kraus {
-		multiply_into(&mut sum, k.view().adjoint(), k.view(), Accum::Add);
-	}
-	for i in 0..dim {
-		sum[(i, i)] -= Complex64::new(1.0, 0.0);
-	}
-	let residual = sum.norm_l2();
-	if !residual.is_finite() {
-		return Err(Error::NonFinite);
-	}
-	if residual > tolerance {
-		return Err(Error::ChannelCompleteness {
-			residual,
-			tolerance,
-		});
-	}
-	Ok(())
 }

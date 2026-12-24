@@ -1,6 +1,7 @@
 use crate::{Result, failure};
 use quest_language::{
-	DiagnosticCause, ResourceKind, ResourceUsage, Stage,
+	DiagnosticCause, Stage,
+	diagnostic::{ResourceKind, ResourceUsage},
 	syntax::{
 		BinaryOperator, Expression, ExpressionKind, Iterable, Modifier, Module, Parameter,
 		Qualifier, ScalarKind, Statement, StatementKind, Type, UnaryOperator,

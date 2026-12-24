@@ -1,7 +1,8 @@
 //! Allocation-identity accounting for immutable payload graphs.
 mod semantic;
 
-use super::{Error, MatrixStorage, NumericalOperator, Operation, OracleFragment, Result};
+use super::{Error, Operation, OracleFragment, Result};
+use crate::matrix::{MatrixStorage, NumericalOperator};
 use std::collections::{BTreeMap, BTreeSet};
 
 // Include a staged and a committed B-tree node for each live identity.

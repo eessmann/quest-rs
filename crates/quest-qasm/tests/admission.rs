@@ -62,7 +62,7 @@ fn semantic_errors_own_their_source_after_resolver_drops() -> Result<()> {
 	expect_true!(matches!(
 		error.cause,
 		quest_language::DiagnosticCause::LanguageFailure {
-			kind: quest_language::LanguageFailureKind::UnknownSymbol,
+			kind: quest_language::diagnostic::LanguageFailureKind::UnknownSymbol,
 			..
 		}
 	));
@@ -86,8 +86,8 @@ fn semantic_resource_diagnostics_preserve_exact_usage() -> Result<()> {
 	.ok_or_else(|| std::io::Error::other("qubit budget must fail"))?;
 	expect_eq!(
 		error.cause,
-		quest_language::DiagnosticCause::ResourceLimit(quest_language::ResourceUsage {
-			resource: quest_language::ResourceKind::Qubits,
+		quest_language::DiagnosticCause::ResourceLimit(quest_language::diagnostic::ResourceUsage {
+			resource: quest_language::diagnostic::ResourceKind::Qubits,
 			requested: 2,
 			limit: 1
 		})
@@ -128,12 +128,12 @@ fn semantic_include_failure_owns_label_and_expansion_trace() -> Result<()> {
 	expect_eq!(error.provenance.trace.len(), 1);
 	expect_eq!(
 		error.provenance.trace[0].kind,
-		quest_language::TraceKind::Include
+		quest_language::diagnostic::TraceKind::Include
 	);
 	error.validate_sources()?;
 	#[cfg(feature = "codespan-reporting")]
 	{
-		let rendered = quest_language::render_plain(&error)?;
+		let rendered = quest_language::diagnostic::render_plain(&error)?;
 		expect_true!(rendered.contains("root.qasm"));
 		expect_true!(rendered.contains("bad.inc"));
 	}

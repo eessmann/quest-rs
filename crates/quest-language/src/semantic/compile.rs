@@ -123,7 +123,7 @@ impl Compiler {
 			.ok_or_else(|| SemanticError::budget("IR node count overflow"))?;
 		if self.nodes > self.limits.nodes {
 			return Err(SemanticError::limit(
-				crate::ResourceKind::CompileNodes,
+				crate::diagnostic::ResourceKind::CompileNodes,
 				self.nodes,
 				self.limits.nodes,
 				"IR node budget exceeded",
@@ -207,7 +207,7 @@ impl Compiler {
 	pub fn new_block(&mut self) -> Result<BlockId, SemanticError> {
 		if self.program.blocks.len() >= self.limits.blocks {
 			return Err(SemanticError::limit(
-				crate::ResourceKind::CompileBlocks,
+				crate::diagnostic::ResourceKind::CompileBlocks,
 				self.program.blocks.len().saturating_add(1),
 				self.limits.blocks,
 				"block budget exceeded",
@@ -344,7 +344,7 @@ impl Compiler {
 	) -> Result<Binding, SemanticError> {
 		if self.program.slots.len() >= self.limits.slots {
 			return Err(SemanticError::limit(
-				crate::ResourceKind::CompileSlots,
+				crate::diagnostic::ResourceKind::CompileSlots,
 				self.program.slots.len().saturating_add(1),
 				self.limits.slots,
 				"slot budget exceeded",

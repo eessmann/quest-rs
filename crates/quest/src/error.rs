@@ -103,7 +103,8 @@ impl Error {
 	#[must_use]
 	pub fn report(&self) -> quest_compile::language::Diagnostic {
 		use quest_compile::language::{
-			Diagnostic, DiagnosticCause, LanguageFailureKind, ResourceKind, ResourceUsage, Stage,
+			Diagnostic, DiagnosticCause, Stage,
+			diagnostic::{LanguageFailureKind, ResourceKind, ResourceUsage},
 		};
 		if let Some(diagnostic) = self.diagnostic() {
 			return diagnostic.clone();

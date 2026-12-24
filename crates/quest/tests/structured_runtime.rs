@@ -114,7 +114,7 @@ fn runtime_loop_capture_once_and_step_failure_report_prefix() -> Result<()> {
 				);
 				expect_true!(matches!(
 					macro_diagnostic.provenance.entity,
-					Some(quest::language::Entity::Operation(_))
+					Some(quest::language::diagnostic::Entity::Operation(_))
 				));
 				expect_false!(macro_diagnostic.provenance.execution.is_empty());
 
@@ -138,7 +138,8 @@ fn runtime_loop_capture_once_and_step_failure_report_prefix() -> Result<()> {
 			source_diagnostic.validate_sources()?;
 			#[cfg(feature = "codespan-reporting")]
 			expect_true!(
-				quest::language::render_plain(&source_diagnostic)?.contains("runtime.qasm")
+				quest::language::diagnostic::render_plain(&source_diagnostic)?
+					.contains("runtime.qasm")
 			);
 			expect_false!(
 				source_diagnostic

@@ -58,7 +58,7 @@ fn capture_admission_rejects_missing_values() -> Result<()> {
 	expect_true!(matches!(
 		diagnostic.cause,
 		quest_compile::language::DiagnosticCause::LanguageFailure {
-			kind: quest_compile::language::LanguageFailureKind::RuntimeCapture,
+			kind: quest_compile::language::diagnostic::LanguageFailureKind::RuntimeCapture,
 			..
 		}
 	));

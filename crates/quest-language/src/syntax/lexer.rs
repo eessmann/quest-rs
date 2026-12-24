@@ -9,7 +9,7 @@ pub fn lex(source: &SourceSnapshot, limits: ParseLimits) -> Result<Vec<Token>, P
 	if source.text().len() > limits.source_bytes {
 		return Err(ParseError::budget_limit(
 			"source byte budget exceeded",
-			crate::ResourceKind::SourceBytes,
+			crate::diagnostic::ResourceKind::SourceBytes,
 			source.text().len(),
 			limits.source_bytes,
 		));
@@ -92,7 +92,7 @@ pub fn lex(source: &SourceSnapshot, limits: ParseLimits) -> Result<Vec<Token>, P
 		if tokens.len() >= limits.tokens {
 			return Err(ParseError::budget_limit(
 				"token budget exceeded",
-				crate::ResourceKind::SyntaxTokens,
+				crate::diagnostic::ResourceKind::SyntaxTokens,
 				tokens.len().saturating_add(1),
 				limits.tokens,
 			));

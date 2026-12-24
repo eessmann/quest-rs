@@ -23,7 +23,7 @@ pub use parity::{
 pub use terminal::*;
 
 use crate::{OccurrenceId, ProvenanceGraph, ProvenanceId};
-use quest_language::{Axis, GateKind};
+use quest_language::{GateKind, gates::Axis};
 use std::{sync::Arc, time::Duration};
 
 /// Publish a verified symbolic replacement with the source's binding obligations.

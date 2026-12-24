@@ -91,7 +91,7 @@ impl LanguageError {
 			Self::Circuit(error) => language_failure(
 				stage,
 				sources,
-				quest_language::LanguageFailureKind::RuntimeValue,
+				quest_language::diagnostic::LanguageFailureKind::RuntimeValue,
 				error.to_string(),
 			),
 			Self::Parse(error) => error.into_diagnostic(stage, sources),
@@ -109,13 +109,13 @@ impl LanguageError {
 			Self::Value(error) => language_failure(
 				stage,
 				sources,
-				quest_language::LanguageFailureKind::RuntimeValue,
+				quest_language::diagnostic::LanguageFailureKind::RuntimeValue,
 				error.to_string(),
 			),
 			Self::Capture { index } => language_failure(
 				stage,
 				sources,
-				quest_language::LanguageFailureKind::RuntimeCapture,
+				quest_language::diagnostic::LanguageFailureKind::RuntimeCapture,
 				format!("capture {index} is missing or has an incompatible type"),
 			),
 			Self::Budget(resource) => {
@@ -146,7 +146,7 @@ impl LanguageError {
 fn language_failure(
 	stage: quest_language::Stage,
 	sources: SourceMap,
-	kind: quest_language::LanguageFailureKind,
+	kind: quest_language::diagnostic::LanguageFailureKind,
 	reason: String,
 ) -> quest_language::Diagnostic {
 	let mut diagnostic = quest_language::Diagnostic::new(
@@ -498,9 +498,9 @@ fn attach_macro_location(
 		&& let Some(span) = diagnostic.occurrence
 	{
 		if diagnostic.sources.slice(span).is_ok() {
-			diagnostic.labels.push(quest_language::Label {
+			diagnostic.labels.push(quest_language::diagnostic::Label {
 				span,
-				style: quest_language::LabelStyle::Primary,
+				style: quest_language::diagnostic::LabelStyle::Primary,
 				message: diagnostic.message.clone(),
 			});
 		} else if let Some(location) = locations.iter().find(|location| location.span == span) {
@@ -820,7 +820,7 @@ impl Program<Lowered> {
 			LanguageError::Diagnostic(Box::new(language_failure(
 				quest_language::Stage::Preparation,
 				self.state.verified.state.sources.clone(),
-				quest_language::LanguageFailureKind::RuntimeValue,
+				quest_language::diagnostic::LanguageFailureKind::RuntimeValue,
 				error.to_string(),
 			)))
 		})?;

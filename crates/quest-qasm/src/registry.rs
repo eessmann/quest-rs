@@ -1,6 +1,7 @@
 use crate::Result;
 use quest_language::{
-	DiagnosticCause, GateKind, Label, LabelStyle, SourceMap, SourceSpan, Stage,
+	DiagnosticCause, GateKind, SourceMap, SourceSpan, Stage,
+	diagnostic::{Label, LabelStyle},
 	syntax::{self, Module, Statement, StatementKind},
 };
 use std::collections::BTreeMap;
