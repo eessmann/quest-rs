@@ -1,9 +1,8 @@
 //! Candidate ownership, retained budget leases, and evidence identity.
 #[cfg(feature = "workers")]
 use super::{ApproxHistory, Arc, ExactHistory, RBig};
-use super::{
-	BoundRegion, BudgetCategory, BudgetLease, BudgetLedger, Error, PassClaim, QuantumRegion, Result,
-};
+use super::{BoundRegion, BudgetLease, BudgetLedger, Error, PassClaim, QuantumRegion, Result};
+use crate::BudgetCategory;
 
 pub(super) fn reserve_adapter(bound: &BoundRegion, ledger: &BudgetLedger) -> Result<BudgetLease> {
 	let _walk = ledger.reserve(

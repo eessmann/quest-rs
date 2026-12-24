@@ -1,8 +1,16 @@
 //! Worker admission, bounded hints, and retained independent certificates.
-use super::{
-	Arc, BeamMitmStatus, BitTest, BoundRegion, BudgetLease, BudgetLedger, Error, Gate, MitmResult,
-	ParameterId, QuantumRegion, RBig, Result, SemanticOperation, ZxPasses,
+#[cfg(feature = "workers")]
+use crate::{
+	BeamMitmStatus, BeamReport, BudgetLease, Error, Gate, QuantumRegion, RBig, Result, ZxPasses,
 };
+#[cfg(feature = "workers")]
+use dashu_base::BitTest;
+#[cfg(feature = "workers")]
+use quest_language::quantum::model::SemanticOperation;
+#[cfg(feature = "workers")]
+use quest_optimizer_client::MitmResult;
+#[cfg(feature = "workers")]
+use std::sync::Arc;
 
 #[cfg(feature = "workers")]
 pub(super) fn mitm_status<T>(result: &MitmResult<T>, window: (usize, usize)) -> BeamMitmStatus {
@@ -29,6 +37,30 @@ pub(super) fn mitm_status<T>(result: &MitmResult<T>, window: (usize, usize)) -> 
 }
 
 #[cfg(feature = "workers")]
+pub(super) fn record_worker_decline(
+	report: &mut BeamReport,
+	code: &str,
+	message: &str,
+) -> Result<()> {
+	report.worker_declines = report
+		.worker_declines
+		.checked_add(1)
+		.ok_or(Error::Budget("beam worker declines"))?;
+	let mut summary = String::new();
+	summary
+		.try_reserve_exact(1024)
+		.map_err(|_| Error::Budget("beam worker report"))?;
+	summary.extend(
+		code.chars()
+			.chain(": ".chars())
+			.chain(message.chars())
+			.take(256),
+	);
+	report.worker_failures.push(summary);
+	Ok(())
+}
+
+#[cfg(feature = "workers")]
 #[derive(Clone, Copy)]
 pub(super) struct WorkerContext<'a> {
 	pub(super) client: &'a quest_optimizer_client::Client,
@@ -44,6 +76,7 @@ pub(super) struct ExactHistory {
 	pub(super) certificate: Arc<crate::ExactRegionCertificate>,
 	pub(super) _proof_allowance: Arc<BudgetLease>,
 }
+
 #[cfg(feature = "workers")]
 #[derive(Debug)]
 pub(super) struct ApproxHistory {
@@ -58,6 +91,40 @@ pub(super) struct ApproxHistory {
 pub(super) enum ApproxEvidence {
 	Synthesis(Arc<crate::RotationCertificate>),
 	Mitm(Arc<crate::ApproxRegionCertificate>),
+}
+
+#[cfg(feature = "workers")]
+pub(super) fn attach_exact_history(
+	mut parent: Option<Arc<ExactHistory>>,
+	output: crate::BoundSnapshotId,
+	certificates: impl IntoIterator<Item = crate::ExactRegionCertificate>,
+	proof: BudgetLease,
+) -> Option<Arc<ExactHistory>> {
+	let proof = Arc::new(proof);
+	for certificate in certificates {
+		parent = Some(Arc::new(ExactHistory {
+			output,
+			parent,
+			certificate: Arc::new(certificate),
+			_proof_allowance: Arc::clone(&proof),
+		}));
+	}
+	parent
+}
+
+#[cfg(feature = "workers")]
+pub(super) fn attach_approx_history(
+	parent: Option<Arc<ApproxHistory>>,
+	output: crate::BoundSnapshotId,
+	evidence: ApproxEvidence,
+	proof: BudgetLease,
+) -> Arc<ApproxHistory> {
+	Arc::new(ApproxHistory {
+		output,
+		parent,
+		certificate: evidence,
+		_proof_allowance: Arc::new(proof),
+	})
 }
 
 #[cfg(feature = "workers")]
@@ -178,22 +245,4 @@ pub(super) fn admitted_epsilon(
 		return Err(Error::Budget("beam approximation rounding"));
 	}
 	Ok(Some((epsilon, exact)))
-}
-
-#[cfg(feature = "workers")]
-pub(super) fn bind_candidate(
-	candidate: &QuantumRegion,
-	pairs: &[(ParameterId, f64)],
-	parent: &BoundRegion,
-	ledger: &BudgetLedger,
-) -> Result<BoundRegion> {
-	let binding_work = candidate.binding_work_estimate()?;
-	let binding_allowance = ledger.reserve_work_allowance(binding_work)?;
-	let mut bound = candidate.clone().bind(pairs)?;
-	binding_allowance.commit(binding_work)?;
-	bound.retain_source(
-		parent.source_snapshot_id(),
-		parent.binding_storage().clone(),
-	)?;
-	Ok(bound)
 }

@@ -50,6 +50,40 @@ impl BeamReport {
 		}
 		Ok(())
 	}
+
+	#[cfg(feature = "workers")]
+	pub(super) fn retain_histories(
+		&mut self,
+		exact: Option<std::sync::Arc<super::ExactHistory>>,
+		approx: Option<std::sync::Arc<super::ApproxHistory>>,
+		cumulative_error: Option<crate::RBig>,
+	) {
+		self.retained_exact_history = exact;
+		let mut current = self.retained_exact_history.as_ref();
+		while let Some(history) = current {
+			self.exact_regions
+				.push(std::sync::Arc::clone(&history.certificate));
+			current = history.parent.as_ref();
+		}
+		self.exact_regions.reverse();
+		self.retained_approx_history = approx;
+		let mut current = self.retained_approx_history.as_ref();
+		while let Some(history) = current {
+			match &history.certificate {
+				super::ApproxEvidence::Synthesis(certificate) => {
+					self.local_rotations
+						.push(std::sync::Arc::clone(certificate));
+				}
+				super::ApproxEvidence::Mitm(certificate) => {
+					self.approx_regions.push(std::sync::Arc::clone(certificate));
+				}
+			}
+			current = history.parent.as_ref();
+		}
+		self.local_rotations.reverse();
+		self.approx_regions.reverse();
+		self.cumulative_error = cumulative_error;
+	}
 }
 
 /// Global mode admits only composable unitary requests. Every replacement
