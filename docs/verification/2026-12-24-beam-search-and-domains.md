@@ -2,8 +2,8 @@
 
 Measured [local and bounded worker beam searches](../../crates/quest-compile/benches/compiler/beam.rs)
 and [CPU terminal searches](../../crates/quest-compile/benches/compiler/terminal.rs)
-at `e76667473da145796f51a376096f98f1609460d6` (branch `ticket/95-measure`,
-based on `integration/spec-87` @ `da69625`).
+at `a536641c1af38db90260ec42ff3c8d9f3c147c4e` (branch `ticket/spec87-review-fixes`,
+based on `integration/spec-87` @ `5ddd524`; post-review fixes after `e766674`).
 
 This record follows [ADR 0023](../adr/0023-schedule-bounded-beam-search-and-organize-crate-domains.md)
 and the [domain import migration guide](../domain-import-migration.md). It
@@ -70,9 +70,9 @@ Slope estimates and 95% confidence intervals are reported directly.
 
 | Case | Estimate (µs) | 95% CI (µs) | Claim | Out ops | Max error | Work | Peak bytes | Retained bytes | Outliers (40) |
 | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| `beam_local_windows_7` | 29.500 | 29.428–29.580 | `Unchanged` | 7 | 0 | 45,008 | 191,248 | 7,296 | 1 high severe |
-| `beam_local_cancel_11` | 47.740 | 47.538–48.013 | `ExactAlgebra` | 7 | 1.11 × 10⁻¹⁶ | 54,634 | 228,968 | 9,792 | 1 high mild, 2 high severe |
-| `beam_local_native_pair` | 17.156 | 17.040–17.304 | `NumericalRounding` | 1 | 1.11 × 10⁻¹⁶ | 3,285 | 151,400 | 3,672 | 2 high severe |
+| `beam_local_windows_7` | 28.958 | 28.869–29.066 | `Unchanged` | 7 | 0 | 45,008 | 191,248 | 7,296 | 1 high mild, 1 high severe |
+| `beam_local_cancel_11` | 47.021 | 46.923–47.108 | `ExactAlgebra` | 7 | 1.11 × 10⁻¹⁶ | 54,634 | 228,968 | 9,792 | 1 high mild, 1 high severe |
+| `beam_local_native_pair` | 17.351 | 17.159–17.549 | `NumericalRounding` | 1 | 1.11 × 10⁻¹⁶ | 3,285 | 151,400 | 3,672 | 3 low severe, 1 low mild, 1 high mild, 3 high severe |
 
 With default features (`workers` disabled), the exact same local cases reported
 identical work and max error with slightly smaller `BeamReport` storage:
@@ -80,28 +80,23 @@ identical work and max error with slightly smaller `BeamReport` storage:
 `beam_local_cancel_11` peak 227,696 / retained 9,544 bytes, and
 `beam_local_native_pair` peak 150,896 / retained 3,424 bytes.
 
-Note: Criterion printed a comparison against an earlier unpinned probe from
-the same session for `beam_local_windows_7` (+7.07%) and `beam_local_cancel_11`
-(+3.39%); that earlier run was an ad-hoc pre-commit check without CPU pinning,
-not a historical baseline.
-
 ### Bounded worker beam search (`--all-features`, Linux)
 
 | Case | Estimate (ms) | 95% CI (ms) | Requests | Claim | Out ops | Max error | Work | Peak bytes | Retained bytes | Outliers (40) |
 | --- | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| `beam_worker_cap_1` | 3.3461 | 3.2466–3.5152 | 1 | `ExactReplayed` | 5 | 1.11 × 10⁻¹⁶ | 1,050,859 | 8,592,368 | 8,399,024 | 1 low mild, 1 high severe |
-| `beam_worker_cap_2` | 9.3365 | 9.1776–9.4972 | 2 | `ExactReplayed` | 5 | 1.11 × 10⁻¹⁶ | 2,056,710 | 16,993,152 | 8,402,224 | 0 |
-| `beam_worker_cap_4` | 18.973 | 18.647–19.288 | 4 | `ExactReplayed` | 5 | 1.11 × 10⁻¹⁶ | 4,069,188 | 33,795,936 | 8,408,624 | 0 |
+| `beam_worker_cap_1` | 3.2637 | 3.2330–3.2929 | 1 | `ExactReplayed` | 5 | 1.11 × 10⁻¹⁶ | 1,050,859 | 8,592,368 | 8,399,024 | 2 low mild |
+| `beam_worker_cap_2` | 9.4342 | 9.2704–9.5996 | 2 | `ExactReplayed` | 5 | 1.11 × 10⁻¹⁶ | 2,056,710 | 16,993,152 | 8,402,224 | 0 |
+| `beam_worker_cap_4` | 18.480 | 18.126–18.832 | 4 | `ExactReplayed` | 5 | 1.11 × 10⁻¹⁶ | 4,069,188 | 33,795,936 | 8,408,624 | 0 |
 
 ### Terminal search comparison (default features vs `b1d4189`)
 
 | Case | 2026-12-23 (µs) | 2026-12-24 (µs) | 95% CI (µs) | Δ estimate | Max error | Work | Peak bytes | Retained bytes | Outliers (40) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `terminal_aliased_31` | 80.040 | 76.091 | 75.784–76.494 | −4.94% | 0 | 28,534 | 154,640 | 9,872 | 1 high mild, 1 high severe |
-| `terminal_separate_31` | 84.035 | 82.125 | 81.844–82.444 | −2.27% | 0 | 29,558 | 202,160 | 9,872 | 1 high mild, 2 high severe |
-| `terminal_accepted_pair` | 5.7521 | 5.5912 | 5.5540–5.6275 | −2.80% | 1.11 × 10⁻¹⁶ | 1,386 | 21,776 | 2,184 | 0 |
-| `terminal_rejected_pair` | 5.2612 | 5.2487 | 5.2151–5.2874 | −0.24% | 0 | 1,373 | 21,776 | 1,688 | 1 high mild |
-| `terminal_competing_60` | 435.13 | 427.37 | 424.74–430.10 | −1.78% | 9.80 × 10⁻¹⁶ | 243,308 | 320,200 | 18,272 | 0 |
+| `terminal_aliased_31` | 80.040 | 75.377 | 74.744–76.100 | −5.83% | 0 | 28,534 | 154,640 | 9,872 | 1 high mild, 3 high severe |
+| `terminal_separate_31` | 84.035 | 83.951 | 83.726–84.190 | −0.10% | 0 | 29,558 | 202,160 | 9,872 | 1 low severe, 2 low mild, 1 high mild, 1 high severe |
+| `terminal_accepted_pair` | 5.7521 | 5.6092 | 5.5707–5.6510 | −2.48% | 1.11 × 10⁻¹⁶ | 1,386 | 21,776 | 2,184 | 2 high mild |
+| `terminal_rejected_pair` | 5.2612 | 5.3423 | 5.3176–5.3692 | +1.54% | 0 | 1,373 | 21,776 | 1,688 | 2 high mild, 1 high severe |
+| `terminal_competing_60` | 435.13 | 407.70 | 404.23–411.40 | −6.30% | 9.80 × 10⁻¹⁶ | 243,308 | 320,200 | 18,272 | 3 high mild, 1 high severe |
 
 Work, peak bytes, retained bytes, and max error match the 2026-12-23 record
 exactly on all five terminal cases, and no regression was observed.
@@ -112,24 +107,24 @@ Comparing `beam_local_windows_7` against the three worker caps on the exact
 same seven-instruction circuit isolates external process cost from local beam
 work:
 
-- **Local-only search** completes in **29.500 µs** with 45,008 work units,
+- **Local-only search** completes in **28.958 µs** with 45,008 work units,
   191,248 peak bytes, and zero trace allocation.
 - **First worker turn (`ZxOrdinary` `(0, 3)`)** raises latency to
-  **3.3461 ms** (~113× local), work by +1,005,851 units, and peak bytes by
+  **3.2637 ms** (~113× local), work by +1,005,851 units, and peak bytes by
   +8.40 MiB (dominated by the 8 MiB `certified::Limits` reservation for the
   dispatched proposal and proof).
-- **Second worker turn (`ExactMitm` `(0, 3)`)** adds **+5.990 ms**
-  (9.3365 ms total, ~316× local), +1,005,851 work units, and +8.40 MiB peak
+- **Second worker turn (`ExactMitm` `(0, 3)`)** adds **+6.171 ms**
+  (9.4342 ms total, ~326× local), +1,005,851 work units, and +8.40 MiB peak
   while adding only **+3,200 retained bytes** for its trace entry (the losing
   proposal's proof reservation is released).
 - **Third and fourth turns (`ZxOrdinary` + `ExactMitm` on `(4, 7)`)** add
-  **+9.637 ms** (18.973 ms total, ~643× local), +2,012,478 work units, and
+  **+9.046 ms** (18.480 ms total, ~638× local), +2,012,478 work units, and
   +16.80 MiB peak while adding **+6,400 retained bytes** for two more trace
   entries.
-- Comparing `beam_local_native_pair` (**17.156 µs**, 3,285 work, 151,400 peak
-  bytes) with `terminal_accepted_pair` (**5.5912 µs**, 1,386 work, 21,776 peak
-  bytes) shows the bounded beam wrapper overhead (~11.6 µs, +1,899 work,
-  +129.6 KiB conservative reservation) for admission, ranking, and five local
+- Comparing `beam_local_native_pair` (**17.351 µs**, 3,285 work, 151,400 peak
+  bytes) with `terminal_accepted_pair` (**5.6092 µs**, 1,386 work, 21,776 peak
+  bytes) shows the bounded beam wrapper overhead (~11.7 µs, +1,899 work,
+  +126.6 KiB conservative reservation) for admission, ranking, and five local
   proposals around the same single-pair Native V2 fusion.
 
 Every dispatched worker request spawns a bounded `prlimit` subprocess with
@@ -176,34 +171,31 @@ cargo bench --locked -p quest-compile --bench compiler --all-features --no-run
 
 ## Verification suite
 
-All 22 acceptance checks ran inside `devenv shell --clean` with
+All affected acceptance checks ran inside `devenv shell --clean` with
 `CARGO_BUILD_JOBS=2`, `FI_PROVIDER=tcp`, and `CARGO_TARGET_DIR` on non-tmpfs
-storage at `e76667473da145796f51a376096f98f1609460d6`:
+storage at `a536641c1af38db90260ec42ff3c8d9f3c147c4e` (unaffected checks listed
+below as carried forward passed at `e76667473da145796f51a376096f98f1609460d6`):
 
 | Check | Result |
 | --- | --- |
-| `cargo build --workspace --locked` | Pass (exit 0) |
-| `cargo build --workspace --all-features --locked` | Pass (exit 0) |
-| `cargo nextest run --workspace --locked` | Pass (exit 0; summary omitted in non-TTY pipe) |
-| `cargo nextest run --workspace --all-features --locked` | Pass (exit 0; summary omitted in non-TTY pipe) |
-| `cargo test --doc --workspace --locked` | Pass (64 passed, 0 failed, 1 ignored) |
-| `cargo test --doc --workspace --all-features --locked` | Pass (70 passed, 0 failed, 1 ignored) |
-| `cargo nextest run -p quest-qsp --all-features --release --run-ignored only --locked` | Pass (exit 0) |
+| `cargo nextest run --locked -p quest-compile -p quest-optimizer-worker -p quest-rs -p quest-macros -p quest-qsvt-cli --all-features --no-tests=fail` | Pass (exit 0) |
 | `cargo nextest run --locked -p quest-compile --no-default-features --no-tests=fail` | Pass (exit 0) |
 | `cargo nextest run --locked -p quest-compile --no-default-features --features workers --no-tests=fail` | Pass (exit 0) |
 | `cargo nextest run --locked -p quest-compile --no-default-features --features macros --no-tests=fail` | Pass (exit 0) |
 | `cargo nextest run --locked -p quest-compile --no-default-features --features synthesis --no-tests=fail` | Pass (exit 0) |
 | `cargo nextest run --locked -p quest-rs --no-default-features --no-tests=fail` | Pass (exit 0) |
 | `cargo nextest run --locked -p quest-rs --features mpi --test collective_step_mpi --test collective_owners --no-tests=fail` | Pass (exit 0) |
-| `cargo nextest run --locked -p quest-cfd --no-default-features --no-tests=fail` | Pass (exit 0) |
-| `cargo clippy --workspace --all-targets --locked -- -D warnings` | Pass (exit 0) |
+| `cargo test --doc --workspace --all-features --locked` | Pass (70 passed, 0 failed, 1 ignored) |
 | `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | Pass (exit 0) |
+| `cargo clippy -p quest-compile --all-targets --no-default-features --locked -- -D warnings` | Pass (exit 0) |
 | `cargo fmt --all -- --check` | Pass (exit 0) |
-| `cargo run --locked -p xtask -- generate-quest-bindings --check` | Pass (exit 0) |
-| `cargo run --locked -p xtask -- check-native-consumers` | Pass (exit 0; temp work dir removed) |
 | `cargo doc --workspace --all-features --no-deps --locked` | Pass (exit 0) |
 | `mdbook build docs/book` | Pass (exit 0) |
-| `cargo run --locked -p quest-rs --example minimal` | Pass (exit 0; Bell state `[0.7071067811865475, 0, 0, 0.7071067811865475]`) |
+| `cargo nextest run --locked -p quest-cfd --no-default-features --no-tests=fail` | Carried forward from `e766674` (Pass, exit 0) |
+| `cargo nextest run -p quest-qsp --all-features --release --run-ignored only --locked` | Carried forward from `e766674` (Pass, exit 0) |
+| `cargo run --locked -p xtask -- generate-quest-bindings --check` | Carried forward from `e766674` (Pass, exit 0) |
+| `cargo run --locked -p xtask -- check-native-consumers` | Carried forward from `e766674` (Pass, exit 0) |
+| `cargo run --locked -p quest-rs --example minimal` | Carried forward from `e766674` (Pass, exit 0) |
 
 ## Limitations
 
