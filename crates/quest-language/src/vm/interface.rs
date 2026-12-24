@@ -1,0 +1,177 @@
+//! Public backend trait, request descriptors, classical IO values, and interpreter limits.
+use super::{DispatchId, classical_matches};
+use crate::{GateKind, classical::ScalarValue, ssa};
+use std::{
+	collections::{BTreeMap, btree_map::Entry},
+	error::Error as StdError,
+};
+
+/// One signed quantum control in semantic operand order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuantumControl {
+	pub qubit: usize,
+	pub positive: bool,
+}
+
+/// A fully checked built-in gate request.
+#[derive(Debug, Clone, Copy)]
+pub struct GateRequest<'a> {
+	pub gate: GateKind,
+	pub parameters: &'a [f64],
+	pub targets: &'a [usize],
+	pub controls: &'a [QuantumControl],
+	pub inverse: bool,
+}
+
+/// A retained oracle request; the backend resolves only the local capture ID.
+#[derive(Debug, Clone, Copy)]
+pub struct OracleRequest<'a> {
+	pub capture: usize,
+	pub targets: &'a [usize],
+	pub controls: &'a [QuantumControl],
+	pub adjoint: bool,
+}
+
+/// Apply the captured matrix or channel to ordered wires, with matrix controls first.
+pub type PayloadHandler<B> =
+	fn(&mut B, usize, &[usize]) -> Result<(), <B as QuantumBackend>::Error>;
+
+/// Apply one captured oracle with its resolved controls and adjoint.
+pub type OracleHandler<B> =
+	fn(&mut B, OracleRequest<'_>) -> Result<(), <B as QuantumBackend>::Error>;
+
+/// Native-independent quantum operations required by the interpreter.
+///
+/// The interpreter checks required handlers before the first effect. Once a
+/// handler runs, its errors preserve the completed quantum prefix.
+pub trait QuantumBackend {
+	type Error: StdError + Send + Sync + 'static;
+
+	/// Handler for numerical payloads identified by a program-local capture index.
+	const PAYLOAD: Option<PayloadHandler<Self>> = None;
+	/// Handler for retained oracle calls.
+	const ORACLE: Option<OracleHandler<Self>> = None;
+
+	/// Dispatch a prevalidated static gate; native backends can reuse lowered resources by id.
+	/// # Errors
+	/// Returns the backend error without rolling back previously completed effects.
+	fn apply_prepared_gate(
+		&mut self,
+		_id: DispatchId,
+		request: GateRequest<'_>,
+	) -> Result<(), Self::Error> {
+		self.apply_gate(request)
+	}
+	/// # Errors
+	/// Returns a backend error without rolling back prior requests.
+	fn apply_gate(&mut self, request: GateRequest<'_>) -> Result<(), Self::Error>;
+	/// # Errors
+	/// Returns a backend-specific error without rolling back prior requests.
+	fn measure(&mut self, qubit: usize) -> Result<bool, Self::Error>;
+	/// # Errors
+	/// Returns a backend-specific error without rolling back prior requests.
+	fn reset(&mut self, qubit: usize) -> Result<(), Self::Error>;
+	/// # Errors
+	/// Returns a backend-specific error without rolling back prior requests.
+	fn barrier(&mut self, qubits: &[usize]) -> Result<(), Self::Error>;
+}
+
+/// Owned classical input or output, including nested fixed arrays.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum ClassicalValue {
+	Scalar(ScalarValue),
+	Array(Vec<Self>),
+}
+impl ClassicalValue {
+	/// Check the complete scalar type or nested fixed array shape without allocation.
+	#[must_use]
+	pub fn matches_type(&self, ty: &ssa::Type) -> bool {
+		classical_matches(self, ty)
+	}
+
+	#[must_use]
+	pub const fn as_scalar(&self) -> Option<&ScalarValue> {
+		if let Self::Scalar(value) = self {
+			Some(value)
+		} else {
+			None
+		}
+	}
+	#[must_use]
+	pub fn as_array(&self) -> Option<&[Self]> {
+		if let Self::Array(values) = self {
+			Some(values)
+		} else {
+			None
+		}
+	}
+}
+
+/// Caller-owned classical inputs, matched by exact interface name.
+#[derive(Debug, Clone, Default)]
+pub struct RunInputs {
+	pub(super) values: BTreeMap<String, ClassicalValue>,
+}
+impl RunInputs {
+	/// Borrow all named inputs in deterministic name order.
+	pub fn iter(&self) -> impl Iterator<Item = (&str, &ClassicalValue)> {
+		self.values
+			.iter()
+			.map(|(name, value)| (name.as_str(), value))
+	}
+	/// Add one input without replacing an existing value.
+	///
+	/// # Errors
+	/// Returns an error for duplicate input names.
+	pub fn insert(
+		&mut self,
+		name: impl Into<String>,
+		value: ClassicalValue,
+	) -> Result<(), InputError> {
+		let name = name.into();
+		match self.values.entry(name) {
+			Entry::Vacant(entry) => {
+				entry.insert(value);
+				Ok(())
+			}
+			Entry::Occupied(entry) => Err(InputError::Duplicate(entry.key().clone())),
+		}
+	}
+	#[must_use]
+	pub fn get(&self, name: &str) -> Option<&ClassicalValue> {
+		self.values.get(name)
+	}
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum InputError {
+	#[error("duplicate runtime input {0}")]
+	Duplicate(String),
+}
+
+/// Per-run hard limits. Every block, instruction, terminator, call and expanded
+/// gate application consumes the step budget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InterpreterLimits {
+	pub steps: usize,
+	pub call_frames: usize,
+	pub storage_bytes: usize,
+}
+impl Default for InterpreterLimits {
+	fn default() -> Self {
+		Self {
+			steps: 10_000_000,
+			call_frames: 64,
+			storage_bytes: 64 * 1024 * 1024,
+		}
+	}
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunOutput {
+	pub outputs: BTreeMap<String, ClassicalValue>,
+	pub completed_quantum: usize,
+	pub allocated_qubits: usize,
+	pub steps: usize,
+}

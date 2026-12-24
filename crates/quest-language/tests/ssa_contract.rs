@@ -83,8 +83,8 @@ fn call_frames_count_the_longest_path_including_the_entry() -> Result<()> {
 	};
 	verify_eq!(
 		error.resource,
-		Some(quest_language::ResourceUsage {
-			resource: quest_language::ResourceKind::CallFrames,
+		Some(quest_language::diagnostic::ResourceUsage {
+			resource: quest_language::diagnostic::ResourceKind::CallFrames,
 			requested: 4,
 			limit: 3,
 		})

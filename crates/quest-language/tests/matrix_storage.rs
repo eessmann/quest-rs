@@ -1,8 +1,11 @@
 use googletest::prelude::*;
 use num_complex::Complex64;
-use quest_language::quantum::{
-	Error, Gate, MatrixPolicy, NumericalOperator, Operation, OracleFragment, ProgramLimits,
-	QuantumRegion, QuantumRegionBuilder, RetainedStorage, SemanticOperation,
+use quest_language::{
+	matrix::{MatrixPolicy, NumericalOperator},
+	quantum::{
+		Error, Gate, Operation, OracleFragment, ProgramLimits, QuantumRegion, QuantumRegionBuilder,
+		RetainedStorage, SemanticOperation,
+	},
 };
 
 fn builder(max_matrix_bytes: usize) -> quest_language::quantum::Result<QuantumRegionBuilder> {

@@ -1,12 +1,15 @@
 //! Call frames, control-flow execution, and transactional call preparation.
 //! Arguments and buffered modifiers are checked before backend replay begins.
 use super::{
-	Binding, BlockId, CallArgument, Engine, Frame, GateBuffer, GateModifier, OwnedGate, Place,
-	PreparedArgument, QuantumBackend, QuantumControl, QuantumKind, Rc, RefCell, RegionId,
-	RuntimeCause, RuntimeContext, RuntimeValue, Sink, SlotId, Terminator, Type, VmResult,
+	Binding, Engine, Frame, GateBuffer, OwnedGate, PreparedArgument, QuantumBackend,
+	QuantumControl, QuantumKind, RuntimeCause, RuntimeContext, RuntimeValue, Sink, VmResult,
 	address_qubit_count, edge_values, get_value, merge_broadcast_width, scalar_value, select_qubit,
-	selected_argument, set_value, ssa, validate_reference_aliases, validate_selected_aliases,
+	selected_argument, set_value, validate_reference_aliases, validate_selected_aliases,
 };
+use crate::ssa::{
+	self, BlockId, CallArgument, GateModifier, Place, RegionId, SlotId, Terminator, Type,
+};
+use std::{cell::RefCell, rc::Rc};
 
 impl<B: QuantumBackend> Engine<'_, B> {
 	pub(super) fn make_frame(&self, region: RegionId) -> VmResult<Frame, B::Error> {

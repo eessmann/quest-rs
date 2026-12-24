@@ -29,7 +29,7 @@ pub(super) fn promote(
 		for slot in entries.get(&block.id).into_iter().flatten() {
 			if next >= limits.nodes {
 				return Err(SemanticError::limit(
-					crate::ResourceKind::CompileNodes,
+					crate::diagnostic::ResourceKind::CompileNodes,
 					next.saturating_add(1),
 					limits.nodes,
 					"scalar promotion value budget exceeded",

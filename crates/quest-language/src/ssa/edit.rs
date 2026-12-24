@@ -23,7 +23,7 @@ impl ValueAllocator {
 	pub fn allocate(&mut self, ty: Type) -> Result<Value, SemanticError> {
 		if self.remaining == 0 {
 			return Err(SemanticError::limit(
-				crate::ResourceKind::CompileNodes,
+				crate::diagnostic::ResourceKind::CompileNodes,
 				self.limit.saturating_add(1),
 				self.limit,
 				"SSA edit value budget exhausted",

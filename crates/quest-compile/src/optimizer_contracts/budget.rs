@@ -1,7 +1,7 @@
 //! Per-request work and storage reservations.
 mod publication;
 use crate::{Error, Result};
-use quest_language::quantum::MatrixStorage;
+use quest_language::matrix::MatrixStorage;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 

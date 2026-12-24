@@ -982,3 +982,83 @@ fn bound_parity_reserves_a_shared_matrix_once_across_replay_and_search() -> Resu
 	expect_eq!(candidate.instructions().len(), 1);
 	Ok(())
 }
+
+#[cfg(all(feature = "workers", target_os = "linux"))]
+#[gtest]
+fn equivalent_operations_with_distinct_checked_histories_remain_distinguishable() -> Result<()> {
+	use quest_compile::{Error, StopReason};
+	let mut builder = QuantumRegionBuilder::new(1, 0)?;
+	let q = builder.qubit(0)?;
+	builder.gate(Gate::H, &[q], &[])?;
+	builder.gate(Gate::X, &[q], &[])?;
+	builder.gate(Gate::H, &[q], &[])?;
+	builder.gate(Gate::Z, &[q], &[])?;
+	builder.barrier(&[q])?;
+	builder.gate(Gate::H, &[q], &[])?;
+	builder.gate(Gate::H, &[q], &[])?;
+	let program = builder.finish()?;
+	let snapshot = program.snapshot_id();
+	let (path, client) = worker_script(
+		"#!/bin/sh\ninput=$(cat)\nseed=$(printf '%s' \"$input\" | sed -n 's/.*\"seed\":\\([0-9]*\\).*/\\1/p')\nprintf '{\"version\":3,\"seed\":%s,\"outcome\":{\"Candidate\":{\"sequence\":{\"qubits\":1,\"operations\":[]},\"engine\":\"history-fixture\",\"precision_bits\":256}}}' \"$seed\"\n",
+	)?;
+	let optimizer = Optimizer::from_region(program, &[], options(1)?)?;
+	let ledger = optimizer.ledger().clone();
+	let result = optimizer.search_with_workers(
+		BeamOptions::new(2, 2, 128, 2)?,
+		&client,
+		0,
+		quest_math::Limits::default(),
+	);
+	let _ = std::fs::remove_file(path);
+	let outcome = result?;
+	let report = outcome.search_report().ok_or(Error::InvalidId)?;
+	expect_eq!(report.worker_requests(), 2);
+	// Fallback after worker exhaustion still runs local generators in round 1.
+	expect_eq!(outcome.stop_reason(), StopReason::WorkerLimit);
+	// Round 0 admits exact (5 ops), parity, bound parity, ZX (3 ops), and ExactMitm (3 ops).
+	// Round 1 (width 2) expands both 3-op candidates (distinct checked histories)
+	// and derives two distinguishable 1-op barrier snapshots (+2, not +1).
+	expect_eq!(report.admitted(), 7);
+	// Strict comparison retains the first winning tied candidate (ZX, seed 0).
+	let [cert] = report.exact_regions() else {
+		return fail!("expected one retained exact region certificate");
+	};
+	expect_eq!(cert.seed, 0);
+	expect_eq!(outcome.claim().kind(), PassClaim::ExactAlgebra);
+	// Proof leases stay live until the outcome is dropped.
+	expect_ge!(
+		ledger.usage().retained_bytes,
+		u64::try_from(quest_math::Limits::default().bytes)?,
+	);
+	let OptimizerInput::Region { source, bound } = outcome.into_input() else {
+		return fail!("expected ideal region output");
+	};
+	expect_eq!(source.snapshot_id(), snapshot);
+	expect_eq!(bound.instructions().len(), 1);
+	expect_eq!(ledger.usage().retained_bytes, 0);
+	Ok(())
+}
+
+#[cfg(all(feature = "workers", target_os = "linux"))]
+#[gtest]
+fn worker_search_retains_proof_leases_until_outcome_drops() -> Result<()> {
+	let (path, client) = worker_script(
+		"#!/bin/sh\ncat >/dev/null\nprintf '%s' '{\"version\":3,\"seed\":0,\"outcome\":{\"Candidate\":{\"sequence\":{\"qubits\":1,\"operations\":[{\"gate\":\"Z\",\"targets\":[0],\"controls\":[]}]},\"engine\":\"lease-fixture\",\"precision_bits\":256}}}'\n",
+	)?;
+	let optimizer = Optimizer::from_region(worker_input()?, &[], options(1)?)?;
+	let ledger = optimizer.ledger().clone();
+	let result = optimizer.search_with_workers(
+		BeamOptions::new(1, 1, 16, 1)?,
+		&client,
+		0,
+		quest_math::Limits::default(),
+	);
+	let _ = std::fs::remove_file(path);
+	let outcome = result?;
+	let live = ledger.usage().retained_bytes;
+	expect_ge!(live, u64::try_from(quest_math::Limits::default().bytes)?);
+	expect_eq!(live, outcome.budget().retained_bytes);
+	drop(outcome);
+	expect_eq!(ledger.usage().retained_bytes, 0);
+	Ok(())
+}
