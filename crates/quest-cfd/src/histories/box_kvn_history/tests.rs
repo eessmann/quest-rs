@@ -12,17 +12,17 @@
 use super::*;
 const RESIDUAL_TARGET: f64 = 1e-2;
 use crate::{
-	box_geometry::BoxGeometry,
-	coordinate_values::{ConstantObservable, StoredAmplitudes},
-	history::HistorySystem,
-	physical_model::PhysicalModel,
+	cases::physical_model::PhysicalModel,
+	geometry::box_geometry::BoxGeometry,
+	geometry::simplex::BoxBoundary,
+	histories::history::HistorySystem,
+	histories::temporal_layout::TemporalOrder,
 	physical_space::{
 		BoxConstraintOutcome, BoxConstraintRecipe, BoxForceRecipe, ConstraintRecipeLimits,
 		DistributedForceLimits, ForceRecipeLimits, PhysicalSpace,
 	},
-	probability_observation::HistoryProjection,
-	simplex::BoxBoundary,
-	temporal_layout::TemporalOrder,
+	readout::coordinate_values::{ConstantObservable, StoredAmplitudes},
+	readout::probability_observation::HistoryProjection,
 };
 use quest::{
 	collective::MpiRuntime,
@@ -274,11 +274,11 @@ fn complete_generated_history_has_no_independent_collective_readers()
 			);
 		}
 		if std::env::var_os("QUEST_BOX_HISTORY_INVERSE").is_some() {
-			let bump = crate::kvn_recipe::CompactBumpRecipe::new(
+			let bump = crate::lifting::kvn_recipe::CompactBumpRecipe::new(
 				&grid,
 				vec![0.04, -0.03, 0.02, 0.05, -0.01],
 				0.55,
-				crate::kvn_recipe::KvnRecipeLimits::default(),
+				crate::lifting::kvn_recipe::KvnRecipeLimits::default(),
 			)?;
 			let initial = (0..grid.dimension())
 				.map(|i| bump.amplitude(i))
@@ -328,9 +328,9 @@ fn complete_generated_history_has_no_independent_collective_readers()
 				SparseLimits::default(),
 			)?;
 			let spectrum = h.spectral_bounds(SparseLimits::default())?;
-			let reference = crate::classical_history::solve_reference(
+			let reference = crate::histories::classical_history::solve_reference(
 				&h,
-				crate::classical_history::ReferenceBudget {
+				crate::histories::classical_history::ReferenceBudget {
 					max_work: 3_000_000_000,
 					..Default::default()
 				},

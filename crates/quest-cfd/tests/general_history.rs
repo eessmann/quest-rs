@@ -8,8 +8,8 @@
 )]
 use quest_cfd::{
 	CfdError,
-	history::{HistoryDynamics, HistorySystem},
-	temporal_layout::{TemporalGrid, TemporalOrder},
+	histories::history::{HistoryDynamics, HistorySystem},
+	histories::temporal_layout::{TemporalGrid, TemporalOrder},
 };
 use quest_numerics::Complex64;
 

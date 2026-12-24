@@ -6,9 +6,9 @@
 )]
 use quest_cfd::{
 	CfdError,
-	history::{HistoryDynamics, HistorySystem},
-	stream_history::{HistoryRowDynamics, HistoryStreamLimits, TemporalHistoryRecipe},
-	temporal_layout::{TemporalGrid, TemporalLayout, TemporalNodeSide, TemporalOrder},
+	histories::history::{HistoryDynamics, HistorySystem},
+	histories::stream_history::{HistoryRowDynamics, HistoryStreamLimits, TemporalHistoryRecipe},
+	histories::temporal_layout::{TemporalGrid, TemporalLayout, TemporalNodeSide, TemporalOrder},
 };
 use quest_numerics::{Complex64, SparseLimits};
 const ORDERS: [TemporalOrder; 2] = [TemporalOrder::Dg1, TemporalOrder::Dg2];

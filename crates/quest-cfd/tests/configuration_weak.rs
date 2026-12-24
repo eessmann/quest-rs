@@ -6,9 +6,9 @@
 	reason = "Independent complete-coordinate references and resource boundary assertions"
 )]
 use quest_cfd::{
-	configuration::ConfigurationGrid,
-	configuration_weak::{PeriodicWeakSource, WeakLimits, WeakRequest},
-	physical_model::PhysicalModel,
+	cases::physical_model::PhysicalModel,
+	configuration_space::configuration::ConfigurationGrid,
+	configuration_space::configuration_weak::{PeriodicWeakSource, WeakLimits, WeakRequest},
 };
 use quest_numerics::Complex64;
 
@@ -151,7 +151,7 @@ fn failed_extraction_reports_attempted_callbacks_not_reserved_maximum() {
 #[test]
 fn sampling_policy_and_dg2_query_rejection_keep_the_full_tensor()
 -> Result<(), Box<dyn std::error::Error>> {
-	use quest_cfd::configuration_diagnostics::regularization_resolution;
+	use quest_cfd::configuration_space::configuration_diagnostics::regularization_resolution;
 	let center = [0.15, -0.1, 0.07, 0.11, -0.04];
 	let small = ConfigurationGrid::uniform(5, -1., 1., 1, 2, 243)?;
 	assert!(regularization_resolution(&small, &center, 0.5, 2).is_err());

@@ -9,14 +9,16 @@
 use quest::collective::{CollectiveEnvironment, MpiRuntime};
 use quest_cfd::{
 	CfdError,
-	coordinate_values::{QueryCosts, StoredAmplitudes},
-	distributed_history::{
+	histories::distributed_history::{
 		DistributedHistoryLimits, DistributedHistoryOutcome, ProbabilityReadoutLimits,
 		ProbabilityReadoutRequest, prepare_history_inverse,
 	},
-	probability_observation::{DiagonalRange, HistoryProjection, SamplingRequest, plan_sampling},
-	stream_history::{HistoryStreamLimits, TemporalHistoryRecipe},
-	temporal_layout::{TemporalGrid, TemporalOrder},
+	histories::stream_history::{HistoryStreamLimits, TemporalHistoryRecipe},
+	histories::temporal_layout::{TemporalGrid, TemporalOrder},
+	readout::coordinate_values::{QueryCosts, StoredAmplitudes},
+	readout::probability_observation::{
+		DiagonalRange, HistoryProjection, SamplingRequest, plan_sampling,
+	},
 };
 use quest_numerics::Complex64;
 mod support;

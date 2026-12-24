@@ -12,15 +12,15 @@ use quest::{
 	distributed_constraints::{ConstraintLimits, RankPolicy},
 };
 use quest_cfd::{
-	box_geometry::BoxGeometry,
-	physical_model::PhysicalModel,
+	cases::physical_model::PhysicalModel,
+	geometry::box_geometry::BoxGeometry,
+	geometry::simplex::BoxBoundary,
 	physical_space::{
 		BoundaryLimits, BoundaryTimeCoefficient, BoxConstraintOutcome, BoxConstraintRecipe,
 		BoxForceRecipe, BoxTimeCoefficient, BoxTimeDataLimits, BoxTimeDataShard,
 		ConstraintRecipeLimits, DistributedForceLimits, DistributedPressureLimits,
 		ForceRecipeLimits, PhysicalSpace, PolynomialBoundary,
 	},
-	simplex::BoxBoundary,
 };
 #[test]
 fn full_time_shards_collective_drift_pressure_and_failure_agreement()

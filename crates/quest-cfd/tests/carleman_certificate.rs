@@ -10,8 +10,8 @@ use mathcore::{
 	multivariate::{PolynomialLimits, SparsePolynomial},
 };
 use quest_cfd::{
-	carleman::{CarlemanLimits, SymmetricCarleman},
-	carleman_certificate::admit_truncation,
+	lifting::carleman::{CarlemanLimits, SymmetricCarleman},
+	lifting::carleman_certificate::admit_truncation,
 	polynomial::PolynomialOde,
 };
 use std::sync::Arc;

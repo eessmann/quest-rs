@@ -6,7 +6,7 @@
 	clippy::arithmetic_side_effects,
 	reason = "Finite admitted grid and moment arithmetic is checked before publishing diagnostics"
 )]
-use crate::{CfdError, configuration::ConfigurationGrid};
+use crate::{CfdError, configuration_space::configuration::ConfigurationGrid};
 use quest_numerics::Complex64;
 
 /// Initial support sampling under an explicitly selected minimum-node policy.

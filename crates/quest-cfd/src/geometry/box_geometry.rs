@@ -1,5 +1,5 @@
 //! The Cartesian box every box discretization shares, checked in one place.
-use crate::{CfdError, simplex::BoxBoundary};
+use crate::{CfdError, geometry::simplex::BoxBoundary};
 
 /// An admitted square or cube, uniformly divided and triangulated, with its boundary condition.
 #[derive(Clone, Copy, Debug, PartialEq)]

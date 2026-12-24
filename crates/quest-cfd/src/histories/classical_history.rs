@@ -4,7 +4,7 @@
 	clippy::indexing_slicing,
 	reason = "Dimensions and cubic work admitted before bounded reference elimination"
 )]
-use crate::{CfdError, history::HistorySystem};
+use crate::{CfdError, histories::history::HistorySystem};
 use quest_numerics::{Complex64, SparseLimits};
 /// Independent classical-reference admission, separate from quantum execution.
 #[derive(Clone, Copy, Debug)]

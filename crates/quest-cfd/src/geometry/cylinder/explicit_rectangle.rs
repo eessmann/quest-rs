@@ -239,7 +239,7 @@ mod tests {
 		] {
 			let old = super::super::CylinderMesh { sectors, layers: 1 }.planar()?;
 			assert_eq!(
-				crate::cylinder_high_order::fingerprint(&old, "legacy-planar-v1")?,
+				crate::geometry::cylinder_high_order::fingerprint(&old, "legacy-planar-v1")?,
 				expected
 			);
 		}

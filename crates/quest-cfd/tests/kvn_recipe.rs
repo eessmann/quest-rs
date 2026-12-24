@@ -7,13 +7,13 @@
 )]
 use mathcore::multivariate::PolynomialLimits;
 use quest_cfd::{
-	PeriodicBdm1,
-	configuration::ConfigurationGrid,
-	kvn_recipe::{KvnHistoryRecipe, KvnRecipeLimits},
-	physical_model::PhysicalModel,
+	cases::physical_model::PhysicalModel,
+	configuration_space::configuration::ConfigurationGrid,
+	geometry::bdm::PeriodicBdm1,
+	histories::stream_history::HistoryRowDynamics,
+	histories::temporal_layout::{TemporalGrid, TemporalOrder},
+	lifting::kvn_recipe::{KvnHistoryRecipe, KvnRecipeLimits},
 	polynomial::PolynomialOde,
-	stream_history::HistoryRowDynamics,
-	temporal_layout::{TemporalGrid, TemporalOrder},
 };
 use quest_numerics::{Complex64, SparseFormat, SparseLimits, SparseMatrix};
 use std::sync::Arc;
@@ -77,8 +77,8 @@ fn time_dependent_forcing_is_in_drift_and_generated_history_matches_stored()
 		multivariate::SparsePolynomial,
 	};
 	use quest_cfd::{
-		history::HistorySystem,
-		stream_history::{HistoryStreamLimits, TemporalHistoryRecipe},
+		histories::history::HistorySystem,
+		histories::stream_history::{HistoryStreamLimits, TemporalHistoryRecipe},
 	};
 	let symbols = (0..3)
 		.map(|i| Symbol::new(Owner::new(852), i))
@@ -220,7 +220,9 @@ fn arbitrary_tensor_rows_require_only_local_scratch_and_errors_propagate()
 #[test]
 fn scalar_bump_matches_normalized_reference_and_rejects_empty_support_and_capacity()
 -> Result<(), Box<dyn std::error::Error>> {
-	use quest_cfd::{coordinate_values::AmplitudeRecipe, kvn_recipe::CompactBumpRecipe};
+	use quest_cfd::{
+		lifting::kvn_recipe::CompactBumpRecipe, readout::coordinate_values::AmplitudeRecipe,
+	};
 	let grid = ConfigurationGrid::uniform(5, -1., 1., 2, 2, 10_000)?;
 	let bump = CompactBumpRecipe::new(&grid, vec![0.1; 5], 0.8, KvnRecipeLimits::default())?;
 	let reference = grid.initial_bump(&[0.1; 5], 0.8)?;

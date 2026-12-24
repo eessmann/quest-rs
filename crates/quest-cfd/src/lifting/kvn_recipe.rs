@@ -10,10 +10,10 @@
 )]
 use crate::{
 	CfdError,
-	configuration::ConfigurationGrid,
-	coordinate_values::{AmplitudeRecipe, DataIdentity, QueryCosts},
+	configuration_space::configuration::ConfigurationGrid,
+	histories::stream_history::HistoryRowDynamics,
 	polynomial::PolynomialOde,
-	stream_history::HistoryRowDynamics,
+	readout::coordinate_values::{AmplitudeRecipe, DataIdentity, QueryCosts},
 };
 use quest_numerics::Complex64;
 use std::ops::Deref;

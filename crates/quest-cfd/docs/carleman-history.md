@@ -189,8 +189,8 @@ and, in the initial block, calls a scalar initial-state recipe. It never builds
 a complete RHS.
 
 ```rust,ignore
-use quest_cfd::stream_history::{HistoryStreamLimits, TemporalHistoryRecipe};
-use quest_cfd::temporal_layout::{TemporalGrid, TemporalOrder};
+use quest_cfd::histories::stream_history::{HistoryStreamLimits, TemporalHistoryRecipe};
+use quest_cfd::histories::temporal_layout::{TemporalGrid, TemporalOrder};
 let grid = TemporalGrid::new(horizon, slabs, TemporalOrder::Dg2)?;
 let history = TemporalHistoryRecipe::new(&hierarchy, &grid, HistoryStreamLimits::default())?;
 let local_coo = history.rows(first_owned_row..last_owned_row)?;

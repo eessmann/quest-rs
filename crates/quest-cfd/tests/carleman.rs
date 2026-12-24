@@ -10,9 +10,9 @@ use mathcore::{
 	multivariate::{PolynomialLimits, SparsePolynomial},
 };
 use quest_cfd::{
-	carleman::{CarlemanLimits, SymmetricCarleman},
-	carleman_recipe::{CarlemanRecipeLimits, StatelessCarleman},
-	physical_model::PhysicalModel,
+	cases::physical_model::PhysicalModel,
+	lifting::carleman::{CarlemanLimits, SymmetricCarleman},
+	lifting::carleman_recipe::{CarlemanRecipeLimits, StatelessCarleman},
 	polynomial::PolynomialOde,
 };
 use std::sync::Arc;
@@ -119,7 +119,7 @@ fn the_layout_recovers_a_lifted_point_and_its_squares() {
 }
 #[test]
 fn normalized_symmetric_generator_intertwines_ordered_tensor_with_forcing_and_time() {
-	use quest_cfd::carleman::OrderedCarlemanReference;
+	use quest_cfd::lifting::carleman::OrderedCarlemanReference;
 	let limits = PolynomialLimits::default();
 	let symbols = (0..3)
 		.map(|i| Symbol::new(Owner::new(7702), i))
@@ -182,7 +182,7 @@ fn scalar_truncation_converges_and_defect_is_reported() {
 #[test]
 fn arbitrary_width_dimension_and_early_budget_rejection() {
 	use dashu_int::{UBig, ops::BitTest};
-	use quest_cfd::carleman::symmetric_dimension;
+	use quest_cfd::lifting::carleman::symmetric_dimension;
 	assert_eq!(
 		symmetric_dimension(&UBig::from(8u8), 3).unwrap(),
 		UBig::from(164u16)
@@ -201,7 +201,7 @@ fn arbitrary_width_dimension_and_early_budget_rejection() {
 }
 #[test]
 fn complete_burgers_hierarchy_converges_without_removing_modes() {
-	use quest_cfd::burgers::BurgersDg;
+	use quest_cfd::cases::burgers::BurgersDg;
 	let model = BurgersDg::new(4, 1, 0.1).unwrap();
 	let ode = model
 		.polynomial_ode(PolynomialLimits::default())
@@ -237,7 +237,7 @@ fn complete_burgers_hierarchy_converges_without_removing_modes() {
 }
 #[test]
 fn external_source_matches_affine_lift_and_time_validation() {
-	use quest_cfd::history::HistoryDynamics;
+	use quest_cfd::histories::history::HistoryDynamics;
 	use quest_numerics::Complex64;
 	let limits = PolynomialLimits::default();
 	let symbols = vec![
@@ -307,7 +307,7 @@ fn physical_defect_detects_inconsistent_moments_separately_from_top_order_trunca
 
 #[test]
 fn complete_kdv_order_two_uses_sparse_recipe_storage_under_default_budget() {
-	let model = quest_cfd::kdv::KdvDg::new(4, 2).unwrap();
+	let model = quest_cfd::cases::kdv::KdvDg::new(4, 2).unwrap();
 	let initial = model.initial_state(0.05).unwrap();
 	let norm = initial.iter().fold(0_f64, |n, v| n.hypot(*v));
 	let hierarchy = SymmetricCarleman::new(

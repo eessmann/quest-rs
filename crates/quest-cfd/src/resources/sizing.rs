@@ -210,7 +210,7 @@ pub fn estimate_carleman(
 		.statevector_budget_bytes
 		.parse::<UBig>()
 		.map_err(|_| CfdError::InvalidInput("invalid byte budget"))?;
-	let configuration = crate::carleman::symmetric_dimension(&UBig::from(m), order)?;
+	let configuration = crate::lifting::carleman::symmetric_dimension(&UBig::from(m), order)?;
 	let history =
 		&configuration * UBig::from(request.slabs) * UBig::from(request.temporal_coefficients);
 	let data_qubits = (&history - UBig::ONE).bit_len();

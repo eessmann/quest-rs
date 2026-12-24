@@ -8,7 +8,7 @@
 )]
 use crate::{
 	CfdError,
-	temporal_layout::{TemporalGrid, TemporalLayout, TemporalOrder},
+	histories::temporal_layout::{TemporalGrid, TemporalLayout, TemporalOrder},
 };
 use quest_numerics::{Complex64, SparseFormat, SparseLimits, SparseMatrix};
 

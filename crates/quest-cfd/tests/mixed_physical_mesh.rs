@@ -7,7 +7,7 @@
 	reason = "Bounded independent one-simplex fixture algebra and assertions"
 )]
 use quest_cfd::{
-	physical_model::PhysicalModel,
+	cases::physical_model::PhysicalModel,
 	physical_space::{
 		ExteriorCondition, ExteriorFacet, MixedAffineMeshView, PhysicalMeshLimits, PhysicalSpace,
 	},
@@ -221,7 +221,7 @@ fn unequal_cells_keep_all_coordinates_and_match_independent_p1_assembly()
 				let old_facets: Vec<_> = facets
 					.iter()
 					.enumerate()
-					.map(|(i, v)| quest_cfd::simplex::BoundaryFacet {
+					.map(|(i, v)| quest_cfd::geometry::simplex::BoundaryFacet {
 						vertices: v.clone(),
 						velocity: if i == 0 { None } else { Some(vec![[0.; 3]; d]) },
 						label: if i == 0 {
@@ -231,7 +231,7 @@ fn unequal_cells_keep_all_coordinates_and_match_independent_p1_assembly()
 						},
 					})
 					.collect();
-				let old = quest_cfd::simplex::SimplexBdm::from_mesh(
+				let old = quest_cfd::geometry::simplex::SimplexBdm::from_mesh(
 					d,
 					&vertices,
 					&cells,

@@ -12,12 +12,12 @@ use quest::{
 	distributed_constraints::{ConstraintLimits, RankPolicy},
 };
 use quest_cfd::{
-	box_geometry::BoxGeometry,
-	physical_model::PhysicalModel,
+	cases::physical_model::PhysicalModel,
+	geometry::box_geometry::BoxGeometry,
+	geometry::simplex::BoxBoundary,
 	physical_space::{
 		BoxConstraintOutcome, BoxConstraintRecipe, ConstraintRecipeLimits, PhysicalSpace,
 	},
-	simplex::BoxBoundary,
 };
 #[test]
 fn implicit_physical_chart_matches_full_dense_projection() -> Result<(), Box<dyn std::error::Error>>

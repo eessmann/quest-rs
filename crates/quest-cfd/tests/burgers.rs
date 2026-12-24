@@ -5,7 +5,7 @@
 	reason = "Bounded independent flux, viscosity and convergence references use direct indexed arithmetic; construction failures fail the test"
 )]
 use mathcore::multivariate::PolynomialLimits;
-use quest_cfd::{burgers::BurgersDg, physical_model::PhysicalModel};
+use quest_cfd::{cases::burgers::BurgersDg, cases::physical_model::PhysicalModel};
 #[test]
 fn full_dg1_burgers_retains_eight_modes_and_conserves_convective_energy() {
 	let dg = BurgersDg::new(4, 1, 0.).unwrap();

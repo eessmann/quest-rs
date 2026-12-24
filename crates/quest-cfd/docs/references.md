@@ -122,7 +122,7 @@ not establish agreement with a benchmark table or continuum solution.
 
 | Family | Source or reference definition | Attribution boundary |
 | --- | --- | --- |
-| 2D Taylor–Green | [Manifest](../cases/tgv2d.json) and [case implementation](../src/cases.rs) | Analytic velocity and pressure provide a manufactured/reference solution under the stated periodic domain, amplitudes and viscosity |
+| 2D Taylor–Green | [Manifest](../cases/tgv2d.json) and [case implementation](../src/cases/) | Analytic velocity and pressure provide a manufactured/reference solution under the stated periodic domain, amplitudes and viscosity |
 | 3D Taylor–Green | [Manifest](../cases/tgv3d.json) | The crate freezes its initial field and Re100/Re1600 conventions; resource estimates and coarse runs do not establish a converged turbulence reference |
 | 2D cavity | U. Ghia, K. N. Ghia and C. T. Shin, [High-Re solutions for incompressible flow using the Navier-Stokes equations and a multigrid method](https://doi.org/10.1016/0021-9991(82)90058-4), JCP 48, 387–411 (1982) | Compare profiles using the same lid speed, length, Reynolds number and steady-state criterion |
 | 3D cavity | S. Albensoeder and H. C. Kuhlmann, [Accurate three-dimensional lid-driven cavity flow](https://doi.org/10.1016/j.jcp.2004.12.024), JCP 206, 536–558 (2005) | Stationary side/end walls and lid-edge singularities matter; silently smoothing the lid changes the problem |

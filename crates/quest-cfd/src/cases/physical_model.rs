@@ -1,13 +1,13 @@
 //! The physical model seam: what every catalogue case integrates, samples and extracts from.
 use crate::{
 	CfdError,
+	cases::reference_rk4::{self, Rk4Attempt},
 	polynomial::{PolynomialEvidence, PolynomialProduct, PolynomialSnapshot, snapshot_quadratic},
-	reference_rk4::{self, Rk4Attempt},
 };
 use mathcore::multivariate::PolynomialLimits;
 use std::sync::Arc;
 
-pub use crate::reference_rk4::Rk4Progress;
+pub use crate::cases::reference_rk4::Rk4Progress;
 
 /// An integration that stopped early, with everything it had accepted.
 #[derive(Debug, thiserror::Error)]

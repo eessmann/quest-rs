@@ -11,8 +11,8 @@ use mathcore::{
 	multivariate::{PolynomialLimits, SparsePolynomial},
 };
 use quest_cfd::{
-	configuration::ConfigurationGrid,
-	configuration_flux::{ConfigurationFluxLimits, boundary_flux},
+	configuration_space::configuration::ConfigurationGrid,
+	configuration_space::configuration_flux::{ConfigurationFluxLimits, boundary_flux},
 	polynomial::PolynomialOde,
 };
 use quest_numerics::Complex64;

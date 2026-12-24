@@ -12,14 +12,14 @@
 use quest_cfd::{
 	CfdError,
 	cases::{Case, CaseId, CaseRequest, ReferenceRequest},
+	histories::paired_history::{
+		PairedHistoryLimits, PairedHistoryRequest, PairedObservation, run_paired_history_row,
+	},
+	histories::temporal_layout::{TemporalGrid, TemporalOrder},
 	lift::{
 		AdapterEvidence, Lift, LiftKind, LiftLimits, LiftOutcome, LiftReadout, LiftRequest,
 		LiftedError, LiftedReference,
 	},
-	paired_history::{
-		PairedHistoryLimits, PairedHistoryRequest, PairedObservation, run_paired_history_row,
-	},
-	temporal_layout::{TemporalGrid, TemporalOrder},
 };
 
 fn assert_close(name: &str, actual: &[f64], golden: &[f64], tolerance: f64) {

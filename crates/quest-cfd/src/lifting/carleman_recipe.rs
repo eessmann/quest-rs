@@ -8,8 +8,8 @@
 	reason = "Admitted dimensions/degrees bound exponent indices; binomial and resource arithmetic is checked, numerical results checked for finiteness"
 )]
 use crate::{
-	CfdError, carleman::CarlemanLayout, polynomial::PolynomialOde,
-	stream_history::HistoryRowDynamics,
+	CfdError, histories::stream_history::HistoryRowDynamics, lifting::carleman::CarlemanLayout,
+	polynomial::PolynomialOde,
 };
 use quest_numerics::Complex64;
 use std::sync::Arc;

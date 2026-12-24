@@ -48,7 +48,7 @@ $$
 B=\sum_{t=0}^{L-1}w_tS_t,
 $$
 
-the shifts can be described without enumerating basis states. [`TensorShiftEncoding`](../../quest-qsvt/src/structured.rs) combines modular additions on disjoint registers. Controlled ripple-carry gates implement the additions, and reversing them implements the adjoint.
+the shifts can be described without enumerating basis states. [`TensorShiftEncoding`](../../quest-qsvt/src/structured/shift.rs) combines modular additions on disjoint registers. Controlled ripple-carry gates implement the additions, and reversing them implements the adjoint.
 
 [`StructuredStencilEncoding`](../../quest-qsvt/src/structured/stencil.rs) freezes the complex weights and shift recipes. It removes zero-weight terms, pads the number of labels to $K=2^{\lceil\log_2\max(1,L)\rceil}$, and uses $\beta=\max_t|w_t|$, $\alpha=K\beta$. Uniform color preparation, a color-conditioned flag rotation and phase, and the selected arithmetic shift yield the block $B/\alpha$. Unused labels produce failure amplitudes. Coincident shifts can add in the matrix, so $\beta$ here is the largest **term weight**, not necessarily the largest assembled matrix entry.
 
@@ -79,7 +79,7 @@ costs remain explicit.
 
 ## 4. Stored sparse matrices: weighted matchings
 
-For a supplied sparse matrix, [`MatchingEncoding::from_sparse`](../../quest-qsvt/src/matching.rs) consumes canonical entries: duplicates have been summed deterministically and exact zeros removed by the [sparse numerical layer](../../quest-numerics/src/sparse.rs). In row-major order, it greedily colors the bipartite row-column graph. Each color has at most one entry per row and per column. If the maximum row and column degrees are $\Delta_r$ and $\Delta_c$, the nonempty construction uses
+For a supplied sparse matrix, [`MatchingEncoding::from_sparse`](../../quest-qsvt/src/matching/) consumes canonical entries: duplicates have been summed deterministically and exact zeros removed by the [sparse numerical layer](../../quest-numerics/src/sparse.rs). In row-major order, it greedily colors the bipartite row-column graph. Each color has at most one entry per row and per column. If the maximum row and column degrees are $\Delta_r$ and $\Delta_c$, the nonempty construction uses
 
 $$
 K_0\leq\Delta_r+\Delta_c-1,\qquad
@@ -117,11 +117,11 @@ Logical row and column range restrictions remove rectangular padding. Dummy colo
 
 ## 5. Compact replay and projector ownership
 
-The owning encoding holds an admitted [matching directory](../../quest-qsvt/src/matching_directory.rs): frozen matching records looked up by source, by destination and in source order, with each cycle leader marked. One generator turns any directory into the gate stream, so no dense $U$ or stored gate sequence is required. It walks each permutation cycle once from its leader and realizes the leader's transpositions by Gray-code ladders, at a cost linear in the touched columns. Admission checks the records against the header and dry-runs both orientations before any gate is emitted. The budgeted `replay_oracle` conversion is available for small consumers that need expanded instructions, and `apply_reference` applies the same unitary directly, without the stream, as its independent check.
+The owning encoding holds an admitted [matching directory](../../quest-qsvt/src/matching_directory/): frozen matching records looked up by source, by destination and in source order, with each cycle leader marked. One generator turns any directory into the gate stream, so no dense $U$ or stored gate sequence is required. It walks each permutation cycle once from its leader and realizes the leader's transpositions by Gray-code ladders, at a cost linear in the touched columns. Admission checks the records against the header and dry-runs both orientations before any gate is emitted. The budgeted `replay_oracle` conversion is available for small consumers that need expanded instructions, and `apply_reference` applies the same unitary directly, without the stream, as its independent check.
 
 `LogicalSpace::constrained_range` represents fixed ancilla bits plus a range in packed free-bit coordinates. Free physical bits in ascending order determine the logical coordinate order. This expresses flag/color success and unpadded ranges without a projector table of length $2^Q$.
 
-[`ReplayTransform`](../../quest-qsvt/src/replay_transform.rs) owns the encoding and actual projector-phase payload. It lends its `TransformSchedule`, which retains the encoding's scalar descriptor, phases, readout, conversion roundoff, and optional response bound without retaining the full coefficient source. Semantic steps are visited lazily. Native execution consumes a copy of that schedule with an owned matching shard, and rejects a schedule whose descriptor differs from the one the shard's header gives. Construction from arbitrary phases makes no certification claim; `from_certified_projector` preserves the exact admitted phase values and readout covered by the supplied certificate, and charges what that certificate keeps rather than its verification peak.
+[`ReplayTransform`](../../quest-qsvt/src/replay/transform.rs) owns the encoding and actual projector-phase payload. It lends its `TransformSchedule`, which retains the encoding's scalar descriptor, phases, readout, conversion roundoff, and optional response bound without retaining the full coefficient source. Semantic steps are visited lazily. Native execution consumes a copy of that schedule with an owned matching shard, and rejects a schedule whose descriptor differs from the one the shard's header gives. Construction from arbitrary phases makes no certification claim; `from_certified_projector` preserves the exact admitted phase values and readout covered by the supplied certificate, and charges what that certificate keeps rather than its verification peak.
 
 The scalar reference walks the schedule's steps over the encoding's direct kernel and never lowers to gates, so it checks the gate lowering independently. `TransformSchedule::input_state` and `success_amplitudes` place the input in the success sector and read the result from it.
 
@@ -135,7 +135,7 @@ $$
 A^{-1}=W\Sigma^{-1}V^\dagger.
 $$
 
-The [history solver](../src/solve.rs) therefore constructs an encoding of $A^\dagger=W\Sigma V^\dagger$. Its odd response approximates $c\alpha A^{-1}$, taking the normalized RHS to unnormalized successful amplitudes
+The [history solver](../src/solve/) therefore constructs an encoding of $A^\dagger=W\Sigma V^\dagger$. Its odd response approximates $c\alpha A^{-1}$, taking the normalized RHS to unnormalized successful amplitudes
 
 $$
 y\approx c\alpha A^{-1}b/\|b\|_2.
@@ -149,7 +149,7 @@ $$
 
 The decoded result belongs to the history's mass-scaled configuration coordinates. It is not automatically an unweighted physical field or a normalized final-time probability distribution.
 
-[`GeometricReciprocal`](../../quest-qsvt/src/reciprocal.rs) uses the odd polynomial
+[`GeometricReciprocal`](../../quest-qsvt/src/reciprocal/) uses the odd polynomial
 
 $$
 g_b(x)=c\,\frac{1-(1-x^2)^b}{x},\qquad g_b(0)=0,

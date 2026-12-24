@@ -4,7 +4,7 @@
 	clippy::panic_in_result_fn,
 	reason = "Ordering and progress assertions fail these bounded tests directly"
 )]
-use quest_cfd::{CfdError, physical_model::PhysicalModel};
+use quest_cfd::{CfdError, cases::physical_model::PhysicalModel};
 use std::cell::Cell;
 
 /// Unit drift in one coordinate, counting calls and rejecting one chosen accepted step.

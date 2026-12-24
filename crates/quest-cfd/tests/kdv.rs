@@ -5,7 +5,7 @@
 	reason = "Bounded independent Airy, doubled-field energy and refinement references use indexed arithmetic; construction failures fail the test"
 )]
 use mathcore::multivariate::PolynomialLimits;
-use quest_cfd::{kdv::KdvDg, physical_model::PhysicalModel};
+use quest_cfd::{cases::kdv::KdvDg, cases::physical_model::PhysicalModel};
 #[test]
 fn frozen_kdv_keeps_the_evolving_auxiliary_field() {
 	let model = KdvDg::new(4, 2).unwrap();
@@ -85,7 +85,7 @@ fn nonlinear_combined_energy_and_means_are_conserved_and_direct_fluxes_match() {
 }
 #[test]
 fn frozen_initial_state_keeps_all_twenty_four_carleman_coordinates() {
-	use quest_cfd::carleman::{CarlemanLimits, SymmetricCarleman};
+	use quest_cfd::lifting::carleman::{CarlemanLimits, SymmetricCarleman};
 	let model = KdvDg::new(4, 2).unwrap();
 	let initial = model.initial_state(0.05).unwrap();
 	let ode = model
@@ -110,7 +110,7 @@ fn frozen_initial_state_keeps_all_twenty_four_carleman_coordinates() {
 }
 #[test]
 fn rejects_complete_state_and_assembly_budgets_before_growth() {
-	use quest_cfd::kdv::{KdvLimits, KdvMode};
+	use quest_cfd::cases::kdv::{KdvLimits, KdvMode};
 	assert!(KdvDg::new(1, 2).is_err());
 	assert!(KdvDg::new(4, 1).is_err());
 	assert!(KdvDg::new(u32::MAX, 3).is_err());

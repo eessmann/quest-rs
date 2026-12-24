@@ -1,7 +1,7 @@
 use super::{PhysicalSpace, Point, dot, mass_apply};
 use crate::{
 	CfdError,
-	physical_model::{PhysicalModel, bdm_work_per_step},
+	cases::physical_model::{PhysicalModel, bdm_work_per_step},
 };
 impl PhysicalSpace {
 	pub(super) fn assemble_viscosity(&self) -> (Vec<Vec<f64>>, Vec<f64>) {

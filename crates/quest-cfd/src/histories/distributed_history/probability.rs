@@ -8,11 +8,11 @@
 use super::{HistoryStep, PreparedHistoryInverse, capacity, common, native, plus, times};
 use crate::{
 	CfdError,
-	coordinate_values::{
+	readout::coordinate_values::{
 		CoordinateObservable, DataIdentity, FNV1A_START, ObservableDeclaration, QueryCosts,
 		count_word, fnv1a,
 	},
-	probability_observation::{DiagonalRange, HistoryProjection, SamplingPlan},
+	readout::probability_observation::{DiagonalRange, HistoryProjection, SamplingPlan},
 	stage,
 };
 use quest::collective::{CollectiveRegister, Operation};
@@ -332,7 +332,7 @@ impl PreparedHistoryInverse<'_, '_, '_> {
 	/// Count fresh coherent preparation and complete inverse repetitions for a sampling plan.
 	/// The pure planner's caller probability/range premises and i.i.d. contract still apply.
 	/// This does not bind or verify those premises to this source. Every attempt measures flags,
-	/// and is charged [`SHOT_DECODE_WORK`](crate::probability_observation::SHOT_DECODE_WORK) and
+	/// and is charged [`SHOT_DECODE_WORK`](crate::readout::probability_observation::SHOT_DECODE_WORK) and
 	/// the observable's selection work. The first N selected outcomes are charged its whole
 	/// query work.
 	/// # Errors

@@ -438,7 +438,7 @@ pub(super) fn materialize(
 		for &id in *ids {
 			points.push(view.vertices[id]);
 		}
-		cells.push(crate::simplex::physical_cell(
+		cells.push(crate::geometry::simplex::physical_cell(
 			points,
 			vec![[0; 3]; count.d + 1],
 			count.d,
@@ -447,7 +447,8 @@ pub(super) fn materialize(
 	let mut faces = super::reserved(plan.len())?;
 	for f in plan {
 		let nodes = f.left_nodes[..count.d].to_vec();
-		let mut face = crate::simplex::make_face(&cells, &(f.left, nodes), None, count.d, 1)?;
+		let mut face =
+			crate::geometry::simplex::make_face(&cells, &(f.left, nodes), None, count.d, 1)?;
 		face.right = f.right;
 		face.right_nodes = if f.right.is_some() {
 			f.right_nodes[..count.d].to_vec()

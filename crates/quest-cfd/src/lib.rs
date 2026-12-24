@@ -1,39 +1,20 @@
-//! Full constrained BDM1 incompressible DG foundation.
+//! Full constrained BDM1/BDM2 incompressible DG, lifting, causal histories and QSVT readout.
 
 /// The unit tests share the integration tests' support module, which names this crate.
 #[cfg(all(test, feature = "distributed"))]
 extern crate self as quest_cfd;
 
-pub mod box_geometry;
-pub mod burgers;
 pub mod cases;
-pub mod cavity_observations;
-pub mod constructed_resources;
-pub mod cylinder;
-pub mod cylinder_high_order;
-pub mod kdv;
+pub mod configuration_space;
+pub mod geometry;
+pub mod histories;
 pub mod lift;
-pub mod observations;
-pub mod physical_model;
+pub mod lifting;
 pub mod physical_space;
 pub mod polynomial;
+pub mod readout;
 pub mod resources;
-pub mod simplex;
 pub mod solve;
-
-mod bdm;
-mod configuration_space;
-mod histories;
-mod lifting;
-mod readout;
-mod reference_rk4;
-mod storage;
-
-pub use bdm::{AssemblyDiagnostics, PeriodicBdm1, PressureRecovery};
-pub use configuration_space::*;
-pub use histories::*;
-pub use lifting::*;
-pub use readout::*;
 
 use std::borrow::Cow;
 
@@ -77,7 +58,7 @@ pub enum CfdError {
 	},
 	/// A classical integration stopped before its last step.
 	#[error(transparent)]
-	Integration(Box<physical_model::IntegrationFailure>),
+	Integration(Box<cases::physical_model::IntegrationFailure>),
 	/// A collective step was rejected by another rank, or its common inputs differed.
 	#[cfg(feature = "quantum")]
 	#[error(transparent)]

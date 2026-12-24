@@ -7,9 +7,9 @@ use clap::Parser;
 use quest_cfd::{
 	CfdError,
 	cases::{CaseId, CaseRequest, ReferenceRequest},
-	configuration_diagnostics::{concentration, regularization_resolution},
+	configuration_space::configuration_diagnostics::{concentration, regularization_resolution},
+	histories::temporal_layout::{TemporalGrid, TemporalOrder},
 	lift::{LiftAdapter, LiftKind, LiftLimits, LiftOutcome, LiftRequest},
-	temporal_layout::{TemporalGrid, TemporalOrder},
 };
 use serde_json::json;
 

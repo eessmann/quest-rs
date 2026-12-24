@@ -1,163 +1,19 @@
-//! Bounded complete polynomial-time lifting in original broken physical coordinates.
+//! Physical-space assembly, lifting projection and pressure recovery for polynomial-time boundaries.
 #![allow(
 	clippy::arithmetic_side_effects,
 	clippy::indexing_slicing,
 	clippy::suboptimal_flops,
 	reason = "Admission bounds all complete physical arrays and finite quadrature arithmetic"
 )]
-use super::{PhysicalSpace, Point, basis::facet_nodes, dot, mass_apply, reserved};
-use crate::{CfdError, physical_model::PhysicalModel};
 
-const fn invalid() -> CfdError {
-	CfdError::InvalidInput("polynomial physical boundary shape/constraint/resource failure")
-}
-fn add(a: usize, b: usize) -> Result<usize, CfdError> {
-	a.checked_add(b).ok_or_else(invalid)
-}
-fn mul(a: usize, b: usize) -> Result<usize, CfdError> {
-	a.checked_mul(b).ok_or_else(invalid)
-}
-fn payload<T>(v: &Vec<T>) -> Result<usize, CfdError> {
-	mul(v.capacity(), size_of::<T>())
-}
-fn matrix(v: &Vec<Vec<f64>>) -> Result<usize, CfdError> {
-	v.iter().try_fold(payload(v)?, |n, r| add(n, payload(r)?))
-}
-fn finite(v: &[f64]) -> bool {
-	v.iter().all(|x| x.is_finite())
-}
+use super::super::{PhysicalSpace, Point, basis::facet_nodes, dot, mass_apply, reserved};
+use super::types::{
+	BoundaryFacetLayout, BoundaryLimits, BoundaryResources, BoundaryTimeCoefficient,
+	ConvectionPower, NaturalTractionTimeCoefficient, PolynomialBoundary, add, finite, invalid,
+	matrix, mul, payload,
+};
+use crate::{CfdError, cases::physical_model::PhysicalModel};
 
-/// Original exterior face index, outward normal and complete nodal trace ordering.
-#[derive(Clone, Debug)]
-pub struct BoundaryFacetLayout {
-	pub face: usize,
-	pub normal: Point,
-	pub nodes: Vec<Point>,
-}
-/// One coefficient of t^k, with every broken velocity and full exterior trace mode.
-///
-/// Lifting/body force use cell, component, scalar-node order. Prescribed traces use
-/// Dirichlet faces in `dirichlet_facets()` order, vertex nodes then edge midpoints.
-/// Body force is physical acceleration, integrated against test functions with M.
-#[derive(Clone, Debug)]
-pub struct BoundaryTimeCoefficient {
-	pub lifting: Vec<f64>,
-	pub prescribed: Vec<Vec<Point>>,
-	pub body_force: Vec<f64>,
-}
-impl BoundaryTimeCoefficient {
-	/// Bounded reference helper; allocations are bounded by the admitted `PhysicalSpace`.
-	/// # Errors
-	/// Rejects failed allocation or invalid geometry.
-	pub fn zero(space: &PhysicalSpace) -> Result<Self, CfdError> {
-		let n = space.diagnostics.local_velocity_dimension;
-		Ok(Self {
-			lifting: vec![0.; n],
-			body_force: vec![0.; n],
-			prescribed: space
-				.dirichlet_facets()?
-				.iter()
-				.map(|f| vec![[0.; 3]; f.nodes.len()])
-				.collect(),
-		})
-	}
-}
-/// One time coefficient of prescribed `nu grad(u)n - p n` on every natural facet.
-#[derive(Clone, Debug)]
-pub struct NaturalTractionTimeCoefficient {
-	pub values: Vec<Vec<Point>>,
-}
-impl NaturalTractionTimeCoefficient {
-	/// Zero traction in the complete natural facet-node ordering.
-	/// # Errors
-	/// Rejects allocation or invalid geometry.
-	pub fn zero(space: &PhysicalSpace) -> Result<Self, CfdError> {
-		Ok(Self {
-			values: space
-				.natural_traction_facets()?
-				.iter()
-				.map(|f| vec![[0.; 3]; f.nodes.len()])
-				.collect(),
-		})
-	}
-}
-/// Separate constructor, drift and pressure work ceilings; all are classical bounds.
-#[derive(Clone, Copy, Debug)]
-pub struct BoundaryLimits {
-	pub max_time_degree: usize,
-	pub max_bytes: usize,
-	pub max_construction_work: usize,
-	pub max_drift_work: usize,
-	pub max_pressure_work: usize,
-}
-impl Default for BoundaryLimits {
-	fn default() -> Self {
-		Self {
-			max_time_degree: 8,
-			max_bytes: 256 * 1024 * 1024,
-			max_construction_work: 1_000_000_000,
-			max_drift_work: 1_000_000_000,
-			max_pressure_work: usize::try_from(10_000_000_000_u64).unwrap_or(usize::MAX),
-		}
-	}
-}
-/// Managed source plus operation scratch; allocator/kernel metadata and RSS excluded.
-#[derive(Clone, Copy, Debug, serde::Serialize)]
-pub struct BoundaryResources {
-	pub retained_bytes: usize,
-	pub borrowed_space_bytes: usize,
-	/// Mesh-declared other owners live during this source operation; absent when zero.
-	#[serde(skip_serializing_if = "Option::is_none")]
-	pub external_retained_bytes: Option<usize>,
-	pub peak_bytes: usize,
-	pub construction_work: usize,
-	pub drift_work: usize,
-	pub pressure_work: usize,
-}
-/// Full joint extraction includes every direct physical residual query and exact
-/// polynomial preparation. Output remains bounded numerical extraction evidence.
-#[derive(Clone, Copy, Debug)]
-pub struct BoundaryExtractionLimits {
-	pub polynomial: mathcore::multivariate::PolynomialLimits,
-	pub max_drift_evaluations: usize,
-	pub max_work: usize,
-	/// Includes borrowed physical source, joint snapshot and transformed output.
-	pub max_bytes: usize,
-}
-impl Default for BoundaryExtractionLimits {
-	fn default() -> Self {
-		Self {
-			polynomial: mathcore::multivariate::PolynomialLimits::default(),
-			max_drift_evaluations: 10000,
-			max_work: usize::try_from(10_000_000_000_u64).unwrap_or(usize::MAX),
-			max_bytes: 512 * 1024 * 1024,
-		}
-	}
-}
-/// Conservative inviscid power and its independent central boundary expression.
-#[derive(Clone, Copy, Debug)]
-pub struct ConvectionPower {
-	pub force_power: f64,
-	pub boundary_power: f64,
-}
-/// Complete physical lifting u=Qa+ell(t), without projecting the supplied ell away.
-///
-/// Prescribed normal velocity is admitted only after coefficientwise full polynomial
-/// continuity. Central boundary convection is polynomial and uses the full g; it
-/// is neither an upwind inflow/outflow solver nor a claim of boundary stability.
-/// Supports the original closed boxes and validated closed or mixed affine owners.
-/// Mixed natural data are prescribed unsymmetrized viscous-pressure traction.
-/// Distributed lifting uses a separate contract.
-#[derive(Debug)]
-pub struct PolynomialBoundary<'space> {
-	space: &'space PhysicalSpace,
-	coefficients: Vec<BoundaryTimeCoefficient>,
-	traction: Vec<NaturalTractionTimeCoefficient>,
-	trace_values: Vec<Vec<Vec<f64>>>,
-	lifting_projection: Vec<Vec<f64>>,
-	resources: BoundaryResources,
-	limits: BoundaryLimits,
-}
 impl PhysicalSpace {
 	/// Full scalar nodal positions in each cell, matching broken coefficient order.
 	/// # Errors
@@ -451,7 +307,7 @@ impl<'space> PolynomialBoundary<'space> {
 			return Err(invalid());
 		}
 		let mut trace_values = reserved(space.faces.len())?;
-		let trace_basis = super::Basis::new(space.dimension - 1, space.order)?;
+		let trace_basis = super::super::Basis::new(space.dimension - 1, space.order)?;
 		if trace_basis.retained_bytes()? > 4 * 1024 * 1024 {
 			return Err(invalid());
 		}
@@ -460,7 +316,7 @@ impl<'space> PolynomialBoundary<'space> {
 			if face.right.is_none() {
 				// Recover facet barycentrics from the fixed nodal physical basis:
 				// volume vertex coordinates are the first d+1 basis nodes.
-				for (bary, _) in super::basis::quadrature(space.dimension - 1) {
+				for (bary, _) in super::super::basis::quadrature(space.dimension - 1) {
 					row.push(trace_basis.values(&bary)?);
 				}
 			}
@@ -570,14 +426,14 @@ impl<'space> PolynomialBoundary<'space> {
 		time: f64,
 		state: &[f64],
 		pressure: &[Vec<f64>],
-		side: super::BoxBoundarySide,
+		side: super::super::BoxBoundarySide,
 	) -> Result<Point, CfdError> {
 		self.boundary_force_with_limits(
 			time,
 			state,
 			pressure,
 			side,
-			super::MechanicalTractionLimits::default(),
+			super::super::MechanicalTractionLimits::default(),
 		)
 	}
 	/// Bounded traction with admission before lifting reconstruction.
@@ -588,8 +444,8 @@ impl<'space> PolynomialBoundary<'space> {
 		time: f64,
 		state: &[f64],
 		pressure: &[Vec<f64>],
-		side: super::BoxBoundarySide,
-		limits: super::MechanicalTractionLimits,
+		side: super::super::BoxBoundarySide,
+		limits: super::super::MechanicalTractionLimits,
 	) -> Result<Point, CfdError> {
 		self.admit(time, state)?;
 		self.space.admit_traction(
@@ -630,10 +486,10 @@ impl<'space> PolynomialBoundary<'space> {
 		&self,
 		state_len: usize,
 		label: &str,
-		limits: super::MechanicalTractionLimits,
+		limits: super::super::MechanicalTractionLimits,
 	) -> Result<(), CfdError> {
 		self.space.admit_traction_selected(
-			super::pressure_observables::TractionSelector::Label(label),
+			super::super::pressure_observables::TractionSelector::Label(label),
 			limits,
 			state_len,
 			self.resources.drift_work,
@@ -649,10 +505,10 @@ impl<'space> PolynomialBoundary<'space> {
 		state: &[f64],
 		pressure: &[Vec<f64>],
 		label: &str,
-		limits: super::MechanicalTractionLimits,
+		limits: super::super::MechanicalTractionLimits,
 	) -> Result<Point, CfdError> {
 		self.admit(time, state)?;
-		let selector = super::pressure_observables::TractionSelector::Label(label);
+		let selector = super::super::pressure_observables::TractionSelector::Label(label);
 		self.space.admit_traction_selected(
 			selector,
 			limits,
@@ -702,7 +558,11 @@ impl<'space> PolynomialBoundary<'space> {
 		self.admit(time, state)?;
 		self.coefficients_with_modes(state, &self.powers(time)?)
 	}
-	fn coefficients_with_modes(&self, state: &[f64], modes: &[f64]) -> Result<Vec<f64>, CfdError> {
+	pub(super) fn coefficients_with_modes(
+		&self,
+		state: &[f64],
+		modes: &[f64],
+	) -> Result<Vec<f64>, CfdError> {
 		let mut u = self.space.coefficients(state)?;
 		for (c, b) in self.coefficients.iter().zip(modes) {
 			for (v, ell) in u.iter_mut().zip(&c.lifting) {
@@ -766,7 +626,7 @@ impl<'space> PolynomialBoundary<'space> {
 		clippy::too_many_lines,
 		reason = "One common conservative/advective force preserves explicit interior, Dirichlet and natural boundary signs"
 	)]
-	fn force(
+	pub(super) fn force(
 		&self,
 		u: &[f64],
 		modes: &[f64],
@@ -999,7 +859,7 @@ impl<'space> PolynomialBoundary<'space> {
 		&self,
 		time: f64,
 		state: &[f64],
-	) -> Result<super::PhysicalPressureRecovery, CfdError> {
+	) -> Result<super::super::PhysicalPressureRecovery, CfdError> {
 		if self.space.faces.iter().any(|f| f.outflow) {
 			return Err(CfdError::InvalidInput(
 				"natural traction pressure requires the general pressure report",
@@ -1014,7 +874,7 @@ impl<'space> PolynomialBoundary<'space> {
 	/// Rejects the same shape-independent resource ceilings as pressure recovery.
 	pub fn pressure_query_resources(
 		&self,
-	) -> Result<Option<super::PhysicalMeshQueryResources>, CfdError> {
+	) -> Result<Option<super::super::PhysicalMeshQueryResources>, CfdError> {
 		self.space.admit_mesh_pressure_extra(
 			self.resources.retained_bytes,
 			mul(self.space.diagnostics.local_velocity_dimension, 256)?,
@@ -1028,7 +888,7 @@ impl<'space> PolynomialBoundary<'space> {
 		&self,
 		time: f64,
 		state: &[f64],
-	) -> Result<super::GeneralPressureRecovery, CfdError> {
+	) -> Result<super::super::GeneralPressureRecovery, CfdError> {
 		let mesh_resources = self.pressure_query_resources()?;
 		let u = self.coefficients_at(time, state)?;
 		let f = self.momentum_force(time, state)?;
@@ -1044,157 +904,5 @@ impl<'space> PolynomialBoundary<'space> {
 		)?;
 		recovery.mesh_resources = mesh_resources;
 		Ok(recovery)
-	}
-}
-
-impl crate::polynomial::PolynomialOde {
-	/// Extract complete known polynomial-time BDM1/P0 or BDM2/P1 dynamics.
-	///
-	/// Joint quadratic polarization uses all coordinates plus every supplied time
-	/// power as independent data modes. `MathCore` coalesces their exact recorded
-	/// dyadic coefficients after replacing mode k by t^k and differentiating ell.
-	/// Time is external; no physical coordinate is removed. This is a numerical
-	/// snapshot of the finite assembly, not an exact roundoff certificate.
-	/// # Errors
-	/// Rejects joint dimension above64, aggregate query/byte/work limits, polynomial
-	/// limits or failed independent physical-time comparisons.
-	#[allow(
-		clippy::too_many_lines,
-		reason = "Joint extraction admission, exact time substitution and numerical evidence form one reviewable operation"
-	)]
-	pub fn from_polynomial_boundary(
-		problem: &PolynomialBoundary<'_>,
-		limits: BoundaryExtractionLimits,
-	) -> Result<crate::polynomial::PolynomialSnapshot, CfdError> {
-		use mathcore::{
-			RBig,
-			arithmetic::ExactConstant,
-			exact::{Owner, Symbol},
-			multivariate::{SparsePolynomial, rational_constant},
-		};
-		let n = problem.dimension();
-		let modes = problem.coefficients.len();
-		let joint = add(n, modes)?;
-		if n == 0
-			|| joint > 64
-			|| joint > limits.polynomial.max_variables
-			|| add(n, 1)? > limits.polynomial.max_variables
-			|| mul(modes - 1, 2)?.checked_add(2).is_none_or(|d| {
-				u32::try_from(d).map_or(true, |degree| degree > limits.polynomial.max_degree)
-			}) {
-			return Err(invalid());
-		}
-		let queries = add(add(mul(2, mul(joint, joint)?)?, 8)?, 21)?;
-		let per_row = add(add(1, joint)?, mul(joint, add(joint, 1)?)? / 2)?;
-		let terms = mul(joint, per_row)?;
-		let work = add(
-			mul(queries, problem.resources.drift_work)?,
-			mul(mul(terms, add(joint, 8)?)?, 4096)?,
-		)?;
-		let bytes = add(
-			problem.resources.peak_bytes,
-			mul(limits.polynomial.max_bytes, 4)?,
-		)?;
-		if queries > limits.max_drift_evaluations
-			|| work > limits.max_work
-			|| bytes > limits.max_bytes
-			|| terms > limits.polynomial.max_terms
-		{
-			return Err(invalid());
-		}
-		let mut snapshot = crate::polynomial::snapshot_quadratic(
-			joint,
-			|point| {
-				let state = &point[..n];
-				let modes = &point[n..];
-				let u = problem.coefficients_with_modes(state, modes)?;
-				let f = problem.force(&u, modes, false, false)?;
-				let mut out = problem
-					.space
-					.chart
-					.iter()
-					.map(|q| dot(q, &f))
-					.collect::<Vec<_>>();
-				out.resize(joint, 0.);
-				Ok(out)
-			},
-			limits.polynomial,
-		)?;
-		let symbols = (0..=n)
-			.map(|i| {
-				Ok(Symbol::new(
-					Owner::new(0x4346_4442_4354_494d),
-					u64::try_from(i).map_err(|_| invalid())?,
-				))
-			})
-			.collect::<Result<Vec<_>, CfdError>>()?;
-		let mut equations = reserved(n)?;
-		for (row, p) in snapshot.dynamics.components().iter().take(n).enumerate() {
-			let mut output = reserved(add(p.terms().count(), modes)?)?;
-			for (powers, coefficient) in p.terms() {
-				let mut exponents = powers[..n].to_vec();
-				let mut time = 0u32;
-				for (k, &exponent) in powers[n..].iter().enumerate() {
-					time = time
-						.checked_add(
-							exponent
-								.checked_mul(u32::try_from(k).map_err(|_| invalid())?)
-								.ok_or_else(invalid)?,
-						)
-						.ok_or_else(invalid)?;
-				}
-				exponents.push(time);
-				output.push((exponents, coefficient.clone()));
-			}
-			for (k, projection) in problem.lifting_projection.iter().enumerate().skip(1) {
-				let mut powers = vec![0; n + 1];
-				powers[n] = u32::try_from(k - 1).map_err(|_| invalid())?;
-				let coefficient = -rational_constant(
-					&ExactConstant::Binary64(projection[row]),
-					limits.polynomial,
-				)? * RBig::from(u32::try_from(k).map_err(|_| invalid())?);
-				output.push((powers, coefficient));
-			}
-			equations.push(SparsePolynomial::from_terms(
-				symbols.clone(),
-				output,
-				limits.polynomial,
-			)?);
-		}
-		snapshot.dynamics = Self::from_polynomials(equations, n, limits.polynomial)?;
-		// Independent off-node physical times and complete nonzero states test the
-		// transformed residual rather than merely reproducing extraction samples.
-		for probe in 1..=7u32 {
-			let time = f64::from(probe) * 0.23 - 0.7;
-			let state = (0..n)
-				.map(|i| {
-					Ok((f64::from(u32::try_from(i + 1).map_err(|_| invalid())?)
-						* f64::from(probe)
-						* 0.173)
-						.sin()
-						* 0.03)
-				})
-				.collect::<Result<Vec<_>, CfdError>>()?;
-			let direct = problem.drift(time, &state)?;
-			let reconstructed = snapshot.dynamics.drift(time, &state)?;
-			for (a, b) in direct.iter().zip(&reconstructed) {
-				let error = (a - b).abs();
-				snapshot.evidence.independent_probe_max_error =
-					snapshot.evidence.independent_probe_max_error.max(error);
-				snapshot.evidence.independent_probe_scaled_error = snapshot
-					.evidence
-					.independent_probe_scaled_error
-					.max(error / a.abs().max(1.));
-			}
-			snapshot.evidence.drift_evaluations = add(snapshot.evidence.drift_evaluations, 1)?;
-		}
-		if snapshot.evidence.independent_probe_scaled_error > 2e-9 {
-			return Err(CfdError::Assembly(
-				"complete polynomial-time boundary snapshot failed independent probes",
-			));
-		}
-		snapshot.evidence.physical_dimension = n;
-		snapshot.evidence.status="numerical joint quadratic snapshot of complete BDM1/P0 or BDM2/P1 with general admitted polynomial-time full lifting, prescribed trace, body force and lifting derivative; external time is not a physical coordinate; exact recorded dyadics and probe evidence do not certify original assembly roundoff".into();
-		Ok(snapshot)
 	}
 }

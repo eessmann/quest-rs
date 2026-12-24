@@ -4,10 +4,10 @@
 	reason = "Independent analytic reference and bounded admission tests"
 )]
 use quest_cfd::{
-	classical_history::{ReferenceBudget, solve_reference},
-	history::HistorySystem,
-	physical_model::PhysicalModel,
-	temporal_layout::{TemporalGrid, TemporalOrder},
+	cases::physical_model::PhysicalModel,
+	histories::classical_history::{ReferenceBudget, solve_reference},
+	histories::history::HistorySystem,
+	histories::temporal_layout::{TemporalGrid, TemporalOrder},
 };
 use quest_numerics::{Complex64, SparseFormat, SparseLimits, SparseMatrix};
 use std::sync::Arc;
@@ -57,8 +57,8 @@ fn complex_constant_history_is_recovered_and_budget_checked()
 fn burgers_history_refines_time_at_fixed_full_physical_and_lift_dimensions()
 -> Result<(), Box<dyn std::error::Error>> {
 	use quest_cfd::{
-		burgers::BurgersDg,
-		carleman::{CarlemanLimits, SymmetricCarleman},
+		cases::burgers::BurgersDg,
+		lifting::carleman::{CarlemanLimits, SymmetricCarleman},
 	};
 	let model = BurgersDg::new(4, 1, 0.1)?;
 	let initial = model.initial_state(0.01)?;

@@ -1,12 +1,13 @@
 //! Taylor–Green and cavity boxes at either physical order, over one internal flow seam.
 use super::{BenchmarkContract, CaseId};
 use crate::{
-	AssemblyDiagnostics, CfdError,
-	box_geometry::BoxGeometry,
-	cavity_observations::{Cavity3dObservations, cavity_3d_probes},
-	physical_model::PhysicalModel,
+	CfdError,
+	cases::physical_model::PhysicalModel,
+	geometry::bdm::AssemblyDiagnostics,
+	geometry::box_geometry::BoxGeometry,
+	geometry::simplex::{SimplexBdm, SimplexPressureRecovery},
 	physical_space::{PhysicalPressureRecovery, PhysicalSpace},
-	simplex::{SimplexBdm, SimplexPressureRecovery},
+	readout::cavity_observations::{Cavity3dObservations, cavity_3d_probes},
 };
 
 type Point = [f64; 3];

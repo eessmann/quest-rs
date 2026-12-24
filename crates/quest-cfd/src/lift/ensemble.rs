@@ -9,11 +9,11 @@ use super::{EnsembleKind, request::Sampling};
 use crate::{
 	CfdError,
 	cases::ReferenceRequest,
-	configuration::ConfigurationGrid,
-	coordinate_values::{AmplitudeRecipe as _, DataIdentity},
-	kvn_recipe::{CompactBumpRecipe, KvnRecipeLimits},
-	physical_model::{PhysicalModel, admit_work},
+	cases::physical_model::{PhysicalModel, admit_work},
+	configuration_space::configuration::ConfigurationGrid,
+	lifting::kvn_recipe::{CompactBumpRecipe, KvnRecipeLimits},
 	polynomial::{PolynomialOde, ScalingEvidence},
+	readout::coordinate_values::{AmplitudeRecipe as _, DataIdentity},
 };
 use std::sync::Arc;
 

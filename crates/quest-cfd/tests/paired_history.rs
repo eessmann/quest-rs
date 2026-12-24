@@ -4,10 +4,10 @@
 	reason = "Independent bounded numerical assertions intentionally fail a test"
 )]
 use quest_cfd::{
-	lift::{LiftKind, LiftReadout},
-	paired_history::{
+	histories::paired_history::{
 		PairedHistoryLimits, PairedHistoryRequest, PairedObservation, run_paired_history_row,
 	},
+	lift::{LiftKind, LiftReadout},
 };
 
 #[test]

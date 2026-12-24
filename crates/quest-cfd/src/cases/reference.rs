@@ -1,6 +1,8 @@
 //! A case's classical reference: the drift integrated by RK4, with that case's observables.
 use super::{BoxObservables, CaseId};
-use crate::{PressureRecovery, cylinder::CylinderSnapshot, kdv::KdvMode};
+use crate::{
+	cases::kdv::KdvMode, geometry::bdm::PressureRecovery, geometry::cylinder::CylinderSnapshot,
+};
 
 /// How long to integrate, and at most how much work to spend on it.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]

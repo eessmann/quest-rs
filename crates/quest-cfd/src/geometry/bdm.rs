@@ -8,7 +8,7 @@
 
 use crate::{
 	CfdError,
-	physical_model::{PhysicalModel, bdm_work_per_step},
+	cases::physical_model::{PhysicalModel, bdm_work_per_step},
 };
 
 type Coefficients = [f64; 12];
@@ -497,7 +497,7 @@ impl PhysicalModel for PeriodicBdm1 {
 	}
 }
 
-pub fn solve(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Result<Vec<f64>, CfdError> {
+pub(crate) fn solve(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Result<Vec<f64>, CfdError> {
 	let n = b.len();
 	for k in 0..n {
 		let pivot = (k..n)

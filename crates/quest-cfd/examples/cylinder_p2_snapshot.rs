@@ -1,5 +1,5 @@
 //! Explicit 2b aggregate allowance for one complete coarse P2 snapshot; no evolution.
-use quest_cfd::cylinder_high_order::{
+use quest_cfd::geometry::cylinder_high_order::{
 	CylinderGeometryExport, CylinderPhysicalLimits, CylinderPhysicalSnapshot,
 	CylinderPhysicalSource, CylinderWorkflowResources,
 };

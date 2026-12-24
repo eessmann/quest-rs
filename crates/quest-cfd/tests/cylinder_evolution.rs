@@ -5,7 +5,7 @@
 	clippy::arithmetic_side_effects,
 	reason = "Fixed 54-coordinate independent fixture assertions preserve explicit numerical checks"
 )]
-use quest_cfd::cylinder_high_order::{
+use quest_cfd::geometry::cylinder_high_order::{
 	CylinderEvolutionRequest, CylinderInitialCondition, CylinderPhysicalLimits,
 	CylinderPhysicalSource,
 };

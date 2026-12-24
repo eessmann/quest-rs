@@ -1,5 +1,5 @@
 use super::{basis::Basis, dot};
-use crate::{CfdError, simplex::Cell};
+use crate::{CfdError, geometry::simplex::Cell};
 
 pub(super) fn mass_apply(
 	cells: &[Cell],

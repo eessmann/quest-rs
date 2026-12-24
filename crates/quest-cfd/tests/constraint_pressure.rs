@@ -6,9 +6,9 @@
 	reason = "Independent complete multiplier gauge null-vector check"
 )]
 use quest_cfd::{
-	box_geometry::BoxGeometry,
+	geometry::box_geometry::BoxGeometry,
+	geometry::simplex::BoxBoundary,
 	physical_space::{BoxConstraintRecipe, ConstraintRecipeLimits},
-	simplex::BoxBoundary,
 };
 #[test]
 fn pressure_mean_gauge_vector_preserves_every_original_momentum_coefficient()

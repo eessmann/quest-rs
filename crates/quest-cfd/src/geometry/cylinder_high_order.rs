@@ -6,12 +6,12 @@
 	reason = "Validated finite P2 source dimensions and explicit checked workflow admission bound every indexed operation"
 )]
 mod evolution;
-pub use crate::reference_rk4::Rk4Progress;
+pub use crate::cases::reference_rk4::Rk4Progress;
 use crate::{
 	CfdError,
+	cases::physical_model::PhysicalModel,
 	cases::{BenchmarkContract, CaseId},
-	cylinder::{ExplicitGeometryEvidence, PlanarMesh, explicit_planar},
-	physical_model::PhysicalModel,
+	geometry::cylinder::{ExplicitGeometryEvidence, PlanarMesh, explicit_planar},
 	physical_space::{
 		BoundaryLimits, BoundaryTimeCoefficient, CanonicalLiftingLimits, ExteriorCondition,
 		ExteriorFacet, GeneralPressureRecovery, MechanicalTractionLimits, MixedAffineMeshView,
@@ -133,7 +133,7 @@ pub struct PreparedCylinderPhysical<'a> {
 pub struct CylinderGeometryExport<'a> {
 	source: &'a CylinderPhysicalSource,
 }
-struct ExteriorExport<'a>(&'a [crate::simplex::BoundaryFacet]);
+struct ExteriorExport<'a>(&'a [crate::geometry::simplex::BoundaryFacet]);
 impl Serialize for ExteriorExport<'_> {
 	fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
 		let mut seq = s.serialize_seq(Some(self.0.len()))?;
@@ -199,7 +199,7 @@ fn geometry_bytes(g: &PlanarMesh) -> Result<usize, CfdError> {
 		bytes,
 		mul(
 			g.boundaries.capacity(),
-			size_of::<crate::simplex::BoundaryFacet>(),
+			size_of::<crate::geometry::simplex::BoundaryFacet>(),
 		)?,
 	)?;
 	for f in &g.boundaries {

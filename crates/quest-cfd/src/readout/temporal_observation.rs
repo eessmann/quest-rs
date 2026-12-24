@@ -6,8 +6,8 @@
 )]
 use crate::{
 	CfdError,
-	coordinate_values::{AmplitudeRecipe, admit_recipe},
-	temporal_layout::InterpolationWeights,
+	histories::temporal_layout::InterpolationWeights,
+	readout::coordinate_values::{AmplitudeRecipe, admit_recipe},
 };
 use quest_numerics::Complex64;
 

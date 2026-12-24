@@ -12,13 +12,13 @@ use quest::{
 	distributed_constraints::{ConstraintLimits, RankPolicy},
 };
 use quest_cfd::{
-	box_geometry::BoxGeometry,
-	physical_model::PhysicalModel,
+	cases::physical_model::PhysicalModel,
+	geometry::box_geometry::BoxGeometry,
+	geometry::simplex::BoxBoundary,
 	physical_space::{
 		BoxConstraintOutcome, BoxConstraintRecipe, ConstraintRecipeLimits,
 		DistributedPressureLimits, PhysicalSpace,
 	},
-	simplex::BoxBoundary,
 };
 #[test]
 fn physical_pressure_sign_gauge_and_original_momentum() -> Result<(), Box<dyn std::error::Error>> {

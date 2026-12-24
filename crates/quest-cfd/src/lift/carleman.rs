@@ -8,23 +8,23 @@
 use super::{
 	LiftLimits,
 	ensemble::{InitialEnsemble, SampledEnsemble},
-	integrate_lifted,
+	value::integrate_lifted,
 };
 use crate::{
 	CfdError,
-	carleman::{CarlemanLayout, CarlemanLimits, SymmetricCarleman},
-	carleman_certificate::{TruncationCertificate, admit_truncation},
-	carleman_recipe::{CarlemanRecipeLimits, StatelessCarleman},
 	cases::ReferenceRequest,
-	coordinate_values::{
+	cases::physical_model::PhysicalModel,
+	histories::history::{HistoryDynamics as _, HistorySystem},
+	histories::temporal_layout::{TemporalGrid, TemporalNodeSide},
+	lifting::carleman::{CarlemanLayout, CarlemanLimits, SymmetricCarleman},
+	lifting::carleman_certificate::{TruncationCertificate, admit_truncation},
+	lifting::carleman_recipe::{CarlemanRecipeLimits, StatelessCarleman},
+	polynomial::{CoefficientEvidence, PolynomialOde, ScalingEvidence},
+	readout::coordinate_values::{
 		AmplitudeRecipe, CoordinateObservable, DataIdentity, DataIdentityHasher, QueryCosts,
 		count_word,
 	},
-	history::{HistoryDynamics as _, HistorySystem},
-	physical_model::PhysicalModel,
-	polynomial::{CoefficientEvidence, PolynomialOde, ScalingEvidence},
-	probability_observation::DiagonalRange,
-	temporal_layout::{TemporalGrid, TemporalNodeSide},
+	readout::probability_observation::DiagonalRange,
 };
 use quest_numerics::{Complex64, SparseLimits};
 use std::sync::{Arc, OnceLock};

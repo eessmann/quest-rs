@@ -9,9 +9,9 @@
 fn qsvt_solves_causal_history_with_physical_scale_and_success_mass()
 -> Result<(), Box<dyn std::error::Error>> {
 	use quest_cfd::{
-		history::HistorySystem,
+		histories::history::HistorySystem,
+		histories::temporal_layout::{TemporalGrid, TemporalOrder},
 		solve::{SolveBudget, solve_history},
-		temporal_layout::{TemporalGrid, TemporalOrder},
 	};
 	use quest_numerics::{Complex64, SparseFormat, SparseMatrix};
 	let zero =
@@ -47,9 +47,9 @@ fn qsvt_solves_causal_history_with_physical_scale_and_success_mass()
 fn native_qsvt_history_matches_physical_constant_reference()
 -> Result<(), Box<dyn std::error::Error>> {
 	use quest_cfd::{
-		history::HistorySystem,
+		histories::history::HistorySystem,
+		histories::temporal_layout::{TemporalGrid, TemporalOrder},
 		solve::{SolveBackend, SolveBudget, solve_history_with_backend},
-		temporal_layout::{TemporalGrid, TemporalOrder},
 	};
 	use quest_numerics::{Complex64, SparseFormat, SparseLimits, SparseMatrix};
 	const NAME: &str = "native_qsvt_history_matches_physical_constant_reference";
@@ -86,9 +86,9 @@ fn native_qsvt_history_matches_physical_constant_reference()
 fn caller_memory_budget_reaches_certification_before_transform_construction()
 -> Result<(), Box<dyn std::error::Error>> {
 	use quest_cfd::{
-		history::HistorySystem,
+		histories::history::HistorySystem,
+		histories::temporal_layout::{TemporalGrid, TemporalOrder},
 		solve::{SolveBudget, solve_history},
-		temporal_layout::{TemporalGrid, TemporalOrder},
 	};
 	use quest_numerics::{Complex64, SparseFormat, SparseMatrix};
 	let zero = SparseMatrix::from_triplets(2, 2, SparseFormat::Csr, vec![], Default::default())?;

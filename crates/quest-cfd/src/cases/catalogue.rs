@@ -1,44 +1,25 @@
-//! The case catalogue: every named physical problem, admitted once and then assembled.
-//!
-//! ```
-//! use quest_cfd::cases::{CaseId, CaseObservables, CaseRequest};
-//!
-//! let admitted = CaseRequest::new(CaseId::Burgers).admit()?;
-//! let case = admitted.assemble()?;
-//! let reference = case.reference(admitted.reference_defaults())?;
-//! assert_eq!(reference.independent_dimension, 8);
-//! assert!(matches!(
-//!     reference.observables,
-//!     CaseObservables::Burgers(burgers) if burgers.cole_hopf_l2_error < 1e-3
-//! ));
-//! # Ok::<(), quest_cfd::CfdError>(())
-//! ```
-use crate::{
-	AssemblyDiagnostics, CfdError, PeriodicBdm1,
+//! Named cases, catalogue assembly, classical reference dispatch and polynomial ODE access.
+use super::{
+	admission::{AdmittedCase, Plan},
+	box_case::BoxCase,
 	burgers::BurgersDg,
-	cylinder::CylinderFlow,
-	invalid_parameter,
 	kdv::{KdvDg, KdvMode},
 	physical_model::{PhysicalModel, admit_work},
+	reference::{
+		BurgersObservables, CaseObservables, ClassicalReference, KdvObservables, ReferenceRequest,
+		SmokeObservables,
+	},
+};
+use crate::{
+	CfdError,
+	geometry::{
+		bdm::{AssemblyDiagnostics, PeriodicBdm1},
+		cylinder::CylinderFlow,
+	},
+	invalid_parameter,
 	polynomial::PolynomialProduct,
 };
 use mathcore::multivariate::PolynomialLimits;
-
-mod admission;
-mod box_case;
-mod contract;
-mod reference;
-
-pub use admission::{AdmittedCase, CaseDimensions, CaseRequest, HistoryDefaults};
-pub use box_case::{BoxObservables, BoxPressure, VelocityProbe};
-pub use contract::BenchmarkContract;
-pub use reference::{
-	BurgersObservables, CaseObservables, ClassicalReference, KdvObservables, ReferenceRequest,
-	SmokeObservables,
-};
-
-use admission::Plan;
-use box_case::BoxCase;
 
 const BURGERS_VISCOSITY: f64 = 0.1;
 
@@ -155,7 +136,7 @@ enum Kind {
 }
 
 impl Case {
-	fn assemble(admitted: AdmittedCase) -> Result<Self, CfdError> {
+	pub(super) fn assemble(admitted: AdmittedCase) -> Result<Self, CfdError> {
 		let (kind, initial_state) = match &admitted.plan {
 			&Plan::Smoke { viscosity } => (
 				Kind::Smoke(Box::new(PeriodicBdm1::assemble(viscosity)?)),
