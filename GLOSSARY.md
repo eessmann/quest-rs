@@ -325,6 +325,17 @@ The quantities used to compare two programs under one objective and register dep
 **T-depth**:
 The largest number of explicit T or T† gates along any dependency path. Gates on independent wires can share a layer. An intervening operation can connect two layers without adding a T gate.
 
+**Cost summary**:
+What one **routine** costs: its gate counts, its distinct matrices and its **path tables**. It is built from the summaries of the routines it calls, without expanding them, and feeds every estimate and forecast.
+_Avoid_: inventory, resource count
+
+**Path table**:
+The longest dependency path from each qubit entering a **routine** to each qubit leaving it. Combining the tables of two routines gives the exact depth of running one after the other.
+_Avoid_: depth estimate
+
+**Cost label**:
+Whether a figure is exact, an upper bound or unknown. A total takes the weakest label of its parts.
+
 **Expected executions**:
 The positive, possibly fractional number of runs expected to share one preparation. Setup is charged once and per-run work is weighted by this number.
 _Avoid_: benchmark repetitions, shots
