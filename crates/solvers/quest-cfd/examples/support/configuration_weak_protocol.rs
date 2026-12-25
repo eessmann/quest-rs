@@ -872,7 +872,7 @@ mod tests {
 		let n = encode(&output, &mut bytes).expect("fixed serializer");
 		let parsed: serde_json::Value = serde_json::from_slice(&bytes[..n]).expect("schema");
 		let expected: serde_json::Value = serde_json::from_str(include_str!(
-			"../../../../docs/verification/fixtures/quest-cfd/configuration_weak_fixtures/v2/grid_failure.json"
+			"../../../../../docs/verification/fixtures/quest-cfd/configuration_weak_fixtures/v2/grid_failure.json"
 		))
 		.expect("maintained test-only prefix");
 		assert_eq!(parsed, expected);
@@ -913,7 +913,7 @@ mod tests {
 		let n = encode(&output, &mut bytes).expect("fixed serializer");
 		let written: serde_json::Value = serde_json::from_slice(&bytes[..n]).expect("schema");
 		let maintained: serde_json::Value = serde_json::from_str(include_str!(
-			"../../../../docs/verification/fixtures/quest-cfd/configuration_weak_fixtures/v2/complete.json"
+			"../../../../../docs/verification/fixtures/quest-cfd/configuration_weak_fixtures/v2/complete.json"
 		))
 		.expect("maintained completed row");
 		assert_eq!(written["schema"], maintained["schema"]);
@@ -956,7 +956,7 @@ mod tests {
 		let n = encode(&out, &mut bytes).expect("fixed serializer");
 		let parsed: serde_json::Value = serde_json::from_slice(&bytes[..n]).expect("schema");
 		let expected:serde_json::Value=serde_json::from_str(include_str!(
-            "../../../../docs/verification/fixtures/quest-cfd/configuration_weak_energy_shell_v2_fixtures/v2/grid_failure.json"
+            "../../../../../docs/verification/fixtures/quest-cfd/configuration_weak_energy_shell_v2_fixtures/v2/grid_failure.json"
         )).expect("maintained additive failure prefix");
 		assert_eq!(parsed, expected);
 		println!(

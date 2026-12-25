@@ -37,11 +37,11 @@ fn numerical_arithmetic_and_native_execution_keep_precision_boundaries() -> Resu
 	// The generic arithmetic module owns point/enclosure MP. Other numerical
 	// kernels use its statically dispatched capabilities; native execution
 	// consumes frozen binary64 controls. None imports QSP verifier arithmetic.
-	let arithmetic_root = crate_root.join("../quest-numerics/src/arithmetic");
+	let arithmetic_root = crate_root.join("../../numerics/quest-numerics/src/arithmetic");
 	for directory in [
-		"../quest-numerics/src",
-		"../quest-polynomial/src",
-		"../quest/src/qsvt",
+		"../../numerics/quest-numerics/src",
+		"../../numerics/quest-polynomial/src",
+		"../../runtime/quest/src/qsvt",
 	] {
 		check_sources(&crate_root.join(directory), &arithmetic_root)?;
 	}
@@ -60,7 +60,8 @@ fn packaged_high_degree_qsp_fixture_matches_the_canonical_catalog() -> Result<()
 		.iter()
 		.flat_map(|value| value.to_le_bytes())
 		.collect();
-	let packaged = std::fs::read(root.join("../quest-qsp/tests/data/inverse-degree-8105.bin"))?;
+	let packaged =
+		std::fs::read(root.join("../../qsvt/quest-qsp/tests/data/inverse-degree-8105.bin"))?;
 	expect_eq!(packaged, canonical);
 	Ok(())
 }

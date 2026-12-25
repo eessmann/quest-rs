@@ -36,9 +36,10 @@ fn circuit_and_circuit_file_expand_and_run_through_renamed_runtime_dependency() 
 	let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
 		.parent()
 		.and_then(Path::parent)
+		.and_then(Path::parent)
 		.ok_or_else(|| std::io::Error::other("workspace root"))?;
-	let quest_crate = workspace_root.join("crates/quest");
-	let build_crate = workspace_root.join("crates/quest-build");
+	let quest_crate = workspace_root.join("crates/runtime/quest");
+	let build_crate = workspace_root.join("crates/runtime/quest-build");
 	let lock_src = workspace_root.join("Cargo.lock");
 	let base_target = std::env::var_os("CARGO_TARGET_DIR")
 		.map_or_else(|| workspace_root.join("target"), PathBuf::from);

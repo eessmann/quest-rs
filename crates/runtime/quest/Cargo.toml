@@ -36,7 +36,7 @@ csv.workspace = true
 criterion.workspace = true
 googletest.workspace = true
 proptest.workspace = true
-quest-qsp = { path = "../quest-qsp" }
+quest-qsp.workspace = true
 trybuild = { workspace = true }
 rustix = { workspace = true, features = ["process", "stdio"] }
 

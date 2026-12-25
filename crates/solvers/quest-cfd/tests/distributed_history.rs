@@ -9,7 +9,7 @@
 	reason = "Bounded independent stored history and complete small native partition checks"
 )]
 use quest::collective::{CollectiveEnvironment, MpiRuntime};
-#[path = "../../quest/examples/support/mpi.rs"]
+#[path = "../../../runtime/quest/examples/support/mpi.rs"]
 mod mpi_support;
 mod support;
 use quest_cfd::{

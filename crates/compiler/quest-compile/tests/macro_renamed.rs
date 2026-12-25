@@ -36,8 +36,9 @@ fn circuit_and_circuit_file_expand_through_renamed_compiler_dependency() -> Resu
 	let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
 		.parent()
 		.and_then(Path::parent)
+		.and_then(Path::parent)
 		.ok_or_else(|| std::io::Error::other("workspace root"))?;
-	let compile_crate = workspace_root.join("crates/quest-compile");
+	let compile_crate = workspace_root.join("crates/compiler/quest-compile");
 	let lock_src = workspace_root.join("Cargo.lock");
 	let temp = TempDir::new("quest-compile-renamed-macro")?;
 	let dir = temp.path();

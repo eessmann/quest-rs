@@ -4,7 +4,7 @@
 	clippy::panic_in_result_fn,
 	reason = "Bounded independent interpolation matrices and whole-register assertions"
 )]
-#[path = "../../quest-qsvt/tests/portfolio_support/mod.rs"]
+#[path = "../../../qsvt/quest-qsvt/tests/portfolio_support/mod.rs"]
 mod whole_unitary;
 use quest_cfd::{
 	CfdError,

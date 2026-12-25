@@ -350,9 +350,9 @@ fn write_consumer_workspace(
 	toolchain: &str,
 ) -> Result<(), DynError> {
 	let repository = repository.canonicalize()?;
-	let quest = repository.join("crates/quest");
-	let quest_sys = repository.join("crates/quest-sys");
-	let quest_build = repository.join("crates/quest-build");
+	let quest = repository.join("crates/runtime/quest");
+	let quest_sys = repository.join("crates/runtime/quest-sys");
+	let quest_build = repository.join("crates/runtime/quest-build");
 	write_toml(
 		&work.join("Cargo.toml"),
 		&ConsumerManifest {
@@ -1280,6 +1280,7 @@ mod tests {
 		let fixture = temporary.path().join("consumer fixture with spaces");
 		let repository = Path::new(env!("CARGO_MANIFEST_DIR"))
 			.parent()
+			.and_then(Path::parent)
 			.and_then(Path::parent)
 			.or_fail()?;
 

@@ -14,7 +14,7 @@ note: required because it appears within the type `cxx::opaque::Opaque`
   | pub struct Opaque {
   |            ^^^^^^
 note: required because it appears within the type `quest_sys::ffi::Qureg`
- --> $WORKSPACE/crates/quest-sys/src/lib.rs
+ --> $WORKSPACE/crates/runtime/quest-sys/src/lib.rs
   |
   |         type Qureg;
   |              ^^^^^

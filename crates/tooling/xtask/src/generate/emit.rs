@@ -11,16 +11,17 @@ use super::model::{
 };
 
 const GENERATOR_NAME: &str = "xtask generate-quest-bindings";
-const ADAPTER_MANIFEST_PATH: &str = "crates/quest-sys/generated/generated_adapters.json";
-const COVERAGE_MANIFEST_PATH: &str = "crates/quest-sys/generated/api_coverage.json";
-const MPI_COVERAGE_MANIFEST_PATH: &str = "crates/quest-sys/generated/api_coverage_mpi.json";
+const ADAPTER_MANIFEST_PATH: &str = "crates/runtime/quest-sys/generated/generated_adapters.json";
+const COVERAGE_MANIFEST_PATH: &str = "crates/runtime/quest-sys/generated/api_coverage.json";
+const MPI_COVERAGE_MANIFEST_PATH: &str = "crates/runtime/quest-sys/generated/api_coverage_mpi.json";
 // Explicitly reviewed header-conditional declarations. New declarations remain
 // in the common inventory until their native requirements have been reviewed.
 const MPI_SUBCOMM_APIS: &[&str] = &["initCustomMpiCommQuESTEnv"];
-const GENERATED_RUST_PATH: &str = "crates/quest-sys/src/generated_api.rs";
+const GENERATED_RUST_PATH: &str = "crates/runtime/quest-sys/src/generated_api.rs";
 const GENERATED_HEADER_PATH: &str =
-	"crates/quest-sys/src/cxx_bindings/include/quest_generated_bindings.hpp";
-const GENERATED_CPP_PATH: &str = "crates/quest-sys/src/cxx_bindings/quest_generated_bindings.cpp";
+	"crates/runtime/quest-sys/src/cxx_bindings/include/quest_generated_bindings.hpp";
+const GENERATED_CPP_PATH: &str =
+	"crates/runtime/quest-sys/src/cxx_bindings/quest_generated_bindings.cpp";
 
 const GENERATED_RUST_TEMPLATE: &str = include_str!("../../templates/generated_api.rs");
 const GENERATED_HEADER_TEMPLATE: &str =
@@ -425,6 +426,7 @@ mod tests {
 		Ok(Path::new(env!("CARGO_MANIFEST_DIR"))
 			.parent()
 			.and_then(Path::parent)
+			.and_then(Path::parent)
 			.or_fail()?
 			.to_path_buf())
 	}
@@ -479,7 +481,7 @@ mod tests {
 		verify_that!(
 			with_mpi
 				.iter()
-				.any(|out| out.path == "crates/quest-sys/generated/api_coverage_mpi.json"),
+				.any(|out| out.path == "crates/runtime/quest-sys/generated/api_coverage_mpi.json"),
 			eq(true)
 		)
 	}
@@ -546,7 +548,7 @@ mod tests {
 		let find_mpi = |outputs: Vec<GeneratedOutput>| -> googletest::Result<String> {
 			Ok(outputs
 				.into_iter()
-				.find(|out| out.path == "crates/quest-sys/generated/api_coverage_mpi.json")
+				.find(|out| out.path == "crates/runtime/quest-sys/generated/api_coverage_mpi.json")
 				.or_fail()?
 				.contents)
 		};
@@ -661,6 +663,7 @@ mod tests {
 		let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
 			.parent()
 			.and_then(Path::parent)
+			.and_then(Path::parent)
 			.or_fail()?;
 		let registry = load_adapter_registry(workspace).or_fail()?;
 		let (rust, header, cpp) = render_source_templates(&registry).or_fail()?;
@@ -729,19 +732,20 @@ mod tests {
 		let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
 			.parent()
 			.and_then(Path::parent)
+			.and_then(Path::parent)
 			.or_fail()?;
 		let files = [
-			"crates/quest/build.rs",
-			"crates/quest-sys/build.rs",
-			"crates/quest-sys/generated/api_coverage.json",
-			"crates/quest-sys/generated/api_coverage_mpi.json",
-			"crates/quest-sys/generated/generated_adapters.json",
-			"crates/xtask/src/generate/clang.rs",
-			"crates/xtask/src/generate/classify.rs",
-			"crates/xtask/src/generate/emit.rs",
-			"crates/xtask/templates/generated_api.rs",
-			"crates/xtask/templates/quest_generated_bindings.cpp",
-			"crates/xtask/templates/quest_generated_bindings.hpp",
+			"crates/runtime/quest/build.rs",
+			"crates/runtime/quest-sys/build.rs",
+			"crates/runtime/quest-sys/generated/api_coverage.json",
+			"crates/runtime/quest-sys/generated/api_coverage_mpi.json",
+			"crates/runtime/quest-sys/generated/generated_adapters.json",
+			"crates/tooling/xtask/src/generate/clang.rs",
+			"crates/tooling/xtask/src/generate/classify.rs",
+			"crates/tooling/xtask/src/generate/emit.rs",
+			"crates/tooling/xtask/templates/generated_api.rs",
+			"crates/tooling/xtask/templates/quest_generated_bindings.cpp",
+			"crates/tooling/xtask/templates/quest_generated_bindings.hpp",
 		];
 		let forbidden = [
 			["/", "Users", "/"].concat(),

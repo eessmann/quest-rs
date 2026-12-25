@@ -79,7 +79,7 @@ fn import_export_preserves_explicit_includes_and_owned_sources() -> Result<()> {
 #[cfg(feature = "macros")]
 #[gtest]
 fn compiler_tracked_source_uses_the_same_structured_pipeline() -> Result<()> {
-	let program = circuit_file!("../../../docs/book/src/examples/bell.qasm")?;
+	let program = circuit_file!("../../../../docs/book/src/examples/bell.qasm")?;
 	verify_that!(program.verify()?.lower()?.plan()?.num_qubits(), eq(2))?;
 	Ok(())
 }

@@ -20,7 +20,7 @@ use quest_cfd::{
 		DistributedForceLimits, DistributedPressureLimits, ForceRecipeLimits, PhysicalSpace,
 	},
 };
-#[path = "../../quest/examples/support/mpi.rs"]
+#[path = "../../../runtime/quest/examples/support/mpi.rs"]
 mod support;
 /// Test-side reference sum over application messages, outside any step.
 fn sum(env: &CollectiveEnvironment<'_, '_>, value: f64) -> Result<f64, Box<dyn std::error::Error>> {

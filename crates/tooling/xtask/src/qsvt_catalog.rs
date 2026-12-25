@@ -8,8 +8,9 @@ pub fn run(fetch: bool) -> Result<(), DynError> {
 	let root = Path::new(env!("CARGO_MANIFEST_DIR"))
 		.parent()
 		.and_then(Path::parent)
+		.and_then(Path::parent)
 		.ok_or("workspace directory")?;
-	let directory = root.join("crates/quest-qsvt-io/data/pennylane");
+	let directory = root.join("crates/qsvt/quest-qsvt-io/data/pennylane");
 	let source: CatalogSource = serde_json::from_slice(&fs::read(directory.join("source.json"))?)?;
 	if source.file != "inverse.h5" {
 		return Err("unexpected pinned catalog filename".into());
@@ -86,10 +87,10 @@ mod tests {
 
 	fn source() -> Result<CatalogSource, DynError> {
 		Ok(serde_json::from_str(include_str!(
-			"../../quest-qsvt-io/data/pennylane/source.json"
+			"../../../qsvt/quest-qsvt-io/data/pennylane/source.json"
 		))?)
 	}
-	const DATA: &[u8] = include_bytes!("../../quest-qsvt-io/data/pennylane/inverse.h5");
+	const DATA: &[u8] = include_bytes!("../../../qsvt/quest-qsvt-io/data/pennylane/inverse.h5");
 
 	#[gtest]
 	fn failed_staging_closes_its_file_before_removing_its_path() -> googletest::Result<()> {
