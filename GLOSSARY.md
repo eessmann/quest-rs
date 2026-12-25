@@ -296,6 +296,14 @@ _Avoid_: compute–uncompute, sandwich
 Running one **routine** when a qubit is 0 and another when it is 1. If they are the same routine, the qubit is not needed.
 _Avoid_: multiplexer, branch (that is run-time control flow)
 
+**Intended operator**:
+The exact operator that an approximating **routine** stands for, such as the evolution of a **Pauli sum** for a given time.
+_Avoid_: target (that is a deployment), ideal circuit
+
+**Approximation evidence**:
+A bound on how far a **routine** is from its **intended operator**, global phase included. It is proven if the project's own checkers established it, and assumed otherwise. It says nothing about whether a rewrite preserved the program.
+_Avoid_: error claim, tolerance, certificate (alone)
+
 **Section**:
 A stretch of unitary work cut from one block of a **routine** so that a compiler pass can rewrite it and put it back. Measuring or resetting a qubit ends a section only for that qubit.
 _Avoid_: region, fragment, window (that is the small part of a circuit sent to an external worker)
