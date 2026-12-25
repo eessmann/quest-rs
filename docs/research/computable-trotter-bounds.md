@@ -16,7 +16,7 @@ The ratios come from 15 small Hamiltonians (3 to 6 qubits). The first is at `t =
 
 - **When the commutator budget runs out at order 4**, use the smallest of `q = 4`, two closed forms that need no nested commutators, and the trivial bound 2. All are sound, but the closed forms are loose: they ask for 15 to 35 times too many steps at the median.
 - **The irrational coefficient never enters the arithmetic.** Replace it by a dyadic rational. The recurrence bounds the product that is actually built, so the small order defect is included.
-- **The general theorem in [Xia, Xu and Wang][lean]** is quoted correctly in the ticket and is sound, but at order 4 it is about `1e9` to `1e10` times too large. Do not use it to choose step counts.
+- **The general theorem in [Xia, Xu and Wang][lean]** covers order 4 and is sound, but there it is about `1e9` to `1e10` times too large. Do not use it to choose step counts.
 
 ## Conventions
 
@@ -87,7 +87,7 @@ This halves the number of stages, and gave a median ratio of 10.7 instead of 11.
 | Candidate | Status |
 |---|---|
 | [Childs et al.][childs], Appendix J, two summands | Eight constants, from 0.0046 to 0.0284. Applies only if the order is two runs of mutually commuting terms. [Xia, Xu and Wang][lean] report a Lean certificate for these constants. |
-| [Childs et al.][childs], Appendix J, three summands | 81 constants, four decimals, no stated rounding direction. Recomputing the paper's derivation reproduces all 81 to within `5e-5`, but 36 printed values lie below the recomputed ones. Not rigorous as printed unless rounded up. |
+| [Childs et al.][childs], Appendix J, three summands | 81 constants, four decimals, apparently rounded to nearest. Recomputing the paper's derivation reproduces all 81 to within `5e-5`, but 36 printed values lie below the recomputed ones. Not rigorous as printed unless rounded up. |
 | [Schubert and Mendl][schubert], Theorem 1 | Any order and any number of factors. Sound, but it takes norms before cancellation: median ratio about 3,000. |
 | [Xia, Xu and Wang][lean], general theorem | See below. |
 | [Liu et al.][liu] | Tighter in the authors' tests, but written for nearest-neighbour chains, and it evaluates dense matrices on windows whose size grows with the order. It breaks the rule against dense matrices. |
@@ -99,7 +99,7 @@ This halves the number of stages, and gave a median ratio of 10.7 instead of 11.
 ‖S(t/r)^r - e^{tG}‖ ≤ 2 Υ^{p+1}/(p+1) · α_p · t^{p+1}/r^p
 ```
 
-`α_p` is the sum of `‖[X_{j_p},[…,[X_{j_1},X_{j_0}]…]]‖` over all `(p+1)`-tuples. The reported constant is right. Version 2 has a new title and gives the same bound in section 3.1 without that theorem number, so cite version 1. For the order 4 Suzuki formula `Υ = 10`, so the constant is `40000 α_4`.
+`α_p` is the sum of `‖[X_{j_p},[…,[X_{j_1},X_{j_0}]…]]‖` over all `(p+1)`-tuples. The constant was checked against the LaTeX source. Version 2 has a new title and gives the same bound in section 3.1 without that theorem number, so cite version 1. For the order 4 Suzuki formula `Υ = 10`, so the constant is `40000 α_4`.
 
 ## Evaluating the bounds with Pauli arithmetic
 
