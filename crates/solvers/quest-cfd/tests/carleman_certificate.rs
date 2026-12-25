@@ -4,15 +4,15 @@
 	clippy::arithmetic_side_effects,
 	reason = "Small independent analytic and rejection references"
 )]
-use mathcore::{
-	RBig,
-	exact::{Owner, Symbol},
-	multivariate::{PolynomialLimits, SparsePolynomial},
-};
 use quest_cfd::{
 	lifting::carleman::{CarlemanLimits, SymmetricCarleman},
 	lifting::carleman_certificate::admit_truncation,
 	polynomial::PolynomialOde,
+};
+use quest_mathcore::{
+	RBig,
+	exact::{Owner, Symbol},
+	multivariate::{PolynomialLimits, SparsePolynomial},
 };
 use std::sync::Arc;
 fn ode(terms: Vec<Vec<(Vec<u32>, RBig)>>, symbols: usize) -> Arc<PolynomialOde> {

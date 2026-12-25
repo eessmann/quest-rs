@@ -7,7 +7,7 @@ use super::{ArithmeticError, Binary};
 use dashu_base::{BitTest, Sign, UnsignedAbs};
 use dashu_float::{Context, Repr};
 use dashu_int::{IBig, UBig};
-use mathcore::arithmetic::ArithmeticError as CoreError;
+use quest_mathcore::arithmetic::ArithmeticError as CoreError;
 /// Requested direction for checked dyadic-to-binary64 export.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BinaryRounding {
@@ -31,7 +31,7 @@ pub fn exact_from_f64(value: f64, precision: u32) -> Result<Binary> {
 			"binary64 precision must be 53..=1048576 bits",
 		)));
 	}
-	let parts = mathcore::dyadic::parts(value).ok_or(CoreError::Nonfinite)?;
+	let parts = quest_mathcore::dyadic::parts(value).ok_or(CoreError::Nonfinite)?;
 	let repr = if parts.mantissa() == 0 {
 		if parts.negative() {
 			Repr::neg_zero()

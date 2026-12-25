@@ -1,6 +1,6 @@
 use super::{Point, dot, reserved};
 use crate::CfdError;
-use mathcore::{
+use quest_mathcore::{
 	RBig,
 	exact::{Owner, Symbol},
 	multivariate::{PolynomialKernel, PolynomialLimits, SparsePolynomial},

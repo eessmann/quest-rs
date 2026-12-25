@@ -33,7 +33,7 @@ pub mod shapes;
 
 pub mod constraint_chart;
 
-pub use mathcore::resources::{
+pub use quest_mathcore::resources::{
 	Accounted, MemoryReservation, OperationLimits, OperationResources, ResourceError,
 	ResourceLimits, ResourceReport, ShapeLimits,
 };

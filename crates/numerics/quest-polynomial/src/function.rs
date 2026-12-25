@@ -58,10 +58,13 @@ impl<E: Expression, const N: usize> Function<E, N> {
 	/// Rejects duplicate scoped symbols and expression resource limits.
 	pub fn dynamic(
 		&self,
-		symbols: &[mathcore::identity::Symbol; N],
-		limits: mathcore::dynamic::ExpressionLimits,
-	) -> Result<mathcore::dynamic::DynamicExpression, mathcore::arithmetic::ArithmeticError> {
-		mathcore::dynamic::DynamicExpression::from_typed(&self.expression, symbols, limits)
+		symbols: &[quest_mathcore::identity::Symbol; N],
+		limits: quest_mathcore::dynamic::ExpressionLimits,
+	) -> Result<
+		quest_mathcore::dynamic::DynamicExpression,
+		quest_mathcore::arithmetic::ArithmeticError,
+	> {
+		quest_mathcore::dynamic::DynamicExpression::from_typed(&self.expression, symbols, limits)
 	}
 	/// # Errors
 	/// Propagates domain, arithmetic and work-limit failures.
@@ -258,7 +261,7 @@ macro_rules! vector_expression {
             const INPUTS:usize={let mut n=0;$(if $name::METADATA.inputs>n{n=$name::METADATA.inputs;})+n};
             fn evaluate<B:Backend>(&self,b:&mut B,inputs:&[B::Scalar])->Result<[B::Scalar;$count],B::Error>{Ok([$(self.$index.eval(b,inputs)?),+])}
             fn evaluate_vec<B:Backend>(&self,b:&mut B,inputs:&[B::Scalar])->Result<Vec<B::Scalar>,B::Error>{
-                let mut values=Vec::new();values.try_reserve_exact($count).map_err(|_|B::Error::from(mathcore::arithmetic::ArithmeticError::Budget("system values")))?;
+                let mut values=Vec::new();values.try_reserve_exact($count).map_err(|_|B::Error::from(quest_mathcore::arithmetic::ArithmeticError::Budget("system values")))?;
                 $(values.push(self.$index.eval(b,inputs)?);)+Ok(values)
             }
         }

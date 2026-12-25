@@ -102,8 +102,8 @@ fn zeros(count: usize, limits: Limits) -> Result<Vec<Complex64>> {
 	Ok(values)
 }
 
-impl From<mathcore::arithmetic::ArithmeticError> for Error {
-	fn from(error: mathcore::arithmetic::ArithmeticError) -> Self {
+impl From<quest_mathcore::arithmetic::ArithmeticError> for Error {
+	fn from(error: quest_mathcore::arithmetic::ArithmeticError) -> Self {
 		Self::Arithmetic(error.into())
 	}
 }

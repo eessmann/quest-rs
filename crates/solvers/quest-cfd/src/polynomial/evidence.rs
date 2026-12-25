@@ -230,7 +230,7 @@ mod forcing_boundary_test {
 	#[test]
 	fn rounded_equality_does_not_prove_the_forcing_premise() -> Result<(), super::CfdError> {
 		// Exact dyadics give lhs > rhs, although both nearest operations round equal.
-		use mathcore::{
+		use quest_mathcore::{
 			arithmetic::ExactConstant,
 			multivariate::{PolynomialLimits, rational_constant},
 		};

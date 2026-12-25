@@ -29,7 +29,7 @@ impl crate::polynomial::PolynomialOde {
 		problem: &PolynomialBoundary<'_>,
 		limits: BoundaryExtractionLimits,
 	) -> Result<crate::polynomial::PolynomialSnapshot, CfdError> {
-		use mathcore::{
+		use quest_mathcore::{
 			RBig,
 			arithmetic::ExactConstant,
 			exact::{Owner, Symbol},

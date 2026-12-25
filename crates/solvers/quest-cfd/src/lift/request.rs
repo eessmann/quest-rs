@@ -16,7 +16,7 @@ use crate::{
 		estimate_symbolic,
 	},
 };
-use mathcore::multivariate::PolynomialLimits;
+use quest_mathcore::multivariate::PolynomialLimits;
 use quest_numerics::SparseLimits;
 use std::sync::Arc;
 

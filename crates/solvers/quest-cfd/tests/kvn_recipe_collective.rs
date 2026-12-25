@@ -59,7 +59,7 @@ fn full_five_coordinate_generated_kvn_reaches_distributed_history_inverse()
 		.build()?;
 	let flow = PeriodicBdm1::assemble(0.01)?;
 	let ode = flow
-		.polynomial_ode(mathcore::multivariate::PolynomialLimits::default())?
+		.polynomial_ode(quest_mathcore::multivariate::PolynomialLimits::default())?
 		.ode;
 	let grid = ConfigurationGrid::uniform(5, -0.3, 0.3, 1, 2, 243)?;
 	let energy = KvnKineticEnergy::new(&grid, &flow, KvnRecipeLimits::default())?;

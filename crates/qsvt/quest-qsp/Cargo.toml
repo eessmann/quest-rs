@@ -21,7 +21,7 @@ dashu-float = { workspace = true, optional = true }
 
 [dev-dependencies]
 hdf5-metno.workspace = true
-mathcore.workspace = true
+quest-mathcore.workspace = true
 criterion.workspace = true
 googletest.workspace = true
 

@@ -76,8 +76,8 @@ fn changing_normal_boundary_trace_retains_lifting_acceleration_in_momentum() {
 
 #[test]
 fn affine_boundary_time_is_external_to_the_full_physical_chart() {
-	use mathcore::multivariate::PolynomialLimits;
 	use quest_cfd::polynomial::PolynomialOde;
+	use quest_mathcore::multivariate::PolynomialLimits;
 	let model = channel();
 	let snapshot = PolynomialOde::from_simplex_bdm1_affine_boundary(
 		&model,

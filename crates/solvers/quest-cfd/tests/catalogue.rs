@@ -7,7 +7,6 @@
 	clippy::panic,
 	reason = "Fixed small cases and literal expectations"
 )]
-use mathcore::multivariate::PolynomialLimits;
 use quest_cfd::{
 	CfdError,
 	cases::{
@@ -16,6 +15,7 @@ use quest_cfd::{
 	},
 	geometry::cylinder::CylinderMesh,
 };
+use quest_mathcore::multivariate::PolynomialLimits;
 
 /// Every case the catalogue can execute.
 const ADMISSIBLE: [CaseId; 9] = [

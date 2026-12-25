@@ -3,12 +3,12 @@
 	clippy::panic_in_result_fn,
 	reason = "Independent closed-form RK4 polynomial and input-contract assertions"
 )]
-use mathcore::{
+use quest_cfd::polynomial::PolynomialOde;
+use quest_mathcore::{
 	RBig,
 	exact::{Owner, Symbol},
 	multivariate::{PolynomialLimits, SparsePolynomial},
 };
-use quest_cfd::polynomial::PolynomialOde;
 #[test]
 fn time_forcing_and_zero_step_validation_are_preserved() -> Result<(), Box<dyn std::error::Error>> {
 	let limits = PolynomialLimits::default();

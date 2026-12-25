@@ -5,15 +5,15 @@
 	clippy::panic_in_result_fn,
 	reason = "Independent analytic flux fixtures use admitted small tensor indices"
 )]
-use mathcore::{
-	RBig,
-	exact::{Owner, Symbol},
-	multivariate::{PolynomialLimits, SparsePolynomial},
-};
 use quest_cfd::{
 	configuration_space::configuration::ConfigurationGrid,
 	configuration_space::configuration_flux::{ConfigurationFluxLimits, boundary_flux},
 	polynomial::PolynomialOde,
+};
+use quest_mathcore::{
+	RBig,
+	exact::{Owner, Symbol},
+	multivariate::{PolynomialLimits, SparsePolynomial},
 };
 use quest_numerics::Complex64;
 

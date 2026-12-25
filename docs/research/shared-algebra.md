@@ -1,10 +1,11 @@
 # Shared MathCore algebra and numerical lowering
 
-The maintained `quest-mathcore` package is a normal workspace dependency under
-the Rust name `mathcore`. [Pinned upstream and fork provenance](../../crates/vendor/mathcore/UPSTREAM.md)
-and the preserved MIT license distinguish the maintained source from the original
-archive. The migration restores the current audited Dashu-based core, not the old
-approximate CAS or epsilon-based simplifier.
+The maintained `quest-mathcore` package is a normal workspace dependency in
+`crates/numerics/quest-mathcore/` under the Rust library name `quest_mathcore`.
+[Historical provenance](../../crates/numerics/quest-mathcore/UPSTREAM.md)
+and the preserved MIT license record its origin; zero lines of upstream
+`Nonanti/mathcore` remain. The package provides the current audited Dashu-based
+core, not the old approximate CAS or epsilon-based simplifier.
 
 | Owner | Shared responsibility | Consumer boundary |
 |---|---|---|

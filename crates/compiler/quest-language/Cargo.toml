@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-mathcore.workspace = true
+quest-mathcore.workspace = true
 faer = { workspace = true, features = ["std", "linalg"] }
 num-complex.workspace = true
 quest-math.workspace = true

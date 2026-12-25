@@ -9,7 +9,7 @@ use super::mesh::{
 };
 use super::mesh_topology::FacetPlan;
 use crate::CfdError;
-use mathcore::geometry::{DyadicScale, GeometryLimits};
+use quest_mathcore::geometry::{DyadicScale, GeometryLimits};
 use quest_numerics::Interval;
 fn quality(points: &[[f64; 3]], d: usize) -> Result<f64, CfdError> {
 	let z = Interval::point(0.)?;

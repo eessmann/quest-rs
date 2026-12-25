@@ -12,7 +12,7 @@ pub(crate) mod sealed {
 /// Library expressions are sealed: an arbitrary implementation cannot manufacture
 /// structural consistency evidence.
 /// ```compile_fail
-/// use mathcore::typed::{Expression, ExpressionMetadata};
+/// use quest_mathcore::typed::{Expression, ExpressionMetadata};
 /// use crate::arithmetic::Backend;
 /// struct Forged;
 /// impl Expression for Forged {

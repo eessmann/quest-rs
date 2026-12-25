@@ -1,6 +1,6 @@
 //! Cold conversion from bounded exact expressions to numerical monomial targets.
 use crate::{Complex64, Error, Interval, Limits, Monomial, Polynomial, Result};
-use mathcore::{
+use quest_mathcore::{
 	arithmetic::ExactConstant,
 	dynamic::DynamicExpression,
 	identity::Symbol,

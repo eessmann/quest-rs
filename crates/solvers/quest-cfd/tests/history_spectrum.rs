@@ -82,7 +82,7 @@ fn known_constant_singular_value_and_complete_burgers_window()
 	let model = BurgersDg::new(4, 1, 0.1)?;
 	let initial = model.initial_state(0.01)?;
 	let ode = model
-		.polynomial_ode(mathcore::multivariate::PolynomialLimits::default())?
+		.polynomial_ode(quest_mathcore::multivariate::PolynomialLimits::default())?
 		.ode;
 	let scale = ode
 		.experimental_scaling(&initial, 0.1)?

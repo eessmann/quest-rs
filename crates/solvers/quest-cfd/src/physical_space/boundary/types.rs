@@ -119,7 +119,7 @@ pub struct BoundaryResources {
 /// polynomial preparation. Output remains bounded numerical extraction evidence.
 #[derive(Clone, Copy, Debug)]
 pub struct BoundaryExtractionLimits {
-	pub polynomial: mathcore::multivariate::PolynomialLimits,
+	pub polynomial: quest_mathcore::multivariate::PolynomialLimits,
 	pub max_drift_evaluations: usize,
 	pub max_work: usize,
 	/// Includes borrowed physical source, joint snapshot and transformed output.
@@ -128,7 +128,7 @@ pub struct BoundaryExtractionLimits {
 impl Default for BoundaryExtractionLimits {
 	fn default() -> Self {
 		Self {
-			polynomial: mathcore::multivariate::PolynomialLimits::default(),
+			polynomial: quest_mathcore::multivariate::PolynomialLimits::default(),
 			max_drift_evaluations: 10000,
 			max_work: usize::try_from(10_000_000_000_u64).unwrap_or(usize::MAX),
 			max_bytes: 512 * 1024 * 1024,

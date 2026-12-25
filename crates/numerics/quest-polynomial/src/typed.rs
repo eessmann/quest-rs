@@ -1,5 +1,5 @@
 //! Compatibility re-exports from the maintained `MathCore` ordered expression engine.
-pub use mathcore::typed::*;
+pub use quest_mathcore::typed::*;
 
 /// Construct a concrete expression without an interpreted tree or runtime
 /// dispatch. Repeated variable leaves are Copy; owned constants are moved once.

@@ -4,16 +4,16 @@
 	clippy::indexing_slicing,
 	reason = "Small independent ordered and symmetric hierarchy references use direct indexed arithmetic; construction failures fail the test"
 )]
-use mathcore::{
-	RBig,
-	exact::{Owner, Symbol},
-	multivariate::{PolynomialLimits, SparsePolynomial},
-};
 use quest_cfd::{
 	cases::physical_model::PhysicalModel,
 	lifting::carleman::{CarlemanLimits, SymmetricCarleman},
 	lifting::carleman_recipe::{CarlemanRecipeLimits, StatelessCarleman},
 	polynomial::PolynomialOde,
+};
+use quest_mathcore::{
+	RBig,
+	exact::{Owner, Symbol},
+	multivariate::{PolynomialLimits, SparsePolynomial},
 };
 use std::sync::Arc;
 fn scalar() -> Arc<PolynomialOde> {

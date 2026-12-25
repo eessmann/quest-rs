@@ -32,11 +32,13 @@ const fn callback_error(error: Error) -> ArithmeticError {
 	match error {
 		Error::Arithmetic(error) => error,
 		Error::Budget(reason) => {
-			ArithmeticError::Core(mathcore::arithmetic::ArithmeticError::Budget(reason))
+			ArithmeticError::Core(quest_mathcore::arithmetic::ArithmeticError::Budget(reason))
 		}
-		Error::NonFinite => ArithmeticError::Core(mathcore::arithmetic::ArithmeticError::Nonfinite),
+		Error::NonFinite => {
+			ArithmeticError::Core(quest_mathcore::arithmetic::ArithmeticError::Nonfinite)
+		}
 		Error::Interval(error) => ArithmeticError::Interval(error),
-		_ => ArithmeticError::Core(mathcore::arithmetic::ArithmeticError::Domain(
+		_ => ArithmeticError::Core(quest_mathcore::arithmetic::ArithmeticError::Domain(
 			"polynomial derivative enclosure",
 		)),
 	}

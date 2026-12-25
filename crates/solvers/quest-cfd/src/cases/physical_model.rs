@@ -4,7 +4,7 @@ use crate::{
 	cases::reference_rk4::{self, Rk4Attempt},
 	polynomial::{PolynomialEvidence, PolynomialProduct, PolynomialSnapshot, snapshot_quadratic},
 };
-use mathcore::multivariate::PolynomialLimits;
+use quest_mathcore::multivariate::PolynomialLimits;
 use std::sync::Arc;
 
 pub use crate::cases::reference_rk4::Rk4Progress;

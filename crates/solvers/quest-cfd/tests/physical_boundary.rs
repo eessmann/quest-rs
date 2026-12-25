@@ -23,8 +23,8 @@ use quest_cfd::{
 )]
 fn full_polynomial_time_extraction_matches_direct_drift_and_temporal_quadrature()
 -> Result<(), Box<dyn std::error::Error>> {
-	use mathcore::multivariate::PolynomialLimits;
 	use quest_cfd::{physical_space::BoundaryExtractionLimits, polynomial::PolynomialOde};
+	use quest_mathcore::multivariate::PolynomialLimits;
 	let space = PhysicalSpace::box_mesh(
 		BoxGeometry::new(2, 1, 1., BoxBoundary::Cavity { lid_speed: 0. })?,
 		0.02,

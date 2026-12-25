@@ -8,7 +8,7 @@
 
 use super::ode::PolynomialOde;
 use crate::{CfdError, cases::physical_model::PhysicalModel};
-use mathcore::{
+use quest_mathcore::{
 	exact::Symbol,
 	multivariate::{PolynomialLimits, SparsePolynomial},
 };
@@ -200,7 +200,9 @@ pub fn snapshot_quadratic(
 	evaluate: impl Fn(&[f64]) -> Result<Vec<f64>, CfdError>,
 	limits: PolynomialLimits,
 ) -> Result<PolynomialSnapshot, CfdError> {
-	use mathcore::{arithmetic::ExactConstant, exact::Owner, multivariate::rational_constant};
+	use quest_mathcore::{
+		arithmetic::ExactConstant, exact::Owner, multivariate::rational_constant,
+	};
 	if dimension == 0 || dimension > 64 || dimension > limits.max_variables {
 		return Err(CfdError::InvalidInput(
 			"bounded BDM polynomial snapshot requires 1..64 complete coordinates",

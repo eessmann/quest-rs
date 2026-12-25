@@ -29,7 +29,7 @@ research choices:
 6. [Streamed distributed histories](docs/distributed-history.md): generated rows,
    stateless Carleman/full-coordinate KvN consumers, coherent RHS preparation,
    direct non-Hermitian inversion and scalar reductions.
-7. [Shared MathCore foundation](../../vendor/mathcore/README.md): exact algebra,
+7. [Shared MathCore foundation](../../numerics/quest-mathcore/README.md): exact algebra,
    ordered evaluation, prepared kernels and bounded symbolic construction.
 8. [KvN refinement diagnostics](docs/kvn-refinement.md): full-coordinate trajectory
    comparisons, independent sampling/domain refinements and concentration checks.

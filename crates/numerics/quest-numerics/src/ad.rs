@@ -67,7 +67,7 @@ impl<B: Backend> JetBackend<'_, B> {
 	}
 }
 impl<B: Backend> Backend for JetBackend<'_, B> {
-	fn profile(&self) -> mathcore::arithmetic::ArithmeticProfile {
+	fn profile(&self) -> quest_mathcore::arithmetic::ArithmeticProfile {
 		self.0
 			.profile()
 			.with_representation(std::any::type_name::<Self::Scalar>())
@@ -81,9 +81,9 @@ impl<B: Backend> Backend for JetBackend<'_, B> {
 	fn storage_bytes(&self, x: &Self::Scalar) -> Result<usize, B::Error> {
 		let mut n = 0_usize;
 		for value in [&x.value, &x.first, &x.second] {
-			n = n
-				.checked_add(self.0.storage_bytes(value)?)
-				.ok_or(mathcore::arithmetic::ArithmeticError::Budget("jet storage"))?;
+			n = n.checked_add(self.0.storage_bytes(value)?).ok_or(
+				quest_mathcore::arithmetic::ArithmeticError::Budget("jet storage"),
+			)?;
 		}
 		Ok(n)
 	}
@@ -210,8 +210,9 @@ impl<B: Backend, const N: usize> GradientBackend<'_, B, N> {
 		const { assert!(N > 0, "zero gradient dimension") };
 		let zero = self.0.point(0.0)?;
 		let mut data = Vec::new();
-		data.try_reserve_exact(N)
-			.map_err(|_| mathcore::arithmetic::ArithmeticError::Budget("gradient allocation"))?;
+		data.try_reserve_exact(N).map_err(|_| {
+			quest_mathcore::arithmetic::ArithmeticError::Budget("gradient allocation")
+		})?;
 		data.resize(N, zero);
 		Ok(crate::shapes::Matrix::from_vec(data)?)
 	}
@@ -223,7 +224,9 @@ impl<B: Backend, const N: usize> GradientBackend<'_, B, N> {
 		index: usize,
 	) -> Result<Gradient<B::Scalar, N>, B::Error> {
 		if index >= N {
-			return Err(mathcore::arithmetic::ArithmeticError::Domain("gradient index").into());
+			return Err(
+				quest_mathcore::arithmetic::ArithmeticError::Domain("gradient index").into(),
+			);
 		}
 		self.0.validate(&value)?;
 		let mut gradient = self.zeros()?;
@@ -244,7 +247,7 @@ impl<B: Backend, const N: usize> GradientBackend<'_, B, N> {
 	}
 }
 impl<B: Backend, const N: usize> Backend for GradientBackend<'_, B, N> {
-	fn profile(&self) -> mathcore::arithmetic::ArithmeticProfile {
+	fn profile(&self) -> quest_mathcore::arithmetic::ArithmeticProfile {
 		self.0
 			.profile()
 			.with_representation(std::any::type_name::<Self::Scalar>())
@@ -264,12 +267,12 @@ impl<B: Backend, const N: usize> Backend for GradientBackend<'_, B, N> {
 			.0
 			.storage_bytes(&x.value)?
 			.checked_add(std::mem::size_of::<Vec<B::Scalar>>())
-			.ok_or(mathcore::arithmetic::ArithmeticError::Budget(
+			.ok_or(quest_mathcore::arithmetic::ArithmeticError::Budget(
 				"gradient storage",
 			))?;
 		for value in x.gradient.as_slice() {
 			n = n.checked_add(self.0.storage_bytes(value)?).ok_or(
-				mathcore::arithmetic::ArithmeticError::Budget("gradient storage"),
+				quest_mathcore::arithmetic::ArithmeticError::Budget("gradient storage"),
 			)?;
 		}
 		Ok(n)
@@ -392,7 +395,7 @@ impl<B: Backend> FirstBackend<'_, B> {
 	}
 }
 impl<B: Backend> Backend for FirstBackend<'_, B> {
-	fn profile(&self) -> mathcore::arithmetic::ArithmeticProfile {
+	fn profile(&self) -> quest_mathcore::arithmetic::ArithmeticProfile {
 		self.0
 			.profile()
 			.with_representation(std::any::type_name::<Self::Scalar>())
@@ -409,7 +412,8 @@ impl<B: Backend> Backend for FirstBackend<'_, B> {
 			.storage_bytes(&x.value)?
 			.checked_add(self.0.storage_bytes(&x.first)?)
 			.ok_or_else(|| {
-				mathcore::arithmetic::ArithmeticError::Budget("first derivative storage").into()
+				quest_mathcore::arithmetic::ArithmeticError::Budget("first derivative storage")
+					.into()
 			})
 	}
 	fn working_scalar_bytes(&self) -> usize {
@@ -535,7 +539,9 @@ where
 {
 	const { assert!(N > 0 && M > 0, "zero Jacobian dimension") };
 	if N > limits.max_inputs || M > limits.max_outputs {
-		return Err(mathcore::arithmetic::ArithmeticError::Budget("Jacobian dimension").into());
+		return Err(
+			quest_mathcore::arithmetic::ArithmeticError::Budget("Jacobian dimension").into(),
+		);
 	}
 	let mut scalar_bytes = backend.working_scalar_bytes();
 	for value in &input {
@@ -544,14 +550,14 @@ where
 	}
 	let count = N
 		.checked_mul(M)
-		.ok_or(mathcore::arithmetic::ArithmeticError::Budget(
+		.ok_or(quest_mathcore::arithmetic::ArithmeticError::Budget(
 			"Jacobian shape",
 		))?;
 	let cells = N
 		.checked_mul(N)
 		.and_then(|n| n.checked_add(count.checked_mul(2)?))
 		.and_then(|n| n.checked_add(N.checked_add(M)?.checked_mul(3)?))
-		.ok_or(mathcore::arithmetic::ArithmeticError::Budget(
+		.ok_or(quest_mathcore::arithmetic::ArithmeticError::Budget(
 			"Jacobian shape",
 		))?;
 	let bytes = cells
@@ -562,51 +568,53 @@ where
 					.checked_mul(std::mem::size_of::<Vec<B::Scalar>>())?,
 			)
 		})
-		.ok_or(mathcore::arithmetic::ArithmeticError::Budget(
+		.ok_or(quest_mathcore::arithmetic::ArithmeticError::Budget(
 			"Jacobian storage",
 		))?;
 	if bytes > limits.max_bytes {
-		return Err(mathcore::arithmetic::ArithmeticError::Budget("Jacobian storage").into());
+		return Err(quest_mathcore::arithmetic::ArithmeticError::Budget("Jacobian storage").into());
 	}
 	let mut seeds = Vec::new();
 	seeds
 		.try_reserve_exact(N)
-		.map_err(|_| mathcore::arithmetic::ArithmeticError::Budget("Jacobian seeds"))?;
+		.map_err(|_| quest_mathcore::arithmetic::ArithmeticError::Budget("Jacobian seeds"))?;
 	let mut ad = GradientBackend(backend);
 	for (index, value) in input.into_iter().enumerate() {
 		seeds.push(ad.variable(value, index)?);
 	}
 	let outputs = function(&mut ad, &seeds)?;
 	if outputs.len() != M {
-		return Err(mathcore::arithmetic::ArithmeticError::Domain("Jacobian output shape").into());
+		return Err(
+			quest_mathcore::arithmetic::ArithmeticError::Domain("Jacobian output shape").into(),
+		);
 	}
 	let mut actual = 0_usize;
 	for output in &outputs {
 		ad.validate(output)?;
 		actual = actual.checked_add(ad.storage_bytes(output)?).ok_or(
-			mathcore::arithmetic::ArithmeticError::Budget("Jacobian output storage"),
+			quest_mathcore::arithmetic::ArithmeticError::Budget("Jacobian output storage"),
 		)?;
 	}
 	// Higher-precision values returned by an open callback must also be admitted.
 	if actual.saturating_mul(2).saturating_add(bytes) > limits.max_bytes {
 		return Err(
-			mathcore::arithmetic::ArithmeticError::Budget("Jacobian output storage").into(),
+			quest_mathcore::arithmetic::ArithmeticError::Budget("Jacobian output storage").into(),
 		);
 	}
 	let mut data = Vec::new();
 	data.try_reserve_exact(count)
-		.map_err(|_| mathcore::arithmetic::ArithmeticError::Budget("Jacobian allocation"))?;
+		.map_err(|_| quest_mathcore::arithmetic::ArithmeticError::Budget("Jacobian allocation"))?;
 	let mut values = Vec::new();
 	values
 		.try_reserve_exact(M)
-		.map_err(|_| mathcore::arithmetic::ArithmeticError::Budget("Jacobian values"))?;
+		.map_err(|_| quest_mathcore::arithmetic::ArithmeticError::Budget("Jacobian values"))?;
 	for output in outputs {
 		data.extend(output.gradient.into_vec());
 		values.push(output.value);
 	}
-	let value = values
-		.try_into()
-		.map_err(|_| mathcore::arithmetic::ArithmeticError::Domain("Jacobian output shape"))?;
+	let value = values.try_into().map_err(|_| {
+		quest_mathcore::arithmetic::ArithmeticError::Domain("Jacobian output shape")
+	})?;
 	Ok(Jacobian {
 		value,
 		derivative: crate::shapes::Matrix::from_vec(data)?,

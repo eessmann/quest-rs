@@ -4,7 +4,7 @@
 	reason = "Independent bounded i128 Cramer oracle uses fixed dimensions<=3 and coordinates in -3..3"
 )]
 use googletest::prelude::*;
-use mathcore::geometry::{DyadicScale, GeometryError, GeometryLimits, PairRelation};
+use quest_mathcore::geometry::{DyadicScale, GeometryError, GeometryLimits, PairRelation};
 
 fn limits() -> GeometryLimits {
 	GeometryLimits::default()
@@ -196,7 +196,7 @@ fn single_binary_bit_gap_overlap_and_hard_width_costs() -> Result<()> {
 #[gtest]
 fn shared_decoder_preserves_exact_import_and_existing_raw_width_guard() -> Result<()> {
 	use dashu_int::IBig;
-	use mathcore::{
+	use quest_mathcore::{
 		RBig,
 		arithmetic::ExactConstant,
 		multivariate::{PolynomialLimits, rational_constant},

@@ -4,7 +4,7 @@
 	clippy::float_cmp,
 	reason = "Exact profile and binary64 fixtures fail immediately on violated contracts"
 )]
-use mathcore::{
+use quest_mathcore::{
 	arithmetic::ExactConstant,
 	dynamic::{DynamicExpression, ExpressionLimits},
 	multivariate::PolynomialLimits,
@@ -42,7 +42,7 @@ fn lowered_constants_reject_a_changed_precision_before_execution() {
 #[test]
 fn neutral_errors_retain_structured_sources() {
 	use std::error::Error;
-	let core = mathcore::arithmetic::ArithmeticError::Domain("ln");
+	let core = quest_mathcore::arithmetic::ArithmeticError::Domain("ln");
 	let error = quest_numerics::arithmetic::ArithmeticError::from(core.clone());
 	assert!(
 		matches!(error, quest_numerics::arithmetic::ArithmeticError::Core(ref cause) if cause == &core)
@@ -52,7 +52,7 @@ fn neutral_errors_retain_structured_sources() {
 
 #[test]
 fn warm_binary64_workspace_evaluation_has_no_scratch_allocations() {
-	use mathcore::{
+	use quest_mathcore::{
 		identity::{Owner, Symbol},
 		scalar::BinaryOperation,
 	};
