@@ -63,7 +63,7 @@ fn burgers_history_refines_time_at_fixed_full_physical_and_lift_dimensions()
 	let model = BurgersDg::new(4, 1, 0.1)?;
 	let initial = model.initial_state(0.01)?;
 	let ode = model
-		.polynomial_ode(mathcore::multivariate::PolynomialLimits::default())?
+		.polynomial_ode(quest_mathcore::multivariate::PolynomialLimits::default())?
 		.ode;
 	let scale = ode
 		.experimental_scaling(&initial, 0.1)?
@@ -114,5 +114,153 @@ fn burgers_history_refines_time_at_fixed_full_physical_and_lift_dimensions()
 			previous = error;
 		}
 	}
+	Ok(())
+}
+
+#[googletest::gtest]
+fn solve_reference_rejects_singular_and_nonfinite_inputs() -> googletest::Result<()> {
+	use googletest::prelude::*;
+	// Small rank-deficient DG1 history: det([[ -0.5i, 0.5 ], [ -0.5, -0.5i ]]) = 0.
+	let singular_small = SparseMatrix::from_triplets(
+		1,
+		1,
+		SparseFormat::Csr,
+		vec![(0, 0, Complex64::new(1., 1.))],
+		SparseLimits::default(),
+	)?;
+	let history_small = HistorySystem::assemble(
+		&singular_small,
+		&[Complex64::from(1.)],
+		&TemporalGrid::new(1., 1, TemporalOrder::Dg1)?,
+		SparseLimits::default(),
+	)?;
+	expect_that!(
+		solve_reference(&history_small, ReferenceBudget::default()),
+		err(displays_as(contains_substring("singular")))
+	);
+
+	// Rank-deficient history above faer's recursion_threshold (16): n = 20.
+	let mut triplets = Vec::new();
+	for i in 0..10 {
+		triplets.push((i, i, Complex64::new(1., 1.)));
+	}
+	let singular_large =
+		SparseMatrix::from_triplets(10, 10, SparseFormat::Csr, triplets, SparseLimits::default())?;
+	let history_large = HistorySystem::assemble(
+		&singular_large,
+		&[Complex64::from(1.); 10],
+		&TemporalGrid::new(1., 1, TemporalOrder::Dg1)?,
+		SparseLimits::default(),
+	)?;
+	expect_eq!(history_large.operator().rows(), 20);
+	expect_that!(
+		solve_reference(&history_large, ReferenceBudget::default()),
+		err(displays_as(contains_substring("singular")))
+	);
+
+	// Nonfinite generator, initial state, and tolerance are rejected cleanly.
+	expect_true!(
+		SparseMatrix::from_triplets(
+			1,
+			1,
+			SparseFormat::Csr,
+			vec![(0, 0, Complex64::new(f64::NAN, 0.))],
+			SparseLimits::default(),
+		)
+		.is_err()
+	);
+	expect_true!(
+		HistorySystem::assemble(
+			&SparseMatrix::from_triplets(1, 1, SparseFormat::Csr, vec![], SparseLimits::default())?,
+			&[Complex64::new(f64::INFINITY, 0.)],
+			&TemporalGrid::new(0.1, 1, TemporalOrder::Dg1)?,
+			SparseLimits::default(),
+		)
+		.is_err()
+	);
+	let valid = HistorySystem::assemble(
+		&SparseMatrix::from_triplets(1, 1, SparseFormat::Csr, vec![], SparseLimits::default())?,
+		&[Complex64::from(1.)],
+		&TemporalGrid::new(0.1, 1, TemporalOrder::Dg1)?,
+		SparseLimits::default(),
+	)?;
+	expect_true!(
+		solve_reference(
+			&valid,
+			ReferenceBudget {
+				relative_residual: f64::NAN,
+				..ReferenceBudget::default()
+			}
+		)
+		.is_err()
+	);
+	Ok(())
+}
+
+#[googletest::gtest]
+fn solve_reference_enforces_exact_padded_byte_and_work_boundaries() -> googletest::Result<()> {
+	use googletest::prelude::*;
+	// n = 18 crosses faer's recursion_threshold (16) and pads column stride 18 -> 20.
+	let mut triplets = Vec::new();
+	for i in 0..9 {
+		triplets.push((i, i, Complex64::new(-1., 0.25)));
+		if i + 1 < 9 {
+			triplets.push((i, i + 1, Complex64::new(0., 0.5)));
+		}
+	}
+	let g =
+		SparseMatrix::from_triplets(9, 9, SparseFormat::Csr, triplets, SparseLimits::default())?;
+	let history = HistorySystem::assemble(
+		&g,
+		&[Complex64::new(1., -0.5); 9],
+		&TemporalGrid::new(0.1, 1, TemporalOrder::Dg1)?,
+		SparseLimits::default(),
+	)?;
+	let n = history.operator().rows();
+	expect_eq!(n, 18);
+	let full = solve_reference(&history, ReferenceBudget::default())?;
+	expect_that!(full.relative_residual, lt(1e-13));
+
+	// Padded (18, 18) + (18, 1) with 64-byte alignment (stride 20), perm/perm_inv, factor scratch.
+	let min_lu_bytes = 20 * 18 * size_of::<Complex64>()
+		+ 20 * size_of::<Complex64>()
+		+ 2 * 18 * size_of::<usize>()
+		+ 18 * size_of::<usize>();
+	expect_that!(
+		full.modeled_peak_bytes,
+		ge(history.retained_bytes()? + min_lu_bytes)
+	);
+
+	let exact = solve_reference(
+		&history,
+		ReferenceBudget {
+			max_bytes: full.modeled_peak_bytes,
+			max_work: full.modeled_work,
+			..ReferenceBudget::default()
+		},
+	)?;
+	expect_that!(exact.relative_residual, lt(1e-13));
+	expect_true!(
+		solve_reference(
+			&history,
+			ReferenceBudget {
+				max_bytes: full.modeled_peak_bytes - 1,
+				max_work: full.modeled_work,
+				..ReferenceBudget::default()
+			},
+		)
+		.is_err()
+	);
+	expect_true!(
+		solve_reference(
+			&history,
+			ReferenceBudget {
+				max_bytes: full.modeled_peak_bytes,
+				max_work: full.modeled_work - 1,
+				..ReferenceBudget::default()
+			},
+		)
+		.is_err()
+	);
 	Ok(())
 }

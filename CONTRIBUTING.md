@@ -19,10 +19,13 @@ validation; the optional optimizer process client is Linux-only.
 ## Repository layout
 
 The root is a virtual Cargo workspace of 20 crates grouped under six domain
-folders (`runtime/`, `compiler/`, `numerics/`, `qsvt/`, `solvers/`, `tooling/`)
-plus `vendor/`; the [crate table](README.md) describes the packages and
+folders (`runtime/`, `compiler/`, `numerics/`, `qsvt/`, `solvers/`, `tooling/`);
+the [crate table](README.md) describes the packages and
 [ADR 0024](docs/adr/0024-group-workspace-crates-and-fold-thin-wrappers.md)
-records the layout and folded wrappers. Common implementation locations are:
+records the earlier grouping and folded wrappers, and
+[ADR 0025](docs/adr/0025-adopt-bounded-workspace-libraries-and-graduate-quest-mathcore.md)
+records graduating `quest-mathcore` into `numerics/` alongside bounded
+library substitutions (`petgraph`, `faer`, `dashu-ratio`). Common implementation locations are:
 
 - `crates/runtime/quest/src/`: environments, typed registers, preparation and execution.
 - `crates/compiler/quest-language/`: checked semantics, typed builders, `symbolic` exact angles, `qasm` OpenQASM 3.1 import/export, SSA and quantum regions.

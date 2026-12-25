@@ -1,6 +1,6 @@
 //! Formal exact source and its explicit numerical target remain distinguishable.
 use googletest::prelude::*;
-use mathcore::{
+use quest_mathcore::{
 	arithmetic::ExactConstant,
 	dynamic::ExpressionLimits,
 	exact::{Owner, Symbol},

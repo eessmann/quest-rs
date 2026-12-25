@@ -7,7 +7,7 @@
 )]
 
 use crate::CfdError;
-use mathcore::{
+use quest_mathcore::{
 	RBig,
 	exact::Symbol,
 	multivariate::{PolynomialKernel, PolynomialLimits, SparsePolynomial},

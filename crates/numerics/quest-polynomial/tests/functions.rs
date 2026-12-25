@@ -164,7 +164,7 @@ fn evaluations_and_exchange_respect_work_budget() -> Result<()> {
 			quest_polynomial::Error::Budget(_)
 				| quest_polynomial::Error::Arithmetic(
 					quest_numerics::arithmetic::ArithmeticError::Core(
-						mathcore::arithmetic::ArithmeticError::Budget(_)
+						quest_mathcore::arithmetic::ArithmeticError::Budget(_)
 					)
 				)
 		));

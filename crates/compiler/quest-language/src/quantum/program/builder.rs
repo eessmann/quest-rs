@@ -203,6 +203,15 @@ impl QuantumRegionBuilder {
 		{
 			return Err(Error::Budget("definition expansion"));
 		}
+		if self
+			.explicit_edges
+			.len()
+			.checked_add(body.explicit_edges.len())
+			.ok_or(Error::Budget("dependency count"))?
+			> self.limits.max_dependencies
+		{
+			return Err(Error::Budget("dependency count"));
+		}
 		let bindings: BTreeMap<_, _> = body
 			.parameters()
 			.zip(parameters)
@@ -506,12 +515,15 @@ impl QuantumRegionBuilder {
 	}
 	/// Adds an explicit order constraint. Acyclicity is established at finish.
 	/// # Errors
-	/// Rejects occurrence identifiers that do not belong to this program.
+	/// Rejects occurrence identifiers that do not belong to this program or exhausted dependency limits.
 	pub fn depend(&mut self, before: OccurrenceId, after: OccurrenceId) -> Result<()> {
 		for id in [before, after] {
 			if id.owner != self.owner || id.index >= self.occurrences.len() {
 				return Err(Error::InvalidId);
 			}
+		}
+		if self.explicit_edges.len() >= self.limits.max_dependencies {
+			return Err(Error::Budget("dependency count"));
 		}
 		self.explicit_edges.push((before, after));
 		Ok(())

@@ -5,11 +5,6 @@
 	clippy::suboptimal_flops,
 	reason = "Bounded independent reference hierarchies and explicit domain assertions"
 )]
-use mathcore::{
-	RBig,
-	exact::{Owner, Symbol},
-	multivariate::{PolynomialLimits, SparsePolynomial},
-};
 use quest_cfd::{
 	CfdError,
 	histories::stream_history::HistoryRowDynamics,
@@ -17,6 +12,11 @@ use quest_cfd::{
 	lifting::carleman::{CarlemanLimits, OrderedCarlemanReference, SymmetricCarleman},
 	lifting::carleman_recipe::{CarlemanRecipeLimits, StatelessCarleman},
 	polynomial::PolynomialOde,
+};
+use quest_mathcore::{
+	RBig,
+	exact::{Owner, Symbol},
+	multivariate::{PolynomialLimits, SparsePolynomial},
 };
 use std::sync::Arc;
 fn ode() -> Result<Arc<PolynomialOde>, CfdError> {

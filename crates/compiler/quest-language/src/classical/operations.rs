@@ -56,20 +56,22 @@ pub(super) fn binary(
 		let left = lhs.to_f64()?;
 		let right = rhs.to_f64()?;
 		let operation = match operator {
-			B::Add => mathcore::scalar::BinaryOperation::Add,
-			B::Subtract => mathcore::scalar::BinaryOperation::Subtract,
-			B::Multiply => mathcore::scalar::BinaryOperation::Multiply,
-			B::Divide => mathcore::scalar::BinaryOperation::Divide,
-			B::Power => mathcore::scalar::BinaryOperation::Power,
+			B::Add => quest_mathcore::scalar::BinaryOperation::Add,
+			B::Subtract => quest_mathcore::scalar::BinaryOperation::Subtract,
+			B::Multiply => quest_mathcore::scalar::BinaryOperation::Multiply,
+			B::Divide => quest_mathcore::scalar::BinaryOperation::Divide,
+			B::Power => quest_mathcore::scalar::BinaryOperation::Power,
 			_ => return Err(ValueError::Type),
 		};
 		let value =
-			mathcore::scalar::binary(left, operation, right).map_err(|error| match error {
-				mathcore::arithmetic::ArithmeticError::Domain("division") => {
-					ValueError::DivisionByZero
-				}
-				_ => ValueError::NonFinite,
-			})?;
+			quest_mathcore::scalar::binary(left, operation, right).map_err(
+				|error| match error {
+					quest_mathcore::arithmetic::ArithmeticError::Domain("division") => {
+						ValueError::DivisionByZero
+					}
+					_ => ValueError::NonFinite,
+				},
+			)?;
 		return ScalarValue::floating(width, value);
 	}
 	if let ScalarType::Int(width) = lhs.ty {
@@ -230,15 +232,15 @@ pub(super) fn function(name: &str, arguments: &[ScalarValue]) -> Result<ScalarVa
 	}
 	let value = argument.to_f64()?;
 	let shared = match name {
-		"sin" => Some(mathcore::scalar::UnaryOperation::Sin),
-		"cos" => Some(mathcore::scalar::UnaryOperation::Cos),
-		"exp" => Some(mathcore::scalar::UnaryOperation::Exp),
-		"ln" | "log" => Some(mathcore::scalar::UnaryOperation::Ln),
-		"sqrt" => Some(mathcore::scalar::UnaryOperation::Sqrt),
+		"sin" => Some(quest_mathcore::scalar::UnaryOperation::Sin),
+		"cos" => Some(quest_mathcore::scalar::UnaryOperation::Cos),
+		"exp" => Some(quest_mathcore::scalar::UnaryOperation::Exp),
+		"ln" | "log" => Some(quest_mathcore::scalar::UnaryOperation::Ln),
+		"sqrt" => Some(quest_mathcore::scalar::UnaryOperation::Sqrt),
 		_ => None,
 	};
 	let result = if let Some(operation) = shared {
-		mathcore::scalar::unary(value, operation).map_err(|_| ValueError::NonFinite)?
+		quest_mathcore::scalar::unary(value, operation).map_err(|_| ValueError::NonFinite)?
 	} else {
 		match name {
 			"tan" => value.tan(),

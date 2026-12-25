@@ -830,7 +830,7 @@ struct ConstructionBackend {
 impl Backend for ConstructionBackend {
 	fn profile(&self) -> crate::arithmetic::ArithmeticProfile {
 		crate::arithmetic::ArithmeticProfile::new(
-			"mathcore::dynamic::ConstructionBackend",
+			"quest_mathcore::dynamic::ConstructionBackend",
 			0,
 			"ordered exact source",
 		)

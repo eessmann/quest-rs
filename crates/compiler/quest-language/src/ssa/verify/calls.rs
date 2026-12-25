@@ -17,6 +17,25 @@ struct RegionSummary {
 	requirements: BackendRequirements,
 }
 
+fn region_summary(
+	graph: &DiGraph<RegionSummary, bool, usize>,
+	index: NodeIndex<usize>,
+) -> Result<RegionSummary, SemanticError> {
+	graph
+		.node_weight(index)
+		.copied()
+		.ok_or_else(|| SemanticError::invalid("unknown call region"))
+}
+
+fn region_summary_mut(
+	graph: &mut DiGraph<RegionSummary, bool, usize>,
+	index: NodeIndex<usize>,
+) -> Result<&mut RegionSummary, SemanticError> {
+	graph
+		.node_weight_mut(index)
+		.ok_or_else(|| SemanticError::invalid("unknown call region"))
+}
+
 pub(super) fn verify(
 	program: &Program,
 	reachable: &BTreeSet<BlockId>,
@@ -46,7 +65,7 @@ pub(super) fn verify(
 						.map_err(|_| SemanticError::invalid("unknown call region"))?;
 				}
 				InstructionKind::Payload { .. } if live => {
-					graph[caller].requirements.payload = true;
+					region_summary_mut(&mut graph, caller)?.requirements.payload = true;
 				}
 				_ => {}
 			}
@@ -56,9 +75,9 @@ pub(super) fn verify(
 		SemanticError::new(ErrorKind::ControlFlow, "recursive calls are unsupported")
 	})?;
 	for caller in order.into_iter().rev() {
-		let mut summary = graph[caller];
+		let mut summary = region_summary(&graph, caller)?;
 		for call in graph.edges(caller) {
-			let child = graph[call.target()];
+			let child = region_summary(&graph, call.target())?;
 			summary.frames = summary.frames.max(child.frames);
 			if *call.weight() {
 				summary.requirements.payload |= child.requirements.payload;
@@ -77,7 +96,7 @@ pub(super) fn verify(
 				"call depth budget exceeded",
 			));
 		}
-		graph[caller] = summary;
+		*region_summary_mut(&mut graph, caller)? = summary;
 	}
-	Ok(graph[NodeIndex::new(program.entry.index())].requirements)
+	Ok(region_summary(&graph, NodeIndex::new(program.entry.index()))?.requirements)
 }

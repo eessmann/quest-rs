@@ -621,11 +621,11 @@ impl Compiler {
 						.binary_result(*operator, self.constant_type(right)?)
 						.map_err(SemanticError::from)?;
 					let operation = if *operator == syntax::BinaryOperator::And {
-						mathcore::scalar::BooleanOperation::And
+						quest_mathcore::scalar::BooleanOperation::And
 					} else {
-						mathcore::scalar::BooleanOperation::Or
+						quest_mathcore::scalar::BooleanOperation::Or
 					};
-					let value = mathcore::scalar::boolean(
+					let value = quest_mathcore::scalar::boolean(
 						left.to_bool().map_err(SemanticError::from)?,
 						operation,
 						|| {

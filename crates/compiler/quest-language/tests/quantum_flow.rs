@@ -230,3 +230,67 @@ fn alias_query_requires_same_snapshot_and_region() -> Result<()> {
 	)?;
 	Ok(())
 }
+
+#[gtest]
+fn dominance_pre_admission_rejects_tight_work_and_byte_ceilings() -> Result<()> {
+	let program = compile("qubit q; int n=2; while(n>0) { x q; n-=1; }")?;
+	let baseline = QuantumFlow::analyze(&program, QuantumFlowLimits::default())?;
+	let usage = baseline.usage();
+	let v = program.blocks().len();
+	let e: usize = program
+		.blocks()
+		.iter()
+		.map(|block| block.predecessors.len())
+		.sum();
+	let dom_work = v
+		.checked_mul(v)
+		.and_then(|vv| vv.checked_add(e))
+		.and_then(|sum| sum.checked_add(v))
+		.ok_or_else(|| std::io::Error::other("overflow"))?;
+	let dom_bytes = v
+		.checked_mul(256)
+		.and_then(|vb| vb.checked_add(e.checked_mul(64)?))
+		.ok_or_else(|| std::io::Error::other("overflow"))?;
+	verify_that!(usage.work, ge(dom_work))?;
+	verify_that!(usage.retained_bytes, ge(dom_bytes))?;
+
+	let exact_work =
+		QuantumFlowLimits::new(1_000_000, 200_000, 1_000_000, usage.work, 64 * 1024 * 1024)?;
+	QuantumFlow::analyze(&program, exact_work)?;
+
+	let short_work = QuantumFlowLimits::new(
+		1_000_000,
+		200_000,
+		1_000_000,
+		usage.work.saturating_sub(1),
+		64 * 1024 * 1024,
+	)?;
+	match QuantumFlow::analyze(&program, short_work) {
+		Err(error) => {
+			verify_eq!(
+				error.resource.map(|resource| resource.resource),
+				Some(quest_language::diagnostic::ResourceKind::OptimizationWork)
+			)?;
+		}
+		Ok(_) => expect_true!(false, "work limit should fail"),
+	}
+
+	let exact_bytes = QuantumFlowLimits::new(
+		1_000_000,
+		200_000,
+		1_000_000,
+		10_000_000,
+		usage.retained_bytes,
+	)?;
+	QuantumFlow::analyze(&program, exact_bytes)?;
+
+	let short_bytes = QuantumFlowLimits::new(
+		1_000_000,
+		200_000,
+		1_000_000,
+		10_000_000,
+		usage.retained_bytes.saturating_sub(1),
+	)?;
+	verify_that!(QuantumFlow::analyze(&program, short_bytes), err(anything()))?;
+	Ok(())
+}

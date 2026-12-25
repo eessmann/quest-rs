@@ -22,7 +22,7 @@ use std::borrow::Cow;
 #[derive(Debug, thiserror::Error)]
 pub enum CfdError {
 	#[error(transparent)]
-	Algebra(#[from] mathcore::arithmetic::ArithmeticError),
+	Algebra(#[from] quest_mathcore::arithmetic::ArithmeticError),
 	#[error(transparent)]
 	Arithmetic(#[from] quest_numerics::arithmetic::ArithmeticError),
 	#[error(transparent)]

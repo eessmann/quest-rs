@@ -7,7 +7,10 @@
 	clippy::indexing_slicing,
 	reason = "Checked square/cubic admission bounds all dense reference indices"
 )]
-use crate::{CfdError, histories::history::HistorySystem};
+use crate::{
+	CfdError,
+	histories::{history::HistorySystem, lu},
+};
 use quest_numerics::{Complex64, Interval, SparseLimits, SparseMatrix};
 use quest_qsvt::reciprocal::{SpectralBounds, SpectralEvidence};
 
@@ -38,8 +41,12 @@ pub struct ReferenceSpectrumReport {
 	pub inverse_candidate_norm_upper: f64,
 	pub spectral_lower: f64,
 	pub spectral_upper: f64,
-	/// Includes the complete borrowed history and simultaneous admitted workspaces.
-	/// Excludes allocator bookkeeping and preceding physical/lift construction.
+	/// Includes the complete borrowed history and simultaneous admitted workspaces
+	/// (padded `faer` column capacities, permutation arrays, and peak `dyn_stack`
+	/// scratch, or the interval residual check buffers, whichever is larger).
+	/// Excludes allocator bookkeeping, preceding physical/lift construction, and
+	/// `faer`/`gemm`'s lazily initialized thread-local `L2_SLAB` packing buffer
+	/// used above `recursion_threshold` (16).
 	pub modeled_peak_bytes: usize,
 	/// Conservative scalar-operation envelope, not measured CPU instructions.
 	pub modeled_work: usize,
@@ -52,56 +59,6 @@ fn filled<T: Clone>(length: usize, value: T) -> Result<Vec<T>, CfdError> {
 		.map_err(|_| CfdError::InvalidInput("reference spectral allocation"))?;
 	out.resize(length, value);
 	Ok(out)
-}
-
-/// Construct X approximately; its accuracy is not trusted by the verifier.
-fn inverse_candidate(operator: &SparseMatrix) -> Result<Vec<Complex64>, CfdError> {
-	let n = operator.rows();
-	let mut a = filled(n * n, Complex64::from(0.))?;
-	let mut x = filled(n * n, Complex64::from(0.))?;
-	for (i, j, value) in operator.entries() {
-		a[i * n + j] = value;
-	}
-	for i in 0..n {
-		x[i * n + i] = Complex64::from(1.);
-	}
-	for k in 0..n {
-		let pivot = (k..n)
-			.max_by(|&i, &j| a[i * n + k].norm().total_cmp(&a[j * n + k].norm()))
-			.ok_or(CfdError::Assembly("empty reference spectral pivot"))?;
-		let diagonal = a[pivot * n + k];
-		if diagonal.norm() == 0. || !diagonal.norm().is_finite() {
-			return Err(CfdError::Assembly(
-				"singular/nonfinite reference spectral pivot",
-			));
-		}
-		if pivot != k {
-			for j in 0..n {
-				a.swap(k * n + j, pivot * n + j);
-				x.swap(k * n + j, pivot * n + j);
-			}
-		}
-		for j in 0..n {
-			a[k * n + j] /= diagonal;
-			x[k * n + j] /= diagonal;
-		}
-		for i in 0..n {
-			if i == k {
-				continue;
-			}
-			let factor = a[i * n + k];
-			for j in 0..n {
-				let aj = a[k * n + j];
-				let xj = x[k * n + j];
-				a[i * n + j] -= factor * aj;
-				x[i * n + j] -= factor * xj;
-			}
-		}
-	}
-	if x.iter().any(|z| !z.re.is_finite() || !z.im.is_finite()) {
-		return Err(CfdError::Assembly("nonfinite reference inverse candidate"));
-	}
-	Ok(x)
 }
 
 fn modulus(real: Interval, imag: Interval) -> Result<Interval, CfdError> {
@@ -214,11 +171,18 @@ pub fn reference_spectrum(
 		.and_then(|v| v.checked_add(n.checked_mul(history.operator().nnz())?.checked_mul(32)?))
 		.and_then(|v| v.checked_add(square.checked_mul(32)?))
 		.ok_or(CfdError::InvalidInput("reference spectral work overflow"))?;
-	let peak = square
-		.checked_mul(2 * size_of::<Complex64>())
+	let lu_plan = lu::LuPlan::inverse(n)?;
+	let check_bytes = square
+		.checked_mul(size_of::<Complex64>())
 		.and_then(|v| v.checked_add(n.checked_mul(8 * size_of::<Interval>())?))
-		.and_then(|v| v.checked_add(history.retained_bytes().ok()?))
 		.and_then(|v| v.checked_add(4096))
+		.ok_or(CfdError::InvalidInput(
+			"reference spectral storage overflow",
+		))?;
+	let peak = lu_plan
+		.bytes()
+		.max(check_bytes)
+		.checked_add(history.retained_bytes()?)
 		.ok_or(CfdError::InvalidInput(
 			"reference spectral storage overflow",
 		))?;
@@ -227,7 +191,7 @@ pub fn reference_spectrum(
 			"reference spectral work/storage admission",
 		));
 	}
-	let x = inverse_candidate(history.operator())?;
+	let x = lu::inverse(history.operator(), lu_plan)?;
 	let (lower, rho, chi) = check_inverse(history.operator(), &x)?;
 	drop(x);
 	let upper = history

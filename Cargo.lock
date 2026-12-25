@@ -2280,7 +2280,6 @@ dependencies = [
  "fixedbitset 0.5.9",
  "hashbrown 0.15.5",
  "indexmap",
- "serde",
 ]
 
 [[package]]
@@ -2504,6 +2503,8 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "dashu-int",
+ "faer",
+ "googletest",
  "quest-build",
  "quest-mathcore",
  "quest-numerics",
@@ -2573,7 +2574,6 @@ name = "quest-macros"
 version = "0.1.0"
 dependencies = [
  "googletest",
- "num-traits",
  "proc-macro-crate",
  "proc-macro2",
  "quest-language",
@@ -2596,7 +2596,7 @@ dependencies = [
 
 [[package]]
 name = "quest-mathcore"
-version = "0.3.1-quest.2"
+version = "0.1.0"
 dependencies = [
  "allocation-counter",
  "dashu-base",

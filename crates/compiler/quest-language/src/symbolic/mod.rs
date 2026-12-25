@@ -10,20 +10,19 @@
 //! cancellation cannot discard a parameter or a finite-conversion obligation.
 
 use dashu_base::BitTest;
-mod affine;
 mod source;
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
-use affine::{Affine, Context, Limits};
 use dashu_int::IBig;
-use mathcore::identity::{Owner as CoreOwner, Symbol as CoreSymbol};
+use quest_mathcore::exact::{Affine, Context, Limits};
+use quest_mathcore::identity::{Owner as CoreOwner, Symbol as CoreSymbol};
 use source::{Kind, Linear, MAX_INPUT_BINDINGS, Source, rational_bytes};
 
-pub use affine::ExactError;
-pub use mathcore::RBig;
+pub use quest_mathcore::RBig;
+pub use quest_mathcore::exact::ExactError;
 
 /// Quest's parameter namespace, independent of the algebra engine's type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

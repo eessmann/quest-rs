@@ -19,6 +19,7 @@ pub mod classical_history;
 pub mod distributed_history;
 pub mod history;
 pub mod history_spectrum;
+mod lu;
 pub mod paired_history;
 pub mod stream_history;
 pub mod temporal_layout;

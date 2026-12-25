@@ -168,9 +168,10 @@ impl Basis for Laguerre {
 	}
 	fn recurrence_with<A: Backend>(&self, degree: u32, backend: &mut A) -> RecurrenceResult<A> {
 		if degree == 0 {
-			return Err(
-				mathcore::arithmetic::ArithmeticError::Domain("Laguerre recurrence order").into(),
-			);
+			return Err(quest_mathcore::arithmetic::ArithmeticError::Domain(
+				"Laguerre recurrence order",
+			)
+			.into());
 		}
 		let n = integer(backend, i64::from(degree))?;
 		let alpha = backend.point(self.alpha)?;

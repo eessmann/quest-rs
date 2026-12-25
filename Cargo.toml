@@ -20,7 +20,7 @@ members = [
     "crates/solvers/quest-cfd",
     "crates/tooling/xtask",
     "crates/tooling/quest-test-support",
-    "crates/vendor/mathcore",
+    "crates/numerics/quest-mathcore",
 ]
 default-members = ["crates/runtime/quest"]
 
@@ -30,7 +30,7 @@ license = "MIT"
 repository = "https://github.com/eessmann/quest-rs"
 
 [workspace.dependencies]
-mathcore = { package = "quest-mathcore", path = "crates/vendor/mathcore", version = "0.3.1-quest.2" }
+quest-mathcore = { path = "crates/numerics/quest-mathcore", version = "0.1" }
 dashu-base = { version = "0.6", default-features = false, features = ["std"] }
 dashu-int = { version = "0.6", default-features = false, features = ["std"] }
 dashu-ratio = { version = "0.6", default-features = false, features = ["std"] }
@@ -83,7 +83,7 @@ num-complex = "0.4"
 num-traits = "0.2"
 ndarray = { version = "0.17", features = [] }
 codespan-reporting = "0.13"
-petgraph = { version = "0.8", features = [] }
+petgraph = { version = "0.8", default-features = false, features = ["std"] }
 syn = "3"
 quote = "1"
 proc-macro2 = "1"

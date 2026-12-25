@@ -7,7 +7,7 @@
 //! license to remove effects or runtime bounds and alias checks.
 use super::{
 	BlockHandle, BlockId, InstructionKind, Place, RegionId, SlotId, SnapshotId, Terminator, Type,
-	ValueId, VerifiedProgram,
+	ValueId, VerifiedProgram, verify::Dominance,
 };
 use crate::{classical::ScalarValue, semantic::SemanticError};
 use std::{
@@ -324,17 +324,57 @@ impl QuantumFlow {
 			charge_bytes(&mut flow.usage.retained_bytes, 96, limits.max_bytes)?;
 			exits.insert(block.id, current);
 		}
-		// One reusable two-state CFG traversal fits this allowance. Every
-		// traversed node and edge is charged to the aggregate work counter.
-		charge_bytes(
-			&mut flow.usage.retained_bytes,
-			program
-				.blocks()
-				.len()
-				.checked_mul(256)
-				.ok_or_else(|| SemanticError::budget("quantum CFG traversal storage"))?,
-			limits.max_bytes,
-		)?;
+		// Pre-admit conservative map storage and per-region SSA dominance work/storage
+		// before allocating `region_blocks` or `predecessors`.
+		let total_blocks = program.blocks().len();
+		let total_edges = program.blocks().iter().try_fold(0usize, |acc, block| {
+			acc.checked_add(block.predecessors.len())
+				.ok_or_else(|| SemanticError::budget("quantum dominance edge overflow"))
+		})?;
+		let total_regions = program.regions().len();
+		let dom_work = total_blocks
+			.checked_mul(total_blocks)
+			.and_then(|vv| vv.checked_add(total_edges))
+			.and_then(|sum| sum.checked_add(total_blocks))
+			.and_then(|sum| sum.checked_add(total_blocks))
+			.and_then(|sum| sum.checked_add(total_edges))
+			.and_then(|sum| sum.checked_add(total_regions))
+			.ok_or_else(|| {
+				let mut error = SemanticError::budget("quantum dominance work overflow");
+				error.overflow_resource = Some(crate::diagnostic::ResourceKind::OptimizationWork);
+				error
+			})?;
+		charge(&mut work, dom_work, limits.max_work)?;
+		let map_bytes = total_blocks
+			.checked_mul(const { size_of::<BlockId>() * 2 + 128 })
+			.and_then(|b| {
+				b.checked_add(total_edges.checked_mul(const { size_of::<BlockId>() + 64 })?)
+			})
+			.and_then(|b| b.checked_add(total_regions.checked_mul(128)?))
+			.ok_or_else(|| SemanticError::budget("quantum dominance storage overflow"))?;
+		let dom_bytes = total_blocks
+			.checked_mul(256)
+			.and_then(|vb| vb.checked_add(total_edges.checked_mul(64)?))
+			.and_then(|total| total.checked_add(map_bytes))
+			.ok_or_else(|| SemanticError::budget("quantum dominance storage overflow"))?;
+		charge_bytes(&mut flow.usage.retained_bytes, dom_bytes, limits.max_bytes)?;
+		let mut region_blocks = BTreeMap::<RegionId, BTreeSet<BlockId>>::new();
+		let mut predecessors = BTreeMap::<BlockId, BTreeSet<BlockId>>::new();
+		for block in program.blocks() {
+			region_blocks
+				.entry(block.region)
+				.or_default()
+				.insert(block.id);
+			predecessors.insert(block.id, block.predecessors.iter().copied().collect());
+		}
+		let mut dominators = BTreeMap::new();
+		for region in program.regions() {
+			let blocks = region_blocks
+				.get(&region.id)
+				.ok_or_else(|| SemanticError::invalid("missing quantum CFG region blocks"))?;
+			let dom = Dominance::new(region.entry, blocks, &predecessors)?;
+			dominators.insert(region.id, dom);
+		}
 		for block in program.blocks() {
 			let mut append_edge = |target: BlockId,
 			                       arm: Option<bool>,
@@ -378,19 +418,10 @@ impl QuantumFlow {
 						outputs.push(output);
 					}
 				}
-				let region = program
-					.regions()
-					.get(block.region.index())
-					.filter(|region| region.id == block.region)
-					.ok_or_else(|| SemanticError::invalid("missing quantum CFG region"))?;
-				let backedge = dominates_by_charged_reachability(
-					program.blocks(),
-					region.entry,
-					block.id,
-					target,
-					&mut work,
-					limits.max_work,
-				)?;
+				let backedge = dominators
+					.get(&block.region)
+					.ok_or_else(|| SemanticError::invalid("missing quantum CFG dominance"))?
+					.contains(target, block.id);
 				flow.edges.push(QuantumEdge {
 					from: block.id,
 					to: target,
@@ -535,63 +566,6 @@ const fn quantum_effect(kind: &InstructionKind) -> bool {
 			| InstructionKind::Payload { .. }
 			| InstructionKind::Barrier { .. }
 	)
-}
-
-fn dominates_by_charged_reachability(
-	blocks: &[super::Block],
-	entry: BlockId,
-	source: BlockId,
-	candidate: BlockId,
-	work: &mut usize,
-	limit: usize,
-) -> Result<bool, SemanticError> {
-	let mut pending = vec![(entry, entry == candidate)];
-	charge(work, blocks.len(), limit)?;
-	let mut seen = vec![(false, false); blocks.len()];
-	let mut source_reached_through_candidate = false;
-	while let Some((id, through_candidate)) = pending.pop() {
-		charge(work, 1, limit)?;
-		let flags = seen
-			.get_mut(id.index())
-			.ok_or_else(|| SemanticError::invalid("missing quantum CFG visit"))?;
-		let visited = if through_candidate {
-			&mut flags.1
-		} else {
-			&mut flags.0
-		};
-		if *visited {
-			continue;
-		}
-		*visited = true;
-		if id == source {
-			if !through_candidate {
-				return Ok(false);
-			}
-			source_reached_through_candidate = true;
-		}
-		let block = blocks
-			.get(id.index())
-			.filter(|block| block.id == id)
-			.ok_or_else(|| SemanticError::invalid("missing quantum CFG block"))?;
-		let mut push = |target: BlockId| -> Result<(), SemanticError> {
-			charge(work, 1, limit)?;
-			pending.push((target, through_candidate || target == candidate));
-			Ok(())
-		};
-		match &block.terminator {
-			Some(Terminator::Jump(edge)) => push(edge.target)?,
-			Some(Terminator::Branch {
-				then_edge,
-				else_edge,
-				..
-			}) => {
-				push(then_edge.target)?;
-				push(else_edge.target)?;
-			}
-			_ => {}
-		}
-	}
-	Ok(source_reached_through_candidate)
 }
 
 fn charge(used: &mut usize, amount: usize, limit: usize) -> Result<(), SemanticError> {

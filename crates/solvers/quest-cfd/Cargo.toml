@@ -8,7 +8,8 @@ publish = false
 
 [dependencies]
 clap = { workspace = true, features = ["derive"], optional = true }
-mathcore.workspace = true
+faer = { workspace = true, default-features = false, features = ["std", "linalg"] }
+quest-mathcore.workspace = true
 dashu-int.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
@@ -48,5 +49,6 @@ required-features = ["cli"]
 
 [dev-dependencies]
 clap = { workspace = true, features = ["derive"] }
+googletest.workspace = true
 quest-test-support.workspace = true
 sha2.workspace = true

@@ -14,8 +14,8 @@ use crate::{
 };
 use petgraph::{
 	Direction,
-	stable_graph::{NodeIndex, StableDiGraph},
-	visit::{EdgeRef, IntoEdgeReferences},
+	graph::{DiGraph, Edge, Node, NodeIndex},
+	visit::EdgeRef,
 };
 use std::{
 	cmp::Reverse,
@@ -36,8 +36,8 @@ pub struct QuantumRegion {
 	pub(crate) explicit_edges: Vec<(OccurrenceId, OccurrenceId)>,
 	pub(crate) limits: ProgramLimits,
 	pub(crate) provenance: Arc<ProvenanceGraph>,
-	graph: StableDiGraph<OccurrenceId, DependencyKind>,
-	nodes: BTreeMap<OccurrenceId, NodeIndex>,
+	graph: DiGraph<OccurrenceId, DependencyKind, usize>,
+	nodes: BTreeMap<OccurrenceId, NodeIndex<usize>>,
 	schedule: Vec<OccurrenceId>,
 }
 
@@ -139,13 +139,13 @@ impl QuantumRegion {
 		add_retained(
 			&mut bytes,
 			nodes
-				.checked_mul(size_of::<(OccurrenceId, [usize; 6])>())
+				.checked_mul(size_of::<Node<OccurrenceId, usize>>())
 				.ok_or(Error::Budget("ideal graph storage"))?,
 		)?;
 		add_retained(
 			&mut bytes,
 			edges
-				.checked_mul(size_of::<(DependencyKind, [usize; 8])>())
+				.checked_mul(size_of::<Edge<DependencyKind, usize>>())
 				.ok_or(Error::Budget("ideal graph storage"))?,
 		)?;
 		add_retained(
@@ -153,7 +153,7 @@ impl QuantumRegion {
 			self.nodes
 				.len()
 				.checked_mul(
-					const { size_of::<(OccurrenceId, NodeIndex)>() + 5 * size_of::<usize>() },
+					const { size_of::<(OccurrenceId, NodeIndex<usize>)>() + 5 * size_of::<usize>() },
 				)
 				.ok_or(Error::Budget("ideal graph storage"))?,
 		)?;
@@ -173,10 +173,12 @@ impl QuantumRegion {
 	pub fn dependencies(&self) -> Vec<DependencyEdge> {
 		self.graph
 			.edge_references()
-			.map(|edge| DependencyEdge {
-				before: self.graph[edge.source()],
-				after: self.graph[edge.target()],
-				kind: *edge.weight(),
+			.filter_map(|edge| {
+				Some(DependencyEdge {
+					before: *self.graph.node_weight(edge.source())?,
+					after: *self.graph.node_weight(edge.target())?,
+					kind: *edge.weight(),
+				})
 			})
 			.collect()
 	}
@@ -238,32 +240,43 @@ impl QuantumRegion {
 		for item in &occurrences {
 			provenance.node(item.provenance)?;
 		}
-		let mut graph = StableDiGraph::new();
+		let mut graph = DiGraph::<OccurrenceId, DependencyKind, usize>::default();
+		let add_edge = |graph: &mut DiGraph<OccurrenceId, DependencyKind, usize>,
+		                from: NodeIndex<usize>,
+		                to: NodeIndex<usize>,
+		                kind: DependencyKind|
+		 -> Result<()> {
+			if graph.edge_count() >= limits.max_dependencies {
+				return Err(Error::Budget("dependency count"));
+			}
+			graph.add_edge(from, to, kind);
+			Ok(())
+		};
 		let mut nodes = BTreeMap::new();
 		let mut quantum = BTreeMap::new();
 		let mut writes = BTreeMap::new();
-		let mut readers: BTreeMap<BitId, Vec<NodeIndex>> = BTreeMap::new();
+		let mut readers: BTreeMap<BitId, Vec<NodeIndex<usize>>> = BTreeMap::new();
 		let mut stochastic = None;
 		for occurrence in &occurrences {
 			let node = graph.add_node(occurrence.id);
 			nodes.insert(occurrence.id, node);
 			for q in occurrence.operation.qubits() {
 				if let Some(previous) = quantum.insert(q, node) {
-					graph.add_edge(previous, node, DependencyKind::Quantum);
+					add_edge(&mut graph, previous, node, DependencyKind::Quantum)?;
 				}
 			}
 			match &occurrence.operation {
 				SemanticOperation::Measure { bit, .. } => {
 					if let Some(previous) = writes.insert(*bit, node) {
-						graph.add_edge(previous, node, DependencyKind::Classical);
+						add_edge(&mut graph, previous, node, DependencyKind::Classical)?;
 					}
 					for reader in readers.remove(bit).unwrap_or_default() {
-						graph.add_edge(reader, node, DependencyKind::Classical);
+						add_edge(&mut graph, reader, node, DependencyKind::Classical)?;
 					}
 				}
 				SemanticOperation::Conditional { bit, .. } => {
 					if let Some(previous) = writes.get(bit) {
-						graph.add_edge(*previous, node, DependencyKind::Classical);
+						add_edge(&mut graph, *previous, node, DependencyKind::Classical)?;
 					}
 					readers.entry(*bit).or_default().push(node);
 				}
@@ -272,13 +285,13 @@ impl QuantumRegion {
 			if occurrence.operation.stochastic()
 				&& let Some(previous) = stochastic.replace(node)
 			{
-				graph.add_edge(previous, node, DependencyKind::Stochastic);
+				add_edge(&mut graph, previous, node, DependencyKind::Stochastic)?;
 			}
 		}
 		for (a, b) in &explicit_edges {
 			let a = *nodes.get(a).ok_or(Error::InvalidId)?;
 			let b = *nodes.get(b).ok_or(Error::InvalidId)?;
-			graph.add_edge(a, b, DependencyKind::Explicit);
+			add_edge(&mut graph, a, b, DependencyKind::Explicit)?;
 		}
 		// Kahn scheduling uses public occurrence order, never reusable graph slots.
 		let mut degrees = BTreeMap::new();
@@ -287,7 +300,8 @@ impl QuantumRegion {
 			let degree = graph.edges_directed(node, Direction::Incoming).count();
 			degrees.insert(node, degree);
 			if degree == 0 {
-				ready.push(Reverse((graph[node], node)));
+				let &id = graph.node_weight(node).ok_or(Error::InvalidId)?;
+				ready.push(Reverse((id, node)));
 			}
 		}
 		let mut schedule = Vec::with_capacity(occurrences.len());
@@ -298,7 +312,8 @@ impl QuantumRegion {
 				let degree = degrees.get_mut(&target).ok_or(Error::Cycle)?;
 				*degree = degree.checked_sub(1).ok_or(Error::Cycle)?;
 				if *degree == 0 {
-					ready.push(Reverse((graph[target], target)));
+					let &target_id = graph.node_weight(target).ok_or(Error::InvalidId)?;
+					ready.push(Reverse((target_id, target)));
 				}
 			}
 		}
@@ -394,6 +409,9 @@ impl QuantumRegion {
 	pub fn has_dependency(&self, before: OccurrenceId, after: OccurrenceId) -> Result<bool> {
 		let a = *self.nodes.get(&before).ok_or(Error::InvalidId)?;
 		let b = *self.nodes.get(&after).ok_or(Error::InvalidId)?;
+		if before == after {
+			return Ok(false);
+		}
 		Ok(petgraph::algo::has_path_connecting(&self.graph, a, b, None))
 	}
 	/// # Errors

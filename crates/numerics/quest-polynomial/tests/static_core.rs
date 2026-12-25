@@ -81,7 +81,7 @@ fn identity_and_constant_targets_admit_input_before_shortcuts() {
 #[test]
 fn shared_mathcore_expression_lowers_dynamic_and_exact_polynomial_once()
 -> Result<(), Box<dyn std::error::Error>> {
-	use mathcore::{
+	use quest_mathcore::{
 		dynamic::ExpressionLimits,
 		exact::{Owner, Symbol},
 		multivariate::PolynomialLimits,
@@ -115,8 +115,11 @@ fn shared_mathcore_expression_lowers_dynamic_and_exact_polynomial_once()
 #[test]
 fn dynamic_constant_function_preserves_input_admission() -> Result<(), Box<dyn std::error::Error>> {
 	let f = function!(|x| 0.5);
-	let symbol = mathcore::exact::Symbol::new(mathcore::exact::Owner::new(49), 0);
-	let expression = f.dynamic(&[symbol], mathcore::dynamic::ExpressionLimits::default())?;
+	let symbol = quest_mathcore::exact::Symbol::new(quest_mathcore::exact::Owner::new(49), 0);
+	let expression = f.dynamic(
+		&[symbol],
+		quest_mathcore::dynamic::ExpressionLimits::default(),
+	)?;
 	let kernel = expression.lower(&mut F64Backend, &[symbol])?;
 	assert!(kernel.evaluate(&mut F64Backend, &[f64::NAN]).is_err());
 	Ok(())
@@ -125,14 +128,17 @@ fn dynamic_constant_function_preserves_input_admission() -> Result<(), Box<dyn s
 #[test]
 fn exact_target_keeps_source_and_bounds_non_dyadic_rounding()
 -> Result<(), Box<dyn std::error::Error>> {
-	let symbol = mathcore::exact::Symbol::new(mathcore::exact::Owner::new(51), 0);
-	let x = mathcore::typed::variable::<0>();
-	let f = Function::new(x * x + mathcore::typed::exact(ExactConstant::Rational(1, 3)));
-	let source = f.dynamic(&[symbol], mathcore::dynamic::ExpressionLimits::default())?;
+	let symbol = quest_mathcore::exact::Symbol::new(quest_mathcore::exact::Owner::new(51), 0);
+	let x = quest_mathcore::typed::variable::<0>();
+	let f = Function::new(x * x + quest_mathcore::typed::exact(ExactConstant::Rational(1, 3)));
+	let source = f.dynamic(
+		&[symbol],
+		quest_mathcore::dynamic::ExpressionLimits::default(),
+	)?;
 	let target = quest_polynomial::ExactMonomialTarget::from_expression(
 		source,
 		symbol,
-		mathcore::multivariate::PolynomialLimits::default(),
+		quest_mathcore::multivariate::PolynomialLimits::default(),
 		quest_polynomial::Limits::default(),
 	)?;
 	assert!(target.rounding_bound() > 0.0);

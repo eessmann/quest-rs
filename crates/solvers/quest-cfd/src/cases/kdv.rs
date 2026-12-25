@@ -10,7 +10,7 @@ use crate::{
 	cases::physical_model::PhysicalModel,
 	polynomial::{PolynomialEvidence, PolynomialOde, PolynomialProduct},
 };
-use mathcore::{
+use quest_mathcore::{
 	RBig,
 	arithmetic::ExactConstant,
 	exact::{Owner, Symbol},
