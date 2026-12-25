@@ -12,12 +12,19 @@ import subprocess
 import tomli_w
 
 
+def crate_path(root, name):
+    """Find a crate in its domain folder, or directly under `crates/` in trees older than ADR-0024."""
+    flat = root / "crates" / name
+    candidates = [flat, *sorted(root.glob(f"crates/*/{name}"))]
+    return next((path for path in candidates if (path / "Cargo.toml").is_file()), flat)
+
+
 def render_manifest(source, label, extra_bin):
     return tomli_w.dumps({
         "package": {"name": "numeric-performance-" + label, "version": "0.0.0", "edition": "2024"},
         "workspace": {},
-        "dependencies": {"quest-polynomial": {"path": str(source / "crates/quest-polynomial")},
-                         "quest-numerics": {"path": str(source / "crates/quest-numerics")}, "csv": "1.4"},
+        "dependencies": {"quest-polynomial": {"path": str(crate_path(source, "quest-polynomial"))},
+                         "quest-numerics": {"path": str(crate_path(source, "quest-numerics"))}, "csv": "1.4"},
         "profile": {"release": {"lto": "thin"}},
         "bin": [{"name": extra_bin, "path": "src/extra.rs"}],
     })
@@ -41,9 +48,10 @@ def main():
     output = args.output.resolve()
     fixture = Path(__file__).resolve().parent
     for source in [root, baseline]:
-        for name in ["Cargo.lock", "crates/quest-polynomial/Cargo.toml", "crates/quest-numerics/Cargo.toml"]:
-            if not (source / name).is_file():
-                parser.error(f"missing numerical repository input: {source / name}")
+        for path in [source / "Cargo.lock", crate_path(source, "quest-polynomial") / "Cargo.toml",
+                     crate_path(source, "quest-numerics") / "Cargo.toml"]:
+            if not path.is_file():
+                parser.error(f"missing numerical repository input: {path}")
     if output.exists() and any(output.iterdir()):
         parser.error("output must be absent or empty; existing receipts are never overwritten")
     receipts = output / "receipts"
@@ -100,10 +108,9 @@ def main():
             if (source / name).is_file():
                 fingerprinted.append((f"{label}/{name}", source / name))
         for crate in ["quest-numerics", "quest-polynomial"]:
-            directory = source / "crates" / crate
-            for path in directory.rglob("*.rs"):
+            directory = crate_path(source, crate)
+            for path in [*directory.rglob("*.rs"), directory / "Cargo.toml"]:
                 fingerprinted.append((f"{label}/" + str(path.relative_to(source)), path))
-            fingerprinted.append((f"{label}/crates/{crate}/Cargo.toml", directory / "Cargo.toml"))
 
     def source_hashes():
         return "".join(f"{sha(path)}  {name}\n" for name, path in sorted(fingerprinted))

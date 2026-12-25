@@ -12,16 +12,23 @@ import shutil
 import tomli_w
 
 
+def crate_path(root, name):
+    """Find a crate in its domain folder, or directly under `crates/` in trees older than ADR-0024."""
+    flat = root / "crates" / name
+    candidates = [flat, *sorted(root.glob(f"crates/*/{name}"))]
+    return next((path for path in candidates if (path / "Cargo.toml").is_file()), flat)
+
+
 def render_manifest(repository, name, dependencies):
     entries = {alias: {"package": "quest-rs" if alias == "quest" else crate,
-                       "path": str(repository / "crates" / crate)}
+                       "path": str(crate_path(repository, crate))}
                for alias, crate in dependencies.items()}
     entries["faer"] = {"version": "=0.24.4", "default-features": False, "features": ["std", "linalg"]}
     entries["csv"] = "1.4"
     return tomli_w.dumps({
         "package": {"name": name, "version": "0.0.0", "edition": "2024"},
         "workspace": {}, "dependencies": entries,
-        "build-dependencies": {"quest-build": {"path": str(repository / "crates/quest-build")}},
+        "build-dependencies": {"quest-build": {"path": str(crate_path(repository, "quest-build"))}},
         "profile": {"release": {"lto": "thin"}}, "bin": [{"name": name, "path": "main.rs"}],
     })
 
@@ -31,10 +38,8 @@ def repository_inputs(repository):
     for folder in sorted((repository / 'crates').iterdir()):
         if not folder.is_dir():
             continue
-        for extension in ['*.rs', '*.cpp', '*.hpp', '*.h']:
+        for extension in ['*.rs', '*.cpp', '*.hpp', '*.h', 'Cargo.toml']:
             files.extend(folder.rglob(extension))
-        if (folder / 'Cargo.toml').is_file():
-            files.append(folder / 'Cargo.toml')
     for name in ['Cargo.toml', 'Cargo.lock', 'devenv.nix', 'devenv.yaml', 'devenv.lock', 'rust-toolchain.toml', 'rust-toolchain', '.cargo/config.toml', '.cargo/config', 'flake.nix', 'flake.lock']:
         if (repository / name).is_file():
             files.append(repository / name)
@@ -78,7 +83,7 @@ def main():
         package.mkdir(parents=True)
         name = 'project-performance-' + label
         for crate in dependencies.values():
-            path = repository / 'crates' / crate
+            path = crate_path(repository, crate)
             if not (path / 'Cargo.toml').is_file():
                 parser.error(f'missing crate manifest: {path}')
         manifest = render_manifest(repository, name, dependencies)

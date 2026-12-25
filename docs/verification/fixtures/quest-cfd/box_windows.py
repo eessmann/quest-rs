@@ -6,7 +6,7 @@ import json
 import math
 from pathlib import Path
 
-from campaign import collect, sha256, report_finite as finite
+from campaign import case_identities, collect, sha256, report_finite as finite
 
 
 def experiments():
@@ -124,15 +124,13 @@ def main():
         parser.error("positive explicit classical work allowance required")
     binary = args.binary.resolve(strict=True)
     root = Path(__file__).resolve().parents[4]
-    manifest_files = [root / "crates/quest-cfd/cases" / (name + ".json")
-                      for name in ("tgv2d", "tgv3d", "cavity2d", "cavity3d")]
     receipt = {
         "schema": "quest-cfd-full-box-windows.v2",
         "recorded_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "binary_sha256": sha256(binary),
         "runner_sha256": sha256(Path(__file__)),
         "collector_sha256": sha256(Path(__file__).with_name("campaign.py")),
-        "manifest_sha256": {p.name: sha256(p) for p in manifest_files},
+        "manifest_sha256": case_identities(root, ("tgv2d", "tgv3d", "cavity2d", "cavity3d")),
         "provenance_scope": "binary, runner and frozen manifest identities; no full build attestation",
         "scope": "classical complete-coordinate final-window snapshots on one local host",
         "quantum_execution": False, "benchmark_convergence_established": False,

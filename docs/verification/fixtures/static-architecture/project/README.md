@@ -32,9 +32,9 @@ when present and the canonical quest-compile entrypoint otherwise. Both compile
 the same workload source and shared allocator, use release thin LTO, and inherit
 the same installed QuEST environment and final-consumer runtime path policy.
 
-The workloads adapt the existing [QSP pipeline](../../../../../crates/quest-qsp/benches/pipeline.rs),
-[compiler pipeline](../../../../../crates/quest-compile/benches/compiler.rs), and
-[native runtime](../../../../../crates/quest/benches/runtime.rs) benchmarks and
+The workloads adapt the existing [QSP pipeline](../../../../../crates/qsvt/quest-qsp/benches/pipeline.rs),
+[compiler pipeline](../../../../../crates/compiler/quest-compile/benches/compiler.rs), and
+[native runtime](../../../../../crates/runtime/quest/benches/runtime.rs) benchmarks and
 verify mathematical results before the measured loops:
 
 - QSP completion and inverse NLFT at degrees 256 and 1024 use identical periodic

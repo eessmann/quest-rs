@@ -55,6 +55,8 @@ name = "renamed-runtime-macro-consumer"
 version = "0.1.0"
 edition = "2024"
 
+[workspace]
+
 [dependencies]
 runtime_alias = {{ package = "quest-rs", path = {quest_crate:?} }}
 

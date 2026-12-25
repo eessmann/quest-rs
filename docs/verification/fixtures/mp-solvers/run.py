@@ -11,10 +11,17 @@ import subprocess
 import tomli_w
 
 
+def crate_path(root, name):
+    """Find a crate in its domain folder, or directly under `crates/` in trees older than ADR-0024."""
+    flat = root / "crates" / name
+    candidates = [flat, *sorted(root.glob(f"crates/*/{name}"))]
+    return next((path for path in candidates if (path / "Cargo.toml").is_file()), flat)
+
+
 def render_manifest(root):
     dependencies = {"csv": "1.4"}
     for name in ["quest-numerics", "quest-polynomial", "quest-qsp", "quest-math", "quest-synthesis"]:
-        dependency = {"path": str(root / "crates" / name)}
+        dependency = {"path": str(crate_path(root, name))}
         if name == "quest-qsp":
             dependency["features"] = ["offline-synthesis"]
         dependencies[name] = dependency
@@ -49,7 +56,7 @@ def main():
             for name in ["Cargo.toml", "Cargo.lock"]:
                 result[label + "/" + name] = sha(root / name)
             for crate in ["quest-numerics", "quest-polynomial", "quest-qsp", "quest-math", "quest-synthesis", "quest-language", "quest-symbolic"]:
-                for path in (root / "crates" / crate).rglob("*"):
+                for path in crate_path(root, crate).rglob("*"):
                     if path.is_file() and path.suffix in [".rs", ".toml"]:
                         result[label + "/" + str(path.relative_to(root))] = sha(path)
         return result

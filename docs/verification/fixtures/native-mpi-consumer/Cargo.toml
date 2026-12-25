@@ -7,8 +7,8 @@ edition = "2024"
 publish = false
 
 [dependencies]
-quest = { package = "quest-rs", path = "../../../../crates/quest", features = ["mpi"] }
-quest-test-support = { path = "../../../../crates/quest-test-support" }
+quest = { package = "quest-rs", path = "../../../../crates/runtime/quest", features = ["mpi"] }
+quest-test-support = { path = "../../../../crates/tooling/quest-test-support" }
 
 [build-dependencies]
-quest-build = { path = "../../../../crates/quest-build" }
+quest-build = { path = "../../../../crates/runtime/quest-build" }
