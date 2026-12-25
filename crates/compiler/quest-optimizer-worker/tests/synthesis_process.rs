@@ -1,10 +1,10 @@
 #![cfg(all(feature = "synthesis", target_os = "linux"))]
 
 use googletest::prelude::*;
+use quest_compile::optimizer::{Client, WorkerLimits};
 use quest_math::{
 	AngleTarget, Axis, Control, Gate, Limits, Target, certify_rotation, lift_controlled_rotation,
 };
-use quest_compile::optimizer::{Client, WorkerLimits};
 
 const EPSILON: f64 = 1.0e-12;
 

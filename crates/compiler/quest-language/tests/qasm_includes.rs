@@ -1,6 +1,6 @@
 use googletest::{Result, prelude::*};
-use quest_language::{DiagnosticCause, SourceId, SourceSnapshot};
 use quest_language::qasm::{ImportLimits, IncludeResolver, ResolveError, parse};
+use quest_language::{DiagnosticCause, SourceId, SourceSnapshot};
 use std::collections::BTreeMap;
 #[path = "qasm_support/mod.rs"]
 mod support;

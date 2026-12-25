@@ -126,6 +126,5 @@ pub fn admit_expanded(
 	limits: CompileLimits,
 ) -> Result<TypedModule> {
 	let module = super::registry::expand(module, sources)?;
-	crate::semantic::admit(module, limits)
-		.map_err(|error| semantic_error(error, sources, &[]))
+	crate::semantic::admit(module, limits).map_err(|error| semantic_error(error, sources, &[]))
 }

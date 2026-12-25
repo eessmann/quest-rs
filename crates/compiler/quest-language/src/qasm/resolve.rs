@@ -160,13 +160,13 @@ impl<R: IncludeResolver> Loader<'_, R> {
 		span: Option<SourceSpan>,
 	) -> Box<crate::Diagnostic> {
 		let cause = match (u64::try_from(requested), u64::try_from(limit)) {
-			(Ok(requested), Ok(limit)) => crate::DiagnosticCause::ResourceLimit(
-				crate::diagnostic::ResourceUsage {
+			(Ok(requested), Ok(limit)) => {
+				crate::DiagnosticCause::ResourceLimit(crate::diagnostic::ResourceUsage {
 					resource,
 					requested,
 					limit,
-				},
-			),
+				})
+			}
 			_ => crate::DiagnosticCause::ResourceOverflow(resource),
 		};
 		self.diagnostic(cause, "OpenQASM import resource limit exceeded", span)
@@ -223,9 +223,7 @@ impl<R: IncludeResolver> Loader<'_, R> {
 		self.total_bytes = self
 			.total_bytes
 			.checked_add(source.text().len())
-			.ok_or_else(|| {
-				self.overflow(crate::diagnostic::ResourceKind::SourceBytes, None)
-			})?;
+			.ok_or_else(|| self.overflow(crate::diagnostic::ResourceKind::SourceBytes, None))?;
 		if self.total_bytes > self.limits.source_bytes {
 			return Err(self.budget(
 				crate::diagnostic::ResourceKind::SourceBytes,

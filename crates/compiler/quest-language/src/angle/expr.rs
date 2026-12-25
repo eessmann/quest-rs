@@ -1,9 +1,9 @@
 //! Exact affine angle expressions, source obligations, and opaque finite floating angles.
 use super::{Error, ParameterId, Result};
 use crate::rational::RBig;
+use crate::symbolic::{Expr, Owner, Symbol};
 use dashu_base::BitTest;
 use dashu_int::IBig;
-use crate::symbolic::{Expr, Owner, Symbol};
 use std::{
 	collections::BTreeMap,
 	ops::Deref,

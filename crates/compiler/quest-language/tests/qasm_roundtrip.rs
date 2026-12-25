@@ -1,6 +1,6 @@
 use googletest::{Result, prelude::*};
-use quest_language::{SourceId, SourceSnapshot, syntax};
 use quest_language::qasm::{ExportLimits, export_syntax};
+use quest_language::{SourceId, SourceSnapshot, syntax};
 #[path = "qasm_support/mod.rs"]
 mod support;
 

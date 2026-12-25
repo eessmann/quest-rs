@@ -7,12 +7,12 @@ use super::common::{
 	source,
 };
 use crate::LanguageError;
+use crate::optimizer::Client;
 use quest_language::{
 	semantic::CompileLimits,
 	ssa::{self, InstructionKind as K, ValueId},
 };
 use quest_math::Limits;
-use crate::optimizer::Client;
 use std::collections::BTreeMap;
 
 type Result<T> = std::result::Result<T, StructuredWorkerError>;

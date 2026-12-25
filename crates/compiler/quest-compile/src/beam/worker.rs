@@ -2,13 +2,13 @@
 #[cfg(feature = "workers")]
 use super::trace::{MAX_TRACE_TEXT_CHARS, bounded_text};
 #[cfg(feature = "workers")]
+use crate::optimizer::MitmResult;
+#[cfg(feature = "workers")]
 use crate::{BeamMitmStatus, BeamReport, BudgetLease, Error, Gate, QuantumRegion, RBig, Result};
 #[cfg(feature = "workers")]
 use dashu_base::BitTest;
 #[cfg(feature = "workers")]
 use quest_language::quantum::model::SemanticOperation;
-#[cfg(feature = "workers")]
-use crate::optimizer::MitmResult;
 #[cfg(feature = "workers")]
 use std::sync::Arc;
 

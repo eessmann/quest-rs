@@ -57,7 +57,8 @@ fn import_export_preserves_explicit_includes_and_owned_sources() -> Result<()> {
 		CompileLimits::default(),
 	)
 	.or_fail()?;
-	let text = quest_compile::qasm::export(&imported, quest_compile::qasm::ExportLimits::default()).or_fail()?;
+	let text = quest_compile::qasm::export(&imported, quest_compile::qasm::ExportLimits::default())
+		.or_fail()?;
 	verify_that!(text.contains("include \"stdgates.inc\";"), eq(true))?;
 	verify_that!(imported.sources().iter().count(), eq(2))?;
 	let reimported = quest_compile::qasm::import(
@@ -68,7 +69,8 @@ fn import_export_preserves_explicit_includes_and_owned_sources() -> Result<()> {
 	)
 	.or_fail()?;
 	verify_eq!(
-		quest_compile::qasm::export(&reimported, quest_compile::qasm::ExportLimits::default()).or_fail()?,
+		quest_compile::qasm::export(&reimported, quest_compile::qasm::ExportLimits::default())
+			.or_fail()?,
 		text
 	)?;
 	Ok(())
@@ -113,8 +115,11 @@ fn classical_optimization_reports_changes_and_retains_export_authority() -> Resu
 	verify_that!(report.constants_folded, gt(0))?;
 	verify_that!(report.branches_simplified, gt(0))?;
 	let plan = optimized.lower()?.plan()?;
-	let text =
-		quest_compile::qasm::export_syntax(plan.syntax(), quest_compile::qasm::ExportLimits::default()).or_fail()?;
+	let text = quest_compile::qasm::export_syntax(
+		plan.syntax(),
+		quest_compile::qasm::ExportLimits::default(),
+	)
+	.or_fail()?;
 	verify_that!(text.contains("else"), eq(true))?;
 	Ok(())
 }

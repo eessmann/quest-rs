@@ -1,12 +1,12 @@
 use googletest::{Result, prelude::*};
+use quest_language::qasm::{
+	ImportLimits, IncludeResolver, ResolveError, STANDARD_GATES, StandardLibrary,
+	UPSTREAM_STANDARD_GATES, import,
+};
 use quest_language::{
 	SourceId, SourceSnapshot,
 	semantic::CompileLimits,
 	syntax::{self, StatementKind},
-};
-use quest_language::qasm::{
-	ImportLimits, IncludeResolver, ResolveError, STANDARD_GATES, StandardLibrary,
-	UPSTREAM_STANDARD_GATES, import,
 };
 use sha2::{Digest, Sha256};
 use std::fmt::Write;
@@ -119,7 +119,8 @@ fn shared_expanded_admission_validates_the_pinned_statement_body() -> Result<()>
 	let mut sources = quest_language::SourceMap::default();
 	sources.insert(source.clone())?;
 	let module = syntax::parse_source(&source)?;
-	let admitted = quest_language::qasm::admit_expanded(module.clone(), &sources, CompileLimits::default())?;
+	let admitted =
+		quest_language::qasm::admit_expanded(module.clone(), &sources, CompileLimits::default())?;
 	expect_false!(admitted.syntax().statements.iter().any(
 		|statement| matches!(&statement.kind, StatementKind::GateDeclaration { name, .. } if name == "x")
 	));

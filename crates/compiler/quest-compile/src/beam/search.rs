@@ -26,14 +26,14 @@ use super::worker::{
 #[cfg(feature = "workers")]
 use crate::RBig;
 #[cfg(feature = "workers")]
+use crate::optimizer::MitmResult;
+#[cfg(feature = "workers")]
 use crate::{ApproximationMode, BeamMitmStatus};
 use crate::{
 	BeamOptions, BeamReport, BoundParityPasses, BoundRegion, BudgetLease, BudgetLedger,
 	CompilerError, Error, LinearOptions, OptimizationOptions, OptimizerInput, OptimizerSnapshot,
 	ParameterId, ParityOptions, PassClaim, QuantumRegion, Result, StopReason, TerminalStatus,
 };
-#[cfg(feature = "workers")]
-use crate::optimizer::MitmResult;
 #[cfg(feature = "workers")]
 use std::sync::Arc;
 
@@ -706,10 +706,7 @@ impl<'a> SearchOwner<'a> {
 					Ok(TurnOutcome::NoDispatch)
 				}
 			}
-			crate::WorkerError::Worker(crate::optimizer::Error::Candidate {
-				code,
-				message,
-			}) => {
+			crate::WorkerError::Worker(crate::optimizer::Error::Candidate { code, message }) => {
 				let window = dispatched.ok_or(Error::InvalidId)?;
 				let (bounded_code, bounded_message) =
 					record_worker_decline(&mut self.report, &code, &message)?;

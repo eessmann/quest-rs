@@ -98,10 +98,14 @@ impl Program<Constructed> {
 					error.into_diagnostic(quest_language::Stage::Parsing, sources.clone());
 				LanguageError::Diagnostic(Box::new(attach_macro_location(diagnostic, &locations)))
 			})?;
-		let typed = quest_language::qasm::admit_expanded(module, &sources, CompileLimits::default())
-			.map_err(|diagnostic| {
-				LanguageError::Diagnostic(Box::new(attach_macro_location(*diagnostic, &locations)))
-			})?;
+		let typed =
+			quest_language::qasm::admit_expanded(module, &sources, CompileLimits::default())
+				.map_err(|diagnostic| {
+					LanguageError::Diagnostic(Box::new(attach_macro_location(
+						*diagnostic,
+						&locations,
+					)))
+				})?;
 		Ok(Self {
 			state: Constructed {
 				typed,

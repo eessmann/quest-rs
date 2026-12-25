@@ -1,10 +1,10 @@
 use googletest::prelude::*;
+use quest_language::qasm::{ExportLimits, ImportLimits};
 use quest_language::{
 	SourceId, SourceSnapshot,
 	semantic::{CompileLimits, finite::FiniteOperation},
 	syntax::{self, Expression, ExpressionKind, Statement, StatementKind},
 };
-use quest_language::qasm::{ExportLimits, ImportLimits};
 
 #[gtest]
 fn both_finite_conditional_polarities_export_as_admitted_qasm() -> Result<()> {

@@ -2,6 +2,8 @@
 #[cfg(feature = "workers")]
 use super::{ProvenanceBudget, WorkerError, admit_output, candidate_replacement, replacement};
 #[cfg(feature = "workers")]
+use crate::optimizer::Client;
+#[cfg(feature = "workers")]
 use crate::{Angle, ControlState, Error, Gate, QuantumRegion};
 use crate::{ProvenanceGraph, ProvenanceId, QubitId};
 #[cfg(feature = "workers")]
@@ -11,8 +13,6 @@ use quest_language::quantum::model::{Occurrence, SemanticOperation};
 use quest_math::ExactCertificate;
 #[cfg(feature = "workers")]
 use quest_math::{Limits, Sequence};
-#[cfg(feature = "workers")]
-use crate::optimizer::Client;
 use std::sync::Arc;
 
 #[derive(Debug, Clone)]
@@ -601,9 +601,9 @@ pub(crate) fn zx_candidate_from_mode_tracked(
 #[cfg(all(test, feature = "workers", target_os = "linux"))]
 mod tests {
 	use super::*;
+	use crate::optimizer::WorkerLimits;
 	use crate::{Gate, QuantumRegionBuilder};
 	use googletest::prelude::*;
-	use crate::optimizer::WorkerLimits;
 
 	#[gtest]
 	fn zx_tracked_scan_enforces_local_work_allowance_without_clamping() -> googletest::Result<()> {

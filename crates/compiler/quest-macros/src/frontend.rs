@@ -203,8 +203,9 @@ impl Frontend {
 			module = syntax::parse_tokens(&tokens, ParseLimits::default())
 				.map_err(|error| self.error(error.span, error))?;
 		}
-		let admitted = quest_language::qasm::admit_expanded(module, &self.sources, CompileLimits::default())
-			.map_err(|error| {
+		let admitted =
+			quest_language::qasm::admit_expanded(module, &self.sources, CompileLimits::default())
+				.map_err(|error| {
 				self.error(
 					error
 						.labels

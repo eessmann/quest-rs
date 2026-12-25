@@ -57,11 +57,7 @@ fn overflow(resource: ResourceKind) -> Box<crate::Diagnostic> {
 		"canonical export resource arithmetic overflow",
 	)
 }
-fn budget(
-	resource: ResourceKind,
-	requested: usize,
-	limit: usize,
-) -> Box<crate::Diagnostic> {
+fn budget(resource: ResourceKind, requested: usize, limit: usize) -> Box<crate::Diagnostic> {
 	match (u64::try_from(requested), u64::try_from(limit)) {
 		(Ok(requested), Ok(limit)) => failure(
 			Stage::Export,
@@ -694,11 +690,7 @@ impl Writer {
 		Ok(())
 	}
 	fn number(&mut self, number: &str) -> Result<()> {
-		let source = crate::SourceSnapshot::new(
-			crate::SourceId::new(0),
-			"literal",
-			number,
-		);
+		let source = crate::SourceSnapshot::new(crate::SourceId::new(0), "literal", number);
 		let tokens = crate::syntax::lex(
 			&source,
 			crate::syntax::ParseLimits {
@@ -709,9 +701,10 @@ impl Writer {
 		)
 		.map_err(|_| unsupported("number has no textual literal representation"))?;
 		if tokens.len() != 1
-			|| !tokens.first().is_some_and(|token| {
-				token.kind == crate::syntax::TokenKind::Number(number.into())
-			}) {
+			|| !tokens
+				.first()
+				.is_some_and(|token| token.kind == crate::syntax::TokenKind::Number(number.into()))
+		{
 			return Err(unsupported("number has no textual literal representation"));
 		}
 		self.push(number)?;

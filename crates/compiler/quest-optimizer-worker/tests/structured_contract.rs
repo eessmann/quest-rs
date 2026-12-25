@@ -1,5 +1,6 @@
 #![cfg(any(feature = "synthesis", feature = "zx"))]
 use googletest::prelude::*;
+use quest_compile::optimizer::{Client, WorkerLimits};
 use quest_compile::{
 	Program,
 	language::{
@@ -8,7 +9,6 @@ use quest_compile::{
 	},
 };
 use quest_math::{Gate as M, Limits, Operation, Sequence};
-use quest_compile::optimizer::{Client, WorkerLimits};
 fn worker() -> Result<Client> {
 	Ok(Client::new(
 		env!("CARGO_BIN_EXE_quest-optimizer-worker"),

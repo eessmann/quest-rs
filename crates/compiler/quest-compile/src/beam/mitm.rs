@@ -1,4 +1,5 @@
 //! One-window, parent-certified exact MITM candidate adapter for the beam.
+use crate::optimizer::{Client, MitmResult};
 use crate::workers::{
 	ProvenanceBudget, QuantumWindow, WorkerError, admit_output, candidate_replacement,
 	quantum_window,
@@ -6,7 +7,6 @@ use crate::workers::{
 use crate::{Error, ExactRegionCertificate, Gate, ProvenanceGraph, QuantumRegion};
 use quest_language::quantum::model::{Occurrence, SemanticOperation};
 use quest_math::Limits;
-use crate::optimizer::{Client, MitmResult};
 use quest_optimizer_protocol::MitmLimits;
 use std::{mem::size_of, sync::Arc};
 

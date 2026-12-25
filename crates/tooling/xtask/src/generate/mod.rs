@@ -73,7 +73,8 @@ pub fn find_workspace_root() -> Result<PathBuf, DynError> {
 fn workspace_root_from(start: &Path) -> Option<PathBuf> {
 	let mut current = start;
 	loop {
-		if current.join("Cargo.toml").is_file() && current.join("crates/runtime/quest-sys").is_dir() {
+		if current.join("Cargo.toml").is_file() && current.join("crates/runtime/quest-sys").is_dir()
+		{
 			return Some(current.to_path_buf());
 		}
 		current = current.parent()?;

@@ -78,11 +78,11 @@ pub use quest_language::quantum::provenance::{
 };
 
 pub use quest_language as language;
+pub use quest_language::qasm;
 pub use quest_language::quantum::evidence::EvidenceLocation;
 pub use quest_language::quantum::model::*;
 pub use quest_language::quantum::program::*;
 pub use quest_language::rational::RBig;
-pub use quest_language::qasm;
 
 #[cfg(any(feature = "workers", feature = "synthesis"))]
 pub use quest_math as certified;

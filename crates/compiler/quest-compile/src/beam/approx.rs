@@ -1,4 +1,5 @@
 //! One-original-rotation approximate MITM proposals for the deterministic beam.
+use crate::optimizer::{Client, MitmResult};
 use crate::workers::{
 	ProvenanceBudget, WorkerError, admit_output, candidate_replacement, rotation,
 };
@@ -8,7 +9,6 @@ use crate::{
 };
 use quest_language::quantum::model::{Occurrence, SemanticOperation};
 use quest_math::{AngleTarget, ControlledApproxCertificate, Limits, RBig};
-use crate::optimizer::{Client, MitmResult};
 use quest_optimizer_protocol::MitmLimits;
 use std::{mem::size_of, sync::Arc};
 
