@@ -4,8 +4,8 @@
 	clippy::indexing_slicing,
 	reason = "Bounded independent Airy, doubled-field energy and refinement references use indexed arithmetic; construction failures fail the test"
 )]
-use mathcore::multivariate::PolynomialLimits;
 use quest_cfd::{cases::kdv::KdvDg, cases::physical_model::PhysicalModel};
+use quest_mathcore::multivariate::PolynomialLimits;
 #[test]
 fn frozen_kdv_keeps_the_evolving_auxiliary_field() {
 	let model = KdvDg::new(4, 2).unwrap();

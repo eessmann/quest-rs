@@ -19,7 +19,7 @@ use crate::{
 	invalid_parameter,
 	polynomial::PolynomialProduct,
 };
-use mathcore::multivariate::PolynomialLimits;
+use quest_mathcore::multivariate::PolynomialLimits;
 
 const BURGERS_VISCOSITY: f64 = 0.1;
 

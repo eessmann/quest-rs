@@ -1344,8 +1344,6 @@ dependencies = [
  "quest-language",
  "quest-macros",
  "quest-math",
- "quest-qasm",
- "quest-symbolic",
  "quest-synthesis",
  "serde",
  "serde_json",
@@ -1375,7 +1373,6 @@ dependencies = [
  "petgraph",
  "quest-math",
  "quest-mathcore",
- "quest-symbolic",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -1389,7 +1386,6 @@ dependencies = [
  "proc-macro-crate",
  "proc-macro2",
  "quest-language",
- "quest-qasm",
  "quote",
  "syn 3.0.6",
 ]
@@ -1407,7 +1403,7 @@ dependencies = [
 
 [[package]]
 name = "quest-mathcore"
-version = "0.3.1-quest.2"
+version = "0.1.0"
 dependencies = [
  "dashu-base",
  "dashu-int",
@@ -1430,14 +1426,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "quest-qasm"
-version = "0.1.0"
-dependencies = [
- "quest-language",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "quest-rs"
 version = "0.1.0"
 dependencies = [
@@ -1451,15 +1439,6 @@ dependencies = [
  "quest-sys",
  "sha2",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "quest-symbolic"
-version = "0.1.0"
-dependencies = [
- "dashu-base",
- "dashu-int",
- "quest-mathcore",
 ]
 
 [[package]]

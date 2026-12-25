@@ -5,7 +5,6 @@
 	clippy::panic_in_result_fn,
 	reason = "Independent stored-generator and whole weighted-adjoint comparisons"
 )]
-use mathcore::multivariate::PolynomialLimits;
 use quest_cfd::{
 	cases::physical_model::PhysicalModel,
 	configuration_space::configuration::ConfigurationGrid,
@@ -15,6 +14,7 @@ use quest_cfd::{
 	lifting::kvn_recipe::{KvnHistoryRecipe, KvnRecipeLimits},
 	polynomial::PolynomialOde,
 };
+use quest_mathcore::multivariate::PolynomialLimits;
 use quest_numerics::{Complex64, SparseFormat, SparseLimits, SparseMatrix};
 use std::sync::Arc;
 #[test]
@@ -71,14 +71,14 @@ fn generated_rows_match_all_five_coordinate_csr_and_weighted_adjoint()
 #[test]
 fn time_dependent_forcing_is_in_drift_and_generated_history_matches_stored()
 -> Result<(), Box<dyn std::error::Error>> {
-	use mathcore::{
-		RBig,
-		exact::{Owner, Symbol},
-		multivariate::SparsePolynomial,
-	};
 	use quest_cfd::{
 		histories::history::HistorySystem,
 		histories::stream_history::{HistoryStreamLimits, TemporalHistoryRecipe},
+	};
+	use quest_mathcore::{
+		RBig,
+		exact::{Owner, Symbol},
+		multivariate::SparsePolynomial,
 	};
 	let symbols = (0..3)
 		.map(|i| Symbol::new(Owner::new(852), i))

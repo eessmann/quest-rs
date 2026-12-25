@@ -2596,7 +2596,7 @@ dependencies = [
 
 [[package]]
 name = "quest-mathcore"
-version = "0.3.1-quest.2"
+version = "0.1.0"
 dependencies = [
  "allocation-counter",
  "dashu-base",

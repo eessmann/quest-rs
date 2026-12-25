@@ -17,7 +17,7 @@ use crate::{
 	lifting::kvn_recipe::{KvnHistoryRecipe, KvnRecipeLimits},
 	polynomial::{PolynomialSnapshot, SnapshotEvidence},
 };
-use mathcore::multivariate::PolynomialLimits;
+use quest_mathcore::multivariate::PolynomialLimits;
 use quest_numerics::Complex64;
 
 const SOURCE_BYTES: usize = 8 * 1024 * 1024;
@@ -672,7 +672,7 @@ fn cartesian_inner(a: &[f64; 12], b: &[f64; 12]) -> f64 {
 mod tests {
 	use super::*;
 	use crate::polynomial::PolynomialOde;
-	use mathcore::{
+	use quest_mathcore::{
 		RBig,
 		exact::{Owner, Symbol},
 		multivariate::SparsePolynomial,

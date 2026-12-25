@@ -104,7 +104,7 @@ fn polynomial_and_carleman_loops_reproduce_their_recorded_trajectories() -> Resu
 	let model = BurgersDg::new(2, 1, 0.1)?;
 	let initial = state(model.dimension())?;
 	let ode = model
-		.polynomial_ode(mathcore::multivariate::PolynomialLimits::default())?
+		.polynomial_ode(quest_mathcore::multivariate::PolynomialLimits::default())?
 		.ode;
 	let end = ode.integrate_rk4(&initial, DT, STEPS)?;
 	assert_words("Burgers polynomial ODE", &end, &BURGERS_POLYNOMIAL);

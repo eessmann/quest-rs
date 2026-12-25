@@ -2,7 +2,7 @@
 /// Checked binary64 decomposition. Fields are read-only outside `MathCore`.
 ///
 /// ```compile_fail
-/// let mut value = mathcore::dyadic::parts(1.0).unwrap();
+/// let mut value = quest_mathcore::dyadic::parts(1.0).unwrap();
 /// value.mantissa = 0;
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

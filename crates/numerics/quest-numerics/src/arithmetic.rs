@@ -28,7 +28,7 @@ use dashu_float::{
 	},
 };
 use dashu_int::IBig;
-use mathcore::arithmetic::ArithmeticError as CoreError;
+use quest_mathcore::arithmetic::ArithmeticError as CoreError;
 use std::cmp::Ordering;
 pub mod directed;
 mod interchange;
@@ -62,10 +62,10 @@ impl Default for Precision {
 		}
 	}
 }
-pub use mathcore::arithmetic::{
+pub use quest_mathcore::arithmetic::{
 	ArithmeticProfile, Backend, EnclosureBackend, ExactConstant, PointBackend,
 };
-use mathcore::arithmetic::{valid_decimal, valid_integer, valid_positive_integer};
+use quest_mathcore::arithmetic::{valid_decimal, valid_integer, valid_positive_integer};
 mod sealed {
 	pub trait Sealed {}
 }
@@ -79,7 +79,7 @@ pub trait CertifyingBackend: EnclosureBackend + sealed::Sealed {}
 #[derive(Default, Debug)]
 pub struct F64Backend;
 fn finite(x: f64) -> ArithmeticResult<f64> {
-	Ok(mathcore::scalar::finite(x)?)
+	Ok(quest_mathcore::scalar::finite(x)?)
 }
 
 // Keep adaptive exact imports outside the tiny binary64/AD constant hot path.
@@ -148,67 +148,67 @@ impl Backend for F64Backend {
 		finite(value)
 	}
 	fn add(&mut self, a: f64, b: f64) -> ArithmeticResult<f64> {
-		Ok(mathcore::scalar::binary(
+		Ok(quest_mathcore::scalar::binary(
 			a,
-			mathcore::scalar::BinaryOperation::Add,
+			quest_mathcore::scalar::BinaryOperation::Add,
 			b,
 		)?)
 	}
 	fn sub(&mut self, a: f64, b: f64) -> ArithmeticResult<f64> {
-		Ok(mathcore::scalar::binary(
+		Ok(quest_mathcore::scalar::binary(
 			a,
-			mathcore::scalar::BinaryOperation::Subtract,
+			quest_mathcore::scalar::BinaryOperation::Subtract,
 			b,
 		)?)
 	}
 	fn mul(&mut self, a: f64, b: f64) -> ArithmeticResult<f64> {
-		Ok(mathcore::scalar::binary(
+		Ok(quest_mathcore::scalar::binary(
 			a,
-			mathcore::scalar::BinaryOperation::Multiply,
+			quest_mathcore::scalar::BinaryOperation::Multiply,
 			b,
 		)?)
 	}
 	fn div(&mut self, a: f64, b: f64) -> ArithmeticResult<f64> {
-		Ok(mathcore::scalar::binary(
+		Ok(quest_mathcore::scalar::binary(
 			a,
-			mathcore::scalar::BinaryOperation::Divide,
+			quest_mathcore::scalar::BinaryOperation::Divide,
 			b,
 		)?)
 	}
 	fn neg(&mut self, a: f64) -> ArithmeticResult<f64> {
-		Ok(mathcore::scalar::unary(
+		Ok(quest_mathcore::scalar::unary(
 			a,
-			mathcore::scalar::UnaryOperation::Negate,
+			quest_mathcore::scalar::UnaryOperation::Negate,
 		)?)
 	}
 	fn exp(&mut self, a: f64) -> ArithmeticResult<f64> {
-		Ok(mathcore::scalar::unary(
+		Ok(quest_mathcore::scalar::unary(
 			a,
-			mathcore::scalar::UnaryOperation::Exp,
+			quest_mathcore::scalar::UnaryOperation::Exp,
 		)?)
 	}
 	fn ln(&mut self, a: f64) -> ArithmeticResult<f64> {
-		Ok(mathcore::scalar::unary(
+		Ok(quest_mathcore::scalar::unary(
 			a,
-			mathcore::scalar::UnaryOperation::Ln,
+			quest_mathcore::scalar::UnaryOperation::Ln,
 		)?)
 	}
 	fn sqrt(&mut self, a: f64) -> ArithmeticResult<f64> {
-		Ok(mathcore::scalar::unary(
+		Ok(quest_mathcore::scalar::unary(
 			a,
-			mathcore::scalar::UnaryOperation::Sqrt,
+			quest_mathcore::scalar::UnaryOperation::Sqrt,
 		)?)
 	}
 	fn sin(&mut self, a: f64) -> ArithmeticResult<f64> {
-		Ok(mathcore::scalar::unary(
+		Ok(quest_mathcore::scalar::unary(
 			a,
-			mathcore::scalar::UnaryOperation::Sin,
+			quest_mathcore::scalar::UnaryOperation::Sin,
 		)?)
 	}
 	fn cos(&mut self, a: f64) -> ArithmeticResult<f64> {
-		Ok(mathcore::scalar::unary(
+		Ok(quest_mathcore::scalar::unary(
 			a,
-			mathcore::scalar::UnaryOperation::Cos,
+			quest_mathcore::scalar::UnaryOperation::Cos,
 		)?)
 	}
 }

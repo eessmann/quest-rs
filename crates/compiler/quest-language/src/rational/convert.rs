@@ -7,7 +7,7 @@ use dashu_int::IBig;
 /// the caller's source identity because a rational has only one zero.
 #[must_use]
 pub fn dyadic_from_bits(bits: u64) -> Option<RBig> {
-	let parts = mathcore::dyadic::parts(f64::from_bits(bits))?;
+	let parts = quest_mathcore::dyadic::parts(f64::from_bits(bits))?;
 	let mantissa = parts.mantissa();
 	if mantissa == 0 {
 		return Some(RBig::ZERO);

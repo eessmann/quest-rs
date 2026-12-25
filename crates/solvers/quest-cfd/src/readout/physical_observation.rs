@@ -19,7 +19,7 @@ use crate::{
 	readout::coordinate_values::{CoordinateObservable, DataIdentity, QueryCosts, count_word},
 	readout::probability_observation::DiagonalRange,
 };
-use mathcore::{
+use quest_mathcore::{
 	arithmetic::ExactConstant,
 	exact::{Owner, Symbol},
 	multivariate::{PolynomialKernel, PolynomialLimits, SparsePolynomial, rational_constant},
@@ -449,7 +449,11 @@ impl PreparedPhysicalObservable {
 		let zero = sample(&state)?;
 		let mut entries = Vec::new();
 		entries.try_reserve_exact(terms).map_err(|_| invalid())?;
-		if mul(entries.capacity(), size_of::<(Vec<u32>, mathcore::RBig)>())? > algebra_bytes / 4 {
+		if mul(
+			entries.capacity(),
+			size_of::<(Vec<u32>, quest_mathcore::RBig)>(),
+		)? > algebra_bytes / 4
+		{
 			return Err(invalid());
 		}
 		let mut exponent_bytes = 0usize;

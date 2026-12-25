@@ -3,7 +3,7 @@
 	clippy::unwrap_used,
 	reason = "Test setup and successful controls must fail the test on unexpected errors"
 )]
-use mathcore::{
+use quest_mathcore::{
 	RBig,
 	arithmetic::{ArithmeticError, Backend, ExactConstant},
 	dynamic::{DynamicExpression, ExpressionLimits},
@@ -320,13 +320,13 @@ struct CountingBackend {
 	callbacks: usize,
 }
 impl Backend for CountingBackend {
-	fn profile(&self) -> mathcore::arithmetic::ArithmeticProfile {
-		mathcore::arithmetic::ArithmeticProfile::new("scope-test-f64", 53, "nearest-even")
+	fn profile(&self) -> quest_mathcore::arithmetic::ArithmeticProfile {
+		quest_mathcore::arithmetic::ArithmeticProfile::new("scope-test-f64", 53, "nearest-even")
 	}
 	type Scalar = f64;
 	type Error = ArithmeticError;
 	fn validate(&self, value: &f64) -> Result<(), Self::Error> {
-		mathcore::scalar::finite(*value).map(|_| ())
+		quest_mathcore::scalar::finite(*value).map(|_| ())
 	}
 	fn visit(&mut self) -> Result<(), Self::Error> {
 		self.callbacks = self.callbacks.saturating_add(1);
@@ -335,38 +335,38 @@ impl Backend for CountingBackend {
 	fn constant(&mut self, value: &ExactConstant) -> Result<f64, Self::Error> {
 		self.callbacks = self.callbacks.saturating_add(1);
 		match value {
-			ExactConstant::Binary64(v) => mathcore::scalar::finite(*v),
+			ExactConstant::Binary64(v) => quest_mathcore::scalar::finite(*v),
 			_ => Err(ArithmeticError::Domain("test constant")),
 		}
 	}
 	fn add(&mut self, a: f64, b: f64) -> Result<f64, Self::Error> {
-		mathcore::scalar::binary(a, mathcore::scalar::BinaryOperation::Add, b)
+		quest_mathcore::scalar::binary(a, quest_mathcore::scalar::BinaryOperation::Add, b)
 	}
 	fn sub(&mut self, a: f64, b: f64) -> Result<f64, Self::Error> {
-		mathcore::scalar::binary(a, mathcore::scalar::BinaryOperation::Subtract, b)
+		quest_mathcore::scalar::binary(a, quest_mathcore::scalar::BinaryOperation::Subtract, b)
 	}
 	fn mul(&mut self, a: f64, b: f64) -> Result<f64, Self::Error> {
-		mathcore::scalar::binary(a, mathcore::scalar::BinaryOperation::Multiply, b)
+		quest_mathcore::scalar::binary(a, quest_mathcore::scalar::BinaryOperation::Multiply, b)
 	}
 	fn div(&mut self, a: f64, b: f64) -> Result<f64, Self::Error> {
-		mathcore::scalar::binary(a, mathcore::scalar::BinaryOperation::Divide, b)
+		quest_mathcore::scalar::binary(a, quest_mathcore::scalar::BinaryOperation::Divide, b)
 	}
 	fn neg(&mut self, a: f64) -> Result<f64, Self::Error> {
-		mathcore::scalar::unary(a, mathcore::scalar::UnaryOperation::Negate)
+		quest_mathcore::scalar::unary(a, quest_mathcore::scalar::UnaryOperation::Negate)
 	}
 	fn exp(&mut self, a: f64) -> Result<f64, Self::Error> {
-		mathcore::scalar::unary(a, mathcore::scalar::UnaryOperation::Exp)
+		quest_mathcore::scalar::unary(a, quest_mathcore::scalar::UnaryOperation::Exp)
 	}
 	fn ln(&mut self, a: f64) -> Result<f64, Self::Error> {
-		mathcore::scalar::unary(a, mathcore::scalar::UnaryOperation::Ln)
+		quest_mathcore::scalar::unary(a, quest_mathcore::scalar::UnaryOperation::Ln)
 	}
 	fn sin(&mut self, a: f64) -> Result<f64, Self::Error> {
-		mathcore::scalar::unary(a, mathcore::scalar::UnaryOperation::Sin)
+		quest_mathcore::scalar::unary(a, quest_mathcore::scalar::UnaryOperation::Sin)
 	}
 	fn cos(&mut self, a: f64) -> Result<f64, Self::Error> {
-		mathcore::scalar::unary(a, mathcore::scalar::UnaryOperation::Cos)
+		quest_mathcore::scalar::unary(a, quest_mathcore::scalar::UnaryOperation::Cos)
 	}
 	fn sqrt(&mut self, a: f64) -> Result<f64, Self::Error> {
-		mathcore::scalar::unary(a, mathcore::scalar::UnaryOperation::Sqrt)
+		quest_mathcore::scalar::unary(a, quest_mathcore::scalar::UnaryOperation::Sqrt)
 	}
 }

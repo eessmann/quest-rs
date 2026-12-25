@@ -85,12 +85,14 @@ fn checked_center<B: EnclosureBackend>(
 	let lo = b.lower(c)?;
 	let hi = b.upper(c)?;
 	if !b.same(&lo, &hi)? {
-		return Err(mathcore::arithmetic::ArithmeticError::Domain("non-singleton center").into());
+		return Err(
+			quest_mathcore::arithmetic::ArithmeticError::Domain("non-singleton center").into(),
+		);
 	}
 	let intersection = b.intersection(x, c)?;
 	if intersection.is_none() {
 		return Err(
-			mathcore::arithmetic::ArithmeticError::Domain("center outside interval").into(),
+			quest_mathcore::arithmetic::ArithmeticError::Domain("center outside interval").into(),
 		);
 	}
 	Ok(())
@@ -298,10 +300,9 @@ where
 		premise,
 	};
 	// Keep one recovery slot even if the main workspace cannot be admitted.
-	result
-		.unresolved
-		.try_reserve_exact(1)
-		.map_err(|_| mathcore::arithmetic::ArithmeticError::Budget("root recovery allocation"))?;
+	result.unresolved.try_reserve_exact(1).map_err(|_| {
+		quest_mathcore::arithmetic::ArithmeticError::Budget("root recovery allocation")
+	})?;
 	let admission = (|| -> Result<_, B::Error> {
 		b.validate(&input)?;
 		b.width_le(&input, tolerance)?;
@@ -332,7 +333,7 @@ where
 	let mut pending = Vec::new();
 	if pending.try_reserve_exact(1).is_err() {
 		result.failure =
-			Some(mathcore::arithmetic::ArithmeticError::Budget("root allocation").into());
+			Some(quest_mathcore::arithmetic::ArithmeticError::Budget("root allocation").into());
 		result.unresolved.push(input);
 		return Ok(result);
 	}
@@ -478,18 +479,24 @@ where
 			}
 			pending
 				.try_reserve_exact(recovery_slots.saturating_sub(pending.len()))
-				.map_err(|_| mathcore::arithmetic::ArithmeticError::Budget("root allocation"))?;
+				.map_err(|_| {
+					quest_mathcore::arithmetic::ArithmeticError::Budget("root allocation")
+				})?;
 			result
 				.covered
 				.try_reserve_exact(covered.len())
-				.map_err(|_| mathcore::arithmetic::ArithmeticError::Budget("root allocation"))?;
+				.map_err(|_| {
+					quest_mathcore::arithmetic::ArithmeticError::Budget("root allocation")
+				})?;
 			result
 				.unresolved
 				.try_reserve_exact(unresolved.len())
-				.map_err(|_| mathcore::arithmetic::ArithmeticError::Budget("root allocation"))?;
+				.map_err(|_| {
+					quest_mathcore::arithmetic::ArithmeticError::Budget("root allocation")
+				})?;
 			if excluded {
 				result.excluded.try_reserve_exact(1).map_err(|_| {
-					mathcore::arithmetic::ArithmeticError::Budget("root allocation")
+					quest_mathcore::arithmetic::ArithmeticError::Budget("root allocation")
 				})?;
 			}
 			// Recheck actual capacities: allocation implementations may provide
@@ -571,7 +578,7 @@ where
 				.checked_add(N.checked_mul(8)?)?
 				.checked_add(32)
 		})
-		.ok_or(mathcore::arithmetic::ArithmeticError::Budget(
+		.ok_or(quest_mathcore::arithmetic::ArithmeticError::Budget(
 			"vector shape",
 		))?;
 	let mut scalar_bytes = b.working_scalar_bytes();
@@ -633,9 +640,9 @@ where
 	let mut matrix = Vec::new();
 	matrix
 		.try_reserve_exact(N.checked_mul(N).ok_or(
-			mathcore::arithmetic::ArithmeticError::Budget("matrix shape"),
+			quest_mathcore::arithmetic::ArithmeticError::Budget("matrix shape"),
 		)?)
-		.map_err(|_| mathcore::arithmetic::ArithmeticError::Budget("matrix allocation"))?;
+		.map_err(|_| quest_mathcore::arithmetic::ArithmeticError::Budget("matrix allocation"))?;
 	let mut rhs = std::array::from_fn::<_, N, _>(|_| zero.clone());
 	for i in 0..N {
 		for k in 0..N {
@@ -683,12 +690,12 @@ where
 	let mut branches = Vec::new();
 	branches
 		.try_reserve_exact(limits.max_boxes)
-		.map_err(|_| mathcore::arithmetic::ArithmeticError::Budget("vector branches"))?;
+		.map_err(|_| quest_mathcore::arithmetic::ArithmeticError::Budget("vector branches"))?;
 	branches.push(displacement);
 	for i in 0..N {
 		let mut next = Vec::new();
 		next.try_reserve_exact(limits.max_boxes)
-			.map_err(|_| mathcore::arithmetic::ArithmeticError::Budget("vector branches"))?;
+			.map_err(|_| quest_mathcore::arithmetic::ArithmeticError::Budget("vector branches"))?;
 		for branch in &branches {
 			let mut residual = rhs[i].clone();
 			for k in 0..N {

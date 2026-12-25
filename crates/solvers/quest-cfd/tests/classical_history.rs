@@ -63,7 +63,7 @@ fn burgers_history_refines_time_at_fixed_full_physical_and_lift_dimensions()
 	let model = BurgersDg::new(4, 1, 0.1)?;
 	let initial = model.initial_state(0.01)?;
 	let ode = model
-		.polynomial_ode(mathcore::multivariate::PolynomialLimits::default())?
+		.polynomial_ode(quest_mathcore::multivariate::PolynomialLimits::default())?
 		.ode;
 	let scale = ode
 		.experimental_scaling(&initial, 0.1)?

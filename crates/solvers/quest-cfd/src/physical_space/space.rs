@@ -406,7 +406,7 @@ impl PhysicalSpace {
 	}
 	/// Shared-MathCore exact nodal basis in independent barycentric symbols.
 	#[must_use]
-	pub fn scalar_basis_polynomials(&self) -> &[mathcore::multivariate::SparsePolynomial] {
+	pub fn scalar_basis_polynomials(&self) -> &[quest_mathcore::multivariate::SparsePolynomial] {
 		&self.basis.exact
 	}
 	/// Dense reference cell mass, row-major; production distributed sources must construct locally.

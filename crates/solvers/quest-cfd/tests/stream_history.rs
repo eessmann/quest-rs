@@ -172,7 +172,7 @@ fn complete_burgers_hierarchy_stream_matches_materialized_history()
 	let initial = physical.initial_state(0.01)?;
 	let hierarchy = SymmetricCarleman::new(
 		physical
-			.polynomial_ode(mathcore::multivariate::PolynomialLimits::default())?
+			.polynomial_ode(quest_mathcore::multivariate::PolynomialLimits::default())?
 			.ode,
 		2,
 		0.1,

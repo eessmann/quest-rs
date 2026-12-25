@@ -123,7 +123,7 @@ fn backend_failure_retains_partial_cover() {
 		x,
 		|_, _| {
 			Err(ArithmeticError::Core(
-				mathcore::arithmetic::ArithmeticError::Budget("test arithmetic"),
+				quest_mathcore::arithmetic::ArithmeticError::Budget("test arithmetic"),
 			))
 		},
 		CoverLimits::default(),
@@ -448,7 +448,7 @@ fn mp_limb_storage_is_admitted_before_callback_execution() {
 		|_, _| {
 			called.set(true);
 			Err(ArithmeticError::Core(
-				mathcore::arithmetic::ArithmeticError::Domain("should not execute"),
+				quest_mathcore::arithmetic::ArithmeticError::Domain("should not execute"),
 			))
 		},
 		CoverLimits {
@@ -587,15 +587,15 @@ macro_rules! forward_ref {
     )*};
 }
 impl Backend for FailingMetadata {
-	fn profile(&self) -> mathcore::arithmetic::ArithmeticProfile {
-		mathcore::arithmetic::ArithmeticProfile::new("FailingMetadata", 53, "fixed")
+	fn profile(&self) -> quest_mathcore::arithmetic::ArithmeticProfile {
+		quest_mathcore::arithmetic::ArithmeticProfile::new("FailingMetadata", 53, "fixed")
 	}
 	type Scalar = Interval;
 	type Error = ArithmeticError;
 	fn storage_bytes(&self, _: &Interval) -> Result<usize, ArithmeticError> {
 		if self.fail {
 			Err(ArithmeticError::Core(
-				mathcore::arithmetic::ArithmeticError::Budget("test metadata"),
+				quest_mathcore::arithmetic::ArithmeticError::Budget("test metadata"),
 			))
 		} else {
 			Ok(std::mem::size_of::<Interval>())
@@ -675,7 +675,7 @@ fn initial_backend_budget_failure_retains_domain() {
 		input,
 		|_, _| {
 			Err(ArithmeticError::Core(
-				mathcore::arithmetic::ArithmeticError::Domain("callback must not run"),
+				quest_mathcore::arithmetic::ArithmeticError::Domain("callback must not run"),
 			))
 		},
 		CoverLimits::default(),

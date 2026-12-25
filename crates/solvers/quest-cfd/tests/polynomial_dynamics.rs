@@ -4,15 +4,15 @@
 	clippy::indexing_slicing,
 	reason = "Small exact coefficient and independent polarization references use indexed arithmetic; construction failures fail the test"
 )]
-use mathcore::{
-	RBig,
-	exact::{Owner, Symbol},
-	multivariate::{PolynomialLimits, SparsePolynomial},
-};
 use quest_cfd::{
 	cases::physical_model::PhysicalModel,
 	geometry::box_geometry::BoxGeometry,
 	polynomial::{PolynomialEvidence, PolynomialOde, SnapshotEvidence},
+};
+use quest_mathcore::{
+	RBig,
+	exact::{Owner, Symbol},
+	multivariate::{PolynomialLimits, SparsePolynomial},
 };
 use std::sync::Arc;
 #[test]

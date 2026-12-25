@@ -1,6 +1,6 @@
 //! Shared typed/dynamic algebra becomes an explicit frozen QSP coefficient target.
 use googletest::prelude::*;
-use mathcore::{
+use quest_mathcore::{
 	arithmetic::ExactConstant,
 	dynamic::ExpressionLimits,
 	exact::{Owner, Symbol},

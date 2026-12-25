@@ -1,6 +1,7 @@
 # Maintained MathCore
 
-`quest-mathcore` is a normal workspace dependency, named `mathcore` in Rust.
+`quest-mathcore` is a normal workspace dependency in `crates/numerics/quest-mathcore/`,
+named `quest_mathcore` in Rust.
 It owns the current exact Dashu affine engine, scoped symbol identities,
 backend-neutral arithmetic contracts and constants, ordered typed expressions,
 bounded dynamic expressions, and sparse multivariate rational polynomials.

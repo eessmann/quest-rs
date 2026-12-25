@@ -33,7 +33,7 @@ commands and repository conventions.
 | [`qsvt/quest-qsvt-cli`](crates/qsvt/quest-qsvt-cli/README.md) | Synthesis, inverse catalogs, solve, embedded and overlap applications |
 | [`solvers/quest-cfd`](crates/solvers/quest-cfd/README.md) | Case catalogue, full-coordinate DG, KvN/Carleman global histories, nonlinear demonstrations, resource experiments, and optional `quest-cfd` binary (`--features cli`) |
 | `tooling/xtask` / `tooling/quest-test-support` | Binding generation, native consumer checks, and shared test supervision |
-| [`vendor/mathcore`](crates/vendor/mathcore/README.md) | Shared exact/scoped algebra, bounded expressions and polynomial lowering; maintained pinned fork |
+| [`numerics/quest-mathcore`](crates/numerics/quest-mathcore/README.md) | Shared exact/scoped algebra, bounded expressions and polynomial lowering |
 
 The [shared algebra architecture](docs/research/shared-algebra.md) explains
 MathCore ownership, exactness versus ordered numerical evaluation, migrated

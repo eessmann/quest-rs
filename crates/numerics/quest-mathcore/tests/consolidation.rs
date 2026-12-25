@@ -4,7 +4,7 @@
 	reason = "Operator syntax intentionally constructs fallible ordered expression nodes"
 )]
 use googletest::prelude::*;
-use mathcore::{
+use quest_mathcore::{
 	RBig,
 	exact::{Context, Limits, Owner},
 	multivariate::{PolynomialLimits, SparsePolynomial},
@@ -14,7 +14,7 @@ use mathcore::{
 fn exact_affine_and_sparse_polynomial_have_one_scoped_symbol_identity() -> Result<()> {
 	let owner = Owner::new(17);
 	let context = Context::with_limits(owner, Limits::default())?;
-	let symbol = mathcore::exact::Symbol::new(owner, 0);
+	let symbol = quest_mathcore::exact::Symbol::new(owner, 0);
 	let x = SparsePolynomial::variable(vec![symbol], 0, PolynomialLimits::default())?;
 	let x2 = x.multiply(&x)?;
 	let derivative = x2.differentiate(symbol)?;
@@ -39,7 +39,7 @@ fn exact_affine_and_sparse_polynomial_have_one_scoped_symbol_identity() -> Resul
 #[gtest]
 fn polynomial_expansion_budget_is_charged_before_exact_cancellation() -> Result<()> {
 	let owner = Owner::new(18);
-	let symbol = mathcore::exact::Symbol::new(owner, 0);
+	let symbol = quest_mathcore::exact::Symbol::new(owner, 0);
 	let limits = PolynomialLimits {
 		max_work: 3,
 		..PolynomialLimits::default()
@@ -51,12 +51,12 @@ fn polynomial_expansion_budget_is_charged_before_exact_cancellation() -> Result<
 
 #[gtest]
 fn typed_dynamic_bridge_and_derivative_retain_domain_obligations() -> Result<()> {
-	use mathcore::{
+	use quest_mathcore::{
 		dynamic::{DynamicExpression, ExpressionLimits},
 		scalar::BinaryOperation,
 		typed::variable,
 	};
-	let symbol = mathcore::exact::Symbol::new(Owner::new(19), 0);
+	let symbol = quest_mathcore::exact::Symbol::new(Owner::new(19), 0);
 	let x = variable::<0>();
 	let expression =
 		DynamicExpression::from_typed(&(x / x), &[symbol], ExpressionLimits::default())?;
@@ -66,7 +66,7 @@ fn typed_dynamic_bridge_and_derivative_retain_domain_obligations() -> Result<()>
 	verify_that!(kernel.evaluate(&mut backend, &[0.0]), err(anything()))?;
 	verify_eq!(kernel.evaluate(&mut backend, &[2.0])?, 0.0)?;
 	let zero = DynamicExpression::constant(
-		mathcore::arithmetic::ExactConstant::Binary64(-0.0),
+		quest_mathcore::arithmetic::ExactConstant::Binary64(-0.0),
 		ExpressionLimits::default(),
 	)?;
 	let value = zero.lower(&mut backend, &[])?.evaluate(&mut backend, &[])?;
@@ -80,7 +80,7 @@ struct TestBackend {
 	working: usize,
 	reject_constants: bool,
 	panic_after_visits: Option<usize>,
-	policy: mathcore::arithmetic::ArithmeticProfile,
+	policy: quest_mathcore::arithmetic::ArithmeticProfile,
 }
 impl Default for TestBackend {
 	fn default() -> Self {
@@ -88,12 +88,12 @@ impl Default for TestBackend {
 			working: size_of::<f64>(),
 			reject_constants: false,
 			panic_after_visits: None,
-			policy: mathcore::arithmetic::ArithmeticProfile::new("TestBackend", 53, "fixed"),
+			policy: quest_mathcore::arithmetic::ArithmeticProfile::new("TestBackend", 53, "fixed"),
 		}
 	}
 }
-impl mathcore::arithmetic::Backend for TestBackend {
-	fn profile(&self) -> mathcore::arithmetic::ArithmeticProfile {
+impl quest_mathcore::arithmetic::Backend for TestBackend {
+	fn profile(&self) -> quest_mathcore::arithmetic::ArithmeticProfile {
 		self.policy
 	}
 	#[allow(
@@ -109,20 +109,20 @@ impl mathcore::arithmetic::Backend for TestBackend {
 	}
 
 	type Scalar = f64;
-	type Error = mathcore::arithmetic::ArithmeticError;
+	type Error = quest_mathcore::arithmetic::ArithmeticError;
 	fn working_scalar_bytes(&self) -> usize {
 		self.working
 	}
 	fn constant(
 		&mut self,
-		value: &mathcore::arithmetic::ExactConstant,
+		value: &quest_mathcore::arithmetic::ExactConstant,
 	) -> std::result::Result<f64, Self::Error> {
-		use mathcore::arithmetic::ExactConstant;
+		use quest_mathcore::arithmetic::ExactConstant;
 		if self.reject_constants {
 			return Err(Self::Error::Domain("constant should not be lowered"));
 		}
 		match value {
-			ExactConstant::Binary64(v) => mathcore::scalar::finite(*v),
+			ExactConstant::Binary64(v) => quest_mathcore::scalar::finite(*v),
 			ExactConstant::Integer(v) => Ok(v
 				.to_string()
 				.parse()
@@ -137,46 +137,50 @@ impl mathcore::arithmetic::Backend for TestBackend {
 				let b = denominator
 					.parse()
 					.map_err(|_| Self::Error::Interchange("test ratio"))?;
-				mathcore::scalar::binary(a, mathcore::scalar::BinaryOperation::Divide, b)
+				quest_mathcore::scalar::binary(
+					a,
+					quest_mathcore::scalar::BinaryOperation::Divide,
+					b,
+				)
 			}
 			_ => Err(Self::Error::Domain("test constant")),
 		}
 	}
 	fn add(&mut self, a: f64, b: f64) -> std::result::Result<f64, Self::Error> {
-		mathcore::scalar::binary(a, mathcore::scalar::BinaryOperation::Add, b)
+		quest_mathcore::scalar::binary(a, quest_mathcore::scalar::BinaryOperation::Add, b)
 	}
 	fn sub(&mut self, a: f64, b: f64) -> std::result::Result<f64, Self::Error> {
-		mathcore::scalar::binary(a, mathcore::scalar::BinaryOperation::Subtract, b)
+		quest_mathcore::scalar::binary(a, quest_mathcore::scalar::BinaryOperation::Subtract, b)
 	}
 	fn mul(&mut self, a: f64, b: f64) -> std::result::Result<f64, Self::Error> {
-		mathcore::scalar::binary(a, mathcore::scalar::BinaryOperation::Multiply, b)
+		quest_mathcore::scalar::binary(a, quest_mathcore::scalar::BinaryOperation::Multiply, b)
 	}
 	fn div(&mut self, a: f64, b: f64) -> std::result::Result<f64, Self::Error> {
-		mathcore::scalar::binary(a, mathcore::scalar::BinaryOperation::Divide, b)
+		quest_mathcore::scalar::binary(a, quest_mathcore::scalar::BinaryOperation::Divide, b)
 	}
 	fn neg(&mut self, a: f64) -> std::result::Result<f64, Self::Error> {
-		mathcore::scalar::unary(a, mathcore::scalar::UnaryOperation::Negate)
+		quest_mathcore::scalar::unary(a, quest_mathcore::scalar::UnaryOperation::Negate)
 	}
 	fn exp(&mut self, a: f64) -> std::result::Result<f64, Self::Error> {
-		mathcore::scalar::unary(a, mathcore::scalar::UnaryOperation::Exp)
+		quest_mathcore::scalar::unary(a, quest_mathcore::scalar::UnaryOperation::Exp)
 	}
 	fn ln(&mut self, a: f64) -> std::result::Result<f64, Self::Error> {
-		mathcore::scalar::unary(a, mathcore::scalar::UnaryOperation::Ln)
+		quest_mathcore::scalar::unary(a, quest_mathcore::scalar::UnaryOperation::Ln)
 	}
 	fn sin(&mut self, a: f64) -> std::result::Result<f64, Self::Error> {
-		mathcore::scalar::unary(a, mathcore::scalar::UnaryOperation::Sin)
+		quest_mathcore::scalar::unary(a, quest_mathcore::scalar::UnaryOperation::Sin)
 	}
 	fn cos(&mut self, a: f64) -> std::result::Result<f64, Self::Error> {
-		mathcore::scalar::unary(a, mathcore::scalar::UnaryOperation::Cos)
+		quest_mathcore::scalar::unary(a, quest_mathcore::scalar::UnaryOperation::Cos)
 	}
 	fn sqrt(&mut self, a: f64) -> std::result::Result<f64, Self::Error> {
-		mathcore::scalar::unary(a, mathcore::scalar::UnaryOperation::Sqrt)
+		quest_mathcore::scalar::unary(a, quest_mathcore::scalar::UnaryOperation::Sqrt)
 	}
 }
 
 #[gtest]
 fn zero_terms_cannot_hide_large_imported_capacity() -> Result<()> {
-	let symbol = mathcore::exact::Symbol::new(Owner::new(21), 0);
+	let symbol = quest_mathcore::exact::Symbol::new(Owner::new(21), 0);
 	let mut powers = Vec::with_capacity(1024);
 	powers.push(0);
 	let limits = PolynomialLimits {
@@ -192,7 +196,7 @@ fn zero_terms_cannot_hide_large_imported_capacity() -> Result<()> {
 
 #[gtest]
 fn exact_constant_kinds_and_polynomial_limits_remain_explicit() -> Result<()> {
-	use mathcore::{
+	use quest_mathcore::{
 		arithmetic::ExactConstant,
 		dynamic::{DynamicExpression, ExpressionLimits},
 		multivariate::rational_constant,
@@ -208,7 +212,7 @@ fn exact_constant_kinds_and_polynomial_limits_remain_explicit() -> Result<()> {
 	)?;
 	let pi = DynamicExpression::constant(ExactConstant::Pi, ExpressionLimits::default())?;
 	verify_that!(pi.polynomial(&[], limits), err(anything()))?;
-	let symbol = mathcore::exact::Symbol::new(Owner::new(22), 0);
+	let symbol = quest_mathcore::exact::Symbol::new(Owner::new(22), 0);
 	for limited in [
 		PolynomialLimits {
 			max_degree: 0,
@@ -238,7 +242,7 @@ fn exact_constant_kinds_and_polynomial_limits_remain_explicit() -> Result<()> {
 	};
 	let x = DynamicExpression::variable(symbol, dynamic_limits)?;
 	verify_that!(
-		x.binary(mathcore::scalar::BinaryOperation::Multiply, &x),
+		x.binary(quest_mathcore::scalar::BinaryOperation::Multiply, &x),
 		err(anything())
 	)?;
 	Ok(())
@@ -246,7 +250,7 @@ fn exact_constant_kinds_and_polynomial_limits_remain_explicit() -> Result<()> {
 
 #[gtest]
 fn dynamic_composition_cannot_bypass_stricter_coefficient_admission() -> Result<()> {
-	use mathcore::{
+	use quest_mathcore::{
 		arithmetic::ExactConstant,
 		dynamic::{DynamicExpression, ExpressionLimits},
 		scalar::BinaryOperation,
@@ -258,7 +262,7 @@ fn dynamic_composition_cannot_bypass_stricter_coefficient_admission() -> Result<
 		},
 		..ExpressionLimits::default()
 	};
-	let symbol = mathcore::exact::Symbol::new(Owner::new(23), 0);
+	let symbol = quest_mathcore::exact::Symbol::new(Owner::new(23), 0);
 	let x = DynamicExpression::variable(symbol, small)?;
 	let large =
 		DynamicExpression::constant(ExactConstant::Integer(1024), ExpressionLimits::default())?;
@@ -268,7 +272,7 @@ fn dynamic_composition_cannot_bypass_stricter_coefficient_admission() -> Result<
 
 #[gtest]
 fn exact_decimal_grammar_matches_numerical_backend_admission() -> Result<()> {
-	use mathcore::{arithmetic::ExactConstant, multivariate::rational_constant};
+	use quest_mathcore::{arithmetic::ExactConstant, multivariate::rational_constant};
 	for text in ["1_0", "1e+", ".", "+", "1e1e1"] {
 		verify_that!(
 			rational_constant(
@@ -283,7 +287,7 @@ fn exact_decimal_grammar_matches_numerical_backend_admission() -> Result<()> {
 
 #[gtest]
 fn dynamic_kernel_storage_is_admitted_before_lowering_constants() -> Result<()> {
-	use mathcore::{
+	use quest_mathcore::{
 		arithmetic::{ArithmeticError, ExactConstant},
 		dynamic::{DynamicExpression, ExpressionLimits},
 	};
@@ -296,7 +300,7 @@ fn dynamic_kernel_storage_is_admitted_before_lowering_constants() -> Result<()> 
 		working: 4096,
 		reject_constants: true,
 		panic_after_visits: None,
-		policy: mathcore::arithmetic::ArithmeticProfile::new("TestBackend", 53, "fixed"),
+		policy: quest_mathcore::arithmetic::ArithmeticProfile::new("TestBackend", 53, "fixed"),
 	};
 	verify_eq!(
 		expression.lower(&mut backend, &[]).err(),
@@ -307,7 +311,7 @@ fn dynamic_kernel_storage_is_admitted_before_lowering_constants() -> Result<()> 
 
 #[gtest]
 fn duplicate_monomials_keep_original_key_capacity_accounted() -> Result<()> {
-	let symbol = mathcore::exact::Symbol::new(Owner::new(25), 0);
+	let symbol = quest_mathcore::exact::Symbol::new(Owner::new(25), 0);
 	let make = || {
 		let mut powers = Vec::with_capacity(128);
 		powers.push(1);
@@ -330,7 +334,7 @@ fn duplicate_monomials_keep_original_key_capacity_accounted() -> Result<()> {
 #[gtest]
 fn prepared_polynomial_accounts_retained_capacity_and_unused_coordinates() -> Result<()> {
 	let symbols = (0..8)
-		.map(|i| mathcore::exact::Symbol::new(Owner::new(92), i))
+		.map(|i| quest_mathcore::exact::Symbol::new(Owner::new(92), i))
 		.collect::<Vec<_>>();
 	let mut powers = Vec::with_capacity(64);
 	powers.extend([1, 0, 0, 0, 0, 0, 0, 0]);
@@ -348,9 +352,11 @@ fn prepared_polynomial_accounts_retained_capacity_and_unused_coordinates() -> Re
 	)?;
 	verify_that!(
 		kernel.retained_bytes()?,
-		ge(size_of::<mathcore::multivariate::PolynomialKernel<f64>>()
-			+ size_of::<(Vec<u32>, f64)>()
-			+ 64 * size_of::<u32>())
+		ge(
+			size_of::<quest_mathcore::multivariate::PolynomialKernel<f64>>()
+				+ size_of::<(Vec<u32>, f64)>()
+				+ 64 * size_of::<u32>()
+		)
 	)?;
 	verify_that!(kernel.evaluate(&mut backend, &[2.; 7]), err(anything()))?;
 	verify_eq!(kernel.evaluate(&mut backend, &[2.; 8])?, 6.)?;
@@ -359,14 +365,14 @@ fn prepared_polynomial_accounts_retained_capacity_and_unused_coordinates() -> Re
 
 #[gtest]
 fn workspace_is_reusable_after_domain_failure_and_rejects_small_capacity() -> Result<()> {
-	use mathcore::{
+	use quest_mathcore::{
 		dynamic::{DynamicExpression, ExpressionLimits, KernelWorkspace},
 		scalar::UnaryOperation,
 	};
-	let symbol = mathcore::exact::Symbol::new(Owner::new(61), 0);
+	let symbol = quest_mathcore::exact::Symbol::new(Owner::new(61), 0);
 	let x = DynamicExpression::variable(symbol, ExpressionLimits::default())?;
 	let source = x.binary(
-		mathcore::scalar::BinaryOperation::Add,
+		quest_mathcore::scalar::BinaryOperation::Add,
 		&x.unary(UnaryOperation::Ln)?,
 	)?;
 	let mut backend = TestBackend::default();
@@ -400,7 +406,7 @@ fn workspace_is_reusable_after_domain_failure_and_rejects_small_capacity() -> Re
 
 #[gtest]
 fn checked_dyadic_parts_cover_extremes_signed_zero_and_nonfinite() -> Result<()> {
-	use mathcore::dyadic::parts;
+	use quest_mathcore::dyadic::parts;
 	for value in [
 		0.0,
 		-0.0,
@@ -416,19 +422,19 @@ fn checked_dyadic_parts_cover_extremes_signed_zero_and_nonfinite() -> Result<()>
 	verify_true!(parts(f64::NAN).is_none())?;
 	verify_true!(parts(f64::INFINITY).is_none())?;
 	verify_true!(parts(f64::NEG_INFINITY).is_none())?;
-	let neutral = mathcore::identity::Symbol::new(mathcore::identity::Owner::new(7), 8);
-	let existing: mathcore::exact::Symbol = neutral;
+	let neutral = quest_mathcore::identity::Symbol::new(quest_mathcore::identity::Owner::new(7), 8);
+	let existing: quest_mathcore::exact::Symbol = neutral;
 	verify_eq!(existing.owner().id(), 7)?;
 	verify_ne!(
 		existing,
-		mathcore::identity::Symbol::new(mathcore::identity::Owner::new(8), 8)
+		quest_mathcore::identity::Symbol::new(quest_mathcore::identity::Owner::new(8), 8)
 	)?;
 	Ok(())
 }
 
 #[gtest]
 fn kernels_reject_scalar_semantics_and_rounding_changes_before_visiting() -> Result<()> {
-	use mathcore::{
+	use quest_mathcore::{
 		arithmetic::{ArithmeticProfile, ExactConstant},
 		dynamic::{DynamicExpression, ExpressionLimits},
 	};
@@ -448,13 +454,13 @@ fn kernels_reject_scalar_semantics_and_rounding_changes_before_visiting() -> Res
 		backend.panic_after_visits = Some(0);
 		verify_that!(
 			dynamic.evaluate(&mut backend, &[]),
-			err(eq(&mathcore::arithmetic::ArithmeticError::Domain(
+			err(eq(&quest_mathcore::arithmetic::ArithmeticError::Domain(
 				"arithmetic profile mismatch"
 			)))
 		)?;
 		verify_that!(
 			polynomial.evaluate(&mut backend, &[]),
-			err(eq(&mathcore::arithmetic::ArithmeticError::Domain(
+			err(eq(&quest_mathcore::arithmetic::ArithmeticError::Domain(
 				"arithmetic profile mismatch"
 			)))
 		)?;

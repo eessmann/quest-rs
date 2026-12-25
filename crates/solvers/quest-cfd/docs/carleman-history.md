@@ -22,7 +22,7 @@ and subtracts its MathCore derivative. This produces
 
 The shared engine differentiates and extracts coefficients during construction.
 Point and interval kernels freeze coefficients once; numerical evaluations do
-not construct symbolic expressions. The [MathCore provenance](../../../vendor/mathcore/UPSTREAM.md)
+not construct symbolic expressions. The [MathCore provenance](../../../numerics/quest-mathcore/UPSTREAM.md)
 records the maintained fork. Exact recorded coefficients, their numerical
 assembly error, and ordered binary64 evaluation are distinct contracts.
 

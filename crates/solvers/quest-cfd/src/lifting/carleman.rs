@@ -7,7 +7,7 @@
 )]
 use crate::{CfdError, histories::history::HistoryDynamics, polynomial::PolynomialOde};
 use dashu_int::{UBig, ops::BitTest};
-use mathcore::{RBig, multivariate::SparsePolynomial};
+use quest_mathcore::{RBig, multivariate::SparsePolynomial};
 use quest_numerics::{Complex64, arithmetic::F64Backend};
 use std::{collections::BTreeMap, sync::Arc};
 

@@ -8,7 +8,7 @@ publish = false
 
 [dependencies]
 clap = { workspace = true, features = ["derive"], optional = true }
-mathcore.workspace = true
+quest-mathcore.workspace = true
 dashu-int.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
