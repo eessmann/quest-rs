@@ -296,6 +296,10 @@ _Avoid_: compute–uncompute, sandwich
 Running one **routine** when a qubit is 0 and another when it is 1. If they are the same routine, the qubit is not needed.
 _Avoid_: multiplexer, branch (that is run-time control flow)
 
+**Section**:
+A stretch of unitary work cut from one block of a **routine** so that a compiler pass can rewrite it and put it back. Measuring or resetting a qubit ends a section only for that qubit.
+_Avoid_: region, fragment, window (that is the small part of a circuit sent to an external worker)
+
 ## Optimization
 
 A **scoped claim** identifies the input and output snapshots of one compiler pass or selected optimizer path, together with the guarantee established between them. An **executable snapshot** names the actual bound circuit or verified structured program. A retained ideal source can supply several bindings.
