@@ -4,7 +4,7 @@ use quest_language::{
 	semantic::{CompileLimits, finite::FiniteOperation},
 	syntax::{self, Expression, ExpressionKind, Statement, StatementKind},
 };
-use quest_qasm::{ExportLimits, ImportLimits};
+use quest_language::qasm::{ExportLimits, ImportLimits};
 
 #[gtest]
 fn both_finite_conditional_polarities_export_as_admitted_qasm() -> Result<()> {
@@ -30,10 +30,10 @@ fn both_finite_conditional_polarities_export_as_admitted_qasm() -> Result<()> {
 			},
 			span: None,
 		});
-		let text = quest_qasm::export_syntax(&module, ExportLimits::default())?;
-		let imported = quest_qasm::import(
+		let text = quest_language::qasm::export_syntax(&module, ExportLimits::default())?;
+		let imported = quest_language::qasm::import(
 			SourceSnapshot::new(SourceId::new(2), "export.qasm", text.clone()),
-			&mut quest_qasm::NoIncludes,
+			&mut quest_language::qasm::NoIncludes,
 			ImportLimits::default(),
 			CompileLimits::default(),
 		)?;

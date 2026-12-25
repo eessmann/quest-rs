@@ -1,7 +1,7 @@
-#![cfg(target_os = "linux")]
+#![cfg(all(feature = "workers", target_os = "linux"))]
 use googletest::{Result, prelude::*};
 use quest_math::{AngleTarget, Axis, Gate, Limits, Operation, Sequence, Target};
-use quest_optimizer_client::{Client, Error, MitmResult, WorkerLimits};
+use quest_compile::optimizer::{Client, Error, MitmResult, WorkerLimits};
 use quest_optimizer_protocol::MitmLimits;
 use std::{fs, os::unix::fs::PermissionsExt};
 

@@ -13,6 +13,8 @@ pub mod gates;
 pub mod matrix;
 /// Immutable quantum effect payloads retained in checked programs.
 pub mod payload;
+/// Explicit-source `OpenQASM` 3.1 import and canonical structured export.
+pub mod qasm;
 /// Shared finite-region semantics and checked capability data.
 pub mod quantum;
 /// Project-wide exact rational storage and checked conversion.
@@ -23,6 +25,8 @@ pub mod semantic;
 pub mod source;
 /// Independently verified classical SSA and quantum effects.
 pub mod ssa;
+/// Quest-owned exact angle obligations around the audited affine engine.
+pub mod symbolic;
 /// Shared frontend grammar and source/token adapters.
 pub mod syntax;
 /// Bounded interpreter for independently verified SSA.

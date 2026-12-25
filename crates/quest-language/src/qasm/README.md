@@ -1,4 +1,4 @@
-# quest-qasm
+# `OpenQASM` 3.1
 
 Native-independent `OpenQASM` 3.1 simulator-profile text import and canonical export.
 The frontend uses `quest-language` syntax, gate definitions, typed admission and SSA
@@ -6,7 +6,7 @@ verification. It performs no filesystem reads and does not execute quantum code.
 
 ```rust
 use quest_language::{SourceId, SourceSnapshot, semantic::CompileLimits};
-use quest_qasm::{ExportLimits, ImportLimits, StandardLibrary, export, import};
+use quest_language::qasm::{ExportLimits, ImportLimits, StandardLibrary, export, import};
 
 let source = SourceSnapshot::new(
     SourceId::new(1), "bell.qasm",
@@ -51,5 +51,5 @@ simulator profile are rejected by the shared frontend.
 Diagnostics own their source maps and include traces. The optional
 `codespan-reporting` feature enables the shared renderer without reading files or
 installing global hooks. The optional `serde` feature propagates serialization of
-the owned shared diagnostic model. See [`OpenQASM` provenance](../../docs/openqasm-provenance.md)
+the owned shared diagnostic model. See [`OpenQASM` provenance](../../../../docs/openqasm-provenance.md)
 for the bundled source, license, pinned hashes and explicit phase corrections.

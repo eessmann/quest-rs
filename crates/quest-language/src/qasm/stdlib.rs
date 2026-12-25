@@ -1,5 +1,5 @@
-use crate::{IncludeResolver, ResolveError};
-use quest_language::{SourceId, SourceSnapshot};
+use super::{IncludeResolver, ResolveError};
+use crate::{SourceId, SourceSnapshot};
 /// Unmodified source from the official 3.1 release commit.
 pub const UPSTREAM_STANDARD_GATES: &str = include_str!("stdlib/stdgates.upstream.inc");
 /// Corrected specification-exact standard library, with original source retained.

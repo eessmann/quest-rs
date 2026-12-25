@@ -1,5 +1,4 @@
 //! Optional candidate workers with bounded processes and independent admission.
-#![forbid(unsafe_code)]
 use dashu_base::BitTest;
 use quest_math::{ApproxCertificate, ExactCertificate, Limits, Sequence, Target};
 use quest_optimizer_protocol::{

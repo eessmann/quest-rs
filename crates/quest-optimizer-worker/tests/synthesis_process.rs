@@ -4,7 +4,7 @@ use googletest::prelude::*;
 use quest_math::{
 	AngleTarget, Axis, Control, Gate, Limits, Target, certify_rotation, lift_controlled_rotation,
 };
-use quest_optimizer_client::{Client, WorkerLimits};
+use quest_compile::optimizer::{Client, WorkerLimits};
 
 const EPSILON: f64 = 1.0e-12;
 

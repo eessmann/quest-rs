@@ -1,5 +1,5 @@
-use crate::{ExportLimits, ImportLimits, IncludeEdge, IncludeResolver, ParsedModule, Result};
-use quest_language::{
+use super::{ExportLimits, ImportLimits, IncludeEdge, IncludeResolver, ParsedModule, Result};
+use crate::{
 	SourceMap, SourceSnapshot, Stage,
 	diagnostic::{TraceFrame, TraceKind},
 	semantic::{CompileLimits, SemanticError, TypedModule},
@@ -8,7 +8,7 @@ use quest_language::{
 /// Admitted structured syntax with the original include authority and snapshots.
 #[derive(Debug, Clone)]
 pub struct ImportedModule {
-	root: quest_language::syntax::Module,
+	root: crate::syntax::Module,
 	sources: SourceMap,
 	includes: Vec<IncludeEdge>,
 	typed: TypedModule,
@@ -27,7 +27,7 @@ impl ImportedModule {
 		&self.includes
 	}
 	#[must_use]
-	pub const fn syntax(&self) -> &quest_language::syntax::Module {
+	pub const fn syntax(&self) -> &crate::syntax::Module {
 		&self.root
 	}
 	#[must_use]
@@ -47,8 +47,8 @@ impl ParsedModule {
 			sources,
 			includes,
 		} = self;
-		let expanded = crate::registry::expand(expanded, &sources)?;
-		let typed = quest_language::semantic::admit(expanded, limits)
+		let expanded = super::registry::expand(expanded, &sources)?;
+		let typed = crate::semantic::admit(expanded, limits)
 			.map_err(|error| semantic_error(error, &sources, &includes))?;
 		Ok(ImportedModule {
 			root,
@@ -62,7 +62,7 @@ fn semantic_error(
 	error: SemanticError,
 	sources: &SourceMap,
 	includes: &[IncludeEdge],
-) -> Box<quest_language::Diagnostic> {
+) -> Box<crate::Diagnostic> {
 	let mut diagnostic = error.into_diagnostic(Stage::Admission, sources.clone());
 	if let Some(span) = diagnostic.occurrence {
 		let mut current = span.source();
@@ -92,7 +92,7 @@ pub fn import(
 	limits: ImportLimits,
 	compile_limits: CompileLimits,
 ) -> Result<ImportedModule> {
-	crate::parse(source, resolver, limits)?.admit(compile_limits)
+	super::parse(source, resolver, limits)?.admit(compile_limits)
 }
 /// Export the canonical root while retaining its explicit include directives.
 ///
@@ -101,7 +101,7 @@ pub fn import(
 /// # Errors
 /// Rejects output budgets and syntax with no text representation.
 pub fn export(module: &ImportedModule, limits: ExportLimits) -> Result<String> {
-	crate::export_syntax(module.syntax(), limits).map_err(|mut error| {
+	super::export_syntax(module.syntax(), limits).map_err(|mut error| {
 		error.sources = module.sources().clone();
 		error
 	})
@@ -113,7 +113,7 @@ pub fn export(module: &ImportedModule, limits: ExportLimits) -> Result<String> {
 /// # Errors
 /// Rejects output budgets and syntax with no text representation.
 pub fn export_typed(module: &TypedModule, limits: ExportLimits) -> Result<String> {
-	crate::export_syntax(module.syntax(), limits)
+	super::export_syntax(module.syntax(), limits)
 }
 
 /// Admit already-expanded frontend syntax using the pinned standard-library authority.
@@ -121,11 +121,11 @@ pub fn export_typed(module: &TypedModule, limits: ExportLimits) -> Result<String
 /// # Errors
 /// Rejects untrusted registry overrides, unresolved includes, invalid semantics and budgets.
 pub fn admit_expanded(
-	module: quest_language::syntax::Module,
+	module: crate::syntax::Module,
 	sources: &SourceMap,
 	limits: CompileLimits,
 ) -> Result<TypedModule> {
-	let module = crate::registry::expand(module, sources)?;
-	quest_language::semantic::admit(module, limits)
+	let module = super::registry::expand(module, sources)?;
+	crate::semantic::admit(module, limits)
 		.map_err(|error| semantic_error(error, sources, &[]))
 }

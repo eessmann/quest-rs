@@ -28,4 +28,3 @@ workspace = true
 [dev-dependencies]
 googletest.workspace = true
 quest-compile = { workspace = true, features = ["workers"] }
-quest-optimizer-client.workspace = true

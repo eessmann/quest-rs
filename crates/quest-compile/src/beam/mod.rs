@@ -309,7 +309,7 @@ pub fn run_with_workers(
 	config: &OptimizationOptions,
 	ledger: &BudgetLedger,
 	beam: BeamOptions,
-	client: &quest_optimizer_client::Client,
+	client: &crate::optimizer::Client,
 	seed: u64,
 	limits: quest_math::Limits,
 ) -> CompilerResult<BeamRun> {

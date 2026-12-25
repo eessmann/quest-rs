@@ -1,15 +1,14 @@
 //! Explicit-source `OpenQASM` 3.1 import and canonical structured export.
-#![doc = include_str!("../README.md")]
-#![forbid(unsafe_code)]
+#![doc = include_str!("README.md")]
 mod export;
 pub use export::{ExportLimits, export_syntax};
-pub type Result<T> = std::result::Result<T, Box<quest_language::Diagnostic>>;
+pub type Result<T> = std::result::Result<T, Box<crate::Diagnostic>>;
 fn failure(
-	stage: quest_language::Stage,
-	cause: quest_language::DiagnosticCause,
+	stage: crate::Stage,
+	cause: crate::DiagnosticCause,
 	message: impl Into<String>,
-) -> Box<quest_language::Diagnostic> {
-	Box::new(quest_language::Diagnostic::new(stage, cause, message))
+) -> Box<crate::Diagnostic> {
+	Box::new(crate::Diagnostic::new(stage, cause, message))
 }
 mod resolve;
 pub use resolve::{ImportLimits, IncludeEdge, IncludeResolver, ParsedModule, ResolveError, parse};

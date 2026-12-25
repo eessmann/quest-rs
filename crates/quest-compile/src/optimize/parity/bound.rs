@@ -409,7 +409,7 @@ fn add_pair(
 	Ok(())
 }
 // Independent exact-rational replay. Candidate construction above uses Angle/
-// quest-symbolic for every affine addition and scaling, while this checker
+// quest_language::symbolic for every affine addition and scaling, while this checker
 // recomputes both signatures without its normalizer.
 fn pair_signature(
 	width: usize,
@@ -635,8 +635,8 @@ fn fallback(error: &Error) -> bool {
 					| "exact angle coefficient bits"
 					| "symbolic parity coefficient bits"
 			)
-			| Error::Symbolic(quest_symbolic::Error::Exact(
-				quest_symbolic::ExactError::CoefficientLimit
+			| Error::Symbolic(quest_language::symbolic::Error::Exact(
+				quest_language::symbolic::ExactError::CoefficientLimit
 			))
 	)
 }

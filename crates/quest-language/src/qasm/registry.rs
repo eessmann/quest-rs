@@ -1,5 +1,5 @@
-use crate::Result;
-use quest_language::{
+use super::Result;
+use crate::{
 	DiagnosticCause, GateKind, SourceMap, SourceSpan, Stage,
 	diagnostic::{Label, LabelStyle},
 	syntax::{self, Module, Statement, StatementKind},
@@ -19,7 +19,7 @@ pub fn expand(module: Module, sources: &SourceMap) -> Result<Module> {
 			&& let Some(kind) = GateKind::lookup(name)
 			&& let Some(span) = statement.span
 			&& let Some(source) = sources.get(span.source())
-			&& source.text() == crate::STANDARD_GATES
+			&& source.text() == super::STANDARD_GATES
 		{
 			if let std::collections::btree_map::Entry::Vacant(entry) = pinned.entry(source.id()) {
 				let reference = syntax::parse_source(source)
@@ -59,7 +59,7 @@ pub fn expand(module: Module, sources: &SourceMap) -> Result<Module> {
 }
 fn push(statements: &mut Vec<Statement>, statement: Statement, sources: &SourceMap) -> Result<()> {
 	statements.try_reserve(1).map_err(|_| {
-		let mut diagnostic = crate::failure(
+		let mut diagnostic = super::failure(
 			Stage::Admission,
 			DiagnosticCause::ResourceFailure {
 				reason: "registry expansion allocation failed".into(),
@@ -76,8 +76,8 @@ fn rejected(
 	sources: &SourceMap,
 	span: Option<SourceSpan>,
 	message: &str,
-) -> Box<quest_language::Diagnostic> {
-	let mut error = crate::failure(
+) -> Box<crate::Diagnostic> {
+	let mut error = super::failure(
 		Stage::Admission,
 		DiagnosticCause::IncludeFailure {
 			include: "stdgates.inc".into(),

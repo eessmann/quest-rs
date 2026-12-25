@@ -4,7 +4,7 @@ use quest_language::{
 	semantic::CompileLimits,
 	syntax::{self, StatementKind},
 };
-use quest_qasm::{
+use quest_language::qasm::{
 	ImportLimits, IncludeResolver, ResolveError, STANDARD_GATES, StandardLibrary,
 	UPSTREAM_STANDARD_GATES, import,
 };
@@ -17,6 +17,7 @@ fn digest(text: &str) -> std::result::Result<String, std::fmt::Error> {
 	}
 	Ok(hex)
 }
+#[path = "qasm_support/mod.rs"]
 mod support;
 
 #[gtest]
@@ -118,7 +119,7 @@ fn shared_expanded_admission_validates_the_pinned_statement_body() -> Result<()>
 	let mut sources = quest_language::SourceMap::default();
 	sources.insert(source.clone())?;
 	let module = syntax::parse_source(&source)?;
-	let admitted = quest_qasm::admit_expanded(module.clone(), &sources, CompileLimits::default())?;
+	let admitted = quest_language::qasm::admit_expanded(module.clone(), &sources, CompileLimits::default())?;
 	expect_false!(admitted.syntax().statements.iter().any(
 		|statement| matches!(&statement.kind, StatementKind::GateDeclaration { name, .. } if name == "x")
 	));
@@ -130,7 +131,7 @@ fn shared_expanded_admission_validates_the_pinned_statement_body() -> Result<()>
 			body.clear();
 		}
 	}
-	let error = quest_qasm::admit_expanded(forged, &sources, CompileLimits::default())
+	let error = quest_language::qasm::admit_expanded(forged, &sources, CompileLimits::default())
 		.err()
 		.ok_or_else(|| std::io::Error::other("forged pinned declaration must fail"))?;
 	error.validate_sources()?;

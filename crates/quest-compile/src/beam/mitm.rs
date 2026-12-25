@@ -6,7 +6,7 @@ use crate::workers::{
 use crate::{Error, ExactRegionCertificate, Gate, ProvenanceGraph, QuantumRegion};
 use quest_language::quantum::model::{Occurrence, SemanticOperation};
 use quest_math::Limits;
-use quest_optimizer_client::{Client, MitmResult};
+use crate::optimizer::{Client, MitmResult};
 use quest_optimizer_protocol::MitmLimits;
 use std::{mem::size_of, sync::Arc};
 
@@ -189,7 +189,7 @@ pub(super) fn exact_mitm_candidate_from_tracked(
 	// request even when this source has no eligible quantum window.
 	search_limits
 		.validate(1)
-		.map_err(|_| quest_optimizer_client::Error::Limits)?;
+		.map_err(|_| crate::optimizer::Error::Limits)?;
 	if start_offset > source.occurrences().len() {
 		return Err(Error::InvalidId.into());
 	}
@@ -300,7 +300,7 @@ pub(super) fn exact_mitm_candidate_from_tracked(
 		};
 		worker_limits
 			.validate(sequence.qubits)
-			.map_err(|_| quest_optimizer_client::Error::Limits)?;
+			.map_err(|_| crate::optimizer::Error::Limits)?;
 		let region = source
 			.occurrences()
 			.get(offset..end)

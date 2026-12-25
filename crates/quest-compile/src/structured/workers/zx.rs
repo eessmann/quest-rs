@@ -12,7 +12,7 @@ use quest_language::{
 	ssa::{self, InstructionKind as K, ValueId},
 };
 use quest_math::Limits;
-use quest_optimizer_client::Client;
+use crate::optimizer::Client;
 use std::collections::BTreeMap;
 
 type Result<T> = std::result::Result<T, StructuredWorkerError>;

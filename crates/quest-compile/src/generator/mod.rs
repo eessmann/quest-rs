@@ -18,7 +18,7 @@ pub enum GenerationError {
 	Native(#[from] quest_synthesis::SynthesisError),
 	#[cfg(feature = "workers")]
 	#[error(transparent)]
-	Process(#[from] quest_optimizer_client::Error),
+	Process(#[from] crate::optimizer::Error),
 }
 /// Request-bounded candidate backend for the explicit rotation compilation pass.
 pub trait RotationGenerator {
@@ -37,7 +37,7 @@ pub trait RotationGenerator {
 	) -> Result<ApproxCertificate, GenerationError>;
 }
 #[cfg(feature = "workers")]
-impl RotationGenerator for quest_optimizer_client::Client {
+impl RotationGenerator for crate::optimizer::Client {
 	fn algorithm(&self) -> &'static str {
 		"process-certified-rotation-v1"
 	}

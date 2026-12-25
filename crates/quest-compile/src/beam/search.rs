@@ -33,7 +33,7 @@ use crate::{
 	ParameterId, ParityOptions, PassClaim, QuantumRegion, Result, StopReason, TerminalStatus,
 };
 #[cfg(feature = "workers")]
-use quest_optimizer_client::MitmResult;
+use crate::optimizer::MitmResult;
 #[cfg(feature = "workers")]
 use std::sync::Arc;
 
@@ -706,7 +706,7 @@ impl<'a> SearchOwner<'a> {
 					Ok(TurnOutcome::NoDispatch)
 				}
 			}
-			crate::WorkerError::Worker(quest_optimizer_client::Error::Candidate {
+			crate::WorkerError::Worker(crate::optimizer::Error::Candidate {
 				code,
 				message,
 			}) => {
@@ -725,7 +725,7 @@ impl<'a> SearchOwner<'a> {
 				)?;
 				Ok(TurnOutcome::Dispatched(window.1))
 			}
-			crate::WorkerError::Worker(quest_optimizer_client::Error::Timeout) => {
+			crate::WorkerError::Worker(crate::optimizer::Error::Timeout) => {
 				if let Some(window) = dispatched {
 					self.record_dispatch(
 						parent,

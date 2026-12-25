@@ -49,26 +49,26 @@ fn import_export_preserves_explicit_includes_and_owned_sources() -> Result<()> {
 		"bell.qasm",
 		"OPENQASM 3.1; include \"stdgates.inc\"; qubit[2] q; h q[0]; cx q[0], q[1];",
 	);
-	let mut resolver = quest_qasm::StandardLibrary::new(SourceId::new(2));
-	let imported = quest_qasm::import(
+	let mut resolver = quest_compile::qasm::StandardLibrary::new(SourceId::new(2));
+	let imported = quest_compile::qasm::import(
 		source,
 		&mut resolver,
-		quest_qasm::ImportLimits::default(),
+		quest_compile::qasm::ImportLimits::default(),
 		CompileLimits::default(),
 	)
 	.or_fail()?;
-	let text = quest_qasm::export(&imported, quest_qasm::ExportLimits::default()).or_fail()?;
+	let text = quest_compile::qasm::export(&imported, quest_compile::qasm::ExportLimits::default()).or_fail()?;
 	verify_that!(text.contains("include \"stdgates.inc\";"), eq(true))?;
 	verify_that!(imported.sources().iter().count(), eq(2))?;
-	let reimported = quest_qasm::import(
+	let reimported = quest_compile::qasm::import(
 		SourceSnapshot::new(SourceId::new(3), "roundtrip.qasm", text.clone()),
 		&mut resolver,
-		quest_qasm::ImportLimits::default(),
+		quest_compile::qasm::ImportLimits::default(),
 		CompileLimits::default(),
 	)
 	.or_fail()?;
 	verify_eq!(
-		quest_qasm::export(&reimported, quest_qasm::ExportLimits::default()).or_fail()?,
+		quest_compile::qasm::export(&reimported, quest_compile::qasm::ExportLimits::default()).or_fail()?,
 		text
 	)?;
 	Ok(())
@@ -114,7 +114,7 @@ fn classical_optimization_reports_changes_and_retains_export_authority() -> Resu
 	verify_that!(report.branches_simplified, gt(0))?;
 	let plan = optimized.lower()?.plan()?;
 	let text =
-		quest_qasm::export_syntax(plan.syntax(), quest_qasm::ExportLimits::default()).or_fail()?;
+		quest_compile::qasm::export_syntax(plan.syntax(), quest_compile::qasm::ExportLimits::default()).or_fail()?;
 	verify_that!(text.contains("else"), eq(true))?;
 	Ok(())
 }

@@ -4,9 +4,9 @@ use dashu_base::BitTest;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::affine::Limits;
+use super::affine::Limits;
 
-use crate::{Error, RBig, Result, Symbol};
+use super::{Error, RBig, Result, Symbol};
 
 const MAX_NODES: usize = 16_384;
 pub const MAX_INPUT_BINDINGS: usize = 1 << 20;
@@ -347,7 +347,7 @@ impl Linear {
 }
 fn check_width(bits: u64) -> Result<()> {
 	if bits > Limits::default().max_coefficient_bits {
-		Err(Error::Exact(crate::ExactError::CoefficientLimit))
+		Err(Error::Exact(super::ExactError::CoefficientLimit))
 	} else {
 		Ok(())
 	}

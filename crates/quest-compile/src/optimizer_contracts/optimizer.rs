@@ -349,7 +349,7 @@ impl Optimizer {
 	pub fn search_with_workers(
 		self,
 		options: crate::BeamOptions,
-		client: &quest_optimizer_client::Client,
+		client: &crate::optimizer::Client,
 		seed: u64,
 		limits: quest_math::Limits,
 	) -> std::result::Result<OptimizationOutcome, crate::CompilerError> {

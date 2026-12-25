@@ -6,7 +6,7 @@ use quest_compile::ZxPasses;
 use quest_compile::{Angle, Control, ControlState, ExactPasses, RotationSynthesisPasses};
 use quest_compile::{Gate, QuantumRegionBuilder};
 use quest_math::Limits;
-use quest_optimizer_client::{Client, WorkerLimits};
+use quest_compile::optimizer::{Client, WorkerLimits};
 fn worker() -> Result<Client> {
 	Ok(Client::new(
 		env!("CARGO_BIN_EXE_quest-optimizer-worker"),

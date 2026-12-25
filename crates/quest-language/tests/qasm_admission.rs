@@ -1,7 +1,8 @@
 use googletest::{Result, prelude::*};
 use quest_language::{SourceId, SourceSnapshot, semantic::CompileLimits};
-use quest_qasm::{ExportLimits, ImportLimits, StandardLibrary, export, import};
+use quest_language::qasm::{ExportLimits, ImportLimits, StandardLibrary, export, import};
 use std::collections::BTreeMap;
+#[path = "qasm_support/mod.rs"]
 mod support;
 
 #[gtest]
@@ -52,7 +53,7 @@ result = measure q[1];
 fn semantic_errors_own_their_source_after_resolver_drops() -> Result<()> {
 	let error = import(
 		SourceSnapshot::new(SourceId::new(1), "bad.qasm", "qubit q; unknown q;"),
-		&mut quest_qasm::NoIncludes,
+		&mut quest_language::qasm::NoIncludes,
 		ImportLimits::default(),
 		CompileLimits::default(),
 	)
@@ -75,7 +76,7 @@ fn semantic_errors_own_their_source_after_resolver_drops() -> Result<()> {
 fn semantic_resource_diagnostics_preserve_exact_usage() -> Result<()> {
 	let error = import(
 		SourceSnapshot::new(SourceId::new(1), "budget.qasm", "qubit[2] q;"),
-		&mut quest_qasm::NoIncludes,
+		&mut quest_language::qasm::NoIncludes,
 		ImportLimits::default(),
 		CompileLimits {
 			qubits: 1,
@@ -97,16 +98,16 @@ fn semantic_resource_diagnostics_preserve_exact_usage() -> Result<()> {
 }
 
 struct Resolver(BTreeMap<String, SourceSnapshot>);
-impl quest_qasm::IncludeResolver for Resolver {
+impl quest_language::qasm::IncludeResolver for Resolver {
 	fn resolve(
 		&mut self,
 		_: &SourceSnapshot,
 		path: &str,
-	) -> std::result::Result<SourceSnapshot, quest_qasm::ResolveError> {
+	) -> std::result::Result<SourceSnapshot, quest_language::qasm::ResolveError> {
 		self.0
 			.get(path)
 			.cloned()
-			.ok_or_else(|| quest_qasm::ResolveError::new("not supplied"))
+			.ok_or_else(|| quest_language::qasm::ResolveError::new("not supplied"))
 	}
 }
 

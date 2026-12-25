@@ -82,12 +82,12 @@ pub use quest_language::quantum::evidence::EvidenceLocation;
 pub use quest_language::quantum::model::*;
 pub use quest_language::quantum::program::*;
 pub use quest_language::rational::RBig;
-pub use quest_qasm as qasm;
+pub use quest_language::qasm;
 
 #[cfg(any(feature = "workers", feature = "synthesis"))]
 pub use quest_math as certified;
 #[cfg(feature = "workers")]
-pub use quest_optimizer_client as optimizer;
+pub mod optimizer;
 
 /// Compiler extension traits for shared semantic regions.
 pub mod prelude {

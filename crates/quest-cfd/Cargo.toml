@@ -7,6 +7,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+clap = { workspace = true, features = ["derive"], optional = true }
 mathcore.workspace = true
 dashu-int.workspace = true
 serde = { workspace = true, features = ["derive"] }
@@ -25,15 +26,25 @@ quest = { workspace = true, optional = true, features = ["qsvt"] }
 workspace = true
 
 [features]
+cli = ["dep:clap"]
 quantum = ["dep:quest"]
 distributed = ["quantum", "quest/mpi", "dep:quest-qsvt-io", "dep:sha2"]
 
 [build-dependencies]
 quest-build.workspace = true
 
+[[bin]]
+name = "quest-cfd"
+path = "src/bin/quest-cfd.rs"
+required-features = ["cli"]
+
 [[example]]
 name = "distributed_history"
 required-features = ["distributed"]
+
+[[test]]
+name = "command_line"
+required-features = ["cli"]
 
 [dev-dependencies]
 clap = { workspace = true, features = ["derive"] }

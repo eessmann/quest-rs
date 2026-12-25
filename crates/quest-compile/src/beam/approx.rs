@@ -8,7 +8,7 @@ use crate::{
 };
 use quest_language::quantum::model::{Occurrence, SemanticOperation};
 use quest_math::{AngleTarget, ControlledApproxCertificate, Limits, RBig};
-use quest_optimizer_client::{Client, MitmResult};
+use crate::optimizer::{Client, MitmResult};
 use quest_optimizer_protocol::MitmLimits;
 use std::{mem::size_of, sync::Arc};
 
@@ -195,10 +195,10 @@ pub(super) fn approx_mitm_candidate_from_tracked(
 	}
 	search_limits
 		.validate(1)
-		.map_err(|_| quest_optimizer_client::Error::Limits)?;
+		.map_err(|_| crate::optimizer::Error::Limits)?;
 	let epsilon = quest_math::dyadic_from_bits(epsilon_bits, proof_limits)?;
 	if epsilon <= RBig::from(0) || epsilon >= RBig::from(1) {
-		return Err(quest_optimizer_client::Error::Limits.into());
+		return Err(crate::optimizer::Error::Limits.into());
 	}
 	if source.occurrences().len() > 16_384 || source.occurrences().len() > max_output {
 		return Err(WorkerError::Budget("approx MITM input/output operations"));

@@ -1,6 +1,6 @@
 //! Binding exact and opaque angles to finite binary64 radians with target provenance.
 use super::{Angle, AngleExpr, BoundAngleTarget, Error, ParameterId, Result, SymbolicAngle};
-use quest_symbolic::Expr;
+use crate::symbolic::Expr;
 use std::collections::BTreeMap;
 
 impl Angle {

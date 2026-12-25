@@ -1,7 +1,7 @@
 #![cfg(all(feature = "zx", target_os = "linux"))]
 use googletest::prelude::*;
 use quest_math::{Control, Gate, Limits, Operation, Sequence};
-use quest_optimizer_client::{Client, WorkerLimits};
+use quest_compile::optimizer::{Client, WorkerLimits};
 fn operation(gate: Gate, targets: &[usize]) -> Operation {
 	Operation {
 		gate,

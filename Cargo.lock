@@ -2519,18 +2519,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "quest-cfd-cli"
-version = "0.1.0"
-dependencies = [
- "clap",
- "quest-build",
- "quest-cfd",
- "quest-numerics",
- "quest-rs",
- "serde_json",
-]
-
-[[package]]
 name = "quest-compile"
 version = "0.1.0"
 dependencies = [
@@ -2547,14 +2535,13 @@ dependencies = [
  "quest-language",
  "quest-macros",
  "quest-math",
- "quest-optimizer-client",
  "quest-optimizer-protocol",
- "quest-qasm",
- "quest-symbolic",
  "quest-synthesis",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "thiserror 2.0.21",
  "trybuild",
 ]
@@ -2575,9 +2562,9 @@ dependencies = [
  "proptest",
  "quest-math",
  "quest-mathcore",
- "quest-symbolic",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 2.0.21",
 ]
 
@@ -2590,7 +2577,6 @@ dependencies = [
  "proc-macro-crate",
  "proc-macro2",
  "quest-language",
- "quest-qasm",
  "quote",
  "syn 3.0.10",
 ]
@@ -2641,20 +2627,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "quest-optimizer-client"
-version = "0.1.0"
-dependencies = [
- "dashu-base",
- "googletest",
- "quest-math",
- "quest-optimizer-protocol",
- "rustix",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "quest-optimizer-protocol"
 version = "0.1.0"
 dependencies = [
@@ -2674,7 +2646,6 @@ dependencies = [
  "googletest",
  "quest-compile",
  "quest-math",
- "quest-optimizer-client",
  "quest-optimizer-protocol",
  "quest-synthesis",
  "quizx",
@@ -2692,16 +2663,6 @@ dependencies = [
  "num-complex",
  "quest-mathcore",
  "quest-numerics",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "quest-qasm"
-version = "0.1.0"
-dependencies = [
- "googletest",
- "quest-language",
- "sha2",
  "thiserror 2.0.21",
 ]
 
@@ -2813,16 +2774,6 @@ dependencies = [
  "sha2",
  "thiserror 2.0.21",
  "trybuild",
-]
-
-[[package]]
-name = "quest-symbolic"
-version = "0.1.0"
-dependencies = [
- "dashu-base",
- "dashu-int",
- "googletest",
- "quest-mathcore",
 ]
 
 [[package]]

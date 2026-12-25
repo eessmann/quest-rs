@@ -23,7 +23,7 @@ pub enum StructuredWorkerError {
 	Quantum(#[from] crate::StructuredQuantumError),
 	#[cfg(feature = "workers")]
 	#[error(transparent)]
-	Worker(#[from] quest_optimizer_client::Error),
+	Worker(#[from] crate::optimizer::Error),
 	#[error(transparent)]
 	Mathematics(#[from] quest_math::Error),
 	#[error(

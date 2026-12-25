@@ -126,7 +126,7 @@ impl Frontend {
 			return Err(syn::Error::new(span, "include cycle detected"));
 		}
 		let text = if name == "stdgates.inc" {
-			quest_qasm::STANDARD_GATES.to_owned()
+			quest_language::qasm::STANDARD_GATES.to_owned()
 		} else {
 			let path_text = path
 				.to_str()
@@ -203,7 +203,7 @@ impl Frontend {
 			module = syntax::parse_tokens(&tokens, ParseLimits::default())
 				.map_err(|error| self.error(error.span, error))?;
 		}
-		let admitted = quest_qasm::admit_expanded(module, &self.sources, CompileLimits::default())
+		let admitted = quest_language::qasm::admit_expanded(module, &self.sources, CompileLimits::default())
 			.map_err(|error| {
 				self.error(
 					error

@@ -10,7 +10,7 @@ fn source_and_compiled_exports_remain_distinct_and_load_retains_optimized_ssa() 
 		.0
 		.lower()?
 		.plan()?;
-	let source_text = optimized.export_source(quest_qasm::ExportLimits::default())?;
+	let source_text = optimized.export_source(quest_compile::qasm::ExportLimits::default())?;
 	expect_eq!(
 		optimized
 			.syntax()
@@ -39,7 +39,7 @@ fn source_and_compiled_exports_remain_distinct_and_load_retains_optimized_ssa() 
 		0
 	);
 	expect_eq!(
-		loaded.export_source(quest_qasm::ExportLimits::default())?,
+		loaded.export_source(quest_compile::qasm::ExportLimits::default())?,
 		source_text
 	);
 	Ok(())
@@ -62,7 +62,7 @@ fn macro_and_builder_exact_captures_roundtrip_and_bad_envelopes_fail() -> Result
 		expect_eq!(loaded.captures(), program.captures());
 		expect_true!(
 			loaded
-				.export_source(quest_qasm::ExportLimits::default())
+				.export_source(quest_compile::qasm::ExportLimits::default())
 				.is_err()
 		);
 		let incompatible = encoded.replacen("\"version\":3", "\"version\":1", 1);

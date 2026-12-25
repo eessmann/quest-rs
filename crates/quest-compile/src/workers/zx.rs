@@ -12,7 +12,7 @@ use quest_math::ExactCertificate;
 #[cfg(feature = "workers")]
 use quest_math::{Limits, Sequence};
 #[cfg(feature = "workers")]
-use quest_optimizer_client::Client;
+use crate::optimizer::Client;
 use std::sync::Arc;
 
 #[derive(Debug, Clone)]
@@ -603,7 +603,7 @@ mod tests {
 	use super::*;
 	use crate::{Gate, QuantumRegionBuilder};
 	use googletest::prelude::*;
-	use quest_optimizer_client::WorkerLimits;
+	use crate::optimizer::WorkerLimits;
 
 	#[gtest]
 	fn zx_tracked_scan_enforces_local_work_allowance_without_clamping() -> googletest::Result<()> {

@@ -1,7 +1,7 @@
-#![cfg(not(target_os = "linux"))]
+#![cfg(all(feature = "workers", not(target_os = "linux")))]
 
 use googletest::prelude::*;
-use quest_optimizer_client::{Client, Error, WorkerLimits};
+use quest_compile::optimizer::{Client, Error, WorkerLimits};
 
 #[gtest]
 fn non_linux_rejects_worker_processes_before_executable_lookup() -> googletest::Result<()> {

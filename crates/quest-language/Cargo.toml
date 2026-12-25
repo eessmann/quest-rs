@@ -10,7 +10,6 @@ repository.workspace = true
 mathcore.workspace = true
 faer = { workspace = true, features = ["std", "linalg"] }
 num-complex.workspace = true
-quest-symbolic.workspace = true
 quest-math.workspace = true
 dashu-base.workspace = true
 dashu-int.workspace = true
@@ -26,6 +25,7 @@ petgraph = { workspace = true, features = ["stable_graph"] }
 serde_json.workspace = true
 googletest.workspace = true
 proptest.workspace = true
+sha2.workspace = true
 
 [features]
 templates = ["serde", "dep:serde_json"]

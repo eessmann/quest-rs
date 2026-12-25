@@ -1,5 +1,5 @@
-use crate::{Result, failure};
-use quest_language::{
+use super::{Result, failure};
+use crate::{
 	DiagnosticCause, Stage,
 	diagnostic::{ResourceKind, ResourceUsage},
 	syntax::{
@@ -41,7 +41,7 @@ pub fn export_syntax(module: &Module, limits: ExportLimits) -> Result<String> {
 	writer.statements(&module.statements)?;
 	Ok(writer.text)
 }
-fn unsupported(message: &str) -> Box<quest_language::Diagnostic> {
+fn unsupported(message: &str) -> Box<crate::Diagnostic> {
 	failure(
 		Stage::Export,
 		DiagnosticCause::UnsupportedCapability {
@@ -50,7 +50,7 @@ fn unsupported(message: &str) -> Box<quest_language::Diagnostic> {
 		message,
 	)
 }
-fn overflow(resource: ResourceKind) -> Box<quest_language::Diagnostic> {
+fn overflow(resource: ResourceKind) -> Box<crate::Diagnostic> {
 	failure(
 		Stage::Export,
 		DiagnosticCause::ResourceOverflow(resource),
@@ -61,7 +61,7 @@ fn budget(
 	resource: ResourceKind,
 	requested: usize,
 	limit: usize,
-) -> Box<quest_language::Diagnostic> {
+) -> Box<crate::Diagnostic> {
 	match (u64::try_from(requested), u64::try_from(limit)) {
 		(Ok(requested), Ok(limit)) => failure(
 			Stage::Export,
@@ -181,11 +181,11 @@ impl Writer {
 	}
 	fn finite_operation(
 		&mut self,
-		operation: &quest_language::semantic::finite::FiniteOperation,
+		operation: &crate::semantic::finite::FiniteOperation,
 		qubits: &[Expression],
 		bits: &[Expression],
 	) -> Result<()> {
-		use quest_language::semantic::finite::FiniteOperation as F;
+		use crate::semantic::finite::FiniteOperation as F;
 		let qubit = |index: usize| {
 			qubits
 				.get(index)
@@ -694,14 +694,14 @@ impl Writer {
 		Ok(())
 	}
 	fn number(&mut self, number: &str) -> Result<()> {
-		let source = quest_language::SourceSnapshot::new(
-			quest_language::SourceId::new(0),
+		let source = crate::SourceSnapshot::new(
+			crate::SourceId::new(0),
 			"literal",
 			number,
 		);
-		let tokens = quest_language::syntax::lex(
+		let tokens = crate::syntax::lex(
 			&source,
-			quest_language::syntax::ParseLimits {
+			crate::syntax::ParseLimits {
 				source_bytes: self.limits.bytes,
 				tokens: 1,
 				nesting: self.limits.nesting,
@@ -710,7 +710,7 @@ impl Writer {
 		.map_err(|_| unsupported("number has no textual literal representation"))?;
 		if tokens.len() != 1
 			|| !tokens.first().is_some_and(|token| {
-				token.kind == quest_language::syntax::TokenKind::Number(number.into())
+				token.kind == crate::syntax::TokenKind::Number(number.into())
 			}) {
 			return Err(unsupported("number has no textual literal representation"));
 		}

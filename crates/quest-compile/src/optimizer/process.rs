@@ -1,4 +1,4 @@
-use crate::{Client, Error};
+use super::{Client, Error};
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 use std::{
 	io::{Read, Write},

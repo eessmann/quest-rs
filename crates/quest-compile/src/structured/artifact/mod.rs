@@ -96,8 +96,11 @@ impl Program<Executable> {
 	/// Host captures and native payloads are rejected when QASM cannot represent them.
 	/// # Errors
 	/// Rejects invalid semantic candidates, incompatible interfaces, and configured resource limits.
-	pub fn export_source(&self, limits: quest_qasm::ExportLimits) -> quest_qasm::Result<String> {
-		quest_qasm::export_syntax(self.syntax(), limits)
+	pub fn export_source(
+		&self,
+		limits: quest_language::qasm::ExportLimits,
+	) -> quest_language::qasm::Result<String> {
+		quest_language::qasm::export_syntax(self.syntax(), limits)
 	}
 	/// Export a versioned compiled publication, retaining the executable graph and capture banks.
 	/// # Errors

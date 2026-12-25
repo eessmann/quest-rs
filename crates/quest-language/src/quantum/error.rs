@@ -18,7 +18,7 @@ pub enum Error {
 	#[error("rational angle denominator must be nonzero")]
 	ZeroDenominator,
 	#[error("exact symbolic angle rejected: {0}")]
-	Symbolic(#[from] quest_symbolic::Error),
+	Symbolic(#[from] crate::symbolic::Error),
 	#[error("work limit exceeded")]
 	WorkLimit,
 	#[error("storage limit exceeded")]

@@ -1,6 +1,6 @@
-#![cfg(target_os = "linux")]
+#![cfg(all(feature = "workers", target_os = "linux"))]
 use googletest::prelude::*;
-use quest_optimizer_client::{Client, Error, WorkerLimits};
+use quest_compile::optimizer::{Client, Error, WorkerLimits};
 use quest_optimizer_protocol::{Outcome, Request};
 use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, time::Duration};
 

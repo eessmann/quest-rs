@@ -9,7 +9,7 @@ use serde_json::Value;
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 fn run(arguments: &[&str]) -> Result<(bool, Value)> {
-	let output = std::process::Command::new(env!("CARGO_BIN_EXE_quest-cfd-cli"))
+	let output = std::process::Command::new(env!("CARGO_BIN_EXE_quest-cfd"))
 		.args(arguments)
 		.output()?;
 	Ok((

@@ -8,7 +8,7 @@ use dashu_base::BitTest;
 #[cfg(feature = "workers")]
 use quest_language::quantum::model::SemanticOperation;
 #[cfg(feature = "workers")]
-use quest_optimizer_client::MitmResult;
+use crate::optimizer::MitmResult;
 #[cfg(feature = "workers")]
 use std::sync::Arc;
 
@@ -69,7 +69,7 @@ pub(super) fn record_worker_decline(
 #[cfg(feature = "workers")]
 #[derive(Clone, Copy)]
 pub(super) struct WorkerContext<'a> {
-	pub(super) client: &'a quest_optimizer_client::Client,
+	pub(super) client: &'a crate::optimizer::Client,
 	pub(super) seed: u64,
 	pub(super) limits: quest_math::Limits,
 }

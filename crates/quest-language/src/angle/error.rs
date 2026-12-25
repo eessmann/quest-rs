@@ -23,7 +23,7 @@ pub enum Error {
 	#[error("rational angle denominator must be nonzero")]
 	ZeroDenominator,
 	#[error("exact symbolic angle rejected: {0}")]
-	Symbolic(#[from] quest_symbolic::Error),
+	Symbolic(#[from] crate::symbolic::Error),
 	#[error("resource budget exceeded: {0}")]
 	Budget(&'static str),
 	#[error("parameter bindings must be complete, unique, finite, and program-owned")]

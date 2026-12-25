@@ -3,7 +3,7 @@ use super::{Error, ParameterId, Result};
 use crate::rational::RBig;
 use dashu_base::BitTest;
 use dashu_int::IBig;
-use quest_symbolic::{Expr, Owner, Symbol};
+use crate::symbolic::{Expr, Owner, Symbol};
 use std::{
 	collections::BTreeMap,
 	ops::Deref,

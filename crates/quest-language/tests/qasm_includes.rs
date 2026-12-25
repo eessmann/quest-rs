@@ -1,7 +1,8 @@
 use googletest::{Result, prelude::*};
 use quest_language::{DiagnosticCause, SourceId, SourceSnapshot};
-use quest_qasm::{ImportLimits, IncludeResolver, ResolveError, parse};
+use quest_language::qasm::{ImportLimits, IncludeResolver, ResolveError, parse};
 use std::collections::BTreeMap;
+#[path = "qasm_support/mod.rs"]
 mod support;
 struct Resolver(BTreeMap<String, SourceSnapshot>);
 impl IncludeResolver for Resolver {
@@ -151,7 +152,7 @@ fn parser_budgets_keep_exact_resource_metadata() -> Result<()> {
 	] {
 		let error = parse(
 			source(1, "budget.qasm", "qubit[1] q;"),
-			&mut quest_qasm::NoIncludes,
+			&mut quest_language::qasm::NoIncludes,
 			ImportLimits {
 				parse: limits,
 				..ImportLimits::default()
