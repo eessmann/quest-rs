@@ -10,7 +10,7 @@ use crate::{
 	Environment, QubitCount, RegisterDeployment,
 	collective::{Effect, ExecutionContext, Native, Operation, Sequence},
 	environment::RuntimeResources,
-	preparation::{Measured, RunToken, Stamp},
+	preparation::{Measured, ShapeRunToken, Stamp},
 };
 use quest_qsvt::NumericalPolicy;
 use quest_qsvt::canonical::Canonical;
@@ -239,7 +239,7 @@ impl<'env, S: PreparedSource<'env>> Part<'env> for PreparedSourceTransform<'env,
 	fn apply_admitted<'r>(
 		&mut self,
 		effect: &mut Effect<'_, Self::Context>,
-		token: &RunToken<'_>,
+		token: &ShapeRunToken<'_>,
 		register: &mut PartRegister<'r, 'env, Self>,
 		admitted: &Self::Admitted,
 	) -> Result<RoutingTelemetry>

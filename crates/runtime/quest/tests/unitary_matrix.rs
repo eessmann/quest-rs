@@ -139,8 +139,7 @@ fn explicit_dense_unitaries_and_general_operators_match_whole_register_density()
 				let mut prepared = environment.prepare(
 					quest::Program::from_region(builder.finish()?, &[])?
 						.verify()?
-						.lower()?
-						.plan()?,
+						.compile()?,
 				)?;
 				expect_eq!(prepared.prepared_matrix_variants(), 3);
 				expect_eq!(
@@ -189,8 +188,7 @@ fn loose_unitary_evidence_rejects_before_native_allocation_but_general_still_run
 				let prepared = env.prepare(
 					quest::Program::from_region(b.finish()?, &[])?
 						.verify()?
-						.lower()?
-						.plan()?,
+						.compile()?,
 				);
 				if admitted {
 					expect_true!(prepared.is_err());

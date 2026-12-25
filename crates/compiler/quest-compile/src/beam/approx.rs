@@ -121,8 +121,6 @@ impl ApproximateBeamPasses for QuantumRegion {
 		proof_limits: Limits,
 		max_output: usize,
 	) -> Result<(Self, ApproxMitmReport), WorkerError> {
-		let mut dispatched = None;
-		let mut local_work = 0u64;
 		approx_mitm_candidate_from_tracked(
 			self,
 			start_offset,
@@ -132,9 +130,9 @@ impl ApproximateBeamPasses for QuantumRegion {
 			search_limits,
 			proof_limits,
 			max_output,
-			&mut dispatched,
-			&mut local_work,
 		)
+		.map(|out| (out.region, out.report))
+		.map_err(|failure| failure.error)
 	}
 }
 
@@ -184,9 +182,10 @@ pub(super) fn approx_mitm_candidate_from_tracked(
 	search_limits: MitmLimits,
 	proof_limits: Limits,
 	max_output: usize,
-	dispatched: &mut Option<(usize, usize)>,
-	local_work: &mut u64,
-) -> Result<(QuantumRegion, ApproxMitmReport), WorkerError> {
+) -> Result<crate::workers::TrackedOutput<ApproxMitmReport>, crate::workers::TrackedFailure> {
+	let mut dispatched = None;
+	let mut local_work = 0u64;
+	let result = (|| -> Result<(QuantumRegion, ApproxMitmReport), WorkerError> {
 	if start_offset > source.occurrences().len() {
 		return Err(Error::InvalidId.into());
 	}
@@ -274,7 +273,7 @@ pub(super) fn approx_mitm_candidate_from_tracked(
 		local_work: output_work,
 		outcome: None,
 	};
-	*local_work = report.local_work;
+	local_work = report.local_work;
 	let mut budget = ProvenanceBudget::new(proof_limits);
 	let mut graph = budget.edit(&source)?;
 	let mut next = graph.next_occurrence();
@@ -287,7 +286,7 @@ pub(super) fn approx_mitm_candidate_from_tracked(
 			.and_then(|n| n.checked_add(128))
 			.ok_or(WorkerError::Budget("approx MITM scan work"))?;
 		charge(&mut remaining_work, &mut report, scan)?;
-		*local_work = report.local_work;
+		local_work = report.local_work;
 		let SemanticOperation::Gate {
 			gate,
 			targets,
@@ -313,7 +312,7 @@ pub(super) fn approx_mitm_candidate_from_tracked(
 			)
 			.ok_or(WorkerError::Budget("approx MITM target work"))?;
 		charge(&mut remaining_work, &mut report, target_work)?;
-		*local_work = report.local_work;
+		local_work = report.local_work;
 		let Some(target) = rotation(&occurrence.operation, proof_limits)? else {
 			continue;
 		};
@@ -327,7 +326,7 @@ pub(super) fn approx_mitm_candidate_from_tracked(
 			max_work: remaining_work,
 			..search_limits
 		};
-		*dispatched = Some((offset, end));
+		dispatched = Some((offset, end));
 		let outcome =
 			client.approx_mitm(&target, epsilon_bits, seed, worker_limits, proof_limits)?;
 		match outcome {
@@ -429,4 +428,18 @@ pub(super) fn approx_mitm_candidate_from_tracked(
 		return Ok((source, report));
 	}
 	Ok((source, report))
+	})();
+	match result {
+		Ok((region, report)) => Ok(crate::workers::TrackedOutput {
+			region,
+			report,
+			dispatched,
+			local_work,
+		}),
+		Err(error) => Err(crate::workers::TrackedFailure {
+			error,
+			dispatched,
+			local_work,
+		}),
+	}
 }

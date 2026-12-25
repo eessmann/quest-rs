@@ -2,11 +2,22 @@
 
 ## Reading a pass report
 
-Use `report.claim()` on a pass report or `outcome.claim()` after
-`Optimizer::search`. The read-only `ScopedClaim` connects `input()` to
-`output()`. Compare those identifiers with the executable snapshots you
-passed in and received. Its `kind()` describes the weakest guarantee
-established across the selected changes.
+Use `report.claim()` on a pass report, `outcome.claim()` after
+`PortableOptimizer::search` / `.optimize_portable()`, or `target.claim()` after
+`TargetOptimizer::optimize` / `.optimize_for(&target)`. The read-only
+`ScopedClaim` connects `input()` to `output()`. Compare those identifiers with
+the executable snapshots you passed in and received. Its `kind()` describes the
+weakest guarantee established across the selected changes.
+
+Portable passes (`Staged<T>`, `RegionPipeline`, `StructuredPipeline`,
+`PortableOptimizer`) are strictly deployment-free and never emit
+`PassClaim::NumericalRounding` (enforced by `PortableClaimKind`). Target
+publications (`TargetRegion`, `TargetProgram`, and opt-in `FusedRegion`) are
+pure-Rust and strictly terminal: they cannot re-enter portable passes, convert
+back to `BoundRegion`/`Program<Executable>`, or export Artifact v4. Pass any of
+the four finalized publications (`Program<Executable>`, `TargetProgram`,
+`TargetRegion`, or `FusedRegion`) directly to `Environment::prepare` or
+`CollectiveEnvironment::prepare_coherent`.
 
 | `PassClaim` | What you can rely on |
 | --- | --- |

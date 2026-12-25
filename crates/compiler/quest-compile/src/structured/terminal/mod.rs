@@ -1,11 +1,10 @@
 //! Transactional terminal fusion for mixed executable regions.
 mod fragment;
 use super::exact::{self, Context, ResolvedGate, Wire};
-use crate::TerminalPasses;
 use crate::{
 	Angle, ApproximationMode, BoundGate, BudgetCategory, BudgetLease, BudgetLedger, Control,
-	ControlState, CostProfile, Gate, LanguageError, OptimizationOptions, Program,
-	QuantumRegionBuilder, StructuredQuantumError, TerminalOptions, TerminalStatus, Verified,
+	ControlState, CostProfile, Gate, LanguageError, Program, QuantumRegionBuilder,
+	StructuredQuantumError, TargetOptions, TerminalOptions, TerminalStatus, Verified,
 };
 use quest_language::{
 	GateKind,
@@ -77,8 +76,6 @@ pub struct StructuredFusion {
 	pub interface: Vec<ssa::Place>,
 	pub capture: usize,
 }
-const REPORT_BYTES: usize = size_of::<StructuredTerminalReport>();
-
 fn report_storage(rewrites: &[StructuredFusion], capacity: usize) -> usize {
 	let fixed = capacity.saturating_mul(size_of::<StructuredFusion>());
 	rewrites.iter().fold(fixed, |total, rewrite| {
@@ -165,7 +162,7 @@ fn count(value: usize) -> Result<u64> {
 )]
 pub(crate) fn validate_target(
 	program: &Program<Verified>,
-	options: &OptimizationOptions,
+	options: &TargetOptions,
 ) -> Result<()> {
 	let entry = program.ssa().program().entry;
 	let width = program
@@ -185,27 +182,10 @@ pub(crate) fn validate_target(
 	Ok(())
 }
 impl Program<Verified> {
-	/// Fuse static windows in entry and mixed subroutines. Coherent user-gate
-	/// bodies remain symbolic so inverse and negative-power calls stay valid.
-	/// Clifford+T objectives and required-global approximation skip numerical fusion.
-	/// # Errors
-	/// Rejects malformed publication or input admission. Deterministic exhaustion
-	/// keeps the original verified SSA and oracle bank together.
-	pub fn fuse_terminal(
-		self,
-		terminal: TerminalOptions,
-		options: &OptimizationOptions,
-		ledger: &BudgetLedger,
-	) -> Result<StructuredTerminalOutcome> {
-		validate_target(&self, options)?;
-		let input = ledger.admit_structured(&self, REPORT_BYTES)?;
-		self.fuse_terminal_admitted(terminal, options, ledger, input, REPORT_BYTES)
-	}
-
 	pub(super) fn fuse_terminal_admitted(
 		self,
 		terminal: TerminalOptions,
-		options: &OptimizationOptions,
+		options: &TargetOptions,
 		ledger: &BudgetLedger,
 		input: BudgetLease,
 		report_bytes: usize,
@@ -230,16 +210,8 @@ impl Program<Verified> {
 		{
 			return Ok(outcome);
 		}
-		match transform(
-			&outcome.program,
-			terminal,
-			options,
-			ledger,
-			metadata,
-			report_bytes,
-			&mut outcome.report.fusion,
-		) {
-			Ok((Some((program, rewrites, publication)), status)) => {
+		match transform(&outcome.program, terminal, options, ledger, metadata, report_bytes) {
+			Ok((Some((program, rewrites, publication)), status, fusion)) => {
 				outcome.report.claim = outcome.report.claim.changed(
 					crate::OptimizerSnapshot::Structured(program.ssa().snapshot()),
 					crate::PassClaim::NumericalRounding,
@@ -248,9 +220,13 @@ impl Program<Verified> {
 				outcome.report.windows = rewrites.len();
 				outcome.report.rewrites = rewrites;
 				outcome.report.status = status;
+				outcome.report.fusion = fusion;
 				outcome.allowance = publication;
 			}
-			Ok((None, status)) => outcome.report.status = status,
+			Ok((None, status, fusion)) => {
+				outcome.report.status = status;
+				outcome.report.fusion = fusion;
+			}
 			Err(error) => outcome.report.status = error.exhaustion()?,
 		}
 		Ok(outcome)
@@ -342,12 +318,12 @@ type Publication = (Program<Verified>, Vec<StructuredFusion>, BudgetLease);
 fn transform(
 	source: &Program<Verified>,
 	terminal: TerminalOptions,
-	options: &OptimizationOptions,
+	options: &TargetOptions,
 	ledger: &BudgetLedger,
 	metadata: u64,
 	report_bytes: usize,
-	fusion: &mut Option<crate::FusionStatus>,
-) -> Result<(Option<Publication>, TerminalStatus)> {
+) -> Result<(Option<Publication>, TerminalStatus, Option<crate::FusionStatus>)> {
+	let mut fusion: Option<crate::FusionStatus> = None;
 	// SSA, constants, gates and verifier tables. Existing matrix payloads remain
 	// borrowed from the input and need no second reservation.
 	let mut scratch = ledger.reserve(BudgetCategory::Candidate, 0, metadata.saturating_mul(8))?;
@@ -498,15 +474,19 @@ fn transform(
 				continue;
 			}
 			let bound = local_program(&gates, &wires)?;
-			let candidate = bound.schedule_and_fuse_embedded(terminal, options.target(), ledger)?;
+			let candidate =
+				crate::optimize::TerminalSearch::run_embedded(&bound, terminal, options.target(), ledger)?;
 			if matches!(fusion, None | Some(crate::FusionStatus::Complete)) {
-				*fusion = Some(candidate.report().fusion_status());
+				fusion = Some(candidate.report.fusion_status());
 			}
-			status = match candidate.report().status() {
+			status = match candidate.report.status() {
 				TerminalStatus::Complete => status,
 				other => other,
 			};
-			if candidate.report().claim().kind() != crate::PassClaim::NumericalRounding {
+			let Some((fused, lease)) = candidate
+				.winner
+				.filter(|_| candidate.report.claim().kind() == crate::PassClaim::NumericalRounding)
+			else {
 				output.extend_from_slice(
 					instructions
 						.get(offset..end)
@@ -514,17 +494,18 @@ fn transform(
 				);
 				offset = end;
 				continue;
-			}
-			let fragment = fragment::freeze(
-				candidate,
+			};
+			let (fragment, kept_lease) = fragment::freeze(
+				fused,
+				lease,
 				gates.len(),
 				wires.len(),
 				ledger,
 				&mut scratch,
-				&mut allowances,
 			)?;
+			allowances.push(kept_lease);
 			let region = raw
-				.append_oracle_region(capture, wires.len(), &mut values, compile)
+				.append_target_oracle_region(capture, wires.len(), &mut values, compile)
 				.map_err(LanguageError::from)?;
 			let kind = K::Call {
 				region,
@@ -597,10 +578,10 @@ fn transform(
 	}
 	drop(constants);
 	if rewrites.is_empty() {
-		return Ok((None, status));
+		return Ok((None, status, fusion));
 	}
 	charge_verification(&raw, ledger)?;
-	let verified = raw.verify(compile).map_err(LanguageError::from)?;
+	let verified = raw.verify_target(compile).map_err(LanguageError::from)?;
 	let published = source.clone().publish_oracles(verified, bank)?;
 	let publication = ledger.publish_structured(
 		&published,
@@ -608,7 +589,7 @@ fn transform(
 		report_bytes.saturating_add(report_storage(&rewrites, rewrites.capacity())),
 		compile.storage_bytes,
 	)?;
-	Ok((Some((published, rewrites, publication)), status))
+	Ok((Some((published, rewrites, publication)), status, fusion))
 }
 
 #[expect(

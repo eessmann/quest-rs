@@ -155,8 +155,10 @@ fn fusion_reports_logical_estimates_for_the_selected_profile() -> Result<()> {
 	let profile = SimulatorProfile::DensityMatrix;
 	let before = bound.logical_estimate(profile)?;
 	let (fused, report) = bound.fuse_with_profile(FusionOptions::default(), profile)?;
-	let after = fused.logical_estimate(profile)?;
-	expect_eq!(report.logical, Some(LogicalChange { before, after }));
+	let logical = report.logical.ok_or(quest_compile::Error::InvalidId)?;
+	expect_eq!(logical.before, before);
+	let after = logical.after;
+	expect_eq!(fused.instructions().len(), 1);
 	expect_eq!(before.t_count, 1);
 	expect_eq!(after.t_count, 0);
 	expect_eq!(after.logical_operations, 1);

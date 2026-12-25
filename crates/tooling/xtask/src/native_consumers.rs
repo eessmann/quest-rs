@@ -601,7 +601,7 @@ fn facade_library_source(crate_name: &str) -> String {
     assert_eq!(capabilities.gpu, gpu);
     assert_eq!(capabilities.multithreaded, threads);
     println!("cuquantum={{}}", capabilities.cu_quantum);
-    let mut prepared = environment.prepare(program.verify()?.lower()?.plan()?)?;
+    let mut prepared = environment.prepare(program.verify()?.compile()?)?;
     let mut register = environment.state_vector({crate_name}::QubitCount::new(2)?)?;
     check_deployment(register.deployment(), false, gpu, threads);
     prepared.run(&mut register, &{crate_name}::RunInputs::default())?;
@@ -1324,7 +1324,7 @@ mod tests {
 		expect_that!(modes, contains_substring("is_multithreaded"));
 		expect_that!(
 			facade,
-			contains_substring("environment.prepare(program.verify()?.lower()?.plan()?)")
+			contains_substring("environment.prepare(program.verify()?.compile()?)")
 		);
 		expect_that!(wrapped, contains_substring("quest-consumer-wrapper"));
 		// Cargo relays metadata only to immediate dependents, so the wrapped

@@ -91,7 +91,7 @@ fn structured_oracle_captures_once_and_preserves_calls() -> googletest::Result<(
 		adjoint @ negctrl @ block q[1], q[2], q[0];
 	}?;
 	expect_eq!(captures, 1);
-	let plan = program.verify()?.lower()?.plan()?;
+	let plan = program.compile()?;
 	expect_eq!(plan.oracle_captures().len(), 1);
 	expect_true!(
 		plan.oracle_captures()
@@ -231,9 +231,7 @@ fn nested_call_adjoint_reverses_oracle_order_and_preserves_controls() -> googlet
 		qubit[3] q;
 		adjoint @ negctrl @ pair q[1], q[2], q[0];
 	}?
-	.verify()?
-	.lower()?
-	.plan()?;
+	.compile()?;
 	let mut backend = OracleRecorder::default();
 	let result = quest_compile::language::vm::Interpreter::default().run(
 		plan.ssa(),
@@ -263,9 +261,7 @@ fn inverse_of_a_gate_containing_a_numerical_oracle_fails_before_dispatch() -> go
 		qubit[2] q;
 		inv @ wrapper q[0], q[1];
 	}?
-	.verify()?
-	.lower()?
-	.plan()?;
+	.compile()?;
 	let mut backend = OracleRecorder::default();
 	let result = quest_compile::language::vm::Interpreter::default().run(
 		plan.ssa(),
@@ -301,9 +297,7 @@ fn negative_runtime_power_of_oracle_never_dispatches() -> googletest::Result<()>
 		int n = -1;
 		pow(n) @ block q[0], q[1];
 	}?
-	.verify()?
-	.lower()?
-	.plan()?;
+	.compile()?;
 	let mut backend = OracleRecorder::default();
 	let result = quest_compile::language::vm::Interpreter::default().run(
 		plan.ssa(),

@@ -10,7 +10,7 @@ use crate::{
 	collective::{ExecutionContext, NativeRegister, Operation, Sequence},
 	environment::Reservation,
 	error::BackendResult,
-	preparation::RunToken,
+	preparation::NumericalRunToken,
 	values::bytes_for,
 };
 use faer::Mat;
@@ -158,7 +158,7 @@ impl<'env, C: ExecutionContext> PreparedTransform<'env, C> {
 fn run_stages(
 	stages: &mut PreparedStages<'_>,
 	register: &mut Register<'_, StateVector>,
-	token: &RunToken<'_>,
+	token: &NumericalRunToken<'_>,
 ) -> Result<MassObservation> {
 	let initial = valid_mass(register.total_probability()?)?;
 	let mut completed = 0usize;

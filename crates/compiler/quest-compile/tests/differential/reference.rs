@@ -1,6 +1,6 @@
 //! Independent complex-amplitude replay on small circuits.
 use num_complex::Complex64 as C;
-use quest_compile::{BoundGate, ControlState, Error, Operation, RegionPlan};
+use quest_compile::{BoundGate, ControlState, Error, Instruction, Operation, RegionPlan};
 use std::f64::consts::{FRAC_PI_2, PI};
 
 // Independent scalar oracle. The tested faer realization/product code is never
@@ -50,12 +50,20 @@ fn scalar_gate(gate: &BoundGate) -> quest_compile::Result<Vec<Vec<C>>> {
 		_ => return Err(Error::NotUnitary),
 	})
 }
+#[allow(dead_code)]
+pub fn scalar_run(plan: &RegionPlan, state: Vec<C>) -> quest_compile::Result<Vec<C>> {
+	scalar_run_instructions(plan.instructions(), state)
+}
+
 #[expect(
 	clippy::arithmetic_side_effects,
 	reason = "Independent floating point fixtures and bounded test indices cannot overflow integers"
 )]
-pub fn scalar_run(plan: &RegionPlan, mut state: Vec<C>) -> quest_compile::Result<Vec<C>> {
-	for instruction in plan.instructions() {
+pub fn scalar_run_instructions(
+	instructions: &[Instruction],
+	mut state: Vec<C>,
+) -> quest_compile::Result<Vec<C>> {
+	for instruction in instructions {
 		let (targets, controls, matrix) = match instruction.operation() {
 			Operation::Gate {
 				gate,
@@ -126,12 +134,29 @@ pub fn scalar_run(plan: &RegionPlan, mut state: Vec<C>) -> quest_compile::Result
 
 /// Maximum entry error and the input column exposing it. Compare complex
 /// amplitudes directly so a common or controlled phase shift is observable.
+#[allow(dead_code)]
 pub fn worst_column(
 	before: &RegionPlan,
 	after: &RegionPlan,
 ) -> quest_compile::Result<(f64, usize)> {
-	let width = before.num_qubits();
-	if width != after.num_qubits() || width > 4 {
+	if before.num_qubits() != after.num_qubits() {
+		return Err(Error::MatrixDimension);
+	}
+	worst_column_instructions(
+		before.num_qubits(),
+		before.instructions(),
+		after.instructions(),
+	)
+}
+
+/// Maximum entry error comparing raw instruction slices directly (works for
+/// `RegionPlan`, terminal `FusedRegion`, and terminal `TargetRegion`).
+pub fn worst_column_instructions(
+	width: usize,
+	before: &[Instruction],
+	after: &[Instruction],
+) -> quest_compile::Result<(f64, usize)> {
+	if width > 4 {
 		return Err(Error::MatrixDimension);
 	}
 	let dimension = 1usize << width;
@@ -139,8 +164,8 @@ pub fn worst_column(
 	for column in 0..dimension {
 		let mut state = vec![C::default(); dimension];
 		*state.get_mut(column).ok_or(Error::InvalidId)? = C::new(1.0, 0.0);
-		let expected = scalar_run(before, state.clone())?;
-		let observed = scalar_run(after, state)?;
+		let expected = scalar_run_instructions(before, state.clone())?;
+		let observed = scalar_run_instructions(after, state)?;
 		for (a, b) in expected.into_iter().zip(observed) {
 			let error = std::ops::Sub::sub(a, b).norm();
 			if !error.is_finite() {

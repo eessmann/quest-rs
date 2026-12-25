@@ -3,9 +3,9 @@
 use crate::RBig;
 use crate::Result;
 use crate::{
-	BoundRegion, BudgetLease, BudgetLedger, CompilerError, Error, OptimizationOptions,
-	OptimizationTarget, OptimizerInput, OptimizerSnapshot, PassClaim, QuantumRegion, ScopedClaim,
-	StopReason, TargetForecast, TerminalOptions, TerminalStatus,
+	BoundRegion, BudgetLease, BudgetLedger, CompilerError, Error, FusedRegion, OptimizerSnapshot,
+	PassClaim, QuantumRegion, ScopedClaim, StopReason, TargetForecast, TargetOptions,
+	TerminalStatus,
 };
 use std::sync::Arc;
 
@@ -28,10 +28,12 @@ mod trace;
 #[cfg(feature = "workers")]
 mod worker;
 
+pub(crate) use adapter::{
+	bound_as_ideal as bound_as_ideal_region, structured_error as structured_compiler_error,
+};
 use ownership::Candidate;
 #[cfg(feature = "workers")]
 pub use path::BeamCertificate;
-use publication::run_inner;
 #[cfg(feature = "workers")]
 pub use trace::{BeamWorkerDisposition, BeamWorkerFamily, BeamWorkerTraceEntry};
 #[cfg(feature = "workers")]
@@ -40,7 +42,6 @@ use worker::{ApproxEvidence, ApproxHistory, ExactHistory, WorkerContext};
 const MAX_ROUNDS: usize = 8;
 // One selected change per round and the final terminal treatment.
 const MAX_STEPS: usize = MAX_ROUNDS + 1;
-pub const SELECTED_STEP_BYTES: usize = size_of::<[ScopedClaim; MAX_STEPS]>();
 
 /// Immutable, validated search shape. All ceilings are hard maxima per request.
 #[derive(Debug, Clone, Copy)]
@@ -278,46 +279,67 @@ pub enum BeamMitmStatus {
 	},
 }
 
-pub struct BeamRun {
-	pub(crate) input: OptimizerInput,
+/// Final region winner selected by target-directed beam search.
+pub(crate) enum SelectedRegion {
+	Bound(BoundRegion),
+	Fused(FusedRegion),
+}
+
+pub(crate) struct RegionBeamRun {
+	pub(crate) selected: SelectedRegion,
 	pub(crate) stop_reason: StopReason,
 	pub(crate) report: BeamReport,
 	pub(crate) allowances: Vec<BudgetLease>,
+	pub(crate) before_forecast: Option<TargetForecast>,
+	pub(crate) after_forecast: Option<TargetForecast>,
+	pub(crate) reordered: bool,
 }
 
 type CompilerResult<T> = std::result::Result<T, CompilerError>;
 
-pub fn run(
-	input: (OptimizerInput, BudgetLease),
-	config: &OptimizationOptions,
+pub(crate) fn run_region(
+	source: Box<QuantumRegion>,
+	bound: BoundRegion,
+	config: &TargetOptions,
 	ledger: &BudgetLedger,
 	beam: BeamOptions,
-) -> CompilerResult<BeamRun> {
-	run_inner(
-		input,
+) -> CompilerResult<RegionBeamRun> {
+	let report = publication::initial_report(OptimizerSnapshot::Bound(bound.snapshot_id()))?;
+	search::SearchOwner::run_region(
+		source,
+		bound,
 		config,
 		ledger,
 		beam,
+		report,
 		#[cfg(feature = "workers")]
 		None,
 	)
 }
 
 #[cfg(feature = "workers")]
-pub fn run_with_workers(
-	input: (OptimizerInput, BudgetLease),
-	config: &OptimizationOptions,
+#[expect(
+	clippy::too_many_arguments,
+	reason = "Passes immutable worker client, seed, and proof limits into the single private search owner"
+)]
+pub(crate) fn run_region_with_workers(
+	source: Box<QuantumRegion>,
+	bound: BoundRegion,
+	config: &TargetOptions,
 	ledger: &BudgetLedger,
 	beam: BeamOptions,
 	client: &crate::optimizer::Client,
 	seed: u64,
 	limits: quest_math::Limits,
-) -> CompilerResult<BeamRun> {
-	run_inner(
-		input,
+) -> CompilerResult<RegionBeamRun> {
+	let report = publication::initial_report(OptimizerSnapshot::Bound(bound.snapshot_id()))?;
+	search::SearchOwner::run_region(
+		source,
+		bound,
 		config,
 		ledger,
 		beam,
+		report,
 		Some(WorkerContext {
 			client,
 			seed,

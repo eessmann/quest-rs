@@ -9,7 +9,7 @@ mod terminal;
 use criterion::{BatchSize, Criterion};
 use quest_compile::{
 	Angle, BoundGate, BudgetLedger, Constructed, Control, ControlState, CostProfile,
-	DeploymentKind, DeploymentSnapshot, Gate, GateAction, LanguageError, Lowered, NativeWeights,
+	DeploymentKind, DeploymentSnapshot, Gate, GateAction, LanguageError, NativeWeights,
 	NumericalPasses, OptimizationLimits, OptimizationTarget, Program, QuantumRegionBuilder,
 	SimulatorProfile, Verified, circuit,
 	dispatch_recipe::GateRecipe,
@@ -65,9 +65,7 @@ fn replay(criterion: &mut Criterion) -> Result<(), Box<dyn std::error::Error>> {
 		"qubit[64] c; qubit[64] t; pow(4) @ negctrl @ rz(0.5) c, t;",
 		"replay",
 	)?
-	.verify()?
-	.lower()?
-	.plan()?;
+	.compile()?;
 	if program.dispatch().gates().count() != 256 {
 		return Err("expected 256 prepared dispatches".into());
 	}
@@ -205,12 +203,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 		&mut criterion,
 		"compiler/verification_lowering_planning",
 		&program,
-		|program| {
-			program
-				.verify()
-				.and_then(Program::<Verified>::lower)
-				.and_then(Program::<Lowered>::plan)
-		},
+		|program| program.compile(),
 	)?;
 	let verified = program.verify()?;
 	bench_stage(

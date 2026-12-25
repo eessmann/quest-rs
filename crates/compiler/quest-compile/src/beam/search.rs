@@ -1,5 +1,5 @@
 //! Single private owner of finite beam search admission, selection and publication.
-use super::BeamRun;
+use super::{RegionBeamRun, SelectedRegion};
 use super::adapter::bound_as_ideal;
 #[cfg(feature = "workers")]
 use super::admission::{ApproxAdmission, WorkerWork, reserve_approx_allowance, reserve_worker};
@@ -31,8 +31,8 @@ use crate::optimizer::MitmResult;
 use crate::{ApproximationMode, BeamMitmStatus};
 use crate::{
 	BeamOptions, BeamReport, BoundParityPasses, BoundRegion, BudgetLease, BudgetLedger,
-	CompilerError, Error, LinearOptions, OptimizationOptions, OptimizerInput, OptimizerSnapshot,
-	ParameterId, ParityOptions, PassClaim, QuantumRegion, Result, StopReason, TerminalStatus,
+	CompilerError, Error, LinearOptions, OptimizerSnapshot, ParameterId, ParityOptions, PassClaim,
+	QuantumRegion, Result, StopReason, TargetOptions, TerminalStatus,
 };
 #[cfg(feature = "workers")]
 use std::sync::Arc;
@@ -94,11 +94,11 @@ enum AttachedEvidence {
 /// Private owner of the original binding authority, candidate pool, report,
 /// shared ledger, best selection, and final publication.
 pub(super) struct SearchOwner<'a> {
-	source: Box<QuantumRegion>,
+	_source: Box<QuantumRegion>,
 	pool: Vec<Candidate>,
 	report: BeamReport,
 	selection: Selection<'a>,
-	config: &'a OptimizationOptions,
+	config: &'a TargetOptions,
 	beam: BeamOptions,
 	stop_reason: StopReason,
 	#[cfg(feature = "workers")]
@@ -113,31 +113,37 @@ impl<'a> SearchOwner<'a> {
 	pub(super) fn run_region(
 		source: Box<QuantumRegion>,
 		bound: BoundRegion,
-		config: &'a OptimizationOptions,
+		config: &'a TargetOptions,
 		ledger: &'a BudgetLedger,
 		beam: BeamOptions,
 		mut report: BeamReport,
 		#[cfg(feature = "workers")] worker: Option<WorkerContext<'a>>,
-	) -> CompilerResult<BeamRun> {
+	) -> CompilerResult<RegionBeamRun> {
 		let root_lease = match frontier(&source, ledger) {
 			Ok(value) => value,
 			Err(error) => {
-				return Ok(BeamRun {
-					input: OptimizerInput::Region { source, bound },
+				return Ok(RegionBeamRun {
+					selected: SelectedRegion::Bound(bound),
 					stop_reason: budget_stop(error)?,
 					report,
 					allowances: Vec::new(),
+					before_forecast: None,
+					after_forecast: None,
+					reordered: false,
 				});
 			}
 		};
 		let mut original = match score_candidate(&bound, config, ledger) {
 			Ok(value) => value,
 			Err(error) => {
-				return Ok(BeamRun {
-					input: OptimizerInput::Region { source, bound },
+				return Ok(RegionBeamRun {
+					selected: SelectedRegion::Bound(bound),
 					stop_reason: forecast_stop(error)?,
 					report,
 					allowances: Vec::new(),
+					before_forecast: None,
+					after_forecast: None,
+					reordered: false,
 				});
 			}
 		};
@@ -146,19 +152,28 @@ impl<'a> SearchOwner<'a> {
 			TerminalStatus::WorkLimit | TerminalStatus::StorageLimit
 		) {
 			report.fusion = original.fusion;
-			let selected = original.terminal.unwrap_or(bound);
-			report.select(
-				[original.claim],
-				OptimizerSnapshot::Bound(selected.snapshot_id()),
-			)?;
-			return Ok(BeamRun {
-				input: OptimizerInput::Region {
-					source,
-					bound: selected,
-				},
+			let before_forecast = original.original_cost;
+			let after_forecast = Some(original.cost);
+			let reordered = original.reordered;
+			let (selected, snap) = match original.terminal {
+				Some(fused) => {
+					let snap = OptimizerSnapshot::Fused(fused.snapshot_id());
+					(SelectedRegion::Fused(fused), snap)
+				}
+				None => {
+					let snap = OptimizerSnapshot::Bound(bound.snapshot_id());
+					(SelectedRegion::Bound(bound), snap)
+				}
+			};
+			report.select([original.claim], snap)?;
+			return Ok(RegionBeamRun {
+				selected,
 				stop_reason: terminal_stop(original.status),
 				report,
 				allowances: original.ownership.publication,
+				before_forecast,
+				after_forecast,
+				reordered,
 			});
 		}
 		#[cfg(feature = "workers")]
@@ -199,7 +214,7 @@ impl<'a> SearchOwner<'a> {
 			(None, None, None)
 		};
 		let owner = Self {
-			source,
+			_source: source,
 			pool,
 			report,
 			selection: Selection {
@@ -220,7 +235,7 @@ impl<'a> SearchOwner<'a> {
 		owner.search()
 	}
 
-	fn search(mut self) -> CompilerResult<BeamRun> {
+	fn search(mut self) -> CompilerResult<RegionBeamRun> {
 		'rounds: for round in 0..self.beam.rounds() {
 			if self.report.generated >= self.beam.candidates() {
 				break;
@@ -303,7 +318,7 @@ impl<'a> SearchOwner<'a> {
 				let previous = cursor.checked_sub(1).ok_or(Error::Budget("beam order"))?;
 				let current_id = *frontier.get(cursor).ok_or(Error::InvalidId)?;
 				let previous_id = *frontier.get(previous).ok_or(Error::InvalidId)?;
-				let ahead = match precedes(
+				let (ahead, unscorable) = match precedes(
 					&self
 						.pool
 						.get(current_id)
@@ -318,7 +333,6 @@ impl<'a> SearchOwner<'a> {
 						.cost,
 					self.config.target(),
 					self.selection.ledger,
-					&mut self.report.unscorable_comparisons,
 				) {
 					Ok(value) => value,
 					Err(error) => {
@@ -326,6 +340,13 @@ impl<'a> SearchOwner<'a> {
 						return Ok(None);
 					}
 				};
+				if unscorable {
+					self.report.unscorable_comparisons = self
+						.report
+						.unscorable_comparisons
+						.checked_add(1)
+						.ok_or(Error::Budget("beam comparisons"))?;
+				}
 				if !ahead {
 					break;
 				}
@@ -735,6 +756,39 @@ impl<'a> SearchOwner<'a> {
 				self.record_stop_reason(StopReason::Timeout);
 				Ok(TurnOutcome::StopSearch)
 			}
+			crate::WorkerError::Worker(crate::optimizer::Error::OutputLimit) => {
+				self.bump_exhaustion("beam generator reports")?;
+				if let Some(window) = dispatched {
+					self.record_dispatch(
+						parent,
+						family,
+						seed,
+						Some(window),
+						BeamWorkerDisposition::RejectedAdmission,
+					)?;
+					Ok(TurnOutcome::Dispatched(window.1))
+				} else {
+					Ok(TurnOutcome::NoDispatch)
+				}
+			}
+			crate::WorkerError::Worker(crate::optimizer::Error::Failed { status, stderr }) => {
+				if let Some(window) = dispatched {
+					let (bounded_code, bounded_message) =
+						record_worker_decline(&mut self.report, &status, &stderr)?;
+					self.record_dispatch(
+						parent,
+						family,
+						seed,
+						Some(window),
+						BeamWorkerDisposition::WorkerFailed {
+							code: bounded_code,
+							message: bounded_message,
+						},
+					)?;
+				}
+				self.record_stop_reason(StopReason::WorkerFailed);
+				Ok(TurnOutcome::StopSearch)
+			}
 			other => Err(CompilerError::from(other)),
 		}
 	}
@@ -971,8 +1025,6 @@ impl<'a> SearchOwner<'a> {
 			}
 		};
 		let seed = self.peek_seed()?;
-		let mut dispatched = None;
-		let mut local_work = 0u64;
 		let response = {
 			let parent = self.pool.get(index).ok_or(Error::InvalidId)?;
 			zx_generation(
@@ -983,20 +1035,24 @@ impl<'a> SearchOwner<'a> {
 				seed,
 				maximum_output,
 				reservation.maximum,
-				&mut dispatched,
-				&mut local_work,
 			)
 		};
 		self.bump_generated()?;
-		let (candidate, pass) = match response {
-			Ok(value) => value,
-			Err(error) => {
-				if dispatched.is_none()
+		let (candidate, pass, dispatched, local_work) = match response {
+			Ok(out) => (out.region, out.report, out.dispatched, out.local_work),
+			Err(failure) => {
+				if failure.dispatched.is_none()
 					&& let Some(work) = reservation.work
 				{
-					work.commit(local_work)?;
+					work.commit(failure.local_work)?;
 				}
-				return self.classify_worker_error(index, family, seed, dispatched, error);
+				return self.classify_worker_error(
+					index,
+					family,
+					seed,
+					failure.dispatched,
+					failure.error,
+				);
 			}
 		};
 		let work = reservation.work.ok_or(Error::InvalidId)?;
@@ -1112,8 +1168,6 @@ impl<'a> SearchOwner<'a> {
 			..quest_optimizer_protocol::MitmLimits::for_qubits(2)
 				.map_err(|_| Error::Budget("beam exact MITM limits"))?
 		};
-		let mut dispatched = None;
-		let mut local_work = 0u64;
 		let source = self.pool.get(index).ok_or(Error::InvalidId)?.source.clone();
 		let response = super::mitm::exact_mitm_candidate_from_tracked(
 			*source,
@@ -1123,24 +1177,22 @@ impl<'a> SearchOwner<'a> {
 			search_limits,
 			worker.limits,
 			max_output,
-			&mut dispatched,
-			&mut local_work,
 		);
 		self.bump_generated()?;
-		let (candidate, mut pass) = match response {
-			Ok(value) => value,
-			Err(error) => {
-				if dispatched.is_none()
+		let (candidate, mut pass, dispatched) = match response {
+			Ok(out) => (out.region, out.report, out.dispatched),
+			Err(failure) => {
+				if failure.dispatched.is_none()
 					&& let Some(work) = reservation.work
 				{
-					work.commit(local_work.min(reservation.maximum))?;
+					work.commit(failure.local_work.min(reservation.maximum))?;
 				}
 				return self.classify_worker_error(
 					index,
 					BeamWorkerFamily::ExactMitm,
 					seed,
-					dispatched,
-					error,
+					failure.dispatched,
+					failure.error,
 				);
 			}
 		};
@@ -1210,7 +1262,6 @@ impl<'a> SearchOwner<'a> {
 			);
 		};
 		let seed = self.peek_seed()?;
-		let mut dispatched = None;
 		let source = self.pool.get(index).ok_or(Error::InvalidId)?.source.clone();
 		let response = crate::workers::synthesize_rotations_tracked(
 			*source,
@@ -1218,18 +1269,17 @@ impl<'a> SearchOwner<'a> {
 			prepared.approx.epsilon,
 			seed,
 			prepared.proof_limits,
-			&mut dispatched,
 		);
 		self.bump_generated()?;
-		let (candidate, pass) = match response {
-			Ok(value) => value,
-			Err(error) => {
+		let (candidate, pass, dispatched) = match response {
+			Ok(out) => (out.region, out.report, out.dispatched),
+			Err(failure) => {
 				return self.classify_worker_error(
 					index,
 					BeamWorkerFamily::RotationSynthesis,
 					seed,
-					dispatched,
-					error,
+					failure.dispatched,
+					failure.error,
 				);
 			}
 		};
@@ -1405,8 +1455,6 @@ impl<'a> SearchOwner<'a> {
 			..quest_optimizer_protocol::MitmLimits::for_qubits(1)
 				.map_err(|_| Error::Budget("beam approx MITM limits"))?
 		};
-		let mut dispatched = None;
-		let mut local_work = 0u64;
 		let source = self.pool.get(index).ok_or(Error::InvalidId)?.source.clone();
 		let response = super::approx::approx_mitm_candidate_from_tracked(
 			*source,
@@ -1417,24 +1465,22 @@ impl<'a> SearchOwner<'a> {
 			search_limits,
 			worker.limits,
 			maximum_output,
-			&mut dispatched,
-			&mut local_work,
 		);
 		self.bump_generated()?;
-		let (candidate, mut pass) = match response {
-			Ok(value) => value,
-			Err(error) => {
-				if dispatched.is_none()
+		let (candidate, mut pass, dispatched) = match response {
+			Ok(out) => (out.region, out.report, out.dispatched),
+			Err(failure) => {
+				if failure.dispatched.is_none()
 					&& let Some(work) = reservation.work
 				{
-					work.commit(local_work.min(reservation.maximum))?;
+					work.commit(failure.local_work.min(reservation.maximum))?;
 				}
 				return self.classify_worker_error(
 					index,
 					BeamWorkerFamily::ApproxMitm,
 					seed,
-					dispatched,
-					error,
+					failure.dispatched,
+					failure.error,
 				);
 			}
 		};
@@ -1734,16 +1780,11 @@ impl<'a> SearchOwner<'a> {
 		&self,
 		candidate: &QuantumRegion,
 		pairs: &[(ParameterId, f64)],
-		parent: usize,
+		_parent: usize,
 	) -> Result<BoundRegion> {
-		let parent_bound = &self.pool.get(parent).ok_or(Error::InvalidId)?.bound;
 		let binding_work = candidate.binding_work_estimate()?;
 		let binding_allowance = self.selection.ledger.reserve_work_allowance(binding_work)?;
-		let mut bound = candidate.clone().bind(pairs)?;
-		bound.retain_source(
-			parent_bound.source_snapshot_id(),
-			parent_bound.binding_storage().clone(),
-		)?;
+		let bound = candidate.clone().bind(pairs)?;
 		binding_allowance.commit(binding_work)?;
 		Ok(bound)
 	}
@@ -1810,7 +1851,7 @@ impl<'a> SearchOwner<'a> {
 		}
 	}
 
-	fn publish(mut self) -> Result<BeamRun> {
+	fn publish(mut self) -> Result<RegionBeamRun> {
 		if self.report.unscorable_comparisons != 0 {
 			self.record_stop_reason(StopReason::Unscorable);
 		} else if self.report.generator_budget_exhaustions != 0 {
@@ -1833,9 +1874,13 @@ impl<'a> SearchOwner<'a> {
 			selected.approx_history,
 			selected.error_bound,
 		);
-		// The original ideal publication remains the binding and conversion authority.
-		// A beam candidate is published only as a bound execution snapshot.
-		let bound = selected.scored.terminal.unwrap_or(selected.bound);
+		let before_forecast = selected.scored.original_cost;
+		let after_forecast = Some(selected.scored.cost);
+		let reordered = selected.scored.reordered;
+		let result_selected = match selected.scored.terminal {
+			Some(fused) => SelectedRegion::Fused(fused),
+			None => SelectedRegion::Bound(selected.bound),
+		};
 		#[cfg(feature = "workers")]
 		let mut allowances = selected.scored.ownership.publication;
 		#[cfg(not(feature = "workers"))]
@@ -1844,14 +1889,14 @@ impl<'a> SearchOwner<'a> {
 		if let Some(lease) = self.worker_report_allowance {
 			allowances.push(lease);
 		}
-		Ok(BeamRun {
-			input: OptimizerInput::Region {
-				source: self.source,
-				bound,
-			},
+		Ok(RegionBeamRun {
+			selected: result_selected,
 			stop_reason: self.stop_reason,
 			report: self.report,
 			allowances,
+			before_forecast,
+			after_forecast,
+			reordered,
 		})
 	}
 }

@@ -173,6 +173,10 @@ impl Program<Verified> {
 			output: after,
 			bindings: records,
 		});
+		result
+			.state
+			.provenance
+			.reanchor_after_transition(crate::OptimizerSnapshot::Structured(after));
 		result.refresh_evidence()?;
 		if result.retained_bytes()? > limits.storage_bytes {
 			return Err(LanguageError::Budget("immutable input storage"));

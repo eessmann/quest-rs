@@ -1,6 +1,6 @@
 # Choose a frontend
 
-Text import, `circuit!`, `circuit_file!`, and `ProgramBuilder` construct the same staged program. Every executable follows `Program<Constructed> -> Program<Verified> -> Program<Lowered> -> Program<Executable>`, then `Environment::prepare` creates native resources. There is no migration macro or second native preparation API.
+Text import, `circuit!`, `circuit_file!`, and `ProgramBuilder` construct the same staged program. Every portable executable follows `Program<Constructed> -> Program<Verified> -> Program<Executable>` (via `.verify()?.compile()?` or `.compile()?`), optionally entering a pure-Rust target publication (`TargetProgram` / `TargetRegion` / `FusedRegion`) via `.optimize_for(&target)`, and then `Environment::prepare` (or `CollectiveEnvironment::prepare_coherent`) creates native resources. There is no migration macro or second native preparation API.
 
 | Capability | Text and macros | `ProgramBuilder` |
 |---|---|---|

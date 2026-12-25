@@ -837,8 +837,7 @@ impl BoundParityPasses for QuantumRegion {
 					usize::try_from(ideal.binding_work_estimate()?)
 						.map_err(|_| Error::Budget("symbolic parity candidate binding work"))?,
 				)?;
-				let mut result = ideal.bind(&pairs)?;
-				result.retain_source(self.snapshot_id(), result.binding_storage().clone())?;
+				let result = ideal.bind(&pairs)?.preserve_source_snapshot(bound);
 				Ok((result, rewrite, provenance))
 			})();
 		match generated {

@@ -334,8 +334,6 @@ impl ZxPasses for QuantumRegion {
 		max_output_operations: usize,
 		expanded: bool,
 	) -> Result<(Self, ZxReport), WorkerError> {
-		let mut dispatched = None;
-		let mut local_work = 0u64;
 		zx_candidate_from_mode_tracked(
 			self,
 			start_offset,
@@ -346,9 +344,9 @@ impl ZxPasses for QuantumRegion {
 			max_output_operations,
 			u64::MAX,
 			expanded,
-			&mut dispatched,
-			&mut local_work,
 		)
+		.map(|out| (out.region, out.report))
+		.map_err(|failure| failure.error)
 	}
 	/// Optional bounded ZX regions. Failures and unprofitable candidates retain
 	/// every original occurrence and are recorded as skipped. Each replacement
@@ -488,7 +486,8 @@ pub(crate) fn has_zx_window(
 #[expect(
 	clippy::redundant_pub_crate,
 	clippy::too_many_arguments,
-	reason = "Internal beam dispatch tracking helper must not enter the public facade and reports window and local probe work separately"
+	clippy::too_many_lines,
+	reason = "Internal beam dispatch tracking helper must not enter the public facade and reports window and local probe work by value"
 )]
 pub(crate) fn zx_candidate_from_mode_tracked(
 	source: QuantumRegion,
@@ -500,102 +499,118 @@ pub(crate) fn zx_candidate_from_mode_tracked(
 	max_output_operations: usize,
 	max_local_work: u64,
 	expanded: bool,
-	dispatched: &mut Option<(usize, usize)>,
-	local_work: &mut u64,
-) -> Result<(QuantumRegion, ZxReport), WorkerError> {
-	if start_offset > source.occurrences().len() {
-		return Err(Error::InvalidId.into());
-	}
-	if !source.explicit_edges().is_empty() {
-		return Err(WorkerError::Ordering);
-	}
-	if source.occurrences().len() > 16_384 || source.occurrences().len() > max_output_operations {
-		return Err(WorkerError::Budget("candidate input/output operations"));
-	}
-	if max_requests == 0 {
-		return Err(WorkerError::Budget("ZX candidate requests"));
-	}
-	let mut report = ZxReport::new(&source);
-	let mut budget = ProvenanceBudget::new(limits);
-	let mut graph = budget.edit(&source)?;
-	let mut next = graph.next_occurrence();
-	for offset in start_offset..source.occurrences().len() {
-		let QuantumWindow {
-			end,
-			interface,
-			sequence,
-		} = quantum_window(source.occurrences(), offset, limits)?;
-		let scanned = u64::try_from(end.saturating_sub(offset).max(1))
-			.ok()
-			.and_then(|count| count.checked_mul(128))
-			.ok_or(WorkerError::Budget("ZX scan work"))?;
-		let next_work = local_work
-			.checked_add(scanned)
-			.ok_or(WorkerError::Budget("ZX scan work"))?;
-		if next_work > max_local_work {
-			return Err(WorkerError::Budget("ZX scan work"));
+) -> Result<super::TrackedOutput<ZxReport>, super::TrackedFailure> {
+	let mut dispatched = None;
+	let mut local_work = 0u64;
+	let result = (|| -> Result<(QuantumRegion, ZxReport), WorkerError> {
+		if start_offset > source.occurrences().len() {
+			return Err(Error::InvalidId.into());
 		}
-		*local_work = next_work;
-		let Some(sequence) = sequence else { continue };
-		let region = source
-			.occurrences()
-			.get(offset..end)
-			.ok_or(Error::InvalidId)?;
-		*dispatched = Some((offset, end));
-		let certificate = if expanded {
-			client.optimize_zx_expanded(&sequence, seed, limits)?
-		} else {
-			client.optimize_zx_baseline(&sequence, seed, limits)?
-		};
-		let outside = source
-			.occurrences()
-			.len()
-			.checked_sub(region.len())
-			.ok_or(WorkerError::Budget("candidate output operations"))?;
-		admit_output(
-			outside,
-			certificate.candidate().operations.len(),
-			max_output_operations.min(source.limits().max_operations),
-		)?;
-		let ids = budget.copy(region)?;
-		let (replacement, provenance) = candidate_replacement(
-			certificate.candidate(),
-			&interface,
+		if !source.explicit_edges().is_empty() {
+			return Err(WorkerError::Ordering);
+		}
+		if source.occurrences().len() > 16_384 || source.occurrences().len() > max_output_operations
+		{
+			return Err(WorkerError::Budget("candidate input/output operations"));
+		}
+		if max_requests == 0 {
+			return Err(WorkerError::Budget("ZX candidate requests"));
+		}
+		let mut report = ZxReport::new(&source);
+		let mut budget = ProvenanceBudget::new(limits);
+		let mut graph = budget.edit(&source)?;
+		let mut next = graph.next_occurrence();
+		for offset in start_offset..source.occurrences().len() {
+			let QuantumWindow {
+				end,
+				interface,
+				sequence,
+			} = quantum_window(source.occurrences(), offset, limits)?;
+			let scanned = u64::try_from(end.saturating_sub(offset).max(1))
+				.ok()
+				.and_then(|count| count.checked_mul(128))
+				.ok_or(WorkerError::Budget("ZX scan work"))?;
+			let next_work = local_work
+				.checked_add(scanned)
+				.ok_or(WorkerError::Budget("ZX scan work"))?;
+			if next_work > max_local_work {
+				return Err(WorkerError::Budget("ZX scan work"));
+			}
+			local_work = next_work;
+			let Some(sequence) = sequence else { continue };
+			let region = source
+				.occurrences()
+				.get(offset..end)
+				.ok_or(Error::InvalidId)?;
+			dispatched = Some((offset, end));
+			let certificate = if expanded {
+				client.optimize_zx_expanded(&sequence, seed, limits)?
+			} else {
+				client.optimize_zx_baseline(&sequence, seed, limits)?
+			};
+			let outside = source
+				.occurrences()
+				.len()
+				.checked_sub(region.len())
+				.ok_or(WorkerError::Budget("candidate output operations"))?;
+			admit_output(
+				outside,
+				certificate.candidate().operations.len(),
+				max_output_operations.min(source.limits().max_operations),
+			)?;
+			let ids = budget.copy(region)?;
+			let (replacement, provenance) = candidate_replacement(
+				certificate.candidate(),
+				&interface,
+				region,
+				&mut next,
+				&mut budget,
+				&mut graph,
+			)?;
+			let size = outside
+				.checked_add(replacement.len())
+				.ok_or(WorkerError::Budget("candidate output operations"))?;
+			let mut output = Vec::new();
+			output
+				.try_reserve_exact(size)
+				.map_err(|_| WorkerError::Budget("candidate allocation"))?;
+			output.extend_from_slice(source.occurrences().get(..offset).ok_or(Error::InvalidId)?);
+			output.extend(replacement);
+			output.extend_from_slice(source.occurrences().get(end..).ok_or(Error::InvalidId)?);
+			report.accepted.push(ExactRegionCertificate {
+				occurrences: ids,
+				provenance,
+				interface,
+				seed,
+				certificate,
+			});
+			report.after_operations = output.len();
+			report.candidate_window = Some((offset, end));
+			report.provenance = budget.finish(graph, next)?;
+			let (program, claim) = crate::optimize::publish_region(
+				&source,
+				output,
+				&report.provenance,
+				crate::PassClaim::ExactReplayed,
+			)?;
+			report.claim = claim;
+			return Ok((program, report));
+		}
+		Ok((source, report))
+	})();
+	match result {
+		Ok((region, report)) => Ok(super::TrackedOutput {
 			region,
-			&mut next,
-			&mut budget,
-			&mut graph,
-		)?;
-		let size = outside
-			.checked_add(replacement.len())
-			.ok_or(WorkerError::Budget("candidate output operations"))?;
-		let mut output = Vec::new();
-		output
-			.try_reserve_exact(size)
-			.map_err(|_| WorkerError::Budget("candidate allocation"))?;
-		output.extend_from_slice(source.occurrences().get(..offset).ok_or(Error::InvalidId)?);
-		output.extend(replacement);
-		output.extend_from_slice(source.occurrences().get(end..).ok_or(Error::InvalidId)?);
-		report.accepted.push(ExactRegionCertificate {
-			occurrences: ids,
-			provenance,
-			interface,
-			seed,
-			certificate,
-		});
-		report.after_operations = output.len();
-		report.candidate_window = Some((offset, end));
-		report.provenance = budget.finish(graph, next)?;
-		let (program, claim) = crate::optimize::publish_region(
-			&source,
-			output,
-			&report.provenance,
-			crate::PassClaim::ExactReplayed,
-		)?;
-		report.claim = claim;
-		return Ok((program, report));
+			report,
+			dispatched,
+			local_work,
+		}),
+		Err(error) => Err(super::TrackedFailure {
+			error,
+			dispatched,
+			local_work,
+		}),
 	}
-	Ok((source, report))
 }
 
 #[cfg(all(test, feature = "workers", target_os = "linux"))]
@@ -614,8 +629,6 @@ mod tests {
 		builder.gate(Gate::H, &[q], &[])?;
 		let source = builder.finish()?;
 		let client = Client::new("/nonexistent-quest-worker", WorkerLimits::default())?;
-		let mut dispatched = None;
-		let mut local_work = 0u64;
 		// Scanning a 3-gate window charges 3 * 128 = 384 local work units.
 		let err = zx_candidate_from_mode_tracked(
 			source,
@@ -627,12 +640,13 @@ mod tests {
 			64,
 			383,
 			false,
-			&mut dispatched,
-			&mut local_work,
 		);
-		expect_true!(matches!(err, Err(WorkerError::Budget("ZX scan work"))));
-		expect_eq!(dispatched, None);
-		expect_eq!(local_work, 0);
+		let Err(failure) = err else {
+			return Err(Error::InvalidId.into());
+		};
+		expect_true!(matches!(failure.error, WorkerError::Budget("ZX scan work")));
+		expect_eq!(failure.dispatched, None);
+		expect_eq!(failure.local_work, 0);
 		Ok(())
 	}
 }

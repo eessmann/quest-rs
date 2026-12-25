@@ -136,7 +136,7 @@ pub(super) fn attach_approx_history(
 #[cfg(feature = "workers")]
 #[expect(
 	clippy::too_many_arguments,
-	reason = "Tracked ZX generation reports both actual dispatch window and local probe work"
+	reason = "Tracked ZX generation returns dispatch window and local probe work by value"
 )]
 pub(super) fn zx_generation(
 	source: &QuantumRegion,
@@ -146,9 +146,10 @@ pub(super) fn zx_generation(
 	seed: u64,
 	max_output: usize,
 	max_local_work: u64,
-	dispatched: &mut Option<(usize, usize)>,
-	local_work: &mut u64,
-) -> std::result::Result<(QuantumRegion, crate::ZxReport), crate::WorkerError> {
+) -> std::result::Result<
+	crate::workers::TrackedOutput<crate::ZxReport>,
+	crate::workers::TrackedFailure,
+> {
 	crate::workers::zx_candidate_from_mode_tracked(
 		source.clone(),
 		offset,
@@ -159,8 +160,6 @@ pub(super) fn zx_generation(
 		max_output,
 		max_local_work,
 		expanded,
-		dispatched,
-		local_work,
 	)
 }
 

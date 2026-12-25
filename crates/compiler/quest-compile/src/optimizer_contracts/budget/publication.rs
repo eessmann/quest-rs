@@ -2,7 +2,7 @@
 //! The ledger keeps an allocation key and pays for its payload until the final
 //! reference is removed. Independent allocations never share an entry.
 use super::{BudgetCategory, BudgetLease, BudgetLedger, LedgerState, lock};
-use crate::{BoundRegion, Error, Result};
+use crate::{BoundRegion, Error, FusedRegion, Result};
 use quest_language::{matrix::MatrixStorage, quantum::RetainedStorage};
 
 // One full B-tree node per entry covers the initial sparse node and splits.
@@ -52,6 +52,19 @@ impl BudgetLedger {
 			program.storage_walk_work(),
 			storage,
 			|walk| program.retained_bytes_with(walk),
+		)
+	}
+
+	pub(crate) fn publish_fused(
+		&self,
+		fused: &FusedRegion,
+		storage: BudgetLease,
+	) -> Result<BudgetLease> {
+		self.publish_program(
+			fused.storage_walk_bytes(),
+			fused.storage_walk_work(),
+			storage,
+			|walk| fused.retained_bytes_with(walk),
 		)
 	}
 

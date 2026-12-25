@@ -1,5 +1,5 @@
 //! Independent SSA verifier organized by checked invariant.
-use super::{BackendRequirements, BlockId, Program, Type, ValueId};
+use super::{BlockId, Program, Type, ValueId};
 use crate::{
 	classical::ScalarValue,
 	semantic::{CompileLimits, SemanticError},
@@ -38,7 +38,7 @@ impl Context<'_> {
 pub(super) fn verify(
 	program: &Program,
 	limits: CompileLimits,
-) -> Result<BackendRequirements, SemanticError> {
+) -> Result<calls::VerifiedSummary, SemanticError> {
 	resources::verify(program, limits)?;
 	let context = definitions::collect(program)?;
 	interfaces::verify(program)?;

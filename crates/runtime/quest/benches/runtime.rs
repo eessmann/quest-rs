@@ -3,9 +3,8 @@
 mod reuse;
 use criterion::{BatchSize, Criterion};
 use quest::{
-	Angle, BudgetLedger, Control, ControlState, CostProfile, Environment, Gate, OptimizationLimits,
-	OptimizationTarget, Program, QuantumRegionBuilder, QubitCount, RunInputs, TerminalOptions,
-	TerminalPasses, TerminalStatus, circuit,
+	Angle, Control, ControlState, CostProfile, Environment, Gate, Program, QuantumRegionBuilder,
+	QubitCount, RunInputs, TargetOptimize, TerminalStatus, circuit,
 };
 use std::{
 	hint::black_box,
@@ -33,10 +32,8 @@ fn cost_execution(
 	let mut wires = [0, 1, 2, 3, 4, 5];
 	let width = QubitCount::new(wires.len())?;
 	let mut register = environment.state_vector(width)?;
-	let target = OptimizationTarget::once(
-		register.deployment().compiler_snapshot()?,
-		CostProfile::NativeV2(quest::NativeWeights::default()),
-	)?;
+	let target = register
+		.optimization_target_with(1, CostProfile::NativeV2(quest::NativeWeights::default()))?;
 	let mut builder = QuantumRegionBuilder::new(width.get(), 0)?;
 	for group in 0..12 {
 		let [wire, zero, one, ..] = wires;
@@ -56,13 +53,9 @@ fn cost_execution(
 		wires.rotate_left(1);
 	}
 	let region = builder.finish()?.bind(&[])?;
-	let outcome = region.clone().schedule_and_fuse(
-		TerminalOptions::default(),
-		&target,
-		&BudgetLedger::new(OptimizationLimits::default()),
-	)?;
+	let outcome = region.clone().optimize_for(&target)?;
 	if outcome.report().status() != TerminalStatus::Complete
-		|| (outcome.report().fusions() > 0) == pair
+		|| (outcome.report().fused_windows() > 0) == pair
 	{
 		return Err(format!(
 			"Unexpected Native V2 decision for pair={pair}, got {:?}",
@@ -70,15 +63,8 @@ fn cost_execution(
 		)
 		.into());
 	}
-	let prepare = |region| -> Result<_, Box<dyn std::error::Error>> {
-		let plan = Program::from_bound_region(region)?
-			.verify()?
-			.lower()?
-			.plan()?;
-		Ok(environment.prepare(plan)?)
-	};
-	let mut original = prepare(region)?;
-	let mut selected = prepare(outcome.into_program())?;
+	let mut original = environment.prepare(Program::from_bound_region(region)?.compile()?)?;
+	let mut selected = environment.prepare(outcome)?;
 	let inputs = RunInputs::default();
 	let mut comparison = environment.state_vector(width)?;
 	register.init_plus()?;
@@ -127,7 +113,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 		cost_execution(&mut criterion, &environment, pair)?;
 	}
 	let program = circuit! { qubit[10] q; h q[0]; cx q[0],q[9]; rz(0.17) q[4]; }?;
-	let plan = program.verify()?.lower()?.plan()?;
+	let plan = program.verify()?.compile()?;
 	criterion.bench_function("runtime/preparation", |b| {
 		b.iter_batched(
 			|| plan.clone(),

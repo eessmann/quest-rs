@@ -21,10 +21,8 @@ use crate::{
 	values::{bytes_for, reserve_vec},
 };
 use cxx::UniquePtr;
-#[cfg(any(test, feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
-use quest_compile::OracleFragment;
 use quest_compile::{
-	Executable, GateAction, NumericalOperator, Program,
+	GateAction, NumericalOperator, OracleFragment,
 	dispatch_recipe::{GateDecomposition, GateRecipeLibrary},
 	language::vm::QuantumControl,
 };
@@ -264,13 +262,17 @@ impl<'library> Requests<'library> {
 	/// whether the capture is its adjoint. Unreachable captures get no entry.
 	pub(crate) fn structured_oracles(
 		&mut self,
-		plan: &Program<Executable>,
+		num_qubits: usize,
+		ssa: &quest_compile::language::ssa::VerifiedProgram,
+		oracles: &BTreeMap<usize, OracleFragment>,
 	) -> Result<BTreeMap<usize, (OracleId, bool)>> {
-		self.oracles.structured(plan, &mut self.budget)?;
+		self.oracles.structured(num_qubits, ssa, oracles, &mut self.budget)?;
 		let mut ids = BTreeMap::new();
-		for (&capture, fragment) in plan.oracle_captures() {
-			if let Some(body) = self.oracles.index(fragment) {
-				ids.insert(capture, (body, fragment.is_adjoint()));
+		for capture in ssa.reachable_oracles() {
+			if let Some(fragment) = oracles.get(capture)
+				&& let Some(body) = self.oracles.index(fragment)
+			{
+				ids.insert(*capture, (body, fragment.is_adjoint()));
 			}
 		}
 		Ok(ids)

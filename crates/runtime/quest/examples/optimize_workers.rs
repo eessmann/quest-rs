@@ -1,8 +1,7 @@
 //! Run bounded optional workers with independent parent certificates.
 use quest::{
-	ApproximationMode, BeamOptions, CostProfile, Environment, Gate, OptimizationLimits,
-	OptimizationOptions, OptimizationTarget, Optimizer, OptimizerInput, QuantumRegionBuilder,
-	QubitCount, certified, optimizer,
+	BeamOptions, CostProfile, Environment, Gate, QuantumRegionBuilder, QubitCount,
+	TargetOptimizer, TargetOptions, certified, optimizer,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -17,15 +16,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 	for gate in [Gate::H, Gate::X, Gate::H] {
 		builder.gate(gate, &[q], &[])?;
 	}
-	let options = OptimizationOptions::new(
-		OptimizationTarget::once(
-			register.deployment().compiler_snapshot()?,
-			CostProfile::NativeV2(quest::NativeWeights::default()),
-		)?,
-		OptimizationLimits::default(),
-		ApproximationMode::Disabled,
-	)?;
-	let outcome = Optimizer::from_region(builder.finish()?, &[], options)?.search_with_workers(
+	let bound = builder.finish()?.bind(&[])?;
+	let target =
+		register.optimization_target_with(1, CostProfile::NativeV2(quest::NativeWeights::default()))?;
+	let options = TargetOptions::default_for(target);
+	let outcome = TargetOptimizer::from_bound(bound, options)?.search_with_workers(
 		BeamOptions::new(1, 1, 8, 2)?,
 		&client,
 		0,
@@ -36,7 +31,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 		outcome.stop_reason(),
 		outcome.claim()
 	);
-	if let Some(report) = outcome.search_report() {
+	if let Some(report) = outcome.report().beam() {
 		println!(
 			"request slots={}, exact certificates={}, MITM={:?}",
 			report.worker_requests(),
@@ -44,15 +39,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 			report.exact_mitm_statuses()
 		);
 	}
-	let OptimizerInput::Region { bound, .. } = outcome.into_input() else {
-		return Err("unexpected optimizer input kind".into());
-	};
-	let mut prepared = environment.prepare(
-		quest::Program::from_bound_region((bound.plan()?).into_region())?
-			.verify()?
-			.lower()?
-			.plan()?,
-	)?;
+	let mut prepared = environment.prepare(outcome)?;
 	register.init_plus()?;
 	prepared.run(&mut register, &quest::RunInputs::default())?;
 	println!(

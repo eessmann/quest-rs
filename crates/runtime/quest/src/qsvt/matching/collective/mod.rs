@@ -22,7 +22,7 @@ use crate::{
 		CollectiveEnvironment, Effect, ExecutionContext, NativeRegister, NodePlacement, Operation,
 		Sequence,
 	},
-	preparation::{Measured, RunToken, Stamp},
+	preparation::{Measured, ShapeRunToken, Stamp},
 };
 use admission::{admit_coverage, admit_peak, admit_permutation};
 use quest_qsvt::canonical::Canonical;
@@ -203,17 +203,15 @@ impl<'env, 'comm, 'runtime> Part<'env> for PreparedMatching<'env, 'comm, 'runtim
 	fn apply_admitted<'r>(
 		&mut self,
 		effect: &mut Effect<'_, Self::Context>,
-		token: &RunToken<'_>,
+		token: &ShapeRunToken<'_>,
 		register: &mut PartRegister<'r, 'env, Self>,
 		admitted: &MatchingAdmission<'env>,
 	) -> Result<RoutingTelemetry>
 	where
 		Self::Context: 'r,
 	{
-		debug_assert!(
-			self.stamp.accepts(token) && token.is_for(register.shape()),
-			"a matching runs only on the register its run admission admitted"
-		);
+		self.stamp
+			.verify_token(token, register.shape())?;
 		let register = effect.register(register);
 		self.layout.hadamards(register, admitted)?;
 		let mut execution = BatchExecution {

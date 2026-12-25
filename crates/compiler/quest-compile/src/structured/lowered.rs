@@ -1,14 +1,9 @@
-//! Lowered and executable structured program stages.
-use super::{CompileLimits, MacroLocation, Program, ScalarValue, SourceMap, Verified, ssa, syntax};
-use crate::{LanguageError, diagnostics::language_failure};
+//! Strictly target-free executable structured program stage.
+use super::{MacroLocation, Program, ScalarValue, SourceMap, Verified, ssa, syntax};
+use crate::LanguageError;
+use quest_language::vm;
 use std::sync::Arc;
 
-/// Verified SSA with a checked register width.
-#[derive(Debug, Clone)]
-pub struct Lowered {
-	pub(super) verified: Program<Verified>,
-	pub(super) qubits: usize,
-}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StructuredResources {
 	pub classical_bytes: usize,
@@ -28,152 +23,7 @@ pub struct Executable {
 	pub(super) qubits: usize,
 	pub(super) resources: StructuredResources,
 	pub(super) schedules: Vec<BlockSchedule>,
-	pub(super) dispatch: quest_language::vm::PreparedDispatch,
-}
-impl Program<Lowered> {
-	/// Validate scheduling and account for source, IR and classical storage.
-	///
-	/// # Errors
-	/// Rejects accounting overflow, budget exhaustion or allocation failure.
-	pub fn plan(self) -> Result<Program<Executable>, LanguageError> {
-		let sources = self.state.verified.state.sources.clone();
-		self.plan_inner().map_err(|error| {
-			LanguageError::Diagnostic(Box::new(
-				error.into_diagnostic(quest_language::Stage::Preparation, sources),
-			))
-		})
-	}
-
-	#[expect(
-		clippy::too_many_lines,
-		reason = "Account IR, sources, schedules and reusable dispatch together"
-	)]
-	fn plan_inner(self) -> Result<Program<Executable>, LanguageError> {
-		let limits = CompileLimits::default();
-		let source_bytes = source_storage(&self.state.verified.state.sources)?;
-		let classical_bytes =
-			self.state
-				.verified
-				.state
-				.program
-				.slots()
-				.iter()
-				.try_fold(0usize, |total, slot| {
-					total
-						.checked_add(storage_size(&slot.ty)?)
-						.ok_or(LanguageError::Budget("classical storage"))
-				})?;
-		if classical_bytes > limits.storage_bytes {
-			return Err(LanguageError::Budget("classical storage"));
-		}
-		let extra_storage = self
-			.state
-			.verified
-			.extra_storage(&mut quest_language::quantum::RetainedStorage::default())?;
-		let mut ir_bytes = self
-			.state
-			.verified
-			.state
-			.retained_ir
-			.checked_add(extra_storage)
-			.and_then(|n| {
-				n.checked_add(std::mem::size_of_val(
-					self.state.verified.state.captures.as_ref(),
-				))
-			})
-			.and_then(|n| {
-				n.checked_add(std::mem::size_of_val(
-					self.state.verified.state.locations.as_ref(),
-				))
-			})
-			.ok_or(LanguageError::Budget("frontend storage"))?;
-		for location in self.state.verified.state.locations.iter() {
-			ir_bytes = ir_bytes
-				.checked_add(location.file.capacity())
-				.ok_or(LanguageError::Budget("source locations"))?;
-		}
-		let schedule_bytes = self.state.verified.state.program.blocks().iter().try_fold(
-			0usize,
-			|total, block| {
-				block
-					.instructions
-					.iter()
-					.try_fold(total, |total, instruction| {
-						instruction
-							.accesses
-							.len()
-							.checked_add(1)
-							.and_then(|n| n.checked_mul(64))
-							.and_then(|n| n.checked_add(128))
-							.and_then(|n| total.checked_add(n))
-							.ok_or(LanguageError::Budget("quantum schedule"))
-					})
-			},
-		)?;
-		ir_bytes = ir_bytes
-			.checked_add(schedule_bytes)
-			.ok_or(LanguageError::Budget("quantum schedules"))?;
-		if ir_bytes > limits.storage_bytes
-			|| source_bytes > syntax::ParseLimits::default().source_bytes
-		{
-			return Err(LanguageError::Budget("source and IR storage"));
-		}
-		let mut schedules = Vec::new();
-		schedules
-			.try_reserve(self.state.verified.state.program.blocks().len())
-			.map_err(|_| LanguageError::Budget("schedule allocation"))?;
-		for block in self.state.verified.state.program.blocks() {
-			let dag = block.quantum_dag();
-			let occurrences = dag.nodes.iter().map(|node| node.instruction).collect();
-			let dependencies = dag
-				.nodes
-				.iter()
-				.flat_map(|node| {
-					node.predecessors
-						.iter()
-						.map(move |predecessor| (*predecessor, node.instruction))
-				})
-				.collect();
-			schedules.push(BlockSchedule {
-				block: block.id,
-				occurrences,
-				dependencies,
-			});
-		}
-		if ir_bytes > limits.storage_bytes {
-			return Err(LanguageError::Budget("IR storage"));
-		}
-		let dispatch = quest_language::vm::prepare_dispatch(
-			&self.state.verified.state.program,
-			&self.state.verified.state.captures,
-			quest_language::vm::InterpreterLimits::default(),
-		)
-		.map_err(|error| {
-			LanguageError::Diagnostic(Box::new(language_failure(
-				quest_language::Stage::Preparation,
-				self.state.verified.state.sources.clone(),
-				quest_language::diagnostic::LanguageFailureKind::RuntimeValue,
-				error.to_string(),
-			)))
-		})?;
-		ir_bytes = ir_bytes
-			.checked_add(dispatch.retained_bytes())
-			.filter(|bytes| *bytes <= limits.storage_bytes)
-			.ok_or(LanguageError::Budget("prepared dispatch storage"))?;
-		Ok(Program {
-			state: Executable {
-				qubits: self.state.qubits,
-				verified: self.state.verified,
-				resources: StructuredResources {
-					classical_bytes,
-					ir_bytes,
-					source_bytes,
-				},
-				schedules,
-				dispatch,
-			},
-		})
-	}
+	pub(super) dispatch: vm::PreparedDispatch,
 }
 impl Program<Executable> {
 	#[must_use]
@@ -200,6 +50,20 @@ impl Program<Executable> {
 	pub fn oracle_captures(&self) -> &std::collections::BTreeMap<usize, crate::OracleFragment> {
 		&self.state.verified.state.oracles
 	}
+	/// Iterate over quantum payloads reachable from the entry block.
+	pub fn reachable_quantum_payloads(&self) -> impl Iterator<Item = (usize, &crate::QuantumPayload)> {
+		self.ssa()
+			.reachable_payloads()
+			.iter()
+			.filter_map(|id| self.quantum_payloads().get(id).map(|payload| (*id, payload)))
+	}
+	/// Iterate over oracle fragments reachable from the entry block.
+	pub fn reachable_oracles(&self) -> impl Iterator<Item = (usize, &crate::OracleFragment)> {
+		self.ssa()
+			.reachable_oracles()
+			.iter()
+			.filter_map(|id| self.oracle_captures().get(id).map(|oracle| (*id, oracle)))
+	}
 	#[must_use]
 	pub fn captures(&self) -> &[ScalarValue] {
 		&self.state.verified.state.captures
@@ -217,15 +81,89 @@ impl Program<Executable> {
 		self.state.resources
 	}
 	#[must_use]
-	pub const fn dispatch(&self) -> &quest_language::vm::PreparedDispatch {
+	pub const fn dispatch(&self) -> &vm::PreparedDispatch {
 		&self.state.dispatch
 	}
 	#[must_use]
 	pub fn schedules(&self) -> &[BlockSchedule] {
 		&self.state.schedules
 	}
+	/// Active portable claim carried by this target-free executable.
+	#[must_use]
+	pub const fn claim(&self) -> &crate::PortableScopedClaim {
+		self.state.verified.provenance().claim()
+	}
+	/// Full portable provenance carried by this target-free executable.
+	#[must_use]
+	pub const fn provenance(&self) -> &crate::PortableProvenance {
+		self.state.verified.provenance()
+	}
+	/// Historical portable claims loaded from Artifact v4 (data, not live proofs).
+	#[must_use]
+	pub fn historical_claims(&self) -> &[crate::PortableClaimEntry] {
+		self.state.verified.provenance().historical_claims()
+	}
+	/// Execute this strictly target-free portable program on any pure-Rust `QuantumBackend`.
+	/// # Errors
+	/// Rejects missing handlers, invalid runtime inputs, traps, resource exhaustion,
+	/// or backend errors.
+	pub fn execute<B: vm::QuantumBackend>(
+		&self,
+		backend: &mut B,
+		inputs: &vm::RunInputs,
+		limits: vm::InterpreterLimits,
+	) -> Result<vm::RunOutput, vm::RuntimeError<B::Error>> {
+		vm::Interpreter::new(limits).run_prepared(
+			self.ssa(),
+			self.dispatch(),
+			backend,
+			inputs,
+			self.captures(),
+		)
+	}
+	/// Transition back to `Program<Verified>` for specialization or further portable passes.
+	#[must_use]
+	pub fn into_verified(self) -> Program<Verified> {
+		self.state.verified
+	}
+	/// Transition back to `Staged<Program<Verified>>` preserving unbroken portable provenance.
+	#[must_use]
+	pub fn into_staged(self) -> crate::Staged<Program<Verified>> {
+		crate::Staged::from_verified(self.state.verified)
+	}
+	/// Enter strictly post-bind, strictly terminal pure-Rust target optimization.
+	/// # Errors
+	/// Rejects mismatched deployment, reachable channel on state-vector,
+	/// global approximation, or exhausted admission budget.
+	pub fn into_target_optimizer(
+		self,
+		options: crate::TargetOptions,
+	) -> crate::Result<crate::TargetOptimizer<crate::StructuredOptimizerInput>> {
+		crate::TargetOptimizer::from_executable(self, options)
+	}
+	pub(crate) fn into_verified_for_target(self) -> (Program<Verified>, StructuredResources) {
+		(self.state.verified, self.state.resources)
+	}
+	pub(crate) const fn verified_ref(&self) -> &Program<Verified> {
+		&self.state.verified
+	}
+	/// Source capabilities retained solely for provenance and exact binding history.
+	#[must_use]
+	pub fn embedded_regions(&self) -> &[Arc<crate::BoundRegion>] {
+		&self.state.verified.state.embedded_origins
+	}
+	pub(crate) fn current_finite_origin(&self) -> Option<&crate::BoundRegion> {
+		(self.ssa().snapshot() == self.state.verified.state.origin_snapshot)
+			.then(|| self.finite_origin())
+			.flatten()
+	}
+	/// Retained finite source, including binding obligations, occurrence spans and provenance.
+	#[must_use]
+	pub fn finite_origin(&self) -> Option<&crate::BoundRegion> {
+		self.state.verified.state.origin.as_deref()
+	}
 }
-fn storage_size(ty: &ssa::Type) -> Result<usize, LanguageError> {
+pub(super) fn storage_size(ty: &ssa::Type) -> Result<usize, LanguageError> {
 	match ty {
 		ssa::Type::Scalar(scalar) => Ok(scalar.storage_bytes()),
 		ssa::Type::Array {
@@ -255,22 +193,4 @@ pub(super) fn source_storage(sources: &SourceMap) -> Result<usize, LanguageError
 			.and_then(|n| n.checked_add(1024))
 			.ok_or(LanguageError::Budget("source accounting"))
 	})
-}
-
-impl Program<Executable> {
-	/// Source capabilities retained solely for provenance and exact binding history.
-	#[must_use]
-	pub fn embedded_regions(&self) -> &[Arc<crate::BoundRegion>] {
-		&self.state.verified.state.embedded_origins
-	}
-	pub(crate) fn current_finite_origin(&self) -> Option<&crate::BoundRegion> {
-		(self.ssa().snapshot() == self.state.verified.state.origin_snapshot)
-			.then(|| self.finite_origin())
-			.flatten()
-	}
-	/// Retained finite source, including binding obligations, occurrence spans and provenance.
-	#[must_use]
-	pub fn finite_origin(&self) -> Option<&crate::BoundRegion> {
-		self.state.verified.state.origin.as_deref()
-	}
 }

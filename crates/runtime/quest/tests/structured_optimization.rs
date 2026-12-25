@@ -43,8 +43,8 @@ fn compare(environment: &Environment, width: usize, source: &str, count: usize) 
 		.clone()
 		.optimize_quantum(StructuredQuantumOptions::default())?;
 	expect_gt!(report.before_gates, report.after_gates);
-	let mut before = environment.prepare(original.lower()?.plan()?)?;
-	let mut after = environment.prepare(optimized.lower()?.plan()?)?;
+	let mut before = environment.prepare(original.compile()?)?;
+	let mut after = environment.prepare(optimized.compile()?)?;
 	let mut state_before = environment.state_vector(QubitCount::new(width)?)?;
 	let mut state_after = environment.state_vector(QubitCount::new(width)?)?;
 	let mut density_before = environment.density_matrix(QubitCount::new(width)?)?;
@@ -111,8 +111,8 @@ fn terminal_structured_fusion_preserves_full_native_state_and_density_operators(
 		"terminal_structured_fusion_preserves_full_native_state_and_density_operators",
 		|| {
 			use quest_compile::{
-				ApproximationMode, BudgetLedger, CostProfile, OptimizationLimits,
-				OptimizationOptions, OptimizationTarget, TerminalOptions,
+				ApproximationMode, CostProfile, OptimizationLimits, OptimizationTarget,
+				TargetOptimize, TargetOptions, TerminalOptions,
 			};
 			let environment = Environment::builder().build()?;
 			let mut a = environment.state_vector(QubitCount::new(2)?)?;
@@ -121,22 +121,32 @@ fn terminal_structured_fusion_preserves_full_native_state_and_density_operators(
 			let mut db = environment.density_matrix(QubitCount::new(2)?)?;
 			let source = "def mixed(qubit a, qubit b) { h a; negctrl @ x a,b; t b; } gate pair a { h a; t a; } qubit[2] q; mixed(q[1],q[0]); inv @ pair q[0]; pow(-2) @ pair q[1]; h q[0]; x q[0];";
 			let original = Program::parse(source, "terminal-native.qasm")?.verify()?;
-			let options = OptimizationOptions::new(
+			let options = TargetOptions::new(
 				OptimizationTarget::once(
 					a.deployment().compiler_snapshot()?,
 					CostProfile::NativeV2(quest::NativeWeights::default()),
 				)?,
 				OptimizationLimits::default(),
 				ApproximationMode::Disabled,
-			)?;
-			let outcome = original.clone().fuse_terminal(
 				TerminalOptions::default(),
-				&options,
-				&BudgetLedger::new(OptimizationLimits::default()),
-			)?;
-			expect_ge!(outcome.report().fused_windows(), 2);
-			let mut before = environment.prepare(original.lower()?.plan()?)?;
-			let mut after = environment.prepare(outcome.into_program().lower()?.plan()?)?;
+			);
+			let dm_options = TargetOptions::new(
+				OptimizationTarget::once(
+					da.deployment().compiler_snapshot()?,
+					CostProfile::NativeV2(quest::NativeWeights::default()),
+				)?,
+				OptimizationLimits::default(),
+				ApproximationMode::Disabled,
+				TerminalOptions::default(),
+			);
+			let exec = original.clone().compile()?;
+			let sv_outcome = exec.clone().optimize_for_with(options)?;
+			let dm_outcome = exec.clone().optimize_for_with(dm_options)?;
+			expect_ge!(sv_outcome.report().fused_windows(), 2);
+			expect_ge!(dm_outcome.report().fused_windows(), 2);
+			let mut before = environment.prepare(exec)?;
+			let mut after_sv = environment.prepare(sv_outcome)?;
+			let mut after_dm = environment.prepare(dm_outcome)?;
 			for input in 0..5 {
 				let values = initial(2, input)?;
 				a.init_pure(&values)?;
@@ -144,9 +154,9 @@ fn terminal_structured_fusion_preserves_full_native_state_and_density_operators(
 				da.init_pure(&values)?;
 				db.init_pure(&values)?;
 				before.run(&mut a, &RunInputs::default())?;
-				after.run(&mut b, &RunInputs::default())?;
+				after_sv.run(&mut b, &RunInputs::default())?;
 				before.run(&mut da, &RunInputs::default())?;
-				after.run(&mut db, &RunInputs::default())?;
+				after_dm.run(&mut db, &RunInputs::default())?;
 				for row in 0..4 {
 					expect_lt!(
 						std::ops::Sub::sub(a.amplitude(row)?, b.amplitude(row)?).norm(),

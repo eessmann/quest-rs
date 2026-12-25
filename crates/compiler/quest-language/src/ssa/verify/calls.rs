@@ -11,19 +11,28 @@ use petgraph::{
 };
 use std::collections::BTreeSet;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct RegionSummary {
 	frames: usize,
 	requirements: BackendRequirements,
+	payloads: BTreeSet<usize>,
+	oracles: BTreeSet<usize>,
+	reset: bool,
+}
+
+pub(in crate::ssa) struct VerifiedSummary {
+	pub requirements: BackendRequirements,
+	pub reachable_payloads: BTreeSet<usize>,
+	pub reachable_oracles: BTreeSet<usize>,
+	pub reachable_reset: bool,
 }
 
 fn region_summary(
 	graph: &DiGraph<RegionSummary, bool, usize>,
 	index: NodeIndex<usize>,
-) -> Result<RegionSummary, SemanticError> {
+) -> Result<&RegionSummary, SemanticError> {
 	graph
 		.node_weight(index)
-		.copied()
 		.ok_or_else(|| SemanticError::invalid("unknown call region"))
 }
 
@@ -40,18 +49,25 @@ pub(super) fn verify(
 	program: &Program,
 	reachable: &BTreeSet<BlockId>,
 	limit: usize,
-) -> Result<BackendRequirements, SemanticError> {
+) -> Result<VerifiedSummary, SemanticError> {
 	// Definitions and call signatures have already checked dense region IDs.
 	// Keep every call for cycle and frame checks. Its weight records whether
 	// the caller's entry can reach the call site and require the callee's handlers.
 	let mut graph = DiGraph::<RegionSummary, bool, usize>::with_capacity(program.regions.len(), 0);
 	for region in &program.regions {
+		let mut oracles = BTreeSet::new();
+		if let Some(id) = &region.oracle {
+			oracles.insert(id.index());
+		}
 		graph.add_node(RegionSummary {
 			frames: 0,
 			requirements: BackendRequirements {
 				payload: false,
 				oracle: region.oracle.is_some(),
 			},
+			payloads: BTreeSet::new(),
+			oracles,
+			reset: false,
 		});
 	}
 	for block in &program.blocks {
@@ -64,8 +80,13 @@ pub(super) fn verify(
 						.try_add_edge(caller, NodeIndex::new(region.index()), live)
 						.map_err(|_| SemanticError::invalid("unknown call region"))?;
 				}
-				InstructionKind::Payload { .. } if live => {
-					region_summary_mut(&mut graph, caller)?.requirements.payload = true;
+				InstructionKind::Payload { capture, .. } if live => {
+					let summary = region_summary_mut(&mut graph, caller)?;
+					summary.requirements.payload = true;
+					summary.payloads.insert(capture);
+				}
+				InstructionKind::Reset { .. } if live => {
+					region_summary_mut(&mut graph, caller)?.reset = true;
 				}
 				_ => {}
 			}
@@ -75,13 +96,16 @@ pub(super) fn verify(
 		SemanticError::new(ErrorKind::ControlFlow, "recursive calls are unsupported")
 	})?;
 	for caller in order.into_iter().rev() {
-		let mut summary = region_summary(&graph, caller)?;
+		let mut summary = region_summary(&graph, caller)?.clone();
 		for call in graph.edges(caller) {
 			let child = region_summary(&graph, call.target())?;
 			summary.frames = summary.frames.max(child.frames);
 			if *call.weight() {
 				summary.requirements.payload |= child.requirements.payload;
 				summary.requirements.oracle |= child.requirements.oracle;
+				summary.payloads.extend(child.payloads.iter().copied());
+				summary.oracles.extend(child.oracles.iter().copied());
+				summary.reset |= child.reset;
 			}
 		}
 		summary.frames = summary
@@ -98,5 +122,11 @@ pub(super) fn verify(
 		}
 		*region_summary_mut(&mut graph, caller)? = summary;
 	}
-	Ok(region_summary(&graph, NodeIndex::new(program.entry.index()))?.requirements)
+	let entry = region_summary(&graph, NodeIndex::new(program.entry.index()))?;
+	Ok(VerifiedSummary {
+		requirements: entry.requirements,
+		reachable_payloads: entry.payloads.clone(),
+		reachable_oracles: entry.oracles.clone(),
+		reachable_reset: entry.reset,
+	})
 }

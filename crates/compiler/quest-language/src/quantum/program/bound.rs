@@ -1,7 +1,8 @@
 //! Bound finite quantum region, replacement admission, dependency depth, and plan checks.
 use super::{
-	BoundSnapshotId, DependencyEdge, ProgramLimits, QuantumRegionBuilder, RegionPlan,
-	RegionSnapshotId, fresh_bound_snapshot_id, snapshot::add_retained,
+	BoundSnapshotId, DependencyEdge, DependencyKind, FusedRegion, ProgramLimits,
+	QuantumRegionBuilder, RegionPlan, RegionSnapshotId, VerifiedFusionOrder,
+	fresh_bound_snapshot_id, fused::check_order, snapshot::add_retained,
 };
 use crate::{
 	angle::ParameterId,
@@ -164,23 +165,7 @@ impl BoundRegion {
 		Ok(RegionPlan(self))
 	}
 	fn check_plan(&self) -> Result<()> {
-		let positions: BTreeMap<_, _> = self
-			.instructions
-			.iter()
-			.enumerate()
-			.map(|(index, instruction)| (instruction.id, index))
-			.collect();
-		if positions.len() != self.instructions.len() {
-			return Err(Error::InvalidId);
-		}
-		for edge in &self.dependencies {
-			let before = positions.get(&edge.before).ok_or(Error::InvalidId)?;
-			let after = positions.get(&edge.after).ok_or(Error::InvalidId)?;
-			if before >= after {
-				return Err(Error::Cycle);
-			}
-		}
-		Ok(())
+		check_order(&self.instructions, &self.dependencies)
 	}
 	#[must_use]
 	pub const fn binding_storage(&self) -> &BTreeMap<ParameterId, f64> {
@@ -194,10 +179,33 @@ impl BoundRegion {
 	pub const fn provenance_arc(&self) -> &Arc<ProvenanceGraph> {
 		&self.provenance
 	}
-	/// Independently check replacement ownership, ordering, provenance and resource limits before publication.
+	/// Preserve the original region snapshot identity across a checked symbolic
+	/// candidate binding whose source is derived from `source`.
+	#[must_use]
+	pub const fn preserve_source_snapshot(mut self, source: &Self) -> Self {
+		self.source_snapshot_id = source.source_snapshot_id;
+		self
+	}
+
+	/// Consume a bound region through a verified fusion order into a strictly
+	/// terminal `FusedRegion`. Cannot convert back to `BoundRegion` or `RegionPlan`.
 	/// # Errors
-	/// Rejects invalid semantic candidates, incompatible interfaces, and configured resource limits.
-	pub fn replace_compiled(
+	/// Rejects foreign witnesses, invalid storage accounting, or exceeded limits.
+	pub fn into_fused(self, order: VerifiedFusionOrder) -> Result<FusedRegion> {
+		FusedRegion::from_verified(self, order)
+	}
+
+	/// Publish a checked exact portable rewrite over this bound region.
+	///
+	/// Preserves `source_snapshot_id` and `bindings` immutably, rejects any
+	/// fabricated numerical, channel, oracle, conditional, measurement, or reset
+	/// operation not present in the input, checks mandatory non-`Quantum` edge
+	/// preservation, validates limits, and mints a fresh `BoundSnapshotId`.
+	///
+	/// # Errors
+	/// Rejects invalid IDs, fabricated effects/payloads, dropped mandatory
+	/// dependencies, cyclic dependencies, or exceeded limits.
+	pub fn publish_exact_rewrite(
 		mut self,
 		instructions: Vec<Instruction>,
 		dependencies: Vec<DependencyEdge>,
@@ -214,16 +222,42 @@ impl BoundRegion {
 		if let Some(owner) = owner {
 			validator.owner = owner;
 		}
-		let mut ids = BTreeSet::new();
 		if instructions.len() > self.limits.max_operations {
 			return Err(Error::Budget("operation count"));
 		}
+		let source_ids: BTreeSet<_> = self.instructions.iter().map(|i| i.id).collect();
+		let mut ids = BTreeSet::new();
 		for instruction in &instructions {
 			provenance.node(instruction.provenance)?;
 			if Some(instruction.id.owner) != owner || !ids.insert(instruction.id) {
 				return Err(Error::InvalidId);
 			}
+			// Exact portable rewrites may emit gates, global phases, and barriers,
+			// or retain existing opaque/effectful occurrences by ID.
+			if instruction.operation.contains_non_unitary_or_opaque()
+				&& !source_ids.contains(&instruction.id)
+			{
+				return Err(Error::Unsupported(
+					"exact rewrite cannot introduce numerical or effectful operations",
+				));
+			}
 			validator.validate_bound_operation(&instruction.operation, 0)?;
+		}
+		let retained_mandatory: BTreeSet<_> = dependencies
+			.iter()
+			.filter(|edge| edge.kind != DependencyKind::Quantum)
+			.map(|edge| (edge.before, edge.after))
+			.collect();
+		for edge in &self.dependencies {
+			if edge.kind == DependencyKind::Quantum {
+				continue;
+			}
+			if !ids.contains(&edge.before)
+				|| !ids.contains(&edge.after)
+				|| !retained_mandatory.contains(&(edge.before, edge.after))
+			{
+				return Err(Error::Unsupported("lost mandatory dependency"));
+			}
 		}
 		self.instructions = instructions;
 		self.dependencies = dependencies;
@@ -243,20 +277,5 @@ impl BoundRegion {
 			return Err(Error::Budget("compiled region storage"));
 		}
 		Ok(self)
-	}
-	/// Attach compiler provenance. This metadata is not an equivalence witness.
-	/// # Errors
-	/// Rejects invalid semantic candidates, incompatible interfaces, and configured resource limits.
-	pub fn retain_source(
-		&mut self,
-		snapshot: RegionSnapshotId,
-		bindings: BTreeMap<ParameterId, f64>,
-	) -> Result<()> {
-		if bindings.values().any(|value| !value.is_finite()) {
-			return Err(Error::Binding);
-		}
-		self.source_snapshot_id = snapshot;
-		self.bindings = bindings;
-		Ok(())
 	}
 }

@@ -348,7 +348,7 @@ impl Program<Verified> {
 			);
 			Ok((program, report))
 		})
-		.and_then(|(program, report)| {
+		.and_then(|(mut program, report)| {
 			let evidence = report
 				.rotations
 				.iter()
@@ -375,6 +375,14 @@ impl Program<Verified> {
 					})
 				})
 				.collect::<Result<Vec<_>>>()?;
+			if report.claim().kind() != crate::PassClaim::Unchanged
+				&& let Ok(step) = crate::PortableScopedClaim::from_scoped(*report.claim())
+			{
+				let _ = program
+					.state
+					.provenance
+					.advance(step, report.operator_error_bound());
+			}
 			Ok((program.retain_compilation_evidence(evidence)?, report))
 		})
 	}

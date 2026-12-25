@@ -15,6 +15,10 @@ pub struct Region {
 	pub result: Type,
 	pub gate: bool,
 	pub oracle: Option<OracleId>,
+	/// True only for target-fused synthetic oracle regions inside a target publication.
+	/// Portable verification and Artifact v4 reject `terminal_fused == true`.
+	#[cfg_attr(feature = "serde", serde(default))]
+	pub terminal_fused: bool,
 }
 /// Mutable candidate representation. No executor should accept it directly.
 #[derive(Debug, Clone, PartialEq)]
@@ -33,14 +37,37 @@ impl Program {
 
 	/// Independently verify ownership, CFG, dominance, types, memory effects and resources.
 	///
+	/// Rejects any region marked `terminal_fused`.
+	///
+	/// # Errors
+	/// Rejects any malformed, target-fused, or unsupported executable representation.
+	pub fn verify(self, limits: CompileLimits) -> Result<VerifiedProgram, SemanticError> {
+		if self.regions.iter().any(|region| region.terminal_fused) {
+			return Err(SemanticError::invalid(
+				"target-fused regions cannot pass portable SSA verification",
+			));
+		}
+		self.verify_inner(limits)
+	}
+
+	/// Independently verify a target-stage SSA program that may contain
+	/// `terminal_fused` synthetic oracle regions. Never use for portable stages.
+	///
 	/// # Errors
 	/// Rejects any malformed or unsupported executable representation.
-	pub fn verify(self, limits: CompileLimits) -> Result<VerifiedProgram, SemanticError> {
-		let requirements = verify::verify(&self, limits)?;
+	pub fn verify_target(self, limits: CompileLimits) -> Result<VerifiedProgram, SemanticError> {
+		self.verify_inner(limits)
+	}
+
+	fn verify_inner(self, limits: CompileLimits) -> Result<VerifiedProgram, SemanticError> {
+		let summary = verify::verify(&self, limits)?;
 		Ok(VerifiedProgram {
 			program: self,
 			snapshot: SnapshotId(ProgramId::fresh()?),
-			requirements,
+			requirements: summary.requirements,
+			reachable_payloads: summary.reachable_payloads,
+			reachable_oracles: summary.reachable_oracles,
+			reachable_reset: summary.reachable_reset,
 		})
 	}
 }
@@ -79,12 +106,33 @@ pub struct VerifiedProgram {
 	program: Program,
 	snapshot: SnapshotId,
 	requirements: BackendRequirements,
+	reachable_payloads: std::collections::BTreeSet<usize>,
+	reachable_oracles: std::collections::BTreeSet<usize>,
+	reachable_reset: bool,
 }
 impl VerifiedProgram {
 	/// Backend requirements derived when this snapshot was verified.
 	#[must_use]
 	pub const fn requirements(&self) -> BackendRequirements {
 		self.requirements
+	}
+
+	/// Capture IDs of `Payload` instructions reachable from the entry region.
+	#[must_use]
+	pub const fn reachable_payloads(&self) -> &std::collections::BTreeSet<usize> {
+		&self.reachable_payloads
+	}
+
+	/// Capture IDs of `Oracle` regions reachable from the entry region.
+	#[must_use]
+	pub const fn reachable_oracles(&self) -> &std::collections::BTreeSet<usize> {
+		&self.reachable_oracles
+	}
+
+	/// Whether any `Reset` instruction is reachable from the entry region.
+	#[must_use]
+	pub const fn reachable_reset(&self) -> bool {
+		self.reachable_reset
 	}
 
 	#[must_use]

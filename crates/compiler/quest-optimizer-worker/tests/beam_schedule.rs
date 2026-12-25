@@ -1,12 +1,11 @@
 #![cfg(all(feature = "zx", feature = "mitm", target_os = "linux"))]
 use googletest::prelude::*;
 use quest_compile::{
-	ApproximationMode, BeamOptions, BeamWorkerFamily, CostProfile, DeploymentKind,
-	DeploymentSnapshot, Error, Gate, OptimizationLimits, OptimizationOptions, OptimizationTarget,
-	Optimizer, QuantumRegionBuilder, certified, optimizer,
+	BeamOptions, BeamWorkerFamily, CostProfile, DeploymentKind, DeploymentSnapshot, Error, Gate,
+	OptimizationTarget, QuantumRegionBuilder, TargetOptimizer, TargetOptions, certified, optimizer,
 };
 
-fn clifford_options(width: usize) -> quest_compile::Result<OptimizationOptions> {
+fn clifford_options(width: usize) -> quest_compile::Result<TargetOptions> {
 	let amplitudes = 1u64
 		.checked_shl(u32::try_from(width).map_err(|_| Error::Budget("test width"))?)
 		.ok_or(Error::Budget("test width"))?;
@@ -20,11 +19,10 @@ fn clifford_options(width: usize) -> quest_compile::Result<OptimizationOptions> 
 		1,
 		amplitudes,
 	)?;
-	OptimizationOptions::new(
-		OptimizationTarget::once(deployment, CostProfile::CliffordTV2)?,
-		OptimizationLimits::default(),
-		ApproximationMode::Disabled,
-	)
+	Ok(TargetOptions::default_for(OptimizationTarget::once(
+		deployment,
+		CostProfile::CliffordTV2,
+	)?))
 }
 
 fn real_worker() -> Result<optimizer::Client> {
@@ -45,7 +43,8 @@ fn real_worker_rotates_zx_and_exact_mitm_across_windows_and_releases_leases() ->
 	builder.gate(Gate::H, &[q], &[])?;
 	builder.gate(Gate::Z, &[q], &[])?;
 	builder.gate(Gate::H, &[q], &[])?;
-	let optimizer = Optimizer::from_region(builder.finish()?, &[], clifford_options(1)?)?;
+	let bound = builder.finish()?.bind(&[])?;
+	let optimizer = TargetOptimizer::from_bound(bound, clifford_options(1)?)?;
 	let ledger = optimizer.ledger().clone();
 	let outcome = optimizer.search_with_workers(
 		BeamOptions::new(1, 1, 32, 4)?,
@@ -56,7 +55,7 @@ fn real_worker_rotates_zx_and_exact_mitm_across_windows_and_releases_leases() ->
 			..certified::Limits::default()
 		},
 	)?;
-	let report = outcome.search_report().ok_or(Error::InvalidId)?;
+	let report = outcome.report();
 	expect_eq!(report.worker_requests(), 4);
 	let trace = report.worker_trace();
 	expect_eq!(trace.len(), 4);
@@ -89,14 +88,15 @@ fn real_worker_cap_of_two_gives_zx_and_exact_mitm_one_turn_each() -> Result<()> 
 	builder.gate(Gate::H, &[q], &[])?;
 	builder.gate(Gate::Z, &[q], &[])?;
 	builder.gate(Gate::H, &[q], &[])?;
-	let optimizer = Optimizer::from_region(builder.finish()?, &[], clifford_options(1)?)?;
+	let bound = builder.finish()?.bind(&[])?;
+	let optimizer = TargetOptimizer::from_bound(bound, clifford_options(1)?)?;
 	let outcome = optimizer.search_with_workers(
 		BeamOptions::new(1, 1, 32, 2)?,
 		&real_worker()?,
 		12,
 		certified::Limits::default(),
 	)?;
-	let report = outcome.search_report().ok_or(Error::InvalidId)?;
+	let report = outcome.report();
 	expect_eq!(report.worker_requests(), 2);
 	let trace = report.worker_trace();
 	expect_eq!(

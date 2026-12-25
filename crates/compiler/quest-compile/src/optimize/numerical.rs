@@ -3,7 +3,7 @@ use super::{
 	OptimizationReport, Rewrite, RewriteKind,
 	fusion::{FusionStatus, FusionUsage, Order, Prepared, matrix_bytes},
 };
-use crate::{BoundRegion, Error, Instruction, Operation, Result};
+use crate::{BoundRegion, Error, FusedRegion, Instruction, Operation, Result, VerifiedFusionOrder};
 use std::{sync::Arc, time::Instant};
 
 /// Weights for the portable numerical fusion heuristic.
@@ -136,14 +136,14 @@ pub trait NumericalPasses: Sized {
 	fn logical_estimate(&self, profile: SimulatorProfile) -> Result<LogicalEstimate>;
 	/// # Errors
 	/// Rejects invalid semantic candidates, incompatible interfaces, and configured resource limits.
-	fn fuse(self, options: FusionOptions) -> Result<(Self, OptimizationReport)>;
+	fn fuse(self, options: FusionOptions) -> Result<(FusedRegion, OptimizationReport)>;
 	/// # Errors
 	/// Rejects invalid semantic candidates, incompatible interfaces, and configured resource limits.
 	fn fuse_with_profile(
 		self,
 		options: FusionOptions,
 		profile: SimulatorProfile,
-	) -> Result<(Self, OptimizationReport)>;
+	) -> Result<(FusedRegion, OptimizationReport)>;
 }
 impl NumericalPasses for BoundRegion {
 	fn logical_estimate(&self, profile: SimulatorProfile) -> Result<LogicalEstimate> {
@@ -199,22 +199,23 @@ impl NumericalPasses for BoundRegion {
 	/// Fuse with the default state-vector cost profile.
 	/// # Errors
 	/// Rejects invalid identifiers and resource-accounting overflow.
-	fn fuse(self, options: FusionOptions) -> Result<(Self, OptimizationReport)> {
+	fn fuse(self, options: FusionOptions) -> Result<(FusedRegion, OptimizationReport)> {
 		self.fuse_with_profile(options, SimulatorProfile::StateVector)
 	}
 	/// Fuse adjacent operations over a bounded union of ordered operands.
 	/// Shared controls remain external; differing signed controls are embedded.
 	/// Effects and conditionals terminate blocks. The numerical
-	/// result carries all original occurrence identities as provenance.
+	/// result carries all original occurrence identities as provenance and is
+	/// strictly terminal (`FusedRegion`).
 	/// # Errors
 	/// Rejects invalid inputs, resource-accounting overflow or an insufficient
 	/// allowance for the initial report, history and ordering witness. Optional
 	/// exhaustion preserves prior rewrites in the verified result.
 	fn fuse_with_profile(
-		mut self,
+		self,
 		options: FusionOptions,
 		profile: SimulatorProfile,
-	) -> Result<(Self, OptimizationReport)> {
+	) -> Result<(FusedRegion, OptimizationReport)> {
 		let start = Instant::now();
 		let mut prepared = Prepared::new(
 			&self,
@@ -280,7 +281,7 @@ impl NumericalPasses for BoundRegion {
 		report.matrix_work = usage.matrix_work;
 		report.peak_matrix_bytes = usage.peak;
 		report.fusion_status = Some(usage.status);
-		if !report.rewrites.is_empty() {
+		let fused = if !report.rewrites.is_empty() {
 			let dependencies = prepared.trace.verify(
 				&self,
 				self.instructions().iter().map(Instruction::id),
@@ -288,42 +289,44 @@ impl NumericalPasses for BoundRegion {
 				&prepared.history,
 			)?;
 			let history = Arc::new(prepared.history);
-			// The original and its report remain authoritative until the
-			// replacement passes the compiled region's own admission checks.
-			match self
-				.clone()
-				.replace_compiled(output, dependencies, Arc::clone(&history))
-			{
+			let verified =
+				VerifiedFusionOrder::verify(&self, output, dependencies, Arc::clone(&history));
+			match verified.and_then(|order| self.clone().into_fused(order)) {
 				Ok(program) => {
 					report.provenance = history;
-					self = program;
+					program
 				}
-				Err(Error::Budget("compiled region storage") | Error::StorageLimit) => {
+				Err(Error::Budget("compiled region storage" | "fused region storage") | Error::StorageLimit) => {
 					report.rewrites.clear();
 					report.fusion_status = Some(FusionStatus::ProgramBytes);
+					let identity = VerifiedFusionOrder::identity(&self)?;
+					self.into_fused(identity)?
 				}
 				Err(error) => return Err(error),
 			}
-		}
-		report.finish_fusion(self, before, start)
+		} else {
+			let identity = VerifiedFusionOrder::identity(&self)?;
+			self.into_fused(identity)?
+		};
+		report.finish_fusion(fused, before, start)
 	}
 }
 
 impl OptimizationReport {
 	fn finish_fusion(
 		mut self,
-		program: BoundRegion,
+		program: FusedRegion,
 		before: LogicalEstimate,
 		start: Instant,
-	) -> Result<(BoundRegion, Self)> {
+	) -> Result<(FusedRegion, Self)> {
 		let after = if self.rewrites.is_empty() {
 			before
 		} else {
 			self.claim = self.claim.changed(
-				crate::OptimizerSnapshot::Bound(program.snapshot_id()),
+				crate::OptimizerSnapshot::Fused(program.snapshot_id()),
 				crate::PassClaim::NumericalRounding,
 			);
-			program.logical_estimate(before.profile)?
+			logical_estimate_from_fused(&program, before.profile)?
 		};
 		self.after_operations = program.instructions().len();
 		self.matrix_bytes = program.matrix_bytes();
@@ -332,4 +335,58 @@ impl OptimizationReport {
 		self.elapsed = start.elapsed();
 		Ok((program, self))
 	}
+}
+
+fn logical_estimate_from_fused(
+	fused: &FusedRegion,
+	profile: SimulatorProfile,
+) -> Result<LogicalEstimate> {
+	let mut estimate = LogicalEstimate {
+		profile,
+		dependency_depth: fused.dependency_depth(),
+		..LogicalEstimate::default()
+	};
+	let multiplier = match profile {
+		SimulatorProfile::StateVector => 1,
+		SimulatorProfile::DensityMatrix => 2,
+	};
+	for instruction in fused.instructions() {
+		let operation = instruction.operation();
+		if matches!(operation, Operation::Barrier { .. }) {
+			continue;
+		}
+		estimate.logical_operations = estimate
+			.logical_operations
+			.checked_add(1)
+			.ok_or(Error::Budget("logical operation count"))?;
+		estimate.estimated_passes = estimate
+			.estimated_passes
+			.checked_add(multiplier)
+			.ok_or(Error::Budget("logical pass estimate"))?;
+		estimate.arithmetic_per_element = operation_work(operation)?
+			.checked_mul(multiplier)
+			.and_then(|work| estimate.arithmetic_per_element.checked_add(work))
+			.ok_or(Error::Budget("arithmetic cost"))?;
+		estimate.matrix_bytes = estimate
+			.matrix_bytes
+			.checked_add(matrix_bytes(operation)?)
+			.ok_or(Error::Budget("program matrices"))?;
+		if let Operation::Numerical { matrix, .. } = operation {
+			estimate.maximum_matrix_qubits =
+				estimate.maximum_matrix_qubits.max(matrix.num_qubits());
+		}
+		if matches!(
+			operation,
+			Operation::Gate {
+				gate: crate::BoundGate::T | crate::BoundGate::Tdg,
+				..
+			}
+		) {
+			estimate.t_count = estimate
+				.t_count
+				.checked_add(1)
+				.ok_or(Error::Budget("T-count"))?;
+		}
+	}
+	Ok(estimate)
 }

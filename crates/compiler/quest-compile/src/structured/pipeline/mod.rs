@@ -1,28 +1,16 @@
 //! Conservative composition of analysis, exact SSA cleanup and terminal fusion.
 mod forecast;
 use crate::{
-	BudgetCategory, BudgetLease, BudgetLedger, CostComparison, LanguageError, OptimizationOptions,
-	Program, StructuredQuantumOptions, StructuredQuantumReport, StructuredTerminalError,
-	StructuredTerminalOutcome, StructuredTerminalReport, TerminalOptions, TerminalStatus, Verified,
+	BudgetCategory, BudgetLease, BudgetLedger, CostComparison, LanguageError, Program,
+	StructuredQuantumOptions, StructuredQuantumReport, StructuredTerminalError,
+	StructuredTerminalOutcome, StructuredTerminalReport, TargetOptions, TargetSkippedStage,
+	TerminalStatus, Verified,
 };
-use forecast::compare;
+use forecast::{BlockCompare, compare};
 use quest_language::ssa::{self, QuantumFlow, QuantumFlowLimits, QuantumFlowUsage};
 use std::sync::Arc;
 
 type Result<T> = std::result::Result<T, StructuredTerminalError>;
-
-/// Stages which need an additional structured adapter or a known cost comparison.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StructuredSkippedStage {
-	/// Worker beam candidates currently require an ideal or bound finite circuit.
-	WorkerSearch,
-	/// Runtime communication is unknown and the proposed trace would change.
-	UnknownCommunication,
-	/// At least one changed block has a dynamic gate or an opaque call.
-	StaticCostComparison,
-	/// The complete terminal candidate did not strictly improve any block.
-	NoStrictImprovement,
-}
 
 #[derive(Debug, Clone)]
 pub struct StructuredPipelineReport {
@@ -31,7 +19,7 @@ pub struct StructuredPipelineReport {
 	exact: Option<StructuredQuantumReport>,
 	terminal: Option<StructuredTerminalReport>,
 	status: TerminalStatus,
-	skipped: Vec<StructuredSkippedStage>,
+	skipped: Vec<TargetSkippedStage>,
 }
 impl StructuredPipelineReport {
 	#[must_use]
@@ -55,7 +43,7 @@ impl StructuredPipelineReport {
 		self.status
 	}
 	#[must_use]
-	pub fn skipped_stages(&self) -> &[StructuredSkippedStage] {
+	pub fn skipped_stages(&self) -> &[TargetSkippedStage] {
 		&self.skipped
 	}
 }
@@ -190,12 +178,12 @@ fn exact_candidate(
 impl StructuredPipelineReport {
 	/// Admit the fixed report before moving a previously admitted input.
 	pub(crate) fn reserve(ledger: &BudgetLedger) -> crate::Result<BudgetLease> {
-		// One Arc and the vector for the two possible skipped stages.
+		// One Arc and the vector for possible skipped stages.
 		let fixed = const {
 			size_of::<Self>()
 				+ size_of::<[usize; 2]>()
 				+ size_of::<[BudgetLease; 2]>()
-				+ size_of::<[StructuredSkippedStage; 2]>()
+				+ size_of::<[TargetSkippedStage; 3]>()
 		};
 		ledger.reserve(
 			BudgetCategory::Provenance,
@@ -222,11 +210,11 @@ impl StructuredPipelineReport {
 		baseline: StructuredTerminalOutcome,
 		candidate: Candidate,
 		blocks: usize,
-		options: &OptimizationOptions,
+		options: &TargetOptions,
 		ledger: &BudgetLedger,
 	) -> Result<StructuredTerminalOutcome> {
 		let challenger = candidate.program.fuse_terminal_admitted(
-			TerminalOptions::default(),
+			options.terminal(),
 			options,
 			ledger,
 			candidate.lease,
@@ -236,16 +224,19 @@ impl StructuredPipelineReport {
 			self.status = challenger.report().status();
 		}
 		match compare(&challenger, &baseline, blocks, options, ledger) {
-			Ok(CostComparison::Better) => {
+			Ok(BlockCompare::Cost(CostComparison::Better)) => {
 				self.exact = Some(candidate.exact);
 				return Ok(challenger);
 			}
-			Ok(CostComparison::Unscorable) => self
-				.skipped
-				.push(StructuredSkippedStage::StaticCostComparison),
-			Ok(_) => self
-				.skipped
-				.push(StructuredSkippedStage::NoStrictImprovement),
+			Ok(BlockCompare::EffectSequenceChanged) => {
+				self.skipped.push(TargetSkippedStage::EffectSequenceChanged);
+			}
+			Ok(BlockCompare::Cost(CostComparison::Unscorable)) => {
+				self.skipped.push(TargetSkippedStage::StaticCostComparison);
+			}
+			Ok(BlockCompare::Cost(_)) => {
+				self.skipped.push(TargetSkippedStage::NoStrictImprovement);
+			}
 			Err(error) => self.status = error.exhaustion()?,
 		}
 		Ok(baseline)
@@ -253,27 +244,9 @@ impl StructuredPipelineReport {
 }
 
 impl Program<Verified> {
-	/// Run bounded value-flow analysis, exact cleanup and terminal fusion.
-	/// Exact candidates and originals receive the same terminal policy. Publish
-	/// only when every comparable block is no worse and at least one improves.
-	/// Worker search remains available on finite ideal/bound circuit entrypoints.
-	/// # Errors
-	/// Rejects malformed publications and mandatory admission failure. Optional
-	/// exhaustion retains the last fully admitted publication and records its status.
-	pub fn optimize_structured(
-		self,
-		options: &OptimizationOptions,
-		ledger: &BudgetLedger,
-	) -> Result<StructuredPipelineOutcome> {
-		super::terminal::validate_target(&self, options)?;
-		let input = ledger.admit_structured(&self, 0)?;
-		let report = StructuredPipelineReport::reserve(ledger)?;
-		self.optimize_structured_admitted(options, ledger, input, report)
-	}
-
 	pub(crate) fn optimize_structured_admitted(
 		self,
-		options: &OptimizationOptions,
+		options: &TargetOptions,
 		ledger: &BudgetLedger,
 		input: BudgetLease,
 		report_lease: BudgetLease,
@@ -288,15 +261,15 @@ impl Program<Verified> {
 			exact: None,
 			terminal: None,
 			status: TerminalStatus::Complete,
-			skipped: Vec::with_capacity(2),
+			skipped: Vec::with_capacity(3),
 		};
-		report.skipped.push(StructuredSkippedStage::WorkerSearch);
+		report.skipped.push(TargetSkippedStage::WorkerSearch);
 		let candidate = analyze(&self, ledger).and_then(|usage| {
 			report.flow = Some(usage);
 			if options.target().deployment().distributed() {
 				report
 					.skipped
-					.push(StructuredSkippedStage::UnknownCommunication);
+					.push(TargetSkippedStage::UnknownCommunication);
 				Ok(None)
 			} else {
 				exact_candidate(&self, input.bytes(), ledger)
@@ -310,7 +283,7 @@ impl Program<Verified> {
 			}
 		};
 		let baseline =
-			self.fuse_terminal_admitted(TerminalOptions::default(), options, ledger, input, 0)?;
+			self.fuse_terminal_admitted(options.terminal(), options, ledger, input, 0)?;
 		report.status = baseline.report().status();
 		let selected = match candidate {
 			Some(candidate)

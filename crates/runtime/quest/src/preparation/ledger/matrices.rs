@@ -8,9 +8,8 @@ use crate::{
 };
 use quest_compile::{
 	NumericalOperator,
-	dispatch_recipe::{MatrixKey, MatrixRecipe},
+	dispatch_recipe::{MatrixRecipe, MatrixTable},
 };
-use std::collections::BTreeMap;
 
 /// One signed descriptor, independent of the physical pair it selects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -33,14 +32,14 @@ pub(super) struct MatrixProfile {
 	pub(super) states: Vec<i32>,
 }
 
-/// The retained operators keep the addresses in both lookup tables live.
+/// The retained operators keep the `Arc` storage handles in both lookup tables live.
 /// Only the insertion-ordered vectors reach materialization.
 #[derive(Default)]
 pub(super) struct MatrixVariants {
 	profiles: Vec<MatrixProfile>,
 	pairs: Vec<PairRequest>,
-	ids: BTreeMap<MatrixKey, MatrixId>,
-	pair_ids: BTreeMap<MatrixKey, MatrixPairId>,
+	ids: MatrixTable<MatrixId>,
+	pair_ids: MatrixTable<MatrixPairId>,
 }
 impl MatrixVariants {
 	/// Unitary evidence and recipe sizing are checked even for a repeat: an invalid
@@ -59,12 +58,10 @@ impl MatrixVariants {
 			return Err(Error::Value("matrix and controls exceed register width"));
 		}
 		let entries = matrix_entries(recipe)?;
-		let key = recipe.profile_key();
-		if let Some(&id) = self.ids.get(&key) {
+		if let Some(&id) = self.ids.get_profile(recipe) {
 			return Ok(id);
 		}
-		let pair_key = recipe.pair_key();
-		let existing = self.pair_ids.get(&pair_key).copied();
+		let existing = self.pair_ids.get_pair(recipe).copied();
 		let mut charge = MatrixCharge::profile(recipe, self.ids.is_empty())?;
 		if existing.is_none() {
 			charge.add_pair(matrix, recipe, entries, inputs.gpu)?;
@@ -94,15 +91,18 @@ impl MatrixVariants {
 		budget.charge(Kind::MatrixVariant, 1, charge.retained)?;
 		budget.charge(Kind::MatrixLookup, 0, charge.lookup)?;
 		budget.charge(Kind::MatrixUpload, 0, charge.upload)?;
-		let pair = existing.unwrap_or_else(|| {
-			let id = MatrixPairId(self.pairs.len());
-			self.pairs.push((matrix.clone(), embedding));
-			self.pair_ids.insert(pair_key, id);
-			id
-		});
+		let pair = match existing {
+			Some(id) => id,
+			None => {
+				let id = MatrixPairId(self.pairs.len());
+				self.pairs.push((matrix.clone(), embedding));
+				self.pair_ids.insert_pair(recipe, id)?;
+				id
+			}
+		};
 		let id = MatrixId(self.profiles.len());
 		self.profiles.push(MatrixProfile { pair, states });
-		self.ids.insert(key, id);
+		self.ids.insert_profile(recipe, id)?;
 		Ok(id)
 	}
 
@@ -149,7 +149,7 @@ struct MatrixCharge {
 	upload: usize,
 }
 impl MatrixCharge {
-	const KEY: usize = size_of::<MatrixKey>() + 256;
+	const KEY: usize = MatrixTable::<MatrixId>::entry_bytes() + 128;
 
 	fn profile(recipe: MatrixRecipe<'_>, first: bool) -> Result<Self> {
 		let states = if recipe.uses_native_controls() {

@@ -2,19 +2,11 @@
 use super::{bench_stage, reference};
 use criterion::Criterion;
 use quest_compile::{
-	ApproximationMode, BeamOptions, CostProfile, DeploymentKind, DeploymentSnapshot, Gate,
-	OptimizationLimits, OptimizationOptions, OptimizationTarget, Optimizer, OptimizerInput,
-	PassClaim, QuantumRegion, QuantumRegionBuilder, RegionPlan,
+	BeamOptions, CostProfile, DeploymentKind, DeploymentSnapshot, Gate, OptimizationTarget,
+	PassClaim, QuantumRegion, QuantumRegionBuilder, TargetOptimizer, TargetOptions,
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-
-fn bound_plan(input: OptimizerInput) -> Result<RegionPlan> {
-	match input {
-		OptimizerInput::Region { bound, .. } | OptimizerInput::Bound(bound) => Ok(bound.plan()?),
-		OptimizerInput::VerifiedStructured(_) => Err("expected bound region output".into()),
-	}
-}
 
 /// Seven-instruction Clifford circuit with two barrier-separated windows:
 /// `H; X; H` (equals `Z`) and `H; Z; H` (equals `X`).
@@ -58,32 +50,28 @@ fn native_pair() -> Result<QuantumRegion> {
 	Ok(builder.finish()?)
 }
 
-fn options_for(profile: CostProfile) -> Result<OptimizationOptions> {
+fn options_for(profile: CostProfile) -> Result<TargetOptions> {
 	let deployment =
 		DeploymentSnapshot::new(DeploymentKind::StateVector, 1, false, false, false, 0, 1, 2)?;
-	Ok(OptimizationOptions::new(
-		OptimizationTarget::once(deployment, profile)?,
-		OptimizationLimits::default(),
-		ApproximationMode::Disabled,
-	)?)
+	Ok(TargetOptions::default_for(OptimizationTarget::once(
+		deployment, profile,
+	)?))
 }
 
 fn verify_local(
 	name: &str,
 	region: &QuantumRegion,
-	config: &OptimizationOptions,
+	config: &TargetOptions,
 	beam: BeamOptions,
 	expected_claim: PassClaim,
 ) -> Result<()> {
-	let input_plan = region.clone().bind(&[])?.plan()?;
-	let optimizer = Optimizer::from_region(region.clone(), &[], config.clone())?;
+	let bound = region.clone().bind(&[])?;
+	let input_plan = bound.clone().plan()?;
+	let optimizer = TargetOptimizer::from_bound(bound, config.clone())?;
 	let ledger = optimizer.ledger().clone();
 	let outcome = optimizer.search(beam)?;
-	let report = outcome
-		.search_report()
-		.ok_or("missing BeamReport on local search")?;
-	if outcome.claim().kind() != expected_claim || outcome.claim().output() != outcome.snapshot_id()
-	{
+	let report = outcome.report();
+	if outcome.claim().kind() != expected_claim {
 		return Err(format!(
 			"{name} unexpected claim {:?} (expected {expected_claim:?})",
 			outcome.claim().kind()
@@ -99,24 +87,27 @@ fn verify_local(
 		.into());
 	}
 	let budget = outcome.budget();
-	let steps = report.selected_steps().len();
+	let steps = outcome.selected_steps().len();
 	let rounds = report.rounds();
 	let generated = report.generated();
 	let admitted = report.admitted();
 	let claim_kind = outcome.claim().kind();
-	let output_plan = bound_plan(outcome.into_input())?;
-	let (error, column) = reference::worst_column(&input_plan, &output_plan)?;
+	let (error, column) = reference::worst_column_instructions(
+		input_plan.num_qubits(),
+		input_plan.instructions(),
+		outcome.instructions(),
+	)?;
 	if error > 1e-12 {
 		return Err(format!("{name} column {column} error {error}").into());
 	}
 	eprintln!(
 		"{name} claim={claim_kind:?} steps={steps} rounds={rounds} generated={generated} admitted={admitted} worker_requests=0 out_ops={} max_error={error:e} work={} peak_bytes={} retained_bytes={}",
-		output_plan.instructions().len(),
+		outcome.instructions().len(),
 		budget.work,
 		budget.peak_bytes,
 		budget.retained_bytes,
 	);
-	drop(output_plan);
+	drop(outcome);
 	if ledger.usage().retained_bytes != 0 {
 		return Err(format!(
 			"{name} leaked {} retained bytes",
@@ -157,7 +148,8 @@ fn local_benchmarks(criterion: &mut Criterion) -> Result<()> {
 	for (name, region, config, beam, expected_claim) in cases {
 		verify_local(name, &region, config, beam, expected_claim)?;
 		bench_stage(criterion, name, &region, |input| -> Result<_> {
-			Ok(Optimizer::from_region(input, &[], config.clone())?.search(beam)?)
+			let bound = input.bind(&[])?;
+			Ok(TargetOptimizer::from_bound(bound, config.clone())?.search(beam)?)
 		})?;
 	}
 	Ok(())
@@ -165,12 +157,12 @@ fn local_benchmarks(criterion: &mut Criterion) -> Result<()> {
 
 #[cfg(all(feature = "workers", target_os = "linux"))]
 mod worker_cases {
-	use super::{Result, bound_plan, options_for, reference, windowed_clifford};
+	use super::{Result, options_for, reference, windowed_clifford};
 	use crate::bench_stage;
 	use criterion::Criterion;
 	use quest_compile::{
-		BeamOptions, BeamWorkerDisposition, BeamWorkerFamily, CostProfile, Optimizer, PassClaim,
-		QuantumRegion, certified, optimizer,
+		BeamOptions, BeamWorkerDisposition, BeamWorkerFamily, CostProfile, PassClaim,
+		QuantumRegion, TargetOptimizer, certified, optimizer,
 	};
 	use std::path::PathBuf;
 
@@ -242,14 +234,13 @@ mod worker_cases {
 		limits: certified::Limits,
 	) -> Result<()> {
 		let config = options_for(CostProfile::CliffordTV2)?;
-		let input_plan = region.clone().bind(&[])?.plan()?;
-		let optimizer = Optimizer::from_region(region.clone(), &[], config)?;
+		let bound = region.clone().bind(&[])?;
+		let input_plan = bound.clone().plan()?;
+		let optimizer = TargetOptimizer::from_bound(bound, config)?;
 		let ledger = optimizer.ledger().clone();
 		let beam = BeamOptions::new(1, 1, 32, cap)?;
 		let outcome = optimizer.search_with_workers(beam, client, seed, limits)?;
-		let report = outcome
-			.search_report()
-			.ok_or("missing BeamReport on worker search")?;
+		let report = outcome.report();
 		let actual_trace: Vec<_> = report
 			.worker_trace()
 			.iter()
@@ -270,10 +261,7 @@ mod worker_cases {
 			)
 			.into());
 		}
-		if outcome.claim().kind() != PassClaim::ExactReplayed
-			|| report.exact_regions().len() != 1
-			|| outcome.claim().output() != outcome.snapshot_id()
-		{
+		if outcome.claim().kind() != PassClaim::ExactReplayed || report.exact_regions().len() != 1 {
 			return Err(format!(
 				"{name} unexpected claim {:?} or exact certificate count {}",
 				outcome.claim().kind(),
@@ -284,29 +272,32 @@ mod worker_cases {
 		let budget = outcome.budget();
 		let claim_kind = outcome.claim().kind();
 		let stop_reason = outcome.stop_reason();
-		let steps = report.selected_steps().len();
+		let steps = outcome.selected_steps().len();
 		let worker_requests = report.worker_requests();
 		let exact_certs = report.exact_regions().len();
-		let output_plan = bound_plan(outcome.into_input())?;
-		if output_plan.instructions().len() != 5 {
+		if outcome.instructions().len() != 5 {
 			return Err(format!(
 				"{name} expected 5 instructions, got {}",
-				output_plan.instructions().len()
+				outcome.instructions().len()
 			)
 			.into());
 		}
-		let (error, column) = reference::worst_column(&input_plan, &output_plan)?;
+		let (error, column) = reference::worst_column_instructions(
+			input_plan.num_qubits(),
+			input_plan.instructions(),
+			outcome.instructions(),
+		)?;
 		if error > 1e-12 {
 			return Err(format!("{name} column {column} error {error}").into());
 		}
 		eprintln!(
 			"{name} claim={claim_kind:?} stop={stop_reason:?} steps={steps} worker_requests={worker_requests} exact_certs={exact_certs} out_ops={} max_error={error:e} work={} peak_bytes={} retained_bytes={} trace={actual_trace:?}",
-			output_plan.instructions().len(),
+			outcome.instructions().len(),
 			budget.work,
 			budget.peak_bytes,
 			budget.retained_bytes,
 		);
-		drop(output_plan);
+		drop(outcome);
 		if ledger.usage().retained_bytes != 0 {
 			return Err(format!(
 				"{name} leaked {} retained bytes",
@@ -334,8 +325,10 @@ mod worker_cases {
 			verify_worker_case(name, &region, cap, seed, &client, limits)?;
 			let beam = BeamOptions::new(1, 1, 32, cap)?;
 			bench_stage(criterion, name, &region, |input| -> Result<_> {
-				Ok(Optimizer::from_region(input, &[], config.clone())?
-					.search_with_workers(beam, &client, seed, limits)?)
+				let bound = input.bind(&[])?;
+				Ok(TargetOptimizer::from_bound(bound, config.clone())?.search_with_workers(
+					beam, &client, seed, limits,
+				)?)
 			})?;
 		}
 		Ok(())

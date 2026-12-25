@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static NEXT_PROGRAM: AtomicU64 = AtomicU64::new(1);
 static NEXT_SNAPSHOT: AtomicU64 = AtomicU64::new(1);
 static NEXT_BOUND_SNAPSHOT: AtomicU64 = AtomicU64::new(1);
+static NEXT_FUSED_SNAPSHOT: AtomicU64 = AtomicU64::new(1);
 
 pub(super) fn fresh_program_owner() -> Result<u64> {
 	NEXT_PROGRAM
@@ -33,6 +34,17 @@ pub fn fresh_bound_snapshot_id() -> Result<BoundSnapshotId> {
 		})
 		.map_err(|_| Error::Budget("bound snapshot identifiers"))?;
 	Ok(BoundSnapshotId(id))
+}
+/// Mint an identity for one new terminal fused publication.
+/// # Errors
+/// Rejects exhausted fused snapshot identifiers.
+pub fn fresh_fused_snapshot_id() -> Result<FusedSnapshotId> {
+	let id = NEXT_FUSED_SNAPSHOT
+		.try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+			value.checked_add(1)
+		})
+		.map_err(|_| Error::Budget("fused snapshot identifiers"))?;
+	Ok(FusedSnapshotId(id))
 }
 
 pub(super) fn add_retained(total: &mut usize, addition: usize) -> Result<()> {
@@ -103,6 +115,16 @@ impl RegionSnapshotId {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BoundSnapshotId(u64);
 impl BoundSnapshotId {
+	#[must_use]
+	pub const fn value(self) -> u64 {
+		self.0
+	}
+}
+/// Identity of one immutable terminal fused publication.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct FusedSnapshotId(u64);
+impl FusedSnapshotId {
 	#[must_use]
 	pub const fn value(self) -> u64 {
 		self.0

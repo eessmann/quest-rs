@@ -185,7 +185,13 @@ fn reconstructed_conditional_cannot_spend_operand_allowance_on_another_matrix() 
 	let provenance = bound.provenance_arc().clone();
 	let dependencies = bound.dependencies().to_vec();
 	expect_true!(matches!(
-		bound.replace_compiled(instructions, dependencies, provenance),
+		quest_language::quantum::VerifiedFusionOrder::verify(
+			&bound,
+			instructions,
+			dependencies,
+			provenance,
+		)
+		.and_then(|order| bound.into_fused(order)),
 		Err(Error::Budget(_))
 	));
 	Ok(())
@@ -289,7 +295,9 @@ fn exact_fit_replacement_refreshes_the_published_allocation_keys() -> Result<()>
 		controls: [].into(),
 	};
 	let history = bound.provenance_arc().clone();
-	let replaced = bound.replace_compiled(instructions, vec![], history)?;
+	let order =
+		quest_language::quantum::VerifiedFusionOrder::verify(&bound, instructions, vec![], history)?;
+	let replaced = bound.into_fused(order)?;
 	expect_eq!(replaced.matrix_bytes(), 128);
 	let mut storage = RetainedStorage::default();
 	replaced.retained_bytes_with(&mut storage)?;
@@ -312,8 +320,95 @@ fn empty_replacement_has_no_matrix_or_operation_charge() -> Result<()> {
 	.finish()?
 	.bind(&[])?;
 	let history = source.provenance_arc().clone();
-	let replaced = source.replace_compiled(vec![], vec![], history)?;
+	let order =
+		quest_language::quantum::VerifiedFusionOrder::verify(&source, vec![], vec![], history)?;
+	let replaced = source.into_fused(order)?;
 	expect_eq!(replaced.matrix_bytes(), 0);
 	expect_eq!(replaced.storage_walk_bytes(), 0);
+	Ok(())
+}
+
+#[gtest]
+fn nested_conditional_emits_classical_stochastic_and_density_requirements() -> Result<()> {
+	let half = scaled_identity(0.5)?;
+	let kraus: Vec<_> = vec![half; 4];
+	let mut program = builder(256)?;
+	let q = program.qubit(0)?;
+	let bit = program.bit(0)?;
+	program.measure(q, bit)?;
+	program.gate_if(bit, true, Gate::X, &[q], &[])?;
+	program.reset(q)?;
+	let source = program.finish()?;
+	let mut occurrences = source.occurrences().clone();
+	occurrences.get_mut(1).ok_or(Error::InvalidId)?.operation = SemanticOperation::Conditional {
+		bit,
+		expected: true,
+		operation: Box::new(SemanticOperation::Conditional {
+			bit,
+			expected: true,
+			operation: Box::new(SemanticOperation::Channel {
+				kraus: kraus.into(),
+				targets: [q].into(),
+			}),
+		}),
+	};
+	let nested = QuantumRegion::from_parts(
+		source.owner(),
+		1,
+		1,
+		vec![],
+		occurrences,
+		vec![],
+		source.limits(),
+		source.provenance_arc().clone(),
+	)?;
+	let bound = nested.bind(&[])?;
+	let plan = bound.plan()?;
+	expect_true!(plan.requires_density_matrix());
+	expect_eq!(plan.stochastic_order().len(), 3);
+	expect_true!(
+		plan.dependencies()
+			.iter()
+			.any(|edge| edge.kind == quest_language::quantum::DependencyKind::Stochastic)
+	);
+	Ok(())
+}
+
+#[gtest]
+fn publish_exact_rewrite_rejects_lost_mandatory_edge_and_fabricated_numerical_op() -> Result<()> {
+	let mut program = builder(256)?;
+	let q = program.qubit(0)?;
+	let bit = program.bit(0)?;
+	program.measure(q, bit)?;
+	program.gate_if(bit, true, Gate::X, &[q], &[])?;
+	let bound = program.finish()?.bind(&[])?;
+	let history = bound.provenance_arc().clone();
+	let instructions = bound.instructions().to_vec();
+	expect_true!(matches!(
+		bound
+			.clone()
+			.publish_exact_rewrite(instructions.clone(), vec![], history.clone()),
+		Err(Error::Unsupported("lost mandatory dependency"))
+	));
+	let dependencies = bound.dependencies().to_vec();
+	let mut fabricated = instructions;
+	fabricated.push(quest_language::quantum::Instruction {
+		id: quest_language::quantum::OccurrenceId {
+			owner: bound.instructions().first().ok_or(Error::InvalidId)?.id.owner,
+			index: 99,
+		},
+		provenance: fabricated.first().ok_or(Error::InvalidId)?.provenance,
+		source: None,
+		operation: Operation::Numerical {
+			matrix: scaled_identity(1.0)?,
+			targets: [q].into(),
+			controls: [].into(),
+		},
+		angle_targets: [].into(),
+	});
+	expect_true!(matches!(
+		bound.publish_exact_rewrite(fabricated, dependencies, history),
+		Err(Error::Unsupported(_))
+	));
 	Ok(())
 }

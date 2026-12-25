@@ -4,27 +4,6 @@ use super::{ApproxHistory, Arc, ExactHistory, RBig};
 use super::{BoundRegion, BudgetLease, BudgetLedger, Error, PassClaim, QuantumRegion, Result};
 use crate::BudgetCategory;
 
-pub(super) fn reserve_adapter(bound: &BoundRegion, ledger: &BudgetLedger) -> Result<BudgetLease> {
-	let _walk = ledger.reserve(
-		BudgetCategory::Verification,
-		u64::try_from(bound.storage_walk_work()).map_err(|_| Error::WorkLimit)?,
-		u64::try_from(bound.storage_walk_bytes()).map_err(|_| Error::StorageLimit)?,
-	)?;
-	let count = bound.instructions().len();
-	let bytes = bound
-		.retained_bytes()?
-		.checked_sub(bound.matrix_bytes())
-		.and_then(|n| n.checked_mul(4))
-		.and_then(|n| n.checked_add(count.checked_mul(1024)?))
-		.ok_or(Error::StorageLimit)?;
-	let work = count.checked_mul(8192).ok_or(Error::WorkLimit)?;
-	ledger.reserve(
-		BudgetCategory::Verification,
-		u64::try_from(work).map_err(|_| Error::WorkLimit)?,
-		u64::try_from(bytes).map_err(|_| Error::StorageLimit)?,
-	)
-}
-
 /// A pool entry, room for vector growth and sorting, and parameter pairs.
 pub(super) fn frontier(program: &QuantumRegion, ledger: &BudgetLedger) -> Result<BudgetLease> {
 	let extra = program

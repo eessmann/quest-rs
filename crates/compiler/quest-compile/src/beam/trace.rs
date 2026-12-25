@@ -40,6 +40,8 @@ pub enum BeamWorkerDisposition {
 	Declined { code: String, message: String },
 	/// Worker exceeded its wall-time limit; request discarded.
 	Timeout,
+	/// Worker process died or exceeded output limits after dispatch; search stopped.
+	WorkerFailed { code: String, message: String },
 }
 
 /// One ordered, bounded entry describing an actually dispatched worker request.
@@ -145,11 +147,9 @@ pub(super) fn reserve_trace_storage(
 
 #[cfg(test)]
 mod tests {
-	use super::*;
 	use crate::{
-		ApproximationMode, BeamOptions, CostProfile, DeploymentKind, DeploymentSnapshot, Gate,
-		OptimizationLimits, OptimizationOptions, OptimizationTarget, Optimizer,
-		QuantumRegionBuilder,
+		BeamOptions, CostProfile, DeploymentKind, DeploymentSnapshot, Gate, OptimizationTarget,
+		QuantumRegionBuilder, TargetOptimizer, TargetOptions,
 	};
 	use googletest::prelude::*;
 
@@ -159,21 +159,18 @@ mod tests {
 		let q = builder.qubit(0)?;
 		builder.gate(Gate::H, &[q], &[])?;
 		builder.gate(Gate::H, &[q], &[])?;
+		let bound = builder.finish()?.bind(&[])?;
 		let deployment =
 			DeploymentSnapshot::new(DeploymentKind::StateVector, 1, false, false, false, 0, 1, 2)?;
-		let config = OptimizationOptions::new(
-			OptimizationTarget::once(deployment, CostProfile::CliffordTV2)?,
-			OptimizationLimits::default(),
-			ApproximationMode::Disabled,
-		)?;
-		let outcome = Optimizer::from_region(builder.finish()?, &[], config)?
-			.search(BeamOptions::default())?;
-		let report = outcome.search_report().ok_or(Error::InvalidId)?;
+		let config = TargetOptions::default_for(OptimizationTarget::once(
+			deployment,
+			CostProfile::CliffordTV2,
+		)?);
+		let outcome = TargetOptimizer::from_bound(bound, config)?.search(BeamOptions::default())?;
+		let report = outcome.report();
 		expect_eq!(report.worker_requests(), 0);
-		expect_true!(report.worker_trace.is_empty());
-		expect_eq!(report.worker_trace.capacity(), 0);
-		expect_true!(report.worker_failures.is_empty());
-		expect_eq!(report.worker_failures.capacity(), 0);
+		expect_true!(report.worker_trace().is_empty());
+		expect_true!(report.worker_failures().is_empty());
 		Ok(())
 	}
 }

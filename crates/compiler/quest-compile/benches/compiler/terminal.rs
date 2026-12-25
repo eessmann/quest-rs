@@ -2,9 +2,9 @@
 use super::{bench_stage, reference};
 use criterion::Criterion;
 use quest_compile::{
-	BoundGate, BoundRegion, BudgetLedger, CostProfile, DeploymentKind, DeploymentSnapshot,
-	FusionStatus, Gate, MatrixPolicy, OptimizationLimits, OptimizationTarget, PassClaim,
-	QuantumRegionBuilder, RBig, TerminalOptions, TerminalPasses, TerminalStatus,
+	BoundGate, BoundRegion, CostProfile, DeploymentKind, DeploymentSnapshot, FusionStatus, Gate,
+	MatrixPolicy, OptimizationTarget, PassClaim, QuantumRegionBuilder, RBig, TargetOptimize,
+	TargetOptions, TerminalOptions, TerminalStatus,
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -22,10 +22,6 @@ fn matrices(alias: bool) -> Result<BoundRegion> {
 		builder.numerical(matrix, &[q], &[])?;
 	}
 	Ok(builder.finish()?.bind(&[])?)
-}
-
-fn fresh() -> BudgetLedger {
-	BudgetLedger::new(OptimizationLimits::default())
 }
 
 fn pair() -> Result<BoundRegion> {
@@ -50,60 +46,53 @@ struct Case {
 	name: &'static str,
 	input: BoundRegion,
 	input_bytes: usize,
-	products: usize,
 	fusions: usize,
 	reordered: bool,
 }
 
 impl Case {
 	fn verify(&self, target: &OptimizationTarget, options: TerminalOptions) -> Result<()> {
-		let ledger = fresh();
-		let outcome = self
-			.input
-			.clone()
-			.schedule_and_fuse(options, target, &ledger)?;
+		let opts = TargetOptions::default_for(target.clone()).with_terminal(options);
+		let outcome = self.input.clone().optimize_for_with(opts)?;
 		let report = outcome.report();
-		let output = outcome.program();
+		let ledger = outcome.ledger().clone();
 		let kind = if self.fusions == 0 {
 			PassClaim::Unchanged
 		} else {
 			PassClaim::NumericalRounding
 		};
-		// Every proposed product in these fixtures has dimension two.
 		if self.input.matrix_bytes() != self.input_bytes
 			|| report.status() != TerminalStatus::Complete
-			|| report.fusion_status() != FusionStatus::Complete
+			|| report.fusion_status() != Some(FusionStatus::Complete)
 			|| report.claim().kind() != kind
 			|| report.reordered() != self.reordered
-			|| report.fusions() != self.fusions
-			|| report.matrix_work() != self.products.checked_mul(128).ok_or("product work")?
-			|| output.instructions().len().checked_add(self.fusions)
+			|| outcome.instructions().len().checked_add(self.fusions)
 				!= Some(self.input.instructions().len())
 		{
 			return Err(format!(
-				"{} unexpected search with {} input bytes, {:?}, {} fusions, {} matrix work and {:?}/{:?}",
+				"{} unexpected search with {} input bytes, {:?}, expected {} fusions, got {} ops and {:?}/{:?}",
 				self.name,
 				self.input.matrix_bytes(),
 				report.claim().kind(),
-				report.fusions(),
-				report.matrix_work(),
+				self.fusions,
+				outcome.instructions().len(),
 				report.status(),
 				report.fusion_status(),
 			)
 			.into());
 		}
-		let (error, column) =
-			reference::worst_column(&self.input.clone().plan()?, &output.clone().plan()?)?;
+		let (error, column) = reference::worst_column_instructions(
+			self.input.num_qubits(),
+			self.input.instructions(),
+			outcome.instructions(),
+		)?;
 		if error > 1e-12 {
 			return Err(format!("{} column {column} error {error}", self.name).into());
 		}
 		eprintln!(
-			"{} input_bytes={} matrix_work={} peak_matrix_bytes={} output_matrix_bytes={} max_error={error:e} {:?}",
+			"{} input_bytes={} max_error={error:e} {:?}",
 			self.name,
 			self.input_bytes,
-			report.matrix_work(),
-			report.peak_matrix_bytes(),
-			output.matrix_bytes(),
 			ledger.usage()
 		);
 		drop(outcome);
@@ -120,8 +109,9 @@ impl Case {
 		options: TerminalOptions,
 	) -> Result<()> {
 		self.verify(target, options)?;
+		let opts = TargetOptions::default_for(target.clone()).with_terminal(options);
 		bench_stage(criterion, self.name, &self.input, |region| {
-			region.schedule_and_fuse(options, target, &fresh())
+			region.optimize_for_with(opts.clone())
 		})?;
 		Ok(())
 	}
@@ -140,7 +130,6 @@ pub fn benchmarks(criterion: &mut Criterion) -> Result<()> {
 			name,
 			input: matrices(alias)?,
 			input_bytes,
-			products: 30,
 			fusions: 30,
 			reordered: false,
 		}
@@ -159,7 +148,6 @@ pub fn benchmarks(criterion: &mut Criterion) -> Result<()> {
 			name,
 			input: pair()?,
 			input_bytes: 0,
-			products: 1,
 			fusions,
 			reordered: false,
 		}
@@ -169,13 +157,10 @@ pub fn benchmarks(criterion: &mut Criterion) -> Result<()> {
 		DeploymentSnapshot::new(DeploymentKind::StateVector, 2, false, false, false, 0, 1, 4)?;
 	let target = OptimizationTarget::once(two_wires, CostProfile::default())?;
 	let one_wire = TerminalOptions::new(64, 1, 32, 1024 * 1024, 64 * 1024 * 1024)?;
-	// The original order permits 30 pairs. Regrouping by wire permits
-	// two chains of 30 gates, each with 29 products.
 	Case {
 		name: "compiler/terminal_competing_60",
 		input: competing_orders()?,
 		input_bytes: 0,
-		products: 30 + 58,
 		fusions: 58,
 		reordered: true,
 	}

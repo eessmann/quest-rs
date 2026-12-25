@@ -2,19 +2,13 @@
 use super::{BoundRegion, BoundSnapshotId, DependencyEdge, ProgramLimits, RegionSnapshotId};
 use crate::{
 	angle::ParameterId,
-	quantum::{Error, Instruction, OccurrenceId, Operation, ProvenanceGraph, Result},
+	quantum::{Error, Instruction, OccurrenceId, ProvenanceGraph, Result},
 };
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone)]
 pub struct RegionPlan(pub(super) BoundRegion);
 impl RegionPlan {
-	/// Return the specialized finite capability for import into the common Program lifecycle.
-	#[must_use]
-	pub fn into_region(self) -> BoundRegion {
-		self.0
-	}
-
 	#[must_use]
 	pub const fn snapshot_id(&self) -> BoundSnapshotId {
 		self.0.snapshot_id
@@ -31,19 +25,15 @@ impl RegionPlan {
 	pub fn provenance(&self) -> &ProvenanceGraph {
 		self.0.provenance()
 	}
-	/// Count retained oracle occurrences recursively, including each outer call.
+	/// Count retained oracle occurrences recursively, including each outer call and nested `Conditional`.
 	/// # Errors
 	/// Rejects query-count overflow.
 	pub fn oracle_query_count(&self) -> Result<usize> {
 		self.instructions()
 			.iter()
 			.try_fold(0usize, |total, instruction| {
-				let count = match instruction.operation() {
-					Operation::Oracle { fragment, .. } => fragment.query_count(),
-					_ => 0,
-				};
 				total
-					.checked_add(count)
+					.checked_add(instruction.operation().nested_oracle_query_count()?)
 					.ok_or(Error::Budget("oracle queries"))
 			})
 	}
@@ -83,19 +73,14 @@ impl RegionPlan {
 		self.0
 			.instructions
 			.iter()
-			.any(|i| matches!(i.operation, Operation::Channel { .. }))
+			.any(|i| i.operation.contains_channel())
 	}
 	#[must_use]
 	pub fn stochastic_order(&self) -> Vec<OccurrenceId> {
 		self.0
 			.instructions
 			.iter()
-			.filter(|i| {
-				matches!(
-					i.operation,
-					Operation::Measure { .. } | Operation::Reset { .. } | Operation::Channel { .. }
-				)
-			})
+			.filter(|i| i.operation.contains_stochastic())
 			.map(|i| i.id)
 			.collect()
 	}

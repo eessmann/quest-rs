@@ -9,7 +9,7 @@ use crate::{
 	collective::{ExecutionContext, Operation, Sequence},
 	environment::{Reservation, RuntimeResources},
 	error::BackendResult,
-	preparation::{RegisterShape, RunToken},
+	preparation::{NumericalRunToken, RegisterShape},
 	values::{bytes_for, reserve_vec},
 };
 use quest_compile::{Control, ControlState, OracleFragment, QuantumRegionBuilder};
@@ -326,7 +326,7 @@ impl<C: ExecutionContext> PreparedOverlap<'_, C> {
 				step.commit(token, |token, _| self.run_admitted(&token))
 			})
 	}
-	fn run_admitted(&mut self, token: &RunToken<'_>) -> Result<OverlapObservation> {
+	fn run_admitted(&mut self, token: &NumericalRunToken<'_>) -> Result<OverlapObservation> {
 		let mut completed = 0usize;
 		quest_sys::set_qureg_to_clone(self.working.pin(), &self.initial.native)
 			.context("restoring Hadamard state")

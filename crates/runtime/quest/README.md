@@ -133,7 +133,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         c[1] = measure q[1];
     }?;
     let env = Environment::builder().build()?;
-    let mut prepared = env.prepare(bell.verify()?.lower()?.plan()?)?;
+    let mut prepared = env.prepare(bell.verify()?.compile()?)?;
     let mut state = env.state_vector(QubitCount::new(2)?)?;
     let result = prepared.run(&mut state, &RunInputs::default())?;
     println!("{:?}", result.outputs);

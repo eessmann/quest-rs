@@ -113,7 +113,7 @@ fn source_operation(instruction: &Instruction) -> Result<Option<SemanticOperatio
 	}))
 }
 
-pub(super) fn bound_as_ideal(bound: &BoundRegion) -> Result<Option<QuantumRegion>> {
+pub(crate) fn bound_as_ideal(bound: &BoundRegion) -> Result<Option<QuantumRegion>> {
 	let Some(owner) = bound.instructions().iter().find_map(|instruction| {
 		let operands = instruction.operation().operands();
 		operands
@@ -165,7 +165,7 @@ pub(super) fn bound_as_ideal(bound: &BoundRegion) -> Result<Option<QuantumRegion
 	Ok(Some(ideal))
 }
 
-pub(super) fn structured_error(error: StructuredTerminalError) -> CompilerError {
+pub(crate) fn structured_error(error: StructuredTerminalError) -> CompilerError {
 	match error {
 		StructuredTerminalError::Circuit(error) => error.into(),
 		error => CompilerError::Structured(error),

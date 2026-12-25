@@ -182,4 +182,27 @@ impl ProgramBuilder {
 		self.origins.push(std::sync::Arc::new(region));
 		Ok(())
 	}
+	pub(crate) fn append_target_instructions(
+		&mut self,
+		instructions: &[crate::Instruction],
+		qubits: &[builder::Qubit],
+		bits: &[builder::Local<builder::Bit<1>>],
+	) -> Result<(), LanguageError> {
+		let mut import = import::Import {
+			captures: self.captures.clone(),
+			exact: self.exact.clone(),
+			oracles: self.oracles.clone(),
+			payloads: self.payloads.clone(),
+		};
+		let mut body = Vec::new();
+		for instruction in instructions {
+			body.push(import.operation(instruction.operation(), instruction.angle_targets())?);
+		}
+		self.semantic.append_finite_fragment(body, qubits, bits)?;
+		self.captures = import.captures;
+		self.exact = import.exact;
+		self.oracles = import.oracles;
+		self.payloads = import.payloads;
+		Ok(())
+	}
 }

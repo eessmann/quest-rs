@@ -50,8 +50,7 @@ fn program(
 	}
 	Ok(quest::Program::from_region(builder.finish()?, &[])?
 		.verify()?
-		.lower()?
-		.plan()?)
+		.compile()?)
 }
 #[gtest]
 fn native_unitary_controls_fit_mpi_target_bound_and_reject_evidence_disagreement()
@@ -182,8 +181,7 @@ fn signed_program(split: bool) -> quest::Result<quest::Program<quest::Executable
 	)?;
 	Ok(quest::Program::from_region(builder.finish()?, &[])?
 		.verify()?
-		.lower()?
-		.plan()?)
+		.compile()?)
 }
 
 #[gtest]

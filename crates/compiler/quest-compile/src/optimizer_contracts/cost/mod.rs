@@ -11,7 +11,8 @@ pub use deployment::{DeploymentKind, DeploymentSnapshot};
 pub use native::{NativeCost, NativeOverhead, NativeScore, NativeWeights};
 
 use crate::{
-	BoundRegion, BudgetCategory, BudgetLedger, Error, Operation, RBig, RegionPlan, Result,
+	BoundRegion, BudgetCategory, BudgetLedger, Error, FusedRegion, Operation, RBig, RegionPlan,
+	Result,
 };
 use dashu_base::BitTest;
 use dashu_int::IBig;
@@ -281,6 +282,36 @@ impl OptimizationTarget {
 			u64::try_from(bytes).map_err(|_| Error::Budget("forecast storage"))?,
 		)?;
 		self.forecast_embedded(&bound.clone().plan()?, ledger)
+	}
+
+	/// Forecast a terminal `FusedRegion` without converting it back to `BoundRegion`.
+	pub(crate) fn forecast_fused(
+		&self,
+		fused: &FusedRegion,
+		ledger: &BudgetLedger,
+	) -> Result<TargetForecast> {
+		if fused.num_qubits() > self.deployment.width() {
+			return Err(Error::Budget("optimizer embedded width"));
+		}
+		if matches!(self.profile, CostProfile::NativeV2(_)) {
+			return self.forecast_operations(
+				fused.num_qubits(),
+				fused
+					.instructions()
+					.iter()
+					.map(crate::Instruction::operation),
+				ledger,
+			);
+		}
+		let objective = Objective::CliffordT(CliffordCost::from_fused(fused, ledger)?);
+		self.with_trace(
+			objective,
+			fused
+				.instructions()
+				.iter()
+				.map(crate::Instruction::operation),
+			ledger,
+		)
 	}
 
 	fn validate(&self, forecast: &TargetForecast) -> Result<()> {

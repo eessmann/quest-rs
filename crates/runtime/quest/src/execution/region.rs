@@ -3,8 +3,8 @@ use super::controls::{NativeControls, control_profile, quantum_controls};
 use super::gate::StaticGate;
 use super::matrix::execute_matrix;
 use crate::preparation::{
-	ChannelId, MatrixId, NumericalStamp, OracleId, Pools, PreparationInputs, RegisterShape,
-	Requests, ResetId, RunToken,
+	ChannelId, MatrixId, NumericalRunToken, NumericalStamp, OracleId, Pools, PreparationInputs,
+	RegisterShape, Requests, ResetId,
 };
 use crate::{
 	Error, Outcome, QubitCount, Result,
@@ -71,6 +71,15 @@ impl crate::environment::RuntimeResources {
 		inputs: &PreparationInputs,
 		library: Option<&mut quest_compile::dispatch_recipe::GateRecipeLibrary>,
 	) -> Result<AdmittedPlan<'_>> {
+		self.admit_plan_with_deployment(plan, inputs, library, None)
+	}
+	pub(crate) fn admit_plan_with_deployment(
+		&self,
+		plan: RegionPlan,
+		inputs: &PreparationInputs,
+		library: Option<&mut quest_compile::dispatch_recipe::GateRecipeLibrary>,
+		required_deployment: Option<quest_compile::DeploymentSnapshot>,
+	) -> Result<AdmittedPlan<'_>> {
 		QubitCount::new(plan.num_qubits())?;
 		let mut requests = Requests::new(inputs, plan.num_qubits())?.with_library(library);
 		requests.fixed(
@@ -102,7 +111,13 @@ impl crate::environment::RuntimeResources {
 		bits.resize(plan.num_bits(), false);
 		let admitted = requests.admit()?;
 		let (reservation, uploads) = admitted.reserve(self)?;
-		let stamp = NumericalStamp::new(self, plan.num_qubits(), &admitted, inputs);
+		let stamp = NumericalStamp::new(
+			self,
+			plan.num_qubits(),
+			&admitted,
+			inputs,
+			required_deployment,
+		);
 		Ok(AdmittedPlan {
 			plan,
 			operations,
@@ -186,7 +201,7 @@ impl<'env> PreparedRegion<'env> {
 		&self,
 		register: RegisterShape<'_>,
 		current: &quest_sys::NumericalFingerprint,
-	) -> Result<RunToken<'env>> {
+	) -> Result<NumericalRunToken<'env>> {
 		self.stamp.admit_run(register, current)
 	}
 	/// Run with the token of this region's own run admission, or of the root that
@@ -194,12 +209,9 @@ impl<'env> PreparedRegion<'env> {
 	pub(crate) fn run_admitted<K: RegisterKind>(
 		&mut self,
 		register: &mut Register<'_, K>,
-		token: &RunToken<'_>,
+		token: &NumericalRunToken<'_>,
 	) -> Result<()> {
-		debug_assert!(
-			self.stamp.accepts(token) && token.is_for(RegisterShape::of(register)),
-			"a region runs only on a register its run admission admitted"
-		);
+		self.stamp.verify_token(token, RegisterShape::of(register))?;
 		self.bits.fill(false);
 		for (index, operation) in self.operations.iter().enumerate() {
 			execute(operation, register, &mut self.bits, &mut self.pools).map_err(|source| {

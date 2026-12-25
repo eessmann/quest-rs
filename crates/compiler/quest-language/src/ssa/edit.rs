@@ -55,6 +55,31 @@ impl Program {
 		values: &mut ValueAllocator,
 		limits: CompileLimits,
 	) -> Result<RegionId, SemanticError> {
+		self.append_oracle_region_with_kind(capture, width, false, values, limits)
+	}
+
+	/// Append a target-fused synthetic oracle interface to an unverified target
+	/// transaction. Portable verification and Artifact v4 reject `terminal_fused`.
+	/// # Errors
+	/// Rejects foreign allocators, capture collisions and resource exhaustion.
+	pub fn append_target_oracle_region(
+		&mut self,
+		capture: usize,
+		width: usize,
+		values: &mut ValueAllocator,
+		limits: CompileLimits,
+	) -> Result<RegionId, SemanticError> {
+		self.append_oracle_region_with_kind(capture, width, true, values, limits)
+	}
+
+	fn append_oracle_region_with_kind(
+		&mut self,
+		capture: usize,
+		width: usize,
+		terminal_fused: bool,
+		values: &mut ValueAllocator,
+		limits: CompileLimits,
+	) -> Result<RegionId, SemanticError> {
 		use crate::semantic::retained::Heap as _;
 		if width == 0 || width > limits.qubits || values.owner != self.id {
 			return Err(SemanticError::invalid("invalid synthetic oracle interface"));
@@ -97,7 +122,7 @@ impl Program {
 		}
 		let region = RegionId::new(self.id, self.regions.len());
 		let block = BlockId::new(self.id, self.blocks.len());
-		let mut name = format!("__quest_terminal_{}", region.index());
+		let mut name = format!("__oracle_region_{}", region.index());
 		while self.regions.iter().any(|item| item.name == name) {
 			name.push('_');
 			if name.len() > limits.storage_bytes.min(1024) {
@@ -139,6 +164,7 @@ impl Program {
 			result: Type::Void,
 			gate: true,
 			oracle: Some(OracleId::new(capture)),
+			terminal_fused,
 		});
 		self.blocks.push(Block {
 			id: block,

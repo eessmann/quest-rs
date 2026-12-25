@@ -1,30 +1,170 @@
-//! Environment-bound preparation and native dispatch for structured SSA.
+//! Environment-bound preparation and native dispatch for finalized executable programs.
 use crate::preparation::{
-	ChannelId, MatrixId, NumericalStamp, OracleId, Pools, RegisterShape, Requests, ResetId,
-	RunToken,
+	ChannelId, MatrixId, NumericalRunToken, NumericalStamp, OracleId, Pools, RegisterShape,
+	Requests, ResetId,
 };
 use crate::{
-	Environment, Error, Outcome, QubitCount, Register, RegisterKind, Result,
-	environment::Reservation,
+	Environment, Error, Outcome, QubitCount, Register, RegisterDeployment, RegisterKind, Result,
+	environment::{Reservation, RuntimeResources},
 	error::{BackendResult, StructuredExecutionError},
 	execution::{NativeControls, apply_action, execute_matrix, gate::StaticGate},
 	values::reserve_vec,
 };
 use quest_compile::{
-	Executable, Program, QuantumPayload,
+	DeploymentSnapshot, Executable, FusedRegion, LanguageError, MacroLocation, OracleFragment,
+	Program, QuantumPayload, ScopedClaim, StructuredResources, TargetProgram, TargetRegion,
 	dispatch_recipe::GateRecipeLibrary,
 	language::{
-		ssa::InstructionKind,
+		SourceMap,
+		classical::ScalarValue,
+		ssa::{self, InstructionKind},
 		vm::{self, GateRequest, QuantumBackend},
 	},
 };
 use std::collections::BTreeMap;
 
+mod sealed {
+	pub trait Sealed {}
+}
+
+/// Sealed trait implemented strictly for finalized executable publications:
+/// `Program<Executable>`, `TargetProgram`, `TargetRegion`, and `FusedRegion`.
+/// Non-finalized stages (`QuantumRegion`, `BoundRegion`, `Program<Verified>`)
+/// are rejected at compile time.
+pub trait Preparable: sealed::Sealed {
+	#[doc(hidden)]
+	fn into_prepared_input(self) -> std::result::Result<PreparedInput, LanguageError>;
+}
+
+#[doc(hidden)]
+pub struct PreparedInput {
+	qubits: usize,
+	ssa: ssa::VerifiedProgram,
+	dispatch: vm::PreparedDispatch,
+	captures: Vec<ScalarValue>,
+	payloads: BTreeMap<usize, QuantumPayload>,
+	oracles: BTreeMap<usize, OracleFragment>,
+	sources: SourceMap,
+	locations: Vec<MacroLocation>,
+	resources: StructuredResources,
+	required_deployment: Option<DeploymentSnapshot>,
+	claim: Option<ScopedClaim>,
+	portable_plan: Option<Program<Executable>>,
+}
+
+impl sealed::Sealed for Program<Executable> {}
+impl Preparable for Program<Executable> {
+	fn into_prepared_input(self) -> std::result::Result<PreparedInput, LanguageError> {
+		Ok(PreparedInput {
+			qubits: self.num_qubits(),
+			ssa: self.ssa().clone(),
+			dispatch: self.dispatch().clone(),
+			captures: self.captures().to_vec(),
+			payloads: self.quantum_payloads().clone(),
+			oracles: self.oracle_captures().clone(),
+			sources: self.sources().clone(),
+			locations: self.locations().to_vec(),
+			resources: self.resources(),
+			required_deployment: None,
+			claim: None,
+			portable_plan: Some(self),
+		})
+	}
+}
+
+impl sealed::Sealed for TargetProgram {}
+impl Preparable for TargetProgram {
+	fn into_prepared_input(self) -> std::result::Result<PreparedInput, LanguageError> {
+		let view = self.as_target_plan();
+		Ok(PreparedInput {
+			qubits: view.num_qubits,
+			ssa: view.ssa.clone(),
+			dispatch: view.dispatch.clone(),
+			captures: view.captures.to_vec(),
+			payloads: view.payloads.clone(),
+			oracles: view.oracles.clone(),
+			sources: view.sources.clone(),
+			locations: view.locations.to_vec(),
+			resources: view.resources,
+			required_deployment: Some(view.deployment),
+			claim: Some(*self.claim()),
+			portable_plan: None,
+		})
+	}
+}
+
+impl sealed::Sealed for TargetRegion {}
+impl Preparable for TargetRegion {
+	fn into_prepared_input(self) -> std::result::Result<PreparedInput, LanguageError> {
+		self.into_target_program()?.into_prepared_input()
+	}
+}
+
+impl sealed::Sealed for FusedRegion {}
+impl Preparable for FusedRegion {
+	fn into_prepared_input(self) -> std::result::Result<PreparedInput, LanguageError> {
+		let exec = quest_compile::__compile_fused_for_runtime(&self)?;
+		Ok(PreparedInput {
+			qubits: exec.qubits,
+			ssa: exec.ssa,
+			dispatch: exec.dispatch,
+			captures: exec.captures.to_vec(),
+			payloads: exec.payloads.as_ref().clone(),
+			oracles: exec.oracles.as_ref().clone(),
+			sources: exec.sources,
+			locations: exec.locations.to_vec(),
+			resources: exec.resources,
+			required_deployment: None,
+			claim: None,
+			portable_plan: None,
+		})
+	}
+}
+
+/// Validate a target publication's deployment against local environment capabilities
+/// and explicit allocation modes BEFORE any native resource allocation.
+fn validate_local_deployment(
+	resources: &RuntimeResources,
+	required: Option<DeploymentSnapshot>,
+) -> Result<()> {
+	let Some(required) = required else {
+		return Ok(());
+	};
+	if required.distributed() || required.nodes() != 1 || required.rank() != 0 {
+		return Err(Error::DeploymentMismatch {
+			reason: "local environment cannot execute a distributed target publication",
+		});
+	}
+	let caps = resources.capabilities();
+	let (_dist, gpu_mode, threads_mode) = resources.register_allocation_modes();
+	if required.gpu() && (!caps.gpu || gpu_mode == 0) {
+		return Err(Error::DeploymentMismatch {
+			reason: "target publication requires GPU execution",
+		});
+	}
+	if !required.gpu() && gpu_mode == 1 {
+		return Err(Error::DeploymentMismatch {
+			reason: "target publication requires CPU execution but environment forces GPU",
+		});
+	}
+	if required.multithreaded() && (!caps.multithreaded || threads_mode == 0) {
+		return Err(Error::DeploymentMismatch {
+			reason: "target publication requires multithreaded execution",
+		});
+	}
+	if !required.multithreaded() && threads_mode == 1 {
+		return Err(Error::DeploymentMismatch {
+			reason: "target publication requires single-threaded execution but environment forces multithreading",
+		});
+	}
+	Ok(())
+}
+
 /// A prepared structured interpreter, bound to its environment.
 ///
-/// One ledger walk over payloads, reachable oracle captures, static gates and
-/// resets admits its native resources before any is allocated. They drop before
-/// the owning environment.
+/// One ledger walk over reachable payloads, reachable oracle captures, static gates,
+/// and reachable resets admits its native resources before any is allocated. They drop
+/// before the owning environment.
 pub struct PreparedProgram<'env> {
 	report: crate::PreparationReport,
 	pools: Pools,
@@ -36,7 +176,14 @@ pub struct PreparedProgram<'env> {
 	targets: Vec<i32>,
 	stamp: NumericalStamp<'env>,
 	_reservation: Reservation<'env>,
-	plan: Program<Executable>,
+	qubits: usize,
+	ssa: ssa::VerifiedProgram,
+	dispatch: vm::PreparedDispatch,
+	captures: Vec<ScalarValue>,
+	sources: SourceMap,
+	locations: Vec<MacroLocation>,
+	claim: Option<ScopedClaim>,
+	portable_plan: Option<Program<Executable>>,
 }
 /// A numerical payload with the id of its native resource.
 enum Payload {
@@ -58,12 +205,14 @@ pub struct SampleResult {
 	pub seeds: Vec<u32>,
 }
 impl Environment {
-	/// Transfer an independently verified structured plan into environment-bound resources.
+	/// Transfer a finalized executable publication (`Program<Executable>`,
+	/// `TargetProgram`, `TargetRegion`, or `FusedRegion`) into environment-bound resources.
 	///
 	/// # Errors
-	/// Rejects native index, configuration and memory limits transactionally.
-	pub fn prepare(&self, plan: Program<Executable>) -> Result<PreparedProgram<'_>> {
-		self.prepare_using(plan, None)
+	/// Rejects deployment mismatches, native index/configuration limits, and memory
+	/// limits transactionally before any native allocation.
+	pub fn prepare<P: Preparable>(&self, plan: P) -> Result<PreparedProgram<'_>> {
+		self.prepare_using(plan.into_prepared_input()?, None)
 	}
 
 	/// Prepare with a borrowed library of pure gate decompositions. A miss
@@ -73,37 +222,43 @@ impl Environment {
 	///
 	/// # Errors
 	/// As for [`Self::prepare`]. A failure can leave valid entries in the library.
-	pub fn prepare_with_library(
+	pub fn prepare_with_library<P: Preparable>(
 		&self,
-		plan: Program<Executable>,
+		plan: P,
 		library: &mut GateRecipeLibrary,
 	) -> Result<PreparedProgram<'_>> {
-		self.prepare_using(plan, Some(library))
+		self.prepare_using(plan.into_prepared_input()?, Some(library))
 	}
 
 	fn prepare_using(
 		&self,
-		plan: Program<Executable>,
+		plan: PreparedInput,
 		library: Option<&mut GateRecipeLibrary>,
 	) -> Result<PreparedProgram<'_>> {
-		QubitCount::new(plan.num_qubits())?;
+		validate_local_deployment(&self.resources, plan.required_deployment)?;
+		QubitCount::new(plan.qubits)?;
 		let inputs = self.resources.preparation_inputs()?;
-		let width = plan.num_qubits();
+		let width = plan.qubits;
 		let mut requests = Requests::new(&inputs, width)?.with_library(library);
 		requests.fixed(
-			plan.resources()
+			plan.resources
 				.ir_bytes
-				.checked_add(plan.resources().source_bytes)
+				.checked_add(plan.resources.source_bytes)
 				.ok_or(Error::Overflow)?,
 		)?;
+		let reachable_payload_ids = plan.ssa.reachable_payloads();
 		requests.fixed(
-			plan.quantum_payloads()
+			reachable_payload_ids
 				.len()
 				.checked_mul(192)
 				.ok_or(Error::Overflow)?,
 		)?;
 		let mut payloads = BTreeMap::new();
-		for (&id, payload) in plan.quantum_payloads() {
+		for &id in reachable_payload_ids {
+			let payload = plan
+				.payloads
+				.get(&id)
+				.ok_or(Error::Value("missing reachable quantum payload"))?;
 			let entry = match payload {
 				QuantumPayload::Matrix {
 					matrix,
@@ -121,26 +276,21 @@ impl Environment {
 			payloads.insert(id, entry);
 		}
 		requests.fixed(
-			plan.oracle_captures()
+			plan.ssa
+				.reachable_oracles()
 				.len()
 				.checked_mul(128)
 				.ok_or(Error::Overflow)?,
 		)?;
-		let oracle_ids = requests.structured_oracles(&plan)?;
-		let (count, bytes) = static_storage(plan.dispatch())?;
+		let oracle_ids = requests.structured_oracles(width, &plan.ssa, &plan.oracles)?;
+		let (count, bytes) = static_storage(&plan.dispatch)?;
 		requests.fixed(bytes)?;
 		let mut static_gates = reserve_vec(count)?;
 		// Prepared dispatch yields ascending occurrence/lane IDs for binary search.
-		for (id, request) in plan.dispatch().gates() {
+		for (id, request) in plan.dispatch.gates() {
 			static_gates.push((id, StaticGate::prepare(&mut requests, request, width)?));
 		}
-		let reset = if plan
-			.ssa()
-			.blocks()
-			.iter()
-			.flat_map(|block| &block.instructions)
-			.any(|instruction| matches!(instruction.kind, InstructionKind::Reset { .. }))
-		{
+		let reset = if plan.ssa.reachable_reset() {
 			Some(requests.reset()?)
 		} else {
 			None
@@ -150,7 +300,13 @@ impl Environment {
 		let targets = reserve_vec(width)?;
 		let admitted = requests.admit()?;
 		let (reservation, _uploads) = admitted.reserve(&self.resources)?;
-		let stamp = NumericalStamp::new(&self.resources, width, &admitted, &inputs);
+		let stamp = NumericalStamp::new(
+			&self.resources,
+			width,
+			&admitted,
+			&inputs,
+			plan.required_deployment,
+		);
 		Ok(PreparedProgram {
 			report: admitted.preparation_report(),
 			pools: admitted.materialize()?,
@@ -162,7 +318,14 @@ impl Environment {
 			targets,
 			stamp,
 			_reservation: reservation,
-			plan,
+			qubits: width,
+			ssa: plan.ssa,
+			dispatch: plan.dispatch,
+			captures: plan.captures,
+			sources: plan.sources,
+			locations: plan.locations,
+			claim: plan.claim,
+			portable_plan: plan.portable_plan,
 		})
 	}
 }
@@ -179,12 +342,27 @@ fn static_storage(dispatch: &vm::PreparedDispatch) -> Result<(usize, usize)> {
 			Ok((count.checked_add(1).ok_or(Error::Overflow)?, bytes))
 		})
 }
+fn check_register_deployment(
+	required: Option<DeploymentSnapshot>,
+	actual: RegisterDeployment,
+) -> Result<()> {
+	let Some(required) = required else {
+		return Ok(());
+	};
+	if actual.compiler_snapshot()? != required {
+		return Err(Error::DeploymentMismatch {
+			reason: "allocated register deployment differs from target publication deployment",
+		});
+	}
+	Ok(())
+}
 impl<'env> PreparedProgram<'env> {
 	/// Seed the process RNG once and execute each shot from the zero state.
 	/// Inputs remain fixed across shots; runtime feedback is evaluated per shot.
 	///
 	/// # Errors
-	/// Rejects invalid seed counts, numerical configuration changes, allocation
+	/// Rejects invalid seed counts, deployment mismatches (including under
+	/// `ExecutionMode::Auto`), numerical configuration changes, allocation
 	/// limits, and execution failures. Returns no partial batch after a failure.
 	pub fn sample_zeroed(
 		&mut self,
@@ -200,7 +378,7 @@ impl<'env> PreparedProgram<'env> {
 		let environment = self.stamp.environment();
 		// Once per batch, before any storage, seeding or register.
 		let token = self.stamp.admit_environment(&environment.fingerprint()?)?;
-		let bytes = crate::output_storage::estimated_bytes(self.plan.ssa())?
+		let bytes = crate::output_storage::estimated_bytes(&self.ssa)?
 			.checked_mul(shots.get())
 			.and_then(|n| {
 				seeds
@@ -213,18 +391,27 @@ impl<'env> PreparedProgram<'env> {
 		let mut runs = reserve_vec(shots.get())?;
 		let mut recorded_seeds = reserve_vec(seeds.len())?;
 		recorded_seeds.extend_from_slice(seeds);
-		environment.admit_seed_storage()?;
-		quest_sys::set_qu_est_seeds(seeds).context("seeding sample batch")?;
-		let count = QubitCount::new(self.plan.num_qubits())?;
+		let count = QubitCount::new(self.qubits)?;
 		let limits = vm::InterpreterLimits::default();
-		if self.stamp.requires_density() {
+		let use_density = self.stamp.requires_density()
+			|| self
+				.stamp
+				.required_deployment()
+				.is_some_and(|d| d.kind() == quest_compile::DeploymentKind::DensityMatrix);
+		if use_density {
 			let mut register = environment.density_matrix(count)?;
+			check_register_deployment(self.stamp.required_deployment(), register.deployment())?;
+			environment.admit_seed_storage()?;
+			quest_sys::set_qu_est_seeds(seeds).context("seeding sample batch")?;
 			for _ in 0..shots.get() {
 				register.init_zero()?;
 				runs.push(self.run_admitted(&mut register, inputs, limits, &token)?);
 			}
 		} else {
 			let mut register = environment.state_vector(count)?;
+			check_register_deployment(self.stamp.required_deployment(), register.deployment())?;
+			environment.admit_seed_storage()?;
+			quest_sys::set_qu_est_seeds(seeds).context("seeding sample batch")?;
 			for _ in 0..shots.get() {
 				register.init_zero()?;
 				runs.push(self.run_admitted(&mut register, inputs, limits, &token)?);
@@ -240,13 +427,27 @@ impl<'env> PreparedProgram<'env> {
 	pub const fn preparation_report(&self) -> crate::PreparationReport {
 		self.report
 	}
-
+	/// Target deployment pinned by this prepared publication, if any.
+	#[must_use]
+	pub const fn target_deployment(&self) -> Option<DeploymentSnapshot> {
+		self.stamp.required_deployment()
+	}
+	/// Optimization claim carried by this prepared publication, if any.
+	#[must_use]
+	pub const fn claim(&self) -> Option<&ScopedClaim> {
+		self.claim.as_ref()
+	}
+	/// Original portable `Program<Executable>`, present ONLY for portable inputs
+	/// (always `None` for `TargetProgram`, `TargetRegion`, and `FusedRegion`).
+	#[must_use]
+	pub const fn portable_plan(&self) -> Option<&Program<Executable>> {
+		self.portable_plan.as_ref()
+	}
 	/// Static built-in dispatch records resolved and lowered once during preparation.
 	#[must_use]
 	pub const fn prepared_static_gates(&self) -> usize {
 		self.static_gates.len()
 	}
-
 	/// Distinct shared canonical oracle bodies retained in native preparation.
 	#[must_use]
 	pub const fn prepared_oracle_bodies(&self) -> usize {
@@ -257,7 +458,7 @@ impl<'env> PreparedProgram<'env> {
 	pub const fn prepared_oracle_matrix_variants(&self) -> usize {
 		self.pools.oracle_matrix_variants()
 	}
-	/// Distinct signed matrix descriptors across payloads and reachable oracle bodies.
+	/// Distinct signed matrix descriptors across reachable payloads and oracle bodies.
 	#[must_use]
 	pub const fn prepared_matrix_variants(&self) -> usize {
 		self.pools.matrix_variants()
@@ -268,14 +469,10 @@ impl<'env> PreparedProgram<'env> {
 	pub const fn prepared_matrix_pairs(&self) -> usize {
 		self.pools.matrix_pairs()
 	}
-	#[must_use]
-	pub const fn plan(&self) -> &Program<Executable> {
-		&self.plan
-	}
 	/// Execute against the current register state with default bounded limits.
 	///
 	/// # Errors
-	/// Reports configuration, input or runtime failure with the completed quantum prefix.
+	/// Reports configuration, deployment, input or runtime failure with the completed quantum prefix.
 	pub fn run<K: RegisterKind>(
 		&mut self,
 		register: &mut Register<'_, K>,
@@ -286,7 +483,7 @@ impl<'env> PreparedProgram<'env> {
 	/// Execute with explicit step, call-frame and storage budgets.
 	///
 	/// # Errors
-	/// Rejects resource admission before execution; later failures retain completed effects.
+	/// Rejects resource and deployment admission before execution; later failures retain completed effects.
 	pub fn run_with_limits<K: RegisterKind>(
 		&mut self,
 		register: &mut Register<'_, K>,
@@ -304,18 +501,12 @@ impl<'env> PreparedProgram<'env> {
 		register: &mut Register<'_, K>,
 		inputs: &vm::RunInputs,
 		mut limits: vm::InterpreterLimits,
-		token: &RunToken<'env>,
+		token: &NumericalRunToken<'env>,
 	) -> Result<vm::RunOutput> {
-		debug_assert!(
-			self.stamp.accepts(token) && token.is_for(RegisterShape::of(register)),
-			"a program runs only on a register its run admission admitted"
-		);
+		self.stamp.verify_token(token, RegisterShape::of(register))?;
 		let environment = self.stamp.environment();
-		// Limits are upper bounds. Programs with no calls need one frame, and
-		// the interpreter must share the environment's remaining memory budget.
 		if !self
-			.plan
-			.ssa()
+			.ssa
 			.blocks()
 			.iter()
 			.flat_map(|block| &block.instructions)
@@ -341,15 +532,9 @@ impl<'env> PreparedProgram<'env> {
 			targets: &mut self.targets,
 		};
 		vm::Interpreter::new(limits)
-			.run_prepared(
-				self.plan.ssa(),
-				self.plan.dispatch(),
-				&mut backend,
-				inputs,
-				self.plan.captures(),
-			)
+			.run_prepared(&self.ssa, &self.dispatch, &mut backend, inputs, &self.captures)
 			.map_err(|error| {
-				let diagnostic = runtime_diagnostic(&error, &self.plan);
+				let diagnostic = runtime_diagnostic(&error, &self.sources, &self.locations);
 				Error::StructuredExecution(Box::new(StructuredExecutionError::new(
 					error, diagnostic,
 				)))
@@ -358,15 +543,13 @@ impl<'env> PreparedProgram<'env> {
 }
 fn runtime_diagnostic(
 	error: &vm::RuntimeError<Error>,
-	plan: &Program<Executable>,
+	sources: &SourceMap,
+	locations: &[MacroLocation],
 ) -> quest_compile::language::Diagnostic {
-	let mut diagnostic = error.diagnostic(plan.sources());
+	let mut diagnostic = error.diagnostic(sources);
 	if diagnostic.labels.is_empty()
 		&& let Some(span) = diagnostic.occurrence
-		&& let Some(location) = plan
-			.locations()
-			.iter()
-			.find(|location| location.span == span)
+		&& let Some(location) = locations.iter().find(|location| location.span == span)
 	{
 		diagnostic.notes.push(format!(
 			"Rust source location: {}:{}:{}",

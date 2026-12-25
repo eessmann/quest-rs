@@ -319,6 +319,9 @@ impl Program<Constructed> {
 			state: Verified {
 				walk: storage::StorageWalk::default(),
 				origin_snapshot: program.snapshot(),
+				provenance: crate::PortableProvenance::unchanged(
+					crate::OptimizerSnapshot::Structured(program.snapshot()),
+				),
 				program,
 				origin,
 				embedded_origins,
@@ -339,6 +342,17 @@ impl Program<Constructed> {
 		result.refresh_evidence()?;
 		result.refresh_walk();
 		Ok(result)
+	}
+	/// Verify and compile a constructed program in one hop into a strictly
+	/// target-free `Program<Executable>`.
+	/// # Errors
+	/// Rejects invalid source, capture, SSA, or dispatch publication failures.
+	pub fn compile(self) -> Result<Program<super::Executable>, LanguageError> {
+		self.verify()?.compile()
+	}
+	/// Verify a constructed target program emitted by `TargetRegion::into_target_program`.
+	pub(crate) fn verify_target_internal(self) -> Result<Program<Verified>, LanguageError> {
+		self.verify()
 	}
 }
 fn attach_macro_location(

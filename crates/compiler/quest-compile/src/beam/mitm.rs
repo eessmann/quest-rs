@@ -129,8 +129,6 @@ impl MeetInTheMiddlePasses for QuantumRegion {
 		proof_limits: Limits,
 		max_output: usize,
 	) -> Result<(Self, ExactMitmReport), WorkerError> {
-		let mut dispatched = None;
-		let mut local_work = 0u64;
 		exact_mitm_candidate_from_tracked(
 			self,
 			start_offset,
@@ -139,9 +137,9 @@ impl MeetInTheMiddlePasses for QuantumRegion {
 			search_limits,
 			proof_limits,
 			max_output,
-			&mut dispatched,
-			&mut local_work,
 		)
+		.map(|out| (out.region, out.report))
+		.map_err(|failure| failure.error)
 	}
 }
 
@@ -182,9 +180,10 @@ pub(super) fn exact_mitm_candidate_from_tracked(
 	search_limits: MitmLimits,
 	proof_limits: Limits,
 	max_output: usize,
-	dispatched: &mut Option<(usize, usize)>,
-	local_work: &mut u64,
-) -> Result<(QuantumRegion, ExactMitmReport), WorkerError> {
+) -> Result<crate::workers::TrackedOutput<ExactMitmReport>, crate::workers::TrackedFailure> {
+	let mut dispatched = None;
+	let mut local_work = 0u64;
+	let result = (|| -> Result<(QuantumRegion, ExactMitmReport), WorkerError> {
 	// One-qubit hard caps contain valid two-qubit settings. Validate the
 	// request even when this source has no eligible quantum window.
 	search_limits
@@ -263,7 +262,7 @@ pub(super) fn exact_mitm_candidate_from_tracked(
 			.ok_or(WorkerError::Budget("exact MITM scan work"))?,
 		outcome: None,
 	};
-	*local_work = report.local_work;
+	local_work = report.local_work;
 	let mut budget = ProvenanceBudget::new(proof_limits);
 	let mut graph = budget.edit(&source)?;
 	let mut next = graph.next_occurrence();
@@ -284,7 +283,7 @@ pub(super) fn exact_mitm_candidate_from_tracked(
 			.local_work
 			.checked_add(scan_work)
 			.ok_or(WorkerError::Budget("exact MITM scan work"))?;
-		*local_work = report.local_work;
+		local_work = report.local_work;
 		let QuantumWindow {
 			end,
 			interface,
@@ -306,7 +305,7 @@ pub(super) fn exact_mitm_candidate_from_tracked(
 			.get(offset..end)
 			.ok_or(Error::InvalidId)?;
 		report.candidate_window = Some((offset, end));
-		*dispatched = Some((offset, end));
+		dispatched = Some((offset, end));
 		match client.exact_mitm(&sequence, seed, worker_limits, proof_limits)? {
 			MitmResult::Candidate(certificate) => {
 				if certificate.candidate().operations.len() > search_limits.max_depth {
@@ -383,4 +382,18 @@ pub(super) fn exact_mitm_candidate_from_tracked(
 		return Ok((source, report));
 	}
 	Ok((source, report))
+	})();
+	match result {
+		Ok((region, report)) => Ok(crate::workers::TrackedOutput {
+			region,
+			report,
+			dispatched,
+			local_work,
+		}),
+		Err(error) => Err(crate::workers::TrackedFailure {
+			error,
+			dispatched,
+			local_work,
+		}),
+	}
 }

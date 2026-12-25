@@ -44,8 +44,7 @@ fn embedded_profiles_exceed_budget_without_disturbing_prepared_program() -> goog
 			let mut existing = environment.prepare(
 				quest::Program::from_region(existing.finish()?, &[])?
 					.verify()?
-					.lower()?
-					.plan()?,
+					.compile()?,
 			)?;
 			let before = environment.allocated_bytes();
 
@@ -62,8 +61,7 @@ fn embedded_profiles_exceed_budget_without_disturbing_prepared_program() -> goog
 				environment.prepare(
 					quest::Program::from_region(builder.finish()?, &[])?
 						.verify()?
-						.lower()?
-						.plan()?
+						.compile()?
 				),
 				Err(Error::Budget { .. })
 			));
@@ -106,8 +104,7 @@ fn two_live_owners_share_native_controls_only_within_their_own_reservation()
 			}
 			let plan = quest::Program::from_region(builder.finish()?, &[])?
 				.verify()?
-				.lower()?
-				.plan()?;
+				.compile()?;
 			for drop_first in [true, false] {
 				let first = environment.prepare(plan.clone())?;
 				let bytes = environment.allocated_bytes();

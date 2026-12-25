@@ -396,6 +396,12 @@ impl Program<Verified> {
 		self,
 		options: StructuredQuantumOptions,
 	) -> Result<(Self, StructuredQuantumReport)> {
-		self.transform_ssa(|program| optimize(program, options))
+		let (mut program, report) = self.transform_ssa(|program| optimize(program, options))?;
+		if report.claim().kind() != crate::PassClaim::Unchanged
+			&& let Ok(step) = crate::PortableScopedClaim::from_scoped(*report.claim())
+		{
+			let _ = program.state.provenance.advance(step, None);
+		}
+		Ok((program, report))
 	}
 }

@@ -77,8 +77,7 @@ fn early_error_return_finalizes_borrowing_resources() -> Result<()> {
 		let _prepared = environment.prepare(
 			(quest::circuit! {qubit q; reset q;}?)
 				.verify()?
-				.lower()?
-				.plan()?,
+				.compile()?,
 		)?;
 		let mut register = environment.state_vector(QubitCount::new(1)?)?;
 		register.h(1)?;
@@ -190,14 +189,12 @@ fn all_native_preparation_kinds_drop_before_environment() -> Result<()> {
 					let mut prepared = environment.prepare(
 						quest::Program::from_region(builder.finish()?, &[])?
 							.verify()?
-							.lower()?
-							.plan()?,
+							.compile()?,
 					)?;
 					let mut structured = environment.prepare(
 						(quest::circuit! {qubit q; reset q;}?)
 							.verify()?
-							.lower()?
-							.plan()?,
+							.compile()?,
 					)?;
 					let _state = environment.state_vector(QubitCount::new(1)?)?;
 					let mut density = environment.density_matrix(QubitCount::new(1)?)?;

@@ -65,6 +65,7 @@ impl Error {
 			),
 			Self::ConfigurationChanged
 			| Self::RegisterMismatch
+			| Self::DeploymentMismatch { .. }
 			| Self::Backend { .. }
 			| Self::Execution { .. }
 			| Self::Rejected(_) => (

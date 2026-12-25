@@ -1,5 +1,5 @@
 //! Supplied matrices exercised through both consuming public passes.
-use super::{runner, worst_column};
+use super::{runner, worst_column_instructions};
 use googletest::{Result, prelude::*};
 use num_complex::Complex64 as C;
 use proptest::prelude::*;
@@ -9,7 +9,7 @@ use std::num::NonZeroU32;
 fn run_passes(
 	input: &BoundRegion,
 	width: usize,
-) -> quest_compile::Result<[(BoundRegion, usize); 2]> {
+) -> quest_compile::Result<[(Vec<Instruction>, usize); 2]> {
 	let (portable, report) = input.clone().fuse(FusionOptions {
 		max_qubits: width,
 		..FusionOptions::default()
@@ -32,16 +32,21 @@ fn run_passes(
 			..NativeWeights::default()
 		}),
 	)?;
-	let ledger = BudgetLedger::new(OptimizationLimits::default());
-	let terminal = input.clone().schedule_and_fuse(
-		TerminalOptions::new(64, width, 32, 1024 * 1024, 64 * 1024 * 1024)?,
-		&target,
-		&ledger,
-	)?;
-	let count = terminal.report().fusions();
+	let options = TargetOptions::default_for(target).with_terminal(TerminalOptions::new(
+		64,
+		width,
+		32,
+		1024 * 1024,
+		64 * 1024 * 1024,
+	)?);
+	let terminal = input.clone().optimize_for_with(options).map_err(|err| match err {
+		CompilerError::Semantic(e) => e,
+		_ => Error::Unsupported("terminal optimization failed"),
+	})?;
+	let count = usize::from(terminal.is_fused());
 	Ok([
-		(portable, report.rewrites.len()),
-		(terminal.into_program(), count),
+		(portable.instructions().to_vec(), report.rewrites.len()),
+		(terminal.instructions().to_vec(), count),
 	])
 }
 
@@ -87,12 +92,12 @@ fn both_passes_preserve_permuted_matrices_and_every_control_sector() {
 			let input = b.finish()?.bind(&[])?;
 			for (program, count) in run_passes(&input, 3)? {
 				prop_assert_eq!(count, 0);
-				prop_assert_eq!(program.instructions().len(), 2);
+				prop_assert_eq!(program.len(), 2);
 			}
 			let original = input.clone().plan()?;
 			for (program, count) in run_passes(&input, 4)? {
 				prop_assert_eq!(count, 1);
-				let [product] = program.instructions() else {
+				let [product] = program.as_slice() else {
 					return Err(TestCaseError::fail("expected one accepted product"));
 				};
 				let operands = product.operation().operands();
@@ -103,7 +108,8 @@ fn both_passes_preserve_permuted_matrices_and_every_control_sector() {
 					prop_assert_eq!(operands.targets(), &[a, c, q1, q3]);
 					prop_assert!(operands.controls().is_empty());
 				}
-				let (error, column) = worst_column(&original, &program.plan()?)?;
+				let (error, column) =
+					worst_column_instructions(original.num_qubits(), original.instructions(), &program)?;
 				prop_assert!(
 					error <= 0.0,
 					"profile {profile} column {column} error {error}"
@@ -130,7 +136,7 @@ fn controlled_scalar_phase_and_scale_keep_the_inactive_subspace_unchanged() -> R
 	let original = input.clone().plan()?;
 	for (program, count) in run_passes(&input, 1)? {
 		expect_eq!(count, 1);
-		let [product] = program.instructions() else {
+		let [product] = program.as_slice() else {
 			return fail!("expected one conditional scalar");
 		};
 		let Operation::Numerical {
@@ -144,7 +150,8 @@ fn controlled_scalar_phase_and_scale_keep_the_inactive_subspace_unchanged() -> R
 		expect_true!(targets.is_empty());
 		expect_eq!(controls.as_ref(), &negative);
 		expect_eq!(matrix.view()[(0, 0)], C::new(0.0, 2.0));
-		let (error, column) = worst_column(&original, &program.plan()?)?;
+		let (error, column) =
+			worst_column_instructions(original.num_qubits(), original.instructions(), &program)?;
 		expect_eq!(error, 0.0, "column {column}");
 	}
 	Ok(())
@@ -165,7 +172,7 @@ fn products_of_admitted_input_matrices_need_their_own_unitary_check() -> Result<
 	let input = b.finish()?.bind(&[])?;
 	for (program, count) in run_passes(&input, 1)? {
 		expect_eq!(count, 1);
-		let [product] = program.instructions() else {
+		let [product] = program.as_slice() else {
 			return fail!("expected a single product");
 		};
 		let Operation::Numerical { matrix, .. } = product.operation() else {

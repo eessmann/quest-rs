@@ -79,7 +79,7 @@ pub struct ParityReport {
 }
 
 impl ParityReport {
-	const fn new(
+	pub(crate) const fn new(
 		input: crate::OptimizerSnapshot,
 		before_operations: usize,
 		provenance: Arc<ProvenanceGraph>,

@@ -40,8 +40,7 @@ fn sample_output_graph_is_admitted_before_seeding() -> googletest::Result<()> {
 	isolated("sample_output_graph_is_admitted_before_seeding", || {
 		let program = quest::Program::parse("qubit q; output int result=42;", "batch storage")?
 			.verify()?
-			.lower()?
-			.plan()?;
+			.compile()?;
 		let env = Environment::builder()
 			.memory_budget(MemoryBudget::new(512 * 1024))
 			.build()?;
@@ -68,10 +67,10 @@ fn preparation_accounts_for_retained_exact_angle_coefficients() -> googletest::R
 	isolated(
 		"preparation_accounts_for_retained_exact_angle_coefficients",
 		|| {
-			let plan = |angle| -> quest::Result<quest::RegionPlan> {
+			let plan = |angle| -> quest::Result<quest::BoundRegion> {
 				let mut builder = quest::QuantumRegionBuilder::new(1, 0)?;
 				builder.gate(quest::Gate::Rz(angle), &[builder.qubit(0)?], &[])?;
-				Ok(builder.finish()?.bind(&[])?.plan()?)
+				Ok(builder.finish()?.bind(&[])?)
 			};
 			let small = plan(quest::Angle::pi(1, 1)?)?;
 			// Near-one ratio with coprime, individually large coefficients. Both
@@ -84,19 +83,17 @@ fn preparation_accounts_for_retained_exact_angle_coefficients() -> googletest::R
 			))?)?;
 			let env = Environment::builder().build()?;
 			let prepared = env.prepare(
-				quest::Program::from_bound_region((small).into_region())?
+				quest::Program::from_bound_region(small)?
 					.verify()?
-					.lower()?
-					.plan()?,
+					.compile()?,
 			)?;
 			let small_bytes = env.allocated_bytes();
 			drop(prepared);
 			expect_eq!(env.allocated_bytes(), 0);
 			let prepared = env.prepare(
-				quest::Program::from_bound_region((large).into_region())?
+				quest::Program::from_bound_region(large)?
 					.verify()?
-					.lower()?
-					.plan()?,
+					.compile()?,
 			)?;
 			verify_that!(env.allocated_bytes().saturating_sub(small_bytes), gt(500))?;
 			drop(prepared);
@@ -191,8 +188,7 @@ fn builder_execution_samples_each_shot_from_zero() -> googletest::Result<()> {
 			.prepare(
 				quest::Program::from_region(builder.finish()?, &[])?
 					.verify()?
-					.lower()?
-					.plan()?,
+					.compile()?,
 			)
 			.or_fail()?;
 		let samples = prepared
@@ -241,8 +237,7 @@ fn nonsorted_numerical_targets_preserve_complex_operator_order() -> googletest::
 				.prepare(
 					quest::Program::from_region(builder.finish()?, &[])?
 						.verify()?
-						.lower()?
-						.plan()?,
+						.compile()?,
 				)
 				.or_fail()?;
 			let mut register = env.state_vector(QubitCount::new(3).or_fail()?).or_fail()?;
@@ -314,8 +309,7 @@ fn numerical_density_evolution_uses_adjoint_and_signed_control() -> googletest::
 				.prepare(
 					quest::Program::from_region(builder.finish()?, &[])?
 						.verify()?
-						.lower()?
-						.plan()?,
+						.compile()?,
 				)
 				.or_fail()?;
 			prepared
@@ -386,8 +380,7 @@ fn density_channel_reset_and_classical_branch_are_effectful() -> googletest::Res
 				.prepare(
 					quest::Program::from_region(builder.finish()?, &[])?
 						.verify()?
-						.lower()?
-						.plan()?,
+						.compile()?,
 				)
 				.or_fail()?;
 			prepared
@@ -406,8 +399,7 @@ fn density_channel_reset_and_classical_branch_are_effectful() -> googletest::Res
 				.prepare(
 					quest::Program::from_region(reset.finish()?, &[])?
 						.verify()?
-						.lower()?
-						.plan()?,
+						.compile()?,
 				)
 				.or_fail()?;
 			let result = prepared
@@ -450,18 +442,10 @@ fn controlled_rotation_phase_matches_fused_and_unfused_execution() -> googletest
 				.prepare(
 					quest::Program::from_region(validated, &[])?
 						.verify()?
-						.lower()?
-						.plan()?,
+						.compile()?,
 				)
 				.or_fail()?;
-			let mut optimized = env
-				.prepare(
-					quest::Program::from_bound_region((fused.plan().or_fail()?).into_region())?
-						.verify()?
-						.lower()?
-						.plan()?,
-				)
-				.or_fail()?;
+			let mut optimized = env.prepare(fused).or_fail()?;
 			let mut left = env.state_vector(QubitCount::new(2).or_fail()?).or_fail()?;
 			left.init_plus().or_fail()?;
 			let mut right = left.try_clone().or_fail()?;
@@ -509,8 +493,7 @@ fn execution_failure_reports_completed_prefix_and_keeps_partial_state() -> googl
 				.prepare(
 					quest::Program::from_region(builder.finish()?, &[])?
 						.verify()?
-						.lower()?
-						.plan()?,
+						.compile()?,
 				)
 				.or_fail()?;
 			let mut register = env.state_vector(QubitCount::new(1).or_fail()?).or_fail()?;
@@ -558,8 +541,7 @@ fn scalar_numerical_operator_and_preparation_budget_have_checked_admission()
 				.prepare(
 					quest::Program::from_region(builder.finish()?, &[])?
 						.verify()?
-						.lower()?
-						.plan()?,
+						.compile()?,
 				)
 				.or_fail()?;
 			let mut register = env.state_vector(QubitCount::new(1).or_fail()?).or_fail()?;
@@ -588,8 +570,7 @@ fn scalar_numerical_operator_and_preparation_budget_have_checked_admission()
 				env.prepare(
 					quest::Program::from_region(builder.finish()?, &[])?
 						.verify()?
-						.lower()?
-						.plan()?
+						.compile()?
 				)
 				.is_err()
 			);
@@ -618,8 +599,7 @@ fn a_changed_fingerprint_rejects_sampling_before_seeding_or_any_register() -> go
 				.prepare(
 					quest::Program::from_region(builder.finish()?, &[])?
 						.verify()?
-						.lower()?
-						.plan()?,
+						.compile()?,
 				)
 				.or_fail()?;
 			let held = env.allocated_bytes();
@@ -713,23 +693,18 @@ fn openqasm31_u_phase_survives_native_adjoint_signed_controls_and_fusion() -> go
 						// and provides a real two-gate fusion block.
 						builder.gate(Gate::H, &[target], &controls).or_fail()?;
 						let bound = builder.finish().or_fail()?.bind(&[]).or_fail()?;
-						let bound = if fuse {
-							let (bound, report) = bound.fuse(FusionOptions::default()).or_fail()?;
+						let mut prepared = if fuse {
+							let (fused, report) = bound.fuse(FusionOptions::default()).or_fail()?;
 							expect_eq!(report.after_operations, 1);
-							bound
+							env.prepare(fused).or_fail()?
 						} else {
-							bound
-						};
-						let mut prepared = env
-							.prepare(
-								quest::Program::from_bound_region(
-									(bound.plan().or_fail()?).into_region(),
-								)?
-								.verify()?
-								.lower()?
-								.plan()?,
+							env.prepare(
+								quest::Program::from_bound_region(bound)?
+									.verify()?
+									.compile()?,
 							)
-							.or_fail()?;
+							.or_fail()?
+						};
 						let mut register =
 							env.state_vector(QubitCount::new(3).or_fail()?).or_fail()?;
 						let input = [
@@ -804,8 +779,7 @@ fn diagonal_preparation_retains_structure_under_a_small_native_budget() -> googl
 			let mut prepared = env.prepare(
 				quest::Program::from_region(builder.finish()?, &[])?
 					.verify()?
-					.lower()?
-					.plan()?,
+					.compile()?,
 			)?;
 			// Include the common checked IR and provenance, while remaining
 			// below even one dense native matrix cache (196,608 bytes).

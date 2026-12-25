@@ -20,6 +20,8 @@ pub enum StructuredWorkerError {
 	#[error(transparent)]
 	Language(#[from] LanguageError),
 	#[error(transparent)]
+	Circuit(#[from] crate::Error),
+	#[error(transparent)]
 	Quantum(#[from] crate::StructuredQuantumError),
 	#[cfg(feature = "workers")]
 	#[error(transparent)]

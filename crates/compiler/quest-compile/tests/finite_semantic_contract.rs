@@ -11,10 +11,7 @@ fn finite_insertion_preserves_exact_angles_without_reconstructed_gate_syntax() -
 	let mut region = QuantumRegionBuilder::new(1, 0)?;
 	let q = region.qubit(0)?;
 	region.gate(Gate::Rz(Angle::pi(1, 7)?), &[q], &[])?;
-	let program = Program::<Constructed>::from_region(region.finish()?, &[])?
-		.verify()?
-		.lower()?
-		.plan()?;
+	let program = Program::<Constructed>::from_region(region.finish()?, &[])?.compile()?;
 	expect_eq!(program.captures().len(), 1);
 	expect_eq!(program.exact_captures().len(), 1);
 	expect_true!(
@@ -87,7 +84,7 @@ fn scalar_and_oracle_capture_banks_need_no_placeholder_values() -> Result<()> {
 	let angle = b.angle(Angle::pi(1, 8)?)?;
 	b.gate(GateKind::Rz, &[angle], std::slice::from_ref(&q))?;
 	b.call_gate(&definition, &[], &[q], &[])?;
-	let program = b.finish()?.verify()?.lower()?.plan()?;
+	let program = b.finish()?.compile()?;
 	expect_eq!(program.captures().len(), 1);
 	expect_eq!(program.oracle_captures().len(), 1);
 	expect_eq!(program.exact_captures().len(), 1);
@@ -98,10 +95,7 @@ fn scalar_and_oracle_capture_banks_need_no_placeholder_values() -> Result<()> {
 fn concrete_finite_source_remains_exportable() -> Result<()> {
 	let mut b = QuantumRegionBuilder::new(1, 0)?;
 	b.gate(Gate::H, &[b.qubit(0)?], &[])?;
-	let program = Program::<Constructed>::from_region(b.finish()?, &[])?
-		.verify()?
-		.lower()?
-		.plan()?;
+	let program = Program::<Constructed>::from_region(b.finish()?, &[])?.compile()?;
 	let source = program.export_source(quest_compile::qasm::ExportLimits::default())?;
 	Program::<Constructed>::parse(&source, "finite-export")?.verify()?;
 	Ok(())
@@ -121,10 +115,7 @@ fn mixed_macro_captures_are_evaluated_once_in_source_order_without_placeholders(
 		qubit q;
 		rz(${{ visits.push(1); Angle::pi(1, 8)? }}) q;
 		body q;
-	}?
-	.verify()?
-	.lower()?
-	.plan()?;
+	}?.compile()?;
 	expect_eq!(visits, vec![0, 1]);
 	expect_eq!(program.captures().len(), 1);
 	expect_eq!(program.exact_captures().len(), 1);

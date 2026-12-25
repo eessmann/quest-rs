@@ -1,6 +1,6 @@
 //! Approximation bounds and immutable optimizer request options.
 use super::OptimizationTarget;
-use crate::{Error, OptimizationLimits, RBig, Result};
+use crate::{Error, OptimizationLimits, RBig, Result, TerminalOptions};
 use dashu_base::BitTest;
 use dashu_int::IBig;
 
@@ -43,27 +43,53 @@ fn validate_epsilon(epsilon: RBig) -> Result<RBig> {
 	Ok(epsilon)
 }
 
-/// Immutable configuration for one consuming optimizer request.
+/// Immutable configuration for one consuming target optimization request.
 #[derive(Debug, Clone)]
-pub struct OptimizationOptions {
-	pub(super) target: OptimizationTarget,
-	pub(super) limits: OptimizationLimits,
-	pub(super) approximation: ApproximationMode,
+pub struct TargetOptions {
+	pub(crate) target: OptimizationTarget,
+	pub(crate) limits: OptimizationLimits,
+	pub(crate) approximation: ApproximationMode,
+	pub(crate) terminal: TerminalOptions,
 }
-impl OptimizationOptions {
-	/// # Errors
-	/// This version is infallible because all constituent fields have already
-	/// passed their private constructors; program-specific checks occur at admission.
+impl TargetOptions {
+	#[must_use]
 	pub const fn new(
 		target: OptimizationTarget,
 		limits: OptimizationLimits,
 		approximation: ApproximationMode,
-	) -> Result<Self> {
-		Ok(Self {
+		terminal: TerminalOptions,
+	) -> Self {
+		Self {
 			target,
 			limits,
 			approximation,
-		})
+			terminal,
+		}
+	}
+	/// Construct default limits, disabled approximation, and default terminal options for `target`.
+	#[must_use]
+	pub fn default_for(target: OptimizationTarget) -> Self {
+		Self {
+			target,
+			limits: OptimizationLimits::default(),
+			approximation: ApproximationMode::Disabled,
+			terminal: TerminalOptions::default(),
+		}
+	}
+	#[must_use]
+	pub fn with_limits(mut self, limits: OptimizationLimits) -> Self {
+		self.limits = limits;
+		self
+	}
+	#[must_use]
+	pub fn with_approximation(mut self, approximation: ApproximationMode) -> Self {
+		self.approximation = approximation;
+		self
+	}
+	#[must_use]
+	pub const fn with_terminal(mut self, terminal: TerminalOptions) -> Self {
+		self.terminal = terminal;
+		self
 	}
 	#[must_use]
 	pub const fn target(&self) -> &OptimizationTarget {
@@ -76,5 +102,9 @@ impl OptimizationOptions {
 	#[must_use]
 	pub const fn approximation(&self) -> &ApproximationMode {
 		&self.approximation
+	}
+	#[must_use]
+	pub const fn terminal(&self) -> TerminalOptions {
+		self.terminal
 	}
 }

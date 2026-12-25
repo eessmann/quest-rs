@@ -134,4 +134,44 @@ impl RegisterDeployment {
 			u64::try_from(self.local_amplitudes).map_err(|_| Error::Overflow)?,
 		)?)
 	}
+	/// Construct a single-execution default `OptimizationTarget` for this deployment.
+	/// # Errors
+	/// Rejects a local amplitude count that cannot fit the compiler DTO.
+	pub fn default_target(self) -> Result<quest_compile::OptimizationTarget> {
+		Ok(quest_compile::OptimizationTarget::once(
+			self.compiler_snapshot()?,
+			quest_compile::CostProfile::default(),
+		)?)
+	}
+	/// Construct an `OptimizationTarget` with explicit execution count and cost profile.
+	/// # Errors
+	/// Rejects invalid execution counts or unrepresentable local amplitude counts.
+	pub fn target(
+		self,
+		expected_executions: u64,
+		profile: quest_compile::CostProfile,
+	) -> Result<quest_compile::OptimizationTarget> {
+		Ok(quest_compile::OptimizationTarget::new(
+			self.compiler_snapshot()?,
+			quest_compile::RBig::from(expected_executions),
+			profile,
+		)?)
+	}
+	#[cfg(test)]
+	pub(crate) const fn synthetic(width: usize, density: bool, gpu: bool) -> Self {
+		let total = 1usize << width;
+		let local_amplitudes = if density { total * total } else { total };
+		Self {
+			density,
+			gpu,
+			distributed: false,
+			multithreaded: false,
+			width,
+			rank: 0,
+			nodes: 1,
+			local_amplitudes,
+			host_array_bytes: 0,
+			device_array_bytes: 0,
+		}
+	}
 }
