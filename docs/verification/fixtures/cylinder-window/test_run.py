@@ -84,6 +84,9 @@ class ReceiptAdmission(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.validate(native)
 
+    def test_every_fingerprinted_source_exists(self):
+        self.assertEqual(set(runner.identities(ROOT)), set(runner.SOURCES))
+
     def test_requested_parameters_are_bound(self):
         with self.assertRaises(ValueError):
             runner.validate_completed(self.receipt["native_receipt"], ["--steps", "1"],

@@ -21,13 +21,17 @@ SCHEMA = "quest-cfd-cylinder-window-v2"
 RECORDED_SCHEMA = "quest-cfd-cylinder-window-v1"
 CONTRACT = {SCHEMA: "contract", RECORDED_SCHEMA: "manifest"}
 
-SOURCES = ("crates/quest-cfd/examples/cylinder_window.rs", "crates/quest-cfd/src/cylinder.rs",
-           "crates/quest-cfd/src/observations.rs", "crates/quest-cfd/src/simplex.rs",
-           "crates/quest-cfd/src/bdm.rs", "crates/quest-cfd/src/cases.rs",
-           "crates/quest-cfd/src/cases/contract.rs", "crates/quest-cfd/src/physical_model.rs",
-           "crates/quest-cfd/src/reference_rk4.rs",
-           "crates/quest-cfd/src/lib.rs", "crates/quest-cfd/Cargo.toml", "Cargo.toml",
-           "crates/quest-cfd/cases/shedding2d.json", "Cargo.lock")
+CFD = "crates/solvers/quest-cfd/"
+BENCHMARK = CFD + "cases/shedding2d.json"
+SOURCES = (*(CFD + name for name in (
+               "examples/cylinder_window.rs", "src/geometry/cylinder.rs",
+               "src/readout/observations.rs", "src/geometry/simplex/mod.rs",
+               "src/geometry/simplex/boundary.rs", "src/geometry/simplex/mesh.rs",
+               "src/geometry/simplex/operators.rs", "src/geometry/simplex/pressure.rs",
+               "src/geometry/bdm.rs", "src/cases/mod.rs", "src/cases/catalogue.rs",
+               "src/cases/contract.rs", "src/cases/physical_model.rs",
+               "src/cases/reference_rk4.rs", "src/lib.rs", "Cargo.toml")),
+           "Cargo.toml", BENCHMARK, "Cargo.lock")
 
 DEFAULTS = dict(reynolds=100, angular_sectors=4, radial_layers=1, dt=0.0001,
                 steps=80000, stride=100, observation_start=4.0, observation_end=8.0,
@@ -132,7 +136,7 @@ def validate_completed(r, arguments, cap, root):
     result = r["result"]
     contract_field = CONTRACT[r["schema"]]
     shape(result, "admission " + contract_field + " independent_dimension local_velocity_dimension constraint_rank cylinder_segments maximum_geometry_deviation pressure_convention force_convention maximum_momentum_residual maximum_continuity_residual maximum_boundary_residual trace statistics")
-    contract = json.loads((root / "crates/quest-cfd/cases/shedding2d.json").read_text())
+    contract = json.loads((root / BENCHMARK).read_text())
     contract.setdefault("measurement_minimum_cycles", None)
     require(result[contract_field] == contract, "wrong frozen benchmark contract")
     local = (p["angular_sectors"] + 4) * 12 * p["radial_layers"]

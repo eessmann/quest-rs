@@ -77,6 +77,15 @@ def decode_report(payload):
     return result
 
 
+def case_identities(root, names=None):
+    """Hash the frozen case contracts, or only the named ones; a missing contract is an error."""
+    cases = root / "crates/solvers/quest-cfd/cases"
+    paths = sorted(cases.glob("*.json")) if names is None else [cases / (name + ".json") for name in names]
+    if not paths:
+        raise FileNotFoundError(f"no case contracts in {cases}")
+    return {path.name: sha256(path) for path in paths}
+
+
 def source_identity(root):
     result = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "-z"],
                             cwd=root, check=True, capture_output=True)
@@ -175,7 +184,7 @@ def main():
                "quantum_execution": False, "benchmark_convergence_established": False,
                "multi_host_capacity_established": False,
                "ancilla_policy": "caller allowance 16; no circuit or accuracy admission",
-               "manifest_sha256": {p.name: sha256(p) for p in sorted((root / "crates/quest-cfd/cases").glob("*.json"))},
+               "manifest_sha256": case_identities(root),
                "experiments": [], "carleman_order_studies": []}
     cap = args.cap_mib * 1024**2
     for exp in experiments():
