@@ -12,6 +12,7 @@ tests supply the guide's code snippets.
 | Domain import migration guide | [Domain import migration](domain-import-migration.md) |
 | Beam scheduling and crate domains | [ADR 0023](adr/0023-schedule-bounded-beam-search-and-organize-crate-domains.md) |
 | Workspace crate layout and thin-wrapper folds | [ADR 0024](adr/0024-group-workspace-crates-and-fold-thin-wrappers.md) |
+| Bounded library substitutions and `quest-mathcore` graduation | [ADR 0025](adr/0025-adopt-bounded-workspace-libraries-and-graduate-quest-mathcore.md) |
 | Register ownership and execution | [Runtime guide](book/src/runtime.md) |
 | Structured OpenQASM programs | [Language guide](book/src/language.md) |
 | Circuit transformations and certificates | [Optimization guide](book/src/optimization.md) |
