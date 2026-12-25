@@ -1,0 +1,36 @@
+[package]
+name = "quest-language"
+version = "0.1.0"
+description = "Shared typed language semantics and owned diagnostics for QuEST frontends"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+mathcore.workspace = true
+faer = { workspace = true, features = ["std", "linalg"] }
+num-complex.workspace = true
+quest-math.workspace = true
+dashu-base.workspace = true
+dashu-int.workspace = true
+dashu-ratio.workspace = true
+thiserror.workspace = true
+serde_json = { workspace = true, optional = true }
+serde = { workspace = true, optional = true, features = ["derive", "std", "rc"] }
+codespan-reporting = { workspace = true, optional = true }
+num-traits.workspace = true
+petgraph = { workspace = true, features = ["stable_graph"] }
+
+[dev-dependencies]
+serde_json.workspace = true
+googletest.workspace = true
+proptest.workspace = true
+sha2.workspace = true
+
+[features]
+templates = ["serde", "dep:serde_json"]
+serde = ["dep:serde", "quest-math/serde"]
+codespan-reporting = ["dep:codespan-reporting"]
+
+[lints]
+workspace = true

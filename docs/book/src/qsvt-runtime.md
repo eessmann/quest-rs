@@ -7,7 +7,7 @@ qsvt --locked`. It uses a complex scalar block so losing a conjugation or global
 phase changes the result.
 
 ```rust,ignore
-{{#include ../../../crates/quest/examples/qsvt.rs:construct}}
+{{#include ../../../crates/runtime/quest/examples/qsvt.rs:construct}}
 ```
 
 The transform retains input/output projectors, every oracle invocation and any
@@ -16,7 +16,7 @@ as a coherent oracle fragment. All numerical work is binary64; construction
 residuals do not grant exact inverse cancellation or theorem premises.
 
 ```rust,ignore
-{{#include ../../../crates/quest/examples/qsvt.rs:execute}}
+{{#include ../../../crates/runtime/quest/examples/qsvt.rs:execute}}
 ```
 
 Execution follows input projection, main circuit, optional bridge projection
@@ -32,7 +32,7 @@ MPI world that QuEST owns cannot be restarted. Native postselection currently
 uses state vectors; coherent oracle bodies also support density execution.
 
 ```rust,ignore
-{{#include ../../../crates/quest/examples/qsvt.rs:overlap}}
+{{#include ../../../crates/runtime/quest/examples/qsvt.rs:overlap}}
 ```
 
 Hadamard preparation stores the reference/input superposition and three native

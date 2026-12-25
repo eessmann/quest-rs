@@ -130,7 +130,7 @@ def source_identity(workspace):
         if (manifest.parent / "build.rs").is_file():
             paths.append(manifest.parent / "build.rs")
     paths.extend((workspace / "crates").rglob("Cargo.toml"))
-    paths.append(workspace / "crates/quest-compile/benches/source_unitary.rs")
+    paths.append(workspace / "crates/compiler/quest-compile/benches/source_unitary.rs")
     files = {str(path.relative_to(workspace)): campaign.sha256(path) for path in sorted(set(paths))}
     return dict(sha256=hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest(), files=files)
 

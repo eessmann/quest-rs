@@ -1,0 +1,81 @@
+[package]
+name = "quest-rs"
+version = "0.1.0"
+edition.workspace = true
+description = "Idiomatic Rust interface to the QuEST quantum simulation toolkit"
+license.workspace = true
+repository.workspace = true
+keywords = ["quantum", "simulation"]
+categories = ["science", "simulation"]
+build = "build.rs"
+# Links no native library: relays quest-sys's capabilities to dependents'
+# build scripts as DEP_QUEST_RS_* (ADR-0018).
+links = "quest-rs"
+
+[lib]
+name = "quest"
+
+[dependencies]
+quest-numerics.workspace = true
+quest-sys.workspace = true
+cxx.workspace = true
+thiserror.workspace = true
+sha2.workspace = true
+quest-compile = { workspace = true, features = ["macros", "synthesis"] }
+num-complex = { workspace = true }
+faer = { workspace = true, features = ["std", "linalg"] }
+ndarray = { workspace = true, features = ["std"], optional = true }
+quest-qsvt = { workspace = true, optional = true }
+quest-qsvt-io = { workspace = true, optional = true }
+mpi = { workspace = true, optional = true }
+
+[dev-dependencies]
+quest-test-support.workspace = true
+serde_json.workspace = true
+csv.workspace = true
+criterion.workspace = true
+googletest.workspace = true
+proptest.workspace = true
+quest-qsp.workspace = true
+trybuild = { workspace = true }
+rustix = { workspace = true, features = ["process", "stdio"] }
+
+[lints]
+workspace = true
+
+[features]
+mpi = ["quest-sys/mpi", "dep:mpi"]
+serde = ["quest-compile/serde"]
+codespan-reporting = ["quest-compile/codespan-reporting"]
+workers = ["quest-compile/workers"]
+ndarray = ["dep:ndarray"]
+qsvt = ["dep:quest-qsvt"]
+qsvt-io = ["qsvt", "mpi", "dep:quest-qsvt-io"]
+
+[[bench]]
+name = "qsvt_execution"
+harness = false
+required-features = ["qsvt"]
+
+[[example]]
+name = "qsvt"
+required-features = ["qsvt"]
+
+[[example]]
+name = "optimize_workers"
+required-features = ["workers"]
+
+[[example]]
+name = "mpi_large_count"
+required-features = ["mpi"]
+
+[build-dependencies]
+quest-build = { workspace = true }
+
+[[bench]]
+name = "runtime"
+harness = false
+
+[[example]]
+name = "mpi_prepared_reuse"
+required-features = ["mpi"]

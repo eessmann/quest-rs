@@ -71,7 +71,7 @@ also excludes automatic numerical fusion. Direct calls to `fuse` and
 The consuming `optimize_classical` wrapper preserves source snapshots, frozen structured syntax, and once-evaluated captures. Constant propagation, pure common-expression elimination, branch simplification, and dead pure computation are bounded and the resulting SSA is independently verified.
 
 ```rust
-{{#include ../../../crates/quest-compile/tests/tutorials.rs:classical_optimization}}
+{{#include ../../../crates/compiler/quest-compile/tests/tutorials.rs:classical_optimization}}
 ```
 
 Constants flow across joins only when incoming values justify the same result; loops use a bounded fixed-point analysis. A potentially trapping operation is retained unless its successful evaluation is proved. Quantum operations, memory effects, and stochastic events cannot be removed as dead scalar work.
@@ -86,7 +86,7 @@ pairs across proven commuting operations, and resynthesizes CNOT/Clifford+T affi
 parity windows. It never puts CFG back edges into a quantum DAG.
 
 ```rust
-{{#include ../../../crates/quest-compile/tests/tutorials.rs:structured_quantum_optimization}}
+{{#include ../../../crates/compiler/quest-compile/tests/tutorials.rs:structured_quantum_optimization}}
 ```
 
 Calls, effects, barriers, dynamic operands, reference-parameter slots, broadcasts,
@@ -112,7 +112,7 @@ snapshots.
 `QuantumRegionBuilder` retains exact rational angles and symbolic parameters until binding. Finite passes are compiler extension traits imported through `quest_compile::prelude::*`. Bind original obligations and import the result into `Program<Constructed>` for execution. `ProgramBuilder` can embed the same finite capability beside classical computation. Compilation passes are explicit; construction does not run an optimization pipeline.
 
 ```rust
-{{#include ../../../crates/quest-compile/tests/tutorials.rs:ideal_optimization}}
+{{#include ../../../crates/compiler/quest-compile/tests/tutorials.rs:ideal_optimization}}
 ```
 
 Exact local rewrites cancel inverse operations and merge compatible exact rotations across dependencies only when the movement is justified. Global phase and signed controls remain part of the operation. Arbitrary floating angles do not gain exact identities because two decimals look opposite.
@@ -251,7 +251,7 @@ the same budget ledger as other work in its request. This excerpt from the
 budget.
 
 ```rust
-{{#include ../../../crates/quest/examples/optimize.rs:forecast}}
+{{#include ../../../crates/runtime/quest/examples/optimize.rs:forecast}}
 ```
 
 ### Native V2
@@ -321,7 +321,7 @@ scoring and execution. Timings never enter candidate selection.
 The default `synthesis` feature exposes `NativeSynthesis`, a portable in-process Rust Ross–Selinger generator. Pass it explicitly to `synthesize_rotations`; ordinary simulation uses native arbitrary-angle gates. Its policy bounds work, precision and storage and supports cancellation. The optional `workers` feature adds process clients and QuiZX integration. Every generator candidate is independently checked against the requested target, interface and error budget; cancellation, exhausted work, unresolved precision and certificate rejection remain distinct failures.
 
 ```rust
-{{#include ../../../crates/quest/examples/tutorials.rs:certified_synthesis}}
+{{#include ../../../crates/runtime/quest/examples/tutorials.rs:certified_synthesis}}
 ```
 
 This tutorial synthesizes a Z rotation from an exact dyadic representation of the requested floating angle. The rotation backend is a candidate generator; the parent checks the approximation against the declared target and budget. A per-rotation bound is local. A whole-circuit bound needs an explicit composition argument and must not be inferred by displaying the same epsilon beside every rotation.
@@ -341,7 +341,7 @@ dynamic targets and reference-parameter interfaces fail an explicit synthesis
 request with the original occurrence attached.
 
 ```rust
-{{#include ../../../crates/quest/examples/tutorials.rs:structured_certified_loop}}
+{{#include ../../../crates/runtime/quest/examples/tutorials.rs:structured_certified_loop}}
 ```
 
 Every accepted replacement has a project-owned controlled certificate, its ordered

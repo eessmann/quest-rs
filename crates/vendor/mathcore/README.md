@@ -5,7 +5,7 @@ It owns the current exact Dashu affine engine, scoped symbol identities,
 backend-neutral arithmetic contracts and constants, ordered typed expressions,
 bounded dynamic expressions, and sparse multivariate rational polynomials.
 Numerical implementations, interval payloads, AD and proof orchestration remain
-in `quest-numerics` and `quest-polynomial`. `quest-symbolic` retains independent
+in `quest-numerics` and `quest-polynomial`. `quest_language::symbolic` retains independent
 source replay and binding checks outside the engine being checked.
 
 The neutral `geometry` module provides bounded exact dyadic triangle/tetrahedron

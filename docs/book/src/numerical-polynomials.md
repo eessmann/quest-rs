@@ -9,7 +9,7 @@
 Choose `Monomial`, `Chebyshev`, `Hermite`, `Laguerre`, `Jacobi` or `Laurent`. Recurrence coefficients are computed through the selected backend from original parameters and exact integer constants. Multiprecision evaluation does not lift an already rounded binary64 recurrence. Hermite conventions are explicit; checked Laguerre and Jacobi constructors require their real orthogonality parameters to exceed minus one.
 
 ```rust
-{{#include ../../../crates/quest-qsp/examples/qsp_tutorials.rs:polynomial_interval}}
+{{#include ../../../crates/qsvt/quest-qsp/examples/qsp_tutorials.rs:polynomial_interval}}
 ```
 
 `stored_support()` includes zero coefficients; `effective_support()` counts only nonzero terms. The zero polynomial has no mathematical degree. Signed Laurent support retains poles at zero. Conversion retains the original payload and outward rounding evidence; a coefficient bound needs basis/domain information before it implies a uniform error bound. Parity admission checks exact forbidden coefficients and basis symmetry.
@@ -27,7 +27,7 @@ Static metadata exposes depth, node and operation counts, input dimensions and d
 ## One approximation engine
 
 ```rust
-{{#include ../../../crates/quest-qsp/examples/qsp_tutorials.rs:function_remez}}
+{{#include ../../../crates/qsvt/quest-qsp/examples/qsp_tutorials.rs:function_remez}}
 ```
 
 `RemezRequest` owns the function, exact domain, shape, arithmetic policies, linear solver and limits. Runtime degree selection and `.degree::<N>()` use the same engine; the latter checks `N + 1` coefficients and `N + 2` alternation dimensions in the type system. There is no separate offline exchange loop.

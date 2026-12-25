@@ -18,21 +18,24 @@ validation; the optional optimizer process client is Linux-only.
 
 ## Repository layout
 
-The root is a virtual Cargo workspace; the [crate table](README.md) describes
-the public packages. Common implementation locations are:
+The root is a virtual Cargo workspace of 20 crates grouped under six domain
+folders (`runtime/`, `compiler/`, `numerics/`, `qsvt/`, `solvers/`, `tooling/`)
+plus `vendor/`; the [crate table](README.md) describes the packages and
+[ADR 0024](docs/adr/0024-group-workspace-crates-and-fold-thin-wrappers.md)
+records the layout and folded wrappers. Common implementation locations are:
 
-- `crates/quest/src/`: environments, typed registers, preparation and execution.
-- `crates/quest-language/`: checked semantics, typed builders, exact angles, SSA and quantum regions.
-- `crates/quest-compile/`: canonical compiler API and macros, staged programs, specialization, optimization and portable artifacts.
-- `crates/quest-qasm/` and `crates/quest-macros/`: text interchange and checked token templates.
-- `crates/quest-numerics/` and `crates/quest-polynomial/`: checked arithmetic, enclosures, AD, root coverage, static expressions and approximation certificates.
-- `crates/quest-synthesis/` and `crates/quest-math/`: bounded candidate generation and independent exact verification.
-- `crates/quest-qsp/` and `crates/quest-qsvt/`: response synthesis, frozen numerical certification and typed transformation routes.
-- `crates/quest-cfd/src/` organizes `geometry`, `polynomial`, `physical_space`, `configuration_space`, `cases`, `lift` (value/adapters), `lifting` (recipes/certificates), `histories`, `readout`, `resources` and `solve` as domain directories. `lib.rs` exports those modules and `CfdError` directly.
-- `crates/quest-build/`: installed native configuration and executable runtime paths.
-- `crates/quest-sys/src/cxx_bindings/`: C++ adapters and the low-level CXX bridge.
-- `crates/xtask/`: binding generator, templates and native consumer validation.
-- `crates/quest/examples/` and `crates/quest-sys/examples/`: runnable examples.
+- `crates/runtime/quest/src/`: environments, typed registers, preparation and execution.
+- `crates/compiler/quest-language/`: checked semantics, typed builders, `symbolic` exact angles, `qasm` OpenQASM 3.1 import/export, SSA and quantum regions.
+- `crates/compiler/quest-compile/`: canonical compiler API and macros, staged programs, specialization, optimization, optional `optimizer` process client (`workers`), and portable artifacts.
+- `crates/compiler/quest-macros/`: checked token templates.
+- `crates/numerics/quest-numerics/` and `crates/numerics/quest-polynomial/`: checked arithmetic, enclosures, AD, root coverage, static expressions and approximation certificates.
+- `crates/compiler/quest-synthesis/` and `crates/compiler/quest-math/`: bounded candidate generation and independent exact verification.
+- `crates/qsvt/quest-qsp/` and `crates/qsvt/quest-qsvt/`: response synthesis, frozen numerical certification and typed transformation routes.
+- `crates/solvers/quest-cfd/src/` organizes `geometry`, `polynomial`, `physical_space`, `configuration_space`, `cases`, `lift` (value/adapters), `lifting` (recipes/certificates), `histories`, `readout`, `resources` and `solve` as domain directories, plus the optional `src/bin/quest-cfd.rs` binary (`--features cli`). `lib.rs` exports those modules and `CfdError` directly.
+- `crates/runtime/quest-build/`: installed native configuration and executable runtime paths.
+- `crates/runtime/quest-sys/src/cxx_bindings/`: C++ adapters and the low-level CXX bridge.
+- `crates/tooling/xtask/`: binding generator, templates and native consumer validation.
+- `crates/runtime/quest/examples/` and `crates/runtime/quest-sys/examples/`: runnable examples.
 - `docs/book/`: user guide, with source snippets from examples and tests.
 
 See the [domain import migration guide](docs/domain-import-migration.md) and
@@ -50,18 +53,18 @@ Use the following map to locate the code responsible for each decision.
 
 | Decision | Implementation |
 | --- | --- |
-| Capture DSL inputs and import finite regions | [Builder](crates/quest-compile/src/builder/mod.rs) and [import](crates/quest-compile/src/builder/import.rs) |
-| Verify structured control flow or finite quantum dependencies | [SSA verification](crates/quest-language/src/ssa/verify/mod.rs) and [quantum regions](crates/quest-language/src/quantum/) |
-| Derive reachable backend requirements and check typed handlers | [Call graph](crates/quest-language/src/ssa/verify/calls.rs) and [interpreter](crates/quest-language/src/vm/mod.rs) |
-| Preserve exact semantics during rewrites | [Structured passes](crates/quest-compile/src/structured/) and [region passes](crates/quest-compile/src/optimize/) |
-| Track executable guarantees | [Scoped claims](crates/quest-compile/src/optimizer_contracts/claim.rs) and [selected steps](crates/quest-compile/src/beam/path.rs) |
-| Count shared matrix allocations | [Retained storage](crates/quest-language/src/quantum/storage.rs) and [publication allowances](crates/quest-compile/src/optimizer_contracts/budget/publication.rs) |
-| Choose and compose bounded numerical candidates | [Logical estimates](crates/quest-compile/src/optimize/numerical.rs), [fusion](crates/quest-compile/src/optimize/fusion/mod.rs) and [terminal scoring](crates/quest-compile/src/optimize/terminal/mod.rs) |
-| Account for work, deployment and opaque communication | [Optimizer budgets](crates/quest-compile/src/optimizer_contracts/budget/mod.rs) and [target forecasts](crates/quest-compile/src/optimizer_contracts/cost/mod.rs) |
-| Resolve static lanes and replay borrowed requests | [Prepared dispatch](crates/quest-language/src/vm/prepared.rs) and [interpreter dispatch](crates/quest-language/src/vm/dispatch.rs) |
-| Resolve gate meaning and adjoints | [Gate actions](crates/quest-language/src/quantum/model/gate.rs) and [requests](crates/quest-language/src/vm/dispatch.rs) |
-| Describe QuEST calls and execute signed controls | [Gate recipes](crates/quest-compile/src/dispatch_recipe/gate.rs) and [native executor](crates/quest/src/execution/gate.rs) |
-| Reuse prepared native resources and execute | [Preparation ledger](crates/quest/src/preparation/ledger.rs) and [execution](crates/quest/src/execution/mod.rs) |
+| Capture DSL inputs and import finite regions | [Builder](crates/compiler/quest-compile/src/builder/mod.rs) and [import](crates/compiler/quest-compile/src/builder/import.rs) |
+| Verify structured control flow or finite quantum dependencies | [SSA verification](crates/compiler/quest-language/src/ssa/verify/mod.rs) and [quantum regions](crates/compiler/quest-language/src/quantum/) |
+| Derive reachable backend requirements and check typed handlers | [Call graph](crates/compiler/quest-language/src/ssa/verify/calls.rs) and [interpreter](crates/compiler/quest-language/src/vm/mod.rs) |
+| Preserve exact semantics during rewrites | [Structured passes](crates/compiler/quest-compile/src/structured/) and [region passes](crates/compiler/quest-compile/src/optimize/) |
+| Track executable guarantees | [Scoped claims](crates/compiler/quest-compile/src/optimizer_contracts/claim.rs) and [selected steps](crates/compiler/quest-compile/src/beam/path.rs) |
+| Count shared matrix allocations | [Retained storage](crates/compiler/quest-language/src/quantum/storage.rs) and [publication allowances](crates/compiler/quest-compile/src/optimizer_contracts/budget/publication.rs) |
+| Choose and compose bounded numerical candidates | [Logical estimates](crates/compiler/quest-compile/src/optimize/numerical.rs), [fusion](crates/compiler/quest-compile/src/optimize/fusion/mod.rs) and [terminal scoring](crates/compiler/quest-compile/src/optimize/terminal/mod.rs) |
+| Account for work, deployment and opaque communication | [Optimizer budgets](crates/compiler/quest-compile/src/optimizer_contracts/budget/mod.rs) and [target forecasts](crates/compiler/quest-compile/src/optimizer_contracts/cost/mod.rs) |
+| Resolve static lanes and replay borrowed requests | [Prepared dispatch](crates/compiler/quest-language/src/vm/prepared.rs) and [interpreter dispatch](crates/compiler/quest-language/src/vm/dispatch.rs) |
+| Resolve gate meaning and adjoints | [Gate actions](crates/compiler/quest-language/src/quantum/model/gate.rs) and [requests](crates/compiler/quest-language/src/vm/dispatch.rs) |
+| Describe QuEST calls and execute signed controls | [Gate recipes](crates/compiler/quest-compile/src/dispatch_recipe/gate.rs) and [native executor](crates/runtime/quest/src/execution/gate.rs) |
+| Reuse prepared native resources and execute | [Preparation ledger](crates/runtime/quest/src/preparation/ledger.rs) and [execution](crates/runtime/quest/src/execution/mod.rs) |
 
 Keep backend costs separate from proofs of equivalence. For example, a
 change to a native gate decomposition belongs in the dispatch recipe shared
@@ -93,7 +96,7 @@ For [optimizer claims and admission](docs/adr/0022-scope-optimizer-claims-and-ad
 test the public pass or optimizer report against the actual executable
 snapshots. Exercise an exact limit and a one-unit shortfall, then check the
 live ledger before and after dropping the outcome. Cover a losing product
-and a shared input. Preserve the [independent scalar evaluator](crates/quest-compile/tests/differential/reference.rs)
+and a shared input. Preserve the [independent scalar evaluator](crates/compiler/quest-compile/tests/differential/reference.rs)
 when changing product realization. Require the intended rewrite before
 comparing every complex basis column, including phase and inactive sectors.
 
@@ -103,7 +106,7 @@ cargo nextest run --locked -p quest-compile --all-features --test differential -
 cargo bench --locked -p quest-compile --bench compiler -- compiler/terminal_
 ```
 
-The [terminal cases](crates/quest-compile/benches/compiler/terminal.rs)
+The [terminal cases](crates/compiler/quest-compile/benches/compiler/terminal.rs)
 check the actual publication and report work, peak and retained bytes
 before timing. Compare the [recorded configuration and limits](docs/verification/2026-12-23-optimizer-publication.md)
 when repeating these CPU measurements. Native preparation and execution
@@ -205,7 +208,7 @@ subprocess isolation. No numerical coverage threshold is configured.
 
 Use rustfmt with four-space Rust indentation. Prefer `snake_case` for functions
 and modules, `UpperCamelCase` for types, and `SCREAMING_SNAKE_CASE` for constants.
-Format C++ with `crates/quest-sys/.clang-format` (Chromium, C++20).
+Format C++ with `crates/runtime/quest-sys/.clang-format` (Chromium, C++20).
 
 Preserve `QuestResult` error propagation and RAII ownership. Destroy native
 handles before finalizing their environment. Document caller-visible behavior
@@ -214,7 +217,7 @@ changes and keep examples consistent with the public API.
 ## Generated bindings
 
 Edit generator logic/templates and
-`crates/quest-sys/generated/generated_adapters.json`, then run:
+`crates/runtime/quest-sys/generated/generated_adapters.json`, then run:
 
 ```sh
 cargo run --locked -p xtask -- generate-quest-bindings

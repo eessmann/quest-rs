@@ -5,11 +5,11 @@ A Hadamard on qubit 0 followed by a controlled X produces `( |00⟩ + |11⟩ ) /
 The shared example module imports the facade and uses one fallible result type:
 
 ```rust
-{{#include ../../../crates/quest/examples/tutorials.rs:native_prelude}}
+{{#include ../../../crates/runtime/quest/examples/tutorials.rs:native_prelude}}
 ```
 
 ```rust
-{{#include ../../../crates/quest/examples/tutorials.rs:bell}}
+{{#include ../../../crates/runtime/quest/examples/tutorials.rs:bell}}
 ```
 
 The return values are probabilities for basis states 0 and 3, each approximately 0.5. Register qubit 0 is the least significant computational-basis bit. For multi-target matrices, the first target is also the least significant local matrix bit; reversing targets changes the operation.

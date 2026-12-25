@@ -5,7 +5,7 @@ Use the repository's rolling `nightly` and record `rustc -Vv` with results. Pure
 ```sh
 cargo test -p quest-compile --test tutorials --locked
 cargo test -p quest-language --locked
-cargo test -p quest-qasm --locked
+cargo test -p quest-language --locked
 ```
 
 Native examples need CMake 3.28+, a C++20 compiler and an installed QuEST
@@ -32,7 +32,7 @@ cargo test -p quest-rs --test tutorials --locked
 The native test runs the same functions shown in this book, inside a subprocess. It checks Bell probabilities, teleportation fidelity, deterministic feedback, bounded retry success, once-only captures, and array mutation. The subprocess owns one environment whose scope ends after all borrowing native resources have been destroyed; `Drop` then automatically finalizes the runtime.
 
 ```rust
-{{#include ../../../crates/quest/tests/tutorials.rs:native_tutorial_tests}}
+{{#include ../../../crates/runtime/quest/tests/tutorials.rs:native_tutorial_tests}}
 ```
 
 ## Numerical and QSP tutorials

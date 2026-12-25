@@ -8,7 +8,7 @@ Read the [guide](docs/book/src/index.md) for the
 [interface matrix](docs/book/src/interfaces.md), language semantics, executable
 Bell/teleportation/feedback tutorials, include/export workflows, verified SSA,
 and optimization certificates. The runnable source is
-[examples/tutorials.rs](crates/quest/examples/tutorials.rs).
+[examples/tutorials.rs](crates/runtime/quest/examples/tutorials.rs).
 The [documentation index](docs/README.md) links setup guides, crate references,
 the [domain import migration guide](docs/domain-import-migration.md),
 and verification results. See [Contributing](CONTRIBUTING.md) for development
@@ -16,25 +16,24 @@ commands and repository conventions.
 
 | Crate | Purpose |
 | --- | --- |
-| `quest` (`quest-rs`) | Environment-bound registers, native preparation and execution |
-| `quest-language` | Owned sources/diagnostics, gate semantics, typed language, SSA and interpreter |
-| `quest-qasm` | Explicit include resolution and canonical structured text export |
-| `quest-compile` | Canonical compiler API and macros, exact transformations, synthesis and typed artifacts |
-| `quest-macros` | Compile-time checked `circuit!` / `circuit_file!` templates |
-| `quest-math` | Exact algebra and independently checked synthesis certificates |
-| `quest-synthesis` | Bounded deterministic Rust Clifford+T candidate generation |
-| `quest-optimizer-client` / `quest-optimizer-worker` | Optional bounded external engine boundary |
-| `quest-sys` | Audited CXX bridge and native RAII resources |
-| `quest-build` / `xtask` | Native configuration, runtime paths and binding generation |
-| [`quest-mathcore`](crates/vendor/mathcore/README.md) | Shared exact/scoped algebra, bounded expressions and polynomial lowering; maintained pinned fork |
-| [`quest-numerics`](crates/quest-numerics/README.md) | Static arithmetic backends, directed intervals, AD, root contractors and reusable workspaces |
-| [`quest-polynomial`](crates/quest-polynomial/README.md) | Typed polynomial bases, function expressions and approximation |
-| [`quest-qsp`](crates/quest-qsp/README.md) | Real-parity Wx and unit-circle QSP, RHW/Half-Cholesky and inverse NLFT, with frozen-export certification |
-| [`quest-qsvt`](crates/quest-qsvt/README.md) | Native-independent encodings, projectors, transforms and analysis |
-| [`quest-qsvt-io`](crates/quest-qsvt-io/README.md) | JSON, PennyLane catalogs, and serial HDF5 interchange |
-| [`quest-qsvt-cli`](crates/quest-qsvt-cli/README.md) | Synthesis, inverse catalogs, solve, embedded and overlap applications |
-| [`quest-cfd`](crates/quest-cfd/README.md) | Case catalogue, full-coordinate DG, KvN/Carleman global histories, nonlinear demonstrations and resource experiments |
-| [`quest-cfd-cli`](crates/quest-cfd-cli/README.md) | Classical references, history construction and solves, and resource estimates for the catalogue's cases |
+| `runtime/quest` (`quest-rs`) | Environment-bound registers, native preparation and execution |
+| `runtime/quest-sys` | Audited CXX bridge and native RAII resources |
+| `runtime/quest-build` | Native configuration and runtime paths |
+| `compiler/quest-language` | Owned sources/diagnostics, gate semantics, `symbolic` exact angles, `qasm` OpenQASM 3.1 import/export, typed language, SSA and interpreter |
+| `compiler/quest-macros` | Compile-time checked `circuit!` / `circuit_file!` templates |
+| `compiler/quest-compile` | Canonical compiler API and macros, exact transformations, synthesis, optional `optimizer` process client (`workers`), and typed artifacts |
+| `compiler/quest-math` | Exact algebra and independently checked synthesis certificates |
+| `compiler/quest-synthesis` | Bounded deterministic Rust Clifford+T candidate generation |
+| `compiler/quest-optimizer-protocol` / `compiler/quest-optimizer-worker` | Optional bounded external engine wire protocol and worker executable |
+| [`numerics/quest-numerics`](crates/numerics/quest-numerics/README.md) | Static arithmetic backends, directed intervals, AD, root contractors and reusable workspaces |
+| [`numerics/quest-polynomial`](crates/numerics/quest-polynomial/README.md) | Typed polynomial bases, function expressions and approximation |
+| [`qsvt/quest-qsp`](crates/qsvt/quest-qsp/README.md) | Real-parity Wx and unit-circle QSP, RHW/Half-Cholesky and inverse NLFT, with frozen-export certification |
+| [`qsvt/quest-qsvt`](crates/qsvt/quest-qsvt/README.md) | Native-independent encodings, projectors, transforms and analysis |
+| [`qsvt/quest-qsvt-io`](crates/qsvt/quest-qsvt-io/README.md) | JSON, PennyLane catalogs, and serial HDF5 interchange |
+| [`qsvt/quest-qsvt-cli`](crates/qsvt/quest-qsvt-cli/README.md) | Synthesis, inverse catalogs, solve, embedded and overlap applications |
+| [`solvers/quest-cfd`](crates/solvers/quest-cfd/README.md) | Case catalogue, full-coordinate DG, KvN/Carleman global histories, nonlinear demonstrations, resource experiments, and optional `quest-cfd` binary (`--features cli`) |
+| `tooling/xtask` / `tooling/quest-test-support` | Binding generation, native consumer checks, and shared test supervision |
+| [`vendor/mathcore`](crates/vendor/mathcore/README.md) | Shared exact/scoped algebra, bounded expressions and polynomial lowering; maintained pinned fork |
 
 The [shared algebra architecture](docs/research/shared-algebra.md) explains
 MathCore ownership, exactness versus ordered numerical evaluation, migrated
@@ -133,7 +132,7 @@ that package does not require HDF5. The installed package must export
 `QuEST::QuEST` and resolve its own runtime dependencies. CMake compiles the
 static CXX bridge against that target; the evaluated target supplies native
 link requirements. `QUEST_ROOT` selects the exact installation prefix, and `CMAKE_PREFIX_PATH`
-retains conventional CMake package search. See [`quest-build`](crates/quest-build/README.md) for package selection.
+retains conventional CMake package search. See [`quest-build`](crates/runtime/quest-build/README.md) for package selection.
 The [native tooling guide](docs/native-tooling.md) covers compiler wrappers,
 module environments, parser configuration and `xtask native-doctor --json`.
 
@@ -172,7 +171,7 @@ fn main() -> Result<(), quest_build::BuildError> {
 scoped declarations, nonrecursive gates and subroutines, arrays and references,
 runtime branches/loops, measurement, reset and feedback. Rust `${ ... }`
 captures evaluate once during construction. `circuit_file!` admits text from
-compiler-tracked files. `quest-qasm` provides pure in-memory text import with an
+compiler-tracked files. `quest_language::qasm` (re-exported as `quest_compile::qasm`) provides pure in-memory text import with an
 explicit include resolver and owned source snapshots.
 
 Consume `.verify()?.lower()?.plan()?`, pass the `Program<Executable>` to `Environment::prepare`, then run against an existing register

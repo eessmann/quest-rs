@@ -5,7 +5,7 @@
 A `${ ... }` expression captures a Rust `f64` or an explicit exact `Angle` when `circuit!` constructs the program. It is evaluated once per lexical capture, even if its gate occurs in a runtime loop or a called region. `f64` captures remain finite floating values. `${Angle::pi(1,4)?}` retains the exact mathematical target alongside its native floating realization; QASM `pi/4` retains ordinary floating language semantics. A capture is not a callback into Rust during interpretation.
 
 ```rust
-{{#include ../../../crates/quest/examples/tutorials.rs:captures_once}}
+{{#include ../../../crates/runtime/quest/examples/tutorials.rs:captures_once}}
 ```
 
 This test expects one push into the Rust vector and four quantum-loop iterations. The range `[0:3]` includes both endpoints. A `for` loop's range expressions are evaluated on entry; a `while` condition is evaluated on every iteration.
@@ -23,7 +23,7 @@ A `def` subroutine has typed classical and quantum arguments, may return a typed
 Mutable arrays are passed as references, so a subroutine can update the caller's storage. A readonly formal grants observation without mutation. The checker tracks initialization and rejects proven overlapping mutable references; unresolved dynamic overlap is checked against actual indices at execution.
 
 ```rust
-{{#include ../../../crates/quest/examples/tutorials.rs:array_arguments}}
+{{#include ../../../crates/runtime/quest/examples/tutorials.rs:array_arguments}}
 ```
 
 Reading an uninitialized scalar or array element is invalid. Assignment to a statically known element records that element's initialization; uncertain dynamic writes do not prove every element initialized. Aliases created with `let` retain the original storage identity and mutability. Unsupported range/concatenation reference forms are capability errors rather than a different interpretation of the source.

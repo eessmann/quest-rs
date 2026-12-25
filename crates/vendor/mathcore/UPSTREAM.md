@@ -12,7 +12,7 @@ unmodified upstream archive.
 Quest-owned bounded exact affine algebra was introduced in the maintained
 fork at quest-rs commit `7148ccaa47e9e39506d62ba1e441d657040b83f8`, formerly
 `crates/vendor/mathcore/src/exact/mod.rs` and `tests/exact_affine.rs`. That
-engine was extracted into `quest-symbolic` during the 2026-09-29 architecture
+engine was extracted into `quest_language::symbolic` (originally as `quest-symbolic`) during the 2026-09-29 architecture
 overhaul. The 2026-10-05 consolidation relocates the *current Dashu engine*
 and its regression suite into this normal workspace dependency. It does not
 replace current arithmetic with historical num-bigint arithmetic.
@@ -23,7 +23,7 @@ contracts and ordered static expression nodes are migrated from the current
 `quest-numerics` and `quest-polynomial` interfaces. Bounded dynamic expressions
 and sparse multivariate exact polynomials are quest-owned additions. Exact
 algebra, source evaluation, and independent verification have separate roles:
-`quest-symbolic` retains its independent source replay and binding checks.
+`quest_language::symbolic` retains its independent source replay and binding checks.
 
 The old approximate CAS, epsilon simplifier, parsers, evaluators, feature
 layout, and legacy dependency graph are not restored. All current MathCore

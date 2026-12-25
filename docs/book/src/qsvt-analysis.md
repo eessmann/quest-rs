@@ -1,1 +1,1 @@
-{{#include ../../../crates/quest-qsvt/docs/analysis.md}}
+{{#include ../../../crates/qsvt/quest-qsvt/docs/analysis.md}}
