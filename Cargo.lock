@@ -2504,6 +2504,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "dashu-int",
+ "faer",
  "quest-build",
  "quest-mathcore",
  "quest-numerics",

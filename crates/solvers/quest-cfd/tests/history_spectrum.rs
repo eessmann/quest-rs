@@ -185,5 +185,91 @@ fn singular_stored_history_rejects_instead_of_certifying_a_pseudoinverse()
 		SparseLimits::default(),
 	)?;
 	assert!(reference_spectrum(&history, ReferenceSpectrumBudget::default()).is_err());
+
+	// Also verify singular rank-deficient rejection above faer's recursion_threshold (16).
+	let mut triplets = Vec::new();
+	for i in 0..10 {
+		triplets.push((i, i, Complex64::new(1., 1.)));
+	}
+	let singular_large =
+		SparseMatrix::from_triplets(10, 10, SparseFormat::Csr, triplets, SparseLimits::default())?;
+	let history_large = HistorySystem::assemble(
+		&singular_large,
+		&[Complex64::from(1.); 10],
+		&TemporalGrid::new(1., 1, TemporalOrder::Dg1)?,
+		SparseLimits::default(),
+	)?;
+	assert_eq!(history_large.operator().rows(), 20);
+	let err = reference_spectrum(&history_large, ReferenceSpectrumBudget::default())
+		.err()
+		.ok_or("expected singular large history to reject")?;
+	assert!(err.to_string().contains("singular"));
+	Ok(())
+}
+
+#[test]
+fn reference_spectrum_enforces_exact_padded_byte_and_work_boundaries()
+-> Result<(), Box<dyn std::error::Error>> {
+	// n = 18 crosses faer's recursion_threshold (16) and pads column stride 18 -> 20.
+	let mut triplets = Vec::new();
+	for i in 0..9 {
+		triplets.push((i, i, Complex64::new(-1., 0.25)));
+		if i + 1 < 9 {
+			triplets.push((i, i + 1, Complex64::new(0., 0.5)));
+		}
+	}
+	let g =
+		SparseMatrix::from_triplets(9, 9, SparseFormat::Csr, triplets, SparseLimits::default())?;
+	let history = HistorySystem::assemble(
+		&g,
+		&[Complex64::new(1., -0.5); 9],
+		&TemporalGrid::new(0.1, 1, TemporalOrder::Dg1)?,
+		SparseLimits::default(),
+	)?;
+	assert_eq!(history.operator().rows(), 18);
+	let (bounds, full) = reference_spectrum(&history, ReferenceSpectrumBudget::default())?;
+	assert!(bounds.lower() > 0.01);
+	assert!(full.residual_norm_upper < 1e-12);
+
+	// Three padded (18, 18) matrices (LU, output, inverse scratch) plus perm/perm_inv.
+	let min_lu_bytes = 3 * 20 * 18 * size_of::<Complex64>() + 2 * 18 * size_of::<usize>();
+	assert!(
+		full.modeled_peak_bytes >= history.retained_bytes()? + min_lu_bytes,
+		"modeled_peak_bytes {} did not cover retained {} + padded LU {min_lu_bytes}",
+		full.modeled_peak_bytes,
+		history.retained_bytes()?
+	);
+
+	let (_, exact) = reference_spectrum(
+		&history,
+		ReferenceSpectrumBudget {
+			max_bytes: full.modeled_peak_bytes,
+			max_work: full.modeled_work,
+			..ReferenceSpectrumBudget::default()
+		},
+	)?;
+	assert!(exact.residual_norm_upper < 1e-12);
+	assert!(
+		reference_spectrum(
+			&history,
+			ReferenceSpectrumBudget {
+				max_bytes: full.modeled_peak_bytes - 1,
+				max_work: full.modeled_work,
+				..ReferenceSpectrumBudget::default()
+			},
+		)
+		.is_err()
+	);
+	assert!(
+		reference_spectrum(
+			&history,
+			ReferenceSpectrumBudget {
+				max_bytes: full.modeled_peak_bytes,
+				max_work: full.modeled_work - 1,
+				..ReferenceSpectrumBudget::default()
+			},
+		)
+		.is_err()
+	);
 	Ok(())
 }
