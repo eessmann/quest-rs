@@ -32,6 +32,12 @@ trait or a public generator registry: windows, seeds, error allowances, and
 differ across families, and keeping the scheduler explicit preserves
 auditability.
 
+One private module owns the whole **worker turn**: finding a window, reserving
+resources, dispatching the request, settling the reply and recording the trace.
+The families plug into it through a closed enum, and each keeps its own find
+step, window type and proof type. Settling takes the worker's reply as a value,
+so its rules are tested without starting a process.
+
 ### Local-first expansion and rotating worker sweeps
 
 At each ranked parent in a round, run local exact, linear, and parity
@@ -50,10 +56,13 @@ parent order until no mode makes progress, the candidate cap is reached, or
 the shared **worker request cap** is reached.
 
 Replace fractional per-family quotas with one shared hard cap across all
-families, modes, and parents. Missing windows and ordering exclusions cost
-local probe work and consume neither a worker slot nor a seed. Only actual
-dispatch consumes a slot and advances the deterministic seed. Local
-generators remain available after the worker cap stops further dispatch.
+families, modes, and parents. A turn finds its window before it checks the
+worker cap, reserves proof storage or reads a seed. An **empty turn**, caused by
+a missing window or an ordering exclusion, costs only its local probe work,
+charged to the shared ledger. It consumes no candidate, worker slot or seed.
+Only actual dispatch consumes a slot and advances the deterministic seed.
+`WorkerLimit` is reported only when the cap turns away a window that was found.
+Local generators remain available after the worker cap stops further dispatch.
 
 ### Bounded trace, evidence separation, precedence, and failures
 
@@ -62,7 +71,8 @@ trace** and failure summary buffers before any dispatch occurs. A worker-free
 search never allocates either buffer. Each trace entry records round, stable
 parent ordinal, family and mode, seed, optional window, and typed
 disposition (`AdmittedImproved`, `AdmittedNotImproved`,
-`RejectedAdmission`, `MitmOutcome`, `Declined`, or `Timeout`).
+`RejectedAdmission`, `MitmOutcome`, `Declined`, `Timeout`, or
+`WorkerFailed`).
 
 Keep the request trace strictly distinct from winner evidence on the
 published path: losing checked proposals remain visible in the trace with
@@ -74,7 +84,7 @@ allowances under the [scoped claim contract](0022-scope-optimizer-claims-and-adm
 Stop-reason precedence preserves higher-severity limits without overwriting
 them with lower-severity ones:
 
-1. `Timeout` (highest)
+1. `Timeout` / `WorkerFailed` (highest)
 2. `WorkLimit` / `StorageLimit`
 3. `WorkerLimit`
 4. `GeneratorLimit` / `Unscorable`
@@ -86,15 +96,22 @@ Fallback and failure rules:
 - Local budget exhaustion or worker admission rejection (`WorkerError::Budget`)
   records the exhaustion (and `RejectedAdmission` if dispatched) and lets
   other generators continue.
+- A reply that exceeds a size limit, or that the parent cannot afford to verify,
+  is an admission rejection in every family. It records `RejectedAdmission` and
+  lets other generators continue, because its proof was never found to be wrong.
 - Explicit worker candidate declines (`WorkerError::Worker(Candidate)`)
   consume their slot and seed, record `Declined` with bounded diagnostic text,
   and let other generators continue.
 - Worker timeouts (`WorkerError::Worker(Timeout)`) record `Timeout`, set
   `StopReason::Timeout`, and stop the search while preserving the last
   admitted publication.
-- Ordering failures before dispatch retire that mode; ordering failures after
-  dispatch, invalid proofs, malformed worker responses, and arithmetic errors
-  are hard failures returned to the caller.
+- A worker process that dies after it started records `WorkerFailed` with its
+  bounded exit status and diagnostic text, sets `StopReason::WorkerFailed`, and
+  stops the search in the same way as a timeout.
+- Ordering failures before dispatch retire that mode. Ordering failures after
+  dispatch, proofs that were checked and failed, malformed worker responses,
+  workers that cannot be started, and arithmetic errors are hard failures
+  returned to the caller.
 
 ### Domain organization across the five crates
 
@@ -163,6 +180,11 @@ renamed in a downstream `Cargo.toml`.
 This decision changes scheduling, proof ownership, and crate organization. It
 introduces no public generator registry, new backend, approximation rule,
 scoring objective, or artifact format.
+
+Amended on 2026-12-25 to give the worker turn one owner, define what an empty
+turn costs, and settle over-long replies and worker crashes the same way in every
+family. Before that, an over-long rotation or meet-in-the-middle reply and any
+worker crash discarded the best result already found.
 
 Decided in [Organize the five circuit and solver crates and schedule bounded beam search](https://github.com/eessmann/quest-rs/issues/87)
 and its [decision comment](https://github.com/eessmann/quest-rs/issues/71#issuecomment-8028156409).

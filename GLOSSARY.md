@@ -235,6 +235,17 @@ _Avoid_: select callback, diagonal callback, query
 
 A **scoped claim** identifies the input and output snapshots of one compiler pass or selected optimizer path, together with the guarantee established between them. An **executable snapshot** names the actual bound circuit or verified structured program. A retained ideal source can supply several bindings.
 
+**Portable program**:
+A verified, backend-independent executable program with no target-specific fusion, deployment facts, or native handles. Any backend can consume or persist it without depending on QuEST resources.
+_Avoid_: compiled artifact (its serialized form), target program
+
+**Target publication**:
+A terminal, deployment-bound program produced by target optimization for one **target forecast** policy and register deployment. It carries its **scoped claim** and cannot re-enter portable rewrites or portable persistence.
+_Avoid_: compiled program, prepared program (which owns native handles)
+
+**Portable claim**:
+A **scoped claim** whose guarantee excludes **numerical rounding** and holds independently of any target deployment.
+
 A **checked algebraic rewrite** preserves the ideal action under the preconditions of a rule. **Replayed equivalence** comes from an independent verification of that ideal action.
 
 A **local certificate** checks a named replacement against its target. A **whole-program bound** also requires a proof that all relevant effects permit composition and that execution counts are bounded. **Numerical rounding** identifies a change through floating-point composition with no certified error bound.
@@ -272,8 +283,16 @@ _Avoid_: raw candidate, mutation
 One round-robin pass across the eligible external worker families for one ranked parent circuit. Each eligible family receives at most one turn in fixed order: ZX simplification (ordinary windows before expanded windows, sharing one turn), exact meet-in-the-middle, rotation synthesis, and approximate meet-in-the-middle. Each turn either advances to the next window or retires its mode.
 _Avoid_: worker batch, generator loop
 
+**Worker turn**:
+One eligible family's opportunity within a worker sweep to find its next window on a parent circuit and dispatch at most one request for it.
+_Avoid_: step, attempt
+
+**Empty turn**:
+A worker turn in which no mode of the family finds a window. It costs local probe work only: it consumes no candidate, worker slot or seed, and every mode that found nothing is retired.
+_Avoid_: missed turn, failed dispatch
+
 **Worker request cap**:
-One shared hard limit on the total number of external worker requests actually dispatched during a beam search across all families, modes, and parents. Missing windows and ordering exclusions consume no slot and no seed; dispatched requests consume both even when declined or timed out. Local generators remain available after the cap is reached.
+One shared hard limit on the total number of external worker requests actually dispatched during a beam search across all families, modes, and parents. An empty turn consumes no slot and no seed; dispatched requests consume both even when declined, timed out or lost to a worker failure. Local generators remain available after the cap is reached.
 _Avoid_: fractional quota, per-family budget
 
 **Request trace**:
@@ -281,7 +300,7 @@ The bounded, ordered record of external worker requests actually dispatched duri
 _Avoid_: winner history, debug log
 
 **Request disposition**:
-The typed outcome of one dispatched worker request, distinguishing an admitted improvement, an admitted non-improvement, a local admission rejection, a non-candidate meet-in-the-middle status, a worker decline, and a timeout.
+The typed outcome of one dispatched worker request, distinguishing an admitted improvement, an admitted non-improvement, a local admission rejection, a non-candidate meet-in-the-middle status, a worker decline, a timeout, and a worker failure.
 
 ## Preparation
 
@@ -331,7 +350,7 @@ A **ledger** entry whose size is computed before allocation.
 A **ledger** entry charged at an upper bound before allocation, then reduced to its measured size.
 
 **Stamp**:
-What a **prepared owner** records at preparation to recognise its environment, its register shape and, when its resources depend on it, the numerical fingerprint.
+What a **prepared owner** records at preparation to recognise its environment, its register shape and deployment, and, when its resources depend on it, the numerical fingerprint.
 _Avoid_: fingerprint (only one part of it), binding
 
 **Run admission**:
@@ -339,7 +358,7 @@ Checking a register and environment against a **prepared owner**'s **stamp** bef
 _Avoid_: preflight
 
 **Run token**:
-Proof that **run admission** passed for registers of one shape in one environment. A **prepared owner** made of parts admits once and passes its run token to them.
+Proof that **run admission** passed for registers of one shape and deployment in one environment. Shape-only admission and numerical admission mint distinct, non-interchangeable tokens; numerical admission also proves the frozen numerical fingerprint still holds. A **prepared owner** made of parts admits once and passes its run token to them.
 _Avoid_: permit, admission result
 
 **Execution envelope**:

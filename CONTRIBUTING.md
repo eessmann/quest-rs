@@ -222,6 +222,13 @@ Use rustfmt with four-space Rust indentation. Prefer `snake_case` for functions
 and modules, `UpperCamelCase` for types, and `SCREAMING_SNAKE_CASE` for constants.
 Format C++ with `crates/runtime/quest-sys/.clang-format` (Chromium, C++20).
 
+Do not use out-parameters. A function returns everything it produces, using a
+tuple or a named struct for several values, and carries partial results that the
+caller needs after a failure in its error type. A `&mut` argument is for state the
+caller already owns and the function updates, such as a work budget, a register or
+a writer; it must not exist only to carry a result back. The one exception is a
+signature fixed by a foreign interface or an external trait.
+
 Preserve `QuestResult` error propagation and RAII ownership. Destroy native
 handles before finalizing their environment. Document caller-visible behavior
 changes and keep examples consistent with the public API.
