@@ -1,6 +1,7 @@
 """Scratch Cargo manifests must retain TOML semantics for arbitrary UTF-8 paths."""
 import importlib.util
 from pathlib import Path
+import tempfile
 import tomllib
 import unittest
 
@@ -13,7 +14,44 @@ def launcher(relative):
     return module
 
 
+ROOT = Path(__file__).resolve().parents[3]
+
+
+def current_manifests(source):
+    """The manifests of every launcher that builds the current tree next to an older one."""
+    dependencies = {name: name for name in ["quest", "quest-compile", "quest-polynomial", "quest-qsp", "quest-sys"]}
+    return [launcher("mp-solvers").render_manifest(source),
+            launcher("static-architecture/numerical").render_manifest(source, "current", "extra"),
+            launcher("static-architecture/project").render_manifest(source, "current", dependencies)]
+
+
+def crate_paths(manifest):
+    tables = tomllib.loads(manifest)
+    return [Path(dependency["path"])
+            for section in ["dependencies", "build-dependencies"]
+            for dependency in tables.get(section, {}).values()
+            if isinstance(dependency, dict) and "path" in dependency]
+
+
 class ManifestTests(unittest.TestCase):
+    def test_launchers_find_every_crate_of_the_current_tree(self):
+        for manifest in current_manifests(ROOT):
+            paths = crate_paths(manifest)
+            self.assertTrue(paths)
+            for path in paths:
+                self.assertTrue((path / "Cargo.toml").is_file(), path)
+
+    def test_launchers_find_crates_in_trees_without_domain_folders(self):
+        names = {path.name for manifest in current_manifests(ROOT) for path in crate_paths(manifest)}
+        with tempfile.TemporaryDirectory() as scratch:
+            source = Path(scratch)
+            for name in names:
+                (source / "crates" / name).mkdir(parents=True)
+                (source / "crates" / name / "Cargo.toml").touch()
+            for manifest in current_manifests(source):
+                for path in crate_paths(manifest):
+                    self.assertEqual(path, source / "crates" / path.name)
+
     def test_paths_and_features_round_trip(self):
         source = Path('/tmp/fixture 😀 with "quotes" and \\backslash')
         qsp = tomllib.loads(launcher("qsp-optimization").render_manifest(source))
