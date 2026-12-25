@@ -263,6 +263,31 @@ _Avoid_: insert, return
 A value that passes through every measurement, reset and possible **classical failure**, fixing their order. It never counts towards depth.
 _Avoid_: memory token, sampling token, effect token
 
+## Routines
+
+**Routine**:
+A reusable piece of circuit with an interface, a body and a kind. A call can invert, control or repeat it as far as its kind allows, without expanding it. Two routines are the same only if they are one entry in the program.
+_Avoid_: block (an SSA basic block), region, fragment, subcircuit
+
+**Unitary routine**:
+A **routine** built only from exact gates and other unitary routines. Running it and then its adjoint does exactly nothing.
+
+**Numerical routine**:
+A **routine** containing a matrix that is unitary only within a checked tolerance. It can be inverted, controlled and repeated, but never assumed to cancel with its adjoint.
+_Avoid_: approximate routine (that says how far it is from an intended operator)
+
+**Effectful routine**:
+A **routine** that may measure, reset, fail or choose its operations at run time. It can be repeated, but not inverted or controlled.
+_Avoid_: mixed subroutine
+
+**Conjugation**:
+A **unitary routine**, then another routine, then the first one's adjoint. Controlling the whole needs control only on the middle.
+_Avoid_: compute–uncompute, sandwich
+
+**Select**:
+Running one **routine** when a qubit is 0 and another when it is 1. If they are the same routine, the qubit is not needed.
+_Avoid_: multiplexer, branch (that is run-time control flow)
+
 ## Optimization
 
 A **scoped claim** identifies the input and output snapshots of one compiler pass or selected optimizer path, together with the guarantee established between them. An **executable snapshot** names the actual bound circuit or verified structured program. A retained ideal source can supply several bindings.
