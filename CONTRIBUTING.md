@@ -143,6 +143,7 @@ cargo nextest run --workspace --all-features
 cargo test --doc --workspace --all-features --locked
 cargo nextest run -p quest-qsp --all-features --release --run-ignored only
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo check --locked --manifest-path docs/verification/fixtures/native-mpi-consumer/Cargo.toml
 cargo run --locked -p quest-rs --example minimal
 ```
 
