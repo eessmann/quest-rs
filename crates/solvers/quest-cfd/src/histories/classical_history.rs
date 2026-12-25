@@ -54,7 +54,6 @@ pub fn solve_reference(
 	history: &HistorySystem,
 	budget: ReferenceBudget,
 ) -> Result<HistoryReference, CfdError> {
-	const VEC_HEADERS: usize = 4 * size_of::<Vec<Complex64>>();
 	let n = history.operator().rows();
 	if n == 0
 		|| n > budget.max_dimension
@@ -79,7 +78,6 @@ pub fn solve_reference(
 	let peak = lu_plan
 		.bytes()
 		.checked_add(history.retained_bytes()?)
-		.and_then(|x| x.checked_add(VEC_HEADERS))
 		.ok_or(CfdError::InvalidInput("classical history storage overflow"))?;
 	if work > budget.max_work || peak > budget.max_bytes {
 		return Err(CfdError::InvalidInput(

@@ -117,9 +117,9 @@ fn burgers_history_refines_time_at_fixed_full_physical_and_lift_dimensions()
 	Ok(())
 }
 
-#[test]
-fn solve_reference_rejects_singular_and_nonfinite_inputs() -> Result<(), Box<dyn std::error::Error>>
-{
+#[googletest::gtest]
+fn solve_reference_rejects_singular_and_nonfinite_inputs() -> googletest::Result<()> {
+	use googletest::prelude::*;
 	// Small rank-deficient DG1 history: det([[ -0.5i, 0.5 ], [ -0.5, -0.5i ]]) = 0.
 	let singular_small = SparseMatrix::from_triplets(
 		1,
@@ -134,10 +134,10 @@ fn solve_reference_rejects_singular_and_nonfinite_inputs() -> Result<(), Box<dyn
 		&TemporalGrid::new(1., 1, TemporalOrder::Dg1)?,
 		SparseLimits::default(),
 	)?;
-	let err = solve_reference(&history_small, ReferenceBudget::default())
-		.err()
-		.ok_or("expected singular small history to reject")?;
-	assert!(err.to_string().contains("singular"));
+	expect_that!(
+		solve_reference(&history_small, ReferenceBudget::default()),
+		err(displays_as(contains_substring("singular")))
+	);
 
 	// Rank-deficient history above faer's recursion_threshold (16): n = 20.
 	let mut triplets = Vec::new();
@@ -152,14 +152,14 @@ fn solve_reference_rejects_singular_and_nonfinite_inputs() -> Result<(), Box<dyn
 		&TemporalGrid::new(1., 1, TemporalOrder::Dg1)?,
 		SparseLimits::default(),
 	)?;
-	assert_eq!(history_large.operator().rows(), 20);
-	let err = solve_reference(&history_large, ReferenceBudget::default())
-		.err()
-		.ok_or("expected singular large history to reject")?;
-	assert!(err.to_string().contains("singular"));
+	expect_eq!(history_large.operator().rows(), 20);
+	expect_that!(
+		solve_reference(&history_large, ReferenceBudget::default()),
+		err(displays_as(contains_substring("singular")))
+	);
 
 	// Nonfinite generator, initial state, and tolerance are rejected cleanly.
-	assert!(
+	expect_true!(
 		SparseMatrix::from_triplets(
 			1,
 			1,
@@ -169,7 +169,7 @@ fn solve_reference_rejects_singular_and_nonfinite_inputs() -> Result<(), Box<dyn
 		)
 		.is_err()
 	);
-	assert!(
+	expect_true!(
 		HistorySystem::assemble(
 			&SparseMatrix::from_triplets(1, 1, SparseFormat::Csr, vec![], SparseLimits::default())?,
 			&[Complex64::new(f64::INFINITY, 0.)],
@@ -184,7 +184,7 @@ fn solve_reference_rejects_singular_and_nonfinite_inputs() -> Result<(), Box<dyn
 		&TemporalGrid::new(0.1, 1, TemporalOrder::Dg1)?,
 		SparseLimits::default(),
 	)?;
-	assert!(
+	expect_true!(
 		solve_reference(
 			&valid,
 			ReferenceBudget {
@@ -197,9 +197,9 @@ fn solve_reference_rejects_singular_and_nonfinite_inputs() -> Result<(), Box<dyn
 	Ok(())
 }
 
-#[test]
-fn solve_reference_enforces_exact_padded_byte_and_work_boundaries()
--> Result<(), Box<dyn std::error::Error>> {
+#[googletest::gtest]
+fn solve_reference_enforces_exact_padded_byte_and_work_boundaries() -> googletest::Result<()> {
+	use googletest::prelude::*;
 	// n = 18 crosses faer's recursion_threshold (16) and pads column stride 18 -> 20.
 	let mut triplets = Vec::new();
 	for i in 0..9 {
@@ -217,20 +217,18 @@ fn solve_reference_enforces_exact_padded_byte_and_work_boundaries()
 		SparseLimits::default(),
 	)?;
 	let n = history.operator().rows();
-	assert_eq!(n, 18);
+	expect_eq!(n, 18);
 	let full = solve_reference(&history, ReferenceBudget::default())?;
-	assert!(full.relative_residual < 1e-13);
+	expect_that!(full.relative_residual, lt(1e-13));
 
 	// Padded (18, 18) + (18, 1) with 64-byte alignment (stride 20), perm/perm_inv, factor scratch.
 	let min_lu_bytes = 20 * 18 * size_of::<Complex64>()
 		+ 20 * size_of::<Complex64>()
 		+ 2 * 18 * size_of::<usize>()
 		+ 18 * size_of::<usize>();
-	assert!(
-		full.modeled_peak_bytes >= history.retained_bytes()? + min_lu_bytes,
-		"modeled_peak_bytes {} did not cover retained {} + padded LU {min_lu_bytes}",
+	expect_that!(
 		full.modeled_peak_bytes,
-		history.retained_bytes()?
+		ge(history.retained_bytes()? + min_lu_bytes)
 	);
 
 	let exact = solve_reference(
@@ -241,8 +239,8 @@ fn solve_reference_enforces_exact_padded_byte_and_work_boundaries()
 			..ReferenceBudget::default()
 		},
 	)?;
-	assert!(exact.relative_residual < 1e-13);
-	assert!(
+	expect_that!(exact.relative_residual, lt(1e-13));
+	expect_true!(
 		solve_reference(
 			&history,
 			ReferenceBudget {
@@ -253,7 +251,7 @@ fn solve_reference_enforces_exact_padded_byte_and_work_boundaries()
 		)
 		.is_err()
 	);
-	assert!(
+	expect_true!(
 		solve_reference(
 			&history,
 			ReferenceBudget {

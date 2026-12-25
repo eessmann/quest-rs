@@ -203,6 +203,15 @@ impl QuantumRegionBuilder {
 		{
 			return Err(Error::Budget("definition expansion"));
 		}
+		if self
+			.explicit_edges
+			.len()
+			.checked_add(body.explicit_edges.len())
+			.ok_or(Error::Budget("dependency count"))?
+			> self.limits.max_dependencies
+		{
+			return Err(Error::Budget("dependency count"));
+		}
 		let bindings: BTreeMap<_, _> = body
 			.parameters()
 			.zip(parameters)

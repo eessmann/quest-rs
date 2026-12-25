@@ -233,3 +233,38 @@ fn max_dependencies_enforced_at_exact_limit_and_one_short() -> Result<()> {
 	expect_true!(matches!(rebuilt, Err(Error::Budget(_))));
 	Ok(())
 }
+
+#[gtest]
+fn call_enforces_max_dependencies_at_exact_limit_and_one_short() -> Result<()> {
+	let mut def = QuantumRegionBuilder::new(2, 0)?;
+	let g0 = def.gate(Gate::H, &[def.qubit(0)?], &[])?;
+	let g1 = def.gate(Gate::X, &[def.qubit(1)?], &[])?;
+	let g2 = def.gate(Gate::Z, &[def.qubit(1)?], &[])?;
+	def.depend(g0, g1)?;
+	def.depend(g1, g2)?;
+	let unitary = def.finish()?.into_unitary()?;
+
+	for (max_dependencies, should_succeed) in [(3, true), (2, false)] {
+		let mut caller = QuantumRegionBuilder::with_limits(
+			2,
+			0,
+			ProgramLimits {
+				max_dependencies,
+				..ProgramLimits::default()
+			},
+		)?;
+		let q0 = caller.qubit(0)?;
+		let q1 = caller.qubit(1)?;
+		let a = caller.gate(Gate::H, &[q0], &[])?;
+		let b = caller.gate(Gate::X, &[q1], &[])?;
+		caller.depend(a, b)?;
+		let def_id = caller.define("pair", unitary.clone())?;
+		let result = caller.call(def_id, &[q0, q1], &[], &[]);
+		if should_succeed {
+			expect_eq!(result?.len(), 3);
+		} else {
+			expect_true!(matches!(result, Err(Error::Budget(_))));
+		}
+	}
+	Ok(())
+}

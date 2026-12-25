@@ -1,4 +1,4 @@
-//! Compatibility re-exports from the maintained `MathCore` ordered expression engine.
+//! Re-exports from the maintained `quest-mathcore` ordered expression engine.
 pub use quest_mathcore::typed::*;
 
 /// Construct a concrete expression without an interpreted tree or runtime
