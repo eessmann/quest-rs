@@ -83,7 +83,7 @@ num-complex = "0.4"
 num-traits = "0.2"
 ndarray = { version = "0.17", features = [] }
 codespan-reporting = "0.13"
-petgraph = { version = "0.8", features = [] }
+petgraph = { version = "0.8", default-features = false, features = ["std"] }
 syn = "3"
 quote = "1"
 proc-macro2 = "1"

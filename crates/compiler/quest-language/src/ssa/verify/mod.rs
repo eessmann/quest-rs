@@ -15,7 +15,7 @@ mod instruction;
 mod interfaces;
 mod resources;
 
-use dominance::Dominance;
+pub(in crate::ssa) use dominance::Dominance;
 
 pub(super) struct Definition {
 	pub block: BlockId,
