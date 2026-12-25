@@ -23,7 +23,7 @@ amplitudes are exp(iθ/2)/√2 and exp(−iθ/2)/√2. Both probabilities are
 one half, so inspect the phases to tell the bindings apart.
 
 ```rust,no_run
-{{#include ../../../crates/quest/examples/prepared_reuse.rs}}
+{{#include ../../../crates/runtime/quest/examples/prepared_reuse.rs}}
 ```
 
 The first owner puts H and Rz(0.25) into the library. The second reuses

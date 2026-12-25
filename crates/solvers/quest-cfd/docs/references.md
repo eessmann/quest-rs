@@ -137,13 +137,13 @@ and [next steps](../NEXT_STEPS.md) for the remaining work.
 
 ## Repository evidence and provenance
 
-* [Accepted implementation plan](../../../docs/superpowers/plans/2026-10-04-quest-cfd.md)
+* [Accepted implementation plan](../../../../docs/superpowers/plans/2026-10-04-quest-cfd.md)
   records the primary algorithm and acceptance requirements.
-* [2026-10-04 verification record](../../../docs/verification/2026-10-04-quest-cfd.md)
+* [2026-10-04 verification record](../../../../docs/verification/2026-10-04-quest-cfd.md)
   records the specific tests and bounded experiments run for the existing
   implementation. It is historical evidence, not a claim of fresh execution
   during this documentation update.
-* [Distributed matching contract](../../../docs/research/distributed-matching.md)
+* [Distributed matching contract](../../../../docs/research/distributed-matching.md)
   describes runtime ownership, admission and the source-bound matching path.
 
 Future results should cite a source revision, contract revision, command,

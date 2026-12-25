@@ -1,7 +1,7 @@
 # Additive DG2 energy-shell diagnostic
 
 This is a separately versioned **one-row protocol**, following the immutable
-[seven-row initial diagnostic campaign](../../../docs/verification/2026-10-06-configuration-weak-campaign.md).
+[seven-row initial diagnostic campaign](../../../../docs/verification/2026-10-06-configuration-weak-campaign.md).
 It does not extend that campaign's default row list or replace any rejection. The
 new physical row has not been executed by the implementation's unit/schema tests.
 Execution requires its own reviewed, stable build pin and retained outcome.

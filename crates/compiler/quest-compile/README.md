@@ -33,7 +33,7 @@ replay give different guarantees. A numerical product can change rounding and
 has no certified error bound. Earlier certificates remain scoped to their
 original targets and replacements.
 
-The [optimization guide](../../docs/book/src/optimization.md) covers migration,
+The [optimization guide](../../../docs/book/src/optimization.md) covers migration,
 automatic Native V2 fusion and global approximation requirements. Portable
 `fuse` bounds product work separately. Terminal search charges a shared
 `BudgetLedger` for live inputs, candidates and scratch. Inspect `usage()` for
@@ -50,4 +50,4 @@ Features: `macros` and `synthesis` (default), `codespan-reporting`, `serde`, and
 Compiled artifacts and optimizer messages use format version 3 with canonical decimal exact-number encodings. Frontend templates retain format version 2 because their representation is unchanged. Unsupported versions are rejected and must be rebuilt. Historical certificate records carry typed target, candidate, limits, identities and interfaces; loading independently recertifies their mathematical content. These local records never certify the current executable.
 
 Finite region insertion uses checked semantic operations and SSA operand mapping. It preserves exact-angle captures, effects and original provenance without reconstructing gate syntax or adding placeholder scalar captures for oracle bodies.
-See the [guide](../../docs/book/src/index.md) and [interface table](../../docs/book/src/interfaces.md).
+See the [guide](../../../docs/book/src/index.md) and [interface table](../../../docs/book/src/interfaces.md).

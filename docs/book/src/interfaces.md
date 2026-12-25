@@ -20,7 +20,7 @@ A `QuantumRegion` is a finite capability for exact symbolic construction and com
 `quest-language` owns syntax, typed values, SSA, exact angles, finite graphs and verification. `quest-compile` owns the canonical compiler API, macros, transformations, compilation stages and artifacts; `quest` adds native runtime ownership and re-exports the curated everyday compiler surface. See the [domain import migration guide](https://github.com/eessmann/quest-rs/blob/main/docs/domain-import-migration.md) for canonical module roots, specialist paths, removed aliases, and renamed macro consumers.
 
 ```rust
-{{#include ../../../crates/quest-compile/tests/tutorials.rs:macro_bell}}
+{{#include ../../../crates/compiler/quest-compile/tests/tutorials.rs:macro_bell}}
 ```
 
 Typed subroutine signatures compose `ValueParameter<T>`, `ArrayRef<T, N>`, `RankedArrayRef<T, R>`, `QubitParameter`, and `QubitArrayParameter<N>` using nested pairs; nesting supports arbitrary mixed arity. `define_subroutine` and `call_subroutine` retain an indexed classical return type. `define_procedure` and `call_procedure` admit void, effectful calls, including measurement/reset on quantum references. Array references declare mutability, and the shared checker rejects incorrect shapes, foreign handles, writes through readonly references, and effectful calls from unitary gate definitions.

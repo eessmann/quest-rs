@@ -18,4 +18,4 @@ no source files or stringified tokens are read during expansion. Locations do
 not include a complete expansion stack.
 
 Cross-crate macro/builder equivalence tests, compile-fail fixtures and hygiene
-checks live in `crates/quest-compile/tests`.
+checks live in `crates/compiler/quest-compile/tests`.

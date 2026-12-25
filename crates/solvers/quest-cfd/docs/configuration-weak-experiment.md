@@ -143,7 +143,7 @@ The strict parser reuses the common bounded JSON decoder and rejects duplicate
 keys, nonfinite/deep structures, bool-as-number, unknown/missing fields, malformed
 nested payloads and inconsistent whole-live receipts. Fake children test timeout,
 output caps and continuation through all seven malformed outcomes. Genuine
-[focused serializer fixtures](../../../docs/verification/fixtures/quest-cfd/configuration_weak_fixtures/)
+[focused serializer fixtures](../../../../docs/verification/fixtures/quest-cfd/configuration_weak_fixtures/)
 cover completed, sampling-rejected and work-rejected Rust outputs, plus a separate
 unit-test-only injected grid failure through the real Rust wrapper/serializer. The
 failure test does not construct a physical source. Physical-fixture provenance

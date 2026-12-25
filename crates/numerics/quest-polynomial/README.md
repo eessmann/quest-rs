@@ -8,7 +8,7 @@ Typed polynomial mathematics, static functions and one owning Remez engine.
 - `RemezRequest` separates candidate generation, uniform-error certification and minimax-gap certification. Failures retain the original request and numerical evidence.
 - Binary64 export is explicit and certified after coefficient rounding. Custom functions or enclosing backends retain assumption-bearing evidence.
 
-See the [numerical guide](../../docs/book/src/numerical-polynomials.md), [static numerical architecture plan](../../docs/plans/2026-10-02-static-numerical-core.md), and executable tests/examples. This crate requires the project-local nightly toolchain.
+See the [numerical guide](../../../docs/book/src/numerical-polynomials.md), [static numerical architecture plan](../../../docs/plans/2026-10-02-static-numerical-core.md), and executable tests/examples. This crate requires the project-local nightly toolchain.
 
 ## Sharing resources
 

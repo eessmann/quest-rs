@@ -9,7 +9,7 @@ and mathematical obligations are described in
 
 Carleman is now an implemented comparison route using the same global history
 machinery, with [separate derivations and error contracts](carleman-history.md).
-The [encoding portfolio](../../quest-qsvt/docs/portfolio.md) also implements
+The [encoding portfolio](../../../qsvt/quest-qsvt/docs/portfolio.md) also implements
 bounded structured and sparse-access comparisons. Direct Hamiltonian evolution,
 Schrödingerisation, hybrid nonlinear iterations and compression remain research
 alternatives. The current classical references and admitted inverse circuits
@@ -149,7 +149,7 @@ The five-coordinate periodic smoke system retains its uniform mean coordinates,
 so full-space strict viscous decay is unavailable. A conservation-aware theorem
 would need to account explicitly for those coordinates and the complementary
 subspace; removing them changes the problem. Burgers and the doubled-field KdV
-implementation now have [order-refinement receipts](../../../docs/verification/2026-10-05-dual-history.md)
+implementation now have [order-refinement receipts](../../../../docs/verification/2026-10-05-dual-history.md)
 against their identical complete DG dynamics at T=0.1. These fixed-mesh classical
 comparisons establish neither continuum error nor a quantum complexity benefit.
 
@@ -257,9 +257,9 @@ rotations; coefficient repetition alone does not prove the required identities.
 The paper also compares data-loading cost multiplied by normalization.
 [Structured block encodings](https://arxiv.org/html/2302.10949v2)
 
-The [implemented portfolio](../../quest-qsvt/docs/portfolio.md) supports explicitly
+The [implemented portfolio](../../../qsvt/quest-qsvt/docs/portfolio.md) supports explicitly
 admitted arithmetic maps and PREP identities, not every scheme in that paper.
-The [measured same-matrix fixture](../../quest-qsvt/docs/portfolio-comparison.md)
+The [measured same-matrix fixture](../../../qsvt/quest-qsvt/docs/portfolio-comparison.md)
 compares a four-site complex circulant across uniform/per-matching bounds,
 SCC base/eligible PREP, explicit sparse QROM, weighted LCU, tensor product and
 Kronecker sum. It independently extracts A and records normalization, actual

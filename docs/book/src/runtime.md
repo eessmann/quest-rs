@@ -87,7 +87,7 @@ shutdown method.
 The minimal example returns an owned snapshot from the environment's scope:
 
 ```rust,no_run
-{{#include ../../../crates/quest/examples/minimal.rs}}
+{{#include ../../../crates/runtime/quest/examples/minimal.rs}}
 ```
 
 This is a process lifetime, not a restartable session. QuEST may own an MPI world;

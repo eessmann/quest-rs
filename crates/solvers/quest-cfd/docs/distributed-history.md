@@ -7,7 +7,7 @@ and scalar RHS queries. It never builds a complete history matrix, CSR, lifted R
 gate stream, permutation or gathered state. The example uses `StatelessCarleman`,
 including every physical coordinate and every monomial through the selected order;
 it retains no hierarchy powers or coefficient catalog.
-The [stateless Carleman contract](../../../docs/research/stateless-carleman-recipe.md)
+The [stateless Carleman contract](../../../../docs/research/stateless-carleman-recipe.md)
 details exact index ordering, truncation and charged physical input. The same
 adapter accepts the reviewed full-coordinate `KvnHistoryRecipe` described below.
 
@@ -152,13 +152,13 @@ offline synthesis and exponential native state remain charged. Addressing a
 very large tensor index with bounded row scratch does not admit its full
 preprocessing or simulation. The [KvN refinement chapter](kvn-refinement.md)
 separately records classical resolution/concentration diagnostics, and the
-[sparse capacity receipt](../../../docs/verification/2026-10-05-sparse-capacity.md)
+[sparse capacity receipt](../../../../docs/verification/2026-10-05-sparse-capacity.md)
 separately measures a capped local source/persistence/native pipeline.
 
 
 ## Scheduled generated box physics
 
-The [generated complete box KvN history source](../../../docs/verification/2026-10-05-generated-box-kvn-history.md)
+The [generated complete box KvN history source](../../../../docs/verification/2026-10-05-generated-box-kvn-history.md)
 connects the full distributed constraint/force owner to the direct matching inverse.
 Private agreed global rows perform collective physical drift and owner-local file
 spooling; independently consumed readers contain no MPI callbacks. Every physical

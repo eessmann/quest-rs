@@ -17,12 +17,12 @@ components with explicit costs and error evidence.
 `quest-numerics`, `quest-qsvt`, `quest-qsp`, `quest-qsvt-io`, QuEST CPU and matching
 rsmpi/native MPI; independent bounded classical references.
 
-**Spec:** [Approved implementation plan](../../docs/superpowers/plans/2026-10-04-quest-cfd.md),
+**Spec:** [Approved implementation plan](../../../docs/superpowers/plans/2026-10-04-quest-cfd.md),
 [method and theory](docs/method-and-theory.md),
 [quantum/distributed contract](docs/quantum-and-distributed.md).
 
 **Workspace programme:** The approved
-[sparse operators, MathCore and dual-history implementation programme](../../docs/superpowers/plans/2026-10-05-sparse-mathcore-cfd.md)
+[sparse operators, MathCore and dual-history implementation programme](../../../docs/superpowers/plans/2026-10-05-sparse-mathcore-cfd.md)
 extends this backlog. Its delivery order takes precedence over the sequence
 below: sparse/MPI foundations, workspace MathCore consolidation, encoding
 portfolio, Burgers/Carleman, KdV and the remaining DG foundation, then campaigns.
@@ -35,15 +35,15 @@ requirement: shared algebra must replace duplicate implementations and have
 real consumers in the symbolic, numerical, polynomial, language/compiler,
 QSP/QSVT and CFD layers. Adding an unused optional dependency is insufficient.
 
-Matching resources now use [version-two record fingerprints](../../docs/verification/2026-10-06-sparse-record-fingerprints.md),
+Matching resources now use [version-two record fingerprints](../../../docs/verification/2026-10-06-sparse-record-fingerprints.md),
 with explicit rejection of old persisted manifests. The
-[portfolio identity repair](../../docs/verification/2026-10-06-portfolio-source-fingerprints.md)
+[portfolio identity repair](../../../docs/verification/2026-10-06-portfolio-source-fingerprints.md)
 also covers weighted and structured source records. Both retain separate
 operator and unitary identities, charge digest work/storage where their APIs
 support those budgets, and preserve historical evidence. These are integrity
 corrections, not new physical-accuracy or capacity results.
 
-The [persisted weighted inverse campaign](../../docs/verification/2026-10-06-persisted-weighted-transform.md)
+The [persisted weighted inverse campaign](../../../docs/verification/2026-10-06-persisted-weighted-transform.md)
 now connects publication from eight ranks, one phase compilation and reuse of
 the same files on 1/2/4/8 ranks and split groups. Its fixed dimension-32 inverse
 passes the declared residual criterion. Physical-history decompositions,
@@ -57,24 +57,24 @@ workspace root. Commands run from the workspace root.
 
 ## Starting point and evidence
 
-The [2026-10-04 acceptance record](../../docs/verification/2026-10-04-quest-cfd.md)
+The [2026-10-04 acceptance record](../../../docs/verification/2026-10-04-quest-cfd.md)
 records a complete five-coordinate nonlinear smoke circuit: 17 simulated qubits,
 degree 401, and approximately `5.26e-6` relative history residual on both scalar
 and QuEST CPU backends. It also records 1/2/4/8-rank matching tests, split
 communicators, source-integrity checks and native mid-execution abort coverage.
 Those are dated results, not checks rerun while writing this document.
 
-The [dual-history implementation evidence](../../docs/verification/2026-10-05-dual-history.md)
+The [dual-history implementation evidence](../../../docs/verification/2026-10-05-dual-history.md)
 records the newer scoped results. The full programme remains open; the detailed
 checkboxes below describe acceptance gates, including obligations beyond the
 implemented APIs.
 
 Additional current scope is documented by the [generated MPI history consumers](docs/distributed-history.md),
-[complete distributed box-drift history](../../docs/verification/2026-10-05-generated-box-kvn-history.md),
+[complete distributed box-drift history](../../../docs/verification/2026-10-05-generated-box-kvn-history.md),
 [generated polynomial-time box data and history](docs/generated-time-boundaries.md),
 [KvN configuration diagnostics](docs/kvn-refinement.md),
-[bounded portfolio comparison](../quest-qsvt/docs/portfolio-comparison.md) and
-[real capped local sparse pipeline](../../docs/verification/2026-10-05-sparse-capacity.md).
+[bounded portfolio comparison](../../qsvt/quest-qsvt/docs/portfolio-comparison.md) and
+[real capped local sparse pipeline](../../../docs/verification/2026-10-05-sparse-capacity.md).
 Those chapters distinguish modeled memory, actual process caps, numerical checks
 and unresolved physical accuracy; historical test totals are not current-tree acceptance.
 
@@ -82,20 +82,20 @@ The [paired-history fixture](docs/paired-history.md) now initializes both lifts
 from the same complete sampled ensemble and compares their physical moments with
 trajectories of the original DG system. Its dated receipts preserve resource
 rejections separately from successful histories. The
-[exterior configuration-flux diagnostic](../../docs/verification/2026-10-06-configuration-flux.md)
+[exterior configuration-flux diagnostic](../../../docs/verification/2026-10-06-configuration-flux.md)
 also distinguishes inward/outward trace rates from outer-cell occupation. These
 APIs support Task 1; neither establishes integrated leakage or independent
 configuration/regularization convergence.
 
 The [initial weak-generator diagnostic](docs/configuration-weak.md) adds complete
 complex-amplitude contractions and original-force coordinate/energy comparisons.
-Its [focused verification](../../docs/verification/2026-10-06-configuration-weak.md)
+Its [focused verification](../../../docs/verification/2026-10-06-configuration-weak.md)
 retains the larger DG2 work rejection. The subsequent
-[seven-row fixed campaign](../../docs/verification/2026-10-06-configuration-weak-campaign.md)
+[seven-row fixed campaign](../../../docs/verification/2026-10-06-configuration-weak-campaign.md)
 completed three requests and retained three work rejections and one sampling
 rejection. Initial mean bias and a constant-energy support degeneracy prevent a
 configuration-convergence claim. A separate
-[DG2/two-cell diagnostic](../../docs/verification/2026-10-06-configuration-weak-energy-shell-v2.md)
+[DG2/two-cell diagnostic](../../../docs/verification/2026-10-06-configuration-weak-energy-shell-v2.md)
 completed with nonconstant occupied energy, but retained unresolved
 concentration and a larger energy-rate defect under changed quadrature.
 Resolving those errors and global-history
@@ -104,32 +104,32 @@ convergence remain open; this initial-rate operation does not replace either.
 The [closed affine mesh stage](docs/affine-mesh.md) extends Task 2 with complete
 BDM1/P0 and BDM2/P1 spaces on admitted unequal cells, shared exact MathCore
 geometry, topology checks, weighted pressure and polynomial boundary data. Its
-[verification and runnable exact fixtures](../../docs/verification/2026-10-06-affine-mesh.md)
+[verification and runnable exact fixtures](../../../docs/verification/2026-10-06-affine-mesh.md)
 retain the full spaces and explicit constructor/query limits. The subsequent
 [mixed-boundary foundation](docs/mixed-traction.md) adds explicit velocity and
 mechanical-traction facets, full open-domain rank, absolute pressure and
 canonical polynomial-time lifting. Its
-[exact and runtime evidence](../../docs/verification/2026-10-06-mixed-traction.md)
+[exact and runtime evidence](../../../docs/verification/2026-10-06-mixed-traction.md)
 is limited to bounded affine assembly. Curved and mixed-order meshes,
 generated distributed arbitrary geometry and physical convergence remain open;
 neither stage closes Task 2's gate.
 
 The [P2 cylinder snapshot](docs/cylinder-high-order.md) applies that foundation
 to a versioned polygonal DFG source and complete quadratic inlet data. Its
-[fixed exact-rank calculation](../../docs/verification/2026-10-06-cylinder-p2.md)
+[fixed exact-rank calculation](../../../docs/verification/2026-10-06-cylinder-p2.md)
 retains all 54 independent coordinates. The later [bounded evolution](docs/cylinder-p2-evolution.md)
-advances that full space over `[0,0.0001]`; its [three-row record](../../docs/verification/2026-10-06-cylinder-p2-evolution.md)
+advances that full space over `[0,0.0001]`; its [three-row record](../../../docs/verification/2026-10-06-cylinder-p2-evolution.md)
 preserves completed integration separately from failed temporal accuracy. The
 official DFG measurement cycle remains open.
 
 | Area | Implemented and scoped-tested foundation | Remaining acceptance |
 | --- | --- | --- |
-| Shared algebra | Maintained MathCore exact/dynamic/polynomial/backend foundation; migrated consumers and prepared physical kernels ([contract](../../docs/research/shared-algebra.md)) | Final workspace checks and cross-platform acceptance |
-| Physical DG | Full BDM1/P0 and BDM2/P1 box/affine spaces; [complete polynomial-time lifting, prescribed traces and body forces](../../docs/verification/2026-10-05-polynomial-boundary-lifting.md); [bounded mixed traction and canonical lifting](docs/mixed-traction.md); original-coordinate pressure recovery; [owned-cell polynomial-time box lifting, traces, body force, drift/pressure and history construction](docs/generated-time-boundaries.md) with explicit cost | Distributed arbitrary mixed/curved geometry, nonpolynomial boundary functions, literal 3D wake pressure/outlet closure |
+| Shared algebra | Maintained MathCore exact/dynamic/polynomial/backend foundation; migrated consumers and prepared physical kernels ([contract](../../../docs/research/shared-algebra.md)) | Final workspace checks and cross-platform acceptance |
+| Physical DG | Full BDM1/P0 and BDM2/P1 box/affine spaces; [complete polynomial-time lifting, prescribed traces and body forces](../../../docs/verification/2026-10-05-polynomial-boundary-lifting.md); [bounded mixed traction and canonical lifting](docs/mixed-traction.md); original-coordinate pressure recovery; [owned-cell polynomial-time box lifting, traces, body force, drift/pressure and history construction](docs/generated-time-boundaries.md) with explicit cost | Distributed arbitrary mixed/curved geometry, nonpolynomial boundary functions, literal 3D wake pressure/outlet closure |
 | Lift/time | Full KvN configuration DG; complete ordered/symmetric Carleman references; stateless Carleman and full-coordinate KvN row/scalar consumers; forced DG1/DG2 streamed inverse | Independent physical/configuration/domain/regularization convergence; longer-history conditioning and certified generated spectra |
 | Carleman evidence | Actual coefficient bounds; optional logarithmic-contraction/scaled-forcing truncation bound; Burgers/KdV order studies | Conservation-aware certificates with all means; validated total reconstruction errors and accuracy-dependent orders |
-| Encodings | Matching baseline, weighted LCU/tensor sums, supported SCC arithmetic constructions, explicit sparse-access QROM; compact schedules, independent same-matrix comparison and constructed portable resource curves; [prepared matching weighted composition on CPU/MPI](../../docs/verification/2026-10-06-distributed-weighted-matching.md) and its [owning QSVT transform](../../docs/verification/2026-10-06-prepared-lcu-transform.md), with whole-unitary, independent polynomial/inverse and collective-failure evidence | Distributed tensor and persisted-resource portfolio extensions, physical-history decomposition, native/equal-accuracy comparisons across sizes, approximation contracts for later compression |
-| Sparse execution | Generated sharded producer, immutable HDF5 resources, bounded replay, local-owner CPU/MPI matching, coherent RHS, streamed inverse and real capped local pipeline; [consuming persisted preparation](../../docs/verification/2026-10-06-persisted-matching-preparation.md), [actual-capacity loader admission](../../docs/verification/2026-10-06-persisted-matching-loading.md) and [cumulative composition routing receipts](../../docs/verification/2026-10-06-prepared-routing-telemetry.md); [same-file weighted inverse execution](../../docs/verification/2026-10-06-persisted-weighted-transform.md); [Cirrus execution and scaling on 2/4/8 nodes](../../docs/verification/2026-10-06-cirrus-capacity.md); [real large-count chunked transport](../../docs/verification/2026-10-06-large-count-mpi.md) | Broader physical-history portfolio integration; additional fault classes; completed execution with canonical input larger than each node's verified cap |
+| Encodings | Matching baseline, weighted LCU/tensor sums, supported SCC arithmetic constructions, explicit sparse-access QROM; compact schedules, independent same-matrix comparison and constructed portable resource curves; [prepared matching weighted composition on CPU/MPI](../../../docs/verification/2026-10-06-distributed-weighted-matching.md) and its [owning QSVT transform](../../../docs/verification/2026-10-06-prepared-lcu-transform.md), with whole-unitary, independent polynomial/inverse and collective-failure evidence | Distributed tensor and persisted-resource portfolio extensions, physical-history decomposition, native/equal-accuracy comparisons across sizes, approximation contracts for later compression |
+| Sparse execution | Generated sharded producer, immutable HDF5 resources, bounded replay, local-owner CPU/MPI matching, coherent RHS, streamed inverse and real capped local pipeline; [consuming persisted preparation](../../../docs/verification/2026-10-06-persisted-matching-preparation.md), [actual-capacity loader admission](../../../docs/verification/2026-10-06-persisted-matching-loading.md) and [cumulative composition routing receipts](../../../docs/verification/2026-10-06-prepared-routing-telemetry.md); [same-file weighted inverse execution](../../../docs/verification/2026-10-06-persisted-weighted-transform.md); [Cirrus execution and scaling on 2/4/8 nodes](../../../docs/verification/2026-10-06-cirrus-capacity.md); [real large-count chunked transport](../../../docs/verification/2026-10-06-large-count-mpi.md) | Broader physical-history portfolio integration; additional fault classes; completed execution with canonical input larger than each node's verified cap |
 | Constraints | Cell-whitened distributed Householder chart; generated BDM1/BDM2 box constraints; full null-tail queries; independently reviewed supplied-force pressure/gauge wrapper and complete generated physical drift, tested at 1/2/4/8 ranks and split communicators; collectively scheduled full-coordinate autonomous and polynomial-time box KvN history construction | Certified numerical-rank/pressure error and larger-mesh physical/history convergence |
 | Physical cases | Six benchmark contracts; coarse snapshots; full-coordinate Burgers/doubled-field KdV demonstrations; bounded refinements; 3D cavity transverse-plane and reflection diagnostics; completed coarse BDM1 DFG eight-second classical window with no resolved shedding frequency; complete P2 cylinder snapshot and bounded trajectory consumer with retained temporal accuracy failure | Accepted P2 temporal accuracy; published-window/profile/force convergence, geometry studies, literal 3D wake execution |
 | Observables | Reviewed probability-weighted KvN energy and exact temporal-node readout; [bounded prepared physical observables](docs/physical-observation-recovery.md); conditional shot estimates; [coherent temporal interpolation](docs/temporal-observations.md); [composed CPU/MPI inverse/time postselection and readout](docs/distributed-temporal-observation.md), with explicit slab/side, original-normalized joint probability and physical scale | General coherent pressure/traction/value oracles; validated systematic bias and repeated measurement campaigns including every temporal preparation/execution cost |
@@ -139,15 +139,15 @@ The 512 MiB-capped classical campaign is a small local reference study; it does
 not test stored input larger than one node. Its short Navier–Stokes transients
 are not the published measurement windows. The full-T=0.1 scalar demonstrations
 remain separate from the executed Burgers quantum inverses. The later
-[full T=0.1 Burgers run](../../docs/verification/2026-10-05-dual-history.md#full-frozen-burgers-window)
+[full T=0.1 Burgers run](../../../docs/verification/2026-10-05-dual-history.md#full-frozen-burgers-window)
 uses bounded interval spectral evidence and retains its omitted phase certificate
 and coarse physical-error limits.
-The separately [capped DFG window](../../docs/verification/2026-10-05-cylinder-window.md)
+The separately [capped DFG window](../../../docs/verification/2026-10-05-cylinder-window.md)
 does reach `[4,8]`, but its coarse polygon produces nearly constant asymmetric
 lift and no admitted Strouhal candidate. This is recorded as an unresolved
 physical result, with explicit geometry error, rather than benchmark acceptance.
 
-The later [full-window box campaign](../../docs/verification/2026-10-06-box-windows.md)
+The later [full-window box campaign](../../../docs/verification/2026-10-06-box-windows.md)
 reaches T=10/20 for Taylor–Green and T=100 for both cavities, with independent
 physical-order/mesh and selected temporal comparisons. Its 44 completed
 snapshots across 50 attempts retain chart-size and unstable-step rejections.
@@ -230,7 +230,7 @@ flowchart LR
 
 **Files:** Extend [configuration](src/configuration_space/configuration.rs),
 [lift](src/lift/), [history](src/histories/history.rs) and
-[CLI](../quest-cfd-cli/src/main.rs). Proposed: `src/campaign.rs`,
+[CLI](src/bin/quest-cfd.rs). Proposed: `src/campaign.rs`,
 `tests/campaign.rs` and a workspace
 `docs/verification/fixtures/quest-cfd/refine.py` driver.
 
@@ -327,7 +327,7 @@ operator and passes classical refinement. Simply removing the rejection fails.
 ### Task 4 — Useful history spectral evidence and reciprocal error budgets
 
 **Files:** Extend [history](src/histories/history.rs), [solver](src/solve/),
-`crates/quest-qsvt/src/reciprocal/`, [history tests](tests/kvn_history.rs) and
+`crates/qsvt/quest-qsvt/src/reciprocal/`, [history tests](tests/kvn_history.rs) and
 [solve tests](tests/solve.rs). Proposed: `tests/history_bounds.rs`.
 
 **Interfaces:** Continue consuming `SpectralBounds`, `SpectralEvidence`,
@@ -352,8 +352,8 @@ preconditioner and state preparation.
 
 ### Task 5 — Complete paper-specific structured encodings
 
-**Files:** Extend `crates/quest-qsvt/src/structured/shift.rs`,
-`crates/quest-qsvt/src/structured/stencil.rs` and their tests. Proposed in that crate:
+**Files:** Extend `crates/qsvt/quest-qsvt/src/structured/shift.rs`,
+`crates/qsvt/quest-qsvt/src/structured/stencil.rs` and their tests. Proposed in that crate:
 `src/structured_base.rs`, `tests/structured_base.rs`.
 
 **Interfaces:** Retain arithmetic source recipes, normalization, layout,
@@ -376,10 +376,10 @@ without a reversible implementation does not pass.
 
 ### Task 6 — Distributed sparse loading, matching and permutation preparation
 
-**Files:** Extend `crates/quest-numerics/src/sparse.rs`,
-`crates/quest-qsvt/src/matching/shard.rs`, and `crates/quest-qsvt-io/src/`.
-Proposed: `crates/quest-qsvt-io/src/sharded_sparse.rs`,
-`crates/quest/src/qsvt/matching/preprocess.rs` and focused integration tests.
+**Files:** Extend `crates/numerics/quest-numerics/src/sparse.rs`,
+`crates/qsvt/quest-qsvt/src/matching/shard.rs`, and `crates/qsvt/quest-qsvt-io/src/`.
+Proposed: `crates/qsvt/quest-qsvt-io/src/sharded_sparse.rs`,
+`crates/runtime/quest/src/qsvt/matching/preprocess.rs` and focused integration tests.
 
 **Interfaces:** Consume disjoint sparse input partitions and a common source
 manifest; produce owned `MatchingShard::from_parts` records bound to one common
@@ -403,14 +403,14 @@ full matrix first and then discards it is insufficient.
 
 ### Task 7 — Bounded portable replay from distributed resources
 
-**Withdrawn.** [ADR-0015](../../docs/adr/0015-the-matching-gate-stream-has-one-generator-over-a-local-directory-that-marks-cycle-leaders.md)
+**Withdrawn.** [ADR-0015](../../../docs/adr/0015-the-matching-gate-stream-has-one-generator-over-a-local-directory-that-marks-cycle-leaders.md)
 generates the matching gate stream from local directories only, and a loaded
 matching reaches execution through fused native preparation. The original task
 follows for reference.
 
-**Files:** Extend `crates/quest-qsvt/src/replay/gate.rs`, `crates/quest-qsvt/src/replay/schedule.rs`, `crates/quest-qsvt/src/replay/transform.rs`,
-`crates/quest/src/qsvt/source_transform.rs` and their tests. Proposed:
-`crates/quest/tests/sharded_replay.rs`.
+**Files:** Extend `crates/qsvt/quest-qsvt/src/replay/gate.rs`, `crates/qsvt/quest-qsvt/src/replay/schedule.rs`, `crates/qsvt/quest-qsvt/src/replay/transform.rs`,
+`crates/runtime/quest/src/qsvt/source_transform.rs` and their tests. Proposed:
+`crates/runtime/quest/tests/sharded_replay.rs`.
 
 **Interfaces:** Consume immutable shard resources and source-bound
 `TransformSchedule`; emit bounded ordered gate chunks in forward and reverse
@@ -428,9 +428,9 @@ while retaining only admitted chunks and owned source data per rank.
 
 ### Task 8 — Distributed CFD solve, RHS preparation and observables
 
-**Files:** Extend [solver](src/solve/), [CLI](../quest-cfd-cli/src/main.rs),
+**Files:** Extend [solver](src/solve/), [CLI](src/bin/quest-cfd.rs),
 [configuration observables](src/configuration_space/configuration.rs),
-`crates/quest/src/collective/mod.rs` and native matching execution. Proposed:
+`crates/runtime/quest/src/collective/mod.rs` and native matching execution. Proposed:
 `src/observables.rs`, `tests/distributed_solve.rs`.
 
 **Interfaces:** Add an explicit distributed workflow using local-shard source
@@ -459,18 +459,18 @@ sharded path.
 
 ### Task 9 — Faults, scheduling efficiency and actual multi-host capacity
 
-**Files:** Extend `crates/quest/src/qsvt/matching/`,
-`crates/quest-sys/src/mpi.rs`, checked native adapters and MPI tests. Use
+**Files:** Extend `crates/runtime/quest/src/qsvt/matching/`,
+`crates/runtime/quest-sys/src/mpi.rs`, checked native adapters and MPI tests. Use
 declarative Torc workflows for the proposed campaign orchestration, with a
 versioned receipt schema and safe Rust scientific validation; do not add a new
-Python capacity controller. The [Torc assessment](../../docs/research/torc-cirrus.md)
+Python capacity controller. The [Torc assessment](../../../docs/research/torc-cirrus.md)
 records the inspected source pin, supported configuration and deployment gates.
 
 **Interfaces:** Reuse admitted buffers and a separate transport context. Preserve
 count checks, ownership/lifetime rules and collective preflight; distinguish
 recoverable admission errors from fatal errors after mutation.
 
-The [Cirrus campaign](../../docs/verification/2026-10-06-cirrus-capacity.md)
+The [Cirrus campaign](../../../docs/verification/2026-10-06-cirrus-capacity.md)
 now supplies actual two-, four- and eight-node execution, with one MPI rank per
 exclusive node and native OpenMP enabled. It also records original input bytes,
 enforced process caps, placement, stage timings and sampled node memory. The
@@ -478,24 +478,24 @@ canonical input remains below every cap, so this is execution/scaling evidence;
 the capacity checkbox below remains open. Fixed-size end-to-end time increased
 with node count, principally in the measured loading stage. Profile that stage's
 work and communication before selecting an optimization or claiming a cause.
-The [phase measurements](../../docs/verification/2026-10-06-matching-load-phases.md)
+The [phase measurements](../../../docs/verification/2026-10-06-matching-load-phases.md)
 attribute about 95–98% of two-, four- and eight-node loading time to portable
 replay admission in the measured optimized probe. Loading no longer performs
 that admission. Completed GNU/Cray comparisons preserve
 forward-state hashes and roundtrip accuracy while reducing loading time.
-The [controlled-profile storage bound](../../docs/research/distributed-capacity-memory.md)
+The [controlled-profile storage bound](../../../docs/research/distributed-capacity-memory.md)
 shows that this particular two-register experiment cannot close the strict
 capacity gate on eight or fewer nodes by increasing its input dimensions alone.
-The [memory follow-up](../../docs/verification/2026-10-06-sparse-capacity-followup.md)
+The [memory follow-up](../../../docs/verification/2026-10-06-sparse-capacity-followup.md)
 separates corrected producer accounting, native array payload and resource-only
 loading from that still-open execution-design requirement.
-The subsequent [buffer-reuse stage](../../docs/verification/2026-10-06-matching-buffer-reuse.md)
+The subsequent [buffer-reuse stage](../../../docs/verification/2026-10-06-matching-buffer-reuse.md)
 removes the second distributed register and passes local and GNU/Cray
 whole-unitary, 1/2/4/8-rank and bounded post-mutation failure tests. It halves
 actual native array payload while retaining the generic input reservation.
 Operation-specific peak admission and verified whole-node enforcement remain
 required; rank process limits alone cannot close strict capacity.
-The [compute-node enforcement diagnostic](../../docs/verification/2026-10-06-node-enforcement.md)
+The [compute-node enforcement diagnostic](../../../docs/verification/2026-10-06-node-enforcement.md)
 observed a root-owned site job limit and no writable Slurm delegation. HugeTLB
 coverage and a smaller aggregate application cap remain unverified. Resolve
 that enforcement contract before claiming an oversized-input capacity result.
@@ -515,7 +515,7 @@ execution. The restricted-state design remains deferred.
   mid-execution native failures. Enforce an external timeout and verify all peers
   return or terminate; preserve the existing native-abort regression.
 - [x] Test large-count chunk logic with an injectable small test ceiling, then
-  run an actual large-count environment. [GNU and Cray two-node probes](../../docs/verification/2026-10-06-large-count-mpi.md)
+  run an actual large-count environment. [GNU and Cray two-node probes](../../../docs/verification/2026-10-06-large-count-mpi.md)
   exchanged and fully verified 2,147,483,664 bytes in each direction. Each native
   frame still fits a signed int; MPI-4 large-count calls were not exercised.
   Matching routing retains its separate bounded-message path.

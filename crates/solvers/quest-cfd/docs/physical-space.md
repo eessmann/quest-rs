@@ -58,10 +58,10 @@ These demonstrate h and p improvement, including the modest p improvement at the
 
 The [bounded affine API](affine-mesh.md) now supports unequal-cell closed Dirichlet manifolds and fully periodic axis-aligned boxes, with independent mass, pressure and inclusion tests. General mixed or natural closure, curved elements, mixed order, physical orders above two and generated distributed arbitrary meshes remain unsupported. Complete polynomial-time normal lifting, prescribed traces and body force are supported by the bounded `PolynomialBoundary` reference and the [generated owned-cell source and history](generated-time-boundaries.md), with full compatibility checks and the lifting derivative retained. Nonpolynomial time data and moving geometry remain unsupported. The separate simplex reference also supports [scalar affine boundary lifting](method-and-theory.md#scalar-time-dependent-boundary-lifting). The literal three-dimensional wake still lacks its required far-field pressure and convective-outlet closure. Those remain separate acceptance items. There is no coherent sparse pressure oracle claim. The surrounding full-coordinate KvN workflow is motivated by the [unitary KvN discretization paper](https://arxiv.org/html/2605.19187v1); this bounded physical reference is not presented as an exact reproduction of every spatial scheme in that paper.
 
-The [bounded physical campaign](../../../docs/verification/2026-10-05-dual-history.md#physical-order-and-nonlinear-reference-campaign)
+The [bounded physical campaign](../../../../docs/verification/2026-10-05-dual-history.md#physical-order-and-nonlinear-reference-campaign)
 records short classical mesh/order/time/geometry probes, with explicit rejected
 cases. It does not establish published-window profiles or force convergence.
-The separate [bounded cylinder window](../../../docs/verification/2026-10-05-cylinder-window.md)
+The separate [bounded cylinder window](../../../../docs/verification/2026-10-05-cylinder-window.md)
 completed the classical eight-second DFG reference and `[4,8]` observation window.
 Its coarse geometry yields nearly constant lift and no admitted Strouhal candidate;
 published benchmark convergence remains open.

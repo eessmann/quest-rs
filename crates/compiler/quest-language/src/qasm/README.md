@@ -51,5 +51,5 @@ simulator profile are rejected by the shared frontend.
 Diagnostics own their source maps and include traces. The optional
 `codespan-reporting` feature enables the shared renderer without reading files or
 installing global hooks. The optional `serde` feature propagates serialization of
-the owned shared diagnostic model. See [`OpenQASM` provenance](../../../../docs/openqasm-provenance.md)
+the owned shared diagnostic model. See [`OpenQASM` provenance](../../../../../docs/openqasm-provenance.md)
 for the bundled source, license, pinned hashes and explicit phase corrections.

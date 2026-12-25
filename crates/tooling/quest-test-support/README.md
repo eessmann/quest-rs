@@ -26,7 +26,7 @@ assert_rank_count(communicator.size()?)?;
 existing allocation. `QUEST_MPI_LAUNCHER_EXECUTABLE` overrides the executable,
 and `QUEST_MPI_LAUNCHER_ARGS` is a JSON array of extra arguments. Shell strings
 are never evaluated. MPI rank environment markers reject nested launches.
-The [Cirrus coordinator](../../docs/verification/fixtures/cirrus/test-rust.sh)
+The [Cirrus coordinator](../../../docs/verification/fixtures/cirrus/test-rust.sh)
 sets one process per node and physical-core placement for each requested count.
 Set `TMPDIR` to shared storage when witnesses or test inputs cross nodes.
 

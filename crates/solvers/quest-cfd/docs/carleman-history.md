@@ -22,7 +22,7 @@ and subtracts its MathCore derivative. This produces
 
 The shared engine differentiates and extracts coefficients during construction.
 Point and interval kernels freeze coefficients once; numerical evaluations do
-not construct symbolic expressions. The [MathCore provenance](../../vendor/mathcore/UPSTREAM.md)
+not construct symbolic expressions. The [MathCore provenance](../../../vendor/mathcore/UPSTREAM.md)
 records the maintained fork. Exact recorded coefficients, their numerical
 assembly error, and ordered binary64 evaluation are distinct contracts.
 
@@ -116,7 +116,7 @@ allocation or a plausible spectrum is not substituted for a positive bound.
 
 The inverse solver encodes the adjoint required by its singular-vector
 convention and never forms normal equations. Its default coherent RHS circuit
-is the [amplitude-tree baseline](../../../docs/research/coherent-rhs-preparation.md).
+is the [amplitude-tree baseline](../../../../docs/research/coherent-rhs-preparation.md).
 Direct simulator initialization is an explicitly selected alternative.
 
 Physical recovery reads every degree-one coordinate and multiplies by `s`. The
@@ -150,13 +150,13 @@ viscosity `0.1`, Cole–Hopf parameter `0.01`, horizon `0.1`, and two DG1 time
 slabs. All eight physical coordinates are retained. Run from the repository root:
 
 ```sh
-cargo run -p quest-cfd-cli -- reference --case burgers
-cargo run -p quest-cfd-cli -- reference --case burgers --lift carleman --carleman-order 3
-cargo run -p quest-cfd-cli -- build --case burgers --lift carleman --carleman-order 2
-cargo run -p quest-cfd-cli -- estimate --case burgers --lift carleman --carleman-order 4
-cargo run -p quest-cfd-cli -- reference --case burgers --cells 8
-cargo run -p quest-cfd-cli -- reference --case burgers --physical-order 2
-cargo run -p quest-cfd-cli -- build --case burgers --lift carleman --carleman-order 3 --slabs 4
+cargo run -p quest-cfd --features cli -- reference --case burgers
+cargo run -p quest-cfd --features cli -- reference --case burgers --lift carleman --carleman-order 3
+cargo run -p quest-cfd --features cli -- build --case burgers --lift carleman --carleman-order 2
+cargo run -p quest-cfd --features cli -- estimate --case burgers --lift carleman --carleman-order 4
+cargo run -p quest-cfd --features cli -- reference --case burgers --cells 8
+cargo run -p quest-cfd --features cli -- reference --case burgers --physical-order 2
+cargo run -p quest-cfd --features cli -- build --case burgers --lift carleman --carleman-order 3 --slabs 4
 ```
 
 With `--lift`, `reference` also integrates the truncated lifted system by classical
@@ -166,7 +166,7 @@ isolates the truncation error from temporal DG and from the quantum solve.
 A deliberately shorter circuit experiment can be admitted independently:
 
 ```sh
-cargo run -p quest-cfd-cli --features quantum -- solve --case burgers \
+cargo run -p quest-cfd --features cli,quantum -- solve --case burgers \
   --lift carleman --carleman-order 2 --horizon 0.001 --slabs 1 \
   --max-degree 8191 --no-certify --backend quest-cpu
 ```

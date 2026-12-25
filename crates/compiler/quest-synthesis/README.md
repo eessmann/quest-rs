@@ -81,7 +81,7 @@ byte allowance. Public results retain the original request limits. These are
 modeled category bounds, not a universal heap-peak or allocator guarantee.
 
 ```sh
-devenv shell -- cargo test -p quest-math -p quest-synthesis -p quest-optimizer-client
+devenv shell -- cargo test -p quest-math -p quest-synthesis -p quest-compile --features workers
 devenv shell -- cargo clippy -p quest-math -p quest-synthesis --lib
 ```
 

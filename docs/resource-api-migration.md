@@ -120,6 +120,6 @@ reuse both plans and scratch while still spending additional cumulative work.
 Zero live bytes after all owners drop does not reset the operation's work total.
 
 The crate-level guides provide further context:
-[numerics](../crates/quest-numerics/README.md#shared-operation-resources),
-[polynomials](../crates/quest-polynomial/README.md#sharing-resources), and
-[QSP](../crates/quest-qsp/README.md#resource-migration-and-reusable-nlft-workspaces).
+[numerics](../crates/numerics/quest-numerics/README.md#shared-operation-resources),
+[polynomials](../crates/numerics/quest-polynomial/README.md#sharing-resources), and
+[QSP](../crates/qsvt/quest-qsp/README.md#resource-migration-and-reusable-nlft-workspaces).

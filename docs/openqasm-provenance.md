@@ -11,7 +11,7 @@ The official `spec/v3.1.0` release resolves to commit
 `c717508162a0eac892fa32134716fe77a284e835`. Its
 [`examples/stdgates.inc`](https://github.com/openqasm/openqasm/blob/c717508162a0eac892fa32134716fe77a284e835/examples/stdgates.inc)
 is retained verbatim at
-`crates/quest-qasm/src/stdlib/stdgates.upstream.inc`. Its original header says
+`crates/compiler/quest-language/src/qasm/stdlib/stdgates.upstream.inc`. Its original header says
 “OpenQASM 3.0”; the provenance is the 3.1 release commit, not that header.
 
 | Artifact | SHA-256 |

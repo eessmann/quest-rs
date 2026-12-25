@@ -7,9 +7,9 @@ postselection live in the `quest` facade's `qsvt` module.
 
 Start with the [workspace QSVT guide](https://github.com/eessmann/quest-rs/blob/main/docs/book/src/qsvt-model.md),
 then continue to the [native runtime guide](https://github.com/eessmann/quest-rs/blob/main/docs/book/src/qsvt-runtime.md).
-The [QSP crate](https://github.com/eessmann/quest-rs/blob/main/crates/quest-qsp/README.md)
+The [QSP crate](https://github.com/eessmann/quest-rs/blob/main/crates/qsvt/quest-qsp/README.md)
 owns phase/control sequences, synthesis, and independent certification;
-[quest-qsvt-io](https://github.com/eessmann/quest-rs/blob/main/crates/quest-qsvt-io/README.md)
+[quest-qsvt-io](https://github.com/eessmann/quest-rs/blob/main/crates/qsvt/quest-qsvt-io/README.md)
 owns JSON, inverse catalogs, and serial HDF5 interchange.
 
 ## Quickstart: encode a matrix and inspect its transform
@@ -289,13 +289,13 @@ full-oracle error for query telescoping, but do not receive the standard theorem
 bound. Dense-SVD and seeded-power-iteration diagnostics preserve full complex
 phase and return empirical discrepancies; `is_certified_upper_bound()` is always
 false. They do not turn observations into theorem premises or measure native
-`QuEST` execution. See the [analysis contract](https://github.com/eessmann/quest-rs/blob/main/crates/quest-qsvt/docs/analysis.md)
+`QuEST` execution. See the [analysis contract](https://github.com/eessmann/quest-rs/blob/main/crates/qsvt/quest-qsvt/docs/analysis.md)
 for bound composition, normalization enclosures, certificate limits, and diagnostic
 reference semantics.
 
 Run the executable crate documentation with
 `cargo test -p quest-qsvt --doc --locked --offline`. The
-[native QSVT example](https://github.com/eessmann/quest-rs/blob/main/crates/quest/examples/qsvt.rs)
+[native QSVT example](https://github.com/eessmann/quest-rs/blob/main/crates/runtime/quest/examples/qsvt.rs)
 continues from a constructed transform through admission, preparation, execution,
 conditioning, and reusable overlap resources.
 

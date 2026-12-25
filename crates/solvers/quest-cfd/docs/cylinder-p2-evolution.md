@@ -64,7 +64,7 @@ runner the resulting immutable binary and a new output directory:
 
 ```sh
 cargo build -p quest-cfd --example cylinder_p2_evolution
-python3 -B crates/quest-cfd/examples/cylinder_p2_evolution.py \
+python3 -B crates/solvers/quest-cfd/examples/cylinder_p2_evolution.py \
   target/debug/examples/cylinder_p2_evolution new-evolution-results
 ```
 

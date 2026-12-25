@@ -1,6 +1,6 @@
 # quest-optimizer-worker
 
-Optional, one-request quantum optimization candidate executable. It reads a bounded versioned JSON envelope from stdin, writes one response to stdout, and exits. Use it through `quest-optimizer-client` to enforce Linux process limits and independently admit its result. The worker does not load QuEST or allocate native quantum registers.
+Optional, one-request quantum optimization candidate executable. It reads a bounded versioned JSON envelope from stdin, writes one response to stdout, and exits. Use it through `quest_compile::optimizer` (behind `--features workers`) to enforce Linux process limits and independently admit its result. The worker does not load QuEST or allocate native quantum registers.
 
 Neither candidate engine is enabled by default. From the workspace root:
 

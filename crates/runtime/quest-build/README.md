@@ -65,7 +65,7 @@ header search variables are watched for Cargo rebuilds.
 
 For manual/Spack Linux builds, select a Rust target linker from the same GCC
 installation as `CXX`; loading Spack's `gcc` may leave the system `cc` unchanged.
-The [Grace Hopper recipe](../../docs/grace-hopper.md) includes this setting.
+The [Grace Hopper recipe](../../../docs/grace-hopper.md) includes this setting.
 Native dependency roots (`CUDAToolkit_ROOT`, `CUDATOOLKIT_ROOT`, `CUDA_PATH`,
 `CUQUANTUM_ROOT`) and compiler lookup through `PATH` are tracked Cargo inputs.
 
@@ -105,7 +105,7 @@ libraries. The Rust build does not patch, copy or bundle installed libraries.
 
 Only `quest-sys` discovers installed QuEST. It publishes its capabilities and
 runtime link arguments as Cargo metadata, and `quest` relays them under
-`links = "quest-rs"` ([ADR-0018](../../docs/adr/0018-dependents-read-a-capability-relay-through-quests-links-key-and-never-rediscover.md)).
+`links = "quest-rs"` ([ADR-0018](../../../docs/adr/0018-dependents-read-a-capability-relay-through-quests-links-key-and-never-rediscover.md)).
 Cargo passes that metadata only to immediate dependents, `rustc-cfg` only to the
 emitting package, and link arguments only to the emitting package's own final
 targets. Give every package that builds final executables linking QuEST, or

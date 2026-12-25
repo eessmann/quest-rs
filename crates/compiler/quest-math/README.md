@@ -135,4 +135,4 @@ regenerates 24 committed fixed fixtures at 100 and 140 decimal digits and checks
 agreement before writing bounds. The Rust tests exercise both sides of each
 fixture's tolerance boundary and check the rational certificate against its
 independent residual bracket. Run the generator from the repository root with
-`python3 crates/quest-math/tests/fixtures/generate_oracle.py`.
+`python3 crates/compiler/quest-math/tests/fixtures/generate_oracle.py`.

@@ -62,7 +62,7 @@ that framed geometry and source-policy string; it is **not an operator identity*
 and excludes viscosity, polynomial order and time data.
 
 The independent rational proof of this exact exported source, its scope and
-reproducer are in the [verification chapter](../../../docs/verification/2026-10-06-cylinder-p2.md).
+reproducer are in the [verification chapter](../../../../docs/verification/2026-10-06-cylinder-p2.md).
 That proof certifies the rational constraint rank for the represented geometry,
 not the rank of a rounded runtime matrix. The coarse polygon's circle deviation
 is reported separately; no spatial or polygonal-geometry convergence is inferred.

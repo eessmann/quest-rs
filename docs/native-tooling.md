@@ -117,7 +117,7 @@ limitation remains recorded.
 
 ## MPI tests
 
-The [shared test supervisor](../crates/quest-test-support/README.md) supports local
+The [shared test supervisor](../crates/tooling/quest-test-support/README.md) supports local
 launchers and owned Slurm steps with bounded output, deadlines and explicit rank
 checks. Run one coordinator outside MPI. On Cirrus, use exclusive nodes, one
 rank per node and OpenMP threads within each node. The capacity executable opts

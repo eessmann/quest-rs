@@ -44,7 +44,7 @@ u^T F_conv = -1/2 integral_N u_n |u|^2
 
 The second term uses the weak prescribed trace, not an assumed exact tangential boundary value. Backflow can inject energy; no backflow stability guarantee is asserted. Full energy balance with a nonhomogeneous lifting also includes Dirichlet reaction work.
 
-The [fixed rational verification](../../../docs/verification/2026-10-06-mixed-traction.md) proves the single-simplex rank expectations and an exact natural energy polynomial independently of production assembly. Maintained Rust tests additionally cover:
+The [fixed rational verification](../../../../docs/verification/2026-10-06-mixed-traction.md) proves the single-simplex rank expectations and an exact natural energy polynomial independently of production assembly. Maintained Rust tests additionally cover:
 
 - Single and unequal two-cell triangles/tetrahedra at both orders, all coordinates, independent rational barycentric mass tables, and an independently assembled BDM1 comparison in original coefficient coordinates.
 - Constant nonzero pressure from `tau=-P n`, affine pressure from a body gradient, and the original momentum residual without mean subtraction.

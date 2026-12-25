@@ -32,7 +32,7 @@ and execution policy are separate choices with no silent fallback. See
 A `RealParityWx` target is a real Chebyshev polynomial with definite parity and an established strict contractivity margin. The example uses the odd polynomial (p(x)=0.6x):
 
 ```rust
-{{#include ../../../crates/quest-qsp/examples/qsp_tutorials.rs:canonical_synthesis}}
+{{#include ../../../crates/qsvt/quest-qsp/examples/qsp_tutorials.rs:canonical_synthesis}}
 ```
 
 The frozen candidate exposes immutable binary64 phases in the stated Wx convention. `response(x)` evaluates that exported sequence. Native circuit construction and execution are separate stages; synthesizing phases does not allocate a native QuEST environment.
@@ -44,7 +44,7 @@ Use `SynthesisBuilder::policy` to choose response tolerance, contractivity margi
 The `unit_circle_response` builder accepts complex power coefficients with nonnegative support. Signed Laurent polynomials remain available in the polynomial layer, but negative support requires a separate explicit mathematical transformation before this synthesis interface can accept it.
 
 ```rust
-{{#include ../../../crates/quest-qsp/examples/qsp_tutorials.rs:generalized_synthesis}}
+{{#include ../../../crates/qsvt/quest-qsp/examples/qsp_tutorials.rs:generalized_synthesis}}
 ```
 
 The exported product is `C0 D(z) C1 ... D(z) Cd`, with `D(z) = diag(z, 1)`. The final control already incorporates the right convention matrix `K = [[0, -1], [1, 0]]`; do not append it again. The complete target quartet is:
@@ -63,7 +63,7 @@ Scaled normalization avoids squaring unscaled large reflections. Completion and 
 Enable `quest-qsp/rayon` to borrow a caller-owned pool for each consuming numerical stage:
 
 ```rust
-{{#include ../../../crates/quest-qsp/examples/qsp_tutorials.rs:parallel_synthesis}}
+{{#include ../../../crates/qsvt/quest-qsp/examples/qsp_tutorials.rs:parallel_synthesis}}
 ```
 
 The ordinary `complete()` and `synthesize()` methods select sequential execution. For inverse NLFT, explicit pool execution preserves each reduction and the inverse dependency order: first half, midpoint, second half. Independent forward FFTs use separate prepared scratch, pointwise operations use fixed index semantics, and sufficiently large forward reconstruction subtrees can run concurrently. Small work stays serial. No global pool or pool lifetime enters the frozen payload, and failures never dispatch to another precision or backend.
@@ -73,7 +73,7 @@ Parallel subtrees receive deterministic partitions of the remaining byte and wor
 ## Observe the complete stage
 
 ```rust
-{{#include ../../../crates/quest-qsp/examples/qsp_tutorials.rs:stage_observation}}
+{{#include ../../../crates/qsvt/quest-qsp/examples/qsp_tutorials.rs:stage_observation}}
 ```
 
 The observer and clock belong to the caller. Wrap an entire `certify()` call to include all verifier retries, or an entire offline `solve()` to include all offline attempts and their certification. `NoopObserver` skips clock reads and event construction. Scoped spans record completed, failed or aborted operations; traces expose capacity loss and clock regressions. Optional `quest-numerics/trace-json` exports Chrome/Perfetto trace JSON.

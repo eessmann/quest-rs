@@ -1,6 +1,6 @@
 # Bounded closed affine meshes
 
-The [dated verification record](../../../docs/verification/2026-10-06-affine-mesh.md)
+The [dated verification record](../../../../docs/verification/2026-10-06-affine-mesh.md)
 collects executed checks, resource examples and remaining acceptance limits.
 
 `PhysicalSpace::from_mesh` accepts an explicit `AffineMeshView` at uniform BDM1/P0 or BDM2/P1 order in two or three dimensions. It uses the same mass, full constraints, complete mass-orthonormal chart, central convection and SIP viscosity assembly as `box_mesh`. Unequal cell volumes are supported. No chart coordinate, including periodic means, is removed to meet a budget. This is a bounded dense classical/reference constructor, not a distributed mesh source.
@@ -72,4 +72,4 @@ Run the standalone standard-library derivation from the repository root:
 python3 -B docs/verification/fixtures/quest-cfd/affine_exact.py
 ```
 
-The [script](../../../docs/verification/fixtures/quest-cfd/affine_exact.py), [fixed rational fixture results](../../../docs/verification/data/2026-10-06-affine-mesh/exact-fixtures.json), and [execution receipt](../../../docs/verification/data/2026-10-06-affine-mesh/exact-reproduction.json) provide all eight order/source rank calculations for the four unrefined fixtures above. The script independently re-eliminates its pivot minor, verifies the exact row dependency and invertible denominators, and publishes the complete rational P1/P2 unit-mass matrices with a positive LDL check. Its rational coordinates describe ideal fixtures, not an assertion that every decimal binary64 input equals that rational source. The red-refinement test remains separate Rust evidence. The captured run is a bounded derivation, not a flow-convergence result.
+The [script](../../../../docs/verification/fixtures/quest-cfd/affine_exact.py), [fixed rational fixture results](../../../../docs/verification/data/2026-10-06-affine-mesh/exact-fixtures.json), and [execution receipt](../../../../docs/verification/data/2026-10-06-affine-mesh/exact-reproduction.json) provide all eight order/source rank calculations for the four unrefined fixtures above. The script independently re-eliminates its pivot minor, verifies the exact row dependency and invertible denominators, and publishes the complete rational P1/P2 unit-mass matrices with a positive LDL check. Its rational coordinates describe ideal fixtures, not an assertion that every decimal binary64 input equals that rational source. The red-refinement test remains separate Rust evidence. The captured run is a bounded derivation, not a flow-convergence result.

@@ -1,4 +1,4 @@
-# quest-optimizer-client
+# `quest_compile::optimizer`
 
 An optional Linux process client for quantum optimization candidates. Native synthesis is provided directly by `quest-synthesis`. The caller supplies an explicit executable path to `Client::new` for optional external engines; that client canonicalizes the path and invokes it through `/usr/bin/prlimit`, without searching `PATH`. Other platforms return `Error::Capability` only when constructing the optional process client.
 
@@ -10,7 +10,7 @@ Build an optional worker from the workspace root:
 
 ```sh
 cargo build -p quest-optimizer-worker --features synthesis,zx --locked
-cargo test -p quest-optimizer-client --locked
+cargo test -p quest-compile --features workers --locked
 ```
 
 The native QuEST runtime is not required by this client. Circuit and structured-program adapters decide which regions are eligible and retain certificate provenance; this crate does not publish circuit mutations.

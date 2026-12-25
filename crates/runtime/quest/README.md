@@ -6,15 +6,15 @@ is **`quest-rs`**, with Rust library name **`quest`**.
 
 | Crate | Purpose |
 | --- | --- |
-| `crates/quest` | Typed runtime, faer snapshots, native preparation and execution |
-| `crates/quest-sys` | Audited CXX bridge and native RAII resources |
-| `crates/quest-language` | Checked semantics, exact angles, effects, SSA and immutable quantum payloads |
-| `crates/quest-compile` | Optimization, specialization, portable lowering and compiled artifacts |
-| `crates/quest-compile` | Public program API over the semantic core and compiler |
-| `crates/quest-synthesis` | Bounded Rust Clifford+T candidate generation; independent certificates belong to `quest-math` |
-| `crates/quest-macros` | Rust token-tree frontend, without native dependencies |
-| `crates/quest-build` | Installed `CMake` target discovery, bridge compilation and final-executable linking |
-| `crates/xtask` | Binding generation and independent native consumer checks |
+| `crates/runtime/quest` | Typed runtime, faer snapshots, native preparation and execution |
+| `crates/runtime/quest-sys` | Audited CXX bridge and native RAII resources |
+| `crates/compiler/quest-language` | Checked semantics, exact angles, effects, SSA and immutable quantum payloads |
+| `crates/compiler/quest-compile` | Optimization, specialization, portable lowering and compiled artifacts |
+| `crates/compiler/quest-compile` | Public program API over the semantic core and compiler |
+| `crates/compiler/quest-synthesis` | Bounded Rust Clifford+T candidate generation; independent certificates belong to `quest-math` |
+| `crates/compiler/quest-macros` | Rust token-tree frontend, without native dependencies |
+| `crates/runtime/quest-build` | Installed `CMake` target discovery, bridge compilation and final-executable linking |
+| `crates/tooling/xtask` | Binding generation and independent native consumer checks |
 
 ## Build
 
@@ -47,8 +47,8 @@ relocatable application bundles remain unsupported. The old `QUEST_NATIVE_CONFIG
 and `QUEST_RUNTIME_LIBRARY_PATH` workflow are removed; unset those variables and
 select the installed package normally.
 
-See the [workspace setup](../../README.md#build) for the Nix development shell or
-the [Grace Hopper guide](../../docs/grace-hopper.md) for manual/Spack dependencies,
+See the [workspace setup](../../../README.md#build) for the Nix development shell or
+the [Grace Hopper guide](../../../docs/grace-hopper.md) for manual/Spack dependencies,
 including the matching Rust linker and GPU checks.
 
 Cargo does not propagate a library build script's linker arguments into an
@@ -149,7 +149,7 @@ nonrecursive subroutines, signed controls, integer powers and once-evaluated
 render or serialize shared owned diagnostics. Macro expansion emits a checked reusable
 template; captures run once in source order. Typed `${Angle::pi(1, 4)?}` captures
 retain exact angles alongside ordinary floating captures.
-See [the circuit profile](https://github.com/eessmann/quest-rs/blob/main/crates/quest-compile/README.md) for supported syntax.
+See [the circuit profile](https://github.com/eessmann/quest-rs/blob/main/crates/compiler/quest-compile/README.md) for supported syntax.
 
 ## Circuit semantics
 
@@ -216,10 +216,10 @@ standard libraries. Edit its templates and adapter registry, then regenerate the
 artifacts together. Native tests are serialized in Nextest; lifecycle regressions
 use subprocesses where ordinary Cargo's in-process test harness needs isolation.
 
-The [guide](../../docs/book/src/index.md) documents text import/export, structured
+The [guide](../../../docs/book/src/index.md) documents text import/export, structured
 execution, optional certified synthesis/ZX workers, and their validation
-boundaries. The [contributor guide](../../CONTRIBUTING.md) covers development;
-the [verification index](../../docs/verification/README.md) records tested
+boundaries. The [contributor guide](../../../CONTRIBUTING.md) covers development;
+the [verification index](../../../docs/verification/README.md) records tested
 configurations and results.
 
 For parameter sweeps, `prepare_with_library` and `prepare_coherent_with_library`
@@ -229,7 +229,7 @@ its own entries. Both owner types expose `preparation_report()`. Add
 drop first, save the observer returned by `library.storage()` after
 preparation. Its `retained_bytes()` tracks the shared storage that
 survives the library. The
-[parameter sweep guide](../../docs/book/src/prepared-reuse.md) shows
+[parameter sweep guide](../../../docs/book/src/prepared-reuse.md) shows
 how to choose limits and interpret counts.
 
 Preparation builds each reachable shared `OracleFragment` body once. Direct

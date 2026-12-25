@@ -11,7 +11,7 @@ The crate's executable rustdoc example builds a small dense encoding and applies
 real-parity Wx phases. It materializes the logical output block as a bounded numerical
 reference; native state simulation is a later, separate stage.
 
-{{#include ../../../crates/quest-qsvt/README.md:pure_transform}}
+{{#include ../../../crates/qsvt/quest-qsvt/README.md:pure_transform}}
 
 `DenseEncodingBuilder` copies a checked faer view and builds a numerical unitary
 dilation using binary64 arithmetic. It preserves rectangular dimensions and

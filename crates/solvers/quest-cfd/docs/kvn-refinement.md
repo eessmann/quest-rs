@@ -54,10 +54,10 @@ The deterministic-center trajectory is also recorded. Its difference from the
 sampled ensemble mixes regularization and initial quadrature error until independent
 configuration refinement separates them. No incompatible error norms are summed.
 
-The first [recorded campaign](../../../docs/verification/data/2026-10-05-cfd-history/kvn-refinement.json)
+The first [recorded campaign](../../../../docs/verification/data/2026-10-05-cfd-history/kvn-refinement.json)
 contains two exploratory domain changes at fixed cell count, which also change
 spacing. These are coupled probes, not isolated domain evidence. The corrected
-[fixed-spacing domain runs](../../../docs/verification/data/2026-10-05-cfd-history/kvn-fixed-spacing-domain.json)
+[fixed-spacing domain runs](../../../../docs/verification/data/2026-10-05-cfd-history/kvn-fixed-spacing-domain.json)
 are separate receipts; the current driver uses that corrected protocol. Those
 receipts have the first report schema. The example now writes
 `quest-cfd-full-kvn-refinement-v2`, whose `comparison` is a lifted reference with a

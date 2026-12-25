@@ -7,7 +7,7 @@ Dashu certification and offline operations are cold stages. Enable `quest-qsp/ce
 ## Certify exported bytes
 
 ```rust
-{{#include ../../../crates/quest-qsp/examples/qsp_tutorials.rs:independent_certification}}
+{{#include ../../../crates/qsvt/quest-qsp/examples/qsp_tutorials.rs:independent_certification}}
 ```
 
 The default verifier starts at 256 bits, uses an outward interval FFT product tree and retries within the configured precision/resource budget. A direct-convolution verifier remains available through `ConvolutionMethod::Direct` as an independent reference path. Default response, completion, conversion, reconstruction and unitarity tolerances are `1e-11`.
@@ -37,7 +37,7 @@ blanket binary64 implementation guarantee.
 ## Explicit offline synthesis
 
 ```rust
-{{#include ../../../crates/quest-qsp/examples/qsp_tutorials.rs:offline_synthesis}}
+{{#include ../../../crates/qsvt/quest-qsp/examples/qsp_tutorials.rs:offline_synthesis}}
 ```
 
 The offline builder starts from original polynomial coefficients at 128 bits by default and doubles precision up to the configured maximum, initially 4096. Precision is bit-granular between 64 and 1,048,576 bits. Nearest rounding computes candidates, while directed arithmetic establishes contractivity and the separate certificate. Exact dyadic imports and exports preserve the checked binary64 interchange contract. The builder implements explicit RHW/Half-Cholesky and inverse-NLFT paths, with its own FFT, Weiss completion and scaled controls. A successful solve exports binary64 controls or phases once and certifies that export independently. A retry reconstructs all numerical state from the original source.
@@ -47,7 +47,7 @@ Reports separate Dashu computation from certification time and retain every atte
 ## Explicit offline approximation
 
 ```rust
-{{#include ../../../crates/quest-qsp/examples/qsp_tutorials.rs:offline_approximation}}
+{{#include ../../../crates/qsvt/quest-qsp/examples/qsp_tutorials.rs:offline_approximation}}
 ```
 
 The shared `RemezRequest` owns the original statically typed function. With `MpBackend`, `MpIntervalBackend` and `MpHouseholder`, it generates candidates and proves the explicitly selected uniform-error or minimax-gap contract using complete critical-point coverage. Arithmetic precision does not change the meaning of `Accuracy`. The example selects a uniform bound of `0.006` and freezes a binary64 polynomial before certification; extra proof precision cannot conceal export rounding error.

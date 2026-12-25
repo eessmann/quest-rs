@@ -29,7 +29,7 @@ research choices:
 6. [Streamed distributed histories](docs/distributed-history.md): generated rows,
    stateless Carleman/full-coordinate KvN consumers, coherent RHS preparation,
    direct non-Hermitian inversion and scalar reductions.
-7. [Shared MathCore foundation](../vendor/mathcore/README.md): exact algebra,
+7. [Shared MathCore foundation](../../vendor/mathcore/README.md): exact algebra,
    ordered evaluation, prepared kernels and bounded symbolic construction.
 8. [KvN refinement diagnostics](docs/kvn-refinement.md): full-coordinate trajectory
    comparisons, independent sampling/domain refinements and concentration checks.
@@ -38,7 +38,7 @@ research choices:
 10. [Paired histories](docs/paired-history.md): complete KvN and Carleman
     histories initialized from one sampled physical ensemble, with independent
     full-DG trajectories and separate temporal and hierarchy-order comparisons.
-11. [Configuration boundary flux](../../docs/verification/2026-10-06-configuration-flux.md):
+11. [Configuration boundary flux](../../../docs/verification/2026-10-06-configuration-flux.md):
     bounded exterior trace rates, distinct from outer-cell occupation and
     integrated escape probabilities.
 12. [Closed affine meshes](docs/affine-mesh.md): exact MathCore geometry,
@@ -57,10 +57,10 @@ research choices:
     complex-amplitude contractions, original full-DG physical expectations,
     independent energy moments and complete sampling/work admission. The
     [fixed experiment](docs/configuration-weak-experiment.md) and its
-    [seven-row outcomes](../../docs/verification/2026-10-06-configuration-weak-campaign.md)
+    [seven-row outcomes](../../../docs/verification/2026-10-06-configuration-weak-campaign.md)
     separate sampling bias, weak-rate defects and rejected requests. The
     [additive DG2 protocol](docs/configuration-weak-energy-shell-v2.md) tests
-    nonconstant occupied energy; its [single-row evidence](../../docs/verification/2026-10-06-configuration-weak-energy-shell-v2.md)
+    nonconstant occupied energy; its [single-row evidence](../../../docs/verification/2026-10-06-configuration-weak-energy-shell-v2.md)
     retains the larger defect and changed-quadrature interpretation.
 
 The separate [TODO and next-step implementation plan](NEXT_STEPS.md) lists
@@ -68,27 +68,27 @@ remaining work, dependencies and acceptance gates. [Physical foundation](foundat
 is a shorter implementation/status reference. The chapters distinguish algebraic
 identities, dated execution evidence and convergence claims still requiring work.
 
-Current scoped evidence includes the [Burgers/KdV and temporal studies](../../docs/verification/2026-10-05-dual-history.md),
+Current scoped evidence includes the [Burgers/KdV and temporal studies](../../../docs/verification/2026-10-05-dual-history.md),
 [KvN refinement diagnostics](docs/kvn-refinement.md),
-[same-matrix encoding comparison](../quest-qsvt/docs/portfolio-comparison.md) and
-[capped local sparse pipeline](../../docs/verification/2026-10-05-sparse-capacity.md), and
-[scheduled complete box KvN histories](../../docs/verification/2026-10-05-generated-box-kvn-history.md).
+[same-matrix encoding comparison](../../qsvt/quest-qsvt/docs/portfolio-comparison.md) and
+[capped local sparse pipeline](../../../docs/verification/2026-10-05-sparse-capacity.md), and
+[scheduled complete box KvN histories](../../../docs/verification/2026-10-05-generated-box-kvn-history.md).
 Later evidence adds [polynomial-time boundary sources](docs/generated-time-boundaries.md),
-[full-window classical box studies](../../docs/verification/2026-10-06-box-windows.md)
-and a [resolved coarse nonlinear inverse signal](../../docs/verification/2026-10-06-resolved-nonlinear-box-higher-budget.md)
+[full-window classical box studies](../../../docs/verification/2026-10-06-box-windows.md)
+and a [resolved coarse nonlinear inverse signal](../../../docs/verification/2026-10-06-resolved-nonlinear-box-higher-budget.md)
 with mandatory phase certification on one and two local MPI ranks.
-The [affine mesh verification](../../docs/verification/2026-10-06-affine-mesh.md)
+The [affine mesh verification](../../../docs/verification/2026-10-06-affine-mesh.md)
 adds closed and periodic unequal-cell construction evidence at both physical
 orders, with explicit resource and host-configuration limits.
-The [mixed-boundary foundation](../../docs/verification/2026-10-06-mixed-traction.md)
+The [mixed-boundary foundation](../../../docs/verification/2026-10-06-mixed-traction.md)
 adds independently reviewed open-facet rank, convection, lifting, pressure and
 resource checks on bounded affine meshes.
-The [P2 cylinder record](../../docs/verification/2026-10-06-cylinder-p2.md)
+The [P2 cylinder record](../../../docs/verification/2026-10-06-cylinder-p2.md)
 contains the fixed represented geometry and independent exact proof of its
-54-coordinate constraint kernel. The later [evolution record](../../docs/verification/2026-10-06-cylinder-p2-evolution.md)
+54-coordinate constraint kernel. The later [evolution record](../../../docs/verification/2026-10-06-cylinder-p2-evolution.md)
 retains that entire chart in three short trajectories; all completed, but the
 fixed state/force temporal sensitivity criterion failed.
-The [initial weak-generator checks](../../docs/verification/2026-10-06-configuration-weak.md)
+The [initial weak-generator checks](../../../docs/verification/2026-10-06-configuration-weak.md)
 verify a separate classical rate diagnostic and preserve a full-tensor work
 rejection. Its later seven-row experiment completed three requests, retained
 four rejections and exposed a constant-energy support degeneracy; it does not
@@ -100,11 +100,11 @@ own [execution scope](docs/distributed-history.md) and [pressure contract](docs/
 These results do not close physical convergence or multihost acceptance.
 
 Reusable sparse sources also have separately reviewed
-[matching fingerprint and persistence-version checks](../../docs/verification/2026-10-06-sparse-record-fingerprints.md)
-and [weighted/structured identity checks](../../docs/verification/2026-10-06-portfolio-source-fingerprints.md).
+[matching fingerprint and persistence-version checks](../../../docs/verification/2026-10-06-sparse-record-fingerprints.md)
+and [weighted/structured identity checks](../../../docs/verification/2026-10-06-portfolio-source-fingerprints.md).
 These distinguish operator identity from the complete unitary construction;
 their truncated fingerprints are provenance checks, not equality proofs.
-The [persisted weighted inverse](../../docs/verification/2026-10-06-persisted-weighted-transform.md)
+The [persisted weighted inverse](../../../docs/verification/2026-10-06-persisted-weighted-transform.md)
 also connects sharded publication to reusable QSVT execution on 1/2/4/8 ranks
 and split communicators, with full-coordinate residuals and measured routing.
 It is a sparse-operator demonstration, separate from the physical CFD histories.
@@ -112,18 +112,18 @@ It is a sparse-operator demonstration, separate from the physical CFD histories.
 ## Workflows
 
 ```sh
-cargo run --release -p quest-cfd-cli -- reference --case smoke
-cargo run --release -p quest-cfd-cli -- build --case smoke
-cargo run --release -p quest-cfd-cli -- solve --case smoke
-cargo run --release -p quest-cfd-cli --features quantum -- solve --case smoke --backend quest-cpu
-cargo run --release -p quest-cfd-cli -- estimate --case tgv3d --mesh 100
-cargo run --release -p quest-cfd-cli -- reference --case burgers --lift carleman --carleman-order 3
-cargo run --release -p quest-cfd-cli -- reference --case kdv --lift carleman --carleman-order 3
-cargo run --release -p quest-cfd-cli -- reference --case smoke --lift kvn
-cargo run --release -p quest-cfd-cli -- reference --case tgv2d --physical-order 2
+cargo run --release -p quest-cfd --features cli -- reference --case smoke
+cargo run --release -p quest-cfd --features cli -- build --case smoke
+cargo run --release -p quest-cfd --features cli -- solve --case smoke
+cargo run --release -p quest-cfd --features cli,quantum -- solve --case smoke --backend quest-cpu
+cargo run --release -p quest-cfd --features cli -- estimate --case tgv3d --mesh 100
+cargo run --release -p quest-cfd --features cli -- reference --case burgers --lift carleman --carleman-order 3
+cargo run --release -p quest-cfd --features cli -- reference --case kdv --lift carleman --carleman-order 3
+cargo run --release -p quest-cfd --features cli -- reference --case smoke --lift kvn
+cargo run --release -p quest-cfd --features cli -- reference --case tgv2d --physical-order 2
 ```
 
-The [`quest-cfd-cli`](../quest-cfd-cli/README.md) binary holds these commands.
+The `quest-cfd` binary (`--features cli`, `src/bin/quest-cfd.rs`) holds these commands.
 Each case and each lift takes only its own parameters, and any other flag is
 rejected by name.
 Run `--help` on a subcommand for independent physical/configuration/temporal
@@ -292,7 +292,7 @@ separately in a rigorous end-to-end error budget.
 * [Jemcov–Morris, unitary KvN construction](https://arxiv.org/html/2605.19187v1).
   Full BDM DG and a global history inverse are research extensions here.
 * [Sünderhauf–Campbell–Camps, structured encodings](https://arxiv.org/abs/2302.10949v2).
-  [Supported arithmetic base/PREP constructions](../quest-qsvt/docs/portfolio.md)
+  [Supported arithmetic base/PREP constructions](../../qsvt/quest-qsvt/docs/portfolio.md)
   validate their map identities; preamplification remains a comparison experiment.
 * [Laneve, supplied GQSP/NLFT paper](https://arxiv.org/abs/2503.03026v2).
 * [2D cavity reference](https://doi.org/10.1016/0021-9991(82)90058-4),
@@ -308,7 +308,7 @@ The [Carleman history guide](docs/carleman-history.md) derives the normalized
 symmetric hierarchy, scaling and moment recovery diagnostics, with runnable
 Burgers workflows and explicit convergence limits.
 
-The [complete polynomial-time boundary foundation](../../docs/verification/2026-10-05-polynomial-boundary-lifting.md)
+The [complete polynomial-time boundary foundation](../../../docs/verification/2026-10-05-polynomial-boundary-lifting.md)
 retains full BDM1/P0 or BDM2/P1 lifting, trace and body-force data, its lifting
 derivative and original-coordinate pressure certificates. It is a bounded
 reference; distributed mixed/time-dependent boundary production remains separate.

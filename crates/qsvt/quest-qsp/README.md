@@ -245,7 +245,7 @@ cargo run -p quest-qsp --example qsp_tutorials --locked --offline --all-features
 The workspace mdBook chapters on [QSP synthesis](https://github.com/eessmann/quest-rs/blob/main/docs/book/src/qsp-synthesis.md)
 and [certification](https://github.com/eessmann/quest-rs/blob/main/docs/book/src/qsp-certification.md) explain the shared
 polynomial prelude, caller-owned workers and stage observation. Use
-[`quest-qsvt`](https://github.com/eessmann/quest-rs/blob/main/crates/quest-qsvt/README.md) to build transformations from these sequences.
+[`quest-qsvt`](https://github.com/eessmann/quest-rs/blob/main/crates/qsvt/quest-qsvt/README.md) to build transformations from these sequences.
 
 This Rust port draws on `quest-qsvt` revision `7fe7f740579b03c52a8cf48be6a31268b029c19f`. Its MIT notice is retained in `LICENSE-quest-qsvt`.
 

@@ -245,4 +245,4 @@ matrices. `catalog synthesize` exports exact families, while `catalog solve`
 admits their singular-value domain and independently measures the physical
 residual. `embedded --physical-input --physical-output-state FILE` supports
 complete local register I/O alongside decoded logical outputs. See the
-[application guide](../../docs/book/src/qsvt-applications.md) for contracts.
+[application guide](../../../docs/book/src/qsvt-applications.md) for contracts.

@@ -10,10 +10,10 @@ the generic auxiliary-qubit allowance for these constructed cases. The existing
 of 16 is caller supplied and is not a constructed encoding resource count.
 
 ```sh
-cargo run -p quest-cfd-cli -- resource-build --case smoke \
+cargo run -p quest-cfd --features cli -- resource-build --case smoke \
   --configuration-cells 1 --configuration-order 2 --slabs 1 \
   --horizon 0.001 --count-work 20000000
-cargo run -p quest-cfd-cli -- resource-build --case smoke \
+cargo run -p quest-cfd --features cli -- resource-build --case smoke \
   --configuration-cells 1 --configuration-order 1 --slabs 1 \
   --horizon 0.001 --inverse-plan --sample-error 0.05 \
   --joint-success-lower-bound 0.001 \
@@ -47,8 +47,8 @@ quantum execution certificate follows from successful construction.
 
 ## Recorded complete-chart comparison
 
-The checked-in [successful receipt](../../../docs/verification/data/2026-10-05-cfd-resource-curves/results.json)
-and [count-rejected receipt](../../../docs/verification/data/2026-10-05-cfd-resource-curves/rejected.json)
+The checked-in [successful receipt](../../../../docs/verification/data/2026-10-05-cfd-resource-curves/results.json)
+and [count-rejected receipt](../../../../docs/verification/data/2026-10-05-cfd-resource-curves/rejected.json)
 contain twelve actual constructions of the same complete five-coordinate,
 two-triangle periodic BDM1 physical model with viscosity 0.01. The physical order is fixed at one, temporal DG order is one or two, the horizon
 is 0.001, and the symmetric Carleman lift order is fixed at two. Configuration DG
@@ -63,7 +63,7 @@ count, degree and shot count in the table is unchanged.
   v3 names them `slabs`, `temporal_order` and `temporal_orders`, and moves each row's
   lift facts into a `lift` object.
 - `construction_identity` differs in every row, because it now covers the
-  [version 2 record fingerprints](../../../docs/research/sparse-record-fingerprints.md).
+  [version 2 record fingerprints](../../../../docs/research/sparse-record-fingerprints.md).
   The encodings are the same, and so is every `source_identity`.
 - The encoding and inverse byte counts charge what is retained: no fixed 4096-byte
   allowance, and the certified phases rather than their synthesis envelope.
