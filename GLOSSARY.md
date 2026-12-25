@@ -292,6 +292,13 @@ _Avoid_: approximate routine (that says how far it is from an intended operator)
 A **routine** that may measure, reset, fail or choose its operations at run time. It can be repeated, but not inverted or controlled.
 _Avoid_: mixed subroutine
 
+**Streamed body**:
+A **routine**'s body whose gates are generated on demand and never stored. It is admitted by streaming it once in each direction, and passes do not open it.
+_Avoid_: replay encoding, lazy circuit
+
+**Native-only body**:
+A **routine**'s body with no gates to stream, supplied only by this project and run only by a native kernel. It covers a matrix spread over several ranks.
+
 **Conjugation**:
 A **unitary routine**, then another routine, then the first one's adjoint. Controlling the whole needs control only on the middle.
 _Avoid_: compute–uncompute, sandwich

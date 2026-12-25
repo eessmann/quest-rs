@@ -34,6 +34,6 @@ Three types hold a reusable piece of circuit today, each with its own rules. `Or
 
 - Run-time branches and loops inside `gate` bodies become compile errors. Today's compiler accepts them. No valid program in this repository was found using one.
 - Arithmetic inside a `gate` body that can fail runs before the call, in the caller. A failure still stops the program before any of the routine's gates, as today.
-- A generated body declares its kind on admission. What else it declares, and how it proves its identity, is decided separately.
+- A generated body declares nothing. Admission works out its kind and identity ([ADR 0036](0036-a-streamed-body-is-checked-by-streaming-it-both-ways.md)).
 
 Decided in [What is the review's block called, and what does its type guarantee?](https://github.com/eessmann/quest-rs/issues/117).
