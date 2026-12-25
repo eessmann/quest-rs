@@ -211,7 +211,8 @@ impl<'env> PreparedRegion<'env> {
 		register: &mut Register<'_, K>,
 		token: &NumericalRunToken<'_>,
 	) -> Result<()> {
-		self.stamp.verify_token(token, RegisterShape::of(register))?;
+		self.stamp
+			.verify_token(token, RegisterShape::of(register))?;
 		self.bits.fill(false);
 		for (index, operation) in self.operations.iter().enumerate() {
 			execute(operation, register, &mut self.bits, &mut self.pools).map_err(|source| {

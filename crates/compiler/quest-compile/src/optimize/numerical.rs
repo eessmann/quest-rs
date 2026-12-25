@@ -281,7 +281,10 @@ impl NumericalPasses for BoundRegion {
 		report.matrix_work = usage.matrix_work;
 		report.peak_matrix_bytes = usage.peak;
 		report.fusion_status = Some(usage.status);
-		let fused = if !report.rewrites.is_empty() {
+		let fused = if report.rewrites.is_empty() {
+			let identity = VerifiedFusionOrder::identity(&self)?;
+			self.into_fused(identity)?
+		} else {
 			let dependencies = prepared.trace.verify(
 				&self,
 				self.instructions().iter().map(Instruction::id),
@@ -296,7 +299,10 @@ impl NumericalPasses for BoundRegion {
 					report.provenance = history;
 					program
 				}
-				Err(Error::Budget("compiled region storage" | "fused region storage") | Error::StorageLimit) => {
+				Err(
+					Error::Budget("compiled region storage" | "fused region storage")
+					| Error::StorageLimit,
+				) => {
 					report.rewrites.clear();
 					report.fusion_status = Some(FusionStatus::ProgramBytes);
 					let identity = VerifiedFusionOrder::identity(&self)?;
@@ -304,9 +310,6 @@ impl NumericalPasses for BoundRegion {
 				}
 				Err(error) => return Err(error),
 			}
-		} else {
-			let identity = VerifiedFusionOrder::identity(&self)?;
-			self.into_fused(identity)?
 		};
 		report.finish_fusion(fused, before, start)
 	}

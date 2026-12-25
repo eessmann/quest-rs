@@ -295,7 +295,10 @@ fn consuming_entrypoints_separate_portable_and_target_stages() -> Result<()> {
 		.search(BeamOptions::default())?;
 	expect_eq!(portable.stop_reason(), StopReason::Complete);
 	expect_eq!(portable.claim().kind(), PortableClaimKind::Unchanged);
-	expect_eq!(portable.claim().input(), OptimizerSnapshot::Region(snapshot));
+	expect_eq!(
+		portable.claim().input(),
+		OptimizerSnapshot::Region(snapshot)
+	);
 	let bound = portable.into_value().bind(&[])?;
 	let bound_snapshot = bound.snapshot_id();
 	let target_region = TargetOptimizer::from_bound(bound, options.clone())?.optimize()?;
@@ -505,8 +508,8 @@ fn ideal_binding_reserves_symbolic_replay_work_before_bind() -> Result<()> {
 	builder.gate(Gate::Rz(Angle::pi(1, 2)?), &[builder.qubit(0)?], &[])?;
 	let deployment =
 		DeploymentSnapshot::new(DeploymentKind::StateVector, 1, false, false, false, 0, 1, 2)?;
-	let options = PortableOptions::default()
-		.with_limits(OptimizationLimits::new(10_000, 256 * 1024 * 1024)?);
+	let options =
+		PortableOptions::default().with_limits(OptimizationLimits::new(10_000, 256 * 1024 * 1024)?);
 	let _ = deployment;
 	let _ = options;
 	expect_true!(builder.finish()?.bind(&[]).is_ok());

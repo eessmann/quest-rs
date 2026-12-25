@@ -50,7 +50,8 @@ fn finite_import_preserves_measurement_feedback_and_exact_target() -> Result<()>
 	b.gate_if(c, true, Gate::X, &[other], &[])?;
 	b.reset(q)?;
 	let p = Program::<Constructed>::from_region(b.finish()?, &[])?
-		.verify()?.compile()?;
+		.verify()?
+		.compile()?;
 	expect_eq!(p.exact_captures().len(), 1);
 	let mut backend = Backend::default();
 	let out =
@@ -94,7 +95,8 @@ fn typed_builder_supports_effects_definitions_outputs_and_modifiers() -> Result<
 fn static_recipes_preserve_runtime_inputs_and_checked_captures() -> Result<()> {
 	let p =
 		circuit! {input float theta;qubit[2] q;h q[0];ctrl @ rz(0.25) q[0],q[1];rx(theta) q[1];}?
-			.verify()?.compile()?;
+			.verify()?
+			.compile()?;
 	expect_eq!(p.dispatch().occurrences(), 2);
 	expect_eq!(p.dispatch().gates().count(), 2);
 	let mut inputs = RunInputs::default();
@@ -118,7 +120,8 @@ fn static_recipes_preserve_runtime_inputs_and_checked_captures() -> Result<()> {
 #[gtest]
 fn coherent_extraction_preserves_phase_controls_and_rejects_effects() -> Result<()> {
 	let p = circuit! {qubit[2] q;negctrl @ gphase(0.3) q[0];ctrl @ h q[0],q[1];}?
-		.verify()?.compile()?;
+		.verify()?
+		.compile()?;
 	let region = p.try_coherent_region()?;
 	expect_eq!(region.instructions().len(), 2);
 	expect_true!(
@@ -127,7 +130,8 @@ fn coherent_extraction_preserves_phase_controls_and_rejects_effects() -> Result<
 	let effect = circuit! {qubit q;reset q;}?.compile()?;
 	expect_true!(effect.try_coherent_region().is_err());
 	let dynamic = circuit! {input float t;qubit q;rz(t) q;}?
-		.verify()?.compile()?;
+		.verify()?
+		.compile()?;
 	expect_true!(dynamic.try_coherent_region().is_err());
 	Ok(())
 }
@@ -181,8 +185,7 @@ fn typed_builder_embeds_finite_exact_feedback_in_common_program() -> Result<()> 
 }
 #[gtest]
 fn prepared_capture_identity_distinguishes_signed_zero() -> Result<()> {
-	let p = circuit! {qubit q;rz(${0.0_f64}) q;}?
-		.verify()?.compile()?;
+	let p = circuit! {qubit q;rz(${0.0_f64}) q;}?.verify()?.compile()?;
 	let other = [quest_compile::language::classical::ScalarValue::floating(
 		quest_compile::language::classical::FloatWidth::F64,
 		-0.0,
@@ -204,8 +207,7 @@ fn prepared_capture_identity_distinguishes_signed_zero() -> Result<()> {
 }
 #[gtest]
 fn qasm_zero_division_stays_a_runtime_trap_after_prior_effects() -> Result<()> {
-	let p = circuit! {qubit q;x q;rx(pi/0) q;}?
-		.verify()?.compile()?;
+	let p = circuit! {qubit q;x q;rx(pi/0) q;}?.verify()?.compile()?;
 	let mut backend = Backend::default();
 	expect_true!(
 		Interpreter::default()
@@ -580,7 +582,8 @@ fn oracle_admission_follows_the_entry_call_graph_across_both_branch_outcomes() -
 		x q;
 		if (flag) { wrapper q; }
 	}?
-	.verify()?.compile()?;
+	.verify()?
+	.compile()?;
 	expect_true!(branched.ssa().requirements().oracle());
 	for flag in [false, true] {
 		let mut inputs = RunInputs::default();
@@ -636,7 +639,8 @@ fn oracle_admission_follows_the_entry_call_graph_across_both_branch_outcomes() -
 		qubit q;
 		x q;
 	}?
-	.verify()?.compile()?;
+	.verify()?
+	.compile()?;
 	expect_false!(unused.ssa().requirements().oracle());
 	let mut backend = Backend::default();
 	let output = Interpreter::default().run_prepared(
@@ -692,7 +696,8 @@ fn ranked_builder_arrays_preserve_io_shapes_and_mixed_reference_effects() -> Res
 	let p = b.finish()?.compile()?;
 	let source = p.export_source(quest_compile::qasm::ExportLimits::default())?;
 	let p = Program::<Constructed>::parse(&source, "ranked-builder-roundtrip")?
-		.verify()?.compile()?;
+		.verify()?
+		.compile()?;
 	let scalar = |n| -> Result<ClassicalValue> {
 		Ok(ClassicalValue::Scalar(ScalarValue::signed(
 			Width::new(64)?,

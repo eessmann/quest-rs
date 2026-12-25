@@ -9,7 +9,7 @@ use crate::{LanguageError, diagnostics::language_failure};
 use std::sync::Arc;
 
 /// Crate-private compiled payload transferred into `TargetProgram`.
-pub(crate) struct CompiledTargetParts {
+pub struct CompiledTargetParts {
 	pub(crate) qubits: usize,
 	pub(crate) ssa: ssa::VerifiedProgram,
 	pub(crate) captures: Arc<[ScalarValue]>,
@@ -130,13 +130,12 @@ impl Program<Verified> {
 		let after = program.snapshot();
 		self.state.program = program;
 		if changed {
-			let step = crate::PortableScopedClaim::unchanged(
-				crate::OptimizerSnapshot::Structured(before),
-			)
-			.changed(
-				crate::OptimizerSnapshot::Structured(after),
-				crate::PortableClaimKind::ExactAlgebra,
-			);
+			let step =
+				crate::PortableScopedClaim::unchanged(crate::OptimizerSnapshot::Structured(before))
+					.changed(
+						crate::OptimizerSnapshot::Structured(after),
+						crate::PortableClaimKind::ExactAlgebra,
+					);
 			let _ = self.state.provenance.advance(step, None);
 		}
 		Ok((self, report))
@@ -183,12 +182,11 @@ impl Program<Verified> {
 	/// Rejects qubit-count overflow, storage exhaustion, or dispatch publication failures.
 	pub fn compile(self) -> Result<Program<Executable>, LanguageError> {
 		let sources = self.state.sources.clone();
-		let (qubits, resources, schedules, dispatch) =
-			self.plan_parts().map_err(|error| {
-				LanguageError::Diagnostic(Box::new(
-					error.into_diagnostic(quest_language::Stage::Preparation, sources),
-				))
-			})?;
+		let (qubits, resources, schedules, dispatch) = self.plan_parts().map_err(|error| {
+			LanguageError::Diagnostic(Box::new(
+				error.into_diagnostic(quest_language::Stage::Preparation, sources),
+			))
+		})?;
 		Ok(Program {
 			state: Executable {
 				qubits,
@@ -208,12 +206,11 @@ impl Program<Verified> {
 		self,
 	) -> Result<(CompiledTargetParts, crate::PortableProvenance), LanguageError> {
 		let sources = self.state.sources.clone();
-		let (qubits, resources, schedules, dispatch) =
-			self.plan_parts().map_err(|error| {
-				LanguageError::Diagnostic(Box::new(
-					error.into_diagnostic(quest_language::Stage::Preparation, sources),
-				))
-			})?;
+		let (qubits, resources, schedules, dispatch) = self.plan_parts().map_err(|error| {
+			LanguageError::Diagnostic(Box::new(
+				error.into_diagnostic(quest_language::Stage::Preparation, sources),
+			))
+		})?;
 		let Verified {
 			program: ssa,
 			provenance,
@@ -282,8 +279,8 @@ impl Program<Verified> {
 		if classical_bytes > limits.storage_bytes {
 			return Err(LanguageError::Budget("classical storage"));
 		}
-		let extra_storage = self
-			.extra_storage(&mut quest_language::quantum::RetainedStorage::default())?;
+		let extra_storage =
+			self.extra_storage(&mut quest_language::quantum::RetainedStorage::default())?;
 		let mut ir_bytes = self
 			.state
 			.retained_ir
@@ -296,24 +293,26 @@ impl Program<Verified> {
 				.checked_add(location.file.capacity())
 				.ok_or(LanguageError::Budget("source locations"))?;
 		}
-		let schedule_bytes = self.state.program.blocks().iter().try_fold(
-			0usize,
-			|total, block| {
-				block
-					.instructions
-					.iter()
-					.try_fold(total, |total, instruction| {
-						instruction
-							.accesses
-							.len()
-							.checked_add(1)
-							.and_then(|n| n.checked_mul(64))
-							.and_then(|n| n.checked_add(128))
-							.and_then(|n| total.checked_add(n))
-							.ok_or(LanguageError::Budget("quantum schedule"))
-					})
-			},
-		)?;
+		let schedule_bytes =
+			self.state
+				.program
+				.blocks()
+				.iter()
+				.try_fold(0usize, |total, block| {
+					block
+						.instructions
+						.iter()
+						.try_fold(total, |total, instruction| {
+							instruction
+								.accesses
+								.len()
+								.checked_add(1)
+								.and_then(|n| n.checked_mul(64))
+								.and_then(|n| n.checked_add(128))
+								.and_then(|n| total.checked_add(n))
+								.ok_or(LanguageError::Budget("quantum schedule"))
+						})
+				})?;
 		ir_bytes = ir_bytes
 			.checked_add(schedule_bytes)
 			.ok_or(LanguageError::Budget("quantum schedules"))?;

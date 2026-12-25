@@ -252,8 +252,8 @@ impl NumericalOperator {
 			return Err(Error::MatrixDimension);
 		}
 		policy.check(self.dimension(), 3)?;
-		let mut out = allocate(self.dimension(), policy, |_, _| Complex64::new(0.0, 0.0))?;
-		multiply_into(&mut out, self.view(), rhs.view(), Accum::Replace);
+		let out = allocate(self.dimension(), policy, |_, _| Complex64::new(0.0, 0.0))?;
+		let out = multiply_into(out, self.view(), rhs.view(), Accum::Replace);
 		Self::from_compact(out)
 	}
 	/// faer's norm reduction is sequential and does not consult global Par.
@@ -269,13 +269,8 @@ impl NumericalOperator {
 	/// Rejects insufficient matrix budget or a nonfinite residual.
 	pub fn unitarity_residual(&self, policy: MatrixPolicy) -> Result<f64> {
 		policy.check(self.dimension(), 2)?;
-		let mut gram = allocate(self.dimension(), policy, |_, _| Complex64::new(0.0, 0.0))?;
-		multiply_into(
-			&mut gram,
-			self.view().adjoint(),
-			self.view(),
-			Accum::Replace,
-		);
+		let gram = allocate(self.dimension(), policy, |_, _| Complex64::new(0.0, 0.0))?;
+		let mut gram = multiply_into(gram, self.view().adjoint(), self.view(), Accum::Replace);
 		for i in 0..self.dimension() {
 			gram[(i, i)] -= Complex64::new(1.0, 0.0);
 		}

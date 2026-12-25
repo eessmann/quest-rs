@@ -236,119 +236,128 @@ pub(super) fn inverse(
 	target: &[Number],
 	context: &mut Context,
 ) -> Result<Vec<Number>> {
-	let mut gamma = vec![Number::zero(context.precision); target.len()];
-	inverse_node(astar, target, &mut gamma, context, false)?;
-	Ok(gamma)
-}
-fn inverse_leaf(
-	astar: &[Number],
-	target: &[Number],
-	gamma: &mut [Number],
-	context: &mut Context,
-	transfer: bool,
-) -> Result<Option<InverseNode>> {
-	let p = context.precision;
-	let pivot = at(astar, 0, p);
-	if pivot.is_zero() {
-		return Err(Error::Numerical("offline singular inverse pivot"));
-	}
-	let reflection = at(target, 0, p).div(&pivot)?;
-	*gamma
-		.first_mut()
-		.ok_or(Error::Numerical("offline leaf support"))? = reflection;
-	if !transfer {
-		gamma
-			.first()
-			.ok_or(Error::Numerical("offline leaf support"))?
-			.validate()?;
-		return Ok(None);
-	}
-	context.charge(64)?;
-	let [eta, xi, _, _] = control(
-		gamma
-			.first()
-			.ok_or(Error::Numerical("offline leaf support"))?,
-		p,
-	)?;
-	Ok(Some(InverseNode {
-		xi: vec![xi],
-		eta: vec![eta],
-	}))
-}
-fn inverse_node(
-	astar: &[Number],
-	target: &[Number],
-	gamma: &mut [Number],
-	context: &mut Context,
-	transfer: bool,
-) -> Result<Option<InverseNode>> {
-	let p = context.precision;
-	let count = target.len();
-	if count == 0 || astar.len() != count || gamma.len() != count {
-		return Err(Error::Numerical("offline inverse support"));
-	}
-	if count == 1 {
-		return inverse_leaf(astar, target, gamma, context, transfer);
-	}
-	let lower_len = count / 2;
-	let upper_len = count
-		.checked_sub(lower_len)
-		.ok_or(Error::Budget("offline inverse split"))?;
-	let (upper_gamma, lower_gamma) = gamma.split_at_mut(upper_len);
-	let upper = inverse_node(
-		astar
-			.get(..upper_len)
-			.ok_or(Error::Numerical("offline inverse prefix"))?,
-		target
-			.get(..upper_len)
-			.ok_or(Error::Numerical("offline inverse prefix"))?,
-		upper_gamma,
+	let mut state = OfflineInverse {
+		gamma: vec![Number::zero(context.precision); target.len()],
 		context,
-		true,
-	)?
-	.ok_or(Error::Numerical("missing offline upper transfer"))?;
-	let eta_conj = reverse(&upper.eta);
-	let xi_conj = reverse(&upper.xi);
-	let offset = upper_len.saturating_sub(1);
-	let (midpoint_a, midpoint_b) = midpoint_from_windows(
-		product_windows(
-			[&eta_conj, &xi_conj, &upper.eta, &upper.xi],
-			[astar, target],
-			[
-				(offset, lower_len),
-				(offset, lower_len),
-				(upper_len, lower_len),
-				(upper_len, lower_len),
-			],
-			context,
-		)?,
-		p,
-	)?;
-	// The second inverse is invoked only after the completed first-half update.
-	let lower = inverse_node(&midpoint_a, &midpoint_b, lower_gamma, context, true)?
-		.ok_or(Error::Numerical("missing offline lower transfer"))?;
-	drop((midpoint_a, midpoint_b));
-	if !transfer {
-		return Ok(None);
+	};
+	state.node(astar, target, 0, false)?;
+	Ok(state.gamma)
+}
+
+struct OfflineInverse<'a> {
+	gamma: Vec<Number>,
+	context: &'a mut Context,
+}
+
+impl OfflineInverse<'_> {
+	fn leaf(
+		&mut self,
+		astar: &[Number],
+		target: &[Number],
+		offset: usize,
+		transfer: bool,
+	) -> Result<Option<InverseNode>> {
+		let p = self.context.precision;
+		let pivot = at(astar, 0, p);
+		if pivot.is_zero() {
+			return Err(Error::Numerical("offline singular inverse pivot"));
+		}
+		let reflection = at(target, 0, p).div(&pivot)?;
+		let slot = self
+			.gamma
+			.get_mut(offset)
+			.ok_or(Error::Numerical("offline leaf support"))?;
+		*slot = reflection;
+		if !transfer {
+			slot.validate()?;
+			return Ok(None);
+		}
+		self.context.charge(64)?;
+		let [eta, xi, _, _] = control(slot, p)?;
+		Ok(Some(InverseNode {
+			xi: vec![xi],
+			eta: vec![eta],
+		}))
 	}
-	let shifted_count = count
-		.checked_sub(1)
-		.ok_or(Error::Budget("offline reconstruction support"))?;
-	let node = transfer_from_windows(
-		product_windows(
-			[&eta_conj, &upper.xi, &upper.eta, &xi_conj],
-			[&lower.xi, &lower.eta],
-			[
-				(0, shifted_count),
-				(0, count),
-				(0, count),
-				(0, shifted_count),
-			],
-			context,
-		)?,
-		p,
-	)?;
-	Ok(Some(node))
+
+	fn node(
+		&mut self,
+		astar: &[Number],
+		target: &[Number],
+		offset: usize,
+		transfer: bool,
+	) -> Result<Option<InverseNode>> {
+		let p = self.context.precision;
+		let count = target.len();
+		if count == 0 || astar.len() != count || offset.saturating_add(count) > self.gamma.len() {
+			return Err(Error::Numerical("offline inverse support"));
+		}
+		if count == 1 {
+			return self.leaf(astar, target, offset, transfer);
+		}
+		let lower_len = count / 2;
+		let upper_len = count
+			.checked_sub(lower_len)
+			.ok_or(Error::Budget("offline inverse split"))?;
+		let lower_offset = offset
+			.checked_add(upper_len)
+			.ok_or(Error::Budget("offline inverse split"))?;
+		let upper = self
+			.node(
+				astar
+					.get(..upper_len)
+					.ok_or(Error::Numerical("offline inverse prefix"))?,
+				target
+					.get(..upper_len)
+					.ok_or(Error::Numerical("offline inverse prefix"))?,
+				offset,
+				true,
+			)?
+			.ok_or(Error::Numerical("missing offline upper transfer"))?;
+		let eta_conj = reverse(&upper.eta);
+		let xi_conj = reverse(&upper.xi);
+		let conjugate_offset = upper_len.saturating_sub(1);
+		let (midpoint_a, midpoint_b) = midpoint_from_windows(
+			product_windows(
+				[&eta_conj, &xi_conj, &upper.eta, &upper.xi],
+				[astar, target],
+				[
+					(conjugate_offset, lower_len),
+					(conjugate_offset, lower_len),
+					(upper_len, lower_len),
+					(upper_len, lower_len),
+				],
+				self.context,
+			)?,
+			p,
+		)?;
+		// The second inverse is invoked only after the completed first-half update.
+		let lower = self
+			.node(&midpoint_a, &midpoint_b, lower_offset, true)?
+			.ok_or(Error::Numerical("missing offline lower transfer"))?;
+		drop((midpoint_a, midpoint_b));
+		if !transfer {
+			return Ok(None);
+		}
+		let shifted_count = count
+			.checked_sub(1)
+			.ok_or(Error::Budget("offline reconstruction support"))?;
+		let node = transfer_from_windows(
+			product_windows(
+				[&eta_conj, &upper.xi, &upper.eta, &xi_conj],
+				[&lower.xi, &lower.eta],
+				[
+					(0, shifted_count),
+					(0, count),
+					(0, count),
+					(0, shifted_count),
+				],
+				self.context,
+			)?,
+			p,
+		)?;
+		Ok(Some(node))
+	}
 }
 
 pub(super) fn real_parity_wx_phases(
@@ -528,12 +537,11 @@ mod tests {
 	fn full_transfer_oracle(
 		astar: &[Number],
 		target: &[Number],
-		gamma: &mut [Number],
 		context: &mut Context,
-	) -> Result<InverseNode> {
+	) -> Result<(Vec<Number>, InverseNode)> {
 		let p = context.precision;
 		let count = target.len();
-		if count == 0 || astar.len() != count || gamma.len() != count {
+		if count == 0 || astar.len() != count {
 			return Err(Error::Numerical("offline inverse support"));
 		}
 		if count == 1 {
@@ -545,28 +553,26 @@ mod tests {
 			let matrix = controls(std::slice::from_ref(&reflection), context)?
 				.pop()
 				.ok_or(Error::Numerical("offline leaf control"))?;
-			*gamma
-				.first_mut()
-				.ok_or(Error::Numerical("offline leaf support"))? = reflection;
 			let [eta, xi, _, _] = matrix;
-			return Ok(InverseNode {
-				xi: vec![xi],
-				eta: vec![eta],
-			});
+			return Ok((
+				vec![reflection],
+				InverseNode {
+					xi: vec![xi],
+					eta: vec![eta],
+				},
+			));
 		}
 		let lower_len = count / 2;
 		let upper_len = count
 			.checked_sub(lower_len)
 			.ok_or(Error::Budget("offline inverse split"))?;
-		let (upper_gamma, lower_gamma) = gamma.split_at_mut(upper_len);
-		let upper = full_transfer_oracle(
+		let (mut gamma, upper) = full_transfer_oracle(
 			astar
 				.get(..upper_len)
 				.ok_or(Error::Numerical("offline inverse prefix"))?,
 			target
 				.get(..upper_len)
 				.ok_or(Error::Numerical("offline inverse prefix"))?,
-			upper_gamma,
 			context,
 		)?;
 		let eta_conj = reverse(&upper.eta);
@@ -589,7 +595,8 @@ mod tests {
 			midpoint_b.push(at(&eb, b_index, p).sub(&at(&xa, b_index, p))?);
 		}
 		// The second inverse is invoked only after the completed first-half update.
-		let lower = full_transfer_oracle(&midpoint_a, &midpoint_b, lower_gamma, context)?;
+		let (lower_gamma, lower) = full_transfer_oracle(&midpoint_a, &midpoint_b, context)?;
+		gamma.extend(lower_gamma);
 		let ex = fft::convolve(&eta_conj, &lower.xi, context)?;
 		let xe = fft::convolve(&upper.xi, &lower.eta, context)?;
 		let ee = fft::convolve(&upper.eta, &lower.eta, context)?;
@@ -606,7 +613,7 @@ mod tests {
 			xi.push(first.add(&at(&xe, index, p))?);
 			eta.push(at(&ee, index, p).sub(&second)?);
 		}
-		Ok(InverseNode { xi, eta })
+		Ok((gamma, InverseNode { xi, eta }))
 	}
 	fn shared_savings(count: usize, transfer: bool) -> usize {
 		if count == 1 {
@@ -638,14 +645,17 @@ mod tests {
 				let (a, b) = fixture(count, p)?;
 				let mut context = Context::new(count, p, OfflinePolicy::default())?;
 				let actual = inverse(&a, &b, &mut context)?;
-				let mut expected = vec![Number::zero(p); count];
 				let mut full = Context::new(count, p, OfflinePolicy::default())?;
-				let original_transfer = full_transfer_oracle(&a, &b, &mut expected, &mut full)?;
-				let mut full_gamma = vec![Number::zero(p); count];
+				let (expected, original_transfer) = full_transfer_oracle(&a, &b, &mut full)?;
 				let mut shared_context = Context::new(count, p, OfflinePolicy::default())?;
-				let shared_transfer =
-					inverse_node(&a, &b, &mut full_gamma, &mut shared_context, true)?
-						.ok_or(Error::Numerical("fixture transfer"))?;
+				let mut shared_state = OfflineInverse {
+					gamma: vec![Number::zero(p); count],
+					context: &mut shared_context,
+				};
+				let shared_transfer = shared_state
+					.node(&a, &b, 0, true)?
+					.ok_or(Error::Numerical("fixture transfer"))?;
+				let full_gamma = shared_state.gamma;
 				assert_numbers(&shared_transfer.xi, &original_transfer.xi);
 				assert_numbers(&shared_transfer.eta, &original_transfer.eta);
 				assert_numbers(&full_gamma, &expected);
@@ -656,19 +666,13 @@ mod tests {
 				);
 				assert_numbers(&actual, &expected);
 				let mut top = Context::new(count, p, OfflinePolicy::default())?;
-				let mut top_gamma = vec![Number::zero(p); count];
 				let mut node_context = Context::new(count, p, OfflinePolicy::default())?;
 				if count == 1 {
 					top.charge(64)?;
 				} else {
 					let upper_len = count.div_ceil(2);
-					let (upper_gamma, lower_gamma) = top_gamma.split_at_mut(upper_len);
-					let upper = full_transfer_oracle(
-						&a[..upper_len],
-						&b[..upper_len],
-						upper_gamma,
-						&mut node_context,
-					)?;
+					let (_, upper) =
+						full_transfer_oracle(&a[..upper_len], &b[..upper_len], &mut node_context)?;
 					let eta_conj = reverse(&upper.eta);
 					let xi_conj = reverse(&upper.xi);
 					let ea = fft::convolve(&eta_conj, &a, &mut node_context)?;
@@ -681,7 +685,7 @@ mod tests {
 					let mb = (0..count / 2)
 						.map(|i| at(&eb, upper_len + i, p).sub(&at(&xa, upper_len + i, p)))
 						.collect::<Result<Vec<_>>>()?;
-					let lower = full_transfer_oracle(&ma, &mb, lower_gamma, &mut node_context)?;
+					let (_, lower) = full_transfer_oracle(&ma, &mb, &mut node_context)?;
 					top.roots.clone_from(&context.roots);
 					fft::convolve(&eta_conj, &lower.xi, &mut top)?;
 					fft::convolve(&upper.xi, &lower.eta, &mut top)?;

@@ -28,7 +28,7 @@ mod trace;
 #[cfg(feature = "workers")]
 mod worker;
 
-pub(crate) use adapter::{
+pub use adapter::{
 	bound_as_ideal as bound_as_ideal_region, structured_error as structured_compiler_error,
 };
 use ownership::Candidate;
@@ -280,12 +280,12 @@ pub enum BeamMitmStatus {
 }
 
 /// Final region winner selected by target-directed beam search.
-pub(crate) enum SelectedRegion {
+pub enum SelectedRegion {
 	Bound(BoundRegion),
 	Fused(FusedRegion),
 }
 
-pub(crate) struct RegionBeamRun {
+pub struct RegionBeamRun {
 	pub(crate) selected: SelectedRegion,
 	pub(crate) stop_reason: StopReason,
 	pub(crate) report: BeamReport,
@@ -297,7 +297,7 @@ pub(crate) struct RegionBeamRun {
 
 type CompilerResult<T> = std::result::Result<T, CompilerError>;
 
-pub(crate) fn run_region(
+pub fn run_region(
 	source: Box<QuantumRegion>,
 	bound: BoundRegion,
 	config: &TargetOptions,
@@ -322,7 +322,7 @@ pub(crate) fn run_region(
 	clippy::too_many_arguments,
 	reason = "Passes immutable worker client, seed, and proof limits into the single private search owner"
 )]
-pub(crate) fn run_region_with_workers(
+pub fn run_region_with_workers(
 	source: Box<QuantumRegion>,
 	bound: BoundRegion,
 	config: &TargetOptions,

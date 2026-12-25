@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{CostProfile, OptimizerSnapshot, PassClaim, ScopedClaim};
 
-pub(crate) struct TerminalSearch {
+pub struct TerminalSearch {
 	pub(crate) report: TerminalReport,
 	pub(crate) winner: Option<(FusedRegion, BudgetLease)>,
 	pub(super) _report_storage: BudgetLease,
@@ -50,11 +50,8 @@ impl TerminalSearch {
 			return Err(Error::Budget("terminal embedded width"));
 		}
 		let claim = ScopedClaim::unchanged(OptimizerSnapshot::Bound(source.snapshot_id()));
-		let report_storage = ledger.reserve(
-			BudgetCategory::Candidate,
-			0,
-			as_u64(size_of::<Self>())?,
-		)?;
+		let report_storage =
+			ledger.reserve(BudgetCategory::Candidate, 0, as_u64(size_of::<Self>())?)?;
 		let initial = State {
 			report: TerminalReport {
 				claim,
@@ -109,6 +106,7 @@ impl TerminalSearch {
 }
 
 impl Search<'_> {
+	#[allow(clippy::result_large_err)]
 	fn explore(&self, mut state: State) -> std::result::Result<State, (State, Error)> {
 		if !matches!(self.target.profile(), CostProfile::NativeV2(_)) {
 			return Err((state, Error::Unsupported("terminal profile")));
@@ -190,6 +188,7 @@ impl Search<'_> {
 		as_u64(bytes)
 	}
 
+	#[allow(clippy::result_large_err)]
 	fn consider(
 		&self,
 		mut state: State,
@@ -249,10 +248,7 @@ impl Search<'_> {
 		let Some(incumbent) = state.report.published.as_ref() else {
 			return Err((state, Error::InvalidId));
 		};
-		let comparison = match self
-			.target
-			.compare_in_search(&cost, incumbent, self.ledger)
-		{
+		let comparison = match self.target.compare_in_search(&cost, incumbent, self.ledger) {
 			Ok(value) => value,
 			Err(err) => return Err((state, err)),
 		};

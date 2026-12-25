@@ -39,10 +39,13 @@ fn run_passes(
 		1024 * 1024,
 		64 * 1024 * 1024,
 	)?);
-	let terminal = input.clone().optimize_for_with(options).map_err(|err| match err {
-		CompilerError::Semantic(e) => e,
-		_ => Error::Unsupported("terminal optimization failed"),
-	})?;
+	let terminal = input
+		.clone()
+		.optimize_for_with(options)
+		.map_err(|err| match err {
+			CompilerError::Semantic(e) => e,
+			_ => Error::Unsupported("terminal optimization failed"),
+		})?;
 	let count = usize::from(terminal.is_fused());
 	Ok([
 		(portable.instructions().to_vec(), report.rewrites.len()),
@@ -108,8 +111,11 @@ fn both_passes_preserve_permuted_matrices_and_every_control_sector() {
 					prop_assert_eq!(operands.targets(), &[a, c, q1, q3]);
 					prop_assert!(operands.controls().is_empty());
 				}
-				let (error, column) =
-					worst_column_instructions(original.num_qubits(), original.instructions(), &program)?;
+				let (error, column) = worst_column_instructions(
+					original.num_qubits(),
+					original.instructions(),
+					&program,
+				)?;
 				prop_assert!(
 					error <= 0.0,
 					"profile {profile} column {column} error {error}"

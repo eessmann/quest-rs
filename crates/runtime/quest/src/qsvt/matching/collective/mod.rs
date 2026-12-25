@@ -210,8 +210,7 @@ impl<'env, 'comm, 'runtime> Part<'env> for PreparedMatching<'env, 'comm, 'runtim
 	where
 		Self::Context: 'r,
 	{
-		self.stamp
-			.verify_token(token, register.shape())?;
+		self.stamp.verify_token(token, register.shape())?;
 		let register = effect.register(register);
 		self.layout.hadamards(register, admitted)?;
 		let mut execution = BatchExecution {

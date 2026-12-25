@@ -23,8 +23,8 @@ pub use portable::{
 };
 pub use projection::validate_mandatory_projection;
 pub use target::{
-	RegionOptimizerInput, RegionTarget, RuntimeFusedProgram, StopReason, StructuredOptimizerInput,
-	StructuredTarget, TargetOptimizationReport, TargetOptimizer, TargetPlanRef, TargetProgram,
-	TargetPublication, TargetRegion, TargetRegionRef, TargetSkippedStage,
-	__compile_fused_for_runtime,
+	__compile_fused_for_runtime, RegionOptimizerInput, RegionTarget, RuntimeFusedProgram,
+	StopReason, StructuredOptimizerInput, StructuredTarget, TargetOptimizationReport,
+	TargetOptimizer, TargetPlanRef, TargetProgram, TargetPublication, TargetRegion,
+	TargetRegionRef, TargetSkippedStage,
 };

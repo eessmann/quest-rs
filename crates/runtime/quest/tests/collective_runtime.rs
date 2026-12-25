@@ -173,7 +173,7 @@ fn collective_prepared_bell_oracle_and_projection_preserve_mpi() -> googletest::
 				expect_eq!(deployment.local_amplitudes(), 2);
 				expect_eq!(deployment.compiler_snapshot()?.nodes(), 2);
 				let mut prepared = env.prepare_coherent(
-					quest::Program::from_bound_region((bell()?))?
+					quest::Program::from_bound_region(bell()?)?
 						.verify()?
 						.compile()?,
 				)?;
@@ -194,7 +194,7 @@ fn collective_prepared_bell_oracle_and_projection_preserve_mpi() -> googletest::
 				];
 				register.init_pure_from_root(0, (env.rank() == 0).then_some(values.as_slice()))?;
 				let mut call = env.prepare_coherent(
-					quest::Program::from_bound_region((oracle(0.37)?))?
+					quest::Program::from_bound_region(oracle(0.37)?)?
 						.verify()?
 						.compile()?,
 				)?;
@@ -228,9 +228,11 @@ fn collective_mismatched_payload_and_preflight_recover_together() -> googletest:
 				let env = CollectiveEnvironment::builder(&comm).build()?;
 				verify_that!(
 					env.prepare_coherent(
-						quest::Program::from_bound_region(
-							(oracle(if rank == 0 { 0.37 } else { 0.38 })?)
-						)?
+						quest::Program::from_bound_region(oracle(if rank == 0 {
+							0.37
+						} else {
+							0.38
+						})?)?
 						.verify()?
 						.compile()?
 					)
@@ -257,7 +259,7 @@ fn collective_mismatched_payload_and_preflight_recover_together() -> googletest:
 					eq(true)
 				)?;
 				let mut prepared = env.prepare_coherent(
-					quest::Program::from_bound_region((bell()?))?
+					quest::Program::from_bound_region(bell()?)?
 						.verify()?
 						.compile()?,
 				)?;
@@ -286,7 +288,7 @@ fn collective_budget_failure_precedes_native_allocation() -> googletest::Result<
 				verify_that!(env.view().allocated_bytes(), eq(0))?;
 				verify_that!(
 					env.prepare_coherent(
-						quest::Program::from_bound_region((bell()?))?
+						quest::Program::from_bound_region(bell()?)?
 							.verify()?
 							.compile()?
 					)
@@ -316,7 +318,7 @@ fn collective_subgroups_execute_independent_schedules() -> googletest::Result<()
 				register.init_zero()?;
 				if group == 0 {
 					let mut prepared = env.prepare_coherent(
-						quest::Program::from_bound_region((bell()?))?
+						quest::Program::from_bound_region(bell()?)?
 							.verify()?
 							.compile()?,
 					)?;
@@ -327,7 +329,7 @@ fn collective_subgroups_execute_independent_schedules() -> googletest::Result<()
 					)?;
 				} else {
 					let mut prepared = env.prepare_coherent(
-						quest::Program::from_bound_region((oracle(0.2)?))?
+						quest::Program::from_bound_region(oracle(0.2)?)?
 							.verify()?
 							.compile()?,
 					)?;
@@ -423,9 +425,9 @@ fn collective_compares_full_semantics_and_prepared_identity() -> googletest::Res
 				for case in 0..6 {
 					verify_that!(
 						env.prepare_coherent(
-							quest::Program::from_bound_region(
-								(differing_semantics(case, different)?)
-							)?
+							quest::Program::from_bound_region(differing_semantics(
+								case, different
+							)?)?
 							.verify()?
 							.compile()?
 						)
@@ -436,12 +438,12 @@ fn collective_compares_full_semantics_and_prepared_identity() -> googletest::Res
 				}
 				let mut register = env.state_vector(QubitCount::new(2)?)?;
 				let mut first = env.prepare_coherent(
-					quest::Program::from_bound_region((bell()?))?
+					quest::Program::from_bound_region(bell()?)?
 						.verify()?
 						.compile()?,
 				)?;
 				let mut second = env.prepare_coherent(
-					quest::Program::from_bound_region((oracle(0.4)?))?
+					quest::Program::from_bound_region(oracle(0.4)?)?
 						.verify()?
 						.compile()?,
 				)?;
@@ -516,7 +518,7 @@ fn collective_rejects_different_cache_sharing_before_materialization() -> google
 				let mut register = env.state_vector(QubitCount::new(2)?)?;
 				register.init_zero()?;
 				let mut prepared = env.prepare_coherent(
-					quest::Program::from_bound_region((bell()?))?
+					quest::Program::from_bound_region(bell()?)?
 						.verify()?
 						.compile()?,
 				)?;
@@ -617,8 +619,8 @@ fn rank_local_recipe_hits_preserve_the_collective_schedule_and_recovery() -> goo
 }
 
 #[gtest]
-fn collective_prepares_target_publications_and_rejects_rank_target_mismatch() -> googletest::Result<()>
-{
+fn collective_prepares_target_publications_and_rejects_rank_target_mismatch()
+-> googletest::Result<()> {
 	ranks(
 		"collective_prepares_target_publications_and_rejects_rank_target_mismatch",
 		"2",

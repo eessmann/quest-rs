@@ -163,12 +163,7 @@ fn target_fused_oracle_region_fails_portable_verify_and_passes_verify_target() -
 			.map(|item| item.terminal_fused),
 		Some(true)
 	);
-	expect_true!(
-		program
-			.clone()
-			.verify(CompileLimits::default())
-			.is_err()
-	);
+	expect_true!(program.clone().verify(CompileLimits::default()).is_err());
 	let target_verified = program.verify_target(CompileLimits::default())?;
 	expect_true!(
 		target_verified
@@ -196,8 +191,7 @@ fn reachability_sets_distinguish_live_and_dead_payloads_oracles_and_resets() -> 
 		.into_ssa()?
 		.into_unverified();
 	let mut values = program.value_allocator(CompileLimits::default())?;
-	let dead_oracle =
-		program.append_oracle_region(7, 1, &mut values, CompileLimits::default())?;
+	let dead_oracle = program.append_oracle_region(7, 1, &mut values, CompileLimits::default())?;
 	expect_eq!(dead_oracle.owner(), program.id);
 	let verified = program.verify(CompileLimits::default())?;
 	expect_true!(verified.reachable_payloads().is_empty());
@@ -205,8 +199,11 @@ fn reachability_sets_distinguish_live_and_dead_payloads_oracles_and_resets() -> 
 	expect_false!(verified.reachable_reset());
 
 	let live_source = SourceSnapshot::new(SourceId::new(13), "live.qasm", "qubit q; reset q;");
-	let live = semantic::admit(syntax::parse_source(&live_source)?, CompileLimits::default())?
-		.into_ssa()?;
+	let live = semantic::admit(
+		syntax::parse_source(&live_source)?,
+		CompileLimits::default(),
+	)?
+	.into_ssa()?;
 	expect_true!(live.reachable_reset());
 	Ok(())
 }

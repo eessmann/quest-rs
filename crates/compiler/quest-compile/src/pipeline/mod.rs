@@ -3,12 +3,12 @@
 use crate::{
 	BeamOptions, BoundRegion, BudgetLedger, CompilerError, Error, ExactOptions, ExactPasses,
 	FusedRegion, FusionOptions, LanguageError, LinearOptions, LinearPasses, LinearReport,
-	NumericalPasses, OptimizationReport, OptimizationTarget, OptimizerSnapshot, ParityOptions,
-	ParityPasses, ParityReport, ParameterId, PortableClaimKind, PortableOptimizer, PortableOptions,
-	PortableOutcome, PortableProvenance, PortableScopedClaim, PortableSearchReport, Program,
-	QuantumRegion, RBig, Result, ScopedClaim, SimulatorProfile, StructuredQuantumOptions,
-	StructuredQuantumReport, TargetOptimizer, TargetOptions, TargetProgram, TargetRegion, Verified,
-	classical,
+	NumericalPasses, OptimizationReport, OptimizationTarget, OptimizerSnapshot, ParameterId,
+	ParityOptions, ParityPasses, ParityReport, PortableClaimKind, PortableOptimizer,
+	PortableOptions, PortableOutcome, PortableProvenance, PortableScopedClaim,
+	PortableSearchReport, Program, QuantumRegion, RBig, Result, ScopedClaim, SimulatorProfile,
+	StructuredQuantumOptions, StructuredQuantumReport, TargetOptimizer, TargetOptions,
+	TargetProgram, TargetRegion, Verified, classical,
 };
 use quest_language::vm::RunInputs;
 
@@ -194,6 +194,7 @@ impl<T: PortableStage> Staged<T> {
 	/// On failure, `StageError<T>` returns the prior admitted `Staged<T>` by value.
 	/// # Errors
 	/// Returns `StageError<T>` containing the untouched prior `Staged<T>` and error cause.
+	#[allow(clippy::result_large_err)]
 	pub fn apply<P: PortablePass<T>>(
 		self,
 		pass: P,
@@ -252,9 +253,8 @@ impl Staged<Program<Verified>> {
 	pub fn specialize(self, inputs: &RunInputs) -> std::result::Result<Self, LanguageError> {
 		let mut provenance = self.provenance;
 		let specialized = self.value.specialize(inputs)?;
-		provenance.reanchor_after_transition(OptimizerSnapshot::Structured(
-			specialized.ssa().snapshot(),
-		));
+		provenance
+			.reanchor_after_transition(OptimizerSnapshot::Structured(specialized.ssa().snapshot()));
 		Ok(Self {
 			value: specialized,
 			provenance,
@@ -270,9 +270,8 @@ impl Staged<Program<Verified>> {
 	) -> std::result::Result<Self, LanguageError> {
 		let mut provenance = self.provenance;
 		let specialized = self.value.specialize_partial(inputs)?;
-		provenance.reanchor_after_transition(OptimizerSnapshot::Structured(
-			specialized.ssa().snapshot(),
-		));
+		provenance
+			.reanchor_after_transition(OptimizerSnapshot::Structured(specialized.ssa().snapshot()));
 		Ok(Self {
 			value: specialized,
 			provenance,
@@ -517,7 +516,8 @@ impl PortablePass<Program<Verified>> for PortableBeamPass {
 		self,
 		input: Program<Verified>,
 		ledger: &BudgetLedger,
-	) -> std::result::Result<PassOutput<Program<Verified>, PortableSearchReport>, CompilerError> {
+	) -> std::result::Result<PassOutput<Program<Verified>, PortableSearchReport>, CompilerError>
+	{
 		let outcome = PortableOptimizer::from_verified_with_ledger(
 			Staged::from_verified(input),
 			self.0,
@@ -867,17 +867,23 @@ impl RegionPipeline {
 	/// inside `StageError` on failure.
 	/// # Errors
 	/// Returns `StageError<QuantumRegion>` if any step fails.
+	#[allow(clippy::result_large_err)]
 	pub fn run(
 		&self,
 		mut input: Staged<QuantumRegion>,
 		ledger: &BudgetLedger,
-	) -> std::result::Result<(Staged<QuantumRegion>, PipelineReport), StageError<QuantumRegion>> {
+	) -> std::result::Result<(Staged<QuantumRegion>, PipelineReport), StageError<QuantumRegion>>
+	{
 		let mut steps = Vec::new();
 		for step in &self.steps {
 			let (next, name, claim) = match step {
 				RegionStep::Exact(opts) => {
 					let (v, r) = input.apply(ExactPass(*opts), ledger)?;
-					(v, "exact", PortableScopedClaim::from_scoped(*r.claim()).ok())
+					(
+						v,
+						"exact",
+						PortableScopedClaim::from_scoped(*r.claim()).ok(),
+					)
 				}
 				RegionStep::Linear(opts) => {
 					let (v, r) = input.apply(LinearPass(*opts), ledger)?;
@@ -940,6 +946,7 @@ impl StructuredPipeline {
 	/// inside `StageError` on failure.
 	/// # Errors
 	/// Returns `StageError<Program<Verified>>` if any step fails.
+	#[allow(clippy::result_large_err, clippy::type_complexity)]
 	pub fn run(
 		&self,
 		mut input: Staged<Program<Verified>>,
@@ -980,8 +987,7 @@ pub trait PortableOptimize: Sized {
 	type Value: PortableStage;
 	/// # Errors
 	/// Rejects admission or verification failure.
-	fn optimize_portable(self)
-	-> std::result::Result<PortableOutcome<Self::Value>, CompilerError>;
+	fn optimize_portable(self) -> std::result::Result<PortableOutcome<Self::Value>, CompilerError>;
 	/// # Errors
 	/// Rejects admission or verification failure.
 	fn optimize_portable_with(
@@ -1047,7 +1053,8 @@ impl PortableOptimize for Program<crate::Executable> {
 		options: PortableOptions,
 		beam: BeamOptions,
 	) -> std::result::Result<PortableOutcome<Program<Verified>>, CompilerError> {
-		PortableOptimizer::<Program<Verified>>::from_staged(self.into_staged(), options)?.search(beam)
+		PortableOptimizer::<Program<Verified>>::from_staged(self.into_staged(), options)?
+			.search(beam)
 	}
 }
 

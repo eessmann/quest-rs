@@ -274,12 +274,13 @@ impl QuantumRegion {
 					}
 					let result = match access {
 						crate::quantum::model::BitAccess::Write => {
-							let mut res = Ok(());
-							if let Some(previous) = writes.insert(bit, node)
+							let mut res = if let Some(previous) = writes.insert(bit, node)
 								&& previous != node
 							{
-								res = add_edge(&mut graph, previous, node, DependencyKind::Classical);
-							}
+								add_edge(&mut graph, previous, node, DependencyKind::Classical)
+							} else {
+								Ok(())
+							};
 							if res.is_ok() {
 								for reader in readers.remove(&bit).unwrap_or_default() {
 									if reader != node
@@ -297,12 +298,13 @@ impl QuantumRegion {
 							res
 						}
 						crate::quantum::model::BitAccess::Read => {
-							let mut res = Ok(());
-							if let Some(previous) = writes.get(&bit)
+							let res = if let Some(previous) = writes.get(&bit)
 								&& *previous != node
 							{
-								res = add_edge(&mut graph, *previous, node, DependencyKind::Classical);
-							}
+								add_edge(&mut graph, *previous, node, DependencyKind::Classical)
+							} else {
+								Ok(())
+							};
 							if res.is_ok() {
 								readers.entry(bit).or_default().push(node);
 							}

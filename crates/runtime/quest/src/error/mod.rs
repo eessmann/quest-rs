@@ -30,9 +30,7 @@ pub enum Error {
 	#[error("register shape or kind does not match the executable")]
 	RegisterMismatch,
 	#[error("register or environment deployment does not match the target publication: {reason}")]
-	DeploymentMismatch {
-		reason: &'static str,
-	},
+	DeploymentMismatch { reason: &'static str },
 	#[error(
 		"execution failed at instruction {instruction}, after {completed} completed instructions: {source}"
 	)]

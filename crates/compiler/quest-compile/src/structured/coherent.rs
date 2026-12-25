@@ -131,11 +131,15 @@ impl QuantumBackend for Recorder<'_> {
 	}
 }
 
+/// Lower verified structured parts directly into a coherent `BoundRegion`.
+///
+/// # Errors
+/// Rejects unsupported effects, invalid operands, or exhausted resource limits.
 #[expect(
 	clippy::too_many_arguments,
 	reason = "Shared coherent lowering seam for Program<Executable> and TargetProgram without re-wrapping"
 )]
-pub(crate) fn coherent_region_from_parts(
+pub fn coherent_region_from_parts(
 	num_qubits: usize,
 	ssa: &ssa::VerifiedProgram,
 	captures: &[ScalarValue],

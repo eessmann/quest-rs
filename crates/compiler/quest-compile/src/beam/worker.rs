@@ -134,10 +134,6 @@ pub(super) fn attach_approx_history(
 }
 
 #[cfg(feature = "workers")]
-#[expect(
-	clippy::too_many_arguments,
-	reason = "Tracked ZX generation returns dispatch window and local probe work by value"
-)]
 pub(super) fn zx_generation(
 	source: &QuantumRegion,
 	offset: usize,

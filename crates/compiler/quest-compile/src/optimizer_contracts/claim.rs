@@ -246,7 +246,7 @@ pub struct PortableProvenance {
 }
 
 impl PortableProvenance {
-	pub(crate) fn unchanged(snapshot: OptimizerSnapshot) -> Self {
+	pub(crate) const fn unchanged(snapshot: OptimizerSnapshot) -> Self {
 		Self {
 			claim: PortableScopedClaim::unchanged(snapshot),
 			selected_steps: Vec::new(),
@@ -256,7 +256,7 @@ impl PortableProvenance {
 		}
 	}
 
-	pub(crate) fn with_history(
+	pub(crate) const fn with_history(
 		snapshot: OptimizerSnapshot,
 		historical_claims: Vec<PortableClaimEntry>,
 	) -> Self {
@@ -281,16 +281,16 @@ impl PortableProvenance {
 		self.claim = self.claim.compose(step)?;
 		self.selected_steps.push(step);
 		if let Some(increment) = error_increment {
-			let next = match &self.cumulative_error {
-				Some(existing) => existing + increment,
-				None => increment.clone(),
-			};
+			let next = self.cumulative_error.as_ref().map_or_else(
+				|| increment.clone(),
+				|existing| std::ops::Add::add(existing, increment),
+			);
 			self.cumulative_error = Some(next);
 		}
 		Ok(())
 	}
 
-	pub(crate) fn reanchor_after_transition(&mut self, next_snapshot: OptimizerSnapshot) {
+	pub(crate) const fn reanchor_after_transition(&mut self, next_snapshot: OptimizerSnapshot) {
 		if self.pre_bind_claim.is_none()
 			&& matches!(self.claim.output(), OptimizerSnapshot::Region(_))
 		{

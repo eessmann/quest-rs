@@ -91,14 +91,13 @@ impl MatrixVariants {
 		budget.charge(Kind::MatrixVariant, 1, charge.retained)?;
 		budget.charge(Kind::MatrixLookup, 0, charge.lookup)?;
 		budget.charge(Kind::MatrixUpload, 0, charge.upload)?;
-		let pair = match existing {
-			Some(id) => id,
-			None => {
-				let id = MatrixPairId(self.pairs.len());
-				self.pairs.push((matrix.clone(), embedding));
-				self.pair_ids.insert_pair(recipe, id)?;
-				id
-			}
+		let pair = if let Some(id) = existing {
+			id
+		} else {
+			let id = MatrixPairId(self.pairs.len());
+			self.pairs.push((matrix.clone(), embedding));
+			self.pair_ids.insert_pair(recipe, id)?;
+			id
 		};
 		let id = MatrixId(self.profiles.len());
 		self.profiles.push(MatrixProfile { pair, states });

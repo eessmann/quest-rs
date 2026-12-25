@@ -232,7 +232,7 @@ impl InstructionKind {
 				..
 			} => {
 				values.extend(arguments);
-				append_modifiers(&mut values, modifiers);
+				values.extend(modifier_values(modifiers));
 			}
 			Self::Call {
 				arguments,
@@ -243,7 +243,7 @@ impl InstructionKind {
 					CallArgument::Value(id) => Some(*id),
 					CallArgument::Reference { .. } => None,
 				}));
-				append_modifiers(&mut values, modifiers);
+				values.extend(modifier_values(modifiers));
 			}
 			_ => {}
 		}
@@ -253,11 +253,11 @@ impl InstructionKind {
 		values
 	}
 }
-fn append_modifiers(values: &mut Vec<ValueId>, modifiers: &[GateModifier]) {
-	values.extend(modifiers.iter().filter_map(|modifier| match modifier {
+fn modifier_values(modifiers: &[GateModifier]) -> impl Iterator<Item = ValueId> + '_ {
+	modifiers.iter().filter_map(|modifier| match modifier {
 		GateModifier::Power(value) => Some(*value),
 		_ => None,
-	}));
+	})
 }
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

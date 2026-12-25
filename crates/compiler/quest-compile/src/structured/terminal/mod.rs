@@ -160,10 +160,7 @@ fn count(value: usize) -> Result<u64> {
 	clippy::redundant_pub_crate,
 	reason = "Shared admission must not be reexported by the public glob"
 )]
-pub(crate) fn validate_target(
-	program: &Program<Verified>,
-	options: &TargetOptions,
-) -> Result<()> {
+pub(crate) fn validate_target(program: &Program<Verified>, options: &TargetOptions) -> Result<()> {
 	let entry = program.ssa().program().entry;
 	let width = program
 		.ssa()
@@ -210,7 +207,14 @@ impl Program<Verified> {
 		{
 			return Ok(outcome);
 		}
-		match transform(&outcome.program, terminal, options, ledger, metadata, report_bytes) {
+		match transform(
+			&outcome.program,
+			terminal,
+			options,
+			ledger,
+			metadata,
+			report_bytes,
+		) {
 			Ok((Some((program, rewrites, publication)), status, fusion)) => {
 				outcome.report.claim = outcome.report.claim.changed(
 					crate::OptimizerSnapshot::Structured(program.ssa().snapshot()),
@@ -322,11 +326,16 @@ fn transform(
 	ledger: &BudgetLedger,
 	metadata: u64,
 	report_bytes: usize,
-) -> Result<(Option<Publication>, TerminalStatus, Option<crate::FusionStatus>)> {
+) -> Result<(
+	Option<Publication>,
+	TerminalStatus,
+	Option<crate::FusionStatus>,
+)> {
 	let mut fusion: Option<crate::FusionStatus> = None;
 	// SSA, constants, gates and verifier tables. Existing matrix payloads remain
 	// borrowed from the input and need no second reservation.
 	let mut scratch = ledger.reserve(BudgetCategory::Candidate, 0, metadata.saturating_mul(8))?;
+	#[allow(clippy::collection_is_never_read)] // Keeps RAII BudgetLease tokens alive until return.
 	let mut allowances = Vec::new();
 	let scan_items = source
 		.ssa()
@@ -474,8 +483,12 @@ fn transform(
 				continue;
 			}
 			let bound = local_program(&gates, &wires)?;
-			let candidate =
-				crate::optimize::TerminalSearch::run_embedded(&bound, terminal, options.target(), ledger)?;
+			let candidate = crate::optimize::TerminalSearch::run_embedded(
+				&bound,
+				terminal,
+				options.target(),
+				ledger,
+			)?;
 			if matches!(fusion, None | Some(crate::FusionStatus::Complete)) {
 				fusion = Some(candidate.report.fusion_status());
 			}
@@ -495,14 +508,8 @@ fn transform(
 				offset = end;
 				continue;
 			};
-			let (fragment, kept_lease) = fragment::freeze(
-				fused,
-				lease,
-				gates.len(),
-				wires.len(),
-				ledger,
-				&mut scratch,
-			)?;
+			let (fragment, kept_lease) =
+				fragment::freeze(fused, lease, gates.len(), wires.len(), ledger, &mut scratch)?;
 			allowances.push(kept_lease);
 			let region = raw
 				.append_target_oracle_region(capture, wires.len(), &mut values, compile)

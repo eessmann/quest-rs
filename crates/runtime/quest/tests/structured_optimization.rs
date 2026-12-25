@@ -139,7 +139,7 @@ fn terminal_structured_fusion_preserves_full_native_state_and_density_operators(
 				ApproximationMode::Disabled,
 				TerminalOptions::default(),
 			);
-			let exec = original.clone().compile()?;
+			let exec = original.compile()?;
 			let sv_outcome = exec.clone().optimize_for_with(options)?;
 			let dm_outcome = exec.clone().optimize_for_with(dm_options)?;
 			expect_ge!(sv_outcome.report().fused_windows(), 2);

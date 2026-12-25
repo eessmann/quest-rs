@@ -233,7 +233,8 @@ impl<'env, C: ExecutionContext> ReplayGateExecutor<'env, C> {
 		register: &mut Register<'_, StateVector>,
 		gate: ReplayGate,
 	) -> crate::Result<()> {
-		self.stamp.verify_token(token, RegisterShape::of(register))?;
+		self.stamp
+			.verify_token(token, RegisterShape::of(register))?;
 		debug_assert!(
 			self.admit_gate(register.deployment(), gate).is_ok(),
 			"a gate runs only after its own admission"

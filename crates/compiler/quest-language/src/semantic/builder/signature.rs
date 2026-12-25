@@ -16,15 +16,13 @@ pub trait Signature: sealed::Sealed + Clone {
 	fn parameters(
 		&self,
 		builder: &mut Builder,
-		declarations: &mut Vec<syntax::Parameter>,
-	) -> Result<Self::Parameters, SemanticError>;
+	) -> Result<(Self::Parameters, Vec<syntax::Parameter>), SemanticError>;
 	#[doc(hidden)]
 	fn arguments(
 		&self,
 		builder: &Builder,
 		arguments: Self::Arguments,
-		output: &mut Vec<syntax::Expression>,
-	) -> Result<(), SemanticError>;
+	) -> Result<Vec<syntax::Expression>, SemanticError>;
 }
 /// A classical value parameter; the type and width remain indexed by Rust.
 #[derive(Debug, Clone)]
@@ -47,28 +45,22 @@ impl<T: Classical> Signature for ValueParameter<T> {
 	fn parameters(
 		&self,
 		b: &mut Builder,
-		out: &mut Vec<syntax::Parameter>,
-	) -> Result<Expr<T>, SemanticError> {
+	) -> Result<(Expr<T>, Vec<syntax::Parameter>), SemanticError> {
 		let name = b.symbol("value")?;
-		out.push(syntax::Parameter {
+		let declaration = syntax::Parameter {
 			name: name.clone(),
 			ty: T::syntax_type()?,
 			mutable: false,
-		});
-		Ok(b.wrap(SharedExpression::leaf(
+		};
+		let handle = b.wrap(SharedExpression::leaf(
 			expression(E::Name(name)),
 			b.expression_limits,
-		)?))
+		)?);
+		Ok((handle, vec![declaration]))
 	}
-	fn arguments(
-		&self,
-		b: &Builder,
-		a: Expr<T>,
-		out: &mut Vec<syntax::Expression>,
-	) -> Result<(), SemanticError> {
+	fn arguments(&self, b: &Builder, a: Expr<T>) -> Result<Vec<syntax::Expression>, SemanticError> {
 		b.check(a.owner)?;
-		out.push(a.expression.materialize(b.expression_limits)?);
-		Ok(())
+		Ok(vec![a.expression.materialize(b.expression_limits)?])
 	}
 }
 /// A fixed-size array reference with explicit mutability and indexed element type.
@@ -100,13 +92,12 @@ impl<T: Classical, const N: usize> Signature for ArrayRef<T, N> {
 	fn parameters(
 		&self,
 		b: &mut Builder,
-		out: &mut Vec<syntax::Parameter>,
-	) -> Result<Array<T>, SemanticError> {
+	) -> Result<(Array<T>, Vec<syntax::Parameter>), SemanticError> {
 		if N == 0 {
 			return Err(SemanticError::new(ErrorKind::Type, "empty array reference"));
 		}
 		let name = b.symbol("reference")?;
-		out.push(syntax::Parameter {
+		let declaration = syntax::Parameter {
 			name: name.clone(),
 			ty: syntax::Type::Array {
 				element: Box::new(T::syntax_type()?),
@@ -114,42 +105,34 @@ impl<T: Classical, const N: usize> Signature for ArrayRef<T, N> {
 				reference: true,
 			},
 			mutable: self.mutable,
-		});
-		Ok(Array {
-			owner: b.owner,
-			name,
-			marker: PhantomData,
-		})
+		};
+		Ok((
+			Array {
+				owner: b.owner,
+				name,
+				marker: PhantomData,
+			},
+			vec![declaration],
+		))
 	}
 	fn arguments(
 		&self,
 		b: &Builder,
 		a: Array<T>,
-		out: &mut Vec<syntax::Expression>,
-	) -> Result<(), SemanticError> {
+	) -> Result<Vec<syntax::Expression>, SemanticError> {
 		b.check(a.owner)?;
-		out.push(expression(E::Name(a.name)));
-		Ok(())
+		Ok(vec![expression(E::Name(a.name))])
 	}
 }
 impl sealed::Sealed for () {}
 impl Signature for () {
 	type Parameters = ();
 	type Arguments = ();
-	fn parameters(
-		&self,
-		_: &mut Builder,
-		_: &mut Vec<syntax::Parameter>,
-	) -> Result<(), SemanticError> {
-		Ok(())
+	fn parameters(&self, _: &mut Builder) -> Result<((), Vec<syntax::Parameter>), SemanticError> {
+		Ok(((), Vec::new()))
 	}
-	fn arguments(
-		&self,
-		_: &Builder,
-		(): (),
-		_: &mut Vec<syntax::Expression>,
-	) -> Result<(), SemanticError> {
-		Ok(())
+	fn arguments(&self, _: &Builder, (): ()) -> Result<Vec<syntax::Expression>, SemanticError> {
+		Ok(Vec::new())
 	}
 }
 impl<A: Signature, B: Signature> sealed::Sealed for (A, B) {}
@@ -159,18 +142,20 @@ impl<A: Signature, B: Signature> Signature for (A, B) {
 	fn parameters(
 		&self,
 		b: &mut Builder,
-		out: &mut Vec<syntax::Parameter>,
-	) -> Result<Self::Parameters, SemanticError> {
-		Ok((self.0.parameters(b, out)?, self.1.parameters(b, out)?))
+	) -> Result<(Self::Parameters, Vec<syntax::Parameter>), SemanticError> {
+		let (left, mut declarations) = self.0.parameters(b)?;
+		let (right, right_declarations) = self.1.parameters(b)?;
+		declarations.extend(right_declarations);
+		Ok(((left, right), declarations))
 	}
 	fn arguments(
 		&self,
 		b: &Builder,
 		(a, c): Self::Arguments,
-		out: &mut Vec<syntax::Expression>,
-	) -> Result<(), SemanticError> {
-		self.0.arguments(b, a, out)?;
-		self.1.arguments(b, c, out)
+	) -> Result<Vec<syntax::Expression>, SemanticError> {
+		let mut values = self.0.arguments(b, a)?;
+		values.extend(self.1.arguments(b, c)?);
+		Ok(values)
 	}
 }
 /// Builder-owned definition with a compositional parameter list and scalar return type.
@@ -198,8 +183,7 @@ impl Builder {
 			));
 		}
 		let name = self.symbol(name)?;
-		let mut parameters = Vec::new();
-		let handles = signature.parameters(self, &mut parameters)?;
+		let (handles, parameters) = signature.parameters(self)?;
 		let body = self.body(|b| {
 			let result = body(b, handles)?;
 			b.check(result.owner)?;
@@ -230,8 +214,7 @@ impl Builder {
 		arguments: Sig::Arguments,
 	) -> Result<Expr<R>, SemanticError> {
 		self.check(function.owner)?;
-		let mut values = Vec::new();
-		function.signature.arguments(self, arguments, &mut values)?;
+		let values = function.signature.arguments(self, arguments)?;
 		Ok(self.wrap(SharedExpression::leaf(
 			expression(E::Call(function.name.clone(), values)),
 			self.expression_limits,
@@ -247,9 +230,8 @@ pub struct QubitParameter;
 pub struct QubitArrayParameter<const N: usize>;
 fn quantum_parameter(
 	b: &mut Builder,
-	out: &mut Vec<syntax::Parameter>,
 	count: Option<usize>,
-) -> Result<super::Qubit, SemanticError> {
+) -> Result<(super::Qubit, syntax::Parameter), SemanticError> {
 	if count == Some(0) {
 		return Err(SemanticError::new(
 			ErrorKind::Type,
@@ -257,24 +239,22 @@ fn quantum_parameter(
 		));
 	}
 	let name = b.symbol("quantum")?;
-	out.push(syntax::Parameter {
+	let declaration = syntax::Parameter {
 		name: name.clone(),
 		ty: syntax::Type::Qubit(count.map(|n| Box::new(expression(E::Number(n.to_string()))))),
 		mutable: true,
-	});
-	Ok(super::Qubit {
-		owner: b.owner,
-		expression: expression(E::Name(name)),
-	})
+	};
+	Ok((
+		super::Qubit {
+			owner: b.owner,
+			expression: expression(E::Name(name)),
+		},
+		declaration,
+	))
 }
-fn quantum_argument(
-	b: &Builder,
-	q: super::Qubit,
-	out: &mut Vec<syntax::Expression>,
-) -> Result<(), SemanticError> {
+fn quantum_argument(b: &Builder, q: super::Qubit) -> Result<syntax::Expression, SemanticError> {
 	b.check(q.owner)?;
-	out.push(q.expression);
-	Ok(())
+	Ok(q.expression)
 }
 impl sealed::Sealed for QubitParameter {}
 impl Signature for QubitParameter {
@@ -283,17 +263,16 @@ impl Signature for QubitParameter {
 	fn parameters(
 		&self,
 		b: &mut Builder,
-		out: &mut Vec<syntax::Parameter>,
-	) -> Result<Self::Parameters, SemanticError> {
-		quantum_parameter(b, out, None)
+	) -> Result<(Self::Parameters, Vec<syntax::Parameter>), SemanticError> {
+		let (handle, declaration) = quantum_parameter(b, None)?;
+		Ok((handle, vec![declaration]))
 	}
 	fn arguments(
 		&self,
 		b: &Builder,
 		q: Self::Arguments,
-		out: &mut Vec<syntax::Expression>,
-	) -> Result<(), SemanticError> {
-		quantum_argument(b, q, out)
+	) -> Result<Vec<syntax::Expression>, SemanticError> {
+		Ok(vec![quantum_argument(b, q)?])
 	}
 }
 impl<const N: usize> sealed::Sealed for QubitArrayParameter<N> {}
@@ -303,17 +282,16 @@ impl<const N: usize> Signature for QubitArrayParameter<N> {
 	fn parameters(
 		&self,
 		b: &mut Builder,
-		out: &mut Vec<syntax::Parameter>,
-	) -> Result<Self::Parameters, SemanticError> {
-		quantum_parameter(b, out, Some(N))
+	) -> Result<(Self::Parameters, Vec<syntax::Parameter>), SemanticError> {
+		let (handle, declaration) = quantum_parameter(b, Some(N))?;
+		Ok((handle, vec![declaration]))
 	}
 	fn arguments(
 		&self,
 		b: &Builder,
 		q: Self::Arguments,
-		out: &mut Vec<syntax::Expression>,
-	) -> Result<(), SemanticError> {
-		quantum_argument(b, q, out)
+	) -> Result<Vec<syntax::Expression>, SemanticError> {
+		Ok(vec![quantum_argument(b, q)?])
 	}
 }
 /// Builder-owned effectful procedure with no return value.
@@ -340,8 +318,7 @@ impl Builder {
 			));
 		}
 		let name = self.symbol(name)?;
-		let mut parameters = Vec::new();
-		let handles = signature.parameters(self, &mut parameters)?;
+		let (handles, parameters) = signature.parameters(self)?;
 		let body = self.body(|b| body(b, handles))?;
 		self.push(S::Subroutine {
 			name: name.clone(),
@@ -364,8 +341,7 @@ impl Builder {
 		arguments: Sig::Arguments,
 	) -> Result<(), SemanticError> {
 		self.check(function.owner)?;
-		let mut values = Vec::new();
-		function.signature.arguments(self, arguments, &mut values)?;
+		let values = function.signature.arguments(self, arguments)?;
 		self.push(S::Expression(expression(E::Call(
 			function.name.clone(),
 			values,
@@ -406,34 +382,34 @@ impl<T: Classical, const R: usize> Signature for RankedArrayRef<T, R> {
 	fn parameters(
 		&self,
 		b: &mut Builder,
-		out: &mut Vec<syntax::Parameter>,
-	) -> Result<Self::Parameters, SemanticError> {
+	) -> Result<(Self::Parameters, Vec<syntax::Parameter>), SemanticError> {
 		let name = b.symbol("ranked_reference")?;
 		let ty = super::ranked::array_type::<T>(&self.shape, true)?;
-		out.push(syntax::Parameter {
+		let declaration = syntax::Parameter {
 			name: name.clone(),
 			ty,
 			mutable: self.mutable,
-		});
-		Ok(super::RankedArray {
-			owner: b.owner,
-			expression: expression(E::Name(name)),
-			shape: self.shape,
-			marker: PhantomData,
-		})
+		};
+		Ok((
+			super::RankedArray {
+				owner: b.owner,
+				expression: expression(E::Name(name)),
+				shape: self.shape,
+				marker: PhantomData,
+			},
+			vec![declaration],
+		))
 	}
 	fn arguments(
 		&self,
 		b: &Builder,
 		array: Self::Arguments,
-		out: &mut Vec<syntax::Expression>,
-	) -> Result<(), SemanticError> {
+	) -> Result<Vec<syntax::Expression>, SemanticError> {
 		b.check(array.owner)?;
 		if array.shape != self.shape {
 			return Err(SemanticError::new(ErrorKind::Type, "reference array shape"));
 		}
-		out.push(array.expression);
-		Ok(())
+		Ok(vec![array.expression])
 	}
 }
 
@@ -465,8 +441,7 @@ impl Builder {
 		}
 		let ty = super::ranked::array_type::<T>(&shape, false)?;
 		let name = self.symbol(name)?;
-		let mut parameters = Vec::new();
-		let handles = signature.parameters(self, &mut parameters)?;
+		let (handles, parameters) = signature.parameters(self)?;
 		let body = self.body(|b| {
 			let result = body(b, handles)?;
 			b.check(result.owner)?;
@@ -499,8 +474,7 @@ impl Builder {
 		arguments: Sig::Arguments,
 	) -> Result<super::RankedArray<T, R>, SemanticError> {
 		self.check(function.owner)?;
-		let mut values = Vec::new();
-		function.signature.arguments(self, arguments, &mut values)?;
+		let values = function.signature.arguments(self, arguments)?;
 		Ok(super::RankedArray {
 			owner: self.owner,
 			expression: expression(E::Call(function.name.clone(), values)),

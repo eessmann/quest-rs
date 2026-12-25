@@ -83,13 +83,7 @@ pub fn collect_quest_api(package: &quest_build::NativePackage) -> Result<Vec<Api
 		.into());
 	}
 
-	let mut items = Vec::new();
-	collect_function_decls(
-		translation_unit.get_entity(),
-		&include_root,
-		&mut BTreeSet::new(),
-		&mut items,
-	);
+	let mut items = collect_function_decls(translation_unit.get_entity(), &include_root);
 	items.sort_by(|left, right| {
 		left.overload_key
 			.cmp(&right.overload_key)
@@ -246,22 +240,32 @@ fn clang_command() -> String {
 	})
 }
 
-fn collect_function_decls(
-	entity: Entity<'_>,
-	include_root: &Path,
-	seen: &mut BTreeSet<String>,
-	items: &mut Vec<ApiItem>,
-) {
-	if entity.get_kind() == EntityKind::FunctionDecl
-		&& let Some(item) = api_item_from_entity(entity, include_root)
-		&& seen.insert(item.overload_key.clone())
-	{
-		items.push(item);
+fn collect_function_decls(entity: Entity<'_>, include_root: &Path) -> Vec<ApiItem> {
+	struct Collector<'a> {
+		include_root: &'a Path,
+		seen: BTreeSet<String>,
+		items: Vec<ApiItem>,
 	}
-
-	for child in entity.get_children() {
-		collect_function_decls(child, include_root, seen, items);
+	impl Collector<'_> {
+		fn visit(&mut self, entity: Entity<'_>) {
+			if entity.get_kind() == EntityKind::FunctionDecl
+				&& let Some(item) = api_item_from_entity(entity, self.include_root)
+				&& self.seen.insert(item.overload_key.clone())
+			{
+				self.items.push(item);
+			}
+			for child in entity.get_children() {
+				self.visit(child);
+			}
+		}
 	}
+	let mut collector = Collector {
+		include_root,
+		seen: BTreeSet::new(),
+		items: Vec::new(),
+	};
+	collector.visit(entity);
+	collector.items
 }
 
 fn api_item_from_entity(entity: Entity<'_>, include_root: &Path) -> Option<ApiItem> {

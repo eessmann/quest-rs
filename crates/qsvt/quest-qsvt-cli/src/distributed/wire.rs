@@ -66,7 +66,7 @@ pub fn encode(input: &FrozenInput) -> Result<Vec<u8>> {
 		bytes.extend_from_slice(&word(n)?);
 	}
 	for matrix in matrices {
-		write_matrix(&mut bytes, matrix)?;
+		bytes = write_matrix(bytes, matrix)?;
 	}
 	for values in [&input.input, &input.reference] {
 		bytes.extend_from_slice(&word(values.len())?);
@@ -81,7 +81,7 @@ pub fn encode(input: &FrozenInput) -> Result<Vec<u8>> {
 	}
 	Ok(bytes)
 }
-fn write_matrix(bytes: &mut Vec<u8>, matrix: MatRef<'_, C>) -> Result<()> {
+fn write_matrix(mut bytes: Vec<u8>, matrix: MatRef<'_, C>) -> Result<Vec<u8>> {
 	bytes.extend_from_slice(&word(matrix.nrows())?);
 	bytes.extend_from_slice(&word(matrix.ncols())?);
 	for row in 0..matrix.nrows() {
@@ -91,7 +91,7 @@ fn write_matrix(bytes: &mut Vec<u8>, matrix: MatRef<'_, C>) -> Result<()> {
 			bytes.extend_from_slice(&z.im.to_le_bytes());
 		}
 	}
-	Ok(())
+	Ok(bytes)
 }
 const fn route_word(route: TransformRoute) -> Result<usize> {
 	Ok(match route {

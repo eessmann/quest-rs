@@ -91,15 +91,15 @@ impl VerifiedFusionOrder {
 		}
 		// Non-fusable effectful instructions must not be dropped by fusion.
 		for instruction in &source.instructions {
-			if instruction.operation.contains_stochastic()
+			if (instruction.operation.contains_stochastic()
 				|| matches!(
 					instruction.operation,
 					crate::quantum::Operation::Conditional { .. }
 						| crate::quantum::Operation::Oracle { .. }
-				) {
-				if !ids.contains(&instruction.id) {
-					return Err(Error::Unsupported("fusion dropped fixed operation"));
-				}
+				))
+				&& !ids.contains(&instruction.id)
+			{
+				return Err(Error::Unsupported("fusion dropped fixed operation"));
 			}
 		}
 		Ok(Self {
@@ -374,9 +374,7 @@ impl FusedRegion {
 				&mut bytes,
 				self.bindings
 					.len()
-					.checked_mul(
-						const { size_of::<(ParameterId, f64)>() + 5 * size_of::<usize>() },
-					)
+					.checked_mul(const { size_of::<(ParameterId, f64)>() + 5 * size_of::<usize>() })
 					.ok_or(Error::Budget("fused storage"))?,
 			)?;
 			add_retained(&mut bytes, self.provenance.retained_bytes()?)?;

@@ -266,7 +266,8 @@ impl<'library> Requests<'library> {
 		ssa: &quest_compile::language::ssa::VerifiedProgram,
 		oracles: &BTreeMap<usize, OracleFragment>,
 	) -> Result<BTreeMap<usize, (OracleId, bool)>> {
-		self.oracles.structured(num_qubits, ssa, oracles, &mut self.budget)?;
+		self.oracles
+			.structured(num_qubits, ssa, oracles, &mut self.budget)?;
 		let mut ids = BTreeMap::new();
 		for capture in ssa.reachable_oracles() {
 			if let Some(fragment) = oracles.get(capture)

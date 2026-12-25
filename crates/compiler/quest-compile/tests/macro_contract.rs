@@ -100,9 +100,7 @@ fn full_macro_gate_inventory_matches_builder() -> Result<()> {
 		&[],
 	)?;
 	let a = trace(&macro_program.compile()?)?;
-	let b = trace(
-		&Program::<Constructed>::from_region(builder.finish()?, &[])?.compile()?,
-	)?;
+	let b = trace(&Program::<Constructed>::from_region(builder.finish()?, &[])?.compile()?)?;
 	expect_eq!(a.len(), b.len());
 	for (a, b) in a.iter().zip(&b) {
 		expect_eq!(&a.targets, &b.targets);

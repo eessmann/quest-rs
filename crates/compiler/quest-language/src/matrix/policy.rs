@@ -59,11 +59,11 @@ pub fn allocate(
 // sequential col-major/row-major matvec paths use no dynamic scratch. Inputs
 // here are admitted owned column-major matrices, or their adjoint views.
 pub(super) fn multiply_into<T: Conjugate<Canonical = Complex64>>(
-	out: &mut Mat<Complex64>,
+	mut out: Mat<Complex64>,
 	lhs: impl AsMatRef<T = T, Rows = usize, Cols = usize>,
 	rhs: MatRef<'_, Complex64>,
 	accum: Accum,
-) {
+) -> Mat<Complex64> {
 	let lhs = lhs.as_mat_ref();
 	for col in 0..rhs.ncols() {
 		faer::linalg::matmul::matmul(
@@ -75,4 +75,5 @@ pub(super) fn multiply_into<T: Conjugate<Canonical = Complex64>>(
 			Par::Seq,
 		);
 	}
+	out
 }

@@ -112,12 +112,11 @@ pub fn quarter_turns(value: &RBig) -> Option<usize> {
 		.filter(|value| *value < 8)
 }
 pub(super) fn emit_phase(
-	output: &mut Vec<ResolvedGate>,
 	quarter: usize,
 	target: usize,
 	wires: &[(Wire, Place)],
 	source: &ResolvedGate,
-) -> Result<()> {
+) -> Result<Vec<ResolvedGate>> {
 	let kinds: &[G] = match quarter {
 		0 => &[],
 		1 => &[G::T],
@@ -129,10 +128,10 @@ pub(super) fn emit_phase(
 		7 => &[G::Tdg],
 		_ => return Err(LanguageError::Unsupported("non-Clifford phase output").into()),
 	};
-	for &kind in kinds {
-		output.push(exact_gate(kind, &[target], wires, source)?);
-	}
-	Ok(())
+	kinds
+		.iter()
+		.map(|&kind| exact_gate(kind, &[target], wires, source))
+		.collect()
 }
 pub fn lower_affine(
 	input: &[A],
@@ -156,7 +155,7 @@ pub fn lower_affine(
 				let Some(quarter) = quarter_turns(coefficient) else {
 					return Ok(None);
 				};
-				emit_phase(&mut output, quarter, *target, wires, source)?;
+				output.extend(emit_phase(quarter, *target, wires, source)?);
 			}
 			A::GlobalPhase { coefficient } => {
 				let Some(quarter) = quarter_turns(coefficient) else {

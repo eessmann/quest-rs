@@ -3,7 +3,7 @@ use googletest::{Result, prelude::*};
 use quest_compile::prelude::*;
 use quest_compile::*;
 
-fn options(width: usize, approximation: ApproximationMode) -> TargetOptions {
+fn options(width: usize, approximation: ApproximationMode) -> quest_compile::Result<TargetOptions> {
 	let target = OptimizationTarget::once(
 		DeploymentSnapshot::new(
 			DeploymentKind::StateVector,
@@ -14,22 +14,19 @@ fn options(width: usize, approximation: ApproximationMode) -> TargetOptions {
 			0,
 			1,
 			1 << width,
-		)
-		.expect("valid deployment"),
+		)?,
 		CostProfile::NativeV2(NativeWeights::default()),
-	)
-	.expect("valid target");
-	TargetOptions::default_for(target).with_approximation(approximation)
+	)?;
+	Ok(TargetOptions::default_for(target).with_approximation(approximation))
 }
 
 #[gtest]
 fn structured_pipeline_runs_exact_cleanup_before_terminal_fusion() -> Result<()> {
-	let program = Program::<Constructed>::parse("qubit q; h q; h q;", "pipeline.qasm")?.compile()?;
-	let outcome = TargetOptimizer::from_executable(
-		program,
-		options(1, ApproximationMode::Disabled),
-	)?
-	.optimize()?;
+	let program =
+		Program::<Constructed>::parse("qubit q; h q; h q;", "pipeline.qasm")?.compile()?;
+	let outcome =
+		TargetOptimizer::from_executable(program, options(1, ApproximationMode::Disabled)?)?
+			.optimize()?;
 	expect_eq!(outcome.claim().kind(), PassClaim::ExactAlgebra);
 	expect_eq!(outcome.fused_window_count(), 0);
 	expect_true!(outcome.as_target_plan().ssa.blocks().iter().all(|block| {
@@ -46,8 +43,8 @@ fn structured_pipeline_runs_exact_cleanup_before_terminal_fusion() -> Result<()>
 
 #[gtest]
 fn structured_clifford_search_keeps_exact_cleanup_and_skips_numerical_fusion() -> Result<()> {
-	let program =
-		Program::<Constructed>::parse("qubit q; h q; h q; h q; x q;", "clifford.qasm")?.compile()?;
+	let program = Program::<Constructed>::parse("qubit q; h q; h q; h q; x q;", "clifford.qasm")?
+		.compile()?;
 	let deployment =
 		DeploymentSnapshot::new(DeploymentKind::StateVector, 1, false, false, false, 0, 1, 2)?;
 	let opts = TargetOptions::default_for(OptimizationTarget::once(
@@ -81,7 +78,7 @@ fn structured_pipeline_scopes_fusion_to_the_selected_target_program() -> Result<
 		let program = Program::<Constructed>::parse(source, "mixed.qasm")?.compile()?;
 		let snapshot = program.ssa().snapshot();
 		let outcome =
-			TargetOptimizer::from_executable(program, options(1, ApproximationMode::Disabled))?
+			TargetOptimizer::from_executable(program, options(1, ApproximationMode::Disabled)?)?
 				.optimize()?;
 		expect_eq!(
 			outcome.source_snapshot_id(),
@@ -105,7 +102,7 @@ fn structured_pipeline_compares_branch_blocks_without_frequency_assumptions() ->
 	)?
 	.compile()?;
 	let outcome =
-		TargetOptimizer::from_executable(program, options(1, ApproximationMode::Disabled))?
+		TargetOptimizer::from_executable(program, options(1, ApproximationMode::Disabled)?)?
 			.optimize()?;
 	expect_true!(
 		outcome
@@ -146,8 +143,12 @@ fn structured_pipeline_declines_unknown_mpi_communication() -> Result<()> {
 #[gtest]
 fn structured_pipeline_rejects_wrong_deployment_before_resource_fallback() -> Result<()> {
 	let program = Program::<Constructed>::parse("qubit q; h q; h q;", "width.qasm")?.compile()?;
-	let result = TargetOptimizer::from_executable(program, options(2, ApproximationMode::Disabled));
-	expect_true!(matches!(result, Err(Error::Budget("optimizer target width"))));
+	let result =
+		TargetOptimizer::from_executable(program, options(2, ApproximationMode::Disabled)?);
+	expect_true!(matches!(
+		result,
+		Err(Error::Budget("optimizer target width"))
+	));
 	Ok(())
 }
 
@@ -155,7 +156,7 @@ fn structured_pipeline_rejects_wrong_deployment_before_resource_fallback() -> Re
 fn global_approximation_rejected_on_structured_target_admission() -> Result<()> {
 	let program = Program::<Constructed>::parse("qubit q; h q; x q;", "global.qasm")?.compile()?;
 	let mode = ApproximationMode::global(RBig::from_parts_signed(1.into(), 100.into()))?;
-	expect_true!(TargetOptimizer::from_executable(program, options(1, mode)).is_err());
+	expect_true!(TargetOptimizer::from_executable(program, options(1, mode)?).is_err());
 	Ok(())
 }
 
@@ -167,7 +168,7 @@ fn user_gate_bodies_stay_symbolic_for_inverse_and_negative_power() -> Result<()>
 	)?
 	.compile()?;
 	let outcome =
-		TargetOptimizer::from_executable(program, options(1, ApproximationMode::Disabled))?
+		TargetOptimizer::from_executable(program, options(1, ApproximationMode::Disabled)?)?
 			.optimize()?;
 	expect_eq!(outcome.fused_window_count(), 0);
 	expect_true!(outcome.as_target_plan().oracles.is_empty());
@@ -182,7 +183,7 @@ fn mixed_parameter_bodies_fuse_and_dynamic_windows_stay_separate() -> Result<()>
 	)?
 	.compile()?;
 	let outcome =
-		TargetOptimizer::from_executable(program, options(1, ApproximationMode::Disabled))?
+		TargetOptimizer::from_executable(program, options(1, ApproximationMode::Disabled)?)?
 			.optimize()?;
 	expect_eq!(outcome.fused_window_count(), 1);
 	expect_eq!(outcome.as_target_plan().oracles.len(), 1);
@@ -190,7 +191,7 @@ fn mixed_parameter_bodies_fuse_and_dynamic_windows_stay_separate() -> Result<()>
 		Program::<Constructed>::parse("qubit[2] q; input int i; h q[i]; x q[i];", "dynamic.qasm")?
 			.compile()?;
 	let outcome =
-		TargetOptimizer::from_executable(program, options(2, ApproximationMode::Disabled))?
+		TargetOptimizer::from_executable(program, options(2, ApproximationMode::Disabled)?)?
 			.optimize()?;
 	expect_eq!(outcome.fused_window_count(), 0);
 	Ok(())
@@ -200,7 +201,7 @@ fn mixed_parameter_bodies_fuse_and_dynamic_windows_stay_separate() -> Result<()>
 fn target_program_releases_all_ledger_leases_on_drop() -> Result<()> {
 	let program = Program::<Constructed>::parse("qubit q; h q; x q;", "lease.qasm")?.compile()?;
 	let outcome =
-		TargetOptimizer::from_executable(program, options(1, ApproximationMode::Disabled))?
+		TargetOptimizer::from_executable(program, options(1, ApproximationMode::Disabled)?)?
 			.optimize()?;
 	expect_eq!(outcome.fused_window_count(), 1);
 	let ledger = outcome.ledger().clone();
@@ -215,7 +216,7 @@ fn target_program_releases_all_ledger_leases_on_drop() -> Result<()> {
 #[gtest]
 fn target_program_reports_configured_matrix_skip() -> Result<()> {
 	let program = Program::<Constructed>::parse("qubit q; h q; x q;", "limit.qasm")?.compile()?;
-	let opts = options(1, ApproximationMode::Disabled).with_terminal(TerminalOptions::new(
+	let opts = options(1, ApproximationMode::Disabled)?.with_terminal(TerminalOptions::new(
 		64,
 		1,
 		32,

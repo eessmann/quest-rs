@@ -19,10 +19,7 @@ fn target(width: usize) -> quest_compile::Result<OptimizationTarget> {
 		CostProfile::NativeV2(quest_compile::NativeWeights::default()),
 	)
 }
-fn optimize_bound(
-	bound: BoundRegion,
-	options: TargetOptions,
-) -> Result<TargetRegion> {
+fn optimize_bound(bound: BoundRegion, options: TargetOptions) -> Result<TargetRegion> {
 	Ok(bound.optimize_for_with(options).map_err(|err| match err {
 		CompilerError::Semantic(e) => e,
 		_ => Error::Unsupported("target optimize failed"),
@@ -113,7 +110,10 @@ fn terminal_fusion_improves_native_score_and_marks_rounding() -> Result<()> {
 	let snapshot = bound.snapshot_id();
 	let outcome = optimize_bound(bound, TargetOptions::default_for(target(1)?))?;
 	expect_eq!(outcome.instructions().len(), 1);
-	expect_eq!(outcome.source_snapshot_id(), OptimizerSnapshot::Bound(snapshot));
+	expect_eq!(
+		outcome.source_snapshot_id(),
+		OptimizerSnapshot::Bound(snapshot)
+	);
 	expect_eq!(
 		outcome.claim().output(),
 		OptimizerSnapshot::Target(outcome.snapshot_id())

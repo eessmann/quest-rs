@@ -41,9 +41,11 @@ pub(super) const fn stop_precedence(reason: StopReason) -> u8 {
 	}
 }
 
-pub(super) const fn record_stop_reason(current: &mut StopReason, next: StopReason) {
-	if stop_precedence(next) > stop_precedence(*current) {
-		*current = next;
+pub(super) const fn merge_stop_reason(current: StopReason, next: StopReason) -> StopReason {
+	if stop_precedence(next) > stop_precedence(current) {
+		next
+	} else {
+		current
 	}
 }
 
@@ -96,12 +98,8 @@ pub(super) fn score_candidate(
 			fusion: None,
 		});
 	}
-	let result = crate::optimize::TerminalSearch::run(
-		bound,
-		config.terminal(),
-		config.target(),
-		ledger,
-	)?;
+	let result =
+		crate::optimize::TerminalSearch::run(bound, config.terminal(), config.target(), ledger)?;
 	let status = result.report.status();
 	let score = result
 		.report
@@ -167,7 +165,7 @@ impl Selection<'_> {
 		stop: &mut StopReason,
 	) -> Result<bool> {
 		if candidate.scored.status != TerminalStatus::Complete {
-			record_stop_reason(stop, terminal_stop(candidate.scored.status));
+			*stop = merge_stop_reason(*stop, terminal_stop(candidate.scored.status));
 		}
 		report.admitted = report
 			.admitted

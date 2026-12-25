@@ -19,10 +19,7 @@ mod snapshot_tests {
 		expect_eq!(fused.source_bound_snapshot_id(), input);
 		expect_eq!(fusion.claim().kind(), PassClaim::Unchanged);
 		expect_eq!(fusion.claim().input(), OptimizerSnapshot::Bound(input));
-		expect_eq!(
-			fusion.claim().output(),
-			OptimizerSnapshot::Bound(input)
-		);
+		expect_eq!(fusion.claim().output(), OptimizerSnapshot::Bound(input));
 		Ok(())
 	}
 

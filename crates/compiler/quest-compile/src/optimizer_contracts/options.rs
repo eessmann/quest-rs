@@ -77,7 +77,7 @@ impl TargetOptions {
 		}
 	}
 	#[must_use]
-	pub fn with_limits(mut self, limits: OptimizationLimits) -> Self {
+	pub const fn with_limits(mut self, limits: OptimizationLimits) -> Self {
 		self.limits = limits;
 		self
 	}

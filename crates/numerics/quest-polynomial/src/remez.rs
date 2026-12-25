@@ -420,7 +420,7 @@ where
 	/// Returns the owning request, last candidate, root coverage and accounting.
 	pub fn run(mut self) -> RemezOutcome<F, P, I, D, L, A> {
 		let work = Budget::new(self.options.limits.resources.max_work_units);
-		let mut attempt = Attempt {
+		let attempt = Attempt {
 			precision_bits: self.point.precision_bits(),
 			iterations: 0,
 			work: 0,
@@ -439,36 +439,46 @@ where
 				&mut interval,
 				&self.solver,
 				&self.options,
-				&mut attempt,
+				attempt,
 			)
 		};
-		attempt.work = work.used();
 		match result {
-			Ok(exchange::Established {
-				polynomial,
-				uniform: upper,
-				lower,
-				gap,
-			}) => Ok(RemezResult {
-				request: self,
-				polynomial,
-				binary64_export: attempt.binary64_export.clone(),
-				uniform: UniformErrorCertificate {
-					bound: upper,
-					_evidence: PhantomData,
-				},
-				minimax: MinimaxGapCertificate {
-					lower,
-					gap,
-					_evidence: PhantomData,
-				},
-				attempts: vec![attempt],
-			}),
-			Err(error) => Err(RemezFailure {
-				request: Box::new(self),
-				error,
-				attempts: vec![attempt],
-			}),
+			Ok(exchange::RunSuccess {
+				established:
+					exchange::Established {
+						polynomial,
+						uniform: upper,
+						lower,
+						gap,
+					},
+				mut attempt,
+			}) => {
+				attempt.work = work.used();
+				Ok(RemezResult {
+					request: self,
+					polynomial,
+					binary64_export: attempt.binary64_export.clone(),
+					uniform: UniformErrorCertificate {
+						bound: upper,
+						_evidence: PhantomData,
+					},
+					minimax: MinimaxGapCertificate {
+						lower,
+						gap,
+						_evidence: PhantomData,
+					},
+					attempts: vec![attempt],
+				})
+			}
+			Err(failure) => {
+				let exchange::RunFailure { error, mut attempt } = *failure;
+				attempt.work = work.used();
+				Err(RemezFailure {
+					request: Box::new(self),
+					error,
+					attempts: vec![attempt],
+				})
+			}
 		}
 	}
 }

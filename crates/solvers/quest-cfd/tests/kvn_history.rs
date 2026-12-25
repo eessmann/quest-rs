@@ -202,11 +202,12 @@ fn concurrent_assembly_storage_is_charged_exactly() -> Result<(), Box<dyn std::e
 		+ 2 * (4 * (std::mem::size_of::<Complex64>() + std::mem::size_of::<usize>())
 			+ 3 * std::mem::size_of::<usize>())
 		+ 4 * triplet;
-	// The generator, wrapper, initial state, two-node RHS and one source buffer stay
-	// live beside the canonical assembly; nodes keep no time or weight arrays.
+	// The generator, wrapper, initial state and two-node RHS stay live beside
+	// the canonical assembly; sparse source visiting allocates no source buffer
+	// and nodes keep no time or weight arrays.
 	let concurrent = zero.retained_bytes()?
 		+ std::mem::size_of::<HistorySystem>()
-		+ (1 + 2 + 1) * std::mem::size_of::<Complex64>();
+		+ (1 + 2) * std::mem::size_of::<Complex64>();
 	let grid = TemporalGrid::new(1.0, 1, TemporalOrder::Dg1)?;
 	let assemble = |max_bytes| {
 		HistorySystem::assemble(

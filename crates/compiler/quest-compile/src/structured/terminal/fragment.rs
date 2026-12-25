@@ -1,8 +1,7 @@
 //! Keep finite matrices live until the new SSA and oracle bank are admitted.
 use super::{Result, count};
 use crate::{
-	BudgetCategory, BudgetLease, BudgetLedger, FusedRegion, MatrixPolicy, Operation,
-	OracleFragment,
+	BudgetCategory, BudgetLease, BudgetLedger, FusedRegion, MatrixPolicy, Operation, OracleFragment,
 };
 
 pub(super) fn freeze(

@@ -19,8 +19,7 @@ fn digest(value: &str) -> String {
 		.collect()
 }
 const VERSION: u32 = 4;
-const CONVENTIONS: &str =
-	"quest-ssa-v1;target0-lsb;full-phase;signed-controls;binary64-captures;exact-affine-distinct;portable-v4";
+const CONVENTIONS: &str = "quest-ssa-v1;target0-lsb;full-phase;signed-controls;binary64-captures;exact-affine-distinct;portable-v4";
 #[derive(Debug, Clone, Copy)]
 pub struct ArtifactLimits {
 	pub bytes: usize,
@@ -106,6 +105,7 @@ impl Program<Executable> {
 	/// Export a versioned compiled publication, retaining the executable graph and capture banks.
 	/// # Errors
 	/// Rejects invalid semantic candidates, incompatible interfaces, and configured resource limits.
+	#[allow(clippy::too_many_lines)]
 	pub fn export_compiled(&self, limits: ArtifactLimits) -> Result<String> {
 		let retained = self.state.verified.retained_bytes()?;
 		let matrix_copies = self.quantum_payloads().values().try_fold(0usize, |n, p| {

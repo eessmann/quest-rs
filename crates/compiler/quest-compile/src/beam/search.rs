@@ -1,5 +1,4 @@
 //! Single private owner of finite beam search admission, selection and publication.
-use super::{RegionBeamRun, SelectedRegion};
 use super::adapter::bound_as_ideal;
 #[cfg(feature = "workers")]
 use super::admission::{ApproxAdmission, WorkerWork, reserve_approx_allowance, reserve_worker};
@@ -11,7 +10,7 @@ use super::proposal::{LocalGenerator, Proposal};
 #[cfg(feature = "workers")]
 use super::schedule::{ModeCursor, ParentWorkerState};
 use super::scoring::{
-	Selection, budget_stop, forecast_stop, precedes, record_stop_reason, score_candidate,
+	Selection, budget_stop, forecast_stop, merge_stop_reason, precedes, score_candidate,
 	score_generated, terminal_stop,
 };
 #[cfg(feature = "workers")]
@@ -23,6 +22,7 @@ use super::worker::{
 	ApproxEvidence, WorkerContext, attach_approx_history, attach_exact_history, exact_mitm_hint,
 	mitm_status, record_worker_decline, rotation_count, single_rotation_offset, zx_generation,
 };
+use super::{RegionBeamRun, SelectedRegion};
 #[cfg(feature = "workers")]
 use crate::RBig;
 #[cfg(feature = "workers")]
@@ -110,6 +110,7 @@ pub(super) struct SearchOwner<'a> {
 }
 
 impl<'a> SearchOwner<'a> {
+	#[allow(clippy::too_many_lines)]
 	pub(super) fn run_region(
 		source: Box<QuantumRegion>,
 		bound: BoundRegion,
@@ -155,16 +156,16 @@ impl<'a> SearchOwner<'a> {
 			let before_forecast = original.original_cost;
 			let after_forecast = Some(original.cost);
 			let reordered = original.reordered;
-			let (selected, snap) = match original.terminal {
-				Some(fused) => {
-					let snap = OptimizerSnapshot::Fused(fused.snapshot_id());
-					(SelectedRegion::Fused(fused), snap)
-				}
-				None => {
+			let (selected, snap) = original.terminal.map_or_else(
+				|| {
 					let snap = OptimizerSnapshot::Bound(bound.snapshot_id());
 					(SelectedRegion::Bound(bound), snap)
-				}
-			};
+				},
+				|fused| {
+					let snap = OptimizerSnapshot::Fused(fused.snapshot_id());
+					(SelectedRegion::Fused(fused), snap)
+				},
+			);
 			report.select([original.claim], snap)?;
 			return Ok(RegionBeamRun {
 				selected,
@@ -197,13 +198,12 @@ impl<'a> SearchOwner<'a> {
 		}];
 		#[cfg(feature = "workers")]
 		let (worker, next_seed, worker_report_allowance) = if let Some(context) = worker {
-			match reserve_trace_storage(
-				ledger,
-				beam.workers(),
-				&mut report.worker_trace,
-				&mut report.worker_failures,
-			) {
-				Ok(value) => (Some(context), Some(context.seed), Some(value)),
+			match reserve_trace_storage(ledger, beam.workers()) {
+				Ok((value, trace, failures)) => {
+					report.worker_trace = trace;
+					report.worker_failures = failures;
+					(Some(context), Some(context.seed), Some(value))
+				}
 				Err(error @ Error::Budget("beam worker trace")) => return Err(error.into()),
 				Err(error) => {
 					stop_reason = budget_stop(error)?;
@@ -359,7 +359,7 @@ impl<'a> SearchOwner<'a> {
 	}
 
 	const fn record_stop_reason(&mut self, reason: StopReason) {
-		record_stop_reason(&mut self.stop_reason, reason);
+		self.stop_reason = merge_stop_reason(self.stop_reason, reason);
 	}
 
 	#[cfg(feature = "workers")]
@@ -712,7 +712,8 @@ impl<'a> SearchOwner<'a> {
 				}
 				Ok(TurnOutcome::NoDispatch)
 			}
-			crate::WorkerError::Budget(_) => {
+			crate::WorkerError::Budget(_)
+			| crate::WorkerError::Worker(crate::optimizer::Error::OutputLimit) => {
 				self.bump_exhaustion("beam generator reports")?;
 				if let Some(window) = dispatched {
 					self.record_dispatch(
@@ -755,21 +756,6 @@ impl<'a> SearchOwner<'a> {
 				}
 				self.record_stop_reason(StopReason::Timeout);
 				Ok(TurnOutcome::StopSearch)
-			}
-			crate::WorkerError::Worker(crate::optimizer::Error::OutputLimit) => {
-				self.bump_exhaustion("beam generator reports")?;
-				if let Some(window) = dispatched {
-					self.record_dispatch(
-						parent,
-						family,
-						seed,
-						Some(window),
-						BeamWorkerDisposition::RejectedAdmission,
-					)?;
-					Ok(TurnOutcome::Dispatched(window.1))
-				} else {
-					Ok(TurnOutcome::NoDispatch)
-				}
 			}
 			crate::WorkerError::Worker(crate::optimizer::Error::Failed { status, stderr }) => {
 				if let Some(window) = dispatched {

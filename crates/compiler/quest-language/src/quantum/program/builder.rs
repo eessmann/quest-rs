@@ -316,8 +316,7 @@ impl QuantumRegionBuilder {
 		}
 	}
 	pub(super) fn check_angle(&self, a: &Angle) -> Result<()> {
-		let mut ids = vec![];
-		a.parameters(&mut ids)?;
+		let ids = a.parameters()?;
 		if ids
 			.iter()
 			.any(|x| x.owner != self.owner || x.index >= self.parameters.len())

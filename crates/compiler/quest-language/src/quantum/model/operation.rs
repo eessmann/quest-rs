@@ -346,7 +346,11 @@ impl SemanticOperation {
 	}
 	/// Visit this operation and every body nested inside `Conditional` wrappers.
 	pub fn visit_nested(&self, visitor: &mut impl FnMut(&Self)) {
-		fn walk(op: &SemanticOperation, depth: usize, visitor: &mut impl FnMut(&SemanticOperation)) {
+		fn walk(
+			op: &SemanticOperation,
+			depth: usize,
+			visitor: &mut impl FnMut(&SemanticOperation),
+		) {
 			visitor(op);
 			if depth < MAX_CONDITIONAL_DEPTH
 				&& let SemanticOperation::Conditional { operation, .. } = op

@@ -291,19 +291,19 @@ fn run(
 		"distributed",
 		json!({"rank":rank,"ranks":size,"root_io_and_synthesis":true,"full_state_gather":false}),
 	)?;
-	match request.workflow {
-		Workflow::Embedded => embedded_run(comm, transform, &input, &mut report, context)?,
-		Workflow::Overlap => overlap_run(comm, transform, input, reference, &mut report, context)?,
-	}
+	let report = match request.workflow {
+		Workflow::Embedded => embedded_run(comm, transform, &input, report, context)?,
+		Workflow::Overlap => overlap_run(comm, transform, input, reference, report, context)?,
+	};
 	Ok(report)
 }
 fn embedded_run(
 	comm: &MpiCommunicator<'_>,
 	transform: ValidatedTransform,
 	input: &[C],
-	report: &mut Value,
+	mut report: Value,
 	context: &mut Context<'_>,
-) -> Result<()> {
+) -> Result<Value> {
 	let width = transform.operands().num_qubits();
 	let (amplitudes, count) = stage(comm, Operation::CliEmbedding, |rank, _| {
 		let amplitudes = if rank == 0 {
@@ -334,18 +334,22 @@ fn embedded_run(
 	let result = context.measure("execution", Stage::Execution, || {
 		Ok(prepared.run(&mut register)?)
 	})?;
-	crate::set(report, "mass", crate::execution::mass_report(result.mass()))?;
+	crate::set(
+		&mut report,
+		"mass",
+		crate::execution::mass_report(result.mass()),
+	)?;
 	let _ = result.release();
-	Ok(())
+	Ok(report)
 }
 fn overlap_run(
 	comm: &MpiCommunicator<'_>,
 	transform: ValidatedTransform,
 	input: Vec<C>,
 	reference: Vec<C>,
-	report: &mut Value,
+	mut report: Value,
 	context: &mut Context<'_>,
-) -> Result<()> {
+) -> Result<Value> {
 	let environment = context.measure("environment", Stage::Preparation, || {
 		Ok(CollectiveEnvironment::builder(comm).build()?)
 	})?;
@@ -364,21 +368,21 @@ fn overlap_run(
 	)?;
 	let observed = context.measure("execution", Stage::Execution, || Ok(prepared.run()?))?;
 	crate::set(
-		report,
+		&mut report,
 		"overlap",
 		json!([observed.overlap().re, observed.overlap().im]),
 	)?;
 	crate::set(
-		report,
+		&mut report,
 		"normalized_overlap",
 		json!(observed.normalized_overlap().map(|z| [z.re, z.im])),
 	)?;
 	crate::set(
-		report,
+		&mut report,
 		"mass",
 		json!({"retained":observed.retained_mass(),"active":observed.active_mass(),"real_zero":observed.real_zero_mass(),"imaginary_zero":observed.imaginary_zero_mass(),"transformed_norm":observed.transformed_norm(),"native_dispatches":crate::execution::native_dispatch_report(observed.native_dispatches())}),
 	)?;
-	Ok(())
+	Ok(report)
 }
 
 #[cfg(all(test, feature = "rayon"))]

@@ -15,7 +15,7 @@ pub struct RegisterShape<'env> {
 	deployment: RegisterDeployment,
 }
 impl<'env> RegisterShape<'env> {
-	pub(crate) fn of<K: RegisterKind>(register: &Register<'env, K>) -> Self {
+	pub(crate) const fn of<K: RegisterKind>(register: &Register<'env, K>) -> Self {
 		Self {
 			environment: register.resources(),
 			deployment: register.deployment(),
@@ -124,12 +124,12 @@ impl<'env> Stamp<'env> {
 		{
 			return Err(Error::RegisterMismatch);
 		}
-		if let Some(part_req) = part.required_deployment {
-			if self.required_deployment != Some(part_req) {
-				return Err(Error::DeploymentMismatch {
-					reason: "composite root does not cover part target deployment",
-				});
-			}
+		if let Some(part_req) = part.required_deployment
+			&& self.required_deployment != Some(part_req)
+		{
+			return Err(Error::DeploymentMismatch {
+				reason: "composite root does not cover part target deployment",
+			});
 		}
 		Ok(())
 	}
@@ -286,10 +286,10 @@ pub struct NumericalRunToken<'env> {
 	shape: ShapeRunToken<'env>,
 	fingerprint: NumericalFingerprint,
 }
-impl<'env> NumericalRunToken<'env> {
+impl NumericalRunToken<'_> {
 	/// One-way borrow downgrade for shape-only sub-operations.
 	#[cfg(test)]
-	pub(crate) const fn shape_token(&self) -> &ShapeRunToken<'env> {
+	pub(crate) const fn shape_token(&self) -> &ShapeRunToken<'_> {
 		&self.shape
 	}
 	/// Verify register compatibility for environment-only tokens that allocate their own register.

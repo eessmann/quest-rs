@@ -6,7 +6,7 @@ use crate::{
 	DependencyKind, Error, FusedRegion, Instruction, OccurrenceId, Operation, OptimizationTarget,
 	QubitId, Result, TargetForecast, VerifiedFusionOrder,
 };
-pub(crate) use search::TerminalSearch;
+pub use search::TerminalSearch;
 use std::{
 	collections::{BTreeMap, BTreeSet},
 	sync::Arc,
@@ -263,8 +263,7 @@ pub(super) fn commutation_schedule(
 			.unwrap_or(end);
 		let window = &source.instructions()[start..end];
 		let operand_visits = window.iter().try_fold(0usize, |sum, item| {
-			let (targets, controls) =
-				gate_interface(&item.operation).ok_or(Error::InvalidId)?;
+			let (targets, controls) = gate_interface(&item.operation).ok_or(Error::InvalidId)?;
 			sum.checked_add(targets.len())
 				.and_then(|n| n.checked_add(controls.len()))
 				.and_then(|n| n.checked_add(1))
@@ -306,9 +305,8 @@ pub(super) fn commutation_schedule(
 				.filter(|i| !used[*i] && degree[*i] == 0)
 				.min_by_key(|i| {
 					(
-						previous.map_or(0, |p| {
-							affinity(&window[p].operation, &window[*i].operation)
-						}),
+						previous
+							.map_or(0, |p| affinity(&window[p].operation, &window[*i].operation)),
 						*i,
 					)
 				})
@@ -328,11 +326,8 @@ pub(super) fn commutation_schedule(
 			for earlier in 0..later {
 				if positions[earlier] > positions[later]
 					&& (mandatory.contains(&(window[earlier].id, window[later].id))
-						|| !commute(
-							&window[earlier].operation,
-							&window[later].operation,
-							ledger,
-						)?) {
+						|| !commute(&window[earlier].operation, &window[later].operation, ledger)?)
+				{
 					return Err(Error::Unsupported("invalid commutation proposal"));
 				}
 			}

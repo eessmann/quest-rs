@@ -203,7 +203,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 		&mut criterion,
 		"compiler/verification_lowering_planning",
 		&program,
-		|program| program.compile(),
+		Program::<Constructed>::compile,
 	)?;
 	let verified = program.verify()?;
 	bench_stage(

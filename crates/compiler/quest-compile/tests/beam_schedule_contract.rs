@@ -187,7 +187,8 @@ esac
 	builder.gate(Gate::H, &[q], &[])?;
 	builder.gate(Gate::X, &[q], &[])?;
 	builder.gate(Gate::H, &[q], &[])?;
-	let optimizer = TargetOptimizer::from_bound(builder.finish()?.bind(&[])?, clifford_options(1)?)?;
+	let optimizer =
+		TargetOptimizer::from_bound(builder.finish()?.bind(&[])?, clifford_options(1)?)?;
 	let ledger = optimizer.ledger().clone();
 	let outcome = optimizer.search_with_workers(
 		BeamOptions::new(1, 1, 32, 3)?,
@@ -310,7 +311,8 @@ fn zero_dispatch_progress_on_explicit_ordering_keeps_local_improvement() -> Resu
 	let first = builder.gate(Gate::H, &[q], &[])?;
 	let second = builder.gate(Gate::H, &[q], &[])?;
 	builder.depend(first, second)?;
-	let optimizer = TargetOptimizer::from_bound(builder.finish()?.bind(&[])?, clifford_options(1)?)?;
+	let optimizer =
+		TargetOptimizer::from_bound(builder.finish()?.bind(&[])?, clifford_options(1)?)?;
 	let ledger = optimizer.ledger().clone();
 	let outcome = optimizer.search_with_workers(
 		BeamOptions::new(1, 1, 16, 1)?,
@@ -349,7 +351,11 @@ fn zero_dispatch_progress_on_missing_windows_keeps_local_improvement() -> Result
 	let angle = Angle::parameter(p)?;
 	builder.gate(Gate::Rx(angle.clone()), &[q], &[])?;
 	builder.gate(Gate::Rx(angle.negated()?), &[q], &[])?;
-	let staged = builder.finish()?.optimize_portable()?.into_staged().bind(&[(p, 0.25)])?;
+	let staged = builder
+		.finish()?
+		.optimize_portable()?
+		.into_staged()
+		.bind(&[(p, 0.25)])?;
 	let outcome = TargetOptimizer::from_staged(staged, clifford_options(1)?)?.search_with_workers(
 		BeamOptions::new(1, 2, 32, 1)?,
 		&client,
@@ -529,13 +535,14 @@ esac
 		let mut builder = QuantumRegionBuilder::new(1, 0)?;
 		let q = builder.qubit(0)?;
 		builder.gate(Gate::H, &[q], &[])?;
-		let outcome = TargetOptimizer::from_bound(builder.finish()?.bind(&[])?, clifford_options(1)?)?
-			.search_with_workers(
-				BeamOptions::new(1, 1, 16, 2)?,
-				&client,
-				7,
-				certified_limits(),
-			)?;
+		let outcome =
+			TargetOptimizer::from_bound(builder.finish()?.bind(&[])?, clifford_options(1)?)?
+				.search_with_workers(
+					BeamOptions::new(1, 1, 16, 2)?,
+					&client,
+					7,
+					certified_limits(),
+				)?;
 		let report = outcome.report();
 		let beam = report.beam().ok_or(Error::InvalidId)?;
 		let mitm_entry = report
@@ -624,7 +631,8 @@ fn timeout_records_slot_seed_and_trace_while_preserving_prior_result_and_releasi
 	let q = builder.qubit(0)?;
 	builder.gate(Gate::H, &[q], &[])?;
 	builder.gate(Gate::H, &[q], &[])?;
-	let optimizer = TargetOptimizer::from_bound(builder.finish()?.bind(&[])?, clifford_options(1)?)?;
+	let optimizer =
+		TargetOptimizer::from_bound(builder.finish()?.bind(&[])?, clifford_options(1)?)?;
 	let ledger = optimizer.ledger().clone();
 	let outcome = optimizer.search_with_workers(
 		BeamOptions::new(1, 1, 16, 1)?,

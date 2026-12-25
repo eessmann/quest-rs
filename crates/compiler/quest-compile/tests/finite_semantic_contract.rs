@@ -115,7 +115,8 @@ fn mixed_macro_captures_are_evaluated_once_in_source_order_without_placeholders(
 		qubit q;
 		rz(${{ visits.push(1); Angle::pi(1, 8)? }}) q;
 		body q;
-	}?.compile()?;
+	}?
+	.compile()?;
 	expect_eq!(visits, vec![0, 1]);
 	expect_eq!(program.captures().len(), 1);
 	expect_eq!(program.exact_captures().len(), 1);

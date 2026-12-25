@@ -68,9 +68,8 @@ fn per_order_limit_includes_prior_blocks_on_both_paths() -> Result<()> {
 			max_matrix_bytes: limit,
 			..FusionOptions::default()
 		})?;
-		let opts = TargetOptions::default_for(local_target(2)?).with_terminal(
-			TerminalOptions::new(64, 1, 32, limit, 64 * 1024 * 1024)?,
-		);
+		let opts = TargetOptions::default_for(local_target(2)?)
+			.with_terminal(TerminalOptions::new(64, 1, 32, limit, 64 * 1024 * 1024)?);
 		let terminal = source
 			.clone()
 			.optimize_for_with(opts)
@@ -202,9 +201,13 @@ fn nonfinite_product_releases_its_reservation_but_spends_scalar_work() -> Result
 		max_matrix_work: 32,
 		..FusionOptions::default()
 	})?;
-	let opts = TargetOptions::default_for(local_target(1)?).with_terminal(
-		TerminalOptions::new(64, 1, 32, 64, 64 * 1024 * 1024)?,
-	);
+	let opts = TargetOptions::default_for(local_target(1)?).with_terminal(TerminalOptions::new(
+		64,
+		1,
+		32,
+		64,
+		64 * 1024 * 1024,
+	)?);
 	let terminal = source
 		.clone()
 		.optimize_for_with(opts)
@@ -214,7 +217,7 @@ fn nonfinite_product_releases_its_reservation_but_spends_scalar_work() -> Result
 	expect_eq!(program.instructions().len(), 2);
 	expect_eq!(terminal.instructions().len(), 2);
 	expect_eq!(program.matrix_bytes(), 128);
-	let (_unchanged, exhausted) = source.clone().fuse(FusionOptions {
+	let (_unchanged, exhausted) = source.fuse(FusionOptions {
 		max_matrix_work: 31,
 		..FusionOptions::default()
 	})?;
@@ -240,12 +243,14 @@ fn rejected_scores_release_bytes_and_keep_the_cost_of_every_attempt() -> Result<
 		64 * 1024 * 1024,
 	)?);
 	let terminal = source
-		.clone()
 		.optimize_for_with(opts)
 		.map_err(|_| Error::InvalidId)?;
 	let budget = terminal.ledger().clone();
 	expect_false!(terminal.is_fused());
-	expect_eq!(terminal.report().fusion_status(), Some(FusionStatus::Complete));
+	expect_eq!(
+		terminal.report().fusion_status(),
+		Some(FusionStatus::Complete)
+	);
 	let spent = budget.usage().work;
 	expect_gt!(spent, 384);
 	drop(terminal);
@@ -354,7 +359,7 @@ fn publication_retains_the_admitted_snapshot_and_work_on_metadata_exhaustion() -
 			.clone()
 			.optimize_for(&local_target(1)?)
 			.map_err(|_| Error::InvalidId)?;
-		let (program, report) = source.clone().fuse(FusionOptions::default())?;
+		let (program, report) = source.fuse(FusionOptions::default())?;
 		expect_eq!(report.matrix_work, 128);
 		expect_eq!(report.rewrites.len(), usize::from(accepted));
 		expect_eq!(terminal.report().fused_windows(), usize::from(accepted));
@@ -425,7 +430,7 @@ fn historical_evidence_is_charged_once_when_copying_a_graph() -> Result<()> {
 			source_region.num_qubits(),
 			source_region.num_bits(),
 			source_region.parameter_storage().clone(),
-			source_region.occurrences().to_vec(),
+			source_region.occurrences().to_owned(),
 			source_region.explicit_edges().clone(),
 			source_region.limits(),
 			Arc::new(history),
@@ -461,9 +466,13 @@ fn beam_reports_the_selected_terminal_matrix_limit_alongside_search_status() -> 
 	builder.gate(Gate::X, &[q], &[])?;
 	let options = TargetOptions::default_for(local_target(1)?);
 	let source = builder.finish()?.bind(&[])?;
-	let outcome = TargetOptimizer::from_bound(source, options)?.search(BeamOptions::new(1, 1, 1, 1)?)?;
+	let outcome =
+		TargetOptimizer::from_bound(source, options)?.search(BeamOptions::new(1, 1, 1, 1)?)?;
 	expect_eq!(outcome.claim().kind(), PassClaim::Unchanged);
 	expect_eq!(outcome.stop_reason(), StopReason::CandidateLimit);
-	expect_eq!(outcome.report().fusion_status(), Some(FusionStatus::MatrixBytes));
+	expect_eq!(
+		outcome.report().fusion_status(),
+		Some(FusionStatus::MatrixBytes)
+	);
 	Ok(())
 }

@@ -436,10 +436,10 @@ fn extract(
 		operations: Vec::new(),
 	};
 	for gate in &extracted.gates {
-		from_gate(&mut output, gate)?;
+		output = from_gate(output, gate)?;
 	}
 	for _ in 0..scalar {
-		push(&mut output, Gate::W, &[])?;
+		output = push(output, Gate::W, &[])?;
 	}
 	admit_candidate(&output)?;
 	Ok(output)
@@ -493,7 +493,7 @@ fn translate(circuit: &mut Circuit, operation: &Operation) -> Result<(), String>
 	circuit.push(ZxGate::new(kind, qubits));
 	Ok(())
 }
-fn from_gate(output: &mut Sequence, gate: &ZxGate) -> Result<(), String> {
+fn from_gate(mut output: Sequence, gate: &ZxGate) -> Result<Sequence, String> {
 	if gate.vars != quizx::params::Parity::default() {
 		return Err("ZX extraction produced classical parameters".into());
 	}
@@ -526,7 +526,7 @@ fn from_gate(output: &mut Sequence, gate: &ZxGate) -> Result<(), String> {
 				.ok_or_else(|| "ZX phase division failed".to_string())?
 				.rem_euclid(8);
 			if gate.t == GType::XPhase {
-				push(output, Gate::H, &gate.qs)?;
+				output = push(output, Gate::H, &gate.qs)?;
 			}
 			let gates: &[Gate] = match power {
 				0 => &[],
@@ -540,18 +540,18 @@ fn from_gate(output: &mut Sequence, gate: &ZxGate) -> Result<(), String> {
 				_ => return Err("invalid normalized ZX phase".into()),
 			};
 			for gate_type in gates {
-				push(output, *gate_type, &gate.qs)?;
+				output = push(output, *gate_type, &gate.qs)?;
 			}
 			if gate.t == GType::XPhase {
-				push(output, Gate::H, &gate.qs)?;
+				output = push(output, Gate::H, &gate.qs)?;
 			}
-			return Ok(());
+			return Ok(output);
 		}
 		_ => return Err("ZX extraction produced an unsupported gate or ancilla operation".into()),
 	};
 	push(output, kind, &gate.qs)
 }
-fn push(output: &mut Sequence, gate: Gate, targets: &[usize]) -> Result<(), String> {
+fn push(mut output: Sequence, gate: Gate, targets: &[usize]) -> Result<Sequence, String> {
 	if output.operations.len() >= MAX_OUTPUT_GATES {
 		return Err("ZX output gate budget exceeded".into());
 	}
@@ -560,7 +560,7 @@ fn push(output: &mut Sequence, gate: Gate, targets: &[usize]) -> Result<(), Stri
 		targets: targets.to_vec(),
 		controls: Vec::new(),
 	});
-	Ok(())
+	Ok(output)
 }
 fn admit_candidate(sequence: &Sequence) -> Result<(), String> {
 	if sequence.qubits > 4 {
@@ -741,10 +741,10 @@ mod tests {
 			operations: Vec::new(),
 		};
 		for _ in 0..MAX_OUTPUT_GATES {
-			push(&mut output, Gate::X, &[0]).map_err(std::io::Error::other)?;
+			output = push(output, Gate::X, &[0]).map_err(std::io::Error::other)?;
 		}
 		verify_eq!(output.operations.len(), MAX_OUTPUT_GATES)?;
-		verify_that!(push(&mut output, Gate::X, &[0]), err(anything()))?;
+		verify_that!(push(output, Gate::X, &[0]), err(anything()))?;
 		Ok(())
 	}
 	fn op(gate: Gate, targets: &[usize]) -> Operation {
@@ -940,12 +940,12 @@ mod tests {
 	}
 	#[gtest]
 	fn extracted_ancilla_and_changed_interfaces_are_not_admitted() -> Result<()> {
-		let mut candidate = Sequence {
+		let candidate = Sequence {
 			qubits: 1,
 			operations: Vec::new(),
 		};
 		verify_that!(
-			from_gate(&mut candidate, &ZxGate::new(GType::InitAncilla, vec![1])),
+			from_gate(candidate.clone(), &ZxGate::new(GType::InitAncilla, vec![1])),
 			err(anything())
 		)?;
 		let original = Sequence {

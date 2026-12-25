@@ -4,7 +4,7 @@ use quest_compile::prelude::*;
 use quest_compile::{
 	ApproximationMode, BeamOptions, BoundGate, CostProfile, DeploymentKind, DeploymentSnapshot,
 	Gate, NativeWeights, Operation, OptimizationLimits, OptimizationTarget, OptimizerSnapshot,
-	PassClaim, QuantumRegionBuilder, Staged, TargetRegion, TargetOptimizer, TargetOptions,
+	PassClaim, QuantumRegionBuilder, Staged, TargetOptimizer, TargetOptions, TargetRegion,
 };
 
 fn options(width: usize) -> quest_compile::Result<TargetOptions> {
@@ -21,14 +21,12 @@ fn options(width: usize) -> quest_compile::Result<TargetOptions> {
 		1,
 		amplitudes,
 	)?;
-	Ok(
-		TargetOptions::default_for(OptimizationTarget::once(
-			deployment,
-			CostProfile::CliffordTV2,
-		)?)
-		.with_limits(OptimizationLimits::default())
-		.with_approximation(ApproximationMode::Disabled),
-	)
+	Ok(TargetOptions::default_for(OptimizationTarget::once(
+		deployment,
+		CostProfile::CliffordTV2,
+	)?)
+	.with_limits(OptimizationLimits::default())
+	.with_approximation(ApproximationMode::Disabled))
 }
 
 fn distributed_bounds(
@@ -48,7 +46,7 @@ fn distributed_bounds(
 	Ok(([first, second], opts))
 }
 
-fn check_published_h_gates(outcome: &TargetRegion, expected: usize) -> Result<()> {
+fn check_published_h_gates(outcome: &TargetRegion, expected: usize) {
 	expect_eq!(outcome.instructions().len(), expected);
 	for instruction in outcome.instructions() {
 		expect_true!(matches!(
@@ -57,7 +55,6 @@ fn check_published_h_gates(outcome: &TargetRegion, expected: usize) -> Result<()
 				if matches!(targets.as_ref(), [wire] if wire.index() == 1) && controls.is_empty()
 		));
 	}
-	Ok(())
 }
 
 #[gtest]
@@ -80,7 +77,7 @@ fn distributed_beam_keeps_both_h_gates_when_cancellation_changes_the_trace() -> 
 			expect_eq!(outcome.stop_reason(), StopReason::Unscorable);
 			expect_gt!(report.unscorable_comparisons(), 0);
 			expect_eq!(outcome.claim().kind(), PassClaim::Unchanged);
-			check_published_h_gates(&outcome, 2)?;
+			check_published_h_gates(&outcome, 2);
 		}
 	}
 	Ok(())
@@ -88,14 +85,15 @@ fn distributed_beam_keeps_both_h_gates_when_cancellation_changes_the_trace() -> 
 
 #[gtest]
 fn distributed_clifford_beam_removes_an_identity_with_an_unchanged_trace() -> Result<()> {
-	let ([first, second], opts) = distributed_bounds([Gate::H, Gate::Id], CostProfile::CliffordTV2)?;
+	let ([first, second], opts) =
+		distributed_bounds([Gate::H, Gate::Id], CostProfile::CliffordTV2)?;
 	for optimizer in [
 		TargetOptimizer::from_bound(first, opts.clone())?,
 		TargetOptimizer::from_staged(Staged::new(second), opts)?,
 	] {
 		let outcome = optimizer.search(BeamOptions::default())?;
 		expect_eq!(outcome.claim().kind(), PassClaim::ExactAlgebra);
-		check_published_h_gates(&outcome, 1)?;
+		check_published_h_gates(&outcome, 1);
 	}
 	Ok(())
 }
@@ -701,8 +699,7 @@ fn mitm_shortlist_exhaustion_is_incomplete_even_with_original_best() -> Result<(
 	)?;
 	let mut builder = QuantumRegionBuilder::new(1, 0)?;
 	builder.gate(Gate::Rx(Angle::radians(0.1)?), &[builder.qubit(0)?], &[])?;
-	let configured =
-		options(1)?.with_approximation(ApproximationMode::local(RBig::from(1))?);
+	let configured = options(1)?.with_approximation(ApproximationMode::local(RBig::from(1))?);
 	let bound = builder.finish()?.bind(&[])?;
 	let result = TargetOptimizer::from_bound(bound, configured)?.search_with_workers(
 		BeamOptions::new(1, 1, 16, 2)?,
@@ -830,7 +827,7 @@ fn two_positive_rz_rotations_cannot_cancel_and_fusion_order_preserves_mandatory_
 	}
 	let source = builder.finish()?.bind(&[])?;
 	let result =
-		TargetOptimizer::from_bound(source.clone(), options(1)?)?.search(BeamOptions::new(1, 1, 1, 1)?)?;
+		TargetOptimizer::from_bound(source, options(1)?)?.search(BeamOptions::new(1, 1, 1, 1)?)?;
 	expect_gt!(result.instructions().len(), 0);
 
 	// VerifiedFusionOrder must reject dropping a mandatory Barrier dependency between retained ops.

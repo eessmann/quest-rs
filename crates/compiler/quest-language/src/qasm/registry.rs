@@ -52,12 +52,16 @@ pub fn expand(module: Module, sources: &SourceMap) -> Result<Module> {
 				));
 			}
 		} else {
-			push(&mut statements, statement, sources)?;
+			statements = push(statements, statement, sources)?;
 		}
 	}
 	Ok(Module { statements })
 }
-fn push(statements: &mut Vec<Statement>, statement: Statement, sources: &SourceMap) -> Result<()> {
+fn push(
+	mut statements: Vec<Statement>,
+	statement: Statement,
+	sources: &SourceMap,
+) -> Result<Vec<Statement>> {
 	statements.try_reserve(1).map_err(|_| {
 		let mut diagnostic = super::failure(
 			Stage::Admission,
@@ -70,7 +74,7 @@ fn push(statements: &mut Vec<Statement>, statement: Statement, sources: &SourceM
 		diagnostic
 	})?;
 	statements.push(statement);
-	Ok(())
+	Ok(statements)
 }
 fn rejected(
 	sources: &SourceMap,

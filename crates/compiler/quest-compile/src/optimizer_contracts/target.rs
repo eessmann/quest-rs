@@ -255,7 +255,8 @@ pub struct TargetPublication<K> {
 	budget: BudgetUsage,
 	ledger: BudgetLedger,
 	body: K,
-	_allowances: Vec<BudgetLease>,
+	#[allow(dead_code)]
+	allowances: Vec<BudgetLease>,
 }
 
 pub type TargetRegion = TargetPublication<RegionTarget>;
@@ -346,7 +347,7 @@ impl TargetRegion {
 		}
 	}
 	#[must_use]
-	pub fn is_fused(&self) -> bool {
+	pub const fn is_fused(&self) -> bool {
 		matches!(self.body.body, RegionBody::Fused(_))
 	}
 	/// Read-only borrowed view for runtime preparers; exposes no `BoundRegion`.
@@ -419,7 +420,7 @@ impl TargetRegion {
 				dispatch: exec.dispatch,
 				fused_windows,
 			},
-			_allowances: self._allowances,
+			allowances: self.allowances,
 		})
 	}
 }
@@ -471,11 +472,8 @@ impl RuntimeFusedProgram {
 pub fn __compile_fused_for_runtime(
 	fused: &FusedRegion,
 ) -> std::result::Result<RuntimeFusedProgram, LanguageError> {
-	let exec = compile_target_instructions(
-		fused.num_qubits(),
-		fused.num_bits(),
-		fused.instructions(),
-	)?;
+	let exec =
+		compile_target_instructions(fused.num_qubits(), fused.num_bits(), fused.instructions())?;
 	Ok(RuntimeFusedProgram {
 		qubits: exec.qubits,
 		ssa: exec.ssa,
@@ -505,7 +503,10 @@ fn compile_target_instructions(
 		bits.push(builder.output(&format!("c{c}"), &zero)?);
 	}
 	builder.append_target_instructions(instructions, &qubits, &bits)?;
-	builder.finish()?.verify_target_internal()?.compile_target_internal()
+	builder
+		.finish()?
+		.verify_target_internal()?
+		.compile_target_internal()
 }
 
 impl TargetProgram {
@@ -664,7 +665,7 @@ impl TargetOptimizer<RegionOptimizerInput> {
 			budget,
 			ledger,
 			body: RegionTarget { body },
-			_allowances: allowances,
+			allowances,
 		})
 	}
 
@@ -693,10 +694,15 @@ impl TargetOptimizer<RegionOptimizerInput> {
 		self.search_inner(beam, Some((client, seed, limits)))
 	}
 
+	#[allow(clippy::too_many_lines)]
 	fn search_inner(
 		self,
 		beam: BeamOptions,
-		#[cfg(feature = "workers")] worker: Option<(&crate::optimizer::Client, u64, quest_math::Limits)>,
+		#[cfg(feature = "workers")] worker: Option<(
+			&crate::optimizer::Client,
+			u64,
+			quest_math::Limits,
+		)>,
 	) -> std::result::Result<TargetRegion, CompilerError> {
 		let Self {
 			input: RegionOptimizerInput { bound, provenance },
@@ -796,7 +802,7 @@ impl TargetOptimizer<RegionOptimizerInput> {
 				budget,
 				ledger,
 				body: RegionTarget { body },
-				_allowances: allowances,
+				allowances,
 			});
 		}
 		let (body, report, stop_reason, allowances) = run_bound_terminal(
@@ -821,7 +827,7 @@ impl TargetOptimizer<RegionOptimizerInput> {
 			budget,
 			ledger,
 			body: RegionTarget { body },
-			_allowances: allowances,
+			allowances,
 		})
 	}
 }
@@ -861,6 +867,7 @@ impl TargetOptimizer<StructuredOptimizerInput> {
 	/// `PreparedDispatch` reconstruction).
 	/// # Errors
 	/// Rejects fatal verification or admission errors.
+	#[allow(clippy::too_many_lines)]
 	pub fn optimize(self) -> std::result::Result<TargetProgram, CompilerError> {
 		let Self {
 			input: StructuredOptimizerInput { program },
@@ -946,7 +953,7 @@ impl TargetOptimizer<StructuredOptimizerInput> {
 						dispatch: exec.dispatch,
 						fused_windows: 0,
 					},
-					_allowances: vec![input_allowance],
+					allowances: vec![input_allowance],
 				});
 			}
 			Err(error) => return Err(error.into()),
@@ -1033,7 +1040,7 @@ impl TargetOptimizer<StructuredOptimizerInput> {
 				dispatch: exec.dispatch,
 				fused_windows,
 			},
-			_allowances: allowances,
+			allowances,
 		})
 	}
 
@@ -1105,16 +1112,12 @@ fn run_bound_terminal(
 	),
 	CompilerError,
 > {
-	if !matches!(
-		options.target.profile(),
-		crate::CostProfile::NativeV2(_)
-	) || matches!(options.approximation, ApproximationMode::Global(_))
+	if !matches!(options.target.profile(), crate::CostProfile::NativeV2(_))
+		|| matches!(options.approximation, ApproximationMode::Global(_))
 	{
 		let forecast = options.target.forecast_bound(&bound, ledger)?;
-		let claim = base_claim.into_terminal(
-			OptimizerSnapshot::Target(target_id),
-			PassClaim::Unchanged,
-		);
+		let claim =
+			base_claim.into_terminal(OptimizerSnapshot::Target(target_id), PassClaim::Unchanged);
 		let report = TargetOptimizationReport {
 			claim,
 			status: TerminalStatus::Complete,

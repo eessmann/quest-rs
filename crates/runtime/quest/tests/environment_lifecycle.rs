@@ -74,11 +74,8 @@ fn scope_exit_finalizes_and_owned_snapshot_survives() -> Result<()> {
 fn early_error_return_finalizes_borrowing_resources() -> Result<()> {
 	fn run() -> quest::Result<()> {
 		let environment = Environment::builder().build()?;
-		let _prepared = environment.prepare(
-			(quest::circuit! {qubit q; reset q;}?)
-				.verify()?
-				.compile()?,
-		)?;
+		let _prepared =
+			environment.prepare((quest::circuit! {qubit q; reset q;}?).verify()?.compile()?)?;
 		let mut register = environment.state_vector(QubitCount::new(1)?)?;
 		register.h(1)?;
 		Ok(())
@@ -191,11 +188,8 @@ fn all_native_preparation_kinds_drop_before_environment() -> Result<()> {
 							.verify()?
 							.compile()?,
 					)?;
-					let mut structured = environment.prepare(
-						(quest::circuit! {qubit q; reset q;}?)
-							.verify()?
-							.compile()?,
-					)?;
+					let mut structured = environment
+						.prepare((quest::circuit! {qubit q; reset q;}?).verify()?.compile()?)?;
 					let _state = environment.state_vector(QubitCount::new(1)?)?;
 					let mut density = environment.density_matrix(QubitCount::new(1)?)?;
 					// Observe actual native allocations, rather than proving only

@@ -26,6 +26,7 @@ pub trait CoherentPreparable: sealed::Sealed {
 }
 
 #[doc(hidden)]
+#[allow(clippy::large_enum_variant)]
 pub enum CoherentInput {
 	Portable(Program<Executable>),
 	Target(TargetProgram),
@@ -83,8 +84,16 @@ fn deployment_tag(
 		bytes[2] = u8::from(d.gpu());
 		bytes[3] = u8::from(d.distributed());
 		bytes[4] = u8::from(d.multithreaded());
-		bytes[8..16].copy_from_slice(&u64::try_from(d.width()).map_err(|_| Error::Overflow)?.to_le_bytes());
-		bytes[16..24].copy_from_slice(&u64::try_from(d.nodes()).map_err(|_| Error::Overflow)?.to_le_bytes());
+		bytes[8..16].copy_from_slice(
+			&u64::try_from(d.width())
+				.map_err(|_| Error::Overflow)?
+				.to_le_bytes(),
+		);
+		bytes[16..24].copy_from_slice(
+			&u64::try_from(d.nodes())
+				.map_err(|_| Error::Overflow)?
+				.to_le_bytes(),
+		);
 		bytes[24..32].copy_from_slice(&d.local_amplitudes().to_le_bytes());
 	}
 	bytes[5] = claim_tag(claim);
@@ -116,30 +125,32 @@ fn validate_rank_deployment(
 }
 
 impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
+	#[allow(clippy::too_many_lines)]
 	pub(super) fn prepare_coherent_using(
 		&self,
 		input: CoherentInput,
 		library: Option<&mut GateRecipeLibrary>,
 	) -> Result<PreparedCoherentProgram<'_, 'comm, 'runtime>> {
 		self.step(Operation::Prepare, &[], |step| {
-			let (required_deployment, claim, portable_plan, fused_program, target_owned) = match input {
-				CoherentInput::Portable(program) => (None, None, Some(program), None, None),
-				CoherentInput::Target(target) => {
-					let deployment = target.deployment();
-					let claim = *target.claim();
-					validate_rank_deployment(
-						&self.resources,
-						Some(deployment),
-						step.rank(),
-						step.ranks(),
-					)?;
-					(Some(deployment), Some(claim), None, None, Some(target))
-				}
-				CoherentInput::Fused(fused) => {
-					let exec = quest_compile::__compile_fused_for_runtime(&fused)?;
-					(None, None, None, Some(exec), None)
-				}
-			};
+			let (required_deployment, claim, portable_plan, fused_program, target_owned) =
+				match input {
+					CoherentInput::Portable(program) => (None, None, Some(program), None, None),
+					CoherentInput::Target(target) => {
+						let deployment = target.deployment();
+						let claim = *target.claim();
+						validate_rank_deployment(
+							&self.resources,
+							Some(deployment),
+							step.rank(),
+							step.ranks(),
+						)?;
+						(Some(deployment), Some(claim), None, None, Some(target))
+					}
+					CoherentInput::Fused(fused) => {
+						let exec = quest_compile::__compile_fused_for_runtime(&fused)?;
+						(None, None, None, Some(exec), None)
+					}
+				};
 			// Rank-invariant target metadata must match across every participating rank.
 			step.require_equal(&deployment_tag(required_deployment, claim.as_ref())?);
 
@@ -148,7 +159,12 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 					let view = target.as_target_plan();
 					(view.ssa, view.dispatch, view.captures, view.resources)
 				} else if let Some(ref fused) = fused_program {
-					(&fused.ssa, &fused.dispatch, fused.captures.as_ref(), fused.resources)
+					(
+						&fused.ssa,
+						&fused.dispatch,
+						fused.captures.as_ref(),
+						fused.resources,
+					)
 				} else if let Some(ref program) = portable_plan {
 					(
 						program.ssa(),
@@ -216,9 +232,12 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 			drop(vm_storage);
 			let inputs = self.resources.preparation_inputs()?;
 			step.require_equal(&inputs.fingerprint_bytes());
-			let admitted = self
-				.resources
-				.admit_plan_with_deployment(plan, &inputs, library, required_deployment)?;
+			let admitted = self.resources.admit_plan_with_deployment(
+				plan,
+				&inputs,
+				library,
+				required_deployment,
+			)?;
 			let mut report = admitted.preparation_report();
 			report.retained_bytes = report
 				.retained_bytes
@@ -342,6 +361,12 @@ fn coherent_output(
 		}
 	}
 	vm::Interpreter::new(limits)
-		.run_prepared(ssa, dispatch, &mut Transcript, &vm::RunInputs::default(), captures)
+		.run_prepared(
+			ssa,
+			dispatch,
+			&mut Transcript,
+			&vm::RunInputs::default(),
+			captures,
+		)
 		.map_err(|_| Error::Value("static collective program failed classical admission"))
 }

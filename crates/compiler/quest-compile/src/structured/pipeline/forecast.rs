@@ -386,16 +386,12 @@ mod tests {
 
 	#[gtest]
 	fn native_v2_effect_skeleton_detects_reordered_or_dropped_effects() -> Result<()> {
-		let a = Program::<Constructed>::parse(
-			"qubit q; bit b = measure q; reset q;",
-			"eff_a.qasm",
-		)?
-		.verify()?;
-		let b = Program::<Constructed>::parse(
-			"qubit q; reset q; bit b = measure q;",
-			"eff_b.qasm",
-		)?
-		.verify()?;
+		let a =
+			Program::<Constructed>::parse("qubit q; bit b = measure q; reset q;", "eff_a.qasm")?
+				.verify()?;
+		let b =
+			Program::<Constructed>::parse("qubit q; reset q; bit b = measure q;", "eff_b.qasm")?
+				.verify()?;
 		let sa = effect_skeleton(&a, 0).map_err(|_| Error::InvalidId)?;
 		let sb = effect_skeleton(&b, 0).map_err(|_| Error::InvalidId)?;
 		expect_ne!(sa, sb);

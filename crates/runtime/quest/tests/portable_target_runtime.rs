@@ -1,4 +1,4 @@
-//! Spec #104 QuEST native runtime seam tests: finalized `Preparable` types,
+//! Spec #104 `QuEST` native runtime seam tests: finalized `Preparable` types,
 //! `DeploymentMismatch` enforcement, dead reachable-resource exclusion, and
 //! end-to-end portable -> target -> native execution.
 use googletest::{Result, prelude::*};
@@ -28,10 +28,8 @@ fn prepares_all_four_finalized_types_with_strict_accessors() -> Result<()> {
 		|| {
 			let env = Environment::builder().build()?;
 			let mut reg = env.state_vector(QubitCount::new(1)?)?;
-			let target = reg.optimization_target_with(
-				1,
-				CostProfile::NativeV2(NativeWeights::default()),
-			)?;
+			let target =
+				reg.optimization_target_with(1, CostProfile::NativeV2(NativeWeights::default()))?;
 
 			// 1. Portable Program<Executable>
 			let mut b1 = QuantumRegionBuilder::new(1, 0)?;
@@ -162,7 +160,12 @@ fn dead_reset_is_excluded_and_channel_requires_density_deployment() -> Result<()
 			let ch_exec = builder.finish()?.verify()?.compile()?;
 			let sv = env.state_vector(QubitCount::new(1)?)?;
 			let dm = env.density_matrix(QubitCount::new(1)?)?;
-			expect_true!(ch_exec.clone().optimize_for(&sv.optimization_target()?).is_err());
+			expect_true!(
+				ch_exec
+					.clone()
+					.optimize_for(&sv.optimization_target()?)
+					.is_err()
+			);
 			let dm_target_prog = ch_exec.optimize_for(&dm.optimization_target()?)?;
 			let _prepared = env.prepare(dm_target_prog)?;
 			Ok(())
@@ -178,10 +181,8 @@ fn end_to_end_controlled_rotation_portable_target_native_matches_baseline() -> R
 			let env = Environment::builder().build()?;
 			let mut reg = env.state_vector(QubitCount::new(2)?)?;
 			let mut baseline_reg = env.state_vector(QubitCount::new(2)?)?;
-			let target = reg.optimization_target_with(
-				1,
-				CostProfile::NativeV2(NativeWeights::default()),
-			)?;
+			let target =
+				reg.optimization_target_with(1, CostProfile::NativeV2(NativeWeights::default()))?;
 
 			let mut builder = QuantumRegionBuilder::new(2, 0)?;
 			let q0 = builder.qubit(0)?;
@@ -200,8 +201,9 @@ fn end_to_end_controlled_rotation_portable_target_native_matches_baseline() -> R
 			let bound_opt = portable.into_value().bind(&[(theta, 0.37)])?;
 			let target_reg = bound_opt.optimize_for(&target)?;
 
-			let mut base_exec =
-				env.prepare(Program::from_bound_region(original.bind(&[(theta, 0.37)])?)?.compile()?)?;
+			let mut base_exec = env.prepare(
+				Program::from_bound_region(original.bind(&[(theta, 0.37)])?)?.compile()?,
+			)?;
 			let mut opt_exec = env.prepare(target_reg)?;
 
 			reg.init_plus()?;
@@ -210,7 +212,7 @@ fn end_to_end_controlled_rotation_portable_target_native_matches_baseline() -> R
 			opt_exec.run(&mut reg, &RunInputs::default())?;
 			for idx in 0..4 {
 				expect_lt!(
-					(reg.amplitude(idx)? - baseline_reg.amplitude(idx)?).norm(),
+					std::ops::Sub::sub(reg.amplitude(idx)?, baseline_reg.amplitude(idx)?).norm(),
 					1e-12
 				);
 			}

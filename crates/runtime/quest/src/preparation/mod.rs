@@ -46,6 +46,6 @@ pub(crate) use ledger::{Admitted, PreparationInputs};
 pub(crate) use ledger::{ChannelId, MatrixId, OracleId, Pools, Requests, ResetId};
 #[cfg(feature = "qsvt")]
 pub(crate) use measured::{Measured, Retained};
+pub(crate) use stamp::{NumericalRunToken, NumericalStamp, RegisterShape};
 #[cfg(feature = "qsvt")]
 pub(crate) use stamp::{ShapeRunToken, Stamp};
-pub(crate) use stamp::{NumericalRunToken, NumericalStamp, RegisterShape};

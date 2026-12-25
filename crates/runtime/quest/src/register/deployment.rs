@@ -160,7 +160,11 @@ impl RegisterDeployment {
 	#[cfg(test)]
 	pub(crate) const fn synthetic(width: usize, density: bool, gpu: bool) -> Self {
 		let total = 1usize << width;
-		let local_amplitudes = if density { total * total } else { total };
+		let local_amplitudes = if density {
+			total.saturating_mul(total)
+		} else {
+			total
+		};
 		Self {
 			density,
 			gpu,

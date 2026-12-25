@@ -295,8 +295,12 @@ fn exact_fit_replacement_refreshes_the_published_allocation_keys() -> Result<()>
 		controls: [].into(),
 	};
 	let history = bound.provenance_arc().clone();
-	let order =
-		quest_language::quantum::VerifiedFusionOrder::verify(&bound, instructions, vec![], history)?;
+	let order = quest_language::quantum::VerifiedFusionOrder::verify(
+		&bound,
+		instructions,
+		vec![],
+		history,
+	)?;
 	let replaced = bound.into_fused(order)?;
 	expect_eq!(replaced.matrix_bytes(), 128);
 	let mut storage = RetainedStorage::default();
@@ -394,7 +398,12 @@ fn publish_exact_rewrite_rejects_lost_mandatory_edge_and_fabricated_numerical_op
 	let mut fabricated = instructions;
 	fabricated.push(quest_language::quantum::Instruction {
 		id: quest_language::quantum::OccurrenceId {
-			owner: bound.instructions().first().ok_or(Error::InvalidId)?.id.owner,
+			owner: bound
+				.instructions()
+				.first()
+				.ok_or(Error::InvalidId)?
+				.id
+				.owner,
 			index: 99,
 		},
 		provenance: fabricated.first().ok_or(Error::InvalidId)?.provenance,

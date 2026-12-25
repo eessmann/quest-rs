@@ -33,13 +33,20 @@ fn overlapping_publications_hold_one_matrix_until_its_last_owner_drops() -> Resu
 	let ledger = BudgetLedger::new(OptimizationLimits::default());
 	let target = target(CostProfile::CliffordTV2, 1)?;
 	let admit = |input: &BoundRegion| {
-		input.clone().optimize_for(&target)
+		input
+			.clone()
+			.optimize_for(&target)
+			.map_err(|_| Error::InvalidId)
 	};
 	let source = one_matrix()?;
 	let first = admit(&source)?;
 	let one = first.ledger().usage().retained_bytes;
 	drop(first);
-	let second = TargetOptimizer::from_bound(source.clone(), TargetOptions::default_for(target.clone()))?.optimize()?;
+	// Clone matches `admit`'s `Vec::clone` capacity shrinking so both leases measure the same allocation.
+	#[allow(clippy::redundant_clone)]
+	let second =
+		TargetOptimizer::from_bound(source.clone(), TargetOptions::default_for(target.clone()))?
+			.optimize()?;
 	let second_ledger = second.ledger().clone();
 	expect_eq!(second_ledger.usage().retained_bytes, one);
 	drop(second);
@@ -76,7 +83,10 @@ fn a_winning_baseline_survives_exhaustion_on_the_reordered_challenger() -> Resul
 		let outcome = TargetOptimizer::from_bound(input, opts)?
 			.optimize()
 			.map_err(|_| Error::InvalidId)?;
-		expect_eq!(outcome.source_snapshot_id(), OptimizerSnapshot::Bound(snapshot));
+		expect_eq!(
+			outcome.source_snapshot_id(),
+			OptimizerSnapshot::Bound(snapshot)
+		);
 		expect_eq!(
 			outcome.claim().output(),
 			OptimizerSnapshot::Target(outcome.snapshot_id())
@@ -112,8 +122,10 @@ fn bound_search_transfers_the_last_admitted_order_and_its_guarantee() -> Result<
 	let complete = competing()?.optimize_for(&target)?;
 	expect_eq!(complete.report().status(), TerminalStatus::Complete);
 	let full_work = complete.ledger().usage().work;
-	let opts = TargetOptions::default_for(target.clone())
-		.with_limits(OptimizationLimits::new(full_work.saturating_sub(1), 256 * 1024 * 1024)?);
+	let opts = TargetOptions::default_for(target).with_limits(OptimizationLimits::new(
+		full_work.saturating_sub(1),
+		256 * 1024 * 1024,
+	)?);
 	let optimizer = TargetOptimizer::from_bound(competing()?, opts)?;
 	let ledger = optimizer.ledger().clone();
 	let outcome = optimizer.search(BeamOptions::default())?;
@@ -151,7 +163,8 @@ fn input_admission_rejects_one_byte_short_and_releases_on_drop() -> Result<()> {
 		Ok(TargetOptions::default_for(target(CostProfile::CliffordTV2, 1)?).with_limits(limits))
 	};
 	let source = one_matrix()?;
-	let optimizer = TargetOptimizer::from_bound(source.clone(), options(OptimizationLimits::default())?)?;
+	let optimizer =
+		TargetOptimizer::from_bound(source.clone(), options(OptimizationLimits::default())?)?;
 	let ledger = optimizer.ledger().clone();
 	let usage = ledger.usage();
 	let short = OptimizationLimits::new(usage.work, usage.peak_bytes.saturating_sub(1))?;
@@ -160,6 +173,8 @@ fn input_admission_rejects_one_byte_short_and_releases_on_drop() -> Result<()> {
 		Err(Error::StorageLimit)
 	));
 	let exact = OptimizationLimits::new(usage.work, usage.peak_bytes)?;
+	// Clone matches `optimizer`'s `Vec::clone` capacity shrinking so `exact` equals `usage.peak_bytes`.
+	#[allow(clippy::redundant_clone)]
 	let admitted = TargetOptimizer::from_bound(source.clone(), options(exact)?)?;
 	expect_eq!(admitted.ledger().usage(), usage);
 	drop(admitted);
@@ -196,9 +211,13 @@ fn structured_admission_reserves_work_for_matrix_free_specialization_history() -
 	for _ in 0..32 {
 		program = program.specialize_partial(&RunInputs::default())?;
 	}
+	#[allow(clippy::result_large_err)]
 	let admit = |source: Program<Verified>, limits| -> std::result::Result<_, CompilerError> {
-		let options = TargetOptions::default_for(target(CostProfile::CliffordTV2, 1)?).with_limits(limits);
-		let exec = source.compile().map_err(quest_compile::StructuredTerminalError::Language)?;
+		let options =
+			TargetOptions::default_for(target(CostProfile::CliffordTV2, 1)?).with_limits(limits);
+		let exec = source
+			.compile()
+			.map_err(quest_compile::StructuredTerminalError::Language)?;
 		Ok(TargetOptimizer::from_executable(exec, options)?)
 	};
 	let baseline = admit(original, OptimizationLimits::default())?
@@ -227,9 +246,12 @@ fn the_last_generator_preserves_request_work_exhaustion() -> Result<()> {
 	let source = builder.finish()?;
 	let (_, pass) = source.clone().optimize_exact()?;
 	let run = |limits| -> Result<_> {
-		let options = TargetOptions::default_for(target(CostProfile::CliffordTV2, 1)?).with_limits(limits);
-		Ok(TargetOptimizer::from_bound(source.clone().bind(&[])?, options)?
-			.search(BeamOptions::new(1, 1, 1, 1)?)?)
+		let options =
+			TargetOptions::default_for(target(CostProfile::CliffordTV2, 1)?).with_limits(limits);
+		Ok(
+			TargetOptimizer::from_bound(source.clone().bind(&[])?, options)?
+				.search(BeamOptions::new(1, 1, 1, 1)?)?,
+		)
 	};
 	let full = run(OptimizationLimits::default())?;
 	let limit = full

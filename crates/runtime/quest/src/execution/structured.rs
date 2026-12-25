@@ -27,8 +27,9 @@ mod sealed {
 	pub trait Sealed {}
 }
 
-/// Sealed trait implemented strictly for finalized executable publications:
-/// `Program<Executable>`, `TargetProgram`, `TargetRegion`, and `FusedRegion`.
+/// Sealed trait implemented strictly for finalized executable publications.
+///
+/// Covers `Program<Executable>`, `TargetProgram`, `TargetRegion`, and `FusedRegion`.
 /// Non-finalized stages (`QuantumRegion`, `BoundRegion`, `Program<Verified>`)
 /// are rejected at compile time.
 pub trait Preparable: sealed::Sealed {
@@ -123,7 +124,7 @@ impl Preparable for FusedRegion {
 
 /// Validate a target publication's deployment against local environment capabilities
 /// and explicit allocation modes BEFORE any native resource allocation.
-fn validate_local_deployment(
+const fn validate_local_deployment(
 	resources: &RuntimeResources,
 	required: Option<DeploymentSnapshot>,
 ) -> Result<()> {
@@ -503,7 +504,8 @@ impl<'env> PreparedProgram<'env> {
 		mut limits: vm::InterpreterLimits,
 		token: &NumericalRunToken<'env>,
 	) -> Result<vm::RunOutput> {
-		self.stamp.verify_token(token, RegisterShape::of(register))?;
+		self.stamp
+			.verify_token(token, RegisterShape::of(register))?;
 		let environment = self.stamp.environment();
 		if !self
 			.ssa
@@ -532,7 +534,13 @@ impl<'env> PreparedProgram<'env> {
 			targets: &mut self.targets,
 		};
 		vm::Interpreter::new(limits)
-			.run_prepared(&self.ssa, &self.dispatch, &mut backend, inputs, &self.captures)
+			.run_prepared(
+				&self.ssa,
+				&self.dispatch,
+				&mut backend,
+				inputs,
+				&self.captures,
+			)
 			.map_err(|error| {
 				let diagnostic = runtime_diagnostic(&error, &self.sources, &self.locations);
 				Error::StructuredExecution(Box::new(StructuredExecutionError::new(

@@ -1,7 +1,7 @@
 //! Run bounded optional workers with independent parent certificates.
 use quest::{
-	BeamOptions, CostProfile, Environment, Gate, QuantumRegionBuilder, QubitCount,
-	TargetOptimizer, TargetOptions, certified, optimizer,
+	BeamOptions, CostProfile, Environment, Gate, QuantumRegionBuilder, QubitCount, TargetOptimizer,
+	TargetOptions, certified, optimizer,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -17,8 +17,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 		builder.gate(gate, &[q], &[])?;
 	}
 	let bound = builder.finish()?.bind(&[])?;
-	let target =
-		register.optimization_target_with(1, CostProfile::NativeV2(quest::NativeWeights::default()))?;
+	let target = register
+		.optimization_target_with(1, CostProfile::NativeV2(quest::NativeWeights::default()))?;
 	let options = TargetOptions::default_for(target);
 	let outcome = TargetOptimizer::from_bound(bound, options)?.search_with_workers(
 		BeamOptions::new(1, 1, 8, 2)?,

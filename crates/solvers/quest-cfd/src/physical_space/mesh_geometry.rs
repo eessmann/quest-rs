@@ -142,6 +142,11 @@ fn fingerprint(view: AffineMeshView<'_>) -> Result<u64, CfdError> {
 	Ok(hash)
 }
 
+pub(super) struct GeometryFailure {
+	pub receipt: PhysicalMeshResources,
+	pub error: CfdError,
+}
+
 #[allow(
 	clippy::too_many_lines,
 	reason = "Aggregate geometry admission and exact queries retain their explicit ordering"
@@ -151,133 +156,146 @@ pub(super) fn validate(
 	count: Counts,
 	plan: &[FacetPlan],
 	limits: PhysicalMeshLimits,
-	receipt: &mut PhysicalMeshResources,
+	mut receipt: PhysicalMeshResources,
 	adapter_bytes: usize,
-) -> Result<(), CfdError> {
-	if plan.iter().filter(|f| f.periodic).count() != view.periodic.len() {
-		return Err(invalid());
-	}
-	let exact = GeometryLimits {
-		max_coordinate_bits: limits.max_coordinate_bits,
-		max_coefficient_bits: limits.max_coefficient_bits,
-		max_bytes: limits.max_geometry_bytes,
-		max_work: u64::try_from(limits.max_geometry_work.min(limits.max_work))
-			.map_err(|_| invalid())?,
-	};
-	let scale = DyadicScale::admit(count.d, view.vertices, exact).map_err(|_| invalid())?;
-	let c = view.cells.len();
-	let pairs = mul(c, c - 1)? / 2;
-	let slots = add(add(c, pairs)?, mul(view.periodic.len(), count.d)?)?;
-	let work = add(
-		usize::try_from(scale.source_work()).map_err(|_| invalid())?,
-		add(
-			mul(
-				slots,
-				usize::try_from(scale.pair_work()).map_err(|_| invalid())?,
-			)?,
-			mul(c, 10_000)?,
-		)?,
-	)?;
-	let geometry_peak = add(
-		add(
-			add(count.input, limits.external_retained_bytes)?,
-			adapter_bytes,
-		)?,
-		add(
-			mul(count.i, size_of::<FacetPlan>())?,
-			add(
-				131_072,
-				add(scale.retained_bytes(), scale.pair_peak_bytes())?,
-			)?,
-		)?,
-	)?;
-	receipt.geometry_work = work;
-	receipt.geometry_peak_bytes = geometry_peak;
-	receipt.construction_work = add(receipt.construction_work, work)?;
-	receipt.constructor_peak_bytes = receipt.constructor_peak_bytes.max(geometry_peak);
-	receipt.completed_phase = "geometry planned";
-	receipt.source_identity = fingerprint(view)?;
-	if plan.iter().any(|f| f.natural) {
-		hash_bytes(&mut receipt.source_identity, b"mixed-natural-kinds\0");
-		for f in plan {
-			hash_bytes(&mut receipt.source_identity, &[u8::from(f.natural)]);
-		}
-	}
-	if work > limits.max_geometry_work
-		|| receipt.construction_work > limits.max_work
-		|| geometry_peak > limits.max_bytes
-	{
-		return Err(invalid());
-	}
-	receipt.completed_phase = "geometry admitted";
-	let mut minimum = f64::INFINITY;
-	for ci in 0..c {
-		let p = points(view, ci);
-		scale
-			.validate_simplex(&p[..=count.d], view.cells[ci], exact)
-			.map_err(|_| invalid())?;
-		let q = quality(&p[..=count.d], count.d)?;
-		if q < limits.minimum_scaled_quality {
+) -> Result<PhysicalMeshResources, Box<GeometryFailure>> {
+	let result: Result<(), CfdError> = (|| {
+		let receipt = &mut receipt;
+		if plan.iter().filter(|f| f.periodic).count() != view.periodic.len() {
 			return Err(invalid());
 		}
-		minimum = minimum.min(q);
-	}
-	for left in 0..c {
-		let a = points(view, left);
-		for right in left + 1..c {
-			let b = points(view, right);
-			scale
-				.validate_pair(
-					&a[..=count.d],
-					view.cells[left],
-					&b[..=count.d],
-					view.cells[right],
-					exact,
-				)
-				.map_err(|_| invalid())?;
+		let exact = GeometryLimits {
+			max_coordinate_bits: limits.max_coordinate_bits,
+			max_coefficient_bits: limits.max_coefficient_bits,
+			max_bytes: limits.max_geometry_bytes,
+			max_work: u64::try_from(limits.max_geometry_work.min(limits.max_work))
+				.map_err(|_| invalid())?,
+		};
+		let scale = DyadicScale::admit(count.d, view.vertices, exact).map_err(|_| invalid())?;
+		let c = view.cells.len();
+		let pairs = mul(c, c - 1)? / 2;
+		let slots = add(add(c, pairs)?, mul(view.periodic.len(), count.d)?)?;
+		let work = add(
+			usize::try_from(scale.source_work()).map_err(|_| invalid())?,
+			add(
+				mul(
+					slots,
+					usize::try_from(scale.pair_work()).map_err(|_| invalid())?,
+				)?,
+				mul(c, 10_000)?,
+			)?,
+		)?;
+		let geometry_peak = add(
+			add(
+				add(count.input, limits.external_retained_bytes)?,
+				adapter_bytes,
+			)?,
+			add(
+				mul(count.i, size_of::<FacetPlan>())?,
+				add(
+					131_072,
+					add(scale.retained_bytes(), scale.pair_peak_bytes())?,
+				)?,
+			)?,
+		)?;
+		receipt.geometry_work = work;
+		receipt.geometry_peak_bytes = geometry_peak;
+		receipt.construction_work = add(receipt.construction_work, work)?;
+		receipt.constructor_peak_bytes = receipt.constructor_peak_bytes.max(geometry_peak);
+		receipt.completed_phase = "geometry planned";
+		receipt.source_identity = fingerprint(view)?;
+		if plan.iter().any(|f| f.natural) {
+			hash_bytes(&mut receipt.source_identity, b"mixed-natural-kinds\0");
+			for f in plan {
+				hash_bytes(&mut receipt.source_identity, &[u8::from(f.natural)]);
+			}
 		}
-	}
-	if !view.periodic.is_empty() {
-		let lower: [f64; 3] = std::array::from_fn(|axis| {
-			view.vertices
-				.iter()
-				.map(|p| p[axis])
-				.fold(f64::INFINITY, f64::min)
-		});
-		let upper: [f64; 3] = std::array::from_fn(|axis| {
-			view.vertices
-				.iter()
-				.map(|p| p[axis])
-				.fold(f64::NEG_INFINITY, f64::max)
-		});
-		for face in view.periodic {
-			let axis = (0..count.d)
-				.find(|&axis| {
-					let a = view.vertices[face.left[0]][axis];
-					let b = view.vertices[face.right[0]][axis];
-					((a == lower[axis] && b == upper[axis])
-						|| (a == upper[axis] && b == lower[axis]))
-						&& a != b
-						&& face.left.iter().all(|&i| view.vertices[i][axis] == a)
-						&& face.right.iter().all(|&i| view.vertices[i][axis] == b)
-				})
-				.ok_or_else(invalid)?;
-			let a = &view.vertices[face.left[0]];
-			let b = &view.vertices[face.right[0]];
-			if (0..count.d).any(|i| i != axis && a[i] != b[i]) {
+		if work > limits.max_geometry_work
+			|| receipt.construction_work > limits.max_work
+			|| geometry_peak > limits.max_bytes
+		{
+			return Err(invalid());
+		}
+		receipt.completed_phase = "geometry admitted";
+		let mut minimum = f64::INFINITY;
+		for ci in 0..c {
+			let p = points(view, ci);
+			scale
+				.validate_simplex(&p[..=count.d], view.cells[ci], exact)
+				.map_err(|_| invalid())?;
+			let q = quality(&p[..=count.d], count.d)?;
+			if q < limits.minimum_scaled_quality {
 				return Err(invalid());
 			}
-			for (&left, &right) in face.left.iter().zip(face.right) {
-				if !scale
-					.matches_displacement(a, b, &view.vertices[left], &view.vertices[right], exact)
-					.map_err(|_| invalid())?
-				{
+			minimum = minimum.min(q);
+		}
+		for left in 0..c {
+			let a = points(view, left);
+			for right in left + 1..c {
+				let b = points(view, right);
+				scale
+					.validate_pair(
+						&a[..=count.d],
+						view.cells[left],
+						&b[..=count.d],
+						view.cells[right],
+						exact,
+					)
+					.map_err(|_| invalid())?;
+			}
+		}
+		if !view.periodic.is_empty() {
+			let lower: [f64; 3] = std::array::from_fn(|axis| {
+				view.vertices
+					.iter()
+					.map(|p| p[axis])
+					.fold(f64::INFINITY, f64::min)
+			});
+			let upper: [f64; 3] = std::array::from_fn(|axis| {
+				view.vertices
+					.iter()
+					.map(|p| p[axis])
+					.fold(f64::NEG_INFINITY, f64::max)
+			});
+			for face in view.periodic {
+				let axis = (0..count.d)
+					.find(|&axis| {
+						let a = view.vertices[face.left[0]][axis];
+						let b = view.vertices[face.right[0]][axis];
+						((a == lower[axis] && b == upper[axis])
+							|| (a == upper[axis] && b == lower[axis]))
+							&& a != b
+							&& face.left.iter().all(|&i| view.vertices[i][axis] == a)
+							&& face.right.iter().all(|&i| view.vertices[i][axis] == b)
+					})
+					.ok_or_else(invalid)?;
+				let a = &view.vertices[face.left[0]];
+				let b = &view.vertices[face.right[0]];
+				if (0..count.d).any(|i| i != axis && a[i] != b[i]) {
 					return Err(invalid());
+				}
+				for (&left, &right) in face.left.iter().zip(face.right) {
+					if !scale
+						.matches_displacement(
+							a,
+							b,
+							&view.vertices[left],
+							&view.vertices[right],
+							exact,
+						)
+						.map_err(|_| invalid())?
+					{
+						return Err(invalid());
+					}
 				}
 			}
 		}
+		receipt.minimum_quality_lower = Some(minimum);
+		receipt.completed_phase = "geometry validated";
+		Ok(())
+	})();
+	match result {
+		Ok(()) => Ok(receipt),
+		Err(error) => Err(Box::new(GeometryFailure { receipt, error })),
 	}
-	receipt.minimum_quality_lower = Some(minimum);
-	receipt.completed_phase = "geometry validated";
-	Ok(())
 }

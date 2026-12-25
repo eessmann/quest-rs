@@ -141,8 +141,8 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 				.dimension
 				.checked_div(shard.parts)
 				.ok_or(Error::Overflow)?;
-			let mut mass = tree::zeroes(extent.checked_mul(2).ok_or(Error::Overflow)?)?;
-			let mut phases = tree::zeroes(extent.checked_mul(2).ok_or(Error::Overflow)?)?;
+			let mass = tree::zeroes(extent.checked_mul(2).ok_or(Error::Overflow)?)?;
+			let phases = tree::zeroes(extent.checked_mul(2).ok_or(Error::Overflow)?)?;
 			let mut send = reserve_vec(resources.max_packet_bytes)?;
 			send.resize(resources.max_packet_bytes, 0);
 			let mut receive = reserve_vec(resources.max_packet_bytes)?;
@@ -154,19 +154,28 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 			if scale == 0. {
 				return step.commit((), |(), _| Ok(PreparationOutcome::Zero { source_identity }));
 			}
-			let (norm, phase) = step.exchange(|lane| {
+			let (buffers, norm, phase) = step.exchange(|lane| {
 				tree::compile(
 					lane,
 					&shard,
 					scale,
-					&mut levels,
-					&mut mass,
-					&mut phases,
-					&mut send,
-					&mut receive,
+					tree::CompileBuffers {
+						levels,
+						mass,
+						phases,
+						send,
+						receive,
+					},
 					limits.chunk_elements,
 				)
 			})?;
+			let tree::CompileBuffers {
+				levels,
+				mass,
+				phases,
+				send,
+				receive,
+			} = buffers;
 			if !(norm.is_finite()
 				&& norm > 0.
 				&& phase.is_finite()

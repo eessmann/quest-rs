@@ -249,13 +249,11 @@ impl<'a> Router<'a> {
 				}
 				let mut failure = None;
 				for offset in 0..self.parts {
-					self.window(
-						&mut workspace,
-						offset,
-						&mut handle,
-						&mut reply,
-						&mut failure,
-					)?;
+					if let Some(error) =
+						self.window(&mut workspace, offset, &mut handle, &mut reply)?
+					{
+						failure.get_or_insert(error);
+					}
 				}
 				self.agree(failure.map_or(Ok(()), Err))?;
 			}
@@ -274,8 +272,8 @@ impl<'a> Router<'a> {
 		offset: usize,
 		handle: &mut impl FnMut(&mut Self, [u64; WORDS]) -> Result<[u64; WORDS]>,
 		reply: &mut impl FnMut(&mut Self, [u64; WORDS]) -> Result<()>,
-		failure: &mut Option<Error>,
-	) -> Result<()> {
+	) -> Result<Option<Error>> {
+		let mut failure = None;
 		let Workspace {
 			batch,
 			send,
@@ -289,7 +287,7 @@ impl<'a> Router<'a> {
 			.filter(|p| p.destination == peer)
 			.zip(send.as_chunks_mut::<BYTES>().0)
 		{
-			encode(bytes, packet.words);
+			*bytes = encode(packet.words);
 			length = length.checked_add(BYTES).ok_or(Error::Overflow)?;
 		}
 		let peer = i32::try_from(peer).map_err(|_| Error::Overflow)?;
@@ -343,7 +341,7 @@ impl<'a> Router<'a> {
 					[0; WORDS]
 				}
 			};
-			encode(out, answer);
+			*out = encode(answer);
 		}
 		let answered = if offset == 0 {
 			send.get_mut(..received)
@@ -375,10 +373,10 @@ impl<'a> Router<'a> {
 			if failure.is_none()
 				&& let Err(error) = reply(self, decode(packet))
 			{
-				*failure = Some(error);
+				failure = Some(error);
 			}
 		}
-		Ok(())
+		Ok(failure)
 	}
 	fn charge_window(&mut self, offset: usize, length: usize, incoming: usize) -> Result<()> {
 		let reserved = if offset == 0 {
@@ -468,10 +466,12 @@ fn vector_bytes<T>(values: &Vec<T>) -> Result<usize> {
 		.checked_mul(size_of::<T>())
 		.ok_or(Error::Overflow)
 }
-fn encode(bytes: &mut [u8; BYTES], words: [u64; WORDS]) {
-	for (word, bytes) in words.iter().zip(bytes.as_chunks_mut::<8>().0) {
-		bytes.copy_from_slice(&word.to_le_bytes());
+fn encode(words: [u64; WORDS]) -> [u8; BYTES] {
+	let mut bytes = [0; BYTES];
+	for (word, chunk) in words.iter().zip(bytes.as_chunks_mut::<8>().0) {
+		chunk.copy_from_slice(&word.to_le_bytes());
 	}
+	bytes
 }
 fn decode(bytes: &[u8; BYTES]) -> [u64; WORDS] {
 	let mut words = [0; WORDS];

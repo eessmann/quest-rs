@@ -246,7 +246,10 @@ impl PortableOptimizer<QuantumRegion> {
 	/// Admit a `Staged<QuantumRegion>` preserving prior portable provenance.
 	/// # Errors
 	/// Rejects unsupported global approximation composition or exhausted input budget.
-	pub fn from_staged(staged: crate::Staged<QuantumRegion>, options: PortableOptions) -> Result<Self> {
+	pub fn from_staged(
+		staged: crate::Staged<QuantumRegion>,
+		options: PortableOptions,
+	) -> Result<Self> {
 		let ledger = BudgetLedger::new(options.limits());
 		Self::from_region_with_ledger(staged, options, ledger)
 	}
@@ -291,7 +294,10 @@ impl PortableOptimizer<BoundRegion> {
 	/// Admit a `Staged<BoundRegion>` preserving prior portable provenance.
 	/// # Errors
 	/// Rejects unsupported global approximation composition or exhausted input budget.
-	pub fn from_staged(staged: crate::Staged<BoundRegion>, options: PortableOptions) -> Result<Self> {
+	pub fn from_staged(
+		staged: crate::Staged<BoundRegion>,
+		options: PortableOptions,
+	) -> Result<Self> {
 		let ledger = BudgetLedger::new(options.limits());
 		Self::from_bound_with_ledger(staged, options, ledger)
 	}
@@ -418,10 +424,7 @@ fn count_ssa_gates(program: &Program<Verified>) -> (u64, u64) {
 				.instructions
 				.iter()
 				.filter(|inst| {
-					matches!(
-						inst.kind,
-						quest_language::ssa::InstructionKind::Gate { .. }
-					)
+					matches!(inst.kind, quest_language::ssa::InstructionKind::Gate { .. })
 				})
 				.count(),
 		)
@@ -447,13 +450,14 @@ fn score_verified(program: &Program<Verified>, objective: PortableObjective) -> 
 			let mut total_operations = 0u64;
 			for block in program.ssa().blocks() {
 				for inst in &block.instructions {
-					if let quest_language::ssa::InstructionKind::Gate {
-						gate, operands, ..
-					} = &inst.kind
+					if let quest_language::ssa::InstructionKind::Gate { gate, operands, .. } =
+						&inst.kind
 					{
 						total_operations = total_operations.saturating_add(1);
-						if matches!(gate, quest_language::GateKind::T | quest_language::GateKind::Tdg)
-						{
+						if matches!(
+							gate,
+							quest_language::GateKind::T | quest_language::GateKind::Tdg
+						) {
 							t_count = t_count.saturating_add(1);
 						}
 						if operands.len() >= 2 {
@@ -462,9 +466,13 @@ fn score_verified(program: &Program<Verified>, objective: PortableObjective) -> 
 					}
 				}
 			}
-			PortableScore::CliffordT(
-				CliffordCost::from_raw(t_count, t_count, multi_qubit_count, total_operations, total_operations),
-			)
+			PortableScore::CliffordT(CliffordCost::from_raw(
+				t_count,
+				t_count,
+				multi_qubit_count,
+				total_operations,
+				total_operations,
+			))
 		}
 	}
 }
@@ -473,6 +481,7 @@ impl PortableOptimizer<QuantumRegion> {
 	/// Run deterministic deployment-free portable search on an unbound `QuantumRegion`.
 	/// # Errors
 	/// Rejects invalid search configuration or mandatory admission failure.
+	#[allow(clippy::too_many_lines)]
 	pub fn search(
 		self,
 		beam: BeamOptions,
@@ -499,7 +508,10 @@ impl PortableOptimizer<QuantumRegion> {
 			let mut improved = false;
 
 			// Local exact rewrite.
-			let (cand, report) = best.value().clone().optimize_exact_with_options(ExactOptions::default())?;
+			let (cand, report) = best
+				.value()
+				.clone()
+				.optimize_exact_with_options(ExactOptions::default())?;
 			generated = generated.saturating_add(1);
 			if report.claim().kind() != crate::PassClaim::Unchanged {
 				let step = PortableScopedClaim::from_scoped(*report.claim())?;
@@ -541,7 +553,10 @@ impl PortableOptimizer<QuantumRegion> {
 				break;
 			}
 			// Local linear CNOT resynthesis.
-			let (cand, report) = best.value().clone().optimize_linear(LinearOptions::default())?;
+			let (cand, report) = best
+				.value()
+				.clone()
+				.optimize_linear(LinearOptions::default())?;
 			generated = generated.saturating_add(1);
 			if report.claim().kind() != crate::PassClaim::Unchanged {
 				let step = PortableScopedClaim::from_scoped(*report.claim())?;
@@ -583,13 +598,20 @@ impl PortableOptimizer<QuantumRegion> {
 				break;
 			}
 			// Local exact rational-pi parity folding.
-			match best.value().clone().optimize_parity(ParityOptions::default()) {
+			match best
+				.value()
+				.clone()
+				.optimize_parity(ParityOptions::default())
+			{
 				Ok((cand, report)) if report.claim().kind() != crate::PassClaim::Unchanged => {
 					generated = generated.saturating_add(1);
 					let step = PortableScopedClaim::from_scoped(*report.claim())?;
 					let cand_score = score_region(&cand, objective, &ledger)?;
-					let is_better = best_score
-						.is_none_or(|cur| cand_score.compare(cur).is_ok_and(|ord| ord == Ordering::Less));
+					let is_better = best_score.is_none_or(|cur| {
+						cand_score
+							.compare(cur)
+							.is_ok_and(|ord| ord == Ordering::Less)
+					});
 					if is_better {
 						match ledger.admit_program(
 							cand.storage_walk_bytes(),
@@ -666,6 +688,7 @@ impl PortableOptimizer<BoundRegion> {
 	/// Run deployment-free portable search on a `BoundRegion` (never runs numerical fusion).
 	/// # Errors
 	/// Rejects invalid search configuration or mandatory admission failure.
+	#[allow(clippy::too_many_lines)]
 	pub fn search(
 		self,
 		beam: BeamOptions,
@@ -687,15 +710,21 @@ impl PortableOptimizer<BoundRegion> {
 			let sub_kind = sub.claim().kind();
 			let candidate_bound = sub.into_value().bind(&[])?;
 			let cand_score = score_bound(&candidate_bound, objective, &ledger)?;
-			let is_better = before_score
-				.is_none_or(|cur| cand_score.compare(cur).is_ok_and(|ord| ord == Ordering::Less));
+			let is_better = before_score.is_none_or(|cur| {
+				cand_score
+					.compare(cur)
+					.is_ok_and(|ord| ord == Ordering::Less)
+			});
 			if is_better {
 				let lease = ledger.admit_bound(&candidate_bound, 0)?;
 				let mut prov = self.staged.provenance().clone();
 				let step = PortableScopedClaim::unchanged(OptimizerSnapshot::Bound(
 					self.staged.value().snapshot_id(),
 				))
-				.changed(OptimizerSnapshot::Bound(candidate_bound.snapshot_id()), sub_kind);
+				.changed(
+					OptimizerSnapshot::Bound(candidate_bound.snapshot_id()),
+					sub_kind,
+				);
 				prov.advance(step, None)?;
 				let staged = crate::Staged::from_parts(candidate_bound, prov);
 				let report = PortableSearchReport {
@@ -771,6 +800,7 @@ impl PortableOptimizer<Program<Verified>> {
 	/// Run deployment-free classical + exact structured quantum optimization.
 	/// # Errors
 	/// Rejects invalid search configuration or mandatory verification failure.
+	#[allow(clippy::too_many_lines)]
 	pub fn search(
 		self,
 		_beam: BeamOptions,
@@ -786,7 +816,9 @@ impl PortableOptimizer<Program<Verified>> {
 			.value()
 			.clone()
 			.optimize_classical(crate::classical::OptimizationLimits::default())
-			.map_err(|error| CompilerError::Structured(crate::StructuredTerminalError::Language(error)))?;
+			.map_err(|error| {
+				CompilerError::Structured(crate::StructuredTerminalError::Language(error))
+			})?;
 		if classical_report.constants_folded > 0
 			|| classical_report.common_expressions_removed > 0
 			|| classical_report.branches_simplified > 0

@@ -26,14 +26,10 @@ impl BeamReport {
 		let selected = pool.get(best).ok_or(Error::InvalidId)?;
 		self.select_ancestors(pool, best)?;
 		self.fusion = selected.scored.fusion;
-		let output = selected
-			.scored
-			.terminal
-			.as_ref()
-			.map_or_else(
-				|| OptimizerSnapshot::Bound(selected.bound.snapshot_id()),
-				|fused| OptimizerSnapshot::Fused(fused.snapshot_id()),
-			);
+		let output = selected.scored.terminal.as_ref().map_or_else(
+			|| OptimizerSnapshot::Bound(selected.bound.snapshot_id()),
+			|fused| OptimizerSnapshot::Fused(fused.snapshot_id()),
+		);
 		self.select([selected.scored.claim], output)
 	}
 

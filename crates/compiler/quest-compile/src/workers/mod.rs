@@ -8,7 +8,7 @@ mod zx;
 pub use error::WorkerError;
 /// Value-only result of a tracked worker call (zero out-parameters).
 #[cfg(feature = "workers")]
-pub(crate) struct TrackedOutput<R> {
+pub struct TrackedOutput<R> {
 	pub(crate) region: crate::QuantumRegion,
 	pub(crate) report: R,
 	pub(crate) dispatched: Option<(usize, usize)>,
@@ -16,7 +16,7 @@ pub(crate) struct TrackedOutput<R> {
 }
 /// Failure payload carrying dispatch window and local probe work by value.
 #[cfg(feature = "workers")]
-pub(crate) struct TrackedFailure {
+pub struct TrackedFailure {
 	pub(crate) error: WorkerError,
 	pub(crate) dispatched: Option<(usize, usize)>,
 	pub(crate) local_work: u64,

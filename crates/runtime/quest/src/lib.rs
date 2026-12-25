@@ -58,9 +58,9 @@ pub use quest_compile::{
 	RegionStep, RotationSynthesisPasses, ScopedClaim, SimulatorProfile, StageError, Staged,
 	StopReason, StructuredPipeline, StructuredQuantumOptions, StructuredStep, SynthesisReport,
 	TargetForecast, TargetOptimizationReport, TargetOptimize, TargetOptimizer, TargetOptions,
-	TargetProgram, TargetRegion, TargetSkippedStage, TargetSnapshotId,
-	TerminalOptions, TerminalReport, TerminalStatus, Verified, VerifiedFusionOrder, WorkerError,
-	certified, circuit, circuit_file, prelude,
+	TargetProgram, TargetRegion, TargetSkippedStage, TargetSnapshotId, TerminalOptions,
+	TerminalReport, TerminalStatus, Verified, VerifiedFusionOrder, WorkerError, certified, circuit,
+	circuit_file, prelude,
 };
 #[cfg(feature = "workers")]
 pub use quest_compile::{

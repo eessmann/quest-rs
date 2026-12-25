@@ -1,5 +1,10 @@
 //! Spec #104 compiler and non-QuEST seam tests (portable pass algebra,
-//! pure-Rust backend execution, Artifact v4, nested conditionals, MatrixTable).
+//! pure-Rust backend execution, Artifact v4, nested conditionals, `MatrixTable`).
+#![allow(
+	clippy::arithmetic_side_effects,
+	clippy::indexing_slicing,
+	clippy::many_single_char_names
+)]
 use faer::Mat;
 use googletest::{Result, prelude::*};
 use num_complex::Complex64;
@@ -120,17 +125,16 @@ impl QuantumBackend for PureRustSv {
 		match request.action()? {
 			GateAction::GlobalPhase(radians) => {
 				self.apply_global_phase(radians, &controls);
-				Ok(())
 			}
-			action => {
+			GateAction::Gate(gate) => {
 				let [target] = request.targets else {
 					return Err(Error::NotUnitary);
 				};
-				let m = gate_1q(action)?;
+				let m = gate_1q(GateAction::Gate(gate))?;
 				self.apply_1q(*target, m, &controls);
-				Ok(())
 			}
 		}
+		Ok(())
 	}
 
 	fn measure(&mut self, qubit: usize) -> quest_compile::Result<bool> {
@@ -144,7 +148,11 @@ impl QuantumBackend for PureRustSv {
 			.sum();
 		let outcome = p1 >= 0.5;
 		self.measurements.push(outcome);
-		let norm = if outcome { p1.sqrt() } else { (1.0 - p1).sqrt() };
+		let norm = if outcome {
+			p1.sqrt()
+		} else {
+			(1.0 - p1).sqrt()
+		};
 		for (b, a) in self.state.iter_mut().enumerate() {
 			if ((b & mask) != 0) == outcome && norm > 0.0 {
 				*a /= norm;
@@ -159,7 +167,14 @@ impl QuantumBackend for PureRustSv {
 		let _ = self.num_qubits;
 		self.resets += 1;
 		if self.measure(qubit)? {
-			self.apply_1q(qubit, [[C::new(0.0, 0.0), C::new(1.0, 0.0)], [C::new(1.0, 0.0), C::new(0.0, 0.0)]], &[]);
+			self.apply_1q(
+				qubit,
+				[
+					[C::new(0.0, 0.0), C::new(1.0, 0.0)],
+					[C::new(1.0, 0.0), C::new(0.0, 0.0)],
+				],
+				&[],
+			);
 		}
 		Ok(())
 	}
@@ -233,8 +248,14 @@ fn controlled_rotation_sweep_portable_rewrite_bind_execute_and_v4_roundtrip() ->
 
 	// Bind multiple angles and verify exact complex amplitudes directly (no phase alignment).
 	for angle in [0.0, 0.25, 0.75, -1.1] {
-		let ref_exec = original.clone().bind(&[(theta, angle)])?.into_executable()?;
-		let opt_exec = optimized.clone().bind(&[(theta, angle)])?.into_executable()?;
+		let ref_exec = original
+			.clone()
+			.bind(&[(theta, angle)])?
+			.into_executable()?;
+		let opt_exec = optimized
+			.clone()
+			.bind(&[(theta, angle)])?
+			.into_executable()?;
 		let ref_sv = run_exec(&ref_exec)?;
 		let opt_sv = run_exec(&opt_exec)?;
 		for (idx, (a, b)) in ref_sv.state.iter().zip(&opt_sv.state).enumerate() {
@@ -249,10 +270,8 @@ fn controlled_rotation_sweep_portable_rewrite_bind_execute_and_v4_roundtrip() ->
 		.into_executable()?;
 	let pre_snapshot = pre_exec.ssa().snapshot();
 	let encoded = pre_exec.export_compiled(ArtifactLimits::default())?;
-	let loaded = Program::<quest_compile::Executable>::load_compiled(
-		&encoded,
-		ArtifactLimits::default(),
-	)?;
+	let loaded =
+		Program::<quest_compile::Executable>::load_compiled(&encoded, ArtifactLimits::default())?;
 	expect_ne!(loaded.ssa().snapshot(), pre_snapshot);
 	expect_true!(!loaded.historical_claims().is_empty());
 	let expected_sv = run_exec(&pre_exec)?;
@@ -302,10 +321,8 @@ fn effectful_program_portable_v4_and_target_optimization() -> Result<()> {
 
 	let exec = staged.into_executable()?;
 	let encoded = exec.export_compiled(ArtifactLimits::default())?;
-	let loaded = Program::<quest_compile::Executable>::load_compiled(
-		&encoded,
-		ArtifactLimits::default(),
-	)?;
+	let loaded =
+		Program::<quest_compile::Executable>::load_compiled(&encoded, ArtifactLimits::default())?;
 	expect_true!(!loaded.historical_claims().is_empty());
 
 	let sv_before = run_exec(&exec)?;
@@ -372,7 +389,9 @@ fn portable_claim_kind_excludes_numerical_rounding_and_compose_rejects_mismatche
 	let (fused, fusion_report) = b1.clone().fuse(quest_compile::FusionOptions::default())?;
 
 	// Fused/Target snapshots are unrepresentable in persisted Artifact v4 claim records.
-	expect_true!(PersistedSnapshot::try_from(OptimizerSnapshot::Fused(fused.snapshot_id())).is_err());
+	expect_true!(
+		PersistedSnapshot::try_from(OptimizerSnapshot::Fused(fused.snapshot_id())).is_err()
+	);
 	expect_true!(PortableClaimKind::try_from(fusion_report.claim().kind()).is_ok());
 
 	// Numerical fusion on 2 gates produces NumericalRounding, which PortableClaimKind rejects.

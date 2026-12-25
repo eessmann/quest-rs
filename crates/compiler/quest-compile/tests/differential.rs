@@ -83,8 +83,11 @@ fn randomized_exact_pass_and_fusion_preserve_all_complex_columns() {
 			}
 		}
 		for plan in [original, bound.plan()?] {
-			let (error, column) =
-				worst_column_instructions(plan.num_qubits(), plan.instructions(), fused.instructions())?;
+			let (error, column) = worst_column_instructions(
+				plan.num_qubits(),
+				plan.instructions(),
+				fused.instructions(),
+			)?;
 			prop_assert!(error < 2e-12, "error {error} in column {column}");
 		}
 		Ok(())
@@ -176,8 +179,11 @@ fn union_fusion_preserves_ordered_operands_and_signed_controls() -> Result<()> {
 	} else {
 		fail!("expected union matrix")?;
 	}
-	let (error, column) =
-		worst_column_instructions(original.num_qubits(), original.instructions(), fused.instructions())?;
+	let (error, column) = worst_column_instructions(
+		original.num_qubits(),
+		original.instructions(),
+		fused.instructions(),
+	)?;
 	expect_lt!(error, 1e-13, "column {column}");
 	Ok(())
 }
@@ -223,8 +229,11 @@ fn both_passes_preserve_conditional_complex_phase_and_leave_explicit_phases_sepa
 			expect_true!(matches!(item.operation(), Operation::Numerical { .. }));
 			expect_eq!(item.operation().operands().controls(), &negative);
 		}
-		let (error, column) =
-			worst_column_instructions(original.num_qubits(), original.instructions(), instructions)?;
+		let (error, column) = worst_column_instructions(
+			original.num_qubits(),
+			original.instructions(),
+			instructions,
+		)?;
 		expect_lt!(error, 1e-13, "column {column}");
 	}
 	Ok(())

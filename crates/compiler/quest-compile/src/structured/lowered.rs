@@ -51,11 +51,14 @@ impl Program<Executable> {
 		&self.state.verified.state.oracles
 	}
 	/// Iterate over quantum payloads reachable from the entry block.
-	pub fn reachable_quantum_payloads(&self) -> impl Iterator<Item = (usize, &crate::QuantumPayload)> {
-		self.ssa()
-			.reachable_payloads()
-			.iter()
-			.filter_map(|id| self.quantum_payloads().get(id).map(|payload| (*id, payload)))
+	pub fn reachable_quantum_payloads(
+		&self,
+	) -> impl Iterator<Item = (usize, &crate::QuantumPayload)> {
+		self.ssa().reachable_payloads().iter().filter_map(|id| {
+			self.quantum_payloads()
+				.get(id)
+				.map(|payload| (*id, payload))
+		})
 	}
 	/// Iterate over oracle fragments reachable from the entry block.
 	pub fn reachable_oracles(&self) -> impl Iterator<Item = (usize, &crate::OracleFragment)> {

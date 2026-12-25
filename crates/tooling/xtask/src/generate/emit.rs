@@ -193,12 +193,11 @@ fn verify_pauli_family_exceptions(
 	Ok(())
 }
 
-fn insert_once(template: &mut String, marker: &str, rendered: &str) -> Result<(), DynError> {
+fn insert_once(template: &str, marker: &str, rendered: &str) -> Result<String, DynError> {
 	if template.matches(marker).count() != 1 {
 		return Err(format!("expected one generator insertion point: {marker}").into());
 	}
-	*template = template.replace(marker, rendered.trim_end());
-	Ok(())
+	Ok(template.replace(marker, rendered.trim_end()))
 }
 
 fn render_source_templates(
@@ -209,23 +208,23 @@ fn render_source_templates(
 	let mut cpp = GENERATED_CPP_TEMPLATE.to_owned();
 	for family in &PAULI_FAMILIES {
 		let output = render_pauli_family(family, registry)?;
-		insert_once(
-			&mut rust,
+		rust = insert_once(
+			&rust,
 			&format!("// @pauli-{}-ffi@", family.marker),
 			&output.ffi,
 		)?;
-		insert_once(
-			&mut rust,
+		rust = insert_once(
+			&rust,
 			&format!("// @pauli-{}-rust@", family.marker),
 			&output.rust,
 		)?;
-		insert_once(
-			&mut header,
+		header = insert_once(
+			&header,
 			&format!("// @pauli-{}-header@", family.marker),
 			&output.header,
 		)?;
-		insert_once(
-			&mut cpp,
+		cpp = insert_once(
+			&cpp,
 			&format!("// @pauli-{}-cpp@", family.marker),
 			&output.cpp,
 		)?;

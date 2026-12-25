@@ -125,9 +125,7 @@ pub(super) fn bounded_text(input: &str) -> Result<String> {
 pub(super) fn reserve_trace_storage(
 	ledger: &BudgetLedger,
 	worker_cap: usize,
-	trace: &mut Vec<BeamWorkerTraceEntry>,
-	failures: &mut Vec<String>,
-) -> std::result::Result<BudgetLease, Error> {
+) -> std::result::Result<(BudgetLease, Vec<BeamWorkerTraceEntry>, Vec<String>), Error> {
 	let bytes = worker_cap
 		.checked_mul(WORKER_REPORT_ENTRY_BYTES)
 		.ok_or(Error::Budget("beam worker report"))?;
@@ -136,13 +134,15 @@ pub(super) fn reserve_trace_storage(
 		0,
 		u64::try_from(bytes).map_err(|_| Error::Budget("beam worker report"))?,
 	)?;
+	let mut trace = Vec::new();
 	trace
 		.try_reserve_exact(worker_cap)
 		.map_err(|_| Error::Budget("beam worker trace"))?;
+	let mut failures = Vec::new();
 	failures
 		.try_reserve_exact(worker_cap)
 		.map_err(|_| Error::Budget("beam worker report"))?;
-	Ok(lease)
+	Ok((lease, trace, failures))
 }
 
 #[cfg(test)]

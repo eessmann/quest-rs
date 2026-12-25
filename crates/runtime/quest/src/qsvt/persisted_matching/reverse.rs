@@ -33,10 +33,10 @@ pub(super) fn build_reverse(
 			"reverse directory wire/work budget",
 		));
 	}
-	let mut reverse = reserve(records.len())?;
+	let reverse = reserve(records.len())?;
 	super::loading::admit(record_capacity, reverse.capacity(), limits)?;
-	let (mut valid, broadcasts) =
-		step.exchange(|lane| route_reverse(lane, partition, records, &mut reverse))?;
+	let (mut reverse, mut valid, broadcasts) =
+		step.exchange(|lane| route_reverse(lane, partition, records, reverse))?;
 	reverse.sort_unstable_by_key(|r| (r.color, r.destination));
 	valid &= reverse.len() == records.len()
 		&& !reverse
@@ -54,8 +54,8 @@ fn route_reverse(
 	lane: &mut MpiCollectiveLane<'_>,
 	partition: CyclicPartition,
 	records: &[FrozenMatchingRecord],
-	reverse: &mut Vec<ReverseRecord>,
-) -> Result<(bool, u64)> {
+	mut reverse: Vec<ReverseRecord>,
+) -> Result<(Vec<ReverseRecord>, bool, u64)> {
 	let (rank, parts) = (partition.index(), partition.count());
 	let mut valid = true;
 	let mut broadcasts = 0u64;
@@ -135,5 +135,5 @@ fn route_reverse(
 			}
 		}
 	}
-	Ok((valid, broadcasts))
+	Ok((reverse, valid, broadcasts))
 }

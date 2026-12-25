@@ -278,7 +278,20 @@ fn initial_reference<P: PointBackend<Error = ArithmeticError>>(
 	Ok(points)
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct RunSuccess<C, T, D: Shape> {
+	pub established: Established<C, T, D>,
+	pub attempt: Attempt<C, T, D>,
+}
+
+pub(super) struct RunFailure<C, T, D: Shape> {
+	pub error: Error,
+	pub attempt: Attempt<C, T, D>,
+}
+
+pub(super) type RunOutcome<C, T, D> =
+	std::result::Result<RunSuccess<C, T, D>, Box<RunFailure<C, T, D>>>;
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub(super) fn run<F, P, I, D, L>(
 	f: &F,
 	domain: &ExactDomain,
@@ -287,8 +300,8 @@ pub(super) fn run<F, P, I, D, L>(
 	b: &mut I,
 	solver: &L,
 	options: &RemezOptions,
-	attempt: &mut Attempt<P::Scalar, I::Scalar, D>,
-) -> Result<Established<P::Scalar, I::Scalar, D>>
+	mut attempt: Attempt<P::Scalar, I::Scalar, D>,
+) -> RunOutcome<P::Scalar, I::Scalar, D>
 where
 	F: AdmittedFunction,
 	P: PointBackend<Error = ArithmeticError>,
@@ -296,109 +309,119 @@ where
 	D: Shape,
 	L: LinearSolver<P>,
 {
-	let coefficients = shape.coefficient_count();
-	let n = coefficients
-		.checked_add(1)
-		.ok_or(Error::Budget("Remez degree"))?;
-	if coefficients == 0 || options.max_iterations == 0 || options.max_subdivisions == 0 {
-		return Err(Error::Domain);
-	}
-	crate::check_storage(options.limits, n, 10)?;
-	let scalar_bytes = p.working_scalar_bytes().max(b.working_scalar_bytes());
-	let cells = n
-		.checked_mul(n)
-		.and_then(|v| v.checked_mul(32))
-		.ok_or(Error::Budget("Remez QR workspace"))?;
-	let expression_scalars = f
-		.structure()
-		.map_or(0, |metadata| metadata.depth.saturating_mul(64));
-	let bytes = cells
-		.checked_add(expression_scalars)
-		.and_then(|n| n.checked_mul(scalar_bytes))
-		.ok_or(Error::Budget("Remez workspace"))?;
-	if bytes > options.limits.resources.max_peak_bytes {
-		return Err(Error::Budget("Remez QR workspace"));
-	}
-	let proof::AdmittedDomain {
-		outer,
-		inner_lower: lower,
-		inner_upper: upper,
-	} = proof::admit_domain(b, domain)?;
-	let width = b.constant(&options.root_width)?;
-	if !proof::positive(b, &width)? {
-		return Err(Error::Domain);
-	}
-	let width = b.lower_endpoint(&width)?;
-	// Admit the complete target and derivative domain before exchange begins.
-	f.jet(b, outer.clone())?;
-	let mut points = initial_reference(p, &lower, &upper, n, options.limits)?;
-	let mut cover_options = options.clone();
-	// Reserve the remaining three quarters for live endpoint copies, extrema,
-	// root-proof temporaries and sorting; the cover owns at most one quarter.
-	cover_options.limits.resources.max_peak_bytes = options
-		.limits
-		.resources
-		.max_peak_bytes
-		.saturating_sub(bytes)
-		/ 4;
-	for iteration in 0..options.max_iterations {
-		let Candidate { polynomial, export } =
-			reference(f, p, solver, shape.clone(), &points, options)?;
-		// Until a new candidate is available, the previous cover still belongs
-		// to the retained polynomial and must survive a failed QR attempt.
-		attempt.coverage = None;
-		attempt.iterations = iteration.saturating_add(1);
-		attempt.candidate = Some(polynomial.clone());
-		attempt.binary64_export = export;
-		proof::admit_polynomial(b, &polynomial)?;
-		if let Some(export) = &attempt.binary64_export {
-			proof::check_export(b, &polynomial, export)?;
+	let result: Result<Established<P::Scalar, I::Scalar, D>> = (|| {
+		let attempt = &mut attempt;
+		let coefficients = shape.coefficient_count();
+		let n = coefficients
+			.checked_add(1)
+			.ok_or(Error::Budget("Remez degree"))?;
+		if coefficients == 0 || options.max_iterations == 0 || options.max_subdivisions == 0 {
+			return Err(Error::Domain);
 		}
-		let roots = proof::cover(f, &polynomial, b, outer.clone(), &width, &cover_options)?;
-		attempt.coverage = Some(roots);
-		let roots = attempt
-			.coverage
-			.as_ref()
-			.ok_or(Error::NotEstablished("missing root cover"))?;
-		let uniform = proof::uniform(f, &polynomial, b, &outer, roots)?;
-		let new_points = extrema(
-			f,
-			&polynomial,
-			p,
-			b,
-			roots,
-			(&lower, &upper),
-			options.limits,
-		)?;
-		let (lower_bound, start) =
-			proof::alternation(f, &polynomial, b, &new_points, n, &lower, &upper)?;
-		let gap = b.sub(uniform.clone(), lower_bound.clone())?;
-		if proof::satisfies(b, &options.accuracy, &uniform, &gap)? {
-			return Ok(Established {
-				polynomial,
-				uniform,
-				lower: lower_bound,
-				gap,
-			});
+		crate::check_storage(options.limits, n, 10)?;
+		let scalar_bytes = p.working_scalar_bytes().max(b.working_scalar_bytes());
+		let cells = n
+			.checked_mul(n)
+			.and_then(|v| v.checked_mul(32))
+			.ok_or(Error::Budget("Remez QR workspace"))?;
+		let expression_scalars = f
+			.structure()
+			.map_or(0, |metadata| metadata.depth.saturating_mul(64));
+		let bytes = cells
+			.checked_add(expression_scalars)
+			.and_then(|n| n.checked_mul(scalar_bytes))
+			.ok_or(Error::Budget("Remez workspace"))?;
+		if bytes > options.limits.resources.max_peak_bytes {
+			return Err(Error::Budget("Remez QR workspace"));
 		}
-		let start = start.ok_or(Error::NotEstablished(
-			"insufficient proved strict alternation",
-		))?;
-		let next = new_points
-			.into_iter()
-			.skip(start)
-			.take(n)
-			.collect::<Vec<_>>();
-		let mut same = next.len() == points.len();
-		for (a, c) in next.iter().zip(&points) {
-			same &= p.compare(a, c)? == Ordering::Equal;
+		let proof::AdmittedDomain {
+			outer,
+			inner_lower: lower,
+			inner_upper: upper,
+		} = proof::admit_domain(b, domain)?;
+		let width = b.constant(&options.root_width)?;
+		if !proof::positive(b, &width)? {
+			return Err(Error::Domain);
 		}
-		if same {
-			return Err(Error::NotEstablished(
-				"Remez precision or coefficient-export stall",
-			));
+		let width = b.lower_endpoint(&width)?;
+		// Admit the complete target and derivative domain before exchange begins.
+		f.jet(b, outer.clone())?;
+		let mut points = initial_reference(p, &lower, &upper, n, options.limits)?;
+		let mut cover_options = options.clone();
+		// Reserve the remaining three quarters for live endpoint copies, extrema,
+		// root-proof temporaries and sorting; the cover owns at most one quarter.
+		cover_options.limits.resources.max_peak_bytes = options
+			.limits
+			.resources
+			.max_peak_bytes
+			.saturating_sub(bytes)
+			/ 4;
+		for iteration in 0..options.max_iterations {
+			let Candidate { polynomial, export } =
+				reference(f, p, solver, shape.clone(), &points, options)?;
+			// Until a new candidate is available, the previous cover still belongs
+			// to the retained polynomial and must survive a failed QR attempt.
+			attempt.coverage = None;
+			attempt.iterations = iteration.saturating_add(1);
+			attempt.candidate = Some(polynomial.clone());
+			attempt.binary64_export = export;
+			proof::admit_polynomial(b, &polynomial)?;
+			if let Some(export) = &attempt.binary64_export {
+				proof::check_export(b, &polynomial, export)?;
+			}
+			let roots = proof::cover(f, &polynomial, b, outer.clone(), &width, &cover_options)?;
+			attempt.coverage = Some(roots);
+			let roots = attempt
+				.coverage
+				.as_ref()
+				.ok_or(Error::NotEstablished("missing root cover"))?;
+			let uniform = proof::uniform(f, &polynomial, b, &outer, roots)?;
+			let new_points = extrema(
+				f,
+				&polynomial,
+				p,
+				b,
+				roots,
+				(&lower, &upper),
+				options.limits,
+			)?;
+			let (lower_bound, start) =
+				proof::alternation(f, &polynomial, b, &new_points, n, &lower, &upper)?;
+			let gap = b.sub(uniform.clone(), lower_bound.clone())?;
+			if proof::satisfies(b, &options.accuracy, &uniform, &gap)? {
+				return Ok(Established {
+					polynomial,
+					uniform,
+					lower: lower_bound,
+					gap,
+				});
+			}
+			let start = start.ok_or(Error::NotEstablished(
+				"insufficient proved strict alternation",
+			))?;
+			let next = new_points
+				.into_iter()
+				.skip(start)
+				.take(n)
+				.collect::<Vec<_>>();
+			let mut same = next.len() == points.len();
+			for (a, c) in next.iter().zip(&points) {
+				same &= p.compare(a, c)? == Ordering::Equal;
+			}
+			if same {
+				return Err(Error::NotEstablished(
+					"Remez precision or coefficient-export stall",
+				));
+			}
+			points = next;
 		}
-		points = next;
+		Err(Error::NotEstablished("Remez iteration limit"))
+	})();
+	match result {
+		Ok(established) => Ok(RunSuccess {
+			established,
+			attempt,
+		}),
+		Err(error) => Err(Box::new(RunFailure { error, attempt })),
 	}
-	Err(Error::NotEstablished("Remez iteration limit"))
 }

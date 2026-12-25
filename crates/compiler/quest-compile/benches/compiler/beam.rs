@@ -326,9 +326,8 @@ mod worker_cases {
 			let beam = BeamOptions::new(1, 1, 32, cap)?;
 			bench_stage(criterion, name, &region, |input| -> Result<_> {
 				let bound = input.bind(&[])?;
-				Ok(TargetOptimizer::from_bound(bound, config.clone())?.search_with_workers(
-					beam, &client, seed, limits,
-				)?)
+				Ok(TargetOptimizer::from_bound(bound, config.clone())?
+					.search_with_workers(beam, &client, seed, limits)?)
 			})?;
 		}
 		Ok(())

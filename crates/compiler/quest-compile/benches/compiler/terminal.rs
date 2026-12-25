@@ -111,7 +111,9 @@ impl Case {
 		self.verify(target, options)?;
 		let opts = TargetOptions::default_for(target.clone()).with_terminal(options);
 		bench_stage(criterion, self.name, &self.input, |region| {
-			region.optimize_for_with(opts.clone())
+			region
+				.optimize_for_with(opts.clone())
+				.map_err(|_| quest_compile::Error::InvalidId)
 		})?;
 		Ok(())
 	}

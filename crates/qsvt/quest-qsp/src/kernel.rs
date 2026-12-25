@@ -537,88 +537,97 @@ pub fn inverse_with_resources(
 	Ok((gamma, used))
 }
 
-fn inverse_node(
-	a_star: &[Complex64],
-	b: &[Complex64],
-	gamma: &mut [Complex64],
-	work: &mut SharedConvolutions<'_>,
-	transfer: bool,
-) -> Result<Option<InverseNode>> {
-	let count = b.len();
-	if count == 1 {
-		let pivot = at(a_star, 0);
-		if pivot == Complex64::new(0.0, 0.0) {
-			return Err(Error::SingularPivot);
+struct InverseState<'a, 'pool> {
+	gamma: Coefficients,
+	work: &'a mut SharedConvolutions<'pool>,
+}
+
+impl InverseState<'_, '_> {
+	fn node(
+		&mut self,
+		a_star: &[Complex64],
+		b: &[Complex64],
+		offset: usize,
+		transfer: bool,
+	) -> Result<Option<InverseNode>> {
+		let count = b.len();
+		if count == 1 {
+			let pivot = at(a_star, 0);
+			if pivot == Complex64::new(0.0, 0.0) {
+				return Err(Error::SingularPivot);
+			}
+			let reflection = finite(at(b, 0).div(pivot), "inverse NLFT pivot")?;
+			*self
+				.gamma
+				.get_mut(offset)
+				.ok_or(Error::Target("empty reflection support"))? = reflection;
+			if !transfer {
+				return Ok(None);
+			}
+			let [[scale, xi], _] = control(reflection)?;
+			let mut xi_values = coefficient_zeros(1, &self.work.resources)?;
+			let mut eta = coefficient_zeros(1, &self.work.resources)?;
+			*xi_values
+				.first_mut()
+				.ok_or(Error::Target("empty transfer"))? = xi;
+			*eta.first_mut().ok_or(Error::Target("empty transfer"))? = scale;
+			return Ok(Some(InverseNode { xi: xi_values, eta }));
 		}
-		let reflection = finite(at(b, 0).div(pivot), "inverse NLFT pivot")?;
-		*gamma
-			.first_mut()
-			.ok_or(Error::Target("empty reflection support"))? = reflection;
+		let lower_len = count / 2;
+		let upper_len = count
+			.checked_sub(lower_len)
+			.ok_or(Error::Budget("NLFT split"))?;
+		let lower_offset = offset
+			.checked_add(upper_len)
+			.ok_or(Error::Budget("NLFT split"))?;
+		let upper = self
+			.node(
+				a_star
+					.get(..upper_len)
+					.ok_or(Error::Budget("NLFT prefix"))?,
+				b.get(..upper_len).ok_or(Error::Budget("NLFT prefix"))?,
+				offset,
+				true,
+			)?
+			.ok_or(Error::Target("missing upper transfer"))?;
+		let eta_conj = coefficient_reverse(&upper.eta, &self.work.resources)?;
+		let xi_conj = coefficient_reverse(&upper.xi, &self.work.resources)?;
+		let conjugate_offset = upper_len
+			.checked_sub(1)
+			.ok_or(Error::Budget("NLFT offset"))?;
+		let (midpoint_a, midpoint_b) = midpoint_from_windows(self.work.windows(
+			[&eta_conj, &xi_conj, &upper.eta, &upper.xi],
+			[a_star, b],
+			[
+				(conjugate_offset, lower_len),
+				(conjugate_offset, lower_len),
+				(upper_len, lower_len),
+				(upper_len, lower_len),
+			],
+		)?)?;
+		// Second-half inverse depends on the completed first-half midpoint update.
+		let lower = self
+			.node(&midpoint_a, &midpoint_b, lower_offset, true)?
+			.ok_or(Error::Target("missing lower transfer"))?;
+		drop((midpoint_a, midpoint_b));
+		// Both children remain full transfer producers; only the caller's root
+		// discards transfer reconstruction after its reflections are established.
 		if !transfer {
 			return Ok(None);
 		}
-		let [[scale, xi], _] = control(reflection)?;
-		let mut xi_values = coefficient_zeros(1, &work.resources)?;
-		let mut eta = coefficient_zeros(1, &work.resources)?;
-		*xi_values
-			.first_mut()
-			.ok_or(Error::Target("empty transfer"))? = xi;
-		*eta.first_mut().ok_or(Error::Target("empty transfer"))? = scale;
-		return Ok(Some(InverseNode { xi: xi_values, eta }));
+		let shifted_count = count.checked_sub(1).ok_or(Error::Budget("NLFT offset"))?;
+		let node = transfer_from_windows(self.work.windows(
+			[&eta_conj, &upper.xi, &upper.eta, &xi_conj],
+			[&lower.xi, &lower.eta],
+			[
+				(0, shifted_count),
+				(0, count),
+				(0, count),
+				(0, shifted_count),
+			],
+		)?)?;
+		Ok(Some(node))
 	}
-	let lower_len = count / 2;
-	let upper_len = count
-		.checked_sub(lower_len)
-		.ok_or(Error::Budget("NLFT split"))?;
-	let (gamma_upper, gamma_lower) = gamma
-		.split_at_mut_checked(upper_len)
-		.ok_or(Error::Budget("NLFT split"))?;
-	let upper = inverse_node(
-		a_star
-			.get(..upper_len)
-			.ok_or(Error::Budget("NLFT prefix"))?,
-		b.get(..upper_len).ok_or(Error::Budget("NLFT prefix"))?,
-		gamma_upper,
-		work,
-		true,
-	)?
-	.ok_or(Error::Target("missing upper transfer"))?;
-	let eta_conj = coefficient_reverse(&upper.eta, &work.resources)?;
-	let xi_conj = coefficient_reverse(&upper.xi, &work.resources)?;
-	let conjugate_offset = upper_len
-		.checked_sub(1)
-		.ok_or(Error::Budget("NLFT offset"))?;
-	let (midpoint_a, midpoint_b) = midpoint_from_windows(work.windows(
-		[&eta_conj, &xi_conj, &upper.eta, &upper.xi],
-		[a_star, b],
-		[
-			(conjugate_offset, lower_len),
-			(conjugate_offset, lower_len),
-			(upper_len, lower_len),
-			(upper_len, lower_len),
-		],
-	)?)?;
-	// Second-half inverse depends on the completed first-half midpoint update.
-	let lower = inverse_node(&midpoint_a, &midpoint_b, gamma_lower, work, true)?
-		.ok_or(Error::Target("missing lower transfer"))?;
-	drop((midpoint_a, midpoint_b));
-	// Both children remain full transfer producers; only the caller's root
-	// discards transfer reconstruction after its reflections are established.
-	if !transfer {
-		return Ok(None);
-	}
-	let shifted_count = count.checked_sub(1).ok_or(Error::Budget("NLFT offset"))?;
-	let node = transfer_from_windows(work.windows(
-		[&eta_conj, &upper.xi, &upper.eta, &xi_conj],
-		[&lower.xi, &lower.eta],
-		[
-			(0, shifted_count),
-			(0, count),
-			(0, count),
-			(0, shifted_count),
-		],
-	)?)?;
-	Ok(Some(node))
 }
 
 pub fn response_residual_with_resources(
@@ -1105,9 +1114,8 @@ mod inverse_tests {
 	fn full_transfer_oracle(
 		a_star: &[Complex64],
 		b: &[Complex64],
-		gamma: &mut [Complex64],
 		work: &mut Convolutions<'_>,
-	) -> Result<InverseNode> {
+	) -> Result<(Vec<Complex64>, InverseNode)> {
 		let count = b.len();
 		if count == 1 {
 			let pivot = at(a_star, 0);
@@ -1115,31 +1123,27 @@ mod inverse_tests {
 				return Err(Error::SingularPivot);
 			}
 			let reflection = finite(at(b, 0).div(pivot), "inverse NLFT pivot")?;
-			*gamma
-				.first_mut()
-				.ok_or(Error::Target("empty reflection support"))? = reflection;
 			let matrices = controls(&[reflection])?;
 			let [[scale, xi], _] = *matrices
 				.first()
 				.ok_or(Error::Target("empty leaf control"))?;
-			return Ok(InverseNode {
-				xi: coefficient_clone(&[xi], &work.resources)?,
-				eta: coefficient_clone(&[scale], &work.resources)?,
-			});
+			return Ok((
+				vec![reflection],
+				InverseNode {
+					xi: coefficient_clone(&[xi], &work.resources)?,
+					eta: coefficient_clone(&[scale], &work.resources)?,
+				},
+			));
 		}
 		let lower_len = count / 2;
 		let upper_len = count
 			.checked_sub(lower_len)
 			.ok_or(Error::Budget("NLFT split"))?;
-		let (gamma_upper, gamma_lower) = gamma
-			.split_at_mut_checked(upper_len)
-			.ok_or(Error::Budget("NLFT split"))?;
-		let upper = full_transfer_oracle(
+		let (mut gamma, upper) = full_transfer_oracle(
 			a_star
 				.get(..upper_len)
 				.ok_or(Error::Budget("NLFT prefix"))?,
 			b.get(..upper_len).ok_or(Error::Budget("NLFT prefix"))?,
-			gamma_upper,
 			work,
 		)?;
 		let mut midpoint_a = zeros(lower_len, work.policy.limits)?;
@@ -1164,7 +1168,8 @@ mod inverse_tests {
 			*b = finite(at(&eb, b_index).sub(at(&xa, b_index)), "NLFT midpoint")?;
 		}
 		// Second-half inverse depends on the completed first-half midpoint update.
-		let lower = full_transfer_oracle(&midpoint_a, &midpoint_b, gamma_lower, work)?;
+		let (lower_gamma, lower) = full_transfer_oracle(&midpoint_a, &midpoint_b, work)?;
+		gamma.extend(lower_gamma);
 		let ex = work.product(&eta_conj, &lower.xi)?;
 		let xe = work.product(&upper.xi, &lower.eta)?;
 		let ee = work.product(&upper.eta, &lower.eta)?;
@@ -1182,10 +1187,13 @@ mod inverse_tests {
 			*x = finite(shifted_first.add(at(&xe, index)), "NLFT reconstruction")?;
 			*e = finite(at(&ee, index).sub(shifted_second), "NLFT reconstruction")?;
 		}
-		Ok(InverseNode {
-			xi: coefficient_clone(&xi, &work.resources)?,
-			eta: coefficient_clone(&eta, &work.resources)?,
-		})
+		Ok((
+			gamma,
+			InverseNode {
+				xi: coefficient_clone(&xi, &work.resources)?,
+				eta: coefficient_clone(&eta, &work.resources)?,
+			},
+		))
 	}
 
 	fn shared_savings(count: usize, transfer: bool) -> usize {
@@ -1213,19 +1221,24 @@ mod inverse_tests {
 			let (a, b) = fixture(count);
 			let policy = Policy::default();
 			let (actual, actual_work) = inverse(&a, &b, policy, ExecutionPolicy::Sequential)?;
-			let mut expected = zeros(count, policy.limits)?;
 			let mut work = Convolutions::new(
 				payload_allowance(policy, count)?,
 				ExecutionPolicy::Sequential,
 			);
-			let original_transfer = full_transfer_oracle(&a, &b, &mut expected, &mut work)?;
-			let mut full_gamma = zeros(count, policy.limits)?;
+			let (expected, original_transfer) = full_transfer_oracle(&a, &b, &mut work)?;
 			let mut shared = SharedConvolutions::new(
 				payload_allowance(policy, count)?,
 				ExecutionPolicy::Sequential,
 			);
-			let shared_transfer = inverse_node(&a, &b, &mut full_gamma, &mut shared, true)?
+			let gamma = coefficient_zeros(count, &shared.resources)?;
+			let mut state = InverseState {
+				gamma,
+				work: &mut shared,
+			};
+			let shared_transfer = state
+				.node(&a, &b, 0, true)?
 				.ok_or(Error::Target("fixture transfer"))?;
+			let full_gamma = state.gamma;
 			assert_eq!(bits(&shared_transfer.xi), bits(&original_transfer.xi));
 			assert_eq!(bits(&shared_transfer.eta), bits(&original_transfer.eta));
 			assert_eq!(bits(&full_gamma), bits(&expected));
@@ -1289,11 +1302,9 @@ mod inverse_tests {
 				let repeated = inverse(&a, &b, policy, ExecutionPolicy::Sequential)?;
 				assert_eq!(bits(&actual.0), bits(&repeated.0));
 				assert_eq!(actual.1, repeated.1);
-				let mut expected = zeros(count, policy.limits)?;
-				full_transfer_oracle(
+				let (expected, _) = full_transfer_oracle(
 					&a,
 					&b,
-					&mut expected,
 					&mut Convolutions::new(
 						payload_allowance(policy, count)?,
 						ExecutionPolicy::Sequential,
@@ -1320,11 +1331,9 @@ mod inverse_tests {
 				.build()?;
 			let execution = ExecutionPolicy::Rayon(&pool);
 			let actual = inverse(&a, &b, policy, execution)?;
-			let mut expected = zeros(count, policy.limits)?;
-			full_transfer_oracle(
+			let (expected, _) = full_transfer_oracle(
 				&a,
 				&b,
-				&mut expected,
 				&mut Convolutions::new(payload_allowance(policy, count)?, execution),
 			)?;
 			assert_eq!(bits(&actual.0), bits(&expected));
@@ -1513,8 +1522,13 @@ impl<'pool> InverseNlftWorkspace<'pool> {
 			.resources
 			.charge_work(b.len())
 			.map_err(quest_numerics::Error::from)?;
-		let mut gamma = coefficient_zeros(b.len(), &self.work.resources)?;
-		inverse_node(a_star, b, &mut gamma, &mut self.work, false)?;
+		let gamma = coefficient_zeros(b.len(), &self.work.resources)?;
+		let mut state = InverseState {
+			gamma,
+			work: &mut self.work,
+		};
+		state.node(a_star, b, 0, false)?;
+		let gamma = state.gamma;
 		Ok(Accounted::new(gamma.values, gamma.reservation))
 	}
 	#[must_use]
