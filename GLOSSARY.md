@@ -231,6 +231,16 @@ _Avoid_: initial callback, scalar source, amplitude source
 A real value for each coordinate of a state, within a known range, that may select only some coordinates. It is read against the state's amplitudes, and it declares what one read costs and carries an identity derived from its data.
 _Avoid_: select callback, diagonal callback, query
 
+## Pauli operators
+
+**Pauli string**:
+A tensor product of the letters I, X, Y and Z, one per qubit, with no sign or phase of its own. Its width is part of its identity, so X on one qubit and IX on two are different strings. Written out, the highest qubit comes first.
+_Avoid_: Pauli word, Pauli axis, signed Pauli
+
+**Pauli sum**:
+A Hermitian operator written as distinct **Pauli strings** of one width, each with an exact real weight. Its terms have no order: listing them differently gives the same sum.
+_Avoid_: Hamiltonian (a role a sum can play), Hermitian Pauli sum, Pauli list
+
 ## Optimization
 
 A **scoped claim** identifies the input and output snapshots of one compiler pass or selected optimizer path, together with the guarantee established between them. An **executable snapshot** names the actual bound circuit or verified structured program. A retained ideal source can supply several bindings.
