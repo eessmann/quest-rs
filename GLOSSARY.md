@@ -249,6 +249,10 @@ _Avoid_: Pauli gadget (QuEST's name for its own call), Pauli exponential
 A **Pauli rotation** written as basis changes and CNOTs around one `rz`. It is a **conjugation**, so only the `rz` needs the controls.
 _Avoid_: CNOT staircase, decomposition (alone)
 
+**Trotter formula**:
+A **routine** that approximates evolution under a **Pauli sum** by repeating a short step of **Pauli rotations** in a stated term order. A different term order is a different formula.
+_Avoid_: Trotter circuit, product formula (alone)
+
 ## Linear qubits
 
 **Linear qubit**:
