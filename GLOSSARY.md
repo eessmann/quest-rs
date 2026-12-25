@@ -241,6 +241,28 @@ _Avoid_: Pauli word, Pauli axis, signed Pauli
 A Hermitian operator written as distinct **Pauli strings** of one width, each with an exact real weight. Its terms have no order: listing them differently gives the same sum.
 _Avoid_: Hamiltonian (a role a sum can play), Hermitian Pauli sum, Pauli list
 
+## Linear qubits
+
+**Linear qubit**:
+A qubit as a value that is used exactly once on every path. Each operation consumes it and returns its next version, so the order of operations on it follows from the values.
+_Avoid_: qubit reference, qubit place
+
+**Linear register**:
+A whole register as one value, used exactly once like a **linear qubit**. It records which of its elements are out.
+_Avoid_: qubit array, register reference
+
+**Take**:
+Moving elements out of a **linear register** so that an operation can use them. A **checked take** has run-time indices: it tests that they are in range and name different qubits, and is a **classical failure** if not.
+_Avoid_: extract, borrow
+
+**Put**:
+Returning taken elements to the slots they came from. It cannot fail.
+_Avoid_: insert, return
+
+**Order token**:
+A value that passes through every measurement, reset and possible **classical failure**, fixing their order. It never counts towards depth.
+_Avoid_: memory token, sampling token, effect token
+
 ## Optimization
 
 A **scoped claim** identifies the input and output snapshots of one compiler pass or selected optimizer path, together with the guarantee established between them. An **executable snapshot** names the actual bound circuit or verified structured program. A retained ideal source can supply several bindings.
@@ -370,6 +392,18 @@ _Avoid_: preflight
 **Run token**:
 Proof that **run admission** passed for registers of one shape and deployment in one environment. Shape-only admission and numerical admission mint distinct, non-interchangeable tokens; numerical admission also proves the frozen numerical fingerprint still holds. A **prepared owner** made of parts admits once and passes its run token to them.
 _Avoid_: permit, admission result
+
+**Failed run**:
+A run that stops after **run admission** has passed. Every measurement and reset before the failure has happened. The state it leaves is that of an **indeterminate register**.
+_Avoid_: partial run, rejected run (a rejected run never starts)
+
+**Indeterminate register**:
+A register whose state is unspecified because of a **failed run**. It must be reinitialised, or its state explicitly accepted, before it is used again.
+_Avoid_: poisoned register, partial state
+
+**Classical failure**:
+A failure of a program's own classical work, such as a division by zero, an index out of range, two operands naming the same qubit, or a failed assertion. The first one in program order is the one reported. Exhausted limits and native failures are not classical failures.
+_Avoid_: trap, runtime error (alone)
 
 **Execution envelope**:
 The checked upper bounds on what one apply of a matching owner may use: work, native dispatches, MPI traffic and live peak memory. Admission computes it before any state changes. A composite's envelope is the sum of its parts' envelopes.
