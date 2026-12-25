@@ -27,7 +27,7 @@ fn structured_feedback_and_density_reset_preserve_observations() -> Result<()> {
 				reset q[0];
 			}?;
 			let mut prepared = environment
-				.prepare((program).verify()?.lower()?.plan()?)
+				.prepare((program).verify()?.compile()?)
 				.or_fail()?;
 			let mut state = environment
 				.state_vector(QubitCount::new(2).or_fail()?)
@@ -62,7 +62,7 @@ fn runtime_loop_capture_once_and_step_failure_report_prefix() -> Result<()> {
 			let (macro_diagnostic, source_diagnostic) = {
 				let environment = Environment::builder().build().or_fail()?;
 				let mut prepared = environment
-					.prepare((program).verify()?.lower()?.plan()?)
+					.prepare((program).verify()?.compile()?)
 					.or_fail()?;
 				let mut state = environment
 					.state_vector(QubitCount::new(1).or_fail()?)
@@ -82,7 +82,7 @@ fn runtime_loop_capture_once_and_step_failure_report_prefix() -> Result<()> {
 				);
 				let looping = circuit! {qubit q; while(true){x q;}}?;
 				let mut loop_plan = environment
-					.prepare((looping).verify()?.lower()?.plan()?)
+					.prepare((looping).verify()?.compile()?)
 					.or_fail()?;
 				let error = loop_plan
 					.run_with_limits(
@@ -123,7 +123,7 @@ fn runtime_loop_capture_once_and_step_failure_report_prefix() -> Result<()> {
 					"runtime.qasm",
 				)?;
 				let mut source_plan = environment
-					.prepare((sourced).verify()?.lower()?.plan()?)
+					.prepare((sourced).verify()?.compile()?)
 					.or_fail()?;
 				let source_error = source_plan
 					.run(&mut state, &RunInputs::default())
@@ -176,7 +176,7 @@ fn standard_cu_and_cx_preserve_full_phase_on_each_basis_column() -> Result<()> {
 				CX q[1],q[0];
 			}?;
 			let mut prepared = environment
-				.prepare((program).verify()?.lower()?.plan()?)
+				.prepare((program).verify()?.compile()?)
 				.or_fail()?;
 			let mut state = environment
 				.state_vector(QubitCount::new(2).or_fail()?)
@@ -242,8 +242,7 @@ fn finite_rotations(theta: f64, target: Option<usize>) -> Result<Program<quest::
 	}
 	Ok(Program::from_region(region.finish()?, &[])?
 		.verify()?
-		.lower()?
-		.plan()?)
+		.compile()?)
 }
 
 #[gtest]
@@ -271,8 +270,7 @@ fn prepared_static_dispatch_is_reused_with_dynamic_inputs_and_full_phase() -> Re
 				negctrl @ inv @ rx(theta) q[0], q[target];
 			}?
 			.verify()?
-			.lower()?
-			.plan()?;
+			.compile()?;
 			let mut library = quest::preparation::GateRecipeLibrary::default();
 			let mut prepared = environment.prepare_with_library(program, &mut library)?;
 			expect_eq!(prepared.prepared_static_gates(), 3);
@@ -381,8 +379,7 @@ fn controlled_inverse_u_and_sx_preserve_both_branch_phases() -> Result<()> {
 				x q[0];
 			}?
 			.verify()?
-			.lower()?
-			.plan()?;
+			.compile()?;
 			let mut prepared = environment.prepare(plan)?;
 			expect_eq!(prepared.prepared_static_gates(), 4);
 			let mut inputs = RunInputs::default();
@@ -450,14 +447,12 @@ fn immutable_specialization_reuses_dispatch_and_rejects_runtime_rebinding() -> R
 			let mut dynamic = environment.prepare(
 				Program::parse(source, "dynamic.qasm")?
 					.verify()?
-					.lower()?
-					.plan()?,
+					.compile()?,
 			)?;
 			let specialized = Program::parse(source, "specialized.qasm")?
 				.verify()?
 				.specialize(&inputs)?
-				.lower()?
-				.plan()?;
+				.compile()?;
 			expect_eq!(specialized.input_specializations().len(), 1);
 			let mut fixed = environment.prepare(specialized)?;
 			expect_eq!(dynamic.prepared_static_gates(), 1);
@@ -496,8 +491,7 @@ fn native_preparation_rejects_63_qubits_before_reservation() -> Result<()> {
 		|| {
 			let plan = Program::parse("qubit[63] q; h q[62];", "width.qasm")?
 				.verify()?
-				.lower()?
-				.plan()?;
+				.compile()?;
 			expect_eq!(plan.num_qubits(), 63);
 			let environment = Environment::builder().build()?;
 			let before = environment.allocated_bytes();
@@ -524,8 +518,7 @@ fn broadcast_and_signed_controls_retain_one_private_decomposition() -> Result<()
 				negctrl @ x q[1], q[2];
 			}?
 			.verify()?
-			.lower()?
-			.plan()?;
+			.compile()?;
 			let mut prepared = environment.prepare(plan)?;
 			let report = prepared.preparation_report();
 			expect_eq!(report.static_gates, 5);
@@ -557,8 +550,7 @@ fn bound_owners_share_constants_and_keep_one_private_copy_per_miss() -> Result<(
 					rz(${angle}) q;
 				}?
 				.verify()?
-				.lower()?
-				.plan()?)
+				.compile()?)
 			};
 			let private = environment.prepare(plan(0.25)?)?;
 			let bytes = private.preparation_report().retained_bytes;
@@ -626,8 +618,7 @@ fn overlapping_owners_release_only_their_last_shared_action() -> Result<()> {
 						rz(${angle}) q;
 					}?
 					.verify()?
-					.lower()?
-					.plan()?;
+					.compile()?;
 					Ok(env.prepare_with_library(plan, &mut library)?)
 				};
 				drop(prepare(0.75)?);

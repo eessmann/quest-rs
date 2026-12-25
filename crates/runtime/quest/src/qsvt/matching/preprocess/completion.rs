@@ -37,10 +37,9 @@ pub(super) fn complete(router: &mut Router<'_>, edges: &[Edge], beta: f64) -> Re
 	let (touched, paths) = directories(router, edges)?;
 	let paths = walk(router, &touched, paths)?;
 	router.drop_vector(touched)?;
-	let mut result = forward_columns(router, edges, beta, &paths)?;
+	let result = forward_columns(router, edges, beta, &paths)?;
 	router.drop_vector(paths)?;
-	reverse_directory(router, &mut result)?;
-	Ok(result)
+	reverse_directory(router, result)
 }
 #[allow(
 	clippy::indexing_slicing,
@@ -236,7 +235,12 @@ fn forward_columns(
 			})
 		}),
 		|router, p| {
-			add_column(router, &mut result, p)?;
+			let record = column_record(p)?;
+			router.push(
+				&mut result.records,
+				record,
+				router.limits.max_endpoint_records,
+			)?;
 			Ok([0; 8])
 		},
 		|_, _| Ok(()),
@@ -258,7 +262,12 @@ fn forward_columns(
 			})
 		}),
 		|router, p| {
-			add_column(router, &mut result, p)?;
+			let record = column_record(p)?;
+			router.push(
+				&mut result.records,
+				record,
+				router.limits.max_endpoint_records,
+			)?;
 			Ok([0; 8])
 		},
 		|_, _| Ok(()),
@@ -282,7 +291,7 @@ fn forward_columns(
 	clippy::indexing_slicing,
 	reason = "Decoded transport packets are fixed eight-word arrays"
 )]
-fn reverse_directory(router: &mut Router<'_>, result: &mut Records) -> Result<()> {
+fn reverse_directory(router: &mut Router<'_>, mut result: Records) -> Result<Records> {
 	let parts = router.parts;
 	router.exchange(
 		result.records.iter().map(|record| {
@@ -330,7 +339,7 @@ fn reverse_directory(router: &mut Router<'_>, result: &mut Records) -> Result<()
 		Ok(())
 	};
 	router.agree(valid)?;
-	Ok(())
+	Ok(result)
 }
 fn packet(edge: &Edge, outgoing: bool, parts: usize) -> Result<Packet> {
 	let (vertex, other, kind) = if outgoing {
@@ -361,10 +370,10 @@ const fn key(record: &FrozenMatchingRecord) -> (usize, usize) {
 	clippy::indexing_slicing,
 	reason = "Decoded transport packets are fixed eight-word arrays"
 )]
-fn add_column(router: &mut Router<'_>, result: &mut Records, p: [u64; 8]) -> Result<()> {
+fn column_record(p: [u64; 8]) -> Result<FrozenMatchingRecord> {
 	let (color, source, destination) = (index(p[0])?, index(p[1])?, index(p[2])?);
-	let record = if p[7] == 0 {
-		FrozenMatchingRecord::completion(color, source, destination)
+	if p[7] == 0 {
+		Ok(FrozenMatchingRecord::completion(color, source, destination))
 	} else {
 		FrozenMatchingRecord::edge(
 			color,
@@ -373,11 +382,6 @@ fn add_column(router: &mut Router<'_>, result: &mut Records, p: [u64; 8]) -> Res
 			f64::from_bits(p[5]),
 			f64::from_bits(p[6]),
 		)
-		.map_err(|_| Error::Value("frozen matching edge angles"))?
-	};
-	router.push(
-		&mut result.records,
-		record,
-		router.limits.max_endpoint_records,
-	)
+		.map_err(|_| Error::Value("frozen matching edge angles"))
+	}
 }

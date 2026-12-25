@@ -121,9 +121,9 @@ fn exact_then_fusion_preserves_history_and_current_dependency_endpoints() -> Res
 			.source_leaves(root, ExpansionLimits::default())?,
 		sources
 	);
-	let plan = fused.plan()?;
 	expect_eq!(
-		plan.provenance()
+		fused
+			.provenance()
 			.source_leaves(root, ExpansionLimits::default())?,
 		sources
 	);

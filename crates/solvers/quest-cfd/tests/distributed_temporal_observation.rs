@@ -80,8 +80,11 @@ impl quest_cfd::histories::history::HistoryDynamics for Zero {
 	) -> Result<(), CfdError> {
 		Ok(())
 	}
-	fn source(&self, _: f64, out: &mut [Complex64]) -> Result<(), CfdError> {
-		out.fill(Complex64::new(0., 0.));
+	fn visit_source(
+		&self,
+		_: f64,
+		_: &mut dyn FnMut(usize, Complex64) -> Result<(), CfdError>,
+	) -> Result<(), CfdError> {
 		Ok(())
 	}
 }

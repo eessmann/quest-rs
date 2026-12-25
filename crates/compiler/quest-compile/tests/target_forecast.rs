@@ -6,7 +6,7 @@ use quest_compile::{
 	Angle, BudgetLedger, Control, ControlState, CostComparison, CostProfile, DeploymentKind,
 	DeploymentSnapshot, Error, Gate, MatrixPolicy, NativeOverhead, NativeWeights,
 	NumericalOperator, OptimizationLimits, OptimizationTarget, QuantumRegionBuilder, RBig,
-	RegionPlan, SimulatorProfile, TerminalOptions, prelude::*,
+	RegionPlan, SimulatorProfile, TargetOptimize, prelude::*,
 };
 use std::num::NonZeroU32;
 
@@ -248,11 +248,8 @@ fn terminal_publishes_only_when_the_weighted_improvement_is_strict() -> Result<(
 			..NativeWeights::default()
 		};
 		let target = OptimizationTarget::once(deployment, CostProfile::NativeV2(weights))?;
-		let result =
-			region
-				.clone()
-				.schedule_and_fuse(TerminalOptions::default(), &target, &ledger())?;
-		expect_eq!(result.program().instructions().len(), length);
+		let result = region.clone().optimize_for(&target)?;
+		expect_eq!(result.instructions().len(), length);
 	}
 	// With default weights the crossover is exactly 1/40. All three
 	// expectations round to the same binary64 value.
@@ -266,11 +263,8 @@ fn terminal_publishes_only_when_the_weighted_improvement_is_strict() -> Result<(
 			ratio(numerator, 4_000_000_000_000_000_000),
 			CostProfile::default(),
 		)?;
-		let result =
-			region
-				.clone()
-				.schedule_and_fuse(TerminalOptions::default(), &target, &ledger())?;
-		expect_eq!(result.program().instructions().len(), length);
+		let result = region.clone().optimize_for(&target)?;
+		expect_eq!(result.instructions().len(), length);
 	}
 	Ok(())
 }
@@ -335,14 +329,11 @@ fn two_signed_controls_make_pairwise_rotation_fusion_too_expensive() -> Result<(
 	let local =
 		DeploymentSnapshot::new(DeploymentKind::StateVector, 3, false, false, false, 0, 1, 8)?;
 	let target = OptimizationTarget::once(local, CostProfile::default())?;
-	let result =
-		b.finish()?
-			.bind(&[])?
-			.schedule_and_fuse(TerminalOptions::default(), &target, &ledger())?;
+	let result = b.finish()?.bind(&[])?.optimize_for(&target)?;
 	let report = result.report();
 	expect_eq!(report.status(), quest_compile::TerminalStatus::Complete);
-	expect_eq!(report.fusions(), 0);
-	let score = target.native_score(report.published_cost().ok_or(Error::InvalidId)?)?;
+	expect_eq!(report.fused_windows(), 0);
+	let score = target.native_score(report.after_forecast().ok_or(Error::InvalidId)?)?;
 	expect_eq!(score.known_total(), &ratio(14, 1));
 	Ok(())
 }

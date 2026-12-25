@@ -1,11 +1,10 @@
 //! Transactional terminal fusion for mixed executable regions.
 mod fragment;
 use super::exact::{self, Context, ResolvedGate, Wire};
-use crate::TerminalPasses;
 use crate::{
 	Angle, ApproximationMode, BoundGate, BudgetCategory, BudgetLease, BudgetLedger, Control,
-	ControlState, CostProfile, Gate, LanguageError, OptimizationOptions, Program,
-	QuantumRegionBuilder, StructuredQuantumError, TerminalOptions, TerminalStatus, Verified,
+	ControlState, CostProfile, Gate, LanguageError, Program, QuantumRegionBuilder,
+	StructuredQuantumError, TargetOptions, TerminalOptions, TerminalStatus, Verified,
 };
 use quest_language::{
 	GateKind,
@@ -77,8 +76,6 @@ pub struct StructuredFusion {
 	pub interface: Vec<ssa::Place>,
 	pub capture: usize,
 }
-const REPORT_BYTES: usize = size_of::<StructuredTerminalReport>();
-
 fn report_storage(rewrites: &[StructuredFusion], capacity: usize) -> usize {
 	let fixed = capacity.saturating_mul(size_of::<StructuredFusion>());
 	rewrites.iter().fold(fixed, |total, rewrite| {
@@ -163,10 +160,7 @@ fn count(value: usize) -> Result<u64> {
 	clippy::redundant_pub_crate,
 	reason = "Shared admission must not be reexported by the public glob"
 )]
-pub(crate) fn validate_target(
-	program: &Program<Verified>,
-	options: &OptimizationOptions,
-) -> Result<()> {
+pub(crate) fn validate_target(program: &Program<Verified>, options: &TargetOptions) -> Result<()> {
 	let entry = program.ssa().program().entry;
 	let width = program
 		.ssa()
@@ -185,27 +179,10 @@ pub(crate) fn validate_target(
 	Ok(())
 }
 impl Program<Verified> {
-	/// Fuse static windows in entry and mixed subroutines. Coherent user-gate
-	/// bodies remain symbolic so inverse and negative-power calls stay valid.
-	/// Clifford+T objectives and required-global approximation skip numerical fusion.
-	/// # Errors
-	/// Rejects malformed publication or input admission. Deterministic exhaustion
-	/// keeps the original verified SSA and oracle bank together.
-	pub fn fuse_terminal(
-		self,
-		terminal: TerminalOptions,
-		options: &OptimizationOptions,
-		ledger: &BudgetLedger,
-	) -> Result<StructuredTerminalOutcome> {
-		validate_target(&self, options)?;
-		let input = ledger.admit_structured(&self, REPORT_BYTES)?;
-		self.fuse_terminal_admitted(terminal, options, ledger, input, REPORT_BYTES)
-	}
-
 	pub(super) fn fuse_terminal_admitted(
 		self,
 		terminal: TerminalOptions,
-		options: &OptimizationOptions,
+		options: &TargetOptions,
 		ledger: &BudgetLedger,
 		input: BudgetLease,
 		report_bytes: usize,
@@ -237,9 +214,8 @@ impl Program<Verified> {
 			ledger,
 			metadata,
 			report_bytes,
-			&mut outcome.report.fusion,
 		) {
-			Ok((Some((program, rewrites, publication)), status)) => {
+			Ok((Some((program, rewrites, publication)), status, fusion)) => {
 				outcome.report.claim = outcome.report.claim.changed(
 					crate::OptimizerSnapshot::Structured(program.ssa().snapshot()),
 					crate::PassClaim::NumericalRounding,
@@ -248,10 +224,18 @@ impl Program<Verified> {
 				outcome.report.windows = rewrites.len();
 				outcome.report.rewrites = rewrites;
 				outcome.report.status = status;
+				outcome.report.fusion = fusion;
 				outcome.allowance = publication;
 			}
-			Ok((None, status)) => outcome.report.status = status,
-			Err(error) => outcome.report.status = error.exhaustion()?,
+			Ok((None, status, fusion)) => {
+				outcome.report.status = status;
+				outcome.report.fusion = fusion;
+			}
+			Err(failure) => {
+				let (error, fusion) = *failure;
+				outcome.report.fusion = fusion;
+				outcome.report.status = error.exhaustion()?;
+			}
 		}
 		Ok(outcome)
 	}
@@ -335,6 +319,14 @@ pub(crate) fn append_local_gate(
 }
 
 type Publication = (Program<Verified>, Vec<StructuredFusion>, BudgetLease);
+type TransformResult = std::result::Result<
+	(
+		Option<Publication>,
+		TerminalStatus,
+		Option<crate::FusionStatus>,
+	),
+	Box<(StructuredTerminalError, Option<crate::FusionStatus>)>,
+>;
 #[expect(
 	clippy::too_many_lines,
 	reason = "Keep SSA and native-fragment preparation in a single atomic publication transaction"
@@ -342,273 +334,284 @@ type Publication = (Program<Verified>, Vec<StructuredFusion>, BudgetLease);
 fn transform(
 	source: &Program<Verified>,
 	terminal: TerminalOptions,
-	options: &OptimizationOptions,
+	options: &TargetOptions,
 	ledger: &BudgetLedger,
 	metadata: u64,
 	report_bytes: usize,
-	fusion: &mut Option<crate::FusionStatus>,
-) -> Result<(Option<Publication>, TerminalStatus)> {
-	// SSA, constants, gates and verifier tables. Existing matrix payloads remain
-	// borrowed from the input and need no second reservation.
-	let mut scratch = ledger.reserve(BudgetCategory::Candidate, 0, metadata.saturating_mul(8))?;
-	let mut allowances = Vec::new();
-	let scan_items = source
-		.ssa()
-		.blocks()
-		.iter()
-		.try_fold(0usize, |sum, block| {
-			block.instructions.iter().try_fold(sum, |sum, item| {
-				let extra = match &item.kind {
-					K::Gate {
-						arguments,
-						operands,
-						modifiers,
-						..
-					} => arguments
-						.len()
-						.checked_add(operands.len())
-						.and_then(|n| n.checked_add(modifiers.len())),
-					_ => Some(0),
-				}
-				.ok_or(crate::Error::WorkLimit)?;
-				sum.checked_add(extra)
-					.and_then(|n| n.checked_add(1))
-					.ok_or(crate::Error::WorkLimit)
-			})
-		})?;
-	ledger.reserve(
-		BudgetCategory::Verification,
-		count(scan_items.checked_mul(64).ok_or(crate::Error::WorkLimit)?)?,
-		0,
-	)?;
-	let constants = source
-		.ssa()
-		.blocks()
-		.iter()
-		.flat_map(|block| &block.instructions)
-		.filter_map(|item| match (&item.kind, item.results.as_slice()) {
-			(K::Constant(value), [result]) => Some((result.id, *value)),
-			(K::Capture { index, .. }, [result]) => source
-				.captures()
-				.get(*index)
-				.map(|value| (result.id, *value)),
-			_ => None,
-		})
-		.collect::<BTreeMap<_, ScalarValue>>();
-	let mut raw = source.ssa().clone().into_unverified();
-	let compile = CompileLimits {
-		storage_bytes: usize::try_from(options.limits().max_bytes())
-			.map_err(|_| LanguageError::Budget("terminal storage"))?,
-		..CompileLimits::default()
-	};
-	charge_verification(&raw, ledger)?;
-	let mut values = raw.value_allocator(compile).map_err(LanguageError::from)?;
-	let mut bank = source.oracle_bank().clone();
-	let mut capture = bank.keys().next_back().copied().map_or_else(
-		|| Ok(source.captures().len()),
-		|last| {
-			last.checked_add(1)
-				.map(|next| next.max(source.captures().len()))
-				.ok_or(LanguageError::Budget("terminal capture"))
-		},
-	)?;
-	let original_blocks = raw.blocks.len();
-	let mut rewrites = Vec::new();
-	let mut status = TerminalStatus::Complete;
-	for block_index in 0..original_blocks {
-		let block = raw.blocks.get(block_index).ok_or(crate::Error::InvalidId)?;
-		if raw
-			.regions
-			.get(block.region.index())
-			.ok_or(crate::Error::InvalidId)?
-			.gate
-		{
-			continue;
-		}
-		let mut output = Vec::new();
-		let instructions = block.instructions.clone();
-		let mut offset = 0usize;
-		while offset < instructions.len() {
-			let context = Context {
-				slots: &raw.slots,
-				constants: &constants,
-			};
-			let first = instructions.get(offset).ok_or(crate::Error::InvalidId)?;
-			let Some(first_gate) = exact::gate(first, &context) else {
-				output.push(first.clone());
-				offset = offset
-					.checked_add(1)
-					.ok_or(LanguageError::Budget("terminal offset"))?;
-				continue;
-			};
-			let mut gates = vec![first_gate];
-			let mut end = offset
-				.checked_add(1)
-				.ok_or(LanguageError::Budget("terminal offset"))?;
-			let mut last_gate = offset;
-			while let Some(item) = instructions.get(end) {
-				if gates.len() >= 64 {
-					break;
-				}
-				if let Some(gate) = exact::gate(item, &context) {
-					gates.push(gate);
-					last_gate = end;
-				} else if !matches!(item.kind, K::Constant(_)) {
-					break;
-				}
-				end = end
-					.checked_add(1)
-					.ok_or(LanguageError::Budget("terminal offset"))?;
-			}
-			let operands = gates.iter().try_fold(0usize, |sum, gate| {
-				sum.checked_add(gate.wires.len())
-					.ok_or(crate::Error::WorkLimit)
+) -> TransformResult {
+	let mut fusion: Option<crate::FusionStatus> = None;
+	let result: Result<(Option<Publication>, TerminalStatus)> = (|| {
+		// SSA, constants, gates and verifier tables. Existing matrix payloads remain
+		// borrowed from the input and need no second reservation.
+		let mut scratch =
+			ledger.reserve(BudgetCategory::Candidate, 0, metadata.saturating_mul(8))?;
+		#[allow(clippy::collection_is_never_read)]
+		// Keeps RAII BudgetLease tokens alive until return.
+		let mut allowances = Vec::new();
+		let scan_items = source
+			.ssa()
+			.blocks()
+			.iter()
+			.try_fold(0usize, |sum, block| {
+				block.instructions.iter().try_fold(sum, |sum, item| {
+					let extra = match &item.kind {
+						K::Gate {
+							arguments,
+							operands,
+							modifiers,
+							..
+						} => arguments
+							.len()
+							.checked_add(operands.len())
+							.and_then(|n| n.checked_add(modifiers.len())),
+						_ => Some(0),
+					}
+					.ok_or(crate::Error::WorkLimit)?;
+					sum.checked_add(extra)
+						.and_then(|n| n.checked_add(1))
+						.ok_or(crate::Error::WorkLimit)
+				})
 			})?;
-			let interface_work = operands
-				.checked_mul(operands)
-				.and_then(|n| n.checked_add(gates.len().checked_mul(256)?))
-				.ok_or(crate::Error::WorkLimit)?;
-			let _interface = ledger.reserve(
-				BudgetCategory::Candidate,
-				count(interface_work)?,
-				count(
-					operands
-						.checked_mul(512)
-						.ok_or(LanguageError::Budget("terminal interface storage"))?,
-				)?,
-			)?;
-			let mut wires = Vec::<(Wire, ssa::Place)>::new();
-			for gate in &gates {
-				for (wire, place) in gate.wires.iter().zip(&gate.places) {
-					if !wires.iter().any(|(known, _)| known == wire) {
-						wires.push((*wire, place.clone()));
+		ledger.reserve(
+			BudgetCategory::Verification,
+			count(scan_items.checked_mul(64).ok_or(crate::Error::WorkLimit)?)?,
+			0,
+		)?;
+		let constants = source
+			.ssa()
+			.blocks()
+			.iter()
+			.flat_map(|block| &block.instructions)
+			.filter_map(|item| match (&item.kind, item.results.as_slice()) {
+				(K::Constant(value), [result]) => Some((result.id, *value)),
+				(K::Capture { index, .. }, [result]) => source
+					.captures()
+					.get(*index)
+					.map(|value| (result.id, *value)),
+				_ => None,
+			})
+			.collect::<BTreeMap<_, ScalarValue>>();
+		let mut raw = source.ssa().clone().into_unverified();
+		let compile = CompileLimits {
+			storage_bytes: usize::try_from(options.limits().max_bytes())
+				.map_err(|_| LanguageError::Budget("terminal storage"))?,
+			..CompileLimits::default()
+		};
+		charge_verification(&raw, ledger)?;
+		let mut values = raw.value_allocator(compile).map_err(LanguageError::from)?;
+		let mut bank = source.oracle_bank().clone();
+		let mut capture = bank.keys().next_back().copied().map_or_else(
+			|| Ok(source.captures().len()),
+			|last| {
+				last.checked_add(1)
+					.map(|next| next.max(source.captures().len()))
+					.ok_or(LanguageError::Budget("terminal capture"))
+			},
+		)?;
+		let original_blocks = raw.blocks.len();
+		let mut rewrites = Vec::new();
+		let mut status = TerminalStatus::Complete;
+		for block_index in 0..original_blocks {
+			let block = raw.blocks.get(block_index).ok_or(crate::Error::InvalidId)?;
+			if raw
+				.regions
+				.get(block.region.index())
+				.ok_or(crate::Error::InvalidId)?
+				.gate
+			{
+				continue;
+			}
+			let mut output = Vec::new();
+			let instructions = block.instructions.clone();
+			let mut offset = 0usize;
+			while offset < instructions.len() {
+				let context = Context {
+					slots: &raw.slots,
+					constants: &constants,
+				};
+				let first = instructions.get(offset).ok_or(crate::Error::InvalidId)?;
+				let Some(first_gate) = exact::gate(first, &context) else {
+					output.push(first.clone());
+					offset = offset
+						.checked_add(1)
+						.ok_or(LanguageError::Budget("terminal offset"))?;
+					continue;
+				};
+				let mut gates = vec![first_gate];
+				let mut end = offset
+					.checked_add(1)
+					.ok_or(LanguageError::Budget("terminal offset"))?;
+				let mut last_gate = offset;
+				while let Some(item) = instructions.get(end) {
+					if gates.len() >= 64 {
+						break;
+					}
+					if let Some(gate) = exact::gate(item, &context) {
+						gates.push(gate);
+						last_gate = end;
+					} else if !matches!(item.kind, K::Constant(_)) {
+						break;
+					}
+					end = end
+						.checked_add(1)
+						.ok_or(LanguageError::Budget("terminal offset"))?;
+				}
+				let operands = gates.iter().try_fold(0usize, |sum, gate| {
+					sum.checked_add(gate.wires.len())
+						.ok_or(crate::Error::WorkLimit)
+				})?;
+				let interface_work = operands
+					.checked_mul(operands)
+					.and_then(|n| n.checked_add(gates.len().checked_mul(256)?))
+					.ok_or(crate::Error::WorkLimit)?;
+				let _interface = ledger.reserve(
+					BudgetCategory::Candidate,
+					count(interface_work)?,
+					count(
+						operands
+							.checked_mul(512)
+							.ok_or(LanguageError::Budget("terminal interface storage"))?,
+					)?,
+				)?;
+				let mut wires = Vec::<(Wire, ssa::Place)>::new();
+				for gate in &gates {
+					for (wire, place) in gate.wires.iter().zip(&gate.places) {
+						if !wires.iter().any(|(known, _)| known == wire) {
+							wires.push((*wire, place.clone()));
+						}
 					}
 				}
-			}
-			if gates.len() < 2
-				|| wires.is_empty()
-				|| wires.len() > options.target().deployment().width()
-			{
-				output.extend_from_slice(
-					instructions
-						.get(offset..end)
-						.ok_or(crate::Error::InvalidId)?,
-				);
-				offset = end;
-				continue;
-			}
-			let bound = local_program(&gates, &wires)?;
-			let candidate = bound.schedule_and_fuse_embedded(terminal, options.target(), ledger)?;
-			if matches!(fusion, None | Some(crate::FusionStatus::Complete)) {
-				*fusion = Some(candidate.report().fusion_status());
-			}
-			status = match candidate.report().status() {
-				TerminalStatus::Complete => status,
-				other => other,
-			};
-			if candidate.report().claim().kind() != crate::PassClaim::NumericalRounding {
-				output.extend_from_slice(
-					instructions
-						.get(offset..end)
-						.ok_or(crate::Error::InvalidId)?,
-				);
-				offset = end;
-				continue;
-			}
-			let fragment = fragment::freeze(
-				candidate,
-				gates.len(),
-				wires.len(),
-				ledger,
-				&mut scratch,
-				&mut allowances,
-			)?;
-			let region = raw
-				.append_oracle_region(capture, wires.len(), &mut values, compile)
-				.map_err(LanguageError::from)?;
-			let kind = K::Call {
-				region,
-				arguments: wires
+				if gates.len() < 2
+					|| wires.is_empty()
+					|| wires.len() > options.target().deployment().width()
+				{
+					output.extend_from_slice(
+						instructions
+							.get(offset..end)
+							.ok_or(crate::Error::InvalidId)?,
+					);
+					offset = end;
+					continue;
+				}
+				let bound = local_program(&gates, &wires)?;
+				let candidate = crate::optimize::TerminalSearch::run_embedded(
+					&bound,
+					terminal,
+					options.target(),
+					ledger,
+				)?;
+				if matches!(fusion, None | Some(crate::FusionStatus::Complete)) {
+					fusion = Some(candidate.report.fusion_status());
+				}
+				status = match candidate.report.status() {
+					TerminalStatus::Complete => status,
+					other => other,
+				};
+				let Some((fused, lease)) = candidate.winner.filter(|_| {
+					candidate.report.claim().kind() == crate::PassClaim::NumericalRounding
+				}) else {
+					output.extend_from_slice(
+						instructions
+							.get(offset..end)
+							.ok_or(crate::Error::InvalidId)?,
+					);
+					offset = end;
+					continue;
+				};
+				let (fragment, kept_lease) =
+					fragment::freeze(fused, lease, gates.len(), wires.len(), ledger, &mut scratch)?;
+				allowances.push(kept_lease);
+				let region = raw
+					.append_target_oracle_region(capture, wires.len(), &mut values, compile)
+					.map_err(LanguageError::from)?;
+				let kind = K::Call {
+					region,
+					arguments: wires
+						.iter()
+						.map(|(_, place)| ssa::CallArgument::Reference {
+							place: place.clone(),
+							mutable: true,
+						})
+						.collect(),
+					controls: vec![],
+					modifiers: vec![],
+					memory: first.kind.memory().ok_or(crate::Error::InvalidId)?,
+				};
+				for (position, item) in instructions
+					.get(offset..end)
+					.ok_or(crate::Error::InvalidId)?
 					.iter()
-					.map(|(_, place)| ssa::CallArgument::Reference {
-						place: place.clone(),
-						mutable: true,
+					.enumerate()
+				{
+					if matches!(item.kind, K::Constant(_)) {
+						output.push(item.clone());
+					}
+					if offset.checked_add(position) == Some(last_gate) {
+						output.push(ssa::Instruction {
+							results: item.results.clone(),
+							effect: kind.effect(),
+							accesses: kind.accesses(),
+							kind: kind.clone(),
+							span: first.span,
+						});
+					}
+				}
+				let inputs = instructions
+					.get(offset..end)
+					.ok_or(crate::Error::InvalidId)?
+					.iter()
+					.enumerate()
+					.filter(|(_, item)| matches!(item.kind, K::Gate { .. }))
+					.map(|(position, item)| {
+						Ok(crate::StructuredOccurrence {
+							block: raw
+								.blocks
+								.get(block_index)
+								.ok_or(crate::Error::InvalidId)?
+								.id,
+							instruction: offset
+								.checked_add(position)
+								.ok_or(LanguageError::Budget("terminal source occurrence"))?,
+							memory: exact::memory_result(item)?,
+							span: item.span,
+						})
 					})
-					.collect(),
-				controls: vec![],
-				modifiers: vec![],
-				memory: first.kind.memory().ok_or(crate::Error::InvalidId)?,
-			};
-			for (position, item) in instructions
-				.get(offset..end)
-				.ok_or(crate::Error::InvalidId)?
-				.iter()
-				.enumerate()
-			{
-				if matches!(item.kind, K::Constant(_)) {
-					output.push(item.clone());
-				}
-				if offset.checked_add(position) == Some(last_gate) {
-					output.push(ssa::Instruction {
-						results: item.results.clone(),
-						effect: kind.effect(),
-						accesses: kind.accesses(),
-						kind: kind.clone(),
-						span: first.span,
-					});
-				}
+					.collect::<Result<Vec<_>>>()?;
+				rewrites.push(StructuredFusion {
+					inputs,
+					interface: wires.iter().map(|(_, place)| place.clone()).collect(),
+					capture,
+				});
+				bank.insert(capture, fragment);
+				capture = capture
+					.checked_add(1)
+					.ok_or(LanguageError::Budget("terminal capture"))?;
+				offset = end;
 			}
-			let inputs = instructions
-				.get(offset..end)
+			raw.blocks
+				.get_mut(block_index)
 				.ok_or(crate::Error::InvalidId)?
-				.iter()
-				.enumerate()
-				.filter(|(_, item)| matches!(item.kind, K::Gate { .. }))
-				.map(|(position, item)| {
-					Ok(crate::StructuredOccurrence {
-						block: raw
-							.blocks
-							.get(block_index)
-							.ok_or(crate::Error::InvalidId)?
-							.id,
-						instruction: offset
-							.checked_add(position)
-							.ok_or(LanguageError::Budget("terminal source occurrence"))?,
-						memory: exact::memory_result(item)?,
-						span: item.span,
-					})
-				})
-				.collect::<Result<Vec<_>>>()?;
-			rewrites.push(StructuredFusion {
-				inputs,
-				interface: wires.iter().map(|(_, place)| place.clone()).collect(),
-				capture,
-			});
-			bank.insert(capture, fragment);
-			capture = capture
-				.checked_add(1)
-				.ok_or(LanguageError::Budget("terminal capture"))?;
-			offset = end;
+				.instructions = output;
 		}
-		raw.blocks
-			.get_mut(block_index)
-			.ok_or(crate::Error::InvalidId)?
-			.instructions = output;
+		drop(constants);
+		if rewrites.is_empty() {
+			return Ok((None, status));
+		}
+		charge_verification(&raw, ledger)?;
+		let verified = raw.verify_target(compile).map_err(LanguageError::from)?;
+		let published = source.clone().publish_oracles(verified, bank)?;
+		let publication = ledger.publish_structured(
+			&published,
+			scratch,
+			report_bytes.saturating_add(report_storage(&rewrites, rewrites.capacity())),
+			compile.storage_bytes,
+		)?;
+		Ok((Some((published, rewrites, publication)), status))
+	})();
+	match result {
+		Ok((publication, status)) => Ok((publication, status, fusion)),
+		Err(error) => Err(Box::new((error, fusion))),
 	}
-	drop(constants);
-	if rewrites.is_empty() {
-		return Ok((None, status));
-	}
-	charge_verification(&raw, ledger)?;
-	let verified = raw.verify(compile).map_err(LanguageError::from)?;
-	let published = source.clone().publish_oracles(verified, bank)?;
-	let publication = ledger.publish_structured(
-		&published,
-		scratch,
-		report_bytes.saturating_add(report_storage(&rewrites, rewrites.capacity())),
-		compile.storage_bytes,
-	)?;
-	Ok((Some((published, rewrites, publication)), status))
 }
 
 #[expect(

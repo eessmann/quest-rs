@@ -5,8 +5,8 @@ use super::super::{
 };
 use super::{Result, amount};
 use crate::{
-	BudgetCategory, BudgetLedger, CostComparison, CostProfile, OptimizationOptions, Program,
-	QuantumRegionBuilder, Verified,
+	BudgetCategory, BudgetLedger, CostComparison, CostProfile, Program, QuantumRegionBuilder,
+	TargetOptions, Verified,
 };
 use quest_language::{
 	classical::ScalarValue,
@@ -54,12 +54,95 @@ fn resolve<'a>(
 		.collect()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BlockCompare {
+	Cost(CostComparison),
+	EffectSequenceChanged,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TerminatorKind {
+	Jump,
+	Branch,
+	Return,
+	End,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum EffectEvent {
+	Measure(ssa::Place),
+	Reset(ssa::Place),
+	Payload(usize),
+	Barrier(Vec<ssa::Place>),
+	NonOracleCall(usize),
+	DynamicGate,
+	NonPure,
+	Terminator(Option<TerminatorKind>),
+}
+
+/// Extract ordered effect/control skeleton for invariance checking under Native V2.
+/// Any difference in sequence rejects comparison as `EffectSequenceChanged` / `Unscorable`.
+fn effect_skeleton(program: &Program<Verified>, block: usize) -> Result<Vec<EffectEvent>> {
+	let block = program
+		.ssa()
+		.blocks()
+		.get(block)
+		.ok_or(crate::Error::InvalidId)?;
+	let constants = constants(program);
+	let context = Context {
+		slots: program.ssa().slots(),
+		constants: &constants,
+	};
+	let mut skeleton = Vec::new();
+	for instruction in &block.instructions {
+		let event = match &instruction.kind {
+			K::Measure { place, .. } => Some(EffectEvent::Measure(place.clone())),
+			K::Reset { place, .. } => Some(EffectEvent::Reset(place.clone())),
+			K::Payload { capture, .. } => Some(EffectEvent::Payload(*capture)),
+			K::Barrier { places, .. } => Some(EffectEvent::Barrier(places.clone())),
+			K::Call { region, .. } => {
+				let is_oracle = program
+					.ssa()
+					.program()
+					.regions
+					.get(region.index())
+					.is_some_and(|r| r.oracle.is_some());
+				if is_oracle {
+					None
+				} else {
+					Some(EffectEvent::NonOracleCall(region.index()))
+				}
+			}
+			K::Gate { .. } => {
+				if exact::gate(instruction, &context).is_none() {
+					Some(EffectEvent::DynamicGate)
+				} else {
+					None
+				}
+			}
+			K::Constant(_) | K::Capture { .. } | K::Input { .. } => None,
+			_ => Some(EffectEvent::NonPure),
+		};
+		if let Some(event) = event {
+			skeleton.push(event);
+		}
+	}
+	let term = block.terminator.as_ref().map(|t| match t {
+		ssa::Terminator::Jump(_) => TerminatorKind::Jump,
+		ssa::Terminator::Branch { .. } => TerminatorKind::Branch,
+		ssa::Terminator::Return { .. } => TerminatorKind::Return,
+		ssa::Terminator::End { .. } => TerminatorKind::End,
+	});
+	skeleton.push(EffectEvent::Terminator(term));
+	Ok(skeleton)
+}
+
 // A block executes its instructions equally often. Comparing every original
 // block independently avoids assigning guessed frequencies to branches/loops.
 fn block_cost(
 	program: &Program<Verified>,
 	block: usize,
-	options: &OptimizationOptions,
+	options: &TargetOptions,
 	ledger: &BudgetLedger,
 ) -> Result<Option<crate::TargetForecast>> {
 	let constants = constants(program);
@@ -182,9 +265,9 @@ pub(super) fn compare(
 	candidate: &crate::StructuredTerminalOutcome,
 	baseline: &crate::StructuredTerminalOutcome,
 	blocks: usize,
-	options: &OptimizationOptions,
+	options: &TargetOptions,
 	ledger: &BudgetLedger,
-) -> Result<CostComparison> {
+) -> Result<BlockCompare> {
 	// Both selected programs keep their matrix leases throughout scoring.
 	// Only the block adapters and their metadata need scratch.
 	let bytes = candidate
@@ -240,11 +323,16 @@ pub(super) fn compare(
 		if candidate.ssa().blocks().get(block) == baseline.ssa().blocks().get(block) {
 			continue;
 		}
+		if matches!(options.target().profile(), CostProfile::NativeV2(_))
+			&& effect_skeleton(candidate, block)? != effect_skeleton(baseline, block)?
+		{
+			return Ok(BlockCompare::EffectSequenceChanged);
+		}
 		let Some(candidate) = block_cost(candidate, block, options, ledger)? else {
-			return Ok(CostComparison::Unscorable);
+			return Ok(BlockCompare::Cost(CostComparison::Unscorable));
 		};
 		let Some(baseline) = block_cost(baseline, block, options, ledger)? else {
-			return Ok(CostComparison::Unscorable);
+			return Ok(BlockCompare::Cost(CostComparison::Unscorable));
 		};
 		match options
 			.target()
@@ -252,23 +340,22 @@ pub(super) fn compare(
 		{
 			CostComparison::Better => better = true,
 			CostComparison::Equal => (),
-			other => return Ok(other),
+			other => return Ok(BlockCompare::Cost(other)),
 		}
 	}
-	Ok(if better {
+	Ok(BlockCompare::Cost(if better {
 		CostComparison::Better
 	} else {
 		CostComparison::Equal
-	})
+	}))
 }
 
 #[cfg(test)]
 mod tests {
-	use super::block_cost;
+	use super::{block_cost, effect_skeleton};
 	use crate::{
-		ApproximationMode, BudgetLedger, Constructed, CostProfile, DeploymentKind,
-		DeploymentSnapshot, Error, OptimizationLimits, OptimizationOptions, OptimizationTarget,
-		Program,
+		BudgetLedger, Constructed, CostProfile, DeploymentKind, DeploymentSnapshot, Error,
+		OptimizationTarget, Program, TargetOptions,
 	};
 	use googletest::{Result, prelude::*};
 
@@ -276,12 +363,11 @@ mod tests {
 	fn t_depth_crosses_barriers_and_unmodeled_effects_decline_a_comparison() -> Result<()> {
 		let deployment =
 			DeploymentSnapshot::new(DeploymentKind::StateVector, 2, false, false, false, 0, 1, 4)?;
-		let options = OptimizationOptions::new(
-			OptimizationTarget::once(deployment, CostProfile::CliffordTV2)?,
-			OptimizationLimits::default(),
-			ApproximationMode::Disabled,
-		)?;
-		let ledger = BudgetLedger::new(OptimizationLimits::default());
+		let options = TargetOptions::default_for(OptimizationTarget::once(
+			deployment,
+			CostProfile::CliffordTV2,
+		)?);
+		let ledger = BudgetLedger::new(options.limits());
 		for (between, expected) in [("", Some(1)), ("barrier a,b;", Some(2)), ("reset a;", None)] {
 			let source = format!("qubit a; qubit b; t a; {between} t b;");
 			let program = Program::<Constructed>::parse(&source, "depth.qasm")?.verify()?;
@@ -303,6 +389,35 @@ mod tests {
 				expected
 			);
 		}
+		Ok(())
+	}
+
+	#[gtest]
+	fn native_v2_effect_skeleton_detects_reordered_or_dropped_effects() -> Result<()> {
+		let a =
+			Program::<Constructed>::parse("qubit q; bit b = measure q; reset q;", "eff_a.qasm")?
+				.verify()?;
+		let b =
+			Program::<Constructed>::parse("qubit q; reset q; bit b = measure q;", "eff_b.qasm")?
+				.verify()?;
+		let sa = effect_skeleton(&a, 0).map_err(|_| Error::InvalidId)?;
+		let sb = effect_skeleton(&b, 0).map_err(|_| Error::InvalidId)?;
+		expect_ne!(sa, sb);
+
+		let m1 = Program::<Constructed>::parse(
+			"qubit a; qubit b; bit c0 = measure a; bit c1 = measure b;",
+			"meas_ab.qasm",
+		)?
+		.verify()?;
+		let m2 = Program::<Constructed>::parse(
+			"qubit a; qubit b; bit c0 = measure b; bit c1 = measure a;",
+			"meas_ba.qasm",
+		)?
+		.verify()?;
+		expect_ne!(
+			effect_skeleton(&m1, 0).map_err(|_| Error::InvalidId)?,
+			effect_skeleton(&m2, 0).map_err(|_| Error::InvalidId)?
+		);
 		Ok(())
 	}
 }

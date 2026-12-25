@@ -17,7 +17,7 @@ fn structured_stages_retain_source_and_verified_loop_arguments() -> Result<()> {
 			.iter()
 			.any(|block| block.arguments.len() > 1)
 	);
-	let plan = verified.lower()?.plan()?;
+	let plan = verified.compile()?;
 	expect_eq!(plan.num_qubits(), 1);
 	expect_eq!(plan.syntax().statements.len(), 3);
 	expect_true!(plan.resources().classical_bytes > 0);

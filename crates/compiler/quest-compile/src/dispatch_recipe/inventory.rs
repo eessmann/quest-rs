@@ -1,10 +1,9 @@
 //! Pure payload and dispatch inventory walking under checked limits.
-use super::{GateRecipe, MatrixKey, MatrixRecipe};
+use super::{GateRecipe, MatrixRecipe, MatrixTable};
 use crate::{
 	BudgetCategory, BudgetLease, BudgetLedger, Control, ControlState, Error, GateAction, Operation,
 	RegionPlan, Result,
 };
-use std::collections::BTreeSet;
 
 /// Finite ceilings applied before recursively expanding oracle work or publishing payloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,8 +107,8 @@ impl PreparedRecipeInventory {
 		ledger: Option<&BudgetLedger>,
 	) -> Result<Self> {
 		let mut walk = InventoryWalker {
-			profiles: BTreeSet::new(),
-			pairs: BTreeSet::new(),
+			profiles: MatrixTable::new(),
+			pairs: MatrixTable::new(),
 			result: Self {
 				density,
 				unique_matrices: 0,
@@ -188,8 +187,8 @@ impl PreparedRecipeInventory {
 }
 struct InventoryWalker<'a> {
 	meter: Option<(&'a BudgetLedger, BudgetLease)>,
-	profiles: BTreeSet<MatrixKey>,
-	pairs: BTreeSet<MatrixKey>,
+	profiles: MatrixTable<()>,
+	pairs: MatrixTable<()>,
 	result: PreparedRecipeInventory,
 	density: bool,
 	width: usize,
@@ -309,18 +308,16 @@ impl InventoryWalker<'_> {
 			.and_then(|n| n.checked_mul(4))
 			.ok_or(Error::Budget("dispatch recipe work"))?;
 		self.charge_work(comparisons)?;
-		let profile = recipe.profile_key();
-		if self.profiles.contains(&profile) {
+		if self.profiles.contains_profile(recipe) {
 			return Ok(());
 		}
 		if next > self.limits.profiles {
 			return Err(Error::Budget("dispatch recipe profiles"));
 		}
-		let pair = recipe.pair_key();
-		let new_pair = !self.pairs.contains(&pair);
+		let new_pair = !self.pairs.contains_pair(recipe);
 		let payload = if new_pair { recipe.payload_bytes()? } else { 0 };
 		// Include the first node and the amortized tree storage for each key.
-		let key_bytes = const { size_of::<MatrixKey>() + 128 };
+		let key_bytes = MatrixTable::<()>::entry_bytes();
 		let roots = if self.profiles.is_empty() { 2048 } else { 0 };
 		let added = key_bytes
 			.checked_add(roots)
@@ -340,10 +337,10 @@ impl InventoryWalker<'_> {
 			.and_then(|n| n.checked_add(if self.meter.is_some() { 0 } else { payload }))
 			.ok_or(Error::StorageLimit)?;
 		self.check_scratch(scratch)?;
-		self.profiles.insert(profile);
+		self.profiles.insert_profile(recipe, ())?;
 		self.result.unique_matrices = next;
 		if new_pair {
-			self.pairs.insert(pair);
+			self.pairs.insert_pair(recipe, ())?;
 			self.result.native_variants = self
 				.result
 				.native_variants

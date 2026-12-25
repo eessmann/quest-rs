@@ -20,135 +20,126 @@ pub fn adapt(
 		captures: Vec::new(),
 		rust_spans: Vec::new(),
 	};
-	walk(input, &mut output, &mut location, 0)?;
+	output.walk(input, &mut location, 0)?;
 	Ok(output)
 }
-fn push(
-	output: &mut Adapted,
-	kind: TokenKind,
-	span: Span,
-	location: &mut impl FnMut(Span) -> Option<SourceSpan>,
-) -> syn::Result<()> {
-	if output.tokens.len() >= ParseLimits::default().tokens {
-		return Err(syn::Error::new(span, "macro token budget exceeded"));
+
+impl Adapted {
+	fn push(
+		&mut self,
+		kind: TokenKind,
+		span: Span,
+		location: &mut impl FnMut(Span) -> Option<SourceSpan>,
+	) -> syn::Result<()> {
+		if self.tokens.len() >= ParseLimits::default().tokens {
+			return Err(syn::Error::new(span, "macro token budget exceeded"));
+		}
+		self.tokens
+			.try_reserve(1)
+			.map_err(|_| syn::Error::new(span, "macro token allocation failed"))?;
+		self.rust_spans
+			.try_reserve(1)
+			.map_err(|_| syn::Error::new(span, "macro source allocation failed"))?;
+		self.tokens.push(Token {
+			kind,
+			span: location(span),
+		});
+		self.rust_spans.push(span);
+		Ok(())
 	}
-	output
-		.tokens
-		.try_reserve(1)
-		.map_err(|_| syn::Error::new(span, "macro token allocation failed"))?;
-	output
-		.rust_spans
-		.try_reserve(1)
-		.map_err(|_| syn::Error::new(span, "macro source allocation failed"))?;
-	output.tokens.push(Token {
-		kind,
-		span: location(span),
-	});
-	output.rust_spans.push(span);
-	Ok(())
-}
-fn walk(
-	input: TokenStream,
-	output: &mut Adapted,
-	location: &mut impl FnMut(Span) -> Option<SourceSpan>,
-	depth: usize,
-) -> syn::Result<()> {
-	if depth >= ParseLimits::default().nesting {
-		return Err(syn::Error::new(
-			Span::call_site(),
-			"macro nesting budget exceeded",
-		));
-	}
-	let mut trees = input.into_iter().peekable();
-	while let Some(tree) = trees.next() {
-		let span = tree.span();
-		match tree {
-			TokenTree::Ident(name) => push(
-				output,
-				TokenKind::Identifier(name.to_string()),
-				span,
-				location,
-			)?,
-			TokenTree::Literal(literal) => push(output, literal_kind(literal)?, span, location)?,
-			TokenTree::Group(group) => {
-				let delimiters = match group.delimiter() {
-					Delimiter::Parenthesis => Some(("(", ")")),
-					Delimiter::Bracket => Some(("[", "]")),
-					Delimiter::Brace => Some(("{", "}")),
-					Delimiter::None => None,
-				};
-				if let Some((open, _)) = delimiters {
-					push(
-						output,
-						TokenKind::Symbol(open.into()),
-						group.span_open(),
-						location,
-					)?;
+
+	fn walk(
+		&mut self,
+		input: TokenStream,
+		location: &mut impl FnMut(Span) -> Option<SourceSpan>,
+		depth: usize,
+	) -> syn::Result<()> {
+		if depth >= ParseLimits::default().nesting {
+			return Err(syn::Error::new(
+				Span::call_site(),
+				"macro nesting budget exceeded",
+			));
+		}
+		let mut trees = input.into_iter().peekable();
+		while let Some(tree) = trees.next() {
+			let span = tree.span();
+			match tree {
+				TokenTree::Ident(name) => {
+					self.push(TokenKind::Identifier(name.to_string()), span, location)?;
 				}
-				walk(
-					group.stream(),
-					output,
-					location,
-					depth
-						.checked_add(1)
-						.ok_or_else(|| syn::Error::new(span, "macro depth overflow"))?,
-				)?;
-				if let Some((_, close)) = delimiters {
-					push(
-						output,
-						TokenKind::Symbol(close.into()),
-						group.span_close(),
-						location,
-					)?;
-				}
-			}
-			TokenTree::Punct(punctuation) if punctuation.as_char() == '$' => {
-				let Some(TokenTree::Group(group)) = trees.next() else {
-					return Err(syn::Error::new(
-						span,
-						"Rust captures require a dollar sign and a braced expression; hardware addresses are unsupported",
-					));
-				};
-				if group.delimiter() != Delimiter::Brace {
-					return Err(syn::Error::new(
-						group.span(),
-						"Rust captures require braces",
-					));
-				}
-				let expression = syn::parse2::<syn::Expr>(group.stream())?;
-				let index = output.captures.len();
-				output
-					.captures
-					.try_reserve(1)
-					.map_err(|_| syn::Error::new(span, "macro capture allocation failed"))?;
-				output.captures.push(expression);
-				push(output, TokenKind::Capture(index), span, location)?;
-			}
-			TokenTree::Punct(punctuation) => {
-				let mut text = punctuation.as_char().to_string();
-				let mut joint = punctuation.spacing() == Spacing::Joint;
-				while joint {
-					let Some(TokenTree::Punct(next)) = trees.peek() else {
-						break;
+				TokenTree::Literal(literal) => self.push(literal_kind(literal)?, span, location)?,
+				TokenTree::Group(group) => {
+					let delimiters = match group.delimiter() {
+						Delimiter::Parenthesis => Some(("(", ")")),
+						Delimiter::Bracket => Some(("[", "]")),
+						Delimiter::Brace => Some(("{", "}")),
+						Delimiter::None => None,
 					};
-					let candidate = format!("{text}{}", next.as_char());
-					if ![
-						"==", "!=", "<=", ">=", "&&", "||", "<<", ">>", "<<=", ">>=", "**", "->",
-						"+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "++",
-					]
-					.contains(&candidate.as_str())
-					{
-						break;
+					if let Some((open, _)) = delimiters {
+						self.push(TokenKind::Symbol(open.into()), group.span_open(), location)?;
 					}
-					joint = next.spacing() == Spacing::Joint;
-					text = candidate;
-					trees.next();
+					self.walk(
+						group.stream(),
+						location,
+						depth
+							.checked_add(1)
+							.ok_or_else(|| syn::Error::new(span, "macro depth overflow"))?,
+					)?;
+					if let Some((_, close)) = delimiters {
+						self.push(
+							TokenKind::Symbol(close.into()),
+							group.span_close(),
+							location,
+						)?;
+					}
 				}
-				push(output, TokenKind::Symbol(text), span, location)?;
+				TokenTree::Punct(punctuation) if punctuation.as_char() == '$' => {
+					let Some(TokenTree::Group(group)) = trees.next() else {
+						return Err(syn::Error::new(
+							span,
+							"Rust captures require a dollar sign and a braced expression; hardware addresses are unsupported",
+						));
+					};
+					if group.delimiter() != Delimiter::Brace {
+						return Err(syn::Error::new(
+							group.span(),
+							"Rust captures require braces",
+						));
+					}
+					let expression = syn::parse2::<syn::Expr>(group.stream())?;
+					let index = self.captures.len();
+					self.captures
+						.try_reserve(1)
+						.map_err(|_| syn::Error::new(span, "macro capture allocation failed"))?;
+					self.captures.push(expression);
+					self.push(TokenKind::Capture(index), span, location)?;
+				}
+				TokenTree::Punct(punctuation) => {
+					let mut text = punctuation.as_char().to_string();
+					let mut joint = punctuation.spacing() == Spacing::Joint;
+					while joint {
+						let Some(TokenTree::Punct(next)) = trees.peek() else {
+							break;
+						};
+						let candidate = format!("{text}{}", next.as_char());
+						if ![
+							"==", "!=", "<=", ">=", "&&", "||", "<<", ">>", "<<=", ">>=", "**",
+							"->", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "++",
+						]
+						.contains(&candidate.as_str())
+						{
+							break;
+						}
+						joint = next.spacing() == Spacing::Joint;
+						text = candidate;
+						trees.next();
+					}
+					self.push(TokenKind::Symbol(text), span, location)?;
+				}
 			}
 		}
+		Ok(())
 	}
-	Ok(())
 }
 fn literal_kind(literal: proc_macro2::Literal) -> syn::Result<TokenKind> {
 	let spelling = literal.to_string();

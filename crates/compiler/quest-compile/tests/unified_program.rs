@@ -51,8 +51,7 @@ fn finite_import_preserves_measurement_feedback_and_exact_target() -> Result<()>
 	b.reset(q)?;
 	let p = Program::<Constructed>::from_region(b.finish()?, &[])?
 		.verify()?
-		.lower()?
-		.plan()?;
+		.compile()?;
 	expect_eq!(p.exact_captures().len(), 1);
 	let mut backend = Backend::default();
 	let out =
@@ -64,7 +63,7 @@ fn finite_import_preserves_measurement_feedback_and_exact_target() -> Result<()>
 #[gtest]
 fn exact_captures_are_typed_evaluated_once_and_kept_distinct_from_floats() -> Result<()> {
 	let mut visits = Vec::new();
-	let p=circuit!{qubit q;rz(${{visits.push(1);Angle::pi(1,4)?}}) q;rx(${{visits.push(2);0.25}}) q;rz(pi/4) q;}?.verify()?.lower()?.plan()?;
+	let p=circuit!{qubit q;rz(${{visits.push(1);Angle::pi(1,4)?}}) q;rx(${{visits.push(2);0.25}}) q;rz(pi/4) q;}?.compile()?;
 	expect_eq!(visits, vec![1, 2]);
 	expect_eq!(p.exact_captures().len(), 1);
 	Ok(())
@@ -86,7 +85,7 @@ fn typed_builder_supports_effects_definitions_outputs_and_modifiers() -> Result<
 	b.measure(&q, &out)?;
 	b.reset(&q)?;
 	b.barrier(&[q])?;
-	let p = b.finish()?.verify()?.lower()?.plan()?;
+	let p = b.finish()?.compile()?;
 	let mut backend = Backend::default();
 	Interpreter::default().run(p.ssa(), &mut backend, &RunInputs::default(), p.captures())?;
 	expect_eq!(backend.trace.len(), 4);
@@ -97,8 +96,7 @@ fn static_recipes_preserve_runtime_inputs_and_checked_captures() -> Result<()> {
 	let p =
 		circuit! {input float theta;qubit[2] q;h q[0];ctrl @ rz(0.25) q[0],q[1];rx(theta) q[1];}?
 			.verify()?
-			.lower()?
-			.plan()?;
+			.compile()?;
 	expect_eq!(p.dispatch().occurrences(), 2);
 	expect_eq!(p.dispatch().gates().count(), 2);
 	let mut inputs = RunInputs::default();
@@ -123,19 +121,17 @@ fn static_recipes_preserve_runtime_inputs_and_checked_captures() -> Result<()> {
 fn coherent_extraction_preserves_phase_controls_and_rejects_effects() -> Result<()> {
 	let p = circuit! {qubit[2] q;negctrl @ gphase(0.3) q[0];ctrl @ h q[0],q[1];}?
 		.verify()?
-		.lower()?
-		.plan()?;
+		.compile()?;
 	let region = p.try_coherent_region()?;
 	expect_eq!(region.instructions().len(), 2);
 	expect_true!(
 		matches!(region.instructions()[0].operation(),quest_compile::Operation::GlobalPhase{controls,..} if controls[0].state()==ControlState::Zero)
 	);
-	let effect = circuit! {qubit q;reset q;}?.verify()?.lower()?.plan()?;
+	let effect = circuit! {qubit q;reset q;}?.compile()?;
 	expect_true!(effect.try_coherent_region().is_err());
 	let dynamic = circuit! {input float t;qubit q;rz(t) q;}?
 		.verify()?
-		.lower()?
-		.plan()?;
+		.compile()?;
 	expect_true!(dynamic.try_coherent_region().is_err());
 	Ok(())
 }
@@ -157,7 +153,7 @@ fn builder_array_reference_call_preserves_mutation_and_returns_value() -> Result
 		})?;
 	let result = b.call_array_function(&function, &array)?;
 	b.output("result", &result)?;
-	let p = b.finish()?.verify()?.lower()?.plan()?;
+	let p = b.finish()?.compile()?;
 	let mut backend = Backend::default();
 	let output =
 		Interpreter::default().run(p.ssa(), &mut backend, &RunInputs::default(), p.captures())?;
@@ -179,7 +175,7 @@ fn typed_builder_embeds_finite_exact_feedback_in_common_program() -> Result<()> 
 	let zero = b.bitstring::<1>("0")?;
 	let bit = b.output("result", &zero)?;
 	b.region(region, &[q], &[bit])?;
-	let p = b.finish()?.verify()?.lower()?.plan()?;
+	let p = b.finish()?.compile()?;
 	expect_eq!(p.exact_captures().len(), 1);
 	expect_eq!(p.embedded_regions().len(), 1);
 	let mut backend = Backend::default();
@@ -189,10 +185,7 @@ fn typed_builder_embeds_finite_exact_feedback_in_common_program() -> Result<()> 
 }
 #[gtest]
 fn prepared_capture_identity_distinguishes_signed_zero() -> Result<()> {
-	let p = circuit! {qubit q;rz(${0.0_f64}) q;}?
-		.verify()?
-		.lower()?
-		.plan()?;
+	let p = circuit! {qubit q;rz(${0.0_f64}) q;}?.verify()?.compile()?;
 	let other = [quest_compile::language::classical::ScalarValue::floating(
 		quest_compile::language::classical::FloatWidth::F64,
 		-0.0,
@@ -214,10 +207,7 @@ fn prepared_capture_identity_distinguishes_signed_zero() -> Result<()> {
 }
 #[gtest]
 fn qasm_zero_division_stays_a_runtime_trap_after_prior_effects() -> Result<()> {
-	let p = circuit! {qubit q;x q;rx(pi/0) q;}?
-		.verify()?
-		.lower()?
-		.plan()?;
+	let p = circuit! {qubit q;x q;rx(pi/0) q;}?.verify()?.compile()?;
 	let mut backend = Backend::default();
 	expect_true!(
 		Interpreter::default()
@@ -253,7 +243,7 @@ fn explicit_native_synthesis_uses_exact_capture_target_and_preserves_cancellatio
 		report.rotations[0].certificate.base().target().angle,
 		quest_compile::certified::AngleTarget::RationalPi { .. }
 	));
-	let _ = compiled.lower()?.plan()?;
+	let _ = compiled.compile()?;
 	let token = CancellationToken::default();
 	token.cancel();
 	let backend = NativeSynthesis::new(SynthesisOptions {
@@ -300,7 +290,7 @@ fn typed_mixed_signature_preserves_reference_alias_effects_and_scalar_types() ->
 	let _out = b.output("result", &result)?;
 	let after = b.array_read(&array, &index)?;
 	let _after = b.output("after", &after)?;
-	let p = b.finish()?.verify()?.lower()?.plan()?;
+	let p = b.finish()?.compile()?;
 	let mut backend = Backend::default();
 	let run =
 		Interpreter::default().run(p.ssa(), &mut backend, &RunInputs::default(), p.captures())?;
@@ -361,7 +351,7 @@ fn typed_effectful_procedure_accepts_quantum_and_classical_reference_parameters(
 	b.call_procedure(&procedure, (one, (qs, result.clone())))?;
 	let answer = b.array_read(&result, &index)?;
 	b.output("answer", &answer)?;
-	let program = b.finish()?.verify()?.lower()?.plan()?;
+	let program = b.finish()?.compile()?;
 	let mut backend = Backend::default();
 	Interpreter::default().run(
 		program.ssa(),
@@ -406,7 +396,7 @@ fn immutable_input_specialization_is_typed_explicit_and_reuses_static_dispatch()
 		ClassicalValue::Scalar(ScalarValue::floating(FloatWidth::F64, 0.25)?),
 	)?;
 	expect_true!(p.clone().specialize(&inputs).is_err());
-	let specialized = p.clone().specialize_partial(&inputs)?.lower()?.plan()?;
+	let specialized = p.clone().specialize_partial(&inputs)?.compile()?;
 	expect_eq!(specialized.dispatch().gates().count(), 1);
 	expect_eq!(specialized.input_specializations().len(), 1);
 	let mut runtime = RunInputs::default();
@@ -461,7 +451,7 @@ fn immutable_array_binding_checks_shape_and_preserves_dynamic_bounds_traps() -> 
 			3,
 		)?),
 	)?;
-	let bound = p.specialize(&good)?.lower()?.plan()?;
+	let bound = p.specialize(&good)?.compile()?;
 	expect_eq!(bound.dispatch().gates().count(), 1);
 	let mut backend = Backend::default();
 	expect_true!(
@@ -507,7 +497,7 @@ fn payload_shape_and_backend_support_are_checked_before_effects() -> Result<()> 
 		} else {
 			b.matrix(x, &[scalar], &[])?;
 		}
-		let plan = b.finish()?.verify()?.lower()?.plan()?;
+		let plan = b.finish()?.compile()?;
 		expect_true!(plan.ssa().requirements().payload());
 		reject_before_effects(&plan, &RunInputs::default(), "quantum payload execution")?;
 	}
@@ -593,8 +583,7 @@ fn oracle_admission_follows_the_entry_call_graph_across_both_branch_outcomes() -
 		if (flag) { wrapper q; }
 	}?
 	.verify()?
-	.lower()?
-	.plan()?;
+	.compile()?;
 	expect_true!(branched.ssa().requirements().oracle());
 	for flag in [false, true] {
 		let mut inputs = RunInputs::default();
@@ -651,8 +640,7 @@ fn oracle_admission_follows_the_entry_call_graph_across_both_branch_outcomes() -
 		x q;
 	}?
 	.verify()?
-	.lower()?
-	.plan()?;
+	.compile()?;
 	expect_false!(unused.ssa().requirements().oracle());
 	let mut backend = Backend::default();
 	let output = Interpreter::default().run_prepared(
@@ -705,12 +693,11 @@ fn ranked_builder_arrays_preserve_io_shapes_and_mixed_reference_effects() -> Res
 	let returned = b.call_array_subroutine(&echo, input)?;
 	b.output_array("original", &returned)?;
 	b.output_array("changed", &local)?;
-	let p = b.finish()?.verify()?.lower()?.plan()?;
+	let p = b.finish()?.compile()?;
 	let source = p.export_source(quest_compile::qasm::ExportLimits::default())?;
 	let p = Program::<Constructed>::parse(&source, "ranked-builder-roundtrip")?
 		.verify()?
-		.lower()?
-		.plan()?;
+		.compile()?;
 	let scalar = |n| -> Result<ClassicalValue> {
 		Ok(ClassicalValue::Scalar(ScalarValue::signed(
 			Width::new(64)?,

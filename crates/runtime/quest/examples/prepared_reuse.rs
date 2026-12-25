@@ -28,8 +28,7 @@ pub fn prepare_pair<'env>(
 	let bind = |value| -> quest::Result<_> {
 		Ok(Program::from_region(region.clone(), &[(theta, value)])?
 			.verify()?
-			.lower()?
-			.plan()?)
+			.compile()?)
 	};
 	let first = env.prepare_with_library(bind(a)?, library)?;
 	let second = env.prepare_with_library(bind(b)?, library)?;

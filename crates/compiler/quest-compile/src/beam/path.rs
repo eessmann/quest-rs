@@ -26,11 +26,11 @@ impl BeamReport {
 		let selected = pool.get(best).ok_or(Error::InvalidId)?;
 		self.select_ancestors(pool, best)?;
 		self.fusion = selected.scored.fusion;
-		let output = selected.scored.terminal.as_ref().unwrap_or(&selected.bound);
-		self.select(
-			[selected.scored.claim],
-			OptimizerSnapshot::Bound(output.snapshot_id()),
-		)
+		let output = selected.scored.terminal.as_ref().map_or_else(
+			|| OptimizerSnapshot::Bound(selected.bound.snapshot_id()),
+			|fused| OptimizerSnapshot::Fused(fused.snapshot_id()),
+		);
+		self.select([selected.scored.claim], output)
 	}
 
 	// Each generator extends a previous round. The hard beam round limit
@@ -90,7 +90,7 @@ impl BeamReport {
 /// has already passed parent certification and its source effect check.
 #[cfg(feature = "workers")]
 pub(super) fn certified_kind(
-	config: &crate::OptimizationOptions,
+	config: &crate::TargetOptions,
 	spent: &crate::RBig,
 ) -> Result<PassClaim> {
 	match config.approximation() {

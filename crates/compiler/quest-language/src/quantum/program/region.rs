@@ -8,7 +8,7 @@ use crate::{
 	angle::ParameterId,
 	quantum::{
 		BitId, Error, Instruction, OccurrenceId, ProvenanceGraph, QubitId, Result, RetainedStorage,
-		model::{Occurrence, SemanticOperation},
+		model::Occurrence,
 		storage::{StagedStorage, StorageUsage},
 	},
 };
@@ -265,22 +265,58 @@ impl QuantumRegion {
 					add_edge(&mut graph, previous, node, DependencyKind::Quantum)?;
 				}
 			}
-			match &occurrence.operation {
-				SemanticOperation::Measure { bit, .. } => {
-					if let Some(previous) = writes.insert(*bit, node) {
-						add_edge(&mut graph, previous, node, DependencyKind::Classical)?;
+			let mut classical_error = None;
+			occurrence
+				.operation
+				.visit_classical_bits(&mut |bit, access| {
+					if classical_error.is_some() {
+						return;
 					}
-					for reader in readers.remove(bit).unwrap_or_default() {
-						add_edge(&mut graph, reader, node, DependencyKind::Classical)?;
+					let result = match access {
+						crate::quantum::model::BitAccess::Write => {
+							let mut res = if let Some(previous) = writes.insert(bit, node)
+								&& previous != node
+							{
+								add_edge(&mut graph, previous, node, DependencyKind::Classical)
+							} else {
+								Ok(())
+							};
+							if res.is_ok() {
+								for reader in readers.remove(&bit).unwrap_or_default() {
+									if reader != node
+										&& let Err(err) = add_edge(
+											&mut graph,
+											reader,
+											node,
+											DependencyKind::Classical,
+										) {
+										res = Err(err);
+										break;
+									}
+								}
+							}
+							res
+						}
+						crate::quantum::model::BitAccess::Read => {
+							let res = if let Some(previous) = writes.get(&bit)
+								&& *previous != node
+							{
+								add_edge(&mut graph, *previous, node, DependencyKind::Classical)
+							} else {
+								Ok(())
+							};
+							if res.is_ok() {
+								readers.entry(bit).or_default().push(node);
+							}
+							res
+						}
+					};
+					if let Err(err) = result {
+						classical_error = Some(err);
 					}
-				}
-				SemanticOperation::Conditional { bit, .. } => {
-					if let Some(previous) = writes.get(bit) {
-						add_edge(&mut graph, *previous, node, DependencyKind::Classical)?;
-					}
-					readers.entry(*bit).or_default().push(node);
-				}
-				_ => {}
+				});
+			if let Some(err) = classical_error {
+				return Err(err);
 			}
 			if occurrence.operation.stochastic()
 				&& let Some(previous) = stochastic.replace(node)

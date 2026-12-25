@@ -70,9 +70,14 @@ impl HistoryDynamics for Dynamics {
 		}
 		Ok(())
 	}
-	fn source(&self, time: f64, out: &mut [Complex64]) -> Result<(), CfdError> {
-		for (row, v) in out.iter_mut().enumerate() {
-			*v = self.source_entry(time, row)?;
+	fn visit_source(
+		&self,
+		time: f64,
+		visit: &mut dyn FnMut(usize, Complex64) -> Result<(), CfdError>,
+	) -> Result<(), CfdError> {
+		for row in 0..2 {
+			let value = self.source_entry(time, row)?;
+			visit(row, value)?;
 		}
 		Ok(())
 	}

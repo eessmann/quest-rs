@@ -51,14 +51,10 @@ impl OracleBodies {
 			)?;
 			let mut operations = reserve_vec(body.operations().len())?;
 			for operation in body.operations() {
-				operations.push(self.admit_operation(
-					operation,
-					profiles,
-					budget,
-					gates,
-					&mut matrix,
-					&mut used,
-				)?);
+				let (op, ids) =
+					self.admit_operation(operation, profiles, budget, gates, &mut matrix)?;
+				used.extend(ids);
+				operations.push(op);
 			}
 			bodies.push(operations);
 		}
@@ -87,8 +83,8 @@ impl OracleBodies {
 		budget: &mut Budget,
 		gates: &mut GateRequests<'_>,
 		matrix: &mut impl FnMut(&NumericalOperator, &[bool], &mut Budget) -> Result<MatrixId>,
-		used: &mut BTreeSet<MatrixId>,
-	) -> Result<OracleOp> {
+	) -> Result<(OracleOp, Vec<MatrixId>)> {
+		let mut used = Vec::new();
 		let (targets, controls) = match operation {
 			Operation::Gate {
 				targets, controls, ..
@@ -113,7 +109,7 @@ impl OracleBodies {
 		let local = |targets: &[quest_compile::QubitId]| {
 			targets.iter().map(|target| target.index()).collect()
 		};
-		Ok(match operation {
+		let op = match operation {
 			Operation::Gate {
 				gate,
 				targets,
@@ -170,7 +166,7 @@ impl OracleBodies {
 						.chain(control_profile(controls))
 						.collect::<Vec<_>>();
 					let id = matrix(numerical, &signed, budget)?;
-					used.insert(id);
+					used.push(id);
 					variants.insert(signed, id);
 				}
 				OracleOp::Numerical {
@@ -181,6 +177,7 @@ impl OracleBodies {
 			}
 			Operation::Barrier { .. } => OracleOp::Barrier,
 			_ => return Err(Error::Unsupported("effect in coherent oracle")),
-		})
+		};
+		Ok((op, used))
 	}
 }

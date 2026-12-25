@@ -278,16 +278,25 @@ fn symmetric_recipe_count(ode: &PolynomialOde, order: usize) -> Result<usize, Cf
 				.ok_or(CfdError::InvalidInput("symmetric recipe count overflow"))
 		})
 }
-fn enumerate(remaining: u32, axis: usize, powers: &mut [u32], output: &mut Vec<Vec<u32>>) {
-	if axis + 1 == powers.len() {
-		powers[axis] = remaining;
-		output.push(powers.to_vec());
-		return;
+fn enumerate(remaining: u32, axis: usize, dimension: usize) -> Vec<Vec<u32>> {
+	fn walk(
+		remaining: u32,
+		axis: usize,
+		powers: &mut [u32],
+		mut output: Vec<Vec<u32>>,
+	) -> Vec<Vec<u32>> {
+		if axis + 1 == powers.len() {
+			powers[axis] = remaining;
+			output.push(powers.to_vec());
+			return output;
+		}
+		for value in (0..=remaining).rev() {
+			powers[axis] = value;
+			output = walk(remaining - value, axis + 1, powers, output);
+		}
+		output
 	}
-	for value in (0..=remaining).rev() {
-		powers[axis] = value;
-		enumerate(remaining - value, axis + 1, powers, output);
-	}
+	walk(remaining, axis, &mut vec![0; dimension], Vec::new())
 }
 fn normalization(powers: &[u32]) -> f64 {
 	let mut value = 1.;
@@ -345,13 +354,12 @@ impl SymmetricCarleman {
 		let retained = admitted(&ode, order, count, limits, Some(recipe_capacity))?;
 		let mut powers = Vec::with_capacity(count);
 		for degree in 1..=order {
-			enumerate(
+			powers.extend(enumerate(
 				u32::try_from(degree)
 					.map_err(|_| CfdError::InvalidInput("lift degree overflow"))?,
 				0,
-				&mut vec![0; ode.dimension()],
-				&mut powers,
-			);
+				ode.dimension(),
+			));
 		}
 		if powers.len() != count {
 			return Err(CfdError::Assembly("symmetric monomial count"));
@@ -779,22 +787,22 @@ impl HistoryDynamics for SymmetricCarleman {
 		}
 		Ok(())
 	}
-	fn source(&self, time: f64, output: &mut [Complex64]) -> Result<(), CfdError> {
-		if !time.is_finite() || output.len() != self.dimension() {
-			return Err(CfdError::InvalidInput("Carleman source dimension"));
+	fn visit_source(
+		&self,
+		time: f64,
+		visitor: &mut dyn FnMut(usize, Complex64) -> Result<(), CfdError>,
+	) -> Result<(), CfdError> {
+		if !time.is_finite() {
+			return Err(CfdError::InvalidInput("Carleman source time"));
 		}
-		output.fill(Complex64::new(0., 0.));
 		for r in &self.recipes {
 			if r.column.is_none() {
 				let value = r.factor * self.ode.coefficient_terms()[r.coefficient].value(time)?;
 				if !value.is_finite() {
 					return Err(CfdError::InvalidInput("Carleman source overflow"));
 				}
-				output[r.row] += Complex64::new(value, 0.);
+				visitor(r.row, Complex64::new(value, 0.))?;
 			}
-		}
-		if output.iter().any(|v| !v.re.is_finite()) {
-			return Err(CfdError::InvalidInput("Carleman source sum overflow"));
 		}
 		Ok(())
 	}

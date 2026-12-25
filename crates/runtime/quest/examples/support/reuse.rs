@@ -92,8 +92,7 @@ fn rotations(distinct: bool) -> quest::Result<Plan> {
 	}
 	Ok(Program::from_region(builder.finish()?, &[])?
 		.verify()?
-		.lower()?
-		.plan()?)
+		.compile()?)
 }
 
 // The product of y rotations has the sum of their angles.
@@ -114,8 +113,7 @@ fn bindings() -> quest::Result<(Plan, Plan)> {
 	let bind = |value| -> quest::Result<_> {
 		Ok(Program::from_region(template.clone(), &[(theta, value)])?
 			.verify()?
-			.lower()?
-			.plan()?)
+			.compile()?)
 	};
 	Ok((bind(0.0625)?, bind(-0.0625)?))
 }
@@ -151,8 +149,7 @@ fn matrices(shared: bool) -> quest::Result<Plan> {
 	)?;
 	Ok(Program::from_region(builder.finish()?, &[])?
 		.verify()?
-		.lower()?
-		.plan()?)
+		.compile()?)
 }
 
 fn nested() -> quest::Result<Plan> {
@@ -186,8 +183,7 @@ fn nested() -> quest::Result<Plan> {
 	)?;
 	Ok(Program::from_region(builder.finish()?, &[])?
 		.verify()?
-		.lower()?
-		.plan()?)
+		.compile()?)
 }
 
 pub fn cases() -> quest::Result<Vec<Case>> {

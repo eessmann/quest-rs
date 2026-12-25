@@ -82,7 +82,7 @@ fn import_export_preserves_explicit_includes_and_owned_sources() -> Result<()> {
 #[gtest]
 fn compiler_tracked_source_uses_the_same_structured_pipeline() -> Result<()> {
 	let program = circuit_file!("../../../../docs/book/src/examples/bell.qasm")?;
-	verify_that!(program.verify()?.lower()?.plan()?.num_qubits(), eq(2))?;
+	verify_that!(program.compile()?.num_qubits(), eq(2))?;
 	Ok(())
 }
 // ANCHOR_END: compiler_file
@@ -114,7 +114,7 @@ fn classical_optimization_reports_changes_and_retains_export_authority() -> Resu
 		.optimize_classical(OptimizationLimits::default())?;
 	verify_that!(report.constants_folded, gt(0))?;
 	verify_that!(report.branches_simplified, gt(0))?;
-	let plan = optimized.lower()?.plan()?;
+	let plan = optimized.compile()?;
 	let text = quest_compile::qasm::export_syntax(
 		plan.syntax(),
 		quest_compile::qasm::ExportLimits::default(),
@@ -154,7 +154,7 @@ fn ideal_builder_separates_exact_rewrites_binding_and_numerical_fusion() -> Resu
 		fusion_report.claim().kind(),
 		eq(quest_compile::PassClaim::NumericalRounding)
 	)?;
-	verify_eq!(fused.plan()?.num_qubits(), 1)?;
+	verify_eq!(fused.num_qubits(), 1)?;
 	Ok(())
 }
 // ANCHOR_END: ideal_optimization
@@ -168,7 +168,7 @@ fn structured_macro_builds_bell_program() -> Result<()> {
 		h q[0];
 		cx q[0], q[1];
 	}?;
-	verify_eq!(bell.verify()?.lower()?.plan()?.num_qubits(), 2)?;
+	verify_eq!(bell.compile()?.num_qubits(), 2)?;
 	Ok(())
 }
 // ANCHOR_END: macro_bell
@@ -219,7 +219,7 @@ fn structured_quantum_optimization_keeps_syntax_and_reports_inverse_pairs() -> R
 	verify_eq!(report.before_gates, 2)?;
 	verify_eq!(report.after_gates, 0)?;
 	verify_eq!(report.inverse_pairs, 1)?;
-	verify_eq!(optimized.lower()?.plan()?.syntax().statements.len(), 3)?;
+	verify_eq!(optimized.compile()?.syntax().statements.len(), 3)?;
 	Ok(())
 }
 // ANCHOR_END: structured_quantum_optimization

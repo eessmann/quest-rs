@@ -93,10 +93,50 @@ impl OracleFragment {
 			.matrix_tolerance(tolerance)?
 			.build()
 	}
+	/// Freeze a terminal fused, effect-free region in its admitted execution order.
+	/// `tolerance` applies separately to each numerical matrix, not to the body.
+	///
+	/// # Errors
+	/// Rejects nonfinite/negative tolerance, effects, failed matrix admissions,
+	/// and excessive nesting or counts.
+	pub fn from_fused(
+		fused: super::FusedRegion,
+		tolerance: f64,
+		policy: MatrixPolicy,
+	) -> Result<Self> {
+		if !tolerance.is_finite() || tolerance < 0.0 {
+			return Err(Error::NonFinite);
+		}
+		Self::freeze_parts(
+			fused.num_qubits(),
+			fused.storage_walk_bytes(),
+			fused.storage_walk_work(),
+			fused.into_instructions(),
+			tolerance,
+			policy,
+		)
+	}
 	fn freeze(program: BoundRegion, tolerance: f64, policy: MatrixPolicy) -> Result<Self> {
+		Self::freeze_parts(
+			program.num_qubits(),
+			program.storage_walk_bytes(),
+			program.storage_walk_work(),
+			program.instructions,
+			tolerance,
+			policy,
+		)
+	}
+	fn freeze_parts(
+		qubits: usize,
+		walk_bytes: usize,
+		walk_work: usize,
+		instructions: Vec<super::Instruction>,
+		tolerance: f64,
+		policy: MatrixPolicy,
+	) -> Result<Self> {
 		let mut queries = 1usize;
 		let mut depth = 1usize;
-		for instruction in program.instructions() {
+		for instruction in &instructions {
 			match instruction.operation() {
 				Operation::Gate { .. }
 				| Operation::GlobalPhase { .. }
@@ -124,17 +164,11 @@ impl OracleFragment {
 		}
 		Ok(Self {
 			body: Arc::new(OracleBody {
-				qubits: program.num_qubits(),
-				walk_bytes: program
-					.storage_walk_bytes()
-					.saturating_add(super::storage::INDEX_BYTES),
-				walk_work: program.storage_walk_work().saturating_add(1),
+				qubits,
+				walk_bytes: walk_bytes.saturating_add(super::storage::INDEX_BYTES),
+				walk_work: walk_work.saturating_add(1),
 				tolerance,
-				operations: program
-					.instructions
-					.into_iter()
-					.map(|i| i.operation)
-					.collect(),
+				operations: instructions.into_iter().map(|i| i.operation).collect(),
 				queries,
 				depth,
 			}),

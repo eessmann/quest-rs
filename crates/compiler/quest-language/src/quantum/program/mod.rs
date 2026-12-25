@@ -2,6 +2,7 @@
 
 mod bound;
 mod builder;
+mod fused;
 mod plan;
 mod region;
 mod snapshot;
@@ -10,10 +11,11 @@ mod validate;
 
 pub use bound::BoundRegion;
 pub use builder::QuantumRegionBuilder;
+pub use fused::{FusedRegion, VerifiedFusionOrder};
 pub use plan::RegionPlan;
 pub use region::QuantumRegion;
 pub use snapshot::{
-	BoundSnapshotId, DependencyEdge, DependencyKind, ProgramLimits, RegionSnapshotId,
-	fresh_bound_snapshot_id, fresh_snapshot_id,
+	BoundSnapshotId, DependencyEdge, DependencyKind, FusedSnapshotId, ProgramLimits,
+	RegionSnapshotId, fresh_bound_snapshot_id, fresh_fused_snapshot_id, fresh_snapshot_id,
 };
 pub use unitary::UnitaryCircuit;

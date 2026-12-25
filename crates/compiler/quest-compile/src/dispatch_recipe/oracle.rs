@@ -68,168 +68,168 @@ pub fn discover_oracle_profiles_with_limits(
 	max_qubits: usize,
 	limits: RecipeLimits,
 ) -> Result<Vec<OracleProfile>> {
-	#[expect(
-		clippy::too_many_arguments,
-		reason = "Recursive discovery carries the caller's three independent finite ceilings"
-	)]
-	fn include(
-		result: &mut Vec<OracleProfile>,
-		fragment: &OracleFragment,
-		controls: &[bool],
-		depth: usize,
-		max_qubits: usize,
-		limits: RecipeLimits,
-		work: &mut usize,
-		storage_bytes: &mut usize,
-		scratch_live: usize,
-	) -> Result<()> {
-		*work = work
-			.checked_add(1)
-			.ok_or(Error::Budget("oracle profile work"))?;
-		if *work > limits.work {
-			return Err(Error::Budget("oracle profile work"));
-		}
-		if depth > 64
-			|| controls
-				.len()
-				.checked_add(fragment.num_qubits())
-				.ok_or(Error::Budget("oracle interface"))?
-				> max_qubits
-		{
-			return Err(Error::Budget("oracle interface"));
-		}
-		let comparisons = result
-			.len()
-			.checked_mul(
-				controls
-					.len()
-					.checked_add(1)
-					.ok_or(Error::Budget("oracle profile work"))?,
-			)
-			.ok_or(Error::Budget("oracle profile work"))?;
-		*work = work
-			.checked_add(comparisons)
-			.ok_or(Error::Budget("oracle profile work"))?;
-		if *work > limits.work {
-			return Err(Error::Budget("oracle profile work"));
-		}
-		if let Some(previous) = result
-			.iter_mut()
-			.find(|p| p.fragment.shares_storage_with(fragment) && p.signed_controls == controls)
-		{
-			if previous.depth >= depth {
-				return Ok(());
-			}
-			previous.depth = depth;
-		} else {
-			if result.len() >= limits.profiles {
-				return Err(Error::Budget("oracle profile count"));
-			}
-			let retained = 256usize
-				.checked_add(controls.len())
-				.ok_or(Error::Budget("oracle profile storage"))?;
-			*storage_bytes = storage_bytes
-				.checked_add(retained)
-				.ok_or(Error::Budget("oracle profile storage"))?;
-			if storage_bytes
-				.checked_add(scratch_live)
-				.ok_or(Error::Budget("oracle profile storage"))?
-				> limits.storage_bytes
-			{
-				return Err(Error::Budget("oracle profile storage"));
-			}
-			result
-				.try_reserve(1)
-				.map_err(|_| Error::Budget("oracle profile allocation"))?;
-			result.push(OracleProfile {
-				fragment: fragment.clone(),
-				signed_controls: controls.to_vec(),
-				depth,
-			});
-		}
-		for operation in fragment.operations() {
-			*work = work
+	struct DiscoveryState {
+		result: Vec<OracleProfile>,
+		work: usize,
+		storage_bytes: usize,
+	}
+	impl DiscoveryState {
+		fn include(
+			&mut self,
+			fragment: &OracleFragment,
+			controls: &[bool],
+			depth: usize,
+			max_qubits: usize,
+			limits: RecipeLimits,
+			scratch_live: usize,
+		) -> Result<()> {
+			self.work = self
+				.work
 				.checked_add(1)
 				.ok_or(Error::Budget("oracle profile work"))?;
-			if *work > limits.work {
+			if self.work > limits.work {
 				return Err(Error::Budget("oracle profile work"));
 			}
-			if let Operation::Oracle {
-				fragment: nested,
-				controls: local,
-				..
-			} = operation
-			{
-				let len = controls
+			if depth > 64
+				|| controls
 					.len()
-					.checked_add(local.len())
+					.checked_add(fragment.num_qubits())
+					.ok_or(Error::Budget("oracle interface"))?
+					> max_qubits
+			{
+				return Err(Error::Budget("oracle interface"));
+			}
+			let comparisons = self
+				.result
+				.len()
+				.checked_mul(
+					controls
+						.len()
+						.checked_add(1)
+						.ok_or(Error::Budget("oracle profile work"))?,
+				)
+				.ok_or(Error::Budget("oracle profile work"))?;
+			self.work = self
+				.work
+				.checked_add(comparisons)
+				.ok_or(Error::Budget("oracle profile work"))?;
+			if self.work > limits.work {
+				return Err(Error::Budget("oracle profile work"));
+			}
+			if let Some(previous) = self
+				.result
+				.iter_mut()
+				.find(|p| p.fragment.shares_storage_with(fragment) && p.signed_controls == controls)
+			{
+				if previous.depth >= depth {
+					return Ok(());
+				}
+				previous.depth = depth;
+			} else {
+				if self.result.len() >= limits.profiles {
+					return Err(Error::Budget("oracle profile count"));
+				}
+				let retained = 256usize
+					.checked_add(controls.len())
 					.ok_or(Error::Budget("oracle profile storage"))?;
-				*work = work
-					.checked_add(len)
+				self.storage_bytes = self
+					.storage_bytes
+					.checked_add(retained)
+					.ok_or(Error::Budget("oracle profile storage"))?;
+				if self
+					.storage_bytes
+					.checked_add(scratch_live)
+					.ok_or(Error::Budget("oracle profile storage"))?
+					> limits.storage_bytes
+				{
+					return Err(Error::Budget("oracle profile storage"));
+				}
+				self.result
+					.try_reserve(1)
+					.map_err(|_| Error::Budget("oracle profile allocation"))?;
+				self.result.push(OracleProfile {
+					fragment: fragment.clone(),
+					signed_controls: controls.to_vec(),
+					depth,
+				});
+			}
+			for operation in fragment.operations() {
+				self.work = self
+					.work
+					.checked_add(1)
 					.ok_or(Error::Budget("oracle profile work"))?;
-				if *work > limits.work {
+				if self.work > limits.work {
 					return Err(Error::Budget("oracle profile work"));
 				}
-				let next_scratch = scratch_live
-					.checked_add(len)
-					.ok_or(Error::Budget("oracle profile storage"))?;
-				if storage_bytes
-					.checked_add(next_scratch)
-					.ok_or(Error::Budget("oracle profile storage"))?
-					> limits.storage_bytes
+				if let Operation::Oracle {
+					fragment: nested,
+					controls: local,
+					..
+				} = operation
 				{
-					return Err(Error::Budget("oracle profile storage"));
+					let len = controls
+						.len()
+						.checked_add(local.len())
+						.ok_or(Error::Budget("oracle profile storage"))?;
+					self.work = self
+						.work
+						.checked_add(len)
+						.ok_or(Error::Budget("oracle profile work"))?;
+					if self.work > limits.work {
+						return Err(Error::Budget("oracle profile work"));
+					}
+					let next_scratch = scratch_live
+						.checked_add(len)
+						.ok_or(Error::Budget("oracle profile storage"))?;
+					if self
+						.storage_bytes
+						.checked_add(next_scratch)
+						.ok_or(Error::Budget("oracle profile storage"))?
+						> limits.storage_bytes
+					{
+						return Err(Error::Budget("oracle profile storage"));
+					}
+					let mut profile = Vec::new();
+					profile
+						.try_reserve_exact(len)
+						.map_err(|_| Error::Budget("oracle profile allocation"))?;
+					profile.extend(
+						controls
+							.iter()
+							.copied()
+							.chain(local.iter().map(|c| c.state() == ControlState::One)),
+					);
+					let next_scratch = scratch_live
+						.checked_add(profile.capacity())
+						.ok_or(Error::Budget("oracle profile storage"))?;
+					if self
+						.storage_bytes
+						.checked_add(next_scratch)
+						.ok_or(Error::Budget("oracle profile storage"))?
+						> limits.storage_bytes
+					{
+						return Err(Error::Budget("oracle profile storage"));
+					}
+					self.include(
+						nested,
+						&profile,
+						depth
+							.checked_add(1)
+							.ok_or(Error::Budget("oracle nesting"))?,
+						max_qubits,
+						limits,
+						next_scratch,
+					)?;
 				}
-				let mut profile = Vec::new();
-				profile
-					.try_reserve_exact(len)
-					.map_err(|_| Error::Budget("oracle profile allocation"))?;
-				profile.extend(
-					controls
-						.iter()
-						.copied()
-						.chain(local.iter().map(|c| c.state() == ControlState::One)),
-				);
-				let next_scratch = scratch_live
-					.checked_add(profile.capacity())
-					.ok_or(Error::Budget("oracle profile storage"))?;
-				if storage_bytes
-					.checked_add(next_scratch)
-					.ok_or(Error::Budget("oracle profile storage"))?
-					> limits.storage_bytes
-				{
-					return Err(Error::Budget("oracle profile storage"));
-				}
-				include(
-					result,
-					nested,
-					&profile,
-					depth
-						.checked_add(1)
-						.ok_or(Error::Budget("oracle nesting"))?,
-					max_qubits,
-					limits,
-					work,
-					storage_bytes,
-					next_scratch,
-				)?;
 			}
+			Ok(())
 		}
-		Ok(())
 	}
-	let mut result = Vec::new();
-	let mut work = 0;
-	let mut storage_bytes = 0;
-	include(
-		&mut result,
-		fragment,
-		controls,
-		depth,
-		max_qubits,
-		limits,
-		&mut work,
-		&mut storage_bytes,
-		0,
-	)?;
-	Ok(result)
+	let mut state = DiscoveryState {
+		result: Vec::new(),
+		work: 0,
+		storage_bytes: 0,
+	};
+	state.include(fragment, controls, depth, max_qubits, limits, 0)?;
+	Ok(state.result)
 }

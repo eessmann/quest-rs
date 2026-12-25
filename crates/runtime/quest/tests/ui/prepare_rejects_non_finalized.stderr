@@ -1,0 +1,80 @@
+error[E0277]: the trait bound `QuantumRegion: Preparable` is not satisfied
+ --> tests/ui/prepare_rejects_non_finalized.rs:4:22
+  |
+4 |     let _ = env.prepare(region);
+  |                 ------- ^^^^^^ the trait `Preparable` is not implemented for `QuantumRegion`
+  |                 |
+  |                 required by a bound introduced by this call
+  |
+help: the following other types implement trait `Preparable`
+ --> src/execution/structured.rs
+  |
+  | impl Preparable for Program<Executable> {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Program<Executable>`
+...
+  | impl Preparable for TargetProgram {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `quest_compile::optimizer_contracts::target::TargetPublication<quest_compile::optimizer_contracts::target::StructuredTarget>`
+...
+  | impl Preparable for TargetRegion {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `quest_compile::optimizer_contracts::target::TargetPublication<quest_compile::optimizer_contracts::target::RegionTarget>`
+...
+  | impl Preparable for FusedRegion {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `FusedRegion`
+note: required by a bound in `quest::execution::structured::<impl Environment>::prepare`
+ --> src/execution/structured.rs
+  |
+  | impl Environment {
+...
+  |     pub fn prepare<P: Preparable>(&self, plan: P) -> Result<PreparedProgram<'_>> {
+  |                       ^^^^^^^^^^ required by this bound in `quest::execution::structured::<impl Environment>::prepare`
+
+error[E0277]: the trait bound `BoundRegion: Preparable` is not satisfied
+ --> tests/ui/prepare_rejects_non_finalized.rs:8:22
+  |
+8 |     let _ = env.prepare(bound);
+  |                 ------- ^^^^^ the trait `Preparable` is not implemented for `BoundRegion`
+  |                 |
+  |                 required by a bound introduced by this call
+  |
+help: the following other types implement trait `Preparable`
+ --> src/execution/structured.rs
+  |
+  | impl Preparable for Program<Executable> {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Program<Executable>`
+...
+  | impl Preparable for TargetProgram {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `quest_compile::optimizer_contracts::target::TargetPublication<quest_compile::optimizer_contracts::target::StructuredTarget>`
+...
+  | impl Preparable for TargetRegion {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `quest_compile::optimizer_contracts::target::TargetPublication<quest_compile::optimizer_contracts::target::RegionTarget>`
+...
+  | impl Preparable for FusedRegion {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `FusedRegion`
+note: required by a bound in `quest::execution::structured::<impl Environment>::prepare`
+ --> src/execution/structured.rs
+  |
+  | impl Environment {
+...
+  |     pub fn prepare<P: Preparable>(&self, plan: P) -> Result<PreparedProgram<'_>> {
+  |                       ^^^^^^^^^^ required by this bound in `quest::execution::structured::<impl Environment>::prepare`
+
+error[E0277]: the trait bound `Program<Verified>: Preparable` is not satisfied
+  --> tests/ui/prepare_rejects_non_finalized.rs:12:22
+   |
+12 |     let _ = env.prepare(verified);
+   |                 ------- ^^^^^^^^ the trait `Preparable` is not implemented for `Program<Verified>`
+   |                 |
+   |                 required by a bound introduced by this call
+   |
+help: the trait `Preparable` is implemented for `Program<Executable>`
+  --> src/execution/structured.rs
+   |
+   | impl Preparable for Program<Executable> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `quest::execution::structured::<impl Environment>::prepare`
+  --> src/execution/structured.rs
+   |
+   | impl Environment {
+...
+   |     pub fn prepare<P: Preparable>(&self, plan: P) -> Result<PreparedProgram<'_>> {
+   |                       ^^^^^^^^^^ required by this bound in `quest::execution::structured::<impl Environment>::prepare`

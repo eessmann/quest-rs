@@ -25,7 +25,7 @@ pub enum FusionStatus {
 	ProvenanceWork,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Copy, Default)]
 pub(in crate::optimize) struct FusionUsage {
 	pub matrix_work: usize,
 	pub work: usize,

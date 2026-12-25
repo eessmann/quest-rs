@@ -81,7 +81,7 @@ compiler_alias = {{ package = "quest-compile", path = {compile_crate:?}, default
 		rx(${0.25_f64}) q;
 		my_oracle q;
 	}?;
-	let inline_plan = inline.verify()?.lower()?.plan()?;
+	let inline_plan = inline.compile()?;
 	assert_eq!(inline_plan.num_qubits(), 1);
 	assert_eq!(inline_plan.oracle_captures().len(), 1);
 	assert_eq!(inline_plan.exact_captures().len(), 1);
@@ -94,7 +94,7 @@ compiler_alias = {{ package = "quest-compile", path = {compile_crate:?}, default
 	);
 
 	let from_file = compiler_alias::circuit_file!("../fixtures/renamed.qasm")?;
-	let file_plan = from_file.verify()?.lower()?.plan()?;
+	let file_plan = from_file.compile()?;
 	assert_eq!(file_plan.num_qubits(), 2);
 	assert!(
 		file_plan

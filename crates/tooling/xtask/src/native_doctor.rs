@@ -98,8 +98,7 @@ pub fn run(json_output: bool) -> Result<(), DynError> {
 		}
 	};
 	let failed = receipt.stages.iter().any(|stage| stage.status == "failed");
-	let mut value = serde_json::to_value(receipt)?;
-	redactor.redact(&mut value);
+	let value = redactor.redact(serde_json::to_value(receipt)?);
 	if json_output {
 		println!("{}", serde_json::to_string_pretty(&value)?);
 	} else {
@@ -289,9 +288,9 @@ impl Redactor {
 		self.prefixes
 			.sort_by_key(|(prefix, _)| std::cmp::Reverse(prefix.len()));
 	}
-	fn redact(&self, value: &mut Value) {
+	fn redact(&self, value: Value) -> Value {
 		match value {
-			Value::String(text) => {
+			Value::String(mut text) => {
 				for (prefix, label) in &self.prefixes {
 					let mut parts = text.split(prefix);
 					let mut replaced = parts.next().unwrap_or_default().to_owned();
@@ -305,12 +304,20 @@ impl Redactor {
 						replaced.push_str(if boundary { label } else { prefix });
 						replaced.push_str(suffix);
 					}
-					*text = replaced;
+					text = replaced;
 				}
+				Value::String(text)
 			}
-			Value::Array(values) => values.iter_mut().for_each(|value| self.redact(value)),
-			Value::Object(values) => values.values_mut().for_each(|value| self.redact(value)),
-			_ => {}
+			Value::Array(values) => {
+				Value::Array(values.into_iter().map(|value| self.redact(value)).collect())
+			}
+			Value::Object(values) => Value::Object(
+				values
+					.into_iter()
+					.map(|(key, value)| (key, self.redact(value)))
+					.collect(),
+			),
+			other => other,
 		}
 	}
 }
@@ -370,8 +377,7 @@ mod tests {
 		let mut redactor = Redactor::default();
 		redactor.add(Path::new("/private/home/alice"), "$HOME");
 		redactor.add(Path::new("/private/home/alice/project"), "$WORKSPACE");
-		let mut value = json!({"args": ["-I/private/home/alice/project/include"], "error": "failed /private/home/alice/sdk/compiler", "similar": "/private/home/alice2/file"});
-		redactor.redact(&mut value);
+		let value = redactor.redact(json!({"args": ["-I/private/home/alice/project/include"], "error": "failed /private/home/alice/sdk/compiler", "similar": "/private/home/alice2/file"}));
 		expect_eq!(value["args"][0], "-I$WORKSPACE/include");
 		expect_eq!(value["error"], "failed $HOME/sdk/compiler");
 		expect_eq!(value["similar"], "/private/home/alice2/file");

@@ -53,6 +53,7 @@ pub(super) fn compile(
 				result: Type::Void,
 				gate: false,
 				oracle: None,
+				terminal_fused: false,
 			}],
 			blocks: vec![ssa::Block {
 				id: entry,
@@ -524,6 +525,7 @@ impl Compiler {
 			result,
 			gate,
 			oracle: None,
+			terminal_fused: false,
 		});
 		self.functions.insert(
 			name.into(),

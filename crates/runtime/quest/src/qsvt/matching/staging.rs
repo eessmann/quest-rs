@@ -28,10 +28,11 @@ impl<'a, 'input, 'output> RoutingState<'a, 'input, 'output> {
 	pub(super) fn read_indexed(
 		&self,
 		indices: &[i64],
-		values: &mut [quest_sys::QuestComplex],
-	) -> crate::Result<()> {
-		quest_sys::read_local_indexed_qureg_amps(&self.input.native, indices, values)
-			.context("reading matching indexed input")
+		mut values: Vec<quest_sys::QuestComplex>,
+	) -> crate::Result<Vec<quest_sys::QuestComplex>> {
+		quest_sys::read_local_indexed_qureg_amps(&self.input.native, indices, &mut values)
+			.context("reading matching indexed input")?;
+		Ok(values)
 	}
 	pub(super) fn write_local(&mut self, index: usize, value: Complex64) -> crate::Result<()> {
 		self.write_indexed(

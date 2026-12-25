@@ -10,7 +10,7 @@ use quest_compile::*;
 mod products;
 #[path = "differential/reference.rs"]
 mod reference;
-use reference::{scalar_run, worst_column};
+use reference::{scalar_run, worst_column, worst_column_instructions};
 
 fn runner() -> TestRunner {
 	TestRunner::new_with_rng(
@@ -77,14 +77,17 @@ fn randomized_exact_pass_and_fusion_preserve_all_complex_columns() {
 		})?;
 		prop_assert!(!report.rewrites.is_empty());
 		prop_assert!(fused.instructions().len() < bound.instructions().len());
-		let optimized = fused.plan()?;
-		for instruction in optimized.instructions() {
+		for instruction in fused.instructions() {
 			if let op @ Operation::Numerical { .. } = instruction.operation() {
 				prop_assert!(op.qubits().count() <= max_qubits);
 			}
 		}
 		for plan in [original, bound.plan()?] {
-			let (error, column) = worst_column(&plan, &optimized)?;
+			let (error, column) = worst_column_instructions(
+				plan.num_qubits(),
+				plan.instructions(),
+				fused.instructions(),
+			)?;
 			prop_assert!(error < 2e-12, "error {error} in column {column}");
 		}
 		Ok(())
@@ -149,7 +152,7 @@ fn channels_are_effectful_and_completeness_is_checked() -> Result<()> {
 	expect_eq!(p.schedule().len(), 3);
 	let (bound, _) = p.bind(&[])?.fuse(FusionOptions::default())?;
 	expect_eq!(bound.instructions().len(), 3);
-	expect_true!(bound.plan()?.requires_density_matrix());
+	expect_true!(bound.requires_density_matrix());
 	Ok(())
 }
 
@@ -176,7 +179,11 @@ fn union_fusion_preserves_ordered_operands_and_signed_controls() -> Result<()> {
 	} else {
 		fail!("expected union matrix")?;
 	}
-	let (error, column) = worst_column(&original.plan()?, &fused.plan()?)?;
+	let (error, column) = worst_column_instructions(
+		original.num_qubits(),
+		original.instructions(),
+		fused.instructions(),
+	)?;
 	expect_lt!(error, 1e-13, "column {column}");
 	Ok(())
 }
@@ -210,11 +217,10 @@ fn both_passes_preserve_conditional_complex_phase_and_leave_explicit_phases_sepa
 		DeploymentSnapshot::new(DeploymentKind::StateVector, 2, false, false, false, 0, 1, 4)?,
 		CostProfile::NativeV2(NativeWeights::default()),
 	)?;
-	let ledger = BudgetLedger::new(OptimizationLimits::default());
-	let terminal = input.schedule_and_fuse(TerminalOptions::default(), &target, &ledger)?;
-	expect_eq!(terminal.report().fusions(), 2);
-	for program in [portable, terminal.into_program()] {
-		let [a, p, b] = program.instructions() else {
+	let terminal = input.optimize_for(&target)?;
+	expect_eq!(terminal.report().fused_windows(), 1);
+	for instructions in [portable.instructions(), terminal.instructions()] {
+		let [a, p, b] = instructions else {
 			return fail!("expected one product on each side of the phase");
 		};
 		expect_eq!(p.id(), phase);
@@ -223,7 +229,11 @@ fn both_passes_preserve_conditional_complex_phase_and_leave_explicit_phases_sepa
 			expect_true!(matches!(item.operation(), Operation::Numerical { .. }));
 			expect_eq!(item.operation().operands().controls(), &negative);
 		}
-		let (error, column) = worst_column(&original, &program.plan()?)?;
+		let (error, column) = worst_column_instructions(
+			original.num_qubits(),
+			original.instructions(),
+			instructions,
+		)?;
 		expect_lt!(error, 1e-13, "column {column}");
 	}
 	Ok(())

@@ -146,3 +146,64 @@ fn synthetic_oracle_checks_all_existing_nodes_before_mutation() -> Result<()> {
 	})?;
 	Ok(())
 }
+
+#[gtest]
+fn target_fused_oracle_region_fails_portable_verify_and_passes_verify_target() -> Result<()> {
+	let source = SourceSnapshot::new(SourceId::new(11), "target-fused.qasm", "qubit q; h q;");
+	let mut program = semantic::admit(syntax::parse_source(&source)?, CompileLimits::default())?
+		.into_ssa()?
+		.into_unverified();
+	let mut values = program.value_allocator(CompileLimits::default())?;
+	let region =
+		program.append_target_oracle_region(3, 1, &mut values, CompileLimits::default())?;
+	expect_eq!(
+		program
+			.regions
+			.get(region.index())
+			.map(|item| item.terminal_fused),
+		Some(true)
+	);
+	expect_true!(program.clone().verify(CompileLimits::default()).is_err());
+	let target_verified = program.verify_target(CompileLimits::default())?;
+	expect_true!(
+		target_verified
+			.regions()
+			.get(region.index())
+			.is_some_and(|item| item.terminal_fused)
+	);
+	expect_true!(
+		target_verified
+			.regions()
+			.get(region.index())
+			.is_some_and(|item| item.name.starts_with("__oracle_region_"))
+	);
+	Ok(())
+}
+
+#[gtest]
+fn reachability_sets_distinguish_live_and_dead_payloads_oracles_and_resets() -> Result<()> {
+	let source = SourceSnapshot::new(
+		SourceId::new(12),
+		"reach.qasm",
+		"def dead_reset(qubit q) { reset q; } qubit q; h q;",
+	);
+	let mut program = semantic::admit(syntax::parse_source(&source)?, CompileLimits::default())?
+		.into_ssa()?
+		.into_unverified();
+	let mut values = program.value_allocator(CompileLimits::default())?;
+	let dead_oracle = program.append_oracle_region(7, 1, &mut values, CompileLimits::default())?;
+	expect_eq!(dead_oracle.owner(), program.id);
+	let verified = program.verify(CompileLimits::default())?;
+	expect_true!(verified.reachable_payloads().is_empty());
+	expect_true!(verified.reachable_oracles().is_empty());
+	expect_false!(verified.reachable_reset());
+
+	let live_source = SourceSnapshot::new(SourceId::new(13), "live.qasm", "qubit q; reset q;");
+	let live = semantic::admit(
+		syntax::parse_source(&live_source)?,
+		CompileLimits::default(),
+	)?
+	.into_ssa()?;
+	expect_true!(live.reachable_reset());
+	Ok(())
+}

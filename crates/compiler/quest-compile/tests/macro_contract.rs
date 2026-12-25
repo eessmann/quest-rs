@@ -7,7 +7,7 @@ use quest_compile::*;
 #[gtest]
 fn bell_macro_uses_the_same_builder_semantics() -> Result<()> {
 	let p = circuit! {qubit[2] q; bit[2] c; h q[0]; cx q[0],q[1]; c[0] = measure q[0]; c[1] = measure q[1];}?;
-	let plan = p.verify()?.lower()?.plan()?;
+	let plan = p.compile()?;
 	expect_eq!(plan.num_qubits(), 2);
 	let trace = trace(&plan)?;
 	expect_eq!(trace.len(), 4);
@@ -31,7 +31,7 @@ fn interpolation_evaluates_once_in_source_order_and_modifiers_keep_phase() -> Re
 		reset q[0];
 	}?;
 	expect_eq!(visits, &[1, 2]);
-	expect_eq!(trace(&p.verify()?.lower()?.plan()?)?.len(), 7);
+	expect_eq!(trace(&p.compile()?)?.len(), 7);
 	Ok(())
 }
 
@@ -99,13 +99,8 @@ fn full_macro_gate_inventory_matches_builder() -> Result<()> {
 		&[q],
 		&[],
 	)?;
-	let a = trace(&macro_program.verify()?.lower()?.plan()?)?;
-	let b = trace(
-		&Program::<Constructed>::from_region(builder.finish()?, &[])?
-			.verify()?
-			.lower()?
-			.plan()?,
-	)?;
+	let a = trace(&macro_program.compile()?)?;
+	let b = trace(&Program::<Constructed>::from_region(builder.finish()?, &[])?.compile()?)?;
 	expect_eq!(a.len(), b.len());
 	for (a, b) in a.iter().zip(&b) {
 		expect_eq!(&a.targets, &b.targets);
@@ -140,7 +135,7 @@ fn macro_operations_retain_original_file_and_keyword_byte_ranges() -> Result<()>
 		measure q -> c;
 	}?;
 	expect_eq!(visits, &[1, 2]);
-	let plan = program.verify()?.lower()?.plan()?;
+	let plan = program.compile()?;
 	let operations = plan
 		.ssa()
 		.blocks()

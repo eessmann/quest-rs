@@ -51,10 +51,10 @@ impl FiniteOperation {
 }
 fn collect(
 	op: &FiniteOperation,
-	captures: &mut BTreeMap<usize, Option<ssa::ValueId>>,
 	remaining: usize,
-) -> Result<(), SemanticError> {
+) -> Result<BTreeMap<usize, Option<ssa::ValueId>>, SemanticError> {
 	op.check_depth(remaining)?;
+	let mut captures = BTreeMap::new();
 	match op {
 		FiniteOperation::Gate { arguments, .. } => {
 			for index in arguments {
@@ -62,11 +62,11 @@ fn collect(
 			}
 		}
 		FiniteOperation::Conditional { operation, .. } => {
-			collect(operation, captures, remaining.saturating_sub(1))?;
+			captures.extend(collect(operation, remaining.saturating_sub(1))?);
 		}
 		_ => {}
 	}
-	Ok(())
+	Ok(captures)
 }
 impl Compiler {
 	pub(super) fn finite_fragment(
@@ -104,7 +104,7 @@ impl Compiler {
 		// Evaluate captures once before the fragment; every use has one dominating definition.
 		let mut captures = BTreeMap::new();
 		for operation in operations {
-			collect(operation, &mut captures, self.limits.call_depth.min(256))?;
+			captures.extend(collect(operation, self.limits.call_depth.min(256))?);
 		}
 		for (index, value) in &mut captures {
 			let ty = Type::Scalar(ScalarType::Float(FloatWidth::F64));

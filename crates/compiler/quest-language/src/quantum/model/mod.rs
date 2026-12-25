@@ -9,4 +9,6 @@ pub use gate::{
 	QubitId,
 };
 pub use occurrence::{Instruction, Occurrence, SourceSpan};
-pub use operation::{MappedOperands, Operands, Operation, SemanticOperation, remap_operands};
+pub use operation::{
+	BitAccess, MappedOperands, Operands, Operation, SemanticOperation, remap_operands,
+};

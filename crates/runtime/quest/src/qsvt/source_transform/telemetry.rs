@@ -49,54 +49,61 @@ impl Default for RoutingTelemetry {
 		}
 	}
 }
-const fn sum(left: usize, right: usize, exact: &mut bool) -> usize {
-	if left == usize::MAX || right == usize::MAX {
-		*exact = false;
-	}
+const fn sum(left: usize, right: usize) -> (usize, bool) {
+	let mut exact = left != usize::MAX && right != usize::MAX;
 	match left.checked_add(right) {
-		Some(value) if value < usize::MAX => value,
+		Some(value) if value < usize::MAX => (value, exact),
 		_ => {
-			*exact = false;
-			usize::MAX
+			exact = false;
+			(usize::MAX, exact)
 		}
 	}
 }
-fn maximum(left: usize, right: usize, exact: &mut bool) -> usize {
-	if left == usize::MAX || right == usize::MAX {
-		*exact = false;
-	}
-	left.max(right)
+fn maximum(left: usize, right: usize) -> (usize, bool) {
+	let exact = left != usize::MAX && right != usize::MAX;
+	(left.max(right), exact)
 }
 impl RoutingTelemetry {
 	fn routing(&mut self, next: RoutingStatistics) {
 		let current = &mut self.routing;
 		let exact = &mut self.exact;
-		current.batches = sum(current.batches, next.batches, exact);
-		current.local_pair_candidates = sum(
-			current.local_pair_candidates,
+		let mut apply = |target: &mut usize, rhs: usize, op: fn(usize, usize) -> (usize, bool)| {
+			let (value, ok) = op(*target, rhs);
+			*target = value;
+			*exact &= ok;
+		};
+		apply(&mut current.batches, next.batches, sum);
+		apply(
+			&mut current.local_pair_candidates,
 			next.local_pair_candidates,
-			exact,
+			sum,
 		);
-		current.maximum_batch_pairs =
-			maximum(current.maximum_batch_pairs, next.maximum_batch_pairs, exact);
-		current.maximum_routed_amplitudes = maximum(
-			current.maximum_routed_amplitudes,
+		apply(
+			&mut current.maximum_batch_pairs,
+			next.maximum_batch_pairs,
+			maximum,
+		);
+		apply(
+			&mut current.maximum_routed_amplitudes,
 			next.maximum_routed_amplitudes,
-			exact,
+			maximum,
 		);
-		current.coordination_calls =
-			sum(current.coordination_calls, next.coordination_calls, exact);
-		current.indexed_reads = sum(current.indexed_reads, next.indexed_reads, exact);
-		current.indexed_writes = sum(current.indexed_writes, next.indexed_writes, exact);
-		current.point_to_point_sent_bytes = sum(
-			current.point_to_point_sent_bytes,
+		apply(
+			&mut current.coordination_calls,
+			next.coordination_calls,
+			sum,
+		);
+		apply(&mut current.indexed_reads, next.indexed_reads, sum);
+		apply(&mut current.indexed_writes, next.indexed_writes, sum);
+		apply(
+			&mut current.point_to_point_sent_bytes,
 			next.point_to_point_sent_bytes,
-			exact,
+			sum,
 		);
-		current.point_to_point_received_bytes = sum(
-			current.point_to_point_received_bytes,
+		apply(
+			&mut current.point_to_point_received_bytes,
 			next.point_to_point_received_bytes,
-			exact,
+			sum,
 		);
 	}
 	/// One matching apply.
@@ -111,12 +118,16 @@ impl RoutingTelemetry {
 	/// A part's apply, within this one.
 	pub(in crate::qsvt) fn part(&mut self, next: Self) {
 		self.exact &= next.exact;
-		self.child_events = sum(self.child_events, next.child_events, &mut self.exact);
+		let (events, ok) = sum(self.child_events, next.child_events);
+		self.child_events = events;
+		self.exact &= ok;
 		self.routing(next.routing);
 	}
 	/// One query of the transform's source.
 	pub(super) fn query(&mut self, next: Self) {
-		self.source_queries = sum(self.source_queries, 1, &mut self.exact);
+		let (queries, ok) = sum(self.source_queries, 1);
+		self.source_queries = queries;
+		self.exact &= ok;
 		self.part(next);
 	}
 }

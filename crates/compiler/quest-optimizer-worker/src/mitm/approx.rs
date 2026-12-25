@@ -358,9 +358,14 @@ fn run(target: &Target, epsilon_bits: u64, limits: MitmLimits) -> Result<Outcome
 					}
 					Err(error) => return Err(error.to_string()),
 				};
-			let mut hits = Vec::new();
-			let complete = match tree.query(&query, &threshold, &mut hits, &mut budget) {
-				Ok(complete) => complete,
+			let hits = match tree.query(&query, &threshold, &mut budget) {
+				Ok(Some(hits)) => hits,
+				Ok(None) => {
+					return Ok(Outcome::Incomplete {
+						reason: "range work".into(),
+						explored: budget.explored(),
+					});
+				}
 				Err(quest_math::Error::Budget { .. } | quest_math::Error::Resource(_)) => {
 					return Ok(Outcome::Incomplete {
 						reason: "range resources".into(),
@@ -369,12 +374,7 @@ fn run(target: &Target, epsilon_bits: u64, limits: MitmLimits) -> Result<Outcome
 				}
 				Err(error) => return Err(error.to_string()),
 			};
-			if !complete {
-				return Ok(Outcome::Incomplete {
-					reason: "range work".into(),
-					explored: budget.explored(),
-				});
-			}
+			let mut hits = hits;
 			hits.sort_unstable();
 			any_hit |= !hits.is_empty();
 			for box_index in hits {
@@ -723,33 +723,32 @@ impl<'a> Tree<'a> {
 		&self,
 		box_: &DyadicBox8,
 		radius_squared: &IBig,
-		hits: &mut Vec<usize>,
 		budget: &mut Budget,
-	) -> quest_math::Result<bool> {
-		self.query_node(0, box_, radius_squared, hits, budget)
+	) -> quest_math::Result<Option<Vec<usize>>> {
+		self.query_node(0, box_, radius_squared, Vec::new(), budget)
 	}
 	fn query_node(
 		&self,
 		index: usize,
 		box_: &DyadicBox8,
 		radius_squared: &IBig,
-		hits: &mut Vec<usize>,
+		mut hits: Vec<usize>,
 		budget: &mut Budget,
-	) -> quest_math::Result<bool> {
+	) -> quest_math::Result<Option<Vec<usize>>> {
 		if !budget.work(16) {
-			return Ok(false);
+			return Ok(None);
 		}
 		let node = self
 			.nodes
 			.get(index)
 			.ok_or_else(|| quest_math::Error::Invalid("MITM node".into()))?;
 		if node.bounds.gap_squared(box_)? > *radius_squared {
-			return Ok(true);
+			return Ok(Some(hits));
 		}
 		if let (Some(left), Some(right)) = (node.left, node.right) {
-			if !self.query_node(left, box_, radius_squared, hits, budget)? {
-				return Ok(false);
-			}
+			let Some(hits) = self.query_node(left, box_, radius_squared, hits, budget)? else {
+				return Ok(None);
+			};
 			self.query_node(right, box_, radius_squared, hits, budget)
 		} else {
 			for &entry in self
@@ -758,7 +757,7 @@ impl<'a> Tree<'a> {
 				.ok_or_else(|| quest_math::Error::Invalid("MITM node range".into()))?
 			{
 				if !budget.work(8) {
-					return Ok(false);
+					return Ok(None);
 				}
 				if self
 					.boxes
@@ -772,7 +771,7 @@ impl<'a> Tree<'a> {
 					hits.push(entry);
 				}
 			}
-			Ok(true)
+			Ok(Some(hits))
 		}
 	}
 }
@@ -870,9 +869,10 @@ mod tests {
 		)?;
 		let boxes = [at_radius, outside];
 		let tree = Tree::build(&boxes, 8)?;
-		let mut hits = Vec::new();
 		let mut budget = Budget::new(MitmLimits::for_qubits(1)?);
-		expect_true!(tree.query(&origin, &256.into(), &mut hits, &mut budget)?);
+		let hits = tree
+			.query(&origin, &256.into(), &mut budget)?
+			.ok_or_else(|| std::io::Error::other("expected complete query"))?;
 		expect_eq!(hits, vec![0]);
 		Ok(())
 	}
@@ -911,9 +911,10 @@ mod tests {
 		)?;
 		for threshold in [0, 1, 20, 400, 10_000] {
 			let radius = threshold.into();
-			let mut actual = Vec::new();
 			let mut budget = Budget::new(MitmLimits::for_qubits(1)?);
-			expect_true!(tree.query(&query, &radius, &mut actual, &mut budget)?);
+			let mut actual = tree
+				.query(&query, &radius, &mut budget)?
+				.ok_or_else(|| std::io::Error::other("expected complete query"))?;
 			actual.sort_unstable();
 			let mut expected = Vec::new();
 			for (index, box_) in boxes.iter().enumerate() {

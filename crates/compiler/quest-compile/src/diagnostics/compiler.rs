@@ -5,7 +5,10 @@ pub enum CompilerError {
 	Semantic(#[from] quest_language::quantum::Error),
 	#[error("structured optimization: {0}")]
 	Structured(#[from] crate::StructuredTerminalError),
-	#[cfg(feature = "workers")]
+	#[cfg(any(feature = "workers", feature = "synthesis"))]
 	#[error("worker optimization: {0}")]
 	Worker(#[from] crate::WorkerError),
+	#[cfg(any(feature = "workers", feature = "synthesis"))]
+	#[error("structured worker optimization: {0}")]
+	StructuredWorker(#[from] crate::StructuredWorkerError),
 }

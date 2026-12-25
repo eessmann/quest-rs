@@ -2,11 +2,22 @@
 
 ## Reading a pass report
 
-Use `report.claim()` on a pass report or `outcome.claim()` after
-`Optimizer::search`. The read-only `ScopedClaim` connects `input()` to
-`output()`. Compare those identifiers with the executable snapshots you
-passed in and received. Its `kind()` describes the weakest guarantee
-established across the selected changes.
+Use `report.claim()` on a pass report, `outcome.claim()` after
+`PortableOptimizer::search` / `.optimize_portable()`, or `target.claim()` after
+`TargetOptimizer::optimize` / `.optimize_for(&target)`. The read-only
+`ScopedClaim` connects `input()` to `output()`. Compare those identifiers with
+the executable snapshots you passed in and received. Its `kind()` describes the
+weakest guarantee established across the selected changes.
+
+Portable passes (`Staged<T>`, `RegionPipeline`, `StructuredPipeline`,
+`PortableOptimizer`) are strictly deployment-free and never emit
+`PassClaim::NumericalRounding` (enforced by `PortableClaimKind`). Target
+publications (`TargetRegion`, `TargetProgram`, and opt-in `FusedRegion`) are
+pure-Rust and strictly terminal: they cannot re-enter portable passes, convert
+back to `BoundRegion`/`Program<Executable>`, or export Artifact v4. Pass any of
+the four finalized publications (`Program<Executable>`, `TargetProgram`,
+`TargetRegion`, or `FusedRegion`) directly to `Environment::prepare` or
+`CollectiveEnvironment::prepare_coherent`.
 
 | `PassClaim` | What you can rely on |
 | --- | --- |
@@ -59,12 +70,12 @@ The Native V2 optimizer can apply terminal fusion under
 Disabling certified approximation leaves ordinary floating-point
 optimization enabled. To require composable error bounds, use
 `ApproximationMode::global(epsilon)?`. It excludes numerical fusion and
-admits only supported finite circuits. At admission, `Optimizer` rejects structured
+admits only supported finite circuits. At admission, `TargetOptimizer` rejects structured
 global requests and finite requests containing numerical payloads,
 oracles, conditionals, measurements, resets or channels. An explicit
 synthesis call can still supply local certificates. Clifford+T search
-also excludes automatic numerical fusion. Direct calls to `fuse` and
-`schedule_and_fuse` remain explicit requests for numerical treatment.
+also excludes automatic numerical fusion. Direct calls to `BoundRegion::fuse`
+and `TargetRegion` optimization remain explicit requests for numerical treatment.
 
 ## Classical structured optimization
 
@@ -97,15 +108,15 @@ syntax, captures and sources, records input/output occurrence provenance, and
 independently verifies all SSA after transformation. `StructuredQuantumOptions`
 separates work, storage, compile and linear-synthesis limits.
 
-`Program<Verified>::fuse_terminal` tries numerical fusion in static
-windows under the chosen target policy. The compiler validates each
+`Program<Executable>::optimize_for(&target)` (and `TargetOptimizer::from_executable`)
+tries numerical fusion in static windows under the chosen target policy,
+returning a strictly terminal `TargetProgram`. The compiler validates each
 resulting oracle fragment before publishing the new SSA and capture bank
-together. `optimize_structured` compares the original and an exact
-cleanup candidate under the same terminal policy. The candidate must
-improve at least one comparable block without worsening another.
-Check the outer report for the selected claim and `skipped_stages()`
-for any declined stages. An intermediate report applies only to its own
-snapshots.
+together, comparing the original and an exact cleanup candidate under the same
+terminal policy. The candidate must improve at least one comparable block
+without worsening another. Check the outer report for the selected claim and
+`skipped_stages()` for any declined stages. An intermediate report applies only
+to its own snapshots.
 
 ## Exact region transformations and fusion
 
@@ -119,10 +130,11 @@ Exact local rewrites cancel inverse operations and merge compatible exact rotati
 
 CNOT synthesis acts on a bounded linear reversible map over GF(2). Gaussian and PMH candidates use the same ordered wire interface; selection does not change the basis permutation. The exact affine parity pass tracks X offsets and parity-dependent phases, combines equal parities, and retains scalar phase. A coherent control turns a scalar into relative phase, so discarding it would invalidate the transformation.
 
-After binding, `fuse` can combine adjacent gates and supplied matrices,
-including general operators and controlled scalars. The terminal pass
-`schedule_and_fuse` can first commute gates. A supplied matrix keeps its
-schedule position. Both passes keep explicit global phases separate.
+After binding, `BoundRegion::fuse` can combine adjacent gates and supplied matrices,
+including general operators and controlled scalars, returning a strictly terminal
+`FusedRegion`. Target optimization (`BoundRegion::optimize_for(&target)` /
+`TargetOptimizer::from_bound`) can first commute gates. A supplied matrix keeps its
+schedule position. Both paths keep explicit global phases separate.
 Effects and conditional instructions end a product.
 
 If the circuit applies A then B, the fused matrix is `B * A`. The first

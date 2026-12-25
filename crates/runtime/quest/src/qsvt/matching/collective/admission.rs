@@ -60,7 +60,7 @@ pub(super) fn admit_permutation(
 	placement: NodePlacement,
 ) -> crate::Result<()> {
 	let parts = shard.partition().count();
-	let mut incoming = crate::values::reserve_vec::<(usize, usize)>(shard.records().len())?;
+	let incoming = crate::values::reserve_vec::<(usize, usize)>(shard.records().len())?;
 	admit_validation_capacity(
 		step,
 		incoming.capacity(),
@@ -70,7 +70,8 @@ pub(super) fn admit_permutation(
 		parts,
 		placement,
 	)?;
-	let mut valid = step.exchange(|lane| route_completion(lane, shard, &mut incoming))?;
+	let (mut incoming, mut valid) =
+		step.exchange(|lane| route_completion(lane, shard, incoming))?;
 	incoming.sort_unstable();
 	if incoming.windows(2).any(|pair| matches!(pair,[a,b] if a==b)) {
 		valid = false;
@@ -89,8 +90,8 @@ pub(super) fn admit_permutation(
 fn route_completion(
 	lane: &mut MpiCollectiveLane<'_>,
 	shard: &MatchingShard,
-	incoming: &mut Vec<(usize, usize)>,
-) -> crate::Result<bool> {
+	mut incoming: Vec<(usize, usize)>,
+) -> crate::Result<(Vec<(usize, usize)>, bool)> {
 	let rank = shard.partition().index();
 	let parts = shard.partition().count();
 	let mut valid = true;
@@ -154,7 +155,7 @@ fn route_completion(
 			}
 		}
 	}
-	Ok(valid)
+	Ok((incoming, valid))
 }
 
 /// Shared requested-capacity preparation formula; actual vectors are reconciled separately.

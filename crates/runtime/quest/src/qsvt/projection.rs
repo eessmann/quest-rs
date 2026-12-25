@@ -83,18 +83,20 @@ impl<'env> AdmittedProjection<'env> {
 				outcomes,
 			);
 		}
-		let native = dense(
+		let (data, reservation, extra_target) = dense(
 			environment,
 			projection,
 			dimension,
 			overhead,
 			available,
-			&mut targets,
 			&controls,
 		)?;
+		if let Some(target) = extra_target {
+			targets.push(target);
+		}
 		Ok(Self {
-			data: native.0,
-			reservation: native.1,
+			data,
+			reservation,
 			targets,
 			controls,
 			outcomes,
@@ -234,9 +236,8 @@ fn dense<'env>(
 	dimension: usize,
 	overhead: usize,
 	available: usize,
-	targets: &mut Vec<i32>,
 	controls: &[i32],
-) -> Result<(ProjectionData, Reservation<'env>)> {
+) -> Result<(ProjectionData, Reservation<'env>, Option<i32>)> {
 	let entries = dimension
 		.max(2)
 		.checked_mul(dimension.max(2))
@@ -257,22 +258,25 @@ fn dense<'env>(
 		Complex64::new(1.0, 0.0),
 		faer::Par::Seq,
 	);
-	let matrix = if dimension == 1 {
-		targets.push(*controls.first().ok_or(crate::Error::Value(
+	let (matrix, extra_target) = if dimension == 1 {
+		let target = *controls.first().ok_or(crate::Error::Value(
 			"scalar projection requires a physical qubit",
-		))?);
+		))?;
 		let scalar = matrix[(0, 0)];
-		faer::Mat::from_fn(2, 2, |r, c| {
-			if r == c {
-				scalar
-			} else {
-				Complex64::new(0.0, 0.0)
-			}
-		})
+		(
+			faer::Mat::from_fn(2, 2, |r, c| {
+				if r == c {
+					scalar
+				} else {
+					Complex64::new(0.0, 0.0)
+				}
+			}),
+			Some(target),
+		)
 	} else {
-		matrix
+		(matrix, None)
 	};
-	Ok((ProjectionData::Dense(matrix), reservation))
+	Ok((ProjectionData::Dense(matrix), reservation, extra_target))
 }
 impl<'env> PreparedProjection<'env> {
 	#[expect(

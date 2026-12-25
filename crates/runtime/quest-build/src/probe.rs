@@ -594,10 +594,10 @@ fn collect_input_watches(
 		.iter()
 		.flat_map(|group| &group.includes)
 	{
-		collect_files(&include.path, &mut inputs, &mut BTreeSet::new())?;
+		inputs.extend(collect_files(&include.path)?);
 	}
 	for include in exported_includes {
-		collect_files(include, &mut inputs, &mut BTreeSet::new())?;
+		inputs.extend(collect_files(include)?);
 	}
 	let cmake_files: objects::CMakeFilesV1 = reader
 		.read_object()
@@ -656,28 +656,39 @@ fn find_package_directory(prefix: &Path) -> Result<PathBuf> {
 		})
 }
 
-fn collect_files(
-	directory: &Path,
-	files: &mut BTreeSet<PathBuf>,
-	visited: &mut BTreeSet<PathBuf>,
-) -> Result<()> {
-	let canonical = fs::canonicalize(directory).map_err(|e| io(directory, e))?;
-	files.insert(directory.to_owned());
-	files.insert(canonical.clone());
-	if !visited.insert(canonical.clone()) {
-		return Ok(());
+fn collect_files(directory: &Path) -> Result<BTreeSet<PathBuf>> {
+	struct Collector {
+		files: BTreeSet<PathBuf>,
+		visited: BTreeSet<PathBuf>,
 	}
-	for entry in fs::read_dir(directory).map_err(|e| io(directory, e))? {
-		let path = entry.map_err(|e| io(directory, e))?.path();
-		if path.is_dir() {
-			collect_files(&path, files, visited)?;
-		} else if path.is_file() {
-			files.insert(fs::canonicalize(&path).map_err(|e| io(&path, e))?);
-			files.insert(path);
+	impl Collector {
+		fn visit(&mut self, directory: &Path) -> Result<()> {
+			let canonical = fs::canonicalize(directory).map_err(|e| io(directory, e))?;
+			self.files.insert(directory.to_owned());
+			self.files.insert(canonical.clone());
+			if !self.visited.insert(canonical.clone()) {
+				return Ok(());
+			}
+			for entry in fs::read_dir(directory).map_err(|e| io(directory, e))? {
+				let path = entry.map_err(|e| io(directory, e))?.path();
+				if path.is_dir() {
+					self.visit(&path)?;
+				} else if path.is_file() {
+					self.files
+						.insert(fs::canonicalize(&path).map_err(|e| io(&path, e))?);
+					self.files.insert(path);
+				}
+			}
+			self.visited.remove(&canonical);
+			Ok(())
 		}
 	}
-	visited.remove(&canonical);
-	Ok(())
+	let mut collector = Collector {
+		files: BTreeSet::new(),
+		visited: BTreeSet::new(),
+	};
+	collector.visit(directory)?;
+	Ok(collector.files)
 }
 
 fn write(path: &Path, text: &str) -> Result<()> {
@@ -1296,8 +1307,7 @@ set_target_properties(QuEST::QuEST PROPERTIES
 		std::os::unix::fs::symlink(&target_headers, &headers).or_fail()?;
 		let header_alias = target_headers.join("alias.h");
 		std::os::unix::fs::symlink(&header, &header_alias).or_fail()?;
-		let mut watched = BTreeSet::new();
-		collect_files(&headers, &mut watched, &mut BTreeSet::new()).or_fail()?;
+		let watched = collect_files(&headers).or_fail()?;
 		for path in [
 			&header.canonicalize().or_fail()?,
 			&headers.join("quest.h"),

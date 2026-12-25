@@ -6,6 +6,21 @@ mod synthesis;
 mod zx;
 
 pub use error::WorkerError;
+/// Value-only result of a tracked worker call (zero out-parameters).
+#[cfg(feature = "workers")]
+pub struct TrackedOutput<R> {
+	pub(crate) region: crate::QuantumRegion,
+	pub(crate) report: R,
+	pub(crate) dispatched: Option<(usize, usize)>,
+	pub(crate) local_work: u64,
+}
+/// Failure payload carrying dispatch window and local probe work by value.
+#[cfg(feature = "workers")]
+pub struct TrackedFailure {
+	pub(crate) error: WorkerError,
+	pub(crate) dispatched: Option<(usize, usize)>,
+	pub(crate) local_work: u64,
+}
 #[cfg(feature = "workers")]
 #[expect(
 	clippy::redundant_pub_crate,

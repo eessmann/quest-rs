@@ -524,44 +524,36 @@ fn canonical_first_window_candidate_preserves_two_pi_scalar_and_output_limit() -
 
 #[gtest]
 fn bound_parity_rejects_an_altered_fence_or_dependency_outside_the_window() -> Result<()> {
-	use quest_compile::{
-		BoundGate, DependencyEdge, DependencyKind, Gate, Operation, QuantumRegionBuilder,
-	};
+	use quest_compile::{Gate, QuantumRegionBuilder};
 	let mut builder = QuantumRegionBuilder::new(1, 0)?;
 	let q = builder.qubit(0)?;
-	let a = builder.gate(Gate::H, &[q], &[])?;
+	builder.gate(Gate::H, &[q], &[])?;
 	builder.gate(Gate::X, &[q], &[])?;
-	let c = builder.gate(Gate::X, &[q], &[])?;
+	builder.gate(Gate::X, &[q], &[])?;
 	let ideal = builder.finish()?;
-	let bound = ideal.clone().bind(&[])?;
-	for change_gate in [true, false] {
-		let mut instructions = bound.instructions().to_vec();
-		let mut dependencies = bound.dependencies().to_vec();
-		if change_gate {
-			let first = instructions
-				.first_mut()
-				.ok_or(quest_compile::Error::InvalidId)?;
-			first.operation = Operation::Gate {
-				gate: BoundGate::Z,
-				targets: [q].into(),
-				controls: [].into(),
-			};
-		} else {
-			dependencies.push(DependencyEdge {
-				before: a,
-				after: c,
-				kind: DependencyKind::Explicit,
-			});
-		}
-		let changed = bound.clone().replace_compiled(
-			instructions,
-			dependencies,
-			bound.provenance_arc().clone(),
-		)?;
-		expect_true!(matches!(
-			ideal.parity_bound_candidate_from(&changed, 0, ParityOptions::default(), 3),
-			Err(quest_compile::Error::InvalidId)
-		));
-	}
+	// Build a distinct bound region with a Z gate where the ideal source has H.
+	let mut other = QuantumRegionBuilder::new(1, 0)?;
+	let oq = other.qubit(0)?;
+	let oa = other.gate(Gate::Z, &[oq], &[])?;
+	other.gate(Gate::X, &[oq], &[])?;
+	let oc = other.gate(Gate::X, &[oq], &[])?;
+	let changed_gate = other.finish()?.bind(&[])?;
+	expect_true!(matches!(
+		ideal.parity_bound_candidate_from(&changed_gate, 0, ParityOptions::default(), 3),
+		Err(quest_compile::Error::InvalidId)
+	));
+	// Build a distinct bound region with an extra explicit edge.
+	let mut other_edge = QuantumRegionBuilder::new(1, 0)?;
+	let eq = other_edge.qubit(0)?;
+	let ea = other_edge.gate(Gate::H, &[eq], &[])?;
+	other_edge.gate(Gate::X, &[eq], &[])?;
+	let ec = other_edge.gate(Gate::X, &[eq], &[])?;
+	other_edge.depend(ea, ec)?;
+	let changed_edge = other_edge.finish()?.bind(&[])?;
+	let _ = (oa, oc);
+	expect_true!(matches!(
+		ideal.parity_bound_candidate_from(&changed_edge, 0, ParityOptions::default(), 3),
+		Err(quest_compile::Error::InvalidId)
+	));
 	Ok(())
 }

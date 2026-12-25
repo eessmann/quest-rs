@@ -1,0 +1,885 @@
+//! Deployment-free portable optimization contracts and orchestration.
+use super::{
+	ApproximationMode, BudgetLease, BudgetLedger, BudgetUsage, CliffordCost, OptimizationLimits,
+	OptimizerSnapshot, PortableClaimKind, PortableProvenance, PortableScopedClaim, StopReason,
+};
+use crate::{
+	BeamOptions, BoundRegion, CompilerError, Error, ExactOptions, ExactPasses, LinearOptions,
+	LinearPasses, ParityOptions, ParityPasses, Program, QuantumRegion, Result,
+	StructuredQuantumOptions, Verified,
+};
+use std::cmp::Ordering;
+
+/// Strictly backend-independent selection criteria. No `DeploymentSnapshot`,
+/// no `NativeV2`, no opaque MPI trace, and no wall-clock timings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PortableObjective {
+	/// Lexicographic `(operation_count, dependency_depth)`.
+	ExactReduction,
+	/// Deployment-free Clifford+T structural tuple.
+	#[default]
+	CliffordTStructural,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortableScore {
+	ExactReduction {
+		operations: u64,
+		dependency_depth: u64,
+	},
+	CliffordT(CliffordCost),
+}
+
+impl PortableScore {
+	/// Compare two scores produced under the same `PortableObjective`.
+	/// # Errors
+	/// Rejects mismatched objective variants.
+	pub fn compare(self, other: Self) -> Result<Ordering> {
+		match (self, other) {
+			(
+				Self::ExactReduction {
+					operations: a_ops,
+					dependency_depth: a_depth,
+				},
+				Self::ExactReduction {
+					operations: b_ops,
+					dependency_depth: b_depth,
+				},
+			) => Ok((a_ops, a_depth).cmp(&(b_ops, b_depth))),
+			(Self::CliffordT(a), Self::CliffordT(b)) => Ok(a.cmp(&b)),
+			_ => Err(Error::Unsupported("portable objective mismatch")),
+		}
+	}
+}
+
+/// Immutable configuration for deployment-free portable optimization.
+#[derive(Debug, Clone)]
+pub struct PortableOptions {
+	objective: PortableObjective,
+	limits: OptimizationLimits,
+	approximation: ApproximationMode,
+}
+
+impl Default for PortableOptions {
+	fn default() -> Self {
+		Self {
+			objective: PortableObjective::default(),
+			limits: OptimizationLimits::default(),
+			approximation: ApproximationMode::Disabled,
+		}
+	}
+}
+
+impl PortableOptions {
+	#[must_use]
+	pub const fn new(
+		objective: PortableObjective,
+		limits: OptimizationLimits,
+		approximation: ApproximationMode,
+	) -> Self {
+		Self {
+			objective,
+			limits,
+			approximation,
+		}
+	}
+	#[must_use]
+	pub const fn with_objective(mut self, objective: PortableObjective) -> Self {
+		self.objective = objective;
+		self
+	}
+	#[must_use]
+	pub const fn with_limits(mut self, limits: OptimizationLimits) -> Self {
+		self.limits = limits;
+		self
+	}
+	#[must_use]
+	pub fn with_approximation(mut self, approximation: ApproximationMode) -> Self {
+		self.approximation = approximation;
+		self
+	}
+	#[must_use]
+	pub const fn objective(&self) -> PortableObjective {
+		self.objective
+	}
+	#[must_use]
+	pub const fn limits(&self) -> OptimizationLimits {
+		self.limits
+	}
+	#[must_use]
+	pub const fn approximation(&self) -> &ApproximationMode {
+		&self.approximation
+	}
+}
+
+/// Read-only accounting report for one deployment-free portable search.
+#[derive(Debug, Clone)]
+pub struct PortableSearchReport {
+	claim: PortableScopedClaim,
+	selected_steps: Vec<PortableScopedClaim>,
+	objective: PortableObjective,
+	before_score: Option<PortableScore>,
+	after_score: Option<PortableScore>,
+	rounds: usize,
+	generated: usize,
+	admitted: usize,
+	generator_budget_exhaustions: usize,
+	skipped_notes: Vec<&'static str>,
+}
+
+impl PortableSearchReport {
+	#[must_use]
+	pub const fn claim(&self) -> &PortableScopedClaim {
+		&self.claim
+	}
+	#[must_use]
+	pub fn selected_steps(&self) -> &[PortableScopedClaim] {
+		&self.selected_steps
+	}
+	#[must_use]
+	pub const fn objective(&self) -> PortableObjective {
+		self.objective
+	}
+	#[must_use]
+	pub const fn before_score(&self) -> Option<PortableScore> {
+		self.before_score
+	}
+	#[must_use]
+	pub const fn after_score(&self) -> Option<PortableScore> {
+		self.after_score
+	}
+	#[must_use]
+	pub const fn rounds(&self) -> usize {
+		self.rounds
+	}
+	#[must_use]
+	pub const fn generated(&self) -> usize {
+		self.generated
+	}
+	#[must_use]
+	pub const fn admitted(&self) -> usize {
+		self.admitted
+	}
+	#[must_use]
+	pub const fn generator_budget_exhaustions(&self) -> usize {
+		self.generator_budget_exhaustions
+	}
+	#[must_use]
+	pub fn skipped_notes(&self) -> &[&'static str] {
+		&self.skipped_notes
+	}
+}
+
+/// Publication returned by `PortableOptimizer` or `.optimize_portable()`.
+/// Exposes read-only `.ledger()` for live and post-drop ADR 0022 lease inspection.
+#[derive(Debug)]
+pub struct PortableOutcome<T: crate::PortableStage> {
+	staged: crate::Staged<T>,
+	stop_reason: StopReason,
+	budget: BudgetUsage,
+	ledger: BudgetLedger,
+	report: PortableSearchReport,
+	_allowances: Vec<BudgetLease>,
+}
+
+impl<T: crate::PortableStage> PortableOutcome<T> {
+	#[must_use]
+	pub const fn staged(&self) -> &crate::Staged<T> {
+		&self.staged
+	}
+	#[must_use]
+	pub const fn value(&self) -> &T {
+		self.staged.value()
+	}
+	#[must_use]
+	pub const fn claim(&self) -> &PortableScopedClaim {
+		self.staged.claim()
+	}
+	#[must_use]
+	pub const fn provenance(&self) -> &PortableProvenance {
+		self.staged.provenance()
+	}
+	#[must_use]
+	pub const fn stop_reason(&self) -> StopReason {
+		self.stop_reason
+	}
+	#[must_use]
+	pub const fn budget(&self) -> BudgetUsage {
+		self.budget
+	}
+	#[must_use]
+	pub const fn ledger(&self) -> &BudgetLedger {
+		&self.ledger
+	}
+	#[must_use]
+	pub const fn report(&self) -> &PortableSearchReport {
+		&self.report
+	}
+	#[must_use]
+	pub fn into_staged(self) -> crate::Staged<T> {
+		self.staged
+	}
+	#[must_use]
+	pub fn into_value(self) -> T {
+		self.staged.into_value()
+	}
+}
+
+/// Orchestrated deployment-free optimizer over portable stages.
+/// Never runs numerical fusion or inspects any `DeploymentSnapshot`.
+#[derive(Debug)]
+pub struct PortableOptimizer<T: crate::PortableStage> {
+	staged: crate::Staged<T>,
+	options: PortableOptions,
+	ledger: BudgetLedger,
+	input_allowance: BudgetLease,
+}
+
+impl PortableOptimizer<QuantumRegion> {
+	/// Admit an unbound parametric `QuantumRegion` for deployment-free optimization.
+	/// # Errors
+	/// Rejects unsupported global approximation composition or exhausted input budget.
+	pub fn from_region(region: QuantumRegion, options: PortableOptions) -> Result<Self> {
+		Self::from_staged(crate::Staged::new(region), options)
+	}
+
+	/// Admit a `Staged<QuantumRegion>` preserving prior portable provenance.
+	/// # Errors
+	/// Rejects unsupported global approximation composition or exhausted input budget.
+	pub fn from_staged(
+		staged: crate::Staged<QuantumRegion>,
+		options: PortableOptions,
+	) -> Result<Self> {
+		let ledger = BudgetLedger::new(options.limits());
+		Self::from_region_with_ledger(staged, options, ledger)
+	}
+
+	pub(crate) fn from_region_with_ledger(
+		staged: crate::Staged<QuantumRegion>,
+		options: PortableOptions,
+		ledger: BudgetLedger,
+	) -> Result<Self> {
+		if matches!(options.approximation(), ApproximationMode::Global(_))
+			&& staged
+				.value()
+				.occurrences()
+				.iter()
+				.any(|occ| !occ.operation.exact_unitary())
+		{
+			return Err(Error::Unsupported("global approximation composition"));
+		}
+		let input_allowance = ledger.admit_program(
+			staged.value().storage_walk_bytes(),
+			staged.value().storage_walk_work(),
+			0,
+			|walk| staged.value().retained_bytes_with(walk),
+		)?;
+		Ok(Self {
+			staged,
+			options,
+			ledger,
+			input_allowance,
+		})
+	}
+}
+
+impl PortableOptimizer<BoundRegion> {
+	/// Admit a `BoundRegion` for deployment-free portable optimization (no terminal fusion).
+	/// # Errors
+	/// Rejects unsupported global approximation composition or exhausted input budget.
+	pub fn from_bound(bound: BoundRegion, options: PortableOptions) -> Result<Self> {
+		Self::from_staged(crate::Staged::new(bound), options)
+	}
+
+	/// Admit a `Staged<BoundRegion>` preserving prior portable provenance.
+	/// # Errors
+	/// Rejects unsupported global approximation composition or exhausted input budget.
+	pub fn from_staged(
+		staged: crate::Staged<BoundRegion>,
+		options: PortableOptions,
+	) -> Result<Self> {
+		let ledger = BudgetLedger::new(options.limits());
+		Self::from_bound_with_ledger(staged, options, ledger)
+	}
+
+	pub(crate) fn from_bound_with_ledger(
+		staged: crate::Staged<BoundRegion>,
+		options: PortableOptions,
+		ledger: BudgetLedger,
+	) -> Result<Self> {
+		if matches!(options.approximation(), ApproximationMode::Global(_))
+			&& staged
+				.value()
+				.instructions()
+				.iter()
+				.any(|inst| inst.operation().contains_non_unitary_or_opaque())
+		{
+			return Err(Error::Unsupported("global approximation composition"));
+		}
+		let input_allowance = ledger.admit_bound(staged.value(), 0)?;
+		Ok(Self {
+			staged,
+			options,
+			ledger,
+			input_allowance,
+		})
+	}
+}
+
+impl PortableOptimizer<Program<Verified>> {
+	/// Admit a `Program<Verified>` for deployment-free portable optimization (no terminal fusion).
+	/// # Errors
+	/// Rejects unsupported global approximation composition or exhausted input budget.
+	pub fn from_verified(program: Program<Verified>, options: PortableOptions) -> Result<Self> {
+		Self::from_staged(crate::Staged::from_verified(program), options)
+	}
+
+	/// Admit a `Staged<Program<Verified>>` preserving prior portable provenance.
+	/// # Errors
+	/// Rejects unsupported global approximation composition or exhausted input budget.
+	pub fn from_staged(
+		staged: crate::Staged<Program<Verified>>,
+		options: PortableOptions,
+	) -> Result<Self> {
+		let ledger = BudgetLedger::new(options.limits());
+		Self::from_verified_with_ledger(staged, options, ledger)
+	}
+
+	pub(crate) fn from_verified_with_ledger(
+		staged: crate::Staged<Program<Verified>>,
+		options: PortableOptions,
+		ledger: BudgetLedger,
+	) -> Result<Self> {
+		if matches!(options.approximation(), ApproximationMode::Global(_)) {
+			return Err(Error::Unsupported(
+				"structured global approximation composition",
+			));
+		}
+		let input_allowance = ledger.admit_structured(staged.value(), 0)?;
+		Ok(Self {
+			staged,
+			options,
+			ledger,
+			input_allowance,
+		})
+	}
+}
+
+impl<T: crate::PortableStage> PortableOptimizer<T> {
+	#[must_use]
+	pub const fn options(&self) -> &PortableOptions {
+		&self.options
+	}
+	#[must_use]
+	pub const fn ledger(&self) -> &BudgetLedger {
+		&self.ledger
+	}
+}
+
+fn score_region(
+	region: &QuantumRegion,
+	objective: PortableObjective,
+	ledger: &BudgetLedger,
+) -> Result<PortableScore> {
+	match objective {
+		PortableObjective::ExactReduction => Ok(PortableScore::ExactReduction {
+			operations: u64::try_from(region.occurrences().len())
+				.map_err(|_| Error::Budget("portable score"))?,
+			dependency_depth: u64::try_from(region.dependency_depth())
+				.map_err(|_| Error::Budget("portable score"))?,
+		}),
+		PortableObjective::CliffordTStructural => Ok(PortableScore::CliffordT(
+			CliffordCost::from_region(region, ledger)?,
+		)),
+	}
+}
+
+fn score_bound(
+	bound: &BoundRegion,
+	objective: PortableObjective,
+	ledger: &BudgetLedger,
+) -> Result<PortableScore> {
+	match objective {
+		PortableObjective::ExactReduction => Ok(PortableScore::ExactReduction {
+			operations: u64::try_from(bound.instructions().len())
+				.map_err(|_| Error::Budget("portable score"))?,
+			dependency_depth: u64::try_from(bound.dependency_depth())
+				.map_err(|_| Error::Budget("portable score"))?,
+		}),
+		PortableObjective::CliffordTStructural => {
+			let plan = bound.clone().plan()?;
+			Ok(PortableScore::CliffordT(CliffordCost::from_plan(
+				&plan, ledger,
+			)?))
+		}
+	}
+}
+
+fn count_ssa_gates(program: &Program<Verified>) -> (u64, u64) {
+	let mut gates = 0u64;
+	let mut max_block = 0u64;
+	for block in program.ssa().blocks() {
+		let count = u64::try_from(
+			block
+				.instructions
+				.iter()
+				.filter(|inst| {
+					matches!(inst.kind, quest_language::ssa::InstructionKind::Gate { .. })
+				})
+				.count(),
+		)
+		.unwrap_or(u64::MAX);
+		gates = gates.saturating_add(count);
+		max_block = max_block.max(count);
+	}
+	(gates, max_block)
+}
+
+fn score_verified(program: &Program<Verified>, objective: PortableObjective) -> PortableScore {
+	match objective {
+		PortableObjective::ExactReduction => {
+			let (operations, dependency_depth) = count_ssa_gates(program);
+			PortableScore::ExactReduction {
+				operations,
+				dependency_depth,
+			}
+		}
+		PortableObjective::CliffordTStructural => {
+			let mut t_count = 0u64;
+			let mut multi_qubit_count = 0u64;
+			let mut total_operations = 0u64;
+			for block in program.ssa().blocks() {
+				for inst in &block.instructions {
+					if let quest_language::ssa::InstructionKind::Gate { gate, operands, .. } =
+						&inst.kind
+					{
+						total_operations = total_operations.saturating_add(1);
+						if matches!(
+							gate,
+							quest_language::GateKind::T | quest_language::GateKind::Tdg
+						) {
+							t_count = t_count.saturating_add(1);
+						}
+						if operands.len() >= 2 {
+							multi_qubit_count = multi_qubit_count.saturating_add(1);
+						}
+					}
+				}
+			}
+			PortableScore::CliffordT(CliffordCost::from_raw(
+				t_count,
+				t_count,
+				multi_qubit_count,
+				total_operations,
+				total_operations,
+			))
+		}
+	}
+}
+
+impl PortableOptimizer<QuantumRegion> {
+	/// Run deterministic deployment-free portable search on an unbound `QuantumRegion`.
+	/// # Errors
+	/// Rejects invalid search configuration or mandatory admission failure.
+	#[allow(clippy::too_many_lines)]
+	pub fn search(
+		self,
+		beam: BeamOptions,
+	) -> std::result::Result<PortableOutcome<QuantumRegion>, CompilerError> {
+		let objective = self.options.objective();
+		let ledger = self.ledger;
+		let before_score = Some(score_region(self.staged.value(), objective, &ledger)?);
+		let mut best = self.staged;
+		let mut best_score = before_score;
+		let mut allowances = vec![self.input_allowance];
+		let mut generated = 0usize;
+		let mut admitted = 0usize;
+		let mut rounds = 0usize;
+		let mut exhausted = 0usize;
+		let mut stop_reason = StopReason::Complete;
+
+		let mut last_improved = false;
+		for _round in 0..beam.rounds() {
+			if generated >= beam.candidates() {
+				stop_reason = StopReason::CandidateLimit;
+				break;
+			}
+			rounds = rounds.saturating_add(1);
+			let mut improved = false;
+
+			// Local exact rewrite.
+			let (cand, report) = best
+				.value()
+				.clone()
+				.optimize_exact_with_options(ExactOptions::default())?;
+			generated = generated.saturating_add(1);
+			if report.claim().kind() != crate::PassClaim::Unchanged {
+				let step = PortableScopedClaim::from_scoped(*report.claim())?;
+				let cand_score = score_region(&cand, objective, &ledger)?;
+				let is_better = best_score
+					.is_none_or(|cur| matches!(cand_score.compare(cur), Ok(Ordering::Less)));
+				if is_better {
+					let lease = ledger.admit_program(
+						cand.storage_walk_bytes(),
+						cand.storage_walk_work(),
+						0,
+						|walk| cand.retained_bytes_with(walk),
+					);
+					match lease {
+						Ok(lease) => {
+							let mut prov = best.provenance().clone();
+							prov.advance(step, None)?;
+							best = crate::Staged::from_parts(cand, prov);
+							best_score = Some(cand_score);
+							allowances = vec![lease];
+							admitted = admitted.saturating_add(1);
+							improved = true;
+						}
+						Err(Error::StorageLimit) => {
+							stop_reason = StopReason::StorageLimit;
+							break;
+						}
+						Err(Error::WorkLimit) => {
+							stop_reason = StopReason::WorkLimit;
+							break;
+						}
+						Err(err) => return Err(err.into()),
+					}
+				}
+			}
+
+			if generated >= beam.candidates() {
+				stop_reason = StopReason::CandidateLimit;
+				break;
+			}
+			// Local linear CNOT resynthesis.
+			let (cand, report) = best
+				.value()
+				.clone()
+				.optimize_linear(LinearOptions::default())?;
+			generated = generated.saturating_add(1);
+			if report.claim().kind() != crate::PassClaim::Unchanged {
+				let step = PortableScopedClaim::from_scoped(*report.claim())?;
+				let cand_score = score_region(&cand, objective, &ledger)?;
+				let is_better = best_score
+					.is_none_or(|cur| matches!(cand_score.compare(cur), Ok(Ordering::Less)));
+				if is_better {
+					let lease = ledger.admit_program(
+						cand.storage_walk_bytes(),
+						cand.storage_walk_work(),
+						0,
+						|walk| cand.retained_bytes_with(walk),
+					);
+					match lease {
+						Ok(lease) => {
+							let mut prov = best.provenance().clone();
+							prov.advance(step, None)?;
+							best = crate::Staged::from_parts(cand, prov);
+							best_score = Some(cand_score);
+							allowances = vec![lease];
+							admitted = admitted.saturating_add(1);
+							improved = true;
+						}
+						Err(Error::StorageLimit) => {
+							stop_reason = StopReason::StorageLimit;
+							break;
+						}
+						Err(Error::WorkLimit) => {
+							stop_reason = StopReason::WorkLimit;
+							break;
+						}
+						Err(err) => return Err(err.into()),
+					}
+				}
+			}
+
+			if generated >= beam.candidates() {
+				stop_reason = StopReason::CandidateLimit;
+				break;
+			}
+			// Local exact rational-pi parity folding.
+			match best
+				.value()
+				.clone()
+				.optimize_parity(ParityOptions::default())
+			{
+				Ok((cand, report)) if report.claim().kind() != crate::PassClaim::Unchanged => {
+					generated = generated.saturating_add(1);
+					let step = PortableScopedClaim::from_scoped(*report.claim())?;
+					let cand_score = score_region(&cand, objective, &ledger)?;
+					let is_better = best_score.is_none_or(|cur| {
+						cand_score
+							.compare(cur)
+							.is_ok_and(|ord| ord == Ordering::Less)
+					});
+					if is_better {
+						match ledger.admit_program(
+							cand.storage_walk_bytes(),
+							cand.storage_walk_work(),
+							0,
+							|walk| cand.retained_bytes_with(walk),
+						) {
+							Ok(lease) => {
+								let mut prov = best.provenance().clone();
+								prov.advance(step, None)?;
+								best = crate::Staged::from_parts(cand, prov);
+								best_score = Some(cand_score);
+								allowances = vec![lease];
+								admitted = admitted.saturating_add(1);
+								improved = true;
+							}
+							Err(Error::StorageLimit) => {
+								stop_reason = StopReason::StorageLimit;
+								break;
+							}
+							Err(Error::WorkLimit) => {
+								stop_reason = StopReason::WorkLimit;
+								break;
+							}
+							Err(err) => return Err(err.into()),
+						}
+					}
+				}
+				Ok(_) => {
+					generated = generated.saturating_add(1);
+				}
+				Err(Error::Budget(_) | Error::WorkLimit | Error::StorageLimit) => {
+					exhausted = exhausted.saturating_add(1);
+				}
+				Err(err) => return Err(err.into()),
+			}
+
+			last_improved = improved;
+			if !improved {
+				break;
+			}
+		}
+
+		if last_improved && stop_reason == StopReason::Complete {
+			stop_reason = StopReason::RoundLimit;
+		} else if exhausted > 0 && stop_reason == StopReason::Complete {
+			stop_reason = StopReason::GeneratorLimit;
+		}
+		let report = PortableSearchReport {
+			claim: *best.claim(),
+			selected_steps: best.provenance().selected_steps().to_vec(),
+			objective,
+			before_score,
+			after_score: best_score,
+			rounds,
+			generated,
+			admitted,
+			generator_budget_exhaustions: exhausted,
+			skipped_notes: Vec::new(),
+		};
+		let budget = ledger.usage();
+		Ok(PortableOutcome {
+			staged: best,
+			stop_reason,
+			budget,
+			ledger,
+			report,
+			_allowances: allowances,
+		})
+	}
+}
+
+impl PortableOptimizer<BoundRegion> {
+	/// Run deployment-free portable search on a `BoundRegion` (never runs numerical fusion).
+	/// # Errors
+	/// Rejects invalid search configuration or mandatory admission failure.
+	#[allow(clippy::too_many_lines)]
+	pub fn search(
+		self,
+		beam: BeamOptions,
+	) -> std::result::Result<PortableOutcome<BoundRegion>, CompilerError> {
+		let objective = self.options.objective();
+		let ledger = self.ledger;
+		let before_score = Some(score_bound(self.staged.value(), objective, &ledger)?);
+		let mut skipped = Vec::new();
+		if let Some(ideal) = crate::beam::bound_as_ideal_region(self.staged.value())? {
+			let sub = PortableOptimizer::from_region_with_ledger(
+				crate::Staged::new(ideal),
+				self.options.clone(),
+				ledger.clone(),
+			)?
+			.search(beam)?;
+			let sub_stop = sub.stop_reason();
+			let sub_rounds = sub.report().rounds();
+			let sub_generated = sub.report().generated();
+			let sub_kind = sub.claim().kind();
+			let candidate_bound = sub
+				.into_value()
+				.bind(&[])?
+				.preserve_source_snapshot(self.staged.value());
+			let cand_score = score_bound(&candidate_bound, objective, &ledger)?;
+			let is_better = before_score.is_none_or(|cur| {
+				cand_score
+					.compare(cur)
+					.is_ok_and(|ord| ord == Ordering::Less)
+			});
+			if is_better {
+				let lease = ledger.admit_bound(&candidate_bound, 0)?;
+				let mut prov = self.staged.provenance().clone();
+				let step = PortableScopedClaim::unchanged(OptimizerSnapshot::Bound(
+					self.staged.value().snapshot_id(),
+				))
+				.changed(
+					OptimizerSnapshot::Bound(candidate_bound.snapshot_id()),
+					sub_kind,
+				);
+				prov.advance(step, None)?;
+				let staged = crate::Staged::from_parts(candidate_bound, prov);
+				let report = PortableSearchReport {
+					claim: *staged.claim(),
+					selected_steps: staged.provenance().selected_steps().to_vec(),
+					objective,
+					before_score,
+					after_score: Some(cand_score),
+					rounds: sub_rounds,
+					generated: sub_generated,
+					admitted: 1,
+					generator_budget_exhaustions: 0,
+					skipped_notes: skipped,
+				};
+				let budget = ledger.usage();
+				return Ok(PortableOutcome {
+					staged,
+					stop_reason: sub_stop,
+					budget,
+					ledger,
+					report,
+					_allowances: vec![lease],
+				});
+			}
+			let report = PortableSearchReport {
+				claim: *self.staged.claim(),
+				selected_steps: self.staged.provenance().selected_steps().to_vec(),
+				objective,
+				before_score,
+				after_score: before_score,
+				rounds: sub_rounds,
+				generated: sub_generated,
+				admitted: 0,
+				generator_budget_exhaustions: 0,
+				skipped_notes: skipped,
+			};
+			let budget = ledger.usage();
+			return Ok(PortableOutcome {
+				staged: self.staged,
+				stop_reason: sub_stop,
+				budget,
+				ledger,
+				report,
+				_allowances: vec![self.input_allowance],
+			});
+		}
+		skipped.push("bound region contains conditional or non-liftable ops");
+		let report = PortableSearchReport {
+			claim: *self.staged.claim(),
+			selected_steps: self.staged.provenance().selected_steps().to_vec(),
+			objective,
+			before_score,
+			after_score: before_score,
+			rounds: 1,
+			generated: 1,
+			admitted: 0,
+			generator_budget_exhaustions: 0,
+			skipped_notes: skipped,
+		};
+		let budget = ledger.usage();
+		Ok(PortableOutcome {
+			staged: self.staged,
+			stop_reason: StopReason::Complete,
+			budget,
+			ledger,
+			report,
+			_allowances: vec![self.input_allowance],
+		})
+	}
+}
+
+impl PortableOptimizer<Program<Verified>> {
+	/// Run deployment-free classical + exact structured quantum optimization.
+	/// # Errors
+	/// Rejects invalid search configuration or mandatory verification failure.
+	#[allow(clippy::too_many_lines)]
+	pub fn search(
+		self,
+		_beam: BeamOptions,
+	) -> std::result::Result<PortableOutcome<Program<Verified>>, CompilerError> {
+		let objective = self.options.objective();
+		let ledger = self.ledger;
+		let before_score = Some(score_verified(self.staged.value(), objective));
+		let mut current = self.staged;
+		let mut allowances = vec![self.input_allowance];
+		let mut admitted = 0usize;
+
+		let (classical_prog, classical_report) = current
+			.value()
+			.clone()
+			.optimize_classical(crate::classical::OptimizationLimits::default())
+			.map_err(|error| {
+				CompilerError::Structured(crate::StructuredTerminalError::Language(error))
+			})?;
+		if classical_report.constants_folded > 0
+			|| classical_report.common_expressions_removed > 0
+			|| classical_report.branches_simplified > 0
+			|| classical_report.unreachable_blocks_removed > 0
+			|| classical_report.dead_instructions_removed > 0
+		{
+			let step = PortableScopedClaim::unchanged(OptimizerSnapshot::Structured(
+				current.value().ssa().snapshot(),
+			))
+			.changed(
+				OptimizerSnapshot::Structured(classical_prog.ssa().snapshot()),
+				PortableClaimKind::ExactAlgebra,
+			);
+			let lease = ledger.admit_structured(&classical_prog, 0)?;
+			let mut prov = current.provenance().clone();
+			prov.advance(step, None)?;
+			current = crate::Staged::from_parts(classical_prog, prov);
+			allowances = vec![lease];
+			admitted = admitted.saturating_add(1);
+		}
+
+		let (quantum_prog, quantum_report) = current
+			.value()
+			.clone()
+			.optimize_quantum(StructuredQuantumOptions::default())
+			.map_err(crate::StructuredTerminalError::Quantum)
+			.map_err(CompilerError::Structured)?;
+		if quantum_report.claim().kind() != crate::PassClaim::Unchanged {
+			let step = PortableScopedClaim::from_scoped(*quantum_report.claim())?;
+			let lease = ledger.admit_structured(&quantum_prog, 0)?;
+			let mut prov = current.provenance().clone();
+			prov.advance(step, None)?;
+			current = crate::Staged::from_parts(quantum_prog, prov);
+			allowances = vec![lease];
+			admitted = admitted.saturating_add(1);
+		}
+
+		let after_score = Some(score_verified(current.value(), objective));
+		let report = PortableSearchReport {
+			claim: *current.claim(),
+			selected_steps: current.provenance().selected_steps().to_vec(),
+			objective,
+			before_score,
+			after_score,
+			rounds: 1,
+			generated: 2,
+			admitted,
+			generator_budget_exhaustions: 0,
+			skipped_notes: Vec::new(),
+		};
+		let budget = ledger.usage();
+		Ok(PortableOutcome {
+			staged: current,
+			stop_reason: StopReason::Complete,
+			budget,
+			ledger,
+			report,
+			_allowances: allowances,
+		})
+	}
+}

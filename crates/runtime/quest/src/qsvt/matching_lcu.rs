@@ -16,7 +16,7 @@ use crate::{
 	Complex64, Environment, Error, QubitCount, RegisterDeployment,
 	collective::{CommonInput, Effect, Operation, Sequence},
 	environment::RuntimeResources,
-	preparation::{Measured, Retained, RunToken, Stamp},
+	preparation::{Measured, Retained, ShapeRunToken, Stamp},
 	values::reserve_vec,
 };
 use quest_qsvt::canonical::Canonical;
@@ -344,7 +344,7 @@ impl<'env, C: MatchingContext> Part<'env> for PreparedMatchingLcu<'env, C> {
 	fn apply_admitted<'r>(
 		&mut self,
 		effect: &mut Effect<'_, C>,
-		token: &RunToken<'_>,
+		token: &ShapeRunToken<'_>,
 		register: &mut PartRegister<'r, 'env, Self>,
 		admitted: &Self::Admitted,
 	) -> Result<RoutingTelemetry>

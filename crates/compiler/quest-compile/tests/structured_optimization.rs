@@ -37,7 +37,7 @@ fn exact_quantum_windows_cancel_across_constant_indices_and_keep_loop_cfg() -> R
 	expect_eq!(optimized.ssa().blocks().len(), blocks);
 	expect_eq!(report.before_gates, 5);
 	expect_eq!(report.after_gates, 1);
-	optimized.lower()?.plan()?;
+	optimized.compile()?;
 	Ok(())
 }
 #[gtest]
@@ -209,7 +209,7 @@ fn exclusive_scalar_quantum_parameter_body_can_cancel_inverse_gates() -> Result<
 	let (optimized, report) = original.optimize_quantum(StructuredQuantumOptions::default())?;
 	expect_eq!(report.before_gates, 2);
 	expect_eq!(report.after_gates, 0);
-	optimized.lower()?.plan()?;
+	optimized.compile()?;
 	Ok(())
 }
 #[gtest]
@@ -273,7 +273,7 @@ fn branching_join_blocks_cross_edge_cancellation() -> Result<()> {
 	let (optimized, report) = original.optimize_quantum(StructuredQuantumOptions::default())?;
 	expect_eq!(report.before_gates, 2);
 	expect_eq!(report.after_gates, 2);
-	optimized.lower()?.plan()?;
+	optimized.compile()?;
 	Ok(())
 }
 
@@ -317,9 +317,9 @@ fn macro_captures_and_original_export_sources_survive_quantum_replacement() -> R
 	}?;
 	expect_eq!(reads.len(), 1);
 	let original = source.verify()?;
-	let original_plan = original.clone().lower()?.plan()?;
+	let original_plan = original.clone().compile()?;
 	let (optimized, report) = original.optimize_quantum(StructuredQuantumOptions::default())?;
-	let plan = optimized.lower()?.plan()?;
+	let plan = optimized.compile()?;
 	expect_eq!(report.before_gates, 3);
 	expect_eq!(report.after_gates, 1);
 	expect_eq!(plan.syntax(), original_plan.syntax());
@@ -350,7 +350,7 @@ fn classical_constants_enable_quantum_windows_without_crossing_trapping_work() -
 		original.optimize_classical(quest_compile::classical::OptimizationLimits::default())?;
 	let (optimized, report) = classical.optimize_quantum(StructuredQuantumOptions::default())?;
 	expect_eq!(report.after_gates, 0);
-	optimized.lower()?.plan()?;
+	optimized.compile()?;
 	let guarded = Program::<Constructed>::parse(
 		"qubit q; input int divisor; h q; int value=1/divisor; h q;",
 		"trap.qasm",
@@ -358,6 +358,6 @@ fn classical_constants_enable_quantum_windows_without_crossing_trapping_work() -
 	.verify()?;
 	let (unchanged, report) = guarded.optimize_quantum(StructuredQuantumOptions::default())?;
 	expect_eq!(report.after_gates, 2);
-	unchanged.lower()?.plan()?;
+	unchanged.compile()?;
 	Ok(())
 }

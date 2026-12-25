@@ -93,7 +93,7 @@ quest-build = {{ path = {build_crate:?} }}
 		rx(${0.25_f64}) q;
 		my_oracle q;
 	}?;
-	let inline_plan = inline.verify()?.lower()?.plan()?;
+	let inline_plan = inline.verify()?.compile()?;
 	assert_eq!(inline_plan.num_qubits(), 1);
 	assert_eq!(inline_plan.oracle_captures().len(), 1);
 	assert_eq!(inline_plan.exact_captures().len(), 1);
@@ -106,7 +106,7 @@ quest-build = {{ path = {build_crate:?} }}
 	);
 
 	let from_file = runtime_alias::circuit_file!("../fixtures/renamed.qasm")?;
-	let file_plan = from_file.verify()?.lower()?.plan()?;
+	let file_plan = from_file.verify()?.compile()?;
 	assert_eq!(file_plan.num_qubits(), 2);
 	assert!(
 		file_plan

@@ -247,8 +247,13 @@ fn external_source_matches_affine_lift_and_time_validation() {
 	let f = SparsePolynomial::from_terms(symbols, [(vec![0, 1], RBig::ONE)], limits).unwrap();
 	let ode = Arc::new(PolynomialOde::from_polynomials(vec![f], 1, limits).unwrap());
 	let hierarchy = SymmetricCarleman::new(ode, 3, 2., CarlemanLimits::default()).unwrap();
-	let mut source = vec![Complex64::new(9., 3.); 3];
-	hierarchy.source(0.4, &mut source).unwrap();
+	let mut source = vec![Complex64::new(0., 0.); 3];
+	hierarchy
+		.visit_source(0.4, &mut |row, value| {
+			source[row] += value;
+			Ok(())
+		})
+		.unwrap();
 	assert_eq!(
 		source,
 		vec![
@@ -263,7 +268,11 @@ fn external_source_matches_affine_lift_and_time_validation() {
 	assert!((drift[1] - 0.12).abs() < 1e-14);
 	assert!((drift[2] - 0.054).abs() < 1e-14);
 	assert!(hierarchy.chain_rule_defect(0.4, &[0.6]).unwrap() < 1e-14);
-	assert!(hierarchy.source(f64::NAN, &mut source).is_err());
+	assert!(
+		hierarchy
+			.visit_source(f64::NAN, &mut |_, _| Ok(()))
+			.is_err()
+	);
 	assert!(
 		hierarchy
 			.visit_generator(f64::NAN, &mut |_, _, _| Ok(()))

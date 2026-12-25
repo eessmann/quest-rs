@@ -33,11 +33,14 @@ impl HistoryDynamics for Manufactured {
 		visit(0, 1, 2.0.into())?;
 		visit(1, 1, (-1.0).into())
 	}
-	fn source(&self, t: f64, output: &mut [Complex64]) -> Result<(), CfdError> {
+	fn visit_source(
+		&self,
+		t: f64,
+		visit: &mut dyn FnMut(usize, Complex64) -> Result<(), CfdError>,
+	) -> Result<(), CfdError> {
 		// z=(1+t,2-t), f=z'-G(t)z, a nonnormal time-dependent problem.
-		output[0] = (1.0 + t * (1.0 + t) - 2.0 * (2.0 - t)).into();
-		output[1] = (1.0 - t).into();
-		Ok(())
+		visit(0, (1.0 + t * (1.0 + t) - 2.0 * (2.0 - t)).into())?;
+		visit(1, (1.0 - t).into())
 	}
 }
 
@@ -161,9 +164,13 @@ impl HistoryDynamics for InvalidRecipe {
 	) -> Result<(), CfdError> {
 		visit(0, 0, 1.0.into())
 	}
-	fn source(&self, _: f64, output: &mut [Complex64]) -> Result<(), CfdError> {
+	fn visit_source(
+		&self,
+		_: f64,
+		visit: &mut dyn FnMut(usize, Complex64) -> Result<(), CfdError>,
+	) -> Result<(), CfdError> {
 		if self.bad_source {
-			output[0] = f64::NAN.into();
+			visit(0, f64::NAN.into())?;
 		}
 		Ok(())
 	}

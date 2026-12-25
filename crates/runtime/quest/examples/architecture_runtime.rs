@@ -26,8 +26,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 	let started = Instant::now();
 	let plan = Program::parse(&source, "architecture-runtime.qasm")?
 		.verify()?
-		.lower()?
-		.plan()?;
+		.compile()?;
 	let compilation_ns = started.elapsed().as_nanos();
 	let modeled_plan_bytes = plan.resources().ir_bytes + plan.resources().source_bytes;
 	let environment = Environment::builder().build()?;

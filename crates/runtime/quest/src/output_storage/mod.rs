@@ -127,9 +127,7 @@ mod tests {
 			.unwrap()
 			.verify()
 			.unwrap()
-			.lower()
-			.unwrap()
-			.plan()
+			.compile()
 			.unwrap();
 		assert!(
 			estimated_bytes(program.ssa()).unwrap()

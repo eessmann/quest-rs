@@ -15,11 +15,11 @@ mod snapshot_tests {
 		expect_eq!(exact.claim().output(), exact.claim().input());
 		let bound = ideal.bind(&[])?;
 		let input = bound.snapshot_id();
-		let (bound, fusion) = bound.fuse(FusionOptions::default())?;
-		expect_eq!(bound.snapshot_id(), input);
+		let (fused, fusion) = bound.fuse(FusionOptions::default())?;
+		expect_eq!(fused.source_bound_snapshot_id(), input);
 		expect_eq!(fusion.claim().kind(), PassClaim::Unchanged);
 		expect_eq!(fusion.claim().input(), OptimizerSnapshot::Bound(input));
-		expect_eq!(fusion.claim().output(), fusion.claim().input());
+		expect_eq!(fusion.claim().output(), OptimizerSnapshot::Bound(input));
 		Ok(())
 	}
 
@@ -59,10 +59,13 @@ mod snapshot_tests {
 		);
 		expect_eq!(
 			fusion.claim().output(),
-			OptimizerSnapshot::Bound(fused.snapshot_id())
+			OptimizerSnapshot::Fused(fused.snapshot_id())
 		);
-		expect_ne!(first_bound.snapshot_id(), fused.snapshot_id());
-		expect_eq!(first_bound.source_snapshot_id(), fused.source_snapshot_id());
+		expect_eq!(fused.source_bound_snapshot_id(), first_bound.snapshot_id());
+		expect_eq!(
+			first_bound.source_snapshot_id(),
+			fused.source_region_snapshot_id()
+		);
 		Ok(())
 	}
 }

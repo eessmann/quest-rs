@@ -33,7 +33,7 @@ pub use environment::{
 	Capabilities, Environment, EnvironmentBuilder, EnvironmentView, ExecutionMode,
 };
 pub use error::{Error, Result, StructuredExecutionError};
-pub use execution::{PreparedProgram, SampleResult};
+pub use execution::{Preparable, PreparedProgram, SampleResult};
 pub use faer;
 pub use num_complex::Complex64;
 pub use preparation::PreparationReport;
@@ -45,17 +45,22 @@ pub use quest_compile::__macro_support;
 pub use quest_compile::language::vm::{ClassicalValue, InterpreterLimits, RunInputs, RunOutput};
 pub use quest_compile::{
 	Angle, ApproximationMode, BeamOptions, BeamReport, BoundParityPasses, BoundRegion,
-	BudgetLedger, CompilerError, Constructed, Control, ControlState, CostProfile, DeploymentKind,
-	DeploymentSnapshot, ExactOptions, ExactPasses, Executable, FusionOptions, FusionStatus, Gate,
-	LanguageError, LinearOptions, LinearPasses, Lowered, MatrixPolicy, NativeWeights,
-	NumericalOperator, NumericalPasses, OptimizationLimits, OptimizationOptions,
-	OptimizationOutcome, OptimizationTarget, Optimizer, OptimizerInput, OptimizerSnapshot,
-	OracleBuilder, OracleExport, OracleFragment, ParameterId, ParityOptions, ParityPasses,
-	PassClaim, Program, ProgramBuilder, QuantumRegion, QuantumRegionBuilder, RBig, RegionPlan,
-	RotationSynthesisPasses, ScopedClaim, SimulatorProfile, StopReason, StructuredQuantumOptions,
-	SynthesisReport, TargetForecast, TerminalOptions, TerminalOutcome, TerminalPasses,
-	TerminalReport, TerminalStatus, Verified, WorkerError, certified, circuit, circuit_file,
-	prelude,
+	BoundRegionExt, BudgetLedger, CompilerError, Constructed, Control, ControlState, CostProfile,
+	DeploymentKind, DeploymentSnapshot, ExactOptions, ExactPass, ExactPasses, Executable,
+	FusedRegion, FusionOptions, FusionStatus, Gate, LanguageError, LinearOptions, LinearPass,
+	LinearPasses, MatrixPolicy, NativeWeights, NumericalOperator, NumericalPasses,
+	OptimizationLimits, OptimizationTarget, OptimizerSnapshot, OracleBuilder, OracleExport,
+	OracleFragment, ParameterId, ParityOptions, ParityPass, ParityPasses, PassClaim, PassOutput,
+	PipelineReport, PortableClaimKind, PortableObjective, PortableOptimize, PortableOptimizer,
+	PortableOptions, PortableOutcome, PortablePass, PortablePassExt, PortableProvenance,
+	PortableScopedClaim, PortableScore, PortableSearchReport, PortableStage, Program,
+	ProgramBuilder, QuantumRegion, QuantumRegionBuilder, RBig, RegionPipeline, RegionPlan,
+	RegionStep, RotationSynthesisPasses, ScopedClaim, SimulatorProfile, StageError, Staged,
+	StopReason, StructuredPipeline, StructuredQuantumOptions, StructuredStep, SynthesisReport,
+	TargetForecast, TargetOptimizationReport, TargetOptimize, TargetOptimizer, TargetOptions,
+	TargetProgram, TargetRegion, TargetSkippedStage, TargetSnapshotId, TerminalOptions,
+	TerminalReport, TerminalStatus, Verified, VerifiedFusionOrder, WorkerError, certified, circuit,
+	circuit_file, prelude,
 };
 #[cfg(feature = "workers")]
 pub use quest_compile::{

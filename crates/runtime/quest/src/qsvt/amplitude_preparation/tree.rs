@@ -53,8 +53,15 @@ pub(super) fn input_summary(
 				.rotate_left(7),
 	))
 }
+pub(super) struct CompileBuffers {
+	pub(super) levels: Vec<Level>,
+	pub(super) mass: Vec<f64>,
+	pub(super) phases: Vec<f64>,
+	pub(super) send: Vec<u8>,
+	pub(super) receive: Vec<u8>,
+}
+
 #[allow(
-	clippy::too_many_arguments,
 	clippy::too_many_lines,
 	reason = "Tree, tables, and bounded exchange buffers share one ordered admitted collective protocol"
 )]
@@ -62,13 +69,16 @@ pub(super) fn compile(
 	lane: &mut MpiCollectiveLane<'_>,
 	shard: &AmplitudeShard,
 	scale: f64,
-	levels: &mut [Level],
-	mass: &mut [f64],
-	phases: &mut [f64],
-	send: &mut [u8],
-	receive: &mut [u8],
+	mut buffers: CompileBuffers,
 	chunk: usize,
-) -> Result<(f64, f64)> {
+) -> Result<(CompileBuffers, f64, f64)> {
+	let CompileBuffers {
+		levels,
+		mass,
+		phases,
+		send,
+		receive,
+	} = &mut buffers;
 	let extent = shard.dimension / shard.parts;
 	let rank_depth = usize::try_from(shard.parts.ilog2()).map_err(|_| Error::Overflow)?;
 	for (index, value) in shard.values.iter().enumerate() {
@@ -139,7 +149,9 @@ pub(super) fn compile(
 			chunk,
 		)?;
 	}
-	Ok((float(&roots, 0)?, float(&roots, 1)?))
+	let norm = float(&roots, 0)?;
+	let phase = float(&roots, 1)?;
+	Ok((buffers, norm, phase))
 }
 #[allow(
 	clippy::too_many_arguments,

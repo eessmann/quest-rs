@@ -91,6 +91,14 @@ impl Program<Verified> {
 			);
 			Ok((program, report))
 		})
+		.map(|(mut program, report)| {
+			if report.claim().kind() != crate::PassClaim::Unchanged
+				&& let Ok(step) = crate::PortableScopedClaim::from_scoped(*report.claim())
+			{
+				let _ = program.state.provenance.advance(step, None);
+			}
+			(program, report)
+		})
 	}
 }
 

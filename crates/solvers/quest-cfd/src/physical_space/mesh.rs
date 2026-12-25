@@ -423,10 +423,23 @@ impl PhysicalSpace {
 			{
 				return Err(invalid());
 			}
-			let geometry =
-				super::mesh_geometry::validate(view, count, &plan, limits, &mut r, adapter_bytes);
-			receipt = Some(r.clone());
-			geometry?;
+			let mut r = match super::mesh_geometry::validate(
+				view,
+				count,
+				&plan,
+				limits,
+				r,
+				adapter_bytes,
+			) {
+				Ok(updated) => {
+					receipt = Some(updated.clone());
+					updated
+				}
+				Err(failure) => {
+					receipt = Some(failure.receipt);
+					return Err(failure.error);
+				}
+			};
 			let (cells, faces) = super::mesh_topology::materialize(view, count, &plan)?;
 			let metadata = MeshMetadata {
 				proof: if !natural.is_empty() {

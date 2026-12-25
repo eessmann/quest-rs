@@ -13,8 +13,7 @@ pub trait OracleExport: Sized {
 		targets: &[QubitId],
 		controls: &[Control],
 		budget: usize,
-		output: &mut Vec<Operation>,
-	) -> Result<()>;
+	) -> Result<Vec<Operation>>;
 }
 impl OracleExport for OracleFragment {
 	/// Export an explicit portable built-in decomposition. Numerical matrices
@@ -40,8 +39,8 @@ impl OracleExport for OracleFragment {
 			.map(|index| builder.qubit(index))
 			.collect::<Result<Vec<_>>>()
 			.map_err(|error| failure(&error.to_string()))?;
-		let mut operations = Vec::new();
-		self.portable_operations(&targets, &[], limits.bytes, &mut operations)
+		let operations = self
+			.portable_operations(&targets, &[], limits.bytes)
 			.map_err(|error| failure(&error.to_string()))?;
 		let mut statements = vec![Statement {
 			span: None,
@@ -64,11 +63,11 @@ impl OracleExport for OracleFragment {
 		targets: &[QubitId],
 		controls: &[Control],
 		budget: usize,
-		output: &mut Vec<Operation>,
-	) -> Result<()> {
-		if self.operations().len() > budget.saturating_sub(output.len()) {
+	) -> Result<Vec<Operation>> {
+		if self.operations().len() > budget {
 			return Err(Error::Budget("oracle export operations"));
 		}
+		let mut output = Vec::new();
 		for operation in self.decompose(targets, controls, MatrixPolicy::default())? {
 			match operation {
 				Operation::Numerical { .. } => {
@@ -80,7 +79,14 @@ impl OracleExport for OracleFragment {
 					fragment,
 					targets,
 					controls,
-				} => fragment.portable_operations(&targets, &controls, budget, output)?,
+				} => {
+					let remaining = budget.saturating_sub(output.len());
+					let nested = fragment.portable_operations(&targets, &controls, remaining)?;
+					if nested.len() > remaining {
+						return Err(Error::Budget("oracle export operations"));
+					}
+					output.extend(nested);
+				}
 				operation => {
 					if output.len() >= budget {
 						return Err(Error::Budget("oracle export operations"));
@@ -89,7 +95,7 @@ impl OracleExport for OracleFragment {
 				}
 			}
 		}
-		Ok(())
+		Ok(output)
 	}
 }
 fn portable_statement(operation: Operation) -> Result<crate::language::syntax::Statement> {

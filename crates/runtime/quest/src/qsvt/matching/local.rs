@@ -12,7 +12,7 @@ use crate::{
 	Environment, QubitCount, Register, RegisterDeployment, StateVector,
 	collective::{Effect, ExecutionContext, Operation, Sequence},
 	error::BackendResult,
-	preparation::{Measured, RegisterShape, RunToken, Stamp},
+	preparation::{Measured, RegisterShape, ShapeRunToken, Stamp},
 };
 use quest_qsvt::matching::MatchingShard;
 use quest_qsvt::replay::EncodingDescriptor;
@@ -163,7 +163,7 @@ impl<'env> Part<'env> for PreparedMatching<'env> {
 	fn apply_admitted<'r>(
 		&mut self,
 		effect: &mut Effect<'_, Environment>,
-		token: &RunToken<'_>,
+		token: &ShapeRunToken<'_>,
 		register: &mut PartRegister<'r, 'env, Self>,
 		admitted: &MatchingAdmission<'env>,
 	) -> Result<RoutingTelemetry>
@@ -171,10 +171,8 @@ impl<'env> Part<'env> for PreparedMatching<'env> {
 		Environment: 'r,
 	{
 		let register = effect.register(register);
-		debug_assert!(
-			self.stamp.accepts(token) && token.is_for(RegisterShape::of(register)),
-			"a matching runs only on the register its run admission admitted"
-		);
+		self.stamp
+			.verify_token(token, RegisterShape::of(register))?;
 		self.layout.hadamards(register, admitted)?;
 		quest_sys::set_qureg_to_clone(self.scratch.pin(), &register.native)
 			.context("staging matching permutation")?;

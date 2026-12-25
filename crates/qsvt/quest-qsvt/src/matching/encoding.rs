@@ -386,7 +386,7 @@ impl<D: MatchingDirectory> MatchingEncoding<D> {
 		output.resize(dimension, Complex64::new(0.0, 0.0));
 		self.hadamard_colors(state)?;
 		for color in 0..self.num_colors() {
-			self.apply_color(color, state, &mut output, adjoint)?;
+			output = self.apply_color(color, state, output, adjoint)?;
 		}
 		state.copy_from_slice(&output);
 		self.hadamard_colors(state)?;
@@ -397,9 +397,9 @@ impl<D: MatchingDirectory> MatchingEncoding<D> {
 		&self,
 		color: usize,
 		input: &[Complex64],
-		output: &mut [Complex64],
+		mut output: Vec<Complex64>,
 		adjoint: bool,
-	) -> Result<()> {
+	) -> Result<Vec<Complex64>> {
 		let dimension = bit(self.system_qubits())?;
 		let base = color
 			.checked_mul(dimension)
@@ -445,7 +445,7 @@ impl<D: MatchingDirectory> MatchingEncoding<D> {
 				.get_mut(failure)
 				.ok_or(Error::Encoding("matching reference output"))? = b;
 		}
-		Ok(())
+		Ok(output)
 	}
 	fn hadamard_colors(&self, state: &mut [Complex64]) -> Result<()> {
 		let width = self

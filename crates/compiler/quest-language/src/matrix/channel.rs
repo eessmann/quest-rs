@@ -45,7 +45,7 @@ pub fn check_channel_gram(
 	}
 	let mut sum = allocate(dim, policy, |_, _| Complex64::new(0.0, 0.0))?;
 	for k in kraus {
-		multiply_into(&mut sum, k.view().adjoint(), k.view(), Accum::Add);
+		sum = multiply_into(sum, k.view().adjoint(), k.view(), Accum::Add);
 	}
 	for i in 0..dim {
 		sum[(i, i)] -= Complex64::new(1.0, 0.0);

@@ -99,19 +99,17 @@ fn retained_oracles_match_expanded_phase_target_and_density_semantics() -> googl
 						append_expanded(&mut builder, &fragment, &targets, &controls)?;
 					}
 				}
-				Ok(builder.finish()?.bind(&[])?.plan()?)
+				Ok(builder.finish()?.bind(&[])?)
 			};
 			let mut retained = environment.prepare(
-				quest::Program::from_bound_region((build(true)?).into_region())?
+				quest::Program::from_bound_region(build(true)?)?
 					.verify()?
-					.lower()?
-					.plan()?,
+					.compile()?,
 			)?;
 			let mut expanded = environment.prepare(
-				quest::Program::from_bound_region((build(false)?).into_region())?
+				quest::Program::from_bound_region(build(false)?)?
 					.verify()?
-					.lower()?
-					.plan()?,
+					.compile()?,
 			)?;
 			expect_eq!(retained.prepared_oracle_bodies(), 1);
 			expect_eq!(retained.prepared_oracle_matrix_variants(), 2);
@@ -162,7 +160,7 @@ fn structured_oracle_profiles_and_nested_adjoint_reuse_prepared_bodies() -> goog
 				negctrl @ wrapper q[1],q[2],q[0];
 				adjoint @ negctrl @ wrapper q[1],q[2],q[0];
 			}?;
-			let mut prepared = environment.prepare((program).verify()?.lower()?.plan()?)?;
+			let mut prepared = environment.prepare((program).verify()?.compile()?)?;
 			expect_eq!(prepared.prepared_oracle_bodies(), 1);
 			expect_eq!(prepared.prepared_oracle_matrix_variants(), 1);
 			let mut state = environment.state_vector(QubitCount::new(3)?)?;
@@ -195,8 +193,7 @@ fn oracle_control_variants_respect_transactional_preparation_budget() -> googlet
 					.prepare(
 						quest::Program::from_region(builder.finish()?, &[])?
 							.verify()?
-							.lower()?
-							.plan()?
+							.compile()?
 					)
 					.is_err()
 			);
@@ -212,7 +209,7 @@ fn unused_oracle_capture_needs_no_native_cache() -> googletest::Result<()> {
 		let environment = Environment::builder().build()?;
 		let body = fragment()?;
 		let program = circuit! { oracle unused[2] = ${body}; qubit q; x q; }?;
-		let mut prepared = environment.prepare((program).verify()?.lower()?.plan()?)?;
+		let mut prepared = environment.prepare((program).verify()?.compile()?)?;
 		expect_eq!(prepared.prepared_oracle_bodies(), 0);
 		expect_eq!(prepared.prepared_oracle_matrix_variants(), 0);
 		let mut register = environment.state_vector(QubitCount::new(1)?)?;
@@ -247,8 +244,7 @@ fn nested_shared_fragment_orientation_uses_one_native_matrix_pair() -> googletes
 			let mut prepared = environment.prepare_with_library(
 				quest::Program::from_region(builder.finish()?, &[])?
 					.verify()?
-					.lower()?
-					.plan()?,
+					.compile()?,
 				&mut library,
 			)?;
 			let report = prepared.preparation_report();
@@ -287,8 +283,7 @@ fn oracle_snapshot_outlives_cached_native_resources() -> googletest::Result<()> 
 			let mut prepared = environment.prepare(
 				quest::Program::from_region(builder.finish()?, &[])?
 					.verify()?
-					.lower()?
-					.plan()?,
+					.compile()?,
 			)?;
 			let mut state = environment.state_vector(QubitCount::new(2)?)?;
 			prepared.run(&mut state, &quest::RunInputs::default())?;
@@ -331,8 +326,7 @@ fn payload_and_oracle_share_only_matching_signed_matrix_profiles() -> googletest
 			builder.numerical(matrix, &[target], &positive)?;
 			let program = quest::Program::from_bound_region(builder.finish()?.bind(&[])?)?
 				.verify()?
-				.lower()?
-				.plan()?;
+				.compile()?;
 			let mut prepared = environment.prepare(program)?;
 			expect_eq!(prepared.prepared_oracle_matrix_variants(), 1);
 			expect_eq!(prepared.prepared_matrix_variants(), 2);

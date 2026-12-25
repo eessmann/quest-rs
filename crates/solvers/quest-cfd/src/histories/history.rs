@@ -36,10 +36,15 @@ pub trait HistoryDynamics {
 		time: f64,
 		visitor: &mut dyn FnMut(usize, usize, Complex64) -> Result<(), CfdError>,
 	) -> Result<(), CfdError>;
-	/// Fill a dimension-sized, initially zero source buffer.
+	/// Emit finite forcing-source entries for coordinates `(row, value)`;
+	/// coordinates and duplicate sums are checked.
 	/// # Errors
 	/// Reports unsupported source evaluation or numerical domain failures.
-	fn source(&self, time: f64, output: &mut [Complex64]) -> Result<(), CfdError>;
+	fn visit_source(
+		&self,
+		time: f64,
+		visitor: &mut dyn FnMut(usize, Complex64) -> Result<(), CfdError>,
+	) -> Result<(), CfdError>;
 }
 struct Autonomous<'a>(&'a SparseMatrix);
 impl HistoryDynamics for Autonomous<'_> {
@@ -62,7 +67,11 @@ impl HistoryDynamics for Autonomous<'_> {
 		}
 		Ok(())
 	}
-	fn source(&self, _: f64, _: &mut [Complex64]) -> Result<(), CfdError> {
+	fn visit_source(
+		&self,
+		_: f64,
+		_: &mut dyn FnMut(usize, Complex64) -> Result<(), CfdError>,
+	) -> Result<(), CfdError> {
 		Ok(())
 	}
 }
@@ -126,7 +135,6 @@ impl HistorySystem {
 			.checked_add(size_of::<Self>())
 			.and_then(|v| v.checked_add(initial.len().checked_mul(size_of::<Complex64>())?))
 			.and_then(|v| v.checked_add(total.checked_mul(size_of::<Complex64>())?))
-			.and_then(|v| v.checked_add(n.checked_mul(size_of::<Complex64>())?))
 			.ok_or(CfdError::InvalidInput(
 				"history concurrent storage overflow",
 			))?;
@@ -152,25 +160,17 @@ impl HistorySystem {
 			.map_err(|_| CfdError::InvalidInput("history rhs allocation failed"))?;
 		rhs.resize(total, Complex64::new(0.0, 0.0));
 		rhs[..n].copy_from_slice(initial);
-		let mut source = Vec::new();
-		source
-			.try_reserve_exact(n)
-			.map_err(|_| CfdError::InvalidInput("history source allocation failed"))?;
-		source.resize(n, Complex64::new(0.0, 0.0));
 		for slab in 0..layout.slabs() {
 			for (a, stiffness) in layout.order().stiffness().iter().enumerate() {
 				let node = layout.node(slab, a)?;
 				let block = node.node_block().start;
 				let weight = node.quadrature_weight();
-				source.fill(Complex64::new(0.0, 0.0));
-				dynamics.source(node.time(), &mut source)?;
-				for (i, value) in source.iter().enumerate() {
+				dynamics.visit_source(node.time(), &mut |i, value| {
+					if i >= n || !value.re.is_finite() || !value.im.is_finite() {
+						return Err(CfdError::InvalidInput("nonfinite history source"));
+					}
 					let contribution = weight * value;
-					if !contribution.re.is_finite()
-						|| !contribution.im.is_finite()
-						|| !value.re.is_finite()
-						|| !value.im.is_finite()
-					{
+					if !contribution.re.is_finite() || !contribution.im.is_finite() {
 						return Err(CfdError::InvalidInput("nonfinite history source"));
 					}
 					rhs[block + i] += contribution;
@@ -179,7 +179,8 @@ impl HistorySystem {
 							"history source accumulation overflow",
 						));
 					}
-				}
+					Ok(())
+				})?;
 				for (b, &k) in stiffness.iter().enumerate() {
 					if k != 0.0 {
 						let column = layout.node(slab, b)?.node_block().start;

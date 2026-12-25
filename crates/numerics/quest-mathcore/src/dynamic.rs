@@ -494,7 +494,7 @@ impl DynamicExpression {
 			.try_reserve_exact(capacity)
 			.map_err(|_| Error::Budget("expression kernel"))?;
 
-		self.emit(backend, &scope, &mut instructions)?;
+		let instructions = self.emit(backend, &scope, instructions)?;
 		let mut bytes = instructions
 			.capacity()
 			.checked_mul(size_of::<Instruction<B::Scalar>>())
@@ -531,28 +531,28 @@ impl DynamicExpression {
 		&self,
 		backend: &mut B,
 		scope: &Scope,
-		output: &mut Vec<Instruction<B::Scalar>>,
-	) -> std::result::Result<(), B::Error> {
+		mut output: Vec<Instruction<B::Scalar>>,
+	) -> std::result::Result<Vec<Instruction<B::Scalar>>, B::Error> {
 		output.push(Instruction::Visit);
 		match self.node.as_ref() {
 			Node::Constant(c) => output.push(Instruction::Constant(backend.constant(c)?)),
 			Node::Variable(s) => output.push(Instruction::Variable(scope.resolve(*s)?)),
 			Node::Unary(op, a) => {
-				a.emit(backend, scope, output)?;
+				output = a.emit(backend, scope, output)?;
 				output.push(Instruction::Unary(*op));
 			}
 			Node::Binary(op, a, b) => {
-				a.emit(backend, scope, output)?;
-				b.emit(backend, scope, output)?;
+				output = a.emit(backend, scope, output)?;
+				output = b.emit(backend, scope, output)?;
 				output.push(Instruction::Binary(*op));
 			}
 			Node::Guard(a, b) => {
-				a.emit(backend, scope, output)?;
+				output = a.emit(backend, scope, output)?;
 				output.push(Instruction::Discard);
-				b.emit(backend, scope, output)?;
+				output = b.emit(backend, scope, output)?;
 			}
 		}
-		Ok(())
+		Ok(output)
 	}
 }
 #[derive(Clone, Debug)]

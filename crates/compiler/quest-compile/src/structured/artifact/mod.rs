@@ -18,9 +18,8 @@ fn digest(value: &str) -> String {
 		.map(|byte| format!("{byte:02x}"))
 		.collect()
 }
-const VERSION: u32 = 3;
-const CONVENTIONS: &str =
-	"quest-ssa-v1;target0-lsb;full-phase;signed-controls;binary64-captures;exact-affine-distinct";
+const VERSION: u32 = 4;
+const CONVENTIONS: &str = "quest-ssa-v1;target0-lsb;full-phase;signed-controls;binary64-captures;exact-affine-distinct;portable-v4";
 #[derive(Debug, Clone, Copy)]
 pub struct ArtifactLimits {
 	pub bytes: usize,
@@ -80,6 +79,7 @@ struct Publication {
 	finite_sources: Vec<FiniteSourceEvidence>,
 	evidence: Vec<CompilationEvidence>,
 	specializations: Vec<InputSpecialization>,
+	claims: Vec<crate::PortableClaimEntry>,
 }
 mod encoding;
 mod evidence;
@@ -105,6 +105,7 @@ impl Program<Executable> {
 	/// Export a versioned compiled publication, retaining the executable graph and capture banks.
 	/// # Errors
 	/// Rejects invalid semantic candidates, incompatible interfaces, and configured resource limits.
+	#[allow(clippy::too_many_lines)]
 	pub fn export_compiled(&self, limits: ArtifactLimits) -> Result<String> {
 		let retained = self.state.verified.retained_bytes()?;
 		let matrix_copies = self.quantum_payloads().values().try_fold(0usize, |n, p| {
@@ -152,6 +153,18 @@ impl Program<Executable> {
 				))
 			})
 			.collect::<Result<_>>()?;
+		if self
+			.ssa()
+			.program()
+			.regions
+			.iter()
+			.any(|region| region.terminal_fused)
+		{
+			return Err(ArtifactError::Invalid(
+				"target-fused region cannot be exported in portable Artifact v4".into(),
+			));
+		}
+		let claims = self.provenance().export_entries()?;
 		let publication = Publication {
 			source: self.syntax().clone(),
 			program: self.ssa().program().clone(),
@@ -175,6 +188,7 @@ impl Program<Executable> {
 			finite_sources,
 			evidence: self.state.verified.state.compilation_evidence.clone(),
 			specializations: self.state.verified.state.specializations.clone(),
+			claims,
 		};
 		let proof_limits = ArtifactLimits {
 			bytes: limits
@@ -269,6 +283,11 @@ impl Program<Executable> {
 		for specialization in &p.specializations {
 			specialization.validate()?;
 		}
+		if p.program.regions.iter().any(|region| region.terminal_fused) {
+			return Err(ArtifactError::Invalid(
+				"target-fused region rejected in portable Artifact v4".into(),
+			));
+		}
 		let typed = TypedModule::from_compiled_parts(p.source, p.program, compile)
 			.map_err(LanguageError::from)?;
 		let exact = p
@@ -296,11 +315,13 @@ impl Program<Executable> {
 		constructed.state.specializations = p.specializations;
 		constructed.state.artifact_publishers = p.previous;
 		constructed.state.artifact_publishers.push(p.publisher);
-		let verified = constructed.verify()?;
+		let mut verified = constructed.verify()?;
+		let snapshot = crate::OptimizerSnapshot::Structured(verified.ssa().snapshot());
+		verified.set_provenance(crate::PortableProvenance::with_history(snapshot, p.claims));
 		if verified.retained_bytes()? > compile.storage_bytes {
 			return Err(ArtifactError::Budget);
 		}
-		Ok(verified.lower()?.plan()?)
+		Ok(verified.compile()?)
 	}
 	/// Historical binding/provenance data retained by a loaded artifact. These are data, not proofs.
 	#[must_use]

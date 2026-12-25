@@ -8,8 +8,7 @@ fn source_and_compiled_exports_remain_distinct_and_load_retains_optimized_ssa() 
 	let optimized = source
 		.optimize_quantum(quest_compile::StructuredQuantumOptions::default())?
 		.0
-		.lower()?
-		.plan()?;
+		.compile()?;
 	let source_text = optimized.export_source(quest_compile::qasm::ExportLimits::default())?;
 	expect_eq!(
 		optimized
@@ -47,15 +46,12 @@ fn source_and_compiled_exports_remain_distinct_and_load_retains_optimized_ssa() 
 #[cfg(feature = "macros")]
 #[gtest]
 fn macro_and_builder_exact_captures_roundtrip_and_bad_envelopes_fail() -> Result<()> {
-	let macro_program = circuit! {qubit q;rz(${Angle::pi(1,4)?}) q;}?
-		.verify()?
-		.lower()?
-		.plan()?;
+	let macro_program = circuit! {qubit q;rz(${Angle::pi(1,4)?}) q;}?.compile()?;
 	let mut builder = ProgramBuilder::new()?;
 	let q = builder.qubit("q", 1)?;
 	let theta = builder.angle(Angle::pi(1, 4)?)?;
 	builder.gate(quest_compile::language::GateKind::Rz, &[theta], &[q])?;
-	for program in [macro_program, builder.finish()?.verify()?.lower()?.plan()?] {
+	for program in [macro_program, builder.finish()?.compile()?] {
 		let encoded = program.export_compiled(ArtifactLimits::default())?;
 		let loaded = Program::<Executable>::load_compiled(&encoded, ArtifactLimits::default())?;
 		expect_eq!(loaded.exact_captures().len(), 1);
@@ -65,7 +61,12 @@ fn macro_and_builder_exact_captures_roundtrip_and_bad_envelopes_fail() -> Result
 				.export_source(quest_compile::qasm::ExportLimits::default())
 				.is_err()
 		);
-		let incompatible = encoded.replacen("\"version\":3", "\"version\":1", 1);
+		let incompatible_v3 = encoded.replacen("\"version\":4", "\"version\":3", 1);
+		expect_true!(matches!(
+			Program::<Executable>::load_compiled(&incompatible_v3, ArtifactLimits::default()),
+			Err(quest_compile::ArtifactError::Incompatible)
+		));
+		let incompatible = encoded.replacen("\"version\":4", "\"version\":1", 1);
 		expect_true!(
 			Program::<Executable>::load_compiled(&incompatible, ArtifactLimits::default()).is_err()
 		);
@@ -107,10 +108,7 @@ fn mutate_artifact(encoded: &str, change: impl FnOnce(&mut serde_json::Value)) -
 #[cfg(feature = "macros")]
 #[gtest]
 fn artifact_load_rechecks_ir_and_capture_evidence_even_with_valid_digest() -> Result<()> {
-	let program = circuit! {qubit q;rz(${Angle::pi(1,4)?}) q;}?
-		.verify()?
-		.lower()?
-		.plan()?;
+	let program = circuit! {qubit q;rz(${Angle::pi(1,4)?}) q;}?.compile()?;
 	let encoded = program.export_compiled(ArtifactLimits::default())?;
 	let broken = mutate_artifact(&encoded, |p| p["program"]["blocks"] = serde_json::json!([]))?;
 	expect_true!(Program::<Executable>::load_compiled(&broken, ArtifactLimits::default()).is_err());
@@ -138,10 +136,7 @@ fn matrix_channel_oracle_and_finite_provenance_roundtrip() -> Result<()> {
 	let q = finite.qubit(0)?;
 	let theta = finite.parameter("theta")?;
 	finite.gate(Gate::Rz(Angle::parameter(theta)?), &[q], &[])?;
-	let p = Program::<Constructed>::from_region(finite.finish()?, &[(theta, 0.25)])?
-		.verify()?
-		.lower()?
-		.plan()?;
+	let p = Program::<Constructed>::from_region(finite.finish()?, &[(theta, 0.25)])?.compile()?;
 	let loaded = Program::<Executable>::load_compiled(
 		&p.export_compiled(ArtifactLimits::default())?,
 		ArtifactLimits::default(),
@@ -165,7 +160,7 @@ fn matrix_channel_oracle_and_finite_provenance_roundtrip() -> Result<()> {
 	)?;
 	let oracle = b.oracle("oracle", oracle)?;
 	b.call_gate(&oracle, &[], &[q], &[])?;
-	let p = b.finish()?.verify()?.lower()?.plan()?;
+	let p = b.finish()?.compile()?;
 	let loaded = Program::<Executable>::load_compiled(
 		&p.export_compiled(ArtifactLimits::default())?,
 		ArtifactLimits::default(),
@@ -185,7 +180,7 @@ fn synthesis_artifact_retains_and_rechecks_certificate_evidence() -> Result<()> 
 		17,
 		quest_compile::certified::Limits::default(),
 	)?;
-	let executable = compiled.lower()?.plan()?;
+	let executable = compiled.compile()?;
 	let encoded = executable.export_compiled(ArtifactLimits::default())?;
 	let loaded = Program::<Executable>::load_compiled(&encoded, ArtifactLimits::default())?;
 	expect_eq!(loaded.compilation_evidence().len(), 1);
@@ -234,10 +229,7 @@ fn finite_synthesis_evidence_survives_normal_import_and_compiled_export() -> Res
 		report.claim().output(),
 		quest_compile::OptimizerSnapshot::Region(region.snapshot_id())
 	);
-	let program = Program::<Constructed>::from_region(region, &[])?
-		.verify()?
-		.lower()?
-		.plan()?;
+	let program = Program::<Constructed>::from_region(region, &[])?.compile()?;
 	let encoded = program.export_compiled(ArtifactLimits::default())?;
 	let loaded = Program::<Executable>::load_compiled(&encoded, ArtifactLimits::default())?;
 	expect_eq!(loaded.artifact_sources()[0].certificates.len(), 1);
@@ -258,7 +250,7 @@ fn artifact_admission_bounds_deserialization_and_aggregate_matrix_reconstruction
 	let m = BoundGate::X.matrix(MatrixPolicy::default())?;
 	b.matrix(m.clone(), std::slice::from_ref(&q), &[])?;
 	b.matrix(m, std::slice::from_ref(&q), &[])?;
-	let p = b.finish()?.verify()?.lower()?.plan()?;
+	let p = b.finish()?.compile()?;
 	let encoded = p.export_compiled(ArtifactLimits::default())?;
 	let mut limits = ArtifactLimits::default();
 	limits.compile.storage_bytes = 1;
@@ -296,14 +288,9 @@ fn historical_local_evidence_never_grants_current_executable_equivalence() -> Re
 		3,
 		quest_compile::certified::Limits::default(),
 	)?;
-	let encoded = p
-		.lower()?
-		.plan()?
-		.export_compiled(ArtifactLimits::default())?;
+	let encoded = p.compile()?.export_compiled(ArtifactLimits::default())?;
 	let other = circuit! {qubit q;x q;}?
-		.verify()?
-		.lower()?
-		.plan()?
+		.compile()?
 		.export_compiled(ArtifactLimits::default())?;
 	let envelope: serde_json::Value = serde_json::from_str(&other)?;
 	let replacement: serde_json::Value = serde_json::from_str(
@@ -338,7 +325,7 @@ fn historical_local_evidence_never_grants_current_executable_equivalence() -> Re
 #[cfg(feature = "macros")]
 #[gtest]
 fn artifact_unknown_fields_are_incompatible_even_with_recomputed_digest() -> Result<()> {
-	let p = circuit! {qubit q;h q;}?.verify()?.lower()?.plan()?;
+	let p = circuit! {qubit q;h q;}?.verify()?.compile()?;
 	let encoded = p.export_compiled(ArtifactLimits::default())?;
 	let changed = mutate_artifact(&encoded, |p| {
 		p["new_evidence_semantics"] = serde_json::json!(true);

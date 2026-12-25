@@ -72,7 +72,7 @@ fn structured_synthesis_preserves_signed_control_phase_and_source_export() -> Re
 	let original =
 		Program::parse("qubit[2] q; negctrl @ rz(0.17) q[1],q[0];", "rotation.qasm")?.verify()?;
 	let syntax = quest_compile::qasm::export_syntax(
-		original.clone().lower()?.plan()?.syntax(),
+		original.clone().compile()?.syntax(),
 		quest_compile::qasm::ExportLimits::default(),
 	)?;
 	let (candidate, report) =
@@ -99,7 +99,7 @@ fn structured_synthesis_preserves_signed_control_phase_and_source_export() -> Re
 	)?;
 	expect_eq!(
 		quest_compile::qasm::export_syntax(
-			candidate.lower()?.plan()?.syntax(),
+			candidate.compile()?.syntax(),
 			quest_compile::qasm::ExportLimits::default()
 		)?,
 		syntax

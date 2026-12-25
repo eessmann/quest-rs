@@ -168,8 +168,9 @@ impl FrontendFlags {
 		Ok(())
 	}
 
-	/// Append the flags a parser needs, in their native order.
-	pub(crate) fn render(&self, arguments: &mut Vec<String>) {
+	/// Render the flags a parser needs, in their native order.
+	pub(crate) fn render(&self) -> Vec<String> {
+		let mut arguments = Vec::new();
 		for flag in &self.0 {
 			match flag {
 				FrontendFlag::PreprocessorPair(flag, value) => {
@@ -183,6 +184,7 @@ impl FrontendFlags {
 				| FrontendFlag::DroppedCodegen => {}
 			}
 		}
+		arguments
 	}
 }
 
@@ -221,7 +223,7 @@ impl HeaderContext {
 			format!("-I{}", include_root.display()),
 			format!("-I{}", include_root.join("quest/include").display()),
 		];
-		self.compiler_flags.render(&mut arguments);
+		arguments.extend(self.compiler_flags.render());
 		for include in &self.include_dirs {
 			if !self.system_include_dirs.contains(include) {
 				arguments.push(format!("-I{}", include.display()));
@@ -242,7 +244,7 @@ impl HeaderContext {
 				arguments.push(format!("-D{definition}"));
 			}
 		}
-		self.frontend_flags.render(&mut arguments);
+		arguments.extend(self.frontend_flags.render());
 		arguments.extend(["-target".to_owned(), target.to_owned()]);
 		if let Some(sysroot) = &self.sysroot {
 			arguments.extend(["-isysroot".to_owned(), sysroot.display().to_string()]);
@@ -306,9 +308,7 @@ mod tests {
 	fn walk(flags: &[String], target: &str, sysroot: &Path) -> crate::Result<Vec<String>> {
 		let classified = FrontendFlags::classify(flags)?;
 		classified.validate(target, Some(sysroot))?;
-		let mut arguments = Vec::new();
-		classified.render(&mut arguments);
-		Ok(arguments)
+		Ok(classified.render())
 	}
 
 	#[gtest]

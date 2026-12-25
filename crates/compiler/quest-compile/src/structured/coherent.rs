@@ -1,16 +1,20 @@
 //! Checked finite lowering for backends that require a coherent transaction.
 use crate::{
 	Angle, BoundRegion, Control, ControlState, Error, Executable, Gate, GateAction, LanguageError,
-	Operation, Program, QuantumPayload, QuantumRegionBuilder,
+	Operation, OracleFragment, Program, QuantumPayload, QuantumRegionBuilder, StructuredResources,
 };
 use quest_language::{
+	classical::ScalarValue,
 	ssa,
 	vm::{self, QuantumBackend},
 };
+use std::collections::BTreeMap;
 
 struct Recorder<'a> {
 	builder: QuantumRegionBuilder,
-	program: &'a Program<Executable>,
+	num_qubits: usize,
+	payloads: &'a BTreeMap<usize, QuantumPayload>,
+	oracles: &'a BTreeMap<usize, OracleFragment>,
 	remaining_bytes: usize,
 }
 impl Recorder<'_> {
@@ -19,8 +23,7 @@ impl Recorder<'_> {
 		// operand copies, per-wire dependency edges and provenance nodes. Immutable
 		// oracle/matrix bodies are covered once by the initial IR reservation.
 		let bytes = self
-			.program
-			.num_qubits()
+			.num_qubits
 			.checked_mul(256)
 			.and_then(|n| n.checked_add(4096))
 			.ok_or(Error::Budget("coherent region storage"))?;
@@ -50,11 +53,7 @@ impl Recorder<'_> {
 	}
 	fn oracle(&mut self, request: vm::OracleRequest<'_>) -> crate::Result<()> {
 		self.admit_operation()?;
-		let fragment = self
-			.program
-			.oracle_captures()
-			.get(&request.capture)
-			.ok_or(Error::InvalidId)?;
+		let fragment = self.oracles.get(&request.capture).ok_or(Error::InvalidId)?;
 		let targets = self.targets(request.targets)?;
 		let controls = self.controls(request.controls)?;
 		self.builder.oracle(
@@ -70,12 +69,7 @@ impl Recorder<'_> {
 	}
 	fn payload(&mut self, capture: usize, wires: &[usize]) -> crate::Result<()> {
 		self.admit_operation()?;
-		match self
-			.program
-			.quantum_payloads()
-			.get(&capture)
-			.ok_or(Error::InvalidId)?
-		{
+		match self.payloads.get(&capture).ok_or(Error::InvalidId)? {
 			QuantumPayload::Matrix {
 				matrix,
 				control_states,
@@ -136,10 +130,82 @@ impl QuantumBackend for Recorder<'_> {
 		Ok(())
 	}
 }
+
+/// Lower verified structured parts directly into a coherent `BoundRegion`.
+///
+/// # Errors
+/// Rejects unsupported effects, invalid operands, or exhausted resource limits.
+#[expect(
+	clippy::too_many_arguments,
+	reason = "Shared coherent lowering seam for Program<Executable> and TargetProgram without re-wrapping"
+)]
+pub fn coherent_region_from_parts(
+	num_qubits: usize,
+	ssa: &ssa::VerifiedProgram,
+	captures: &[ScalarValue],
+	payloads: &BTreeMap<usize, QuantumPayload>,
+	oracles: &BTreeMap<usize, OracleFragment>,
+	resources: StructuredResources,
+	interpreter: vm::InterpreterLimits,
+	region: crate::ProgramLimits,
+	max_bytes: usize,
+) -> Result<BoundRegion, LanguageError> {
+	let initial_bytes = resources
+		.ir_bytes
+		.checked_mul(4)
+		.and_then(|n| n.checked_add(num_qubits.checked_mul(512)?))
+		.and_then(|n| n.checked_add(4096))
+		.ok_or(Error::Budget("coherent region storage"))?;
+	let remaining_bytes = max_bytes
+		.checked_sub(initial_bytes)
+		.ok_or(Error::Budget("coherent region storage"))?;
+	if ssa
+		.slots()
+		.iter()
+		.any(|slot| slot.interface == ssa::Interface::Input)
+	{
+		return Err(LanguageError::Unsupported("collective runtime inputs"));
+	}
+	for block in ssa.blocks() {
+		if matches!(block.terminator, Some(ssa::Terminator::Branch { .. })) {
+			return Err(LanguageError::Unsupported(
+				"collective classical control flow",
+			));
+		}
+		for instruction in &block.instructions {
+			if matches!(instruction.kind, ssa::InstructionKind::Measure { .. }) {
+				return Err(Error::NotUnitary.into());
+			}
+		}
+	}
+	if ssa.reachable_reset() {
+		return Err(Error::NotUnitary.into());
+	}
+	if ssa
+		.reachable_payloads()
+		.iter()
+		.filter_map(|id| payloads.get(id))
+		.any(|payload| matches!(payload, QuantumPayload::Channel { .. }))
+	{
+		return Err(Error::NotUnitary.into());
+	}
+	let mut recorder = Recorder {
+		builder: QuantumRegionBuilder::with_limits(num_qubits, 0, region)?,
+		num_qubits,
+		payloads,
+		oracles,
+		remaining_bytes,
+	};
+	vm::Interpreter::new(interpreter)
+		.run(ssa, &mut recorder, &vm::RunInputs::default(), captures)
+		.map_err(|_| LanguageError::Unsupported("collective static execution failed"))?;
+	recorder.builder.finish()?.bind(&[]).map_err(Into::into)
+}
+
 impl Program<Executable> {
 	/// Lower a closed coherent program into a finite backend transaction.
-	/// Input interfaces, classical branching, measurements, reset and channels are rejected.
-	/// The common VM resolves gate definitions/modifiers and checks all source traps before publication.
+	/// Input interfaces, classical branching, measurements, reachable reset and
+	/// reachable channels are rejected.
 	/// # Errors
 	/// Rejects invalid semantic candidates, incompatible interfaces, and configured resource limits.
 	pub fn try_coherent_region(&self) -> Result<BoundRegion, LanguageError> {
@@ -150,8 +216,6 @@ impl Program<Executable> {
 		)
 	}
 	/// Lower a closed coherent program with explicit replay and finite-region budgets.
-	/// `max_bytes` bounds the conservative live recorder/bind/plan storage model,
-	/// separately from the interpreter's storage cap and structural region limits.
 	/// # Errors
 	/// Rejects effects, unresolved input, traps, and either resource budget before publication.
 	pub fn try_coherent_region_with_limits(
@@ -160,60 +224,17 @@ impl Program<Executable> {
 		region: crate::ProgramLimits,
 		max_bytes: usize,
 	) -> Result<BoundRegion, LanguageError> {
-		let initial_bytes = self
-			.resources()
-			.ir_bytes
-			.checked_mul(4)
-			.and_then(|n| n.checked_add(self.num_qubits().checked_mul(512)?))
-			.and_then(|n| n.checked_add(4096))
-			.ok_or(Error::Budget("coherent region storage"))?;
-		let remaining_bytes = max_bytes
-			.checked_sub(initial_bytes)
-			.ok_or(Error::Budget("coherent region storage"))?;
-		if self
-			.ssa()
-			.slots()
-			.iter()
-			.any(|slot| slot.interface == ssa::Interface::Input)
-		{
-			return Err(LanguageError::Unsupported("collective runtime inputs"));
-		}
-		for block in self.ssa().blocks() {
-			if matches!(block.terminator, Some(ssa::Terminator::Branch { .. })) {
-				return Err(LanguageError::Unsupported(
-					"collective classical control flow",
-				));
-			}
-			for instruction in &block.instructions {
-				if matches!(
-					instruction.kind,
-					ssa::InstructionKind::Measure { .. } | ssa::InstructionKind::Reset { .. }
-				) {
-					return Err(Error::NotUnitary.into());
-				}
-			}
-		}
-		if self
-			.quantum_payloads()
-			.values()
-			.any(|payload| matches!(payload, QuantumPayload::Channel { .. }))
-		{
-			return Err(Error::NotUnitary.into());
-		}
-		let mut recorder = Recorder {
-			builder: QuantumRegionBuilder::with_limits(self.num_qubits(), 0, region)?,
-			program: self,
-			remaining_bytes,
-		};
-		vm::Interpreter::new(interpreter)
-			.run(
-				self.ssa(),
-				&mut recorder,
-				&vm::RunInputs::default(),
-				self.captures(),
-			)
-			.map_err(|_| LanguageError::Unsupported("collective static execution failed"))?;
-		let region = recorder.builder.finish()?.bind(&[])?;
+		let region = coherent_region_from_parts(
+			self.num_qubits(),
+			self.ssa(),
+			self.captures(),
+			self.quantum_payloads(),
+			self.oracle_captures(),
+			self.resources(),
+			interpreter,
+			region,
+			max_bytes,
+		)?;
 		// Imported finite source keeps its exact targets and complete provenance when no compiler
 		// transformation has changed the executable snapshot.
 		if let Some(origin) = self.current_finite_origin() {
@@ -241,11 +262,7 @@ mod admission_tests {
 	fn coherent_replay_respects_aggregate_region_storage() {
 		let program = Program::parse("qubit q; h q;", "bounded collective")
 			.unwrap()
-			.verify()
-			.unwrap()
-			.lower()
-			.unwrap()
-			.plan()
+			.compile()
 			.unwrap();
 		assert!(
 			program
@@ -267,11 +284,7 @@ mod admission_tests {
 		);
 		let expanded = Program::parse("qubit q; pow(1000) @ h q;", "bounded expansion")
 			.unwrap()
-			.verify()
-			.unwrap()
-			.lower()
-			.unwrap()
-			.plan()
+			.compile()
 			.unwrap();
 		assert!(
 			expanded

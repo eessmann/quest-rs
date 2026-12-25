@@ -9,7 +9,7 @@ use crate::{
 	collective::{ExecutionContext, Operation, Sequence},
 	environment::{Reservation, RuntimeResources},
 	error::BackendResult,
-	preparation::{RegisterShape, RunToken},
+	preparation::{NumericalRunToken, RegisterShape},
 	values::{bytes_for, reserve_vec},
 };
 use quest_compile::{Control, ControlState, OracleFragment, QuantumRegionBuilder};
@@ -151,7 +151,6 @@ impl<'env> AdmittedRegisters<'env> {
 		)?;
 		let dimension = count.dimension();
 		let local = super::physical_bit(width)?;
-		let branches = local.checked_mul(2).ok_or(crate::Error::Overflow)?;
 		let coordinate_inputs = transform.input().space().is_coordinate_space()
 			&& transform.output().space().is_coordinate_space();
 		let packing_bytes = if coordinate_inputs {
@@ -177,22 +176,8 @@ impl<'env> AdmittedRegisters<'env> {
 		};
 		let mut amplitudes = reserve_vec(dimension)?;
 		amplitudes.resize(dimension, Complex64::new(0.0, 0.0));
-		pack_branch(
-			amplitudes.get_mut(..local).ok_or(crate::Error::Overflow)?,
-			transform.output(),
-			reference,
-			width,
-			policy,
-		)?;
-		pack_branch(
-			amplitudes
-				.get_mut(local..branches)
-				.ok_or(crate::Error::Overflow)?,
-			transform.input(),
-			input,
-			width,
-			policy,
-		)?;
+		let amplitudes = pack_branch(amplitudes, 0, transform.output(), reference, width, policy)?;
+		let amplitudes = pack_branch(amplitudes, local, transform.input(), input, width, policy)?;
 		let amplitudes = crate::register::pack(amplitudes.into_iter(), dimension)?;
 		let storage = || Register::<StateVector>::admit_allocation(resources, count);
 		Ok(Self {
@@ -215,31 +200,34 @@ impl<'env> AdmittedRegisters<'env> {
 	}
 }
 // Scatter exact coordinate embeddings; numerical embeddings retain their admitted
-// dense definition. Caller-owned overlap vectors and the state buffer are explicit.
+// dense definition. Uses owned-buffer transfer to avoid extra allocation.
 fn pack_branch(
-	amplitudes: &mut [Complex64],
+	mut amplitudes: Vec<Complex64>,
+	offset: usize,
 	projection: &quest_qsvt::encoding::Projection,
 	coefficients: &[Complex64],
 	width: usize,
 	policy: quest_qsvt::NumericalPolicy,
-) -> Result<()> {
-	if amplitudes.len() != super::physical_bit(width)? {
-		return Err(crate::Error::Value("overlap preparation branch width").into());
-	}
+) -> Result<Vec<Complex64>> {
+	let len = super::physical_bit(width)?;
+	let end = offset.checked_add(len).ok_or(crate::Error::Overflow)?;
+	let branch = amplitudes
+		.get_mut(offset..end)
+		.ok_or(crate::Error::Value("overlap preparation branch width"))?;
 	let scale = std::f64::consts::FRAC_1_SQRT_2;
 	if projection.space().is_coordinate_space() {
 		for (logical, &coefficient) in coefficients.iter().enumerate() {
 			let physical = projection
 				.coordinate_at(logical)?
 				.ok_or(crate::Error::Value("overlap preparation coordinate"))?;
-			*amplitudes
+			*branch
 				.get_mut(physical)
 				.ok_or(crate::Error::Value("overlap preparation register width"))? =
 				coefficient.mul(scale);
 		}
 	} else {
 		let basis = projection.materialize_isometry(width, policy)?;
-		for (row, amplitude) in amplitudes.iter_mut().enumerate() {
+		for (row, amplitude) in branch.iter_mut().enumerate() {
 			let mut value = Complex64::new(0.0, 0.0);
 			for (col, &coefficient) in coefficients.iter().enumerate() {
 				value = value.add(basis[(row, col)].mul(coefficient));
@@ -247,7 +235,7 @@ fn pack_branch(
 			*amplitude = value.mul(scale);
 		}
 	}
-	Ok(())
+	Ok(amplitudes)
 }
 fn check_vector(vector: &[Complex64], dimension: usize) -> Result<()> {
 	if vector.len() != dimension {
@@ -326,7 +314,7 @@ impl<C: ExecutionContext> PreparedOverlap<'_, C> {
 				step.commit(token, |token, _| self.run_admitted(&token))
 			})
 	}
-	fn run_admitted(&mut self, token: &RunToken<'_>) -> Result<OverlapObservation> {
+	fn run_admitted(&mut self, token: &NumericalRunToken<'_>) -> Result<OverlapObservation> {
 		let mut completed = 0usize;
 		quest_sys::set_qureg_to_clone(self.working.pin(), &self.initial.native)
 			.context("restoring Hadamard state")

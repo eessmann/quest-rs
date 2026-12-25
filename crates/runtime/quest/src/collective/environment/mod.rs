@@ -35,10 +35,10 @@
 //! let env = CollectiveEnvironment::builder(&comm).build().unwrap();
 //! let region = quest::QuantumRegionBuilder::new(2, 0).unwrap().finish().unwrap();
 //! let plan = quest::Program::from_region(region, &[]).unwrap()
-//!     .verify().unwrap().lower().unwrap().plan().unwrap();
+//!     .verify().unwrap().compile().unwrap();
 //! let prepared = env.prepare_coherent(plan).unwrap();
 //! drop(env);
-//! let _ = prepared.plan();
+//! let _ = prepared.portable_plan();
 //! ```
 //! Owners and resources remain on the initializing thread:
 //! ```compile_fail
@@ -53,7 +53,7 @@ mod program;
 mod register;
 
 pub use builder::CollectiveEnvironmentBuilder;
-pub use program::PreparedCoherentProgram;
+pub use program::{CoherentPreparable, PreparedCoherentProgram};
 pub use register::CollectiveRegister;
 
 use super::{
@@ -62,7 +62,7 @@ use super::{
 	mpi::{MpiCommunicator, MpiThreadView, sealed::MpiScope},
 };
 use crate::{
-	EnvironmentView, Error, Executable, Program, QubitCount, Register, Result, StateVector,
+	EnvironmentView, Error, QubitCount, Register, Result, StateVector,
 	environment::{Reservation, RuntimeResources},
 	error::BackendResult,
 	preparation::GateRecipeLibrary,
@@ -263,17 +263,17 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 		self.resources
 			.reserve(crate::values::bytes_for(entries, 4)?)
 	}
-	/// Prepare a common executable program with a static coherent MPI schedule.
-	/// Runtime inputs, branching and irreversible quantum effects are rejected
-	/// collectively before native allocation: only [`Environment::prepare`](crate::Environment::prepare)
-	/// interprets them.
+	/// Prepare a finalized executable publication (`Program<Executable>`,
+	/// `TargetProgram`, `TargetRegion`, or `FusedRegion`) with a static coherent
+	/// MPI schedule.
 	/// # Errors
-	/// A rejection: unsupported effects, unequal payloads or any rank's admission failure.
-	pub fn prepare_coherent(
+	/// A rejection: unsupported effects, deployment mismatch, unequal payloads,
+	/// or any rank's admission failure.
+	pub fn prepare_coherent<P: CoherentPreparable>(
 		&self,
-		program: Program<Executable>,
+		program: P,
 	) -> Result<PreparedCoherentProgram<'_, 'comm, 'runtime>> {
-		self.prepare_coherent_using(program, None)
+		self.prepare_coherent_using(program.into_coherent_input()?, None)
 	}
 
 	/// Prepare with this rank's library of pure gate decompositions. Its
@@ -283,12 +283,12 @@ impl<'comm, 'runtime> CollectiveEnvironment<'comm, 'runtime> {
 	/// # Errors
 	/// As for [`Self::prepare_coherent`]. Rejection can leave valid entries
 	/// in a local library.
-	pub fn prepare_coherent_with_library(
+	pub fn prepare_coherent_with_library<P: CoherentPreparable>(
 		&self,
-		program: Program<Executable>,
+		program: P,
 		library: &mut GateRecipeLibrary,
 	) -> Result<PreparedCoherentProgram<'_, 'comm, 'runtime>> {
-		self.prepare_coherent_using(program, Some(library))
+		self.prepare_coherent_using(program.into_coherent_input()?, Some(library))
 	}
 }
 

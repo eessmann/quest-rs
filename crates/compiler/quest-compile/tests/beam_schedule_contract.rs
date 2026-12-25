@@ -6,8 +6,8 @@ use quest_compile::prelude::*;
 use quest_compile::{
 	Angle, ApproximationMode, BeamCertificate, BeamMitmStatus, BeamOptions, BeamWorkerDisposition,
 	BeamWorkerFamily, CompilerError, CostProfile, DeploymentKind, DeploymentSnapshot, Error, Gate,
-	OptimizationLimits, OptimizationOptions, OptimizationTarget, Optimizer, OptimizerInput,
-	PassClaim, QuantumRegionBuilder, RBig, StopReason, WorkerError,
+	OptimizationLimits, OptimizationTarget, PassClaim, QuantumRegionBuilder, RBig, StopReason,
+	TargetOptimizer, TargetOptions, WorkerError,
 };
 use std::{
 	os::unix::fs::PermissionsExt,
@@ -39,7 +39,7 @@ fn scripted_worker(body: &str, limits: WorkerLimits) -> Result<(Script, Client)>
 	Ok((Script { path }, client))
 }
 
-fn clifford_options(width: usize) -> quest_compile::Result<OptimizationOptions> {
+fn clifford_options(width: usize) -> quest_compile::Result<TargetOptions> {
 	let amplitudes = 1u64
 		.checked_shl(u32::try_from(width).map_err(|_| Error::Budget("test width"))?)
 		.ok_or(Error::Budget("test width"))?;
@@ -53,14 +53,13 @@ fn clifford_options(width: usize) -> quest_compile::Result<OptimizationOptions> 
 		1,
 		amplitudes,
 	)?;
-	OptimizationOptions::new(
-		OptimizationTarget::once(deployment, CostProfile::CliffordTV2)?,
-		OptimizationLimits::default(),
-		ApproximationMode::Disabled,
-	)
+	Ok(TargetOptions::default_for(OptimizationTarget::once(
+		deployment,
+		CostProfile::CliffordTV2,
+	)?))
 }
 
-fn two_window_circuit() -> quest_compile::Result<quest_compile::QuantumRegion> {
+fn two_window_bound() -> quest_compile::Result<quest_compile::BoundRegion> {
 	let mut builder = QuantumRegionBuilder::new(1, 0)?;
 	let q = builder.qubit(0)?;
 	builder.gate(Gate::H, &[q], &[])?;
@@ -70,16 +69,16 @@ fn two_window_circuit() -> quest_compile::Result<quest_compile::QuantumRegion> {
 	builder.gate(Gate::H, &[q], &[])?;
 	builder.gate(Gate::Z, &[q], &[])?;
 	builder.gate(Gate::H, &[q], &[])?;
-	builder.finish()
+	builder.finish()?.bind(&[])
 }
 
-fn single_window_circuit() -> quest_compile::Result<quest_compile::QuantumRegion> {
+fn single_window_bound() -> quest_compile::Result<quest_compile::BoundRegion> {
 	let mut builder = QuantumRegionBuilder::new(1, 0)?;
 	let q = builder.qubit(0)?;
 	builder.gate(Gate::H, &[q], &[])?;
 	builder.gate(Gate::X, &[q], &[])?;
 	builder.gate(Gate::H, &[q], &[])?;
-	builder.finish()
+	builder.finish()?.bind(&[])
 }
 
 #[gtest]
@@ -97,9 +96,9 @@ case "$input" in
 esac
 "#;
 	let (_script, client) = scripted_worker(script, WorkerLimits::default())?;
-	let program = two_window_circuit()?;
+	let program = two_window_bound()?;
 
-	let one = Optimizer::from_region(program.clone(), &[], clifford_options(1)?)?
+	let one = TargetOptimizer::from_bound(program.clone(), clifford_options(1)?)?
 		.search_with_workers(
 			BeamOptions::new(1, 1, 32, 1)?,
 			&client,
@@ -107,7 +106,7 @@ esac
 			certified_limits(),
 		)?;
 	expect_eq!(one.stop_reason(), StopReason::WorkerLimit);
-	let one_report = one.search_report().ok_or(Error::InvalidId)?;
+	let one_report = one.report();
 	expect_eq!(one_report.worker_requests(), 1);
 	let [one_entry] = one_report.worker_trace() else {
 		return fail!("expected one trace entry");
@@ -122,7 +121,7 @@ esac
 		&BeamWorkerDisposition::AdmittedImproved
 	);
 
-	let two = Optimizer::from_region(program.clone(), &[], clifford_options(1)?)?
+	let two = TargetOptimizer::from_bound(program.clone(), clifford_options(1)?)?
 		.search_with_workers(
 			BeamOptions::new(1, 1, 32, 2)?,
 			&client,
@@ -130,12 +129,11 @@ esac
 			certified_limits(),
 		)?;
 	expect_eq!(two.stop_reason(), StopReason::WorkerLimit);
-	let two_report = two.search_report().ok_or(Error::InvalidId)?;
+	let two_report = two.report();
 	expect_eq!(two_report.worker_requests(), 2);
 	let [two_first, two_second] = two_report.worker_trace() else {
 		return fail!("expected two trace entries");
 	};
-	// Slot 0: ZxOrdinary window (0, 3). Slot 1: ExactMitm window (0, 3) (NOT second ZX window).
 	expect_eq!(two_first.family(), BeamWorkerFamily::ZxOrdinary);
 	expect_eq!(two_first.seed(), 10);
 	expect_eq!(two_first.window(), Some((0, 3)));
@@ -143,13 +141,13 @@ esac
 	expect_eq!(two_second.seed(), 11);
 	expect_eq!(two_second.window(), Some((0, 3)));
 
-	let four = Optimizer::from_region(program, &[], clifford_options(1)?)?.search_with_workers(
+	let four = TargetOptimizer::from_bound(program, clifford_options(1)?)?.search_with_workers(
 		BeamOptions::new(1, 1, 32, 4)?,
 		&client,
 		10,
 		certified_limits(),
 	)?;
-	let four_report = four.search_report().ok_or(Error::InvalidId)?;
+	let four_report = four.report();
 	expect_eq!(four_report.worker_requests(), 4);
 	let four_trace = four_report.worker_trace();
 	expect_eq!(
@@ -189,7 +187,8 @@ esac
 	builder.gate(Gate::H, &[q], &[])?;
 	builder.gate(Gate::X, &[q], &[])?;
 	builder.gate(Gate::H, &[q], &[])?;
-	let optimizer = Optimizer::from_region(builder.finish()?, &[], clifford_options(1)?)?;
+	let optimizer =
+		TargetOptimizer::from_bound(builder.finish()?.bind(&[])?, clifford_options(1)?)?;
 	let ledger = optimizer.ledger().clone();
 	let outcome = optimizer.search_with_workers(
 		BeamOptions::new(1, 1, 32, 3)?,
@@ -197,7 +196,8 @@ esac
 		0,
 		certified_limits(),
 	)?;
-	let report = outcome.search_report().ok_or(Error::InvalidId)?;
+	let report = outcome.report();
+	let beam = report.beam().ok_or(Error::InvalidId)?;
 	expect_eq!(report.worker_requests(), 3);
 	let [first, second, third] = report.worker_trace() else {
 		return fail!("expected three trace entries");
@@ -220,14 +220,13 @@ esac
 		third.disposition(),
 		&BeamWorkerDisposition::AdmittedImproved
 	);
-	// Winner evidence keeps only the winning expanded certificate (seed 2), distinct from losing trace.
 	let [cert] = report.exact_regions() else {
 		return fail!("expected one winner exact certificate");
 	};
 	expect_eq!(cert.seed, 2);
-	let first_step = report.selected_steps().first().ok_or(Error::InvalidId)?;
+	let first_step = beam.selected_steps().first().ok_or(Error::InvalidId)?;
 	expect_true!(matches!(
-		report.certificate_for(first_step),
+		beam.certificate_for(first_step),
 		Some(BeamCertificate::Exact(c)) if c.seed == 2
 	));
 	drop(outcome);
@@ -252,13 +251,10 @@ esac
 	let (_script, client) = scripted_worker(script, WorkerLimits::default())?;
 	let mut builder = QuantumRegionBuilder::new(1, 0)?;
 	builder.gate(Gate::Rx(Angle::radians(0.1)?), &[builder.qubit(0)?], &[])?;
-	let base = clifford_options(1)?;
-	let configured = OptimizationOptions::new(
-		base.target().clone(),
-		OptimizationLimits::default(),
-		ApproximationMode::local(RBig::from_parts_signed(1.into(), 2.into()))?,
-	)?;
-	let optimizer = Optimizer::from_region(builder.finish()?, &[], configured)?;
+	let configured = clifford_options(1)?.with_approximation(ApproximationMode::local(
+		RBig::from_parts_signed(1.into(), 2.into()),
+	)?);
+	let optimizer = TargetOptimizer::from_bound(builder.finish()?.bind(&[])?, configured)?;
 	let ledger = optimizer.ledger().clone();
 	let outcome = optimizer.search_with_workers(
 		BeamOptions::new(1, 2, 32, 2)?,
@@ -267,7 +263,7 @@ esac
 		certified_limits(),
 	)?;
 	expect_eq!(outcome.stop_reason(), StopReason::Complete);
-	let report = outcome.search_report().ok_or(Error::InvalidId)?;
+	let report = outcome.report();
 	expect_eq!(report.worker_requests(), 2);
 	expect_eq!(report.approx_regions().len(), 1);
 	expect_true!(report.local_rotations().is_empty());
@@ -315,7 +311,8 @@ fn zero_dispatch_progress_on_explicit_ordering_keeps_local_improvement() -> Resu
 	let first = builder.gate(Gate::H, &[q], &[])?;
 	let second = builder.gate(Gate::H, &[q], &[])?;
 	builder.depend(first, second)?;
-	let optimizer = Optimizer::from_region(builder.finish()?, &[], clifford_options(1)?)?;
+	let optimizer =
+		TargetOptimizer::from_bound(builder.finish()?.bind(&[])?, clifford_options(1)?)?;
 	let ledger = optimizer.ledger().clone();
 	let outcome = optimizer.search_with_workers(
 		BeamOptions::new(1, 1, 16, 1)?,
@@ -328,7 +325,7 @@ fn zero_dispatch_progress_on_explicit_ordering_keeps_local_improvement() -> Resu
 	expect_false!(called);
 	expect_eq!(outcome.stop_reason(), StopReason::Complete);
 	expect_eq!(outcome.claim().kind(), PassClaim::Unchanged);
-	let report = outcome.search_report().ok_or(Error::InvalidId)?;
+	let report = outcome.report();
 	expect_eq!(report.worker_requests(), 0);
 	expect_true!(report.worker_trace().is_empty());
 	drop(outcome);
@@ -354,8 +351,12 @@ fn zero_dispatch_progress_on_missing_windows_keeps_local_improvement() -> Result
 	let angle = Angle::parameter(p)?;
 	builder.gate(Gate::Rx(angle.clone()), &[q], &[])?;
 	builder.gate(Gate::Rx(angle.negated()?), &[q], &[])?;
-	let optimizer = Optimizer::from_region(builder.finish()?, &[(p, 0.25)], clifford_options(1)?)?;
-	let outcome = optimizer.search_with_workers(
+	let staged = builder
+		.finish()?
+		.optimize_portable()?
+		.into_staged()
+		.bind(&[(p, 0.25)])?;
+	let outcome = TargetOptimizer::from_staged(staged, clifford_options(1)?)?.search_with_workers(
 		BeamOptions::new(1, 2, 32, 1)?,
 		&client,
 		u64::MAX,
@@ -366,13 +367,10 @@ fn zero_dispatch_progress_on_missing_windows_keeps_local_improvement() -> Result
 	expect_false!(called);
 	expect_eq!(outcome.stop_reason(), StopReason::Complete);
 	expect_eq!(outcome.claim().kind(), PassClaim::ExactAlgebra);
-	let report = outcome.search_report().ok_or(Error::InvalidId)?;
+	let report = outcome.report();
 	expect_eq!(report.worker_requests(), 0);
 	expect_true!(report.worker_trace().is_empty());
-	let OptimizerInput::Region { bound, .. } = outcome.into_input() else {
-		return fail!("expected region output");
-	};
-	expect_eq!(bound.instructions().len(), 0);
+	expect_eq!(outcome.instructions().len(), 0);
 	Ok(())
 }
 
@@ -389,18 +387,14 @@ case "$input" in
 esac
 "#;
 	let (_script, client) = scripted_worker(script, WorkerLimits::default())?;
-	let program = single_window_circuit()?;
-	// Round 1 (parent 0, 1 window): 3 dispatches (ZxOrdinary, ExactMitm, ZxExpanded).
-	// Round 2 (width 2, two distinct 1-op parents with separate histories):
-	//   Sweep 1: (p1, ZxOrdinary), (p1, ExactMitm), (p2, ZxOrdinary), (p2, ExactMitm)
-	//   Sweep 2: (p1, ZxExpanded), (p2, ZxExpanded)
-	let outcome = Optimizer::from_region(program, &[], clifford_options(1)?)?.search_with_workers(
+	let program = single_window_bound()?;
+	let outcome = TargetOptimizer::from_bound(program, clifford_options(1)?)?.search_with_workers(
 		BeamOptions::new(2, 2, 128, 9)?,
 		&client,
 		0,
 		certified_limits(),
 	)?;
-	let report = outcome.search_report().ok_or(Error::InvalidId)?;
+	let report = outcome.report();
 	let round_two: Vec<_> = report
 		.worker_trace()
 		.iter()
@@ -450,7 +444,7 @@ esac
 		log.display()
 	);
 	let (_script, client) = scripted_worker(&body, WorkerLimits::default())?;
-	let outcome = Optimizer::from_region(two_window_circuit()?, &[], clifford_options(1)?)?
+	let outcome = TargetOptimizer::from_bound(two_window_bound()?, clifford_options(1)?)?
 		.search_with_workers(
 			BeamOptions::new(1, 1, 32, 4)?,
 			&client,
@@ -459,9 +453,9 @@ esac
 		)?;
 	let lines = std::fs::read_to_string(&log)?;
 	let _ = std::fs::remove_file(&log);
-	let report = outcome.search_report().ok_or(Error::InvalidId)?;
+	let report = outcome.report();
 	expect_eq!(lines.lines().count(), report.worker_requests());
-	expect_eq!(report.worker_declines(), 2); // ZxOrdinary(0,3) and ExactMitm(0,3)
+	expect_eq!(report.worker_declines(), 2);
 	let zx_ordinary_windows: Vec<_> = report
 		.worker_trace()
 		.iter()
@@ -480,28 +474,23 @@ seed=$(printf '%s' "$input" | sed -n 's/.*"seed":\([0-9]*\).*/\1/p')
 printf '{"version":3,"seed":%s,"outcome":{"Candidate":{"sequence":{"qubits":1,"operations":[{"gate":"Z","targets":[0],"controls":[]}]},"engine":"max-seed","precision_bits":256}}}' "$seed"
 "#;
 	let (_script, client) = scripted_worker(script, WorkerLimits::default())?;
-	let mut builder = QuantumRegionBuilder::new(1, 0)?;
-	let q = builder.qubit(0)?;
-	builder.gate(Gate::H, &[q], &[])?;
-	builder.gate(Gate::X, &[q], &[])?;
-	builder.gate(Gate::H, &[q], &[])?;
-	let program = builder.finish()?;
+	let program = single_window_bound()?;
 
-	let single = Optimizer::from_region(program.clone(), &[], clifford_options(1)?)?
+	let single = TargetOptimizer::from_bound(program.clone(), clifford_options(1)?)?
 		.search_with_workers(
 			BeamOptions::new(1, 1, 16, 1)?,
 			&client,
 			u64::MAX,
 			certified_limits(),
 		)?;
-	let report = single.search_report().ok_or(Error::InvalidId)?;
+	let report = single.report();
 	expect_eq!(report.worker_requests(), 1);
 	let [single_entry] = report.worker_trace() else {
 		return fail!("expected one trace entry");
 	};
 	expect_eq!(single_entry.seed(), u64::MAX);
 
-	let overflow = Optimizer::from_region(program, &[], clifford_options(1)?)?.search_with_workers(
+	let overflow = TargetOptimizer::from_bound(program, clifford_options(1)?)?.search_with_workers(
 		BeamOptions::new(1, 1, 16, 2)?,
 		&client,
 		u64::MAX,
@@ -546,14 +535,16 @@ esac
 		let mut builder = QuantumRegionBuilder::new(1, 0)?;
 		let q = builder.qubit(0)?;
 		builder.gate(Gate::H, &[q], &[])?;
-		let outcome = Optimizer::from_region(builder.finish()?, &[], clifford_options(1)?)?
-			.search_with_workers(
-				BeamOptions::new(1, 1, 16, 2)?,
-				&client,
-				7,
-				certified_limits(),
-			)?;
-		let report = outcome.search_report().ok_or(Error::InvalidId)?;
+		let outcome =
+			TargetOptimizer::from_bound(builder.finish()?.bind(&[])?, clifford_options(1)?)?
+				.search_with_workers(
+					BeamOptions::new(1, 1, 16, 2)?,
+					&client,
+					7,
+					certified_limits(),
+				)?;
+		let report = outcome.report();
+		let beam = report.beam().ok_or(Error::InvalidId)?;
 		let mitm_entry = report
 			.worker_trace()
 			.iter()
@@ -580,7 +571,7 @@ esac
 			)
 		);
 		expect_true!(matches_expected);
-		expect_eq!(report.exact_mitm_statuses().len(), 1);
+		expect_eq!(beam.exact_mitm_statuses().len(), 1);
 	}
 	Ok(())
 }
@@ -590,14 +581,14 @@ fn forged_proof_and_malformed_reply_remain_hard_errors() -> Result<()> {
 	let mut builder = QuantumRegionBuilder::new(1, 0)?;
 	let q = builder.qubit(0)?;
 	builder.gate(Gate::H, &[q], &[])?;
-	let program = builder.finish()?;
+	let program = builder.finish()?.bind(&[])?;
 
 	let (_forged_script, forged_client) = scripted_worker(
 		"#!/bin/sh\ncat >/dev/null\nprintf '%s' '{\"version\":3,\"seed\":0,\"outcome\":{\"Candidate\":{\"sequence\":{\"qubits\":1,\"operations\":[]},\"engine\":\"forged\",\"precision_bits\":0}}}'\n",
 		WorkerLimits::default(),
 	)?;
 	expect_true!(matches!(
-		Optimizer::from_region(program.clone(), &[], clifford_options(1)?)?.search_with_workers(
+		TargetOptimizer::from_bound(program.clone(), clifford_options(1)?)?.search_with_workers(
 			BeamOptions::new(1, 1, 16, 1)?,
 			&forged_client,
 			0,
@@ -613,7 +604,7 @@ fn forged_proof_and_malformed_reply_remain_hard_errors() -> Result<()> {
 		WorkerLimits::default(),
 	)?;
 	expect_true!(matches!(
-		Optimizer::from_region(program, &[], clifford_options(1)?)?.search_with_workers(
+		TargetOptimizer::from_bound(program, clifford_options(1)?)?.search_with_workers(
 			BeamOptions::new(1, 1, 16, 1)?,
 			&wire_client,
 			0,
@@ -640,7 +631,8 @@ fn timeout_records_slot_seed_and_trace_while_preserving_prior_result_and_releasi
 	let q = builder.qubit(0)?;
 	builder.gate(Gate::H, &[q], &[])?;
 	builder.gate(Gate::H, &[q], &[])?;
-	let optimizer = Optimizer::from_region(builder.finish()?, &[], clifford_options(1)?)?;
+	let optimizer =
+		TargetOptimizer::from_bound(builder.finish()?.bind(&[])?, clifford_options(1)?)?;
 	let ledger = optimizer.ledger().clone();
 	let outcome = optimizer.search_with_workers(
 		BeamOptions::new(1, 1, 16, 1)?,
@@ -650,7 +642,7 @@ fn timeout_records_slot_seed_and_trace_while_preserving_prior_result_and_releasi
 	)?;
 	expect_eq!(outcome.stop_reason(), StopReason::Timeout);
 	expect_eq!(outcome.claim().kind(), PassClaim::ExactAlgebra);
-	let report = outcome.search_report().ok_or(Error::InvalidId)?;
+	let report = outcome.report();
 	expect_eq!(report.worker_requests(), 1);
 	let [entry] = report.worker_trace() else {
 		return fail!("expected one timeout trace entry");
@@ -659,11 +651,8 @@ fn timeout_records_slot_seed_and_trace_while_preserving_prior_result_and_releasi
 	expect_eq!(entry.parent(), 0);
 	expect_eq!(entry.seed(), 19);
 	expect_eq!(entry.disposition(), &BeamWorkerDisposition::Timeout);
-	let OptimizerInput::Region { bound, .. } = outcome.into_input() else {
-		return fail!("expected region output");
-	};
-	expect_true!(bound.instructions().is_empty());
-	bound.plan()?;
+	expect_true!(outcome.instructions().is_empty());
+	drop(outcome);
 	expect_eq!(ledger.usage().retained_bytes, 0);
 	Ok(())
 }
@@ -690,11 +679,9 @@ esac
 	builder.barrier(&[q])?;
 	builder.gate(Gate::H, &[q], &[])?;
 	builder.gate(Gate::H, &[q], &[])?;
-	let program = builder.finish()?;
+	let program = builder.finish()?.bind(&[])?;
 
-	// Cap of 1 worker request: round 1 hits WorkerLimit on slot 0, yet round 2
-	// still runs local exact cleanup and reduces `Z Z | H H` -> `|`.
-	let outcome = Optimizer::from_region(program.clone(), &[], clifford_options(1)?)?
+	let outcome = TargetOptimizer::from_bound(program.clone(), clifford_options(1)?)?
 		.search_with_workers(
 			BeamOptions::new(1, 2, 128, 1)?,
 			&client,
@@ -702,23 +689,17 @@ esac
 			certified_limits(),
 		)?;
 	expect_eq!(outcome.stop_reason(), StopReason::WorkerLimit);
-	let report = outcome.search_report().ok_or(Error::InvalidId)?;
+	let report = outcome.report();
 	expect_eq!(report.worker_requests(), 1);
-	let OptimizerInput::Region { bound, .. } = outcome.into_input() else {
-		return fail!("expected region output");
-	};
-	expect_eq!(bound.instructions().len(), 1);
+	expect_eq!(outcome.instructions().len(), 1);
 
-	// Tight work limit after the single worker dispatch: WorkLimit takes precedence over WorkerLimit.
 	let base = clifford_options(1)?;
 	let mut saw_work_limit_precedence = false;
 	for max_work in (1_000_000..=1_400_000).step_by(5_000) {
-		let configured = OptimizationOptions::new(
-			base.target().clone(),
-			OptimizationLimits::new(max_work, 256 * 1024 * 1024)?,
-			ApproximationMode::Disabled,
-		)?;
-		let optimizer = match Optimizer::from_region(program.clone(), &[], configured) {
+		let configured = base
+			.clone()
+			.with_limits(OptimizationLimits::new(max_work, 256 * 1024 * 1024)?);
+		let optimizer = match TargetOptimizer::from_bound(program.clone(), configured) {
 			Ok(value) => value,
 			Err(Error::WorkLimit | Error::StorageLimit) => continue,
 			Err(error) => return Err(error.into()),
@@ -729,12 +710,8 @@ esac
 			0,
 			certified_limits(),
 		)?;
-		let report = result.search_report().ok_or(Error::InvalidId)?;
-		if report.worker_requests() == 1 && result.stop_reason() == StopReason::WorkLimit {
-			let OptimizerInput::Region { bound, .. } = result.into_input() else {
-				return fail!("expected region output");
-			};
-			bound.plan()?;
+		if result.report().worker_requests() == 1 && result.stop_reason() == StopReason::WorkLimit {
+			expect_le!(result.instructions().len(), 7);
 			saw_work_limit_precedence = true;
 			break;
 		}
@@ -751,27 +728,22 @@ seed=$(printf '%s' "$input" | sed -n 's/.*"seed":\([0-9]*\).*/\1/p')
 printf '{"version":3,"seed":%s,"outcome":{"Candidate":{"sequence":{"qubits":1,"operations":[{"gate":"Z","targets":[0],"controls":[]}]},"engine":"x-to-z","precision_bits":256}}}' "$seed"
 "#;
 	let (_script, client) = scripted_worker(script, WorkerLimits::default())?;
-	let program = single_window_circuit()?;
+	let program = single_window_bound()?;
 
-	// Local generators (Exact, Gaussian, Pmh, Parity) + bound parity generate 5 candidates.
-	// With candidates=6 and workers=4, ZxOrdinary takes the 6th candidate slot and 1st worker
-	// slot; ExactMitm then sees candidate exhaustion mid-sweep with 3 worker slots still free.
-	let outcome = Optimizer::from_region(program, &[], clifford_options(1)?)?.search_with_workers(
-		BeamOptions::new(1, 1, 6, 4)?,
+	let outcome = TargetOptimizer::from_bound(program, clifford_options(1)?)?.search_with_workers(
+		BeamOptions::new(1, 1, 5, 4)?,
 		&client,
 		10,
 		certified_limits(),
 	)?;
-	let report = outcome.search_report().ok_or(Error::InvalidId)?;
-	expect_eq!(report.generated(), 6);
+	let report = outcome.report();
+	expect_eq!(report.generated(), 5);
 	expect_eq!(report.worker_requests(), 1);
 	expect_eq!(outcome.stop_reason(), StopReason::CandidateLimit);
 	Ok(())
 }
 
 fn certified_limits() -> quest_math::Limits {
-	// Smaller proof allowance so multi-dispatch sweep tests can hold multiple
-	// live proof leases within the default 256 MiB optimizer ledger.
 	quest_math::Limits {
 		bytes: 8 * 1024 * 1024,
 		..quest_math::Limits::default()

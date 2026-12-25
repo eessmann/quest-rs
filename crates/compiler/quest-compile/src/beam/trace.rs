@@ -40,6 +40,8 @@ pub enum BeamWorkerDisposition {
 	Declined { code: String, message: String },
 	/// Worker exceeded its wall-time limit; request discarded.
 	Timeout,
+	/// Worker process died or exceeded output limits after dispatch; search stopped.
+	WorkerFailed { code: String, message: String },
 }
 
 /// One ordered, bounded entry describing an actually dispatched worker request.
@@ -123,9 +125,7 @@ pub(super) fn bounded_text(input: &str) -> Result<String> {
 pub(super) fn reserve_trace_storage(
 	ledger: &BudgetLedger,
 	worker_cap: usize,
-	trace: &mut Vec<BeamWorkerTraceEntry>,
-	failures: &mut Vec<String>,
-) -> std::result::Result<BudgetLease, Error> {
+) -> std::result::Result<(BudgetLease, Vec<BeamWorkerTraceEntry>, Vec<String>), Error> {
 	let bytes = worker_cap
 		.checked_mul(WORKER_REPORT_ENTRY_BYTES)
 		.ok_or(Error::Budget("beam worker report"))?;
@@ -134,22 +134,22 @@ pub(super) fn reserve_trace_storage(
 		0,
 		u64::try_from(bytes).map_err(|_| Error::Budget("beam worker report"))?,
 	)?;
+	let mut trace = Vec::new();
 	trace
 		.try_reserve_exact(worker_cap)
 		.map_err(|_| Error::Budget("beam worker trace"))?;
+	let mut failures = Vec::new();
 	failures
 		.try_reserve_exact(worker_cap)
 		.map_err(|_| Error::Budget("beam worker report"))?;
-	Ok(lease)
+	Ok((lease, trace, failures))
 }
 
 #[cfg(test)]
 mod tests {
-	use super::*;
 	use crate::{
-		ApproximationMode, BeamOptions, CostProfile, DeploymentKind, DeploymentSnapshot, Gate,
-		OptimizationLimits, OptimizationOptions, OptimizationTarget, Optimizer,
-		QuantumRegionBuilder,
+		BeamOptions, CostProfile, DeploymentKind, DeploymentSnapshot, Gate, OptimizationTarget,
+		QuantumRegionBuilder, TargetOptimizer, TargetOptions,
 	};
 	use googletest::prelude::*;
 
@@ -159,21 +159,18 @@ mod tests {
 		let q = builder.qubit(0)?;
 		builder.gate(Gate::H, &[q], &[])?;
 		builder.gate(Gate::H, &[q], &[])?;
+		let bound = builder.finish()?.bind(&[])?;
 		let deployment =
 			DeploymentSnapshot::new(DeploymentKind::StateVector, 1, false, false, false, 0, 1, 2)?;
-		let config = OptimizationOptions::new(
-			OptimizationTarget::once(deployment, CostProfile::CliffordTV2)?,
-			OptimizationLimits::default(),
-			ApproximationMode::Disabled,
-		)?;
-		let outcome = Optimizer::from_region(builder.finish()?, &[], config)?
-			.search(BeamOptions::default())?;
-		let report = outcome.search_report().ok_or(Error::InvalidId)?;
+		let config = TargetOptions::default_for(OptimizationTarget::once(
+			deployment,
+			CostProfile::CliffordTV2,
+		)?);
+		let outcome = TargetOptimizer::from_bound(bound, config)?.search(BeamOptions::default())?;
+		let report = outcome.report();
 		expect_eq!(report.worker_requests(), 0);
-		expect_true!(report.worker_trace.is_empty());
-		expect_eq!(report.worker_trace.capacity(), 0);
-		expect_true!(report.worker_failures.is_empty());
-		expect_eq!(report.worker_failures.capacity(), 0);
+		expect_true!(report.worker_trace().is_empty());
+		expect_true!(report.worker_failures().is_empty());
 		Ok(())
 	}
 }

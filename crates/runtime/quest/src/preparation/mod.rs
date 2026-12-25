@@ -13,13 +13,13 @@
 //! - **The stamp** records what run admission compares: environment, width and
 //!   register kind ([`Stamp`](stamp::Stamp)), plus the frozen fingerprint for owners whose
 //!   resources passed numerical admission ([`NumericalStamp`]). Run admission is pure
-//!   and returns a [`RunToken`], which native effects require.
+//!   and returns a [`NumericalRunToken`] or [`ShapeRunToken`], which native effects require.
 //!
 //! Per-apply execution cost is not shared here (ADR-0005). Only the preparation
 //! report and the caller-owned gate recipe library types are public. Neither
 //! a run token nor a measured entry can be named outside `quest`:
 //! ```compile_fail,E0603
-//! fn forge(token: quest::preparation::RunToken<'_>) {}
+//! fn forge(token: quest::preparation::NumericalRunToken<'_>) {}
 //! ```
 //! ```compile_fail,E0603
 //! fn build(entry: quest::preparation::Measured<'_, Vec<u8>>) {}
@@ -46,6 +46,6 @@ pub(crate) use ledger::{Admitted, PreparationInputs};
 pub(crate) use ledger::{ChannelId, MatrixId, OracleId, Pools, Requests, ResetId};
 #[cfg(feature = "qsvt")]
 pub(crate) use measured::{Measured, Retained};
+pub(crate) use stamp::{NumericalRunToken, NumericalStamp, RegisterShape};
 #[cfg(feature = "qsvt")]
-pub(crate) use stamp::Stamp;
-pub(crate) use stamp::{NumericalStamp, RegisterShape, RunToken};
+pub(crate) use stamp::{ShapeRunToken, Stamp};

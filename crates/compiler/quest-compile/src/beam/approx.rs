@@ -121,8 +121,6 @@ impl ApproximateBeamPasses for QuantumRegion {
 		proof_limits: Limits,
 		max_output: usize,
 	) -> Result<(Self, ApproxMitmReport), WorkerError> {
-		let mut dispatched = None;
-		let mut local_work = 0u64;
 		approx_mitm_candidate_from_tracked(
 			self,
 			start_offset,
@@ -132,9 +130,9 @@ impl ApproximateBeamPasses for QuantumRegion {
 			search_limits,
 			proof_limits,
 			max_output,
-			&mut dispatched,
-			&mut local_work,
 		)
+		.map(|out| (out.region, out.report))
+		.map_err(|failure| failure.error)
 	}
 }
 
@@ -184,249 +182,271 @@ pub(super) fn approx_mitm_candidate_from_tracked(
 	search_limits: MitmLimits,
 	proof_limits: Limits,
 	max_output: usize,
-	dispatched: &mut Option<(usize, usize)>,
-	local_work: &mut u64,
-) -> Result<(QuantumRegion, ApproxMitmReport), WorkerError> {
-	if start_offset > source.occurrences().len() {
-		return Err(Error::InvalidId.into());
-	}
-	if !source.explicit_edges().is_empty() {
-		return Err(WorkerError::Ordering);
-	}
-	search_limits
-		.validate(1)
-		.map_err(|_| crate::optimizer::Error::Limits)?;
-	let epsilon = quest_math::dyadic_from_bits(epsilon_bits, proof_limits)?;
-	if epsilon <= RBig::from(0) || epsilon >= RBig::from(1) {
-		return Err(crate::optimizer::Error::Limits.into());
-	}
-	if source.occurrences().len() > 16_384 || source.occurrences().len() > max_output {
-		return Err(WorkerError::Budget("approx MITM input/output operations"));
-	}
-	let output_cap = max_output.min(source.limits().max_operations).min(16_384);
-	// A single replacement can contribute at most the requested depth;
-	// the public ceiling need not be allocated or charged in full.
-	let reachable_output = source
-		.occurrences()
-		.len()
-		.checked_add(search_limits.max_depth)
-		.ok_or(WorkerError::Budget("approx MITM reachable output"))?
-		.min(output_cap);
-	let output_bytes = reachable_output
-		.checked_mul(
-			size_of::<Occurrence>()
-				.checked_add(512)
-				.ok_or(WorkerError::Budget("approx MITM output storage"))?,
-		)
-		.ok_or(WorkerError::Budget("approx MITM output storage"))?;
-	// Four independent affine coefficients may be copied into the target,
-	// parent certificate, controlled certificate and retained report.
-	let coefficient_bytes = usize::try_from(proof_limits.coefficient_bits.min(16_384))
-		.ok()
-		.and_then(|bits| bits.checked_add(7))
-		.map(|bits| bits / 8)
-		.and_then(|bytes| bytes.checked_mul(2).and_then(|bytes| bytes.checked_add(64)))
-		.and_then(|bytes| bytes.checked_mul(24))
-		.ok_or(WorkerError::Budget("approx MITM target storage"))?;
-	let retained = source.retained_bytes()?;
-	let live_bytes = retained
-		.checked_mul(2)
-		.and_then(|bytes| bytes.checked_add(output_bytes))
-		.and_then(|bytes| bytes.checked_add(coefficient_bytes))
-		.and_then(|bytes| bytes.checked_add(64 * 1024))
-		.ok_or(WorkerError::Budget("approx MITM live storage"))?;
-	if live_bytes > proof_limits.bytes {
-		return Err(WorkerError::Budget("approx MITM live storage"));
-	}
-	let output_work = u64::try_from(source.provenance_arc().copy_work()?)
-		.ok()
-		.and_then(|work| {
-			u64::try_from(reachable_output).ok().and_then(|count| {
-				count
-					.checked_mul(64)
-					.and_then(|copy| work.checked_add(copy))
-			})
-		})
-		.and_then(|work| {
-			u64::try_from(search_limits.max_depth)
-				.ok()
-				.and_then(|depth| {
-					depth
-						.checked_mul(512)
-						.and_then(|lift| work.checked_add(lift))
-				})
-		})
-		.ok_or(WorkerError::Budget("approx MITM output work"))?;
-	let mut remaining_work = search_limits
-		.max_work
-		.checked_sub(output_work)
-		.filter(|remaining| *remaining > 0)
-		.ok_or(WorkerError::Budget("approx MITM output work"))?;
-	let mut report = ApproxMitmReport {
-		claim: crate::ScopedClaim::unchanged(crate::OptimizerSnapshot::Region(
-			source.snapshot_id(),
-		)),
-		provenance: Arc::clone(source.provenance_arc()),
-		before_operations: source.occurrences().len(),
-		after_operations: source.occurrences().len(),
-		candidate_window: None,
-		target_identity: None,
-		local_work: output_work,
-		outcome: None,
-	};
-	*local_work = report.local_work;
-	let mut budget = ProvenanceBudget::new(proof_limits);
-	let mut graph = budget.edit(&source)?;
-	let mut next = graph.next_occurrence();
-	for offset in start_offset..source.occurrences().len() {
-		let occurrence = source.occurrences().get(offset).ok_or(Error::InvalidId)?;
-		let operand_count = occurrence.operation.qubits().count();
-		let scan = u64::try_from(operand_count)
-			.ok()
-			.and_then(|n| n.checked_mul(16))
-			.and_then(|n| n.checked_add(128))
-			.ok_or(WorkerError::Budget("approx MITM scan work"))?;
-		charge(&mut remaining_work, &mut report, scan)?;
-		*local_work = report.local_work;
-		let SemanticOperation::Gate {
-			gate,
-			targets,
-			controls,
-		} = &occurrence.operation
-		else {
-			continue;
-		};
-		let (Gate::Rx(angle) | Gate::Ry(angle) | Gate::Rz(angle)) = gate else {
-			continue;
-		};
-		if targets.len() != 1 || controls.len() > 1 || operand_count > proof_limits.qubits.min(2) {
-			continue;
+) -> Result<crate::workers::TrackedOutput<ApproxMitmReport>, crate::workers::TrackedFailure> {
+	let mut dispatched = None;
+	let mut local_work = 0u64;
+	let result = (|| -> Result<(QuantumRegion, ApproxMitmReport), WorkerError> {
+		if start_offset > source.occurrences().len() {
+			return Err(Error::InvalidId.into());
 		}
-		let target_work = angle
-			.binding_work_estimate()?
-			.checked_add(
-				proof_limits
-					.coefficient_bits
-					.min(16_384)
-					.checked_mul(4)
-					.ok_or(WorkerError::Budget("approx MITM target work"))?,
+		if !source.explicit_edges().is_empty() {
+			return Err(WorkerError::Ordering);
+		}
+		search_limits
+			.validate(1)
+			.map_err(|_| crate::optimizer::Error::Limits)?;
+		let epsilon = quest_math::dyadic_from_bits(epsilon_bits, proof_limits)?;
+		if epsilon <= RBig::from(0) || epsilon >= RBig::from(1) {
+			return Err(crate::optimizer::Error::Limits.into());
+		}
+		if source.occurrences().len() > 16_384 || source.occurrences().len() > max_output {
+			return Err(WorkerError::Budget("approx MITM input/output operations"));
+		}
+		let output_cap = max_output.min(source.limits().max_operations).min(16_384);
+		// A single replacement can contribute at most the requested depth;
+		// the public ceiling need not be allocated or charged in full.
+		let reachable_output = source
+			.occurrences()
+			.len()
+			.checked_add(search_limits.max_depth)
+			.ok_or(WorkerError::Budget("approx MITM reachable output"))?
+			.min(output_cap);
+		let output_bytes = reachable_output
+			.checked_mul(
+				size_of::<Occurrence>()
+					.checked_add(512)
+					.ok_or(WorkerError::Budget("approx MITM output storage"))?,
 			)
-			.ok_or(WorkerError::Budget("approx MITM target work"))?;
-		charge(&mut remaining_work, &mut report, target_work)?;
-		*local_work = report.local_work;
-		let Some(target) = rotation(&occurrence.operation, proof_limits)? else {
-			continue;
+			.ok_or(WorkerError::Budget("approx MITM output storage"))?;
+		// Four independent affine coefficients may be copied into the target,
+		// parent certificate, controlled certificate and retained report.
+		let coefficient_bytes = usize::try_from(proof_limits.coefficient_bits.min(16_384))
+			.ok()
+			.and_then(|bits| bits.checked_add(7))
+			.map(|bits| bits / 8)
+			.and_then(|bytes| bytes.checked_mul(2).and_then(|bytes| bytes.checked_add(64)))
+			.and_then(|bytes| bytes.checked_mul(24))
+			.ok_or(WorkerError::Budget("approx MITM target storage"))?;
+		let retained = source.retained_bytes()?;
+		let live_bytes = retained
+			.checked_mul(2)
+			.and_then(|bytes| bytes.checked_add(output_bytes))
+			.and_then(|bytes| bytes.checked_add(coefficient_bytes))
+			.and_then(|bytes| bytes.checked_add(64 * 1024))
+			.ok_or(WorkerError::Budget("approx MITM live storage"))?;
+		if live_bytes > proof_limits.bytes {
+			return Err(WorkerError::Budget("approx MITM live storage"));
+		}
+		let output_work = u64::try_from(source.provenance_arc().copy_work()?)
+			.ok()
+			.and_then(|work| {
+				u64::try_from(reachable_output).ok().and_then(|count| {
+					count
+						.checked_mul(64)
+						.and_then(|copy| work.checked_add(copy))
+				})
+			})
+			.and_then(|work| {
+				u64::try_from(search_limits.max_depth)
+					.ok()
+					.and_then(|depth| {
+						depth
+							.checked_mul(512)
+							.and_then(|lift| work.checked_add(lift))
+					})
+			})
+			.ok_or(WorkerError::Budget("approx MITM output work"))?;
+		let mut remaining_work = search_limits
+			.max_work
+			.checked_sub(output_work)
+			.filter(|remaining| *remaining > 0)
+			.ok_or(WorkerError::Budget("approx MITM output work"))?;
+		let mut report = ApproxMitmReport {
+			claim: crate::ScopedClaim::unchanged(crate::OptimizerSnapshot::Region(
+				source.snapshot_id(),
+			)),
+			provenance: Arc::clone(source.provenance_arc()),
+			before_operations: source.occurrences().len(),
+			after_operations: source.occurrences().len(),
+			candidate_window: None,
+			target_identity: None,
+			local_work: output_work,
+			outcome: None,
 		};
-		let identity = bound_identity(&target.angle);
-		let end = offset
-			.checked_add(1)
-			.ok_or(WorkerError::Budget("approx MITM window"))?;
-		report.candidate_window = Some((offset, end));
-		report.target_identity = Some(identity.clone());
-		let worker_limits = MitmLimits {
-			max_work: remaining_work,
-			..search_limits
-		};
-		*dispatched = Some((offset, end));
-		let outcome =
-			client.approx_mitm(&target, epsilon_bits, seed, worker_limits, proof_limits)?;
-		match outcome {
-			MitmResult::Candidate(certificate) => {
-				if certificate.candidate().operations.len() > search_limits.max_depth {
-					return Err(WorkerError::RejectedOutput("approx MITM candidate depth"));
+		local_work = report.local_work;
+		let mut budget = ProvenanceBudget::new(proof_limits);
+		let mut graph = budget.edit(&source)?;
+		let mut next = graph.next_occurrence();
+		for offset in start_offset..source.occurrences().len() {
+			let occurrence = source.occurrences().get(offset).ok_or(Error::InvalidId)?;
+			let operand_count = occurrence.operation.qubits().count();
+			let scan = u64::try_from(operand_count)
+				.ok()
+				.and_then(|n| n.checked_mul(16))
+				.and_then(|n| n.checked_add(128))
+				.ok_or(WorkerError::Budget("approx MITM scan work"))?;
+			charge(&mut remaining_work, &mut report, scan)?;
+			local_work = report.local_work;
+			let SemanticOperation::Gate {
+				gate,
+				targets,
+				controls,
+			} = &occurrence.operation
+			else {
+				continue;
+			};
+			let (Gate::Rx(angle) | Gate::Ry(angle) | Gate::Rz(angle)) = gate else {
+				continue;
+			};
+			if targets.len() != 1
+				|| controls.len() > 1
+				|| operand_count > proof_limits.qubits.min(2)
+			{
+				continue;
+			}
+			let target_work = angle
+				.binding_work_estimate()?
+				.checked_add(
+					proof_limits
+						.coefficient_bits
+						.min(16_384)
+						.checked_mul(4)
+						.ok_or(WorkerError::Budget("approx MITM target work"))?,
+				)
+				.ok_or(WorkerError::Budget("approx MITM target work"))?;
+			charge(&mut remaining_work, &mut report, target_work)?;
+			local_work = report.local_work;
+			let Some(target) = rotation(&occurrence.operation, proof_limits)? else {
+				continue;
+			};
+			let identity = bound_identity(&target.angle);
+			let end = offset
+				.checked_add(1)
+				.ok_or(WorkerError::Budget("approx MITM window"))?;
+			report.candidate_window = Some((offset, end));
+			report.target_identity = Some(identity.clone());
+			let worker_limits = MitmLimits {
+				max_work: remaining_work,
+				..search_limits
+			};
+			dispatched = Some((offset, end));
+			let outcome =
+				client.approx_mitm(&target, epsilon_bits, seed, worker_limits, proof_limits)?;
+			match outcome {
+				MitmResult::Candidate(certificate) => {
+					if certificate.candidate().operations.len() > search_limits.max_depth {
+						return Err(WorkerError::RejectedOutput("approx MITM candidate depth"));
+					}
+					let interface = occurrence.operation.qubits().collect::<Vec<_>>();
+					let mut added_controls = Vec::new();
+					added_controls
+						.try_reserve_exact(controls.len())
+						.map_err(|_| WorkerError::Budget("approx MITM controls allocation"))?;
+					for (index, control) in controls.iter().enumerate() {
+						added_controls.push(quest_math::Control {
+							qubit: index
+								.checked_add(1)
+								.ok_or(WorkerError::Budget("approx MITM control index"))?,
+							positive: control.state() == ControlState::One,
+						});
+					}
+					let lifted = quest_math::lift_controlled_rotation(
+						&certificate,
+						interface.len(),
+						0,
+						&added_controls,
+						proof_limits,
+					)?;
+					let outside = source
+						.occurrences()
+						.len()
+						.checked_sub(1)
+						.ok_or(WorkerError::Budget("approx MITM output operations"))?;
+					admit_output(outside, lifted.sequence().operations.len(), output_cap).map_err(
+						|_| WorkerError::RejectedOutput("approx MITM output operations"),
+					)?;
+					let region_source = std::slice::from_ref(occurrence);
+					let input = occurrence.provenance;
+					let original_id = occurrence.id;
+					let retained_targets = Arc::clone(targets);
+					let retained_controls = Arc::clone(controls);
+					let (replacement, provenance) = candidate_replacement(
+						lifted.sequence(),
+						&interface,
+						region_source,
+						&mut next,
+						&mut budget,
+						&mut graph,
+					)?;
+					let size = outside
+						.checked_add(replacement.len())
+						.ok_or(WorkerError::Budget("approx MITM output operations"))?;
+					let mut output = Vec::new();
+					output
+						.try_reserve_exact(size)
+						.map_err(|_| WorkerError::Budget("approx MITM output allocation"))?;
+					output.extend_from_slice(
+						source.occurrences().get(..offset).ok_or(Error::InvalidId)?,
+					);
+					output.extend(replacement);
+					output.extend_from_slice(
+						source.occurrences().get(end..).ok_or(Error::InvalidId)?,
+					);
+					report.after_operations = output.len();
+					report.provenance = budget.finish(graph, next)?;
+					report.outcome = Some(MitmResult::Candidate(ApproxRegionCertificate {
+						occurrence: original_id,
+						input,
+						provenance,
+						targets: retained_targets,
+						controls: retained_controls,
+						seed,
+						original_target: identity,
+						certificate: lifted,
+					}));
+					let (program, claim) = crate::optimize::publish_region(
+						&source,
+						output,
+						&report.provenance,
+						crate::PassClaim::LocalCertified,
+					)?;
+					report.claim = claim;
+					return Ok((program, report));
 				}
-				let interface = occurrence.operation.qubits().collect::<Vec<_>>();
-				let mut added_controls = Vec::new();
-				added_controls
-					.try_reserve_exact(controls.len())
-					.map_err(|_| WorkerError::Budget("approx MITM controls allocation"))?;
-				for (index, control) in controls.iter().enumerate() {
-					added_controls.push(quest_math::Control {
-						qubit: index
-							.checked_add(1)
-							.ok_or(WorkerError::Budget("approx MITM control index"))?,
-						positive: control.state() == ControlState::One,
-					});
+				MitmResult::NoCandidate { explored } => {
+					report.outcome = Some(MitmResult::NoCandidate { explored });
 				}
-				let lifted = quest_math::lift_controlled_rotation(
-					&certificate,
-					interface.len(),
-					0,
-					&added_controls,
-					proof_limits,
-				)?;
-				let outside = source
-					.occurrences()
-					.len()
-					.checked_sub(1)
-					.ok_or(WorkerError::Budget("approx MITM output operations"))?;
-				admit_output(outside, lifted.sequence().operations.len(), output_cap)
-					.map_err(|_| WorkerError::RejectedOutput("approx MITM output operations"))?;
-				let region_source = std::slice::from_ref(occurrence);
-				let input = occurrence.provenance;
-				let original_id = occurrence.id;
-				let retained_targets = Arc::clone(targets);
-				let retained_controls = Arc::clone(controls);
-				let (replacement, provenance) = candidate_replacement(
-					lifted.sequence(),
-					&interface,
-					region_source,
-					&mut next,
-					&mut budget,
-					&mut graph,
-				)?;
-				let size = outside
-					.checked_add(replacement.len())
-					.ok_or(WorkerError::Budget("approx MITM output operations"))?;
-				let mut output = Vec::new();
-				output
-					.try_reserve_exact(size)
-					.map_err(|_| WorkerError::Budget("approx MITM output allocation"))?;
-				output
-					.extend_from_slice(source.occurrences().get(..offset).ok_or(Error::InvalidId)?);
-				output.extend(replacement);
-				output.extend_from_slice(source.occurrences().get(end..).ok_or(Error::InvalidId)?);
-				report.after_operations = output.len();
-				report.provenance = budget.finish(graph, next)?;
-				report.outcome = Some(MitmResult::Candidate(ApproxRegionCertificate {
-					occurrence: original_id,
-					input,
-					provenance,
-					targets: retained_targets,
-					controls: retained_controls,
-					seed,
-					original_target: identity,
-					certificate: lifted,
-				}));
-				let (program, claim) = crate::optimize::publish_region(
-					&source,
-					output,
-					&report.provenance,
-					crate::PassClaim::LocalCertified,
-				)?;
-				report.claim = claim;
-				return Ok((program, report));
-			}
-			MitmResult::NoCandidate { explored } => {
-				report.outcome = Some(MitmResult::NoCandidate { explored });
-			}
-			MitmResult::Incomplete { reason, explored } => {
-				report.outcome = Some(MitmResult::Incomplete { reason, explored });
-			}
-			MitmResult::Exhausted { explored } => {
-				report.outcome = Some(MitmResult::Exhausted { explored });
-			}
-			MitmResult::Unresolved {
-				precision_bits,
-				explored,
-			} => {
-				report.outcome = Some(MitmResult::Unresolved {
+				MitmResult::Incomplete { reason, explored } => {
+					report.outcome = Some(MitmResult::Incomplete { reason, explored });
+				}
+				MitmResult::Exhausted { explored } => {
+					report.outcome = Some(MitmResult::Exhausted { explored });
+				}
+				MitmResult::Unresolved {
 					precision_bits,
 					explored,
-				});
+				} => {
+					report.outcome = Some(MitmResult::Unresolved {
+						precision_bits,
+						explored,
+					});
+				}
 			}
+			return Ok((source, report));
 		}
-		return Ok((source, report));
+		Ok((source, report))
+	})();
+	match result {
+		Ok((region, report)) => Ok(crate::workers::TrackedOutput {
+			region,
+			report,
+			dispatched,
+			local_work,
+		}),
+		Err(error) => Err(crate::workers::TrackedFailure {
+			error,
+			dispatched,
+			local_work,
+		}),
 	}
-	Ok((source, report))
 }

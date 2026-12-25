@@ -76,26 +76,28 @@ fn emit(
 	value: &ClassicalValue,
 	ty: &ssa::Type,
 	allocator: &mut ssa::ValueAllocator,
-	output: &mut Vec<ssa::Instruction>,
 	span: Option<quest_language::SourceSpan>,
-) -> Result<ssa::ValueId, LanguageError> {
+) -> Result<(ssa::ValueId, Vec<ssa::Instruction>), LanguageError> {
+	let mut emitted = Vec::new();
 	let kind = match value {
 		ClassicalValue::Scalar(v) => ssa::InstructionKind::Constant(*v),
 		ClassicalValue::Array(values) => {
 			let element = ty
 				.indexed()
 				.ok_or(LanguageError::Unsupported("immutable input shape"))?;
-			let items = values
-				.iter()
-				.map(|v| emit(v, &element, allocator, output, span))
-				.collect::<Result<_, _>>()?;
+			let mut items = Vec::with_capacity(values.len());
+			for v in values {
+				let (id, nested) = emit(v, &element, allocator, span)?;
+				emitted.extend(nested);
+				items.push(id);
+			}
 			ssa::InstructionKind::Array { values: items }
 		}
 	};
 	let result = allocator.allocate(ty.clone())?;
 	let id = result.id;
-	output.push(instruction(kind, vec![result], span));
-	Ok(id)
+	emitted.push(instruction(kind, vec![result], span));
+	Ok((id, emitted))
 }
 impl Program<Verified> {
 	/// Bind every remaining input interface once, retaining immutable source and binding obligations.
@@ -173,6 +175,10 @@ impl Program<Verified> {
 			output: after,
 			bindings: records,
 		});
+		result
+			.state
+			.provenance
+			.reanchor_after_transition(crate::OptimizerSnapshot::Structured(after));
 		result.refresh_evidence()?;
 		if result.retained_bytes()? > limits.storage_bytes {
 			return Err(LanguageError::Budget("immutable input storage"));
@@ -233,7 +239,8 @@ fn specialize_graph(
 					let (ty, value) = bound
 						.get(slot)
 						.ok_or(LanguageError::Unsupported("immutable input disappeared"))?;
-					let value = emit(value, ty, &mut allocator, &mut output, item.span)?;
+					let (value, emitted) = emit(value, ty, &mut allocator, item.span)?;
+					output.extend(emitted);
 					output.push(instruction(
 						ssa::InstructionKind::Store {
 							place: ssa::Place {

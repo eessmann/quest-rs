@@ -26,16 +26,18 @@ pub use artifact::{
 	AngleData, ArtifactError, ArtifactLimits, CompilationEvidence, EvidenceScope,
 	FiniteSourceEvidence, HistoryEvidence, OccurrenceEvidence,
 };
+pub use coherent::coherent_region_from_parts;
 pub use constructed::{Constructed, MacroLocation};
 pub use exact::{
 	StructuredOccurrence, StructuredQuantumError, StructuredQuantumOptions,
 	StructuredQuantumReport, StructuredQuantumRewrite,
 };
 use lowered::source_storage;
-pub use lowered::{BlockSchedule, Executable, Lowered, StructuredResources};
+pub use lowered::{BlockSchedule, Executable, StructuredResources};
 pub use pipeline::*;
 pub use specialize::{InputBinding, InputSpecialization};
 pub use terminal::*;
+pub use verified::CompiledTargetParts;
 pub use verified::Verified;
 #[cfg(any(feature = "workers", feature = "synthesis"))]
 pub use workers::*;

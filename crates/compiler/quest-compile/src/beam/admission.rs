@@ -4,7 +4,7 @@ use super::scoring::budget_stop;
 #[cfg(feature = "workers")]
 use super::worker::{WorkerContext, admitted_epsilon};
 #[cfg(feature = "workers")]
-use crate::{ApproximationMode, BeamReport, BudgetCategory, OptimizationOptions, RBig};
+use crate::{ApproximationMode, BeamReport, BudgetCategory, RBig, TargetOptions};
 use crate::{
 	BoundRegion, BudgetLease, BudgetLedger, DependencyKind, Error, ExpansionLimits, Operation,
 	QuantumRegion, Result, StopReason, WorkAllowance,
@@ -132,7 +132,7 @@ pub(super) enum ApproxAdmission {
 #[cfg(feature = "workers")]
 pub(super) fn reserve_approx_allowance(
 	parent: &Candidate,
-	config: &OptimizationOptions,
+	config: &TargetOptions,
 	count: usize,
 	worker: WorkerContext<'_>,
 	ledger: &BudgetLedger,

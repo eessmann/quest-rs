@@ -1,15 +1,16 @@
-//! Compare orders while keeping the original and the incumbent admitted.
+//! Compare orders while keeping the original and incumbent admitted.
+//! Returns all updates by value with zero out-parameters.
 use super::{
-	BoundRegion, BudgetCategory, BudgetLease, BudgetLedger, CostComparison, CostProfile, Error,
-	FusedOrder, FusionUsage, OccurrenceId, OptimizationTarget, Result, TerminalOptions,
-	TerminalPasses, TerminalReport, TerminalStatus, as_u64, fuse_order,
+	BoundRegion, BudgetCategory, BudgetLease, BudgetLedger, CostComparison, Error, FusedOrder,
+	FusedRegion, FusionUsage, OccurrenceId, OptimizationTarget, Result, TerminalOptions,
+	TerminalReport, TerminalStatus, as_u64, commutation_schedule, fuse_order,
 };
-use crate::{OptimizerSnapshot, PassClaim, ScopedClaim};
+use crate::{CostProfile, OptimizerSnapshot, PassClaim, ScopedClaim};
 
 pub struct TerminalSearch {
 	pub(crate) report: TerminalReport,
-	pub(crate) winner: Option<(BoundRegion, BudgetLease)>,
-	pub(super) report_storage: BudgetLease,
+	pub(crate) winner: Option<(FusedRegion, BudgetLease)>,
+	pub(super) _report_storage: BudgetLease,
 }
 
 struct Search<'a> {
@@ -19,21 +20,39 @@ struct Search<'a> {
 	options: TerminalOptions,
 }
 
+struct State {
+	report: TerminalReport,
+	winner: Option<(FusedRegion, BudgetLease)>,
+}
+
 impl TerminalSearch {
-	/// The caller owns the source allowance until selection has finished.
+	/// Run terminal commutation + fusion for a full-width bound region.
 	pub(crate) fn run(
 		source: &BoundRegion,
 		options: TerminalOptions,
 		target: &OptimizationTarget,
 		ledger: &BudgetLedger,
 	) -> Result<Self> {
+		if target.deployment().width() != source.num_qubits() {
+			return Err(Error::Budget("terminal target width"));
+		}
+		Self::run_embedded(source, options, target, ledger)
+	}
+
+	/// Run terminal commutation + fusion for an embedded fragment whose width fits `target`.
+	pub(crate) fn run_embedded(
+		source: &BoundRegion,
+		options: TerminalOptions,
+		target: &OptimizationTarget,
+		ledger: &BudgetLedger,
+	) -> Result<Self> {
+		if source.num_qubits() > target.deployment().width() {
+			return Err(Error::Budget("terminal embedded width"));
+		}
 		let claim = ScopedClaim::unchanged(OptimizerSnapshot::Bound(source.snapshot_id()));
-		let mut result = Self {
-			report_storage: ledger.reserve(
-				BudgetCategory::Candidate,
-				0,
-				as_u64(size_of::<Self>())?,
-			)?,
+		let report_storage =
+			ledger.reserve(BudgetCategory::Candidate, 0, as_u64(size_of::<Self>())?)?;
+		let initial = State {
 			report: TerminalReport {
 				claim,
 				status: TerminalStatus::Complete,
@@ -55,62 +74,94 @@ impl TerminalSearch {
 			ledger,
 			options,
 		};
-		match search.explore(&mut result) {
-			Ok(()) => (),
-			Err(Error::WorkLimit) => result.report.status = TerminalStatus::WorkLimit,
-			Err(Error::Budget("compiled region storage")) => {
-				result.report.fusion.status = crate::FusionStatus::ProgramBytes;
-				result.report.status = TerminalStatus::StorageLimit;
-			}
-			Err(Error::StorageLimit | Error::Budget(_)) => {
-				result.report.status = TerminalStatus::StorageLimit;
-			}
-			Err(Error::Unsupported(_)) => result.report.status = TerminalStatus::Unscorable,
-			Err(error) => return Err(error),
-		}
-		Ok(result)
+		let state = match search.explore(initial) {
+			Ok(state) => state,
+			Err((mut state, error)) => match error {
+				Error::WorkLimit => {
+					state.report.status = TerminalStatus::WorkLimit;
+					state
+				}
+				Error::Budget("compiled region storage" | "fused region storage") => {
+					state.report.fusion.status = crate::FusionStatus::ProgramBytes;
+					state.report.status = TerminalStatus::StorageLimit;
+					state
+				}
+				Error::StorageLimit | Error::Budget(_) => {
+					state.report.status = TerminalStatus::StorageLimit;
+					state
+				}
+				Error::Unsupported(_) => {
+					state.report.status = TerminalStatus::Unscorable;
+					state
+				}
+				other => return Err(other),
+			},
+		};
+		Ok(Self {
+			report: state.report,
+			winner: state.winner,
+			_report_storage: report_storage,
+		})
 	}
 }
 
 impl Search<'_> {
-	fn explore(&self, result: &mut TerminalSearch) -> Result<()> {
+	#[allow(clippy::result_large_err)]
+	fn explore(&self, mut state: State) -> std::result::Result<State, (State, Error)> {
 		if !matches!(self.target.profile(), CostProfile::NativeV2(_)) {
-			return Err(Error::Unsupported("terminal profile"));
+			return Err((state, Error::Unsupported("terminal profile")));
 		}
-		let original = self.target.forecast_bound(self.source, self.ledger)?;
-		result.report.original = Some(original.clone());
-		result.report.published = Some(original);
+		let original = match self.target.forecast_bound(self.source, self.ledger) {
+			Ok(value) => value,
+			Err(err) => return Err((state, err)),
+		};
+		state.report.original = Some(original.clone());
+		state.report.published = Some(original);
 		let count = self.source.instructions().len();
-		let order_bytes = count
+		let order_bytes = match count
 			.checked_mul(size_of::<OccurrenceId>())
-			.ok_or(Error::StorageLimit)?;
-		let order_storage = self.ledger.reserve(
-			BudgetCategory::Candidate,
-			as_u64(count)?,
-			as_u64(order_bytes)?,
-		)?;
+			.ok_or(Error::StorageLimit)
+		{
+			Ok(value) => value,
+			Err(err) => return Err((state, err)),
+		};
+		let order_storage = match (|| -> Result<BudgetLease> {
+			self.ledger.reserve(
+				BudgetCategory::Candidate,
+				as_u64(count)?,
+				as_u64(order_bytes)?,
+			)
+		})() {
+			Ok(value) => value,
+			Err(err) => return Err((state, err)),
+		};
 		let order = self
 			.source
 			.instructions()
 			.iter()
 			.map(crate::Instruction::id)
 			.collect::<Vec<_>>();
-		let scratch = self.construction_bytes()?;
-		self.consider(result, &order, false, scratch)?;
+		let scratch = match self.construction_bytes() {
+			Ok(value) => value,
+			Err(err) => return Err((state, err)),
+		};
+		state = self.consider(state, &order, false, scratch)?;
 		drop(order);
 		drop(order_storage);
-		let schedule = self
-			.source
-			.commutation_schedule(self.options, self.ledger)?;
-		if schedule.order().iter().copied().ne(self
+		let (scheduled, _lease) = match commutation_schedule(self.source, self.options, self.ledger)
+		{
+			Ok(value) => value,
+			Err(err) => return Err((state, err)),
+		};
+		if scheduled.iter().copied().ne(self
 			.source
 			.instructions()
 			.iter()
 			.map(crate::Instruction::id))
 		{
-			self.consider(result, schedule.order(), true, scratch)?;
+			state = self.consider(state, &scheduled, true, scratch)?;
 		}
-		Ok(())
+		Ok(state)
 	}
 
 	fn construction_bytes(&self) -> Result<u64> {
@@ -137,49 +188,72 @@ impl Search<'_> {
 		as_u64(bytes)
 	}
 
+	#[allow(clippy::result_large_err)]
 	fn consider(
 		&self,
-		result: &mut TerminalSearch,
+		mut state: State,
 		order: &[OccurrenceId],
 		reordered: bool,
 		scratch: u64,
-	) -> Result<()> {
-		let mut storage = self.ledger.reserve(BudgetCategory::Candidate, 0, scratch)?;
-		let FusedOrder {
-			program,
-			matrices,
-			provenance,
-			fusions,
-			unscorable,
-		} = fuse_order(
+	) -> std::result::Result<State, (State, Error)> {
+		let mut storage = match self.ledger.reserve(BudgetCategory::Candidate, 0, scratch) {
+			Ok(value) => value,
+			Err(err) => return Err((state, err)),
+		};
+		let (
+			FusedOrder {
+				fused,
+				matrices,
+				provenance,
+				fusions,
+				unscorable,
+			},
+			fusion_usage,
+		) = match fuse_order(
 			self.source,
 			order,
 			self.options,
 			self.target,
 			self.ledger,
-			&mut result.report.fusion,
-		)?;
-		let report = &mut result.report;
+			state.report.fusion,
+		) {
+			Ok(value) => value,
+			Err(err) => return Err((state, err)),
+		};
+		state.report.fusion = fusion_usage;
 		if unscorable {
-			report.status = TerminalStatus::Unscorable;
+			state.report.status = TerminalStatus::Unscorable;
 		}
-		if let Some(graph) = provenance {
-			storage.absorb(graph)?;
+		if let Some(graph) = provenance
+			&& let Err(err) = storage.absorb(graph)
+		{
+			return Err((state, err));
 		}
 		for (_, product) in matrices {
-			storage.absorb(product)?;
+			if let Err(err) = storage.absorb(product) {
+				return Err((state, err));
+			}
 		}
-		let allowance = self.ledger.publish_bound(&program, storage)?;
-		let cost = self.target.forecast_bound(&program, self.ledger)?;
+		let allowance = match self.ledger.publish_fused(&fused, storage) {
+			Ok(value) => value,
+			Err(err) => return Err((state, err)),
+		};
+		let cost = match self.target.forecast_fused(&fused, self.ledger) {
+			Ok(value) => value,
+			Err(err) => return Err((state, err)),
+		};
 		if !reordered {
-			report.baseline = Some(cost.clone());
+			state.report.baseline = Some(cost.clone());
 		}
-		let incumbent = report.published.as_ref().ok_or(Error::InvalidId)?;
-		match self
-			.target
-			.compare_in_search(&cost, incumbent, self.ledger)?
-		{
-			CostComparison::Unscorable => report.status = TerminalStatus::Unscorable,
+		let Some(incumbent) = state.report.published.as_ref() else {
+			return Err((state, Error::InvalidId));
+		};
+		let comparison = match self.target.compare_in_search(&cost, incumbent, self.ledger) {
+			Ok(value) => value,
+			Err(err) => return Err((state, err)),
+		};
+		match comparison {
+			CostComparison::Unscorable => state.report.status = TerminalStatus::Unscorable,
 			CostComparison::Equal | CostComparison::Worse => (),
 			CostComparison::Better => {
 				let kind = if fusions == 0 {
@@ -187,14 +261,14 @@ impl Search<'_> {
 				} else {
 					PassClaim::NumericalRounding
 				};
-				report.claim = ScopedClaim::unchanged(report.claim.input())
-					.changed(OptimizerSnapshot::Bound(program.snapshot_id()), kind);
-				report.fusions = fusions;
-				report.reordered = reordered;
-				report.published = Some(cost);
-				result.winner = Some((program, allowance));
+				state.report.claim = ScopedClaim::unchanged(state.report.claim.input())
+					.changed(OptimizerSnapshot::Fused(fused.snapshot_id()), kind);
+				state.report.fusions = fusions;
+				state.report.reordered = reordered;
+				state.report.published = Some(cost);
+				state.winner = Some((fused, allowance));
 			}
 		}
-		Ok(())
+		Ok(state)
 	}
 }

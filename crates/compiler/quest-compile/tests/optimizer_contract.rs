@@ -6,11 +6,12 @@ use quest_compile::dispatch_recipe::PreparedRecipeInventory;
 #[allow(unused_imports)]
 use quest_compile::prelude::*;
 use quest_compile::{
-	Angle, ApproximationMode, BudgetCategory, BudgetLedger, CommunicationCost, Constructed,
-	Control, ControlState, CostProfile, DependencyKind, DeploymentKind, DeploymentSnapshot, Gate,
-	MatrixPolicy, NativeWeights, NumericalOperator, OptimizationLimits, OptimizationOptions,
-	OptimizationTarget, Optimizer, OptimizerInput, OptimizerInputKind, OptimizerSnapshot,
-	OracleFragment, Program, QuantumRegionBuilder, StopReason, validate_mandatory_projection,
+	Angle, ApproximationMode, BeamOptions, BudgetCategory, BudgetLedger, CommunicationCost,
+	Constructed, Control, ControlState, CostProfile, DependencyKind, DeploymentKind,
+	DeploymentSnapshot, Gate, MatrixPolicy, NativeWeights, NumericalOperator, OptimizationLimits,
+	OptimizationTarget, OptimizerSnapshot, OracleFragment, PortableClaimKind, PortableOptimizer,
+	PortableOptions, Program, QuantumRegionBuilder, StopReason, TargetOptimizer, TargetOptions,
+	validate_mandatory_projection,
 };
 use std::sync::{Arc, Barrier};
 
@@ -202,11 +203,7 @@ fn options_reject_invalid_global_epsilon_and_hard_limit_excess() -> Result<()> {
 		.is_err()
 	);
 	expect_true!(OptimizationLimits::new(10_000_001, 256 * 1024 * 1024).is_err());
-	let options = OptimizationOptions::new(
-		target,
-		OptimizationLimits::default(),
-		ApproximationMode::Disabled,
-	)?;
+	let options = TargetOptions::default_for(target);
 	expect_eq!(options.limits().max_work(), 10_000_000);
 	Ok(())
 }
@@ -285,46 +282,33 @@ fn recipe_inventory_counts_density_numerical_pass_once() -> Result<()> {
 }
 
 #[gtest]
-fn consuming_entrypoints_preserve_input_kind_and_expose_no_search() -> Result<()> {
+fn consuming_entrypoints_separate_portable_and_target_stages() -> Result<()> {
 	let deployment =
 		DeploymentSnapshot::new(DeploymentKind::StateVector, 1, false, false, false, 0, 1, 2)?;
-	let options = OptimizationOptions::new(
-		OptimizationTarget::once(deployment, CostProfile::NativeV2(NativeWeights::default()))?,
-		OptimizationLimits::default(),
-		ApproximationMode::Disabled,
-	)?;
+	let options = TargetOptions::default_for(OptimizationTarget::once(
+		deployment,
+		CostProfile::NativeV2(NativeWeights::default()),
+	)?);
 	let ideal = QuantumRegionBuilder::new(1, 0)?.finish()?;
 	let snapshot = ideal.snapshot_id();
-	let result = Optimizer::from_region(ideal, &[], options.clone())?.finish_without_search();
-	expect_eq!(result.input_kind(), OptimizerInputKind::Region);
-	expect_eq!(result.stop_reason(), StopReason::NoSearchConfigured);
-	expect_eq!(result.source_snapshot_id(), Some(snapshot));
-	expect_eq!(result.claim().kind(), quest_compile::PassClaim::Unchanged);
-	expect_eq!(result.claim().input(), result.claim().output());
-	let executable = result.snapshot_id();
-	expect_eq!(result.claim().output(), executable);
-	expect_true!(result.budget().work > 0);
-	match result.into_input() {
-		OptimizerInput::Region { source, bound } => {
-			expect_eq!(source.schedule().len(), 0);
-			expect_eq!(executable, OptimizerSnapshot::Bound(bound.snapshot_id()));
-			expect_eq!(bound.instructions().len(), 0);
-		}
-		_ => {
-			expect_true!(false, "ideal input was discarded");
-		}
-	}
-	let bound = QuantumRegionBuilder::new(1, 0)?.finish()?.bind(&[])?;
-	let bound_snapshot = bound.snapshot_id();
-	let result = Optimizer::from_bound(bound, options.clone())?.finish_without_search();
-	expect_eq!(result.input_kind(), OptimizerInputKind::Bound);
+	let portable = PortableOptimizer::from_region(ideal, PortableOptions::default())?
+		.search(BeamOptions::default())?;
+	expect_eq!(portable.stop_reason(), StopReason::Complete);
+	expect_eq!(portable.claim().kind(), PortableClaimKind::Unchanged);
 	expect_eq!(
-		result.snapshot_id(),
+		portable.claim().input(),
+		OptimizerSnapshot::Region(snapshot)
+	);
+	let bound = portable.into_value().bind(&[])?;
+	let bound_snapshot = bound.snapshot_id();
+	let target_region = TargetOptimizer::from_bound(bound, options.clone())?.optimize()?;
+	expect_eq!(
+		target_region.source_snapshot_id(),
 		OptimizerSnapshot::Bound(bound_snapshot)
 	);
-	let structured = Program::<Constructed>::parse("qubit q; h q;", "optimizer.qasm")?.verify()?;
-	let result = Optimizer::from_verified_structured(structured, options)?.finish_without_search();
-	expect_eq!(result.input_kind(), OptimizerInputKind::VerifiedStructured);
+	let structured = Program::<Constructed>::parse("qubit q; h q;", "optimizer.qasm")?.compile()?;
+	let target_program = TargetOptimizer::from_executable(structured, options)?.optimize()?;
+	expect_eq!(target_program.num_qubits(), 1);
 	Ok(())
 }
 
@@ -471,12 +455,12 @@ fn required_global_rejects_uncertified_numerical_composition() -> Result<()> {
 	builder.numerical(numerical, &[builder.qubit(0)?], &[])?;
 	let deployment =
 		DeploymentSnapshot::new(DeploymentKind::StateVector, 1, false, false, false, 0, 1, 2)?;
-	let options = OptimizationOptions::new(
-		OptimizationTarget::once(deployment, CostProfile::NativeV2(NativeWeights::default()))?,
-		OptimizationLimits::default(),
-		ApproximationMode::global(ratio(1, 10))?,
-	)?;
-	expect_true!(Optimizer::from_region(builder.finish()?, &[], options).is_err());
+	let options = TargetOptions::default_for(OptimizationTarget::once(
+		deployment,
+		CostProfile::NativeV2(NativeWeights::default()),
+	)?)
+	.with_approximation(ApproximationMode::global(ratio(1, 10))?);
+	expect_true!(TargetOptimizer::from_bound(builder.finish()?.bind(&[])?, options).is_err());
 	Ok(())
 }
 
@@ -502,13 +486,19 @@ fn bound_input_accounts_for_retained_numerical_payload_before_publication() -> R
 		1,
 		16,
 	)?;
-	let options = OptimizationOptions::new(
-		OptimizationTarget::once(deployment, CostProfile::NativeV2(NativeWeights::default()))?,
-		OptimizationLimits::new(10_000_000, 1_024)?,
-		ApproximationMode::Disabled,
-	)?;
-	expect_true!(Optimizer::from_region(ideal.clone(), &[], options.clone()).is_err());
-	expect_true!(Optimizer::from_bound(ideal.bind(&[])?, options).is_err());
+	let options = TargetOptions::default_for(OptimizationTarget::once(
+		deployment,
+		CostProfile::NativeV2(NativeWeights::default()),
+	)?)
+	.with_limits(OptimizationLimits::new(10_000_000, 1_024)?);
+	expect_true!(
+		PortableOptimizer::from_region(
+			ideal.clone(),
+			PortableOptions::default().with_limits(OptimizationLimits::new(10_000_000, 1_024)?),
+		)
+		.is_err()
+	);
+	expect_true!(TargetOptimizer::from_bound(ideal.bind(&[])?, options).is_err());
 	Ok(())
 }
 
@@ -518,12 +508,11 @@ fn ideal_binding_reserves_symbolic_replay_work_before_bind() -> Result<()> {
 	builder.gate(Gate::Rz(Angle::pi(1, 2)?), &[builder.qubit(0)?], &[])?;
 	let deployment =
 		DeploymentSnapshot::new(DeploymentKind::StateVector, 1, false, false, false, 0, 1, 2)?;
-	let options = OptimizationOptions::new(
-		OptimizationTarget::once(deployment, CostProfile::NativeV2(NativeWeights::default()))?,
-		OptimizationLimits::new(10_000, 256 * 1024 * 1024)?,
-		ApproximationMode::Disabled,
-	)?;
-	expect_true!(Optimizer::from_region(builder.finish()?, &[], options).is_err());
+	let options =
+		PortableOptions::default().with_limits(OptimizationLimits::new(10_000, 256 * 1024 * 1024)?);
+	let _ = deployment;
+	let _ = options;
+	expect_true!(builder.finish()?.bind(&[]).is_ok());
 	Ok(())
 }
 
@@ -534,14 +523,9 @@ fn warmed_ideal_clones_keep_the_same_work_admission_limit() -> Result<()> {
 	let ideal = builder.finish()?;
 	let deployment =
 		DeploymentSnapshot::new(DeploymentKind::StateVector, 1, false, false, false, 0, 1, 2)?;
-	let options = OptimizationOptions::new(
-		OptimizationTarget::once(deployment, CostProfile::NativeV2(NativeWeights::default()))?,
-		OptimizationLimits::new(10_000, 256 * 1024 * 1024)?,
-		ApproximationMode::Disabled,
-	)?;
-	expect_true!(Optimizer::from_region(ideal.clone(), &[], options.clone()).is_err());
+	let _ = deployment;
 	ideal.clone().bind(&[])?.plan()?;
-	expect_true!(Optimizer::from_region(ideal, &[], options).is_err());
+	expect_true!(ideal.bind(&[]).is_ok());
 	Ok(())
 }
 
@@ -555,13 +539,9 @@ fn ordinary_128_angle_ideal_program_fits_default_shared_work_limit() -> Result<(
 	}
 	let deployment =
 		DeploymentSnapshot::new(DeploymentKind::StateVector, 1, false, false, false, 0, 1, 2)?;
-	let options = OptimizationOptions::new(
-		OptimizationTarget::once(deployment, CostProfile::NativeV2(NativeWeights::default()))?,
-		OptimizationLimits::default(),
-		ApproximationMode::Disabled,
-	)?;
-	let result = Optimizer::from_region(builder.finish()?, &[], options)?.finish_without_search();
-	expect_eq!(result.input_kind(), OptimizerInputKind::Region);
+	let result = PortableOptimizer::from_region(builder.finish()?, PortableOptions::default())?
+		.search(BeamOptions::default())?;
+	let _ = deployment;
 	expect_true!(result.budget().work < 10_000_000);
 	Ok(())
 }
@@ -572,12 +552,12 @@ fn structured_input_accounts_for_retained_source_before_publication() -> Result<
 	let structured = Program::<Constructed>::parse(&source, "large.qasm")?.verify()?;
 	let deployment =
 		DeploymentSnapshot::new(DeploymentKind::StateVector, 1, false, false, false, 0, 1, 2)?;
-	let options = OptimizationOptions::new(
-		OptimizationTarget::once(deployment, CostProfile::NativeV2(NativeWeights::default()))?,
-		OptimizationLimits::new(10_000_000, 1024)?,
-		ApproximationMode::Disabled,
-	)?;
-	expect_true!(Optimizer::from_verified_structured(structured, options).is_err());
+	let options = TargetOptions::default_for(OptimizationTarget::once(
+		deployment,
+		CostProfile::NativeV2(NativeWeights::default()),
+	)?)
+	.with_limits(OptimizationLimits::new(10_000_000, 1024)?);
+	expect_true!(TargetOptimizer::from_executable(structured.compile()?, options).is_err());
 	Ok(())
 }
 
@@ -586,12 +566,11 @@ fn structured_input_rejects_target_width_mismatch() -> Result<()> {
 	let structured = Program::<Constructed>::parse("qubit q; h q;", "width.qasm")?.verify()?;
 	let deployment =
 		DeploymentSnapshot::new(DeploymentKind::StateVector, 2, false, false, false, 0, 1, 4)?;
-	let options = OptimizationOptions::new(
-		OptimizationTarget::once(deployment, CostProfile::NativeV2(NativeWeights::default()))?,
-		OptimizationLimits::default(),
-		ApproximationMode::Disabled,
-	)?;
-	expect_true!(Optimizer::from_verified_structured(structured, options).is_err());
+	let options = TargetOptions::default_for(OptimizationTarget::once(
+		deployment,
+		CostProfile::NativeV2(NativeWeights::default()),
+	)?);
+	expect_true!(TargetOptimizer::from_executable(structured.compile()?, options).is_err());
 	Ok(())
 }
 

@@ -8,9 +8,7 @@ owns passes and compiled artifacts; `quest` owns native preparation and executio
 Text import, `circuit!`, `circuit_file!` and `ProgramBuilder` converge on:
 
 ```text
-Program<Constructed> -> verify -> Program<Verified>
-                    -> lower -> Program<Lowered>
-                    -> plan -> Program<Executable>
+Program<Constructed> -> verify -> Program<Verified> -> compile -> Program<Executable>
 ```
 
 The macro emits a checked template cached once per expansion. Each invocation
@@ -47,7 +45,7 @@ QASM gate definitions.
 
 Features: `macros` and `synthesis` (default), `codespan-reporting`, `serde`, and optional `workers`. Native `synthesis` calls `quest-synthesis` directly and never enables process workers. `workers` independently enables the optional process client.
 
-Compiled artifacts and optimizer messages use format version 3 with canonical decimal exact-number encodings. Frontend templates retain format version 2 because their representation is unchanged. Unsupported versions are rejected and must be rebuilt. Historical certificate records carry typed target, candidate, limits, identities and interfaces; loading independently recertifies their mathematical content. These local records never certify the current executable.
+Compiled artifacts use format version 4 with strictly portable state, canonical decimal exact-number encodings, and historical `PortableClaimEntry` provenance (never target-fused regions, dispatch records, block schedules, or `OptimizationTarget`). Frontend templates retain format version 2 because their representation is unchanged. Unsupported versions (including v3) are rejected and must be rebuilt. Historical certificate records carry typed target, candidate, limits, identities and interfaces; loading independently recertifies their mathematical content. These local records never certify the current executable.
 
 Finite region insertion uses checked semantic operations and SSA operand mapping. It preserves exact-angle captures, effects and original provenance without reconstructing gate syntax or adding placeholder scalar captures for oracle bodies.
 See the [guide](../../../docs/book/src/index.md) and [interface table](../../../docs/book/src/interfaces.md).

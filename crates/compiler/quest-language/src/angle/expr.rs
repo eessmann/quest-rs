@@ -326,20 +326,20 @@ impl Angle {
                 && self.evaluate(&BTreeMap::new()).is_ok())
 	}
 	/// # Errors
-	/// Rejects foreign or missing parameters, nonfinite arithmetic, and exhausted exact-arithmetic budgets.
-	pub fn parameters(&self, output: &mut Vec<ParameterId>) -> Result<()> {
+	/// Rejects invalid parameter indices.
+	pub fn parameters(&self) -> Result<Vec<ParameterId>> {
 		match &self.0 {
-			AngleExpr::Symbolic(value) => {
-				for symbol in value.parameters() {
-					output.push(ParameterId {
+			AngleExpr::Symbolic(value) => value
+				.parameters()
+				.map(|symbol| {
+					Ok(ParameterId {
 						owner: symbol.owner().id(),
 						index: usize::try_from(symbol.index()).map_err(|_| Error::InvalidId)?,
-					});
-				}
-			}
-			AngleExpr::Negative(inner) => Self((**inner).clone()).parameters(output)?,
-			AngleExpr::Opaque(_) => {}
+					})
+				})
+				.collect(),
+			AngleExpr::Negative(inner) => Self((**inner).clone()).parameters(),
+			AngleExpr::Opaque(_) => Ok(Vec::new()),
 		}
-		Ok(())
 	}
 }

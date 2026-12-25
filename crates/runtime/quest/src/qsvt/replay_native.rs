@@ -10,7 +10,7 @@ use crate::{
 	collective::{Effect, ExecutionContext, NativeRegister, Operation, Sequence},
 	execution::{self, NativeControls},
 	native_admission::admit_dense_partition,
-	preparation::{Measured, RegisterShape, Retained, RunToken, Stamp},
+	preparation::{Measured, RegisterShape, Retained, ShapeRunToken, Stamp},
 };
 use quest_compile::{BoundGate, GateAction, dispatch_recipe::GateRecipe};
 use quest_qsvt::replay::{ReplayGate, ReplayKind};
@@ -45,7 +45,7 @@ pub type GateVisitor<'v> = &'v mut dyn FnMut(ReplayGate) -> quest_qsvt::Result<(
 /// rank's partition, and the effect must see as many gates as the dry run did.
 #[must_use = "an admitted stream has not run yet"]
 pub struct ReplayAdmission<'env> {
-	token: RunToken<'env>,
+	token: ShapeRunToken<'env>,
 	gates: usize,
 }
 impl ReplayAdmission<'_> {
@@ -147,11 +147,8 @@ impl<'env, C: ExecutionContext> ReplayGateExecutor<'env, C> {
 	) -> Result<()> {
 		const CHANGED: crate::Error =
 			crate::Error::Value("the gate stream changed after its admission");
-		if !self.stamp.accepts(&admission.token)
-			|| !admission.token.is_for(RegisterShape::of(register))
-		{
-			return Err(crate::Error::RegisterMismatch.into());
-		}
+		self.stamp
+			.verify_token(&admission.token, RegisterShape::of(register))?;
 		let mut remaining = admission.gates;
 		visit(stream, |gate| {
 			remaining = remaining.checked_sub(1).ok_or(CHANGED)?;
@@ -232,18 +229,13 @@ impl<'env, C: ExecutionContext> ReplayGateExecutor<'env, C> {
 	/// Dispatch a gate [`Self::admit_gate`] admitted, under the owner tree's token.
 	pub(crate) fn apply_gate(
 		&mut self,
-		token: &RunToken<'_>,
+		token: &ShapeRunToken<'_>,
 		register: &mut Register<'_, StateVector>,
 		gate: ReplayGate,
 	) -> crate::Result<()> {
-		debug_assert!(
-			self.stamp.accepts(token) && token.is_for(RegisterShape::of(register)),
-			"a gate runs only on the register its run admission admitted"
-		);
-		debug_assert!(
-			self.admit_gate(register.deployment(), gate).is_ok(),
-			"a gate runs only after its own admission"
-		);
+		self.stamp
+			.verify_token(token, RegisterShape::of(register))?;
+		self.admit_gate(register.deployment(), gate)?;
 		let controls = self.controls.scratch();
 		controls.load(
 			(0..self.count.get())

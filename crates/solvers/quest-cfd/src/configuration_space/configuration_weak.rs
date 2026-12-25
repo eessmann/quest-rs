@@ -271,27 +271,12 @@ impl PeriodicWeakSource {
 		request: WeakRequest,
 		limits: WeakLimits,
 	) -> WeakAttempt {
-		let mut attempt = WeakAttempt {
-			outcome: Err(invalid()),
-			resources: self.resources,
-			phase: "input admission",
-			validated_rows: 0,
-			visited_rows: 0,
-		};
-		attempt.outcome = self.run(
-			grid,
-			state,
-			request,
-			limits,
-			&mut attempt.resources,
-			&mut attempt.phase,
-			&mut attempt.validated_rows,
-			&mut attempt.visited_rows,
-		);
-		attempt
+		match self.run(grid, state, request, limits) {
+			Ok(attempt) => attempt,
+			Err(attempt) => *attempt,
+		}
 	}
 	#[allow(
-		clippy::too_many_arguments,
 		clippy::too_many_lines,
 		reason = "One auditable phase sequence preserves cumulative admission, independent physical queries and partial receipts on failure"
 	)]
@@ -301,187 +286,227 @@ impl PeriodicWeakSource {
 		state: &[Complex64],
 		request: WeakRequest,
 		limits: WeakLimits,
-		r: &mut WeakResources,
-		phase: &mut &'static str,
-		validated: &mut usize,
-		visited: &mut usize,
-	) -> Result<WeakReport, CfdError> {
-		if grid.axes() != 5 || state.len() != grid.dimension() || !request.time.is_finite() {
-			return Err(invalid());
-		}
-		r.external_bytes = add(r.external_bytes, request.additional_external_bytes)?;
-		r.caller_declared_input_preparation_work = request.caller_declared_input_preparation_work;
-		if let Some(work) = request.caller_declared_input_preparation_work {
-			r.source_work = add(r.source_work, work)?;
-		}
-		r.accessible_state_bytes = mul(state.len(), size_of::<Complex64>())?;
-		r.result_bytes = add(size_of::<WeakReport>(), size_of::<WeakAttempt>())?;
-		r.scratch_bytes = SCRATCH_BYTES;
-		// Charge traversal of all axis metadata before its capacity/validity scan.
-		r.source_work = add(
-			r.source_work,
-			add(mul(grid.axis_dimension(), 4096)?, mul(state.len(), 4096)?)?,
-		)?;
-		r.source_work = add(
-			r.source_work,
-			add(mul(self.snapshot.dynamics.retained_bytes(), 128)?, 4096)?,
-		)?;
-		r.peak_bytes = r.peak_bytes.max(add(
-			add(
-				add(r.retained_source_bytes, r.external_bytes)?,
-				r.accessible_state_bytes,
-			)?,
-			add(r.result_bytes, r.scratch_bytes)?,
-		)?);
-		admit(*r, limits)?;
-		r.grid_bytes = grid.retained_bytes()?;
-		r.peak_bytes = r.peak_bytes.max(add(
-			add(
+	) -> Result<WeakAttempt, Box<WeakAttempt>> {
+		let mut run = RunState {
+			resources: self.resources,
+			phase: "input admission",
+			validated_rows: 0,
+			visited_rows: 0,
+		};
+		let result: Result<WeakReport, CfdError> = (|| {
+			let run = &mut run;
+			let r = &mut run.resources;
+			if grid.axes() != 5 || state.len() != grid.dimension() || !request.time.is_finite() {
+				return Err(invalid());
+			}
+			r.external_bytes = add(r.external_bytes, request.additional_external_bytes)?;
+			r.caller_declared_input_preparation_work =
+				request.caller_declared_input_preparation_work;
+			if let Some(work) = request.caller_declared_input_preparation_work {
+				r.source_work = add(r.source_work, work)?;
+			}
+			r.accessible_state_bytes = mul(state.len(), size_of::<Complex64>())?;
+			r.result_bytes = add(size_of::<WeakReport>(), size_of::<WeakAttempt>())?;
+			r.scratch_bytes = SCRATCH_BYTES;
+			// Charge traversal of all axis metadata before its capacity/validity scan.
+			r.source_work = add(
+				r.source_work,
+				add(mul(grid.axis_dimension(), 4096)?, mul(state.len(), 4096)?)?,
+			)?;
+			r.source_work = add(
+				r.source_work,
+				add(mul(self.snapshot.dynamics.retained_bytes(), 128)?, 4096)?,
+			)?;
+			r.peak_bytes = r.peak_bytes.max(add(
 				add(
 					add(r.retained_source_bytes, r.external_bytes)?,
 					r.accessible_state_bytes,
 				)?,
-				r.grid_bytes,
-			)?,
-			add(r.result_bytes, r.scratch_bytes)?,
-		)?);
-		admit(*r, limits)?;
-		let recipe = KvnHistoryRecipe::new(
-			grid,
-			&self.snapshot.dynamics,
-			KvnRecipeLimits {
-				max_dimension: grid.dimension(),
-				max_bytes: limits.max_bytes,
-				max_query_work: limits.max_source_work,
-			},
-		)?;
-		let qr = recipe.resources();
-		if add(qr.row_query_bytes, 4096)? > r.scratch_bytes {
-			return Err(invalid());
-		}
-		r.row_query_work = qr.row_query_work;
-		r.maximum_row_entries = qr.maximum_row_entries;
-		*phase = "state validation";
-		let scan = scan_state(grid, state, validated)?;
-		r.supported_rows = scan.supported;
-		*phase = "contraction admission";
-		let per_row = add(
-			qr.row_query_work,
-			add(mul(qr.maximum_row_entries, 64)?, 16384)?,
-		)?;
-		r.source_work = add(r.source_work, mul(scan.supported, per_row)?)?;
-		let calls = if request.nonlinear_witness {
-			add(mul(scan.supported, 2)?, 1)?
-		} else {
-			scan.supported
-		};
-		r.physical_calls = add(r.physical_calls, calls)?;
-		r.physical_work = add(r.physical_work, mul(calls, PHYSICAL_CALL_WORK)?)?;
-		admit(*r, limits)?;
-		*phase = "contraction";
-		let zero = if request.nonlinear_witness {
-			r.physical_calls_attempted = add(r.physical_calls_attempted, 1)?;
-			Some(self.model.drift(&[0.; 5])?)
-		} else {
-			None
-		};
-		let mut accumulator = Accumulator::<6>::default();
-		let mut witness = 0.;
-		let mut energy_discrepancy = 0_f64;
-		for (row, &z) in state.iter().enumerate() {
-			if exact_zero(z) {
-				continue;
+				add(r.result_bytes, r.scratch_bytes)?,
+			)?);
+			admit(*r, limits)?;
+			r.grid_bytes = grid.retained_bytes()?;
+			r.peak_bytes = r.peak_bytes.max(add(
+				add(
+					add(
+						add(r.retained_source_bytes, r.external_bytes)?,
+						r.accessible_state_bytes,
+					)?,
+					r.grid_bytes,
+				)?,
+				add(r.result_bytes, r.scratch_bytes)?,
+			)?);
+			admit(*r, limits)?;
+			let recipe = KvnHistoryRecipe::new(
+				grid,
+				&self.snapshot.dynamics,
+				KvnRecipeLimits {
+					max_dimension: grid.dimension(),
+					max_bytes: limits.max_bytes,
+					max_query_work: limits.max_source_work,
+				},
+			)?;
+			let qr = recipe.resources();
+			if add(qr.row_query_bytes, 4096)? > r.scratch_bytes {
+				return Err(invalid());
 			}
-			*visited = add(*visited, 1)?;
-			let action = contract_row(&recipe, request.time, row, state)?;
-			let point = grid.point(row).ok_or_else(invalid)?;
-			r.physical_calls_attempted = add(r.physical_calls_attempted, 1)?;
-			let drift = self.model.drift(&point)?;
-			let coefficients = self.model.coefficients(&point)?;
-			let velocity_dot = self.model.coefficients(&drift)?;
-			let energy = finite(0.5 * cartesian_inner(&coefficients, &coefficients))?;
-			let energy_rate = finite(cartesian_inner(&coefficients, &velocity_dot))?;
-			let mass_energy = self.model.energy(&point)?;
-			energy_discrepancy = energy_discrepancy.max(finite((energy - mass_energy).abs())?);
-			let coordinate_power = finite(point.iter().zip(&drift).map(|(a, f)| a * f).sum())?;
-			energy_discrepancy =
-				energy_discrepancy.max(finite((energy_rate - coordinate_power).abs())?);
-			audit_query_capacity(r, qr.row_query_bytes, &[&point, &drift], zero.as_ref())?;
-			let observable = [point[0], point[1], point[2], point[3], point[4], energy];
-			let reference = [
-				drift[0],
-				drift[1],
-				drift[2],
-				drift[3],
-				drift[4],
-				energy_rate,
-			];
-			accumulator.push(z, action, observable, reference)?;
-			if let Some(zero) = &zero {
-				let negative: Vec<_> = point.iter().map(|x| -x).collect();
-				r.physical_calls_attempted = add(r.physical_calls_attempted, 1)?;
-				let minus = self.model.drift(&negative)?;
-				audit_query_capacity(
-					r,
-					qr.row_query_bytes,
-					&[&point, &drift, &negative, &minus],
-					Some(zero),
-				)?;
-				let squared = finite(
-					drift
-						.iter()
-						.zip(&minus)
-						.zip(zero)
-						.map(|((p, m), c)| {
-							let f = 0.5 * (p + m - 2. * c);
-							f * f
-						})
-						.sum(),
-				)?;
-				witness = finite(witness + finite(z.norm_sqr() * squared)?)?;
-			}
-		}
-		let rates = accumulator.finish(scan.probability)?;
-		let mut deviations = [0.; 5];
-		for (i, &z) in state.iter().enumerate() {
-			if !exact_zero(z) {
-				let point = grid.point(i).ok_or_else(invalid)?;
-				for axis in 0..5 {
-					let d = point[axis] - rates[axis].expectation;
-					deviations[axis] = finite(
-						deviations[axis] + finite((z.norm_sqr() / scan.probability) * d * d)?,
-					)?;
+			r.row_query_work = qr.row_query_work;
+			r.maximum_row_entries = qr.maximum_row_entries;
+			run.phase = "state validation";
+			let scan = match scan_state(grid, state) {
+				Ok(scan) => {
+					run.validated_rows = scan.validated;
+					scan
 				}
-			}
-		}
-		for d in &mut deviations {
-			*d = finite(d.sqrt())?;
-		}
-		let report = WeakReport {
-			time: request.time,
-			source_identity: self.source_identity,
-			dimension: state.len(),
-			probability: scan.probability,
-			probability_rate: accumulator.qdot,
-			rates,
-			zero_exterior_trace: scan.zero_trace,
-			outer_cell_occupation: finite(scan.outer / scan.probability)?,
-			coordinate_standard_deviations: deviations,
-			maximum_coefficient_probability: finite(scan.maximum / scan.probability)?,
-			effective_coefficients: effective_coefficients(state, scan.probability)?,
-			nonlinear_mean_square: if request.nonlinear_witness {
-				Some(finite(witness / scan.probability)?)
+				Err(failure) => {
+					run.validated_rows = failure.validated;
+					return Err(failure.error);
+				}
+			};
+			run.resources.supported_rows = scan.supported;
+			run.phase = "contraction admission";
+			let r = &mut run.resources;
+			let per_row = add(
+				qr.row_query_work,
+				add(mul(qr.maximum_row_entries, 64)?, 16384)?,
+			)?;
+			r.source_work = add(r.source_work, mul(scan.supported, per_row)?)?;
+			let calls = if request.nonlinear_witness {
+				add(mul(scan.supported, 2)?, 1)?
+			} else {
+				scan.supported
+			};
+			r.physical_calls = add(r.physical_calls, calls)?;
+			r.physical_work = add(r.physical_work, mul(calls, PHYSICAL_CALL_WORK)?)?;
+			admit(*r, limits)?;
+			run.phase = "contraction";
+			let r = &mut run.resources;
+			let zero = if request.nonlinear_witness {
+				r.physical_calls_attempted = add(r.physical_calls_attempted, 1)?;
+				Some(self.model.drift(&[0.; 5])?)
 			} else {
 				None
-			},
-			cartesian_energy_discrepancy: energy_discrepancy,
-			chart_mass_residual: self.model.diagnostics().mass_orthogonality_residual,
-			extraction_probe_error: self.snapshot.evidence.independent_probe_max_error,
-			convergence_certified: false,
-		};
-		*phase = "complete";
-		Ok(report)
+			};
+			let mut accumulator = Accumulator::<6>::default();
+			let mut witness = 0.;
+			let mut energy_discrepancy = 0_f64;
+			for (row, &z) in state.iter().enumerate() {
+				if exact_zero(z) {
+					continue;
+				}
+				run.visited_rows = add(run.visited_rows, 1)?;
+				let action = contract_row(&recipe, request.time, row, state)?;
+				let point = grid.point(row).ok_or_else(invalid)?;
+				r.physical_calls_attempted = add(r.physical_calls_attempted, 1)?;
+				let drift = self.model.drift(&point)?;
+				let coefficients = self.model.coefficients(&point)?;
+				let velocity_dot = self.model.coefficients(&drift)?;
+				let energy = finite(0.5 * cartesian_inner(&coefficients, &coefficients))?;
+				let energy_rate = finite(cartesian_inner(&coefficients, &velocity_dot))?;
+				let mass_energy = self.model.energy(&point)?;
+				energy_discrepancy = energy_discrepancy.max(finite((energy - mass_energy).abs())?);
+				let coordinate_power = finite(point.iter().zip(&drift).map(|(a, f)| a * f).sum())?;
+				energy_discrepancy =
+					energy_discrepancy.max(finite((energy_rate - coordinate_power).abs())?);
+				audit_query_capacity(r, qr.row_query_bytes, &[&point, &drift], zero.as_ref())?;
+				let observable = [point[0], point[1], point[2], point[3], point[4], energy];
+				let reference = [
+					drift[0],
+					drift[1],
+					drift[2],
+					drift[3],
+					drift[4],
+					energy_rate,
+				];
+				accumulator.push(z, action, observable, reference)?;
+				if let Some(zero) = &zero {
+					let negative: Vec<_> = point.iter().map(|x| -x).collect();
+					r.physical_calls_attempted = add(r.physical_calls_attempted, 1)?;
+					let minus = self.model.drift(&negative)?;
+					audit_query_capacity(
+						r,
+						qr.row_query_bytes,
+						&[&point, &drift, &negative, &minus],
+						Some(zero),
+					)?;
+					let squared = finite(
+						drift
+							.iter()
+							.zip(&minus)
+							.zip(zero)
+							.map(|((p, m), c)| {
+								let f = 0.5 * (p + m - 2. * c);
+								f * f
+							})
+							.sum(),
+					)?;
+					witness = finite(witness + finite(z.norm_sqr() * squared)?)?;
+				}
+			}
+			let rates = accumulator.finish(scan.probability)?;
+			let mut deviations = [0.; 5];
+			for (i, &z) in state.iter().enumerate() {
+				if !exact_zero(z) {
+					let point = grid.point(i).ok_or_else(invalid)?;
+					for axis in 0..5 {
+						let d = point[axis] - rates[axis].expectation;
+						deviations[axis] = finite(
+							deviations[axis] + finite((z.norm_sqr() / scan.probability) * d * d)?,
+						)?;
+					}
+				}
+			}
+			for d in &mut deviations {
+				*d = finite(d.sqrt())?;
+			}
+			let report = WeakReport {
+				time: request.time,
+				source_identity: self.source_identity,
+				dimension: state.len(),
+				probability: scan.probability,
+				probability_rate: accumulator.qdot,
+				rates,
+				zero_exterior_trace: scan.zero_trace,
+				outer_cell_occupation: finite(scan.outer / scan.probability)?,
+				coordinate_standard_deviations: deviations,
+				maximum_coefficient_probability: finite(scan.maximum / scan.probability)?,
+				effective_coefficients: effective_coefficients(state, scan.probability)?,
+				nonlinear_mean_square: if request.nonlinear_witness {
+					Some(finite(witness / scan.probability)?)
+				} else {
+					None
+				},
+				cartesian_energy_discrepancy: energy_discrepancy,
+				chart_mass_residual: self.model.diagnostics().mass_orthogonality_residual,
+				extraction_probe_error: self.snapshot.evidence.independent_probe_max_error,
+				convergence_certified: false,
+			};
+			run.phase = "complete";
+			Ok(report)
+		})();
+		match result {
+			Ok(report) => Ok(WeakAttempt {
+				outcome: Ok(report),
+				resources: run.resources,
+				phase: run.phase,
+				validated_rows: run.validated_rows,
+				visited_rows: run.visited_rows,
+			}),
+			Err(error) => Err(Box::new(WeakAttempt {
+				outcome: Err(error),
+				resources: run.resources,
+				phase: run.phase,
+				validated_rows: run.validated_rows,
+				visited_rows: run.visited_rows,
+			})),
+		}
 	}
+}
+struct RunState {
+	resources: WeakResources,
+	phase: &'static str,
+	validated_rows: usize,
+	visited_rows: usize,
 }
 fn audit_query_capacity(
 	r: &WeakResources,
@@ -505,23 +530,26 @@ struct Scan {
 	zero_trace: bool,
 	outer: f64,
 	maximum: f64,
+	validated: usize,
 }
-fn scan_state(
-	grid: &ConfigurationGrid,
-	state: &[Complex64],
-	validated: &mut usize,
-) -> Result<Scan, CfdError> {
+struct ScanFailure {
+	error: CfdError,
+	validated: usize,
+}
+fn scan_state(grid: &ConfigurationGrid, state: &[Complex64]) -> Result<Scan, ScanFailure> {
+	let mut validated = 0usize;
+	let fail = |error, validated| ScanFailure { error, validated };
 	let n = grid.axis_dimension();
 	// The public grid stores its uniform cell/order metadata; endpoint row sizes
 	// identify q=2 or q=3 without rounded coordinate comparisons.
 	let q = grid
 		.axis_derivative_row(0)
-		.ok_or_else(invalid)?
+		.ok_or_else(|| fail(invalid(), validated))?
 		.len()
 		.checked_sub(2)
-		.ok_or_else(invalid)?;
+		.ok_or_else(|| fail(invalid(), validated))?;
 	if !(q == 2 || q == 3) || !n.is_multiple_of(q) {
-		return Err(invalid());
+		return Err(fail(invalid(), validated));
 	}
 	let mut out = Scan {
 		probability: 0.,
@@ -529,15 +557,16 @@ fn scan_state(
 		zero_trace: true,
 		outer: 0.,
 		maximum: 0.,
+		validated: 0,
 	};
 	for (i, &z) in state.iter().enumerate() {
-		finite(z.re)?;
-		finite(z.im)?;
-		let p = finite(z.norm_sqr())?;
-		out.probability = finite(out.probability + p)?;
+		finite(z.re).map_err(|error| fail(error, validated))?;
+		finite(z.im).map_err(|error| fail(error, validated))?;
+		let p = finite(z.norm_sqr()).map_err(|error| fail(error, validated))?;
+		out.probability = finite(out.probability + p).map_err(|error| fail(error, validated))?;
 		out.maximum = out.maximum.max(p);
 		if !exact_zero(z) {
-			out.supported = add(out.supported, 1)?;
+			out.supported = add(out.supported, 1).map_err(|error| fail(error, validated))?;
 		}
 		let mut index = i;
 		let mut exterior = false;
@@ -552,13 +581,14 @@ fn scan_state(
 			out.zero_trace = false;
 		}
 		if outer {
-			out.outer = finite(out.outer + p)?;
+			out.outer = finite(out.outer + p).map_err(|error| fail(error, validated))?;
 		}
-		*validated = add(*validated, 1)?;
+		validated = add(validated, 1).map_err(|error| fail(error, validated))?;
 	}
 	if out.probability <= 0. {
-		return Err(invalid());
+		return Err(fail(invalid(), validated));
 	}
+	out.validated = validated;
 	Ok(out)
 }
 fn effective_coefficients(state: &[Complex64], q: f64) -> Result<f64, CfdError> {

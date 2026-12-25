@@ -4,7 +4,7 @@ use super::{Applied, Controls, ExecutionEnvelope, ExecutionLimits, RoutingTeleme
 use crate::{
 	RegisterDeployment,
 	collective::{Effect, ExecutionContext, Native, NativeRegister, Operation, Sequence, Step},
-	preparation::{RunToken, Stamp},
+	preparation::{ShapeRunToken, Stamp},
 	qsvt::Result,
 };
 
@@ -49,7 +49,7 @@ pub trait Part<'env>: Sized {
 	fn apply_admitted<'r>(
 		&mut self,
 		effect: &mut Effect<'_, Self::Context>,
-		token: &RunToken<'_>,
+		token: &ShapeRunToken<'_>,
 		register: &mut PartRegister<'r, 'env, Self>,
 		admitted: &Self::Admitted,
 	) -> Result<RoutingTelemetry>
@@ -65,7 +65,7 @@ pub fn admit_call<'env, 'r, P: Part<'env>>(
 	register: &PartRegister<'r, 'env, P>,
 	adjoint: bool,
 	controls: Controls,
-) -> Result<(RunToken<'env>, Admission<P::Admitted>)>
+) -> Result<(ShapeRunToken<'env>, Admission<P::Admitted>)>
 where
 	P::Context: 'r,
 {

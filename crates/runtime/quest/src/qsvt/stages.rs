@@ -11,7 +11,7 @@ use crate::{
 	environment::RuntimeResources,
 	execution::{AdmittedPlan, PreparedRegion},
 	native_admission::{admit_dense_partition, power},
-	preparation::{PreparationInputs, RegisterShape, RunToken},
+	preparation::{NumericalRunToken, PreparationInputs, RegisterShape},
 };
 use quest_compile::{BoundRegion, RegionPlan};
 use quest_qsvt::encoding::{Projection, ProjectionSpace};
@@ -110,7 +110,7 @@ impl<'env> AdmittedStages<'env> {
 impl<'env> PreparedStages<'env> {
 	/// One run admission for the owner tree: the main region's stamp covers the
 	/// continuation's, so its token serves both.
-	pub fn admit_run(&self, register: RegisterShape<'_>) -> crate::Result<RunToken<'env>> {
+	pub fn admit_run(&self, register: RegisterShape<'_>) -> crate::Result<NumericalRunToken<'env>> {
 		let current = self.main.stamp().environment().fingerprint()?;
 		self.main.admit_run(register, &current)
 	}

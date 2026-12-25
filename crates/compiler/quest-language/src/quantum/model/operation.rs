@@ -146,7 +146,91 @@ macro_rules! operand_view {
 		}
 	};
 }
+/// Access kind for classical bit dependencies inside nested `Conditional` bodies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BitAccess {
+	Read,
+	Write,
+}
+
+const MAX_CONDITIONAL_DEPTH: usize = 64;
+
 impl Operation {
+	/// Visit this operation and every body nested inside `Conditional` wrappers.
+	pub fn visit_nested(&self, visitor: &mut impl FnMut(&Self)) {
+		fn walk(op: &Operation, depth: usize, visitor: &mut impl FnMut(&Operation)) {
+			visitor(op);
+			if depth < MAX_CONDITIONAL_DEPTH
+				&& let Operation::Conditional { operation, .. } = op
+			{
+				walk(operation, depth.saturating_add(1), visitor);
+			}
+		}
+		walk(self, 0, visitor);
+	}
+
+	/// Return true if this operation or any nested `Conditional` body satisfies `predicate`.
+	#[must_use]
+	pub fn any_nested(&self, predicate: impl Fn(&Self) -> bool) -> bool {
+		let mut found = false;
+		self.visit_nested(&mut |op| {
+			if !found && predicate(op) {
+				found = true;
+			}
+		});
+		found
+	}
+
+	#[must_use]
+	pub fn contains_channel(&self) -> bool {
+		self.any_nested(|op| matches!(op, Self::Channel { .. }))
+	}
+
+	#[must_use]
+	pub fn contains_stochastic(&self) -> bool {
+		self.any_nested(|op| {
+			matches!(
+				op,
+				Self::Measure { .. } | Self::Reset { .. } | Self::Channel { .. }
+			)
+		})
+	}
+
+	#[must_use]
+	pub fn contains_non_unitary_or_opaque(&self) -> bool {
+		self.any_nested(|op| {
+			matches!(
+				op,
+				Self::Numerical { .. }
+					| Self::Oracle { .. }
+					| Self::Conditional { .. }
+					| Self::Measure { .. }
+					| Self::Reset { .. }
+					| Self::Channel { .. }
+			)
+		})
+	}
+
+	/// Count oracle queries inside this operation, recursing through `Conditional`
+	/// up to `MAX_CONDITIONAL_DEPTH`.
+	/// # Errors
+	/// Rejects excessive conditional nesting or query-count overflow.
+	pub fn nested_oracle_query_count(&self) -> Result<usize> {
+		fn count(op: &Operation, depth: usize) -> Result<usize> {
+			if depth > MAX_CONDITIONAL_DEPTH {
+				return Err(Error::Budget("conditional nesting depth"));
+			}
+			match op {
+				Operation::Oracle { fragment, .. } => Ok(fragment.query_count()),
+				Operation::Conditional { operation, .. } => {
+					count(operation, depth.saturating_add(1))
+				}
+				_ => Ok(0),
+			}
+		}
+		count(self, 0)
+	}
+
 	/// Retained operand payloads and Arc headers, counted per occurrence even when shared.
 	/// Allocator bookkeeping is excluded. Conditional body inline storage is included.
 	/// # Errors
@@ -269,12 +353,62 @@ impl SemanticOperation {
 	pub fn qubits(&self) -> impl Iterator<Item = QubitId> + Clone + '_ {
 		self.operands().qubits()
 	}
+	/// Visit this operation and every body nested inside `Conditional` wrappers.
+	pub fn visit_nested(&self, visitor: &mut impl FnMut(&Self)) {
+		fn walk(
+			op: &SemanticOperation,
+			depth: usize,
+			visitor: &mut impl FnMut(&SemanticOperation),
+		) {
+			visitor(op);
+			if depth < MAX_CONDITIONAL_DEPTH
+				&& let SemanticOperation::Conditional { operation, .. } = op
+			{
+				walk(operation, depth.saturating_add(1), visitor);
+			}
+		}
+		walk(self, 0, visitor);
+	}
+
+	/// Return true if this operation or any nested `Conditional` body satisfies `predicate`.
 	#[must_use]
-	pub const fn stochastic(&self) -> bool {
-		matches!(
-			self,
-			Self::Measure { .. } | Self::Reset { .. } | Self::Channel { .. }
-		)
+	pub fn any_nested(&self, predicate: impl Fn(&Self) -> bool) -> bool {
+		let mut found = false;
+		self.visit_nested(&mut |op| {
+			if !found && predicate(op) {
+				found = true;
+			}
+		});
+		found
+	}
+
+	#[must_use]
+	pub fn contains_channel(&self) -> bool {
+		self.any_nested(|op| matches!(op, Self::Channel { .. }))
+	}
+
+	#[must_use]
+	pub fn contains_stochastic(&self) -> bool {
+		self.any_nested(|op| {
+			matches!(
+				op,
+				Self::Measure { .. } | Self::Reset { .. } | Self::Channel { .. }
+			)
+		})
+	}
+
+	/// Visit every classical bit read or write, including inside nested `Conditional`s.
+	pub fn visit_classical_bits(&self, visitor: &mut impl FnMut(BitId, BitAccess)) {
+		self.visit_nested(&mut |op| match op {
+			Self::Measure { bit, .. } => visitor(*bit, BitAccess::Write),
+			Self::Conditional { bit, .. } => visitor(*bit, BitAccess::Read),
+			_ => {}
+		});
+	}
+
+	#[must_use]
+	pub fn stochastic(&self) -> bool {
+		self.contains_stochastic()
 	}
 	#[must_use]
 	pub const fn exact_unitary(&self) -> bool {

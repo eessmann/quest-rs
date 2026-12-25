@@ -101,6 +101,22 @@ impl CollectiveRegister<'_, '_, '_> {
 	pub const fn deployment(&self) -> crate::RegisterDeployment {
 		self.inner.deployment()
 	}
+	/// Build a single-execution default `OptimizationTarget` for this register.
+	/// # Errors
+	/// Rejects unrepresentable local amplitude counts.
+	pub fn optimization_target(&self) -> Result<quest_compile::OptimizationTarget> {
+		self.deployment().default_target()
+	}
+	/// Build an `OptimizationTarget` with explicit execution count and cost profile.
+	/// # Errors
+	/// Rejects invalid execution counts or unrepresentable local amplitude counts.
+	pub fn optimization_target_with(
+		&self,
+		expected_executions: u64,
+		profile: quest_compile::CostProfile,
+	) -> Result<quest_compile::OptimizationTarget> {
+		self.deployment().target(expected_executions, profile)
+	}
 	#[must_use]
 	pub const fn environment(&self) -> EnvironmentView<'_> {
 		self.environment.view()

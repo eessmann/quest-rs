@@ -1,0 +1,39 @@
+error[E0599]: no method named `export_compiled` found for struct `TargetPublication<K>` in the current scope
+ --> tests/ui/target_program_terminal.rs:5:18
+  |
+5 |     let _ = program.export_compiled(ArtifactLimits::default());
+  |                     ^^^^^^^^^^^^^^^ method not found in `TargetPublication<StructuredTarget>`
+
+error[E0599]: no method named `optimize_portable` found for struct `TargetPublication<K>` in the current scope
+ --> tests/ui/target_program_terminal.rs:9:18
+  |
+9 |     let _ = program.optimize_portable();
+  |                     ^^^^^^^^^^^^^^^^^ method not found in `TargetPublication<StructuredTarget>`
+
+error[E0277]: the trait bound `TargetPublication<StructuredTarget>: PortableStage` is not satisfied
+  --> tests/ui/target_program_terminal.rs:13:22
+   |
+13 |     let _ = Staged::new(program);
+   |             ----------- ^^^^^^^ the trait `PortableStage` is not implemented for `TargetPublication<StructuredTarget>`
+   |             |
+   |             required by a bound introduced by this call
+   |
+help: the following other types implement trait `PortableStage`
+  --> src/pipeline/mod.rs
+   |
+   | impl PortableStage for QuantumRegion {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `QuantumRegion`
+...
+   | impl PortableStage for BoundRegion {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `BoundRegion`
+...
+   | impl PortableStage for Program<Verified> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `quest_compile::Program<Verified>`
+note: required by a bound in `Staged::<T>::new`
+  --> src/pipeline/mod.rs
+   |
+   | impl<T: PortableStage> Staged<T> {
+   |         ^^^^^^^^^^^^^ required by this bound in `Staged::<T>::new`
+   |     #[must_use]
+   |     pub fn new(value: T) -> Self {
+   |

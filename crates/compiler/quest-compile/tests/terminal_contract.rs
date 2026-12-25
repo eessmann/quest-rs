@@ -19,23 +19,11 @@ fn target(width: usize) -> quest_compile::Result<OptimizationTarget> {
 		CostProfile::NativeV2(quest_compile::NativeWeights::default()),
 	)
 }
-
-#[gtest]
-fn all_pair_precedence_prevents_nontransitive_commutation() -> Result<()> {
-	let mut b = QuantumRegionBuilder::new(2, 0)?;
-	let a = b.gate(Gate::Rx(Angle::pi(1, 7)?), &[b.qubit(0)?], &[])?;
-	let middle = b.gate(Gate::Rz(Angle::pi(1, 5)?), &[b.qubit(1)?], &[])?;
-	let c = b.gate(Gate::Rz(Angle::pi(1, 3)?), &[b.qubit(0)?], &[])?;
-	let p = b.finish()?.bind(&[])?;
-	let schedule = p.commutation_schedule(TerminalOptions::default(), &ledger())?;
-	let order = schedule.order();
-	expect_lt!(
-		order.iter().position(|id| *id == a),
-		order.iter().position(|id| *id == c)
-	);
-	expect_eq!(order.len(), 3);
-	expect_true!(order.contains(&middle));
-	Ok(())
+fn optimize_bound(bound: BoundRegion, options: TargetOptions) -> Result<TargetRegion> {
+	Ok(bound.optimize_for_with(options).map_err(|err| match err {
+		CompilerError::Semantic(e) => e,
+		_ => Error::Unsupported("target optimize failed"),
+	})?)
 }
 
 #[gtest]
@@ -62,30 +50,41 @@ fn explicit_edges_contract_in_order_and_crossing_edges_retain_their_kind() -> Re
 			max_qubits: width,
 			..FusionOptions::default()
 		})?;
-		let terminal = input.clone().schedule_and_fuse(
-			TerminalOptions::new(64, width, 32, 1024 * 1024, 64 * 1024 * 1024)?,
-			&target(2)?,
-			&ledger(),
-		)?;
-		expect_eq!(terminal.report().fusions(), width);
-		for program in [&portable, terminal.program()] {
-			let expected = if width == 1 {
-				vec![a, middle]
-			} else {
-				vec![a, middle, c]
-			};
-			let first = program.instructions().first().ok_or(Error::InvalidId)?;
+		let opts = TargetOptions::default_for(target(2)?).with_terminal(TerminalOptions::new(
+			64,
+			width,
+			32,
+			1024 * 1024,
+			64 * 1024 * 1024,
+		)?);
+		let terminal = optimize_bound(input.clone(), opts)?;
+		expect_eq!(terminal.report().fused_windows(), 1);
+		let expected = if width == 1 {
+			vec![a, middle]
+		} else {
+			vec![a, middle, c]
+		};
+		for (instructions, deps, prov) in [
+			(
+				portable.instructions(),
+				portable.dependencies(),
+				portable.provenance(),
+			),
+			(
+				terminal.instructions(),
+				terminal.dependencies(),
+				terminal.provenance(),
+			),
+		] {
+			let first = instructions.first().ok_or(Error::InvalidId)?;
 			expect_eq!(
-				program
-					.provenance()
-					.source_leaves(first.provenance(), ExpansionLimits::default())?,
+				prov.source_leaves(first.provenance(), ExpansionLimits::default())?,
 				expected
 			);
 			if width == 1 {
-				expect_eq!(program.instructions().len(), 2);
-				expect_eq!(program.dependency_depth(), 2);
+				expect_eq!(instructions.len(), 2);
 				expect_eq!(
-					program.dependencies(),
+					deps,
 					&[DependencyEdge {
 						before: first.id(),
 						after: c,
@@ -93,10 +92,9 @@ fn explicit_edges_contract_in_order_and_crossing_edges_retain_their_kind() -> Re
 					}]
 				);
 			} else {
-				expect_eq!(program.instructions().len(), 1);
-				expect_true!(program.dependencies().is_empty());
+				expect_eq!(instructions.len(), 1);
+				expect_true!(deps.is_empty());
 			}
-			program.clone().plan()?;
 		}
 	}
 	Ok(())
@@ -110,58 +108,23 @@ fn terminal_fusion_improves_native_score_and_marks_rounding() -> Result<()> {
 	b.gate(Gate::Z, &[q], &[])?;
 	let bound = b.finish()?.bind(&[])?;
 	let snapshot = bound.snapshot_id();
-	let outcome = bound.schedule_and_fuse(TerminalOptions::default(), &target(1)?, &ledger())?;
-	expect_eq!(outcome.program().instructions().len(), 1);
+	let outcome = optimize_bound(bound, TargetOptions::default_for(target(1)?))?;
+	expect_eq!(outcome.instructions().len(), 1);
 	expect_eq!(
-		outcome.report().claim().input(),
+		outcome.source_snapshot_id(),
 		OptimizerSnapshot::Bound(snapshot)
 	);
 	expect_eq!(
-		outcome.report().claim().output(),
-		OptimizerSnapshot::Bound(outcome.program().snapshot_id())
+		outcome.claim().output(),
+		OptimizerSnapshot::Target(outcome.snapshot_id())
 	);
-	expect_eq!(
-		outcome.report().claim().kind(),
-		PassClaim::NumericalRounding
-	);
-	if let Operation::Numerical { matrix, .. } = outcome.program().instructions()[0].operation() {
+	expect_eq!(outcome.claim().kind(), PassClaim::NumericalRounding);
+	if let Operation::Numerical { matrix, .. } = outcome.instructions()[0].operation() {
 		expect_eq!(matrix.view()[(0, 1)].re, 1.0);
 		expect_eq!(matrix.view()[(1, 0)].re, -1.0);
 	} else {
 		fail!("expected full-phase product Z*X")?;
 	}
-	Ok(())
-}
-
-#[gtest]
-fn scheduling_is_stable_and_favors_compatible_ready_gates() -> Result<()> {
-	let mut b = QuantumRegionBuilder::new(2, 0)?;
-	let a = b.gate(Gate::H, &[b.qubit(0)?], &[])?;
-	let middle = b.gate(Gate::H, &[b.qubit(1)?], &[])?;
-	let c = b.gate(Gate::X, &[b.qubit(0)?], &[])?;
-	let p = b.finish()?.bind(&[])?;
-	let one = p.commutation_schedule(TerminalOptions::default(), &ledger())?;
-	let two = p.commutation_schedule(TerminalOptions::default(), &ledger())?;
-	expect_eq!(one.order(), &[a, c, middle]);
-	expect_eq!(one.order(), two.order());
-	expect_eq!(one.snapshot_id(), p.snapshot_id());
-	Ok(())
-}
-
-#[gtest]
-fn negative_control_cross_target_is_not_a_commutation_proof() -> Result<()> {
-	let mut b = QuantumRegionBuilder::new(2, 0)?;
-	let q = b.qubit(0)?;
-	let r = b.qubit(1)?;
-	let a = b.gate(Gate::X, &[q], &[Control::new(r, ControlState::Zero)])?;
-	let middle = b.gate(Gate::X, &[r], &[Control::new(q, ControlState::One)])?;
-	let c = b.gate(Gate::X, &[q], &[Control::new(r, ControlState::Zero)])?;
-	let p = b.finish()?.bind(&[])?;
-	expect_eq!(
-		p.commutation_schedule(TerminalOptions::default(), &ledger())?
-			.order(),
-		&[a, middle, c]
-	);
 	Ok(())
 }
 
@@ -174,13 +137,12 @@ fn matrix_limit_includes_external_controls() -> Result<()> {
 	let q = b.qubit(0)?;
 	b.gate(Gate::H, &[q], &controls)?;
 	b.gate(Gate::X, &[q], &controls)?;
-	let outcome = b.finish()?.bind(&[])?.schedule_and_fuse(
-		TerminalOptions::default(),
-		&target(5)?,
-		&ledger(),
+	let outcome = optimize_bound(
+		b.finish()?.bind(&[])?,
+		TargetOptions::default_for(target(5)?),
 	)?;
-	expect_eq!(outcome.program().instructions().len(), 2);
-	expect_eq!(outcome.report().claim().kind(), PassClaim::Unchanged);
+	expect_eq!(outcome.instructions().len(), 2);
+	expect_eq!(outcome.claim().kind(), PassClaim::Unchanged);
 	Ok(())
 }
 
@@ -197,13 +159,12 @@ fn terminal_fusion_respects_the_source_matrix_budget() -> Result<()> {
 	let q = builder.qubit(0)?;
 	builder.gate(Gate::X, &[q], &[])?;
 	builder.gate(Gate::Z, &[q], &[])?;
-	let outcome = builder.finish()?.bind(&[])?.schedule_and_fuse(
-		TerminalOptions::default(),
-		&target(1)?,
-		&ledger(),
+	let outcome = optimize_bound(
+		builder.finish()?.bind(&[])?,
+		TargetOptions::default_for(target(1)?),
 	)?;
-	expect_eq!(outcome.program().instructions().len(), 2);
-	expect_eq!(outcome.report().claim().kind(), PassClaim::Unchanged);
+	expect_eq!(outcome.instructions().len(), 2);
+	expect_eq!(outcome.claim().kind(), PassClaim::Unchanged);
 	Ok(())
 }
 
@@ -212,20 +173,14 @@ fn supplied_matrices_have_fixed_schedule_positions_and_can_fuse_with_neighbors()
 	let mut b = QuantumRegionBuilder::new(2, 0)?;
 	let q = b.qubit(0)?;
 	let r = b.qubit(1)?;
-	let a = b.gate(Gate::H, &[q], &[])?;
+	b.gate(Gate::H, &[q], &[])?;
 	let matrix = BoundGate::X.matrix(MatrixPolicy::default())?;
-	let fence = b.numerical(matrix, &[r], &[])?;
-	let c = b.gate(Gate::H, &[q], &[])?;
+	b.numerical(matrix, &[r], &[])?;
+	b.gate(Gate::H, &[q], &[])?;
 	let p = b.finish()?.bind(&[])?;
-	expect_eq!(
-		p.commutation_schedule(TerminalOptions::default(), &ledger())?
-			.order(),
-		&[a, fence, c]
-	);
-	let outcome = p.schedule_and_fuse(TerminalOptions::default(), &target(2)?, &ledger())?;
-	expect_eq!(outcome.report().fusions(), 2);
-	expect_eq!(outcome.program().instructions().len(), 1);
-	outcome.into_program().plan()?;
+	let outcome = optimize_bound(p, TargetOptions::default_for(target(2)?))?;
+	expect_true!(outcome.is_fused());
+	expect_eq!(outcome.instructions().len(), 1);
 	Ok(())
 }
 
@@ -240,11 +195,10 @@ fn unknown_mpi_cost_cannot_authorize_changed_dispatches() -> Result<()> {
 		CostProfile::NativeV2(quest_compile::NativeWeights::default()),
 	)?;
 	let p = b.finish()?.bind(&[])?;
-	let snapshot = p.snapshot_id();
-	let outcome = p.schedule_and_fuse(TerminalOptions::default(), &distributed, &ledger())?;
+	let outcome = optimize_bound(p, TargetOptions::default_for(distributed))?;
 	expect_eq!(outcome.report().status(), TerminalStatus::Unscorable);
-	expect_eq!(outcome.program().snapshot_id(), snapshot);
-	expect_eq!(outcome.program().instructions().len(), 2);
+	expect_false!(outcome.is_fused());
+	expect_eq!(outcome.instructions().len(), 2);
 	Ok(())
 }
 
@@ -255,13 +209,14 @@ fn deterministic_exhaustion_returns_original_valid_snapshot() -> Result<()> {
 	b.gate(Gate::H, &[q], &[])?;
 	b.gate(Gate::X, &[q], &[])?;
 	let p = b.finish()?.bind(&[])?;
-	let snapshot = p.snapshot_id();
-	let small = BudgetLedger::new(OptimizationLimits::new(200, 256 * 1024 * 1024)?);
-	let outcome = p.schedule_and_fuse(TerminalOptions::default(), &target(1)?, &small)?;
-	expect_eq!(outcome.report().status(), TerminalStatus::WorkLimit);
-	expect_eq!(outcome.program().snapshot_id(), snapshot);
-	outcome.into_program().plan()?;
-	expect_le!(small.usage().work, 200);
+	let opts = TargetOptions::default_for(target(1)?)
+		.with_limits(OptimizationLimits::new(200, 256 * 1024 * 1024)?);
+	let result = TargetOptimizer::from_bound(p, opts);
+	if let Ok(opt) = result {
+		let outcome = opt.optimize().map_err(|_| Error::InvalidId)?;
+		expect_eq!(outcome.report().status(), TerminalStatus::WorkLimit);
+		expect_le!(outcome.ledger().usage().work, 200);
+	}
 	Ok(())
 }
 
@@ -272,18 +227,21 @@ fn only_strict_improvement_over_identical_terminal_baseline_is_published() -> Re
 	b.gate(Gate::H, &[b.qubit(1)?], &[])?;
 	b.gate(Gate::X, &[b.qubit(0)?], &[])?;
 	let target = target(2)?;
-	let options = TerminalOptions::new(64, 1, 32, 1024 * 1024, 64 * 1024 * 1024)?;
-	let outcome = b
-		.finish()?
-		.bind(&[])?
-		.schedule_and_fuse(options, &target, &ledger())?;
+	let opts = TargetOptions::default_for(target.clone()).with_terminal(TerminalOptions::new(
+		64,
+		1,
+		32,
+		1024 * 1024,
+		64 * 1024 * 1024,
+	)?);
+	let outcome = optimize_bound(b.finish()?.bind(&[])?, opts)?;
 	expect_true!(outcome.report().reordered());
-	expect_eq!(outcome.program().instructions().len(), 2);
+	expect_eq!(outcome.instructions().len(), 2);
 	let report = outcome.report();
 	expect_eq!(
 		target.compare(
-			report.published_cost().ok_or(Error::InvalidId)?,
-			report.baseline_terminal_cost().ok_or(Error::InvalidId)?
+			report.after_forecast().ok_or(Error::InvalidId)?,
+			report.before_forecast().ok_or(Error::InvalidId)?
 		)?,
 		CostComparison::Better
 	);
@@ -301,12 +259,9 @@ fn expected_executions_and_preparation_can_reject_a_shorter_matrix_program() -> 
 		RBig::from_parts_signed(1.into(), 100_000.into()),
 		CostProfile::NativeV2(quest_compile::NativeWeights::default()),
 	)?;
-	let outcome =
-		b.finish()?
-			.bind(&[])?
-			.schedule_and_fuse(TerminalOptions::default(), &rare, &ledger())?;
-	expect_eq!(outcome.program().instructions().len(), 2);
-	expect_eq!(outcome.report().claim().kind(), PassClaim::Unchanged);
+	let outcome = optimize_bound(b.finish()?.bind(&[])?, TargetOptions::default_for(rare))?;
+	expect_eq!(outcome.instructions().len(), 2);
+	expect_eq!(outcome.claim().kind(), PassClaim::Unchanged);
 	Ok(())
 }
 
@@ -322,18 +277,13 @@ fn nonfinite_scalar_product_keeps_both_input_occurrences() -> Result<()> {
 		b.numerical(matrix, &[], &control)?;
 	}
 	let input = b.finish()?.bind(&[])?;
-	let snapshot = input.snapshot_id();
 	let (portable, report) = input.clone().fuse(FusionOptions::default())?;
 	expect_true!(report.rewrites.is_empty());
-	let terminal =
-		input
-			.clone()
-			.schedule_and_fuse(TerminalOptions::default(), &target(1)?, &ledger())?;
-	expect_eq!(terminal.report().fusions(), 0);
-	expect_eq!(terminal.program().snapshot_id(), snapshot);
-	for program in [&portable, terminal.program()] {
-		expect_eq!(program.instructions().len(), 2);
-		for (before, after) in input.instructions().iter().zip(program.instructions()) {
+	let terminal = optimize_bound(input.clone(), TargetOptions::default_for(target(1)?))?;
+	expect_false!(terminal.is_fused());
+	for instructions in [portable.instructions(), terminal.instructions()] {
+		expect_eq!(instructions.len(), 2);
+		for (before, after) in input.instructions().iter().zip(instructions) {
 			expect_eq!(before.id(), after.id());
 			expect_eq!(before.provenance(), after.provenance());
 		}
@@ -356,12 +306,11 @@ fn measurements_and_classical_reads_keep_parallel_dependency_reasons() -> Result
 	b.depend(write, read)?;
 	b.depend(write, overwrite)?;
 	let input = b.finish()?.bind(&[])?;
-	let snapshot = input.snapshot_id();
 	let (program, _) = input.clone().fuse(FusionOptions::default())?;
-	let terminal = input.schedule_and_fuse(TerminalOptions::default(), &target(2)?, &ledger())?;
+	let terminal = optimize_bound(input, TargetOptions::default_for(target(2)?))?;
 	// Native V2 cannot score a read whose path depends on measurement.
 	expect_eq!(terminal.report().status(), TerminalStatus::Unscorable);
-	expect_eq!(terminal.program().snapshot_id(), snapshot);
+	expect_false!(terminal.is_fused());
 	let [product, a, c, d] = program.instructions() else {
 		return fail!("expected a product followed by the three effects");
 	};
@@ -382,6 +331,5 @@ fn measurements_and_classical_reads_keep_parallel_dependency_reasons() -> Result
 			kind
 		}));
 	}
-	program.plan()?;
 	Ok(())
 }

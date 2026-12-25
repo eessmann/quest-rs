@@ -55,8 +55,7 @@ fn diagonal_cache_preserves_order_signed_controls_and_density_adjoint() -> Resul
 	let mut prepared = environment.prepare(
 		quest::Program::from_region(builder.finish()?, &[])?
 			.verify()?
-			.lower()?
-			.plan()?,
+			.compile()?,
 	)?;
 	let initial = vec![Complex64::new(0.25, 0.0); 16];
 	let mut expected = initial.clone();

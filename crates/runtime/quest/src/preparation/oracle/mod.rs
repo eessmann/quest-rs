@@ -8,7 +8,7 @@ pub use dispatch::OracleCache;
 use super::ledger::{Budget, Kind, OracleId};
 use crate::{Error, Result};
 use quest_compile::{
-	Executable, OracleFragment, Program,
+	OracleFragment,
 	dispatch_recipe::{
 		OracleProfile, RecipeLimits, discover_oracle_profiles_with_limits,
 		oracle_profile_storage_bytes,
@@ -172,25 +172,35 @@ impl OracleBodies {
 	/// profile each call path gives it.
 	pub(super) fn structured(
 		&mut self,
-		plan: &Program<Executable>,
+		num_qubits: usize,
+		ssa: &quest_compile::language::ssa::VerifiedProgram,
+		oracles: &BTreeMap<usize, OracleFragment>,
 		budget: &mut Budget,
 	) -> Result<()> {
-		if !plan.ssa().requirements().oracle() {
+		if !ssa.requirements().oracle() {
 			return Ok(());
 		}
 		let mut visited = BTreeMap::new();
 		self.structured_region(
-			plan,
-			plan.ssa().program().entry,
+			num_qubits,
+			ssa,
+			oracles,
+			ssa.program().entry,
 			&[],
 			1,
 			&mut visited,
 			budget,
 		)
 	}
+	#[expect(
+		clippy::too_many_arguments,
+		reason = "Avoids requiring a full Program<Executable> when preparing TargetProgram"
+	)]
 	fn structured_region(
 		&mut self,
-		plan: &Program<Executable>,
+		num_qubits: usize,
+		ssa: &quest_compile::language::ssa::VerifiedProgram,
+		oracles: &BTreeMap<usize, OracleFragment>,
 		region: quest_compile::language::ssa::RegionId,
 		inherited: &[bool],
 		depth: usize,
@@ -198,7 +208,7 @@ impl OracleBodies {
 		budget: &mut Budget,
 	) -> Result<()> {
 		use quest_compile::language::ssa::{GateModifier, InstructionKind};
-		if depth > 64 || inherited.len() > plan.num_qubits() {
+		if depth > 64 || inherited.len() > num_qubits {
 			return Err(Error::Value(
 				"structured oracle control or call-depth bound",
 			));
@@ -211,26 +221,19 @@ impl OracleBodies {
 			budget.charge(Kind::OracleBodies, 0, profile_bytes(inherited)?)?;
 		}
 		visited.insert(key, depth);
-		let body = plan
-			.ssa()
+		let body = ssa
 			.program()
 			.regions
 			.get(region.index())
 			.ok_or(Error::Value("structured oracle region"))?;
 		if let Some(oracle) = &body.oracle {
-			let fragment = plan
-				.oracle_captures()
+			let fragment = oracles
 				.get(&oracle.index())
 				.ok_or(Error::Value("missing structured oracle capture"))?;
-			self.include(fragment, inherited, 1, plan.num_qubits(), budget)?;
+			self.include(fragment, inherited, 1, num_qubits, budget)?;
 			return Ok(());
 		}
-		for block in plan
-			.ssa()
-			.blocks()
-			.iter()
-			.filter(|block| block.region == region)
-		{
+		for block in ssa.blocks().iter().filter(|block| block.region == region) {
 			for instruction in &block.instructions {
 				if let InstructionKind::Call {
 					region, modifiers, ..
@@ -241,7 +244,7 @@ impl OracleBodies {
 						if let GateModifier::Control { positive, count } = modifier {
 							let total =
 								controls.len().checked_add(*count).ok_or(Error::Overflow)?;
-							if total > plan.num_qubits() {
+							if total > num_qubits {
 								return Err(Error::Value(
 									"structured oracle controls exceed register",
 								));
@@ -250,7 +253,9 @@ impl OracleBodies {
 						}
 					}
 					self.structured_region(
-						plan,
+						num_qubits,
+						ssa,
+						oracles,
 						*region,
 						&controls,
 						depth.checked_add(1).ok_or(Error::Overflow)?,

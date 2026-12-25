@@ -61,7 +61,11 @@ impl HistoryDynamics for Zero {
 	) -> Result<(), CfdError> {
 		Ok(())
 	}
-	fn source(&self, _: f64, _: &mut [Complex64]) -> Result<(), CfdError> {
+	fn visit_source(
+		&self,
+		_: f64,
+		_: &mut dyn FnMut(usize, Complex64) -> Result<(), CfdError>,
+	) -> Result<(), CfdError> {
 		Ok(())
 	}
 }

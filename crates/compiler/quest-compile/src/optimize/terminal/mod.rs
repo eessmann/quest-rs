@@ -1,10 +1,10 @@
-//! Bounded commutation proofs and terminal numerical fusion.
+//! Bounded commutation proofs and internal terminal numerical fusion.
 mod search;
 use super::fusion::{FusionStatus, FusionUsage, MatrixLeases, Order, Prepared};
 use crate::{
-	BoundGate, BoundRegion, BoundSnapshotId, BudgetCategory, BudgetLease, BudgetLedger, Control,
-	CostComparison, CostProfile, DependencyKind, Error, Instruction, OccurrenceId, Operation,
-	OptimizationTarget, QubitId, Result, TargetForecast,
+	BoundGate, BoundRegion, BudgetCategory, BudgetLease, BudgetLedger, Control, CostComparison,
+	DependencyKind, Error, FusedRegion, Instruction, OccurrenceId, Operation, OptimizationTarget,
+	QubitId, Result, TargetForecast, VerifiedFusionOrder,
 };
 pub use search::TerminalSearch;
 use std::{
@@ -63,24 +63,6 @@ impl TerminalOptions {
 			matrix_bytes,
 			provenance_bytes,
 		})
-	}
-}
-
-/// A proposal tied to one immutable bound input; no executable is published yet.
-#[derive(Debug)]
-pub struct CommutationSchedule {
-	snapshot: BoundSnapshotId,
-	order: Vec<OccurrenceId>,
-	_allowance: BudgetLease,
-}
-impl CommutationSchedule {
-	#[must_use]
-	pub const fn snapshot_id(&self) -> BoundSnapshotId {
-		self.snapshot
-	}
-	#[must_use]
-	pub fn order(&self) -> &[OccurrenceId] {
-		&self.order
 	}
 }
 
@@ -146,30 +128,6 @@ impl TerminalReport {
 	#[must_use]
 	pub const fn fusions(&self) -> usize {
 		self.fusions
-	}
-}
-#[derive(Debug)]
-pub struct TerminalOutcome {
-	program: BoundRegion,
-	report: TerminalReport,
-	allowance: BudgetLease,
-	_report: BudgetLease,
-}
-impl TerminalOutcome {
-	#[must_use]
-	pub const fn program(&self) -> &BoundRegion {
-		&self.program
-	}
-	#[must_use]
-	pub const fn report(&self) -> &TerminalReport {
-		&self.report
-	}
-	#[must_use]
-	pub fn into_program(self) -> BoundRegion {
-		self.program
-	}
-	pub(crate) fn into_parts(self) -> (BoundRegion, Vec<BudgetLease>) {
-		(self.program, vec![self.allowance])
 	}
 }
 
@@ -243,225 +201,151 @@ fn affinity(a: &Operation, b: &Operation) -> u8 {
 	}
 }
 
-/// Compiler extension over shared semantic capabilities.
-pub trait TerminalPasses: Sized {
-	/// # Errors
-	/// Rejects invalid semantic candidates, incompatible interfaces, and configured resource limits.
-	fn commutation_schedule(
-		&self,
-		options: TerminalOptions,
-		ledger: &BudgetLedger,
-	) -> Result<CommutationSchedule>;
-	/// # Errors
-	/// Rejects invalid semantic candidates, incompatible interfaces, and configured resource limits.
-	fn schedule_and_fuse(
-		self,
-		options: TerminalOptions,
-		target: &OptimizationTarget,
-		ledger: &BudgetLedger,
-	) -> Result<TerminalOutcome>;
-	/// # Errors
-	/// Rejects invalid semantic candidates, incompatible interfaces, and configured resource limits.
-	fn schedule_and_fuse_embedded(
-		self,
-		options: TerminalOptions,
-		target: &OptimizationTarget,
-		ledger: &BudgetLedger,
-	) -> Result<TerminalOutcome>;
-}
-impl TerminalPasses for BoundRegion {
-	/// Build and independently check a bounded all-pair commutation proposal.
-	/// Original numerical matrices, oracle calls and effects are boundaries.
-	/// # Errors
-	/// Rejects exhausted shared resources or inconsistent ordering evidence.
-	#[expect(
-		clippy::too_many_lines,
-		reason = "Admission, all-pair precedence, and independent inversion verification form one bounded transaction"
-	)]
-	#[expect(
-		clippy::indexing_slicing,
-		reason = "All indices are constructed from a window bounded by the private 64-operation ceiling"
-	)]
-	fn commutation_schedule(
-		&self,
-		options: TerminalOptions,
-		ledger: &BudgetLedger,
-	) -> Result<CommutationSchedule> {
-		let count = self.instructions().len();
-		let bytes = count
-			.checked_mul(256)
-			.and_then(|n| {
-				self.dependencies()
-					.len()
-					.checked_mul(128)
-					.and_then(|e| n.checked_add(e))
-			})
-			.and_then(|n| n.checked_add(16 * 1024))
-			.ok_or(Error::Budget("schedule storage"))?;
-		let mut allowance =
-			ledger.reserve(BudgetCategory::Candidate, as_u64(count)?, as_u64(bytes)?)?;
+/// Build and independently check a bounded all-pair commutation proposal.
+/// Original numerical matrices, oracle calls and effects are boundaries.
+#[expect(
+	clippy::too_many_lines,
+	reason = "Admission, all-pair precedence, and independent inversion verification form one bounded transaction"
+)]
+#[expect(
+	clippy::indexing_slicing,
+	reason = "All indices are constructed from a window bounded by the private 64-operation ceiling"
+)]
+pub(super) fn commutation_schedule(
+	source: &BoundRegion,
+	options: TerminalOptions,
+	ledger: &BudgetLedger,
+) -> Result<(Vec<OccurrenceId>, BudgetLease)> {
+	let count = source.instructions().len();
+	let bytes = count
+		.checked_mul(256)
+		.and_then(|n| {
+			source
+				.dependencies()
+				.len()
+				.checked_mul(128)
+				.and_then(|e| n.checked_add(e))
+		})
+		.and_then(|n| n.checked_add(16 * 1024))
+		.ok_or(Error::Budget("schedule storage"))?;
+	let mut allowance =
+		ledger.reserve(BudgetCategory::Candidate, as_u64(count)?, as_u64(bytes)?)?;
+	charge(
+		ledger,
+		source
+			.dependencies()
+			.len()
+			.checked_mul(64)
+			.ok_or(Error::Budget("schedule work"))?,
+	)?;
+	let mandatory = source
+		.dependencies()
+		.iter()
+		.filter(|e| e.kind != DependencyKind::Quantum)
+		.map(|e| (e.before, e.after))
+		.collect::<BTreeSet<_>>();
+	let mut order = Vec::new();
+	order
+		.try_reserve_exact(count)
+		.map_err(|_| Error::Budget("schedule allocation"))?;
+	let mut start = 0usize;
+	while start < count {
+		if gate_interface(&source.instructions()[start].operation).is_none() {
+			order.push(source.instructions()[start].id);
+			start = start
+				.checked_add(1)
+				.ok_or(Error::Budget("schedule index"))?;
+			continue;
+		}
+		let end = start.saturating_add(options.window).min(count);
+		let end = (start..end)
+			.find(|i| gate_interface(&source.instructions()[*i].operation).is_none())
+			.unwrap_or(end);
+		let window = &source.instructions()[start..end];
+		let operand_visits = window.iter().try_fold(0usize, |sum, item| {
+			let (targets, controls) = gate_interface(&item.operation).ok_or(Error::InvalidId)?;
+			sum.checked_add(targets.len())
+				.and_then(|n| n.checked_add(controls.len()))
+				.and_then(|n| n.checked_add(1))
+				.ok_or(Error::Budget("schedule work"))
+		})?;
 		charge(
 			ledger,
-			self.dependencies()
-				.len()
-				.checked_mul(64)
+			operand_visits
+				.checked_mul(window.len())
+				.and_then(|n| n.checked_mul(8))
 				.ok_or(Error::Budget("schedule work"))?,
 		)?;
-		let mandatory = self
-			.dependencies()
-			.iter()
-			.filter(|e| e.kind != DependencyKind::Quantum)
-			.map(|e| (e.before, e.after))
-			.collect::<BTreeSet<_>>();
-		let mut order = Vec::new();
-		order
-			.try_reserve_exact(count)
-			.map_err(|_| Error::Budget("schedule allocation"))?;
-		let mut start = 0usize;
-		while start < count {
-			if gate_interface(&self.instructions()[start].operation).is_none() {
-				order.push(self.instructions()[start].id);
-				start = start
-					.checked_add(1)
-					.ok_or(Error::Budget("schedule index"))?;
-				continue;
+		let mut edges = [[false; 64]; 64];
+		let mut degree = [0usize; 64];
+		for later in 0..window.len() {
+			for earlier in 0..later {
+				if mandatory.contains(&(window[earlier].id, window[later].id))
+					|| !commute(&window[earlier].operation, &window[later].operation, ledger)?
+				{
+					edges[earlier][later] = true;
+					degree[later] = degree[later]
+						.checked_add(1)
+						.ok_or(Error::Budget("schedule degree"))?;
+				}
 			}
-			let end = start.saturating_add(options.window).min(count);
-			let end = (start..end)
-				.find(|i| gate_interface(&self.instructions()[*i].operation).is_none())
-				.unwrap_or(end);
-			let window = &self.instructions()[start..end];
-			let operand_visits = window.iter().try_fold(0usize, |sum, item| {
-				let (targets, controls) =
-					gate_interface(&item.operation).ok_or(Error::InvalidId)?;
-				sum.checked_add(targets.len())
-					.and_then(|n| n.checked_add(controls.len()))
-					.and_then(|n| n.checked_add(1))
-					.ok_or(Error::Budget("schedule work"))
-			})?;
+		}
+		let mut used = [false; 64];
+		let mut positions = [0usize; 64];
+		let mut previous = None::<usize>;
+		for position in 0..window.len() {
 			charge(
 				ledger,
-				operand_visits
-					.checked_mul(window.len())
-					.and_then(|n| n.checked_mul(8))
+				window
+					.len()
+					.checked_mul(8)
 					.ok_or(Error::Budget("schedule work"))?,
 			)?;
-			let mut edges = [[false; 64]; 64];
-			let mut degree = [0usize; 64];
-			for later in 0..window.len() {
-				for earlier in 0..later {
-					if mandatory.contains(&(window[earlier].id, window[later].id))
-						|| !commute(&window[earlier].operation, &window[later].operation, ledger)?
-					{
-						edges[earlier][later] = true;
-						degree[later] = degree[later]
-							.checked_add(1)
-							.ok_or(Error::Budget("schedule degree"))?;
-					}
+			let choice = (0..window.len())
+				.filter(|i| !used[*i] && degree[*i] == 0)
+				.min_by_key(|i| {
+					(
+						previous
+							.map_or(0, |p| affinity(&window[p].operation, &window[*i].operation)),
+						*i,
+					)
+				})
+				.ok_or(Error::Cycle)?;
+			used[choice] = true;
+			positions[choice] = position;
+			order.push(window[choice].id);
+			previous = Some(choice);
+			for successor in 0..window.len() {
+				if edges[choice][successor] {
+					degree[successor] = degree[successor].checked_sub(1).ok_or(Error::Cycle)?;
 				}
 			}
-			let mut used = [false; 64];
-			let mut positions = [0usize; 64];
-			let mut previous = None::<usize>;
-			for position in 0..window.len() {
-				charge(
-					ledger,
-					window
-						.len()
-						.checked_mul(8)
-						.ok_or(Error::Budget("schedule work"))?,
-				)?;
-				let choice = (0..window.len())
-					.filter(|i| !used[*i] && degree[*i] == 0)
-					.min_by_key(|i| {
-						(
-							previous.map_or(0, |p| {
-								affinity(&window[p].operation, &window[*i].operation)
-							}),
-							*i,
-						)
-					})
-					.ok_or(Error::Cycle)?;
-				used[choice] = true;
-				positions[choice] = position;
-				order.push(window[choice].id);
-				previous = Some(choice);
-				for successor in 0..window.len() {
-					if edges[choice][successor] {
-						degree[successor] = degree[successor].checked_sub(1).ok_or(Error::Cycle)?;
-					}
+		}
+		// Check inversions independently of the ready queue and edge table.
+		for later in 0..window.len() {
+			for earlier in 0..later {
+				if positions[earlier] > positions[later]
+					&& (mandatory.contains(&(window[earlier].id, window[later].id))
+						|| !commute(&window[earlier].operation, &window[later].operation, ledger)?)
+				{
+					return Err(Error::Unsupported("invalid commutation proposal"));
 				}
 			}
-			// Check inversions independently of the ready queue and edge table.
-			for later in 0..window.len() {
-				for earlier in 0..later {
-					if positions[earlier] > positions[later]
-						&& (mandatory.contains(&(window[earlier].id, window[later].id))
-							|| !commute(
-								&window[earlier].operation,
-								&window[later].operation,
-								ledger,
-							)?) {
-						return Err(Error::Unsupported("invalid commutation proposal"));
-					}
-				}
-			}
-			start = end;
 		}
-		drop(mandatory);
-		allowance.shrink(as_u64(
-			order
-				.capacity()
-				.checked_mul(size_of::<OccurrenceId>())
-				.ok_or(Error::StorageLimit)?,
-		)?)?;
-		Ok(CommutationSchedule {
-			snapshot: self.snapshot_id(),
-			order,
-			_allowance: allowance,
-		})
+		start = end;
 	}
-
-	/// Compare original order and commutation order with identical terminal fusion.
-	/// Only a strict Native V2 improvement is published. Numerical fusion changes
-	/// rounding and carries no mathematical approximation certificate.
-	/// # Errors
-	/// Rejects invalid deployment or input admission; search exhaustion returns
-	/// the best fully admitted result with an incomplete status.
-	fn schedule_and_fuse(
-		self,
-		options: TerminalOptions,
-		target: &OptimizationTarget,
-		ledger: &BudgetLedger,
-	) -> Result<TerminalOutcome> {
-		if target.deployment().width() != self.num_qubits() {
-			return Err(Error::Budget("terminal target width"));
-		}
-		self.schedule_and_fuse_embedded(options, target, ledger)
-	}
-	fn schedule_and_fuse_embedded(
-		self,
-		options: TerminalOptions,
-		target: &OptimizationTarget,
-		ledger: &BudgetLedger,
-	) -> Result<TerminalOutcome> {
-		if self.num_qubits() > target.deployment().width() {
-			return Err(Error::Budget("terminal embedded width"));
-		}
-		let input = ledger.admit_bound(&self, 0)?;
-		let result = TerminalSearch::run(&self, options, target, ledger)?;
-		let (program, allowance) = result.winner.unwrap_or((self, input));
-		Ok(TerminalOutcome {
-			program,
-			allowance,
-			report: result.report,
-			_report: result.report_storage,
-		})
-	}
+	drop(mandatory);
+	allowance.shrink(as_u64(
+		order
+			.capacity()
+			.checked_mul(size_of::<OccurrenceId>())
+			.ok_or(Error::StorageLimit)?,
+	)?)?;
+	Ok((order, allowance))
 }
 
 struct FusedOrder {
-	program: BoundRegion,
+	fused: FusedRegion,
 	fusions: usize,
 	unscorable: bool,
 	matrices: MatrixLeases,
@@ -474,8 +358,9 @@ fn fuse_order(
 	options: TerminalOptions,
 	target: &OptimizationTarget,
 	ledger: &BudgetLedger,
-	usage: &mut FusionUsage,
-) -> Result<FusedOrder> {
+	usage: FusionUsage,
+) -> Result<(FusedOrder, FusionUsage)> {
+	let mut usage = usage;
 	let mut prepared = Prepared::new(source, usize::MAX, options.provenance_bytes, Some(ledger))?;
 	let by_id = source
 		.instructions()
@@ -494,7 +379,7 @@ fn fuse_order(
 		options.matrix_bytes,
 		usize::MAX,
 		usize::MAX,
-		usage,
+		&mut usage,
 		Some(ledger),
 	)?;
 	let mut fusions = 0usize;
@@ -551,14 +436,17 @@ fn fuse_order(
 	}
 	drop(by_id);
 	prepared.history.retain_next_occurrence(next_occurrence);
-	let (program, provenance) = publish_order(source, order, output, prepared, fusions)?;
-	Ok(FusedOrder {
-		program,
-		fusions,
-		unscorable,
-		matrices: budget.into_leases(),
-		provenance,
-	})
+	let (fused, provenance) = publish_order(source, order, output, prepared, fusions)?;
+	Ok((
+		FusedOrder {
+			fused,
+			fusions,
+			unscorable,
+			matrices: budget.into_leases(),
+			provenance,
+		},
+		usage,
+	))
 }
 
 /// An isolated score has no publication history. Both forecasts borrow
@@ -586,22 +474,24 @@ fn publish_order(
 	output: Vec<Instruction>,
 	prepared: Prepared,
 	fusions: usize,
-) -> Result<(BoundRegion, Option<BudgetLease>)> {
+) -> Result<(FusedRegion, Option<BudgetLease>)> {
 	let dependencies =
 		prepared
 			.trace
 			.verify(source, order.iter().copied(), &output, &prepared.history)?;
-	let program = source.clone();
 	if fusions == 0
 		&& order
 			.iter()
 			.copied()
 			.eq(source.instructions().iter().map(Instruction::id))
 	{
-		return Ok((program, None));
+		let identity = VerifiedFusionOrder::identity(source)?;
+		return Ok((source.clone().into_fused(identity)?, None));
 	}
-	let program = program.replace_compiled(output, dependencies, Arc::new(prepared.history))?;
+	let verified =
+		VerifiedFusionOrder::verify(source, output, dependencies, Arc::new(prepared.history))?;
+	let fused = source.clone().into_fused(verified)?;
 	let mut graph = prepared.provenance.ok_or(Error::InvalidId)?;
-	graph.shrink(as_u64(program.provenance().retained_bytes()?)?)?;
-	Ok((program, Some(graph)))
+	graph.shrink(as_u64(fused.provenance().retained_bytes()?)?)?;
+	Ok((fused, Some(graph)))
 }

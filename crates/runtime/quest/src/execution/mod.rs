@@ -17,4 +17,4 @@ pub use matrix::{
 };
 #[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
 pub use region::{AdmittedPlan, PreparedRegion};
-pub use structured::{PreparedProgram, SampleResult};
+pub use structured::{Preparable, PreparedProgram, SampleResult};

@@ -26,6 +26,7 @@ mod generator;
 mod optimize;
 mod optimizer_contracts;
 mod oracle;
+mod pipeline;
 mod structured;
 #[cfg(any(feature = "workers", feature = "synthesis"))]
 mod workers;
@@ -41,15 +42,16 @@ pub use diagnostics::{CompilerError, LanguageError};
 #[cfg(any(feature = "workers", feature = "synthesis"))]
 pub use generator::*;
 pub use optimize::{
-	AffinePhaseOperation, BoundParityPasses, Cnot, CommutationSchedule, ExactOptions, ExactPasses,
-	FusionOptions, FusionStatus, LinearCandidateStrategy, LinearOptions, LinearPasses,
-	LinearReport, LinearRewrite, LinearSynthesis, LogicalChange, LogicalEstimate, NumericalPasses,
+	AffinePhaseOperation, BoundParityPasses, Cnot, ExactOptions, ExactPasses, FusionOptions,
+	FusionStatus, LinearCandidateStrategy, LinearOptions, LinearPasses, LinearReport,
+	LinearRewrite, LinearSynthesis, LogicalChange, LogicalEstimate, NumericalPasses,
 	OptimizationReport, ParityOptions, ParityPasses, ParityReport, ParitySynthesis, Rewrite,
-	RewriteKind, SimulatorProfile, TerminalOptions, TerminalOutcome, TerminalPasses,
-	TerminalReport, TerminalStatus, fold_parity, fold_parity_candidate, synthesize_cnot,
+	RewriteKind, SimulatorProfile, TerminalOptions, TerminalReport, TerminalStatus, fold_parity,
+	fold_parity_candidate, synthesize_cnot,
 };
 pub use optimizer_contracts::*;
 pub use oracle::OracleExport;
+pub use pipeline::*;
 pub use structured::*;
 #[cfg(feature = "workers")]
 pub use workers::ZxPasses;
@@ -96,8 +98,9 @@ pub mod prelude {
 	#[cfg(feature = "workers")]
 	pub use crate::{ApproximateBeamPasses, MeetInTheMiddlePasses, ZxPasses};
 	pub use crate::{
-		BoundParityPasses, ExactPasses, LinearPasses, NumericalPasses, OracleExport, ParityPasses,
-		TerminalPasses,
+		BoundParityPasses, BoundRegionExt, ExactPasses, LinearPasses, NumericalPasses,
+		OracleExport, ParityPasses, PortableOptimize, PortablePass, PortablePassExt,
+		TargetOptimize,
 	};
 }
 

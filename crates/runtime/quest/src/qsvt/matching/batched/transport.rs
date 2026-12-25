@@ -149,7 +149,8 @@ impl RoutingWorkspace {
 				.push(quest_sys::QuestComplex { re: 0.0, im: 0.0 });
 		}
 		if !self.indices.is_empty() {
-			state.read_indexed(&self.indices, &mut self.values)?;
+			let values = std::mem::take(&mut self.values);
+			self.values = state.read_indexed(&self.indices, values)?;
 		}
 		Ok(())
 	}
