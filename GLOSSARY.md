@@ -241,6 +241,14 @@ _Avoid_: Pauli word, Pauli axis, signed Pauli
 A Hermitian operator written as distinct **Pauli strings** of one width, each with an exact real weight. Its terms have no order: listing them differently gives the same sum.
 _Avoid_: Hamiltonian (a role a sum can play), Hermitian Pauli sum, Pauli list
 
+**Pauli rotation**:
+The operation exp(−iθP/2) for a **Pauli string** P with two or more letters, acting only on those qubits. With one letter it is the ordinary `rx`, `ry` or `rz`, and with none it is a global phase.
+_Avoid_: Pauli gadget (QuEST's name for its own call), Pauli exponential
+
+**Pauli ladder**:
+A **Pauli rotation** written as basis changes and CNOTs around one `rz`. It is a **conjugation**, so only the `rz` needs the controls.
+_Avoid_: CNOT staircase, decomposition (alone)
+
 ## Linear qubits
 
 **Linear qubit**:
