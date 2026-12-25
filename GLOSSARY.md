@@ -307,6 +307,10 @@ _Avoid_: compute–uncompute, sandwich
 Running one **routine** when a qubit is 0 and another when it is 1. If they are the same routine, the qubit is not needed.
 _Avoid_: multiplexer, branch (that is run-time control flow)
 
+**Projector rotation**:
+A rotation of a QSVT transform's response qubit whose direction depends on whether the encoding's qubits lie inside a projector. Each phase of the transform gives one.
+_Avoid_: phase gadget, projector-controlled phase
+
 **Intended operator**:
 The exact operator that an approximating **routine** stands for, such as the evolution of a **Pauli sum** for a given time.
 _Avoid_: target (that is a deployment), ideal circuit

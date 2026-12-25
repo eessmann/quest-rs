@@ -6,7 +6,7 @@ A matching encoding's gate stream is generated in exactly one place, from a **ma
 - each colour's walks visit exactly its records;
 - every record lies in the header's domain, and the records' count and digest match the header.
 
-The stream is verified against the direct matching kernel, never against a second copy of itself (ADR-0002).
+The stream is verified against the direct matching kernel, never against a second copy of itself (ADR-0002). [ADR 0037](0037-qsvt-is-built-from-ordinary-routines.md) replaces that kernel with a comparison against the source matrix and the native kernel.
 
 ## Considered Options
 
