@@ -3,7 +3,7 @@ use super::{BlockId, SemanticError};
 use petgraph::{algo::dominators::simple_fast, graph::DiGraph};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) struct Dominance {
+pub(in crate::ssa) struct Dominance {
 	intervals: BTreeMap<BlockId, (usize, usize)>,
 }
 impl Dominance {

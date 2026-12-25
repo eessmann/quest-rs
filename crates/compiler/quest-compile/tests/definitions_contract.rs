@@ -82,3 +82,14 @@ fn adjoint_reverses_explicit_edges_without_serializing_independent_gates() -> Re
 	expect_eq!(inverse.dependency_depth(), 2);
 	Ok(())
 }
+
+#[gtest]
+fn adjoint_schedules_independent_gates_in_canonical_occurrence_order() -> Result<()> {
+	let mut body = QuantumRegionBuilder::new(3, 0)?;
+	let g0 = body.gate(Gate::H, &[body.qubit(0)?], &[])?;
+	let g1 = body.gate(Gate::X, &[body.qubit(1)?], &[])?;
+	let g2 = body.gate(Gate::Z, &[body.qubit(2)?], &[])?;
+	let inverse = body.finish()?.into_unitary()?.adjoint()?.into_program();
+	expect_eq!(inverse.schedule(), &[g0, g1, g2]);
+	Ok(())
+}

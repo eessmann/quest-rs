@@ -47,6 +47,8 @@ pub struct ProgramLimits {
 	pub max_qubits: usize,
 	pub max_bits: usize,
 	pub max_operations: usize,
+	/// Maximum explicit or derived dependency edges retained in a region graph.
+	pub max_dependencies: usize,
 	/// Distinct live padded matrix payloads, including Gram scratch during channel admission.
 	pub max_matrix_bytes: usize,
 	/// Maximum retained rewrite-history storage.
@@ -65,6 +67,7 @@ impl Default for ProgramLimits {
 			max_qubits: 1024,
 			max_bits: 1 << 20,
 			max_operations: 1 << 20,
+			max_dependencies: 4 << 20,
 			max_matrix_bytes: 64 * 1024 * 1024,
 			max_provenance_bytes: 64 * 1024 * 1024,
 		}

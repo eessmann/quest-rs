@@ -506,12 +506,15 @@ impl QuantumRegionBuilder {
 	}
 	/// Adds an explicit order constraint. Acyclicity is established at finish.
 	/// # Errors
-	/// Rejects occurrence identifiers that do not belong to this program.
+	/// Rejects occurrence identifiers that do not belong to this program or exhausted dependency limits.
 	pub fn depend(&mut self, before: OccurrenceId, after: OccurrenceId) -> Result<()> {
 		for id in [before, after] {
 			if id.owner != self.owner || id.index >= self.occurrences.len() {
 				return Err(Error::InvalidId);
 			}
+		}
+		if self.explicit_edges.len() >= self.limits.max_dependencies {
+			return Err(Error::Budget("dependency count"));
 		}
 		self.explicit_edges.push((before, after));
 		Ok(())
