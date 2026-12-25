@@ -351,7 +351,7 @@ after](https://github.com/quantinuum/tket2/blob/9ff1a5b2bc2fba4ed9fe5888bce5f477
 | [tket2 2154](https://github.com/quantinuum/tket2/issues/2154) | Removing a return-borrow pair also removed the order between two exits. |
 | [Guppy 1669](https://github.com/quantinuum/guppylang/issues/1669), [1859](https://github.com/quantinuum/guppylang/pull/1859) | A static bounds check rejected a valid access inside a size guard. The check was disabled. |
 | [Guppy 2652](https://github.com/quantinuum/guppylang/pull/2652) | `a[0] = qubit()` compiled, then trapped, because the old qubit was still in place. It is now a compile error. |
-| [CUDA-Q 5814](https://github.com/NVIDIA/cuda-quantum/issues/5814), fixed by [5823](https://github.com/NVIDIA/cuda-quantum/pull/5823) | `memtoreg` kept a qubit as a wire while a run-time index still reached it through memory. The result was a missed gate or a verifier error. |
+| [CUDA-Q 5814](https://github.com/NVIDIA/cuda-quantum/issues/5814), fixed by [5836](https://github.com/NVIDIA/cuda-quantum/pull/5836) after [5823](https://github.com/NVIDIA/cuda-quantum/pull/5823), which has a worked example, was closed unmerged | `memtoreg` kept a qubit as a wire while a run-time index still reached it through memory. The result was a missed gate or a verifier error. |
 | [CUDA-Q source comment](https://github.com/NVIDIA/cuda-quantum/blob/b6b6952e1bb290e173f1a401ec92406ed647d45a/cudaq/lib/Optimizer/Transforms/MemToReg.cpp#L288-L296) | Two references to one qubit became two locations, "silently dropping the first gate". |
 | [CUDA-Q 5927](https://github.com/NVIDIA/cuda-quantum/pull/5927), [5944](https://github.com/NVIDIA/cuda-quantum/issues/5944), [5953](https://github.com/NVIDIA/cuda-quantum/pull/5953) | The linear rule was tightened, broke nested `if` programs, and was relaxed again within two days. |
 | [CUDA-Q 5795](https://github.com/NVIDIA/cuda-quantum/issues/5795) | An index near 2^61 wrapped to a low qubit instead of failing. |
@@ -470,11 +470,18 @@ still connect its neighbours; tket2 2154 is the regression to copy as a test.
   qubit. If whole registers do not keep that number small, verification could
   cost more than today's.
 
-### New questions
+### After the failed-run decision
 
-1. Should a broadcast gate test all lanes before the first one runs? A group
-   `take` would. Today earlier lanes run first, so `completed_quantum` would
-   change for that failure. This belongs with
-   [issue 109](https://github.com/eessmann/quest-rs/issues/109).
-2. Must quest-rs report the same trap when two independent operations could both
-   fail? HUGR and Guppy give this up.
+[Issue 109](https://github.com/eessmann/quest-rs/issues/109#issuecomment-8076981543)
+was settled while this note was being written. It removes the first risk above
+and answers both questions this note raised:
+
+- **Lane tests.** A group `take` may test every lane before the first one runs.
+  Gates that ran before a failure are no longer promised or counted.
+- **Which trap.** The first classical failure in program order is the one
+  reported, so traps stay in sequence. This confirms rule 8.
+
+It also changes rule 7. The order token now passes through measurements, resets
+and every operation that may trap, not through outputs, which a failed run never
+returns. **Inference:** that chain already fixes the order of samples, so one
+token may be enough and a separate sampling token may be redundant.
