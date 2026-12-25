@@ -1,0 +1,10 @@
+qubit[8] q; bit[8] c; bit[8] d;
+c[0]=measure q[0]; t q[0]; h q[0]; d[0]=measure q[0];
+c[1]=measure q[1]; t q[1]; h q[1]; d[1]=measure q[1];
+c[2]=measure q[2]; t q[2]; h q[2]; d[2]=measure q[2];
+c[3]=measure q[3]; t q[3]; h q[3]; d[3]=measure q[3];
+c[4]=measure q[4]; t q[4]; h q[4]; d[4]=measure q[4];
+c[5]=measure q[5]; t q[5]; h q[5]; d[5]=measure q[5];
+c[6]=measure q[6]; t q[6]; h q[6]; d[6]=measure q[6];
+c[7]=measure q[7]; t q[7]; h q[7]; d[7]=measure q[7];
+output bit[8] r = d;

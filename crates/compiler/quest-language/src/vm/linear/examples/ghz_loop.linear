@@ -1,0 +1,35 @@
+region <main>  (ordered)
+  block0(%0: order)
+    %9: qreg<6> q = allocate
+    v2 = const 0
+    %10: qubit q[0], %11: qreg<6 without 0> q = take %9 at [0]
+    %12: qubit q[0] = h %10
+    v5 = const 4
+    v6 = const 1
+    v8 = const 1
+    assert   [order %0 -> %13]
+    %14: qreg<6> q = put %12 at 0 into %11
+    jump block1(v2; %14, %13)
+  block1(v37; %1: qreg<6> q, %2: order)
+    v17 = const 1
+    v18 = LessEqual v37, v5
+    v19 = const 0
+    v20 = GreaterEqual v37, v5
+    v21 = And v17, v18
+    v22 = And v19, v20
+    v23 = Or v21, v22
+    if v23 then block2(v37; %1, %2) else block4(v37; %1, %2)
+  block2(v38; %3: qreg<6> q, %4: order)
+    v27 = const 1
+    v28 = Add v37, v27
+    %15: qubit, %16: qubit, %17: held<6, 2 out> q = take %3[v37], %3[v28]
+    %18: qubit, %19: qubit = cx %15, %16
+    %20: qreg<6> q = put %18, %19 back into %17
+    jump block3(v38, v37; %20, %4)
+  block3(v39, v40; %5: qreg<6> q, %6: order)
+    v31, v32 = next of v39
+    if v32 then block1(v31; %5, %6) else block4(v31; %5, %6)
+  block4(v41; %7: qreg<6> q, %8: order)
+    %21: qreg<6> q = v34 = measure %7   [order %8 -> %22]
+    store c = v34
+    return %21, %22

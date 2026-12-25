@@ -1,0 +1,45 @@
+region <main>  (ordered)
+  block0(%0: order)
+    %15: qreg<5> q = allocate
+    input k   [order %0 -> %16]
+    v3 = load k
+    %17: qubit, %18: held<5, 1 out> q = take? %15[v3]   [order %16 -> %19]
+    %20: qubit = h %17
+    v5 = const 0
+    v6 = const 4
+    v7 = const 1
+    v9 = const 1
+    assert   [order %19 -> %21]
+    %22: qreg<5> q = put %20 back into %18
+    jump block1(v5; %22, %21)
+  block1(v41; %1: qreg<5> q, %2: order)
+    v18 = const 1
+    v19 = LessEqual v41, v6
+    v20 = const 0
+    v21 = GreaterEqual v41, v6
+    v22 = And v18, v19
+    v23 = And v20, v21
+    v24 = Or v22, v23
+    if v24 then block2(v41; %1, %2) else block4(v41; %1, %2)
+  block2(v42; %3: qreg<5> q, %4: order)
+    v27 = load k
+    v28 = NotEqual v41, v27
+    if v28 then block5(v42, v41; %3, %4) else block6(v42, v41; %3, %4)
+  block3(v43, v44; %5: qreg<5> q, %6: order)
+    v35, v36 = next of v43
+    if v36 then block1(v35; %5, %6) else block4(v35; %5, %6)
+  block4(v45; %7: qreg<5> q, %8: order)
+    %23: qubit, %24: held<5, 1 out> q = take? %7[v3]   [order %8 -> %25]
+    %26: qubit = v38 = measure %23   [order %25 -> %27]
+    store r = v38
+    %28: qreg<5> q = put %26 back into %24
+    return %28, %27
+  block5(v46, v47; %9: qreg<5> q, %10: order)
+    %29: qubit, %30: qubit, %31: held<5, 2 out> q = take? %9[v3], %9[v47]   [order %10 -> %32]
+    %33: qubit, %34: qubit = cx %29, %30
+    %35: qreg<5> q = put %33, %34 back into %31
+    jump block7(v46, v47; %35, %32)
+  block6(v48, v49; %11: qreg<5> q, %12: order)
+    jump block7(v48, v49; %11, %12)
+  block7(v50, v51; %13: qreg<5> q, %14: order)
+    jump block3(v50, v51; %13, %14)

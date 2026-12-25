@@ -5,6 +5,7 @@ mod engine;
 mod error;
 mod frames;
 mod interface;
+pub mod linear;
 mod prepared;
 mod runtime;
 mod storage;

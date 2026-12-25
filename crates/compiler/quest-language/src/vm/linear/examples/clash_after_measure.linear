@@ -1,0 +1,23 @@
+region <main>  (ordered)
+  block0(%0: order)
+    %1: qreg<3> q = allocate
+    input i   [order %0 -> %2]
+    input j   [order %2 -> %3]
+    v4 = const 0
+    %4: qubit q[0], %5: qreg<3 without 0> q = take %1 at [0]
+    %6: qubit q[0] = h %4
+    %7: qubit q[0] = v7 = measure %6   [order %3 -> %8]
+    v10 = const 1
+    %9: qubit q[1], %10: qreg<3 without 0,1> q = take %5 at [1]
+    %11: qubit q[1] = h %9
+    v12 = load i
+    v13 = load j
+    %12: qreg<3> q = put %7 at 0, %11 at 1 into %10
+    %13: qubit, %14: qubit, %15: held<3, 2 out> q = take? %12[v12], %12[v13]   [order %8 -> %16]
+    %17: qubit, %18: qubit = cx %13, %14
+    %19: qreg<3> q = put %17, %18 back into %15
+    %20: qubit q[1], %21: qreg<3 without 1> q = take %19 at [1]
+    %22: qubit q[1] = v16 = measure %20   [order %16 -> %23]
+    store b = v16
+    %24: qreg<3> q = put %22 at 1 into %21
+    return %24, %23
