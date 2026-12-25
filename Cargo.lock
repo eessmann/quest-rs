@@ -2280,7 +2280,6 @@ dependencies = [
  "fixedbitset 0.5.9",
  "hashbrown 0.15.5",
  "indexmap",
- "serde",
 ]
 
 [[package]]

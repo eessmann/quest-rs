@@ -46,7 +46,11 @@ pub(super) fn verify(
 						.map_err(|_| SemanticError::invalid("unknown call region"))?;
 				}
 				InstructionKind::Payload { .. } if live => {
-					graph[caller].requirements.payload = true;
+					graph
+						.node_weight_mut(caller)
+						.ok_or_else(|| SemanticError::invalid("unknown call region"))?
+						.requirements
+						.payload = true;
 				}
 				_ => {}
 			}
@@ -56,9 +60,13 @@ pub(super) fn verify(
 		SemanticError::new(ErrorKind::ControlFlow, "recursive calls are unsupported")
 	})?;
 	for caller in order.into_iter().rev() {
-		let mut summary = graph[caller];
+		let mut summary = *graph
+			.node_weight(caller)
+			.ok_or_else(|| SemanticError::invalid("unknown call region"))?;
 		for call in graph.edges(caller) {
-			let child = graph[call.target()];
+			let child = *graph
+				.node_weight(call.target())
+				.ok_or_else(|| SemanticError::invalid("unknown call region"))?;
 			summary.frames = summary.frames.max(child.frames);
 			if *call.weight() {
 				summary.requirements.payload |= child.requirements.payload;
@@ -77,7 +85,12 @@ pub(super) fn verify(
 				"call depth budget exceeded",
 			));
 		}
-		graph[caller] = summary;
+		*graph
+			.node_weight_mut(caller)
+			.ok_or_else(|| SemanticError::invalid("unknown call region"))? = summary;
 	}
-	Ok(graph[NodeIndex::new(program.entry.index())].requirements)
+	Ok(graph
+		.node_weight(NodeIndex::new(program.entry.index()))
+		.ok_or_else(|| SemanticError::invalid("unknown entry region"))?
+		.requirements)
 }

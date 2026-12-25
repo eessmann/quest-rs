@@ -416,6 +416,54 @@ fn mandatory_order_guard_rejects_deleted_endpoint_and_contraction_cycle() -> Res
 }
 
 #[gtest]
+fn mandatory_projection_enforces_tight_byte_budget_boundary() -> Result<()> {
+	let mut builder = QuantumRegionBuilder::new(1, 0)?;
+	let q = builder.qubit(0)?;
+	let a = builder.gate(Gate::H, &[q], &[])?;
+	let b = builder.gate(Gate::X, &[q], &[])?;
+	let explicit = quest_compile::DependencyEdge {
+		before: a,
+		after: b,
+		kind: DependencyKind::Explicit,
+	};
+	let classical = quest_compile::DependencyEdge {
+		before: a,
+		after: b,
+		kind: DependencyKind::Classical,
+	};
+	let source = [explicit, classical];
+	let mapping = [(a, Some(a)), (b, Some(b))];
+	let candidate = [classical, explicit, classical];
+
+	let probe = BudgetLedger::new(OptimizationLimits::default());
+	validate_mandatory_projection(&source, &mapping, &candidate, &probe)?;
+	let required_bytes = probe.usage().peak_bytes;
+	// Tightened reservation covers mapped, retained, cycle_edges, nodes, DiGraph, and toposort buffers.
+	let legacy_bytes = u64::try_from(
+		source
+			.len()
+			.saturating_add(mapping.len())
+			.saturating_add(candidate.len()),
+	)?
+	.saturating_mul(128);
+	expect_gt!(required_bytes, legacy_bytes);
+
+	let exact = BudgetLedger::new(OptimizationLimits::new(10_000_000, required_bytes)?);
+	validate_mandatory_projection(&source, &mapping, &candidate, &exact)?;
+	expect_eq!(exact.usage().peak_bytes, required_bytes);
+
+	let short = BudgetLedger::new(OptimizationLimits::new(
+		10_000_000,
+		required_bytes.saturating_sub(1),
+	)?);
+	expect_true!(matches!(
+		validate_mandatory_projection(&source, &mapping, &candidate, &short),
+		Err(quest_compile::Error::StorageLimit)
+	));
+	Ok(())
+}
+
+#[gtest]
 fn required_global_rejects_uncertified_numerical_composition() -> Result<()> {
 	let matrix = Mat::from_fn(2, 2, |row, col| Complex64::new(f64::from(row == col), 0.0));
 	let numerical = NumericalOperator::from_view(matrix.as_ref(), MatrixPolicy::default())?;
