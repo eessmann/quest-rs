@@ -180,6 +180,38 @@ impl<E: crate::replay::ReplayEncoding> ReplayTransform<E> {
 						visitor(gate)
 					})?;
 				}
+				// Flip the response inside the projector, rotate it, and flip it back.
+				TransformStep::SignedProjector { left, angle } => {
+					let projector = if left {
+						&descriptor.left
+					} else {
+						&descriptor.right
+					};
+					let phase = |angle, mask| crate::replay::ReplayGate {
+						kind: crate::replay::ReplayKind::Phase(angle),
+						target: None,
+						control_mask: mask,
+						control_value: mask,
+					};
+					for last in [false, true] {
+						projector.visit_cubes(width, |mask, fixed| {
+							visitor(crate::replay::ReplayGate {
+								kind: crate::replay::ReplayKind::X,
+								target: Some(width),
+								control_mask: mask,
+								control_value: fixed,
+							})
+						})?;
+						if !last {
+							visitor(phase(-angle, 0))?;
+							visitor(phase(angle, response_mask))?;
+							visitor(phase(angle, response_mask))?;
+						}
+					}
+				}
+				TransformStep::Query { adjoint } => {
+					self.encoding.visit_replay(adjoint, &mut visitor)?;
+				}
 				TransformStep::Oracle { adjoint, response } => {
 					self.encoding.visit_replay(adjoint, &mut |mut gate| {
 						gate.control_mask |= response_mask;
@@ -269,6 +301,28 @@ impl<E: crate::replay::ReplayEncoding> ReplayTransform<E> {
 							outside
 						});
 					}
+				}
+				TransformStep::SignedProjector { left, angle } => {
+					let projector = if left {
+						&descriptor.left
+					} else {
+						&descriptor.right
+					};
+					let space = projector.logical_space::<crate::encoding::Left>(width, policy)?;
+					let inside = Complex64::from_polar(1.0, angle);
+					for (coordinate, (zero, one)) in low.iter_mut().zip(high).enumerate() {
+						let factor = if space.contains_coordinate(coordinate) == Some(true) {
+							inside
+						} else {
+							inside.conj()
+						};
+						*zero = zero.mul(factor);
+						*one = one.mul(factor.conj());
+					}
+				}
+				TransformStep::Query { adjoint } => {
+					self.encoding.apply_reference(low, adjoint, policy)?;
+					self.encoding.apply_reference(high, adjoint, policy)?;
 				}
 				TransformStep::Oracle { adjoint, response } => {
 					let block = if response { high } else { low };

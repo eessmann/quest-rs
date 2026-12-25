@@ -150,7 +150,7 @@ impl TransformLayout {
 					self.branch(true, controls),
 				))
 			}
-			TransformStep::Projector { .. } | TransformStep::Oracle { .. } => Ok(()),
+			_ => Ok(()),
 		}
 	}
 	#[allow(
@@ -163,7 +163,10 @@ impl TransformLayout {
 		left: bool,
 		angle: f64,
 		controls: Controls,
+		signed: bool,
 	) -> crate::Result<()> {
+		// PROTOTYPE: drop the sign, to show that the comparison can fail.
+		let signed = signed && std::env::var_os("PROTO_UNSIGNED").is_none();
 		let projector = if left { &self.left } else { &self.right };
 		let positive = crate::Complex64::from_polar(1., angle);
 		let negative = positive.conj();
@@ -186,7 +189,8 @@ impl TransformLayout {
 				if basis & controls.mask() != controls.value() {
 					continue;
 				}
-				let factor = if projector.contains(basis) {
+				let flip = signed && basis & self.response_mask != 0;
+				let factor = if projector.contains(basis) != flip {
 					positive
 				} else {
 					negative

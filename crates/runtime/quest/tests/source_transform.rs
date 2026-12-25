@@ -50,8 +50,8 @@ where
 		|Applied { telemetry, .. }| {
 			// Nothing is routed on one process, but queries and children are real.
 			verify_that!(telemetry.exact, eq(true))?;
-			verify_that!(telemetry.source_queries, eq(2 * DEGREE))?;
-			verify_that!(telemetry.child_events, eq(2 * DEGREE * children_per_query))?;
+			verify_that!(telemetry.source_queries, eq(DEGREE))?;
+			verify_that!(telemetry.child_events, eq(DEGREE * children_per_query))?;
 			verify_that!(telemetry.routing.point_to_point_sent_bytes, eq(0))?;
 			verify_that!(telemetry.routing.coordination_calls, eq(0))
 		},
@@ -105,7 +105,7 @@ fn a_remapped_matching_matches_the_reference() -> Result<()> {
 		let mut prepared = PreparedSourceTransform::prepare(
 			source,
 			layout.response,
-			portable.schedule().clone(),
+			portable.schedule().clone().interleaved(),
 			TransformLimits::default(),
 		)?;
 		compare(environment, &mut prepared, &portable, &layout, 1)
@@ -159,7 +159,7 @@ fn compare_weighted_sum(environment: &Environment, edge: bool) -> Result<()> {
 	let mut prepared = PreparedSourceTransform::prepare(
 		source,
 		layout.response,
-		portable.schedule().clone(),
+		portable.schedule().clone().interleaved(),
 		TransformLimits::default(),
 	)?;
 	// The term of weight zero is never queried; the one that underflows still is.
@@ -188,7 +188,7 @@ fn weighted_transform(
 	Ok(PreparedSourceTransform::prepare(
 		source,
 		layout.response,
-		portable.schedule().clone(),
+		portable.schedule().clone().interleaved(),
 		TransformLimits {
 			execution: limits,
 			..TransformLimits::default()

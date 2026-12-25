@@ -19,6 +19,10 @@ pub enum TransformStep {
 	},
 	/// The same whole source U or U adjoint, under a signed response control.
 	Oracle { adjoint: bool, response: bool },
+	/// PROTOTYPE: exp(i angle (2 Pi - I) Z) with Z on the response.
+	SignedProjector { left: bool, angle: f64 },
+	/// PROTOTYPE: U or U adjoint, whatever the response is.
+	Query { adjoint: bool },
 }
 impl TransformStep {
 	const fn adjoint(self) -> Self {
@@ -38,6 +42,11 @@ impl TransformStep {
 				adjoint: !adjoint,
 				response,
 			},
+			Self::SignedProjector { left, angle } => Self::SignedProjector {
+				left,
+				angle: -angle,
+			},
+			Self::Query { adjoint } => Self::Query { adjoint: !adjoint },
 		}
 	}
 }
@@ -60,8 +69,15 @@ pub struct TransformSchedule {
 	readout: f64,
 	conversion_roundoff: f64,
 	projector_response_bound: Option<f64>,
+	interleaved: bool,
 }
 impl TransformSchedule {
+	/// PROTOTYPE: run both response branches at once, so that no query is controlled.
+	#[must_use]
+	pub const fn interleaved(mut self) -> Self {
+		self.interleaved = true;
+		self
+	}
 	/// Convert Wx phases using the shared convention algorithm, owning no source records.
 	/// # Errors
 	/// Rejects descriptor, input/conversion/output capacity and response-width budgets.
@@ -174,6 +190,7 @@ impl TransformSchedule {
 			readout,
 			conversion_roundoff: 0.0,
 			projector_response_bound: None,
+			interleaved: false,
 		})
 	}
 	/// Scalar source metadata; no coefficient or completed permutation table is retained.
@@ -300,10 +317,11 @@ impl TransformSchedule {
 		adjoint: bool,
 		mut visitor: impl FnMut(TransformStep) -> std::result::Result<(), E>,
 	) -> std::result::Result<(), E> {
+		let (per_degree, fixed) = if self.interleaved { (2, 4) } else { (4, 5) };
 		let count = self
 			.degree()
-			.checked_mul(4)
-			.and_then(|n| n.checked_add(5))
+			.checked_mul(per_degree)
+			.and_then(|n| n.checked_add(fixed))
 			.ok_or(Error::Budget("QSVT schedule count"))
 			.map_err(E::from)?;
 		for ordinal in 0..count {
@@ -316,10 +334,30 @@ impl TransformSchedule {
 			} else {
 				ordinal
 			};
-			let step = self.step_at(index).map_err(E::from)?;
+			let step = if self.interleaved {
+				self.interleaved_step(index, count)
+			} else {
+				self.step_at(index)
+			}
+			.map_err(E::from)?;
 			visitor(if adjoint { step.adjoint() } else { step })?;
 		}
 		Ok(())
+	}
+	fn interleaved_step(&self, index: usize, count: usize) -> Result<TransformStep> {
+		if index == 0 || index + 1 == count {
+			return Ok(TransformStep::Hadamard);
+		}
+		if index + 2 == count {
+			return Ok(TransformStep::ResponseRotation(self.readout));
+		}
+		Ok(match self.branch_step(index - 1, false)? {
+			TransformStep::Projector { left, angle, .. } => {
+				TransformStep::SignedProjector { left, angle }
+			}
+			TransformStep::Oracle { adjoint, .. } => TransformStep::Query { adjoint },
+			step => step,
+		})
 	}
 	fn step_at(&self, index: usize) -> Result<TransformStep> {
 		if index == 0 {
@@ -440,12 +478,14 @@ impl crate::canonical::Canonical for TransformSchedule {
 			readout,
 			conversion_roundoff,
 			projector_response_bound,
+			interleaved,
 		} = self;
 		descriptor.encode(sink);
 		canonical::floats(phases, sink);
 		canonical::float(*readout, sink);
 		canonical::float(*conversion_roundoff, sink);
 		canonical::optional(*projector_response_bound, sink);
+		sink(&[u8::from(*interleaved)]);
 	}
 }
 // The caller's imported Vec remains retained while conversion allocates its

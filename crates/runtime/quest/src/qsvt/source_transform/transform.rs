@@ -31,7 +31,7 @@ pub struct PreparedSourceTransform<'env, S: PreparedSource<'env>> {
 pub struct TransformAdmission<A> {
 	adjoint: bool,
 	controls: Controls,
-	queries: [Option<Admission<A>>; 4],
+	queries: [Option<Admission<A>>; 6],
 }
 const fn pattern(adjoint: bool, response: bool) -> usize {
 	match (adjoint, response) {
@@ -197,7 +197,7 @@ impl<'env, S: PreparedSource<'env>> Part<'env> for PreparedSourceTransform<'env,
 			.phase_envelope(deployment)
 			.ok_or(crate::Error::Overflow)?;
 		let rollup = rollup(deployment.nodes())?;
-		let mut queries = [None, None, None, None];
+		let mut queries = [None, None, None, None, None, None];
 		let mut envelope = ExecutionEnvelope::default();
 		self.schedule.visit_steps(adjoint, |step| -> Result<()> {
 			match step {
@@ -215,7 +215,21 @@ impl<'env, S: PreparedSource<'env>> Part<'env> for PreparedSourceTransform<'env,
 					};
 					envelope = envelope.then(query.envelope)?.then(rollup)?;
 				}
-				TransformStep::Projector { .. } => envelope = envelope.then(phase)?,
+				TransformStep::Query { adjoint } => {
+					let slot = queries
+						.get_mut(4 + usize::from(adjoint))
+						.ok_or(crate::Error::Overflow)?;
+					let query: &mut Admission<_> = match slot {
+						Some(query) => query,
+						None => slot.insert(self.source.admit_locally(
+							deployment, adjoint, controls,
+						)?),
+					};
+					envelope = envelope.then(query.envelope)?.then(rollup)?;
+				}
+				TransformStep::Projector { .. } | TransformStep::SignedProjector { .. } => {
+					envelope = envelope.then(phase)?;
+				}
 				TransformStep::Hadamard | TransformStep::ResponseRotation(_) => {
 					self.layout
 						.response_gates(step, controls, |gate| -> Result<()> {
@@ -279,7 +293,24 @@ impl<'env, S: PreparedSource<'env>> Part<'env> for PreparedSourceTransform<'env,
 					left,
 					angle,
 					layout.branch(response, controls),
+					false,
 				)?,
+				TransformStep::SignedProjector { left, angle } => {
+					layout.phase(effect.register(register), left, angle, controls, true)?;
+				}
+				TransformStep::Query { adjoint } => {
+					let query = admitted
+						.queries
+						.get(4 + usize::from(adjoint))
+						.and_then(Option::as_ref)
+						.ok_or(crate::Error::Value("a query pattern was not admitted"))?;
+					telemetry.query(source.apply_admitted(
+						effect,
+						token,
+						register,
+						&query.admitted,
+					)?);
+				}
 				TransformStep::Hadamard | TransformStep::ResponseRotation(_) => {
 					layout.response_gates(step, controls, |gate| {
 						executor.apply_gate(token, effect.register(register), gate)

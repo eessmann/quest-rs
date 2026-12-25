@@ -107,10 +107,10 @@ where
 		},
 		|applied| {
 			within_envelope(applied, environment.communicator().size() > 1)?;
-			verify_that!(applied.telemetry.source_queries, eq(2 * DEGREE))?;
+			verify_that!(applied.telemetry.source_queries, eq(DEGREE))?;
 			verify_that!(
 				applied.telemetry.child_events,
-				eq(2 * DEGREE * children_per_query)
+				eq(DEGREE * children_per_query)
 			)
 		},
 	)
@@ -143,7 +143,7 @@ fn a_remapped_matching_matches_the_reference_across_ranks() -> Result<()> {
 			let mut prepared = PreparedSourceTransform::prepare(
 				source,
 				layout.response,
-				portable.schedule().clone(),
+				portable.schedule().clone().interleaved(),
 				TransformLimits::default(),
 			)?;
 			compare(&environment, &mut prepared, &portable, &layout, 1)
@@ -159,7 +159,7 @@ fn compare_weighted_sum(environment: &Environment<'_, '_>, edge: bool) -> Result
 	let mut prepared = PreparedSourceTransform::prepare(
 		source,
 		layout.response,
-		portable.schedule().clone(),
+		portable.schedule().clone().interleaved(),
 		TransformLimits::default(),
 	)?;
 	let children = if edge { 4 } else { 3 };
@@ -235,7 +235,7 @@ fn weighted_transform<'env, 'comm, 'runtime>(
 	Ok(PreparedSourceTransform::prepare(
 		source,
 		layout.response,
-		portable.schedule().clone(),
+		portable.schedule().clone().interleaved(),
 		TransformLimits {
 			execution: limits,
 			..TransformLimits::default()
