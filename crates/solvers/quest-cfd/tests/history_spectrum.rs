@@ -207,9 +207,9 @@ fn singular_stored_history_rejects_instead_of_certifying_a_pseudoinverse()
 	Ok(())
 }
 
-#[test]
-fn reference_spectrum_enforces_exact_padded_byte_and_work_boundaries()
--> Result<(), Box<dyn std::error::Error>> {
+#[googletest::gtest]
+fn reference_spectrum_enforces_exact_padded_byte_and_work_boundaries() -> googletest::Result<()> {
+	use googletest::prelude::*;
 	// n = 18 crosses faer's recursion_threshold (16) and pads column stride 18 -> 20.
 	let mut triplets = Vec::new();
 	for i in 0..9 {
@@ -226,18 +226,16 @@ fn reference_spectrum_enforces_exact_padded_byte_and_work_boundaries()
 		&TemporalGrid::new(0.1, 1, TemporalOrder::Dg1)?,
 		SparseLimits::default(),
 	)?;
-	assert_eq!(history.operator().rows(), 18);
+	expect_eq!(history.operator().rows(), 18);
 	let (bounds, full) = reference_spectrum(&history, ReferenceSpectrumBudget::default())?;
-	assert!(bounds.lower() > 0.01);
-	assert!(full.residual_norm_upper < 1e-12);
+	expect_that!(bounds.lower(), gt(0.01));
+	expect_that!(full.residual_norm_upper, lt(1e-12));
 
 	// Three padded (18, 18) matrices (LU, output, inverse scratch) plus perm/perm_inv.
 	let min_lu_bytes = 3 * 20 * 18 * size_of::<Complex64>() + 2 * 18 * size_of::<usize>();
-	assert!(
-		full.modeled_peak_bytes >= history.retained_bytes()? + min_lu_bytes,
-		"modeled_peak_bytes {} did not cover retained {} + padded LU {min_lu_bytes}",
+	expect_that!(
 		full.modeled_peak_bytes,
-		history.retained_bytes()?
+		ge(history.retained_bytes()? + min_lu_bytes)
 	);
 
 	let (_, exact) = reference_spectrum(
@@ -248,8 +246,8 @@ fn reference_spectrum_enforces_exact_padded_byte_and_work_boundaries()
 			..ReferenceSpectrumBudget::default()
 		},
 	)?;
-	assert!(exact.residual_norm_upper < 1e-12);
-	assert!(
+	expect_that!(exact.residual_norm_upper, lt(1e-12));
+	expect_true!(
 		reference_spectrum(
 			&history,
 			ReferenceSpectrumBudget {
@@ -260,7 +258,7 @@ fn reference_spectrum_enforces_exact_padded_byte_and_work_boundaries()
 		)
 		.is_err()
 	);
-	assert!(
+	expect_true!(
 		reference_spectrum(
 			&history,
 			ReferenceSpectrumBudget {

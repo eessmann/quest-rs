@@ -324,8 +324,40 @@ impl QuantumFlow {
 			charge_bytes(&mut flow.usage.retained_bytes, 96, limits.max_bytes)?;
 			exits.insert(block.id, current);
 		}
-		// Pre-admit conservative per-region SSA dominance work and storage once
-		// before classifying backedges.
+		// Pre-admit conservative map storage and per-region SSA dominance work/storage
+		// before allocating `region_blocks` or `predecessors`.
+		let total_blocks = program.blocks().len();
+		let total_edges = program.blocks().iter().try_fold(0usize, |acc, block| {
+			acc.checked_add(block.predecessors.len())
+				.ok_or_else(|| SemanticError::budget("quantum dominance edge overflow"))
+		})?;
+		let total_regions = program.regions().len();
+		let dom_work = total_blocks
+			.checked_mul(total_blocks)
+			.and_then(|vv| vv.checked_add(total_edges))
+			.and_then(|sum| sum.checked_add(total_blocks))
+			.and_then(|sum| sum.checked_add(total_blocks))
+			.and_then(|sum| sum.checked_add(total_edges))
+			.and_then(|sum| sum.checked_add(total_regions))
+			.ok_or_else(|| {
+				let mut error = SemanticError::budget("quantum dominance work overflow");
+				error.overflow_resource = Some(crate::diagnostic::ResourceKind::OptimizationWork);
+				error
+			})?;
+		charge(&mut work, dom_work, limits.max_work)?;
+		let map_bytes = total_blocks
+			.checked_mul(const { size_of::<BlockId>() * 2 + 128 })
+			.and_then(|b| {
+				b.checked_add(total_edges.checked_mul(const { size_of::<BlockId>() + 64 })?)
+			})
+			.and_then(|b| b.checked_add(total_regions.checked_mul(128)?))
+			.ok_or_else(|| SemanticError::budget("quantum dominance storage overflow"))?;
+		let dom_bytes = total_blocks
+			.checked_mul(256)
+			.and_then(|vb| vb.checked_add(total_edges.checked_mul(64)?))
+			.and_then(|total| total.checked_add(map_bytes))
+			.ok_or_else(|| SemanticError::budget("quantum dominance storage overflow"))?;
+		charge_bytes(&mut flow.usage.retained_bytes, dom_bytes, limits.max_bytes)?;
 		let mut region_blocks = BTreeMap::<RegionId, BTreeSet<BlockId>>::new();
 		let mut predecessors = BTreeMap::<BlockId, BTreeSet<BlockId>>::new();
 		for block in program.blocks() {
@@ -340,30 +372,6 @@ impl QuantumFlow {
 			let blocks = region_blocks
 				.get(&region.id)
 				.ok_or_else(|| SemanticError::invalid("missing quantum CFG region blocks"))?;
-			let v = blocks.len();
-			let e = blocks.iter().try_fold(0usize, |acc, id| {
-				let degree = predecessors.get(id).map_or(0, |preds| {
-					preds.iter().filter(|p| blocks.contains(p)).count()
-				});
-				acc.checked_add(degree)
-					.ok_or_else(|| SemanticError::budget("quantum dominance edge overflow"))
-			})?;
-			let dom_work = v
-				.checked_mul(v)
-				.and_then(|vv| vv.checked_add(e))
-				.and_then(|sum| sum.checked_add(v))
-				.ok_or_else(|| {
-					let mut error = SemanticError::budget("quantum dominance work overflow");
-					error.overflow_resource =
-						Some(crate::diagnostic::ResourceKind::OptimizationWork);
-					error
-				})?;
-			charge(&mut work, dom_work, limits.max_work)?;
-			let dom_bytes = v
-				.checked_mul(256)
-				.and_then(|vb| vb.checked_add(e.checked_mul(64)?))
-				.ok_or_else(|| SemanticError::budget("quantum dominance storage overflow"))?;
-			charge_bytes(&mut flow.usage.retained_bytes, dom_bytes, limits.max_bytes)?;
 			let dom = Dominance::new(region.entry, blocks, &predecessors)?;
 			dominators.insert(region.id, dom);
 		}

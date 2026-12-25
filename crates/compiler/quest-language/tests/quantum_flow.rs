@@ -272,7 +272,7 @@ fn dominance_pre_admission_rejects_tight_work_and_byte_ceilings() -> Result<()> 
 				Some(quest_language::diagnostic::ResourceKind::OptimizationWork)
 			)?;
 		}
-		Ok(_) => return Err(std::io::Error::other("work limit should fail").into()),
+		Ok(_) => expect_true!(false, "work limit should fail"),
 	}
 
 	let exact_bytes = QuantumFlowLimits::new(

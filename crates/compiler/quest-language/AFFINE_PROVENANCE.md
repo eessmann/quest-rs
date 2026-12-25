@@ -9,7 +9,7 @@ is quest-rs commit `7148ccaa47e9e39506d62ba1e441d657040b83f8`, formerly
 The 2026-10-05 consolidation moved the current Dashu exact engine and tests
 into the workspace dependency `quest-mathcore`, now located at
 `crates/numerics/quest-mathcore/src/exact` (Rust library name `quest_mathcore`).
-This crate's private `affine` module re-exports `quest_mathcore::exact::*`.
+This crate imports `quest_mathcore::exact` directly.
 The historical upstream MIT notice remains in `LICENSE.mathcore` and the
 package's `LICENSE`; its pinned SHA-256 is
 `367d848a146b75a63af4fc2eafd6791327a662ccb4ff5965220fcfa7dfa1c96f`,

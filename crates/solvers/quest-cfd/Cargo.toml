@@ -49,5 +49,6 @@ required-features = ["cli"]
 
 [dev-dependencies]
 clap = { workspace = true, features = ["derive"] }
+googletest.workspace = true
 quest-test-support.workspace = true
 sha2.workspace = true

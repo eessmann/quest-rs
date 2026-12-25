@@ -51,7 +51,10 @@ pub fn validate_mandatory_projection(
 	let mut cycle_edges = BTreeSet::new();
 	// Parallel edges can carry distinct reasons for the same ordering.
 	// Keep the typed obligations independent of the deduplicated cycle check.
-	let mut graph = DiGraph::<(), (), usize>::with_capacity(0, mandatory_count);
+	let max_nodes = mandatory_count
+		.checked_mul(2)
+		.ok_or(Error::Budget("dependency projection storage"))?;
+	let mut graph = DiGraph::<(), (), usize>::with_capacity(max_nodes, mandatory_count);
 	let mut nodes = BTreeMap::new();
 	let mut node = |id, graph: &mut DiGraph<(), (), usize>| {
 		*nodes.entry(id).or_insert_with(|| graph.add_node(()))
@@ -109,10 +112,12 @@ fn projection_storage_bytes(mapping_len: usize, mandatory_count: usize) -> Resul
 	let graph_edges = mandatory_count
 		.checked_mul(size_of::<Edge<(), usize>>())
 		.ok_or_else(overflow)?;
-	// toposort allocates discovered/finished bitsets plus finish_stack (|V|) and dfs.stack (<= |V| + |E|).
+	// toposort allocates discovered/finished bitsets plus finish_stack (|V|) and
+	// dfs.stack (<= |V| + |E|) via Vec::new(), so charge 2x for growth doubling.
 	let toposort_stacks = max_nodes
 		.checked_mul(2)
 		.and_then(|n| n.checked_add(mandatory_count))
+		.and_then(|n| n.checked_mul(2))
 		.and_then(|n| n.checked_mul(size_of::<NodeIndex<usize>>()))
 		.ok_or_else(overflow)?;
 	let toposort_bitsets = max_nodes

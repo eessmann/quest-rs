@@ -4,7 +4,7 @@ use dashu_base::BitTest;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use super::affine::Limits;
+use quest_mathcore::exact::Limits;
 
 use super::{Error, RBig, Result, Symbol};
 
