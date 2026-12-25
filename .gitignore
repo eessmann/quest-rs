@@ -20,6 +20,8 @@ target/
 .idea/
 */.idea
 */build
+.agents
+
 
 # Added by cargo
 #
