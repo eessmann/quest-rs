@@ -61,7 +61,7 @@ impl<V> MatrixTable<V> {
 	/// Conservative amortized entry overhead for lookup-node and slot accounting.
 	#[must_use]
 	pub const fn entry_bytes() -> usize {
-		const { size_of::<MatrixKey>() + size_of::<usize>() + 128 }
+		const { 2 * size_of::<MatrixKey>() + size_of::<usize>() + 128 }
 	}
 
 	#[must_use]

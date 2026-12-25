@@ -423,16 +423,18 @@ impl Admitted {
 			reset,
 			oracles: self.oracles,
 		};
-		debug_assert!(
-			[
-				(Kind::MatrixVariant, pools.matrix_variants()),
-				(Kind::KrausChannel, pools.channels.len()),
-				(Kind::ResetMap, usize::from(pools.reset.is_some())),
-			]
-			.into_iter()
-			.all(|(kind, count)| self.estimate.kind(kind).count == count),
-			"materialization must follow the admitted requests"
-		);
+		if ![
+			(Kind::MatrixVariant, pools.matrix_variants()),
+			(Kind::KrausChannel, pools.channels.len()),
+			(Kind::ResetMap, usize::from(pools.reset.is_some())),
+		]
+		.into_iter()
+		.all(|(kind, count)| self.estimate.kind(kind).count == count)
+		{
+			return Err(Error::Value(
+				"materialization must follow the admitted requests",
+			));
+		}
 		Ok(pools)
 	}
 }

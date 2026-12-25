@@ -349,15 +349,14 @@ impl PortableProvenance {
 	/// Rejects non-portable snapshots.
 	pub fn export_entries(&self) -> crate::Result<Vec<PortableClaimEntry>> {
 		let mut entries = self.historical_claims.clone();
-		if let Some(pre) = self.pre_bind_claim
-			&& pre.kind() != PortableClaimKind::Unchanged
-		{
-			entries.push(pre.to_entry()?);
-		}
 		if !self.selected_steps.is_empty() {
 			for &step in &self.selected_steps {
 				entries.push(step.to_entry()?);
 			}
+		} else if let Some(pre) = self.pre_bind_claim
+			&& pre.kind() != PortableClaimKind::Unchanged
+		{
+			entries.push(pre.to_entry()?);
 		} else if self.claim.kind() != PortableClaimKind::Unchanged {
 			entries.push(self.claim.to_entry()?);
 		}

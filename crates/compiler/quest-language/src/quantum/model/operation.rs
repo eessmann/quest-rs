@@ -211,15 +211,24 @@ impl Operation {
 		})
 	}
 
-	/// Count oracle queries inside this operation, recursing through `Conditional`.
+	/// Count oracle queries inside this operation, recursing through `Conditional`
+	/// up to `MAX_CONDITIONAL_DEPTH`.
 	/// # Errors
-	/// Rejects query-count overflow.
+	/// Rejects excessive conditional nesting or query-count overflow.
 	pub fn nested_oracle_query_count(&self) -> Result<usize> {
-		match self {
-			Self::Oracle { fragment, .. } => Ok(fragment.query_count()),
-			Self::Conditional { operation, .. } => operation.nested_oracle_query_count(),
-			_ => Ok(0),
+		fn count(op: &Operation, depth: usize) -> Result<usize> {
+			if depth > MAX_CONDITIONAL_DEPTH {
+				return Err(Error::Budget("conditional nesting depth"));
+			}
+			match op {
+				Operation::Oracle { fragment, .. } => Ok(fragment.query_count()),
+				Operation::Conditional { operation, .. } => {
+					count(operation, depth.saturating_add(1))
+				}
+				_ => Ok(0),
+			}
 		}
+		count(self, 0)
 	}
 
 	/// Retained operand payloads and Arc headers, counted per occurrence even when shared.

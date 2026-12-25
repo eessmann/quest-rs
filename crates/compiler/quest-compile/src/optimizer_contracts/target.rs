@@ -632,7 +632,7 @@ impl TargetOptimizer<RegionOptimizerInput> {
 
 	/// Run target-directed terminal optimization without beam expansion.
 	/// # Errors
-	/// Rejects invalid admission or fatal compiler failures.
+	/// Rejects invalid admission or unrecoverable compiler failures.
 	pub fn optimize(self) -> std::result::Result<TargetRegion, CompilerError> {
 		let Self {
 			input: RegionOptimizerInput { bound, provenance },
@@ -866,7 +866,7 @@ impl TargetOptimizer<StructuredOptimizerInput> {
 	/// terminal fusion with ordered effect-skeleton invariance, and fresh
 	/// `PreparedDispatch` reconstruction).
 	/// # Errors
-	/// Rejects fatal verification or admission errors.
+	/// Rejects unrecoverable verification or admission errors.
 	#[allow(clippy::too_many_lines)]
 	pub fn optimize(self) -> std::result::Result<TargetProgram, CompilerError> {
 		let Self {

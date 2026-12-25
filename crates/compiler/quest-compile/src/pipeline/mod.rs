@@ -813,7 +813,18 @@ impl PortablePass<QuantumRegion> for ApproxMitmPass<'_> {
 			self.max_output,
 		)?;
 		let claim = PortableScopedClaim::from_scoped(*report.claim())?;
-		Ok(PassOutput::new(value, claim, report, None))
+		let error_bound = if matches!(
+			report.outcome,
+			Some(crate::optimizer::MitmResult::Candidate(_))
+		) {
+			Some(quest_math::dyadic_from_bits(
+				self.epsilon_bits,
+				self.proof_limits,
+			)?)
+		} else {
+			None
+		};
+		Ok(PassOutput::new(value, claim, report, error_bound))
 	}
 }
 
@@ -876,39 +887,18 @@ impl RegionPipeline {
 	{
 		let mut steps = Vec::new();
 		for step in &self.steps {
-			let (next, name, claim) = match step {
-				RegionStep::Exact(opts) => {
-					let (v, r) = input.apply(ExactPass(*opts), ledger)?;
-					(
-						v,
-						"exact",
-						PortableScopedClaim::from_scoped(*r.claim()).ok(),
-					)
-				}
-				RegionStep::Linear(opts) => {
-					let (v, r) = input.apply(LinearPass(*opts), ledger)?;
-					(
-						v,
-						"linear",
-						PortableScopedClaim::from_scoped(*r.claim()).ok(),
-					)
-				}
-				RegionStep::Parity(opts) => {
-					let (v, r) = input.apply(ParityPass(*opts), ledger)?;
-					(
-						v,
-						"parity",
-						PortableScopedClaim::from_scoped(*r.claim()).ok(),
-					)
-				}
-				RegionStep::Beam(opts, beam) => {
-					let (v, r) = input.apply(PortableBeamPass(opts.clone(), *beam), ledger)?;
-					(v, "portable_beam", Some(*r.claim()))
-				}
+			let (next, name) = match step {
+				RegionStep::Exact(opts) => (input.apply(ExactPass(*opts), ledger)?.0, "exact"),
+				RegionStep::Linear(opts) => (input.apply(LinearPass(*opts), ledger)?.0, "linear"),
+				RegionStep::Parity(opts) => (input.apply(ParityPass(*opts), ledger)?.0, "parity"),
+				RegionStep::Beam(opts, beam) => (
+					input
+						.apply(PortableBeamPass(opts.clone(), *beam), ledger)?
+						.0,
+					"portable_beam",
+				),
 			};
-			if let Some(claim) = claim {
-				steps.push((name, claim));
-			}
+			steps.push((name, *next.claim()));
 			input = next;
 		}
 		let claim = *input.claim();

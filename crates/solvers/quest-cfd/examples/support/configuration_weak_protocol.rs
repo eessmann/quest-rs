@@ -589,158 +589,167 @@ fn blank(r: Request) -> Output {
 	clippy::too_many_lines,
 	reason = "One ordered producer ledger preserves all partial phase receipts before allocation and diagnostic admission"
 )]
-fn execute(out: &mut Output) -> Result<(), CfdError> {
-	let r = out.request;
-	let planned = plan(r)?;
-	out.input_resources.input_work = planned.input_work;
-	out.plan = Some(planned);
-	let p = out.plan.as_ref().ok_or_else(invalid)?;
-	let fixed = add(SERIALIZER, HELPER)?;
-	out.input_resources.peak_bytes = add(fixed, GRID_ENVELOPE)?;
-	budget(out.input_resources.peak_bytes, p.input_work)?;
-	out.phase = "grid";
-	#[cfg(test)]
-	if FAIL_GRID.with(std::cell::Cell::get) {
-		return Err(invalid());
-	}
-	let grid = ConfigurationGrid::uniform(5, -r.extent, r.extent, r.cells, r.order, p.dimension)?;
-	out.input_resources.grid_bytes = grid.retained_bytes()?;
-	let record = grid_record(&grid, r)?;
-	let metadata = add(
-		add(capacity(&record.nodes)?, capacity(&record.weights)?)?,
-		add(capacity(&record.node_bits)?, capacity(&record.weight_bits)?)?,
-	)?;
-	out.input_resources.metadata_capacity_bytes = add(
-		metadata,
-		add(
-			record.grid_sha256.capacity(),
-			record.derivative_sha256.capacity(),
-		)?,
-	)?;
-	let sample = sampling(&grid, r)?;
-	out.represented_grid = Some(record);
-	out.sampling = Some(sample);
-	if add(
-		out.input_resources.grid_bytes,
-		out.input_resources.metadata_capacity_bytes,
-	)? > GRID_ENVELOPE
-	{
-		return Err(invalid());
-	}
-	out.phase = "sampling policy";
-	match regularization_resolution(&grid, &r.center, r.width, 2) {
-		Ok(resolution) => {
-			out.input_resources.support_capacity_bytes =
-				capacity(&resolution.distinct_samples_in_support)?;
-			out.sampling.as_mut().ok_or_else(invalid)?.policy_passed = true;
+fn execute(mut out: Output) -> Result<Output, (CfdError, Box<Output>)> {
+	let result: Result<(), CfdError> = (|| {
+		let out = &mut out;
+		let r = out.request;
+		let planned = plan(r)?;
+		out.input_resources.input_work = planned.input_work;
+		out.plan = Some(planned);
+		let p = out.plan.as_ref().ok_or_else(invalid)?;
+		let fixed = add(SERIALIZER, HELPER)?;
+		out.input_resources.peak_bytes = add(fixed, GRID_ENVELOPE)?;
+		budget(out.input_resources.peak_bytes, p.input_work)?;
+		out.phase = "grid";
+		#[cfg(test)]
+		if FAIL_GRID.with(std::cell::Cell::get) {
+			return Err(invalid());
 		}
-		Err(error) => {
-			out.status = "sampling-rejected";
-			return Err(error);
-		}
-	}
-	out.phase = "source construction";
-	let external = add(
-		fixed,
-		add(
-			out.input_resources.grid_bytes,
+		let grid =
+			ConfigurationGrid::uniform(5, -r.extent, r.extent, r.cells, r.order, p.dimension)?;
+		out.input_resources.grid_bytes = grid.retained_bytes()?;
+		let record = grid_record(&grid, r)?;
+		let metadata = add(
+			add(capacity(&record.nodes)?, capacity(&record.weights)?)?,
+			add(capacity(&record.node_bits)?, capacity(&record.weight_bits)?)?,
+		)?;
+		out.input_resources.metadata_capacity_bytes = add(
+			metadata,
 			add(
-				out.input_resources.metadata_capacity_bytes,
-				out.input_resources.support_capacity_bytes,
+				record.grid_sha256.capacity(),
+				record.derivative_sha256.capacity(),
 			)?,
-		)?,
-	)?;
-	out.input_resources.declared_source_external_bytes = external;
-	budget(
-		add(8 * 1024 * 1024, external)?,
-		add(100_000_000, p.input_work)?,
-	)?;
-	let prepared = PeriodicWeakSource::prepare(r.viscosity, external, WeakLimits::default());
-	out.input_resources.peak_bytes = out
-		.input_resources
-		.peak_bytes
-		.max(prepared.resources.peak_bytes);
-	out.diagnostic_resources = Some(prepared.resources.into());
-	let source = prepared.outcome?;
-	let evidence = source.extraction_evidence();
-	out.source = Some(Evidence {
-		physical_recipe_sha256: physical_sha(&source)?,
-		chart_mass_residual: source.model().diagnostics().mass_orthogonality_residual,
-		constraint_residual: source.model().diagnostics().constraint_residual,
-		extraction_probe_error: evidence.independent_probe_max_error,
-		extraction_scaled_error: evidence.independent_probe_scaled_error,
-		coefficient_roundoff_estimate: evidence.coefficient_roundoff_scale_estimate,
-		drift_evaluations: evidence.drift_evaluations,
-		resources: source.resources().into(),
-	});
-	out.phase = "state construction";
-	let state_peak = add(
-		add(source.resources().retained_source_bytes, external)?,
-		add(p.state_payload_bytes, HELPER)?,
-	)?;
-	out.input_resources.peak_bytes = out.input_resources.peak_bytes.max(state_peak);
-	budget(
-		out.input_resources.peak_bytes,
-		add(100_000_000, p.input_work)?,
-	)?;
-	let state = grid.initial_bump(&r.center, r.width)?;
-	out.input_resources.state_capacity_bytes = capacity(&state)?;
-	let hidden = out
-		.input_resources
-		.state_capacity_bytes
-		.checked_sub(p.state_payload_bytes)
-		.ok_or_else(invalid)?;
-	out.input_resources.declared_query_extra_bytes = hidden;
-	out.input_resources.peak_bytes = out.input_resources.peak_bytes.max(add(state_peak, hidden)?);
-	budget(
-		out.input_resources.peak_bytes,
-		add(100_000_000, p.input_work)?,
-	)?;
-	out.phase = "input diagnostics";
-	let (sampled, bytes) = initial(
-		&grid,
-		&state,
-		r,
-		&out.represented_grid
-			.as_ref()
-			.ok_or_else(invalid)?
-			.grid_sha256,
-	)?;
-	out.input_resources.statistics_capacity_bytes = bytes;
-	if add(bytes, sampled.ensemble_sha256.capacity())? > HELPER {
-		return Err(invalid());
-	}
-	out.initial = Some(sampled);
-	out.phase = "diagnostic";
-	let attempt = source.diagnose(
-		&grid,
-		&state,
-		WeakRequest {
-			time: 0.,
-			additional_external_bytes: hidden,
-			caller_declared_input_preparation_work: Some(p.input_work),
-			nonlinear_witness: true,
-		},
-		WeakLimits::default(),
-	);
-	out.phase = attempt.phase;
-	out.validated_rows = attempt.validated_rows;
-	out.visited_rows = attempt.visited_rows;
-	out.input_resources.peak_bytes = out
-		.input_resources
-		.peak_bytes
-		.max(attempt.resources.peak_bytes);
-	out.diagnostic_resources = Some(attempt.resources.into());
-	match attempt.outcome {
-		Ok(report) => {
-			out.diagnostic = Some(report.into());
-			out.status = "completed";
-			Ok(())
+		)?;
+		let sample = sampling(&grid, r)?;
+		out.represented_grid = Some(record);
+		out.sampling = Some(sample);
+		if add(
+			out.input_resources.grid_bytes,
+			out.input_resources.metadata_capacity_bytes,
+		)? > GRID_ENVELOPE
+		{
+			return Err(invalid());
 		}
-		Err(error) => {
-			out.status = failure_status(attempt.phase);
-			Err(error)
+		out.phase = "sampling policy";
+		match regularization_resolution(&grid, &r.center, r.width, 2) {
+			Ok(resolution) => {
+				out.input_resources.support_capacity_bytes =
+					capacity(&resolution.distinct_samples_in_support)?;
+				out.sampling.as_mut().ok_or_else(invalid)?.policy_passed = true;
+			}
+			Err(error) => {
+				out.status = "sampling-rejected";
+				return Err(error);
+			}
 		}
+		out.phase = "source construction";
+		let external = add(
+			fixed,
+			add(
+				out.input_resources.grid_bytes,
+				add(
+					out.input_resources.metadata_capacity_bytes,
+					out.input_resources.support_capacity_bytes,
+				)?,
+			)?,
+		)?;
+		out.input_resources.declared_source_external_bytes = external;
+		budget(
+			add(8 * 1024 * 1024, external)?,
+			add(100_000_000, p.input_work)?,
+		)?;
+		let prepared = PeriodicWeakSource::prepare(r.viscosity, external, WeakLimits::default());
+		out.input_resources.peak_bytes = out
+			.input_resources
+			.peak_bytes
+			.max(prepared.resources.peak_bytes);
+		out.diagnostic_resources = Some(prepared.resources.into());
+		let source = prepared.outcome?;
+		let evidence = source.extraction_evidence();
+		out.source = Some(Evidence {
+			physical_recipe_sha256: physical_sha(&source)?,
+			chart_mass_residual: source.model().diagnostics().mass_orthogonality_residual,
+			constraint_residual: source.model().diagnostics().constraint_residual,
+			extraction_probe_error: evidence.independent_probe_max_error,
+			extraction_scaled_error: evidence.independent_probe_scaled_error,
+			coefficient_roundoff_estimate: evidence.coefficient_roundoff_scale_estimate,
+			drift_evaluations: evidence.drift_evaluations,
+			resources: source.resources().into(),
+		});
+		out.phase = "state construction";
+		let state_peak = add(
+			add(source.resources().retained_source_bytes, external)?,
+			add(p.state_payload_bytes, HELPER)?,
+		)?;
+		out.input_resources.peak_bytes = out.input_resources.peak_bytes.max(state_peak);
+		budget(
+			out.input_resources.peak_bytes,
+			add(100_000_000, p.input_work)?,
+		)?;
+		let state = grid.initial_bump(&r.center, r.width)?;
+		out.input_resources.state_capacity_bytes = capacity(&state)?;
+		let hidden = out
+			.input_resources
+			.state_capacity_bytes
+			.checked_sub(p.state_payload_bytes)
+			.ok_or_else(invalid)?;
+		out.input_resources.declared_query_extra_bytes = hidden;
+		out.input_resources.peak_bytes =
+			out.input_resources.peak_bytes.max(add(state_peak, hidden)?);
+		budget(
+			out.input_resources.peak_bytes,
+			add(100_000_000, p.input_work)?,
+		)?;
+		out.phase = "input diagnostics";
+		let (sampled, bytes) = initial(
+			&grid,
+			&state,
+			r,
+			&out.represented_grid
+				.as_ref()
+				.ok_or_else(invalid)?
+				.grid_sha256,
+		)?;
+		out.input_resources.statistics_capacity_bytes = bytes;
+		if add(bytes, sampled.ensemble_sha256.capacity())? > HELPER {
+			return Err(invalid());
+		}
+		out.initial = Some(sampled);
+		out.phase = "diagnostic";
+		let attempt = source.diagnose(
+			&grid,
+			&state,
+			WeakRequest {
+				time: 0.,
+				additional_external_bytes: hidden,
+				caller_declared_input_preparation_work: Some(p.input_work),
+				nonlinear_witness: true,
+			},
+			WeakLimits::default(),
+		);
+		out.phase = attempt.phase;
+		out.validated_rows = attempt.validated_rows;
+		out.visited_rows = attempt.visited_rows;
+		out.input_resources.peak_bytes = out
+			.input_resources
+			.peak_bytes
+			.max(attempt.resources.peak_bytes);
+		out.diagnostic_resources = Some(attempt.resources.into());
+		match attempt.outcome {
+			Ok(report) => {
+				out.diagnostic = Some(report.into());
+				out.status = "completed";
+				Ok(())
+			}
+			Err(error) => {
+				out.status = failure_status(attempt.phase);
+				Err(error)
+			}
+		}
+	})();
+	match result {
+		Ok(()) => Ok(out),
+		Err(error) => Err((error, Box::new(out))),
 	}
 }
 fn failure_status(phase: &str) -> &'static str {
@@ -751,12 +760,14 @@ fn failure_status(phase: &str) -> &'static str {
 	}
 }
 fn run(r: Request) -> Output {
-	let mut out = blank(r);
-	if let Err(error) = execute(&mut out) {
-		eprintln!("{error}");
-		out.error = Some("see retained phase, resource receipt and bounded stderr");
+	match execute(blank(r)) {
+		Ok(out) => out,
+		Err((error, mut out)) => {
+			eprintln!("{error}");
+			out.error = Some("see retained phase, resource receipt and bounded stderr");
+			*out
+		}
 	}
-	out
 }
 #[allow(
 	clippy::large_stack_arrays,

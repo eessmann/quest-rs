@@ -326,8 +326,6 @@ impl Angle {
                 && self.evaluate(&BTreeMap::new()).is_ok())
 	}
 	/// # Errors
-	/// Rejects foreign or missing parameters, nonfinite arithmetic, and exhausted exact-arithmetic budgets.
-	/// # Errors
 	/// Rejects invalid parameter indices.
 	pub fn parameters(&self) -> Result<Vec<ParameterId>> {
 		match &self.0 {

@@ -708,7 +708,10 @@ impl PortableOptimizer<BoundRegion> {
 			let sub_rounds = sub.report().rounds();
 			let sub_generated = sub.report().generated();
 			let sub_kind = sub.claim().kind();
-			let candidate_bound = sub.into_value().bind(&[])?;
+			let candidate_bound = sub
+				.into_value()
+				.bind(&[])?
+				.preserve_source_snapshot(self.staged.value());
 			let cand_score = score_bound(&candidate_bound, objective, &ledger)?;
 			let is_better = before_score.is_none_or(|cur| {
 				cand_score

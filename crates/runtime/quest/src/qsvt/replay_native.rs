@@ -235,10 +235,7 @@ impl<'env, C: ExecutionContext> ReplayGateExecutor<'env, C> {
 	) -> crate::Result<()> {
 		self.stamp
 			.verify_token(token, RegisterShape::of(register))?;
-		debug_assert!(
-			self.admit_gate(register.deployment(), gate).is_ok(),
-			"a gate runs only after its own admission"
-		);
+		self.admit_gate(register.deployment(), gate)?;
 		let controls = self.controls.scratch();
 		controls.load(
 			(0..self.count.get())

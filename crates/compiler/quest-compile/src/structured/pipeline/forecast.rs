@@ -60,16 +60,24 @@ pub(super) enum BlockCompare {
 	EffectSequenceChanged,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TerminatorKind {
+	Jump,
+	Branch,
+	Return,
+	End,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum EffectEvent {
-	Measure,
-	Reset,
+	Measure(ssa::Place),
+	Reset(ssa::Place),
 	Payload(usize),
-	Barrier,
+	Barrier(Vec<ssa::Place>),
 	NonOracleCall(usize),
 	DynamicGate,
 	NonPure,
-	Terminator(Option<u8>),
+	Terminator(Option<TerminatorKind>),
 }
 
 /// Extract ordered effect/control skeleton for invariance checking under Native V2.
@@ -88,10 +96,10 @@ fn effect_skeleton(program: &Program<Verified>, block: usize) -> Result<Vec<Effe
 	let mut skeleton = Vec::new();
 	for instruction in &block.instructions {
 		let event = match &instruction.kind {
-			K::Measure { .. } => Some(EffectEvent::Measure),
-			K::Reset { .. } => Some(EffectEvent::Reset),
+			K::Measure { place, .. } => Some(EffectEvent::Measure(place.clone())),
+			K::Reset { place, .. } => Some(EffectEvent::Reset(place.clone())),
 			K::Payload { capture, .. } => Some(EffectEvent::Payload(*capture)),
-			K::Barrier { .. } => Some(EffectEvent::Barrier),
+			K::Barrier { places, .. } => Some(EffectEvent::Barrier(places.clone())),
 			K::Call { region, .. } => {
 				let is_oracle = program
 					.ssa()
@@ -120,10 +128,10 @@ fn effect_skeleton(program: &Program<Verified>, block: usize) -> Result<Vec<Effe
 		}
 	}
 	let term = block.terminator.as_ref().map(|t| match t {
-		ssa::Terminator::Jump(_) => 0,
-		ssa::Terminator::Branch { .. } => 1,
-		ssa::Terminator::Return { .. } => 2,
-		ssa::Terminator::End { .. } => 3,
+		ssa::Terminator::Jump(_) => TerminatorKind::Jump,
+		ssa::Terminator::Branch { .. } => TerminatorKind::Branch,
+		ssa::Terminator::Return { .. } => TerminatorKind::Return,
+		ssa::Terminator::End { .. } => TerminatorKind::End,
 	});
 	skeleton.push(EffectEvent::Terminator(term));
 	Ok(skeleton)
@@ -395,6 +403,21 @@ mod tests {
 		let sa = effect_skeleton(&a, 0).map_err(|_| Error::InvalidId)?;
 		let sb = effect_skeleton(&b, 0).map_err(|_| Error::InvalidId)?;
 		expect_ne!(sa, sb);
+
+		let m1 = Program::<Constructed>::parse(
+			"qubit a; qubit b; bit c0 = measure a; bit c1 = measure b;",
+			"meas_ab.qasm",
+		)?
+		.verify()?;
+		let m2 = Program::<Constructed>::parse(
+			"qubit a; qubit b; bit c0 = measure b; bit c1 = measure a;",
+			"meas_ba.qasm",
+		)?
+		.verify()?;
+		expect_ne!(
+			effect_skeleton(&m1, 0).map_err(|_| Error::InvalidId)?,
+			effect_skeleton(&m2, 0).map_err(|_| Error::InvalidId)?
+		);
 		Ok(())
 	}
 }

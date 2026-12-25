@@ -89,7 +89,7 @@ them with lower-severity ones:
 3. `WorkerLimit`
 4. `GeneratorLimit` / `Unscorable`
 5. `CandidateLimit` / `RoundLimit`
-6. `NoSearchConfigured` / `Complete` / `Exhausted` (lowest)
+6. `Complete` / `Exhausted` (lowest; `NoSearchConfigured` was removed in ADR 0026)
 
 Fallback and failure rules:
 

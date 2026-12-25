@@ -452,7 +452,42 @@ fn artifact_v4_rejects_v3_and_tampered_digest() -> Result<()> {
 		),
 		Err(ArtifactError::Integrity)
 	));
+
+	// Craft a digest-valid v4 envelope containing a target-fused region.
+	let (payload_str, digest) = tampered_payload_with_terminal_fused(&encoded)?;
+	let mut fused_env: serde_json::Value = serde_json::from_str(&encoded)?;
+	fused_env["payload"] = serde_json::json!(payload_str);
+	fused_env["digest"] = serde_json::json!(digest);
+	expect_true!(matches!(
+		Program::<quest_compile::Executable>::load_compiled(
+			&serde_json::to_string(&fused_env)?,
+			ArtifactLimits::default()
+		),
+		Err(ArtifactError::Invalid(_))
+	));
 	Ok(())
+}
+
+fn tampered_payload_with_terminal_fused(encoded: &str) -> Result<(String, String)> {
+	use sha2::Digest;
+	use std::fmt::Write;
+	let env: serde_json::Value = serde_json::from_str(encoded)?;
+	let payload_str = env["payload"].as_str().ok_or(Error::InvalidId)?;
+	let mut payload: serde_json::Value = serde_json::from_str(payload_str)?;
+	let regions = payload["program"]["regions"]
+		.as_array_mut()
+		.ok_or(Error::InvalidId)?;
+	let first = regions.first_mut().ok_or(Error::InvalidId)?;
+	first["terminal_fused"] = serde_json::json!(true);
+	let updated = serde_json::to_string(&payload)?;
+	let digest =
+		sha2::Sha256::digest(updated.as_bytes())
+			.iter()
+			.fold(String::new(), |mut out, byte| {
+				let _ = write!(out, "{byte:02x}");
+				out
+			});
+	Ok((updated, digest))
 }
 
 #[gtest]
