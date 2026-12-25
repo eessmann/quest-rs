@@ -1203,7 +1203,6 @@ dependencies = [
  "fixedbitset",
  "hashbrown 0.15.5",
  "indexmap",
- "serde",
 ]
 
 [[package]]
@@ -1382,7 +1381,6 @@ dependencies = [
 name = "quest-macros"
 version = "0.1.0"
 dependencies = [
- "num-traits",
  "proc-macro-crate",
  "proc-macro2",
  "quest-language",
