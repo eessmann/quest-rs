@@ -5,10 +5,11 @@
 //! scratch allocations.
 //!
 //! # Memory Accounting Caveat (`gemm` `L2_SLAB`)
-//! [`LuPlan::bytes`] models every caller-owned allocation explicitly: padded
-//! `faer` column capacities from [`faer::linalg::temp_mat_scratch`], the
-//! `perm`/`perm_inv` index buffers, and the peak `dyn_stack` scratch across
-//! factorization and solve/inversion. Above `faer`'s
+//! [`LuPlan::bytes`] models the peak of two non-overlapping caller-owned
+//! phases: factorization/solve/inversion (`lu`, `extra`, `perm`/`perm_inv`,
+//! headers, and peak `dyn_stack` scratch) and copy-out (`extra`, the returned
+//! `Vec<Complex64>`, and its header, after `factor_operator` drops `lu`,
+//! permutations, and scratch). Above `faer`'s
 //! `PartialPivLuParams::recursion_threshold` (16), or whenever `faer` invokes
 //! `gemm`, `gemm-common` additionally lazily initializes a per-thread
 //! thread-local `L2_SLAB` packing buffer sized to the CPU's L2 cache. That
@@ -93,18 +94,30 @@ fn build_plan(
 		.checked_mul(2)
 		.and_then(|count| count.checked_mul(size_of::<usize>()))
 		.ok_or(CfdError::InvalidInput(error))?;
-	// Account for forward/backward permutation Vec headers and the returned output Vec header.
+	// `factor_operator` drops `lu`, permutations, and scratch before the returned
+	// output `Vec<Complex64>` is allocated, so model max(phase1, phase2) rather
+	// than summing non-overlapping buffers.
 	let header_bytes = 2usize
 		.checked_mul(size_of::<Vec<usize>>())
 		.and_then(|total| total.checked_add(size_of::<Vec<Complex64>>()))
 		.ok_or(CfdError::InvalidInput(error))?;
+	let output_bytes = extra_mat
+		.0
+		.checked_mul(extra_mat.1)
+		.and_then(|count| count.checked_mul(size_of::<Complex64>()))
+		.ok_or(CfdError::InvalidInput(error))?;
 	let scratch_bytes = layout_size(factor_scratch, error)?.max(layout_size(op_scratch, error)?);
-	let bytes = lu_bytes
+	let phase1_bytes = lu_bytes
 		.checked_add(extra_bytes)
 		.and_then(|total| total.checked_add(perm_bytes))
 		.and_then(|total| total.checked_add(header_bytes))
 		.and_then(|total| total.checked_add(scratch_bytes))
 		.ok_or(CfdError::InvalidInput(error))?;
+	let phase2_bytes = extra_bytes
+		.checked_add(output_bytes)
+		.and_then(|total| total.checked_add(size_of::<Vec<Complex64>>()))
+		.ok_or(CfdError::InvalidInput(error))?;
+	let bytes = phase1_bytes.max(phase2_bytes);
 	if isize::try_from(bytes).is_err() {
 		return Err(CfdError::InvalidInput(error));
 	}
@@ -533,6 +546,23 @@ mod tests {
 			inv_plan.bytes(),
 			2 * matrix_bytes + 2 * n * size_of::<usize>() + header_bytes + factor_s.max(inv_s)
 		);
+		Ok(())
+	}
+
+	#[gtest]
+	fn plan_bytes_cover_copy_out_phase_without_double_counting() -> Result<()> {
+		for n in [1_usize, 4, 18] {
+			let solve_plan = LuPlan::solve(n)?;
+			let rhs_bytes = layout_size(temp_mat_scratch::<Complex64>(n, 1), "test")?;
+			let solve_phase2 = rhs_bytes + n * size_of::<Complex64>() + size_of::<Vec<Complex64>>();
+			expect_that!(solve_plan.bytes(), ge(solve_phase2));
+
+			let inv_plan = LuPlan::inverse(n)?;
+			let mat_bytes = layout_size(temp_mat_scratch::<Complex64>(n, n), "test")?;
+			let inv_phase2 =
+				mat_bytes + n * n * size_of::<Complex64>() + size_of::<Vec<Complex64>>();
+			expect_that!(inv_plan.bytes(), ge(inv_phase2));
+		}
 		Ok(())
 	}
 }

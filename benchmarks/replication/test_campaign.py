@@ -139,6 +139,20 @@ class CampaignContracts(unittest.TestCase):
             self.assertTrue(data["accounting_complete"])
             self.assertFalse(data["performance_coverage_complete"])
 
+    def test_source_identity_covers_all_nested_crates(self):
+        workspace = Path(__file__).resolve().parents[2]
+        files = campaign.source_identity(workspace)["files"]
+        for prefix in (
+            "crates/qsvt/quest-qsp/",
+            "crates/numerics/quest-numerics/",
+            "crates/numerics/quest-polynomial/",
+            "crates/numerics/quest-mathcore/",
+        ):
+            self.assertTrue(
+                any(path.startswith(prefix) for path in files),
+                f"source_identity missing files under {prefix}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

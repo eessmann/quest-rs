@@ -11,9 +11,9 @@ pub(crate) mod sealed {
 }
 /// Library expressions are sealed: an arbitrary implementation cannot manufacture
 /// structural consistency evidence.
-/// ```compile_fail
+/// ```compile_fail,E0277
 /// use quest_mathcore::typed::{Expression, ExpressionMetadata};
-/// use crate::arithmetic::Backend;
+/// use quest_mathcore::arithmetic::Backend;
 /// struct Forged;
 /// impl Expression for Forged {
 ///     const METADATA: ExpressionMetadata = ExpressionMetadata::leaf();

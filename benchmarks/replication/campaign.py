@@ -225,7 +225,12 @@ def rust_manifest(inventory, implementation):
 
 def source_identity(workspace):
     files = [workspace / name for name in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml", ".config/nextest.toml") if (workspace / name).exists()]
-    for crate in ("quest-qsp", "quest-numerics", "quest-polynomial", "numerics/quest-mathcore"):
+    for crate in (
+        "qsvt/quest-qsp",
+        "numerics/quest-numerics",
+        "numerics/quest-polynomial",
+        "numerics/quest-mathcore",
+    ):
         directory = workspace / "crates" / crate
         files.extend(directory.rglob("*.rs"))
         files.extend(directory.rglob("Cargo.toml"))
