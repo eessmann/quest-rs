@@ -1,5 +1,5 @@
 //! Public backend trait, request descriptors, classical IO values, and interpreter limits.
-use super::{DispatchId, classical_matches};
+use super::{DispatchId, Fault, RuntimeCause, RuntimeContext, RuntimeError, classical_matches};
 use crate::{GateKind, classical::ScalarValue, ssa};
 use std::{
 	collections::{BTreeMap, btree_map::Entry},
@@ -112,9 +112,74 @@ impl ClassicalValue {
 /// Caller-owned classical inputs, matched by exact interface name.
 #[derive(Debug, Clone, Default)]
 pub struct RunInputs {
-	pub(super) values: BTreeMap<String, ClassicalValue>,
+	values: BTreeMap<String, ClassicalValue>,
 }
+
+/// Immutable inputs checked once for one verified program, including a whole batch.
+#[doc(hidden)]
+pub struct AdmittedInputs<'a> {
+	pub(super) snapshot: ssa::SnapshotId,
+	pub(super) inputs: &'a RunInputs,
+}
+
 impl RunInputs {
+	/// Check the full input interface before reserving run storage or seeding a batch.
+	/// # Errors
+	/// Reports unexpected names or the declaration of a missing or mistyped input.
+	#[doc(hidden)]
+	pub fn admit<E>(
+		&self,
+		program: &ssa::VerifiedProgram,
+	) -> Result<AdmittedInputs<'_>, RuntimeError<E>> {
+		let declared = program
+			.slots()
+			.iter()
+			.filter(|slot| slot.interface == ssa::Interface::Input);
+		let mut count = 0usize;
+		for slot in declared.clone() {
+			count = count.saturating_add(1);
+			let cause = match self.get(&slot.name) {
+				None => RuntimeCause::MissingInput(slot.name.clone()),
+				Some(value) if !value.matches_type(&slot.ty) => {
+					RuntimeCause::InputType(slot.name.clone())
+				}
+				Some(_) => continue,
+			};
+			// Only the rejection path needs to find the declaration's source occurrence.
+			let mut error = Fault::bare(cause);
+			for block in program.blocks() {
+				let mut instructions = block.instructions.iter().enumerate();
+				let Some((index, instruction)) = instructions.find(|(_, instruction)| {
+					matches!(instruction.kind, ssa::InstructionKind::Input { slot: id, .. } if id == slot.id)
+				}) else {
+					continue;
+				};
+				error.block = Some(block.id);
+				error.instruction = Some(index);
+				error.span = instruction.span;
+				error.context.push(RuntimeContext {
+					region: block.region,
+					block: block.id,
+				});
+				break;
+			}
+			return Err((*error).finish());
+		}
+		// Verified interface names are unique, so only surplus names need a search.
+		if self.values.len() > count
+			&& let Some(name) = self
+				.values
+				.keys()
+				.find(|name| !declared.clone().any(|slot| slot.name == **name))
+		{
+			return Err((*Fault::bare(RuntimeCause::UnexpectedInput(name.clone()))).finish());
+		}
+		Ok(AdmittedInputs {
+			snapshot: program.snapshot(),
+			inputs: self,
+		})
+	}
+
 	/// Borrow all named inputs in deterministic name order.
 	pub fn iter(&self) -> impl Iterator<Item = (&str, &ClassicalValue)> {
 		self.values

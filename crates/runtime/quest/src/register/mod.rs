@@ -38,12 +38,17 @@ impl RegisterKind for StateVector {}
 impl RegisterKind for DensityMatrix {}
 
 /// A native register tied to its active environment. Cloning is explicit and deep.
+///
+/// A failed run leaves the state indeterminate. Reads, edits, copies and further
+/// runs return [`Error::IndeterminateRegister`] until successful initialization
+/// or [`Self::accept_indeterminate_state`]. Shape and deployment remain available.
 pub struct Register<'env, K: RegisterKind> {
 	// Declaration order ensures native destruction precedes releasing accounting.
 	pub(crate) native: UniquePtr<quest_sys::Qureg>,
 	reservation: Reservation<'env>,
 	count: QubitCount,
 	deployment: RegisterDeployment,
+	indeterminate: bool,
 	kind: PhantomData<K>,
 }
 impl<'env, K: RegisterKind> Register<'env, K> {
@@ -92,6 +97,7 @@ impl<'env, K: RegisterKind> Register<'env, K> {
 			reservation,
 			count,
 			deployment,
+			indeterminate: false,
 			kind: PhantomData,
 		})
 	}
@@ -176,10 +182,37 @@ impl<'env, K: RegisterKind> Register<'env, K> {
 	pub(crate) const fn is_density(&self) -> bool {
 		K::DENSITY
 	}
+	/// Explicitly accept the unspecified state left by a failed run for debugging.
+	///
+	/// This enables state access and further runs without touching native storage.
+	/// It makes no guarantee about the stored amplitudes or normalization. Prefer
+	/// [`Self::init_zero`], [`Self::init_plus`] or [`Self::init_pure`] for a known state.
+	pub const fn accept_indeterminate_state(&mut self) {
+		self.indeterminate = false;
+	}
+
+	pub(crate) const fn require_determinate(&self) -> Result<()> {
+		if self.indeterminate {
+			Err(Error::IndeterminateRegister)
+		} else {
+			Ok(())
+		}
+	}
+
+	/// Enter only after admission. Even failures before the first effect count.
+	pub(crate) fn run_admitted<T, E: From<Error>>(
+		&mut self,
+		run: impl FnOnce(&mut Self) -> std::result::Result<T, E>,
+	) -> std::result::Result<T, E> {
+		self.require_determinate()?;
+		run(self).inspect_err(|_| self.indeterminate = true)
+	}
+
 	pub(crate) fn pin(&mut self) -> Pin<&mut quest_sys::Qureg> {
 		self.native.pin_mut()
 	}
 	pub(crate) fn check_qubit(&self, qubit: usize) -> Result<i32> {
+		self.require_determinate()?;
 		if qubit >= self.count.get() {
 			Err(Error::Index {
 				index: qubit,
@@ -192,12 +225,16 @@ impl<'env, K: RegisterKind> Register<'env, K> {
 	/// # Errors
 	/// Propagates native initialization failure.
 	pub fn init_zero(&mut self) -> Result<()> {
-		quest_sys::init_zero_state(self.pin()).context("initializing zero state")
+		quest_sys::init_zero_state(self.pin()).context("initializing zero state")?;
+		self.indeterminate = false;
+		Ok(())
 	}
 	/// # Errors
 	/// Propagates native initialization failure.
 	pub fn init_plus(&mut self) -> Result<()> {
-		quest_sys::init_plus_state(self.pin()).context("initializing plus state")
+		quest_sys::init_plus_state(self.pin()).context("initializing plus state")?;
+		self.indeterminate = false;
+		Ok(())
 	}
 	/// # Errors
 	/// Rejects incorrect amplitude counts, nonfinite entries, resource limits, or native initialization failure.
@@ -207,7 +244,10 @@ impl<'env, K: RegisterKind> Register<'env, K> {
 		}
 		let _scratch = self.resources().reserve(bytes_for(amplitudes.len(), 3)?)?;
 		let buffer = pack(amplitudes.iter().copied(), amplitudes.len())?;
-		quest_sys::init_arbitrary_pure_state(self.pin(), &buffer).context("initializing pure state")
+		quest_sys::init_arbitrary_pure_state(self.pin(), &buffer)
+			.context("initializing pure state")?;
+		self.indeterminate = false;
+		Ok(())
 	}
 	/// # Errors
 	/// Rejects an out-of-range qubit or native gate failure.
@@ -265,11 +305,13 @@ impl<'env, K: RegisterKind> Register<'env, K> {
 	/// # Errors
 	/// Propagates native probability calculation failure.
 	pub fn total_probability(&self) -> Result<f64> {
+		self.require_determinate()?;
 		quest_sys::calc_total_prob(&self.native).context("calculating total probability")
 	}
 	/// # Errors
 	/// Rejects allocation overflow, memory budget exhaustion, or native clone failure.
 	pub fn try_clone(&self) -> Result<Self> {
+		self.require_determinate()?;
 		let reservation = Self::admit_allocation(self.resources(), self.count)?;
 		let native = quest_sys::create_clone_qureg(&self.native).context("cloning register")?;
 		let deployment = RegisterDeployment::from_native(
@@ -283,6 +325,7 @@ impl<'env, K: RegisterKind> Register<'env, K> {
 			reservation,
 			count: self.count,
 			deployment,
+			indeterminate: false,
 			kind: PhantomData,
 		})
 	}

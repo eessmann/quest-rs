@@ -1,7 +1,7 @@
 //! Public interpreter entry point and internal runtime cell, frame, and buffer representations.
 use super::{
-	ClassicalValue, Engine, Fault, InterpreterLimits, PreparedDispatch, QuantumBackend,
-	QuantumControl, RunInputs, RunOutput, RuntimeCause, RuntimeError,
+	AdmittedInputs, ClassicalValue, Engine, Fault, InterpreterLimits, PreparedDispatch,
+	QuantumBackend, QuantumControl, RunInputs, RunOutput, RuntimeCause, RuntimeError,
 };
 use crate::{
 	GateKind,
@@ -37,20 +37,44 @@ impl Interpreter {
 		inputs: &RunInputs,
 		captures: &[ScalarValue],
 	) -> Result<RunOutput, RuntimeError<B::Error>> {
-		if prepared.snapshot != program.snapshot() || !prepared.captures_match(captures) {
+		self.run_admitted(
+			program,
+			prepared,
+			backend,
+			&inputs.admit(program)?,
+			captures,
+		)
+	}
+
+	/// Execute with inputs admitted before reserving run storage or seeding a batch.
+	/// # Errors
+	/// As for [`Self::run_prepared`]. Also rejects inputs admitted for another snapshot.
+	#[doc(hidden)]
+	pub fn run_admitted<B: QuantumBackend>(
+		self,
+		program: &VerifiedProgram,
+		prepared: &PreparedDispatch,
+		backend: &mut B,
+		inputs: &AdmittedInputs<'_>,
+		captures: &[ScalarValue],
+	) -> Result<RunOutput, RuntimeError<B::Error>> {
+		if inputs.snapshot != program.snapshot()
+			|| prepared.snapshot != program.snapshot()
+			|| !prepared.captures_match(captures)
+		{
 			return Err((*Fault::bare(RuntimeCause::InvalidVerifiedProgram(
 				"prepared dispatch publication mismatch",
 			)))
 			.finish());
 		}
-		self.execute(program, Some(prepared), backend, inputs, captures)
+		self.execute(program, Some(prepared), backend, inputs.inputs, captures)
 	}
 	/// Execute one independently verified program.
 	///
 	/// # Errors
-	/// Rejects missing backend handlers before execution. Returns a typed, located
-	/// error for invalid runtime data, exhausted resources, assertion failure, or
-	/// a backend failure during execution.
+	/// Rejects missing backend handlers and invalid inputs before execution.
+	/// Returns a typed, located error for invalid runtime data, exhausted
+	/// resources, assertion failure, or a backend failure during execution.
 	pub fn run<B: QuantumBackend>(
 		self,
 		program: &VerifiedProgram,
@@ -58,7 +82,13 @@ impl Interpreter {
 		inputs: &RunInputs,
 		captures: &[ScalarValue],
 	) -> Result<RunOutput, RuntimeError<B::Error>> {
-		self.execute(program, None, backend, inputs, captures)
+		self.execute(
+			program,
+			None,
+			backend,
+			inputs.admit(program)?.inputs,
+			captures,
+		)
 	}
 
 	fn execute<B: QuantumBackend>(

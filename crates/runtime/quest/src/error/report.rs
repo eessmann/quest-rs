@@ -65,6 +65,7 @@ impl Error {
 			),
 			Self::ConfigurationChanged
 			| Self::RegisterMismatch
+			| Self::IndeterminateRegister
 			| Self::DeploymentMismatch { .. }
 			| Self::Backend { .. }
 			| Self::Execution { .. }

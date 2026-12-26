@@ -180,10 +180,22 @@ Gate buffers are packed row-major; density state storage is column-major;
 rectangular view adapters preserve logical values, including conjugation.
 
 Preparation resolves static gate operands and parameters once and builds native
-caches transactionally. `run` can partially modify a
-register on failure and reports its completed prefix. It checks ambient rounding,
-underflow and native numerical policy before mutation. `sample_zeroed(shots, seeds, inputs)` returns one ordinary `RunOutput` per shot,
-including named outputs and execution counts. Sampling uses explicit
+caches transactionally. Before a run, `QuEST` checks the register, deployment,
+ambient rounding, underflow and native numerical policy. The interpreter
+checks every input name and type. A rejection leaves the register unchanged.
+
+After admission, any failed run leaves the register indeterminate, including
+a failure to fit the interpreter limits. Reads, copies, edits, gates,
+measurements and further runs return `Error::IndeterminateRegister`.
+Shape and deployment remain available. Restore a known state with a
+successful `init_zero()`, `init_plus()` or `init_pure(&amplitudes)`.
+For debugging, `register.accept_indeterminate_state()` explicitly allows
+reuse of the unspecified state. MPI still rejects classical failures during
+preparation and aborts the job on native failures after the commit point.
+
+`sample_zeroed(shots, seeds, inputs)` admits inputs before seeding and
+returns one ordinary `RunOutput` per shot. A failed run returns no outputs
+or measurement results, and a failed batch returns no shots. Sampling uses explicit
 1–16 seeds for `QuEST`'s process-wide RNG and initializes a fresh zero state on every
 shot. The first batch retains a 4096-byte native RNG allowance in the environment
 budget; transient seed copies are charged separately. Direct `quest-sys` calls
@@ -192,8 +204,12 @@ and a complete channel on density matrices.
 
 Every facade `Error` produces an owned shared diagnostic through `Error::report()`.
 Structured runtime reports retain the typed program/block/instruction occurrence,
-interpreter call frames, completed quantum prefix, and immutable source snapshots
-after the prepared plan and environment are dropped. Inline macro code without a
+interpreter call frames, and immutable source snapshots after the prepared
+plan and environment are dropped. Errors and successful outputs expose
+`completed_measurements` and `completed_resets`, each counted per qubit.
+A reset's internal measurement is excluded. The first classical failure
+and the order of measurements and resets relative to it are preserved.
+The state after failure carries no guarantee about which gates ran. Inline macro code without a
 text snapshot uses its compiler file, line, and column as a location note. Enable
 `codespan-reporting` to render validated text labels and `serde` to serialize the
 same diagnostic data.

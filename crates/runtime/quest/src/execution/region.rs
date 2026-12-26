@@ -213,27 +213,29 @@ impl<'env> PreparedRegion<'env> {
 	) -> Result<()> {
 		self.stamp
 			.verify_token(token, RegisterShape::of(register))?;
-		self.bits.fill(false);
-		let mut completed_measurements = 0usize;
-		let mut completed_resets = 0usize;
-		for (index, operation) in self.operations.iter().enumerate() {
-			let completion = execute(operation, register, &mut self.bits, &mut self.pools)
-				.map_err(|source| Error::Execution {
-					instruction: index,
-					completed_measurements,
-					completed_resets,
-					source: Box::new(source),
-				})?;
-			// Each operation, including a nested conditional, completes at most one.
-			match completion {
-				Completion::Measurement => {
-					completed_measurements = completed_measurements.saturating_add(1);
+		register.run_admitted(|register| {
+			self.bits.fill(false);
+			let mut completed_measurements = 0usize;
+			let mut completed_resets = 0usize;
+			for (index, operation) in self.operations.iter().enumerate() {
+				let completion = execute(operation, register, &mut self.bits, &mut self.pools)
+					.map_err(|source| Error::Execution {
+						instruction: index,
+						completed_measurements,
+						completed_resets,
+						source: Box::new(source),
+					})?;
+				// Each operation, including a nested conditional, completes at most one.
+				match completion {
+					Completion::Measurement => {
+						completed_measurements = completed_measurements.saturating_add(1);
+					}
+					Completion::Reset => completed_resets = completed_resets.saturating_add(1),
+					Completion::Other => {}
 				}
-				Completion::Reset => completed_resets = completed_resets.saturating_add(1),
-				Completion::Other => {}
 			}
-		}
-		Ok(())
+			Ok(())
+		})
 	}
 }
 /// The one walk: charge, request, build. Operand storage is charged once per

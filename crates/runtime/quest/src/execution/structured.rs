@@ -359,10 +359,11 @@ fn check_register_deployment(
 }
 impl<'env> PreparedProgram<'env> {
 	/// Seed the process RNG once and execute each shot from the zero state.
-	/// Inputs remain fixed across shots; runtime feedback is evaluated per shot.
+	/// Checks all inputs before seeding. They remain fixed across shots while
+	/// runtime feedback is evaluated per shot.
 	///
 	/// # Errors
-	/// Rejects invalid seed counts, deployment mismatches (including under
+	/// Rejects invalid inputs or seed counts, deployment mismatches (including under
 	/// `ExecutionMode::Auto`), numerical configuration changes, allocation
 	/// limits, and execution failures. Returns no partial batch after a failure.
 	pub fn sample_zeroed(
@@ -379,6 +380,7 @@ impl<'env> PreparedProgram<'env> {
 		let environment = self.stamp.environment();
 		// Once per batch, before any storage, seeding or register.
 		let token = self.stamp.admit_environment(&environment.fingerprint()?)?;
+		let inputs = self.admit_inputs(inputs)?;
 		let bytes = crate::output_storage::estimated_bytes(&self.ssa)?
 			.checked_mul(shots.get())
 			.and_then(|n| {
@@ -406,7 +408,7 @@ impl<'env> PreparedProgram<'env> {
 			quest_sys::set_qu_est_seeds(seeds).context("seeding sample batch")?;
 			for _ in 0..shots.get() {
 				register.init_zero()?;
-				runs.push(self.run_admitted(&mut register, inputs, limits, &token)?);
+				runs.push(self.run_admitted(&mut register, &inputs, limits, &token)?);
 			}
 		} else {
 			let mut register = environment.state_vector(count)?;
@@ -415,7 +417,7 @@ impl<'env> PreparedProgram<'env> {
 			quest_sys::set_qu_est_seeds(seeds).context("seeding sample batch")?;
 			for _ in 0..shots.get() {
 				register.init_zero()?;
-				runs.push(self.run_admitted(&mut register, inputs, limits, &token)?);
+				runs.push(self.run_admitted(&mut register, &inputs, limits, &token)?);
 			}
 		}
 		Ok(SampleResult {
@@ -473,8 +475,10 @@ impl<'env> PreparedProgram<'env> {
 	/// Execute against the current register state with default bounded limits.
 	///
 	/// # Errors
-	/// Reports configuration, deployment, input or execution failure. A failed
-	/// run returns no outputs and reports completed measurements and resets per qubit.
+	/// An indeterminate register, stamp mismatch or invalid inputs reject the run
+	/// without changing the register. After admission, any failure leaves the
+	/// register indeterminate and returns no outputs or measurement results.
+	/// Interpreter errors report completed measurements and resets per qubit.
 	pub fn run<K: RegisterKind>(
 		&mut self,
 		register: &mut Register<'_, K>,
@@ -493,62 +497,70 @@ impl<'env> PreparedProgram<'env> {
 		inputs: &vm::RunInputs,
 		limits: vm::InterpreterLimits,
 	) -> Result<vm::RunOutput> {
+		register.require_determinate()?;
 		let token = self.stamp.admit_run(
 			RegisterShape::of(register),
 			&self.stamp.environment().fingerprint()?,
 		)?;
-		self.run_admitted(register, inputs, limits, &token)
+		let inputs = self.admit_inputs(inputs)?;
+		self.run_admitted(register, &inputs, limits, &token)
+	}
+	fn admit_inputs<'a>(&self, inputs: &'a vm::RunInputs) -> Result<vm::AdmittedInputs<'a>> {
+		inputs
+			.admit(&self.ssa)
+			.map_err(|error| self.execution_error(error))
+	}
+	fn execution_error(&self, error: vm::RuntimeError<Error>) -> Error {
+		let diagnostic = runtime_diagnostic(&error, &self.sources, &self.locations);
+		Error::StructuredExecution(Box::new(StructuredExecutionError::new(error, diagnostic)))
 	}
 	fn run_admitted<K: RegisterKind>(
 		&mut self,
 		register: &mut Register<'_, K>,
-		inputs: &vm::RunInputs,
+		inputs: &vm::AdmittedInputs<'_>,
 		mut limits: vm::InterpreterLimits,
 		token: &NumericalRunToken<'env>,
 	) -> Result<vm::RunOutput> {
 		self.stamp
 			.verify_token(token, RegisterShape::of(register))?;
-		let environment = self.stamp.environment();
-		if !self
-			.ssa
-			.blocks()
-			.iter()
-			.flat_map(|block| &block.instructions)
-			.any(|instruction| matches!(instruction.kind, InstructionKind::Call { .. }))
-		{
-			limits.call_frames = limits.call_frames.min(1);
-		}
-		limits.storage_bytes = limits.storage_bytes.min(
-			environment
-				.memory_budget()
-				.bytes()
-				.saturating_sub(environment.allocated_bytes()),
-		);
-		let _run_storage = environment.reserve(limits.storage_bytes)?;
-		let mut backend = Backend {
-			register,
-			reset: self.reset,
-			pools: &mut self.pools,
-			payloads: &self.payloads,
-			static_gates: &self.static_gates,
-			oracle_ids: &self.oracle_ids,
-			controls: &mut self.controls,
-			targets: &mut self.targets,
-		};
-		vm::Interpreter::new(limits)
-			.run_prepared(
-				&self.ssa,
-				&self.dispatch,
-				&mut backend,
-				inputs,
-				&self.captures,
-			)
-			.map_err(|error| {
-				let diagnostic = runtime_diagnostic(&error, &self.sources, &self.locations);
-				Error::StructuredExecution(Box::new(StructuredExecutionError::new(
-					error, diagnostic,
-				)))
-			})
+		register.run_admitted(|register| {
+			let environment = self.stamp.environment();
+			if !self
+				.ssa
+				.blocks()
+				.iter()
+				.flat_map(|block| &block.instructions)
+				.any(|instruction| matches!(instruction.kind, InstructionKind::Call { .. }))
+			{
+				limits.call_frames = limits.call_frames.min(1);
+			}
+			limits.storage_bytes = limits.storage_bytes.min(
+				environment
+					.memory_budget()
+					.bytes()
+					.saturating_sub(environment.allocated_bytes()),
+			);
+			let _run_storage = environment.reserve(limits.storage_bytes)?;
+			let mut backend = Backend {
+				register,
+				reset: self.reset,
+				pools: &mut self.pools,
+				payloads: &self.payloads,
+				static_gates: &self.static_gates,
+				oracle_ids: &self.oracle_ids,
+				controls: &mut self.controls,
+				targets: &mut self.targets,
+			};
+			vm::Interpreter::new(limits)
+				.run_admitted(
+					&self.ssa,
+					&self.dispatch,
+					&mut backend,
+					inputs,
+					&self.captures,
+				)
+				.map_err(|error| self.execution_error(error))
+		})
 	}
 }
 fn runtime_diagnostic(

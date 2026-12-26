@@ -202,6 +202,25 @@ fn failed<T, E>(result: std::result::Result<T, E>) -> Result<E> {
 }
 
 #[gtest]
+fn both_interpreter_paths_reject_an_invalid_array_shape_before_the_first_request() -> Result<()> {
+	let program = compile("qubit q; x q; input array[int, 2] xs; output int n = xs[0];")?;
+	let prepared = prepare_dispatch(&program, &[], InterpreterLimits::default())?;
+	let mut inputs = RunInputs::default();
+	inputs.insert("xs", ClassicalValue::Array(vec![signed(7)?]))?;
+	let interpreter = Interpreter::default();
+	let mut backend = RecordingBackend::default();
+	for error in [
+		failed(interpreter.run(&program, &mut backend, &inputs, &[]))?,
+		failed(interpreter.run_prepared(&program, &prepared, &mut backend, &inputs, &[]))?,
+	] {
+		expect_true!(matches!(&error.cause, RuntimeCause::InputType(name) if name == "xs"));
+		expect_true!(error.span.is_some());
+	}
+	expect_true!(backend.gates.is_empty());
+	Ok(())
+}
+
+#[gtest]
 fn executes_cfg_backedges_branches_returns_and_owned_outputs() -> Result<()> {
 	let program = compile(
 		"def add(int n) -> int { return n + 1; } input bool flag; int n = 0; while (n < 3) { n += 1; } if (flag) { n = add(n); } output int answer = n;",
