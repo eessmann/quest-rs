@@ -28,7 +28,6 @@ impl RotationCertificate {
 		limits: Limits,
 	) -> crate::CompilationEvidence {
 		crate::CompilationEvidence {
-			version: 3,
 			scope: crate::EvidenceScope::HistoricalLocalCertificate,
 			location: crate::EvidenceLocation::Finite {
 				occurrence: self.occurrence.into(),

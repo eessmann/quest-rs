@@ -65,6 +65,7 @@ impl Error {
 			),
 			Self::ConfigurationChanged
 			| Self::RegisterMismatch
+			| Self::IndeterminateRegister
 			| Self::DeploymentMismatch { .. }
 			| Self::Backend { .. }
 			| Self::Execution { .. }
@@ -84,17 +85,6 @@ impl Error {
 			Self::Language(error) => return error.report(Stage::Preparation),
 			Self::StructuredExecution(error) => return error.diagnostic().clone(),
 		};
-		let mut diagnostic = Diagnostic::new(stage, cause, self.to_string());
-		if let Self::Execution {
-			instruction,
-			completed,
-			..
-		} = self
-		{
-			diagnostic.notes.push(format!(
-				"instruction {instruction} failed after {completed} completed instructions"
-			));
-		}
-		diagnostic
+		Diagnostic::new(stage, cause, self.to_string())
 	}
 }

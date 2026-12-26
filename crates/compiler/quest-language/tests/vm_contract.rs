@@ -52,6 +52,8 @@ struct RecordingBackend {
 	resets: Vec<usize>,
 	barriers: Vec<Vec<usize>>,
 	fail_after: Option<usize>,
+	fail_measurement: Option<usize>,
+	fail_reset: Option<usize>,
 }
 
 // Compare identity while the publication is alive. All three slices are
@@ -99,7 +101,10 @@ impl QuantumBackend for RecordingBackend {
 		Ok(())
 	}
 
-	fn measure(&mut self, _qubit: usize) -> std::result::Result<bool, Self::Error> {
+	fn measure(&mut self, qubit: usize) -> std::result::Result<bool, Self::Error> {
+		if self.fail_measurement == Some(qubit) {
+			return Err(BackendError);
+		}
 		Ok(if self.measurements.is_empty() {
 			false
 		} else {
@@ -108,6 +113,9 @@ impl QuantumBackend for RecordingBackend {
 	}
 
 	fn reset(&mut self, qubit: usize) -> std::result::Result<(), Self::Error> {
+		if self.fail_reset == Some(qubit) {
+			return Err(BackendError);
+		}
 		self.resets.push(qubit);
 		Ok(())
 	}
@@ -191,6 +199,25 @@ fn failed<T, E>(result: std::result::Result<T, E>) -> Result<E> {
 	result
 		.err()
 		.ok_or_else(|| std::io::Error::other("expected runtime failure").into())
+}
+
+#[gtest]
+fn both_interpreter_paths_reject_an_invalid_array_shape_before_the_first_request() -> Result<()> {
+	let program = compile("qubit q; x q; input array[int, 2] xs; output int n = xs[0];")?;
+	let prepared = prepare_dispatch(&program, &[], InterpreterLimits::default())?;
+	let mut inputs = RunInputs::default();
+	inputs.insert("xs", ClassicalValue::Array(vec![signed(7)?]))?;
+	let interpreter = Interpreter::default();
+	let mut backend = RecordingBackend::default();
+	for error in [
+		failed(interpreter.run(&program, &mut backend, &inputs, &[]))?,
+		failed(interpreter.run_prepared(&program, &prepared, &mut backend, &inputs, &[]))?,
+	] {
+		expect_true!(matches!(&error.cause, RuntimeCause::InputType(name) if name == "xs"));
+		expect_true!(error.span.is_some());
+	}
+	expect_true!(backend.gates.is_empty());
+	Ok(())
 }
 
 #[gtest]
@@ -280,7 +307,8 @@ fn captures_dynamic_parameters_and_user_gate_adjoint_powers_are_exactly_ordered(
 	let mut backend = RecordingBackend::default();
 	let output =
 		Interpreter::default().run(&program, &mut backend, &RunInputs::default(), &[capture])?;
-	expect_eq!(output.completed_quantum, 4);
+	expect_eq!(output.completed_measurements, 0);
+	expect_eq!(output.completed_resets, 0);
 	expect_eq!(backend.gates.len(), 4);
 	expect_eq!(item(&backend.gates, 0)?.gate, GateKind::X);
 	expect_true!(item(&backend.gates, 0)?.inverse);
@@ -317,6 +345,8 @@ fn intrinsic_and_explicit_controls_measurement_reset_and_barrier_are_dispatched(
 	);
 	expect_eq!(backend.resets, vec![1]);
 	expect_eq!(backend.barriers, vec![vec![2, 0]]);
+	expect_eq!(output.completed_measurements, 1);
+	expect_eq!(output.completed_resets, 1);
 	expect_eq!(
 		output
 			.outputs
@@ -498,11 +528,8 @@ fn prepared_broadcasts_reuse_operands_and_match_buffered_user_gates() -> Result<
 		&[],
 	))?;
 	verify_true!(matches!(error.cause, RuntimeCause::Backend(_)))?;
-	expect_eq!(error.completed_quantum, 2);
-	expect_eq!(
-		interrupted.gates,
-		dynamic.gates.into_iter().take(2).collect::<Vec<_>>()
-	);
+	expect_eq!(error.completed_measurements, 0);
+	expect_eq!(error.completed_resets, 0);
 
 	// Charge the whole broadcast before its first effect, even on replay.
 	for steps in 0..expected.steps {
@@ -514,7 +541,8 @@ fn prepared_broadcasts_reuse_operands_and_match_buffered_user_gates() -> Result<
 		let error = failed(vm.run_prepared(&builtin, &prepared, &mut backend, &inputs, &[]))?;
 		verify_true!(matches!(error.cause, RuntimeCause::StepLimit))?;
 		expect_true!(backend.gates.is_empty() || backend.gates.len() == operands.len());
-		expect_eq!(error.completed_quantum, backend.gates.len());
+		expect_eq!(error.completed_measurements, 0);
+		expect_eq!(error.completed_resets, 0);
 	}
 	Ok(())
 }
@@ -591,7 +619,98 @@ fn dynamic_indices_and_all_runtime_limits_fail_before_unsafe_progress() -> Resul
 }
 
 #[gtest]
-fn backend_failures_retain_location_context_and_completed_prefix() -> Result<()> {
+fn first_classical_failure_identifies_the_innermost_call() -> Result<()> {
+	let text = "def quotient(int d) -> int { return 7 / d; }
+		def outer(int n) -> int { return quotient(n); }
+		input int divisor; output int answer = outer(divisor);
+		qubit q; x q[1 + divisor];";
+	let program = compile(text)?;
+	let mut inputs = RunInputs::default();
+	inputs.insert("divisor", signed(0)?)?;
+	let mut backend = RecordingBackend::default();
+	let error = failed(Interpreter::default().run(&program, &mut backend, &inputs, &[]))?;
+	expect_true!(matches!(
+		error.cause,
+		RuntimeCause::Value(quest_language::classical::ValueError::DivisionByZero)
+	));
+	expect_eq!(error.context.len(), 3);
+	expect_eq!(error.block, error.context.last().map(|frame| frame.block));
+	expect_true!(error.instruction.is_some());
+	expect_eq!(
+		error.span.or_fail()?.range().start,
+		text.find("7 / d").or_fail()?
+	);
+	Ok(())
+}
+
+#[gtest]
+fn step_exhaustion_identifies_the_callee_block_or_instruction() -> Result<()> {
+	let text = "def clear(qubit q) { reset q; } qubit q; clear(q);";
+	let program = compile(text)?;
+	// Entry, block, allocation, call and callee entry cost five steps.
+	// The callee's block, reset instruction, qubit and return each cost one more.
+	for steps in 5..=8 {
+		let vm = Interpreter::new(InterpreterLimits {
+			steps,
+			..InterpreterLimits::default()
+		});
+		let mut backend = RecordingBackend::default();
+		let error = failed(vm.run(&program, &mut backend, &RunInputs::default(), &[]))?;
+		expect_true!(matches!(error.cause, RuntimeCause::StepLimit));
+		expect_eq!(error.context.len(), 2);
+		expect_eq!(error.block, error.context.last().map(|frame| frame.block));
+		expect_eq!(error.completed_measurements, 0);
+		expect_eq!(error.completed_resets, usize::from(steps == 8));
+		if steps == 5 || steps == 8 {
+			expect_eq!(error.instruction, None);
+		} else {
+			expect_eq!(error.instruction, Some(0));
+			expect_eq!(
+				error.span.or_fail()?.range().start,
+				text.find("reset").or_fail()?
+			);
+		}
+	}
+	Ok(())
+}
+
+#[gtest]
+fn failed_measurements_and_resets_exclude_the_failing_qubit() -> Result<()> {
+	let text = "def sample(qubit[3] q) { h q; bit[3] result = measure q; barrier q; reset q; }
+		qubit[3] data; for int i in [0:1] { sample(data); }";
+	let program = compile(text)?;
+	let mut sources = quest_language::SourceMap::default();
+	sources.insert(SourceSnapshot::new(SourceId::new(41), "vm", text))?;
+	for (fail_measurement, fail_reset, measurements, resets, note) in [
+		(Some(0), None, 0, 0, "0 measurements and 0 resets"),
+		(Some(1), None, 1, 0, "1 measurement and 0 resets"),
+		(None, Some(1), 3, 1, "3 measurements and 1 reset"),
+	] {
+		let mut backend = RecordingBackend {
+			fail_measurement,
+			fail_reset,
+			..RecordingBackend::default()
+		};
+		let error =
+			failed(Interpreter::default().run(&program, &mut backend, &RunInputs::default(), &[]))?;
+		expect_true!(matches!(error.cause, RuntimeCause::Backend(_)));
+		expect_eq!(error.context.len(), 2);
+		expect_eq!(error.completed_measurements, measurements);
+		expect_eq!(error.completed_resets, resets);
+		expect_eq!(
+			error.diagnostic(&sources).notes,
+			vec![format!("{note} completed before failure")]
+		);
+	}
+	let mut backend = RecordingBackend::default();
+	let output = Interpreter::default().run(&program, &mut backend, &RunInputs::default(), &[])?;
+	expect_eq!(output.completed_measurements, 6);
+	expect_eq!(output.completed_resets, 6);
+	Ok(())
+}
+
+#[gtest]
+fn backend_failures_retain_location_context_and_measurement_and_reset_counts() -> Result<()> {
 	let text = "qubit[2] q; x q[0]; h q[1];";
 	let source = SourceSnapshot::new(SourceId::new(41), "vm", text);
 	let program = compile(text)?;
@@ -602,12 +721,12 @@ fn backend_failures_retain_location_context_and_completed_prefix() -> Result<()>
 	let error =
 		failed(Interpreter::default().run(&program, &mut backend, &RunInputs::default(), &[]))?;
 	verify_true!(matches!(error.cause, RuntimeCause::Backend(_)))?;
-	expect_eq!(error.completed_quantum, 1);
+	expect_eq!(error.completed_measurements, 0);
+	expect_eq!(error.completed_resets, 0);
 	expect_true!(error.block.is_some());
 	expect_true!(error.instruction.is_some());
 	expect_true!(error.span.is_some());
 	expect_false!(error.context.is_empty());
-	expect_eq!(backend.gates.len(), 1);
 	let mut sources = quest_language::SourceMap::default();
 	sources.insert(source)?;
 	let diagnostic = error.diagnostic(&sources);
@@ -621,15 +740,14 @@ fn backend_failures_retain_location_context_and_completed_prefix() -> Result<()>
 	));
 	expect_false!(diagnostic.provenance.execution.is_empty());
 	expect_eq!(diagnostic.labels.len(), 1);
-	expect_true!(diagnostic.notes[0].contains("1 quantum operations"));
+	expect_true!(diagnostic.notes[0].contains("0 measurements and 0 resets"));
 	Ok(())
 }
 
 #[gtest]
 fn range_advance_handles_signed_and_unsigned_boundaries_and_zero_step_assertion() -> Result<()> {
-	let ranges = compile(
-		"input int start; input int step; input int end; int count = 0; for int i in [start:step:end] { count += 1; } output int answer = count;",
-	)?;
+	let text = "input int start; input int step; input int end; int count = 0; for int i in [start:step:end] { count += 1; } output int answer = count;";
+	let ranges = compile(text)?;
 	let mut backend = RecordingBackend::default();
 	let mut inputs = RunInputs::default();
 	inputs.insert(
@@ -671,7 +789,12 @@ fn range_advance_handles_signed_and_unsigned_boundaries_and_zero_step_assertion(
 	zero_inputs.insert("end", signed(1)?)?;
 	let error = failed(Interpreter::default().run(&ranges, &mut backend, &zero_inputs, &[]))?;
 	verify_true!(matches!(error.cause, RuntimeCause::Assertion(_)))?;
-	expect_eq!(error.completed_quantum, 0);
+	expect_eq!(
+		error.span.or_fail()?.range().start,
+		text.find("step:end").or_fail()?
+	);
+	expect_eq!(error.completed_measurements, 0);
+	expect_eq!(error.completed_resets, 0);
 	Ok(())
 }
 

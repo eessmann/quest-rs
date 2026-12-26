@@ -239,7 +239,8 @@ fn nested_call_adjoint_reverses_oracle_order_and_preserves_controls() -> googlet
 		&quest_compile::language::vm::RunInputs::default(),
 		plan.captures(),
 	)?;
-	expect_eq!(result.completed_quantum, 2);
+	expect_eq!(result.completed_measurements, 0);
+	expect_eq!(result.completed_resets, 0);
 	expect_eq!(
 		backend.calls,
 		vec![

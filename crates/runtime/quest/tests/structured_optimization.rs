@@ -239,3 +239,90 @@ fn terminal_structured_fusion_preserves_full_native_state_and_density_operators(
 		},
 	)
 }
+
+#[gtest]
+fn optimization_preserves_first_failure_and_later_seeded_samples() -> Result<()> {
+	isolated(
+		"optimization_preserves_first_failure_and_later_seeded_samples",
+		|| {
+			use quest_compile::language::{
+				classical::{ScalarValue, ValueError, Width},
+				vm::RuntimeCause,
+			};
+			let source = "
+			input int target;
+			qubit[2] q;
+			x q[0]; x q[0]; h q;
+			bit observed = measure q[0];
+			reset q[1];
+			x q[target];
+			int quotient = 1 / (target - 2);
+			bit later = measure q[1];";
+			let verified = Program::parse(source, "first-failure.qasm")?.verify()?;
+			let (optimized, report) = verified
+				.clone()
+				.optimize_quantum(StructuredQuantumOptions::default())?;
+			verify_gt!(report.before_gates, report.after_gates)?;
+			let environment = Environment::builder().build()?;
+			let mut inputs = RunInputs::default();
+			inputs.insert(
+				"target",
+				quest::ClassicalValue::Scalar(ScalarValue::signed(Width::new(64)?, 2)?),
+			)?;
+			let width = QubitCount::new(2)?;
+			let mut state = environment.state_vector(width)?;
+			let mut observer = environment.prepare(
+				Program::parse(
+					"qubit[2] q; h q; output bit[2] sample = measure q;",
+					"later.qasm",
+				)?
+				.verify()?
+				.compile()?,
+			)?;
+			let mut samples_after = |program: Program<quest::Verified>| -> Result<Vec<u64>> {
+				let mut prepared = environment.prepare(program.compile()?)?;
+				state.init_zero()?;
+				quest_sys::set_qu_est_seeds(&[31, 47])?;
+				let error = match prepared.run(&mut state, &inputs) {
+					Err(quest::Error::StructuredExecution(error)) => Some(error),
+					_ => None,
+				}
+				.or_fail()?;
+				expect_true!(matches!(
+					error.cause,
+					RuntimeCause::Value(ValueError::Index {
+						index: 2,
+						length: 2
+					})
+				));
+				expect_eq!(error.completed_measurements, 1);
+				expect_eq!(error.completed_resets, 1);
+				let diagnostic = error.diagnostic();
+				let label = diagnostic.labels.first().or_fail()?;
+				expect_eq!(
+					label.span.range().start,
+					source.find("x q[target]").or_fail()?
+				);
+				expect_true!(matches!(
+					state.snapshot(),
+					Err(quest::Error::IndeterminateRegister)
+				));
+				state.accept_indeterminate_state();
+				// Acceptance permits inspection but promises no particular amplitudes.
+				let _snapshot = state.snapshot()?;
+				// Keep drawing from the failed run's stream, without reseeding.
+				let mut samples = Vec::new();
+				for _ in 0..32 {
+					state.init_zero()?;
+					let run = observer.run(&mut state, &RunInputs::default())?;
+					samples.push(run.outputs["sample"].as_scalar().or_fail()?.raw_bits()?);
+				}
+				Ok(samples)
+			};
+			let original = samples_after(verified)?;
+			expect_true!(original.windows(2).any(|pair| pair[0] != pair[1]));
+			expect_eq!(samples_after(optimized)?, original);
+			Ok(())
+		},
+	)
+}

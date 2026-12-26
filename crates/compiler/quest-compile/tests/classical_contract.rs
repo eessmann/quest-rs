@@ -156,12 +156,12 @@ fn optimization_preserves_loops_joins_outputs_and_quantum_memory_effects() -> Re
 	Ok(())
 }
 #[gtest]
-fn constant_and_dynamic_failures_keep_the_same_completed_effect_prefix() -> Result<()> {
+fn optimization_preserves_classical_failures_relative_to_measurements_and_resets() -> Result<()> {
 	use quest_language::vm::{ClassicalValue, Interpreter, RunInputs};
 	for source in [
-		"qubit q;input int divisor;x q;int unused=1/divisor;z q;",
-		"qubit q;x q;int unused=9223372036854775807+1;z q;",
-		"qubit q;x q;float unused=sqrt(-1.0);z q;",
+		"qubit q;input int divisor;x q;bit b=measure q;int unused=1/divisor;reset q;z q;",
+		"qubit q;x q;bit b=measure q;int unused=9223372036854775807+1;reset q;z q;",
+		"qubit q;x q;bit b=measure q;float unused=sqrt(-1.0);reset q;z q;",
 	] {
 		let original = compile(source)?;
 		let (optimized, _) = optimize(original.clone(), OptimizationLimits::default())?;
@@ -187,8 +187,10 @@ fn constant_and_dynamic_failures_keep_the_same_completed_effect_prefix() -> Resu
 			.ok_or_else(|| std::io::Error::other("optimized must trap"))?;
 		verify_eq!(before.cause.to_string(), after.cause.to_string())?;
 		verify_eq!(before.span, after.span)?;
-		verify_eq!(left.events, right.events)?;
-		verify_eq!(after.completed_quantum, 1)?;
+		for failure in [before, after] {
+			verify_eq!(failure.completed_measurements, 1)?;
+			verify_eq!(failure.completed_resets, 0)?;
+		}
 	}
 	Ok(())
 }

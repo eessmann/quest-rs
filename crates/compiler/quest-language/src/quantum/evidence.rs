@@ -80,7 +80,6 @@ pub enum EvidenceLocation {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub struct CompilationEvidence {
-	pub version: u32,
 	pub scope: EvidenceScope,
 	pub location: EvidenceLocation,
 	pub algorithm: String,

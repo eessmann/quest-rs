@@ -181,14 +181,15 @@ fn both_halves_run_inside_the_callers_step() -> Result<()> {
 }
 
 #[gtest]
-fn a_stream_that_changes_after_admission_fails_the_effect() -> Result<()> {
+fn a_changed_gate_count_after_admission_fails_the_effect() -> Result<()> {
 	support::isolated(
-		"a_stream_that_changes_after_admission_fails_the_effect",
+		"a_changed_gate_count_after_admission_fails_the_effect",
 		|environment| {
 			let count = QubitCount::new(2)?;
 			let mut register = environment.state_vector(count)?;
 			let mut executor = ReplayGateExecutor::new(environment, count)?;
 			for later in [1, 3] {
+				register.init_zero()?;
 				let visits = Cell::new(0);
 				let outcome = executor.replay(&mut register, |visit| {
 					let gates = if visits.replace(visits.get() + 1) == 0 {
@@ -200,7 +201,97 @@ fn a_stream_that_changes_after_admission_fails_the_effect() -> Result<()> {
 				});
 				verify_that!(visits.get(), eq(2))?;
 				verify_that!(outcome.is_err(), eq(true))?;
+				verify_that!(
+					matches!(
+						register.snapshot(),
+						Err(quest::Error::IndeterminateRegister)
+					),
+					eq(true)
+				)?;
 			}
+			register.accept_indeterminate_state();
+			executor.replay(&mut register, stream(&[HADAMARD]))?;
+			register.snapshot()?;
+			Ok(())
+		},
+	)
+}
+
+#[gtest]
+fn a_replay_panic_leaves_the_register_indeterminate_only_after_admission() -> Result<()> {
+	support::isolated(
+		"a_replay_panic_leaves_the_register_indeterminate_only_after_admission",
+		|environment| {
+			use std::panic::{AssertUnwindSafe, catch_unwind, panic_any};
+
+			let count = QubitCount::new(2)?;
+			let mut register = environment.state_vector(count)?;
+			let mut executor = ReplayGateExecutor::new(environment, count)?;
+			let amplitudes = [
+				Complex64::new(0.5, -0.5),
+				Complex64::new(-0.5, 0.5),
+				Complex64::default(),
+				Complex64::default(),
+			];
+			for during_effect in [false, true] {
+				register.init_pure(&amplitudes)?;
+				let admitted = Cell::new(false);
+				let result = catch_unwind(AssertUnwindSafe(|| {
+					executor.replay(&mut register, |visit| {
+						visit(HADAMARD)?;
+						if admitted.replace(true) == during_effect {
+							panic_any("gate stream panic");
+						}
+						Ok(())
+					})
+				}));
+				let payload = result.err().or_fail()?;
+				expect_eq!(payload.downcast_ref::<&str>(), Some(&"gate stream panic"));
+				if during_effect {
+					expect_true!(matches!(
+						register.snapshot(),
+						Err(quest::Error::IndeterminateRegister)
+					));
+					expect_true!(matches!(
+						executor.replay(&mut register, stream(&[HADAMARD])),
+						Err(Error::Runtime(quest::Error::IndeterminateRegister))
+					));
+				} else {
+					expect_eq!(register.amplitudes(0, 4)?, amplitudes);
+				}
+			}
+			register.init_zero()?;
+			executor.replay(&mut register, stream(&[HADAMARD]))?;
+			is_state(&register, [FRAC_1_SQRT_2, FRAC_1_SQRT_2, 0., 0.])
+		},
+	)
+}
+
+#[gtest]
+fn replay_refuses_an_indeterminate_register_even_with_prior_admission() -> Result<()> {
+	support::isolated(
+		"replay_refuses_an_indeterminate_register_even_with_prior_admission",
+		|environment| {
+			let count = QubitCount::new(2)?;
+			let mut register = environment.state_vector(count)?;
+			let mut executor = ReplayGateExecutor::new(environment, count)?;
+			let admission = executor.admit(&register, stream(&[HADAMARD]))?;
+			let mut apply = |gates: &[ReplayGate]| {
+				environment.step(Operation::Replay, &[], |step| {
+					step.commit((), |(), effect| {
+						executor.apply_admitted(effect, &mut register, &admission, stream(gates))
+					})
+				})
+			};
+			expect_true!(apply(&[]).is_err());
+			expect_true!(matches!(
+				apply(&[HADAMARD]),
+				Err(Error::Runtime(quest::Error::IndeterminateRegister))
+			));
+			expect_true!(matches!(
+				executor.admit(&register, stream(&[HADAMARD])),
+				Err(Error::Runtime(quest::Error::IndeterminateRegister))
+			));
 			Ok(())
 		},
 	)

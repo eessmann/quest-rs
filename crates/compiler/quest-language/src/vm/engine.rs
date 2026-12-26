@@ -2,9 +2,9 @@
 use super::{
 	Address, ClassicalValue, Fault, Frame, InterpreterLimits, PreparedDispatch, QuantumBackend,
 	RunInputs, RunOutput, RuntimeCause, RuntimeContext, RuntimeValue, Sink, VmResult,
-	binding_address, bit_value, classical_matches, estimate_storage, get_value,
-	index_runtime_value, initialize_binding, read_address, scalar_from_i128, scalar_value,
-	set_value, type_length, unique_qubits, write_address, zero_runtime_value,
+	binding_address, bit_value, estimate_storage, get_value, index_runtime_value,
+	initialize_binding, read_address, scalar_from_i128, scalar_value, set_value, type_length,
+	unique_qubits, write_address, zero_runtime_value,
 };
 use crate::{
 	classical::{FloatWidth, ScalarValue, ValueError},
@@ -21,7 +21,8 @@ pub(super) struct Engine<'a, B: QuantumBackend> {
 	pub limits: InterpreterLimits,
 	pub steps: usize,
 	pub frames: usize,
-	pub completed_quantum: usize,
+	pub completed_measurements: usize,
+	pub completed_resets: usize,
 	pub storage_used: usize,
 	pub value_capacity: usize,
 	pub qubit_offsets: BTreeMap<SlotId, Vec<usize>>,
@@ -36,8 +37,11 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 		captures: &'a [ScalarValue],
 		limits: InterpreterLimits,
 	) -> VmResult<Self, B::Error> {
-		if limits.steps == 0 || limits.call_frames == 0 {
+		if limits.steps == 0 {
 			return Err(Fault::bare(RuntimeCause::StepLimit));
+		}
+		if limits.call_frames == 0 {
+			return Err(Fault::bare(RuntimeCause::FrameLimit));
 		}
 		let program = verified.program();
 		let value_capacity = program
@@ -83,15 +87,6 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 				next = end;
 			}
 		}
-		for name in inputs.values.keys() {
-			if !program
-				.slots
-				.iter()
-				.any(|slot| slot.interface == Interface::Input && slot.name == *name)
-			{
-				return Err(Fault::bare(RuntimeCause::UnexpectedInput(name.clone())));
-			}
-		}
 		Ok(Self {
 			prepared: None,
 			program,
@@ -101,7 +96,8 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 			limits,
 			steps: 0,
 			frames: 0,
-			completed_quantum: 0,
+			completed_measurements: 0,
+			completed_resets: 0,
 			storage_used,
 			value_capacity,
 			qubit_offsets,
@@ -154,7 +150,8 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 		}
 		Ok(RunOutput {
 			outputs,
-			completed_quantum: self.completed_quantum,
+			completed_measurements: self.completed_measurements,
+			completed_resets: self.completed_resets,
 			allocated_qubits: self.qubit_offsets.values().map(Vec::len).sum(),
 			steps: self.steps,
 		})
@@ -166,7 +163,8 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 			block: self.context.last().map(|context| context.block),
 			instruction: None,
 			span: None,
-			completed_quantum: self.completed_quantum,
+			completed_measurements: self.completed_measurements,
+			completed_resets: self.completed_resets,
 			context: self.context.clone(),
 		})
 	}
@@ -323,11 +321,10 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 			K::Input { slot, .. } => {
 				let slot_data = self.slot(*slot)?;
 				let input = self.inputs.get(&slot_data.name).ok_or_else(|| {
-					self.fault(RuntimeCause::MissingInput(slot_data.name.clone()))
+					self.fault(RuntimeCause::InvalidVerifiedProgram(
+						"missing admitted input",
+					))
 				})?;
-				if !classical_matches(input, &slot_data.ty) {
-					return Err(self.fault(RuntimeCause::InputType(slot_data.name.clone())));
-				}
 				initialize_binding(frame, *slot, RuntimeValue::Classical(input.clone()))
 					.map_err(|cause| self.fault(cause))?;
 				vec![RuntimeValue::Memory]
@@ -409,8 +406,8 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 							)));
 						}
 					};
-					self.completed_quantum = self
-						.completed_quantum
+					self.completed_measurements = self
+						.completed_measurements
 						.checked_add(1)
 						.ok_or_else(|| self.fault(RuntimeCause::StepLimit))?;
 				}
@@ -444,10 +441,6 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 						)));
 					}
 				}
-				self.completed_quantum = self
-					.completed_quantum
-					.checked_add(1)
-					.ok_or_else(|| self.fault(RuntimeCause::StepLimit))?;
 				vec![RuntimeValue::Memory]
 			}
 			K::Reset { place, .. } => {
@@ -464,8 +457,8 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 							)));
 						}
 					}
-					self.completed_quantum = self
-						.completed_quantum
+					self.completed_resets = self
+						.completed_resets
 						.checked_add(1)
 						.ok_or_else(|| self.fault(RuntimeCause::StepLimit))?;
 				}
@@ -489,10 +482,6 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 						)));
 					}
 				}
-				self.completed_quantum = self
-					.completed_quantum
-					.checked_add(1)
-					.ok_or_else(|| self.fault(RuntimeCause::StepLimit))?;
 				vec![RuntimeValue::Memory]
 			}
 		};

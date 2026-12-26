@@ -36,6 +36,27 @@ fn facade_reports_preserve_exact_resource_usage() {
 }
 
 #[gtest]
+fn finite_failure_reports_instruction_cause_and_per_qubit_counts() {
+	let error = Error::Execution {
+		instruction: 9,
+		completed_measurements: 3,
+		completed_resets: 2,
+		source: Box::new(Error::Value("invalid operation")),
+	};
+	let report = error.report();
+	expect_eq!(report.stage, quest_compile::language::Stage::Execution);
+	for part in [
+		"instruction 9",
+		"invalid operation",
+		"3 measurements",
+		"2 resets",
+	] {
+		expect_true!(error.to_string().contains(part));
+		expect_true!(report.message.contains(part));
+	}
+}
+
+#[gtest]
 fn sample_output_graph_is_admitted_before_seeding() -> googletest::Result<()> {
 	isolated("sample_output_graph_is_admitted_before_seeding", || {
 		let program = quest::Program::parse("qubit q; output int result=42;", "batch storage")?
@@ -548,45 +569,57 @@ fn controlled_rotation_phase_matches_fused_and_unfused_execution() -> googletest
 }
 
 #[gtest]
-fn execution_failure_reports_completed_prefix_and_keeps_partial_state() -> googletest::Result<()> {
+fn native_failure_excludes_the_payload_and_failed_qubit_from_progress() -> googletest::Result<()> {
 	isolated(
-		"execution_failure_reports_completed_prefix_and_keeps_partial_state",
+		"native_failure_excludes_the_payload_and_failed_qubit_from_progress",
 		|| {
-			use quest::{Error, MatrixPolicy, NumericalOperator, QuantumRegionBuilder};
-			let env = Environment::builder().build().or_fail()?;
+			use quest::{MatrixPolicy, NumericalOperator, QuantumRegionBuilder};
+			let env = Environment::builder().build()?;
 			let matrix = faer::Mat::<Complex64>::zeros(2, 2);
-			let mut builder = QuantumRegionBuilder::new(1, 1).or_fail()?;
-			let q = builder.qubit(0).or_fail()?;
-			let c = builder.bit(0).or_fail()?;
-			builder
-				.numerical(
-					NumericalOperator::from_view(matrix.as_ref(), MatrixPolicy::default())
-						.or_fail()?,
+			for fail_reset in [false, true] {
+				let mut builder = QuantumRegionBuilder::new(1, 1)?;
+				let q = builder.qubit(0)?;
+				let c = builder.bit(0)?;
+				builder.measure(q, c)?;
+				builder.reset(q)?;
+				builder.numerical(
+					NumericalOperator::from_view(matrix.as_ref(), MatrixPolicy::default())?,
 					&[q],
 					&[],
-				)
-				.or_fail()?;
-			builder.measure(q, c).or_fail()?;
-			let mut prepared = env
-				.prepare(
+				)?;
+				if fail_reset {
+					builder.reset(q)?;
+				} else {
+					builder.measure(q, c)?;
+				}
+				let mut prepared = env.prepare(
 					quest::Program::from_region(builder.finish()?, &[])?
 						.verify()?
 						.compile()?,
-				)
-				.or_fail()?;
-			let mut register = env.state_vector(QubitCount::new(1).or_fail()?).or_fail()?;
-			let error = prepared
-				.run(&mut register, &quest::RunInputs::default())
-				.expect_err("zero-probability measurement must fail");
-			expect_true!(matches!(
-				error,
-				Error::StructuredExecution(ref detail)
-					if detail.runtime().completed_quantum == 1
-					&& matches!(detail.runtime().cause, quest_compile::language::vm::RuntimeCause::Backend(_))
-			));
-			expect_that!(register.total_probability().or_fail()?, eq(0.));
-			drop(register);
-			drop(prepared);
+				)?;
+				let mut register = env.state_vector(QubitCount::new(1)?)?;
+				let Err(Error::StructuredExecution(error)) =
+					prepared.run(&mut register, &quest::RunInputs::default())
+				else {
+					return fail!("zero-probability measurement must fail");
+				};
+				expect_true!(matches!(
+					error.cause,
+					quest_compile::language::vm::RuntimeCause::Backend(_)
+				));
+				expect_eq!(error.completed_measurements, 1);
+				expect_eq!(error.completed_resets, 1);
+				expect_true!(matches!(
+					register.snapshot(),
+					Err(Error::IndeterminateRegister)
+				));
+				expect_true!(matches!(
+					prepared.run(&mut register, &quest::RunInputs::default()),
+					Err(Error::IndeterminateRegister)
+				));
+				register.init_zero()?;
+				expect_eq!(register.amplitude(0)?, Complex64::new(1.0, 0.0));
+			}
 			expect_that!(env.allocated_bytes(), eq(0));
 			Ok(())
 		},
@@ -680,10 +713,28 @@ fn a_changed_fingerprint_rejects_sampling_before_seeding_or_any_register() -> go
 						.compile()?,
 				)
 				.or_fail()?;
+			let mut small = env.prepare(
+				quest::Program::parse("qubit q; x q;", "stamp.qasm")?
+					.verify()?
+					.compile()?,
+			)?;
+			let mut state = env.state_vector(QubitCount::new(1)?)?;
+			let amplitudes = [Complex64::new(-0.5, 0.5), Complex64::new(0.5, 0.5)];
+			state.init_pure(&amplitudes)?;
+			expect_true!(matches!(
+				prepared.run(&mut state, &quest::RunInputs::default()),
+				Err(Error::RegisterMismatch)
+			));
+			expect_eq!(state.amplitudes(0, 2)?, amplitudes);
 			let held = env.allocated_bytes();
 			let shots = Shots::new(2).or_fail()?;
 			let epsilon = quest_sys::get_qu_est_validation_epsilon().or_fail()?;
 			quest_sys::set_qu_est_validation_epsilon(epsilon * 2.).or_fail()?;
+			expect_true!(matches!(
+				small.run(&mut state, &quest::RunInputs::default()),
+				Err(Error::ConfigurationChanged)
+			));
+			expect_eq!(state.amplitudes(0, 2)?, amplitudes);
 			quest_sys::set_qu_est_seeds(&[31, 47]).or_fail()?;
 			let original_seeds = quest_sys::get_qu_est_seeds().or_fail()?;
 			expect_true!(matches!(

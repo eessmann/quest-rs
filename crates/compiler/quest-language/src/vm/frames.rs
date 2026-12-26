@@ -83,6 +83,10 @@ impl<B: QuantumBackend> Engine<'_, B> {
 		sink: &mut Sink<'_>,
 	) -> VmResult<Option<RuntimeValue>, B::Error> {
 		loop {
+			self.context.push(RuntimeContext {
+				region: frame.region,
+				block: block_id,
+			});
 			self.charge(1)?;
 			let block = self
 				.program
@@ -91,10 +95,6 @@ impl<B: QuantumBackend> Engine<'_, B> {
 				.filter(|block| block.id == block_id && block.region == frame.region)
 				.cloned()
 				.ok_or_else(|| self.fault(RuntimeCause::InvalidVerifiedProgram("missing block")))?;
-			self.context.push(RuntimeContext {
-				region: frame.region,
-				block: block_id,
-			});
 			if block.arguments.len() != arguments.len() {
 				return Err(self.fault(RuntimeCause::InvalidVerifiedProgram(
 					"block argument count changed after verification",
@@ -104,11 +104,15 @@ impl<B: QuantumBackend> Engine<'_, B> {
 				set_value(frame, value.id, argument).map_err(|cause| self.fault(cause))?;
 			}
 			for (index, instruction) in block.instructions.iter().enumerate() {
-				self.charge(1)?;
-				if let Err(mut error) = self.execute_instruction(frame, instruction, sink) {
-					error.block = Some(block_id);
-					error.instruction = Some(index);
-					error.span = instruction.span;
+				if let Err(mut error) = self
+					.charge(1)
+					.and_then(|()| self.execute_instruction(frame, instruction, sink))
+				{
+					// A callee already located its failure in its own block.
+					if error.block == Some(block_id) {
+						error.instruction = Some(index);
+						error.span = instruction.span;
+					}
 					return Err(error);
 				}
 			}

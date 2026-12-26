@@ -28,13 +28,39 @@ Source snapshots retain immutable text independently of the caller's original bu
 
 The optional `codespan-reporting` feature provides plain text rendering without terminal hooks. Optional serde support preserves the same owned data model; deserialization checks source-map identity and span invariants. The compiler does not install a global error handler or reread changed files to render an old diagnostic.
 
-Native execution can fail after a completed prefix. `Error::report()` preserves an
-owned diagnostic beside the typed runtime failure. It identifies the owning
-program, block-local instruction, interpreter call frames, completed quantum
-prefix, and source occurrence. Valid text spans become labels. When an inline Rust
+## Run failures and rejections
+
+`Error::StructuredExecution` carries the interpreter's typed cause and an
+owned diagnostic available through `Error::report()`. For an instruction
+failure, the diagnostic identifies the owning program, block-local
+instruction, call frames and source occurrence. A missing or mistyped input
+points to its declaration when available. An unexpected input has no
+declaration. These input errors reject the run before effects. Valid text
+spans become labels. When an inline Rust
 macro has compiler coordinates but no source snapshot, the report emits the
 retained file, line, and column as a location note instead of inventing source
 text. Reports survive dropping the program, prepared plan, and environment.
+
+Both a successful `RunOutput` and an interpreter error expose
+`completed_measurements` and `completed_resets`. They count successful
+single-qubit operations. If the third qubit of a measurement fails, the
+first two count. A successful reset counts once, even when implemented
+using a measurement. Its internal measurement does not count separately.
+The finite-region `Error::Execution` carries these counts, the failing
+instruction index and its cause.
+
+For a [QSVT transform or overlap](qsvt-runtime.md), `quest::qsvt::Error::Execution`
+reports the failed `stage`, its `source` and `completed_stages`. A transform
+checks mass as part of each projection. The initial norm belongs to
+`InputProjection`, so a failure there counts zero completed stages.
+On a direct transform, an invalid output mass reports `OutputProjection`
+after two completed stages. An overlap checks mass during `Readout`.
+The stage count remains meaningful because the stages run in fixed order.
+
+After admission, a failed run returns neither outputs nor measurement
+results. The counts say nothing about which gates ran or what state remains.
+Reading or reusing the register returns `Error::IndeterminateRegister`
+(lifecycle code QL0010) until [recovery](runtime.md#recovering-from-a-failed-run).
 
 ```rust
 {{#include ../../../crates/compiler/quest-compile/tests/tutorials.rs:owned_diagnostic}}

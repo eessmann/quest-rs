@@ -2,11 +2,12 @@
 #[path = "support/prepared_source.rs"]
 mod support;
 use googletest::prelude::*;
+use quest::qsvt::{Error, Stage};
 use quest::{Complex64, Environment, QubitCount};
 use quest_qsp::{PhaseSequence, WxSymmetric};
 use quest_qsvt::NumericalPolicy;
 use quest_qsvt::encoding::DenseEncodingBuilder;
-use quest_qsvt::transform::TransformBuilder;
+use quest_qsvt::transform::{TransformBuilder, ValidatedTransform};
 use std::ops::Mul;
 
 fn isolated(name: &str, body: impl FnOnce() -> googletest::Result<()>) -> googletest::Result<()> {
@@ -20,6 +21,19 @@ fn isolated(name: &str, body: impl FnOnce() -> googletest::Result<()>) -> google
 	expect_true!(status.success());
 	Ok(())
 }
+
+fn scalar_transform(phase: f64) -> Result<ValidatedTransform> {
+	let matrix = faer::Mat::from_fn(1, 1, |_, _| Complex64::new(0.3, 0.4));
+	let encoding = DenseEncodingBuilder::new(matrix.as_ref(), NumericalPolicy::default())?
+		.normalization(1.0)?
+		.build()?;
+	let phases = PhaseSequence::<WxSymmetric>::builder(vec![phase; 2]).build()?;
+	Ok(TransformBuilder::new()
+		.encoding(encoding)
+		.standard(phases)
+		.build()?)
+}
+
 #[gtest]
 fn prepared_transform_preserves_phase_mass_and_reuses_resources() -> googletest::Result<()> {
 	isolated(
@@ -27,18 +41,7 @@ fn prepared_transform_preserves_phase_mass_and_reuses_resources() -> googletest:
 		|| {
 			let snapshot = {
 				let environment = Environment::builder().build()?;
-				let matrix = faer::Mat::from_fn(1, 1, |_, _| Complex64::new(0.3, 0.4));
-				let encoding =
-					DenseEncodingBuilder::new(matrix.as_ref(), NumericalPolicy::default())?
-						.normalization(1.0)?
-						.build()?;
-				let phases =
-					PhaseSequence::<WxSymmetric>::builder(vec![std::f64::consts::FRAC_PI_4; 2])
-						.build()?;
-				let transform = TransformBuilder::new()
-					.encoding(encoding)
-					.standard(phases)
-					.build()?;
+				let transform = scalar_transform(std::f64::consts::FRAC_PI_4)?;
 				let reference = transform.materialize_block()?;
 				let width = transform.operands().num_qubits();
 				let baseline = environment.allocated_bytes();
@@ -70,6 +73,101 @@ fn prepared_transform_preserves_phase_mass_and_reuses_resources() -> googletest:
 			};
 			expect_false!(quest_sys::is_quest_env_init());
 			expect_that!(snapshot[(0, 0)].norm_sqr(), near(1.0, 1e-12));
+			Ok(())
+		},
+	)
+}
+
+#[gtest]
+fn an_invalid_initial_mass_fails_input_projection_and_requires_recovery() -> googletest::Result<()>
+{
+	support::isolated(
+		"an_invalid_initial_mass_fails_input_projection_and_requires_recovery",
+		|environment| {
+			let transform = scalar_transform(0.2)?;
+			let mut prepared = environment.qsvt().transform(transform).prepare()?;
+			let mut register = environment.state_vector(QubitCount::new(2)?)?;
+			let mut narrow = environment.state_vector(QubitCount::new(1)?)?;
+			let amplitudes = [Complex64::new(0.5, -0.5), Complex64::new(-0.5, 0.5)];
+			narrow.init_pure(&amplitudes)?;
+			expect_true!(matches!(
+				prepared.run(&mut narrow),
+				Err(Error::Runtime(quest::Error::RegisterMismatch))
+			));
+			expect_eq!(narrow.amplitudes(0, 2)?, amplitudes);
+
+			register.init_pure(&[Complex64::new(f64::MAX, 0.); 4])?;
+			expect_true!(matches!(
+				prepared.run(&mut register),
+				Err(Error::Execution {
+					stage: Stage::InputProjection,
+					completed_stages: 0,
+					source: quest::Error::Value("nonfinite or negative squared norm"),
+				})
+			));
+			expect_true!(matches!(
+				register.snapshot(),
+				Err(quest::Error::IndeterminateRegister)
+			));
+			expect_true!(matches!(
+				prepared.run(&mut register),
+				Err(Error::Runtime(quest::Error::IndeterminateRegister))
+			));
+			register.init_zero()?;
+			expect_eq!(prepared.run(&mut register)?.mass().initial(), 1.);
+			Ok(())
+		},
+	)
+}
+
+#[gtest]
+fn an_invalid_output_mass_reports_two_completed_stages() -> googletest::Result<()> {
+	support::isolated(
+		"an_invalid_output_mass_reports_two_completed_stages",
+		|environment| {
+			use quest_qsvt::encoding::{EncodingBuilder, LogicalSpace};
+			let policy = NumericalPolicy::default();
+			let one = Complex64::new(1., 0.);
+			let zero = Complex64::new(0., 0.);
+			let matrix = faer::mat![[one]];
+			let source = DenseEncodingBuilder::new(matrix.as_ref(), policy)?
+				.normalization(1.)?
+				.build()?;
+			// The output basis is within the 1e-12 isometry tolerance. Its
+			// projector slightly enlarges the state, overflowing only the
+			// final squared norm of this degree-one identity transform.
+			let basis = faer::mat![[Complex64::new(1.000_000_000_000_3, 0.)], [zero]];
+			let encoding = EncodingBuilder::new()
+				.oracle(source.oracle().clone())
+				.right(source.right().clone())
+				.left(LogicalSpace::from_isometry(basis.as_ref(), policy)?)
+				.normalization(1.)?
+				.build()?;
+			let phases =
+				PhaseSequence::<WxSymmetric>::builder(vec![std::f64::consts::FRAC_PI_4; 2])
+					.build()?;
+			let transform = TransformBuilder::new()
+				.encoding(encoding)
+				.standard(phases)
+				.build()?;
+			let mut prepared = environment.qsvt().transform(transform).prepare()?;
+			let mut register = environment.state_vector(QubitCount::new(2)?)?;
+			let amplitude = Complex64::new(f64::MAX.sqrt().mul(0.999_999_999_999_9), 0.);
+			register.init_pure(&[amplitude, zero, zero, zero])?;
+			expect_true!(register.total_probability()?.is_finite());
+			let error = prepared.run(&mut register).err().or_fail()?;
+			verify_that!(
+				error,
+				matches_pattern!(Error::Execution {
+					stage: eq(&Stage::OutputProjection),
+					completed_stages: eq(&2),
+					source: matches_pattern!(quest::Error::Value(_)),
+				})
+			)?;
+			expect_true!(matches!(
+				register.snapshot(),
+				Err(quest::Error::IndeterminateRegister)
+			));
 			Ok(())
 		},
 	)
@@ -209,30 +307,93 @@ fn rectangular_generalized_routes_match_full_subnormalized_references() -> googl
 }
 
 #[gtest]
-fn zero_success_and_preparation_failure_release_borrows_and_storage() -> googletest::Result<()> {
+fn conditioning_distinguishes_zero_success_from_a_native_failure() -> googletest::Result<()> {
 	isolated(
-		"zero_success_and_preparation_failure_release_borrows_and_storage",
+		"conditioning_distinguishes_zero_success_from_a_native_failure",
 		|| {
 			let environment = Environment::builder().build()?;
-			let matrix = faer::Mat::from_fn(1, 1, |_, _| Complex64::new(0.0, 0.0));
-			let encoding = DenseEncodingBuilder::new(matrix.as_ref(), NumericalPolicy::default())?
-				.normalization(1.0)?
-				.build()?;
-			let phases = PhaseSequence::<WxSymmetric>::builder(vec![0.2, 0.2]).build()?;
-			let transform = TransformBuilder::new()
-				.encoding(encoding)
-				.standard(phases)
-				.build()?;
+			let transform = scalar_transform(0.2)?;
 			let mut prepared = environment.qsvt().transform(transform).prepare()?;
 			let mut register = environment.state_vector(QubitCount::new(2)?)?;
 			register.x(0)?; // Exact input projection annihilation, not a rounded zero polynomial.
 			let result = prepared.run(&mut register)?;
 			expect_eq!(result.mass().input(), 0.0);
+			let before = result.physical_snapshot()?;
+			expect_true!(matches!(result.condition(), Err(Error::ZeroSuccess)));
+			expect_eq!(register.snapshot()?, before);
+
+			// A positive mass below QuEST's validation epsilon passes
+			// admission but fails during native renormalization.
+			register.init_pure(&[Complex64::new(1e-30, 0.); 4])?;
+			let result = prepared.run(&mut register)?;
+			expect_gt!(result.mass().retained(), 0.);
 			expect_true!(matches!(
 				result.condition(),
-				Err(quest::qsvt::Error::ZeroSuccess)
+				Err(Error::Runtime(quest::Error::Backend { .. }))
+			));
+			expect_true!(matches!(
+				register.snapshot(),
+				Err(quest::Error::IndeterminateRegister)
 			));
 			register.init_zero()?;
+			let _ = prepared.run(&mut register)?.condition()?.release();
+			Ok(())
+		},
+	)
+}
+
+#[gtest]
+fn overlap_restores_its_working_register_after_a_failed_readout() -> googletest::Result<()> {
+	support::isolated(
+		"overlap_restores_its_working_register_after_a_failed_readout",
+		|environment| {
+			use quest_compile::{
+				MatrixPolicy, NumericalOperator, OracleFragment, QuantumRegionBuilder,
+			};
+			use quest_qsvt::encoding::{EncodingBuilder, ExplicitUnitaryPremise, LogicalSpace};
+			// Deliberately supply a false premise. The three factors give
+			// a finite amplitude with an overflowing squared norm at readout.
+			let policy = NumericalPolicy::default();
+			let scale = Complex64::new(1e60, 0.);
+			let zero = Complex64::new(0., 0.);
+			let one = Complex64::new(1., 0.);
+			let matrix = faer::mat![[scale, zero], [zero, scale]];
+			let factor = NumericalOperator::from_view(matrix.as_ref(), MatrixPolicy::default())?;
+			let mut body = QuantumRegionBuilder::new(1, 0)?;
+			for _ in 0..3 {
+				body.numerical(factor.clone(), &[body.qubit(0)?], &[])?;
+			}
+			let oracle = OracleFragment::builder(body.finish()?.bind(&[])?)
+				.matrix_tolerance(1e121)?
+				.build()?;
+			let encoding = EncodingBuilder::new()
+				.oracle(oracle)
+				.left(LogicalSpace::coordinates(2, &[0], policy)?)
+				.right(LogicalSpace::coordinates(2, &[0], policy)?)
+				.normalization(1.)?
+				.unitarity_assumption(ExplicitUnitaryPremise::new("invalid for this test")?)
+				.build()?;
+			let transform = TransformBuilder::new()
+				.encoding(encoding)
+				.standard(PhaseSequence::<WxSymmetric>::builder(vec![0.2, 0.2]).build()?)
+				.build()?;
+			let mut overlap = environment
+				.qsvt()
+				.transform(transform)
+				.overlap()
+				.input(vec![one])
+				.reference(vec![one])
+				.prepare()?;
+			for _ in 0..2 {
+				verify_that!(
+					overlap.run().err().or_fail()?,
+					matches_pattern!(Error::Execution {
+						stage: eq(&Stage::Readout),
+						completed_stages: eq(&3),
+						source: matches_pattern!(quest::Error::Value(_)),
+					})
+				)?;
+			}
 			Ok(())
 		},
 	)

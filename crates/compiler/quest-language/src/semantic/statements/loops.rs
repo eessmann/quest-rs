@@ -9,6 +9,17 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
+// A set has no enclosing expression in the syntax tree. The same cast
+// runs for every iteration, so label all the elements it can convert.
+fn set_span(values: &[Expression]) -> Option<crate::SourceSpan> {
+	let first = values.first()?.span?;
+	let last = values.last()?.span?;
+	if first.source() != last.source() {
+		return None;
+	}
+	crate::SourceSpan::location(first.source(), first.range().start..last.range().end).ok()
+}
+
 impl Compiler {
 	pub(in crate::semantic) fn while_statement(
 		&mut self,
@@ -53,7 +64,7 @@ impl Compiler {
 			Iterable::Set(values) => {
 				let expression = Expression {
 					kind: syntax::ExpressionKind::Array(values.clone()),
-					span: None,
+					span: set_span(values),
 				};
 				self.collection_loop(name, &ty, &expression, body)
 			}
@@ -71,13 +82,12 @@ impl Compiler {
 		end: &Expression,
 		body: &[Statement],
 	) -> Result<(), SemanticError> {
-		let start = self.expr(start)?;
-		let start = self.coerce(start, ty, None)?;
-		let end = self.expr(end)?;
-		let end = self.coerce(end, ty, None)?;
+		let start = self.expr_as(start, ty)?;
+		let end = self.expr_as(end, ty)?;
+		let step_span = step.and_then(|expression| expression.span);
 		let step = self.range_step(step)?;
-		let step = self.coerce(step, ty, None)?;
-		self.require_nonzero_range_step(step, ty)?;
+		let step = self.coerce(step, ty, step_span)?;
+		self.require_nonzero_range_step(step, ty, step_span)?;
 		let counter = self.slot(
 			"<range-index>".into(),
 			ty.clone(),
@@ -181,6 +191,7 @@ impl Compiler {
 		&mut self,
 		step: ssa::ValueId,
 		ty: &Type,
+		span: Option<crate::SourceSpan>,
 	) -> Result<(), SemanticError> {
 		if self
 			.constants
@@ -201,7 +212,7 @@ impl Compiler {
 				message: "range step cannot be zero".into(),
 				memory: self.memory,
 			},
-			None,
+			span,
 		)?;
 		Ok(())
 	}
@@ -280,7 +291,7 @@ impl Compiler {
 			element_type,
 			None,
 		)?;
-		let value = self.coerce(value, ty, None)?;
+		let value = self.coerce(value, ty, expression.span)?;
 		self.effect(
 			K::Store {
 				place: iteration.place,

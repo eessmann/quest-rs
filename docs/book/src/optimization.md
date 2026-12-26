@@ -14,7 +14,7 @@ Portable passes (`Staged<T>`, `RegionPipeline`, `StructuredPipeline`,
 `PassClaim::NumericalRounding` (enforced by `PortableClaimKind`). Target
 publications (`TargetRegion`, `TargetProgram`, and opt-in `FusedRegion`) are
 pure-Rust and strictly terminal: they cannot re-enter portable passes, convert
-back to `BoundRegion`/`Program<Executable>`, or export Artifact v5. Pass any of
+back to `BoundRegion`/`Program<Executable>`, or export a compiled artifact. Pass any of
 the four finalized publications (`Program<Executable>`, `TargetProgram`,
 `TargetRegion`, or `FusedRegion`) directly to `Environment::prepare` or
 `CollectiveEnvironment::prepare_coherent`.
@@ -504,10 +504,16 @@ a test circuit supplies no bound for other inputs.
 
 `export_compiled(ArtifactLimits)` serializes the optimized SSA, scalar capture bits, exact targets, numerical payloads, oracle banks and numerical admission tolerances, source locations, original finite binding/provenance records, conventions, publication identity and resource limits. Its SHA-256 envelope detects corruption; it is not a mathematical certificate.
 
-`Program<Executable>::load_compiled` checks the version and conventions, checks the digest, applies caller resource limits, independently verifies the executable SSA and source syntax, validates captures and payload interfaces, and reconstructs numerical/oracle admissions. It retains the serialized executable graph even when it differs from source syntax. Native resources and prepared dispatch records are rebuilt. The loader accepts only version 5. Rebuild older files from source.
+`Program<Executable>::load_compiled` checks the version and conventions, checks the digest, applies caller resource limits, independently verifies the executable SSA and source syntax, validates captures and payload interfaces, and reconstructs numerical/oracle admissions. It retains the serialized executable graph even when it differs from source syntax. Native resources and prepared dispatch records are rebuilt.
+
+Compiled artifacts and the templates embedded by circuit macros share storage
+version 6. Keep the source so you can rebuild when that version changes.
+`ArtifactError::Incompatible { found, needed }` reports both versions.
+`ArtifactError::IncompatibleConventions` means that the version matches but the
+file disagrees about conventions such as full phase or signed controls.
 
 A rewrite may remove the highest numbered operation, leave gaps, or allocate
-new occurrences. Version 5 saves the original owner, qubit and parameter counts,
+new occurrences. The artifact saves the original owner, qubit and parameter counts,
 the occurrence limits before and after rewrites, and the full provenance node
 count. The loader checks each recorded identity against its own range. A source
 leaf must name an original operation. A replacement may use a later number.

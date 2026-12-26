@@ -393,7 +393,6 @@ fn historical_evidence_is_charged_once_when_copying_a_graph() -> Result<()> {
 		let first = source.instructions().first().ok_or(Error::InvalidId)?;
 		let mut history = ProvenanceGraph::edit(Arc::clone(source.provenance_arc()), usize::MAX)?;
 		let record = Arc::new(CompilationEvidence {
-			version: 3,
 			scope: EvidenceScope::HistoricalLocalCertificate,
 			location: EvidenceLocation::Finite {
 				occurrence: first.id().into(),

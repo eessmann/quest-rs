@@ -24,8 +24,15 @@ are checked before `Program::from_region` or `ProgramBuilder::region` embeds
 these capabilities in the common program.
 
 Import `quest_compile::prelude::*` for finite compiler extension traits. Passes
-retain full phase and signed controls, preserve source traps and effects, and
-validate transformed publications. Each pass report exposes a read-only
+retain full phase and signed controls and validate transformed publications.
+They must preserve the first classical failure on each path and may neither
+introduce nor remove a classical failure. Measurements and resets stay in
+order relative to those failures so later seeded samples agree. Gates,
+matrices, channels and barriers may cross a classical failure when other
+dependencies allow. Resource limits and native failures may occur at
+different points after optimization.
+
+Each pass report exposes a read-only
 `claim()` between two snapshots. A checked algebraic rewrite and an independent
 replay give different guarantees. A numerical product can change rounding and
 has no certified error bound. Earlier certificates remain scoped to their
@@ -62,8 +69,15 @@ QASM gate definitions.
 
 Features: `macros` and `synthesis` (default), `codespan-reporting`, `serde`, and optional `workers`. Native `synthesis` calls `quest-synthesis` directly and never enables process workers. `workers` independently enables the optional process client.
 
-Compiled artifacts use format version 5. The loader rejects every other version.
-Rebuild older files from source. Frontend templates still use version 2.
+## Saved programs and circuit templates
+
+Compiled artifacts and the checked templates embedded by `circuit!` and
+`circuit_file!` share storage version 6. Keep the source. Loading a different
+version reports the version found and the version needed, and asks you to
+rebuild from source. For a saved program, match
+`ArtifactError::Incompatible { found, needed }`. A disagreement about
+conventions such as target order or full phase gives
+`ArtifactError::IncompatibleConventions` instead.
 
 The artifact stores portable state, canonical decimal exact numbers and
 historical `PortableClaimEntry` records. Target-fused regions, dispatch records,
@@ -72,6 +86,20 @@ records its original owner and allocation ranges. Loading checks sparse
 occurrences, provenance, bindings and certificate identities against those
 ranges and independently recertifies each local rotation. History never
 establishes a rewrite claim about the loaded executable.
+
+Every merge that changes either stored layout must raise
+[`STORAGE_VERSION`](../quest-language/src/semantic/mod.rs). Then replace the
+[checked-in example](tests/fixtures/saved-program.json) from the workspace root.
+
+```sh
+QUEST_REGENERATE_SAVED_PROGRAM=1 cargo test --locked -p quest-compile --test saved_program
+```
+
+The test loads the example and compares its bytes with a fresh export.
+It also checks the macro template's JSON fields against the version, syntax
+and program in that same example. If the template fields change, update the
+expected layout in the test when raising the version. Regeneration refuses
+to replace changed bytes at the same version.
 
 Finite region insertion uses checked semantic operations and SSA operand mapping. It preserves exact-angle captures, effects and original provenance without reconstructing gate syntax or adding placeholder scalar captures for oracle bodies.
 See the [guide](../../../docs/book/src/index.md) and [interface table](../../../docs/book/src/interfaces.md).

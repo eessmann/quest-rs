@@ -15,9 +15,10 @@ pub fn encode(output: &RunOutput, limit: usize) -> Result<Vec<u8>> {
 		bytes: Vec::new(),
 		limit,
 	};
-	encoder.word(1)?;
+	encoder.word(2)?;
 	for value in [
-		output.completed_quantum,
+		output.completed_measurements,
+		output.completed_resets,
 		output.allocated_qubits,
 		output.steps,
 		output.outputs.len(),
@@ -96,30 +97,44 @@ impl Encoder {
 
 #[cfg(test)]
 mod tests {
-	use super::*;
+	use super::{ClassicalValue, RunOutput, encode, estimated_bytes};
+	use googletest::prelude::*;
 	use quest_compile::language::classical::ScalarValue;
-	#[test]
-	fn collective_output_encoding_binds_values_and_execution_counts() {
+
+	#[gtest]
+	fn collective_output_encoding_binds_values_and_execution_counts() -> Result<()> {
 		let first = RunOutput {
 			outputs: [(
 				"result".into(),
 				ClassicalValue::Scalar(ScalarValue::boolean(false)),
 			)]
 			.into(),
-			completed_quantum: 1,
+			completed_measurements: 1,
+			completed_resets: 0,
 			allocated_qubits: 1,
 			steps: 8,
 		};
+		let encoded = encode(&first, 4096)?;
 		let mut other = first.clone();
-		other.steps += 1;
-		assert_ne!(encode(&first, 4096).unwrap(), encode(&other, 4096).unwrap());
+		other.completed_measurements = 0;
+		expect_ne!(encoded, encode(&other, 4096)?);
+		other = first.clone();
+		other.completed_resets = 1;
+		expect_ne!(encoded, encode(&other, 4096)?);
+		other = first.clone();
+		other.steps = 9;
+		expect_ne!(encoded, encode(&other, 4096)?);
 		other = first.clone();
 		other.outputs.insert(
 			"result".into(),
 			ClassicalValue::Scalar(ScalarValue::boolean(true)),
 		);
-		assert_ne!(encode(&first, 4096).unwrap(), encode(&other, 4096).unwrap());
-		assert!(encode(&first, 1).is_err());
+		expect_ne!(encoded, encode(&other, 4096)?);
+		expect_true!(matches!(
+			encode(&first, 1),
+			Err(crate::Error::Budget { .. })
+		));
+		Ok(())
 	}
 	#[test]
 	fn scalar_output_admission_includes_names_and_map_cells() {

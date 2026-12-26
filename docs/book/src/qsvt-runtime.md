@@ -26,6 +26,19 @@ unchanged. `condition()` consumes the exclusive result, rejects zero success
 and normalizes the retained state. Copying the mass cannot authorize a later
 normalization after another operation has changed the register.
 
+A rejection preserves every complex amplitude. For example, a width mismatch
+leaves the input untouched and `ZeroSuccess` leaves the postselected state
+untouched. After the commit point a failure leaves the single-process
+register **indeterminate**. This includes failure during native normalization
+of a positive retained mass. Transforms, prepared sources and replayed gate
+streams all refuse an indeterminate register, even with an earlier replay
+admission. [Reinitialize the register or explicitly accept its state](runtime.md#recovering-from-a-failed-run)
+before reading it or running again.
+
+A [stage failure](diagnostics.md#run-failures-and-rejections) reports the
+stage, its cause and the number of completed stages. Under MPI a failure
+after the commit point aborts the job.
+
 An owning snapshot may escape the environment scope. Registers and prepared
 resources cannot: QuEST finalization permanently retires its runtime, and an
 MPI world that QuEST owns cannot be restarted. Native postselection currently
@@ -37,6 +50,7 @@ uses state vectors; coherent oracle bodies also support density execution.
 
 Hadamard preparation stores the reference/input superposition and three native
 registers. Repeated observations reuse those registers and native matrices.
+Each run restores its private working state, including after a failed observation.
 Real and imaginary observations retain the complex overlap phase and an
 absolute probability ledger. The native weighted-sum primitive may allocate
 small internal argument vectors; the API makes no claim of zero native heap
