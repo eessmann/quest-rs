@@ -3,6 +3,7 @@
 mod edit;
 mod ids;
 mod instruction;
+pub mod linear;
 mod program;
 mod quantum;
 mod quantum_flow;
