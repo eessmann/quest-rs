@@ -1,5 +1,5 @@
 use googletest::prelude::*;
-use quest_language::pauli::{Pauli, PauliString, PauliSum, PauliSumLimits};
+use quest_language::pauli::{Error, Pauli, PauliString, PauliSum, PauliSumLimits};
 use quest_language::rational::RBig;
 
 #[gtest]
@@ -67,6 +67,19 @@ fn text_starts_at_the_highest_qubit_and_pairs_may_omit_identities() -> Result<()
 	expect_true!(PauliString::from_pairs(1, [(0, Pauli::I), (0, Pauli::Z)]).is_err());
 	expect_true!("-X".parse::<PauliString>().is_err());
 	Ok(())
+}
+
+#[gtest]
+fn repeated_qubits_stop_the_input_at_the_width_limit() {
+	let pairs = (0..).map(|index| {
+		assert!(index < 2, "read a third pair after exceeding width one");
+		(0, Pauli::X)
+	});
+	expect_eq!(PauliString::from_pairs(1, pairs), Err(Error::Duplicate(0)));
+	expect_eq!(
+		PauliString::from_pairs(2, [(1, Pauli::I), (1, Pauli::Y), (0, Pauli::X)]),
+		Err(Error::Duplicate(1))
+	);
 }
 
 mod reference {
@@ -156,9 +169,82 @@ mod reference {
 	}
 }
 
+fn measured<T>(operation: impl FnOnce() -> T) -> Result<(T, allocation_counter::AllocationInfo)> {
+	let mut result = None;
+	// Close the thread-local counter even when a test panics.
+	let stats = allocation_counter::measure(|| {
+		result = Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+			operation,
+		)));
+	});
+	let result = result
+		.or_fail()?
+		.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+	Ok((result, stats))
+}
+
+#[gtest]
+fn duplicate_binary64_terms_must_fit_before_conversion() -> Result<()> {
+	let input = vec![("X".parse()?, 1.0), ("X".parse()?, 1.0)];
+	let limits = PauliSumLimits {
+		max_terms: 2,
+		max_coefficient_bits: 1,
+	};
+	let (result, stats) = measured(|| PauliSum::from_f64(1, input, limits))?;
+	expect_eq!(result, Err(Error::CoefficientLimit));
+	expect_eq!(stats.count_total, 0);
+	Ok(())
+}
+
+#[gtest]
+fn repeated_dyadics_share_the_largest_power_of_two_denominator() -> Result<()> {
+	// 1024 copies of (2^-32 + 2^-40) sum to 257 / 2^30.
+	let limits = PauliSumLimits {
+		max_terms: 2048,
+		max_coefficient_bits: 41,
+	};
+	let x = "X".parse::<PauliString>()?;
+	let input = (0..1024)
+		.flat_map(|_| {
+			[
+				(x.clone(), 2.0_f64.powi(-32)),
+				(x.clone(), 2.0_f64.powi(-40)),
+			]
+		})
+		.collect();
+	let mut exact = vec![(x.clone(), "1/4294967296".parse()?); 1024];
+	exact.extend(vec![(x.clone(), "1/1099511627776".parse()?); 1024]);
+	let expected = [(x, "257/1073741824".parse()?)];
+	expect_eq!(PauliSum::from_f64(1, input, limits)?.terms(), &expected);
+	expect_eq!(PauliSum::new(1, exact, limits)?.terms(), &expected);
+	Ok(())
+}
+
+#[gtest]
+fn a_later_coefficient_limit_prevents_allocating_for_earlier_sums() -> Result<()> {
+	let power = |shift: usize| RBig::from(std::ops::Shl::shl(dashu_int::IBig::ONE, shift));
+	let terms = vec![
+		("I".parse()?, power(1022)),
+		("I".parse()?, power(1022)),
+		("X".parse()?, power(1023)),
+		("X".parse()?, power(1023)),
+	];
+	let limits = PauliSumLimits {
+		max_terms: 4,
+		max_coefficient_bits: 1024,
+	};
+	let mut reversed = terms.clone();
+	reversed.reverse();
+	for input in [terms, reversed] {
+		let (result, stats) = measured(|| PauliSum::new(1, input, limits))?;
+		expect_eq!(result, Err(Error::CoefficientLimit));
+		expect_eq!(stats.count_total, 0);
+	}
+	Ok(())
+}
+
 #[gtest]
 fn limits_apply_before_allocating_even_when_equal_strings_would_combine() -> Result<()> {
-	use quest_language::pauli::Error;
 	let default = PauliSumLimits::default();
 	expect_eq!(default.max_coefficient_bits, 16_384);
 	let wide = RBig::from(std::ops::Shl::shl(dashu_int::IBig::ONE, 1023usize));
@@ -192,11 +278,8 @@ fn limits_apply_before_allocating_even_when_equal_strings_would_combine() -> Res
 		),
 	] {
 		let input = terms.clone();
-		let mut result = None;
-		let stats = allocation_counter::measure(|| {
-			result = Some(PauliSum::new(1, input, limits));
-		});
-		expect_eq!(result, Some(Err(error)));
+		let (result, stats) = measured(|| PauliSum::new(1, input, limits))?;
+		expect_eq!(result, Err(error));
 		expect_eq!(stats.count_total, 0);
 	}
 	let cancel = vec![
@@ -220,7 +303,6 @@ fn limits_apply_before_allocating_even_when_equal_strings_would_combine() -> Res
 
 #[gtest]
 fn binary64_weights_are_exact_and_rejected_before_conversion_if_out_of_budget() -> Result<()> {
-	use quest_language::pauli::Error;
 	let limits = PauliSumLimits::default();
 	for value in [f64::from_bits(1), -f64::MIN_POSITIVE, -0.1, f64::MAX] {
 		let sum = PauliSum::from_f64(0, vec![("".parse()?, value)], limits)?;
@@ -262,11 +344,8 @@ fn binary64_weights_are_exact_and_rejected_before_conversion_if_out_of_budget() 
 		(f64::NEG_INFINITY, Error::NonFinite),
 	] {
 		let input = vec![("I".parse()?, f64::MAX), ("Y".parse()?, value)];
-		let mut result = None;
-		let stats = allocation_counter::measure(|| {
-			result = Some(PauliSum::from_f64(1, input, limits));
-		});
-		expect_eq!(result, Some(Err(error)));
+		let (result, stats) = measured(|| PauliSum::from_f64(1, input, limits))?;
+		expect_eq!(result, Err(error));
 		expect_eq!(stats.count_total, 0);
 	}
 	Ok(())

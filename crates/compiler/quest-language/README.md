@@ -14,7 +14,12 @@ of i alongside the string, so X multiplied by Y gives `(1, Z)`.
 weights exactly. It combines repeated strings and keeps every nonzero term,
 including the identity. `PauliSumLimits` counts input terms before combining
 them and bounds the numerator and denominator of each coefficient, including
-intermediate arithmetic. `first_noncommuting_pair()` returns the first pair
+intermediate arithmetic. Before converting or adding any weight, admission
+checks every repeated string at a common denominator. It uses the largest
+power of two and multiplies in the odd part of each distinct denominator,
+allowing extra numerator bits for carries among terms of the same sign.
+This conservative bound may reject sums that would fit after cancellation
+or reduction. `first_noncommuting_pair()` returns the first pair
 in canonical order that fails to commute. A Trotter formula specifies its own
 term order.
 

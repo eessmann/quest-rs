@@ -48,7 +48,8 @@ impl PauliString {
 		pairs: impl IntoIterator<Item = (usize, Pauli)>,
 	) -> Result<Self, Error> {
 		let mut letters = Vec::new();
-		for (qubit, letter) in pairs {
+		let mut pairs = pairs.into_iter();
+		for (qubit, letter) in pairs.by_ref().take(width) {
 			if qubit >= width {
 				return Err(Error::Qubit { qubit, width });
 			}
@@ -60,6 +61,17 @@ impl PauliString {
 			if a.0 == b.0 {
 				return Err(Error::Duplicate(a.0));
 			}
+		}
+		// With every qubit already present, one more pair is enough
+		// to identify the error even for an infinite iterator.
+		if letters.len() == width
+			&& let Some((qubit, _)) = pairs.next()
+		{
+			return Err(if qubit < width {
+				Error::Duplicate(qubit)
+			} else {
+				Error::Qubit { qubit, width }
+			});
 		}
 		letters.retain(|&(_, p)| p != Pauli::I);
 		Ok(Self { width, letters })

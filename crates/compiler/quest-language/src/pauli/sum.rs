@@ -1,6 +1,7 @@
 use super::{Error, PauliString};
 use crate::rational::{RBig, dyadic_from_bits};
-use dashu_base::{BitTest, FloatEncoding};
+use dashu_base::{BitTest, FloatEncoding, Sign};
+use dashu_int::UBig;
 use std::ops::Add;
 
 /// Bounds on construction of one Pauli sum.
@@ -8,8 +9,10 @@ use std::ops::Add;
 pub struct PauliSumLimits {
 	/// Number of terms supplied, counting duplicates and zeros.
 	pub max_terms: usize,
-	/// Bit limit for each numerator and denominator. Addition must fit
-	/// before reduction, including a possible carry in the numerator.
+	/// Bit limit for each numerator and denominator before reduction.
+	/// Each repeated string is checked at a common denominator, allowing
+	/// for a carry from terms of the same sign. This conservative bound
+	/// can reject sums that fit only after cancellation or reduction.
 	pub max_coefficient_bits: u64,
 }
 
@@ -17,15 +20,65 @@ impl PauliSumLimits {
 	fn admit<T>(
 		self,
 		width: usize,
-		terms: &[(PauliString, T)],
-		bits: impl Fn(&T) -> Result<usize, Error>,
+		terms: &mut [(PauliString, T)],
+		bits: impl Fn(&T) -> Result<WeightBits, Error>,
+		denominator: impl Fn(&T) -> Option<&UBig>,
 	) -> Result<(), Error> {
 		if terms.len() > self.max_terms {
 			return Err(Error::TermLimit);
 		}
-		for (p, weight) in terms {
+		for (p, weight) in terms.iter() {
 			p.ensure_width(width)?;
-			self.admit_bits(bits(weight)?)?;
+			let size = bits(weight)?;
+			self.admit_bits(
+				size.numerator
+					.max(size.shift.saturating_add(size.odd.max(1))),
+			)?;
+		}
+		// Group in place, with equal rational denominators adjacent. The
+		// binary64 path needs no denominator key: all odd factors are 1.
+		terms.sort_unstable_by(|(p, a), (q, b)| {
+			p.cmp(q).then_with(|| denominator(a).cmp(&denominator(b)))
+		});
+		for group in terms
+			.chunk_by(|(p, _), (q, _)| p == q)
+			.filter(|g| g.len() > 1)
+		{
+			// Every intermediate denominator divides this common multiple:
+			// the largest power of two times each distinct denominator's
+			// odd factor. Count bits without forming any products.
+			let (mut shift, mut odd) = (0, 0usize);
+			let mut previous = None;
+			for (_, weight) in group {
+				let size = bits(weight)?;
+				shift = shift.max(size.shift);
+				let key = denominator(weight);
+				if key != previous {
+					odd = odd.checked_add(size.odd).ok_or(Error::CoefficientLimit)?;
+					previous = key;
+				}
+			}
+			self.admit_bits(shift.saturating_add(odd.max(1)))?;
+
+			// Scale each numerator by all factors except its own. Every
+			// partial sum is bounded by the larger of the two sign totals.
+			let (mut positive, mut negative) = (Numerator::default(), Numerator::default());
+			for (_, weight) in group {
+				let size = bits(weight)?;
+				if size.numerator != 0 {
+					let sign = if size.negative {
+						&mut negative
+					} else {
+						&mut positive
+					};
+					sign.include(
+						size.numerator
+							.saturating_add(shift.saturating_sub(size.shift))
+							.saturating_add(odd.saturating_sub(size.odd)),
+					);
+				}
+			}
+			self.admit_bits(positive.bits().max(negative.bits()))?;
 		}
 		Ok(())
 	}
@@ -36,42 +89,72 @@ impl PauliSumLimits {
 		}
 		Ok(())
 	}
+}
 
-	// Bound the cross products before asking Dashu to allocate them. Equal
-	// denominators need only one addition. Opposite signs cannot carry.
-	fn add(self, a: &RBig, b: &RBig) -> Result<RBig, Error> {
-		if a.is_zero() {
-			return Ok(b.clone());
-		}
-		let (an, ad) = (a.numerator().bit_len(), a.denominator().bit_len());
-		let (bn, bd) = (b.numerator().bit_len(), b.denominator().bit_len());
-		let numerator = if a.denominator() == b.denominator() {
-			an.max(bn)
-		} else {
-			self.admit_bits(ad.saturating_add(bd))?;
-			an.saturating_add(bd).max(bn.saturating_add(ad))
-		};
-		let carry = usize::from(a.numerator().sign() == b.numerator().sign());
-		self.admit_bits(numerator.saturating_add(carry))?;
-		Ok(a.add(b))
+// Terms of one sign can carry at most ceil(log2(count)) extra bits.
+#[derive(Default)]
+struct Numerator {
+	largest: usize,
+	count: usize,
+}
+
+impl Numerator {
+	fn include(&mut self, bits: usize) {
+		self.largest = self.largest.max(bits);
+		self.count = self.count.saturating_add(1);
+	}
+
+	fn bits(&self) -> usize {
+		self.largest
+			.saturating_add(self.count.saturating_sub(1).bit_len())
 	}
 }
 
-// Count reduced numerator and denominator bits before allocating either.
-fn binary64_bits(value: f64) -> Result<usize, Error> {
-	let (mantissa, exponent) = value.decode().map_err(|_| Error::NonFinite)?;
-	if mantissa == 0 {
-		return Ok(1);
+// Split the denominator into 2^shift times an odd factor. A unit
+// factor needs zero extra product bits, regardless of multiplicity.
+#[derive(Default)]
+struct WeightBits {
+	numerator: usize,
+	negative: bool,
+	shift: usize,
+	odd: usize,
+}
+
+impl WeightBits {
+	fn rational(value: &RBig) -> Self {
+		let shift = value.denominator().trailing_zeros().unwrap_or_default();
+		let odd = value.denominator().bit_len().saturating_sub(shift);
+		Self {
+			numerator: value.numerator().bit_len(),
+			negative: value.numerator().sign() == Sign::Negative,
+			shift,
+			odd: if odd == 1 { 0 } else { odd },
+		}
 	}
-	let shift = usize::from(exponent.unsigned_abs());
-	if exponent >= 0 {
-		return Ok(mantissa.bit_len().saturating_add(shift));
+
+	fn binary64(value: f64) -> Result<Self, Error> {
+		let (mantissa, exponent) = value.decode().map_err(|_| Error::NonFinite)?;
+		if mantissa == 0 {
+			return Ok(Self::default());
+		}
+		let shift = usize::from(exponent.unsigned_abs());
+		let zeros =
+			usize::try_from(mantissa.trailing_zeros()).map_err(|_| Error::CoefficientLimit)?;
+		let (numerator, shift) = if exponent >= 0 {
+			(mantissa.bit_len().saturating_add(shift), 0)
+		} else {
+			(
+				mantissa.bit_len().saturating_sub(zeros.min(shift)),
+				shift.saturating_sub(zeros),
+			)
+		};
+		Ok(Self {
+			numerator,
+			negative: mantissa < 0,
+			shift,
+			odd: 0,
+		})
 	}
-	let zeros = usize::try_from(mantissa.trailing_zeros()).map_err(|_| Error::CoefficientLimit)?;
-	Ok(mantissa
-		.bit_len()
-		.max(shift.saturating_add(1))
-		.saturating_sub(zeros.min(shift)))
 }
 
 impl Default for PauliSumLimits {
@@ -97,13 +180,16 @@ impl PauliSum {
 	/// Rejects width mismatches or terms exceeding the supplied limits.
 	pub fn new(
 		width: usize,
-		terms: Vec<(PauliString, RBig)>,
+		mut terms: Vec<(PauliString, RBig)>,
 		limits: PauliSumLimits,
 	) -> Result<Self, Error> {
-		limits.admit(width, &terms, |x| {
-			Ok(x.numerator().bit_len().max(x.denominator().bit_len()))
-		})?;
-		Self::combine(width, terms, limits)
+		limits.admit(
+			width,
+			&mut terms,
+			|x| Ok(WeightBits::rational(x)),
+			|x| Some(x.denominator()),
+		)?;
+		Ok(Self::combine(width, terms))
 	}
 
 	/// Convert each finite binary64 weight exactly before combining terms.
@@ -113,10 +199,10 @@ impl PauliSum {
 	/// Rejects nonfinite weights, unequal widths, exceeded limits and allocation failure.
 	pub fn from_f64(
 		width: usize,
-		terms: Vec<(PauliString, f64)>,
+		mut terms: Vec<(PauliString, f64)>,
 		limits: PauliSumLimits,
 	) -> Result<Self, Error> {
-		limits.admit(width, &terms, |&x| binary64_bits(x))?;
+		limits.admit(width, &mut terms, |&x| WeightBits::binary64(x), |_| None)?;
 		let mut exact = Vec::new();
 		exact
 			.try_reserve_exact(terms.len())
@@ -127,30 +213,21 @@ impl PauliSum {
 				dyadic_from_bits(weight.to_bits()).ok_or(Error::NonFinite)?,
 			));
 		}
-		Self::combine(width, exact, limits)
+		Ok(Self::combine(width, exact))
 	}
 
-	fn combine(
-		width: usize,
-		mut terms: Vec<(PauliString, RBig)>,
-		limits: PauliSumLimits,
-	) -> Result<Self, Error> {
+	fn combine(width: usize, mut terms: Vec<(PauliString, RBig)>) -> Self {
 		terms.retain(|(_, weight)| !weight.is_zero());
-		// Resolve ties without rational cross products, so intermediate sizes
-		// and admission are independent of input order.
-		terms.sort_unstable_by(|(p, a), (q, b)| {
-			(p, a.numerator(), a.denominator()).cmp(&(q, b.numerator(), b.denominator()))
-		});
 		for group in terms.chunk_by_mut(|(a, _), (b, _)| a == b) {
 			if let [(_, weight), rest @ ..] = group {
 				for (_, addend) in rest {
-					*weight = limits.add(weight, addend)?;
+					*weight = (&*weight).add(&*addend);
 				}
 			}
 		}
 		terms.dedup_by(|(a, _), (b, _)| a == b);
 		terms.retain(|(_, weight)| !weight.is_zero());
-		Ok(Self { width, terms })
+		Self { width, terms }
 	}
 
 	#[must_use]
