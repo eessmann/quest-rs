@@ -7,7 +7,7 @@ use crate::{
 	BeamOptions, BoundRegion, ClassicalPass, CompilerError, Error, ExactPass, LinearPass,
 	ParityPass, PortablePass, Program, QuantumRegion, Result, StructuredQuantumPass, Verified,
 };
-use std::cmp::Ordering;
+use std::{cmp::Ordering, sync::Arc};
 mod structured;
 use structured::score_verified;
 
@@ -178,12 +178,74 @@ impl PortableOptions {
 	}
 }
 
+// The report may outlive the outcome. All of its clones share one copy of
+// the selected steps and keep its reservation until the final clone drops.
+#[derive(Debug)]
+struct ReportSteps {
+	steps: Box<[PortableScopedClaim]>,
+	_storage: BudgetLease,
+}
+
+struct StepReservation(Option<BudgetLease>);
+
+impl StepReservation {
+	fn reserve(ledger: &BudgetLedger, length: usize) -> Result<Self> {
+		if length == 0 {
+			return Ok(Self(None));
+		}
+		let bytes = length
+			.checked_mul(size_of::<PortableScopedClaim>())
+			.and_then(|n| {
+				n.checked_add(const { size_of::<ReportSteps>() + 2 * size_of::<usize>() })
+			})
+			.ok_or(Error::StorageLimit)?;
+		Ok(Self(Some(ledger.reserve(
+			crate::BudgetCategory::Provenance,
+			u64::try_from(length).map_err(|_| Error::WorkLimit)?,
+			u64::try_from(bytes).map_err(|_| Error::StorageLimit)?,
+		)?)))
+	}
+
+	fn current(ledger: &BudgetLedger, path: &PortableProvenance) -> Result<Self> {
+		Self::reserve(ledger, path.selected_steps().len())
+	}
+
+	fn next(
+		ledger: &BudgetLedger,
+		path: &PortableProvenance,
+		publication: &mut BudgetLease,
+	) -> Result<Self> {
+		// Keep the current path live until both the replacement path and
+		// the report's independent copy have been admitted.
+		ledger.extend(publication, path.step_bytes()?)?;
+		Self::reserve(
+			ledger,
+			path.selected_steps()
+				.len()
+				.checked_add(1)
+				.ok_or(Error::StorageLimit)?,
+		)
+	}
+
+	fn publish(self, path: &PortableProvenance) -> Option<Arc<ReportSteps>> {
+		self.0.map(|storage| {
+			Arc::new(ReportSteps {
+				steps: path.selected_steps().into(),
+				_storage: storage,
+			})
+		})
+	}
+}
+
 /// Read-only accounting report for one deployment-free portable search.
+///
+/// Clones share the selected steps and source binding. Their reservation
+/// remains live in the request ledger until the last report drops.
 #[derive(Debug, Clone)]
 pub struct PortableSearchReport {
 	source_binding: Option<std::sync::Arc<crate::optimize::SourceBinding>>,
 	claim: PortableScopedClaim,
-	selected_steps: Vec<PortableScopedClaim>,
+	selected_steps: Option<Arc<ReportSteps>>,
 	objective: PortableObjective,
 	before_score: Option<PortableScore>,
 	after_score: Option<PortableScore>,
@@ -191,7 +253,7 @@ pub struct PortableSearchReport {
 	generated: usize,
 	admitted: usize,
 	generator_budget_exhaustions: usize,
-	skipped_notes: Vec<&'static str>,
+	skipped_notes: &'static [&'static str],
 }
 
 impl PortableSearchReport {
@@ -214,7 +276,9 @@ impl PortableSearchReport {
 	}
 	#[must_use]
 	pub fn selected_steps(&self) -> &[PortableScopedClaim] {
-		&self.selected_steps
+		self.selected_steps
+			.as_ref()
+			.map_or(&[], |steps| &steps.steps)
 	}
 	#[must_use]
 	pub const fn objective(&self) -> PortableObjective {
@@ -245,8 +309,8 @@ impl PortableSearchReport {
 		self.generator_budget_exhaustions
 	}
 	#[must_use]
-	pub fn skipped_notes(&self) -> &[&'static str] {
-		&self.skipped_notes
+	pub const fn skipped_notes(&self) -> &[&'static str] {
+		self.skipped_notes
 	}
 }
 
@@ -306,9 +370,14 @@ impl<T: crate::PortableStage> PortableOutcome<T> {
 
 	pub(crate) fn into_pass_output(self) -> crate::PassOutput<T, PortableSearchReport> {
 		let claim = *self.claim();
-		let error_bound = self.provenance().cumulative_error().cloned();
-		crate::PassOutput::new(self.staged.into_value(), claim, self.report, error_bound)
-			.with_allowance(self.allowance)
+		let (value, provenance) = self.staged.into_parts();
+		crate::PassOutput::new(
+			value,
+			claim,
+			self.report,
+			provenance.into_cumulative_error(),
+		)
+		.with_allowance(self.allowance)
 	}
 }
 
@@ -415,7 +484,31 @@ impl PortableOptimizer<Program<Verified>> {
 	/// # Errors
 	/// Rejects unsupported global approximation composition or exhausted input budget.
 	pub fn from_verified(program: Program<Verified>, options: PortableOptions) -> Result<Self> {
-		Self::from_staged(crate::Staged::from_verified(program), options)
+		let ledger = BudgetLedger::new(options.limits());
+		let storage = ledger.admit_structured(&program, 0)?;
+		Self::from_verified_input(program, options, ledger, storage)
+	}
+
+	pub(crate) fn from_verified_input(
+		program: Program<Verified>,
+		options: PortableOptions,
+		ledger: BudgetLedger,
+		mut storage: BudgetLease,
+	) -> Result<Self> {
+		// Staging clones the program's claims, including all loaded history.
+		let bytes =
+			u64::try_from(program.provenance().heap_bytes()?).map_err(|_| Error::StorageLimit)?;
+		storage.absorb(ledger.reserve(
+			crate::BudgetCategory::Provenance,
+			bytes.div_ceil(64),
+			bytes,
+		)?)?;
+		Self::from_verified_with_ledger(
+			crate::Staged::from_verified(program),
+			options,
+			ledger,
+			storage,
+		)
 	}
 
 	/// Admit a `Staged<Program<Verified>>` preserving prior portable provenance.
@@ -530,6 +623,7 @@ impl PortableOptimizer<QuantumRegion> {
 		let mut best = self.staged;
 		let mut best_score = before_score;
 		let mut allowance = self.input_allowance;
+		let mut steps = StepReservation::current(&ledger, best.provenance())?;
 		let mut generated = 0usize;
 		let mut admitted = 0usize;
 		let mut rounds = 0usize;
@@ -583,7 +677,7 @@ impl PortableOptimizer<QuantumRegion> {
 						let score = score_region(&value, objective, &ledger)?;
 						Ok((score, lease))
 					});
-				let (score, lease) = match trial {
+				let (score, mut lease) = match trial {
 					Ok(result) => result,
 					Err(error) => {
 						stop_reason = optional_stop(error.into())?;
@@ -593,6 +687,13 @@ impl PortableOptimizer<QuantumRegion> {
 				if score.compare(best_score)? != Some(Ordering::Less) {
 					continue;
 				}
+				steps = match StepReservation::next(&ledger, best.provenance(), &mut lease) {
+					Ok(reservation) => reservation,
+					Err(error) => {
+						stop_reason = optional_stop(error.into())?;
+						break 'search;
+					}
+				};
 				let (_, mut provenance) = best.into_parts();
 				provenance.advance(step, None)?;
 				best = crate::Staged::from_parts(value, provenance);
@@ -615,7 +716,7 @@ impl PortableOptimizer<QuantumRegion> {
 		let report = PortableSearchReport {
 			source_binding: None,
 			claim: *best.claim(),
-			selected_steps: best.provenance().selected_steps().to_vec(),
+			selected_steps: steps.publish(best.provenance()),
 			objective,
 			before_score: Some(before_score),
 			after_score: Some(best_score),
@@ -623,7 +724,7 @@ impl PortableOptimizer<QuantumRegion> {
 			generated,
 			admitted,
 			generator_budget_exhaustions: exhausted,
-			skipped_notes: Vec::new(),
+			skipped_notes: &[],
 		};
 		let budget = ledger.usage();
 		Ok(PortableOutcome {
@@ -644,6 +745,7 @@ struct BoundSearch<'a> {
 }
 
 struct BoundImprovement {
+	steps: StepReservation,
 	proposal: Proposal<BoundRegion>,
 	score: PortableScore,
 	binding: std::sync::Arc<crate::optimize::SourceBinding>,
@@ -714,7 +816,7 @@ impl PortableOptimizer<BoundRegion> {
 		// Move only the program. Its publication allowance stays live until
 		// the bound candidate has passed every independent check.
 		let value = search.replay.bind(ideal.staged.into_value())?;
-		let storage = ledger.publish_bound(&value, construction)?;
+		let mut storage = ledger.publish_bound(&value, construction)?;
 		let score = score_bound(&value, self.options.objective(), ledger)?;
 		if score.compare(before)? != Some(Ordering::Less) {
 			return Ok(None);
@@ -724,6 +826,7 @@ impl PortableOptimizer<BoundRegion> {
 		drop(ideal.allowance);
 		let step = PortableScopedClaim::from_scoped(claim)?;
 		Ok(Some(BoundImprovement {
+			steps: StepReservation::next(ledger, self.staged.provenance(), &mut storage)?,
 			proposal: Proposal {
 				value,
 				step,
@@ -743,10 +846,11 @@ impl PortableOptimizer<BoundRegion> {
 	) -> std::result::Result<PortableOutcome<BoundRegion>, CompilerError> {
 		let objective = self.options.objective();
 		let before = score_bound(self.staged.value(), objective, &self.ledger)?;
+		let mut steps = StepReservation::current(&self.ledger, self.staged.provenance())?;
 		let mut report = PortableSearchReport {
 			source_binding: None,
 			claim: *self.staged.claim(),
-			selected_steps: Vec::new(),
+			selected_steps: None,
 			objective,
 			before_score: Some(before),
 			after_score: Some(before),
@@ -754,7 +858,7 @@ impl PortableOptimizer<BoundRegion> {
 			generated: 0,
 			admitted: 0,
 			generator_budget_exhaustions: 0,
-			skipped_notes: Vec::new(),
+			skipped_notes: &[],
 		};
 		let mut stop_reason = StopReason::Complete;
 		let trial = match self.ideal_search(beam) {
@@ -770,9 +874,7 @@ impl PortableOptimizer<BoundRegion> {
 			Ok(None) => {
 				report.rounds = 1;
 				report.generated = 1;
-				report
-					.skipped_notes
-					.push("bound region contains conditional or non-liftable ops");
+				report.skipped_notes = &["bound region contains conditional or non-liftable ops"];
 				Ok(None)
 			}
 			Err(error) => Err(error),
@@ -787,6 +889,7 @@ impl PortableOptimizer<BoundRegion> {
 				let (_, mut prov) = self.staged.into_parts();
 				prov.advance(step, None)?;
 				drop(self.input_allowance);
+				steps = improvement.steps;
 				report.source_binding = Some(improvement.binding);
 				report.after_score = Some(improvement.score);
 				report.admitted = 1;
@@ -799,7 +902,7 @@ impl PortableOptimizer<BoundRegion> {
 			}
 		};
 		report.claim = *staged.claim();
-		report.selected_steps = staged.provenance().selected_steps().to_vec();
+		report.selected_steps = steps.publish(staged.provenance());
 		Ok(PortableOutcome {
 			staged,
 			stop_reason,
@@ -894,6 +997,7 @@ impl PortableOptimizer<Program<Verified>> {
 		let mut incumbent = score_verified(self.staged.value(), objective, &ledger)?;
 		let before_score = Some(incumbent);
 		let mut current = self.staged;
+		let mut steps = StepReservation::current(&ledger, current.provenance())?;
 		let mut allowance = self.input_allowance;
 		let mut admitted = 0usize;
 
@@ -936,7 +1040,7 @@ impl PortableOptimizer<Program<Verified>> {
 					Ok((score.compare(incumbent)? == Some(Ordering::Less))
 						.then_some((score, lease)))
 				});
-			let (score, lease) = match trial {
+			let (score, mut lease) = match trial {
 				Ok(Some(improved)) => improved,
 				Ok(None) => continue,
 				Err(Error::WorkLimit) => {
@@ -948,6 +1052,13 @@ impl PortableOptimizer<Program<Verified>> {
 					break;
 				}
 				Err(error) => return Err(error.into()),
+			};
+			steps = match StepReservation::next(&ledger, current.provenance(), &mut lease) {
+				Ok(reservation) => reservation,
+				Err(error) => {
+					stop_reason = optional_stop(error.into())?;
+					break;
+				}
 			};
 			let (_, mut prov) = current.into_parts();
 			prov.advance(step, None)?;
@@ -961,7 +1072,7 @@ impl PortableOptimizer<Program<Verified>> {
 		let report = PortableSearchReport {
 			source_binding: None,
 			claim: *current.claim(),
-			selected_steps: current.provenance().selected_steps().to_vec(),
+			selected_steps: steps.publish(current.provenance()),
 			objective,
 			before_score,
 			after_score,
@@ -969,7 +1080,7 @@ impl PortableOptimizer<Program<Verified>> {
 			generated,
 			admitted,
 			generator_budget_exhaustions: 0,
-			skipped_notes: Vec::new(),
+			skipped_notes: &[],
 		};
 		let budget = ledger.usage();
 		Ok(PortableOutcome {

@@ -190,13 +190,13 @@ fn staged_search_admits_the_required_copy_before_spending_clone_work() -> Result
 	let input = optimizer.ledger().usage();
 	let direct = optimizer.search(beam)?;
 	let work = OptimizationLimits::default().max_work();
-	let staged =
-		|ledger| Staged::new(region.clone()).apply(PortableBeamPass(options.clone(), beam), ledger);
+	let staged = Staged::new(region.clone());
+	let pass = PortableBeamPass(options, beam);
 	let short = BudgetLedger::new(OptimizationLimits::new(
 		work,
 		input.retained_bytes.saturating_mul(2).saturating_sub(1),
 	)?);
-	let failure = staged(&short).err().or_fail()?;
+	let failure = staged.apply(pass.clone(), &short).err().or_fail()?;
 	expect_true!(matches!(
 		failure.cause,
 		CompilerError::Semantic(Error::StorageLimit)
@@ -214,7 +214,7 @@ fn staged_search_admits_the_required_copy_before_spending_clone_work() -> Result
 		.peak_bytes
 		.saturating_add(input.retained_bytes);
 	let exact = BudgetLedger::new(OptimizationLimits::new(work, peak)?);
-	let (_, report) = staged(&exact)?;
+	let (_, report) = failure.completed.apply(pass, &exact)?;
 	expect_eq!(report.admitted(), 1);
 	expect_eq!(exact.usage().peak_bytes, peak);
 	Ok(())
@@ -263,5 +263,86 @@ fn portable_pass_holds_the_selected_snapshot_until_handoff() -> Result<()> {
 	);
 	let _ = result.into_parts();
 	expect_eq!(ledger.usage().retained_bytes, 0);
+	Ok(())
+}
+
+#[gtest]
+fn cloned_reports_keep_the_selected_steps_charged_after_the_program_drops() -> Result<()> {
+	use quest_compile::{Gate, QuantumRegionBuilder};
+	let mut builder = QuantumRegionBuilder::new(1, 0)?;
+	let q = builder.qubit(0)?;
+	builder.gate(Gate::H, &[q], &[])?;
+	builder.gate(Gate::H, &[q], &[])?;
+	let region = builder.finish()?;
+	let bound = region.clone().bind(&[])?;
+	let verified = Program::from_bound_region(bound.clone())?.verify()?;
+	let options = PortableOptions::default();
+	let beam = BeamOptions::new(1, 1, 1, 1)?;
+	check_report_clone(PortableOptimizer::from_region(region, options.clone())?.search(beam)?)?;
+	check_report_clone(PortableOptimizer::from_bound(bound, options.clone())?.search(beam)?)?;
+	check_report_clone(PortableOptimizer::from_verified(verified, options)?.search(beam)?)
+}
+
+fn check_report_clone<T: quest_compile::PortableStage>(
+	outcome: quest_compile::PortableOutcome<T>,
+) -> Result<()> {
+	let ledger = outcome.ledger().clone();
+	let used = outcome.budget();
+	let report = outcome.report().clone();
+	verify_eq!(report.selected_steps().len(), 1)?;
+	expect_eq!(
+		report.selected_steps(),
+		outcome.provenance().selected_steps()
+	);
+	expect_eq!(ledger.usage(), used);
+	drop(outcome);
+	expect_ge!(
+		ledger.usage().retained_bytes,
+		u64::try_from(size_of_val(report.selected_steps()))?
+	);
+	expect_lt!(ledger.usage().retained_bytes, used.retained_bytes);
+	drop(report);
+	expect_eq!(ledger.usage().retained_bytes, 0);
+	expect_eq!(ledger.usage().work, used.work);
+	Ok(())
+}
+
+#[gtest]
+fn admission_counts_the_staged_provenance_separately_from_the_report_and_verified_program()
+-> Result<()> {
+	use quest_compile::{ArtifactLimits, Executable};
+	let verified =
+		Program::<Constructed>::parse("qubit q; h q; h q; t q;", "claims.qasm")?.verify()?;
+	let optimizer = PortableOptimizer::from_verified(verified, PortableOptions::default())?;
+	let outcome = optimizer.search(BeamOptions::default())?;
+	let ledger = outcome.ledger().clone();
+	let used = outcome.budget();
+	let report = outcome.report().clone();
+	let bytes = u64::try_from(size_of_val(report.selected_steps()))?;
+	verify_gt!(bytes, 0)?;
+	let program = outcome.into_value();
+	expect_ge!(
+		used.retained_bytes
+			.saturating_sub(ledger.usage().retained_bytes),
+		u64::try_from(program.retained_bytes()?)?.saturating_add(bytes)
+	);
+	drop(report);
+	expect_eq!(ledger.usage().retained_bytes, 0);
+
+	let limits = ArtifactLimits::default();
+	let encoded = program.compile()?.export_compiled(limits)?;
+	let loaded = Program::<Executable>::load_compiled(&encoded, limits)?.into_verified();
+	let history = u64::try_from(size_of_val(loaded.provenance().historical_claims()))?;
+	verify_gt!(history, 0)?;
+	let retained = u64::try_from(loaded.retained_bytes()?)?;
+	let optimizer = PortableOptimizer::from_verified(loaded, PortableOptions::default())?;
+	let admitted = optimizer.ledger().usage();
+	expect_ge!(admitted.retained_bytes, retained.saturating_add(history));
+	let loaded = Program::<Executable>::load_compiled(&encoded, limits)?.into_verified();
+	let short = OptimizationLimits::new(admitted.work, admitted.retained_bytes.saturating_sub(1))?;
+	expect_true!(matches!(
+		PortableOptimizer::from_verified(loaded, PortableOptions::default().with_limits(short)),
+		Err(quest_compile::Error::StorageLimit)
+	));
 	Ok(())
 }

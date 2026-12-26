@@ -131,6 +131,7 @@ impl Program<Verified> {
 			.state
 			.retained_ir
 			.checked_add(self.extra_storage(storage)?)
+			.and_then(|n| n.checked_add(self.provenance().heap_bytes().ok()?))
 			.and_then(|n| n.checked_add(source_storage(&self.state.sources).ok()?))
 			.and_then(|n| n.checked_add(std::mem::size_of_val(self.state.captures.as_ref())))
 			.and_then(|n| n.checked_add(std::mem::size_of_val(self.state.locations.as_ref())))

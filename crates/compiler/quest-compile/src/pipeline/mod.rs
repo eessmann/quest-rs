@@ -227,7 +227,11 @@ impl<T: PortableStage> Staged<T> {
 	}
 
 	pub(crate) fn admit_input(&self, ledger: &BudgetLedger) -> Result<crate::BudgetLease> {
-		self.value.admit_snapshot(ledger)
+		let mut storage = self.value.admit_snapshot(ledger)?;
+		let bytes =
+			u64::try_from(self.provenance.heap_bytes()?).map_err(|_| Error::StorageLimit)?;
+		ledger.extend(&mut storage, bytes)?;
+		Ok(storage)
 	}
 
 	pub(crate) const fn from_parts(value: T, provenance: PortableProvenance) -> Self {
@@ -270,8 +274,12 @@ impl<T: PortableStage> Staged<T> {
 		// Keep the original and its matrix references live for rollback.
 		// Advance the provenance only after the new claim composes.
 		let trial = (|| {
-			let rollback = self.value.admit_snapshot(ledger)?;
+			let mut rollback = self.value.admit_snapshot(ledger)?;
 			let bytes = rollback.bytes();
+			ledger.extend(
+				&mut rollback,
+				u64::try_from(self.provenance.heap_bytes()?).map_err(|_| Error::StorageLimit)?,
+			)?;
 			let copy =
 				ledger.reserve(crate::BudgetCategory::Candidate, bytes.div_ceil(64), bytes)?;
 			let input = sealed::Admitted {
@@ -279,6 +287,9 @@ impl<T: PortableStage> Staged<T> {
 				allowance: copy,
 			};
 			let output = pass.run_staged(input, ledger)?;
+			if output.claim.kind() != crate::PortableClaimKind::Unchanged {
+				ledger.extend(&mut rollback, self.provenance.step_bytes()?)?;
+			}
 			self.provenance
 				.advance(output.claim, output.error_bound.as_ref())?;
 			Ok::<_, CompilerError>((output.value, output.report))
@@ -712,8 +723,8 @@ impl sealed::SealedPass<Program<Verified>> for PortableBeamPass {
 		ledger: &BudgetLedger,
 	) -> std::result::Result<PassOutput<Program<Verified>, PortableSearchReport>, CompilerError>
 	{
-		let outcome = PortableOptimizer::from_verified_with_ledger(
-			Staged::from_verified(input.value),
+		let outcome = PortableOptimizer::from_verified_input(
+			input.value,
 			self.0,
 			ledger.clone(),
 			input.allowance,
@@ -735,7 +746,10 @@ fn structured_scratch(
 	Ok(ledger.reserve(
 		crate::BudgetCategory::Verification,
 		0,
-		u64::try_from(bytes).map_err(|_| Error::StorageLimit)?,
+		u64::try_from(bytes)
+			.map_err(|_| Error::StorageLimit)?
+			.checked_add(input.provenance().step_bytes()?)
+			.ok_or(Error::StorageLimit)?,
 	)?)
 }
 
