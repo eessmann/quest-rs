@@ -32,6 +32,7 @@ pub use adapter::{
 	bound_as_ideal as bound_as_ideal_region, structured_error as structured_compiler_error,
 };
 use ownership::Candidate;
+pub use ownership::reserve_candidate;
 #[cfg(feature = "workers")]
 pub use path::BeamCertificate;
 #[cfg(feature = "workers")]

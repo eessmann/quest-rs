@@ -4,16 +4,18 @@ use crate::{
 	BeamOptions, BoundRegion, BudgetLedger, CompilerError, Error, ExactOptions, ExactPasses,
 	FusedRegion, FusionOptions, LanguageError, LinearOptions, LinearPasses, LinearReport,
 	NumericalPasses, OptimizationReport, OptimizationTarget, OptimizerSnapshot, ParameterId,
-	ParityOptions, ParityPasses, ParityReport, PortableClaimKind, PortableOptimizer,
-	PortableOptions, PortableOutcome, PortableProvenance, PortableScopedClaim,
-	PortableSearchReport, Program, QuantumRegion, RBig, Result, ScopedClaim, SimulatorProfile,
-	StructuredQuantumOptions, StructuredQuantumReport, TargetOptimizer, TargetOptions,
-	TargetProgram, TargetRegion, Verified, classical,
+	ParityOptions, ParityPasses, ParityReport, PortableOptimizer, PortableOptions, PortableOutcome,
+	PortableProvenance, PortableScopedClaim, PortableSearchReport, Program, QuantumRegion, RBig,
+	Result, ScopedClaim, SimulatorProfile, StructuredQuantumOptions, StructuredQuantumReport,
+	TargetOptimizer, TargetOptions, TargetProgram, TargetRegion, Verified, classical,
 };
 use quest_language::vm::RunInputs;
 
 mod sealed {
-	pub trait Sealed {}
+	pub trait Sealed {
+		fn admit_snapshot(&self, ledger: &crate::BudgetLedger)
+		-> crate::Result<crate::BudgetLease>;
+	}
 	pub trait SealedPass {}
 }
 
@@ -22,21 +24,38 @@ pub trait PortableStage: sealed::Sealed + Clone {
 	fn snapshot(&self) -> OptimizerSnapshot;
 }
 
-impl sealed::Sealed for QuantumRegion {}
+impl sealed::Sealed for QuantumRegion {
+	fn admit_snapshot(&self, ledger: &BudgetLedger) -> Result<crate::BudgetLease> {
+		ledger.admit_program(
+			self.storage_walk_bytes(),
+			self.storage_walk_work(),
+			0,
+			|walk| self.retained_bytes_with(walk),
+		)
+	}
+}
 impl PortableStage for QuantumRegion {
 	fn snapshot(&self) -> OptimizerSnapshot {
 		OptimizerSnapshot::Region(self.snapshot_id())
 	}
 }
 
-impl sealed::Sealed for BoundRegion {}
+impl sealed::Sealed for BoundRegion {
+	fn admit_snapshot(&self, ledger: &BudgetLedger) -> Result<crate::BudgetLease> {
+		ledger.admit_bound(self, 0)
+	}
+}
 impl PortableStage for BoundRegion {
 	fn snapshot(&self) -> OptimizerSnapshot {
 		OptimizerSnapshot::Bound(self.snapshot_id())
 	}
 }
 
-impl sealed::Sealed for Program<Verified> {}
+impl sealed::Sealed for Program<Verified> {
+	fn admit_snapshot(&self, ledger: &BudgetLedger) -> Result<crate::BudgetLease> {
+		ledger.admit_structured(self, 0)
+	}
+}
 impl PortableStage for Program<Verified> {
 	fn snapshot(&self) -> OptimizerSnapshot {
 		OptimizerSnapshot::Structured(self.ssa().snapshot())
@@ -73,13 +92,15 @@ impl<T: PortableStage> StageError<T> {
 	}
 }
 
-/// Value-only output of one verified portable pass (constructor crate-private).
+/// Output of one verified portable pass. A search retains its publication
+/// allowance until the caller consumes the output or drops it.
 #[derive(Debug)]
 pub struct PassOutput<T: PortableStage, R> {
 	value: T,
 	claim: PortableScopedClaim,
 	report: R,
 	error_bound: Option<RBig>,
+	allowance: Option<crate::BudgetLease>,
 }
 
 impl<T: PortableStage, R> PassOutput<T, R> {
@@ -94,7 +115,23 @@ impl<T: PortableStage, R> PassOutput<T, R> {
 			claim,
 			report,
 			error_bound,
+			allowance: None,
 		}
+	}
+
+	pub(crate) fn with_allowance(mut self, allowance: crate::BudgetLease) -> Self {
+		self.allowance = Some(allowance);
+		self
+	}
+
+	// Local search hands construction storage directly to the publication
+	// walk. Even if the candidate grew, no allowance drops between the two.
+	pub(crate) fn into_proposal(
+		self,
+		mut storage: crate::BudgetLease,
+	) -> Result<(T, PortableScopedClaim, crate::BudgetLease)> {
+		storage.absorb(self.allowance.ok_or(Error::InvalidId)?)?;
+		Ok((self.value, self.claim, storage))
 	}
 	#[must_use]
 	pub const fn value(&self) -> &T {
@@ -196,41 +233,33 @@ impl<T: PortableStage> Staged<T> {
 	/// Returns `StageError<T>` containing the untouched prior `Staged<T>` and error cause.
 	#[allow(clippy::result_large_err)]
 	pub fn apply<P: PortablePass<T>>(
-		self,
+		mut self,
 		pass: P,
 		ledger: &BudgetLedger,
 	) -> std::result::Result<(Self, P::Report), StageError<T>> {
 		let pass_name = pass.name();
-		let snapshot = self.value.clone();
-		let prev_prov = self.provenance.clone();
-		match pass.run(self.value, ledger) {
-			Ok(output) => {
-				let mut provenance = self.provenance;
-				if let Err(err) = provenance.advance(output.claim, output.error_bound.as_ref()) {
-					return Err(StageError {
-						pass: pass_name,
-						completed: Self {
-							value: snapshot,
-							provenance: prev_prov,
-						},
-						cause: err.into(),
-					});
-				}
-				Ok((
-					Self {
-						value: output.value,
-						provenance,
-					},
-					output.report,
-				))
-			}
-			Err(err) => Err(StageError {
-				pass: pass_name,
-				completed: Self {
-					value: snapshot,
-					provenance: prev_prov,
+		// Keep the original and its matrix references live for rollback.
+		// Advance the provenance only after the new claim composes.
+		let trial = (|| {
+			let rollback = self.value.admit_snapshot(ledger)?;
+			ledger.charge_work(rollback.bytes().div_ceil(64))?;
+			let output = pass.run(self.value.clone(), ledger).map_err(Into::into)?;
+			self.provenance
+				.advance(output.claim, output.error_bound.as_ref())?;
+			Ok::<_, CompilerError>((output.value, output.report))
+		})();
+		match trial {
+			Ok((value, report)) => Ok((
+				Self {
+					value,
+					provenance: self.provenance,
 				},
-				cause: err.into(),
+				report,
+			)),
+			Err(cause) => Err(StageError {
+				pass: pass_name,
+				completed: self,
+				cause,
 			}),
 		}
 	}
@@ -357,6 +386,44 @@ impl Staged<BoundRegion> {
 
 // --- Standalone pass structs ---
 
+fn finite_scratch(
+	input: &QuantumRegion,
+	ledger: &BudgetLedger,
+	parity: Option<ParityOptions>,
+) -> Result<crate::BudgetLease> {
+	let mut scratch = crate::beam::reserve_candidate(input, ledger)?;
+	// Account for rebuilding and checking dependencies and both report
+	// depth walks. The local work counter covers only the rewrite itself.
+	let visits = input
+		.occurrences()
+		.len()
+		.saturating_add(input.dependency_count());
+	ledger.charge_work(
+		u64::try_from(visits)
+			.map_err(|_| Error::WorkLimit)?
+			.saturating_mul(3 * 64),
+	)?;
+	if let Some(options) = parity {
+		// The parity pass holds at most one window of exact coefficients.
+		let count = input
+			.occurrences()
+			.len()
+			.min(options.linear.max_window_operations);
+		let bytes = options
+			.max_coefficient_bits
+			.div_ceil(8)
+			.saturating_mul(64)
+			.saturating_add(4096)
+			.saturating_mul(count.saturating_add(1))
+			.min(options.linear.max_bytes);
+		ledger.extend(
+			&mut scratch,
+			u64::try_from(bytes).map_err(|_| Error::StorageLimit)?,
+		)?;
+	}
+	Ok(scratch)
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ExactPass(pub ExactOptions);
 impl sealed::SealedPass for ExactPass {}
@@ -369,11 +436,15 @@ impl PortablePass<QuantumRegion> for ExactPass {
 	fn run(
 		self,
 		input: QuantumRegion,
-		_ledger: &BudgetLedger,
+		ledger: &BudgetLedger,
 	) -> Result<PassOutput<QuantumRegion, OptimizationReport>> {
-		let (value, report) = input.optimize_exact_with_options(self.0)?;
+		let scratch = finite_scratch(&input, ledger, None)?;
+		let (max_work, allowance) = ledger.pass_work(self.0.max_work)?;
+		let (value, report) =
+			input.optimize_exact_with_options(ExactOptions { max_work, ..self.0 })?;
+		allowance.commit(u64::try_from(report.work).map_err(|_| Error::WorkLimit)?)?;
 		let claim = PortableScopedClaim::from_scoped(*report.claim())?;
-		Ok(PassOutput::new(value, claim, report, None))
+		Ok(PassOutput::new(value, claim, report, None).with_allowance(scratch))
 	}
 }
 
@@ -389,11 +460,14 @@ impl PortablePass<QuantumRegion> for LinearPass {
 	fn run(
 		self,
 		input: QuantumRegion,
-		_ledger: &BudgetLedger,
+		ledger: &BudgetLedger,
 	) -> Result<PassOutput<QuantumRegion, LinearReport>> {
-		let (value, report) = input.optimize_linear(self.0)?;
+		let scratch = finite_scratch(&input, ledger, None)?;
+		let (max_work, allowance) = ledger.pass_work(self.0.max_work)?;
+		let (value, report) = input.optimize_linear(LinearOptions { max_work, ..self.0 })?;
+		allowance.commit(u64::try_from(report.work).map_err(|_| Error::WorkLimit)?)?;
 		let claim = PortableScopedClaim::from_scoped(*report.claim())?;
-		Ok(PassOutput::new(value, claim, report, None))
+		Ok(PassOutput::new(value, claim, report, None).with_allowance(scratch))
 	}
 }
 
@@ -409,11 +483,20 @@ impl PortablePass<QuantumRegion> for ParityPass {
 	fn run(
 		self,
 		input: QuantumRegion,
-		_ledger: &BudgetLedger,
+		ledger: &BudgetLedger,
 	) -> Result<PassOutput<QuantumRegion, ParityReport>> {
-		let (value, report) = input.optimize_parity(self.0)?;
+		let scratch = finite_scratch(&input, ledger, Some(self.0))?;
+		let (max_work, allowance) = ledger.pass_work(self.0.linear.max_work)?;
+		let (value, report) = input.optimize_parity(ParityOptions {
+			linear: LinearOptions {
+				max_work,
+				..self.0.linear
+			},
+			..self.0
+		})?;
+		allowance.commit(u64::try_from(report.work).map_err(|_| Error::WorkLimit)?)?;
 		let claim = PortableScopedClaim::from_scoped(*report.claim())?;
-		Ok(PassOutput::new(value, claim, report, None))
+		Ok(PassOutput::new(value, claim, report, None).with_allowance(scratch))
 	}
 }
 
@@ -490,15 +573,7 @@ impl PortablePass<QuantumRegion> for PortableBeamPass {
 		let outcome =
 			PortableOptimizer::from_region_with_ledger(Staged::new(input), self.0, ledger.clone())?
 				.search(self.1)?;
-		let claim = *outcome.claim();
-		let error_bound = outcome.provenance().cumulative_error().cloned();
-		let report = outcome.report().clone();
-		Ok(PassOutput::new(
-			outcome.into_value(),
-			claim,
-			report,
-			error_bound,
-		))
+		Ok(outcome.into_pass_output())
 	}
 }
 
@@ -516,15 +591,7 @@ impl PortablePass<BoundRegion> for PortableBeamPass {
 		let outcome =
 			PortableOptimizer::from_bound_with_ledger(Staged::new(input), self.0, ledger.clone())?
 				.search(self.1)?;
-		let claim = *outcome.claim();
-		let error_bound = outcome.provenance().cumulative_error().cloned();
-		let report = outcome.report().clone();
-		Ok(PassOutput::new(
-			outcome.into_value(),
-			claim,
-			report,
-			error_bound,
-		))
+		Ok(outcome.into_pass_output())
 	}
 }
 
@@ -546,16 +613,24 @@ impl PortablePass<Program<Verified>> for PortableBeamPass {
 			ledger.clone(),
 		)?
 		.search(self.1)?;
-		let claim = *outcome.claim();
-		let error_bound = outcome.provenance().cumulative_error().cloned();
-		let report = outcome.report().clone();
-		Ok(PassOutput::new(
-			outcome.into_value(),
-			claim,
-			report,
-			error_bound,
-		))
+		Ok(outcome.into_pass_output())
 	}
+}
+
+// Both passes check their own working set and independently verify the
+// transformed graph under the same configured byte ceiling. Hold it in
+// addition to the input and candidate, and charge even cyclic SSA bodies.
+fn structured_scratch(
+	input: &Program<Verified>,
+	ledger: &BudgetLedger,
+	bytes: usize,
+) -> std::result::Result<crate::BudgetLease, CompilerError> {
+	crate::structured::charge_verification(input.ssa().program(), ledger)?;
+	Ok(ledger.reserve(
+		crate::BudgetCategory::Verification,
+		0,
+		u64::try_from(bytes).map_err(|_| Error::StorageLimit)?,
+	)?)
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -570,29 +645,20 @@ impl PortablePass<Program<Verified>> for ClassicalPass {
 	fn run(
 		self,
 		input: Program<Verified>,
-		_ledger: &BudgetLedger,
+		ledger: &BudgetLedger,
 	) -> std::result::Result<
 		PassOutput<Program<Verified>, classical::OptimizationReport>,
 		CompilerError,
 	> {
-		let before = OptimizerSnapshot::Structured(input.ssa().snapshot());
-		let (value, report) = input.optimize_classical(self.0).map_err(|err| {
+		let scratch = structured_scratch(&input, ledger, self.0.storage_bytes)?;
+		let (work, allowance) = ledger.pass_work(self.0.work)?;
+		let limits = classical::OptimizationLimits { work, ..self.0 };
+		let (value, report) = input.optimize_classical(limits).map_err(|err| {
 			CompilerError::Structured(crate::StructuredTerminalError::Language(err))
 		})?;
-		let changed = report.constants_folded > 0
-			|| report.common_expressions_removed > 0
-			|| report.branches_simplified > 0
-			|| report.unreachable_blocks_removed > 0
-			|| report.dead_instructions_removed > 0;
-		let claim = if changed {
-			PortableScopedClaim::unchanged(before).changed(
-				OptimizerSnapshot::Structured(value.ssa().snapshot()),
-				PortableClaimKind::ExactAlgebra,
-			)
-		} else {
-			PortableScopedClaim::unchanged(before)
-		};
-		Ok(PassOutput::new(value, claim, report, None))
+		allowance.commit(u64::try_from(report.work).map_err(|_| Error::WorkLimit)?)?;
+		let claim = PortableScopedClaim::from_scoped(*report.claim())?;
+		Ok(PassOutput::new(value, claim, report, None).with_allowance(scratch))
 	}
 }
 
@@ -608,15 +674,19 @@ impl PortablePass<Program<Verified>> for StructuredQuantumPass {
 	fn run(
 		self,
 		input: Program<Verified>,
-		_ledger: &BudgetLedger,
+		ledger: &BudgetLedger,
 	) -> std::result::Result<PassOutput<Program<Verified>, StructuredQuantumReport>, CompilerError>
 	{
+		let scratch = structured_scratch(&input, ledger, self.0.storage_bytes)?;
+		let (work, allowance) = ledger.pass_work(self.0.work)?;
+		let options = StructuredQuantumOptions { work, ..self.0 };
 		let (value, report) = input
-			.optimize_quantum(self.0)
+			.optimize_quantum(options)
 			.map_err(crate::StructuredTerminalError::Quantum)
 			.map_err(CompilerError::Structured)?;
+		allowance.commit(u64::try_from(report.work).map_err(|_| Error::WorkLimit)?)?;
 		let claim = PortableScopedClaim::from_scoped(*report.claim())?;
-		Ok(PassOutput::new(value, claim, report, None))
+		Ok(PassOutput::new(value, claim, report, None).with_allowance(scratch))
 	}
 }
 

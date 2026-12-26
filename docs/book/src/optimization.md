@@ -77,6 +77,23 @@ the comparison inconclusive. Search replaces the incumbent only when
 `None` retains the incumbent and its claim. Comparing different objectives
 returns an error.
 
+### Admission during portable search
+
+Both objectives charge the input and its first score to the request ledger.
+If either fails, search returns an error. Later proposals reserve storage
+before copying the incumbent and charge generation, verification and scoring
+even if the comparison is inconclusive. A loop with an unknown score still
+costs work for every instruction in its body. The structured passes reserve
+their configured working storage (64 MiB by default) alongside the live
+programs. Bound search also holds the ideal result while it binds and
+checks the new executable against the original.
+
+When an optional proposal reaches the shared work or storage limit, inspect
+`outcome.stop_reason()` for `WorkLimit` or `StorageLimit`. The outcome keeps
+the last admitted program, score and claim. Its `budget()` includes work
+spent on discarded proposals. Their temporary storage contributes to
+`peak_bytes` and is released before publication.
+
 ### Migrating a caller
 
 Keep the consuming calls and tuple returns. Replace `evidence()`,
