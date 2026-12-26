@@ -1,14 +1,12 @@
 //! Reusable dispatch recipes derived using the interpreter's own gate resolver.
 use super::{
-	Binding, Engine, Fault, Frame, GateBuffer, GateRequest, InterpreterLimits, OwnedGate,
-	QuantumBackend, QuantumKind, RunInputs, RuntimeCause, RuntimeError, RuntimeValue, Sink,
+	Fault, GateRequest, OwnedGate, QuantumBackend, QuantumKind, RuntimeCause, RuntimeError,
 };
 use crate::{
 	classical::{ScalarType, ScalarValue},
-	ssa::{self, BlockId, InstructionKind, VerifiedProgram},
+	ssa::{self, BlockId},
 };
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::{cell::RefCell, rc::Rc};
 
 /// Process-local identity of one static gate lane.
 ///
@@ -136,18 +134,6 @@ impl QuantumBackend for NoBackend {
 	}
 }
 
-impl GateBuffer {
-	// Dispatch has already charged each occupied slot and its operand capacities.
-	fn with_spare_capacity(&self, used: usize) -> Option<usize> {
-		self.requests
-			.capacity()
-			.checked_sub(self.requests.len())?
-			.checked_mul(size_of::<OwnedGate>())?
-			.checked_add(used)
-	}
-}
-
-// The frame, publication and request index are live together during specialization.
 pub(super) fn reserve_occurrences(
 	scratch: usize,
 	captures: &[ScalarValue],
@@ -175,118 +161,4 @@ pub(super) fn reserve_occurrences(
 		.filter(|&n| n <= limit)
 		.ok_or_else(storage_limit)?;
 	Ok((requests, used))
-}
-
-/// Specialize only fully static gates. Potential source traps remain in the VM.
-/// The original instructions are never removed, reordered, or evaluated as effects.
-/// # Errors
-/// Rejects invalid setup, exhausted publication IDs or insufficient storage
-/// for the VM frame, publication and captures. Gates that do not fit stay dynamic.
-pub fn prepare_dispatch(
-	program: &VerifiedProgram,
-	captures: &[ScalarValue],
-	limits: InterpreterLimits,
-) -> Result<PreparedDispatch, RuntimeError<std::convert::Infallible>> {
-	let mut backend = NoBackend;
-	let inputs = RunInputs::default();
-	let mut engine =
-		Engine::new(program, &mut backend, &inputs, captures, limits).map_err(|f| (*f).finish())?;
-	let mut frame = Frame {
-		region: program.program().entry,
-		slots: vec![None; program.slots().len()],
-		values: vec![None; engine.value_capacity],
-		sparse_ids: Vec::new(),
-	};
-	for (slot, qubits) in &engine.qubit_offsets {
-		let target = frame.slots.get_mut(slot.index()).ok_or_else(|| {
-			(*Fault::bare(RuntimeCause::InvalidVerifiedProgram(
-				"prepared slot identity",
-			)))
-			.finish()
-		})?;
-		*target = Some(Binding::Owned(Rc::new(RefCell::new(Some(
-			RuntimeValue::Qubits(qubits.clone()),
-		)))));
-	}
-	let scratch = engine.storage_used;
-	let instructions = program
-		.blocks()
-		.iter()
-		.filter(|block| block.region == program.program().entry)
-		.flat_map(|block| {
-			block
-				.instructions
-				.iter()
-				.enumerate()
-				.map(|(index, item)| ((block.id, index), item))
-		});
-	// Reserve a bounded, contiguous occurrence index, including empty request lists.
-	let candidates = instructions
-		.clone()
-		.filter(|(_, instruction)| matches!(instruction.kind, InstructionKind::Gate { .. }))
-		.count();
-	let (mut requests, used) =
-		reserve_occurrences(scratch, captures, limits.storage_bytes, candidates)?;
-	engine.storage_used = used;
-	for (position, instruction) in instructions {
-		match &instruction.kind {
-			InstructionKind::Constant(_)
-			| InstructionKind::Unary { .. }
-			| InstructionKind::Binary { .. }
-			| InstructionKind::Cast { .. }
-			| InstructionKind::GateParameter { .. }
-			| InstructionKind::Capture { .. }
-			| InstructionKind::Builtin { .. } => {
-				// Failure here is retained source behavior, never a preparation failure.
-				let _ = engine.execute_instruction(
-					&mut frame,
-					position,
-					instruction,
-					&mut Sink::Backend,
-				);
-			}
-			InstructionKind::Gate {
-				gate,
-				arguments,
-				operands,
-				modifiers,
-				..
-			} => {
-				if requests.len() == requests.capacity() {
-					break;
-				}
-
-				let before = engine.storage_used;
-				let mut buffer = GateBuffer::default();
-				if engine
-					.execute_gate(
-						&frame,
-						*gate,
-						arguments,
-						operands,
-						modifiers,
-						&mut Sink::Buffer(&mut buffer),
-					)
-					.is_ok()
-					&& let Some(used) = buffer
-						.with_spare_capacity(engine.storage_used)
-						.filter(|&n| n <= limits.storage_bytes)
-				{
-					engine.storage_used = used;
-					requests.push((position, buffer.requests));
-				} else {
-					// A failed specialization drops any lanes it already buffered.
-					engine.storage_used = before;
-				}
-			}
-			_ => {}
-		}
-	}
-	Ok(PreparedDispatch {
-		publication: PublicationId::fresh()?,
-		snapshot: program.snapshot(),
-		captures: captures.into(),
-		requests,
-		bytes: engine.storage_used.saturating_sub(scratch),
-	})
 }

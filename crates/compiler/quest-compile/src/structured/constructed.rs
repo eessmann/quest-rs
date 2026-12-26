@@ -268,14 +268,11 @@ impl Program<Constructed> {
 			.iter()
 			.flat_map(|block| &block.instructions)
 		{
-			if let ssa::InstructionKind::Payload {
-				capture, places, ..
-			} = &instruction.kind
-			{
+			if let ssa::InstructionKind::Payload { capture, .. } = &instruction.kind {
 				let payload = payloads
 					.get(capture)
 					.ok_or(LanguageError::Capture { index: *capture })?;
-				if payload.num_wires() != places.len() {
+				if payload.num_wires() != instruction.linear_operands.len() {
 					return Err(LanguageError::Capture { index: *capture });
 				}
 			}
@@ -386,5 +383,30 @@ impl Program<Constructed> {
 	pub(crate) fn with_origin(mut self, region: crate::BoundRegion) -> Self {
 		self.state.origin = Some(Arc::new(region));
 		self
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::{Constructed, LanguageError, Program};
+	use crate::{BoundGate, MatrixPolicy, QuantumPayload};
+	use googletest::prelude::*;
+	use quest_language::semantic::{CompileLimits, builder::Builder};
+	#[gtest]
+	fn a_single_payload_must_match_its_bound_matrix_width() -> Result<()> {
+		let mut builder = Builder::new()?;
+		let wires = [builder.qubit("q", 1)?, builder.qubit("r", 1)?];
+		builder.payload(0, &wires)?;
+		let typed = builder.finish(CompileLimits::default())?;
+		let payload = QuantumPayload::Matrix {
+			matrix: BoundGate::X.matrix(MatrixPolicy::default())?,
+			control_states: super::Arc::default(),
+		};
+		let publication = Program::<Constructed>::from_typed(typed, super::SourceMap::default())
+			.with_quantum_payloads([(0, payload)].into());
+		verify_true!(matches!(
+			publication.verify(),
+			Err(LanguageError::Capture { index: 0 })
+		))
 	}
 }

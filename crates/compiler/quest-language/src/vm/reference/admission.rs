@@ -3,8 +3,9 @@ use super::{
 	Fault, QuantumBackend, RunInputs, RuntimeCause, RuntimeContext, VmResult, ssa,
 	storage::classical_matches,
 };
+use crate::semantic::draft;
 
-pub(super) fn inputs<E>(program: &ssa::Program, inputs: &RunInputs) -> VmResult<(), E> {
+pub(super) fn inputs<E>(program: &draft::Program, inputs: &RunInputs) -> VmResult<(), E> {
 	let declared = program
 		.slots
 		.iter()
@@ -26,7 +27,7 @@ pub(super) fn inputs<E>(program: &ssa::Program, inputs: &RunInputs) -> VmResult<
 			let declaration = instructions.find(|(_, instruction)| {
 				matches!(
 					instruction.kind,
-					ssa::InstructionKind::Input { slot: id, .. } if id == slot.id
+					draft::InstructionKind::Input { slot: id, .. } if id == slot.id
 				)
 			});
 			let Some((index, instruction)) = declaration else {
@@ -56,7 +57,26 @@ pub(super) fn inputs<E>(program: &ssa::Program, inputs: &RunInputs) -> VmResult<
 // Walk both arms and reachable callees from the entry. The reference input
 // has no verifier summary. Missing payload support takes precedence over a
 // missing oracle handler, independent of the order in which we visit blocks.
-pub(super) fn handlers<B: QuantumBackend>(program: &ssa::Program) -> VmResult<(), B::Error> {
+pub(super) fn handlers<B: QuantumBackend>(program: &draft::Program) -> VmResult<(), B::Error> {
+	let summary = reachable(program)?;
+	if !summary.payloads.is_empty() && B::PAYLOAD.is_none() {
+		return Err(Fault::bare(RuntimeCause::Unsupported(
+			"quantum payload execution",
+		)));
+	}
+	if !summary.oracles.is_empty() && B::ORACLE.is_none() {
+		return Err(Fault::bare(RuntimeCause::Unsupported("oracle execution")));
+	}
+	Ok(())
+}
+#[derive(Default)]
+pub(super) struct Reachable {
+	pub payloads: std::collections::BTreeSet<usize>,
+	pub oracles: std::collections::BTreeSet<usize>,
+	pub reset: bool,
+}
+pub(super) fn reachable<E>(program: &draft::Program) -> VmResult<Reachable, E> {
+	use crate::semantic::draft::InstructionKind as K;
 	let region = |id: ssa::RegionId| {
 		program
 			.regions
@@ -65,7 +85,7 @@ pub(super) fn handlers<B: QuantumBackend>(program: &ssa::Program) -> VmResult<()
 	};
 	let mut pending = vec![region(program.entry)?.entry];
 	let mut visited = std::collections::BTreeSet::new();
-	let mut oracle = false;
+	let mut summary = Reachable::default();
 	while let Some(id) = pending.pop() {
 		if !visited.insert(id) {
 			continue;
@@ -74,17 +94,18 @@ pub(super) fn handlers<B: QuantumBackend>(program: &ssa::Program) -> VmResult<()
 			.blocks
 			.get(id.index())
 			.ok_or_else(|| Fault::bare(RuntimeCause::InvalidVerifiedProgram("missing block")))?;
-		oracle |= region(block.region)?.oracle.is_some();
+		if let Some(id) = &region(block.region)?.oracle {
+			summary.oracles.insert(id.index());
+		}
 		for item in &block.instructions {
 			match item.kind {
-				ssa::InstructionKind::Call { region: callee, .. } => {
+				K::Call { region: callee, .. } => {
 					pending.push(region(callee)?.entry);
 				}
-				ssa::InstructionKind::Payload { .. } if B::PAYLOAD.is_none() => {
-					return Err(Fault::bare(RuntimeCause::Unsupported(
-						"quantum payload execution",
-					)));
+				K::Payload { capture, .. } => {
+					summary.payloads.insert(capture);
 				}
+				K::Reset { .. } => summary.reset = true,
 				_ => {}
 			}
 		}
@@ -92,8 +113,5 @@ pub(super) fn handlers<B: QuantumBackend>(program: &ssa::Program) -> VmResult<()
 			pending.extend(term.edges().iter().map(|edge| edge.target));
 		}
 	}
-	if oracle && B::ORACLE.is_none() {
-		return Err(Fault::bare(RuntimeCause::Unsupported("oracle execution")));
-	}
-	Ok(())
+	Ok(summary)
 }

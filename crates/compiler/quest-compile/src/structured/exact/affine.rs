@@ -4,7 +4,7 @@ use super::{
 	resolve::{canonical, self_inverse},
 };
 use crate::{AffinePhaseOperation as A, Cnot, LanguageError, LinearOptions, ParityOptions, RBig};
-use quest_language::{GateKind as G, ssa::Place};
+use quest_language::GateKind as G;
 use std::collections::BTreeMap;
 
 pub(super) fn inverses(left: &ResolvedGate, right: &ResolvedGate) -> bool {
@@ -88,7 +88,7 @@ pub(super) fn affine(gate: &ResolvedGate, wires: &BTreeMap<Wire, usize>) -> Opti
 pub fn exact_gate(
 	kind: G,
 	targets: &[usize],
-	wires: &[(Wire, Option<&Place>)],
+	wires: &[Wire],
 	source: &ResolvedGate,
 ) -> Result<ResolvedGate> {
 	let mut result = source.clone();
@@ -98,13 +98,10 @@ pub fn exact_gate(
 	result.controls.clear();
 	result.inverse = false;
 	result.wires.clear();
-	result.places.clear();
+
 	for target in targets {
-		let (wire, place) = wires.get(*target).ok_or(crate::Error::InvalidId)?;
+		let wire = wires.get(*target).ok_or(crate::Error::InvalidId)?;
 		result.wires.push(*wire);
-		if let Some(place) = *place {
-			result.places.push(place.clone());
-		}
 	}
 	Ok(result)
 }
@@ -120,7 +117,7 @@ pub fn quarter_turns(value: &RBig) -> Option<usize> {
 pub(super) fn emit_phase(
 	quarter: usize,
 	target: usize,
-	wires: &[(Wire, Option<&Place>)],
+	wires: &[Wire],
 	source: &ResolvedGate,
 ) -> Result<Vec<ResolvedGate>> {
 	let kinds: &[G] = match quarter {
@@ -141,7 +138,7 @@ pub(super) fn emit_phase(
 }
 pub fn lower_affine(
 	input: &[A],
-	wires: &[(Wire, Option<&Place>)],
+	wires: &[Wire],
 	source: &ResolvedGate,
 	cap: usize,
 ) -> Result<Option<Vec<ResolvedGate>>> {
@@ -195,7 +192,7 @@ pub(super) fn resynthesize(
 	let mut offset = 0;
 	while let Some(first) = input.get(offset) {
 		let mut map = BTreeMap::new();
-		let mut places = vec![];
+		let mut interface = vec![];
 		let mut operations = vec![];
 		for gate in input.iter().skip(offset) {
 			budget.charge(1)?;
@@ -206,12 +203,10 @@ pub(super) fn resynthesize(
 				) {
 				break;
 			}
-			// The wire determines the proof. Only the pre-switch publisher
-			// also needs its source operand for emission.
-			for (index, wire) in gate.wires.iter().enumerate() {
+			for wire in &gate.wires {
 				if !map.contains_key(wire) {
-					map.insert(*wire, places.len());
-					places.push((*wire, gate.places.get(index)));
+					map.insert(*wire, interface.len());
+					interface.push(*wire);
 				}
 			}
 			let Some(operation) = affine(gate, &map) else {
@@ -229,7 +224,7 @@ pub(super) fn resynthesize(
 				.ok_or(LanguageError::Budget("quantum offset"))?;
 			continue;
 		}
-		let width = places.len();
+		let width = interface.len();
 		let remaining = budget
 			.limit
 			.checked_sub(budget.used)
@@ -278,7 +273,7 @@ pub(super) fn resynthesize(
 		let end = offset
 			.checked_add(operations.len())
 			.ok_or(LanguageError::Budget("quantum offset"))?;
-		if let Some(candidate) = lower_affine(&result, &places, first, operations.len())? {
+		if let Some(candidate) = lower_affine(&result, &interface, first, operations.len())? {
 			if candidate.len() < operations.len() {
 				output.extend(candidate);
 				report.resynthesized_windows = report

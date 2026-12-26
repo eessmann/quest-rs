@@ -5,12 +5,10 @@ use crate::{
 		CompileLimits, admit,
 		builder::{Bool, Builder},
 	},
-	ssa::VerifiedProgram,
 	syntax::parse_source,
 	vm::{
-		ClassicalValue, GateRequest, InterpreterLimits, QuantumBackend, RunInputs, RunOutput,
-		RuntimeCause, RuntimeError,
-		linear::{Interpreter, prepare_dispatch},
+		ClassicalValue, GateRequest, Interpreter, InterpreterLimits, QuantumBackend, RunInputs,
+		RunOutput, RuntimeCause, RuntimeError, prepare_dispatch,
 	},
 };
 use googletest::prelude::*;
@@ -72,7 +70,8 @@ fn occurrence(text: &str, token: &str) -> Result<SourceSpan> {
 
 fn runs(text: &str, values: &[(&str, i128)]) -> Result<[Run; 3]> {
 	let source = SourceSnapshot::new(SOURCE, "reference", text);
-	let program = admit(parse_source(&source)?, CompileLimits::default())?.into_ssa()?;
+	let program =
+		crate::vm::reference::comparison(admit(parse_source(&source)?, CompileLimits::default())?)?;
 	let mut inputs = RunInputs::default();
 	for &(name, value) in values {
 		inputs.insert(
@@ -84,26 +83,25 @@ fn runs(text: &str, values: &[(&str, i128)]) -> Result<[Run; 3]> {
 }
 
 fn execute(
-	program: &VerifiedProgram,
+	program: &crate::vm::reference::Comparison,
 	inputs: &RunInputs,
 	limits: InterpreterLimits,
 ) -> Result<[Run; 3]> {
 	let interpreter = Interpreter::new(limits);
-	let compile = CompileLimits::default();
-	let linear = program.clone().into_linear(compile)?.verify(compile)?;
+	let linear = &program.checked;
 	// A tight execution budget must fail during the run, after preparation.
-	let prepared = prepare_dispatch(&linear, &[], InterpreterLimits::default())?;
+	let prepared = prepare_dispatch(linear, &[], InterpreterLimits::default())?;
 	let mut reference = Backend::default();
 	let mut direct = Backend::default();
 	let mut replay = Backend::default();
 	Ok([
-		super::run(program.program(), &mut reference, inputs, &[], limits)
+		super::run(&program.draft, &mut reference, inputs, &[], limits)
 			.map(|result| (result, reference)),
 		interpreter
-			.run(&linear, &mut direct, inputs, &[])
+			.run(linear, &mut direct, inputs, &[])
 			.map(|result| (result, direct)),
 		interpreter
-			.run_prepared(&linear, &prepared, &mut replay, inputs, &[])
+			.run_prepared(linear, &prepared, &mut replay, inputs, &[])
 			.map(|result| (result, replay)),
 	])
 }
@@ -232,7 +230,7 @@ fn handlers_are_required_before_reset_even_on_the_unselected_branch() -> Result<
 			},
 			|_| Ok(()),
 		)?;
-		let program = builder.finish(CompileLimits::default())?.into_ssa()?;
+		let program = crate::vm::reference::comparison(builder.finish(CompileLimits::default())?)?;
 		let mut inputs = RunInputs::default();
 		inputs.insert("flag", ClassicalValue::Scalar(ScalarValue::boolean(false)))?;
 		for result in execute(&program, &inputs, InterpreterLimits::default())? {
@@ -333,7 +331,8 @@ fn execution_limits_interrupt_each_run_at_the_same_reset() -> Result<()> {
 		"reference",
 		"def clear(qubit q) { reset q; } qubit q; clear(q);",
 	);
-	let program = admit(parse_source(&source)?, CompileLimits::default())?.into_ssa()?;
+	let program =
+		crate::vm::reference::comparison(admit(parse_source(&source)?, CompileLimits::default())?)?;
 	let inputs = RunInputs::default();
 	let limits = InterpreterLimits::default();
 	for (steps, resets) in [(7, 0), (8, 1)] {
@@ -453,7 +452,7 @@ fn power_overflow_precedes_bounds_and_expansion_limit_precedes_alias() -> Result
 		],
 		&[power.clone(), power],
 	)?;
-	let program = b.finish(CompileLimits::default())?.into_ssa()?;
+	let program = crate::vm::reference::comparison(b.finish(CompileLimits::default())?)?;
 	let defaults = InterpreterLimits::default();
 	let mut alias_seen = false;
 	for (n, index) in [(i128::from(i64::MAX), 2), (2, 0)] {

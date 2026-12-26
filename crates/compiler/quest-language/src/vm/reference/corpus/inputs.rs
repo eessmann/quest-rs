@@ -7,7 +7,7 @@ use crate::{
 		ScalarType, ScalarValue,
 		ValueError::{self, DivisionByZero, NonFinite, Overflow},
 	},
-	ssa::{Interface, Type, VerifiedProgram},
+	ssa::{Interface, Type},
 	vm::{ClassicalValue, RunInputs},
 };
 use googletest::{Result, prelude::*};
@@ -32,6 +32,9 @@ fn cases(text: &str) -> Vec<Row> {
 		],
 		"while(true){}" | "qubitq;while(true){xq;}" | "qubitq;while(true){rz(0.17)q;}" => {
 			vec![(&[], StepLimit)]
+		}
+		_ if has("cx q[i],q[1];") && has("input int i;") => {
+			vec![ok, (&[("i", -1)], Alias), (&[("i", -3)], index(-3, 2))]
 		}
 		_ if has("pi/0)") || has("count/zero;") => vec![(&[], division)],
 		_ if has("9223372036854775807+1") => vec![(&[], Value(Overflow))],
@@ -129,9 +132,10 @@ fn value(ty: &Type, n: i128, flag: bool) -> Result<ClassicalValue> {
 	Ok(ClassicalValue::Scalar(scalar))
 }
 
-pub(super) fn exercise(text: &str, program: &VerifiedProgram) -> Result<()> {
+pub(super) fn exercise(text: &str, program: &crate::vm::reference::Comparison) -> Result<()> {
 	let inputs = program
-		.slots()
+		.draft
+		.slots
 		.iter()
 		.filter(|s| s.interface == Interface::Input)
 		.collect::<Vec<_>>();

@@ -1,5 +1,6 @@
 //! Account for the draft, promotion scratch and linear candidate together.
 use super::{CompileLimits, Instruction, LinearId, LinearType, LinearValue, SemanticError, ssa};
+use crate::semantic::draft;
 use crate::{
 	diagnostic::ResourceKind,
 	semantic::retained::{Heap as _, sum},
@@ -33,7 +34,10 @@ fn bytes(count: usize, item: usize) -> Result<usize, SemanticError> {
 }
 
 impl Values {
-	pub(super) fn new(source: &ssa::Program, limits: CompileLimits) -> Result<Self, SemanticError> {
+	pub(super) fn new(
+		source: &draft::Program,
+		limits: CompileLimits,
+	) -> Result<Self, SemanticError> {
 		check(
 			ResourceKind::CompileBlocks,
 			source.blocks.len(),
@@ -60,13 +64,13 @@ impl Values {
 		values.charge(
 			source.regions.len(),
 			sum([
-				size_of::<ssa::Program>(),
+				size_of::<draft::Program>(),
 				bytes(source.heap()?, 3)?,
 				bytes(source.regions.len(), 512)?,
 				bytes(source.slots.len(), 512)?,
 				bytes(
 					source.blocks.len(),
-					const { size_of::<ssa::linear::Block>() + 4 * size_of::<Instruction>() },
+					const { size_of::<crate::ssa::Block>() + 4 * size_of::<Instruction>() },
 				)?,
 			])?,
 		)?;

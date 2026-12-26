@@ -1,32 +1,17 @@
 //! Submit bounded static windows in encounter order and replay each proof.
-use super::super::common::as_sequence;
-use super::{
-	Error, K, Limits, LinearId, Occurrence, OptimizerSnapshot, PassClaim, Replacement, Result,
-	ScalarValue, ScopedClaim, StructuredWorkerError, VerifiedProgram, Window, Wire, budget,
-	descriptor, editor, replacement,
+use super::super::common::{
+	StructuredExactCertificate, StructuredSkippedCandidate, StructuredZxReport, as_sequence,
 };
-use crate::{optimizer::Client, structured::edit::View};
-use quest_language::ssa::{BlockHandle, linear::Block};
+use super::{
+	Error, K, Limits, OptimizerSnapshot, PassClaim, Replacement, Result, ScalarValue, ScopedClaim,
+	StructuredOccurrence, StructuredWorkerError, VerifiedProgram, Window, budget, editor, lower,
+};
+use crate::{
+	optimizer::Client,
+	structured::{edit::View, exact::Wire},
+};
+use quest_language::ssa::{Block, BlockHandle};
 use quest_math::{ExactCertificate, Sequence};
-
-pub struct StructuredExactCertificate {
-	pub occurrences: Vec<Occurrence>,
-	pub interface: Vec<Wire>,
-	pub seed: u64,
-	pub certificate: ExactCertificate,
-	pub outputs: Vec<LinearId>,
-}
-
-pub struct StructuredSkippedCandidate {
-	pub occurrences: Vec<Occurrence>,
-	pub reason: String,
-}
-
-pub struct StructuredZxReport {
-	pub claim: ScopedClaim,
-	pub accepted: Vec<StructuredExactCertificate>,
-	pub skipped: Vec<StructuredSkippedCandidate>,
-}
 
 #[derive(Default)]
 struct Selection {
@@ -52,7 +37,7 @@ impl Selection {
 		if interface.len() > limit {
 			return false;
 		}
-		let Some(sequence) = as_sequence(&[descriptor(gate)], &interface) else {
+		let Some(sequence) = as_sequence(std::slice::from_ref(gate), &interface) else {
 			return false;
 		};
 		self.positions.push(index);
@@ -111,8 +96,7 @@ impl ZxEdit<'_> {
 				.optimize_zx(&input, seed, self.limits)
 				.map_err(StructuredWorkerError::from)
 				.and_then(|certificate| {
-					let gates =
-						replacement(certificate.candidate(), &interface, span, self.limits)?;
+					let gates = lower(certificate.candidate(), &interface, span, self.limits)?;
 					Ok((certificate, gates))
 				});
 			match candidate {
@@ -137,7 +121,7 @@ impl ZxEdit<'_> {
 								.instructions
 								.get(instruction)
 								.ok_or(Error::InvalidId)?;
-							Ok(Occurrence {
+							Ok(StructuredOccurrence {
 								block: block.id,
 								instruction,
 								span: op.span,
@@ -209,7 +193,7 @@ pub fn optimize_zx(
 	for ((interface, seed, certificate), rewrite) in proofs.into_iter().zip(edited.rewrites) {
 		report.accepted.push(StructuredExactCertificate {
 			occurrences: rewrite.inputs,
-			interface,
+			interface: interface.into_iter().map(|w| (w.slot, w.index)).collect(),
 			seed,
 			certificate,
 			outputs: rewrite.outputs,

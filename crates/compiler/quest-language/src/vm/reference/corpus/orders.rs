@@ -3,10 +3,7 @@
 
 use crate::{
 	semantic::CompileLimits,
-	ssa::{
-		Type,
-		linear::{Instruction, InstructionKind as K, VerifiedProgram},
-	},
+	ssa::{Instruction, InstructionKind as K, Type, VerifiedProgram},
 };
 use googletest::{Result, prelude::*};
 use proptest::{

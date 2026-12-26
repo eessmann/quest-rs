@@ -1,223 +1,181 @@
-//! Compare static blocks independently so loops and branches need no guessed frequencies.
-use super::super::{
-	exact::{self, Context, Wire},
-	terminal::append_local_gate,
-};
+//! Compare only original blocks. A synthetic oracle is priced at its caller.
 use super::{Result, amount};
 use crate::{
-	BudgetCategory, BudgetLedger, CostComparison, CostProfile, Program, QuantumRegionBuilder,
-	TargetOptions, Verified,
+	BudgetCategory, BudgetLedger, CostComparison, CostProfile, Error, OracleFragment, Program,
+	QuantumRegionBuilder, StructuredTerminalOutcome, TargetForecast, TargetOptions, Verified,
+	structured::{
+		edit::{Editor, ResolvedGate, View},
+		exact::Wire,
+		terminal::{append_local_gate, scan_items},
+	},
 };
 use quest_language::{
-	classical::ScalarValue,
-	ssa::{self, InstructionKind as K},
+	semantic::CompileLimits,
+	ssa::{Block, CallArgument, InstructionKind as K, SlotId},
 };
 use std::collections::BTreeMap;
 
-fn constants(program: &Program<Verified>) -> BTreeMap<ssa::ValueId, ScalarValue> {
-	program
-		.ssa()
-		.blocks()
-		.iter()
-		.flat_map(|block| &block.instructions)
-		.filter_map(|item| match (&item.kind, item.results.as_slice()) {
-			(K::Constant(value), [result]) => Some((result.id, *value)),
-			(K::Capture { index, .. }, [result]) => program
-				.captures()
-				.get(*index)
-				.map(|value| (result.id, *value)),
-			_ => None,
-		})
-		.collect()
+#[derive(Debug, PartialEq, Eq)]
+enum Operand {
+	Static(SlotId, Option<usize>),
+	Checked { group: usize, position: usize },
 }
 
-enum Item {
-	Gate(exact::ResolvedGate),
-	Oracle(crate::OracleFragment, Vec<Wire>),
+#[derive(Debug, PartialEq)]
+struct Effect<'a> {
+	kind: &'a K,
+	operands: Vec<Operand>,
+}
+
+// The check itself carries its ordered expressions and register origins.
+// Select by the check's ordinal in the effect sequence, even with multiple
+// groups open. New take/put and call result IDs never enter the comparison.
+fn effects<'a>(
+	graph: &Program<Verified>,
+	block: &'a Block,
+	view: &View<'_>,
+) -> Result<Vec<Effect<'a>>> {
+	let mut checked = BTreeMap::new();
+	let mut events = Vec::new();
+	for (index, op) in block.instructions.iter().enumerate() {
+		match &op.kind {
+			K::Take { .. }
+			| K::Put
+			| K::PutHeld
+			| K::Allocate { .. }
+			| K::Constant(_)
+			| K::Capture { .. }
+			| K::Input { .. } => continue,
+			K::Gate { .. } if view.gate(index).is_some() => continue,
+			K::Call { region, .. }
+				if graph
+					.ssa()
+					.regions()
+					.get(region.index())
+					.is_some_and(|r| r.oracle.is_some()) =>
+			{
+				continue;
+			}
+			K::CheckedTake { .. } => {
+				let group = events.len();
+				checked.extend(
+					op.linear_results
+						.iter()
+						.skip(op.linear_operands.len())
+						.enumerate()
+						.map(|(position, value)| (value.id, Operand::Checked { group, position })),
+				);
+			}
+			_ => (),
+		}
+		let operands = op
+			.linear_operands
+			.iter()
+			.map(|id| {
+				if let Some((slot, index)) = view.origin(*id) {
+					Ok(Operand::Static(slot, index))
+				} else {
+					checked.remove(id).ok_or(Error::InvalidId)
+				}
+			})
+			.collect::<crate::Result<Vec<_>>>()?;
+		events.push(Effect {
+			kind: &op.kind,
+			operands,
+		});
+	}
+	Ok(events)
+}
+
+enum Item<'a> {
+	Gate(&'a ResolvedGate),
+	Oracle(&'a OracleFragment, Vec<Wire>),
 	Barrier(Vec<Wire>),
 }
 
-fn resolve<'a>(
-	places: impl Iterator<Item = Option<&'a ssa::Place>>,
-	context: &Context<'_>,
-	wires: &mut Vec<(Wire, ssa::Place)>,
-) -> Option<Vec<Wire>> {
-	places
-		.map(|place| {
-			let place = place?;
-			let wire = exact::wire(place, context)?;
-			if !wires.iter().any(|(known, _)| *known == wire) {
-				wires.push((wire, place.clone()));
-			}
-			Some(wire)
-		})
-		.collect()
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum BlockCompare {
-	Cost(CostComparison),
-	EffectSequenceChanged,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TerminatorKind {
-	Jump,
-	Branch,
-	Return,
-	End,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum EffectEvent {
-	Measure(ssa::Place),
-	Reset(ssa::Place),
-	Payload(usize),
-	Barrier(Vec<ssa::Place>),
-	NonOracleCall(usize),
-	DynamicGate,
-	NonPure,
-	Terminator(Option<TerminatorKind>),
-}
-
-/// Extract ordered effect/control skeleton for invariance checking under Native V2.
-/// Any difference in sequence rejects comparison as `EffectSequenceChanged` / `Unscorable`.
-fn effect_skeleton(program: &Program<Verified>, block: usize) -> Result<Vec<EffectEvent>> {
-	let block = program
-		.ssa()
-		.blocks()
-		.get(block)
-		.ok_or(crate::Error::InvalidId)?;
-	let constants = constants(program);
-	let context = Context {
-		slots: program.ssa().slots(),
-		constants: &constants,
-	};
-	let mut skeleton = Vec::new();
-	for instruction in &block.instructions {
-		let event = match &instruction.kind {
-			K::Measure { place, .. } => Some(EffectEvent::Measure(place.clone())),
-			K::Reset { place, .. } => Some(EffectEvent::Reset(place.clone())),
-			K::Payload { capture, .. } => Some(EffectEvent::Payload(*capture)),
-			K::Barrier { places, .. } => Some(EffectEvent::Barrier(places.clone())),
-			K::Call { region, .. } => {
-				let is_oracle = program
-					.ssa()
-					.program()
-					.regions
-					.get(region.index())
-					.is_some_and(|r| r.oracle.is_some());
-				if is_oracle {
-					None
-				} else {
-					Some(EffectEvent::NonOracleCall(region.index()))
-				}
-			}
-			K::Gate { .. } => {
-				if exact::gate(instruction, &context).is_none() {
-					Some(EffectEvent::DynamicGate)
-				} else {
-					None
-				}
-			}
-			K::Constant(_) | K::Capture { .. } | K::Input { .. } => None,
-			_ => Some(EffectEvent::NonPure),
-		};
-		if let Some(event) = event {
-			skeleton.push(event);
-		}
-	}
-	let term = block.terminator.as_ref().map(|t| match t {
-		ssa::Terminator::Jump(_) => TerminatorKind::Jump,
-		ssa::Terminator::Branch { .. } => TerminatorKind::Branch,
-		ssa::Terminator::Return { .. } => TerminatorKind::Return,
-		ssa::Terminator::End { .. } => TerminatorKind::End,
-	});
-	skeleton.push(EffectEvent::Terminator(term));
-	Ok(skeleton)
-}
-
-// A block executes its instructions equally often. Comparing every original
-// block independently avoids assigning guessed frequencies to branches/loops.
 fn block_cost(
-	program: &Program<Verified>,
-	block: usize,
+	graph: &Program<Verified>,
+	block: &Block,
+	view: &View<'_>,
 	options: &TargetOptions,
 	ledger: &BudgetLedger,
-) -> Result<Option<crate::TargetForecast>> {
-	let constants = constants(program);
-	let context = Context {
-		slots: program.ssa().slots(),
-		constants: &constants,
-	};
+) -> Result<Option<TargetForecast>> {
 	let structural = options.target().profile() == CostProfile::CliffordTV2;
 	let mut wires = Vec::new();
 	let mut items = Vec::new();
-	for instruction in &program
-		.ssa()
-		.blocks()
-		.get(block)
-		.ok_or(crate::Error::InvalidId)?
-		.instructions
-	{
-		let item = match &instruction.kind {
+	for (index, op) in block.instructions.iter().enumerate() {
+		let item = match &op.kind {
 			K::Gate { .. } => {
-				let Some(gate) = exact::gate(instruction, &context) else {
+				let Some(gate) = view.gate(index) else {
 					return Ok(None);
 				};
-				for (wire, place) in gate.wires.iter().zip(&gate.places) {
-					if !wires.iter().any(|(known, _)| known == wire) {
-						wires.push((*wire, place.clone()));
-					}
-				}
 				Item::Gate(gate)
 			}
-			K::Barrier { places, .. } if structural => {
-				let Some(targets) = resolve(places.iter().map(Some), &context, &mut wires) else {
-					return Ok(None);
+			K::Barrier { all } if structural => {
+				let targets = if *all {
+					Vec::new()
+				} else {
+					let Some(targets) = op
+						.linear_operands
+						.iter()
+						.map(|id| view.wire(*id))
+						.collect::<Option<Vec<_>>>()
+					else {
+						return Ok(None);
+					};
+					targets
 				};
 				Item::Barrier(targets)
 			}
-			// Dropping effects can shorten a dependency path. Keep the original
-			// block when a faithful structural comparison is unavailable.
-			K::Measure { .. } | K::Reset { .. } | K::Payload { .. } if structural => {
+			K::Measure | K::Reset | K::Payload { .. } | K::Call { .. } if structural => {
 				return Ok(None);
 			}
 			K::Call {
 				region,
 				arguments,
-				controls,
 				modifiers,
 				..
 			} => {
-				let Some(capture) = program
+				let Some(capture) = graph
 					.ssa()
-					.program()
-					.regions
+					.regions()
 					.get(region.index())
-					.and_then(|region| region.oracle.as_ref())
+					.and_then(|r| r.oracle.as_ref())
 				else {
 					return Ok(None);
 				};
-				if !controls.is_empty() || !modifiers.is_empty() || structural {
+				if !modifiers.is_empty()
+					|| arguments.len() != op.linear_operands.len()
+					|| arguments
+						.iter()
+						.any(|arg| !matches!(arg, CallArgument::Quantum))
+				{
 					return Ok(None);
 				}
-				let fragment = program
+				let fragment = graph
 					.oracle_bank()
 					.get(&capture.index())
-					.ok_or(crate::Error::InvalidId)?
-					.clone();
-				let places = arguments.iter().map(|argument| match argument {
-					ssa::CallArgument::Reference { place, .. } => Some(place),
-					ssa::CallArgument::Value(_) => None,
-				});
-				let Some(targets) = resolve(places, &context, &mut wires) else {
+					.ok_or(Error::InvalidId)?;
+				let Some(targets) = op
+					.linear_operands
+					.iter()
+					.map(|id| view.wire(*id))
+					.collect::<Option<Vec<_>>>()
+				else {
 					return Ok(None);
 				};
 				Item::Oracle(fragment, targets)
 			}
 			_ => continue,
 		};
+		for &wire in match &item {
+			Item::Gate(gate) => &gate.wires,
+			Item::Oracle(_, targets) | Item::Barrier(targets) => targets,
+		} {
+			if !wires.contains(&wire) {
+				wires.push(wire);
+			}
+		}
 		items.push(item);
 	}
 	if wires.len() > options.target().deployment().width() {
@@ -227,31 +185,26 @@ fn block_cost(
 	Ok(Some(options.target().forecast_bound(&bound, ledger)?))
 }
 
-fn local_region(
-	items: Vec<Item>,
-	wires: &[(Wire, ssa::Place)],
-) -> crate::Result<crate::BoundRegion> {
+fn local_region(items: Vec<Item<'_>>, wires: &[Wire]) -> crate::Result<crate::BoundRegion> {
 	let mut builder = QuantumRegionBuilder::new(wires.len().max(1), 0)?;
-	let local = |targets: &[Wire], builder: &QuantumRegionBuilder| {
-		targets
-			.iter()
-			.map(|wire| {
-				builder.qubit(
-					wires
-						.iter()
-						.position(|(known, _)| known == wire)
-						.ok_or(crate::Error::InvalidId)?,
-				)
-			})
-			.collect::<crate::Result<Vec<_>>>()
-	};
 	for item in items {
+		let local = |targets: &[Wire], builder: &QuantumRegionBuilder| {
+			targets
+				.iter()
+				.map(|wire| {
+					builder.qubit(
+						wires
+							.iter()
+							.position(|w| w == wire)
+							.ok_or(Error::InvalidId)?,
+					)
+				})
+				.collect::<crate::Result<Vec<_>>>()
+		};
 		match item {
-			Item::Gate(gate) => {
-				append_local_gate(&mut builder, &gate, wires)?;
-			}
+			Item::Gate(gate) => append_local_gate(&mut builder, gate, wires)?,
 			Item::Oracle(fragment, targets) => {
-				builder.oracle(&fragment, &local(&targets, &builder)?, &[])?;
+				builder.oracle(fragment, &local(&targets, &builder)?, &[])?;
 			}
 			Item::Barrier(targets) => {
 				builder.barrier(&local(&targets, &builder)?)?;
@@ -262,81 +215,76 @@ fn local_region(
 }
 
 pub(super) fn compare(
-	candidate: &crate::StructuredTerminalOutcome,
-	baseline: &crate::StructuredTerminalOutcome,
+	candidate: &StructuredTerminalOutcome,
+	baseline: &StructuredTerminalOutcome,
 	blocks: usize,
 	options: &TargetOptions,
 	ledger: &BudgetLedger,
 ) -> Result<BlockCompare> {
-	// Both selected programs keep their matrix leases throughout scoring.
-	// Only the block adapters and their metadata need scratch.
 	let bytes = candidate
 		.metadata()
 		.saturating_add(baseline.metadata())
 		.saturating_mul(8);
-	let bytes = usize::try_from(bytes).map_err(|_| crate::Error::StorageLimit)?;
-	let candidate = candidate.program();
-	let baseline = baseline.program();
-	let nodes = candidate
-		.ssa()
-		.blocks()
-		.iter()
-		.chain(baseline.ssa().blocks())
-		.try_fold(0usize, |sum, block| {
-			block.instructions.iter().try_fold(sum, |sum, item| {
-				let operands = match &item.kind {
-					K::Gate {
-						arguments,
-						operands,
-						modifiers,
-						..
-					} => arguments
-						.len()
-						.checked_add(operands.len())
-						.and_then(|n| n.checked_add(modifiers.len())),
-					K::Barrier { places, .. } => Some(places.len()),
-					K::Call {
-						arguments,
-						controls,
-						modifiers,
-						..
-					} => arguments
-						.len()
-						.checked_add(controls.len())
-						.and_then(|n| n.checked_add(modifiers.len())),
-					_ => Some(0),
-				}
-				.ok_or(crate::Error::WorkLimit)?;
-				sum.checked_add(operands)
-					.and_then(|sum| sum.checked_add(1))
-					.ok_or(crate::Error::WorkLimit)
-			})
-		})?;
+	let bytes = usize::try_from(bytes).map_err(|_| Error::StorageLimit)?;
+	let nodes = scan_items(candidate.program().ssa())?
+		.checked_add(scan_items(baseline.program().ssa())?)
+		.ok_or(Error::WorkLimit)?;
 	let work = nodes
 		.checked_mul(nodes)
-		.and_then(|value| value.checked_mul(64))
-		.and_then(|value| value.checked_add(bytes))
-		.ok_or(crate::Error::WorkLimit)?;
+		.and_then(|n| n.checked_mul(64))
+		.and_then(|n| n.checked_add(bytes))
+		.ok_or(Error::WorkLimit)?;
 	let _scratch = ledger.reserve(BudgetCategory::Verification, amount(work)?, amount(bytes)?)?;
+	let limits = |graph: &StructuredTerminalOutcome| -> crate::Result<CompileLimits> {
+		Ok(CompileLimits {
+			storage_bytes: usize::try_from(graph.metadata().saturating_mul(4))
+				.map_err(|_| Error::StorageLimit)?,
+			..CompileLimits::default()
+		})
+	};
+	let mut left = Editor::new(
+		candidate.program().ssa(),
+		candidate.program().captures(),
+		limits(candidate)?,
+		work,
+	)?;
+	let mut right = Editor::new(
+		baseline.program().ssa(),
+		baseline.program().captures(),
+		limits(baseline)?,
+		work,
+	)?;
+	let candidate = candidate.program();
+	let baseline = baseline.program();
 	let mut better = false;
-	for block in 0..blocks {
-		if candidate.ssa().blocks().get(block) == baseline.ssa().blocks().get(block) {
+	for index in 0..blocks {
+		let a = candidate
+			.ssa()
+			.blocks()
+			.get(index)
+			.ok_or(Error::InvalidId)?;
+		let b = baseline.ssa().blocks().get(index).ok_or(Error::InvalidId)?;
+		if a == b {
 			continue;
 		}
+		let av = left.block(candidate.ssa().block_handle(a.id).ok_or(Error::InvalidId)?)?;
+		let bv = right.block(baseline.ssa().block_handle(b.id).ok_or(Error::InvalidId)?)?;
 		if matches!(options.target().profile(), CostProfile::NativeV2(_))
-			&& effect_skeleton(candidate, block)? != effect_skeleton(baseline, block)?
+			&& (a.terminator.as_ref().map(std::mem::discriminant)
+				!= b.terminator.as_ref().map(std::mem::discriminant)
+				|| effects(candidate, a, &av)? != effects(baseline, b, &bv)?)
 		{
 			return Ok(BlockCompare::EffectSequenceChanged);
 		}
-		let Some(candidate) = block_cost(candidate, block, options, ledger)? else {
+		let Some(proposal) = block_cost(candidate, a, &av, options, ledger)? else {
 			return Ok(BlockCompare::Cost(CostComparison::Unscorable));
 		};
-		let Some(baseline) = block_cost(baseline, block, options, ledger)? else {
+		let Some(incumbent) = block_cost(baseline, b, &bv, options, ledger)? else {
 			return Ok(BlockCompare::Cost(CostComparison::Unscorable));
 		};
 		match options
 			.target()
-			.compare_in_search(&candidate, &baseline, ledger)?
+			.compare_in_search(&proposal, &incumbent, ledger)?
 		{
 			CostComparison::Better => better = true,
 			CostComparison::Equal => (),
@@ -349,10 +297,25 @@ pub(super) fn compare(
 		CostComparison::Equal
 	}))
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BlockCompare {
+	Cost(CostComparison),
+	EffectSequenceChanged,
+}
 
 #[cfg(test)]
 mod tests {
-	use super::{block_cost, effect_skeleton};
+	use super::{CompileLimits, Editor, Effect, block_cost, effects};
+	fn effect_skeleton(
+		program: &Program<crate::Verified>,
+		index: usize,
+	) -> super::Result<Vec<Effect<'_>>> {
+		let graph = program.ssa();
+		let block = graph.blocks().get(index).ok_or(Error::InvalidId)?;
+		let mut editor = Editor::new(graph, program.captures(), CompileLimits::default(), 100_000)?;
+		let view = editor.block(graph.block_handle(block.id).ok_or(Error::InvalidId)?)?;
+		effects(program, block, &view)
+	}
 	use crate::{
 		BudgetLedger, Constructed, CostProfile, DeploymentKind, DeploymentSnapshot, Error,
 		OptimizationTarget, Program, TargetOptions,
@@ -381,7 +344,12 @@ mod tests {
 					})
 				})
 				.ok_or(Error::InvalidId)?;
-			let forecast = block_cost(&program, block, &options, &ledger)?;
+			let graph = program.ssa();
+			let block = graph.blocks().get(block).ok_or(Error::InvalidId)?;
+			let mut editor =
+				Editor::new(graph, program.captures(), CompileLimits::default(), 100_000)?;
+			let view = editor.block(graph.block_handle(block.id).ok_or(Error::InvalidId)?)?;
+			let forecast = block_cost(&program, block, &view, &options, &ledger)?;
 			expect_eq!(
 				forecast
 					.and_then(|f| f.clifford())

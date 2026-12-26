@@ -1,14 +1,13 @@
 //! Call frames, control-flow execution, and transactional call preparation.
 //! Arguments and buffered modifiers are checked before backend replay begins.
-use super::ssa::{
-	self, BlockId, CallArgument, GateModifier, Place, RegionId, SlotId, Terminator, Type,
-};
+use super::ssa::{self, BlockId, GateModifier, Place, RegionId, SlotId, Terminator, Type};
 use super::{
 	Binding, Engine, Frame, GateBuffer, OwnedGate, PreparedArgument, QuantumBackend,
 	QuantumControl, QuantumKind, RuntimeCause, RuntimeContext, RuntimeValue, Sink, VmResult,
 	address_qubit_count, edge_values, get_value, merge_broadcast_width, scalar_value, select_qubit,
 	selected_argument, set_value, validate_reference_aliases, validate_selected_aliases,
 };
+use crate::semantic::draft::CallArgument;
 use std::{cell::RefCell, rc::Rc};
 
 impl<B: QuantumBackend> Engine<'_, B> {

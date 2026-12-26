@@ -6,16 +6,15 @@ use googletest::prelude::*;
 use quest_language::{
 	GateKind as G,
 	semantic::CompileLimits,
-	ssa::linear::{InstructionKind as K, VerifiedProgram},
-	vm::{GateRequest, QuantumBackend, RunInputs, linear::Interpreter},
+	ssa::{InstructionKind as K, VerifiedProgram},
+	vm::{GateRequest, Interpreter, QuantumBackend, RunInputs},
 };
 use quest_math::{Control, Gate as M, Limits, Operation, Sequence};
 use std::collections::BTreeMap;
 
 fn compile(text: &str) -> Result<VerifiedProgram> {
-	let limits = CompileLimits::default();
 	let source = Program::<Constructed>::parse(text, "workers.qasm")?.verify()?;
-	Ok(source.ssa().clone().into_linear(limits)?.verify(limits)?)
+	Ok(source.ssa().clone())
 }
 
 #[derive(Default)]
@@ -146,14 +145,7 @@ fn controlled_rotation_records_the_target_first_and_keeps_the_scalar_phase() -> 
 		(block.id, index, op.span)
 	)?;
 	let slot = source.slots().first().or_fail()?.id;
-	verify_eq!(
-		rotation
-			.interface
-			.iter()
-			.map(|w| (w.slot, w.index))
-			.collect::<Vec<_>>(),
-		vec![(slot, 1), (slot, 2), (slot, 0)]
-	)?;
+	verify_eq!(rotation.interface, vec![(slot, 1), (slot, 2), (slot, 0)])?;
 	let checked = candidate
 		.into_unverified()
 		.verify(CompileLimits::default())?;
@@ -316,14 +308,7 @@ mod zx {
 		verify_eq!(proof.certificate.candidate(), &sequence)?;
 		verify_eq!(proof.seed, 17)?;
 		let slot = source.slots().first().or_fail()?.id;
-		verify_eq!(
-			proof
-				.interface
-				.iter()
-				.map(|w| (w.slot, w.index))
-				.collect::<Vec<_>>(),
-			vec![(slot, 1), (slot, 2)]
-		)?;
+		verify_eq!(proof.interface, vec![(slot, 1), (slot, 2)])?;
 		let block = source.blocks().first().or_fail()?;
 		let original = block
 			.instructions
@@ -437,14 +422,8 @@ mod zx {
 		for _ in 0..16_385 {
 			builder.gate(G::H, &[], std::slice::from_ref(&q))?;
 		}
-		let limits = CompileLimits::default();
-		let large = builder
-			.finish()?
-			.verify()?
-			.ssa()
-			.clone()
-			.into_linear(limits)?
-			.verify(limits)?;
+
+		let large = builder.finish()?.verify()?.ssa().clone();
 		let snapshot = large.snapshot();
 		let (candidate, report) = optimize_zx(large, &[], &client, 17, Limits::default())?;
 		verify_eq!(candidate.snapshot(), snapshot)?;
@@ -472,7 +451,7 @@ fn synthesis_rejects_runtime_selections_and_seed_exhaustion_before_publication()
 			Limits::default(),
 		)
 	};
-	let Err(StructuredWorkerError::UnboundLinear(location)) = run(&source) else {
+	let Err(StructuredWorkerError::Unbound(location)) = run(&source) else {
 		return fail!("expected an unresolved rotation");
 	};
 	let block = source.blocks().get(location.block.index()).or_fail()?;
@@ -499,8 +478,8 @@ fn native_synthesis_preserves_the_exact_capture_and_propagates_cancellation() ->
 	let mut builder = QuantumRegionBuilder::new(1, 0)?;
 	builder.gate(Gate::Rz(Angle::pi(0, 1)?), &[builder.qubit(0)?], &[])?;
 	let input = Program::from_bound_region(builder.finish()?.bind(&[])?)?.verify()?;
-	let limits = CompileLimits::default();
-	let source = input.ssa().clone().into_linear(limits)?.verify(limits)?;
+
+	let source = input.ssa().clone();
 	let run = |client: &NativeSynthesis| {
 		synthesize_rotations(
 			&source,

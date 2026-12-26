@@ -1,7 +1,9 @@
 //! Checked owned allocation accounting; excludes allocator bookkeeping and shared sources.
+use crate::semantic::draft;
+use crate::semantic::draft::InstructionKind as K;
 mod syntax;
 use super::SemanticError;
-use crate::ssa::{self, InstructionKind as K};
+use crate::ssa::{self};
 use std::mem::size_of;
 
 pub trait Heap {
@@ -72,12 +74,11 @@ fields!(ssa::Value: ty);
 fields!(ssa::Slot: name,ty);
 fields!(ssa::Region: name,parameters,result);
 fields!(ssa::Place: indices);
-fields!(ssa::Access: place);
-fields!(ssa::Instruction: results,kind,accesses);
-fields!(ssa::Block: arguments,instructions,terminator,predecessors);
-fields!(ssa::Program: regions,blocks,slots);
+fields!(draft::Instruction: results,kind);
+fields!(draft::Block: arguments,instructions,terminator,predecessors);
+fields!(draft::Program: regions,blocks,slots);
 fields!(ssa::Edge: arguments);
-impl Heap for ssa::CallArgument {
+impl Heap for draft::CallArgument {
 	fn heap(&self) -> Result<usize, SemanticError> {
 		match self {
 			Self::Value(_) => Ok(0),
@@ -138,12 +139,12 @@ impl Heap for K {
 
 mod linear {
 	use super::{Heap, SemanticError, sum};
-	use crate::ssa::linear::{self, Check, InstructionKind as K, LinearType};
-	inline!(linear::LinearId);
-	fields!(linear::Program: regions,blocks,slots);
-	fields!(linear::Block: arguments,linear_arguments,instructions,terminator,linear_outputs,predecessors);
-	fields!(linear::Instruction: results,kind,linear_operands,linear_results);
-	fields!(linear::LinearValue: ty);
+	use crate::ssa::{self, Check, InstructionKind as K, LinearType};
+	inline!(ssa::LinearId);
+	fields!(ssa::Program: regions,blocks,slots);
+	fields!(ssa::Block: arguments,linear_arguments,instructions,terminator,linear_outputs,predecessors);
+	fields!(ssa::Instruction: results,kind,linear_operands,linear_results);
+	fields!(ssa::LinearValue: ty);
 
 	impl Heap for LinearType {
 		fn heap(&self) -> Result<usize, SemanticError> {
@@ -153,7 +154,7 @@ mod linear {
 			}
 		}
 	}
-	impl Heap for linear::CallArgument {
+	impl Heap for ssa::CallArgument {
 		fn heap(&self) -> Result<usize, SemanticError> {
 			match self {
 				Self::Reference { place, .. } => place.heap(),

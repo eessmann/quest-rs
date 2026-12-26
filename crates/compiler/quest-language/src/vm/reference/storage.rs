@@ -5,13 +5,14 @@ use super::{
 	RuntimeCause, RuntimeValue,
 	ssa::{self, Interface, SlotId, Type, ValueId},
 };
+use crate::semantic::draft;
 use crate::{
 	GateKind,
 	classical::{ScalarType, ScalarValue, ValueError},
 };
 use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 
-pub(super) fn output_storage_inner(program: &ssa::Program) -> Option<usize> {
+pub(super) fn output_storage_inner(program: &draft::Program) -> Option<usize> {
 	// A full B-tree node per entry overcounts sparse nodes and internal edges.
 	const NODE: usize =
 		16 * (size_of::<String>() + size_of::<ClassicalValue>() + size_of::<usize>());
@@ -27,7 +28,7 @@ pub(super) fn output_storage_inner(program: &ssa::Program) -> Option<usize> {
 		})
 }
 pub(super) fn estimate_storage(
-	program: &ssa::Program,
+	program: &draft::Program,
 	values: usize,
 	frames: usize,
 ) -> Option<usize> {

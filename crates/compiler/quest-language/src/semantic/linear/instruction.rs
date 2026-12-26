@@ -1,5 +1,6 @@
 //! Preserve classical values, separating quantum inputs from their source operation.
-use super::{Builder, Draft, K, Place, Type, linear, ssa};
+use super::{Builder, Draft, K, Place, Type, ssa};
+use crate::semantic::draft;
 
 impl Builder<'_> {
 	pub(super) fn lower(&self, source: Draft) -> (K, Vec<Place>) {
@@ -84,7 +85,7 @@ impl Builder<'_> {
 				let (arguments, mut places) = self.arguments(arguments);
 				let memory = arguments
 					.iter()
-					.any(|arg| matches!(arg, linear::CallArgument::Reference { .. }))
+					.any(|arg| matches!(arg, ssa::CallArgument::Reference { .. }))
 					.then_some(memory);
 				places.extend(controls);
 				return (
@@ -101,23 +102,23 @@ impl Builder<'_> {
 		(kind, Vec::new())
 	}
 
-	fn arguments(&self, source: Vec<ssa::CallArgument>) -> (Vec<linear::CallArgument>, Vec<Place>) {
+	fn arguments(&self, source: Vec<draft::CallArgument>) -> (Vec<ssa::CallArgument>, Vec<Place>) {
 		let mut places = Vec::new();
 		let signature = source
 			.into_iter()
 			.map(|arg| match arg {
-				ssa::CallArgument::Value(id) => linear::CallArgument::Value(id),
-				ssa::CallArgument::Reference { place, .. }
+				draft::CallArgument::Value(id) => ssa::CallArgument::Value(id),
+				draft::CallArgument::Reference { place, .. }
 					if self
 						.slots
 						.get(place.slot.index())
 						.is_some_and(|s| matches!(s.ty, Type::Qubit(_))) =>
 				{
 					places.push(place);
-					linear::CallArgument::Quantum
+					ssa::CallArgument::Quantum
 				}
-				ssa::CallArgument::Reference { place, mutable } => {
-					linear::CallArgument::Reference { place, mutable }
+				draft::CallArgument::Reference { place, mutable } => {
+					ssa::CallArgument::Reference { place, mutable }
 				}
 			})
 			.collect();

@@ -1,7 +1,7 @@
 //! Conservative composition of exact SSA cleanup and terminal fusion.
 mod forecast;
 #[cfg(test)]
-mod linear;
+mod tests;
 use crate::{
 	BudgetCategory, BudgetLease, BudgetLedger, CostComparison, LanguageError, Program,
 	StructuredQuantumOptions, StructuredQuantumReport, StructuredTerminalError,
@@ -103,7 +103,7 @@ fn proof_bytes(report: &StructuredQuantumReport) -> usize {
 				rewrite
 					.outputs
 					.capacity()
-					.saturating_mul(size_of::<ssa::ValueId>()),
+					.saturating_mul(size_of::<ssa::LinearId>()),
 			)
 	})
 }
@@ -196,7 +196,6 @@ impl StructuredPipelineReport {
 		ledger: &BudgetLedger,
 	) -> Result<StructuredTerminalOutcome> {
 		let challenger = candidate.program.fuse_terminal_admitted(
-			options.terminal(),
 			options,
 			ledger,
 			candidate.lease,
@@ -259,8 +258,7 @@ impl Program<Verified> {
 				}
 			}
 		};
-		let baseline =
-			self.fuse_terminal_admitted(options.terminal(), options, ledger, input, 0)?;
+		let baseline = self.fuse_terminal_admitted(options, ledger, input, 0)?;
 		report.status = baseline.report().status();
 		let selected = match candidate {
 			Some(candidate)

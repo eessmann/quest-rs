@@ -261,3 +261,58 @@ fn constant_gate_parameter_interpretation_folds_without_a_forbidden_source_cast(
 	verify_that!(optimized.blocks().iter().flat_map(|block| &block.instructions).any(|item| matches!(item.kind, K::Constant(value) if value.to_f64().ok() == Some(std::f64::consts::PI))), eq(true))?;
 	Ok(())
 }
+
+#[gtest]
+fn stored_runtime_indices_check_bounds_and_aliases_on_fresh_prepared_replay() -> Result<()> {
+	use quest_compile::{ArtifactLimits, Constructed, Executable, Program};
+	use quest_language::{
+		classical::{ScalarValue, ValueError, Width},
+		vm::{ClassicalValue, InterpreterLimits, RunInputs, RuntimeCause},
+	};
+	let source = Program::<Constructed>::parse(
+		"input int i; qubit[2] q; h q[1]; cx q[i],q[1];",
+		"indices.qasm",
+	)?
+	.verify()?
+	.compile()?;
+	let limits = ArtifactLimits::default();
+	let encoded = source.export_compiled(limits)?;
+	let loaded = Program::<Executable>::load_compiled(&encoded, limits)?;
+	verify_ne!(source.ssa().snapshot(), loaded.ssa().snapshot())?;
+	let original = source.dispatch().gates().next().or_fail()?.0;
+	let fresh = loaded.dispatch().gates().next().or_fail()?.0;
+	verify_ne!(original, fresh)?;
+	for index in [0, -1, 2, -3, -2] {
+		let mut inputs = RunInputs::default();
+		inputs.insert(
+			"i",
+			ClassicalValue::Scalar(ScalarValue::signed(Width::new(64)?, index)?),
+		)?;
+		let mut a = Backend::default();
+		let mut b = Backend::default();
+		let before = source.execute(&mut a, &inputs, InterpreterLimits::default());
+		let after = loaded.execute(&mut b, &inputs, InterpreterLimits::default());
+		if matches!(index, 0 | -2) {
+			verify_eq!(before?, after?)?;
+			verify_eq!(a.events, b.events)?;
+			verify_eq!(b.events.len(), 2)?;
+			verify_eq!(b.events.first().or_fail()?.as_str(), "H:[1]")?;
+			verify_true!(b.events.last().or_fail()?.ends_with(":[1]"))?;
+		} else {
+			let before = before.err().or_fail()?;
+			let after = after.err().or_fail()?;
+			verify_eq!(before.span, after.span)?;
+			verify_true!(after.span.is_some())?;
+			for error in [before, after] {
+				if index == -1 {
+					verify_true!(matches!(error.cause, RuntimeCause::Alias))?;
+				} else {
+					verify_true!(
+						matches!(error.cause,RuntimeCause::Value(ValueError::Index{index:bad,length:2}) if bad==index)
+					)?;
+				}
+			}
+		}
+	}
+	Ok(())
+}

@@ -2,10 +2,7 @@
 use super::{Budget, OptimizationLimits, Program, SemanticError, scalar_equal};
 use quest_language::{
 	classical::ScalarValue,
-	ssa::{
-		Terminator, ValueId,
-		linear::{Instruction, InstructionKind as K},
-	},
+	ssa::{Instruction, InstructionKind as K, Terminator, ValueId},
 };
 use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Copy)]

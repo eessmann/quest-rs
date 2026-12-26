@@ -4,7 +4,7 @@ mod tests;
 
 use super::{CompileLimits, InputSpecialization, LanguageError, bindings, ssa, static_scalar};
 use quest_language::{
-	ssa::linear::{Check, Instruction, InstructionKind as K, VerifiedProgram},
+	ssa::{Check, Instruction, InstructionKind as K, VerifiedProgram},
 	vm::{ClassicalValue, RunInputs},
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -46,7 +46,7 @@ fn emit(
 
 // Keep index loads dynamic. Check::Reference also appears in the matching
 // call's storage accesses, while Check::Power is not a selection.
-fn deferred_indices(program: &ssa::linear::Program) -> BTreeSet<ssa::ValueId> {
+fn deferred_indices(program: &ssa::Program) -> BTreeSet<ssa::ValueId> {
 	let mut protected = BTreeSet::new();
 	for item in program.blocks.iter().flat_map(|b| &b.instructions) {
 		for access in item.kind.accesses() {
@@ -69,7 +69,7 @@ fn deferred_indices(program: &ssa::linear::Program) -> BTreeSet<ssa::ValueId> {
 	crate::classical::indices::dependencies(program, protected)
 }
 
-fn specialize_graph(
+pub(super) fn specialize_graph(
 	program: VerifiedProgram,
 	inputs: &RunInputs,
 	complete: bool,
@@ -77,13 +77,7 @@ fn specialize_graph(
 	limits: CompileLimits,
 ) -> Result<(VerifiedProgram, InputSpecialization), LanguageError> {
 	let input = program.snapshot();
-	let (bound, bindings) = bindings(
-		program.slots(),
-		inputs,
-		complete,
-		|| Ok(retained_bytes),
-		limits,
-	)?;
+	let (bound, bindings) = bindings(program.slots(), inputs, complete, retained_bytes, limits)?;
 	let mut raw = program.into_unverified();
 	let mut allocator = raw.value_allocator(limits)?;
 	let deferred = deferred_indices(&raw);

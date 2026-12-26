@@ -507,7 +507,7 @@ a test circuit supplies no bound for other inputs.
 `Program<Executable>::load_compiled` checks the version and conventions, checks the digest, applies caller resource limits, independently verifies the executable SSA and source syntax, validates captures and payload interfaces, and reconstructs numerical/oracle admissions. It retains the serialized executable graph even when it differs from source syntax. Native resources and prepared dispatch records are rebuilt.
 
 Compiled artifacts and the templates embedded by circuit macros share storage
-version 6. Keep the source so you can rebuild when that version changes.
+version 7. Keep the source so you can rebuild when that version changes.
 `ArtifactError::Incompatible { found, needed }` reports both versions.
 `ArtifactError::IncompatibleConventions` means that the version matches but the
 file disagrees about conventions such as full phase or signed controls.

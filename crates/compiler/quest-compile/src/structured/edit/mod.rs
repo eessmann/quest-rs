@@ -11,8 +11,8 @@ use quest_language::{
 	classical::ScalarValue,
 	semantic::CompileLimits,
 	ssa::{
-		self, BlockHandle, SlotId, ValueId,
-		linear::{Block, Instruction, InstructionKind as K, LinearId, VerifiedProgram},
+		self, Block, BlockHandle, Instruction, InstructionKind as K, LinearId, SlotId, ValueId,
+		VerifiedProgram,
 	},
 };
 use std::collections::BTreeMap;
@@ -154,22 +154,22 @@ pub enum Replacement {
 }
 
 #[derive(Debug, Clone)]
-pub struct Occurrence {
+pub struct StructuredOccurrence {
 	pub block: ssa::BlockId,
 	pub instruction: usize,
 	pub span: Option<SourceSpan>,
 }
 
-#[derive(Debug)]
-pub struct Rewrite {
-	pub inputs: Vec<Occurrence>,
+#[derive(Debug, Clone)]
+pub struct StructuredQuantumRewrite {
+	pub inputs: Vec<StructuredOccurrence>,
 	pub outputs: Vec<LinearId>,
 }
 
 #[derive(Debug)]
 pub struct Edited {
 	pub program: VerifiedProgram,
-	pub rewrites: Vec<Rewrite>,
+	pub rewrites: Vec<StructuredQuantumRewrite>,
 	pub work: usize,
 }
 

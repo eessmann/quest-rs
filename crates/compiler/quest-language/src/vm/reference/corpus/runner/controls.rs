@@ -4,25 +4,16 @@ use super::super::{CompileLimits, InterpreterLimits, RunInputs, Vector, import, 
 use super::{Execution, compare};
 use crate::{
 	classical::ScalarValue,
-	ssa::{VerifiedProgram, linear},
-	vm::{
-		ClassicalValue,
-		linear::{Interpreter, prepare_dispatch},
-		reference,
-	},
+	ssa,
+	vm::{ClassicalValue, Interpreter, prepare_dispatch, reference},
 };
 use googletest::{Result, prelude::*};
 
 const SAMPLE: &str = "qubit a; qubit b; h a; h b; measure a; output bit answer = measure b;";
 const FAILURE: &str = "qubit q; reset q; output int bad = 1 / 0;";
 
-fn reversed(source: &VerifiedProgram, rethread: bool) -> Result<linear::Program> {
-	let limits = CompileLimits::default();
-	let mut program = source
-		.clone()
-		.into_linear(limits)?
-		.verify(limits)?
-		.into_unverified();
+fn reversed(source: &crate::vm::reference::Comparison, rethread: bool) -> Result<ssa::Program> {
+	let mut program = source.checked.clone().into_unverified();
 	verify_eq!(program.blocks.len(), 1)?;
 	let block = program.blocks.first_mut().or_fail()?;
 	let items = &mut block.instructions;
@@ -42,7 +33,7 @@ fn reversed(source: &VerifiedProgram, rethread: bool) -> Result<linear::Program>
 	Ok(program)
 }
 
-fn run_both(candidate: linear::Program, width: usize) -> Result<[(Execution, Vector); 2]> {
+fn run_both(candidate: ssa::Program, width: usize) -> Result<[(Execution, Vector); 2]> {
 	let program = candidate.verify(CompileLimits::default())?;
 	let inputs = RunInputs::default();
 	let dispatch = prepare_dispatch(&program, &[], InterpreterLimits::default())?;
@@ -60,11 +51,11 @@ fn run_both(candidate: linear::Program, width: usize) -> Result<[(Execution, Vec
 
 #[gtest]
 fn changing_measurement_order_changes_the_seeded_output() -> Result<()> {
-	let source = import("sampling", SAMPLE)?.into_typed().into_ssa()?;
+	let source = crate::vm::reference::comparison(import("sampling", SAMPLE)?.into_typed())?;
 	super::exercise(&source, &RunInputs::default(), &super::Expected::Complete)?;
 	let mut initial = Vector::new(2, 0, 0);
 	let reference = reference::run(
-		source.program(),
+		&source.draft,
 		&mut initial,
 		&RunInputs::default(),
 		&[],
@@ -95,10 +86,10 @@ fn changing_measurement_order_changes_the_seeded_output() -> Result<()> {
 
 #[gtest]
 fn moving_a_reset_past_division_by_zero_changes_progress_and_the_next_draw() -> Result<()> {
-	let source = import("failure", FAILURE)?.into_typed().into_ssa()?;
+	let source = crate::vm::reference::comparison(import("failure", FAILURE)?.into_typed())?;
 	let mut initial = Vector::new(1, 0, 0);
 	let reference = reference::run(
-		source.program(),
+		&source.draft,
 		&mut initial,
 		&RunInputs::default(),
 		&[],
@@ -125,7 +116,7 @@ fn moving_a_reset_past_division_by_zero_changes_progress_and_the_next_draw() -> 
 #[gtest]
 fn reversing_the_effects_without_rethreading_the_order_token_is_invalid() -> Result<()> {
 	for text in [SAMPLE, FAILURE] {
-		let source = import("stale token", text)?.into_typed().into_ssa()?;
+		let source = crate::vm::reference::comparison(import("stale token", text)?.into_typed())?;
 		let candidate = reversed(&source, false)?;
 		let error = candidate.verify(CompileLimits::default()).err().or_fail()?;
 		verify_eq!(error.kind, crate::semantic::ErrorKind::InvalidIr)?;

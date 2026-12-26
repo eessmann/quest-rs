@@ -1,9 +1,11 @@
 //! Checked finite fragments enter SSA directly, without reconstructed gate syntax.
 use super::{SemanticError, compile::Compiler};
+use crate::semantic::draft;
+use crate::semantic::draft::InstructionKind as K;
 use crate::{
 	GateKind, SourceSpan,
 	classical::{FloatWidth, ScalarType, Width},
-	ssa::{self, InstructionKind as K, Type},
+	ssa::{self, Type},
 	syntax::Expression,
 };
 use std::collections::BTreeMap;
@@ -242,7 +244,7 @@ impl Compiler {
 				let arguments = targets
 					.iter()
 					.map(|q| {
-						Ok(ssa::CallArgument::Reference {
+						Ok(draft::CallArgument::Reference {
 							place: place(qubits, *q)?,
 							mutable: true,
 						})

@@ -9,7 +9,6 @@ use super::{
 use crate::{
 	classical::{ScalarValue, ValueError, Width},
 	semantic::{self, CompileLimits},
-	ssa::VerifiedProgram,
 	vm::ClassicalValue,
 };
 use dense::Dense;
@@ -25,7 +24,7 @@ type Plan = Program<quest_compile::Executable>;
 
 struct Fixture<'a> {
 	plan: &'a Plan,
-	source: VerifiedProgram,
+	source: crate::vm::reference::Comparison,
 	captures: Vec<ScalarValue>,
 }
 
@@ -35,7 +34,8 @@ impl<'a> Fixture<'a> {
 		// Cross that type boundary with original syntax, never with SSA.
 		verify_that!(plan.num_qubits(), le(4))?;
 		let syntax = serde_json::from_value(serde_json::to_value(plan.syntax())?)?;
-		let source = semantic::admit(syntax, CompileLimits::default())?.into_ssa()?;
+		let source =
+			crate::vm::reference::comparison(semantic::admit(syntax, CompileLimits::default())?)?;
 		let captures = plan
 			.captures()
 			.iter()
@@ -327,6 +327,17 @@ fn malformed_numerical_banks_are_refused_before_execution() -> Result<()> {
 			vec![a, other]
 		};
 		b.payload(capture, &wires)?;
+		if operands == 2 {
+			let Err(LanguageError::Semantic(error)) = b.finish() else {
+				return fail!("conflicting payload widths must fail during SSA verification");
+			};
+			verify_eq!(
+				error.kind,
+				quest_compile::language::semantic::ErrorKind::InvalidIr
+			)?;
+			verify_eq!(error.message.as_str(), "conflicting payload widths")?;
+			continue;
+		}
 		let result = b.finish()?.verify();
 		verify_true!(matches!(result, Err(LanguageError::Capture { index }) if index == capture))?;
 	}

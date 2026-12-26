@@ -1,9 +1,6 @@
 //! Keep deferred storage checks in the executable. Making an index literal,
 //! even indirectly through arithmetic, can instead cause a static rejection.
-use quest_language::ssa::{
-	ValueId,
-	linear::{InstructionKind as K, Program},
-};
+use quest_language::ssa::{InstructionKind as K, Program, ValueId};
 use std::collections::{BTreeMap, BTreeSet};
 
 // The verifier can resolve literal operands through unary, binary and cast

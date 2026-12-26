@@ -1,6 +1,6 @@
 //! One bounds sequence and one distinctness check per operation.
 use super::{Builder, Instruction, K, LinearType, Place, SemanticError, SlotId, operation, whole};
-use crate::ssa::{GateModifier, linear::Check};
+use crate::ssa::{Check, GateModifier};
 use std::collections::{BTreeMap, BTreeSet};
 
 impl Builder<'_> {
@@ -68,15 +68,15 @@ impl Builder<'_> {
 			} => {
 				for argument in arguments {
 					match argument {
-						crate::ssa::linear::CallArgument::Quantum => {
+						crate::ssa::CallArgument::Quantum => {
 							checks.push(selections.next().ok_or_else(|| {
 								SemanticError::invalid("missing quantum argument")
 							})??);
 						}
-						crate::ssa::linear::CallArgument::Reference { place, .. } => {
+						crate::ssa::CallArgument::Reference { place, .. } => {
 							checks.push(Check::Reference(place.clone()));
 						}
-						crate::ssa::linear::CallArgument::Value(_) => {}
+						crate::ssa::CallArgument::Value(_) => {}
 					}
 				}
 				checks.extend(powers(modifiers));

@@ -5,6 +5,7 @@
 //! control flow and dispatch. Only the public backend and I/O contracts and
 //! source language types are shared with the interpreter under test.
 
+use crate::semantic::draft;
 mod admission;
 mod corpus;
 mod dispatch;
@@ -32,7 +33,7 @@ use storage::{
 };
 
 pub(super) fn run<B: QuantumBackend>(
-	program: &ssa::Program,
+	program: &draft::Program,
 	backend: &mut B,
 	inputs: &RunInputs,
 	captures: &[ScalarValue],
@@ -43,4 +44,20 @@ pub(super) fn run<B: QuantumBackend>(
 		.and_then(|()| Engine::new(program, backend, inputs, captures, limits))
 		.and_then(Engine::run)
 		.map_err(|fault| (*fault).finish())
+}
+
+/// Compare the actual public executable with a fresh lowering of its
+/// admitted syntax. The second lowering has independent owner IDs.
+pub(super) struct Comparison {
+	pub(super) draft: draft::Program,
+	pub(super) checked: ssa::VerifiedProgram,
+}
+pub(super) fn comparison(
+	module: crate::semantic::TypedModule,
+) -> Result<Comparison, crate::semantic::SemanticError> {
+	let draft = crate::semantic::lower(module.syntax(), crate::semantic::CompileLimits::default())?;
+	Ok(Comparison {
+		draft,
+		checked: module.into_ssa()?,
+	})
 }

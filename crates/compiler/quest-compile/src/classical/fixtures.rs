@@ -1,19 +1,15 @@
 use googletest::Result;
 use quest_language::{
 	classical::{ScalarValue, Width},
-	semantic::CompileLimits,
-	ssa::linear::VerifiedProgram,
+	ssa::VerifiedProgram,
 	vm::{ClassicalValue, GateRequest, QuantumBackend},
 };
 pub fn compile(source: &str) -> Result<VerifiedProgram> {
-	let limits = CompileLimits::default();
 	Ok(
 		crate::Program::<crate::Constructed>::parse(source, "classical.qasm")?
 			.verify()?
 			.ssa()
-			.clone()
-			.into_linear(limits)?
-			.verify(limits)?,
+			.clone(),
 	)
 }
 

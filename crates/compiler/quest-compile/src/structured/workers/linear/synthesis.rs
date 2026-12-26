@@ -1,28 +1,15 @@
 //! Synthesize static rotations and scope each certificate to its edited graph.
+use super::super::common::{StructuredRotationCertificate, StructuredSynthesisReport};
 use super::super::synthesis::{RotationCounter, synthesize_gate};
 use super::{
-	Error, G, K, LanguageError, Limits, LinearId, Occurrence, OptimizerSnapshot, PassClaim,
-	Replacement, Result, ScalarValue, ScopedClaim, StructuredWorkerError, VerifiedProgram, Window,
-	Wire, budget, descriptor, editor, replacement,
+	Error, G, K, LanguageError, Limits, OptimizerSnapshot, PassClaim, Replacement, Result,
+	ScalarValue, ScopedClaim, StructuredOccurrence, StructuredWorkerError, VerifiedProgram, Window,
+	budget, editor, lower,
 };
 use crate::{Angle, RBig, RotationGenerator};
-use quest_language::ssa::{BlockId, GateModifier, ValueId, linear::Program};
-use quest_language::vm::{InterpreterLimits, RunInputs, linear::Interpreter};
+use quest_language::ssa::{BlockId, GateModifier, Program, ValueId};
+use quest_language::vm::{Interpreter, InterpreterLimits, RunInputs};
 use std::collections::BTreeMap;
-
-pub struct StructuredRotationCertificate {
-	pub occurrence: Occurrence,
-	pub interface: Vec<Wire>,
-	pub seed: u64,
-	pub certificate: quest_math::ControlledApproxCertificate,
-	pub outputs: Vec<LinearId>,
-}
-
-pub struct StructuredSynthesisReport {
-	pub claim: ScopedClaim,
-	pub rotations: Vec<StructuredRotationCertificate>,
-	pub operator_error_bound: Option<RBig>,
-}
 
 pub fn trace_count(
 	program: &VerifiedProgram,
@@ -173,7 +160,7 @@ pub fn synthesize_rotations(
 				continue;
 			}
 			let unbound = || {
-				StructuredWorkerError::UnboundLinear(Occurrence {
+				StructuredWorkerError::Unbound(StructuredOccurrence {
 					block: block.id,
 					instruction,
 					span: item.span,
@@ -186,7 +173,7 @@ pub fn synthesize_rotations(
 			let request_seed = request_seed(seed, proofs.len())?;
 			editor.work().charge(gate.wires.len())?;
 			let certificate = synthesize_gate(
-				&descriptor(gate),
+				gate,
 				*bits,
 				gate.arguments
 					.first()
@@ -201,7 +188,7 @@ pub fn synthesize_rotations(
 			// The certificate has one target followed by caller-ordered controls.
 			let target = interface.pop().ok_or_else(unbound)?;
 			interface.insert(0, target);
-			let gates = replacement(certificate.sequence(), &interface, item.span, limits)?;
+			let gates = lower(certificate.sequence(), &interface, item.span, limits)?;
 			editor.work().charge(gates.len())?;
 			count = count
 				.checked_add(gates.len())
@@ -232,7 +219,7 @@ pub fn synthesize_rotations(
 		let [occurrence] = rewrite.inputs.try_into().map_err(|_| Error::InvalidId)?;
 		report.rotations.push(StructuredRotationCertificate {
 			occurrence,
-			interface,
+			interface: interface.into_iter().map(|w| (w.slot, w.index)).collect(),
 			seed,
 			certificate,
 			outputs: rewrite.outputs,
