@@ -181,7 +181,7 @@ The exported syntax in this tutorial still contains `else`, although the executa
 ## Structured quantum windows
 
 The explicit `optimize_quantum` pass works within individual SSA blocks. It
-resolves static scalar qubit places and constant indices, cancels exact inverse
+traces linear qubits to static register positions, cancels exact inverse
 pairs across proven commuting operations, and resynthesizes CNOT/Clifford+T affine
 parity windows.
 
@@ -196,6 +196,14 @@ ideal rational-π angles or permit floating angle merging. The pass preserves
 syntax, captures and sources, records input/output occurrence provenance, and
 independently verifies all SSA after transformation. `StructuredQuantumOptions`
 separates work, storage, compile and linear-synthesis limits.
+
+A structured rewrite identifies each input occurrence by block, instruction
+index and optional source span. Read its outputs as
+[linear IDs](ssa.md#working-with-the-low-level-api) grouped by emitted
+operation. For each operation, read all its results in the report's
+`(SlotId, index)` interface order, or operand order when no interface is
+given. For example, a rotation certificate lists the target first, then
+its controls. A two-qubit gate contributes two results. Deletions have none.
 
 `Program<Executable>::optimize_for(&target)` (and `TargetOptimizer::from_executable`)
 tries numerical fusion in static windows under the chosen target policy,
@@ -454,8 +462,8 @@ request with the original occurrence attached.
 ```
 
 Every accepted replacement has a project-owned controlled certificate, its ordered
-SSA places, seed, source occurrence and fresh result IDs. An additional exact
-check proves the adapter from certified gates into SSA, including every scalar
+static wires, seed, source occurrence and fresh linear result IDs. An additional
+exact check proves the adapter from certified gates into SSA, including every scalar
 `W` factor. The complete replacement program passes independent SSA verification.
 Original source, definitions and captures remain available through source export. Compiled export retains the accepted SSA and serialized certificate evidence, including the generator identity, seed, target, candidate, limits and publication identities. Loading independently rechecks these rotation certificates.
 
@@ -507,7 +515,8 @@ a test circuit supplies no bound for other inputs.
 `Program<Executable>::load_compiled` checks the version and conventions, checks the digest, applies caller resource limits, independently verifies the executable SSA and source syntax, validates captures and payload interfaces, and reconstructs numerical/oracle admissions. It retains the serialized executable graph even when it differs from source syntax. Native resources and prepared dispatch records are rebuilt.
 
 Compiled artifacts and the templates embedded by circuit macros share storage
-version 7. Keep the source so you can rebuild when that version changes.
+version 7, which stores linear qubit values and the order token. Version 6
+files are refused. Rebuild from source and recompile macro invocations.
 `ArtifactError::Incompatible { found, needed }` reports both versions.
 `ArtifactError::IncompatibleConventions` means that the version matches but the
 file disagrees about conventions such as full phase or signed controls.

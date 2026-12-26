@@ -1,9 +1,11 @@
 # quest-language
 
 Native-independent language contracts shared by the Rust token frontend, text
-frontend, and circuit representation. This crate has no circuit, macro, native
-QuEST, filesystem-resolution, or global diagnostic-hook dependency. Unsafe code
-is forbidden and the workspace's strict Clippy policy applies.
+frontend, and circuit representation. The library builds independently of
+`quest-compile`, procedural macros for circuits and native QuEST. The test
+corpus uses `quest-compile` for real captures and finite imports. The library
+requires no filesystem resolver or global diagnostic hook. Unsafe code is
+forbidden and the workspace's strict Clippy policy applies.
 
 `pauli::PauliString` puts the highest qubit first in text. For example, `ZX`
 places Z on qubit 1 and X on qubit 0. Use `PauliString::from_pairs` to specify
@@ -98,11 +100,11 @@ Optional features:
 assignment checks before constructing private `TypedModule` admission. The
 structured syntax remains the export authority. `into_verified_parts()` moves
 that syntax and independently verified executable SSA without cloning either.
-The SSA has program-owned distinct slot/value/block/region identities, scalar
-block arguments at joins and loop backedges, memory tokens for effects and
-references, typed instructions and explicit region calls. Candidate IR can be
-mutated for transformations, but execution accepts only `VerifiedProgram` after
-its ownership, dominance, interfaces, aliases, effects, CFG, and budgets pass.
+The SSA has program-owned identities, scalar block arguments at joins and
+loop backedges, memory state for classical storage, typed instructions and
+explicit region calls. Edit `ssa::Program`, then call `verify(limits)`.
+Only a checked `ssa::VerifiedProgram` can execute. The verifier checks
+ownership, dominance, interfaces, aliases, effects, control flow and budgets.
 
 Fixed arrays and bit registers support proven partial initialization; uncertain
 indices require the relevant subtree to be initialized. Proven overlapping
@@ -132,6 +134,9 @@ even when both qubits belong to one register. Whole registers cross block
 edges, including loop back edges. The order token sequences measurements,
 resets and possible classical failures without adding to quantum depth.
 Transformations must preserve overflow, division, conversion and bounds errors.
+A checked take tests all bounds before checking that the selected qubits
+differ, even for a zero power. See [linear qubits](../../../docs/book/src/ssa.md#linear-qubits)
+for the register declaration recommendation and the low-level API changes.
 
 `Interpreter::run` and `run_prepared` reject missing, extra or mistyped inputs
 before checking execution limits or issuing backend requests. A failed run
