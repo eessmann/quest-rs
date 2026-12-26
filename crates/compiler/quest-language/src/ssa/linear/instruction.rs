@@ -9,9 +9,10 @@ use crate::{
 	syntax::{BinaryOperator, UnaryOperator},
 };
 
-/// One step in the bounds phase of a checked take. Preserve operand order
-/// across input registers. Check distinctness only after all bounds pass,
-/// including when the operation will run zero times. Builtins check powers
+/// One step in the bounds phase of a checked take.
+///
+/// Preserve operand order across input registers. Check distinctness only
+/// after all bounds pass, even for zero repetitions. Builtins check powers
 /// before selections. Calls resolve arguments in signature order, check
 /// powers, then resolve external controls. Powers and classical references
 /// must match the operation that consumes the selected values.
