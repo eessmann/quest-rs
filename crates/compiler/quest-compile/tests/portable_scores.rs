@@ -1,8 +1,9 @@
 use googletest::{Result, prelude::*};
 use quest_compile::{
-	BeamOptions, Constructed,
+	ArtifactLimits, BeamOptions, Constructed,
 	CostLabel::{self, Exact, Unknown, UpperBound},
-	PortableObjective, PortableOptimizer, PortableOptions, PortableScore, Program,
+	Gate, PortableObjective, PortableOptimizer, PortableOptions, PortableScore, Program,
+	ProgramBuilder, QuantumRegionBuilder, Verified,
 };
 use std::fmt::Write;
 
@@ -13,6 +14,15 @@ fn expect_scores(
 	clifford: PortableScore,
 ) -> Result<()> {
 	let verified = Program::<Constructed>::parse(source, "scores.qasm")?.verify()?;
+	expect_verified_scores(&verified, operations, depth, clifford)
+}
+
+fn expect_verified_scores(
+	verified: &Program<Verified>,
+	operations: CostLabel,
+	depth: CostLabel,
+	clifford: PortableScore,
+) -> Result<()> {
 	for (objective, expected) in [
 		(
 			PortableObjective::ExactReduction,
@@ -30,6 +40,157 @@ fn expect_scores(
 		expect_eq!(outcome.report().after_score(), Some(expected));
 	}
 	Ok(())
+}
+
+#[gtest]
+fn measurements_of_disjoint_qubits_into_one_bit_connect_two_t_layers() -> Result<()> {
+	expect_scores(
+		"qubit[2] q; bit b; t q[0]; b = measure q[0]; b = measure q[1]; tdg q[1];",
+		Exact(4),
+		Exact(4),
+		PortableScore::CliffordT {
+			t_count: Exact(2),
+			t_depth: Exact(2),
+			multi_qubit_count: Exact(0),
+			dependency_depth: Exact(4),
+			total_operations: Exact(4),
+		},
+	)
+}
+
+#[gtest]
+fn independent_measurement_destinations_share_a_layer_within_one_register() -> Result<()> {
+	expect_scores(
+		"qubit[2] q; bit[2] b; b[1] = measure q[0]; b[0] = measure q[1];",
+		Exact(2),
+		Exact(1),
+		PortableScore::CliffordT {
+			t_count: Exact(0),
+			t_depth: Exact(0),
+			multi_qubit_count: Exact(0),
+			dependency_depth: Exact(1),
+			total_operations: Exact(2),
+		},
+	)
+}
+
+#[gtest]
+fn promoted_measurement_destinations_do_not_prove_independence() -> Result<()> {
+	expect_scores(
+		"qubit[2] q; bit b = measure q[0]; b = measure q[1];",
+		Exact(2),
+		Unknown,
+		PortableScore::CliffordT {
+			t_count: Exact(0),
+			t_depth: Unknown,
+			multi_qubit_count: Exact(0),
+			dependency_depth: Unknown,
+			total_operations: Exact(2),
+		},
+	)
+}
+
+#[gtest]
+fn imported_measurements_writing_the_same_bit_share_a_classical_dependency() -> Result<()> {
+	let mut builder = QuantumRegionBuilder::new(2, 1)?;
+	builder.measure(builder.qubit(0)?, builder.bit(0)?)?;
+	builder.measure(builder.qubit(1)?, builder.bit(0)?)?;
+	let region = builder.finish()?;
+	let verified = Program::from_region(region.clone(), &[])?.verify()?;
+	expect_verified_scores(
+		&verified,
+		Exact(2),
+		Exact(2),
+		PortableScore::CliffordT {
+			t_count: Exact(0),
+			t_depth: Exact(0),
+			multi_qubit_count: Exact(0),
+			dependency_depth: Exact(2),
+			total_operations: Exact(2),
+		},
+	)?;
+
+	let mut program = ProgramBuilder::new()?;
+	let wires = [program.qubit("a", 1)?, program.qubit("b", 1)?];
+	let zero = program.bitstring::<1>("0")?;
+	let bit = program.local("result", &zero)?;
+	program.region(region.bind(&[])?, &wires, &[bit])?;
+	expect_verified_scores(
+		&program.finish()?.verify()?,
+		Exact(2),
+		Unknown,
+		PortableScore::CliffordT {
+			t_count: Exact(0),
+			t_depth: Unknown,
+			multi_qubit_count: Exact(0),
+			dependency_depth: Unknown,
+			total_operations: Exact(2),
+		},
+	)
+}
+
+fn expect_t_pair(program: &Program<Verified>, depth: CostLabel) -> Result<()> {
+	expect_verified_scores(
+		program,
+		Exact(2),
+		depth,
+		PortableScore::CliffordT {
+			t_count: Exact(2),
+			t_depth: depth,
+			multi_qubit_count: Exact(0),
+			dependency_depth: depth,
+			total_operations: Exact(2),
+		},
+	)
+}
+
+#[gtest]
+fn explicit_dependencies_need_the_matching_import_snapshot() -> Result<()> {
+	let mut builder = QuantumRegionBuilder::new(2, 0)?;
+	let last = builder.gate(Gate::T, &[builder.qubit(0)?], &[])?;
+	let first = builder.gate(Gate::T, &[builder.qubit(1)?], &[])?;
+	builder.depend(first, last)?;
+	let bound = builder.finish()?.bind(&[])?;
+	let verified = Program::from_bound_region(bound.clone())?.verify()?;
+	expect_t_pair(&verified, Exact(2))?;
+
+	let limits = ArtifactLimits::default();
+	let encoded = verified.compile()?.export_compiled(limits)?;
+	let loaded = Program::load_compiled(&encoded, limits)?.into_verified();
+	expect_t_pair(&loaded, Unknown)?;
+
+	let mut embedded = ProgramBuilder::new()?;
+	let wires = [embedded.qubit("a", 1)?, embedded.qubit("b", 1)?];
+	embedded.region(bound, &wires, &[])?;
+	expect_t_pair(&embedded.finish()?.verify()?, Unknown)
+}
+
+#[gtest]
+fn an_embedded_fragment_with_only_wire_dependencies_retains_exact_depths() -> Result<()> {
+	let mut builder = QuantumRegionBuilder::new(2, 0)?;
+	builder.gate(Gate::T, &[builder.qubit(0)?], &[])?;
+	builder.gate(Gate::T, &[builder.qubit(1)?], &[])?;
+	let mut embedded = ProgramBuilder::new()?;
+	let wires = [embedded.qubit("a", 1)?, embedded.qubit("b", 1)?];
+	embedded.region(builder.finish()?.bind(&[])?, &wires, &[])?;
+	expect_t_pair(&embedded.finish()?.verify()?, Exact(1))
+}
+
+#[gtest]
+fn a_rewrite_cannot_inherit_depth_from_the_original_dependency_graph() -> Result<()> {
+	let mut builder = QuantumRegionBuilder::new(2, 0)?;
+	let a = builder.qubit(0)?;
+	let b = builder.qubit(1)?;
+	builder.gate(Gate::H, &[a], &[])?;
+	builder.gate(Gate::H, &[a], &[])?;
+	let first = builder.gate(Gate::T, &[a], &[])?;
+	let last = builder.gate(Gate::T, &[b], &[])?;
+	builder.depend(first, last)?;
+	let verified = Program::from_region(builder.finish()?, &[])?.verify()?;
+	let (changed, report) =
+		verified.optimize_quantum(quest_compile::StructuredQuantumOptions::default())?;
+	expect_eq!(report.inverse_pairs, 1);
+	expect_t_pair(&changed, Unknown)
 }
 
 const PARALLEL_T: PortableScore = PortableScore::CliffordT {
@@ -239,11 +400,54 @@ fn a_proven_reduction_updates_the_score_and_snapshot_together() -> Result<()> {
 }
 
 #[gtest]
-fn structured_scoring_charges_work_and_releases_temporary_storage() -> Result<()> {
+fn exact_reduction_requires_work_for_the_initial_finite_depth_walk() -> Result<()> {
 	use quest_compile::{CompilerError, Error, OptimizationLimits};
+	let mut builder = QuantumRegionBuilder::new(2, 1)?;
+	builder.measure(builder.qubit(0)?, builder.bit(0)?)?;
+	builder.gate_if(builder.bit(0)?, true, Gate::T, &[builder.qubit(1)?], &[])?;
+	let region = builder.finish()?;
+	let options = PortableOptions::default().with_objective(PortableObjective::ExactReduction);
+	let input_only =
+		|work| OptimizationLimits::new(work, OptimizationLimits::default().max_bytes());
+	let initial = PortableOptimizer::from_region(region.clone(), options.clone())?;
+	let limits = input_only(initial.ledger().usage().work)?;
+	let unbound =
+		PortableOptimizer::from_region(region.clone(), options.clone().with_limits(limits))?;
+	expect_true!(matches!(
+		unbound.search(BeamOptions::default()),
+		Err(CompilerError::Semantic(Error::WorkLimit))
+	));
+
+	let bound = region.bind(&[])?;
+	let initial = PortableOptimizer::from_bound(bound.clone(), options.clone())?;
+	let limits = input_only(initial.ledger().usage().work)?;
+	let optimizer = PortableOptimizer::from_bound(bound, options.with_limits(limits))?;
+	expect_true!(matches!(
+		optimizer.search(BeamOptions::default()),
+		Err(CompilerError::Semantic(Error::WorkLimit))
+	));
+	Ok(())
+}
+
+#[gtest]
+fn structured_scoring_charges_work_and_releases_temporary_storage() -> Result<()> {
 	let verified = Program::<Constructed>::parse("qubit[16] q; t q;", "lanes.qasm")?.verify()?;
+	expect_scoring_limits(&verified, PortableObjective::CliffordTStructural)?;
+	let mut builder = QuantumRegionBuilder::new(2, 0)?;
+	let first = builder.gate(Gate::T, &[builder.qubit(0)?], &[])?;
+	let last = builder.gate(Gate::T, &[builder.qubit(1)?], &[])?;
+	builder.depend(first, last)?;
+	let imported = Program::from_region(builder.finish()?, &[])?.verify()?;
+	expect_scoring_limits(&imported, PortableObjective::ExactReduction)?;
+	expect_scoring_limits(&imported, PortableObjective::CliffordTStructural)
+}
+
+fn expect_scoring_limits(verified: &Program<Verified>, objective: PortableObjective) -> Result<()> {
+	use quest_compile::{CompilerError, Error, OptimizationLimits};
 	let optimizer = |limits| {
-		let options = PortableOptions::default().with_limits(limits);
+		let options = PortableOptions::default()
+			.with_objective(objective)
+			.with_limits(limits);
 		PortableOptimizer::from_verified(verified.clone(), options)
 	};
 	let baseline = optimizer(OptimizationLimits::default())?.search(BeamOptions::default())?;

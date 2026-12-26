@@ -1,7 +1,7 @@
 //! Structural ordering for the Clifford+T objective.
 use crate::{
-	BoundGate, BudgetCategory, BudgetLease, BudgetLedger, Error, FusedRegion, Gate, Instruction,
-	OccurrenceId, Operation, QuantumRegion, RegionPlan, Result, dependency_depths,
+	BoundGate, BudgetCategory, BudgetLease, BudgetLedger, DependencyEdge, Error, FusedRegion, Gate,
+	Instruction, OccurrenceId, Operation, QuantumRegion, RegionPlan, Result, dependency_depths,
 };
 use quest_language::quantum::model::SemanticOperation;
 use std::collections::BTreeSet;
@@ -39,7 +39,11 @@ fn count(value: usize) -> Result<u64> {
 // The node allowance covers the ordered indices, schedule and vector headers.
 // The edge allowance covers the unbound edge copy plus the growing lists of
 // borrowed predecessors. Drop the positions index before building the depth map.
-fn reserve_depth(ledger: &BudgetLedger, nodes: usize, edges: usize) -> Result<BudgetLease> {
+pub(in crate::optimizer_contracts) fn reserve_depth(
+	ledger: &BudgetLedger,
+	nodes: usize,
+	edges: usize,
+) -> Result<BudgetLease> {
 	let work = nodes
 		.checked_add(edges)
 		.and_then(|n| n.checked_mul(64))
@@ -116,8 +120,14 @@ impl CliffordCost {
 	/// # Errors
 	/// Rejects exhausted budget ledger or arithmetic overflow.
 	pub fn from_fused(fused: &FusedRegion, ledger: &BudgetLedger) -> Result<Self> {
-		let instructions = fused.instructions();
-		let edges = fused.dependencies();
+		Self::from_instructions(fused.instructions(), fused.dependencies(), ledger)
+	}
+
+	pub(in crate::optimizer_contracts) fn from_instructions(
+		instructions: &[Instruction],
+		edges: &[DependencyEdge],
+		ledger: &BudgetLedger,
+	) -> Result<Self> {
 		let _scratch = reserve_depth(ledger, instructions.len(), edges.len())?;
 		let operations = instructions
 			.iter()

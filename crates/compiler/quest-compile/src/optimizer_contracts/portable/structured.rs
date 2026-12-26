@@ -1,13 +1,13 @@
 //! Portable counts for verified SSA. The memory token orders execution, including
 //! seeded sampling. It is not a physical dependency between disjoint wires.
-use super::{CostLabel, PortableObjective, PortableScore};
+use super::{CliffordCost, CostLabel, PortableObjective, PortableScore};
 use crate::{BudgetCategory, BudgetLease, BudgetLedger, Error, Program, Result, Verified};
 use quest_language::{
 	GateKind,
-	classical::ScalarValue,
+	classical::{ScalarType, ScalarValue},
 	ssa::{
-		Block, GateModifier, InstructionKind, Place, Slot, SlotId, Terminator, Type, ValueId,
-		VerifiedProgram,
+		Block, GateModifier, InstructionKind, Interface, Place, Slot, SlotId, Terminator, Type,
+		ValueId, VerifiedProgram,
 	},
 };
 use std::collections::BTreeMap;
@@ -133,10 +133,12 @@ impl Layout<'_> {
 		}
 	}
 
-	fn wire(&self, place: &Place, lane: usize) -> Option<(SlotId, usize)> {
+	fn location(&self, place: &Place, lane: usize) -> Option<(SlotId, usize)> {
 		let slot = self.slots.get(place.slot.index())?;
-		let Type::Qubit(width) = slot.ty else {
-			return None;
+		let width = match slot.ty {
+			Type::Qubit(width) => width,
+			Type::Scalar(ScalarType::Bit(width)) => usize::from(width.value()),
+			_ => return None,
 		};
 		let index = match place.indices.as_slice() {
 			[] if width == 1 => 0,
@@ -152,6 +154,7 @@ struct Walk<'a> {
 	layout: Layout<'a>,
 	paths: Option<Paths>,
 	measured: bool,
+	unassigned_measurements: usize,
 	ledger: &'a BudgetLedger,
 	scratch: BudgetLease,
 }
@@ -159,12 +162,23 @@ struct Walk<'a> {
 impl Walk<'_> {
 	/// Gates broadcast scalar operands across register lanes. A barrier or
 	/// payload instead joins every addressed wire in one operation.
-	fn apply(&mut self, operands: &[Place], lanes: usize, joint: bool, is_t: bool) -> Result<()> {
+	fn apply(
+		&mut self,
+		operands: &[Place],
+		destination: Option<&Place>,
+		lanes: usize,
+		joint: bool,
+		is_t: bool,
+	) -> Result<()> {
 		let Some(paths) = &mut self.paths else {
 			return Ok(());
 		};
 		let layout = &self.layout;
-		if operands.iter().any(|place| layout.wire(place, 0).is_none()) {
+		let locations = operands.iter().chain(destination);
+		if locations
+			.clone()
+			.any(|place| layout.location(place, 0).is_none())
+		{
 			self.paths = None;
 			return Ok(());
 		}
@@ -174,10 +188,13 @@ impl Walk<'_> {
 				.try_fold(0, |sum, place| add(sum, count(layout.width(place))?))?
 		} else {
 			count(lanes)?
-				.checked_mul(count(operands.len().max(1))?)
+				.checked_mul(add(
+					count(operands.len().max(1))?,
+					u64::from(destination.is_some()),
+				)?)
 				.ok_or(Error::WorkLimit)?
 		};
-		// Allow a full B-tree node for every wire visit before expanding any
+		// Allow a full B-tree node for every wire or bit visit before expanding
 		// lanes. A repeated scalar wire shares its prior depth with later lanes.
 		self.ledger
 			.charge_work(visits.checked_mul(64).ok_or(Error::WorkLimit)?)?;
@@ -187,13 +204,15 @@ impl Walk<'_> {
 		)?;
 		if joint {
 			let wires = operands.iter().flat_map(|place| {
-				(0..layout.width(place)).filter_map(move |i| layout.wire(place, i))
+				(0..layout.width(place)).filter_map(move |i| layout.location(place, i))
 			});
 			paths.apply(wires, false)?;
 		} else {
 			for lane in 0..lanes {
 				paths.apply(
-					operands.iter().filter_map(|place| layout.wire(place, lane)),
+					locations
+						.clone()
+						.filter_map(|place| layout.location(place, lane)),
 					is_t,
 				)?;
 			}
@@ -202,7 +221,9 @@ impl Walk<'_> {
 	}
 
 	fn block(&mut self, block: &Block, mut counts: Counts) -> Result<Option<Counts>> {
-		for item in &block.instructions {
+		let mut items = block.instructions.iter().peekable();
+		while let Some(item) = items.next() {
+			let mut destination = None;
 			let (operands, is_t, joint) = match &item.kind {
 				InstructionKind::Call { .. } => return Ok(None),
 				InstructionKind::Gate {
@@ -233,9 +254,32 @@ impl Walk<'_> {
 						false,
 					)
 				}
-				InstructionKind::Measure { place, .. } | InstructionKind::Reset { place, .. } => {
-					self.measured |= matches!(item.kind, InstructionKind::Measure { .. });
+				InstructionKind::Measure { place, .. } => {
+					self.measured = true;
+					// A direct measurement store shares the operation's layer.
+					// Both its qubit and its destination bit carry the result.
+					if let Some(InstructionKind::Store { place, value, .. }) =
+						items.peek().map(|next| &next.kind)
+						&& item
+							.results
+							.first()
+							.is_some_and(|result| result.id == *value)
+					{
+						destination = Some(place);
+						items.next();
+					} else {
+						self.unassigned_measurements =
+							self.unassigned_measurements.saturating_add(1);
+					}
 					(std::slice::from_ref(place), false, false)
+				}
+				InstructionKind::Reset { place, .. } => (std::slice::from_ref(place), false, false),
+				InstructionKind::Store { value, .. }
+					if self.measured && !self.layout.constants.contains_key(value) =>
+				{
+					// An indirect store may carry an earlier measurement result.
+					self.paths = None;
+					continue;
 				}
 				InstructionKind::Barrier { places, .. }
 				| InstructionKind::Payload { places, .. } => (places.as_slice(), false, true),
@@ -258,7 +302,7 @@ impl Walk<'_> {
 				counts.multi = add(counts.multi, n)?;
 			}
 			counts.operations = add(counts.operations, n)?;
-			self.apply(operands, lanes, joint, is_t)?;
+			self.apply(operands, destination, lanes, joint, is_t)?;
 		}
 		Ok(Some(counts))
 	}
@@ -268,11 +312,11 @@ fn project(
 	objective: PortableObjective,
 	counts: Option<Counts>,
 	branch: bool,
-	paths: Option<Paths>,
+	depths: Option<Depths>,
 ) -> PortableScore {
 	use CostLabel::{Exact, Unknown, UpperBound};
 	let label = if branch { UpperBound } else { Exact };
-	let dependency_depth = paths.as_ref().map_or(Unknown, |p| Exact(p.maximum.all));
+	let dependency_depth = depths.map_or(Unknown, |d| Exact(d.all));
 	let operations = counts.map_or(Unknown, |c| label(c.operations));
 	match objective {
 		PortableObjective::ExactReduction => PortableScore::ExactReduction {
@@ -281,12 +325,34 @@ fn project(
 		},
 		PortableObjective::CliffordTStructural => PortableScore::CliffordT {
 			t_count: counts.map_or(Unknown, |c| label(c.t)),
-			t_depth: paths.map_or(Unknown, |p| Exact(p.maximum.t)),
+			t_depth: depths.map_or(Unknown, |d| Exact(d.t)),
 			multi_qubit_count: counts.map_or(Unknown, |c| label(c.multi)),
 			dependency_depth,
 			total_operations: operations,
 		},
 	}
+}
+
+/// An embedded or rewritten source has no occurrence-to-SSA mapping. Wire
+/// dependencies can be recovered from places, sampling order can be ignored,
+/// and the remaining reasons require evidence beyond the wire walk.
+fn recoverable(program: &Program<Verified>, ledger: &BudgetLedger) -> Result<bool> {
+	let Some(origins) = program.finite_origins() else {
+		return Ok(false);
+	};
+	for origin in origins {
+		let edges = origin.dependencies();
+		ledger.charge_work(add(1, count(edges.len())?)?)?;
+		if edges.iter().any(|edge| {
+			matches!(
+				edge.kind,
+				crate::DependencyKind::Classical | crate::DependencyKind::Explicit
+			)
+		}) {
+			return Ok(false);
+		}
+	}
+	Ok(true)
 }
 
 pub(super) fn score_verified(
@@ -332,13 +398,17 @@ pub(super) fn score_verified(
 			_ => None,
 		})
 		.collect();
+	// A whole, unchanged import still has its complete physical dependency
+	// graph. Keep the structured count rules for branches and calls.
+	let origin = program.current_finite_origin().filter(|_| !branch);
 	let mut walk = Walk {
 		layout: Layout {
 			slots: ssa.slots(),
 			constants,
 		},
-		paths: (!branch).then(Paths::default),
+		paths: (!branch && origin.is_none() && recoverable(program, ledger)?).then(Paths::default),
 		measured: false,
+		unassigned_measurements: 0,
 		ledger,
 		scratch,
 	};
@@ -357,5 +427,26 @@ pub(super) fn score_verified(
 			*next = next.merge(after);
 		}
 	}
-	Ok(project(objective, Some(total), branch, walk.paths))
+	// Scalar promotion can erase destinations of measurements into initialized
+	// locals. With multiple such results, disjoint writes cannot be established.
+	if walk.paths.is_some() && walk.unassigned_measurements > 1 {
+		ledger.charge_work(count(ssa.slots().len())?)?;
+		if ssa.slots().iter().any(|slot| {
+			slot.interface == Interface::Local
+				&& matches!(slot.ty, Type::Scalar(ScalarType::Bit(_)))
+		}) {
+			walk.paths = None;
+		}
+	}
+	let depths = if let Some(region) = origin {
+		let cost =
+			CliffordCost::from_instructions(region.instructions(), region.dependencies(), ledger)?;
+		Some(Depths {
+			all: cost.dependency_depth(),
+			t: cost.t_depth(),
+		})
+	} else {
+		walk.paths.map(|p| p.maximum)
+	};
+	Ok(project(objective, Some(total), branch, depths))
 }
