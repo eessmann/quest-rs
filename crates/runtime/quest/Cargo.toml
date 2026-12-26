@@ -79,3 +79,7 @@ harness = false
 [[example]]
 name = "mpi_prepared_reuse"
 required-features = ["mpi"]
+
+[[example]]
+name = "qsvt_matching_timing"
+required-features = ["qsvt"]
