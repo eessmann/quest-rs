@@ -221,6 +221,30 @@ fn both_interpreter_paths_reject_an_invalid_array_shape_before_the_first_request
 }
 
 #[gtest]
+fn end_in_a_void_subroutine_resumes_the_caller() -> Result<()> {
+	for source in [
+		"def finish() { end; } finish(); qubit q; x q;",
+		"def stop(qubit q) { end; } qubit q; stop(q); x q;",
+	] {
+		let program = compile(source)?;
+		let dispatch = prepare_dispatch(&program, &[], InterpreterLimits::default())?;
+		let vm = Interpreter::default();
+		let inputs = RunInputs::default();
+		let mut direct = RecordingBackend::default();
+		let mut prepared = RecordingBackend::default();
+		vm.run(&program, &mut direct, &inputs, &[])?;
+		vm.run_prepared(&program, &dispatch, &mut prepared, &inputs, &[])?;
+		for backend in [direct, prepared] {
+			verify_eq!(backend.gates.len(), 1)?;
+			let gate = backend.gates.first().or_fail()?;
+			expect_eq!(gate.gate, GateKind::X);
+			expect_eq!(gate.targets, [0]);
+		}
+	}
+	Ok(())
+}
+
+#[gtest]
 fn executes_cfg_backedges_branches_returns_and_owned_outputs() -> Result<()> {
 	let program = compile(
 		"def add(int n) -> int { return n + 1; } input bool flag; int n = 0; while (n < 3) { n += 1; } if (flag) { n = add(n); } output int answer = n;",
