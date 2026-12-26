@@ -180,8 +180,8 @@ The exported syntax in this tutorial still contains `else`, although the executa
 
 ## Structured quantum windows
 
-The explicit `optimize_quantum` pass works within individual SSA blocks. It
-traces linear qubits to static register positions, cancels exact inverse
+The explicit `optimize_quantum` pass keeps gate motion within individual SSA
+blocks. It traces linear qubits to static register positions, cancels exact inverse
 pairs across proven commuting operations, and resynthesizes CNOT/Clifford+T affine
 parity windows.
 
@@ -189,11 +189,15 @@ parity windows.
 {{#include ../../../crates/compiler/quest-compile/tests/tutorials.rs:structured_quantum_optimization}}
 ```
 
-Calls, effects, barriers, dynamic operands, reference-parameter slots, broadcasts,
-and power modifiers end these windows. Identical floating parameter bits may
-justify structural cancellation against an explicit inverse; they do not become
-ideal rational-π angles or permit floating angle merging. The pass preserves
-syntax, captures and sources, records input/output occurrence provenance, and
+Mutable scalar qubit parameters can participate in a window. Calls, effects,
+barriers, dynamic operands, broadcasts and power modifiers end it. Across an
+exclusive acyclic chain of jumps, the pass can delete a pair of inverse gates
+at the two endpoints. Each deletion stays in its original block.
+
+Identical floating parameter bits may justify structural cancellation against
+an explicit inverse. They never become ideal rational-π angles or permit
+floating angle merging. The pass preserves syntax, captures and sources,
+records input/output occurrence provenance, and
 independently verifies all SSA after transformation. `StructuredQuantumOptions`
 separates work, storage, compile and linear-synthesis limits.
 
