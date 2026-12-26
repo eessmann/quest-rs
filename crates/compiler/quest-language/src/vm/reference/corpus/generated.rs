@@ -1,4 +1,5 @@
 //! Programs assembled by Rust expressions in tests and examples.
+mod wide;
 use super::{import, inputs};
 use googletest::{Result, prelude::*};
 use std::fmt::Write as _;
@@ -22,22 +23,29 @@ fn verification_example_exercises_both_wide_branches_and_indexed_loops() -> Resu
 }
 
 #[gtest]
-fn dense_clifford_examples_pass_admission() -> Result<()> {
-	// Admission only. Issue #185 covers complete states of both 64-qubit cases.
-	for (name, source) in [
-		("straight", sources::straight_line()?),
-		(
-			"adjacent",
-			sources::loops("cx data[i], data[i+1]; h data[0];"),
-		),
-	] {
-		let limits = crate::semantic::CompileLimits::default();
-		import(name, &source)?
-			.into_typed()
-			.into_ssa()?
-			.into_linear(limits)?
-			.verify(limits)?;
-	}
+fn dense_clifford_examples_preserve_the_entire_state() -> Result<()> {
+	use crate::{
+		classical::{ScalarValue, Width},
+		vm::{ClassicalValue, RunInputs},
+	};
+	let changed = wide::compare(
+		"straight",
+		&sources::straight_line()?,
+		&RunInputs::default(),
+		64,
+	)?;
+	verify_gt!(changed, 0)?;
+	let mut inputs = RunInputs::default();
+	inputs.insert(
+		"pivot",
+		ClassicalValue::Scalar(ScalarValue::signed(Width::new(64)?, 31)?),
+	)?;
+	wide::compare(
+		"adjacent",
+		&sources::loops("cx data[i], data[i+1]; h data[0];"),
+		&inputs,
+		60,
+	)?;
 	Ok(())
 }
 
