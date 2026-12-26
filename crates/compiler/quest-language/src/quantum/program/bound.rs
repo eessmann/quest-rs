@@ -145,7 +145,7 @@ impl BoundRegion {
 		Ok(RegionPlan(self))
 	}
 	fn check_plan(&self) -> Result<()> {
-		check_order(&self.instructions, &self.dependencies)
+		check_order(&self.instructions, &self.dependencies).map(drop)
 	}
 	#[must_use]
 	pub const fn binding_storage(&self) -> &BTreeMap<ParameterId, f64> {
@@ -179,8 +179,10 @@ impl BoundRegion {
 	///
 	/// Preserves `source_snapshot_id` and `bindings` immutably, rejects any
 	/// fabricated numerical, channel, oracle, conditional, measurement, or reset
-	/// operation not present in the input, checks mandatory non-`Quantum` edge
-	/// preservation, validates limits, and mints a fresh `BoundSnapshotId`.
+	/// operation not present in the input, preserves mandatory non-`Quantum`
+	/// edges, validates limits, and mints a fresh `BoundSnapshotId`.
+	/// Each consecutive use of an output wire needs a `Quantum` edge. The
+	/// rewrite certificate is responsible for justifying any reordering.
 	///
 	/// # Errors
 	/// Rejects invalid IDs, fabricated effects/payloads, dropped mandatory
@@ -204,6 +206,9 @@ impl BoundRegion {
 		}
 		if instructions.len() > self.limits.max_operations {
 			return Err(Error::Budget("operation count"));
+		}
+		if dependencies.len() > self.limits.max_dependencies {
+			return Err(Error::Budget("dependency count"));
 		}
 		let source_ids: BTreeSet<_> = self.instructions.iter().map(|i| i.id).collect();
 		let mut ids = BTreeSet::new();
@@ -239,6 +244,7 @@ impl BoundRegion {
 				return Err(Error::Unsupported("lost mandatory dependency"));
 			}
 		}
+		super::publication::check_wire_edges(&instructions, &dependencies)?;
 		self.instructions = instructions;
 		self.dependencies = dependencies;
 		self.provenance = provenance;

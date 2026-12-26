@@ -35,6 +35,9 @@ impl VerifiedFusionOrder {
 	/// - every output provenance node exists in `provenance` and covers source history;
 	/// - every output operation is valid for the source register shape;
 	/// - all dependencies refer to output IDs and are strictly forward-ordered;
+	/// - consecutive output uses of each wire have a `Quantum` edge;
+	/// - surviving input operations stay in order on shared wires unless
+	///   their commutation is established exactly;
 	/// - mandatory non-`Quantum` edges from `source` are preserved or explicitly
 	///   satisfied by a valid provenance-tracked collapse;
 	/// - all resource ceilings fit within `source.limits()`.
@@ -62,15 +65,19 @@ impl VerifiedFusionOrder {
 		if instructions.len() > source.limits.max_operations {
 			return Err(Error::Budget("operation count"));
 		}
-		let mut ids = BTreeSet::new();
+		if dependencies.len() > source.limits.max_dependencies {
+			return Err(Error::Budget("dependency count"));
+		}
+		let positions = check_order(&instructions, &dependencies)?;
 		for instruction in &instructions {
 			provenance.node(instruction.provenance)?;
-			if Some(instruction.id.owner) != owner || !ids.insert(instruction.id) {
+			if Some(instruction.id.owner) != owner {
 				return Err(Error::InvalidId);
 			}
 			validator.validate_bound_operation(&instruction.operation, 0)?;
 		}
-		check_order(&instructions, &dependencies)?;
+		super::publication::check_wire_edges(&instructions, &dependencies)?;
+		super::publication::check_survivors(&source.instructions, &positions)?;
 		// Every non-quantum edge whose endpoints survive directly must remain present
 		// with the same or stronger ordering.
 		let retained_mandatory: BTreeSet<_> = dependencies
@@ -82,8 +89,8 @@ impl VerifiedFusionOrder {
 			if edge.kind == DependencyKind::Quantum {
 				continue;
 			}
-			if ids.contains(&edge.before)
-				&& ids.contains(&edge.after)
+			if positions.contains_key(&edge.before)
+				&& positions.contains_key(&edge.after)
 				&& !retained_mandatory.contains(&(edge.before, edge.after))
 			{
 				return Err(Error::Unsupported("lost mandatory dependency"));
@@ -97,7 +104,7 @@ impl VerifiedFusionOrder {
 					crate::quantum::Operation::Conditional { .. }
 						| crate::quantum::Operation::Oracle { .. }
 				))
-				&& !ids.contains(&instruction.id)
+				&& !positions.contains_key(&instruction.id)
 			{
 				return Err(Error::Unsupported("fusion dropped fixed operation"));
 			}
@@ -129,7 +136,7 @@ impl VerifiedFusionOrder {
 pub(super) fn check_order(
 	instructions: &[Instruction],
 	dependencies: &[DependencyEdge],
-) -> Result<()> {
+) -> Result<BTreeMap<OccurrenceId, usize>> {
 	let positions: BTreeMap<_, _> = instructions
 		.iter()
 		.enumerate()
@@ -145,7 +152,7 @@ pub(super) fn check_order(
 			return Err(Error::Cycle);
 		}
 	}
-	Ok(())
+	Ok(positions)
 }
 
 /// Strictly terminal post-fusion finite region (immutable, read-only).

@@ -5,6 +5,7 @@ mod builder;
 mod depth;
 mod fused;
 mod plan;
+mod publication;
 mod region;
 mod snapshot;
 mod unitary;

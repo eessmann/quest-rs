@@ -1,0 +1,206 @@
+//! Adversarial schedules at the two finite publication boundaries.
+use googletest::prelude::*;
+use quest_language::quantum::{
+	BoundRegion, Control, ControlState, DependencyEdge, DependencyKind, Error, Gate, OccurrenceId,
+	ProgramLimits, QuantumRegionBuilder, VerifiedFusionOrder,
+};
+
+const fn wire_edge(before: OccurrenceId, after: OccurrenceId) -> DependencyEdge {
+	DependencyEdge {
+		before,
+		after,
+		kind: DependencyKind::Quantum,
+	}
+}
+
+fn hadamard_then_t() -> quest_language::quantum::Result<BoundRegion> {
+	let mut program = QuantumRegionBuilder::new(1, 0)?;
+	let q = program.qubit(0)?;
+	program.gate(Gate::H, &[q], &[])?;
+	program.gate(Gate::T, &[q], &[])?;
+	program.finish()?.bind(&[])
+}
+
+#[gtest]
+fn fusion_rejects_swapped_h_and_t_without_a_wire_edge() -> Result<()> {
+	let source = hadamard_then_t()?;
+	let swapped = source.instructions().iter().rev().cloned().collect();
+	let result =
+		VerifiedFusionOrder::verify(&source, swapped, vec![], source.provenance_arc().clone());
+	expect_true!(result.is_err());
+	Ok(())
+}
+
+#[gtest]
+fn exact_publication_rejects_swapped_h_and_t_without_a_wire_edge() -> Result<()> {
+	let source = hadamard_then_t()?;
+	let swapped = source.instructions().iter().rev().cloned().collect();
+	let history = source.provenance_arc().clone();
+	expect_true!(
+		source
+			.publish_exact_rewrite(swapped, vec![], history)
+			.is_err()
+	);
+	Ok(())
+}
+
+#[gtest]
+fn forward_output_edges_do_not_justify_reversing_noncommuting_factors() -> Result<()> {
+	let source = hadamard_then_t()?;
+	let [h, t] = source.instructions() else {
+		return fail!("expected H and T");
+	};
+	let edges = vec![wire_edge(t.id(), h.id())];
+	let result = VerifiedFusionOrder::verify(
+		&source,
+		vec![t.clone(), h.clone()],
+		edges,
+		source.provenance_arc().clone(),
+	);
+	expect_true!(result.is_err());
+	Ok(())
+}
+
+#[gtest]
+fn publication_rejects_wire_edges_beyond_the_region_limit() -> Result<()> {
+	let mut builder = QuantumRegionBuilder::with_limits(
+		1,
+		0,
+		ProgramLimits {
+			max_dependencies: 1,
+			..ProgramLimits::default()
+		},
+	)?;
+	let q = builder.qubit(0)?;
+	let before = builder.gate(Gate::H, &[q], &[])?;
+	let after = builder.gate(Gate::X, &[q], &[])?;
+	let source = builder.finish()?.bind(&[])?;
+	let instructions = source.instructions().to_vec();
+	let history = source.provenance_arc().clone();
+	let mut edges = vec![wire_edge(before, after)];
+	VerifiedFusionOrder::verify(
+		&source,
+		instructions.clone(),
+		edges.clone(),
+		history.clone(),
+	)?;
+	source
+		.clone()
+		.publish_exact_rewrite(instructions.clone(), edges.clone(), history.clone())?;
+	edges.push(wire_edge(before, after));
+	expect_true!(matches!(
+		VerifiedFusionOrder::verify(
+			&source,
+			instructions.clone(),
+			edges.clone(),
+			history.clone()
+		),
+		Err(Error::Budget(_))
+	));
+	expect_true!(matches!(
+		source.publish_exact_rewrite(instructions, edges, history),
+		Err(Error::Budget(_))
+	));
+	Ok(())
+}
+
+#[gtest]
+fn one_edge_per_wire_is_required_even_with_other_dependency_reasons() -> Result<()> {
+	let mut builder = QuantumRegionBuilder::new(2, 1)?;
+	let q = builder.qubit(0)?;
+	let r = builder.qubit(1)?;
+	let bit = builder.bit(0)?;
+	let controls = [Control::new(q, ControlState::Zero)];
+	let measure = builder.measure(q, bit)?;
+	let a = builder.gate_if(bit, true, Gate::X, &[r], &controls)?;
+	let b = builder.gate(Gate::H, &[r], &controls)?;
+	builder.depend(a, b)?;
+	let first = builder.reset(q)?;
+	let second = builder.reset(q)?;
+	let source = builder.finish()?.bind(&[])?;
+	let history = source.provenance_arc().clone();
+	let instructions = source.instructions().to_vec();
+	let edges = source.dependencies();
+	// Both complete proposals must publish before we remove one edge at a time.
+	let order = VerifiedFusionOrder::verify(
+		&source,
+		instructions.clone(),
+		edges.to_vec(),
+		history.clone(),
+	)?;
+	let fused = source.clone().into_fused(order)?;
+	let exact = source
+		.clone()
+		.publish_exact_rewrite(instructions.clone(), edges.to_vec(), history.clone())?
+		.plan()?;
+	verify_eq!(fused.stochastic_order(), vec![measure, first, second])?;
+	verify_eq!(exact.stochastic_order(), vec![measure, first, second])?;
+	verify_eq!(
+		edges
+			.iter()
+			.filter(|e| e.kind == DependencyKind::Quantum)
+			.count(),
+		5
+	)?;
+	for (index, edge) in edges.iter().enumerate() {
+		if edge.kind != DependencyKind::Quantum {
+			continue;
+		}
+		let mut incomplete = edges.to_vec();
+		incomplete.remove(index);
+		expect_true!(
+			VerifiedFusionOrder::verify(
+				&source,
+				instructions.clone(),
+				incomplete.clone(),
+				history.clone()
+			)
+			.is_err(),
+			"missing {edge:?}"
+		);
+		expect_true!(
+			source
+				.clone()
+				.publish_exact_rewrite(instructions.clone(), incomplete, history.clone())
+				.is_err(),
+			"missing {edge:?}"
+		);
+	}
+	Ok(())
+}
+
+#[gtest]
+fn commuting_neighbors_cannot_hide_an_inverted_pair_that_changes_only_phase() -> Result<()> {
+	let mut builder = QuantumRegionBuilder::new(1, 0)?;
+	let q = builder.qubit(0)?;
+	let x = builder.gate(Gate::X, &[q], &[])?;
+	let id = builder.gate(Gate::Id, &[q], &[])?;
+	let z = builder.gate(Gate::Z, &[q], &[])?;
+	let source = builder.finish()?.bind(&[])?;
+	let order = VerifiedFusionOrder::verify(
+		&source,
+		source.instructions().iter().rev().cloned().collect(),
+		vec![wire_edge(z, id), wire_edge(id, x)],
+		source.provenance_arc().clone(),
+	);
+	expect_true!(order.is_err());
+	Ok(())
+}
+
+#[gtest]
+fn changing_another_gates_control_is_a_noncommuting_hazard() -> Result<()> {
+	let mut builder = QuantumRegionBuilder::new(2, 0)?;
+	let q = builder.qubit(0)?;
+	let r = builder.qubit(1)?;
+	let x = builder.gate(Gate::X, &[q], &[])?;
+	let controlled = builder.gate(Gate::X, &[r], &[Control::new(q, ControlState::Zero)])?;
+	let source = builder.finish()?.bind(&[])?;
+	let order = VerifiedFusionOrder::verify(
+		&source,
+		source.instructions().iter().rev().cloned().collect(),
+		vec![wire_edge(controlled, x)],
+		source.provenance_arc().clone(),
+	);
+	expect_true!(order.is_err());
+	Ok(())
+}

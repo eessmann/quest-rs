@@ -147,7 +147,7 @@ fn gate_interface(op: &Operation) -> Option<(&[QubitId], &[Control])> {
 		_ => None,
 	}
 }
-fn commute(a: &Operation, b: &Operation, ledger: &BudgetLedger) -> Result<bool> {
+fn commute(a: &Operation, b: &Operation, ledger: &BudgetLedger, checks: usize) -> Result<bool> {
 	let (Some((ta, ca)), Some((tb, cb))) = (gate_interface(a), gate_interface(b)) else {
 		return Ok(false);
 	};
@@ -165,6 +165,7 @@ fn commute(a: &Operation, b: &Operation, ledger: &BudgetLedger) -> Result<bool> 
 		ledger,
 		left.checked_mul(right)
 			.and_then(|n| n.checked_mul(8))
+			.and_then(|n| n.checked_mul(checks))
 			.ok_or(Error::Budget("commutation work"))?,
 	)?;
 	if super::numerical::is_diagonal(a) && super::numerical::is_diagonal(b)
@@ -281,8 +282,12 @@ pub(super) fn commutation_schedule(
 		for later in 0..window.len() {
 			for earlier in 0..later {
 				if mandatory.contains(&(window[earlier].id, window[later].id))
-					|| !commute(&window[earlier].operation, &window[later].operation, ledger)?
-				{
+					|| !commute(
+						&window[earlier].operation,
+						&window[later].operation,
+						ledger,
+						1,
+					)? {
 					edges[earlier][later] = true;
 					degree[later] = degree[later]
 						.checked_add(1)
@@ -321,13 +326,18 @@ pub(super) fn commutation_schedule(
 				}
 			}
 		}
-		// Check inversions independently of the ready queue and edge table.
+		// Charge each inversion twice, once for the schedule check here
+		// and once for independent publication if both operands survive.
 		for later in 0..window.len() {
 			for earlier in 0..later {
 				if positions[earlier] > positions[later]
 					&& (mandatory.contains(&(window[earlier].id, window[later].id))
-						|| !commute(&window[earlier].operation, &window[later].operation, ledger)?)
-				{
+						|| !commute(
+							&window[earlier].operation,
+							&window[later].operation,
+							ledger,
+							2,
+						)?) {
 					return Err(Error::Unsupported("invalid commutation proposal"));
 				}
 			}
