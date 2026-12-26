@@ -11,33 +11,36 @@ pub enum TransformStep {
 	Hadamard,
 	/// Unconditional Z rotation on the response bit.
 	ResponseRotation(f64),
-	/// Coherent exp(i angle (2 Pi - I)) under a signed response control.
-	Projector {
-		left: bool,
-		angle: f64,
-		response: bool,
-	},
-	/// The same whole source U or U adjoint, under a signed response control.
-	Oracle { adjoint: bool, response: bool },
+	/// Projector rotation exp(i angle (2 Pi - I) ⊗ Z), with Z on the response.
+	Projector { left: bool, angle: f64 },
+	/// One application of the source U or U adjoint on both response states.
+	Oracle { adjoint: bool },
 }
 impl TransformStep {
+	/// Phases are stored in product order. In application order, start on the
+	/// right projector, alternating U to reach the left and U† to return.
+	pub(crate) fn standard(
+		phases: &[f64],
+		readout: f64,
+	) -> impl DoubleEndedIterator<Item = Self> + '_ {
+		let rotations = phases.iter().rev().enumerate().flat_map(|(index, &angle)| {
+			let left = !index.is_multiple_of(2);
+			let query = (index != 0).then_some(Self::Oracle { adjoint: !left });
+			query.into_iter().chain([Self::Projector { left, angle }])
+		});
+		std::iter::once(Self::Hadamard)
+			.chain(rotations)
+			.chain([Self::ResponseRotation(readout), Self::Hadamard])
+	}
 	const fn adjoint(self) -> Self {
 		match self {
 			Self::Hadamard => Self::Hadamard,
 			Self::ResponseRotation(angle) => Self::ResponseRotation(-angle),
-			Self::Projector {
-				left,
-				angle,
-				response,
-			} => Self::Projector {
+			Self::Projector { left, angle } => Self::Projector {
 				left,
 				angle: -angle,
-				response,
 			},
-			Self::Oracle { adjoint, response } => Self::Oracle {
-				adjoint: !adjoint,
-				response,
-			},
+			Self::Oracle { adjoint } => Self::Oracle { adjoint: !adjoint },
 		}
 	}
 }
@@ -162,12 +165,6 @@ impl TransformSchedule {
 				.checked_add(1)
 				.ok_or(Error::Budget("QSVT response width"))?,
 		)?;
-		phases
-			.len()
-			.checked_sub(1)
-			.and_then(|degree| degree.checked_mul(4))
-			.and_then(|count| count.checked_add(5))
-			.ok_or(Error::Budget("QSVT schedule count"))?;
 		Ok(Self {
 			descriptor,
 			phases: std::sync::Arc::new(phases),
@@ -291,144 +288,24 @@ impl TransformSchedule {
 		}
 		Ok(amplitudes)
 	}
-	/// Lazily replay the admitted phase schedule, preserving the visitor's error type.
+	/// Visit one source query between each pair of consecutive projector rotations.
+	/// A degree d schedule has d queries and d + 1 rotations in either direction.
 	///
 	/// # Errors
-	/// Propagates visitor errors and checked index failures through `E::from`.
-	pub fn visit_steps<E: From<Error>>(
+	/// Stops at the first visitor error.
+	pub fn visit_steps<E>(
 		&self,
 		adjoint: bool,
-		mut visitor: impl FnMut(TransformStep) -> std::result::Result<(), E>,
+		visitor: impl FnMut(TransformStep) -> std::result::Result<(), E>,
 	) -> std::result::Result<(), E> {
-		let count = self
-			.degree()
-			.checked_mul(4)
-			.and_then(|n| n.checked_add(5))
-			.ok_or(Error::Budget("QSVT schedule count"))
-			.map_err(E::from)?;
-		for ordinal in 0..count {
-			let index = if adjoint {
-				count
-					.checked_sub(ordinal)
-					.and_then(|n| n.checked_sub(1))
-					.ok_or(Error::Budget("QSVT reverse schedule"))
-					.map_err(E::from)?
-			} else {
-				ordinal
-			};
-			let step = self.step_at(index).map_err(E::from)?;
-			visitor(if adjoint { step.adjoint() } else { step })?;
-		}
-		Ok(())
-	}
-	fn step_at(&self, index: usize) -> Result<TransformStep> {
-		if index == 0 {
-			return Ok(TransformStep::Hadamard);
-		}
-		let degree = self.degree();
-		let branch = degree
-			.checked_mul(2)
-			.and_then(|n| n.checked_add(1))
-			.ok_or(Error::Budget("QSVT branch count"))?;
-		let relative = index
-			.checked_sub(1)
-			.ok_or(Error::Budget("QSVT schedule index"))?;
-		let branches = branch
-			.checked_mul(2)
-			.ok_or(Error::Budget("QSVT branches"))?;
-		if relative == branches {
-			return Ok(TransformStep::ResponseRotation(self.readout));
-		}
-		if relative
-			== branches
-				.checked_add(1)
-				.ok_or(Error::Budget("QSVT schedule endpoint"))?
-		{
-			return Ok(TransformStep::Hadamard);
-		}
-		if relative >= branches {
-			return Err(Error::Encoding("QSVT schedule index"));
-		}
-		let response = relative >= branch;
-		let position = if response {
-			relative
-				.checked_sub(branch)
-				.ok_or(Error::Budget("QSVT branch index"))?
+		let mut steps = TransformStep::standard(self.values(), self.readout);
+		if adjoint {
+			steps
+				.rev()
+				.map(TransformStep::adjoint)
+				.try_for_each(visitor)
 		} else {
-			relative
-		};
-		self.branch_step(position, response)
-	}
-	fn branch_step(&self, position: usize, response: bool) -> Result<TransformStep> {
-		let degree = self.degree();
-		let phase = |i: usize| -> Result<f64> {
-			let value = *self
-				.phases
-				.get(i)
-				.ok_or(Error::Encoding("QSVT phase index"))?;
-			Ok(if response { value.neg() } else { value })
-		};
-		let rounds = degree
-			.checked_div(2)
-			.and_then(|n| n.checked_mul(4))
-			.ok_or(Error::Budget("QSVT round count"))?;
-		if position < rounds {
-			let k = degree
-				.checked_sub(
-					position
-						.checked_div(4)
-						.and_then(|n| n.checked_mul(2))
-						.ok_or(Error::Budget("QSVT round index"))?,
-				)
-				.ok_or(Error::Budget("QSVT phase index"))?;
-			Ok(match position % 4 {
-				0 => TransformStep::Projector {
-					left: false,
-					angle: phase(k)?,
-					response,
-				},
-				1 => TransformStep::Oracle {
-					adjoint: false,
-					response,
-				},
-				2 => TransformStep::Projector {
-					left: true,
-					angle: phase(k.checked_sub(1).ok_or(Error::Budget("QSVT phase index"))?)?,
-					response,
-				},
-				_ => TransformStep::Oracle {
-					adjoint: true,
-					response,
-				},
-			})
-		} else if degree.is_multiple_of(2) {
-			Ok(TransformStep::Projector {
-				left: false,
-				angle: phase(0)?,
-				response,
-			})
-		} else {
-			Ok(
-				match position
-					.checked_sub(rounds)
-					.ok_or(Error::Budget("QSVT terminal index"))?
-				{
-					0 => TransformStep::Projector {
-						left: false,
-						angle: phase(1)?,
-						response,
-					},
-					1 => TransformStep::Oracle {
-						adjoint: false,
-						response,
-					},
-					_ => TransformStep::Projector {
-						left: true,
-						angle: phase(0)?,
-						response,
-					},
-				},
-			)
+			steps.try_for_each(visitor)
 		}
 	}
 }

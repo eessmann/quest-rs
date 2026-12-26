@@ -55,9 +55,14 @@ is 0.001, and the symmetric Carleman lift order is fixed at two. Configuration D
 order is one or two. All five independent physical coordinates are retained.
 The stored history has two or three temporal nodes per slab, respectively.
 
-Both receipts are kept as recorded, in report schema v1. The example now writes v3,
-so a new run differs from them as follows. Every dimension, normalization, gate
-count, degree and shot count in the table is unchanged.
+The **2026-10-05 resource curves** retain the original receipts and table. The
+recorded inverse query counts are twice the current counts because the response
+branches used to query the source separately. For example, the degree-13 inverse
+used 26 matching queries per attempt and now uses 13. The inverse primitive
+counts also change because each projector rotation has a different gate stream.
+
+The receipts use report schema v1. The example now writes v3. Dimensions,
+normalizations, degrees and shot counts stay the same for completed rows.
 
 - v1 names the slabs `time_cells` and the temporal order `time_order` or `time_orders`.
   v3 names them `slabs`, `temporal_order` and `temporal_orders`, and moves each row's

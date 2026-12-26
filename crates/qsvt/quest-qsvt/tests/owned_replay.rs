@@ -21,6 +21,91 @@ fn shift(width: usize, offset: usize) -> quest_qsvt::Result<TensorShiftEncoding>
 	)
 }
 
+// A one-bit cyclic shift is a single X, so each source query is visible
+// in the gate stream independently of the semantic step count.
+#[googletest::gtest]
+fn both_response_states_share_every_source_query() -> googletest::Result<()> {
+	use quest_qsvt::replay::TransformStep;
+	let policy = NumericalPolicy::default();
+	let source = shift(1, 1)?;
+	for degree in (0..=9).chain([50, 51]) {
+		let schedule = TransformSchedule::from_parts(
+			source.descriptor()?,
+			vec![0.1; degree + 1],
+			0.0,
+			policy,
+		)?;
+		let transform = ReplayTransform::from_schedule(source.clone(), schedule, policy)?;
+		for adjoint in [false, true] {
+			let mut queries = 0;
+			let mut rotations = 0;
+			transform
+				.schedule()
+				.visit_steps::<quest_qsvt::Error>(adjoint, |step| {
+					match step {
+						TransformStep::Oracle { .. } => queries += 1,
+						TransformStep::Projector { .. } => rotations += 1,
+						_ => {}
+					}
+					Ok(())
+				})?;
+			googletest::expect_eq!(queries, degree);
+			googletest::expect_eq!(rotations, degree + 1);
+			let mut shifts = 0;
+			transform.visit_gates(adjoint, |gate| {
+				if gate.target == Some(0) {
+					googletest::expect_eq!(gate.control_mask, 0);
+					shifts += 1;
+				}
+				Ok(())
+			})?;
+			googletest::expect_eq!(shifts, degree);
+		}
+	}
+	Ok(())
+}
+
+#[googletest::gtest]
+fn standard_dense_queries_match_the_schedule_by_orientation() -> googletest::Result<()> {
+	use quest_qsvt::replay::TransformStep;
+	let policy = NumericalPolicy::default();
+	let source = shift(2, 1)?;
+	let encoding = source.projected_encoding(policy)?;
+	for degree in (0..=9).chain([50, 51]) {
+		let sequence = PhaseSequence::<WxSymmetric>::builder(vec![0.1; degree + 1]).build()?;
+		let schedule =
+			TransformSchedule::from_phase_sequence(source.descriptor()?, sequence.clone(), policy)?;
+		let mut scheduled = Vec::new();
+		schedule.visit_steps::<quest_qsvt::Error>(false, |step| {
+			if let TransformStep::Oracle { adjoint } = step {
+				scheduled.push(adjoint);
+			}
+			Ok(())
+		})?;
+		let dense = TransformBuilder::new()
+			.encoding(encoding.clone())
+			.standard(sequence)
+			.build()?;
+		let mut retained = Vec::new();
+		for instruction in dense.main().instructions() {
+			if let quest_compile::Operation::Oracle {
+				fragment, controls, ..
+			} = instruction.operation()
+			{
+				googletest::expect_true!(controls.is_empty());
+				retained.push(fragment.is_adjoint());
+			}
+		}
+		let counts = dense.query_counts();
+		googletest::expect_eq!(scheduled.len(), degree);
+		googletest::expect_eq!(retained, scheduled);
+		googletest::expect_eq!(counts.source_forward, degree.div_ceil(2));
+		googletest::expect_eq!(counts.source_adjoint, degree / 2);
+		googletest::expect_eq!(counts.retained_oracle_calls, retained.len());
+	}
+	Ok(())
+}
+
 fn stencil() -> quest_qsvt::Result<StructuredStencilEncoding> {
 	StructuredStencilEncoding::new(
 		1,

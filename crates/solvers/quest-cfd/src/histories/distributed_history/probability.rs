@@ -16,6 +16,7 @@ use crate::{
 	stage,
 };
 use quest::collective::{CollectiveRegister, Operation};
+use quest_qsvt::replay::TransformStep;
 /// Budgets for one readout, the observable's declared costs included; parent rank/node caps also
 /// apply.
 #[derive(Clone, Copy, Debug)]
@@ -345,6 +346,15 @@ impl PreparedHistoryInverse<'_, '_, '_> {
 		let declared =
 			ObservableDeclaration::admit(observable, self.layout.configuration_dimension())?;
 		let [attempt_work, selected_work] = plan.classical_work(&declared)?;
+		let mut queries = 0;
+		self.transform
+			.schedule()
+			.visit_steps(false, |step| -> Result<(), CfdError> {
+				if matches!(step, TransformStep::Oracle { .. }) {
+					queries = plus(queries, 1)?;
+				}
+				Ok(())
+			})?;
 		let cv = |x| u64::try_from(x).map_err(|_| CfdError::InvalidInput("sampling cost count"));
 		let mul = |a: u64, b: u64| {
 			a.checked_mul(b)
@@ -357,10 +367,7 @@ impl PreparedHistoryInverse<'_, '_, '_> {
 				plan.attempted_shots,
 				cv(self.report.rhs_preparation.elementary_gates)?,
 			)?,
-			inverse_matching_oracle_calls: mul(
-				plan.attempted_shots,
-				mul(2, cv(self.report.polynomial_degree)?)?,
-			)?,
+			inverse_matching_oracle_calls: mul(plan.attempted_shots, cv(queries)?)?,
 			measured_register_bits: mul(plan.attempted_shots, cv(self.report.qubits)?)?,
 			observable_identity: declared.identity,
 			classical_attempt_selection_work: attempt_work,

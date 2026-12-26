@@ -79,8 +79,9 @@ DG accuracy, PDE convergence or numerical execution error.
 For padded logical dimension D>1, the portable coherent RHS baseline uses 5D−6
 elementary gates and 2(D−1) coefficient queries, with distributed retained Walsh
 coefficients and admitted compile/transport work. There is no free state-loading
-oracle. Degree d native QSVT replays 2d complete matching oracles within 4d+5 semantic
-steps; lowering, signed-control scans, completed-permutation routing and native
+oracle. Degree d native QSVT makes d matching queries in 2d+4 semantic steps.
+Each of its d+1 projector rotations takes one pass over the local amplitudes.
+Lowering, signed-control scans, completed-permutation routing and native
 state work have their own runtime admission. The native simulator still stores its
 rank-owned part of the full 2^q register. Streaming input does not remove that cost.
 Offline reciprocal coefficients, synthesis and phase certification are replicated

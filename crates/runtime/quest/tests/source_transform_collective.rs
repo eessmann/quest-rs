@@ -107,10 +107,10 @@ where
 		},
 		|applied| {
 			within_envelope(applied, environment.communicator().size() > 1)?;
-			verify_that!(applied.telemetry.source_queries, eq(2 * DEGREE))?;
+			verify_that!(applied.telemetry.source_queries, eq(DEGREE))?;
 			verify_that!(
 				applied.telemetry.child_events,
-				eq(2 * DEGREE * children_per_query)
+				eq(DEGREE * children_per_query)
 			)
 		},
 	)
@@ -216,7 +216,7 @@ fn the_standard_layout_needs_only_a_shard_and_a_schedule() -> Result<()> {
 				},
 				|| environment.view().allocated_bytes(),
 				|register, adjoint, controls| prepared.apply(register, adjoint, controls),
-				|applied| verify_that!(applied.telemetry.source_queries, eq(2 * DEGREE)),
+				|applied| verify_that!(applied.telemetry.source_queries, eq(DEGREE)),
 			)
 		},
 	)

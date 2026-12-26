@@ -1,8 +1,9 @@
 //! Owned replay transform binding an encoding to a compact QSVT phase schedule.
+use super::gate::{ReplayGate, ReplayKind};
 use super::schedule::{TransformSchedule, TransformStep, payload_bytes};
 use crate::{Complex64, Error, NumericalPolicy, Result};
 use quest_qsp::{PhaseSequence, WxSymmetric};
-use std::ops::{Mul, Neg};
+use std::ops::Mul;
 
 /// Owns an arbitrary replay encoding and its bound compact QSVT phase schedule.
 #[derive(Clone, Debug)]
@@ -123,71 +124,60 @@ impl<E: crate::replay::ReplayEncoding> ReplayTransform<E> {
 	pub fn visit_gates(
 		&self,
 		adjoint: bool,
-		mut visitor: impl FnMut(crate::replay::ReplayGate) -> Result<()>,
+		mut visitor: impl FnMut(ReplayGate) -> Result<()>,
 	) -> Result<()> {
 		let descriptor = self.schedule.descriptor();
 		let width = descriptor.layout.num_qubits;
 		let response_mask = crate::matching::bit(width)?;
 		self.schedule.visit_steps(adjoint, |step| {
 			match step {
-				TransformStep::Hadamard => visitor(crate::replay::ReplayGate {
-					kind: crate::replay::ReplayKind::H,
+				TransformStep::Hadamard => visitor(ReplayGate {
+					kind: ReplayKind::H,
 					target: Some(width),
 					control_mask: 0,
 					control_value: 0,
 				})?,
 				TransformStep::ResponseRotation(angle) => {
-					visitor(crate::replay::ReplayGate {
-						kind: crate::replay::ReplayKind::Phase(angle.mul(-0.5)),
+					visitor(ReplayGate {
+						kind: ReplayKind::Phase(angle.mul(-0.5)),
 						target: None,
 						control_mask: 0,
 						control_value: 0,
 					})?;
-					visitor(crate::replay::ReplayGate {
-						kind: crate::replay::ReplayKind::Phase(angle),
+					visitor(ReplayGate {
+						kind: ReplayKind::Phase(angle),
 						target: None,
 						control_mask: response_mask,
 						control_value: response_mask,
 					})?;
 				}
-				TransformStep::Projector {
-					left,
-					angle,
-					response,
-				} => {
-					let value = if response { response_mask } else { 0 };
-					visitor(crate::replay::ReplayGate {
-						kind: crate::replay::ReplayKind::Phase(angle.neg()),
-						target: None,
-						control_mask: response_mask,
-						control_value: value,
-					})?;
+				TransformStep::Projector { left, angle } => {
 					let projector = if left {
 						&descriptor.left
 					} else {
 						&descriptor.right
 					};
-					projector.visit_cubes(width, |mask, fixed| {
-						// Two equal phases preserve every finite input angle without
-						// overflowing an intermediate doubled binary64 parameter.
-						let gate = crate::replay::ReplayGate {
-							kind: crate::replay::ReplayKind::Phase(angle),
+					let flip = |control_mask, control_value| ReplayGate {
+						kind: ReplayKind::X,
+						target: Some(width),
+						control_mask,
+						control_value,
+					};
+					// Conjugate Rz(2 angle) by a response flip inside the projector.
+					// The two diagonal phases keep every finite angle representable.
+					projector.visit_cubes(width, |mask, value| visitor(flip(mask, value)))?;
+					for (control_value, phase) in [(0, -angle), (response_mask, angle)] {
+						visitor(ReplayGate {
+							kind: ReplayKind::Phase(phase),
 							target: None,
-							control_mask: mask | response_mask,
-							control_value: fixed | value,
-						};
-						visitor(gate)?;
-						visitor(gate)
-					})?;
+							control_mask: response_mask,
+							control_value,
+						})?;
+					}
+					projector.visit_cubes(width, |mask, value| visitor(flip(mask, value)))?;
 				}
-				TransformStep::Oracle { adjoint, response } => {
-					self.encoding.visit_replay(adjoint, &mut |mut gate| {
-						gate.control_mask |= response_mask;
-						if response {
-							gate.control_value |= response_mask;
-						}
-						visitor(gate)
-					})?;
+				TransformStep::Oracle { adjoint } => {
+					self.encoding.visit_replay(adjoint, &mut visitor)?;
 				}
 			}
 			Ok(())
@@ -202,7 +192,7 @@ impl<E: crate::replay::ReplayEncoding> ReplayTransform<E> {
 		outer_mask: usize,
 		outer_value: usize,
 		adjoint: bool,
-		mut visitor: impl FnMut(crate::replay::ReplayGate) -> Result<()>,
+		mut visitor: impl FnMut(ReplayGate) -> Result<()>,
 	) -> Result<()> {
 		crate::replay::validate_mapping(
 			self.schedule.num_qubits()?,
@@ -218,7 +208,7 @@ impl<E: crate::replay::ReplayEncoding> ReplayTransform<E> {
 	///
 	/// It walks the schedule's steps over the encoding's own reference oracle and
 	/// never lowers to gates, so it checks [`Self::visit_gates`] independently.
-	/// Admission allows each oracle step one scratch copy of the half it acts on.
+	/// The oracle acts on each response half in turn, reusing one half of scratch space.
 	/// # Errors
 	/// Rejects full-state shape, nonfinite values and storage admission failures
 	/// before mutation, and propagates encoding reference failures.
@@ -248,11 +238,7 @@ impl<E: crate::replay::ReplayEncoding> ReplayTransform<E> {
 						}
 					}
 				}
-				TransformStep::Projector {
-					left,
-					angle,
-					response,
-				} => {
+				TransformStep::Projector { left, angle } => {
 					let projector = if left {
 						&descriptor.left
 					} else {
@@ -260,19 +246,20 @@ impl<E: crate::replay::ReplayEncoding> ReplayTransform<E> {
 					};
 					let space = projector.logical_space::<crate::encoding::Left>(width, policy)?;
 					let inside = Complex64::from_polar(1.0, angle);
-					let outside = inside.conj();
-					let block = if response { high } else { low };
-					for (coordinate, z) in block.iter_mut().enumerate() {
-						*z = z.mul(if space.contains_coordinate(coordinate) == Some(true) {
+					for (coordinate, (zero, one)) in low.iter_mut().zip(high).enumerate() {
+						let factor = if space.contains_coordinate(coordinate) == Some(true) {
 							inside
 						} else {
-							outside
-						});
+							inside.conj()
+						};
+						*zero = zero.mul(factor);
+						*one = one.mul(factor.conj());
 					}
 				}
-				TransformStep::Oracle { adjoint, response } => {
-					let block = if response { high } else { low };
-					self.encoding.apply_reference(block, adjoint, policy)?;
+				TransformStep::Oracle { adjoint } => {
+					for block in [low, high] {
+						self.encoding.apply_reference(block, adjoint, policy)?;
+					}
 				}
 			}
 			Ok::<(), Error>(())

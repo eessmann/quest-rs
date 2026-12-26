@@ -11,7 +11,7 @@ The stream is verified against the direct matching kernel, never against a secon
 ## Considered Options
 
 - **Two generators**, an in-memory one over the matching plan and one over the directory, tested against each other. That is the duplication ADR-0002 rules out: they were bit-for-bit identical, so the test proved nothing about either.
-- **A directory that hides leader status**, so the generator walks the whole cycle from every member to find its minimum: O(ΣL²) lookups. A shift-like colour is one cycle as long as the system, so N = 65,536 costs about 8.6·10⁹ lookups per pass, and a QSVT transform replays its source about twice per degree.
+- **A directory that hides leader status**, so the generator walks the whole cycle from every member to find its minimum: O(ΣL²) lookups. A shift-like colour is one cycle as long as the system, so N = 65,536 costs about 8.6·10⁹ lookups per pass. At the time, a degree-d QSVT transform replayed its source 2d times. The standard schedule now shares d queries across both response states.
 - **Stopping each walk at the first smaller member.** It is still quadratic for ascending cycles, which is exactly the shift-like case.
 - **A visited set inside the generator.** It breaks the generator's constant workspace, and on MPI each rank would need state the size of the whole encoding.
 - **An MPI directory for loaded matchings**, so a persisted matching could be replayed gate by gate across ranks. Every lookup was a broadcast, and only tests used it. Fused native preparation is the production path.

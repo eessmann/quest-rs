@@ -29,11 +29,11 @@ impl Controls {
 	pub const fn value(self) -> usize {
 		self.value
 	}
-	/// These controls, with one more on a qubit they do not use yet.
-	pub(in crate::qsvt) const fn also(self, bit: usize, set: bool) -> Self {
+	/// Add a positive control on a qubit outside the current mask.
+	pub(super) const fn with_one(self, bit: usize) -> Self {
 		Self {
 			mask: self.mask | bit,
-			value: self.value | if set { bit } else { 0 },
+			value: self.value | bit,
 		}
 	}
 }

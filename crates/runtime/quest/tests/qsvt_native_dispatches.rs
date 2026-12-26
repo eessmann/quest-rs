@@ -52,9 +52,9 @@ fn successful_run_counts_native_decompositions_and_hadamard_readout() -> Result<
 		.standard(PhaseSequence::<WxSymmetric>::builder(vec![0.2, 0.2]).build()?)
 		.build()?;
 	let expected = transform.materialize_block()?;
-	// Each branch has two projector-phase pairs: negative response 2*(3+7),
-	// positive response 2*(1+5). Source body costs 26 or16 (U, phase, Sx, matrix).
-	// H/Rz/H add3 =>32+42+3=77 circuit calls. Two cube projectors +3 probabilities.
+	// The source runs once. U costs 10 (three phases with one zero control
+	// and one Ry), the controlled phase 3, Sx 2 and the matrix 1.
+	// Two X/Rz/X projector rotations and H/Rz/H give 16 + 6 + 3 = 25.
 	let env = Environment::builder().build()?;
 	let mut prepared = env.qsvt().transform(transform.clone()).prepare()?;
 	let mut register = env.state_vector(QubitCount::new(3)?)?;
@@ -62,11 +62,11 @@ fn successful_run_counts_native_decompositions_and_hadamard_readout() -> Result<
 		register.init_zero()?;
 		let result = prepared.run(&mut register)?;
 		let report = result.mass().native_dispatches();
-		expect_that!(report.circuit(), eq(77));
+		expect_that!(report.circuit(), eq(25));
 		expect_that!(report.projection(), eq(2));
 		expect_that!(report.readout(), eq(3));
 		expect_that!(report.state_management(), eq(0));
-		expect_that!(report.total(), eq(82));
+		expect_that!(report.total(), eq(30));
 		let actual = result.logical_snapshot()?;
 		expect_that!(actual[(0, 0)].re, near(expected[(0, 0)].re, 2e-12));
 		expect_that!(actual[(0, 0)].im, near(expected[(0, 0)].im, 2e-12));
@@ -82,13 +82,13 @@ fn successful_run_counts_native_decompositions_and_hadamard_readout() -> Result<
 	let observed = overlap.run()?;
 	let report = observed.native_dispatches();
 	// The added outer control is positive, so circuit toggles are unchanged.
-	// Each conditional projection adds2 projectors and2 clone/add operations;
-	// restoration/readout add2 clones; readout has4 probabilities and3 gates.
-	expect_that!(report.circuit(), eq(77));
+	// Each conditional projection adds 2 projectors and 2 clone/add operations.
+	// Restoration and readout add 2 clones, 4 probabilities and 3 gates.
+	expect_that!(report.circuit(), eq(25));
 	expect_that!(report.projection(), eq(6));
 	expect_that!(report.readout(), eq(7));
 	expect_that!(report.state_management(), eq(6));
-	expect_that!(report.total(), eq(96));
+	expect_that!(report.total(), eq(44));
 	expect_that!(observed.overlap().re, near(expected[(0, 0)].re, 2e-12));
 	expect_that!(observed.overlap().im, near(expected[(0, 0)].im, 2e-12));
 	Ok(())

@@ -9,6 +9,19 @@ SPEC = importlib.util.spec_from_file_location("weighted_runner", Path(__file__).
 runner = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(runner)
 
+
+V1 = "quest-persisted-weighted-transform-row-v1"
+V2 = "quest-persisted-weighted-transform-row-v2"
+
+
+def validate_historical_row(row, mode, parts):
+    """Check archived measurements independently of live job admission."""
+    schema = row.get("schema") if isinstance(row, dict) else None
+    runner.require(schema in (V1, V2), "historical row version")
+    runner.validate_receipt(row, mode, parts, schema=schema,
+                            queries_per_degree=2, charge_clone_and_preflight=schema == V1)
+
+
 class Contract(unittest.TestCase):
     def rejected(self):
         return {"schema": runner.ROW_SCHEMA, "mode": "replay", "world_rank": 0,
@@ -27,13 +40,42 @@ class Contract(unittest.TestCase):
         row = self.rejected(); row["claims"]["rigorous_inverse_certificate"] = True
         with self.assertRaises(ValueError): runner.validate_row(row, "replay", 1)
 
+    def test_live_runs_require_v3_even_for_an_early_rejection(self):
+        for version in (1, 2, 3):
+            row = self.rejected()
+            row["schema"] = f"quest-persisted-weighted-transform-row-v{version}"
+            with self.subTest(version=version):
+                if version == 3:
+                    runner.validate_row(row, "replay", 1)
+                else:
+                    with self.assertRaises(ValueError):
+                        runner.validate_row(row, "replay", 1)
+
+    def test_october_attempt_four_has_all_28_original_v1_receipts(self):
+        dataset = (Path(__file__).resolve().parents[2] / "data" /
+                   "2026-10-06-persisted-weighted-transform" / "attempt-4" / "dataset")
+        count = 0
+        for mode, parts in runner.REQUESTS:
+            for rank in range(parts):
+                path = dataset / f"receipt-{mode}-world{parts}-rank{rank}.json"
+                row = runner.decode(runner.bounded_read(path, runner.RECEIPT_BYTES))
+                with self.subTest(file=path.name):
+                    self.assertEqual(row["schema"], V1)
+                    self.assertEqual(row["world_rank"], rank)
+                    self.assertEqual(row["status"], "completed")
+                    validate_historical_row(row, mode, parts)
+                    with self.assertRaises(ValueError):
+                        runner.validate_row(row, mode, parts)
+                count += 1
+        self.assertEqual(count, 28)
+
     def test_genuine_saved_early_rejection_receipts(self):
         folder=Path(__file__).with_name('fixtures')
         provenance=json.loads((folder/'provenance.json').read_text())
         for entry in provenance['fixtures']:
             path=folder/entry['file']
             self.assertEqual(runner.digest(path),entry['sha256'])
-            row=runner.decode(path.read_bytes());runner.validate_row(row,'replay',1)
+            row=runner.decode(path.read_bytes());validate_historical_row(row,'replay',1)
             self.assertEqual(row['status'],'rejected')
         row=runner.decode((folder/'loader-rejected.json').read_bytes())
         self.assertEqual(row['stages']['completed_children'],0)
@@ -50,18 +92,43 @@ class Contract(unittest.TestCase):
         self.assertEqual(row['status'],'completed')
         self.assertEqual(row['parts'],1)
         self.assertTrue(all(c['application_payload_ceiling']==0 for c in row['stages']['children']))
-        runner.validate_row(row,'compile',1)
+        validate_historical_row(row,'compile',1)
         for value in [-1,0.0,False,True,8388609]:
             invalid=copy.deepcopy(row);invalid['stages']['children'][0]['application_payload_ceiling']=value
-            with self.subTest(value=value),self.assertRaises(ValueError):runner.validate_row(invalid,'compile',1)
+            with self.subTest(value=value),self.assertRaises(ValueError):validate_historical_row(invalid,'compile',1)
         invalid=copy.deepcopy(row);invalid['stages']['children'][0]['constructor_work']=0
-        with self.assertRaises(ValueError):runner.validate_row(invalid,'compile',1)
-        with self.assertRaises(ValueError):runner.children(row['stages'],2)
+        with self.assertRaises(ValueError):validate_historical_row(invalid,'compile',1)
+        invalid = copy.deepcopy(row)
+        invalid.update(world_parts=2, parts=2)
+        with self.assertRaises(ValueError):
+            validate_historical_row(invalid, "compile", 2)
+
+    def test_original_v2_compilation_and_replays_are_historical_only(self):
+        folder = Path(__file__).with_name("fixtures")
+        provenance = runner.decode((folder / "completed-v2-provenance.json").read_bytes())
+        self.assertEqual([(r["mode"], r["world_parts"]) for r in provenance["receipts"]],
+                         [("compile", 1), ("replay", 1), ("replay", 2)])
+        for run in provenance["receipts"]:
+            mode, parts = run["mode"], run["world_parts"]
+            self.assertEqual(len(run["files"]), parts)
+            for rank, entry in enumerate(run["files"]):
+                path = folder / entry["file"]
+                with self.subTest(file=path.name):
+                    self.assertEqual(runner.digest(path), entry["sha256"])
+                    row = runner.decode(runner.bounded_read(path, runner.RECEIPT_BYTES))
+                    self.assertEqual(row["schema"], V2)
+                    self.assertEqual(row["world_rank"], rank)
+                    self.assertEqual(row["status"], "completed")
+                    validate_historical_row(row, mode, parts)
+                    with self.assertRaises(ValueError):
+                        runner.validate_row(row, mode, parts)
 
     def test_accepts_what_the_example_really_writes(self):
         import hashlib
         folder=Path(__file__).with_name('fixtures')
         provenance=runner.decode((folder/'completed-provenance.json').read_bytes())
+        self.assertEqual([(r["mode"], r["world_parts"]) for r in provenance["receipts"]],
+                         [("compile", 1), ("replay", 1), ("replay", 2)])
         for mode,parts,files in [(e['mode'],e['world_parts'],e['files']) for e in provenance['receipts']]:
             rows=[]
             for entry in files:
@@ -72,23 +139,45 @@ class Contract(unittest.TestCase):
                     self.assertEqual(row['schema'],runner.ROW_SCHEMA)
                     self.assertEqual(row['status'],'completed')
                     runner.validate_row(row,mode,parts)
+                    with self.assertRaises(ValueError):
+                        validate_historical_row(row, mode, parts)
                 rows.append(row)
             runner.validate_coverage(rows,mode,parts)
 
-    def test_each_row_version_has_only_its_own_charges(self):
+    def test_each_row_version_has_only_its_own_charges_and_query_counts(self):
         import copy
-        folder=Path(__file__).with_name('fixtures')
-        recorded=runner.decode((folder/'compile-completed.json').read_bytes())
-        self.assertEqual(recorded['schema'],runner.RECORDED_ROW_SCHEMA)
-        runner.validate_row(recorded,'compile',1)
-        relabelled=copy.deepcopy(recorded);relabelled['schema']=runner.ROW_SCHEMA
-        with self.assertRaises(ValueError):runner.validate_row(relabelled,'compile',1)
-        row=self.completed_replay();row['schema']=runner.RECORDED_ROW_SCHEMA
-        with self.assertRaises(ValueError):runner.validate_row(row,'replay',1)
-        for child in row['stages']['children']:child['source_clone_bytes']=1
-        with self.assertRaises(ValueError):runner.validate_row(row,'replay',1)
-        for call in row['result']['calls']:call['admission']['preflight_work']=1
-        runner.validate_row(row,'replay',1)
+        for version in (V1, V2, runner.ROW_SCHEMA):
+            row = self.completed_replay()
+            row["schema"] = version
+            historical = version in (V1, V2)
+            validate = validate_historical_row if historical else runner.validate_row
+            if historical:
+                for call in row["result"]["calls"]:
+                    call["routing"].update(source_queries=2, child_events=6)
+            if version == V1:
+                for child in row["stages"]["children"]:
+                    child["source_clone_bytes"] = 1
+                for call in row["result"]["calls"]:
+                    call["admission"]["preflight_work"] = 1
+            with self.subTest(version=version):
+                validate(row, "replay", 1)
+                wrong_counts = [(1, 3), (1, 6), (2, 3)] if historical else [(2, 6), (1, 6), (2, 3)]
+                for queries, events in wrong_counts:
+                    invalid = copy.deepcopy(row)
+                    invalid["result"]["calls"][1]["routing"].update(
+                        source_queries=queries, child_events=events)
+                    with self.assertRaisesRegex(ValueError, "actual source call receipt"):
+                        validate(invalid, "replay", 1)
+                for field in ("source_clone_bytes", "preflight_work"):
+                    invalid = copy.deepcopy(row)
+                    target = (invalid["stages"]["children"][2] if field == "source_clone_bytes"
+                              else invalid["result"]["calls"][2]["admission"])
+                    if version == V1:
+                        del target[field]
+                    else:
+                        target[field] = 1
+                    with self.assertRaises(ValueError):
+                        validate(invalid, "replay", 1)
 
     def test_boolean_substitution_is_not_numeric_policy(self):
         for section,key in [('claims','rigorous_inverse_certificate'),('fixed','response')]:
@@ -112,7 +201,7 @@ class Contract(unittest.TestCase):
         freeze={'schema':'quest-persisted-weighted-phase-freeze-v1','dimension':32,'max_degree':81,'reciprocal_tolerance':1e-4,'degree':1,'alpha':1.25,'scale':scale,'error_bound':1e-5,'certificate':None,'source_identity':4,'construction_identity':5,'coefficients':[0.,.5],'coefficient_sha256':hashlib.sha256(struct.pack('<dd',0.,.5)).hexdigest(),'phase_sha256':'0'*64,'spectrum_lower':lo,'spectrum_upper':hi,'physical_rescaling':1/(1.25*scale),'synthesis':{'algorithm':'InverseNlftDivideConquer','backend':'Scalar','max_completion_grid':16384,'response_tolerance':1e-11,'contractivity_margin':1e-12,'limits':{'length':16384,'bytes':33554432,'work':1000000000},'completion_grid':128,'completion_residual':1e-12,'reconstruction_residual':1e-12},'finite_polynomial_success':(.5*sigma/1.25)**2,'reciprocal_ideal_success':(1.25*scale/sigma)**2,'coefficient_rounding_bound':0.,'constructor_retained_polynomial_bytes':512,'spectral_evidence':'synthetic test shape only','phase_format':'existing QspInput::Symmetric JSON','construction':{}}
         calls=[]
         for i in range(3):
-            calls.append({'index':i,'adjoint':i==1,'fresh_basis_rhs':True,'coherent_rhs_identity_gates':0,'application':stage,'readout_stage':stage,'status':'accuracy-passed','local_simulator_initialization':{'max_rank_work_ceiling':4000000,'stage':stage},'readout':{'system_coordinates_visited':32,'total_probability':1.,'success_probability':.3,'relative_vector_error':1e-4,'relative_residual':1e-4,'recovered_norm_squared':32/13},'routing':{'source_queries':2,'child_events':6,'exact':True,'routing':{k:1 for k in runner.ROUTING}},'admission':{k:1 for k in ['max_rank_work','aggregate_work','native_dispatches','aggregate_application_payload_ceiling','control_calls','managed_rank_peak_bytes']}})
+            calls.append({'index':i,'adjoint':i==1,'fresh_basis_rhs':True,'coherent_rhs_identity_gates':0,'application':stage,'readout_stage':stage,'status':'accuracy-passed','local_simulator_initialization':{'max_rank_work_ceiling':4000000,'stage':stage},'readout':{'system_coordinates_visited':32,'total_probability':1.,'success_probability':.3,'relative_vector_error':1e-4,'relative_residual':1e-4,'recovered_norm_squared':32/13},'routing':{'source_queries':1,'child_events':3,'exact':True,'routing':{k:1 for k in runner.ROUTING}},'admission':{k:1 for k in ['max_rank_work','aggregate_work','native_dispatches','aggregate_application_payload_ceiling','control_calls','managed_rank_peak_bytes']}})
         row['result']={'status':'completed','freeze':freeze,'calls':calls,'rigorous_inverse_certificate':None,'native_os_overhead_bytes':None,'cumulative_max_rank_work':3,'fixed_declared_three_apply_work_ceiling':24000000000,'phase_import':stage,'transform_construction':stage}
         return row
 
@@ -370,8 +459,10 @@ class Contract(unittest.TestCase):
 
     def test_telemetry_checked_rollup_and_missing_current_receipts(self):
         router={k:1 for k in runner.ROUTING}
-        receipts=[{"source_queries":2,"child_events":6,"exact":True,"routing":router.copy()} for _ in range(2)]
+        receipts=[{"source_queries":1,"child_events":3,"exact":True,"routing":router.copy()} for _ in range(2)]
         merged=runner.rollup(receipts)
+        self.assertEqual(merged["source_queries"],2)
+        self.assertEqual(merged["child_events"],6)
         self.assertEqual(merged["routing"]["sent_bytes"],2)
         self.assertEqual(merged["routing"]["maximum_batch_pairs"],1)
         receipts[0]["routing"]["sent_bytes"]=runner.U64_MAX

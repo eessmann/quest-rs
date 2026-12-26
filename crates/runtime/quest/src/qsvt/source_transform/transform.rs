@@ -27,19 +27,11 @@ pub struct PreparedSourceTransform<'env, S: PreparedSource<'env>> {
 	limits: ExecutionLimits,
 	id: Sequence,
 }
-/// The local admission of each of the four query patterns the schedule uses.
+/// Local admission for each source orientation the schedule uses.
 pub struct TransformAdmission<A> {
 	adjoint: bool,
 	controls: Controls,
-	queries: [Option<Admission<A>>; 4],
-}
-const fn pattern(adjoint: bool, response: bool) -> usize {
-	match (adjoint, response) {
-		(false, false) => 0,
-		(false, true) => 1,
-		(true, false) => 2,
-		(true, true) => 3,
-	}
+	queries: [Option<Admission<A>>; 2],
 }
 
 impl<'env, S: PreparedSource<'env>> PreparedSourceTransform<'env, S> {
@@ -184,7 +176,7 @@ impl<'env, S: PreparedSource<'env>> Part<'env> for PreparedSourceTransform<'env,
 	fn limits(&self) -> &ExecutionLimits {
 		&self.limits
 	}
-	/// Walk the schedule once, admitting each of the at most four query patterns once.
+	/// Walk the schedule once and admit each required source orientation once.
 	fn admit_locally(
 		&self,
 		deployment: RegisterDeployment,
@@ -197,21 +189,19 @@ impl<'env, S: PreparedSource<'env>> Part<'env> for PreparedSourceTransform<'env,
 			.phase_envelope(deployment)
 			.ok_or(crate::Error::Overflow)?;
 		let rollup = rollup(deployment.nodes())?;
-		let mut queries = [None, None, None, None];
+		let mut queries = [None, None];
 		let mut envelope = ExecutionEnvelope::default();
 		self.schedule.visit_steps(adjoint, |step| -> Result<()> {
 			match step {
-				TransformStep::Oracle { adjoint, response } => {
+				TransformStep::Oracle { adjoint } => {
 					let slot = queries
-						.get_mut(pattern(adjoint, response))
+						.get_mut(usize::from(adjoint))
 						.ok_or(crate::Error::Overflow)?;
 					let query: &mut Admission<_> = match slot {
 						Some(query) => query,
-						None => slot.insert(self.source.admit_locally(
-							deployment,
-							adjoint,
-							self.layout.branch(response, controls),
-						)?),
+						None => {
+							slot.insert(self.source.admit_locally(deployment, adjoint, controls)?)
+						}
 					};
 					envelope = envelope.then(query.envelope)?.then(rollup)?;
 				}
@@ -257,12 +247,14 @@ impl<'env, S: PreparedSource<'env>> Part<'env> for PreparedSourceTransform<'env,
 		let mut telemetry = RoutingTelemetry::default();
 		schedule.visit_steps(admitted.adjoint, |step| -> Result<()> {
 			match step {
-				TransformStep::Oracle { adjoint, response } => {
+				TransformStep::Oracle { adjoint } => {
 					let query = admitted
 						.queries
-						.get(pattern(adjoint, response))
+						.get(usize::from(adjoint))
 						.and_then(Option::as_ref)
-						.ok_or(crate::Error::Value("a query pattern was not admitted"))?;
+						.ok_or(crate::Error::Value(
+							"the source orientation was not admitted",
+						))?;
 					telemetry.query(source.apply_admitted(
 						effect,
 						token,
@@ -270,16 +262,9 @@ impl<'env, S: PreparedSource<'env>> Part<'env> for PreparedSourceTransform<'env,
 						&query.admitted,
 					)?);
 				}
-				TransformStep::Projector {
-					left,
-					angle,
-					response,
-				} => layout.phase(
-					effect.register(register),
-					left,
-					angle,
-					layout.branch(response, controls),
-				)?,
+				TransformStep::Projector { left, angle } => {
+					layout.phase(effect.register(register), left, angle, controls)?;
+				}
 				TransformStep::Hadamard | TransformStep::ResponseRotation(_) => {
 					layout.response_gates(step, controls, |gate| {
 						executor.apply_gate(token, effect.register(register), gate)

@@ -134,7 +134,7 @@ fn mpi_two_and_four_rank_root_synthesis_preserve_embedded_and_overlap_mass()
 			result
 				.pointer("/mass/native_dispatches/total")
 				.and_then(serde_json::Value::as_u64),
-			some(eq(16))
+			some(eq(15))
 		);
 		expect_that!(
 			result
@@ -180,7 +180,7 @@ fn mpi_two_and_four_rank_root_synthesis_preserve_embedded_and_overlap_mass()
 			result
 				.pointer("/mass/native_dispatches/total")
 				.and_then(serde_json::Value::as_u64),
-			some(eq(30))
+			some(eq(29))
 		);
 		expect_that!(
 			result

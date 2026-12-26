@@ -1,8 +1,5 @@
 #![cfg(all(feature = "qsvt", feature = "mpi", quest_native_mpi))]
-#![allow(
-	clippy::panic_in_result_fn,
-	reason = "Bounded MPI routing counters are compared against independently dispatched native child events"
-)]
+use googletest::prelude::*;
 use quest::{
 	Complex64, MemoryBudget, QubitCount,
 	collective::{CollectiveEnvironment, MpiRuntime},
@@ -22,11 +19,10 @@ use quest_qsp::{PhaseSequence, WxSymmetric};
 use quest_qsvt::NumericalPolicy;
 use quest_qsvt::portfolio::LcuStep;
 use quest_qsvt::replay::{TransformSchedule, TransformStep};
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 fn children<'env, 'comm, 'runtime>(
 	environment: &'env CollectiveEnvironment<'comm, 'runtime>,
-) -> TestResult<Vec<(Complex64, PreparedMatching<'env, 'comm, 'runtime>)>> {
+) -> Result<Vec<(Complex64, PreparedMatching<'env, 'comm, 'runtime>)>> {
 	let comm = environment.communicator();
 	let rank = usize::try_from(comm.rank())?;
 	let parts = usize::try_from(comm.size())?;
@@ -88,24 +84,24 @@ const fn counters(s: RoutingStatistics) -> [usize; 9] {
 		s.point_to_point_received_bytes,
 	]
 }
-fn accumulate(total: &mut [usize; 9], s: RoutingStatistics) -> TestResult {
+fn accumulate(total: &mut [usize; 9], s: RoutingStatistics) -> Result<()> {
 	for (i, next) in counters(s).into_iter().enumerate() {
-		let current = total.get_mut(i).ok_or("counter field")?;
+		let current = total.get_mut(i).or_fail()?;
 		*current = if i == 2 || i == 3 {
 			(*current).max(next)
 		} else {
-			current.checked_add(next).ok_or("counter overflow")?
+			current.checked_add(next).or_fail()?
 		};
 	}
 	Ok(())
 }
-#[test]
+#[gtest]
 #[allow(
 	clippy::too_many_lines,
 	clippy::arithmetic_side_effects,
 	reason = "One fixed 128-amplitude MPI lifecycle compares native child/source totals without shared expected aggregation"
 )]
-fn successful_apply_receipts_cover_every_child_and_source_query() -> TestResult {
+fn successful_apply_receipts_cover_every_child_and_source_query() -> Result<()> {
 	if std::env::var("QUEST_ROUTING_TELEMETRY_CHILD").is_err() {
 		for (parts, split) in [(1, false), (2, false), (4, false), (8, false), (4, true)] {
 			let output = quest_test_support::mpi::MpiTest::new(
@@ -124,12 +120,13 @@ fn successful_apply_receipts_cover_every_child_and_source_query() -> TestResult 
 				if split { "1" } else { "0" },
 			)
 			.output()?;
-			assert!(
-				output.status.success(),
-				"{parts}/{split}: {} {}",
-				String::from_utf8_lossy(&output.stdout),
-				String::from_utf8_lossy(&output.stderr)
-			);
+			verify_true!(output.status.success()).with_failure_message(|| {
+				format!(
+					"{parts}/{split}: {} {}",
+					String::from_utf8_lossy(&output.stdout),
+					String::from_utf8_lossy(&output.stderr)
+				)
+			})?;
 		}
 		return Ok(());
 	}
@@ -160,7 +157,7 @@ fn successful_apply_receipts_cover_every_child_and_source_query() -> TestResult 
 	let mut lcu = environment.prepare_matching_lcu(children(&environment)?, vec![2, 3], limits)?;
 	let mut register = environment.state_vector_local(QubitCount::new(7)?)?;
 	register.init_zero()?;
-	assert_eq!(lcu.plan().surviving_indices(), &[0, 2, 3]);
+	verify_eq!(lcu.plan().surviving_indices(), &[0, 2, 3])?;
 	for adjoint in [false, true] {
 		for value in [0, 16] {
 			let mut expected = [0; 9];
@@ -201,28 +198,28 @@ fn successful_apply_receipts_cover_every_child_and_source_query() -> TestResult 
 			let retained = environment.view().allocated_bytes();
 			let controls = Controls::new(16, value)?;
 			let receipt = lcu.apply(&mut register, adjoint, controls)?.telemetry;
-			assert!(receipt.exact);
-			assert_eq!(receipt.child_events, events);
-			assert_eq!(receipt.source_queries, 0);
-			assert_eq!(counters(receipt.routing), expected);
-			assert_eq!(environment.view().allocated_bytes(), retained);
+			verify_true!(receipt.exact)?;
+			verify_eq!(receipt.child_events, events)?;
+			verify_eq!(receipt.source_queries, 0)?;
+			verify_eq!(counters(receipt.routing), expected)?;
+			verify_eq!(environment.view().allocated_bytes(), retained)?;
 			if parts > 1 {
-				assert!(receipt.routing.point_to_point_sent_bytes > 0);
+				verify_true!(receipt.routing.point_to_point_sent_bytes > 0)?;
 			}
 			let state =
 				register.read_local_amplitudes(0, register.deployment().local_amplitudes())?;
-			assert!(
+			verify_true!(
 				lcu.apply(&mut register, adjoint, Controls::new(1, 0)?)
 					.is_err()
-			);
+			)?;
 			let pressure = environment.reserve_external_bytes(
 				environment.view().memory_budget().bytes() - environment.view().allocated_bytes(),
 			)?;
-			assert!(lcu.admit(&register, adjoint, controls).is_err());
-			assert!(lcu.apply(&mut register, adjoint, controls).is_err());
+			verify_true!(lcu.admit(&register, adjoint, controls).is_err())?;
+			verify_true!(lcu.apply(&mut register, adjoint, controls).is_err())?;
 			// The readout itself needs memory.
 			drop(pressure);
-			assert_eq!(register.read_local_amplitudes(0, state.len())?, state);
+			verify_eq!(register.read_local_amplitudes(0, state.len())?, state)?;
 		}
 	}
 	let schedule = TransformSchedule::from_phase_sequence(
@@ -240,9 +237,10 @@ fn successful_apply_receipts_cover_every_child_and_source_query() -> TestResult 
 		transform
 			.schedule()
 			.visit_steps(adjoint, |step| -> quest::qsvt::Result<()> {
-				if let TransformStep::Oracle { adjoint, response } = step {
-					let controls = Controls::new(16, usize::from(response) * 16)?;
-					let receipt = reference.apply(&mut register, adjoint, controls)?.telemetry;
+				if let TransformStep::Oracle { adjoint } = step {
+					let receipt = reference
+						.apply(&mut register, adjoint, Controls::NONE)?
+						.telemetry;
 					accumulate(&mut expected, receipt.routing)
 						.map_err(|_| quest::Error::Overflow)?;
 					queries += 1;
@@ -254,29 +252,29 @@ fn successful_apply_receipts_cover_every_child_and_source_query() -> TestResult 
 		let receipt = transform
 			.apply(&mut register, adjoint, Controls::NONE)?
 			.telemetry;
-		assert!(receipt.exact);
-		assert_eq!(receipt.source_queries, queries);
-		assert_eq!(receipt.source_queries, 6);
-		assert_eq!(receipt.child_events, events);
-		assert_eq!(counters(receipt.routing), expected);
-		assert_eq!(environment.view().allocated_bytes(), retained);
+		verify_true!(receipt.exact)?;
+		verify_eq!(receipt.source_queries, queries)?;
+		verify_eq!(receipt.source_queries, 3)?;
+		verify_eq!(receipt.child_events, events)?;
+		verify_eq!(counters(receipt.routing), expected)?;
+		verify_eq!(environment.view().allocated_bytes(), retained)?;
 		let state = register.read_local_amplitudes(0, register.deployment().local_amplitudes())?;
-		assert!(
+		verify_true!(
 			transform
 				.apply(&mut register, adjoint, Controls::new(16, 0)?)
 				.is_err()
-		);
+		)?;
 		let pressure = environment.reserve_external_bytes(
 			environment.view().memory_budget().bytes() - environment.view().allocated_bytes(),
 		)?;
-		assert!(
+		verify_true!(
 			transform
 				.apply(&mut register, adjoint, Controls::NONE)
 				.is_err()
-		);
+		)?;
 		// The readout itself needs memory.
 		drop(pressure);
-		assert_eq!(register.read_local_amplitudes(0, state.len())?, state);
+		verify_eq!(register.read_local_amplitudes(0, state.len())?, state)?;
 	}
 	// Degree zero still executes response/projector primitives, but dispatches no source.
 	let source = environment.prepare_matching_lcu(children(&environment)?, vec![2, 3], limits)?;
@@ -289,9 +287,9 @@ fn successful_apply_receipts_cover_every_child_and_source_query() -> TestResult 
 	let mut zero =
 		PreparedSourceTransform::prepare(source, 4, schedule, TransformLimits::default())?;
 	let empty = zero.apply(&mut register, false, Controls::NONE)?.telemetry;
-	assert!(empty.exact);
-	assert_eq!(empty.source_queries, 0);
-	assert_eq!(empty.child_events, 0);
-	assert_eq!(counters(empty.routing), [0; 9]);
+	verify_true!(empty.exact)?;
+	verify_eq!(empty.source_queries, 0)?;
+	verify_eq!(empty.child_events, 0)?;
+	verify_eq!(counters(empty.routing), [0; 9])?;
 	Ok(())
 }

@@ -160,7 +160,7 @@ The subscript $b$ here is an integer approximation parameter, distinct from the 
 
 The implementation forms Chebyshev coefficients with positive-binomial interval recurrences, accounts for discarded coefficient tails and coefficient rounding, and verifies the resulting global bound. Chebyshev truncation can make the retained degree far smaller than the formal degree $2b-1$. This is an implementation of this geometric approximant, not a claim of optimal reciprocal degree.
 
-The existing QSP synthesis backend produces candidate phases; its nonlinear-Fourier foundations are related to [Laneve's GQSP/NLFT analysis](https://arxiv.org/abs/2503.03026v2). A separate certification stage bounds the actual rounded projector response. The replayed transform includes two coherent response branches and their readout; count its actual encoding calls and gates rather than interpreting polynomial degree as total execution work.
+The existing QSP synthesis backend produces candidate phases; its nonlinear-Fourier foundations are related to [Laneve's GQSP/NLFT analysis](https://arxiv.org/abs/2503.03026v2). A separate certification stage bounds the actual rounded projector response. The two coherent response branches share all $d$ encoding queries at degree $d$. Each projector rotation flips the response inside its projector, rotates it about Z and flips it back. The native executor applies the same signed phases in one pass over the amplitudes.
 
 The reusable residual admission API preserves a conditional bound
 

@@ -45,7 +45,7 @@ fn main() -> quest_qsvt::Result<()> {
     assert!((block[(0, 0)] - Complex64::new(0.15, 0.2)).norm() < 1e-12);
     assert_eq!(transform.normalization().get(), 2.0);
     assert_eq!(transform.degree(), 1);
-    assert_eq!(transform.query_counts().source_forward, 2);
+    assert_eq!(transform.query_counts().source_forward, 1);
     assert_eq!(transform.query_counts().source_adjoint, 0);
     Ok(())
 }
@@ -255,16 +255,26 @@ appends high qubits; every projection fixes them to zero.
 ## Query accounting and resource limits
 
 `degree()` and `query_counts().semantic` count the phase/control degree `d`.
-The forward/adjoint fields count retained applications of the supplied source,
-including controlled branches and the odd multiplication continuation:
+The forward and adjoint fields count applications of the supplied source,
+including the odd multiplication continuation.
 
 | Route | Forward source calls | Adjoint source calls |
 | --- | --- | --- |
-| Standard | `d + (d mod 2)` | `d - (d mod 2)` |
+| Standard | `ceil(d / 2)` | `floor(d / 2)` |
 | Direct | `d` | `0` |
 | Any Hermitianized route | `d` | `d` |
 | Multiplication even | `d` | `d` |
 | Multiplication odd | `d + 1` | `d` |
+
+The standard route shares each query between the two response states. It
+alternates `U` and `U†`, starting with `U`, and makes no queries at degree zero.
+Each projector rotation has opposite signs on the two response states. For
+coordinate spaces, a flip of the response inside the projector precedes and
+follows `Rz(2φ)`. For a numerical projector `P`, each response state selects
+one of the two nonzero blocks `cos(φ) I ± i sin(φ) (2P − I)`. Storing the
+blocks separately keeps the original source width and uses `2N²` entries
+for a source of dimension `N`. This preserves the supplied `P` even when
+rounding makes `P²` differ from `P`.
 
 `retained_oracle_calls` additionally counts structural wrapper instructions and
 nested source calls. None of these is a native FFI-call or density-operation

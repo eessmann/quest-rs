@@ -255,9 +255,9 @@ fn standard_degree_three_preserves_wx_conventions_on_rectangular_complex_inputs(
 		});
 		expect_matrix(transform.materialize_block()?.as_ref(), expected.as_ref());
 		expect_that!(transform.query_counts().semantic, eq(3));
-		expect_that!(transform.query_counts().source_forward, eq(4));
-		expect_that!(transform.query_counts().source_adjoint, eq(2));
-		expect_that!(transform.query_counts().retained_oracle_calls, eq(6));
+		expect_that!(transform.query_counts().source_forward, eq(2));
+		expect_that!(transform.query_counts().source_adjoint, eq(1));
+		expect_that!(transform.query_counts().retained_oracle_calls, eq(3));
 	}
 	Ok(())
 }

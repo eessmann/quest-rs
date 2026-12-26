@@ -2,6 +2,7 @@
 	clippy::panic_in_result_fn,
 	reason = "Bounded resource admission and independent circuit-count assertions"
 )]
+use googletest::prelude::*;
 use quest_cfd::{
 	CfdError,
 	histories::history::HistorySystem,
@@ -140,9 +141,8 @@ fn source_compile_and_live_overlap_limits_reject_before_counting() -> Result<(),
 	);
 	Ok(())
 }
-#[test]
-fn actual_inverse_schedule_and_real_diagonal_recipe_charge_repeated_attempts()
--> Result<(), CfdError> {
+#[gtest]
+fn actual_inverse_schedule_and_real_diagonal_recipe_charge_repeated_attempts() -> Result<()> {
 	let h = history(false)?;
 	let population = BasisIndicator::new(2, 0)?;
 	let observation = ObservationResourceRequest {
@@ -171,38 +171,47 @@ fn actual_inverse_schedule_and_real_diagonal_recipe_charge_repeated_attempts()
 		}),
 		Some(observation),
 	)?;
-	assert_eq!(r.status, "constructed-resources-counted", "{r:?}");
+	verify_eq!(r.status, "constructed-resources-counted")
+		.with_failure_message(|| format!("{r:?}"))?;
 	let inv = r
 		.inverse
 		.ok_or(CfdError::Assembly("missing inverse cost"))?;
-	assert_eq!(inv.oracle_calls_forward, 2 * inv.degree);
-	assert_eq!(inv.oracle_calls_adjoint, 2 * inv.degree);
-	assert_eq!(inv.count.forward.gates, inv.count.adjoint.gates);
-	assert!(
+	verify_eq!(inv.oracle_calls_forward, inv.degree)?;
+	verify_eq!(inv.oracle_calls_adjoint, inv.degree)?;
+	verify_eq!(inv.count.forward.gates, inv.count.adjoint.gates)?;
+	verify_true!(
 		inv.projector_response_bound.is_none() && inv.execution_amplitude_error_bound.is_none()
-	);
+	)?;
 	let sampling = r
 		.sampling
 		.ok_or(CfdError::Assembly("missing sampling cost"))?;
 	// Two passes scan all four rows and query the two coordinates of the first block.
-	assert_eq!(sampling.validation_queries, 4);
-	assert_eq!(sampling.validation_work, 8 * 128 + 4 * 2);
-	assert_eq!(
+	verify_eq!(sampling.validation_queries, 4)?;
+	verify_eq!(sampling.validation_work, 8 * 128 + 4 * 2)?;
+	verify_eq!(
+		sampling.attempted_inverse_oracle_calls,
+		sampling
+			.attempted_shots
+			.checked_mul(u64::try_from(inv.degree)?)
+			.or_fail()?
+	)?;
+	verify_eq!(
 		sampling.attempted_inverse_primitives,
-		sampling.attempted_shots
-			* u64::try_from(inv.count.forward.gates)
-				.map_err(|_| CfdError::InvalidInput("test count"))?
-	);
-	assert_eq!(
+		sampling
+			.attempted_shots
+			.checked_mul(u64::try_from(inv.count.forward.gates)?)
+			.or_fail()?
+	)?;
+	verify_eq!(
 		sampling.classical_attempt_selection_work,
-		sampling.attempted_shots * (16 + 1)
-	);
-	assert_eq!(
+		sampling.attempted_shots.checked_mul(16 + 1).or_fail()?
+	)?;
+	verify_eq!(
 		sampling.classical_selected_observable_work,
-		sampling.selected_shots * 2
-	);
-	assert!(sampling.total_error_bound.is_none());
-	assert!(!sampling.quantum_measurements_executed);
+		sampling.selected_shots.checked_mul(2).or_fail()?
+	)?;
+	verify_true!(sampling.total_error_bound.is_none())?;
+	verify_false!(sampling.quantum_measurements_executed)?;
 	Ok(())
 }
 #[test]
