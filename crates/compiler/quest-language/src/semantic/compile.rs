@@ -1,4 +1,5 @@
 use super::{CompileLimits, ErrorKind, SemanticError};
+use crate::semantic::draft;
 use crate::{
 	classical::{FloatWidth, ScalarType, ScalarValue, Width},
 	ssa::{self, BlockId, RegionId, Type, ValueId},
@@ -18,7 +19,7 @@ pub(super) struct Function {
 	pub body: Vec<syntax::Statement>,
 }
 pub(super) struct Compiler {
-	pub program: ssa::Program,
+	pub program: draft::Program,
 	pub limits: CompileLimits,
 	pub block: BlockId,
 	pub memory: ValueId,
@@ -33,16 +34,16 @@ pub(super) struct Compiler {
 	pub nodes: usize,
 	pub next_value: usize,
 }
-pub(super) fn compile(
+pub fn compile(
 	module: &syntax::Module,
 	limits: CompileLimits,
-) -> Result<ssa::Program, SemanticError> {
+) -> Result<draft::Program, SemanticError> {
 	let owner = ssa::ProgramId::fresh()?;
 	let region = RegionId::new(owner, 0);
 	let entry = BlockId::new(owner, 0);
 	let memory = ValueId::new(owner, 0);
 	let mut compiler = Compiler {
-		program: ssa::Program {
+		program: draft::Program {
 			id: owner,
 			entry: region,
 			regions: vec![ssa::Region {
@@ -55,7 +56,7 @@ pub(super) fn compile(
 				oracle: None,
 				terminal_fused: false,
 			}],
-			blocks: vec![ssa::Block {
+			blocks: vec![draft::Block {
 				id: entry,
 				region,
 				arguments: vec![ssa::Value {
@@ -113,8 +114,10 @@ pub(super) fn compile(
 	}
 	// Validate memory IR before scalar promotion, then independently verify the promoted result.
 	super::allocation::hoist(&mut compiler.program)?;
-	compiler.program.validate(limits)?;
-	super::promote::promote(super::cfg::prune(compiler.program)?, limits)
+	super::validate::verify(&compiler.program, limits)?;
+	let source = super::promote::promote(super::cfg::prune(compiler.program)?, limits)?;
+	super::validate::indices(&source)?;
+	Ok(source)
 }
 impl Compiler {
 	pub fn budget(&mut self) -> Result<(), SemanticError> {
@@ -144,7 +147,7 @@ impl Compiler {
 	}
 	pub fn emit(
 		&mut self,
-		kind: ssa::InstructionKind,
+		kind: draft::InstructionKind,
 		types: Vec<Type>,
 		span: Option<crate::SourceSpan>,
 	) -> Result<Vec<ValueId>, SemanticError> {
@@ -162,14 +165,13 @@ impl Compiler {
 		if let Some(value) = results.last().filter(|value| value.ty == Type::Memory) {
 			self.memory = value.id;
 		}
-		if let (ssa::InstructionKind::Constant(constant), Some(result)) = (&kind, results.first()) {
+		if let (draft::InstructionKind::Constant(constant), Some(result)) = (&kind, results.first())
+		{
 			self.constants.insert(result.id, *constant);
 		}
 		let ids = results.iter().map(|value| value.id).collect();
-		let item = ssa::Instruction {
+		let item = draft::Instruction {
 			results,
-			effect: kind.effect(),
-			accesses: kind.accesses(),
 			kind,
 			span,
 		};
@@ -183,7 +185,7 @@ impl Compiler {
 	}
 	pub fn emit_one(
 		&mut self,
-		kind: ssa::InstructionKind,
+		kind: draft::InstructionKind,
 		ty: Type,
 		span: Option<crate::SourceSpan>,
 	) -> Result<ValueId, SemanticError> {
@@ -194,7 +196,7 @@ impl Compiler {
 	}
 	pub fn effect(
 		&mut self,
-		kind: ssa::InstructionKind,
+		kind: draft::InstructionKind,
 		span: Option<crate::SourceSpan>,
 	) -> Result<(), SemanticError> {
 		self.emit(kind, vec![Type::Memory], span)?;
@@ -216,7 +218,7 @@ impl Compiler {
 		}
 		let memory = self.value(Type::Memory)?;
 		let id = BlockId::new(self.program.id, self.program.blocks.len());
-		self.program.blocks.push(ssa::Block {
+		self.program.blocks.push(draft::Block {
 			id,
 			region: self.region,
 			arguments: vec![memory],
@@ -608,7 +610,7 @@ impl Compiler {
 		)
 		.map_err(|error| SemanticError::new(ErrorKind::Numerical, error.to_string()))?;
 		self.emit_one(
-			ssa::InstructionKind::Constant(scalar),
+			draft::InstructionKind::Constant(scalar),
 			Type::Scalar(scalar.ty()),
 			None,
 		)

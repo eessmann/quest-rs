@@ -5,10 +5,10 @@ use super::{
 use crate::{ssa, syntax};
 
 #[derive(serde::Serialize, serde::Deserialize)]
-struct Template {
+struct Template<S = syntax::Module, P = ssa::Program> {
 	version: u32,
-	syntax: syntax::Module,
-	program: ssa::Program,
+	syntax: S,
+	program: P,
 }
 
 /// Encode admitted syntax and its checked executable graph at macro expansion.
@@ -17,8 +17,8 @@ struct Template {
 pub fn encode(module: &TypedModule) -> Result<String, SemanticError> {
 	let template = Template {
 		version: STORAGE_VERSION,
-		syntax: module.syntax.clone(),
-		program: module.program.program().clone(),
+		syntax: &module.syntax,
+		program: module.program.program(),
 	};
 	encode_json(&template, CompileLimits::default().storage_bytes)
 }

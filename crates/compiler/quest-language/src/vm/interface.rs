@@ -123,28 +123,6 @@ pub struct AdmittedInputs<'a> {
 }
 
 impl RunInputs {
-	/// Check the full input interface before reserving run storage or seeding a batch.
-	/// # Errors
-	/// Reports unexpected names or the declaration of a missing or mistyped input.
-	#[doc(hidden)]
-	pub fn admit<E>(
-		&self,
-		program: &ssa::VerifiedProgram,
-	) -> Result<AdmittedInputs<'_>, RuntimeError<E>> {
-		self.admit_slots(program.slots(), program.snapshot(), |slot| {
-			for block in program.blocks() {
-				let mut instructions = block.instructions.iter().enumerate();
-				let Some((index, instruction)) = instructions.find(|(_, instruction)| {
-					matches!(instruction.kind, ssa::InstructionKind::Input { slot: id, .. } if id == slot)
-				}) else {
-					continue;
-				};
-				return Some((block.id, block.region, index, instruction.span));
-			}
-			None
-		})
-	}
-
 	pub(super) fn admit_slots<E>(
 		&self,
 		slots: &[ssa::Slot],

@@ -2,22 +2,20 @@
 use super::common::{StructuredWorkerError, budget, lower};
 use crate::{
 	Error, LanguageError, OptimizerSnapshot, PassClaim, ScopedClaim,
-	structured::{
-		edit::{self, Editor, Occurrence, Replacement, Window},
-		exact::{ResolvedGate, Wire},
-	},
+	structured::edit::{Editor, Replacement, StructuredOccurrence, Window},
 };
 use quest_language::{
-	GateKind as G, SourceSpan,
+	GateKind as G,
 	classical::ScalarValue,
 	semantic::CompileLimits,
-	ssa::linear::{InstructionKind as K, LinearId, VerifiedProgram},
+	ssa::{InstructionKind as K, VerifiedProgram},
 };
 use quest_math::Limits;
 type Result<T> = std::result::Result<T, StructuredWorkerError>;
 
 mod synthesis;
-use synthesis::synthesize_rotations;
+pub(super) use synthesis::synthesize_rotations;
+#[cfg(test)]
 pub(super) use synthesis::trace_count;
 #[cfg(test)]
 mod tests;
@@ -55,42 +53,7 @@ fn editor<'a>(
 	Ok(editor)
 }
 
-// During staging the shared certificate algorithms use the descriptor from
-// exact. Its draft-only operands are populated only by the old publisher.
-fn descriptor(gate: &edit::ResolvedGate) -> ResolvedGate {
-	ResolvedGate {
-		gate: gate.gate,
-		arguments: gate.arguments.clone(),
-		parameters: gate.parameters.clone(),
-		wires: gate.wires.clone(),
-		controls: gate.controls.clone(),
-		inverse: gate.inverse,
-		span: gate.span,
-		places: Vec::new(),
-	}
-}
-
-fn replacement(
-	sequence: &quest_math::Sequence,
-	interface: &[Wire],
-	span: Option<SourceSpan>,
-	limits: Limits,
-) -> Result<Vec<edit::ResolvedGate>> {
-	Ok(lower(sequence, interface, span, limits)?
-		.into_iter()
-		.map(|g| edit::ResolvedGate {
-			gate: g.gate,
-			arguments: g.arguments,
-			parameters: g.parameters,
-			wires: g.wires,
-			controls: g.controls,
-			inverse: g.inverse,
-			span: g.span,
-		})
-		.collect())
-}
-
 #[cfg(feature = "workers")]
 mod zx;
 #[cfg(feature = "workers")]
-use zx::optimize_zx;
+pub(super) use zx::optimize_zx;

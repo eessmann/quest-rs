@@ -4,10 +4,10 @@ mod controls;
 use super::{C, Vector};
 use crate::{
 	classical::{ScalarValue, ValueError},
-	ssa::{BlockId, VerifiedProgram, linear},
+	ssa::{self, BlockId},
 	vm::{
-		InterpreterLimits, QuantumBackend, RunInputs, RunOutput, RuntimeCause, RuntimeError,
-		linear::{Interpreter, prepare_dispatch},
+		Interpreter, InterpreterLimits, QuantumBackend, RunInputs, RunOutput, RuntimeCause,
+		RuntimeError, prepare_dispatch,
 	},
 };
 use googletest::{Result, prelude::*};
@@ -124,10 +124,10 @@ fn compare<B: Observations>(
 
 // The approved builtin pow(0) collision succeeds before promotion. Only
 // this exact input row requires the two linear paths to fail instead.
-fn zero_power_alias(program: &VerifiedProgram, run: &Execution) -> Result<()> {
+fn zero_power_alias(program: &crate::vm::reference::Comparison, run: &Execution) -> Result<()> {
 	verify_eq!(outcome(run)?, Expected::Alias)?;
 	let error = run.as_ref().err().or_fail()?;
-	let original = program.blocks().first().or_fail()?;
+	let original = program.checked.blocks().first().or_fail()?;
 	let gate = original
 		.instructions
 		.iter()
@@ -149,8 +149,8 @@ pub(super) struct Trial<B> {
 	pub old: B,
 }
 
-fn check_location(program: &linear::VerifiedProgram, run: &Execution) -> Result<()> {
-	use linear::InstructionKind::{CheckedTake, Put, PutHeld, Take};
+fn check_location(program: &ssa::VerifiedProgram, run: &Execution) -> Result<()> {
+	use ssa::InstructionKind::{CheckedTake, Put, PutHeld, Take};
 	if let Err(error) = run
 		&& let Some(index) = error.instruction
 	{
@@ -169,12 +169,13 @@ fn check_location(program: &linear::VerifiedProgram, run: &Execution) -> Result<
 
 // Return the number of distinct walks which changed relative gate order.
 pub(super) fn exercise(
-	program: &VerifiedProgram,
+	program: &crate::vm::reference::Comparison,
 	inputs: &RunInputs,
 	expected: &Expected,
 ) -> Result<usize> {
 	let width: usize = program
-		.slots()
+		.draft
+		.slots
 		.iter()
 		.filter_map(|s| match s.ty {
 			crate::ssa::Type::Qubit(count) if !s.reference => Some(count),
@@ -201,19 +202,24 @@ pub(super) fn exercise(
 }
 
 pub(super) fn exercise_with<B: Observations>(
-	program: &VerifiedProgram,
+	program: &crate::vm::reference::Comparison,
 	inputs: &RunInputs,
 	expected: &Expected,
 	captures: &[ScalarValue],
 	width: usize,
 	starts: Vec<B>,
 ) -> Result<(usize, Vec<Trial<B>>)> {
-	let compile = crate::semantic::CompileLimits::default();
-	let linear = program.clone().into_linear(compile)?.verify(compile)?;
-	verify_eq!(linear.requirements(), program.requirements())?;
-	verify_eq!(linear.reachable_oracles(), program.reachable_oracles())?;
-	verify_eq!(linear.reachable_payloads(), program.reachable_payloads())?;
-	verify_eq!(linear.reachable_reset(), program.reachable_reset())?;
+	let linear = &program.checked;
+	let summary = super::super::admission::reachable::<io::Error>(&program.draft)
+		.map_err(|fault| (*fault).finish())?;
+	verify_eq!(
+		linear.requirements().payload(),
+		!summary.payloads.is_empty()
+	)?;
+	verify_eq!(linear.requirements().oracle(), !summary.oracles.is_empty())?;
+	verify_eq!(linear.reachable_oracles(), &summary.oracles)?;
+	verify_eq!(linear.reachable_payloads(), &summary.payloads)?;
+	verify_eq!(linear.reachable_reset(), summary.reset)?;
 	let mut limits = InterpreterLimits::default();
 	if *expected == Expected::StepLimit {
 		limits.steps = 128;
@@ -223,7 +229,7 @@ pub(super) fn exercise_with<B: Observations>(
 	let baseline = if alias { &Expected::Complete } else { expected };
 	for initial in starts {
 		let mut old = initial.clone();
-		let reference = super::super::run(program.program(), &mut old, inputs, captures, limits);
+		let reference = super::super::run(&program.draft, &mut old, inputs, captures, limits);
 		verify_eq!(&outcome(&reference)?, baseline)?;
 		if let Ok(output) = &reference {
 			verify_eq!(output.allocated_qubits, width)?;
@@ -236,7 +242,7 @@ pub(super) fn exercise_with<B: Observations>(
 	}
 
 	let vm = Interpreter::new(limits);
-	let replay = |candidate: &linear::VerifiedProgram| -> Result<()> {
+	let replay = |candidate: &ssa::VerifiedProgram| -> Result<()> {
 		let prepared = prepare_dispatch(candidate, captures, InterpreterLimits::default())?;
 		for (i, trial) in trials.iter().enumerate() {
 			for prepared_run in [false, true] {
@@ -258,10 +264,10 @@ pub(super) fn exercise_with<B: Observations>(
 		}
 		Ok(())
 	};
-	replay(&linear)?;
-	let walks = super::orders::walks(&linear)?;
+	replay(linear)?;
+	let walks = super::orders::walks(linear)?;
 	for walk in &walks {
-		replay(&walk.verify(&linear)?).with_failure_message(|| format!("{walk:?}"))?;
+		replay(&walk.verify(linear)?).with_failure_message(|| format!("{walk:?}"))?;
 	}
 	let gate_orders = walks.iter().filter(|walk| walk.gate_change).count();
 	println!(
@@ -286,9 +292,9 @@ fn independent_gates_move_around_calls_and_array_overwrites() -> Result<()> {
 			Expected::Value(ValueError::DivisionByZero),
 		),
 	] {
-		let program = super::import("independent gates", &format!("{body} {tail}"))?
-			.into_typed()
-			.into_ssa()?;
+		let program = crate::vm::reference::comparison(
+			super::import("independent gates", &format!("{body} {tail}"))?.into_typed(),
+		)?;
 		let gate_orders = exercise(&program, &RunInputs::default(), &expected)?;
 		verify_gt!(gate_orders, 0)?;
 	}
@@ -301,9 +307,9 @@ fn comparison_detects_signed_zero_in_an_otherwise_identical_output() -> Result<(
 		classical::{FloatWidth, ScalarValue},
 		vm::ClassicalValue,
 	};
-	let program = super::import("signed zero", "input float x; output float answer = x;")?
-		.into_typed()
-		.into_ssa()?;
+	let program = crate::vm::reference::comparison(
+		super::import("signed zero", "input float x; output float answer = x;")?.into_typed(),
+	)?;
 	let run = |x| -> Result<_> {
 		let mut inputs = RunInputs::default();
 		inputs.insert(
@@ -312,7 +318,7 @@ fn comparison_detects_signed_zero_in_an_otherwise_identical_output() -> Result<(
 		)?;
 		let mut backend = Vector::new(0, 0, 0);
 		let result = super::super::run(
-			program.program(),
+			&program.draft,
 			&mut backend,
 			&inputs,
 			&[],

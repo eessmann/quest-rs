@@ -1,22 +1,24 @@
 use crate::{
 	SourceId, SourceSnapshot,
-	semantic::{CompileLimits, admit},
-	ssa::{
-		self,
-		linear::{InstructionKind as K, Program},
-	},
+	semantic::{CompileLimits, draft},
+	ssa::{self, InstructionKind as K, Program},
 	syntax::parse_source,
 };
 use googletest::prelude::*;
 
-fn lower(text: &str) -> Result<ssa::VerifiedProgram> {
+fn lower(text: &str) -> Result<draft::Program> {
 	let source = SourceSnapshot::new(SourceId::new(1), "promotion", text);
-	Ok(admit(parse_source(&source)?, CompileLimits::default())?.into_ssa()?)
+	Ok(crate::semantic::lower(
+		&parse_source(&source)?,
+		CompileLimits::default(),
+	)?)
 }
 
-fn verified(draft: ssa::VerifiedProgram) -> Result<Program> {
+fn verified(draft: draft::Program) -> Result<Program> {
 	let limits = CompileLimits::default();
-	Ok(draft.into_linear(limits)?.verify(limits)?.into_unverified())
+	Ok(super::promote(draft, limits)?
+		.verify(limits)?
+		.into_unverified())
 }
 
 fn promote(text: &str) -> Result<Program> {
@@ -66,10 +68,10 @@ fn branch_and_pass_through_preserve_classical_interfaces_and_live_whole_register
 		"input bool choose; qubit c; qubit[4] q; if (choose) { negctrl @ x c, q; } barrier; output bit[4] bits = measure q; reset c;",
 	)?;
 	let program = verified(draft.clone())?;
-	verify_eq!(program.regions, draft.regions())?;
-	verify_eq!(program.slots, draft.slots())?;
+	verify_eq!(program.regions, draft.regions)?;
+	verify_eq!(program.slots, draft.slots)?;
 	let mut pass_through = false;
-	for (block, original) in program.blocks.iter().zip(draft.blocks()) {
+	for (block, original) in program.blocks.iter().zip(&draft.blocks) {
 		verify_eq!(block.arguments, original.arguments)?;
 		verify_eq!(block.predecessors, original.predecessors)?;
 		verify_eq!(block.linear_outputs.len(), 3)?;
@@ -130,7 +132,7 @@ fn branch_and_pass_through_preserve_classical_interfaces_and_live_whole_register
 
 #[gtest]
 fn one_check_keeps_zero_power_and_all_bounds_across_slots_before_distinctness() -> Result<()> {
-	use crate::ssa::linear::Check;
+	use crate::ssa::Check;
 	let program = promote(
 		"input int i; input int j; qubit[2] q; qubit[3] r; let a = q[i]; pow(0) @ ccx q[1], a[0], r[j]; barrier q[1], q[1];",
 	)?;
@@ -189,7 +191,7 @@ fn one_check_keeps_zero_power_and_all_bounds_across_slots_before_distinctness() 
 
 #[gtest]
 fn calls_interleave_classical_and_quantum_bounds_then_check_powers_and_controls() -> Result<()> {
-	use crate::ssa::linear::Check::{Power, Reference, Selection};
+	use crate::ssa::Check::{Power, Reference, Selection};
 	let program = promote(
 		"def check(qubit a, qubit b, mutable array[int,2] row, qubit c) {
             reset c;
@@ -306,7 +308,7 @@ fn finite_fragment_preserves_oracle_control_and_payload_order_and_zero_qubit_pha
 		&[],
 	)?;
 	let limits = CompileLimits::default();
-	let program = verified(builder.finish(limits)?.into_ssa()?)?;
+	let program = builder.finish(limits)?.into_ssa()?.into_unverified();
 	let block = program.blocks.first().or_fail()?;
 	let phase = block
 		.instructions
@@ -375,7 +377,7 @@ fn inverse_through_a_nested_numerical_oracle_can_fail_but_adjoint_cannot() -> Re
 		builder.call_gate(&outer, &[], std::slice::from_ref(&q), &[modifier])?;
 	}
 	let limits = CompileLimits::default();
-	let program = verified(builder.finish(limits)?.into_ssa()?)?;
+	let program = builder.finish(limits)?.into_ssa()?.into_unverified();
 	let orders = program
 		.blocks
 		.first()
@@ -402,8 +404,8 @@ fn loop_exit_keeps_the_original_classical_results_and_source_locations() -> Resu
         barrier q;",
 	)?;
 	let program = verified(draft.clone())?;
-	verify_eq!(program.blocks.len(), draft.blocks().len())?;
-	for (block, original) in program.blocks.iter().zip(draft.blocks()) {
+	verify_eq!(program.blocks.len(), draft.blocks.len())?;
+	for (block, original) in program.blocks.iter().zip(&draft.blocks) {
 		let source = original
 			.instructions
 			.iter()
@@ -438,24 +440,24 @@ fn promotion_charges_order_and_quantum_definitions_and_rejects_storage_shortfall
 		nodes: 5,
 		..CompileLimits::default()
 	};
-	draft.clone().into_linear(limits)?.verify(limits)?;
-	let short = draft
-		.clone()
-		.into_linear(CompileLimits { nodes: 4, ..limits })
+	super::promote(draft.clone(), limits)?.verify(limits)?;
+	let short = super::promote(draft.clone(), CompileLimits { nodes: 4, ..limits })
 		.err()
 		.or_fail()?
 		.resource
 		.or_fail()?;
 	verify_eq!(short.resource, ResourceKind::CompileNodes)?;
 	verify_eq!(short.requested, 5)?;
-	let storage = draft
-		.into_linear(CompileLimits {
+	let storage = super::promote(
+		draft,
+		CompileLimits {
 			storage_bytes: 1,
 			..limits
-		})
-		.err()
-		.or_fail()?
-		.resource
-		.or_fail()?;
+		},
+	)
+	.err()
+	.or_fail()?
+	.resource
+	.or_fail()?;
 	verify_eq!(storage.resource, ResourceKind::StorageBytes)
 }

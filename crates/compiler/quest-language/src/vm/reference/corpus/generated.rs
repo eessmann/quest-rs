@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 mod sources;
 
 fn check(name: &str, source: &str) -> Result<()> {
-	let program = import(name, source)?.into_typed().into_ssa()?;
+	let program = crate::vm::reference::comparison(import(name, source)?.into_typed())?;
 	inputs::exercise(source, &program).with_failure_message(|| name.to_string())
 }
 

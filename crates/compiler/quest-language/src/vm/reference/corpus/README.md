@@ -11,8 +11,8 @@ text in different tests counts each time. The four columns have separate meaning
 
 | Column | What the test does |
 | --- | --- |
-| Run | Admit 366 standalone sources and execute each one, including the expected failed runs. |
-| Rej | Require 85 invalid inputs or incomplete snippets to fail at the declared stage. |
+| Run | Admit 368 standalone sources and execute each one, including the expected failed runs. |
+| Rej | Require 88 invalid inputs or incomplete snippets to fail at the declared stage. |
 | Gen | Identify 21 literals from programs assembled by Rust. Exercise the resulting programs in [generated.rs](generated.rs). |
 | Cap | Check 41 [captured templates](numerical.md). Execute 35, reject two nonfinite scalar captures and one mismatched oracle width, and match three compile-fail UI cases. |
 
@@ -51,7 +51,7 @@ the test.
 | Language tests | Short-circuit expressions, invalid powers, the four typed power fixtures before corruption, 150 branches and the long output name. |
 | Compiler and runtime tests | Forecast barriers and reset, repeated optimization sequences, retained source padding, 16 individual T gates, the 100-iteration loops including 100,000 Hadamards, and four failing loop conversions. |
 | Runtime architecture example | Every layer of the 4-, 8- and 12-qubit rings. |
-| Verification example | Both 64-qubit declaration styles and indexed loops run using the same [generators](../../../../examples/verify_ssa/sources.rs) as the example. The 5,000-gate H/CX circuit and adjacent loops pass admission only here. Their full-state checks belong to #185. |
+| Verification example | Both 64-qubit declaration styles and indexed loops run using the same [generators](../../../../examples/verify_ssa/sources.rs) as the example. [Signed stabilizer columns](generated/wide.md) check the full state of the 5,000-gate H/CX circuit and the adjacent loops. |
 | [Typed builders](built.rs) | Eleven programs covering tutorial control flow, scoped locals, shared expressions, gates and adjoints, mixed quantum and classical procedures, mutable and ranked arrays, and values retained after resource rejection. |
 | Finite imports and numerical work | [Numerical cases](numerical.md) cover real scalar and oracle captures, imported regions, matrix and channel payloads, density matrices and channel rejection on state vectors. |
 
@@ -68,19 +68,21 @@ The zero-power builtin alias exception is characterized in
 [the source contract tests](../tests.rs).
 
 [The runner](runner.rs) starts the reference, direct and prepared paths
-from identical states. It also promotes each admitted program, verifies the
-linear candidate independently and compares its reachable backend requirements.
-The two admission-only cases pass the same promotion and verification.
+from identical states. It lowers the admitted syntax again for the reference
+interpreter and checks the public verified program against that independent
+execution. It also compares backend requirements with a fresh walk of the draft.
 The runner uses seed 0 for every basis column through three
 qubits and the zero column for larger cases. A second run on every nonempty
 register uses seed 3 and a superposition of all zeros and all ones with
-relative phase i. [The backend](vector.rs) accumulates columns densely
-through 16 qubits and sparsely through 64. More than 65,536 occupied entries
-fails the test.
+relative phase i.
 
-Successful runs compare the full typed output including signed zeros and steps, and the union
-of both amplitude supports with absolute tolerance `2e-12`. Absent amplitudes
-are exactly zero. Phase is never adjusted. Measurement and reset order,
+Successful runs compare the full typed output including signed zeros and steps.
+[The vector backend](vector.rs) accumulates columns densely through 16 qubits
+and sparsely through 64. It allows up to 65,536 occupied entries and compares
+the union of both amplitude supports with absolute tolerance `2e-12`.
+Absent amplitudes are exactly zero. The two dense 64-qubit programs use
+[exact signed columns](generated/wide.md) with the same direct and prepared
+replay checks. Phase is never adjusted. Measurement and reset order,
 outcomes and final SplitMix64 stream position are compared even on failure.
 A failed run compares the typed first cause, source span, call context and
 progress without reading the register. This checks interpreter equivalence

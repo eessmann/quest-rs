@@ -1,79 +1,85 @@
-//! Independent SSA verifier organized by checked invariant.
-use super::{BlockId, Program, Type, ValueId};
-use crate::{
-	classical::ScalarValue,
-	semantic::{CompileLimits, SemanticError},
-};
-use std::collections::{BTreeMap, BTreeSet};
-
+//! Independent checks on a stored linear candidate.
 mod assignment;
 mod calls;
 mod definitions;
-mod dominance;
 mod graph;
 mod instruction;
 mod interfaces;
+mod ownership;
 mod resources;
+use super::Program;
+use crate::{
+	classical::ScalarValue,
+	semantic::{CompileLimits, SemanticError},
+	ssa::{BackendRequirements, BlockId, Type, ValueId, dominance::Dominance},
+};
+use std::collections::{BTreeMap, BTreeSet};
 
-pub(in crate::ssa) use dominance::Dominance;
-
-pub(super) struct Definition {
+pub(super) struct Definition<'a> {
 	pub block: BlockId,
 	pub order: usize,
-	pub ty: Type,
+	pub ty: &'a Type,
 }
 pub(super) struct Context<'a> {
 	pub program: &'a Program,
-	pub values: BTreeMap<ValueId, Definition>,
+	pub values: BTreeMap<ValueId, Definition<'a>>,
+	pub blocks: Vec<BTreeSet<BlockId>>,
 	pub constants: BTreeMap<ValueId, ScalarValue>,
 }
 impl Context<'_> {
 	pub fn ty(&self, value: ValueId) -> Result<&Type, SemanticError> {
 		self.values
 			.get(&value)
-			.map(|definition| &definition.ty)
+			.map(|definition| definition.ty)
 			.ok_or_else(|| SemanticError::invalid("unknown or foreign SSA value"))
 	}
 }
-pub(super) fn verify(
-	program: &Program,
-	limits: CompileLimits,
-) -> Result<calls::VerifiedSummary, SemanticError> {
-	resources::verify(program, limits)?;
+
+pub(super) struct Summary {
+	pub requirements: BackendRequirements,
+	pub reachable_payloads: BTreeSet<usize>,
+	pub reachable_oracles: BTreeSet<usize>,
+	pub reachable_reset: bool,
+}
+
+pub(super) fn verify(program: &Program, limits: CompileLimits) -> Result<Summary, SemanticError> {
+	let count = resources::admit(program, limits)?;
+	let mut linear = ownership::Ownership::new(program, count);
 	let context = definitions::collect(program)?;
-	interfaces::verify(program)?;
+
+	interfaces::verify(&context)?;
 	let predecessors = graph::edges(&context)?;
-	for region in &program.regions {
-		let blocks = program
-			.blocks
-			.iter()
-			.filter(|block| block.region == region.id)
-			.map(|block| block.id)
-			.collect::<BTreeSet<_>>();
-		let dominators = Dominance::new(region.entry, &blocks, &predecessors)?;
-		for id in &blocks {
+	for (region, blocks) in program.regions.iter().zip(&context.blocks) {
+		let positions = if region.id == program.entry {
+			program
+				.slots
+				.iter()
+				.filter(|slot| slot.region == region.id && matches!(slot.ty, Type::Qubit(_)))
+				.map(|slot| slot.id)
+				.collect::<Vec<_>>()
+		} else {
+			region
+				.parameters
+				.iter()
+				.copied()
+				.filter(|id| {
+					program
+						.slots
+						.get(id.index())
+						.is_some_and(|slot| matches!(slot.ty, Type::Qubit(_)))
+				})
+				.collect()
+		};
+		let dominators = Dominance::new(region.entry, blocks, &predecessors)?;
+		for id in blocks {
 			let block = program
 				.blocks
 				.get(id.index())
 				.ok_or_else(|| SemanticError::invalid("missing block"))?;
 			graph::check_block(&context, block, &dominators)?;
+			linear.block(block, &positions)?;
 		}
 	}
 	let reachable = assignment::verify(&context, &predecessors)?;
 	calls::verify(program, &reachable, limits.call_depth)
-}
-pub(super) fn node_count(program: &Program) -> Result<usize, SemanticError> {
-	let mut nodes = program.regions.len();
-	for block in &program.blocks {
-		nodes = nodes
-			.checked_add(block.arguments.len())
-			.and_then(|count| count.checked_add(block.instructions.len()))
-			.ok_or_else(|| SemanticError::budget("IR node count overflow"))?;
-		for instruction in &block.instructions {
-			nodes = nodes
-				.checked_add(instruction.results.len())
-				.ok_or_else(|| SemanticError::budget("IR value count overflow"))?;
-		}
-	}
-	Ok(nodes)
 }

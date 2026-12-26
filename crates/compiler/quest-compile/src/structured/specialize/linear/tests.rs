@@ -4,8 +4,7 @@ use googletest::prelude::*;
 use quest_language::{
 	semantic::CompileLimits,
 	vm::{
-		ClassicalValue, InterpreterLimits, RunInputs, RuntimeCause,
-		linear::{Interpreter, prepare_dispatch},
+		ClassicalValue, Interpreter, InterpreterLimits, RunInputs, RuntimeCause, prepare_dispatch,
 	},
 };
 

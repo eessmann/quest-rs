@@ -65,7 +65,7 @@ awk '/^corpus / {
 }' target/corpus-output.log
 ```
 
-The following counts include the directed movement and control fixtures.
+The following historical counts include the directed movement and control fixtures.
 They use the inventory at `36decc1` with 318 admitted standalone sources.
 The last column counts starts times changed orders, summed over the rows.
 Each start in both start columns runs once directly and once prepared.
@@ -80,7 +80,4 @@ Each start in both start columns runs once directly and once prepared.
 Invalid sources and fragments are checked at the declared rejection stage.
 Generated fragments run as assembled programs. The three unbounded loops
 stop after 128 steps. Sparse full-state checks cover both 64-qubit branch
-fixtures and the indexed loop. The dense 64-qubit Clifford examples only
-pass admission here (#185). Captures, finite imports, matrices and channels
-belong to #179. The counts exclude these separate families and the standalone
-backend checks.
+fixtures and the indexed loop. The counts predate the [dense 64-qubit Clifford examples](generated/wide.md) and [numerical cases](numerical.md). They exclude both families and the standalone backend checks.

@@ -345,7 +345,7 @@ fn effectful_program_portable_artifact_and_target_optimization() -> Result<()> {
 		.blocks()
 		.iter()
 		.flat_map(|b| &b.instructions)
-		.any(|i| matches!(i.kind, InstructionKind::Measure { .. }));
+		.any(|i| matches!(i.kind, InstructionKind::Measure));
 	expect_true!(has_measure);
 	Ok(())
 }

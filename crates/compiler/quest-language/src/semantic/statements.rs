@@ -1,7 +1,8 @@
 use super::{ErrorKind, SemanticError, compile::Compiler};
+use crate::semantic::draft::InstructionKind as K;
 use crate::{
 	classical::ScalarType,
-	ssa::{self, InstructionKind as K, Type},
+	ssa::{self, Type},
 	syntax::{self, BinaryOperator as B, Expression, Statement, StatementKind as S},
 };
 use std::collections::BTreeMap;

@@ -1,9 +1,6 @@
 //! Sequence sampling and possible classical failures, including in callees.
 use super::{K, LinearType, SemanticError, Values};
-use crate::ssa::{
-	GateModifier, RegionId,
-	linear::{Order, Program},
-};
+use crate::ssa::{GateModifier, Order, Program, RegionId};
 use std::collections::{BTreeMap, BTreeSet};
 
 type Callers = BTreeMap<RegionId, Vec<RegionId>>;

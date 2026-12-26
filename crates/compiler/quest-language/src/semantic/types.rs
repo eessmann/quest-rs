@@ -1,6 +1,7 @@
 use super::{ErrorKind, SemanticError};
+use crate::semantic::draft::Program;
 use crate::{
-	ssa::{Place, Program, Type},
+	ssa::{Place, Type},
 	syntax::BinaryOperator,
 };
 

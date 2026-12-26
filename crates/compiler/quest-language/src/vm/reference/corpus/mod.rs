@@ -120,11 +120,12 @@ fn repository_corpus() -> Result<()> {
 			rejections.remove(key);
 			*reject = reject.saturating_add(1);
 		} else {
-			let program = import(&name, &text)
-				.or_fail()
-				.with_failure_message(|| format!("{name} {text}"))?
-				.into_typed()
-				.into_ssa()?;
+			let program = crate::vm::reference::comparison(
+				import(&name, &text)
+					.or_fail()
+					.with_failure_message(|| format!("{name} {text}"))?
+					.into_typed(),
+			)?;
 			*run = run.saturating_add(1);
 			inputs::exercise(&text, &program)
 				.with_failure_message(|| format!("{name} {text}"))
@@ -147,23 +148,22 @@ fn repository_corpus() -> Result<()> {
 }
 
 fn compare_sample(
-	program: &crate::ssa::VerifiedProgram,
+	program: &crate::vm::reference::Comparison,
 	initial: Vector,
 ) -> Result<(crate::vm::RunOutput, Vector)> {
-	use crate::vm::linear::{Interpreter, prepare_dispatch};
-	let compile = CompileLimits::default();
-	let linear = program.clone().into_linear(compile)?.verify(compile)?;
+	use crate::vm::{Interpreter, prepare_dispatch};
+	let linear = &program.checked;
 	let limits = InterpreterLimits::default();
 	let inputs = RunInputs::default();
-	let dispatch = prepare_dispatch(&linear, &[], limits)?;
+	let dispatch = prepare_dispatch(linear, &[], limits)?;
 	let vm = Interpreter::new(limits);
 	let mut reference = initial.clone();
-	let expected = super::run(program.program(), &mut reference, &inputs, &[], limits)?;
+	let expected = super::run(&program.draft, &mut reference, &inputs, &[], limits)?;
 	let mut direct = initial.clone();
 	let mut replay = initial;
-	verify_eq!(vm.run(&linear, &mut direct, &inputs, &[])?, expected)?;
+	verify_eq!(vm.run(linear, &mut direct, &inputs, &[])?, expected)?;
 	verify_eq!(
-		vm.run_prepared(&linear, &dispatch, &mut replay, &inputs, &[])?,
+		vm.run_prepared(linear, &dispatch, &mut replay, &inputs, &[])?,
 		expected
 	)?;
 	for state in [direct, replay] {
@@ -178,12 +178,13 @@ fn compare_sample(
 fn wide_controlled_u_and_swap_preserve_absolute_phase() -> Result<()> {
 	// U(pi/2,0,pi) on |0> produces exp(i*pi/4) |+>.
 	// An additional global phase of pi/2 rotates both branches.
-	let program = import(
-		"phase",
-		"qubit[63] q; h q[0]; negctrl @ U(pi/2,0,pi) q[0], q[1]; swap q[1],q[62]; gphase(pi/2);",
-	)?
-	.into_typed()
-	.into_ssa()?;
+	let program = crate::vm::reference::comparison(
+		import(
+			"phase",
+			"qubit[63] q; h q[0]; negctrl @ U(pi/2,0,pi) q[0], q[1]; swap q[1],q[62]; gphase(pi/2);",
+		)?
+		.into_typed(),
+	)?;
 	let (output, state) = compare_sample(&program, Vector::new(63, 0, 5))?;
 	expect_eq!(output.allocated_qubits, 63);
 	state.check(&[
@@ -199,12 +200,11 @@ fn wide_controlled_u_and_swap_preserve_absolute_phase() -> Result<()> {
 #[gtest]
 fn measurements_collapse_entangled_bits_and_reset_consumes_one_draw() -> Result<()> {
 	use vector::Effect::{Measure, Reset};
-	let program = import(
+	let program = crate::vm::reference::comparison(import(
 		"sampling",
 		"qubit[3] q; h q[0]; cx q[0],q[1]; h q[2]; output bit sample = measure q[1]; reset q[2]; output bit clear = measure q[2];",
 	)?
-	.into_typed()
-	.into_ssa()?;
+	.into_typed())?;
 	// SplitMix64 draws begin (0.883,0.432) and (0.113,0.700) respectively.
 	for (seed, first, index) in [(0, false, 0), (3, true, 3)] {
 		let (output, state) = compare_sample(&program, Vector::new(3, 0, seed))?;

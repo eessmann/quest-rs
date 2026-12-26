@@ -2,7 +2,10 @@
 use super::Context;
 use crate::{
 	semantic::{ErrorKind, SemanticError},
-	ssa::{self, BlockId, InstructionKind as K, Place, SlotId, Type},
+	ssa::{
+		self, BlockId, CallArgument, Instruction, InstructionKind as K, Place, Program, SlotId,
+		Type,
+	},
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -47,6 +50,14 @@ pub(super) fn verify(
 	predecessors: &BTreeMap<BlockId, BTreeSet<BlockId>>,
 ) -> Result<BTreeSet<BlockId>, SemanticError> {
 	let reachable = reachable(context.program);
+	if context
+		.program
+		.slots
+		.iter()
+		.all(|slot| matches!(slot.ty, Type::Qubit(_)))
+	{
+		return Ok(reachable);
+	}
 	let entries = entries(context, predecessors, &reachable)?;
 	for block in &context.program.blocks {
 		if !reachable.contains(&block.id) {
@@ -81,7 +92,7 @@ pub(super) fn verify(
 	}
 	Ok(reachable)
 }
-fn reachable(program: &ssa::Program) -> BTreeSet<BlockId> {
+fn reachable(program: &Program) -> BTreeSet<BlockId> {
 	let mut visited = BTreeSet::new();
 	let mut pending = program
 		.regions
@@ -109,7 +120,9 @@ fn entries(
 ) -> Result<BTreeMap<BlockId, Assigned>, SemanticError> {
 	let mut universe = Assigned::default();
 	for slot in &context.program.slots {
-		universe.write(slot.id, Vec::new());
+		if !matches!(slot.ty, Type::Qubit(_)) {
+			universe.write(slot.id, Vec::new());
+		}
 	}
 	for item in context
 		.program
@@ -137,7 +150,14 @@ fn entries(
 			let mut state = if region.entry == block.id {
 				let mut initial = Assigned::default();
 				for parameter in &region.parameters {
-					initial.write(*parameter, Vec::new());
+					if context
+						.program
+						.slots
+						.get(parameter.index())
+						.is_some_and(|slot| !matches!(slot.ty, Type::Qubit(_)))
+					{
+						initial.write(*parameter, Vec::new());
+					}
 				}
 				initial
 			} else {
@@ -166,13 +186,8 @@ fn entries(
 		}
 	}
 }
-fn check(
-	context: &Context<'_>,
-	item: &ssa::Instruction,
-	state: &Assigned,
-) -> Result<(), SemanticError> {
+fn check(context: &Context<'_>, item: &Instruction, state: &Assigned) -> Result<(), SemanticError> {
 	match &item.kind {
-		K::AllocateArray { .. } | K::Allocate { .. } | K::Input { .. } => {}
 		K::Store { place, .. } => {
 			if !place.indices.is_empty() && !state.allocated.contains(&place.slot) {
 				return Err(SemanticError::new(
@@ -181,24 +196,28 @@ fn check(
 				));
 			}
 		}
-		_ => {
-			for access in &item.accesses {
-				require(context, state, &access.place)?;
+		K::Load { place, .. } => require(context, state, place)?,
+		K::Call { arguments, .. } => {
+			for argument in arguments {
+				if let CallArgument::Reference { place, .. } = argument {
+					require(context, state, place)?;
+				}
 			}
 		}
+		_ => {}
 	}
 	Ok(())
 }
 fn transfer(
 	context: &Context<'_>,
-	item: &ssa::Instruction,
+	item: &Instruction,
 	state: &mut Assigned,
 ) -> Result<(), SemanticError> {
 	match &item.kind {
 		K::AllocateArray { slot, .. } => {
 			state.allocated.insert(*slot);
 		}
-		K::Allocate { slot, .. } | K::Input { slot, .. } => state.write(*slot, Vec::new()),
+		K::Input { slot, .. } => state.write(*slot, Vec::new()),
 		K::Store { place, .. } => {
 			let (path, complete) = path(context, place)?;
 			if complete {

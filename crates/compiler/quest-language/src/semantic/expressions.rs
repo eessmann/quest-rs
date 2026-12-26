@@ -2,9 +2,11 @@ use super::{
 	ErrorKind, SemanticError,
 	compile::{Binding, Compiler},
 };
+use crate::semantic::draft;
+use crate::semantic::draft::InstructionKind as K;
 use crate::{
 	classical::{FloatWidth, ScalarType, ScalarValue, Width},
-	ssa::{self, InstructionKind as K, Type, ValueId},
+	ssa::{self, Type, ValueId},
 	syntax::{self, Expression, ExpressionKind as E},
 };
 
@@ -379,7 +381,7 @@ impl Compiler {
 						"reference type or mutability mismatch",
 					));
 				}
-				actual.push(ssa::CallArgument::Reference {
+				actual.push(draft::CallArgument::Reference {
 					place: binding.place,
 					mutable: slot.mutable,
 				});
@@ -389,7 +391,7 @@ impl Compiler {
 				} else {
 					self.expr_as(argument, &slot.ty)?
 				};
-				actual.push(ssa::CallArgument::Value(value));
+				actual.push(draft::CallArgument::Value(value));
 			}
 		}
 		let mut results = Vec::new();

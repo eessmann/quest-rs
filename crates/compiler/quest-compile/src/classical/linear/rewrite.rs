@@ -2,8 +2,7 @@
 //! a checked take and its operation. Each replacement is the first retained
 //! occurrence in a block, so substitutions cannot form chains.
 use quest_language::ssa::{
-	GateModifier, Terminator, ValueId,
-	linear::{CallArgument, Check, InstructionKind as K},
+	CallArgument, Check, GateModifier, InstructionKind as K, Terminator, ValueId,
 };
 use std::collections::BTreeMap;
 

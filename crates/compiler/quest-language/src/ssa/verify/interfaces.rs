@@ -1,44 +1,17 @@
+//! Validate region signatures, captures, slot owners and unique initializers.
 use crate::{
 	semantic::SemanticError,
-	ssa::{InstructionKind as K, Interface, Program, Type},
+	ssa::{InstructionKind as K, Interface, Type},
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) fn verify(program: &Program) -> Result<(), SemanticError> {
+pub(super) fn verify(context: &super::Context<'_>) -> Result<(), SemanticError> {
+	let program = context.program;
 	let mut initializers = BTreeSet::new();
-	let mut interface_names = BTreeSet::new();
-	regions(program)?;
-	for slot in &program.slots {
-		if matches!(slot.interface, Interface::Input | Interface::Output)
-			&& !interface_names.insert(&slot.name)
-		{
-			return Err(SemanticError::invalid("duplicate named program interface"));
-		}
-		if matches!(slot.ty, Type::Qubit(_)) && !slot.reference && slot.region != program.entry {
-			return Err(SemanticError::invalid(
-				"owned quantum storage must belong to the entry region",
-			));
-		}
-		if slot.reference
-			&& (slot.interface != Interface::Parameter
-				|| !matches!(slot.ty, Type::Array { .. } | Type::Qubit(_)))
-		{
-			return Err(SemanticError::invalid("invalid reference interface"));
-		}
-		if slot.reference && matches!(slot.ty, Type::Qubit(_)) && !slot.mutable {
-			return Err(SemanticError::invalid(
-				"quantum reference parameter must be exclusive",
-			));
-		}
-		if matches!(slot.interface, Interface::Input | Interface::Output)
-			&& (slot.region != program.entry || matches!(slot.ty, Type::Qubit(_)))
-		{
-			return Err(SemanticError::invalid("invalid program I/O interface"));
-		}
-		if slot.interface == Interface::Input && slot.mutable {
-			return Err(SemanticError::invalid("input interface is immutable"));
-		}
-	}
+	let mut payloads = BTreeMap::new();
+	let mut captures = BTreeMap::new();
+	regions(context)?;
+	slots(program)?;
 	for block in &program.blocks {
 		if block
 			.arguments
@@ -50,6 +23,24 @@ pub(super) fn verify(program: &Program) -> Result<(), SemanticError> {
 		}
 		for item in &block.instructions {
 			match &item.kind {
+				K::Capture { index, ty } => {
+					if captures.insert(*index, ty).is_some_and(|prior| prior != ty) {
+						return Err(
+							SemanticError::invalid("conflicting capture types").at(item.span)
+						);
+					}
+				}
+				K::Payload { capture } => {
+					let width = item.linear_operands.len();
+					if payloads
+						.insert(*capture, width)
+						.is_some_and(|prior| prior != width)
+					{
+						return Err(
+							SemanticError::invalid("conflicting payload widths").at(item.span)
+						);
+					}
+				}
 				K::Store {
 					place,
 					initializing,
@@ -103,19 +94,47 @@ fn register(
 	Ok(())
 }
 
-fn regions(program: &Program) -> Result<(), SemanticError> {
-	for region in &program.regions {
-		if region.oracle.is_some() {
-			let blocks = program
-				.blocks
-				.iter()
-				.filter(|block| block.region == region.id)
-				.collect::<Vec<_>>();
+fn regions(context: &super::Context<'_>) -> Result<(), SemanticError> {
+	let program = context.program;
+	// Definition collection has already checked each parameter owner.
+	let mut oracles = BTreeMap::new();
+	let mut parameters = program
+		.slots
+		.iter()
+		.filter(|slot| slot.interface == Interface::Parameter)
+		.map(|slot| slot.id)
+		.collect::<BTreeSet<_>>();
+	for (region, blocks) in program.regions.iter().zip(&context.blocks) {
+		if region.gate
+			&& region.parameters.iter().any(|id| {
+				program
+					.slots
+					.get(id.index())
+					.is_none_or(|slot| !matches!(slot.ty, Type::Qubit(1) | Type::Scalar(_)))
+			}) {
+			return Err(SemanticError::invalid("gate parameters must be scalar"));
+		}
+		if region.terminal_fused && region.oracle.is_none() {
+			return Err(SemanticError::invalid(
+				"only a synthetic oracle can be target-fused",
+			));
+		}
+		if let Some(oracle) = &region.oracle {
+			let width = region.parameters.len();
+			if oracles
+				.insert(oracle.index(), width)
+				.is_some_and(|prior| prior != width)
+			{
+				return Err(SemanticError::invalid("conflicting oracle widths"));
+			}
 			if !region.gate
 				|| region.id == program.entry
 				|| region.parameters.is_empty()
 				|| blocks.len() != 1
-				|| blocks.iter().any(|block| !block.instructions.is_empty())
+				|| program
+					.blocks
+					.get(region.entry.index())
+					.is_none_or(|block| !block.instructions.is_empty())
 				|| region.parameters.iter().any(|id| {
 					program
 						.slots
@@ -144,20 +163,55 @@ fn regions(program: &Program) -> Result<(), SemanticError> {
 				"function entry has invalid predecessors or arguments",
 			));
 		}
+		if region.result != Type::Void {
+			crate::semantic::storage_size(&region.result)?;
+		}
 		if matches!(region.result, Type::Memory | Type::Qubit(_))
 			|| (region.gate && region.result != Type::Void)
 		{
 			return Err(SemanticError::invalid("invalid function result interface"));
 		}
-		let listed = region.parameters.iter().copied().collect::<BTreeSet<_>>();
-		let actual = program
-			.slots
-			.iter()
-			.filter(|slot| slot.region == region.id && slot.interface == Interface::Parameter)
-			.map(|slot| slot.id)
-			.collect::<BTreeSet<_>>();
-		if listed != actual || listed.len() != region.parameters.len() {
-			return Err(SemanticError::invalid("parameter interface mismatch"));
+		if region.parameters.iter().any(|id| !parameters.remove(id)) {
+			return Err(SemanticError::invalid("repeated parameter"));
+		}
+	}
+	if !parameters.is_empty() {
+		return Err(SemanticError::invalid("unlisted parameter"));
+	}
+	Ok(())
+}
+
+fn slots(program: &crate::ssa::Program) -> Result<(), SemanticError> {
+	let mut interface_names = BTreeSet::new();
+	for slot in &program.slots {
+		if matches!(slot.interface, Interface::Input | Interface::Output)
+			&& !interface_names.insert(&slot.name)
+		{
+			return Err(SemanticError::invalid("duplicate named program interface"));
+		}
+		if matches!(slot.ty, Type::Qubit(_))
+			&& (!slot.mutable
+				|| slot.ty == Type::Qubit(0)
+				|| (!slot.reference
+					&& (slot.region != program.entry || slot.interface != Interface::Local)))
+		{
+			return Err(SemanticError::invalid(
+				"invalid owned quantum slot or parameter",
+			));
+		}
+		if slot.reference
+			&& (slot.interface != Interface::Parameter
+				|| !matches!(slot.ty, Type::Array { .. } | Type::Qubit(_)))
+		{
+			return Err(SemanticError::invalid("invalid reference interface"));
+		}
+		if matches!(slot.interface, Interface::Input | Interface::Output)
+			&& (slot.region != program.entry || matches!(slot.ty, Type::Qubit(_)))
+		{
+			return Err(SemanticError::invalid("invalid program I/O interface"));
+		}
+		if slot.interface == Interface::Input && slot.mutable {
+			return Err(SemanticError::invalid("input interface is immutable"));
 		}
 	}
 	Ok(())

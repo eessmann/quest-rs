@@ -1,15 +1,15 @@
 //! A retained definition keeps its ID. Suppress a selected operation by
 //! keeping each operand's current version until its next actual use.
 use super::{
-	BTreeMap, Block, Budget, Instruction, K, LinearId, Occurrence, Replacement, ResolvedGate,
-	Result, Rewrite, SlotId, View, Window, Wire, view::Position,
+	BTreeMap, Block, Budget, Instruction, K, LinearId, Replacement, ResolvedGate, Result, SlotId,
+	StructuredOccurrence, StructuredQuantumRewrite, View, Window, Wire, view::Position,
 };
 
 use crate::{Error, LanguageError};
-use quest_language::ssa::{RegionId, linear::CallArgument};
+use quest_language::ssa::{CallArgument, RegionId};
 use quest_language::{
 	SourceSpan,
-	ssa::{GateModifier, ValueAllocator, linear::LinearType},
+	ssa::{GateModifier, LinearType, ValueAllocator},
 };
 use std::{collections::BTreeSet, iter::Enumerate, vec::IntoIter};
 
@@ -90,14 +90,18 @@ impl<'a, 'b> Writer<'a, 'b> {
 
 	// Keep all intervening operations in place. Only literal constants,
 	// static register administration and disjoint resolved gates are safe.
-	fn select(&mut self, window: &Window, selected: &BTreeSet<Wire>) -> Result<Vec<Occurrence>> {
+	fn select(
+		&mut self,
+		window: &Window,
+		selected: &BTreeSet<Wire>,
+	) -> Result<Vec<StructuredOccurrence>> {
 		let mut inputs = Vec::new();
 		for &instruction in &window.positions {
 			loop {
 				let (position, item) = self.input.next().ok_or(Error::InvalidId)?;
 				if position == instruction {
 					self.budget.charge(1, 256)?;
-					inputs.push(Occurrence {
+					inputs.push(StructuredOccurrence {
 						block: window.block.id(),
 						instruction,
 						span: item.span,
@@ -128,7 +132,7 @@ impl<'a, 'b> Writer<'a, 'b> {
 		&mut self,
 		window: Window,
 		oracles: &BTreeMap<usize, RegionId>,
-	) -> Result<Rewrite> {
+	) -> Result<StructuredQuantumRewrite> {
 		let mut selected = BTreeSet::new();
 		let mut parameters = BTreeMap::new();
 		for &index in &window.positions {
@@ -158,7 +162,7 @@ impl<'a, 'b> Writer<'a, 'b> {
 		}
 		let span = inputs.first().and_then(|input| input.span);
 		if matches!(&window.replacement, Replacement::Gates(gates) if gates.is_empty()) {
-			return Ok(Rewrite {
+			return Ok(StructuredQuantumRewrite {
 				inputs,
 				outputs: Vec::new(),
 			});
@@ -205,7 +209,7 @@ impl<'a, 'b> Writer<'a, 'b> {
 		for (slot, out) in prior {
 			self.reshape(slot, out, span)?;
 		}
-		Ok(Rewrite { inputs, outputs })
+		Ok(StructuredQuantumRewrite { inputs, outputs })
 	}
 
 	fn emit(

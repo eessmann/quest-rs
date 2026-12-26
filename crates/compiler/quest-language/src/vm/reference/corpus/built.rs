@@ -25,7 +25,7 @@ fn typed_programs_preserve_effects_loops_outputs_and_reference_arguments() -> Re
 		("sum after rejection", shared_sum()?),
 		("accepted element", accepted_element()?),
 	] {
-		let program = builder.finish(CompileLimits::default())?.into_ssa()?;
+		let program = crate::vm::reference::comparison(builder.finish(CompileLimits::default())?)?;
 		inputs::exercise(name, &program).with_failure_message(|| name.to_string())?;
 	}
 	Ok(())

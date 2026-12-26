@@ -1,10 +1,10 @@
-//! Fresh program-owned identities for one unverified transformation transaction.
-use super::{
-	Block, BlockId, Interface, OracleId, Program, ProgramId, Region, RegionId, Slot, SlotId,
-	Terminator, Type, Value, ValueId,
-	linear::{LinearId, LinearType, LinearValue},
+//! Bounded edits of independently verified candidates.
+use super::{Block, LinearId, LinearType, LinearValue, Program, ProgramId, Value, ValueId, verify};
+use crate::{
+	semantic::retained::{Heap as _, sum},
+	semantic::{CompileLimits, SemanticError},
+	ssa::{BlockId, Interface, OracleId, Region, RegionId, Slot, SlotId, Terminator, Type},
 };
-use crate::semantic::{CompileLimits, SemanticError};
 
 /// An edit-local identity allocator. Its outputs are unverified values.
 ///
@@ -100,11 +100,33 @@ impl ValueAllocator {
 	}
 }
 impl Program {
-	/// Append an empty coherent oracle interface to an unverified transaction.
-	/// The caller supplies the separately admitted payload and must reverify the
-	/// entire candidate before execution. Zero-wire oracle interfaces are invalid.
+	/// Start one edit transaction. Classical and linear definitions, including
+	/// order tokens, consume the same allowance. Reverify after editing.
 	/// # Errors
-	/// Rejects foreign allocators, capture collisions and resource exhaustion.
+	/// Rejects invalid input, resource exhaustion and identity overflow.
+	pub fn value_allocator(&self, limits: CompileLimits) -> Result<ValueAllocator, SemanticError> {
+		verify::verify(self, limits)?;
+		let classical = self.blocks.iter().flat_map(|block| {
+			block
+				.arguments
+				.iter()
+				.chain(block.instructions.iter().flat_map(|item| &item.results))
+		});
+		let linear = self.blocks.iter().flat_map(|block| {
+			block.linear_arguments.iter().map(|v| v.id).chain(
+				block
+					.instructions
+					.iter()
+					.flat_map(super::Instruction::linear_definitions),
+			)
+		});
+		ValueAllocator::new(self.id, classical.map(|v| v.id), linear, limits)
+	}
+
+	/// Append a coherent oracle with a whole input and exit tuple.
+	/// Reverify the candidate and bind its separately admitted body before use.
+	/// # Errors
+	/// Rejects foreign allocators, empty interfaces, collisions and resource exhaustion.
 	pub fn append_oracle_region(
 		&mut self,
 		capture: usize,
@@ -112,13 +134,12 @@ impl Program {
 		values: &mut ValueAllocator,
 		limits: CompileLimits,
 	) -> Result<RegionId, SemanticError> {
-		self.append_oracle_region_with_kind(capture, width, false, values, limits)
+		self.append_oracle(capture, width, false, values, limits)
 	}
 
-	/// Append a target-fused synthetic oracle interface to an unverified target
-	/// transaction. Portable verification and artifact loading reject `terminal_fused`.
+	/// Append a fused oracle for verification by [`Self::verify_target`] only.
 	/// # Errors
-	/// Rejects foreign allocators, capture collisions and resource exhaustion.
+	/// Rejects foreign allocators, empty interfaces, collisions and resource exhaustion.
 	pub fn append_target_oracle_region(
 		&mut self,
 		capture: usize,
@@ -126,10 +147,65 @@ impl Program {
 		values: &mut ValueAllocator,
 		limits: CompileLimits,
 	) -> Result<RegionId, SemanticError> {
-		self.append_oracle_region_with_kind(capture, width, true, values, limits)
+		self.append_oracle(capture, width, true, values, limits)
 	}
 
-	fn append_oracle_region_with_kind(
+	fn admit_oracle(
+		&self,
+		capture: usize,
+		width: usize,
+		limits: CompileLimits,
+	) -> Result<(), SemanticError> {
+		if width == 0
+			|| self.regions.iter().any(|region| {
+				region
+					.oracle
+					.as_ref()
+					.is_some_and(|id| id.index() == capture)
+			}) {
+			return Err(SemanticError::invalid(
+				"empty or duplicate synthetic oracle",
+			));
+		}
+		let qubits = self.slots.iter().try_fold(width, |n, slot| match slot.ty {
+			Type::Qubit(count) => sum([n, count]),
+			_ => Ok(n),
+		})?;
+		let mut nodes = sum([self.regions.len(), width, 3])?;
+		for block in &self.blocks {
+			nodes = sum([
+				nodes,
+				block.arguments.len(),
+				block.linear_arguments.len(),
+				block.instructions.len(),
+			])?;
+			for item in &block.instructions {
+				nodes = sum([
+					nodes,
+					item.results.len(),
+					item.linear_results.len(),
+					usize::from(item.order.is_some()),
+				])?;
+			}
+		}
+		// Include temporary growth of the outer vectors, the block, names,
+		// parameter slots and both complete linear tuples.
+		let extra = width
+			.checked_mul(512)
+			.ok_or_else(|| SemanticError::budget("synthetic oracle storage overflow"))?;
+		let heap = self.heap()?;
+		if qubits > limits.qubits
+			|| sum([self.slots.len(), width])? > limits.slots
+			|| sum([self.blocks.len(), 1])? > limits.blocks
+			|| nodes > limits.nodes
+			|| sum([heap, heap, extra, 4096])? > limits.storage_bytes
+		{
+			return Err(SemanticError::budget("synthetic oracle resources"));
+		}
+		Ok(())
+	}
+
+	fn append_oracle(
 		&mut self,
 		capture: usize,
 		width: usize,
@@ -137,69 +213,33 @@ impl Program {
 		values: &mut ValueAllocator,
 		limits: CompileLimits,
 	) -> Result<RegionId, SemanticError> {
-		use crate::semantic::retained::Heap as _;
-		if width == 0 || width > limits.qubits || values.owner != self.id {
-			return Err(SemanticError::invalid("invalid synthetic oracle interface"));
-		}
-		if self.regions.iter().any(|region| {
-			region
-				.oracle
-				.as_ref()
-				.is_some_and(|id| id.index() == capture)
-		}) {
-			return Err(SemanticError::invalid("synthetic oracle capture collision"));
-		}
-		let slots = self
-			.slots
-			.len()
-			.checked_add(width)
-			.ok_or_else(|| SemanticError::budget("synthetic oracle slots"))?;
-		let blocks = self
-			.blocks
-			.len()
-			.checked_add(1)
-			.ok_or_else(|| SemanticError::budget("synthetic oracle blocks"))?;
-		let nodes = super::verify::node_count(self)?
-			.checked_add(2)
-			.ok_or_else(|| SemanticError::budget("synthetic oracle nodes"))?;
-		let extra = width
-			.checked_mul(512)
-			.and_then(|n| n.checked_add(1024))
-			.ok_or_else(|| SemanticError::budget("synthetic oracle bytes"))?;
-		let bytes = self
-			.heap()?
-			.checked_add(extra)
-			.ok_or_else(|| SemanticError::budget("synthetic oracle bytes"))?;
-		if slots > limits.slots
-			|| blocks > limits.blocks
-			|| nodes > limits.nodes
-			|| bytes > limits.storage_bytes
-		{
-			return Err(SemanticError::budget("synthetic oracle resources"));
-		}
+		let mut pending = values.transaction(self.id)?;
+		self.admit_oracle(capture, width, limits)?;
 		let region = RegionId::new(self.id, self.regions.len());
 		let block = BlockId::new(self.id, self.blocks.len());
 		let mut name = format!("__oracle_region_{}", region.index());
 		while self.regions.iter().any(|item| item.name == name) {
-			name.push('_');
-			if name.len() > limits.storage_bytes.min(1024) {
+			if name.len() >= 1024 {
 				return Err(SemanticError::budget("synthetic oracle name"));
 			}
+			name.push('_');
 		}
-		self.slots
-			.try_reserve_exact(width)
-			.map_err(|_| SemanticError::budget("synthetic oracle allocation"))?;
-		self.blocks
-			.try_reserve_exact(1)
-			.map_err(|_| SemanticError::budget("synthetic oracle allocation"))?;
-		self.regions
-			.try_reserve_exact(1)
-			.map_err(|_| SemanticError::budget("synthetic oracle allocation"))?;
-		let memory = values.allocate(Type::Memory)?;
+		let memory = pending.allocate(Type::Memory)?;
+		let mut linear_arguments = Vec::new();
+		let allocation = |_| SemanticError::budget("synthetic oracle allocation");
+		linear_arguments
+			.try_reserve_exact(sum([width, 1])?)
+			.map_err(allocation)?;
+		for _ in 0..width {
+			linear_arguments.push(pending.allocate_linear(LinearType::Qubit)?);
+		}
+		linear_arguments.push(pending.allocate_linear(LinearType::Order)?);
+		let linear_outputs = linear_arguments.iter().map(|value| value.id).collect();
 		let mut parameters = Vec::new();
-		parameters
-			.try_reserve_exact(width)
-			.map_err(|_| SemanticError::budget("synthetic oracle allocation"))?;
+		parameters.try_reserve_exact(width).map_err(allocation)?;
+		self.slots.try_reserve_exact(width).map_err(allocation)?;
+		self.blocks.try_reserve_exact(1).map_err(allocation)?;
+		self.regions.try_reserve_exact(1).map_err(allocation)?;
 		for index in 0..width {
 			let id = SlotId::new(self.id, self.slots.len());
 			self.slots.push(Slot {
@@ -226,29 +266,18 @@ impl Program {
 		self.blocks.push(Block {
 			id: block,
 			region,
-			arguments: vec![memory.clone()],
-			instructions: vec![],
 			terminator: Some(Terminator::Return {
 				value: None,
 				memory: memory.id,
 			}),
+			arguments: vec![memory],
+			linear_arguments,
+			instructions: vec![],
+			linear_outputs,
 			predecessors: vec![],
 			sealed: true,
 		});
+		*values = pending;
 		Ok(region)
-	}
-	/// Start a bounded identity allocation transaction from a verified candidate.
-	/// The candidate stays unverified after edits; IDs carry no dominance/type proof.
-	/// # Errors
-	/// Rejects malformed source IR, budgets and identity overflow.
-	pub fn value_allocator(&self, limits: CompileLimits) -> Result<ValueAllocator, SemanticError> {
-		self.validate(limits)?;
-		let classical = self.blocks.iter().flat_map(|block| {
-			block
-				.arguments
-				.iter()
-				.chain(block.instructions.iter().flat_map(|item| &item.results))
-		});
-		ValueAllocator::new(self.id, classical.map(|v| v.id), std::iter::empty(), limits)
 	}
 }

@@ -1,5 +1,5 @@
 use super::{Budget, Program, SemanticError, rewrite, scalar_equal};
-use quest_language::ssa::{ValueId, linear::InstructionKind as K};
+use quest_language::ssa::{InstructionKind as K, ValueId};
 use quest_language::{
 	classical::ScalarType,
 	ssa::{Effect, Type},

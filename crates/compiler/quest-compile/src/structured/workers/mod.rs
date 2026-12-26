@@ -1,6 +1,5 @@
 //! Optional certified candidate stages for verified structured SSA.
 mod common;
-#[cfg(test)]
 mod linear;
 mod synthesis;
 #[cfg(feature = "workers")]
@@ -15,7 +14,7 @@ pub use common::{
 mod tests {
 	use super::super::exact::Wire;
 	use super::common::{as_sequence, lower};
-	use super::synthesis::trace_count;
+	use super::linear::trace_count;
 	use googletest::prelude::*;
 	use quest_math::{Gate as M, Limits, Operation, Sequence};
 
@@ -40,9 +39,6 @@ mod tests {
 			let verified =
 				crate::Program::<crate::Constructed>::parse(source, "trace.qasm")?.verify()?;
 			expect_eq!(trace_count(verified.ssa(), &[], 1_000), expected);
-			let limits = quest_language::semantic::CompileLimits::default();
-			let linear = verified.ssa().clone().into_linear(limits)?.verify(limits)?;
-			expect_eq!(super::linear::trace_count(&linear, &[], 1_000), expected);
 		}
 		Ok(())
 	}

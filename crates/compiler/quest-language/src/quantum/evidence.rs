@@ -69,9 +69,9 @@ pub enum EvidenceLocation {
 	Structured {
 		block: ssa::BlockId,
 		instruction: usize,
-		memory: ssa::ValueId,
-		interface: Vec<ssa::Place>,
-		outputs: Vec<ssa::ValueId>,
+		span: Option<crate::SourceSpan>,
+		interface: Vec<(ssa::SlotId, usize)>,
+		outputs: Vec<ssa::LinearId>,
 		input: ssa::SnapshotId,
 		output: ssa::SnapshotId,
 	},
@@ -115,19 +115,13 @@ impl CompilationEvidence {
 			EvidenceLocation::Structured {
 				interface, outputs, ..
 			} => interface
-				.iter()
-				.fold(
-					interface.capacity().saturating_mul(size_of::<ssa::Place>()),
-					|bytes, place| {
-						bytes.saturating_add(
-							place
-								.indices
-								.capacity()
-								.saturating_mul(size_of::<ssa::ValueId>()),
-						)
-					},
-				)
-				.saturating_add(outputs.capacity().saturating_mul(size_of::<ssa::ValueId>())),
+				.capacity()
+				.saturating_mul(size_of::<(ssa::SlotId, usize)>())
+				.saturating_add(
+					outputs
+						.capacity()
+						.saturating_mul(size_of::<ssa::LinearId>()),
+				),
 		};
 		size_of::<Self>()
 			.saturating_add(self.algorithm.capacity())

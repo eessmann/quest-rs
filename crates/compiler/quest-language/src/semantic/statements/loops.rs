@@ -1,10 +1,11 @@
+use crate::semantic::draft::InstructionKind as K;
 use crate::{
 	classical::{ScalarType, Width},
 	semantic::{
 		ErrorKind, SemanticError,
 		compile::{Binding, Compiler},
 	},
-	ssa::{self, InstructionKind as K, Type, ValueId},
+	ssa::{self, Type, ValueId},
 	syntax::{self, BinaryOperator as B, Expression, Iterable, Statement},
 };
 use std::collections::BTreeMap;

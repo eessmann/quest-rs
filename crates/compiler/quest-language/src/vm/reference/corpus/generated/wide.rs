@@ -242,7 +242,7 @@ pub(super) fn compare(
 	inputs: &RunInputs,
 	expected_rank: usize,
 ) -> Result<usize> {
-	let program = import(name, source)?.into_typed().into_ssa()?;
+	let program = crate::vm::reference::comparison(import(name, source)?.into_typed())?;
 	let zero = Column::basis(64, 0);
 	let starts = vec![
 		State {
@@ -266,9 +266,9 @@ pub(super) fn compare(
 }
 
 fn run_small<B: QuantumBackend<Error = io::Error>>(source: &str, mut state: B) -> Result<B> {
-	let program = import("small H and CX", source)?.into_typed().into_ssa()?;
+	let program = crate::vm::reference::comparison(import("small H and CX", source)?.into_typed())?;
 	crate::vm::reference::run(
-		program.program(),
+		&program.draft,
 		&mut state,
 		&RunInputs::default(),
 		&[],

@@ -8,10 +8,7 @@ mod tests;
 use super::{
 	Budget, CompileLimits, OptimizationLimits, OptimizationReport, SemanticError, scalar_equal,
 };
-use quest_language::ssa::{
-	BlockId, Terminator,
-	linear::{Program, VerifiedProgram},
-};
+use quest_language::ssa::{BlockId, Program, Terminator, VerifiedProgram};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Consume an immutable verified program and publish only a reverified transformed result.
@@ -21,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 ///
 /// # Errors
 /// Reports exhausted analysis budgets or independent verification failures.
-fn optimize(
+pub fn optimize(
 	program: VerifiedProgram,
 	limits: OptimizationLimits,
 ) -> Result<(VerifiedProgram, OptimizationReport), SemanticError> {

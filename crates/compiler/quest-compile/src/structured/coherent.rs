@@ -173,7 +173,7 @@ pub fn coherent_region_from_parts(
 			));
 		}
 		for instruction in &block.instructions {
-			if matches!(instruction.kind, ssa::InstructionKind::Measure { .. }) {
+			if matches!(instruction.kind, ssa::InstructionKind::Measure) {
 				return Err(Error::NotUnitary.into());
 			}
 		}

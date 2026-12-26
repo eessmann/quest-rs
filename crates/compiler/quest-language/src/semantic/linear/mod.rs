@@ -1,4 +1,6 @@
 //! Promote the admitted lowering form to block-local linear SSA.
+use crate::semantic::draft;
+use crate::semantic::draft::InstructionKind as Draft;
 mod budget;
 mod checked;
 mod elements;
@@ -8,31 +10,18 @@ mod order;
 mod tests;
 
 use super::{CompileLimits, SemanticError};
+use crate::ssa::{Instruction, InstructionKind as K, LinearId, LinearType, LinearValue};
 use crate::{
 	SourceSpan,
-	ssa::{
-		self, InstructionKind as Draft, Place, Slot, SlotId, Type, ValueId,
-		linear::{self, Instruction, InstructionKind as K, LinearId, LinearType, LinearValue},
-	},
+	ssa::{self, Place, Slot, SlotId, Type, ValueId},
 };
 use budget::Values;
 use std::collections::BTreeMap;
 
-impl ssa::VerifiedProgram {
-	/// Consume the validated lowering form to inspect a linear candidate.
-	/// The candidate still requires independent verification.
-	/// # Errors
-	/// Reports unrepresentable operands and exhausted promotion limits.
-	#[doc(hidden)]
-	pub fn into_linear(self, limits: CompileLimits) -> Result<linear::Program, SemanticError> {
-		promote(self.into_unverified(), limits)
-	}
-}
-
 pub(super) fn promote(
-	source: ssa::Program,
+	source: draft::Program,
 	limits: CompileLimits,
-) -> Result<linear::Program, SemanticError> {
+) -> Result<ssa::Program, SemanticError> {
 	let mut values = Values::new(&source, limits)?;
 	let indices = source
 		.blocks
@@ -97,7 +86,7 @@ pub(super) fn promote(
 		};
 		blocks.push(builder.block(block, region.entry)?);
 	}
-	let mut program = linear::Program {
+	let mut program = ssa::Program {
 		id: source.id,
 		entry: source.entry,
 		regions: source.regions,
@@ -156,9 +145,9 @@ impl Builder<'_> {
 
 	fn block(
 		mut self,
-		source: ssa::Block,
+		source: draft::Block,
 		entry: ssa::BlockId,
-	) -> Result<linear::Block, SemanticError> {
+	) -> Result<ssa::Block, SemanticError> {
 		let mut linear_arguments = Vec::new();
 		for &slot in self.interface {
 			if source.id != entry || self.slots.get(slot.index()).is_some_and(|s| s.reference) {
@@ -206,7 +195,7 @@ impl Builder<'_> {
 				edge(else_edge)?;
 			}
 		}
-		Ok(linear::Block {
+		Ok(ssa::Block {
 			id: source.id,
 			region: source.region,
 			arguments: source.arguments,
@@ -219,7 +208,7 @@ impl Builder<'_> {
 		})
 	}
 
-	fn instruction(&mut self, item: ssa::Instruction) -> Result<(), SemanticError> {
+	fn instruction(&mut self, item: draft::Instruction) -> Result<(), SemanticError> {
 		if item.results.iter().any(|r| matches!(r.ty, Type::Qubit(_))) {
 			return Err(SemanticError::invalid(
 				"a qubit cannot be loaded as a classical value",
@@ -238,13 +227,18 @@ impl Builder<'_> {
 				self.memory = result.id;
 			} else {
 				op.results.pop();
+				// The discarded draft memory result must not leave a heap allocation
+				// behind on every gate in the executable.
+				if op.results.is_empty() {
+					op.results = Vec::new();
+				}
 			}
 		}
 		self.values.instructions(1, op.results.len())?;
 		if let K::Allocate { slot } = op.kind {
 			let value = self.values.define(whole(self.width(slot)?))?;
 			self.current.insert(slot, value.id);
-			op.linear_results.push(value);
+			op.linear_results = vec![value];
 		}
 		if matches!(op.kind, K::Barrier { all: true }) {
 			for &slot in self.interface {

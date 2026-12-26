@@ -11,26 +11,20 @@
 //! polynomial and binary-map verification. Quarter-turn output is encoded with
 //! parameterless gates, including the proved scalar word `(S H)^3 = omega I`.
 //!
-//! Strictly shorter candidates reuse owned input memory-result IDs and report
-//! every original block position, ID and source span. Removed tokens are remapped
-//! in subsequent effects and CFG edges; effect/access metadata is recomputed.
 //! Independent SSA verification admits the complete transformed graph before it
 //! is returned. Original syntax, source snapshots and captures remain unchanged
 //! for export; optimized executable SSA is separate from that source authority.
 //!
 //! Work and conservative storage forecasts bound scanning, candidate adapters,
-//! provenance copies and memory-remap traversal. These are logical work/allocation
+//! provenance copies and linear rewiring. These are logical work/allocation
 //! budgets, not process-RSS or wall-clock guarantees. Numerical fusion and optional
 //! external candidate stages are separate from this exact pass.
 use crate::{LanguageError, LinearOptions};
 
 use quest_language::{
-	GateKind as G, SourceSpan,
-	classical::ScalarValue,
 	semantic::CompileLimits,
-	ssa::{self, Place, SlotId, ValueId},
+	ssa::{self, SlotId},
 };
-use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy)]
 pub struct StructuredQuantumOptions {
@@ -59,18 +53,6 @@ pub enum StructuredQuantumError {
 	Circuit(#[from] crate::Error),
 }
 type Result<T> = std::result::Result<T, StructuredQuantumError>;
-#[derive(Debug, Clone)]
-pub struct StructuredOccurrence {
-	pub block: ssa::BlockId,
-	pub instruction: usize,
-	pub memory: ValueId,
-	pub span: Option<SourceSpan>,
-}
-#[derive(Debug, Clone)]
-pub struct StructuredQuantumRewrite {
-	pub inputs: Vec<StructuredOccurrence>,
-	pub outputs: Vec<ValueId>,
-}
 #[derive(Debug, Clone)]
 pub struct StructuredQuantumReport {
 	pub(super) claim: crate::ScopedClaim,
@@ -121,21 +103,6 @@ pub struct Wire {
 	pub slot: SlotId,
 	pub index: usize,
 }
-#[derive(Clone)]
-pub struct ResolvedGate {
-	pub gate: G,
-	pub arguments: Vec<ValueId>,
-	pub parameters: Vec<u64>,
-	pub places: Vec<Place>,
-	pub wires: Vec<Wire>,
-	pub controls: Vec<bool>,
-	pub inverse: bool,
-	pub span: Option<SourceSpan>,
-}
-pub struct Context<'a> {
-	pub slots: &'a [ssa::Slot],
-	pub constants: &'a BTreeMap<ValueId, ScalarValue>,
-}
 pub struct Budget {
 	pub used: usize,
 	pub limit: usize,
@@ -156,12 +123,6 @@ impl Budget {
 mod affine;
 mod pass;
 mod resolve;
-
-#[cfg(test)]
+pub(super) use super::edit::ResolvedGate;
+pub use super::edit::{StructuredOccurrence, StructuredQuantumRewrite};
 pub(super) use resolve::normalize;
-#[cfg(any(feature = "workers", feature = "synthesis"))]
-pub use resolve::{emit, remap};
-pub use resolve::{gate, memory_result, resolve, wire};
-
-#[cfg(test)]
-pub(super) mod linear;

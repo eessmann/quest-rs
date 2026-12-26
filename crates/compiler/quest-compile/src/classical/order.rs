@@ -1,10 +1,7 @@
 //! Reconnect the surviving order tokens after eliminating classical work.
 use quest_language::{
 	semantic::SemanticError,
-	ssa::{
-		GateModifier, RegionId,
-		linear::{Block, Instruction, InstructionKind as K, Program},
-	},
+	ssa::{Block, GateModifier, Instruction, InstructionKind as K, Program, RegionId},
 };
 use std::collections::{BTreeMap, BTreeSet};
 

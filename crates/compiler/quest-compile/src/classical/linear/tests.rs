@@ -6,8 +6,8 @@ use crate::classical::{
 use googletest::prelude::*;
 use quest_language::{
 	semantic::CompileLimits,
-	ssa::linear::InstructionKind as K,
-	vm::{RunInputs, linear::Interpreter},
+	ssa::InstructionKind as K,
+	vm::{Interpreter, RunInputs},
 };
 #[gtest]
 fn folded_branches_keep_registers_through_joins_and_reanchor_the_exact_claim() -> Result<()> {

@@ -4,14 +4,16 @@ use super::{
 	RuntimeCause, RuntimeContext, RuntimeValue, Sink, VmResult, binding_address, bit_value,
 	estimate_storage, get_value, index_runtime_value, initialize_binding, read_address,
 	scalar_from_i128, scalar_value, set_value,
-	ssa::{self, Instruction, InstructionKind, Interface, Place, SlotId, Type},
+	ssa::{self, Interface, Place, SlotId, Type},
 	type_length, unique_qubits, write_address, zero_runtime_value,
 };
 use crate::classical::{FloatWidth, ScalarValue, ValueError};
+use crate::semantic::draft;
+use crate::semantic::draft::{Instruction, InstructionKind};
 use std::collections::BTreeMap;
 
 pub(super) struct Engine<'a, B: QuantumBackend> {
-	pub program: &'a ssa::Program,
+	pub program: &'a draft::Program,
 	pub backend: &'a mut B,
 	pub inputs: &'a RunInputs,
 	pub captures: &'a [ScalarValue],
@@ -28,7 +30,7 @@ pub(super) struct Engine<'a, B: QuantumBackend> {
 
 impl<'a, B: QuantumBackend> Engine<'a, B> {
 	pub(super) fn new(
-		program: &'a ssa::Program,
+		program: &'a draft::Program,
 		backend: &'a mut B,
 		inputs: &'a RunInputs,
 		captures: &'a [ScalarValue],

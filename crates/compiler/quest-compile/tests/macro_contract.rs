@@ -145,8 +145,8 @@ fn macro_operations_retain_original_file_and_keyword_byte_ranges() -> Result<()>
 			matches!(
 				item.kind,
 				language::ssa::InstructionKind::Gate { .. }
-					| language::ssa::InstructionKind::Measure { .. }
-					| language::ssa::InstructionKind::Reset { .. }
+					| language::ssa::InstructionKind::Measure
+					| language::ssa::InstructionKind::Reset
 					| language::ssa::InstructionKind::Barrier { .. }
 			)
 		})

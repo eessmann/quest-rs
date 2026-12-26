@@ -3,7 +3,7 @@ use super::{
 	SemanticError,
 	promote::{rewrite_kind, rewrite_terminator},
 };
-use crate::ssa::{InstructionKind as K, Program};
+use crate::semantic::draft::{InstructionKind as K, Program};
 use std::collections::BTreeMap;
 pub(super) fn hoist(program: &mut Program) -> Result<(), SemanticError> {
 	let entry = program
@@ -38,7 +38,6 @@ pub(super) fn hoist(program: &mut Program) -> Result<(), SemanticError> {
 	for block in &mut program.blocks {
 		for item in &mut block.instructions {
 			rewrite_kind(&mut item.kind, &replacements)?;
-			item.accesses = item.kind.accesses();
 		}
 		if let Some(term) = &mut block.terminator {
 			rewrite_terminator(term, &replacements)?;
@@ -71,7 +70,6 @@ pub(super) fn hoist(program: &mut Program) -> Result<(), SemanticError> {
 	};
 	for item in &mut entry.instructions {
 		rewrite_kind(&mut item.kind, &replacements)?;
-		item.accesses = item.kind.accesses();
 	}
 	if let Some(term) = &mut entry.terminator {
 		rewrite_terminator(term, &replacements)?;

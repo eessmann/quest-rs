@@ -4,16 +4,12 @@ use googletest::prelude::*;
 use quest_language::{
 	GateKind as G,
 	semantic::CompileLimits,
-	ssa::{
-		BlockHandle,
-		linear::{InstructionKind as K, VerifiedProgram},
-	},
+	ssa::{BlockHandle, InstructionKind as K, VerifiedProgram},
 };
 
 fn compile(text: &str) -> Result<VerifiedProgram> {
-	let limits = CompileLimits::default();
 	let source = Program::<Constructed>::parse(text, "edit.qasm")?.verify()?;
-	Ok(source.ssa().clone().into_linear(limits)?.verify(limits)?)
+	Ok(source.ssa().clone())
 }
 
 fn gates(source: &VerifiedProgram) -> Result<(BlockHandle, Vec<usize>)> {
@@ -122,7 +118,7 @@ fn deleting_inverse_gates_forwards_all_results_past_a_disjoint_gate_and_preserve
 	let updated = result.program.blocks().first().or_fail()?;
 	let gate = original.instructions.get(middle).or_fail()?;
 	verify_true!(updated.instructions.contains(gate))?;
-	let ordered = |block: &quest_language::ssa::linear::Block| {
+	let ordered = |block: &quest_language::ssa::Block| {
 		block
 			.instructions
 			.iter()
@@ -382,7 +378,7 @@ fn a_target_call_uses_the_declared_interface_and_leaves_unrelated_qubits_whole()
 )]
 fn editing_a_loop_preserves_phase_and_classical_output_at_the_exit() -> Result<()> {
 	use num_complex::Complex64 as C;
-	use quest_language::vm::{GateRequest, QuantumBackend, RunInputs, linear::Interpreter};
+	use quest_language::vm::{GateRequest, Interpreter, QuantumBackend, RunInputs};
 	struct State([C; 2]);
 	impl QuantumBackend for State {
 		type Error = crate::Error;
