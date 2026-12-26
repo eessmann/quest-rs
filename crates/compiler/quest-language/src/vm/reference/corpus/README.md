@@ -11,10 +11,10 @@ text in different tests counts each time. The four columns have separate meaning
 
 | Column | What the test does |
 | --- | --- |
-| Run | Admit 329 standalone sources and execute each one, including the expected failed runs. |
+| Run | Admit 342 standalone sources and execute each one, including the expected failed runs. |
 | Rej | Require 85 invalid inputs or incomplete snippets to fail at the declared stage. |
 | Gen | Identify 21 literals from programs assembled by Rust. Exercise the resulting programs in [generated.rs](generated.rs). |
-| Cap | Reserve 41 macro bodies containing Rust expressions for #179. These include three UI compile failures and deliberately invalid capture values. |
+| Cap | Check 41 [captured templates](numerical.md). Execute 35, reject two nonfinite scalar captures and one mismatched oracle width, and match three compile-fail UI cases. |
 
 [Discovery](discovery.rs) walks test and example sources, compiler and runtime
 unit tests, and the book. It decodes Rust literals and reads `circuit!` bodies
@@ -53,7 +53,7 @@ the test.
 | Runtime architecture example | Every layer of the 4-, 8- and 12-qubit rings. |
 | Verification example | Both 64-qubit declaration styles and indexed loops run using the same [generators](../../../../examples/verify_ssa/sources.rs) as the example. The 5,000-gate H/CX circuit and adjacent loops pass admission only here. Their full-state checks belong to #185. |
 | [Typed builders](built.rs) | Eleven programs covering tutorial control flow, scoped locals, shared expressions, gates and adjoints, mixed quantum and classical procedures, mutable and ranked arrays, and values retained after resource rejection. |
-| Finite imports and numerical work | #179 covers real scalar and oracle captures, imported regions, matrix and channel payloads, density matrices and channel rejection on state vectors. |
+| Finite imports and numerical work | [Numerical cases](numerical.md) cover real scalar and oracle captures, imported regions, matrix and channel payloads, density matrices and channel rejection on state vectors. |
 
 The verification example command and inputs are unchanged. To reproduce the
 pre-migration measurement use the example from the measured revision. New

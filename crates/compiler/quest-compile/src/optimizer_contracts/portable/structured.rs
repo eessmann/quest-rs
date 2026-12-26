@@ -1,13 +1,15 @@
 //! Portable counts for verified SSA. The memory token orders execution, including
 //! seeded sampling. It is not a physical dependency between disjoint wires.
+#[cfg(test)]
+mod linear;
 use super::{CliffordCost, CostLabel, PortableObjective, PortableScore};
 use crate::{BudgetCategory, BudgetLease, BudgetLedger, Error, Program, Result, Verified};
 use quest_language::{
 	GateKind,
 	classical::{ScalarType, ScalarValue},
 	ssa::{
-		Block, GateModifier, InstructionKind, Interface, Place, Slot, SlotId, Terminator, Type,
-		ValueId, VerifiedProgram,
+		Block, BlockId, GateModifier, InstructionKind, Interface, Place, Slot, SlotId, Terminator,
+		Type, ValueId,
 	},
 };
 use std::collections::BTreeMap;
@@ -102,24 +104,23 @@ impl Counts {
 
 /// A branch takes a maximum per count. A back edge prevents a topological
 /// visit, so the loop is never priced as one execution of its body.
-fn schedule(ssa: &VerifiedProgram) -> Result<Option<Vec<&Block>>> {
-	let entry = ssa
-		.regions()
-		.get(ssa.program().entry.index())
-		.ok_or(Error::InvalidId)?
-		.entry;
-	let mut order = Vec::with_capacity(ssa.blocks().len());
+fn schedule<B>(
+	entry: BlockId,
+	blocks: &[B],
+	terminator: impl Fn(&B) -> Option<&Terminator>,
+) -> Result<Option<Vec<&B>>> {
+	let mut order = Vec::with_capacity(blocks.len());
 	let mut stack = Vec::with_capacity(
-		ssa.blocks()
+		blocks
 			.len()
 			.checked_mul(2)
 			.and_then(|n| n.checked_add(1))
 			.ok_or(Error::StorageLimit)?,
 	);
-	let mut active = vec![None; ssa.blocks().len()];
+	let mut active = vec![None; blocks.len()];
 	stack.push((entry, false));
 	while let Some((id, finish)) = stack.pop() {
-		let block = ssa.blocks().get(id.index()).ok_or(Error::InvalidId)?;
+		let block = blocks.get(id.index()).ok_or(Error::InvalidId)?;
 		let state = active.get_mut(id.index()).ok_or(Error::InvalidId)?;
 		if finish {
 			*state = Some(false);
@@ -131,7 +132,7 @@ fn schedule(ssa: &VerifiedProgram) -> Result<Option<Vec<&Block>>> {
 				None => *state = Some(true),
 			}
 			stack.push((id, true));
-			for edge in block.terminator.as_ref().ok_or(Error::InvalidId)?.edges() {
+			for edge in terminator(block).ok_or(Error::InvalidId)?.edges() {
 				stack.push((edge.target, false));
 			}
 		}
@@ -361,10 +362,13 @@ fn project(
 }
 
 /// An embedded or rewritten source has no occurrence-to-SSA mapping. Wire
-/// dependencies can be recovered from places, sampling order can be ignored,
+/// dependencies can be recovered from operands, sampling order can be ignored,
 /// and the remaining reasons require evidence beyond the wire walk.
-fn recoverable(program: &Program<Verified>, ledger: &BudgetLedger) -> Result<bool> {
-	let Some(origins) = program.finite_origins() else {
+fn recoverable<'a>(
+	origins: Option<impl Iterator<Item = &'a crate::BoundRegion>>,
+	ledger: &BudgetLedger,
+) -> Result<bool> {
+	let Some(origins) = origins else {
 		return Ok(false);
 	};
 	for origin in origins {
@@ -395,7 +399,12 @@ pub(super) fn score_verified(
 		blocks.checked_mul(16).ok_or(Error::WorkLimit)?,
 		blocks.checked_mul(192).ok_or(Error::StorageLimit)?,
 	)?;
-	let Some(order) = schedule(ssa)? else {
+	let entry = ssa
+		.regions()
+		.get(ssa.program().entry.index())
+		.ok_or(Error::InvalidId)?
+		.entry;
+	let Some(order) = schedule(entry, ssa.blocks(), |b| b.terminator.as_ref())? else {
 		return Ok(project(objective, None, false, None));
 	};
 	let branch = order
@@ -433,7 +442,8 @@ pub(super) fn score_verified(
 			slots: ssa.slots(),
 			constants,
 		},
-		paths: (!branch && origin.is_none() && recoverable(program, ledger)?).then(Paths::default),
+		paths: (!branch && origin.is_none() && recoverable(program.finite_origins(), ledger)?)
+			.then(Paths::default),
 		measured: false,
 		unassigned_measurements: 0,
 		ledger,
@@ -465,7 +475,16 @@ pub(super) fn score_verified(
 			walk.paths = None;
 		}
 	}
-	let depths = if let Some(region) = origin {
+	let depths = finite_depths(origin, walk.paths.map(|p| p.maximum), ledger)?;
+	Ok(project(objective, Some(total), branch, depths))
+}
+
+fn finite_depths(
+	origin: Option<&crate::BoundRegion>,
+	inferred: Option<Depths>,
+	ledger: &BudgetLedger,
+) -> Result<Option<Depths>> {
+	Ok(if let Some(region) = origin {
 		let cost =
 			CliffordCost::from_instructions(region.instructions(), region.dependencies(), ledger)?;
 		Some(Depths {
@@ -473,7 +492,6 @@ pub(super) fn score_verified(
 			t: cost.t_depth(),
 		})
 	} else {
-		walk.paths.map(|p| p.maximum)
-	};
-	Ok(project(objective, Some(total), branch, depths))
+		inferred
+	})
 }
