@@ -183,7 +183,7 @@ The exported syntax in this tutorial still contains `else`, although the executa
 The explicit `optimize_quantum` pass works within individual SSA blocks. It
 resolves static scalar qubit places and constant indices, cancels exact inverse
 pairs across proven commuting operations, and resynthesizes CNOT/Clifford+T affine
-parity windows. It never puts CFG back edges into a quantum DAG.
+parity windows.
 
 ```rust
 {{#include ../../../crates/compiler/quest-compile/tests/tutorials.rs:structured_quantum_optimization}}

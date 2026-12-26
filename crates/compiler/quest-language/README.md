@@ -126,10 +126,12 @@ snapshots, and host capture values are excluded explicitly and must be counted
 by the owning planning boundary. Compilation checks syntax storage before
 recursive lowering and verifier working storage before graph analyses.
 
-`Block::quantum_dag()` preserves every gate/call/measurement/reset/barrier
-occurrence and records conservative storage-root dependencies independently of
-classical CFG backedges. Pure arithmetic remains potentially trapping, so
-transformations must preserve overflow, division, conversion, and bounds errors.
+In verified linear SSA, each gate consumes its qubits and produces their
+next versions in operand order. Gates on disjoint qubits can be independent
+even when both qubits belong to one register. Whole registers cross block
+edges, including loop back edges. The order token sequences measurements,
+resets and possible classical failures without adding to quantum depth.
+Transformations must preserve overflow, division, conversion and bounds errors.
 
 `Interpreter::run` and `run_prepared` reject missing, extra or mistyped inputs
 before checking execution limits or issuing backend requests. A failed run

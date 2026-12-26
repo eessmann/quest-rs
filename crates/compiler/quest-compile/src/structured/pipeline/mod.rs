@@ -1,4 +1,4 @@
-//! Conservative composition of analysis, exact SSA cleanup and terminal fusion.
+//! Conservative composition of exact SSA cleanup and terminal fusion.
 mod forecast;
 use crate::{
 	BudgetCategory, BudgetLease, BudgetLedger, CostComparison, LanguageError, Program,
@@ -7,7 +7,7 @@ use crate::{
 	TerminalStatus, Verified,
 };
 use forecast::{BlockCompare, compare};
-use quest_language::ssa::{self, QuantumFlow, QuantumFlowLimits, QuantumFlowUsage};
+use quest_language::ssa;
 use std::sync::Arc;
 
 type Result<T> = std::result::Result<T, StructuredTerminalError>;
@@ -15,7 +15,6 @@ type Result<T> = std::result::Result<T, StructuredTerminalError>;
 #[derive(Debug, Clone)]
 pub struct StructuredPipelineReport {
 	claim: crate::ScopedClaim,
-	flow: Option<QuantumFlowUsage>,
 	exact: Option<StructuredQuantumReport>,
 	terminal: Option<StructuredTerminalReport>,
 	status: TerminalStatus,
@@ -25,10 +24,6 @@ impl StructuredPipelineReport {
 	#[must_use]
 	pub const fn claim(&self) -> &crate::ScopedClaim {
 		&self.claim
-	}
-	#[must_use]
-	pub const fn flow_usage(&self) -> Option<QuantumFlowUsage> {
-		self.flow
 	}
 	#[must_use]
 	pub const fn exact_report(&self) -> Option<&StructuredQuantumReport> {
@@ -80,31 +75,6 @@ impl StructuredPipelineOutcome {
 
 fn amount(value: usize) -> Result<u64> {
 	u64::try_from(value).map_err(|_| LanguageError::Budget("structured pipeline count").into())
-}
-fn analyze(program: &Program<Verified>, ledger: &BudgetLedger) -> Result<QuantumFlowUsage> {
-	let (work, bytes) = ledger.remaining()?;
-	let work = work.min(1_000_000);
-	let bytes = bytes.min(64 * 1024 * 1024);
-	if work == 0 {
-		return Err(crate::Error::WorkLimit.into());
-	}
-	if bytes == 0 {
-		return Err(LanguageError::Budget("structured analysis storage").into());
-	}
-	let _scratch = ledger.reserve(BudgetCategory::Verification, 0, bytes)?;
-	let allowance = ledger.reserve_work_allowance(work)?;
-	let limits = QuantumFlowLimits::new(
-		1_000_000,
-		200_000,
-		1_000_000,
-		usize::try_from(work).map_err(|_| crate::Error::WorkLimit)?,
-		usize::try_from(bytes).map_err(|_| LanguageError::Budget("structured analysis storage"))?,
-	)
-	.map_err(LanguageError::from)?;
-	let analysis = QuantumFlow::analyze(program.ssa(), limits).map_err(LanguageError::from)?;
-	let usage = analysis.usage();
-	allowance.commit(amount(usage.work)?)?;
-	Ok(usage)
 }
 
 struct Candidate {
@@ -257,29 +227,24 @@ impl Program<Verified> {
 			claim: crate::ScopedClaim::unchanged(crate::OptimizerSnapshot::Structured(
 				self.ssa().snapshot(),
 			)),
-			flow: None,
 			exact: None,
 			terminal: None,
 			status: TerminalStatus::Complete,
 			skipped: Vec::with_capacity(3),
 		};
 		report.skipped.push(TargetSkippedStage::WorkerSearch);
-		let candidate = analyze(&self, ledger).and_then(|usage| {
-			report.flow = Some(usage);
-			if options.target().deployment().distributed() {
-				report
-					.skipped
-					.push(TargetSkippedStage::UnknownCommunication);
-				Ok(None)
-			} else {
-				exact_candidate(&self, input.bytes(), ledger)
-			}
-		});
-		let candidate = match candidate {
-			Ok(candidate) => candidate,
-			Err(error) => {
-				report.status = error.exhaustion()?;
-				return Ok(report.finish(self, input, report_lease));
+		let candidate = if options.target().deployment().distributed() {
+			report
+				.skipped
+				.push(TargetSkippedStage::UnknownCommunication);
+			None
+		} else {
+			match exact_candidate(&self, input.bytes(), ledger) {
+				Ok(candidate) => candidate,
+				Err(error) => {
+					report.status = error.exhaustion()?;
+					return Ok(report.finish(self, input, report_lease));
+				}
 			}
 		};
 		let baseline =

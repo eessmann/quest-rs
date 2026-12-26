@@ -80,8 +80,8 @@ conventions such as target order or full phase gives
 `ArtifactError::IncompatibleConventions` instead.
 
 The artifact stores portable state, canonical decimal exact numbers and
-historical `PortableClaimEntry` records. Target-fused regions, dispatch records,
-block schedules and `OptimizationTarget` stay out of the file. Each finite source
+historical `PortableClaimEntry` records. Target-fused regions, dispatch records
+and `OptimizationTarget` stay out of the file. Each finite source
 records its original owner and allocation ranges. Loading checks sparse
 occurrences, provenance, bindings and certificate identities against those
 ranges and independently recertifies each local rotation. History never
