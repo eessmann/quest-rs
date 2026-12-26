@@ -110,11 +110,10 @@ assumptions. Full-oracle errors add only when both product operands supplied
 them; otherwise the optional full-oracle term remains absent.
 
 Full-oracle telescoping uses **physical forward plus adjoint source calls** from
-transform metadata, rather than semantic degree. This deliberately corrects the
-old C++ generalized report's Hermitianized query-count limitation. The current
-standard extracted-response circuit also retains more physical source calls
-than its polynomial degree. Every interval query count is converted exactly;
-counts exceeding `u32::MAX` are rejected rather than rounded.
+transform metadata. In a standard transform both response states share each
+query, so the count equals the polynomial degree. Generalized routes can
+use more source calls than their semantic degree. The report converts the
+count to an interval exactly and rejects counts above `u32::MAX`.
 
 ## Empirical references
 

@@ -29,7 +29,7 @@ const ZERO: Complex64 = Complex64::new(0., 0.);
 fn phases() -> Result<PhaseSequence<WxSymmetric>> {
 	Ok(PhaseSequence::builder(vec![0.2, 0.2]).build()?)
 }
-/// The response qubit controls the source, so two ranks need an idle qubit to hold both.
+/// Leave two local qubits for the projector rotations on two ranks.
 fn standard(encoding: ProjectedEncoding) -> Result<ValidatedTransform> {
 	Ok(TransformBuilder::new()
 		.encoding(encoding)
@@ -267,7 +267,7 @@ fn a_transform_and_an_overlap_cross_the_partitions() -> Result<()> {
 	)
 }
 
-/// An identity source leaves only the Hadamards on the response qubit dense.
+/// With an identity source the Hadamards and projector flips mix one qubit each.
 #[gtest]
 fn a_dense_gate_over_the_local_partition_is_rejected_on_every_rank() -> Result<()> {
 	support::on_ranks(

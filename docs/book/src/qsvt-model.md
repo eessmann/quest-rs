@@ -92,9 +92,10 @@ Reusable coherent source bodies remain ordinary `OracleFragment` values and
 can be captured by the circuit DSL; projections stay outside that unitary DAG.
 
 `query_counts()` distinguishes semantic degree, forward/adjoint source uses and
-retained oracle instructions. These are circuit-model quantities. Native
-dispatch counts belong to prepared execution and include the actual selected
-decompositions; the two reports answer different cost questions.
+retained oracle instructions. In the standard route the response states share
+each query. Degree `d` uses `ceil(d / 2)` forward and `floor(d / 2)` adjoint
+queries. Degree zero uses none. Native dispatch counts belong to prepared
+execution and include the actual selected decompositions.
 
 ## Choose the evidence you need
 

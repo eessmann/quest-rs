@@ -1,5 +1,6 @@
 use crate::encoding::{LogicalSpace, OperandLayout, ProjectedEncoding, Projection, matrix};
 use crate::materialize::materialize_oracle;
+use crate::replay::TransformStep;
 use crate::transform::{
 	QueryCounts, Route, StandardConvention, TransformContinuation, TransformEvidence,
 	ValidatedTransform,
@@ -123,55 +124,102 @@ impl Circuit {
 			.oracle(oracle, &self.targets(targets)?, &self.controls(controls)?)?;
 		Ok(())
 	}
-	fn projector<Side>(
+	fn cube_controls(
+		targets: &[usize],
+		controls: &[(usize, bool)],
+		mut mask: usize,
+		value: usize,
+	) -> Result<Vec<(usize, bool)>> {
+		let mut selected = controls.to_vec();
+		while mask != 0 {
+			let local = usize::try_from(mask.trailing_zeros())
+				.map_err(|_| Error::Budget("projector bit"))?;
+			let target = *targets
+				.get(local)
+				.ok_or(Error::Encoding("projector target width"))?;
+			selected.push((target, value & (1usize << local) != 0));
+			mask &= mask.wrapping_sub(1);
+		}
+		Ok(selected)
+	}
+	fn projector_rotation<Side>(
+		&mut self,
+		space: &LogicalSpace<Side>,
+		layout: &OperandLayout,
+		angle: f64,
+	) -> Result<()> {
+		let response = layout.response();
+		if let Some(cubes) = space.coordinate_cubes()? {
+			// Rz(2φ) gives exp(-iφ Z). Flipping inside the projector reverses its sign.
+			let flip = |circuit: &mut Self| -> Result<()> {
+				for &(mask, value) in &cubes {
+					let controls = Self::cube_controls(layout.source(), &[], mask, value)?;
+					circuit.gate(Gate::X, response, &controls)?;
+				}
+				Ok(())
+			};
+			flip(self)?;
+			self.gate(Gate::Rz(Angle::radians(2.0 * angle)?), response, &[])?;
+			return flip(self);
+		}
+		// Keep the two nonzero blocks of cos(φ) I + i sin(φ) (2P - I) ⊗ Z
+		// at the source width. A numerical flip and its inverse would assume
+		// P² = P, which admission to a tolerance does not guarantee.
+		let projector = space.projector_matrix(self.policy)?;
+		let phase = Complex64::from_polar(1.0, angle);
+		for (bit, inside) in [(false, phase), (true, phase.conj())] {
+			self.projector_block(
+				projector.as_ref(),
+				layout.source(),
+				&[(response, bit)],
+				inside,
+				inside.conj(),
+			)?;
+		}
+		Ok(())
+	}
+	fn reflection<Side>(
 		&mut self,
 		space: &LogicalSpace<Side>,
 		targets: &[usize],
 		controls: &[(usize, bool)],
-		phase: Option<f64>,
 	) -> Result<()> {
 		if let Some(cubes) = space.coordinate_cubes()? {
-			let (base, selected) = phase
-				.map_or((std::f64::consts::PI, std::f64::consts::PI), |angle| {
-					(-angle, 2.0 * angle)
-				});
-			self.phase(base, controls)?;
-			for (mut mask, value) in cubes {
-				let mut selected_controls = controls.to_vec();
-				while mask != 0 {
-					let local = usize::try_from(mask.trailing_zeros())
-						.map_err(|_| Error::Budget("projector bit"))?;
-					let target = *targets
-						.get(local)
-						.ok_or(Error::Encoding("projector target width"))?;
-					selected_controls.push((target, value & (1usize << local) != 0));
-					mask &= mask.wrapping_sub(1);
-				}
-				self.phase(selected, &selected_controls)?;
+			self.phase(std::f64::consts::PI, controls)?;
+			for (mask, value) in cubes {
+				let selected = Self::cube_controls(targets, controls, mask, value)?;
+				self.phase(std::f64::consts::PI, &selected)?;
 			}
 			return Ok(());
 		}
 		let projector = space.projector_matrix(self.policy)?;
-		let (positive, negative) = phase.map_or(
-			(Complex64::new(1.0, 0.0), Complex64::new(-1.0, 0.0)),
-			|angle| {
-				let positive = Complex64::from_polar(1.0, angle);
-				(positive, positive.conj())
-			},
-		);
+		self.projector_block(
+			projector.as_ref(),
+			targets,
+			controls,
+			Complex64::new(1.0, 0.0),
+			Complex64::new(-1.0, 0.0),
+		)
+	}
+	fn projector_block(
+		&mut self,
+		projector: MatRef<'_, Complex64>,
+		targets: &[usize],
+		controls: &[(usize, bool)],
+		inside: Complex64,
+		outside: Complex64,
+	) -> Result<()> {
+		let scale = inside.sub(outside);
 		let operator = matrix::allocate(
 			projector.nrows(),
 			projector.ncols(),
 			self.policy,
 			|row, col| {
-				positive
-					.sub(negative)
-					.mul(projector[(row, col)])
-					.add(if row == col {
-						negative
-					} else {
-						Complex64::new(0.0, 0.0)
-					})
+				scale.mul(projector[(row, col)]).add(if row == col {
+					outside
+				} else {
+					Complex64::new(0.0, 0.0)
+				})
 			},
 		)?;
 		self.numerical(operator.as_ref(), targets, controls)
@@ -231,67 +279,39 @@ pub fn standard_projector(
 		.checked_sub(1)
 		.ok_or(Error::Encoding("empty projector sequence"))?;
 	let mut circuit = Circuit::new(layout.num_qubits(), encoding.policy())?;
-	circuit.gate(Gate::H, layout.response(), &[])?;
-	// Open positive branch equals the C++ X / closed-control / X construction.
-	for (conjugate, value) in [(false, false), (true, true)] {
-		let controls = [(layout.response(), value)];
-		for round in 0..degree / 2 {
-			let k = degree
-				.checked_sub(round.checked_mul(2).ok_or(Error::Budget("phase index"))?)
-				.ok_or(Error::Budget("phase index"))?;
-			circuit.projector(
-				encoding.right(),
-				layout.source(),
-				&controls,
-				Some(phase(phases, k, conjugate)?),
-			)?;
-			circuit.oracle(encoding.oracle(), layout.source(), &controls)?;
-			circuit.projector(
-				encoding.left(),
-				layout.source(),
-				&controls,
-				Some(phase(phases, k.saturating_sub(1), conjugate)?),
-			)?;
-			circuit.oracle(&encoding.oracle().adjoint(), layout.source(), &controls)?;
-		}
-		if degree.is_multiple_of(2) {
-			circuit.projector(
-				encoding.right(),
-				layout.source(),
-				&controls,
-				Some(phase(phases, 0, conjugate)?),
-			)?;
-		} else {
-			circuit.projector(
-				encoding.right(),
-				layout.source(),
-				&controls,
-				Some(phase(phases, 1, conjugate)?),
-			)?;
-			circuit.oracle(encoding.oracle(), layout.source(), &controls)?;
-			circuit.projector(
-				encoding.left(),
-				layout.source(),
-				&controls,
-				Some(phase(phases, 0, conjugate)?),
-			)?;
+	let mut queries = QueryCounts {
+		semantic: degree,
+		..QueryCounts::default()
+	};
+	let reversed = encoding.oracle().adjoint();
+	for step in TransformStep::standard(phases, readout) {
+		match step {
+			TransformStep::Hadamard => circuit.gate(Gate::H, layout.response(), &[])?,
+			TransformStep::ResponseRotation(angle) => {
+				circuit.gate(Gate::Rz(Angle::radians(angle)?), layout.response(), &[])?;
+			}
+			TransformStep::Projector { left, angle } => {
+				if left {
+					circuit.projector_rotation(encoding.left(), &layout, angle)?;
+				} else {
+					circuit.projector_rotation(encoding.right(), &layout, angle)?;
+				}
+			}
+			TransformStep::Oracle { adjoint } => {
+				let (source, count) = if adjoint {
+					(&reversed, &mut queries.source_adjoint)
+				} else {
+					(encoding.oracle(), &mut queries.source_forward)
+				};
+				circuit.oracle(source, layout.source(), &[])?;
+				*count = count
+					.checked_add(1)
+					.ok_or(Error::Budget("source queries"))?;
+			}
 		}
 	}
-	circuit.gate(Gate::Rz(Angle::radians(readout)?), layout.response(), &[])?;
-	circuit.gate(Gate::H, layout.response(), &[])?;
 	let main = circuit.finish()?;
-	let forward = degree
-		.checked_add(degree % 2)
-		.ok_or(Error::Budget("source queries"))?;
-	let adjoint = degree
-		.checked_sub(degree % 2)
-		.ok_or(Error::Budget("source queries"))?;
-	let queries = QueryCounts {
-		semantic: degree,
-		source_forward: forward,
-		source_adjoint: adjoint,
-		retained_oracle_calls: retained_counts(&main)?,
-	};
+	queries.retained_oracle_calls = retained_counts(&main)?;
 	let evidence = TransformEvidence {
 		phase_conversion_roundoff_estimate: conversion_roundoff,
 		..TransformEvidence::default()
@@ -312,10 +332,6 @@ pub fn standard_projector(
 		#[cfg(feature = "certification")]
 		projector_certificate: None,
 	})
-}
-fn phase(phases: &[f64], index: usize, conjugate: bool) -> Result<f64> {
-	let value = *phases.get(index).ok_or(Error::Encoding("phase index"))?;
-	Ok(if conjugate { -value } else { value })
 }
 
 pub fn generalized(
@@ -506,7 +522,7 @@ fn generalized_walk(
 	match route {
 		Route::DirectHermitian => {
 			circuit.oracle(encoding.oracle(), layout.source(), &response)?;
-			circuit.projector(encoding.right(), layout.source(), &response, None)?;
+			circuit.reflection(encoding.right(), layout.source(), &response)?;
 		}
 		Route::HermitianizedFull | Route::HermitianizedEven | Route::HermitianizedOdd => {
 			let auxiliary = layout
@@ -521,17 +537,15 @@ fn generalized_walk(
 				&targets,
 				&response,
 			)?;
-			circuit.projector(
+			circuit.reflection(
 				encoding.left(),
 				layout.source(),
 				&[(layout.response(), false), (auxiliary, false)],
-				None,
 			)?;
-			circuit.projector(
+			circuit.reflection(
 				encoding.right(),
 				layout.source(),
 				&[(layout.response(), false), (auxiliary, true)],
-				None,
 			)?;
 		}
 		Route::MultiplicationEven | Route::MultiplicationOdd => {
@@ -540,20 +554,18 @@ fn generalized_walk(
 				.ok_or(Error::Encoding("missing multiplication qubit"))?;
 			circuit.oracle(encoding.oracle(), layout.source(), &response)?;
 			circuit.gate(Gate::H, auxiliary, &response)?;
-			circuit.projector(
+			circuit.reflection(
 				encoding.left(),
 				layout.source(),
 				&[(layout.response(), false), (auxiliary, true)],
-				None,
 			)?;
 			circuit.gate(Gate::H, auxiliary, &response)?;
 			circuit.oracle(&encoding.oracle().adjoint(), layout.source(), &response)?;
 			circuit.gate(Gate::Z, auxiliary, &response)?;
-			circuit.projector(
+			circuit.reflection(
 				encoding.right(),
 				layout.source(),
 				&[(layout.response(), false), (auxiliary, false)],
-				None,
 			)?;
 		}
 		Route::Standard => {

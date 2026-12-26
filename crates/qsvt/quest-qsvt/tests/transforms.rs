@@ -48,10 +48,7 @@ fn standard_degree_zero_and_one_keep_exact_readout_and_counts() -> Result<()> {
 			lt(1e-13)
 		);
 		expect_that!(transform.query_counts().semantic, eq(degree));
-		expect_that!(
-			transform.query_counts().source_forward,
-			eq(2usize.saturating_mul(degree))
-		);
+		expect_that!(transform.query_counts().source_forward, eq(degree));
 		expect_that!(transform.query_counts().source_adjoint, eq(0));
 		expect_true!(transform.bridge().is_none());
 		expect_true!(transform.continuation().is_none());
@@ -59,6 +56,59 @@ fn standard_degree_zero_and_one_keep_exact_readout_and_counts() -> Result<()> {
 			transform.continuation_stage(),
 			TransformContinuation::Direct
 		));
+	}
+	Ok(())
+}
+
+#[gtest]
+fn signed_rotation_keeps_the_supplied_numerical_projector_linear() -> Result<()> {
+	use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_4};
+	let policy = NumericalPolicy::default();
+	let source = scalar_encoding(0.3)?;
+	// Within the admission tolerance of |0><0|, but P² differs from P.
+	let delta = 1e-13;
+	let zero = Complex64::new(0., 0.);
+	let basis = mat![[Complex64::new(1., 0.)], [zero]];
+	let projector = mat![
+		[Complex64::new(1. - delta, 0.), Complex64::new(0., delta)],
+		[zero, zero]
+	];
+	let encoding = EncodingBuilder::new()
+		.oracle(source.oracle().clone())
+		.left(source.left().clone())
+		.right(LogicalSpace::from_dense_projector(
+			projector.as_ref(),
+			basis.as_ref(),
+			policy,
+		)?)
+		.normalization(1.)?
+		.build()?;
+	let transform = TransformBuilder::new()
+		.encoding(encoding)
+		.standard(
+			PhaseSequence::<quest_qsp::WxImaginaryU00>::builder(vec![3. * FRAC_PI_4]).build()?,
+		)
+		.build()?;
+	// At degree zero the converted angle is π/4 and the response is bit 0.
+	// The two Hadamards give (I + i(2P - I) ⊗ X) / √2 on the full register.
+	let a = Complex64::new(FRAC_1_SQRT_2, 0.);
+	let b = Complex64::new(0., delta.mul_add(-2., 1.) * FRAC_1_SQRT_2);
+	let c = Complex64::new(-2. * delta * FRAC_1_SQRT_2, 0.);
+	let d = Complex64::new(0., -FRAC_1_SQRT_2);
+	let expected = mat![
+		[a, b, zero, c],
+		[b, a, c, zero],
+		[zero, zero, a, d],
+		[zero, zero, d, a]
+	];
+	let actual = quest_qsvt::materialize::materialize_program(transform.main(), policy)?;
+	for row in 0..4 {
+		for col in 0..4 {
+			expect_that!(
+				actual[(row, col)].sub(expected[(row, col)]).norm(),
+				lt(1e-14)
+			);
+		}
 	}
 	Ok(())
 }

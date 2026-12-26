@@ -52,9 +52,9 @@ fn standard_bounds_are_conditional_outward_and_bound_to_actual_transform() -> go
 		.build()?;
 	expect_eq!(report.status(), Status::ConditionalOnExplicitPremises);
 	expect_true!(report.robustness().unwrap().contains(0.4));
-	// Standard extracted response currently retains two physical source calls.
-	expect_true!(report.oracle_telescoping().unwrap().contains(0.002));
-	expect_true!(report.total().unwrap().contains(0.462));
+	// One physical source call at degree one contributes its error once.
+	expect_true!(report.oracle_telescoping().unwrap().contains(0.001));
+	expect_true!(report.total().unwrap().contains(0.461));
 	expect_eq!(report.theorem_assumptions().len(), 3);
 	expect_eq!(report.encoding().assumptions().len(), 2);
 	expect_true!(report.observations().unitarity_residual().is_some());
