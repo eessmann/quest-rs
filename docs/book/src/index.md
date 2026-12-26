@@ -18,7 +18,7 @@ The compiler pipeline keeps distinct trust boundaries:
 2. Admit types, scope, calls, initialization, aliases, and resource use.
 3. Construct SSA and independently verify its control flow, values, interfaces, and effects.
 4. Optionally transform executable SSA and verify the result again.
-5. Lower and plan, then prepare resources for native execution.
+5. Compile the verified program, then prepare resources for native execution.
 6. Run with explicit inputs and bounded interpreter resources.
 
 Structured syntax remains the authority for canonical export even when executable SSA changes. A generated SSA listing is not an OpenQASM roundtrip format.

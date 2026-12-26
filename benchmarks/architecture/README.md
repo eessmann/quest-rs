@@ -49,7 +49,7 @@ Rz(0.17), and a nearest-neighbor CNOT for each wire. The gate count equals the
 prepared static-dispatch count in every receipt. Discrete synthesis is not
 performed by this workload.
 
-Compilation measures `Program::parse(...).verify()?.lower()?.plan()?` once.
+Compilation measures one pass through `Program::parse(...)?.verify()?.compile()?`.
 Preparation measures `Environment::prepare(plan.clone())`. Warm execution
 reuses that prepared program for 100 runs. The comparison prepares, runs and
 drops a program on every one of 100 runs, including the cheap plan clone in
