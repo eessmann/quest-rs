@@ -94,6 +94,12 @@ the last admitted program, score and claim. Its `budget()` includes work
 spent on discarded proposals. Their temporary storage contributes to
 `peak_bytes` and is released before publication.
 
+After `staged.apply(PortableBeamPass(options, beam), &ledger)`, read the
+same reason from `report.stop_reason()`. The report covers only that pass.
+The stage keeps earlier claims and adds each error contribution once.
+If the required rollback copy cannot fit, `apply` returns a `StageError`
+with the untouched input before cloning it.
+
 ### Migrating a caller
 
 Keep the consuming calls and tuple returns. Replace `evidence()`,

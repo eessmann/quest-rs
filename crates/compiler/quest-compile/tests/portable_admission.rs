@@ -214,9 +214,18 @@ fn staged_search_admits_the_required_copy_before_spending_clone_work() -> Result
 		.peak_bytes
 		.saturating_add(input.retained_bytes);
 	let exact = BudgetLedger::new(OptimizationLimits::new(work, peak)?);
-	let (_, report) = failure.completed.apply(pass, &exact)?;
+	let (_, report) = failure.completed.clone().apply(pass.clone(), &exact)?;
 	expect_eq!(report.admitted(), 1);
+	expect_eq!(report.stop_reason(), StopReason::CandidateLimit);
 	expect_eq!(exact.usage().peak_bytes, peak);
+	for (work, bytes, reason) in shortfalls(exact.usage()) {
+		let ledger = BudgetLedger::new(OptimizationLimits::new(work, bytes)?);
+		let (result, report) = failure.completed.clone().apply(pass.clone(), &ledger)?;
+		expect_eq!(report.stop_reason(), reason);
+		expect_eq!(report.admitted(), 0);
+		expect_eq!(result.value().snapshot_id(), region.snapshot_id());
+		expect_eq!(ledger.usage().retained_bytes, 0);
+	}
 	Ok(())
 }
 
@@ -258,10 +267,9 @@ fn structured_search_composes_only_steps_since_entry() -> Result<()> {
 		Staged::from_verified(program).apply(StructuredQuantumPass::default(), &ledger)?;
 	let earlier = *reduced.claim();
 	verify_ne!(earlier.input(), earlier.output())?;
-	let (result, report) = reduced.apply(
-		PortableBeamPass(PortableOptions::default(), BeamOptions::default()),
-		&ledger,
-	)?;
+	let pass = PortableBeamPass(PortableOptions::default(), BeamOptions::default());
+	let (result, report) = reduced.clone().apply(pass.clone(), &ledger)?;
+	expect_eq!(report.stop_reason(), StopReason::Complete);
 	expect_eq!(report.claim().kind(), PortableClaimKind::Unchanged);
 	expect_eq!(report.claim().input(), earlier.output());
 	expect_eq!(report.claim().output(), earlier.output());
@@ -269,6 +277,16 @@ fn structured_search_composes_only_steps_since_entry() -> Result<()> {
 	expect_eq!(*result.claim(), earlier);
 	expect_eq!(result.provenance().selected_steps(), &[earlier]);
 	expect_eq!(result.value().provenance().selected_steps(), &[earlier]);
+
+	let small = BudgetLedger::new(OptimizationLimits::new(
+		OptimizationLimits::default().max_work(),
+		1024 * 1024,
+	)?);
+	let (incumbent, report) = reduced.apply(pass, &small)?;
+	expect_eq!(report.stop_reason(), StopReason::StorageLimit);
+	expect_eq!(report.claim().kind(), PortableClaimKind::Unchanged);
+	expect_eq!(report.claim().input(), earlier.output());
+	expect_eq!(incumbent.provenance().selected_steps(), &[earlier]);
 	Ok(())
 }
 

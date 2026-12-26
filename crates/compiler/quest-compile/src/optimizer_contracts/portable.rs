@@ -243,6 +243,7 @@ impl StepReservation {
 /// remains live in the request ledger until the last report drops.
 #[derive(Debug, Clone)]
 pub struct PortableSearchReport {
+	stop_reason: StopReason,
 	source_binding: Option<std::sync::Arc<crate::optimize::SourceBinding>>,
 	claim: PortableScopedClaim,
 	selected_steps: Option<Arc<ReportSteps>>,
@@ -257,6 +258,12 @@ pub struct PortableSearchReport {
 }
 
 impl PortableSearchReport {
+	/// Why the search stopped, including the resource that limited an optional proposal.
+	#[must_use]
+	pub const fn stop_reason(&self) -> StopReason {
+		self.stop_reason
+	}
+
 	/// Original ideal snapshot and parameter values for a changed bound input.
 	#[must_use]
 	pub fn source_binding(
@@ -319,7 +326,6 @@ impl PortableSearchReport {
 #[derive(Debug)]
 pub struct PortableOutcome<T: crate::PortableStage> {
 	staged: crate::Staged<T>,
-	stop_reason: StopReason,
 	budget: BudgetUsage,
 	ledger: BudgetLedger,
 	report: PortableSearchReport,
@@ -345,7 +351,7 @@ impl<T: crate::PortableStage> PortableOutcome<T> {
 	}
 	#[must_use]
 	pub const fn stop_reason(&self) -> StopReason {
-		self.stop_reason
+		self.report.stop_reason()
 	}
 	#[must_use]
 	pub const fn budget(&self) -> BudgetUsage {
@@ -705,6 +711,7 @@ impl PortableOptimizer<QuantumRegion> {
 			stop_reason = StopReason::GeneratorLimit;
 		}
 		let report = PortableSearchReport {
+			stop_reason,
 			source_binding: None,
 			claim: *best.claim(),
 			selected_steps: steps.publish(best.provenance()),
@@ -720,7 +727,6 @@ impl PortableOptimizer<QuantumRegion> {
 		let budget = ledger.usage();
 		Ok(PortableOutcome {
 			staged: best,
-			stop_reason,
 			budget,
 			ledger,
 			report,
@@ -839,6 +845,7 @@ impl PortableOptimizer<BoundRegion> {
 		let before = score_bound(self.staged.value(), objective, &self.ledger)?;
 		let mut steps = StepReservation::current(&self.ledger, self.staged.provenance())?;
 		let mut report = PortableSearchReport {
+			stop_reason: StopReason::Complete,
 			source_binding: None,
 			claim: *self.staged.claim(),
 			selected_steps: None,
@@ -851,10 +858,9 @@ impl PortableOptimizer<BoundRegion> {
 			generator_budget_exhaustions: 0,
 			skipped_notes: &[],
 		};
-		let mut stop_reason = StopReason::Complete;
 		let trial = match self.ideal_search(beam) {
 			Ok(Some(search)) => {
-				stop_reason = search.ideal.stop_reason();
+				report.stop_reason = search.ideal.stop_reason();
 				report.rounds = search.ideal.report().rounds();
 				report.generated = search.ideal.report().generated();
 				report.generator_budget_exhaustions =
@@ -888,7 +894,7 @@ impl PortableOptimizer<BoundRegion> {
 			}
 			Ok(None) => (self.staged, self.input_allowance),
 			Err(error) => {
-				stop_reason = optional_stop(error)?;
+				report.stop_reason = optional_stop(error)?;
 				(self.staged, self.input_allowance)
 			}
 		};
@@ -896,7 +902,6 @@ impl PortableOptimizer<BoundRegion> {
 		report.selected_steps = steps.publish(staged.provenance());
 		Ok(PortableOutcome {
 			staged,
-			stop_reason,
 			budget: self.ledger.usage(),
 			ledger: self.ledger,
 			report,
@@ -1061,6 +1066,7 @@ impl PortableOptimizer<Program<Verified>> {
 
 		let after_score = Some(incumbent);
 		let report = PortableSearchReport {
+			stop_reason,
 			source_binding: None,
 			claim: *current.claim(),
 			selected_steps: steps.publish(current.provenance()),
@@ -1076,7 +1082,6 @@ impl PortableOptimizer<Program<Verified>> {
 		let budget = ledger.usage();
 		Ok(PortableOutcome {
 			staged: current,
-			stop_reason,
 			budget,
 			ledger,
 			report,
