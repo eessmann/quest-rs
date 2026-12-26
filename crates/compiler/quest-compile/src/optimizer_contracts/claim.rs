@@ -57,7 +57,7 @@ pub enum PassClaim {
 	NumericalRounding,
 }
 
-/// Guarantees permitted in strictly portable stages and persisted v5 artifacts.
+/// Guarantees permitted in strictly portable stages and persisted artifacts.
 /// `NumericalRounding` is unrepresentable by construction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PortableClaimKind {
@@ -97,7 +97,7 @@ impl TryFrom<PassClaim> for PortableClaimKind {
 	}
 }
 
-/// Snapshot identities that may appear inside persisted portable Artifact v5 records.
+/// Snapshot identities that may appear inside portable artifacts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum PersistedSnapshot {
@@ -121,7 +121,7 @@ impl TryFrom<OptimizerSnapshot> for PersistedSnapshot {
 	}
 }
 
-/// Historical portable claim entry persisted inside Artifact v5.
+/// Historical portable claim entry persisted in a portable artifact.
 /// Explicitly historical data on reload, never a live equivalence proof.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -210,7 +210,7 @@ impl PortableScopedClaim {
 		})
 	}
 
-	/// Convert to a persisted historical entry for Artifact v5 export.
+	/// Convert to a persisted historical entry for artifact export.
 	/// # Errors
 	/// Rejects fused or target snapshot identities.
 	pub fn to_entry(self) -> crate::Result<PortableClaimEntry> {
@@ -392,7 +392,7 @@ impl PortableProvenance {
 		self.cumulative_error.as_ref()
 	}
 
-	/// Historical portable claims loaded from a v5 artifact (data, not live proofs).
+	/// Historical portable claims loaded from an artifact as data without proof authority.
 	#[must_use]
 	pub fn historical_claims(&self) -> &[PortableClaimEntry] {
 		&self.historical_claims

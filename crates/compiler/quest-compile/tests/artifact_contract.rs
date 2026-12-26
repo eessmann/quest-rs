@@ -45,7 +45,7 @@ fn source_and_compiled_exports_remain_distinct_and_load_retains_optimized_ssa() 
 }
 #[cfg(feature = "macros")]
 #[gtest]
-fn macro_and_builder_exact_captures_roundtrip_and_bad_envelopes_fail() -> Result<()> {
+fn macro_and_builder_exact_captures_roundtrip() -> Result<()> {
 	let macro_program = circuit! {qubit q;rz(${Angle::pi(1,4)?}) q;}?.compile()?;
 	let mut builder = ProgramBuilder::new()?;
 	let q = builder.qubit("q", 1)?;
@@ -61,20 +61,37 @@ fn macro_and_builder_exact_captures_roundtrip_and_bad_envelopes_fail() -> Result
 				.export_source(quest_compile::qasm::ExportLimits::default())
 				.is_err()
 		);
-		let incompatible_v3 = encoded.replacen("\"version\":5", "\"version\":3", 1);
-		expect_true!(matches!(
-			Program::<Executable>::load_compiled(&incompatible_v3, ArtifactLimits::default()),
-			Err(quest_compile::ArtifactError::Incompatible)
-		));
-		let incompatible = encoded.replacen("\"version\":5", "\"version\":1", 1);
-		expect_true!(
-			Program::<Executable>::load_compiled(&incompatible, ArtifactLimits::default()).is_err()
-		);
-		let corrupted = encoded.replacen("quest-ssa-v1", "quest-ssa-v2", 1);
-		expect_true!(
-			Program::<Executable>::load_compiled(&corrupted, ArtifactLimits::default()).is_err()
-		);
 	}
+	Ok(())
+}
+
+#[gtest]
+fn old_version_is_reported_even_if_the_envelope_layout_changed() {
+	let old = r#"{"version":5,"old_payload":{}}"#;
+	expect_true!(matches!(
+		Program::<Executable>::load_compiled(old, ArtifactLimits::default()),
+		Err(quest_compile::ArtifactError::Incompatible { found: 5, .. })
+	));
+}
+
+#[gtest]
+fn artifact_conventions_preserve_full_phase_without_repeating_versions() -> Result<()> {
+	let program = Program::<Constructed>::parse("qubit q; h q;", "conventions.qasm")?
+		.verify()?
+		.compile()?;
+	let encoded = program.export_compiled(ArtifactLimits::default())?;
+	let envelope: serde_json::Value = serde_json::from_str(&encoded)?;
+	expect_eq!(
+		envelope["conventions"].as_str(),
+		Some(
+			"quest-ssa;target0-lsb;full-phase;signed-controls;binary64-captures;exact-affine-distinct;portable"
+		)
+	);
+	let corrupted = encoded.replacen("full-phase", "ignore-phase", 1);
+	expect_true!(matches!(
+		Program::<Executable>::load_compiled(&corrupted, ArtifactLimits::default()),
+		Err(quest_compile::ArtifactError::IncompatibleConventions)
+	));
 	Ok(())
 }
 
@@ -185,7 +202,9 @@ fn synthesis_artifact_retains_and_rechecks_certificate_evidence() -> Result<()> 
 	expect_eq!(loaded.compilation_evidence().len(), 1);
 	expect_eq!(loaded.compilation_evidence()[0].seed, 17);
 	let previous_evidence = mutate_artifact(&encoded, |p| {
-		p["evidence"][0]["version"] = 1.into();
+		let certificate = &mut p["evidence"][0];
+		expect_true!(certificate.get("version").is_none());
+		certificate["version"] = 3.into();
 	})?;
 	expect_true!(
 		Program::<Executable>::load_compiled(&previous_evidence, ArtifactLimits::default())

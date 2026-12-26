@@ -355,7 +355,6 @@ impl Program<Verified> {
 				.map(|rotation| {
 					let certificate = rotation.certificate.base();
 					Ok(crate::CompilationEvidence {
-						version: 3,
 						scope: crate::EvidenceScope::HistoricalLocalCertificate,
 						location: crate::EvidenceLocation::Structured {
 							block: rotation.occurrence.block,
