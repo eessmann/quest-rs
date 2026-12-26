@@ -1,4 +1,6 @@
 //! Immutable named input binding over the checked executable graph.
+#[cfg(test)]
+mod linear;
 use super::{CompileLimits, Executable, Program, ScalarValue, Verified, artifact, ssa};
 use crate::LanguageError;
 use quest_language::vm::{ClassicalValue, RunInputs};
@@ -55,7 +57,7 @@ fn instruction(
 }
 fn static_scalar<'a>(
 	place: &ssa::Place,
-	bound: &'a BTreeMap<ssa::SlotId, (ssa::Type, ClassicalValue)>,
+	bound: &'a BoundInputs,
 	constants: &BTreeMap<ssa::ValueId, ScalarValue>,
 ) -> Option<&'a ScalarValue> {
 	let (_, mut value) = bound.get(&place.slot).map(|(ty, v)| (ty, v))?;
@@ -99,6 +101,66 @@ fn emit(
 	emitted.push(instruction(kind, vec![result], span));
 	Ok((id, emitted))
 }
+type BoundInputs = BTreeMap<ssa::SlotId, (ssa::Type, ClassicalValue)>;
+
+fn bindings(
+	slots: &[ssa::Slot],
+	inputs: &RunInputs,
+	complete: bool,
+	retained_bytes: impl Fn() -> Result<usize, LanguageError>,
+	limits: CompileLimits,
+) -> Result<(BoundInputs, Vec<InputBinding>), LanguageError> {
+	let mut bound = BTreeMap::new();
+	let mut records = Vec::new();
+	let mut extra = 0usize;
+	for (name, value) in inputs.iter() {
+		let slot = slots
+			.iter()
+			.find(|slot| slot.interface == ssa::Interface::Input && slot.name == name)
+			.ok_or(LanguageError::Unsupported(
+				"unknown or already bound immutable input",
+			))?;
+		if !value.matches_type(&slot.ty) {
+			return Err(LanguageError::Unsupported("immutable input type or shape"));
+		}
+		extra = extra
+			.checked_add(
+				units(value)
+					.and_then(|n| n.checked_mul(1024))
+					.and_then(|n| n.checked_add(name.len()))
+					.ok_or(LanguageError::Budget("immutable input storage"))?,
+			)
+			.ok_or(LanguageError::Budget("immutable input storage"))?;
+		extra = extra
+			.checked_add(
+				artifact::evidence_storage(&(name, &slot.ty, value))
+					.map_err(|_| LanguageError::Budget("immutable input evidence storage"))?,
+			)
+			.ok_or(LanguageError::Budget("immutable input evidence storage"))?;
+		if retained_bytes()?
+			.checked_mul(2)
+			.and_then(|n| n.checked_add(extra))
+			.ok_or(LanguageError::Budget("immutable input storage"))?
+			> limits.storage_bytes
+		{
+			return Err(LanguageError::Budget("immutable input storage"));
+		}
+		bound.insert(slot.id, (slot.ty.clone(), value.clone()));
+		records.push(InputBinding {
+			name: name.into(),
+			ty: slot.ty.clone(),
+			value: value.clone(),
+		});
+	}
+	if complete
+		&& slots
+			.iter()
+			.any(|slot| slot.interface == ssa::Interface::Input && !bound.contains_key(&slot.id))
+	{
+		return Err(LanguageError::Unsupported("missing immutable input"));
+	}
+	Ok((bound, records))
+}
 impl Program<Verified> {
 	/// Bind every remaining input interface once, retaining immutable source and binding obligations.
 	/// # Errors
@@ -114,58 +176,13 @@ impl Program<Verified> {
 	}
 	fn specialize_inputs(self, inputs: &RunInputs, complete: bool) -> Result<Self, LanguageError> {
 		let limits = CompileLimits::default();
-		let mut bound = BTreeMap::new();
-		let mut records = Vec::new();
-		let mut extra = 0usize;
-		for (name, value) in inputs.iter() {
-			let slot = self
-				.state
-				.program
-				.slots()
-				.iter()
-				.find(|slot| slot.interface == ssa::Interface::Input && slot.name == name)
-				.ok_or(LanguageError::Unsupported(
-					"unknown or already bound immutable input",
-				))?;
-			if !value.matches_type(&slot.ty) {
-				return Err(LanguageError::Unsupported("immutable input type or shape"));
-			}
-			extra = extra
-				.checked_add(
-					units(value)
-						.and_then(|n| n.checked_mul(1024))
-						.and_then(|n| n.checked_add(name.len()))
-						.ok_or(LanguageError::Budget("immutable input storage"))?,
-				)
-				.ok_or(LanguageError::Budget("immutable input storage"))?;
-			extra = extra
-				.checked_add(
-					artifact::evidence_storage(&(name, &slot.ty, value))
-						.map_err(|_| LanguageError::Budget("immutable input evidence storage"))?,
-				)
-				.ok_or(LanguageError::Budget("immutable input evidence storage"))?;
-			if self
-				.retained_bytes()?
-				.checked_mul(2)
-				.and_then(|n| n.checked_add(extra))
-				.ok_or(LanguageError::Budget("immutable input storage"))?
-				> limits.storage_bytes
-			{
-				return Err(LanguageError::Budget("immutable input storage"));
-			}
-			bound.insert(slot.id, (slot.ty.clone(), value.clone()));
-			records.push(InputBinding {
-				name: name.into(),
-				ty: slot.ty.clone(),
-				value: value.clone(),
-			});
-		}
-		if complete
-			&& self.state.program.slots().iter().any(|slot| {
-				slot.interface == ssa::Interface::Input && !bound.contains_key(&slot.id)
-			}) {
-			return Err(LanguageError::Unsupported("missing immutable input"));
-		}
+		let (bound, records) = bindings(
+			self.state.program.slots(),
+			inputs,
+			complete,
+			|| self.retained_bytes(),
+			limits,
+		)?;
 		let before = self.state.program.snapshot();
 		let (mut result, after) = self.transform_ssa(|program| -> Result<_, LanguageError> {
 			specialize_graph(program, &bound, limits)
@@ -196,7 +213,7 @@ impl Program<Executable> {
 
 fn specialize_graph(
 	program: ssa::VerifiedProgram,
-	bound: &BTreeMap<ssa::SlotId, (ssa::Type, ClassicalValue)>,
+	bound: &BoundInputs,
 	limits: CompileLimits,
 ) -> Result<(ssa::VerifiedProgram, ssa::SnapshotId), LanguageError> {
 	let mut raw = program.into_unverified();

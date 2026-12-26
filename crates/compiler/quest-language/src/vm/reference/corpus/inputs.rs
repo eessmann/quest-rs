@@ -37,6 +37,11 @@ fn cases(text: &str) -> Vec<Row> {
 			(&[("divisor", 0)], division),
 			(&[("divisor", 1)], index(2, 1)),
 		],
+		_ if has("int j=int(sqrt(9.0))") => vec![(&[], index(3, 2))],
+		_ if has("touch(rows[j+1],rows[j+1])") => vec![(&[], Alias)],
+		_ if has("int unused=1/d;") => vec![ok, (&[("d", 0)], division)],
+		_ if has("cx q[a[0]],q[i]") => vec![ok, (&[("i", -1)], Alias)],
+		_ if has("value=a[i+1]") => vec![ok, (&[("i", 1)], index(2, 2))],
 		_ if has("int a=10/x;") => vec![ok, (&[("n", 0)], division)],
 		_ if has("output int answer = xs[i];") => {
 			vec![ok, (&[("i", -1)], Complete), (&[("i", 2)], index(2, 2))]

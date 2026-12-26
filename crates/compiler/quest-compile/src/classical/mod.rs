@@ -1,6 +1,14 @@
 //! Bounded exact classical transformations. Results become visible only after re-verification.
 mod cleanup;
 mod constants;
+#[cfg(test)]
+pub(super) mod fixtures;
+#[cfg(test)]
+pub(super) mod indices;
+#[cfg(test)]
+mod linear;
+#[cfg(test)]
+pub(super) mod order;
 use quest_language::semantic::{CompileLimits, SemanticError};
 use quest_language::ssa::{Program, SnapshotId, VerifiedProgram};
 /// Independent hard limits for analysis and the returned executable representation.
