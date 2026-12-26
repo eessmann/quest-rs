@@ -12,6 +12,8 @@ pub(super) use quest_language::{
 mod artifact;
 mod coherent;
 mod constructed;
+#[cfg(test)]
+mod edit;
 mod exact;
 mod lowered;
 mod pipeline;

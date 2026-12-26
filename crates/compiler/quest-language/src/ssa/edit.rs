@@ -2,6 +2,7 @@
 use super::{
 	Block, BlockId, Interface, OracleId, Program, ProgramId, Region, RegionId, Slot, SlotId,
 	Terminator, Type, Value, ValueId,
+	linear::{LinearId, LinearType, LinearValue},
 };
 use crate::semantic::{CompileLimits, SemanticError};
 
@@ -13,33 +14,89 @@ use crate::semantic::{CompileLimits, SemanticError};
 pub struct ValueAllocator {
 	owner: ProgramId,
 	next: usize,
+	linear: usize,
 	remaining: usize,
 	limit: usize,
 }
 impl ValueAllocator {
-	/// Allocate a fresh identity within this edit, without publishing a definition.
-	/// # Errors
-	/// Rejects identity overflow and exhaustion of the value budget.
-	pub fn allocate(&mut self, ty: Type) -> Result<Value, SemanticError> {
-		if self.remaining == 0 {
-			return Err(SemanticError::limit(
+	pub(super) fn new(
+		owner: ProgramId,
+		classical: impl Iterator<Item = ValueId>,
+		linear: impl Iterator<Item = LinearId>,
+		limits: CompileLimits,
+	) -> Result<Self, SemanticError> {
+		fn scan(mut indices: impl Iterator<Item = usize>) -> Result<(usize, usize), SemanticError> {
+			indices.try_fold((0usize, 0usize), |(next, count), index| {
+				let next = next.max(
+					index
+						.checked_add(1)
+						.ok_or_else(|| SemanticError::budget("SSA edit identity overflow"))?,
+				);
+				let count = count
+					.checked_add(1)
+					.ok_or_else(|| SemanticError::budget("SSA value count overflow"))?;
+				Ok((next, count))
+			})
+		}
+		let (next, classical_count) = scan(classical.map(ValueId::index))?;
+		let (linear, linear_count) = scan(linear.map(LinearId::index))?;
+		let remaining = limits
+			.nodes
+			.checked_sub(classical_count)
+			.and_then(|n| n.checked_sub(linear_count))
+			.ok_or_else(|| SemanticError::budget("SSA edit value budget"))?;
+		Ok(Self {
+			owner,
+			next,
+			linear,
+			remaining,
+			limit: limits.nodes,
+		})
+	}
+
+	pub(super) fn transaction(&self, owner: ProgramId) -> Result<Self, SemanticError> {
+		if self.owner != owner {
+			return Err(SemanticError::invalid("foreign SSA edit allocator"));
+		}
+		Ok(Self { ..*self })
+	}
+
+	fn advance(&mut self, linear: bool) -> Result<usize, SemanticError> {
+		let remaining = self.remaining.checked_sub(1).ok_or_else(|| {
+			SemanticError::limit(
 				crate::diagnostic::ResourceKind::CompileNodes,
 				self.limit.saturating_add(1),
 				self.limit,
 				"SSA edit value budget exhausted",
-			));
-		}
-		let next = self
-			.next
+			)
+		})?;
+		let next = if linear {
+			&mut self.linear
+		} else {
+			&mut self.next
+		};
+		let index = *next;
+		*next = index
 			.checked_add(1)
 			.ok_or_else(|| SemanticError::budget("SSA edit identity overflow"))?;
-		let id = ValueId::new(self.owner, self.next);
-		self.next = next;
-		self.remaining = self
-			.remaining
-			.checked_sub(1)
-			.ok_or_else(|| SemanticError::budget("SSA edit value budget"))?;
+		self.remaining = remaining;
+		Ok(index)
+	}
+
+	/// Allocate a fresh classical identity without publishing a definition.
+	/// # Errors
+	/// Rejects identity overflow and exhaustion of the shared value budget.
+	pub fn allocate(&mut self, ty: Type) -> Result<Value, SemanticError> {
+		let id = ValueId::new(self.owner, self.advance(false)?);
 		Ok(Value { id, ty })
+	}
+
+	/// Allocate a fresh linear identity without publishing a definition.
+	/// # Errors
+	/// Rejects identity overflow and exhaustion of the shared value budget.
+	pub fn allocate_linear(&mut self, ty: LinearType) -> Result<LinearValue, SemanticError> {
+		let id = LinearId::new(self.owner, self.advance(true)?);
+		Ok(LinearValue { id, ty })
 	}
 }
 impl Program {
@@ -186,35 +243,12 @@ impl Program {
 	/// Rejects malformed source IR, budgets and identity overflow.
 	pub fn value_allocator(&self, limits: CompileLimits) -> Result<ValueAllocator, SemanticError> {
 		self.validate(limits)?;
-		let mut next = 0usize;
-		let mut count = 0usize;
-		for value in self.blocks.iter().flat_map(|block| {
-			block.arguments.iter().chain(
-				block
-					.instructions
-					.iter()
-					.flat_map(|instruction| &instruction.results),
-			)
-		}) {
-			next = next.max(
-				value
-					.id
-					.index()
-					.checked_add(1)
-					.ok_or_else(|| SemanticError::budget("SSA edit identity overflow"))?,
-			);
-			count = count
-				.checked_add(1)
-				.ok_or_else(|| SemanticError::budget("SSA value count overflow"))?;
-		}
-		Ok(ValueAllocator {
-			owner: self.id,
-			next,
-			remaining: limits
-				.nodes
-				.checked_sub(count)
-				.ok_or_else(|| SemanticError::budget("SSA edit value budget"))?,
-			limit: limits.nodes,
-		})
+		let classical = self.blocks.iter().flat_map(|block| {
+			block
+				.arguments
+				.iter()
+				.chain(block.instructions.iter().flat_map(|item| &item.results))
+		});
+		ValueAllocator::new(self.id, classical.map(|v| v.id), std::iter::empty(), limits)
 	}
 }

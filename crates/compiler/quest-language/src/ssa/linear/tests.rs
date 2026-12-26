@@ -599,4 +599,5 @@ fn quantum_dependencies_leave_classical_memory_untouched() -> Result<()> {
 	)
 }
 
+mod edit;
 mod verification;

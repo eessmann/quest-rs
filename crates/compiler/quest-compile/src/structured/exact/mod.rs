@@ -131,6 +131,8 @@ mod affine;
 mod pass;
 mod resolve;
 
+#[cfg(test)]
+pub(super) use resolve::normalize;
 #[cfg(any(feature = "workers", feature = "synthesis"))]
 pub use resolve::{emit, remap};
 pub use resolve::{gate, memory_result, resolve, wire};
