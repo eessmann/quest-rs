@@ -1,6 +1,9 @@
 //! Owned linear SSA candidates. Deserializing a candidate confers no proof
 //! of types, origins, ownership, use counts or effect ordering.
 //!
+//! [`Program::verify`] checks those properties on the candidate as supplied.
+//! [`Program::verify_target`] also accepts target-fused oracle regions.
+//!
 //! Each linear definition is local to one block. Its ID belongs to a
 //! program-wide namespace distinct from that of classical values.
 //! Region entry arguments correspond to quantum parameters in signature
@@ -18,12 +21,15 @@
 //! and definition without treating ordering as a qubit dependency.
 
 mod instruction;
+mod publication;
 #[cfg(test)]
 mod tests;
+mod verify;
 
 pub use super::ids::LinearId;
 use super::{BlockId, Edge, ProgramId, Region, RegionId, Slot, Terminator, Value};
 pub use instruction::{CallArgument, Check, Instruction, InstructionKind, Order};
+pub use publication::VerifiedProgram;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
