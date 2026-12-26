@@ -1,5 +1,7 @@
 //! Conservative composition of exact SSA cleanup and terminal fusion.
 mod forecast;
+#[cfg(test)]
+mod linear;
 use crate::{
 	BudgetCategory, BudgetLease, BudgetLedger, CostComparison, LanguageError, Program,
 	StructuredQuantumOptions, StructuredQuantumReport, StructuredTerminalError,
@@ -106,18 +108,17 @@ fn proof_bytes(report: &StructuredQuantumReport) -> usize {
 	})
 }
 
-fn exact_candidate(
-	program: &Program<Verified>,
+fn admit_exact(
 	metadata: u64,
+	walk_bytes: usize,
 	ledger: &BudgetLedger,
-) -> Result<Option<Candidate>> {
-	super::terminal::charge_verification(program.ssa().program(), ledger)?;
+) -> Result<(StructuredQuantumOptions, BudgetLease, crate::WorkAllowance)> {
 	let (work, bytes) = ledger.remaining()?;
 	let work = work.min(1_000_000);
 	// The original holds all immutable payloads throughout exact cleanup.
 	// Leave room for the final walk of the unchanged payload graph.
 	let bytes = bytes
-		.saturating_sub(amount(program.storage_walk_bytes())?)
+		.saturating_sub(amount(walk_bytes)?)
 		.min(64 * 1024 * 1024);
 	if metadata.saturating_mul(2) > bytes {
 		return Err(crate::Error::StorageLimit.into());
@@ -130,6 +131,17 @@ fn exact_candidate(
 			.map_err(|_| crate::Error::StorageLimit)?,
 		..StructuredQuantumOptions::default()
 	};
+	Ok((options, storage, work_allowance))
+}
+
+fn exact_candidate(
+	program: &Program<Verified>,
+	metadata: u64,
+	ledger: &BudgetLedger,
+) -> Result<Option<Candidate>> {
+	super::terminal::charge_verification(program.ssa().program(), ledger)?;
+	let (options, storage, work_allowance) =
+		admit_exact(metadata, program.storage_walk_bytes(), ledger)?;
 	let (candidate, exact) = program.clone().optimize_quantum(options)?;
 	work_allowance.commit(amount(exact.work)?)?;
 	if exact.claim().kind() == crate::PassClaim::Unchanged {

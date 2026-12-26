@@ -37,6 +37,16 @@ impl<'a> View<'a> {
 		);
 	}
 
+	/// Stable origins for effect comparison. Checked selections remain opaque
+	/// to gate resolution and are identified by their checked group.
+	pub fn origin(&self, id: LinearId) -> Option<(SlotId, Option<usize>)> {
+		match *self.positions.get(&id)? {
+			Position::Slot(slot) => Some((slot, None)),
+			Position::Element(wire) => Some((wire.slot, Some(wire.index))),
+			Position::Held(_) => None,
+		}
+	}
+
 	pub fn wire(&self, id: LinearId) -> Option<Wire> {
 		let wire = match *self.positions.get(&id)? {
 			Position::Element(wire) => wire,
