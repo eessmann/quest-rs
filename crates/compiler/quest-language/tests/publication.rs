@@ -117,6 +117,9 @@ fn one_edge_per_wire_is_required_even_with_other_dependency_reasons() -> Result<
 	builder.depend(a, b)?;
 	let first = builder.reset(q)?;
 	let second = builder.reset(q)?;
+	let third = builder.measure(r, bit)?;
+	let fourth = builder.measure(q, bit)?;
+	builder.depend(third, fourth)?;
 	let source = builder.finish()?.bind(&[])?;
 	let history = source.provenance_arc().clone();
 	let instructions = source.instructions().to_vec();
@@ -133,19 +136,22 @@ fn one_edge_per_wire_is_required_even_with_other_dependency_reasons() -> Result<
 		.clone()
 		.publish_exact_rewrite(instructions.clone(), edges.to_vec(), history.clone())?
 		.plan()?;
-	verify_eq!(fused.stochastic_order(), vec![measure, first, second])?;
-	verify_eq!(exact.stochastic_order(), vec![measure, first, second])?;
+	verify_eq!(
+		fused.stochastic_order(),
+		vec![measure, first, second, third, fourth]
+	)?;
+	verify_eq!(
+		exact.stochastic_order(),
+		vec![measure, first, second, third, fourth]
+	)?;
 	verify_eq!(
 		edges
 			.iter()
 			.filter(|e| e.kind == DependencyKind::Quantum)
 			.count(),
-		5
+		7
 	)?;
 	for (index, edge) in edges.iter().enumerate() {
-		if edge.kind != DependencyKind::Quantum {
-			continue;
-		}
 		let mut incomplete = edges.to_vec();
 		incomplete.remove(index);
 		expect_true!(
@@ -247,6 +253,50 @@ fn rebuilding_a_program_cannot_expand_the_owners_identifier_ranges() -> Result<(
 			source.provenance_arc().clone(),
 		);
 		expect_true!(matches!(enlarged, Err(Error::InvalidId)));
+	}
+	Ok(())
+}
+
+#[gtest]
+fn sampling_order_cannot_replace_physical_dependencies() -> Result<()> {
+	for measure in [true, false] {
+		let mut builder = QuantumRegionBuilder::new(2, 2)?;
+		let (q, r) = (builder.qubit(0)?, builder.qubit(1)?);
+		let (before, after) = if measure {
+			(
+				builder.measure(q, builder.bit(0)?)?,
+				builder.measure(r, builder.bit(1)?)?,
+			)
+		} else {
+			(
+				builder.gate(Gate::T, &[q], &[])?,
+				builder.gate(Gate::T, &[r], &[])?,
+			)
+		};
+		builder.depend(before, after)?;
+		let source = builder.finish()?.bind(&[])?;
+		verify_eq!(source.dependency_depth(), 2)?;
+		let edges = vec![DependencyEdge {
+			before,
+			after,
+			kind: DependencyKind::Stochastic,
+		}];
+		let history = source.provenance_arc().clone();
+		let instructions = source.instructions().to_vec();
+		expect_true!(
+			VerifiedFusionOrder::verify(
+				&source,
+				instructions.clone(),
+				edges.clone(),
+				history.clone()
+			)
+			.is_err()
+		);
+		expect_true!(
+			source
+				.publish_exact_rewrite(instructions, edges, history)
+				.is_err()
+		);
 	}
 	Ok(())
 }

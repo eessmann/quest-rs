@@ -235,7 +235,7 @@ impl BoundRegion {
 		let retained_mandatory: BTreeSet<_> = dependencies
 			.iter()
 			.filter(|edge| edge.kind != DependencyKind::Quantum)
-			.map(|edge| (edge.before, edge.after))
+			.map(|edge| (edge.before, edge.after, edge.kind))
 			.collect();
 		for edge in &self.dependencies {
 			if edge.kind == DependencyKind::Quantum {
@@ -243,7 +243,7 @@ impl BoundRegion {
 			}
 			if !ids.contains(&edge.before)
 				|| !ids.contains(&edge.after)
-				|| !retained_mandatory.contains(&(edge.before, edge.after))
+				|| !retained_mandatory.contains(&(edge.before, edge.after, edge.kind))
 			{
 				return Err(Error::Unsupported("lost mandatory dependency"));
 			}

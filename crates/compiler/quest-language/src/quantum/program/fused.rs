@@ -75,11 +75,11 @@ impl VerifiedFusionOrder {
 		super::publication::check_wire_edges(&instructions, &dependencies)?;
 		super::publication::check_survivors(&source.instructions, &positions)?;
 		// Every non-quantum edge whose endpoints survive directly must remain present
-		// with the same or stronger ordering.
+		// with the same reason.
 		let retained_mandatory: BTreeSet<_> = dependencies
 			.iter()
 			.filter(|edge| edge.kind != DependencyKind::Quantum)
-			.map(|edge| (edge.before, edge.after))
+			.map(|edge| (edge.before, edge.after, edge.kind))
 			.collect();
 		for edge in &source.dependencies {
 			if edge.kind == DependencyKind::Quantum {
@@ -87,7 +87,7 @@ impl VerifiedFusionOrder {
 			}
 			if positions.contains_key(&edge.before)
 				&& positions.contains_key(&edge.after)
-				&& !retained_mandatory.contains(&(edge.before, edge.after))
+				&& !retained_mandatory.contains(&(edge.before, edge.after, edge.kind))
 			{
 				return Err(Error::Unsupported("lost mandatory dependency"));
 			}
