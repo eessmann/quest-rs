@@ -109,9 +109,9 @@ impl<'env, S: PreparedSource<'env>> PreparedSourceTransform<'env, S> {
 	/// What an [`Self::apply`] may use: one collective step that changes nothing.
 	///
 	/// # Errors
-	/// A rejection: a register of another environment or width (`RegisterMismatch`),
-	/// controls on a source or response qubit, a limit this transform was prepared with,
-	/// the memory or node budget, or calls that differ between ranks.
+	/// Rejects an indeterminate register, an environment or width mismatch
+	/// (`RegisterMismatch`), controls on a source or response qubit, exceeding the
+	/// transform's limits or memory or node budget, or calls that differ between ranks.
 	pub fn admit<'r>(
 		&self,
 		register: &SourceRegister<'r, 'env, S>,
@@ -128,8 +128,8 @@ impl<'env, S: PreparedSource<'env>> PreparedSourceTransform<'env, S> {
 	///
 	/// # Errors
 	/// A rejection, as for [`Self::admit`], with the register unchanged. On a single
-	/// process also a native failure, which leaves the register unspecified; under MPI
-	/// that is a job abort.
+	/// process a native failure leaves the register indeterminate. Under MPI
+	/// it aborts the job.
 	pub fn apply<'r>(
 		&mut self,
 		register: &mut SourceRegister<'r, 'env, S>,

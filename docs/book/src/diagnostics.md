@@ -49,6 +49,14 @@ using a measurement. Its internal measurement does not count separately.
 The finite-region `Error::Execution` carries these counts, the failing
 instruction index and its cause.
 
+For a [QSVT transform or overlap](qsvt-runtime.md), `quest::qsvt::Error::Execution`
+reports the failed `stage`, its `source` and `completed_stages`. A transform
+checks mass as part of each projection. The initial norm belongs to
+`InputProjection`, so a failure there counts zero completed stages.
+On a direct transform, an invalid output mass reports `OutputProjection`
+after two completed stages. An overlap checks mass during `Readout`.
+The stage count remains meaningful because the stages run in fixed order.
+
 After admission, a failed run returns neither outputs nor measurement
 results. The counts say nothing about which gates ran or what state remains.
 Reading or reusing the register returns `Error::IndeterminateRegister`

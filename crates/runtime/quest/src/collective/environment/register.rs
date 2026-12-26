@@ -16,6 +16,16 @@ impl<'r> NativeRegister<'r> for CollectiveRegister<'r, '_, '_> {
 	fn native(&mut self) -> &mut Register<'r, StateVector> {
 		&mut self.inner
 	}
+	fn require_determinate(&self) -> Result<()> {
+		self.inner.require_determinate()
+	}
+	fn run_admitted<T, E: From<Error>>(
+		&mut self,
+		run: impl FnOnce(&mut Self) -> std::result::Result<T, E>,
+	) -> std::result::Result<T, E> {
+		// A failed native effect aborts the job before this register can be reused.
+		run(self)
+	}
 	fn shape(&self) -> RegisterShape<'r> {
 		RegisterShape::of(&self.inner)
 	}

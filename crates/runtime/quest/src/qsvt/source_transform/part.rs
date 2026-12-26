@@ -80,6 +80,7 @@ where
 			sink.write_word(value);
 		}
 	});
+	register.require_determinate()?;
 	let token = part.stamp().admit_run(register.shape())?;
 	let mut admission = part.admit_locally(register.deployment(), adjoint, controls)?;
 	// Everything the effect uses is live and charged by now.
@@ -122,9 +123,12 @@ where
 	part.context().step(P::APPLY, &[], |step| {
 		let call = admit_call(part, step, register, adjoint, controls)?;
 		step.commit(call, |(token, admission), effect| {
+			let telemetry = register.run_admitted(|register| {
+				part.apply_admitted(effect, &token, register, &admission.admitted)
+			})?;
 			Ok(Applied {
 				envelope: admission.envelope,
-				telemetry: part.apply_admitted(effect, &token, register, &admission.admitted)?,
+				telemetry,
 			})
 		})
 	})

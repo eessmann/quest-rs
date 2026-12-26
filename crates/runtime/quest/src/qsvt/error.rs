@@ -18,6 +18,9 @@ pub enum Error {
 	Runtime(#[from] crate::Error),
 	#[error(transparent)]
 	Model(#[from] quest_qsvt::Error),
+	/// The stage that failed and the number of preceding stages that completed.
+	/// The input projection includes the initial norm. A count never grants
+	/// access to the state of a failed run.
 	#[error("QSVT {stage:?} failed after {completed_stages} completed stages: {source}")]
 	Execution {
 		stage: Stage,

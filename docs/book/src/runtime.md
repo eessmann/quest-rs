@@ -103,6 +103,10 @@ The [diagnostic](diagnostics.md) records the cause and progress. A failed
 run returns no outputs or measurement results. If a shot fails,
 `sample_zeroed` returns no shots from that batch.
 
+[Native QSVT](qsvt-runtime.md) applies the same rule to transforms, prepared
+sources, replayed gates and conditioning. A zero success mass rejects
+conditioning before the commit point, so the register stays readable.
+
 ## Failure order and optimization
 
 The first classical failure in program order is reported. A compiler pass

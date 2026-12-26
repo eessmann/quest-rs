@@ -208,6 +208,16 @@ impl<'env, K: RegisterKind> Register<'env, K> {
 		run(self).inspect_err(|_| self.indeterminate = true)
 	}
 
+	/// Reinitialize a private working register from a prepared state. A failed
+	/// restore during a committed run cannot make the destination usable.
+	#[cfg(feature = "qsvt")]
+	pub(crate) fn restore(&mut self, source: &Self, operation: &'static str) -> Result<()> {
+		source.require_determinate()?;
+		let restored = quest_sys::set_qureg_to_clone(self.pin(), &source.native).context(operation);
+		self.indeterminate = restored.is_err();
+		restored
+	}
+
 	pub(crate) fn pin(&mut self) -> Pin<&mut quest_sys::Qureg> {
 		self.native.pin_mut()
 	}

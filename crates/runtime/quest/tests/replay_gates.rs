@@ -189,6 +189,7 @@ fn a_stream_that_changes_after_admission_fails_the_effect() -> Result<()> {
 			let mut register = environment.state_vector(count)?;
 			let mut executor = ReplayGateExecutor::new(environment, count)?;
 			for later in [1, 3] {
+				register.init_zero()?;
 				let visits = Cell::new(0);
 				let outcome = executor.replay(&mut register, |visit| {
 					let gates = if visits.replace(visits.get() + 1) == 0 {
@@ -200,7 +201,47 @@ fn a_stream_that_changes_after_admission_fails_the_effect() -> Result<()> {
 				});
 				verify_that!(visits.get(), eq(2))?;
 				verify_that!(outcome.is_err(), eq(true))?;
+				verify_that!(
+					matches!(
+						register.snapshot(),
+						Err(quest::Error::IndeterminateRegister)
+					),
+					eq(true)
+				)?;
 			}
+			register.accept_indeterminate_state();
+			executor.replay(&mut register, stream(&[HADAMARD]))?;
+			register.snapshot()?;
+			Ok(())
+		},
+	)
+}
+
+#[gtest]
+fn replay_refuses_an_indeterminate_register_even_with_prior_admission() -> Result<()> {
+	support::isolated(
+		"replay_refuses_an_indeterminate_register_even_with_prior_admission",
+		|environment| {
+			let count = QubitCount::new(2)?;
+			let mut register = environment.state_vector(count)?;
+			let mut executor = ReplayGateExecutor::new(environment, count)?;
+			let admission = executor.admit(&register, stream(&[HADAMARD]))?;
+			let mut apply = |gates: &[ReplayGate]| {
+				environment.step(Operation::Replay, &[], |step| {
+					step.commit((), |(), effect| {
+						executor.apply_admitted(effect, &mut register, &admission, stream(gates))
+					})
+				})
+			};
+			expect_true!(apply(&[]).is_err());
+			expect_true!(matches!(
+				apply(&[HADAMARD]),
+				Err(Error::Runtime(quest::Error::IndeterminateRegister))
+			));
+			expect_true!(matches!(
+				executor.admit(&register, stream(&[HADAMARD])),
+				Err(Error::Runtime(quest::Error::IndeterminateRegister))
+			));
 			Ok(())
 		},
 	)

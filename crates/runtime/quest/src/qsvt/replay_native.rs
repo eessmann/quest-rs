@@ -100,9 +100,9 @@ impl<'env, C: ExecutionContext> ReplayGateExecutor<'env, C> {
 	/// Local admission: dry-run the stream once, validating and counting its gates. It
 	/// never communicates, so a caller runs it in its own step's admission.
 	/// # Errors
-	/// A register of another environment or width (`RegisterMismatch`), GPU deployment, a
-	/// malformed gate, a dense gate that this rank's partition cannot hold, or the
-	/// stream's own error.
+	/// An indeterminate register, a register of another environment or width
+	/// (`RegisterMismatch`), GPU deployment, a malformed gate, a dense gate that
+	/// this rank's partition cannot hold, or the stream's own error.
 	pub fn admit<'r>(
 		&self,
 		register: &C::Register<'r>,
@@ -111,6 +111,7 @@ impl<'env, C: ExecutionContext> ReplayGateExecutor<'env, C> {
 	where
 		C: 'r,
 	{
+		register.require_determinate()?;
 		let token = self.stamp.admit_run(register.shape())?;
 		let deployment = register.deployment();
 		let mut gates = 0_usize;
@@ -123,8 +124,9 @@ impl<'env, C: ExecutionContext> ReplayGateExecutor<'env, C> {
 	}
 	/// Effect-only apply of a stream [`Self::admit`] admitted. It opens no step.
 	/// # Errors
-	/// An effect failure, so a job abort under MPI: an admission for another register, a
-	/// stream that changed since its admission, or a native failure.
+	/// An indeterminate register is refused even with a prior admission. An
+	/// incompatible admission, changed stream or native error fails the effect,
+	/// leaving a single-process register indeterminate. Under MPI it aborts the job.
 	pub fn apply_admitted<'r>(
 		&mut self,
 		effect: &mut Effect<'_, C>,
@@ -147,23 +149,25 @@ impl<'env, C: ExecutionContext> ReplayGateExecutor<'env, C> {
 	) -> Result<()> {
 		const CHANGED: crate::Error =
 			crate::Error::Value("the gate stream changed after its admission");
-		self.stamp
-			.verify_token(&admission.token, RegisterShape::of(register))?;
-		let mut remaining = admission.gates;
-		visit(stream, |gate| {
-			remaining = remaining.checked_sub(1).ok_or(CHANGED)?;
-			self.apply_gate(&admission.token, register, gate)
-		})?;
-		if remaining != 0 {
-			return Err(CHANGED.into());
-		}
-		Ok(())
+		register.run_admitted(|register| {
+			self.stamp
+				.verify_token(&admission.token, RegisterShape::of(register))?;
+			let mut remaining = admission.gates;
+			visit(stream, |gate| {
+				remaining = remaining.checked_sub(1).ok_or(CHANGED)?;
+				self.apply_gate(&admission.token, register, gate)
+			})?;
+			if remaining != 0 {
+				return Err(CHANGED.into());
+			}
+			Ok(())
+		})
 	}
 	/// Admit a stream, then apply it: one collective step, however many gates it has.
 	/// # Errors
 	/// A rejection, as for [`Self::admit`], with the register unchanged. On a single
 	/// process also an effect failure, as for [`Self::apply_admitted`], which leaves the
-	/// register unspecified; under MPI that is a job abort.
+	/// register indeterminate. Under MPI an effect failure aborts the job.
 	pub fn replay<'r>(
 		&mut self,
 		register: &mut C::Register<'r>,

@@ -3,9 +3,9 @@
 //! A [`PreparedSourceTransform`] owns a [`PreparedSource`] and a phase schedule bound to
 //! it. Every apply is one collective step (on a plain [`Environment`](crate::Environment), the
 //! single-process one): it admits the whole schedule first, then runs the whole
-//! schedule as the step's native effect. So an apply either rejects on every rank with
-//! the register unchanged, or completes; under MPI nothing can return an error after
-//! the register has changed.
+//! schedule as the step's native effect. Rejection leaves the register unchanged.
+//! A failed effect leaves a single-process register indeterminate. Under MPI
+//! it aborts the job.
 //!
 //! The schedule is walked on demand. No matrix, circuit or global state is formed, and
 //! every failure amplitude, workspace sector and spectator qubit is preserved.
@@ -50,9 +50,9 @@ pub trait PreparedSource<'env>: Part<'env> {
 	/// nothing.
 	///
 	/// # Errors
-	/// A rejection: a register of another environment or width (`RegisterMismatch`),
-	/// controls on an active qubit, a limit this source was prepared with, the memory or
-	/// node budget, or calls that differ between ranks.
+	/// Rejects an indeterminate register, an environment or width mismatch
+	/// (`RegisterMismatch`), controls on an active qubit, exceeding the source's
+	/// limits or memory or node budget, or calls that differ between ranks.
 	fn admit<'r>(
 		&self,
 		register: &SourceRegister<'r, 'env, Self>,
@@ -69,8 +69,8 @@ pub trait PreparedSource<'env>: Part<'env> {
 	///
 	/// # Errors
 	/// A rejection, as for [`Self::admit`], with the register unchanged. On a single
-	/// process also a native failure, which leaves the register unspecified; under MPI
-	/// that is a job abort.
+	/// process a native failure leaves the register indeterminate. Under MPI
+	/// it aborts the job.
 	fn apply<'r>(
 		&mut self,
 		register: &mut SourceRegister<'r, 'env, Self>,
