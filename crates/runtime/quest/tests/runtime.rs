@@ -482,6 +482,14 @@ fn density_channel_reset_and_classical_branch_are_effectful() -> googletest::Res
 						.compile()?,
 				)
 				.or_fail()?;
+			// A reachable channel rejects the state vector before even the X gate.
+			let mut vector = env.state_vector(QubitCount::new(1)?)?;
+			vector.init_zero()?;
+			expect_true!(matches!(
+				prepared.run(&mut vector, &quest::RunInputs::default()),
+				Err(Error::RegisterMismatch)
+			));
+			expect_eq!(vector.amplitudes(0, 2)?, [Complex64::ONE, Complex64::ZERO]);
 			prepared
 				.run(&mut density, &quest::RunInputs::default())
 				.or_fail()?;

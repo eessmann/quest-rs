@@ -5,6 +5,7 @@ mod built;
 mod discovery;
 mod generated;
 mod inputs;
+mod numerical;
 mod orders;
 mod runner;
 mod vector;
@@ -104,7 +105,9 @@ fn repository_corpus() -> Result<()> {
 		let key = text.trim();
 		let [run, reject, expand, capture] = manifest.entry(name.clone()).or_default();
 		if key.contains("$ {") {
-			// Captures require their Rust values and retained bodies (#179).
+			numerical::captures::exercise(&name, key)
+				.with_failure_message(|| format!("{name} {text}"))
+				.and_log_failure();
 			*capture = capture.saturating_add(1);
 		} else if generated_part(key) {
 			*expand = expand.saturating_add(1);
