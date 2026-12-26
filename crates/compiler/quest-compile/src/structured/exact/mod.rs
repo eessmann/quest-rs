@@ -84,6 +84,32 @@ pub struct StructuredQuantumReport {
 	pub rewrites: Vec<StructuredQuantumRewrite>,
 }
 impl StructuredQuantumReport {
+	const fn new(snapshot: ssa::SnapshotId) -> Self {
+		Self {
+			claim: crate::ScopedClaim::unchanged(crate::OptimizerSnapshot::Structured(snapshot)),
+			before_gates: 0,
+			after_gates: 0,
+			windows: 0,
+			identities_removed: 0,
+			inverse_pairs: 0,
+			resynthesized_windows: 0,
+			work: 0,
+			rewrites: Vec::new(),
+		}
+	}
+
+	const fn kind(&self, parity: bool) -> crate::PassClaim {
+		if self.identities_removed == 0
+			&& self.inverse_pairs == 0
+			&& !parity
+			&& self.resynthesized_windows > 0
+		{
+			crate::PassClaim::ExactReplayed
+		} else {
+			crate::PassClaim::ExactAlgebra
+		}
+	}
+
 	#[must_use]
 	pub const fn claim(&self) -> &crate::ScopedClaim {
 		&self.claim
@@ -136,3 +162,6 @@ pub(super) use resolve::normalize;
 #[cfg(any(feature = "workers", feature = "synthesis"))]
 pub use resolve::{emit, remap};
 pub use resolve::{gate, memory_result, resolve, wire};
+
+#[cfg(test)]
+pub(super) mod linear;

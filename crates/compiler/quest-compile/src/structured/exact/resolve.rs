@@ -87,6 +87,11 @@ pub fn normalize(gate: G, modifiers: &[M]) -> Option<(G, Vec<bool>, bool)> {
 		true,
 		gate.definition().intrinsic_controls,
 	));
+	let (gate, inverse) = canonical(gate, inverse);
+	Some((gate, controls, inverse))
+}
+
+pub(super) const fn canonical(gate: G, mut inverse: bool) -> (G, bool) {
 	let gate = match gate {
 		G::Cx | G::Ccx => G::X,
 		G::Cy => G::Y,
@@ -108,7 +113,7 @@ pub fn normalize(gate: G, modifiers: &[M]) -> Option<(G, Vec<bool>, bool)> {
 	if self_inverse(gate) {
 		inverse = false;
 	}
-	Some((gate, controls, inverse))
+	(gate, inverse)
 }
 pub(super) const fn self_inverse(gate: G) -> bool {
 	matches!(

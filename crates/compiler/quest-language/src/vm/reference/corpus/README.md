@@ -11,7 +11,7 @@ text in different tests counts each time. The four columns have separate meaning
 
 | Column | What the test does |
 | --- | --- |
-| Run | Admit 318 standalone sources and execute each one, including the expected failed runs. |
+| Run | Admit 329 standalone sources and execute each one, including the expected failed runs. |
 | Rej | Require 85 invalid inputs or incomplete snippets to fail at the declared stage. |
 | Gen | Identify 21 literals from programs assembled by Rust. Exercise the resulting programs in [generated.rs](generated.rs). |
 | Cap | Reserve 41 macro bodies containing Rust expressions for #179. These include three UI compile failures and deliberately invalid capture values. |

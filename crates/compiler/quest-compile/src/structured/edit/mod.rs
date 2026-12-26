@@ -174,6 +174,16 @@ pub struct Edited {
 }
 
 impl Editor<'_> {
+	/// Scratch still available while the current planning view is live.
+	pub const fn remaining_storage(&self) -> usize {
+		self.budget.limits.storage_bytes
+	}
+
+	/// Charge the caller's selection and proof work to the same request.
+	pub const fn work(&mut self) -> &mut exact::Budget {
+		&mut self.budget.work
+	}
+
 	/// Apply nonoverlapping selections in program order. Nothing is
 	/// published until the complete candidate passes verification.
 	pub fn apply(mut self, windows: Vec<Window>) -> Result<Edited> {
