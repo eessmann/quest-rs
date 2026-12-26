@@ -1,7 +1,7 @@
 //! Verified SSA stage, classical optimization hooks, and lowering entry point.
 use super::{
-	BlockSchedule, CompilationEvidence, CompileLimits, Executable, FiniteSourceEvidence,
-	InputSpecialization, MacroLocation, Program, ScalarValue, SourceMap, StructuredResources,
+	CompilationEvidence, CompileLimits, Executable, FiniteSourceEvidence, InputSpecialization,
+	MacroLocation, Program, ScalarValue, SourceMap, StructuredResources,
 	lowered::{source_storage, storage_size},
 	ssa, storage, syntax,
 };
@@ -18,7 +18,6 @@ pub struct CompiledTargetParts {
 	pub(crate) sources: SourceMap,
 	pub(crate) locations: Arc<[MacroLocation]>,
 	pub(crate) resources: StructuredResources,
-	pub(crate) schedules: Vec<BlockSchedule>,
 	pub(crate) dispatch: quest_language::vm::PreparedDispatch,
 }
 
@@ -193,14 +192,14 @@ impl Program<Verified> {
 		result.refresh_walk();
 		Ok(result)
 	}
-	/// Compute entry register width, validate scheduling and resource budgets, and
+	/// Compute entry register width, validate resource budgets, and
 	/// publish a strictly target-free `Program<Executable>`.
 	///
 	/// # Errors
 	/// Rejects qubit-count overflow, storage exhaustion, or dispatch publication failures.
 	pub fn compile(self) -> Result<Program<Executable>, LanguageError> {
 		let sources = self.state.sources.clone();
-		let (qubits, resources, schedules, dispatch) = self.plan_parts().map_err(|error| {
+		let (qubits, resources, dispatch) = self.plan_parts().map_err(|error| {
 			LanguageError::Diagnostic(Box::new(
 				error.into_diagnostic(quest_language::Stage::Preparation, sources),
 			))
@@ -210,7 +209,6 @@ impl Program<Verified> {
 				qubits,
 				verified: self,
 				resources,
-				schedules,
 				dispatch,
 			},
 		})
@@ -224,7 +222,7 @@ impl Program<Verified> {
 		self,
 	) -> Result<(CompiledTargetParts, crate::PortableProvenance), LanguageError> {
 		let sources = self.state.sources.clone();
-		let (qubits, resources, schedules, dispatch) = self.plan_parts().map_err(|error| {
+		let (qubits, resources, dispatch) = self.plan_parts().map_err(|error| {
 			LanguageError::Diagnostic(Box::new(
 				error.into_diagnostic(quest_language::Stage::Preparation, sources),
 			))
@@ -249,24 +247,18 @@ impl Program<Verified> {
 				sources,
 				locations,
 				resources,
-				schedules,
 				dispatch,
 			},
 			provenance,
 		))
 	}
 
-	#[expect(
-		clippy::too_many_lines,
-		reason = "Compute entry width, account IR/sources/schedules, and prepare dispatch together"
-	)]
 	fn plan_parts(
 		&self,
 	) -> Result<
 		(
 			usize,
 			StructuredResources,
-			Vec<BlockSchedule>,
 			quest_language::vm::PreparedDispatch,
 		),
 		LanguageError,
@@ -311,55 +303,10 @@ impl Program<Verified> {
 				.checked_add(location.file.capacity())
 				.ok_or(LanguageError::Budget("source locations"))?;
 		}
-		let schedule_bytes =
-			self.state
-				.program
-				.blocks()
-				.iter()
-				.try_fold(0usize, |total, block| {
-					block
-						.instructions
-						.iter()
-						.try_fold(total, |total, instruction| {
-							instruction
-								.accesses
-								.len()
-								.checked_add(1)
-								.and_then(|n| n.checked_mul(64))
-								.and_then(|n| n.checked_add(128))
-								.and_then(|n| total.checked_add(n))
-								.ok_or(LanguageError::Budget("quantum schedule"))
-						})
-				})?;
-		ir_bytes = ir_bytes
-			.checked_add(schedule_bytes)
-			.ok_or(LanguageError::Budget("quantum schedules"))?;
 		if ir_bytes > limits.storage_bytes
 			|| source_bytes > syntax::ParseLimits::default().source_bytes
 		{
 			return Err(LanguageError::Budget("source and IR storage"));
-		}
-		let mut schedules = Vec::new();
-		schedules
-			.try_reserve(self.state.program.blocks().len())
-			.map_err(|_| LanguageError::Budget("schedule allocation"))?;
-		for block in self.state.program.blocks() {
-			let dag = block.quantum_dag();
-			let occurrences = dag.nodes.iter().map(|node| node.instruction).collect();
-			let dependencies = dag
-				.nodes
-				.iter()
-				.flat_map(|node| {
-					node.predecessors
-						.iter()
-						.map(move |predecessor| (*predecessor, node.instruction))
-				})
-				.collect();
-			schedules.push(BlockSchedule {
-				block: block.id,
-				occurrences,
-				dependencies,
-			});
 		}
 		let dispatch = quest_language::vm::prepare_dispatch(
 			&self.state.program,
@@ -385,7 +332,6 @@ impl Program<Verified> {
 				ir_bytes,
 				source_bytes,
 			},
-			schedules,
 			dispatch,
 		))
 	}

@@ -83,3 +83,22 @@ fn parsed_language_error_owns_renderable_source() -> Result<()> {
 	);
 	Ok(())
 }
+
+#[gtest]
+fn adding_gates_only_grows_the_typed_program_and_prepared_dispatch() -> Result<()> {
+	let overhead = |source| -> Result<usize> {
+		let program = Program::<Constructed>::parse(source, "storage.qasm")?;
+		let typed = program.typed().retained_bytes()?;
+		let plan = program.compile()?;
+		plan.resources()
+			.ir_bytes
+			.checked_sub(typed)
+			.and_then(|n| n.checked_sub(plan.dispatch().retained_bytes()))
+			.or_fail()
+	};
+	expect_eq!(
+		overhead("qubit[2] q;")?,
+		overhead("qubit[2] q; h q[0]; x q[1]; cx q[0], q[1];")?
+	);
+	Ok(())
+}

@@ -10,19 +10,11 @@ pub struct StructuredResources {
 	pub ir_bytes: usize,
 	pub source_bytes: usize,
 }
-/// A block's quantum/effect occurrences remain distinct and ordered.
-#[derive(Debug, Clone)]
-pub struct BlockSchedule {
-	pub block: ssa::BlockId,
-	pub occurrences: Vec<usize>,
-	pub dependencies: Vec<(usize, usize)>,
-}
 #[derive(Debug, Clone)]
 pub struct Executable {
 	pub(super) verified: Program<Verified>,
 	pub(super) qubits: usize,
 	pub(super) resources: StructuredResources,
-	pub(super) schedules: Vec<BlockSchedule>,
 	pub(super) dispatch: vm::PreparedDispatch,
 }
 impl Program<Executable> {
@@ -86,10 +78,6 @@ impl Program<Executable> {
 	#[must_use]
 	pub const fn dispatch(&self) -> &vm::PreparedDispatch {
 		&self.state.dispatch
-	}
-	#[must_use]
-	pub fn schedules(&self) -> &[BlockSchedule] {
-		&self.state.schedules
 	}
 	/// Active portable claim carried by this target-free executable.
 	#[must_use]

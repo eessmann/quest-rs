@@ -300,31 +300,48 @@ fn compilation_budgets_precede_recursive_ast_traversal_and_large_storage() -> Re
 }
 
 #[gtest]
-fn quantum_dependency_graph_retains_occurrences_without_cfg_backedges() -> Result<()> {
+fn repeated_gates_in_a_loop_depend_only_on_the_previous_version_of_their_qubit() -> Result<()> {
+	use quest_language::ssa::linear::InstructionKind;
+	let limits = CompileLimits::default();
 	let program = compile("qubit a; qubit b; int n = 2; while(n > 0) { x a; h b; x a; n -= 1; }")
-		.map_err(|error| std::io::Error::other(error.to_string()))?;
-	let dag = program
+		.map_err(|error| std::io::Error::other(error.to_string()))?
+		.into_linear(limits)?
+		.verify(limits)?;
+	let body = program
 		.blocks()
 		.iter()
-		.map(quest_language::ssa::Block::quantum_dag)
-		.find(|dag| dag.nodes.len() == 3)
-		.ok_or_else(|| std::io::Error::other("missing loop quantum DAG"))?;
-	let first = dag
-		.nodes
-		.first()
-		.ok_or_else(|| std::io::Error::other("missing first gate"))?;
-	let middle = dag
-		.nodes
-		.get(1)
-		.ok_or_else(|| std::io::Error::other("missing independent gate"))?;
-	let last = dag
-		.nodes
-		.last()
-		.ok_or_else(|| std::io::Error::other("missing repeated gate"))?;
-	verify_that!(&first.predecessors, is_empty())?;
-	verify_that!(&middle.predecessors, is_empty())?;
-	verify_eq!(&last.predecessors, &vec![first.instruction])?;
-	Ok(())
+		.find(|block| {
+			block
+				.instructions
+				.iter()
+				.any(|op| matches!(op.kind, InstructionKind::Gate { .. }))
+		})
+		.or_fail()?;
+	let gates = body
+		.instructions
+		.iter()
+		.filter(|op| matches!(op.kind, InstructionKind::Gate { .. }))
+		.collect::<Vec<_>>();
+	let [first, independent, last] = gates.as_slice() else {
+		return fail!("expected three loop gates");
+	};
+	let [a, b, _order] = body.linear_arguments.as_slice() else {
+		return fail!("expected two loop qubits and the order token");
+	};
+	verify_eq!(first.linear_operands.as_slice(), &[a.id])?;
+	verify_eq!(independent.linear_operands.as_slice(), &[b.id])?;
+	verify_eq!(
+		last.linear_operands.as_slice(),
+		&[first.linear_results.first().or_fail()?.id]
+	)?;
+	verify_eq!(
+		body.linear_outputs.first(),
+		Some(&last.linear_results.first().or_fail()?.id)
+	)?;
+	verify_eq!(
+		body.linear_outputs.get(1),
+		Some(&independent.linear_results.first().or_fail()?.id)
+	)
 }
 
 #[gtest]

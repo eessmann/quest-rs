@@ -8,7 +8,7 @@ use crate::{
 	BeamOptions, BoundRegion, CompilerError, DependencyEdge, Error, FusedRegion, FusionStatus,
 	Instruction, LanguageError, MacroLocation, OracleFragment, Program, ProvenanceGraph,
 	QuantumPayload, RegionPlan, Result, SourceMap, StructuredResources, TerminalStatus,
-	beam::bound_as_ideal_region, structured::BlockSchedule,
+	beam::bound_as_ideal_region,
 };
 use quest_language::{
 	classical::ScalarValue,
@@ -202,7 +202,6 @@ pub struct StructuredTarget {
 	sources: SourceMap,
 	locations: std::sync::Arc<[MacroLocation]>,
 	resources: StructuredResources,
-	schedules: Vec<BlockSchedule>,
 	dispatch: PreparedDispatch,
 	fused_windows: usize,
 }
@@ -233,7 +232,6 @@ pub struct TargetPlanRef<'a> {
 	pub sources: &'a SourceMap,
 	pub locations: &'a [MacroLocation],
 	pub resources: StructuredResources,
-	pub schedules: &'a [BlockSchedule],
 	pub fused_windows: usize,
 }
 
@@ -416,7 +414,6 @@ impl TargetRegion {
 				sources: exec.sources,
 				locations: exec.locations,
 				resources: exec.resources,
-				schedules: exec.schedules,
 				dispatch: exec.dispatch,
 				fused_windows,
 			},
@@ -519,10 +516,6 @@ impl TargetProgram {
 		self.body.fused_windows
 	}
 	#[must_use]
-	pub fn schedules(&self) -> &[BlockSchedule] {
-		&self.body.schedules
-	}
-	#[must_use]
 	pub fn requires_density_matrix(&self) -> bool {
 		self.body
 			.ssa
@@ -545,7 +538,6 @@ impl TargetProgram {
 			sources: &self.body.sources,
 			locations: &self.body.locations,
 			resources: self.body.resources,
-			schedules: &self.body.schedules,
 			fused_windows: self.body.fused_windows,
 		}
 	}
@@ -862,9 +854,8 @@ impl TargetOptimizer<StructuredOptimizerInput> {
 		&self.ledger
 	}
 
-	/// Run structured target optimization (value-flow telemetry, exact cleanup,
-	/// terminal fusion with ordered effect-skeleton invariance, and fresh
-	/// `PreparedDispatch` reconstruction).
+	/// Apply exact cleanup and terminal fusion while preserving the ordered
+	/// effects, then rebuild `PreparedDispatch` for the selected program.
 	/// # Errors
 	/// Rejects unrecoverable verification or admission errors.
 	#[allow(clippy::too_many_lines)]
@@ -949,7 +940,6 @@ impl TargetOptimizer<StructuredOptimizerInput> {
 						sources: exec.sources,
 						locations: exec.locations,
 						resources: exec.resources,
-						schedules: exec.schedules,
 						dispatch: exec.dispatch,
 						fused_windows: 0,
 					},
@@ -1036,7 +1026,6 @@ impl TargetOptimizer<StructuredOptimizerInput> {
 				sources: exec.sources,
 				locations: exec.locations,
 				resources: exec.resources,
-				schedules: exec.schedules,
 				dispatch: exec.dispatch,
 				fused_windows,
 			},
