@@ -338,13 +338,15 @@ impl PortableOptimizer<QuantumRegion> {
 		options: PortableOptions,
 	) -> Result<Self> {
 		let ledger = BudgetLedger::new(options.limits());
-		Self::from_region_with_ledger(staged, options, ledger)
+		let input_allowance = staged.admit_input(&ledger)?;
+		Self::from_region_with_ledger(staged, options, ledger, input_allowance)
 	}
 
 	pub(crate) fn from_region_with_ledger(
 		staged: crate::Staged<QuantumRegion>,
 		options: PortableOptions,
 		ledger: BudgetLedger,
+		input_allowance: BudgetLease,
 	) -> Result<Self> {
 		if matches!(options.approximation(), ApproximationMode::Global(_))
 			&& staged
@@ -355,12 +357,6 @@ impl PortableOptimizer<QuantumRegion> {
 		{
 			return Err(Error::Unsupported("global approximation composition"));
 		}
-		let input_allowance = ledger.admit_program(
-			staged.value().storage_walk_bytes(),
-			staged.value().storage_walk_work(),
-			0,
-			|walk| staged.value().retained_bytes_with(walk),
-		)?;
 		Ok(Self {
 			staged,
 			options,
@@ -386,13 +382,15 @@ impl PortableOptimizer<BoundRegion> {
 		options: PortableOptions,
 	) -> Result<Self> {
 		let ledger = BudgetLedger::new(options.limits());
-		Self::from_bound_with_ledger(staged, options, ledger)
+		let input_allowance = staged.admit_input(&ledger)?;
+		Self::from_bound_with_ledger(staged, options, ledger, input_allowance)
 	}
 
 	pub(crate) fn from_bound_with_ledger(
 		staged: crate::Staged<BoundRegion>,
 		options: PortableOptions,
 		ledger: BudgetLedger,
+		input_allowance: BudgetLease,
 	) -> Result<Self> {
 		if matches!(options.approximation(), ApproximationMode::Global(_))
 			&& staged
@@ -403,7 +401,6 @@ impl PortableOptimizer<BoundRegion> {
 		{
 			return Err(Error::Unsupported("global approximation composition"));
 		}
-		let input_allowance = ledger.admit_bound(staged.value(), 0)?;
 		Ok(Self {
 			staged,
 			options,
@@ -429,20 +426,21 @@ impl PortableOptimizer<Program<Verified>> {
 		options: PortableOptions,
 	) -> Result<Self> {
 		let ledger = BudgetLedger::new(options.limits());
-		Self::from_verified_with_ledger(staged, options, ledger)
+		let input_allowance = staged.admit_input(&ledger)?;
+		Self::from_verified_with_ledger(staged, options, ledger, input_allowance)
 	}
 
 	pub(crate) fn from_verified_with_ledger(
 		staged: crate::Staged<Program<Verified>>,
 		options: PortableOptions,
 		ledger: BudgetLedger,
+		input_allowance: BudgetLease,
 	) -> Result<Self> {
 		if matches!(options.approximation(), ApproximationMode::Global(_)) {
 			return Err(Error::Unsupported(
 				"structured global approximation composition",
 			));
 		}
-		let input_allowance = ledger.admit_structured(staged.value(), 0)?;
 		Ok(Self {
 			staged,
 			options,
@@ -690,10 +688,13 @@ impl PortableOptimizer<BoundRegion> {
 		let Some(ideal) = crate::beam::bound_as_ideal_region(input)? else {
 			return Ok(None);
 		};
+		let staged = crate::Staged::new(ideal);
+		let input_allowance = staged.admit_input(&self.ledger)?;
 		let optimizer = PortableOptimizer::from_region_with_ledger(
-			crate::Staged::new(ideal),
+			staged,
 			self.options.clone(),
 			self.ledger.clone(),
+			input_allowance,
 		)?;
 		drop(construction);
 		let pair_bytes = input

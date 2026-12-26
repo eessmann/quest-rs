@@ -16,7 +16,32 @@ mod sealed {
 		fn admit_snapshot(&self, ledger: &crate::BudgetLedger)
 		-> crate::Result<crate::BudgetLease>;
 	}
-	pub trait SealedPass {}
+	pub struct Admitted<T> {
+		pub(super) value: T,
+		pub(super) allowance: crate::BudgetLease,
+	}
+	impl<T: super::PortableStage> Admitted<T> {
+		pub(super) fn new(value: T, ledger: &crate::BudgetLedger) -> crate::Result<Self> {
+			Ok(Self {
+				allowance: value.admit_snapshot(ledger)?,
+				value,
+			})
+		}
+	}
+	pub trait SealedPass<T: super::PortableStage> {
+		// Standalone passes keep the copy alive during the pass. A search
+		// takes over this lease as its incumbent instead of admitting it again.
+		fn run_staged(
+			self,
+			input: Admitted<T>,
+			ledger: &crate::BudgetLedger,
+		) -> Result<super::PassOutput<T, Self::Report>, crate::CompilerError>
+		where
+			Self: super::PortablePass<T> + Sized,
+		{
+			self.run(input.value, ledger).map_err(Into::into)
+		}
+	}
 }
 
 /// Sealed marker trait for portable IR representations that carry a `PortableProvenance`.
@@ -156,7 +181,7 @@ impl<T: PortableStage, R> PassOutput<T, R> {
 }
 
 /// Sealed seam for verified, target-free transformations on `T`.
-pub trait PortablePass<T: PortableStage>: sealed::SealedPass {
+pub trait PortablePass<T: PortableStage>: sealed::SealedPass<T> {
 	type Report;
 	type Error: Into<CompilerError>;
 
@@ -201,6 +226,10 @@ impl<T: PortableStage> Staged<T> {
 		}
 	}
 
+	pub(crate) fn admit_input(&self, ledger: &BudgetLedger) -> Result<crate::BudgetLease> {
+		self.value.admit_snapshot(ledger)
+	}
+
 	pub(crate) const fn from_parts(value: T, provenance: PortableProvenance) -> Self {
 		Self { value, provenance }
 	}
@@ -242,8 +271,14 @@ impl<T: PortableStage> Staged<T> {
 		// Advance the provenance only after the new claim composes.
 		let trial = (|| {
 			let rollback = self.value.admit_snapshot(ledger)?;
-			ledger.charge_work(rollback.bytes().div_ceil(64))?;
-			let output = pass.run(self.value.clone(), ledger).map_err(Into::into)?;
+			let bytes = rollback.bytes();
+			let copy =
+				ledger.reserve(crate::BudgetCategory::Candidate, bytes.div_ceil(64), bytes)?;
+			let input = sealed::Admitted {
+				value: self.value.clone(),
+				allowance: copy,
+			};
+			let output = pass.run_staged(input, ledger)?;
 			self.provenance
 				.advance(output.claim, output.error_bound.as_ref())?;
 			Ok::<_, CompilerError>((output.value, output.report))
@@ -426,7 +461,7 @@ fn finite_scratch(
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ExactPass(pub ExactOptions);
-impl sealed::SealedPass for ExactPass {}
+impl sealed::SealedPass<QuantumRegion> for ExactPass {}
 impl PortablePass<QuantumRegion> for ExactPass {
 	type Report = OptimizationReport;
 	type Error = Error;
@@ -450,7 +485,7 @@ impl PortablePass<QuantumRegion> for ExactPass {
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LinearPass(pub LinearOptions);
-impl sealed::SealedPass for LinearPass {}
+impl sealed::SealedPass<QuantumRegion> for LinearPass {}
 impl PortablePass<QuantumRegion> for LinearPass {
 	type Report = LinearReport;
 	type Error = Error;
@@ -473,7 +508,7 @@ impl PortablePass<QuantumRegion> for LinearPass {
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ParityPass(pub ParityOptions);
-impl sealed::SealedPass for ParityPass {}
+impl sealed::SealedPass<QuantumRegion> for ParityPass {}
 impl PortablePass<QuantumRegion> for ParityPass {
 	type Report = ParityReport;
 	type Error = Error;
@@ -503,7 +538,7 @@ impl PortablePass<QuantumRegion> for ParityPass {
 /// Exact rational-pi parity folding over a `BoundRegion`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct BoundParityPass(pub ParityOptions);
-impl sealed::SealedPass for BoundParityPass {}
+impl sealed::SealedPass<BoundRegion> for BoundParityPass {}
 impl PortablePass<BoundRegion> for BoundParityPass {
 	type Report = ParityReport;
 	type Error = Error;
@@ -558,7 +593,6 @@ impl PortablePass<BoundRegion> for BoundParityPass {
 
 #[derive(Debug, Clone)]
 pub struct PortableBeamPass(pub PortableOptions, pub BeamOptions);
-impl sealed::SealedPass for PortableBeamPass {}
 impl PortablePass<QuantumRegion> for PortableBeamPass {
 	type Report = PortableSearchReport;
 	type Error = CompilerError;
@@ -570,9 +604,23 @@ impl PortablePass<QuantumRegion> for PortableBeamPass {
 		input: QuantumRegion,
 		ledger: &BudgetLedger,
 	) -> std::result::Result<PassOutput<QuantumRegion, PortableSearchReport>, CompilerError> {
-		let outcome =
-			PortableOptimizer::from_region_with_ledger(Staged::new(input), self.0, ledger.clone())?
-				.search(self.1)?;
+		sealed::SealedPass::run_staged(self, sealed::Admitted::new(input, ledger)?, ledger)
+	}
+}
+
+impl sealed::SealedPass<QuantumRegion> for PortableBeamPass {
+	fn run_staged(
+		self,
+		input: sealed::Admitted<QuantumRegion>,
+		ledger: &BudgetLedger,
+	) -> std::result::Result<PassOutput<QuantumRegion, PortableSearchReport>, CompilerError> {
+		let outcome = PortableOptimizer::from_region_with_ledger(
+			Staged::new(input.value),
+			self.0,
+			ledger.clone(),
+			input.allowance,
+		)?
+		.search(self.1)?;
 		Ok(outcome.into_pass_output())
 	}
 }
@@ -588,9 +636,23 @@ impl PortablePass<BoundRegion> for PortableBeamPass {
 		input: BoundRegion,
 		ledger: &BudgetLedger,
 	) -> std::result::Result<PassOutput<BoundRegion, PortableSearchReport>, CompilerError> {
-		let outcome =
-			PortableOptimizer::from_bound_with_ledger(Staged::new(input), self.0, ledger.clone())?
-				.search(self.1)?;
+		sealed::SealedPass::run_staged(self, sealed::Admitted::new(input, ledger)?, ledger)
+	}
+}
+
+impl sealed::SealedPass<BoundRegion> for PortableBeamPass {
+	fn run_staged(
+		self,
+		input: sealed::Admitted<BoundRegion>,
+		ledger: &BudgetLedger,
+	) -> std::result::Result<PassOutput<BoundRegion, PortableSearchReport>, CompilerError> {
+		let outcome = PortableOptimizer::from_bound_with_ledger(
+			Staged::new(input.value),
+			self.0,
+			ledger.clone(),
+			input.allowance,
+		)?
+		.search(self.1)?;
 		Ok(outcome.into_pass_output())
 	}
 }
@@ -607,10 +669,22 @@ impl PortablePass<Program<Verified>> for PortableBeamPass {
 		ledger: &BudgetLedger,
 	) -> std::result::Result<PassOutput<Program<Verified>, PortableSearchReport>, CompilerError>
 	{
+		sealed::SealedPass::run_staged(self, sealed::Admitted::new(input, ledger)?, ledger)
+	}
+}
+
+impl sealed::SealedPass<Program<Verified>> for PortableBeamPass {
+	fn run_staged(
+		self,
+		input: sealed::Admitted<Program<Verified>>,
+		ledger: &BudgetLedger,
+	) -> std::result::Result<PassOutput<Program<Verified>, PortableSearchReport>, CompilerError>
+	{
 		let outcome = PortableOptimizer::from_verified_with_ledger(
-			Staged::from_verified(input),
+			Staged::from_verified(input.value),
 			self.0,
 			ledger.clone(),
+			input.allowance,
 		)?
 		.search(self.1)?;
 		Ok(outcome.into_pass_output())
@@ -635,7 +709,7 @@ fn structured_scratch(
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ClassicalPass(pub classical::OptimizationLimits);
-impl sealed::SealedPass for ClassicalPass {}
+impl sealed::SealedPass<Program<Verified>> for ClassicalPass {}
 impl PortablePass<Program<Verified>> for ClassicalPass {
 	type Report = classical::OptimizationReport;
 	type Error = CompilerError;
@@ -664,7 +738,7 @@ impl PortablePass<Program<Verified>> for ClassicalPass {
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct StructuredQuantumPass(pub StructuredQuantumOptions);
-impl sealed::SealedPass for StructuredQuantumPass {}
+impl sealed::SealedPass<Program<Verified>> for StructuredQuantumPass {}
 impl PortablePass<Program<Verified>> for StructuredQuantumPass {
 	type Report = StructuredQuantumReport;
 	type Error = CompilerError;
@@ -700,7 +774,10 @@ pub struct RotationSynthesisPass<'a, G: crate::RotationGenerator> {
 	pub limits: quest_math::Limits,
 }
 #[cfg(any(feature = "workers", feature = "synthesis"))]
-impl<G: crate::RotationGenerator> sealed::SealedPass for RotationSynthesisPass<'_, G> {}
+impl<G: crate::RotationGenerator> sealed::SealedPass<QuantumRegion>
+	for RotationSynthesisPass<'_, G>
+{
+}
 #[cfg(any(feature = "workers", feature = "synthesis"))]
 impl<G: crate::RotationGenerator> PortablePass<QuantumRegion> for RotationSynthesisPass<'_, G> {
 	type Report = crate::SynthesisReport;
@@ -737,7 +814,10 @@ pub struct StructuredRotationSynthesisPass<'a, G: crate::RotationGenerator> {
 	pub limits: quest_math::Limits,
 }
 #[cfg(any(feature = "workers", feature = "synthesis"))]
-impl<G: crate::RotationGenerator> sealed::SealedPass for StructuredRotationSynthesisPass<'_, G> {}
+impl<G: crate::RotationGenerator> sealed::SealedPass<Program<Verified>>
+	for StructuredRotationSynthesisPass<'_, G>
+{
+}
 #[cfg(any(feature = "workers", feature = "synthesis"))]
 impl<G: crate::RotationGenerator> PortablePass<Program<Verified>>
 	for StructuredRotationSynthesisPass<'_, G>
@@ -776,7 +856,7 @@ pub struct ZxPass<'a> {
 	pub limits: quest_math::Limits,
 }
 #[cfg(feature = "workers")]
-impl sealed::SealedPass for ZxPass<'_> {}
+impl sealed::SealedPass<QuantumRegion> for ZxPass<'_> {}
 #[cfg(feature = "workers")]
 impl PortablePass<QuantumRegion> for ZxPass<'_> {
 	type Report = crate::ZxReport;
@@ -805,7 +885,7 @@ pub struct StructuredZxPass<'a> {
 	pub limits: quest_math::Limits,
 }
 #[cfg(feature = "workers")]
-impl sealed::SealedPass for StructuredZxPass<'_> {}
+impl sealed::SealedPass<Program<Verified>> for StructuredZxPass<'_> {}
 #[cfg(feature = "workers")]
 impl PortablePass<Program<Verified>> for StructuredZxPass<'_> {
 	type Report = crate::StructuredZxReport;
@@ -839,7 +919,7 @@ pub struct ExactMitmPass<'a> {
 	pub max_output: usize,
 }
 #[cfg(feature = "workers")]
-impl sealed::SealedPass for ExactMitmPass<'_> {}
+impl sealed::SealedPass<QuantumRegion> for ExactMitmPass<'_> {}
 #[cfg(feature = "workers")]
 impl PortablePass<QuantumRegion> for ExactMitmPass<'_> {
 	type Report = crate::ExactMitmReport;
@@ -880,7 +960,7 @@ pub struct ApproxMitmPass<'a> {
 	pub max_output: usize,
 }
 #[cfg(feature = "workers")]
-impl sealed::SealedPass for ApproxMitmPass<'_> {}
+impl sealed::SealedPass<QuantumRegion> for ApproxMitmPass<'_> {}
 #[cfg(feature = "workers")]
 impl PortablePass<QuantumRegion> for ApproxMitmPass<'_> {
 	type Report = crate::ApproxMitmReport;

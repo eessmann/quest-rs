@@ -175,6 +175,52 @@ fn bound_search_holds_the_ideal_and_both_publications_through_validation() -> Re
 }
 
 #[gtest]
+fn staged_search_admits_the_required_copy_before_spending_clone_work() -> Result<()> {
+	use quest_compile::{
+		BudgetLedger, CompilerError, Error, Gate, PortableBeamPass, QuantumRegionBuilder, Staged,
+	};
+	let mut builder = QuantumRegionBuilder::new(1, 0)?;
+	let q = builder.qubit(0)?;
+	builder.gate(Gate::H, &[q], &[])?;
+	builder.gate(Gate::H, &[q], &[])?;
+	let region = builder.finish()?;
+	let options = PortableOptions::default();
+	let beam = BeamOptions::new(1, 1, 1, 1)?;
+	let optimizer = PortableOptimizer::from_region(region.clone(), options.clone())?;
+	let input = optimizer.ledger().usage();
+	let direct = optimizer.search(beam)?;
+	let work = OptimizationLimits::default().max_work();
+	let staged =
+		|ledger| Staged::new(region.clone()).apply(PortableBeamPass(options.clone(), beam), ledger);
+	let short = BudgetLedger::new(OptimizationLimits::new(
+		work,
+		input.retained_bytes.saturating_mul(2).saturating_sub(1),
+	)?);
+	let failure = staged(&short).err().or_fail()?;
+	expect_true!(matches!(
+		failure.cause,
+		CompilerError::Semantic(Error::StorageLimit)
+	));
+	expect_eq!(
+		failure.completed.value().snapshot_id(),
+		region.snapshot_id()
+	);
+	expect_eq!(short.usage().work, input.work);
+	expect_eq!(short.usage().retained_bytes, 0);
+
+	// Only the rollback snapshot is extra. The copy is the search input.
+	let peak = direct
+		.budget()
+		.peak_bytes
+		.saturating_add(input.retained_bytes);
+	let exact = BudgetLedger::new(OptimizationLimits::new(work, peak)?);
+	let (_, report) = staged(&exact)?;
+	expect_eq!(report.admitted(), 1);
+	expect_eq!(exact.usage().peak_bytes, peak);
+	Ok(())
+}
+
+#[gtest]
 fn staged_search_accounts_for_the_snapshot_returned_on_failure() -> Result<()> {
 	use quest_compile::{BudgetLedger, Gate, PortableBeamPass, QuantumRegionBuilder, Staged};
 	let mut builder = QuantumRegionBuilder::new(1, 0)?;
