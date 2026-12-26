@@ -17,6 +17,7 @@ quest-compile.workspace = true
 faer = { workspace = true, default-features = false, features = ["std", "linalg"] }
 
 [dev-dependencies]
+allocation-counter.workspace = true
 quest-mathcore.workspace = true
 googletest.workspace = true
 
