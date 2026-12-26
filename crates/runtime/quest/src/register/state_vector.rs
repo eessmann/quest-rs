@@ -12,6 +12,7 @@ impl<'env> Register<'env, StateVector> {
 	/// # Errors
 	/// Rejects out-of-range indices or native read failure.
 	pub fn amplitude(&self, index: usize) -> Result<Complex64> {
+		self.require_determinate()?;
 		if index >= self.dimension() {
 			return Err(Error::Index {
 				index,
@@ -28,6 +29,7 @@ impl<'env> Register<'env, StateVector> {
 	/// # Errors
 	/// Rejects out-of-range intervals, allocation limits, or native read failure.
 	pub fn amplitudes(&self, start: usize, count: usize) -> Result<Vec<Complex64>> {
+		self.require_determinate()?;
 		if start.checked_add(count).ok_or(Error::Overflow)? > self.dimension() {
 			return Err(Error::Index {
 				index: start,
@@ -48,6 +50,7 @@ impl<'env> Register<'env, StateVector> {
 	/// # Errors
 	/// Rejects allocation overflow, memory budget exhaustion, or native read failure.
 	pub fn snapshot(&self) -> Result<Mat<Complex64>> {
+		self.require_determinate()?;
 		let _scratch = self.resources().reserve(bytes_for(
 			self.dimension().checked_add(4).ok_or(Error::Overflow)?,
 			3,
@@ -75,6 +78,7 @@ impl<'env> Register<'env, StateVector> {
 	/// # Errors
 	/// Rejects resource limits or native state transfer failure.
 	pub fn to_density(&self) -> Result<Register<'env, DensityMatrix>> {
+		self.require_determinate()?;
 		let mut density = self.resources().density_matrix(self.count)?;
 		quest_sys::init_pure_state(density.pin(), &self.native)
 			.context("initializing density from pure state")?;

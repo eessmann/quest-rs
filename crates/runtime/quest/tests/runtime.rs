@@ -609,6 +609,16 @@ fn native_failure_excludes_the_payload_and_failed_qubit_from_progress() -> googl
 				));
 				expect_eq!(error.completed_measurements, 1);
 				expect_eq!(error.completed_resets, 1);
+				expect_true!(matches!(
+					register.snapshot(),
+					Err(Error::IndeterminateRegister)
+				));
+				expect_true!(matches!(
+					prepared.run(&mut register, &quest::RunInputs::default()),
+					Err(Error::IndeterminateRegister)
+				));
+				register.init_zero()?;
+				expect_eq!(register.amplitude(0)?, Complex64::new(1.0, 0.0));
 			}
 			expect_that!(env.allocated_bytes(), eq(0));
 			Ok(())
@@ -703,10 +713,28 @@ fn a_changed_fingerprint_rejects_sampling_before_seeding_or_any_register() -> go
 						.compile()?,
 				)
 				.or_fail()?;
+			let mut small = env.prepare(
+				quest::Program::parse("qubit q; x q;", "stamp.qasm")?
+					.verify()?
+					.compile()?,
+			)?;
+			let mut state = env.state_vector(QubitCount::new(1)?)?;
+			let amplitudes = [Complex64::new(-0.5, 0.5), Complex64::new(0.5, 0.5)];
+			state.init_pure(&amplitudes)?;
+			expect_true!(matches!(
+				prepared.run(&mut state, &quest::RunInputs::default()),
+				Err(Error::RegisterMismatch)
+			));
+			expect_eq!(state.amplitudes(0, 2)?, amplitudes);
 			let held = env.allocated_bytes();
 			let shots = Shots::new(2).or_fail()?;
 			let epsilon = quest_sys::get_qu_est_validation_epsilon().or_fail()?;
 			quest_sys::set_qu_est_validation_epsilon(epsilon * 2.).or_fail()?;
+			expect_true!(matches!(
+				small.run(&mut state, &quest::RunInputs::default()),
+				Err(Error::ConfigurationChanged)
+			));
+			expect_eq!(state.amplitudes(0, 2)?, amplitudes);
 			quest_sys::set_qu_est_seeds(&[31, 47]).or_fail()?;
 			let original_seeds = quest_sys::get_qu_est_seeds().or_fail()?;
 			expect_true!(matches!(

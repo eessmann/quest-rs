@@ -131,6 +131,14 @@ occurrence and records conservative storage-root dependencies independently of
 classical CFG backedges. Pure arithmetic remains potentially trapping, so
 transformations must preserve overflow, division, conversion, and bounds errors.
 
+`Interpreter::run` and `run_prepared` reject missing, extra or mistyped inputs
+before checking execution limits or issuing backend requests. A failed run
+leaves the backend state unspecified. The typed error retains its cause,
+available source and call context, and the same `completed_measurements` and
+`completed_resets` counts as a successful `RunOutput`. Each successful qubit
+counts once, excluding any measurement internal to a reset. No outputs or
+measurement results accompany a failure.
+
 `ScalarType::can_implicitly_cast_to` distinguishes standard Boolean/integer/float
 conversions from explicit Bit and Angle reinterpretations. Angle precision
 changes and Float-to-Angle assignments are admitted; Bit copies require matching

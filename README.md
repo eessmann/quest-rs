@@ -310,8 +310,15 @@ Each preparation admits its own native resources. A parameter sweep can
 bounded library. Run `cargo run --locked -p quest-rs --example prepared_reuse`
 to compare reports for two simultaneous owners.
 
-Execution checks numerical policy before mutation. A later failure can leave
-partial effects on a register and reports completed work. Channels require density registers. Reset uses trajectories on
+Run admission checks inputs, the register and numerical policy before any
+effect. Rejection leaves the register unchanged. After admission, a failed
+single-process run leaves the register indeterminate. Reads and further
+runs return `Error::IndeterminateRegister` until successful initialization
+or explicit `accept_indeterminate_state()` for debugging. The error reports
+completed measurements and resets per qubit, with no outputs or measurement
+results.
+
+Channels require density registers. Reset uses trajectories on
 state vectors and a complete channel on density matrices. Program sampling APIs
 use explicit seeds and fresh zero initialization for each shot. See
 [runtime limits and ownership](docs/book/src/runtime.md).

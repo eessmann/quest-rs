@@ -8,6 +8,7 @@ impl Register<'_, DensityMatrix> {
 	/// # Errors
 	/// Rejects out-of-range matrix coordinates or native read failure.
 	pub fn entry(&self, row: usize, col: usize) -> Result<Complex64> {
+		self.require_determinate()?;
 		if row >= self.dimension() || col >= self.dimension() {
 			return Err(Error::Index {
 				index: row.max(col),
@@ -32,6 +33,7 @@ impl Register<'_, DensityMatrix> {
 		col: usize,
 		view: MatRef<'_, T>,
 	) -> Result<()> {
+		self.require_determinate()?;
 		if row.checked_add(view.nrows()).ok_or(Error::Overflow)? > self.dimension()
 			|| col.checked_add(view.ncols()).ok_or(Error::Overflow)? > self.dimension()
 		{
@@ -56,6 +58,7 @@ impl Register<'_, DensityMatrix> {
 	/// # Errors
 	/// Rejects allocation overflow, memory budget exhaustion, or native read failure.
 	pub fn snapshot(&self) -> Result<Mat<Complex64>> {
+		self.require_determinate()?;
 		let entries = self
 			.dimension()
 			.checked_add(4)

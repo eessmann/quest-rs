@@ -2,9 +2,9 @@
 use super::{
 	Address, ClassicalValue, Fault, Frame, InterpreterLimits, PreparedDispatch, QuantumBackend,
 	RunInputs, RunOutput, RuntimeCause, RuntimeContext, RuntimeValue, Sink, VmResult,
-	binding_address, bit_value, classical_matches, estimate_storage, get_value,
-	index_runtime_value, initialize_binding, read_address, scalar_from_i128, scalar_value,
-	set_value, type_length, unique_qubits, write_address, zero_runtime_value,
+	binding_address, bit_value, estimate_storage, get_value, index_runtime_value,
+	initialize_binding, read_address, scalar_from_i128, scalar_value, set_value, type_length,
+	unique_qubits, write_address, zero_runtime_value,
 };
 use crate::{
 	classical::{FloatWidth, ScalarValue, ValueError},
@@ -82,15 +82,6 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 				qubits.extend(next..end);
 				qubit_offsets.insert(slot.id, qubits);
 				next = end;
-			}
-		}
-		for name in inputs.values.keys() {
-			if !program
-				.slots
-				.iter()
-				.any(|slot| slot.interface == Interface::Input && slot.name == *name)
-			{
-				return Err(Fault::bare(RuntimeCause::UnexpectedInput(name.clone())));
 			}
 		}
 		Ok(Self {
@@ -327,11 +318,10 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 			K::Input { slot, .. } => {
 				let slot_data = self.slot(*slot)?;
 				let input = self.inputs.get(&slot_data.name).ok_or_else(|| {
-					self.fault(RuntimeCause::MissingInput(slot_data.name.clone()))
+					self.fault(RuntimeCause::InvalidVerifiedProgram(
+						"missing admitted input",
+					))
 				})?;
-				if !classical_matches(input, &slot_data.ty) {
-					return Err(self.fault(RuntimeCause::InputType(slot_data.name.clone())));
-				}
 				initialize_binding(frame, *slot, RuntimeValue::Classical(input.clone()))
 					.map_err(|cause| self.fault(cause))?;
 				vec![RuntimeValue::Memory]

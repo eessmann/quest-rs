@@ -24,8 +24,15 @@ are checked before `Program::from_region` or `ProgramBuilder::region` embeds
 these capabilities in the common program.
 
 Import `quest_compile::prelude::*` for finite compiler extension traits. Passes
-retain full phase and signed controls, preserve source traps and effects, and
-validate transformed publications. Each pass report exposes a read-only
+retain full phase and signed controls and validate transformed publications.
+They must preserve the first classical failure on each path and may neither
+introduce nor remove a classical failure. Measurements and resets stay in
+order relative to those failures so later seeded samples agree. Gates,
+matrices, channels and barriers may cross a classical failure when other
+dependencies allow. Resource limits and native failures may occur at
+different points after optimization.
+
+Each pass report exposes a read-only
 `claim()` between two snapshots. A checked algebraic rewrite and an independent
 replay give different guarantees. A numerical product can change rounding and
 has no certified error bound. Earlier certificates remain scoped to their

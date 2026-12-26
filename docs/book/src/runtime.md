@@ -22,9 +22,20 @@ Adapters register typed handlers through `QuantumBackend::PAYLOAD` and
 `QuantumBackend::ORACLE`. Both interpreter entry points reject a missing
 required handler before any quantum effect. For example, an X followed by
 a conditional oracle call leaves the register untouched on an adapter
-without oracle support, even when the condition is false. A target selected
-by a measurement is checked when that instruction runs. An invalid target
-at that point leaves the earlier measurement in the completed prefix.
+without oracle support, even when the condition is false.
+
+`PreparedProgram::run` and `run_with_limits` first check that the register
+is usable and matches the prepared owner's stamp. This includes the
+environment, shape, deployment and numerical configuration. Both interpreter
+entry points check every input name and type, including array shapes, even
+when an input declaration follows a gate in the source. Missing, extra or
+mistyped inputs and stamp mismatches are **rejections**. They leave every
+amplitude unchanged. `sample_zeroed` checks the inputs once per batch before
+seeding the process RNG.
+
+A target selected by a measurement can only be checked when the instruction
+runs. If it falls outside the register, the run fails and the measurement
+counts as completed.
 
 ## Replaying prepared gates
 
@@ -48,7 +59,8 @@ For example, `pow(2) @ negctrl @ rx(0.5) c, t;` with two wires in each
 register issues four requests in order. The interpreter charges the four
 steps before dispatching the first lane. Each backend call borrows the
 prepared parameters, targets and signed controls. If the third call fails,
-the error reports two completed operations.
+the register becomes indeterminate. Gate calls contribute to neither the
+measurement count nor the reset count.
 
 Runtime-dependent operands are resolved when their instruction executes.
 Nested gate calls that add controls or take an adjoint use a private buffer
@@ -69,11 +81,46 @@ Limits are checked quantities, not timing promises. Checked retained-size accoun
 
 `InterpreterLimits` defaults to 10,000,000 steps, 64 call frames, and 64 MiB of classical storage; callers can replace these limits for a run. Native storage is capped by the environment's remaining budget, and a program without calls needs only one frame. The worker client separately defaults to 30 seconds, 512 MiB process memory, and 64 KiB output. If the platform cannot enforce its worker contract, it returns a capability error. A small iteration count in source can be a useful algorithm bound, but it does not replace interpreter step admission: an invoked body may itself contain substantial work.
 
-## Partial execution is observable
+## Recovering from a failed run
 
-Compilation and preparation do not execute the quantum algorithm. Once a run begins, earlier quantum operations are not rolled back if a later division, index, budget check, or backend request fails. Runtime errors retain the current instruction/source context, call context, and completed quantum prefix. Inspect the error before deciding whether to reuse or reinitialize a register.
+After run admission, **any failure** leaves the single-process register
+indeterminate. This includes division by zero, a bad index, a failed
+assertion, exhausted limits and native errors. Even zero steps or too little
+interpreter storage count as a failed run before the first gate.
 
-Potentially trapping classical computations are observable too. An optimizer cannot delete an unused division merely because its result has no users. Short-circuit logical operators evaluate only the selected operand; branch simplification must preserve that behavior.
+Reads, measurements, direct gates and channels, state edits, snapshots,
+copies, conversions and further runs return `Error::IndeterminateRegister`.
+You can still inspect the shape and deployment. To recover, choose one of
+these actions.
+
+- Initialize a known state with `init_zero()`, `init_plus()` or
+  `init_pure(&amplitudes)`. The register becomes usable only on success.
+- For debugging, call `register.accept_indeterminate_state()` explicitly.
+  It returns `()` and permits inspection and reuse of whatever state remains.
+  Its amplitudes and normalization are unspecified.
+
+The [diagnostic](diagnostics.md) records the cause and progress. A failed
+run returns no outputs or measurement results. If a shot fails,
+`sample_zeroed` returns no shots from that batch.
+
+## Failure order and optimization
+
+The first classical failure in program order is reported. A compiler pass
+must preserve it and must neither remove a classical failure nor add one to
+a path that succeeds. An unused division can still fail. Short-circuit
+operators must still skip the unselected operand.
+
+Measurements and resets keep their order relative to classical failures.
+This preserves the random draws before failure and therefore later seeded
+samples in the process. Gates, matrices, channels and barriers may move past
+a classical failure when their other dependencies allow it. No sequence of
+completed gates is guaranteed, even without optimization. Ordering needed
+only for sampling or failures does not increase circuit depth. Resource
+limits and native failures may occur at different points after optimization.
+
+MPI behavior is unchanged. The coherent program runs classical work during
+preparation. A classical failure rejects the collective step before its
+commit point. A native failure after the commit point aborts the job.
 
 ## Native lifetime and numerical policy
 
@@ -112,4 +159,4 @@ lifetimes and may outlive the environment.
 
 The default environment selects CPU execution without native multithreading. GPU execution and native threading require explicit policy choices. Preparation rolls back owner reservations on failure. The caller's library can keep pure decompositions. Each run checks native numerical admission before mutation. Direct low-level bridge calls do not enter the facade's memory accounting automatically.
 
-State vectors and density matrices have different effect semantics. Measurement and reset use trajectories for state vectors; density reset applies the complete reset channel. General channels require density registers. `PreparedProgram::sample_zeroed(shots, seeds, inputs)` seeds QuEST's process-wide RNG and initializes a zero state per shot. Each shot returns an ordinary `RunOutput`, preserving named outputs and execution counts. The native tutorials avoid assuming a particular random measurement sequence.
+State vectors and density matrices have different effect semantics. Measurement and reset use trajectories for state vectors; density reset applies the complete reset channel. General channels require density registers. `PreparedProgram::sample_zeroed(shots, seeds, inputs)` seeds QuEST's process-wide RNG and initializes a zero state per shot. Each shot returns an ordinary `RunOutput`, preserving named outputs and per-qubit measurement and reset counts. The native tutorials avoid assuming a particular random measurement sequence.

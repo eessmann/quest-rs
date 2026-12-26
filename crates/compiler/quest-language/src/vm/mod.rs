@@ -12,6 +12,8 @@ mod storage;
 use engine::Engine;
 use error::{Fault, VmResult};
 pub use error::{RuntimeCause, RuntimeContext, RuntimeError};
+#[doc(hidden)]
+pub use interface::AdmittedInputs;
 pub use interface::{
 	ClassicalValue, GateRequest, InputError, InterpreterLimits, OracleHandler, OracleRequest,
 	PayloadHandler, QuantumBackend, QuantumControl, RunInputs, RunOutput,

@@ -29,6 +29,11 @@ pub enum Error {
 	ConfigurationChanged,
 	#[error("register shape or kind does not match the executable")]
 	RegisterMismatch,
+	/// A failed run left the state unspecified.
+	#[error(
+		"register state is indeterminate after a failed run. Reinitialize it or call accept_indeterminate_state() for debugging"
+	)]
+	IndeterminateRegister,
 	#[error("register or environment deployment does not match the target publication: {reason}")]
 	DeploymentMismatch { reason: &'static str },
 	/// A finite region failed at the given instruction. Counts include only
