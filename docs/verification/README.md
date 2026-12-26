@@ -8,6 +8,7 @@ and [tutorial validation guide](../book/src/validation.md) for current commands.
 
 | Record | Scope |
 | --- | --- |
+| [SSA verification before linear qubits, 2026-12-26](2026-12-26-ssa-verification.md) | Portable candidate verification for three structured programs and five large generated workloads, with sizes and launch quartiles |
 | [QSVT matching in the CFD standard layout, 2026-12-26](2026-12-26-qsvt-matching.md) | Paired warm CPU and local MPI timings at two and four ranks, query counts and raw samples |
 | [Bounded beam search and crate domains, 2026-12-24](2026-12-24-beam-search-and-domains.md) | CPU Criterion timings for local vs bounded worker beam search, terminal regression check, request traces, work and peak/retained storage |
 | [Optimizer claims and bounded fusion, 2026-12-23](2026-12-23-optimizer-publication.md) | CPU Criterion timings, independent column checks, product work, peak and retained storage across terminal searches |
