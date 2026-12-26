@@ -1,6 +1,5 @@
 //! Gate preparation and backend publication.
-//! Buffered requests are admitted before insertion; completed backend effects
-//! remain observable if a subsequent dispatch fails.
+//! Buffered requests are admitted before insertion.
 use super::{
 	DispatchId, Engine, Frame, GateBuffer, GateRequest, ModifierValues, OracleRequest, OwnedGate,
 	QuantumBackend, QuantumControl, QuantumKind, RuntimeCause, Sink, VmResult, gate_storage,
@@ -331,10 +330,6 @@ impl<B: QuantumBackend> Engine<'_, B> {
 					}
 					.map_err(|error| self.fault(RuntimeCause::Backend(error)))?;
 				}
-				self.completed_quantum = self
-					.completed_quantum
-					.checked_add(1)
-					.ok_or_else(|| self.fault(RuntimeCause::StepLimit))?;
 			}
 			Sink::Buffer(buffer) => {
 				let bytes =

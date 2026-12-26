@@ -50,8 +50,8 @@ enum PreparedOp {
 	},
 }
 
-/// Native resources prepared transactionally. Execution can modify a register
-/// before an error; errors identify the completed instruction prefix.
+/// Native resources prepared transactionally. A failed run leaves the register
+/// indeterminate and reports the failing instruction and per-qubit progress.
 pub struct PreparedRegion<'env> {
 	pools: Pools,
 	operations: Vec<PreparedOp>,
@@ -214,14 +214,24 @@ impl<'env> PreparedRegion<'env> {
 		self.stamp
 			.verify_token(token, RegisterShape::of(register))?;
 		self.bits.fill(false);
+		let mut completed_measurements = 0usize;
+		let mut completed_resets = 0usize;
 		for (index, operation) in self.operations.iter().enumerate() {
-			execute(operation, register, &mut self.bits, &mut self.pools).map_err(|source| {
-				Error::Execution {
+			let completion = execute(operation, register, &mut self.bits, &mut self.pools)
+				.map_err(|source| Error::Execution {
 					instruction: index,
-					completed: index,
+					completed_measurements,
+					completed_resets,
 					source: Box::new(source),
+				})?;
+			// Each operation, including a nested conditional, completes at most one.
+			match completion {
+				Completion::Measurement => {
+					completed_measurements = completed_measurements.saturating_add(1);
 				}
-			})?;
+				Completion::Reset => completed_resets = completed_resets.saturating_add(1),
+				Completion::Other => {}
+			}
 		}
 		Ok(())
 	}
@@ -354,25 +364,31 @@ fn walk_native(op: &Operation, requests: &mut Requests<'_>) -> Result<PreparedOp
 		}),
 	}
 }
+enum Completion {
+	Measurement,
+	Reset,
+	Other,
+}
+
 fn execute<K: RegisterKind>(
 	op: &PreparedOp,
 	register: &mut Register<'_, K>,
 	bits: &mut [bool],
 	pools: &mut Pools,
-) -> Result<()> {
+) -> Result<Completion> {
 	match op {
 		PreparedOp::Oracle {
 			body,
 			targets,
 			controls,
 			adjoint,
-		} => pools.run_oracle(*body, targets, controls, *adjoint, register),
+		} => pools.run_oracle(*body, targets, controls, *adjoint, register)?,
 		PreparedOp::Numerical { variant, targets } => {
-			execute_matrix(pools.matrix(*variant)?, register, targets, false)
+			execute_matrix(pools.matrix(*variant)?, register, targets, false)?;
 		}
 		PreparedOp::Channel { channel, targets } => {
 			quest_sys::mix_kraus_map(register.pin(), targets, pools.channel(*channel)?)
-				.context("applying density channel")
+				.context("applying density channel")?;
 		}
 		PreparedOp::Reset { target, map } => {
 			if register.is_density() {
@@ -381,13 +397,11 @@ fn execute<K: RegisterKind>(
 					&[i32::try_from(*target).map_err(|_| Error::Overflow)?],
 					pools.reset(*map)?,
 				)
-				.context("resetting density qubit")
-			} else {
-				if register.measure(*target)? == Outcome::One {
-					register.x(*target)?;
-				}
-				Ok(())
+				.context("resetting density qubit")?;
+			} else if register.measure(*target)? == Outcome::One {
+				register.x(*target)?;
 			}
+			return Ok(Completion::Reset);
 		}
 		PreparedOp::Conditional {
 			bit,
@@ -395,19 +409,19 @@ fn execute<K: RegisterKind>(
 			operation,
 		} => {
 			if *bits.get(*bit).ok_or(Error::Value("invalid prepared bit"))? == *expected {
-				execute(operation, register, bits, pools)?;
+				return execute(operation, register, bits, pools);
 			}
-			Ok(())
 		}
-		PreparedOp::Gate(gate) => gate.execute(register),
+		PreparedOp::Gate(gate) => gate.execute(register)?,
 		PreparedOp::Measure { qubit, bit } => {
 			*bits
 				.get_mut(*bit)
 				.ok_or(Error::Value("invalid prepared bit"))? = register.measure(*qubit)?.as_bool();
-			Ok(())
+			return Ok(Completion::Measurement);
 		}
-		PreparedOp::Barrier => Ok(()),
+		PreparedOp::Barrier => {}
 	}
+	Ok(Completion::Other)
 }
 
 #[cfg(test)]

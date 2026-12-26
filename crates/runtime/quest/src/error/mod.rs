@@ -31,12 +31,17 @@ pub enum Error {
 	RegisterMismatch,
 	#[error("register or environment deployment does not match the target publication: {reason}")]
 	DeploymentMismatch { reason: &'static str },
+	/// A finite region failed at the given instruction. Counts include only
+	/// successful measurements and resets, once per qubit.
 	#[error(
-		"execution failed at instruction {instruction}, after {completed} completed instructions: {source}"
+		"execution failed at instruction {instruction} after {completed_measurements} measurement{} and {completed_resets} reset{}: {source}",
+		if *.completed_measurements == 1 { "" } else { "s" },
+		if *.completed_resets == 1 { "" } else { "s" }
 	)]
 	Execution {
 		instruction: usize,
-		completed: usize,
+		completed_measurements: usize,
+		completed_resets: usize,
 		#[source]
 		source: Box<Self>,
 	},

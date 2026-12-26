@@ -118,15 +118,18 @@ impl<E> RuntimeCause<E> {
 	}
 }
 
-/// Failure location and progress. Completed quantum operations remain visible in
-/// the caller-owned backend state.
+/// Failure location and progress. A failed run leaves backend state unspecified
+/// and returns no classical outputs or measurement results.
 #[derive(Debug)]
 pub struct RuntimeError<E> {
 	pub cause: RuntimeCause<E>,
 	pub block: Option<BlockId>,
 	pub instruction: Option<usize>,
 	pub span: Option<Box<SourceSpan>>,
-	pub completed_quantum: usize,
+	/// Successful measurements before failure, excluding any internal to a reset.
+	pub completed_measurements: usize,
+	/// Successful resets before failure, one per qubit regardless of implementation.
+	pub completed_resets: usize,
 	pub context: Box<[RuntimeContext]>,
 }
 impl<E: fmt::Display> fmt::Display for RuntimeError<E> {
@@ -199,9 +202,13 @@ impl<E: fmt::Display> RuntimeError<E> {
 				},
 			})
 			.collect();
+		let plural = |count| if count == 1 { "" } else { "s" };
 		diagnostic.notes.push(format!(
-			"{} quantum operations completed before failure",
-			self.completed_quantum
+			"{} measurement{} and {} reset{} completed before failure",
+			self.completed_measurements,
+			plural(self.completed_measurements),
+			self.completed_resets,
+			plural(self.completed_resets)
 		));
 		diagnostic
 	}
@@ -212,7 +219,8 @@ pub(super) struct Fault<E> {
 	pub block: Option<BlockId>,
 	pub instruction: Option<usize>,
 	pub span: Option<SourceSpan>,
-	pub completed_quantum: usize,
+	pub completed_measurements: usize,
+	pub completed_resets: usize,
 	pub context: Vec<RuntimeContext>,
 }
 impl<E> Fault<E> {
@@ -222,7 +230,8 @@ impl<E> Fault<E> {
 			block: None,
 			instruction: None,
 			span: None,
-			completed_quantum: 0,
+			completed_measurements: 0,
+			completed_resets: 0,
 			context: Vec::new(),
 		})
 	}
@@ -232,7 +241,8 @@ impl<E> Fault<E> {
 			block: self.block,
 			instruction: self.instruction,
 			span: self.span.map(Box::new),
-			completed_quantum: self.completed_quantum,
+			completed_measurements: self.completed_measurements,
+			completed_resets: self.completed_resets,
 			context: self.context.into_boxed_slice(),
 		}
 	}

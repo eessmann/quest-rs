@@ -165,7 +165,8 @@ fn structured_oracle_profiles_and_nested_adjoint_reuse_prepared_bodies() -> goog
 			expect_eq!(prepared.prepared_oracle_matrix_variants(), 1);
 			let mut state = environment.state_vector(QubitCount::new(3)?)?;
 			let result = prepared.run(&mut state, &RunInputs::default())?;
-			expect_eq!(result.completed_quantum, 3);
+			expect_eq!(result.completed_measurements, 0);
+			expect_eq!(result.completed_resets, 0);
 			expect_that!(state.amplitude(0)?.re, near(2f64.sqrt().recip(), 1e-13));
 			expect_that!(state.amplitude(2)?.re, near(2f64.sqrt().recip(), 1e-13));
 			expect_that!(state.amplitude(0)?.im, near(0.0, 1e-13));

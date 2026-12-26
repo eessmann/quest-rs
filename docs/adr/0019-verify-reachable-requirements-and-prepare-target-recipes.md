@@ -24,8 +24,9 @@ gate recipes. A different target may lower the same action differently.
 The verifier folds requirements over reachable edges of the call graph
 once per snapshot. Both outcomes of a conditional count. All calls still
 participate in recursion and frame checks. The interpreter checks handlers
-before effects. Runtime operand and backend failures keep the completed
-prefix. The associated constants make `QuantumBackend` a static dispatch
+before effects. [ADR 0027](0027-a-failed-run-leaves-the-register-indeterminate.md)
+supersedes the completed prefix guarantee for runtime operand and backend
+failures. The associated constants make `QuantumBackend` a static dispatch
 interface. All adapters migrate together.
 
 The portable action resolves the adjoint before QuEST selects primitives.

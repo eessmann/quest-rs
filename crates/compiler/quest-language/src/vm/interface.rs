@@ -42,8 +42,9 @@ pub type OracleHandler<B> =
 
 /// Native-independent quantum operations required by the interpreter.
 ///
-/// The interpreter checks required handlers before the first effect. Once a
-/// handler runs, its errors preserve the completed quantum prefix.
+/// The interpreter checks required handlers before the first effect. A failed
+/// run leaves backend state unspecified. Only successful `measure` and `reset`
+/// requests count toward the progress reported on success or failure.
 pub trait QuantumBackend {
 	type Error: StdError + Send + Sync + 'static;
 
@@ -54,7 +55,7 @@ pub trait QuantumBackend {
 
 	/// Dispatch a prevalidated static gate; native backends can reuse lowered resources by id.
 	/// # Errors
-	/// Returns the backend error without rolling back previously completed effects.
+	/// Returns the backend error if the gate fails.
 	fn apply_prepared_gate(
 		&mut self,
 		_id: DispatchId,
@@ -63,16 +64,16 @@ pub trait QuantumBackend {
 		self.apply_gate(request)
 	}
 	/// # Errors
-	/// Returns a backend error without rolling back prior requests.
+	/// Returns the backend error if the gate fails.
 	fn apply_gate(&mut self, request: GateRequest<'_>) -> Result<(), Self::Error>;
 	/// # Errors
-	/// Returns a backend-specific error without rolling back prior requests.
+	/// Returns the backend error if measurement fails.
 	fn measure(&mut self, qubit: usize) -> Result<bool, Self::Error>;
 	/// # Errors
-	/// Returns a backend-specific error without rolling back prior requests.
+	/// Returns the backend error if reset fails.
 	fn reset(&mut self, qubit: usize) -> Result<(), Self::Error>;
 	/// # Errors
-	/// Returns a backend-specific error without rolling back prior requests.
+	/// Returns the backend error if the barrier fails.
 	fn barrier(&mut self, qubits: &[usize]) -> Result<(), Self::Error>;
 }
 
@@ -168,10 +169,14 @@ impl Default for InterpreterLimits {
 	}
 }
 
+/// Outputs and per-qubit progress from one successful run.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunOutput {
 	pub outputs: BTreeMap<String, ClassicalValue>,
-	pub completed_quantum: usize,
+	/// Successful measurements, excluding any internal to a reset.
+	pub completed_measurements: usize,
+	/// Successful resets, one per qubit regardless of implementation.
+	pub completed_resets: usize,
 	pub allocated_qubits: usize,
 	pub steps: usize,
 }
