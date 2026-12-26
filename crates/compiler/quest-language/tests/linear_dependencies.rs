@@ -4,15 +4,14 @@ use quest_language::{
 	SourceId, SourceSnapshot,
 	diagnostic::ResourceKind,
 	semantic::{CompileLimits, ErrorKind, admit},
-	ssa::linear::{InstructionKind, LinearType, VerifiedProgram},
+	ssa::{InstructionKind, LinearType, VerifiedProgram},
 	syntax::parse_source,
 };
 
 fn compile(text: &str) -> Result<VerifiedProgram> {
 	let limits = CompileLimits::default();
 	let source = SourceSnapshot::new(SourceId::new(9), "dependencies.qasm", text);
-	let verified = admit(parse_source(&source)?, limits)?.into_ssa()?;
-	Ok(verified.into_linear(limits)?.verify(limits)?)
+	Ok(admit(parse_source(&source)?, limits)?.into_ssa()?)
 }
 
 #[gtest]

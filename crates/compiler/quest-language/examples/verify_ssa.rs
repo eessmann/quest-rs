@@ -79,7 +79,7 @@ fn batch(program: &Program, calls: u32) -> Result<Duration, SemanticError> {
 
 fn main() -> Result<(), Box<dyn Error>> {
 	println!(
-		"case,bytes,regions,blocks,instructions,arguments,samples,calls_per_sample,p25_ns,median_ns,p75_ns"
+		"case,bytes,regions,blocks,instructions,classical_arguments,linear_arguments,samples,calls_per_sample,p25_ns,median_ns,p75_ns"
 	);
 	for (name, calls, source) in [
 		("feedback", 100, FEEDBACK.into()),
@@ -110,7 +110,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 		}
 		samples.sort_unstable();
 		println!(
-			"{name},{bytes},{},{},{},{},{},{calls},{},{},{}",
+			"{name},{bytes},{},{},{},{},{},{},{calls},{},{},{}",
 			program.regions.len(),
 			program.blocks.len(),
 			program
@@ -122,6 +122,11 @@ fn main() -> Result<(), Box<dyn Error>> {
 				.blocks
 				.iter()
 				.map(|block| block.arguments.len())
+				.sum::<usize>(),
+			program
+				.blocks
+				.iter()
+				.map(|block| block.linear_arguments.len())
 				.sum::<usize>(),
 			samples.len(),
 			samples[25].as_nanos(),
