@@ -30,7 +30,7 @@ impl GateRequest<'_> {
 impl OwnedGate {
 	// Only a nested call buffer needs a private copy. Its modifiers can
 	// reverse the sequence, invert the gate or attach additional controls.
-	fn copy_for_buffer(&self) -> Result<Self, TryReserveError> {
+	pub(super) fn copy_for_buffer(&self) -> Result<Self, TryReserveError> {
 		fn copy<T: Copy>(source: &[T]) -> Result<Vec<T>, TryReserveError> {
 			let mut result = Vec::new();
 			result.try_reserve_exact(source.len())?;

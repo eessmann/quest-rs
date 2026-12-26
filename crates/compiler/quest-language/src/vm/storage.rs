@@ -1,5 +1,6 @@
 //! Runtime storage admission, typed values, and checked reference aliases.
 //! Storage estimates and execution share these shape calculations.
+use super::runtime::{clear_classical, copy_classical};
 use super::{
 	Address, Binding, ClassicalValue, Frame, PreparedArgument, QuantumControl, RunOutput,
 	RuntimeCause, RuntimeValue,
@@ -35,14 +36,13 @@ pub fn runtime_storage(program: &VerifiedProgram, call_frames: usize) -> Option<
 /// Returns `None` if the declared output shapes overflow storage arithmetic.
 #[must_use]
 pub fn output_storage(program: &VerifiedProgram) -> Option<usize> {
-	output_storage_inner(program.program())
+	output_storage_inner(program.slots())
 }
-pub(super) fn output_storage_inner(program: &ssa::Program) -> Option<usize> {
+pub(super) fn output_storage_inner(slots: &[ssa::Slot]) -> Option<usize> {
 	// A full B-tree node per entry overcounts sparse nodes and internal edges.
 	const NODE: usize =
 		16 * (size_of::<String>() + size_of::<ClassicalValue>() + size_of::<usize>());
-	program
-		.slots
+	slots
 		.iter()
 		.filter(|slot| slot.interface == Interface::Output)
 		.try_fold(size_of::<RunOutput>(), |total, slot| {
@@ -89,7 +89,7 @@ pub(super) fn estimate_storage(
 		.checked_add(slot_bytes)?;
 	frame_bytes
 		.checked_mul(frames)?
-		.checked_add(output_storage_inner(program)?)
+		.checked_add(output_storage_inner(&program.slots)?)
 }
 
 pub(super) fn type_bytes(ty: &Type) -> Option<usize> {
@@ -138,22 +138,19 @@ pub(super) fn zero_array<E>(
 	element: ScalarType,
 	dimensions: &[usize],
 ) -> Result<ClassicalValue, RuntimeCause<E>> {
-	let (&length, remaining) = dimensions
-		.split_first()
-		.ok_or(RuntimeCause::InvalidVerifiedProgram("empty array shape"))?;
-	let mut values = Vec::new();
-	values
-		.try_reserve_exact(length)
-		.map_err(|_| RuntimeCause::Allocation)?;
-	for _ in 0..length {
-		let value = if remaining.is_empty() {
-			zero_scalar(element)?
-		} else {
-			zero_array(element, remaining)?
-		};
-		values.push(value);
+	let mut current = zero_scalar(element)?;
+	for &length in dimensions.iter().rev() {
+		let mut values = Vec::new();
+		values
+			.try_reserve_exact(length)
+			.map_err(|_| RuntimeCause::Allocation)?;
+		for _ in 1..length {
+			values.push(copy_classical(&current));
+		}
+		values.push(current);
+		current = ClassicalValue::Array(values);
 	}
-	Ok(ClassicalValue::Array(values))
+	Ok(current)
 }
 
 pub(super) fn zero_scalar<E>(ty: ScalarType) -> Result<ClassicalValue, RuntimeCause<E>> {
@@ -199,33 +196,39 @@ pub(super) fn classical_matches(value: &ClassicalValue, ty: &Type) -> bool {
 }
 
 pub(super) fn classical_array_element_matches(
-	value: &ClassicalValue,
+	mut value: &ClassicalValue,
 	element: ScalarType,
-	remaining: &[usize],
+	mut remaining: &[usize],
 ) -> bool {
-	if remaining.is_empty() {
-		matches!(value, ClassicalValue::Scalar(value) if value.ty() == element)
-	} else {
-		let ClassicalValue::Array(values) = value else {
+	while let Some((&length, tail)) = remaining.split_first() {
+		let ClassicalValue::Array(items) = value else {
 			return false;
 		};
-		remaining.split_first().is_some_and(|(length, tail)| {
-			*length == values.len()
-				&& values
-					.iter()
-					.all(|value| classical_array_element_matches(value, element, tail))
-		})
+		if items.len() != length {
+			return false;
+		}
+		if let [only] = items.as_slice() {
+			value = only;
+			remaining = tail;
+		} else {
+			return items
+				.iter()
+				.all(|v| classical_array_element_matches(v, element, tail));
+		}
 	}
+	matches!(value, ClassicalValue::Scalar(s) if s.ty() == element)
 }
-
 pub(super) fn set_value<E>(
 	frame: &mut Frame,
 	id: ValueId,
 	value: RuntimeValue,
 ) -> Result<(), RuntimeCause<E>> {
+	let index = frame
+		.value_index(id)
+		.ok_or(RuntimeCause::InvalidVerifiedProgram("value ID"))?;
 	let destination = frame
 		.values
-		.get_mut(id.index())
+		.get_mut(index)
 		.ok_or(RuntimeCause::InvalidVerifiedProgram("value index"))?;
 	*destination = Some(value);
 	Ok(())
@@ -233,7 +236,11 @@ pub(super) fn set_value<E>(
 pub(super) fn get_value<E>(frame: &Frame, id: ValueId) -> Result<RuntimeValue, RuntimeCause<E>> {
 	frame
 		.values
-		.get(id.index())
+		.get(
+			frame
+				.value_index(id)
+				.ok_or(RuntimeCause::InvalidVerifiedProgram("value ID"))?,
+		)
 		.and_then(Option::as_ref)
 		.cloned()
 		.ok_or(RuntimeCause::InvalidVerifiedProgram("undefined SSA value"))
@@ -307,6 +314,9 @@ pub(super) fn write_address<E>(
 		return Ok(());
 	}
 	let root = root.as_mut().ok_or(RuntimeCause::Uninitialized)?;
+	let (RuntimeValue::Classical(root), Some(value)) = (root, value.into_classical()) else {
+		return Err(RuntimeCause::InvalidVerifiedProgram("classical assignment"));
+	};
 	set_runtime_value(root, &address.path, value)
 }
 pub(super) fn runtime_length(value: &RuntimeValue) -> Option<usize> {
@@ -347,7 +357,7 @@ pub(super) fn index_runtime_value_at<E>(
 	match value {
 		RuntimeValue::Classical(ClassicalValue::Array(values)) => values
 			.get(index)
-			.cloned()
+			.map(copy_classical)
 			.map(RuntimeValue::Classical)
 			.ok_or(RuntimeCause::Value(ValueError::Index {
 				index: i128::try_from(index).unwrap_or(i128::MAX),
@@ -382,65 +392,63 @@ pub(super) fn index_runtime_value_at<E>(
 		),
 	}
 }
-pub(super) fn set_runtime_value<E>(
-	root: &mut RuntimeValue,
-	path: &[usize],
-	value: RuntimeValue,
+fn set_runtime_value<E>(
+	mut current: &mut ClassicalValue,
+	mut path: &[usize],
+	value: ClassicalValue,
 ) -> Result<(), RuntimeCause<E>> {
-	let Some((&first, rest)) = path.split_first() else {
-		*root = value;
-		return Ok(());
-	};
-	match root {
-		RuntimeValue::Classical(ClassicalValue::Array(values)) => {
-			let length = values.len();
-			let child = values
-				.get_mut(first)
-				.ok_or(RuntimeCause::Value(ValueError::Index {
-					index: i128::try_from(first).unwrap_or(i128::MAX),
-					length,
-				}))?;
-			let mut runtime = RuntimeValue::Classical(child.clone());
-			set_runtime_value(&mut runtime, rest, value)?;
-			let RuntimeValue::Classical(updated) = runtime else {
+	// Follow the path in place. Cloning each ancestor until unwinding
+	// retains a quadratic number of elements on deep singleton arrays.
+	while let Some((&first, rest)) = path.split_first() {
+		match current {
+			ClassicalValue::Array(values) => {
+				let length = values.len();
+				current = values
+					.get_mut(first)
+					.ok_or(RuntimeCause::Value(ValueError::Index {
+						index: i128::try_from(first).unwrap_or(i128::MAX),
+						length,
+					}))?;
+				path = rest;
+			}
+			ClassicalValue::Scalar(current)
+				if rest.is_empty() && matches!(current.ty(), ScalarType::Bit(_)) =>
+			{
+				let ClassicalValue::Scalar(bit) = value else {
+					return Err(RuntimeCause::InvalidVerifiedProgram("bit assignment type"));
+				};
+				let width = current
+					.ty()
+					.width()
+					.ok_or(RuntimeCause::InvalidVerifiedProgram("bit width"))?;
+				let mask = 1u64
+					.checked_shl(
+						u32::try_from(first)
+							.map_err(|_| RuntimeCause::Value(ValueError::Overflow))?,
+					)
+					.ok_or(RuntimeCause::Value(ValueError::Overflow))?;
+				let raw = if bit.raw_bits().map_err(RuntimeCause::Value)? == 0 {
+					current.raw_bits().map_err(RuntimeCause::Value)? & !mask
+				} else {
+					current.raw_bits().map_err(RuntimeCause::Value)? | mask
+				};
+				*current = ScalarValue::bitstring(&format!(
+					"{raw:0width$b}",
+					width = usize::from(width.value())
+				))
+				.map_err(RuntimeCause::Value)?;
+				return Ok(());
+			}
+			ClassicalValue::Scalar(_) => {
 				return Err(RuntimeCause::InvalidVerifiedProgram(
-					"classical array assignment",
+					"indexed assignment target",
 				));
-			};
-			*child = updated;
-			Ok(())
+			}
 		}
-		RuntimeValue::Classical(ClassicalValue::Scalar(current))
-			if rest.is_empty() && matches!(current.ty(), ScalarType::Bit(_)) =>
-		{
-			let RuntimeValue::Classical(ClassicalValue::Scalar(bit)) = value else {
-				return Err(RuntimeCause::InvalidVerifiedProgram("bit assignment type"));
-			};
-			let width = current
-				.ty()
-				.width()
-				.ok_or(RuntimeCause::InvalidVerifiedProgram("bit width"))?;
-			let mask = 1u64
-				.checked_shl(
-					u32::try_from(first).map_err(|_| RuntimeCause::Value(ValueError::Overflow))?,
-				)
-				.ok_or(RuntimeCause::Value(ValueError::Overflow))?;
-			let raw = if bit.raw_bits().map_err(RuntimeCause::Value)? == 0 {
-				current.raw_bits().map_err(RuntimeCause::Value)? & !mask
-			} else {
-				current.raw_bits().map_err(RuntimeCause::Value)? | mask
-			};
-			*current = ScalarValue::bitstring(&format!(
-				"{raw:0width$b}",
-				width = usize::from(width.value())
-			))
-			.map_err(RuntimeCause::Value)?;
-			Ok(())
-		}
-		_ => Err(RuntimeCause::InvalidVerifiedProgram(
-			"indexed assignment target",
-		)),
 	}
+	clear_classical(current);
+	*current = value;
+	Ok(())
 }
 pub(super) fn addresses_overlap(left: &Address, right: &Address) -> bool {
 	Rc::ptr_eq(&left.cell, &right.cell)
@@ -521,7 +529,7 @@ pub(super) const fn merge_broadcast_width<E>(
 }
 
 pub(super) fn address_qubit_count<E>(address: &Address) -> Result<usize, RuntimeCause<E>> {
-	let RuntimeValue::Qubits(qubits) = read_address(address)? else {
+	let RuntimeValue::Qubits(qubits) = &read_address(address)? else {
 		return Err(RuntimeCause::InvalidVerifiedProgram(
 			"gate reference is not quantum",
 		));
@@ -551,7 +559,7 @@ pub(super) fn select_qubit_address<E>(
 
 pub(super) fn select_qubit<E>(address: &Address, lane: usize) -> Result<usize, RuntimeCause<E>> {
 	let selected = read_address(&select_qubit_address(address, lane)?)?;
-	let RuntimeValue::Qubits(qubits) = selected else {
+	let RuntimeValue::Qubits(qubits) = &selected else {
 		return Err(RuntimeCause::InvalidVerifiedProgram(
 			"selected operand is not quantum",
 		));
