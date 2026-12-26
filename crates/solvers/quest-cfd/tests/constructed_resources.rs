@@ -190,22 +190,25 @@ fn actual_inverse_schedule_and_real_diagonal_recipe_charge_repeated_attempts() -
 	verify_eq!(sampling.validation_work, 8 * 128 + 4 * 2)?;
 	verify_eq!(
 		sampling.attempted_inverse_oracle_calls,
-		sampling.attempted_shots
-			* u64::try_from(inv.degree).map_err(|_| CfdError::InvalidInput("test degree"))?
+		sampling
+			.attempted_shots
+			.checked_mul(u64::try_from(inv.degree)?)
+			.or_fail()?
 	)?;
 	verify_eq!(
 		sampling.attempted_inverse_primitives,
-		sampling.attempted_shots
-			* u64::try_from(inv.count.forward.gates)
-				.map_err(|_| CfdError::InvalidInput("test count"))?
+		sampling
+			.attempted_shots
+			.checked_mul(u64::try_from(inv.count.forward.gates)?)
+			.or_fail()?
 	)?;
 	verify_eq!(
 		sampling.classical_attempt_selection_work,
-		sampling.attempted_shots * (16 + 1)
+		sampling.attempted_shots.checked_mul(16 + 1).or_fail()?
 	)?;
 	verify_eq!(
 		sampling.classical_selected_observable_work,
-		sampling.selected_shots * 2
+		sampling.selected_shots.checked_mul(2).or_fail()?
 	)?;
 	verify_true!(sampling.total_error_bound.is_none())?;
 	verify_false!(sampling.quantum_measurements_executed)?;

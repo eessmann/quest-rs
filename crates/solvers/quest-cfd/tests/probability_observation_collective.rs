@@ -254,11 +254,13 @@ fn probability_observation_preserves_all_branches_and_collective_admission() -> 
 	verify_eq!(cost.attempted_state_preparations, plan.attempted_shots)?;
 	verify_eq!(
 		cost.inverse_matching_oracle_calls,
-		plan.attempted_shots * u64::try_from(prepared.report().polynomial_degree)?
+		plan.attempted_shots
+			.checked_mul(u64::try_from(prepared.report().polynomial_degree)?)
+			.or_fail()?
 	)?;
 	verify_eq!(
 		cost.classical_selected_sample_work,
-		plan.selected_shots * 17
+		plan.selected_shots.checked_mul(17).or_fail()?
 	)?;
 	verify_false!(cost.quantum_measurements_executed)?;
 	let empty = prepared.reduce_probability_observable(
