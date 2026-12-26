@@ -194,13 +194,16 @@ source / circuit! / ProgramBuilder -> Program<Constructed>
     -> Environment::prepare -> PreparedProgram<'env>
 ```
 
-Scalar joins and loop-carried values use SSA block arguments. Memory tokens and
-alias sets preserve effects. An independent verifier checks ownership, dominance,
-types, interfaces, predecessor sealing and resource bounds. Classical and static-window quantum SSA
-optimization are explicit and reverified; frozen structured syntax remains the
-authority for canonical export. Quantum windows admit guarded inverse
-cancellation and CNOT/Clifford+T parity resynthesis without crossing effects or
-control-flow edges.
+Scalar joins and loop-carried values use SSA block arguments.
+[Linear qubits](docs/book/src/ssa.md#linear-qubits) carry quantum dependencies.
+Prefer one register for many qubits crossing branches or loops. An order token
+sequences measurements, resets and possible classical failures. Classical
+storage has its own memory state. An independent verifier checks ownership,
+dominance, types, interfaces, predecessor sealing and resource bounds.
+Classical and static-window quantum SSA optimization are explicit and reverified.
+Frozen structured syntax remains the authority for canonical export.
+Quantum windows admit guarded inverse cancellation and CNOT/Clifford+T
+parity resynthesis without crossing effects or control-flow edges.
 
 This is a bounded OpenQASM 3.1 simulator profile, not pulse/timed hardware
 execution. Numeric widths are 1–64 bits and floats are binary32/binary64. `pi` is

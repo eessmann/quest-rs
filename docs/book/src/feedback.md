@@ -28,4 +28,4 @@ A runtime loop carries its success flag and attempt count through SSA block argu
 {{#include ../../../crates/runtime/quest/examples/tutorials.rs:repeat_until_success}}
 ```
 
-A real probabilistic algorithm may reach its attempt limit without success. Treat that as an algorithm result. Interpreter step exhaustion is a separate resource error, and quantum operations completed before the error remain observable.
+A real probabilistic algorithm may reach its attempt limit without success. Treat that as an algorithm result. Interpreter step exhaustion is a separate resource error. After a [failed run](runtime.md#recovering-from-a-failed-run) the register is indeterminate. The error reports completed measurements and resets without returning their outcomes.

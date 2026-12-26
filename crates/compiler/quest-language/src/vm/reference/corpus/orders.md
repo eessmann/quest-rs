@@ -65,19 +65,9 @@ awk '/^corpus / {
 }' target/corpus-output.log
 ```
 
-The following historical counts include the directed movement and control fixtures.
-They use the inventory at `36decc1` with 318 admitted standalone sources.
-The last column counts starts times changed orders, summed over the rows.
-Each start in both start columns runs once directly and once prepared.
-
-| Outcome | Rows | Original starts | Changed orders | Orders changing gate sequence | Reordered starts |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Complete | 373 | 1,213 | 453 | 45 | 1,660 |
-| Failure | 49 | 171 | 91 | 2 | 325 |
-| ZeroPowerAlias | 1 | 5 | 2 | 0 | 10 |
-| **Total** | **423** | **1,389** | **546** | **47** | **1,995** |
-
-Invalid sources and fragments are checked at the declared rejection stage.
-Generated fragments run as assembled programs. The three unbounded loops
-stop after 128 steps. Sparse full-state checks cover both 64-qubit branch
-fixtures and the indexed loop. The counts predate the [dense 64-qubit Clifford examples](generated/wide.md) and [numerical cases](numerical.md). They exclude both families and the standalone backend checks.
+The [published path record](../../../../../../../docs/verification/2026-12-26-linear-ssa.md#published-execution)
+gives these counts for the repository inventory at `784c7ee`, including
+the [dense 64-qubit Clifford examples](generated/wide.md) and
+[numerical cases](numerical.md). The final count printed by the command
+is the sum of starts times distinct changed orders across rows. Both
+start counts run once directly and once prepared.

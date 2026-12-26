@@ -55,9 +55,9 @@ the test.
 | [Typed builders](built.rs) | Eleven programs covering tutorial control flow, scoped locals, shared expressions, gates and adjoints, mixed quantum and classical procedures, mutable and ranked arrays, and values retained after resource rejection. |
 | Finite imports and numerical work | [Numerical cases](numerical.md) cover real scalar and oracle captures, imported regions, matrix and channel payloads, density matrices and channel rejection on state vectors. |
 
-The verification example command and inputs are unchanged. To reproduce the
-pre-migration measurement use the example from the measured revision. New
-revisions need its sibling `verify_ssa/sources.rs` as well.
+The [published measurements and execution counts](../../../../../../../docs/verification/2026-12-26-linear-ssa.md)
+include both revisions. Use the example from the corresponding revision.
+The linear revision also needs its sibling `verify_ssa/sources.rs`.
 
 ## Observations
 
