@@ -152,6 +152,9 @@ fn independent_gates_feed_both_operands_of_a_two_result_gate() -> Result<()> {
 		restored
 	};
 
+	program
+		.clone()
+		.verify(crate::semantic::CompileLimits::default())?;
 	let [block] = program.blocks.as_slice() else {
 		return fail!("missing entry");
 	};
@@ -245,6 +248,9 @@ fn checked_take_keeps_index_order_across_registers_and_put_never_rechecks() -> R
 	);
 	#[cfg(feature = "serde")]
 	let program = serde_json::from_slice::<Program>(&serde_json::to_vec(&program)?)?;
+	program
+		.clone()
+		.verify(crate::semantic::CompileLimits::default())?;
 	let [block] = program.blocks.as_slice() else {
 		return fail!("missing entry");
 	};
@@ -325,6 +331,9 @@ fn either_branch_forwards_the_same_whole_register_and_order_token() -> Result<()
 	}
 	#[cfg(feature = "serde")]
 	let program = serde_json::from_slice::<Program>(&serde_json::to_vec(&program)?)?;
+	program
+		.clone()
+		.verify(crate::semantic::CompileLimits::default())?;
 	let [entry, yes, no] = program.blocks.as_slice() else {
 		return fail!("missing branch");
 	};
@@ -589,3 +598,5 @@ fn quantum_dependencies_leave_classical_memory_untouched() -> Result<()> {
 		vec![ids.linear(6), ids.linear(9)]
 	)
 }
+
+mod verification;
