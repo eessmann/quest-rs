@@ -459,6 +459,17 @@ fn finite_scratch(
 	Ok(scratch)
 }
 
+// Generators supply the measured work and their independently established
+// claim. Only successful passes refund unused work.
+fn settle_pass(
+	allowance: crate::WorkAllowance,
+	work: usize,
+	claim: ScopedClaim,
+) -> Result<PortableScopedClaim> {
+	allowance.commit(u64::try_from(work).map_err(|_| Error::WorkLimit)?)?;
+	PortableScopedClaim::from_scoped(claim)
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ExactPass(pub ExactOptions);
 impl sealed::SealedPass<QuantumRegion> for ExactPass {}
@@ -477,8 +488,7 @@ impl PortablePass<QuantumRegion> for ExactPass {
 		let (max_work, allowance) = ledger.pass_work(self.0.max_work)?;
 		let (value, report) =
 			input.optimize_exact_with_options(ExactOptions { max_work, ..self.0 })?;
-		allowance.commit(u64::try_from(report.work).map_err(|_| Error::WorkLimit)?)?;
-		let claim = PortableScopedClaim::from_scoped(*report.claim())?;
+		let claim = settle_pass(allowance, report.work, *report.claim())?;
 		Ok(PassOutput::new(value, claim, report, None).with_allowance(scratch))
 	}
 }
@@ -500,8 +510,7 @@ impl PortablePass<QuantumRegion> for LinearPass {
 		let scratch = finite_scratch(&input, ledger, None)?;
 		let (max_work, allowance) = ledger.pass_work(self.0.max_work)?;
 		let (value, report) = input.optimize_linear(LinearOptions { max_work, ..self.0 })?;
-		allowance.commit(u64::try_from(report.work).map_err(|_| Error::WorkLimit)?)?;
-		let claim = PortableScopedClaim::from_scoped(*report.claim())?;
+		let claim = settle_pass(allowance, report.work, *report.claim())?;
 		Ok(PassOutput::new(value, claim, report, None).with_allowance(scratch))
 	}
 }
@@ -529,8 +538,7 @@ impl PortablePass<QuantumRegion> for ParityPass {
 			},
 			..self.0
 		})?;
-		allowance.commit(u64::try_from(report.work).map_err(|_| Error::WorkLimit)?)?;
-		let claim = PortableScopedClaim::from_scoped(*report.claim())?;
+		let claim = settle_pass(allowance, report.work, *report.claim())?;
 		Ok(PassOutput::new(value, claim, report, None).with_allowance(scratch))
 	}
 }
@@ -609,8 +617,7 @@ impl BoundParityPass {
 			input.limits().max_operations,
 			Some(ledger),
 		)?;
-		work.commit(u64::try_from(report.work).map_err(|_| Error::WorkLimit)?)?;
-		let claim = PortableScopedClaim::from_scoped(*report.claim())?;
+		let claim = settle_pass(work, report.work, *report.claim())?;
 		let allowance = ledger.publish_bound(&value, storage)?;
 		Ok(PassOutput::new(value, claim, report, None).with_allowance(allowance))
 	}
@@ -755,8 +762,7 @@ impl PortablePass<Program<Verified>> for ClassicalPass {
 		let (value, report) = input.optimize_classical(limits).map_err(|err| {
 			CompilerError::Structured(crate::StructuredTerminalError::Language(err))
 		})?;
-		allowance.commit(u64::try_from(report.work).map_err(|_| Error::WorkLimit)?)?;
-		let claim = PortableScopedClaim::from_scoped(*report.claim())?;
+		let claim = settle_pass(allowance, report.work, *report.claim())?;
 		Ok(PassOutput::new(value, claim, report, None).with_allowance(scratch))
 	}
 }
@@ -783,8 +789,7 @@ impl PortablePass<Program<Verified>> for StructuredQuantumPass {
 			.optimize_quantum(options)
 			.map_err(crate::StructuredTerminalError::Quantum)
 			.map_err(CompilerError::Structured)?;
-		allowance.commit(u64::try_from(report.work).map_err(|_| Error::WorkLimit)?)?;
-		let claim = PortableScopedClaim::from_scoped(*report.claim())?;
+		let claim = settle_pass(allowance, report.work, *report.claim())?;
 		Ok(PassOutput::new(value, claim, report, None).with_allowance(scratch))
 	}
 }
