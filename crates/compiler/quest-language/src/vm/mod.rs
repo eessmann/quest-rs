@@ -6,6 +6,8 @@ mod error;
 mod frames;
 mod interface;
 mod prepared;
+#[cfg(test)]
+mod reference;
 mod runtime;
 mod storage;
 
