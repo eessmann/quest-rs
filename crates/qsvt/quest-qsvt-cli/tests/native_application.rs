@@ -88,12 +88,13 @@ fn native_embedded_and_overlap_preserve_complex_phase_and_mass() -> googletest::
 		"--trace",
 		path(&trace)?,
 	])?;
-	// Dense imported projectors: 9 circuit +4 projection +3 probability calls.
+	// One query, two dense blocks per projector rotation and H/Rz/H give 8 calls.
+	// Input and output projections add 4 calls and probability readout adds 3.
 	expect_that!(
 		report
 			.pointer("/mass/native_dispatches/total")
 			.and_then(serde_json::Value::as_u64),
-		some(eq(16))
+		some(eq(15))
 	);
 	expect_that!(
 		report
@@ -138,12 +139,12 @@ fn native_embedded_and_overlap_preserve_complex_phase_and_mass() -> googletest::
 		"--reference-state",
 		path(&reference)?,
 	])?;
-	// Controlled projections add4 projectors +6 clone/add calls; readout7.
+	// Overlap uses 8 circuit, 8 projection, 6 clone/add and 7 readout calls.
 	expect_that!(
 		report
 			.pointer("/mass/native_dispatches/total")
 			.and_then(serde_json::Value::as_u64),
-		some(eq(30))
+		some(eq(29))
 	);
 	expect_that!(
 		report
