@@ -614,6 +614,42 @@ fn deleted_replacements_still_require_disjoint_fresh_allocations() -> Result<()>
 		p["finite_sources"][0]["occurrences"] = serde_json::json!([]);
 	})?;
 	Program::<Executable>::load_compiled(&deleted, ArtifactLimits::default())?;
+	// Both certificates consume the same snapshot. No other pass can
+	// allocate an occurrence between their fresh outputs.
+	let gap = mutate_artifact(&deleted, |p| {
+		let source = &mut p["finite_sources"][0];
+		source["next_occurrence"] = usize::MAX.into();
+		let outputs = &mut source["certificates"][1]["location"]["Finite"]["outputs"];
+		for output in outputs.as_array_mut().into_iter().flatten().skip(1) {
+			if let Some(index) = output["index"].as_u64() {
+				output["index"] = index.saturating_add(1).into();
+			}
+		}
+	})?;
+	expect_true!(matches!(
+		Program::<Executable>::load_compiled(&gap, ArtifactLimits::default()),
+		Err(quest_compile::ArtifactError::Invalid(_))
+	));
+	// A pass cannot read an occurrence allocated by the same pass,
+	// even when its ID and parent provenance agree with the first record.
+	let chained = mutate_artifact(&deleted, |p| {
+		let source = &mut p["finite_sources"][0];
+		let first = source["certificates"][0]["location"]["Finite"].clone();
+		let second = &mut source["certificates"][1]["location"]["Finite"];
+		second["occurrence"] = first["outputs"][1].clone();
+		second["outputs"][0] = first["outputs"][1].clone();
+		let root = second["output"].clone();
+		if let Some(history) = source["history"].as_array_mut() {
+			history.retain(|node| node["source"][1] != 1);
+			for node in history.iter_mut().filter(|node| node["id"] == root) {
+				node["inputs"][0] = first["output"].clone();
+			}
+		}
+	})?;
+	expect_true!(matches!(
+		Program::<Executable>::load_compiled(&chained, ArtifactLimits::default()),
+		Err(quest_compile::ArtifactError::Invalid(_))
+	));
 	let changed = mutate_artifact(&deleted, |p| {
 		let certs = &mut p["finite_sources"][0]["certificates"];
 		let mut reused = certs[0]["location"]["Finite"]["outputs"].clone();

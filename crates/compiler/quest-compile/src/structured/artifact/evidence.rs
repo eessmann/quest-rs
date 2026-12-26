@@ -205,6 +205,9 @@ impl FiniteSourceEvidence {
 
 	fn validate_certificates(&self, nodes: &HistoryNodes<'_>) -> Result<CertifiedOutputs> {
 		let mut certified = CertifiedOutputs::default();
+		let mut snapshot = None;
+		let mut first_rewrite = 0;
+		let mut allocated = None::<std::ops::Range<usize>>;
 		for certificate in &self.certificates {
 			let EvidenceLocation::Finite {
 				occurrence,
@@ -224,7 +227,18 @@ impl FiniteSourceEvidence {
 			let [parent] = rewrite.inputs.as_slice() else {
 				return Err(invalid("expected one rotation input"));
 			};
+			// Every rotation in a pass reads the same immutable snapshot.
+			// Only a later pass can consume a replacement from this one.
+			if snapshot != Some(input) {
+				snapshot = Some(input);
+				first_rewrite = output.index();
+				allocated = None;
+			}
 			if !(1..u64::MAX).contains(&input.value())
+				|| parent.index() >= first_rewrite
+				|| allocated
+					.as_ref()
+					.is_some_and(|ids| occurrence.index >= ids.start)
 				|| !self.owns_occurrence(occurrence.owner, occurrence.index)
 				|| (parent.index() < self.source_count && occurrence.index != parent.index())
 			{
@@ -251,8 +265,12 @@ impl FiniteSourceEvidence {
 				if first != occurrence {
 					return Err(invalid("invalid certified first output"));
 				}
-				if let Some(start) = fresh.first().map(|id| id.index)
-					&& (start < self.source_count
+				if let Some(start) = fresh.first().map(|id| id.index) {
+					// One synthesis pass allocates all fresh IDs consecutively.
+					// Other passes may allocate IDs between input snapshots.
+					let ids = allocated.get_or_insert(start..start);
+					if start != ids.end
+						|| start < self.source_count
 						|| start <= occurrence.index
 						|| certified
 							.by_id
@@ -261,8 +279,12 @@ impl FiniteSourceEvidence {
 						|| fresh.iter().enumerate().any(|(offset, id)| {
 							!self.owns_occurrence(id.owner, id.index)
 								|| start.checked_add(offset) != Some(id.index)
-						})) {
-					return Err(invalid("invalid certified allocation"));
+						}) {
+						return Err(invalid("invalid certified allocation"));
+					}
+					ids.end = start
+						.checked_add(fresh.len())
+						.ok_or_else(|| invalid("certified allocation overflow"))?;
 				}
 			}
 			if certified.roots.last().is_some_and(|prior| prior >= output) {
