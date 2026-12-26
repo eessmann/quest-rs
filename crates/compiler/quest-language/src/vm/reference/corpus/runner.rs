@@ -3,10 +3,10 @@
 mod controls;
 use super::{C, Vector};
 use crate::{
-	classical::ValueError,
+	classical::{ScalarValue, ValueError},
 	ssa::{BlockId, VerifiedProgram, linear},
 	vm::{
-		InterpreterLimits, RunInputs, RunOutput, RuntimeCause, RuntimeError,
+		InterpreterLimits, QuantumBackend, RunInputs, RunOutput, RuntimeCause, RuntimeError,
 		linear::{Interpreter, prepare_dispatch},
 	},
 };
@@ -17,6 +17,7 @@ use std::{f64::consts::FRAC_1_SQRT_2, io};
 pub(super) enum Expected {
 	Complete,
 	ZeroPowerAlias,
+	OracleInverse,
 	Alias,
 	Value(ValueError),
 	ZeroStep,
@@ -31,6 +32,9 @@ fn outcome(run: &Execution) -> Result<Expected> {
 		Err(error) => match &error.cause {
 			RuntimeCause::Value(value) => Expected::Value(value.clone()),
 			RuntimeCause::Alias => Expected::Alias,
+			RuntimeCause::Unsupported("exact inverse or negative power of a numerical oracle") => {
+				Expected::OracleInverse
+			}
 			RuntimeCause::StepLimit => Expected::StepLimit,
 			RuntimeCause::Assertion(message) if message == "range step cannot be zero" => {
 				Expected::ZeroStep
@@ -64,18 +68,35 @@ fn float_bits(
 	Ok(())
 }
 
-fn compare((reference, a): (&Execution, &Vector), (other, b): (&Execution, &Vector)) -> Result<()> {
+pub(super) trait Observations: QuantumBackend<Error = io::Error> + Clone {
+	fn check_progress(&self, reference: &Self) -> Result<()>;
+	fn check_state(&self, reference: &Self) -> Result<()>;
+}
+
+impl Observations for Vector {
+	fn check_progress(&self, reference: &Self) -> Result<()> {
+		verify_eq!(self.effects, reference.effects)?;
+		// The next draw is a pure function of this stream position and seed.
+		verify_eq!(self.stream, reference.stream)
+	}
+	fn check_state(&self, reference: &Self) -> Result<()> {
+		self.check(&reference.state)
+	}
+}
+
+fn compare<B: Observations>(
+	(reference, a): (&Execution, &B),
+	(other, b): (&Execution, &B),
+) -> Result<()> {
 	verify_eq!(outcome(reference)?, outcome(other)?)?;
-	verify_eq!(a.effects, b.effects)?;
-	// The next draw is a pure function of this stream position and seed.
-	verify_eq!(a.stream, b.stream)?;
+	b.check_progress(a)?;
 	match (reference, other) {
 		(Ok(expected), Ok(output)) => {
 			verify_eq!(expected, output)?;
 			for (left, right) in expected.outputs.values().zip(output.outputs.values()) {
 				float_bits(left, right)?;
 			}
-			b.check(&a.state)
+			b.check_state(a)
 		}
 		(Err(expected), Err(error)) => {
 			verify_eq!(
@@ -122,10 +143,10 @@ fn zero_power_alias(program: &VerifiedProgram, run: &Execution) -> Result<()> {
 	verify_eq!((frame.region, frame.block), (original.region, original.id))
 }
 
-struct Trial {
-	initial: Vector,
-	reference: Execution,
-	old: Vector,
+pub(super) struct Trial<B> {
+	initial: B,
+	pub reference: Execution,
+	pub old: B,
 }
 
 fn check_location(program: &linear::VerifiedProgram, run: &Execution) -> Result<()> {
@@ -152,12 +173,6 @@ pub(super) fn exercise(
 	inputs: &RunInputs,
 	expected: &Expected,
 ) -> Result<usize> {
-	let compile = crate::semantic::CompileLimits::default();
-	let linear = program.clone().into_linear(compile)?.verify(compile)?;
-	verify_eq!(linear.requirements(), program.requirements())?;
-	verify_eq!(linear.reachable_oracles(), program.reachable_oracles())?;
-	verify_eq!(linear.reachable_payloads(), program.reachable_payloads())?;
-	verify_eq!(linear.reachable_reset(), program.reachable_reset())?;
 	let width: usize = program
 		.slots()
 		.iter()
@@ -167,10 +182,6 @@ pub(super) fn exercise(
 		})
 		.sum();
 	verify_that!(width, le(64))?;
-	let mut limits = InterpreterLimits::default();
-	if *expected == Expected::StepLimit {
-		limits.steps = 128;
-	}
 	let columns = if width <= 3 { 1_u64 << width } else { 1 };
 	let mut starts = (0..columns)
 		.map(|basis| Vector::new(width, basis, 0))
@@ -185,12 +196,34 @@ pub(super) fn exercise(
 		.into();
 		starts.push(plus);
 	}
+
+	Ok(exercise_with(program, inputs, expected, &[], width, starts)?.0)
+}
+
+pub(super) fn exercise_with<B: Observations>(
+	program: &VerifiedProgram,
+	inputs: &RunInputs,
+	expected: &Expected,
+	captures: &[ScalarValue],
+	width: usize,
+	starts: Vec<B>,
+) -> Result<(usize, Vec<Trial<B>>)> {
+	let compile = crate::semantic::CompileLimits::default();
+	let linear = program.clone().into_linear(compile)?.verify(compile)?;
+	verify_eq!(linear.requirements(), program.requirements())?;
+	verify_eq!(linear.reachable_oracles(), program.reachable_oracles())?;
+	verify_eq!(linear.reachable_payloads(), program.reachable_payloads())?;
+	verify_eq!(linear.reachable_reset(), program.reachable_reset())?;
+	let mut limits = InterpreterLimits::default();
+	if *expected == Expected::StepLimit {
+		limits.steps = 128;
+	}
 	let mut trials = Vec::new();
 	let alias = *expected == Expected::ZeroPowerAlias;
 	let baseline = if alias { &Expected::Complete } else { expected };
 	for initial in starts {
 		let mut old = initial.clone();
-		let reference = super::super::run(program.program(), &mut old, inputs, &[], limits);
+		let reference = super::super::run(program.program(), &mut old, inputs, captures, limits);
 		verify_eq!(&outcome(&reference)?, baseline)?;
 		if let Ok(output) = &reference {
 			verify_eq!(output.allocated_qubits, width)?;
@@ -204,20 +237,19 @@ pub(super) fn exercise(
 
 	let vm = Interpreter::new(limits);
 	let replay = |candidate: &linear::VerifiedProgram| -> Result<()> {
-		let prepared = prepare_dispatch(candidate, &[], InterpreterLimits::default())?;
+		let prepared = prepare_dispatch(candidate, captures, InterpreterLimits::default())?;
 		for (i, trial) in trials.iter().enumerate() {
 			for prepared_run in [false, true] {
 				let mut backend = trial.initial.clone();
 				let run = if prepared_run {
-					vm.run_prepared(candidate, &prepared, &mut backend, inputs, &[])
+					vm.run_prepared(candidate, &prepared, &mut backend, inputs, captures)
 				} else {
-					vm.run(candidate, &mut backend, inputs, &[])
+					vm.run(candidate, &mut backend, inputs, captures)
 				};
 				check_location(candidate, &run)?;
 				if alias {
 					zero_power_alias(program, &run)?;
-					verify_eq!(backend.effects, trial.old.effects)?;
-					verify_eq!(backend.stream, trial.old.stream)?;
+					backend.check_progress(&trial.old)?;
 				} else {
 					compare((&trial.reference, &trial.old), (&run, &backend))
 						.with_failure_message(|| format!("start {i}, prepared {prepared_run}"))?;
@@ -237,7 +269,7 @@ pub(super) fn exercise(
 		trials.len(),
 		walks.len()
 	);
-	Ok(gate_orders)
+	Ok((gate_orders, trials))
 }
 
 #[gtest]

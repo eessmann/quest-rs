@@ -61,6 +61,7 @@ impl Columns {
 pub(super) enum Effect {
 	Measure(usize, bool),
 	Reset(usize, bool),
+	DensityReset(usize),
 }
 
 #[derive(Clone)]
@@ -80,6 +81,14 @@ fn bit(width: usize, wire: usize) -> io::Result<u64> {
 		.ok_or_else(|| io::Error::other("wire exceeds the 64-qubit sparse backend"))
 }
 
+pub(super) fn draw(stream: &mut u64) -> f64 {
+	*stream = stream.wrapping_add(0x9e37_79b9_7f4a_7c15);
+	let z = *stream;
+	let z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+	let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+	f64::from_bits(1.0f64.to_bits() | ((z ^ (z >> 31)) >> 12)) - 1.0
+}
+
 impl Vector {
 	pub(super) fn new(width: usize, basis: u64, seed: u64) -> Self {
 		Self {
@@ -93,11 +102,7 @@ impl Vector {
 	// One SplitMix64 draw for each projected qubit, even at probability 0 or 1.
 	fn sample(&mut self, wire: usize) -> io::Result<bool> {
 		let mask = bit(self.width, wire)?;
-		self.stream = self.stream.wrapping_add(0x9e37_79b9_7f4a_7c15);
-		let z = self.stream;
-		let z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-		let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-		let draw = f64::from_bits(1.0f64.to_bits() | ((z ^ (z >> 31)) >> 12)) - 1.0;
+		let draw = draw(&mut self.stream);
 		let probability = |one| {
 			self.state
 				.iter()
@@ -219,7 +224,7 @@ impl QuantumBackend for Vector {
 	}
 }
 
-fn matrix(gate: GateRequest<'_>) -> io::Result<[C; 4]> {
+pub(super) fn matrix(gate: GateRequest<'_>) -> io::Result<[C; 4]> {
 	use GateKind::{
 		Ccx, Cx, Cy, Cz, H, Id, Phase, Rx, Ry, Rz, S, Sdg, Sx, Sxdg, T, Tdg, U, X, Y, Z,
 	};

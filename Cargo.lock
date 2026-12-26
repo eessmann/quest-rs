@@ -2563,6 +2563,7 @@ dependencies = [
  "petgraph 0.8.3",
  "proc-macro2",
  "proptest",
+ "quest-compile",
  "quest-math",
  "quest-mathcore",
  "serde",
