@@ -29,7 +29,9 @@ impl VerifiedFusionOrder {
 	/// The ordered source IDs identify every factor, including those that
 	/// share history after an earlier rewrite. Each product must have fresh
 	/// binary rewrite nodes forming a left fold of consecutive factors.
-	/// The witness covers order and operands. Numerical checks are separate.
+	/// Product targets follow the first use of each wire in the fold.
+	/// Identical signed controls remain external until a mismatch embeds
+	/// them after the accumulated targets. Numerical checks are separate.
 	///
 	/// Checks that:
 	/// - every output instruction belongs to the source owner and has a unique ID;

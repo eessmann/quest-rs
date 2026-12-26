@@ -48,20 +48,17 @@ pub(super) fn check_contractions(
 	dependencies: &[DependencyEdge],
 	history: &ProvenanceGraph,
 ) -> Result<()> {
-	if order.len() != source.instructions().len() {
-		return Err(Error::InvalidId);
-	}
-	let mut inputs: BTreeMap<_, _> = source.instructions().iter().map(|i| (i.id, i)).collect();
+	let ordered = ordered_inputs(source.instructions(), order)?;
 	let mut positions = BTreeMap::new();
-	let mut factors = order.iter().enumerate().rev();
+	let mut factors = ordered.iter().copied().enumerate().rev();
 	let mut next = history.node_count();
 	let base = source.provenance().node_count();
 	for instruction in output.iter().rev() {
+		let end = factors.len();
 		let mut consume = || {
-			let (index, id) = factors.next().ok_or(Error::InvalidId)?;
-			let input = inputs.remove(id).ok_or(Error::InvalidId)?;
+			let (index, input) = factors.next().ok_or(Error::InvalidId)?;
 			positions.insert(
-				*id,
+				input.id,
 				Position {
 					index,
 					output: instruction.id,
@@ -76,46 +73,29 @@ pub(super) fn check_contractions(
 			}
 			continue;
 		}
-		let Operation::Numerical { controls, .. } = &instruction.operation else {
-			return Err(Error::InvalidId);
-		};
-		let mut wires = BTreeSet::new();
-		let mut factor = || {
-			let input = consume()?;
-			if !matches!(
-				input.operation,
-				Operation::Gate { .. } | Operation::Numerical { .. }
-			) || (!controls.is_empty()
-				&& controls.as_ref() != input.operation.operands().controls())
-			{
-				return Err(Error::InvalidId);
-			}
-			wires.extend(input.operation.qubits());
-			Ok(input)
-		};
 		while node.index() >= base {
 			next = next.checked_sub(1).ok_or(Error::InvalidId)?;
 			let ProvenanceNode::Rewrite([left, right]) = history.node(node)? else {
 				return Err(Error::InvalidId);
 			};
-			if node.index() != next || factor()?.provenance != *right {
+			if node.index() != next || consume()?.provenance != *right {
 				return Err(Error::InvalidId);
 			}
 			node = *left;
 		}
-		let first = factor()?;
+		let first = consume()?;
 		if first.provenance != node
 			|| first.source != instruction.source
 			|| !instruction.angle_targets.is_empty()
 			|| (instruction.id != first.id
 				&& instruction.id.index() < source.provenance().next_occurrence())
-			|| !instruction.operation.qubits().all(|q| wires.remove(&q))
-			|| !wires.is_empty()
 		{
 			return Err(Error::InvalidId);
 		}
+		let product = ordered.get(factors.len()..end).ok_or(Error::InvalidId)?;
+		check_operands(&instruction.operation, product)?;
 	}
-	if !inputs.is_empty() || next != base {
+	if factors.len() != 0 || next != base {
 		return Err(Error::InvalidId);
 	}
 	check_factor_order(source.instructions(), &positions)?;
@@ -140,6 +120,71 @@ pub(super) fn check_contractions(
 		if !retained.contains(&(before.output, after.output, edge.kind)) {
 			return Err(Error::Unsupported("lost mandatory dependency"));
 		}
+	}
+	Ok(())
+}
+
+fn ordered_inputs<'a>(
+	source: &'a [Instruction],
+	order: &[OccurrenceId],
+) -> Result<Vec<&'a Instruction>> {
+	if order.len() != source.len() {
+		return Err(Error::InvalidId);
+	}
+	let mut inputs: BTreeMap<_, _> = source.iter().map(|i| (i.id, i)).collect();
+	let mut ordered = Vec::new();
+	ordered
+		.try_reserve_exact(order.len())
+		.map_err(|_| Error::Budget("fusion order"))?;
+	for id in order {
+		ordered.push(inputs.remove(id).ok_or(Error::InvalidId)?);
+	}
+	Ok(ordered)
+}
+
+/// A shared signed predicate stays external until the first mismatch. At
+/// that boundary its wires follow *all* targets of the initial product.
+/// Every subsequent factor contributes its targets then its controls.
+fn check_operands(product: &Operation, factors: &[&Instruction]) -> Result<()> {
+	let Operation::Numerical {
+		targets, controls, ..
+	} = product
+	else {
+		return Err(Error::InvalidId);
+	};
+	if factors.iter().any(|i| {
+		!matches!(
+			i.operation,
+			Operation::Gate { .. } | Operation::Numerical { .. }
+		)
+	}) {
+		return Err(Error::InvalidId);
+	}
+	let shared = factors
+		.first()
+		.ok_or(Error::InvalidId)?
+		.operation
+		.operands()
+		.controls();
+	let prefix = factors
+		.iter()
+		.take_while(|i| i.operation.operands().controls() == shared)
+		.count();
+	let (initial, remaining) = factors.split_at_checked(prefix).ok_or(Error::InvalidId)?;
+	let (retained, embedded): (&[_], &[_]) = if remaining.is_empty() {
+		(shared, &[])
+	} else {
+		(&[], shared)
+	};
+	let mut seen = BTreeSet::new();
+	let expected = initial
+		.iter()
+		.flat_map(|i| i.operation.operands().targets().iter().copied())
+		.chain(embedded.iter().map(|c| c.qubit()))
+		.chain(remaining.iter().flat_map(|i| i.operation.qubits()))
+		.filter(|q| seen.insert(*q));
+	if controls.as_ref() != retained || !targets.iter().copied().eq(expected) {
+		return Err(Error::InvalidId);
 	}
 	Ok(())
 }

@@ -136,13 +136,15 @@ impl Forecast {
 		// Per-item index operations for ordering, replay, projection, plan
 		// validation and depth estimates. Publication also looks up each
 		// survivor, scans the output edges and indexes each wire and hazard.
+		// Scan the ordered product factors for eligible operations, shared
+		// signed controls and the first appearance of each target.
 		// Each projected wire occurs at most as often as in its input factors.
 		// Only terminal scheduling can invert a pair, and precharges those
 		// comparisons separately when it verifies the proposed schedule.
 		let work = weighted(&[
-			(count, 24),
+			(count, 27),
 			(edges, 9),
-			(wires, 12),
+			(wires, 13),
 			(payload, 2),
 			(bindings, 1),
 		])
@@ -155,8 +157,9 @@ impl Forecast {
 		// Its identity walk can add at most one new payload per two inputs.
 		let edge_bytes = const { 4 * size_of::<DependencyEdge>() };
 		// The publication verifier holds the input and factor indices,
-		// one ordered slot per input and the current product’s wire set.
-		let occurrence_bytes = const { 2048 + size_of::<(usize, &Operation)>() };
+		// an ordered factor view, inversion slots and the current wire set.
+		let occurrence_bytes =
+			const { 2048 + size_of::<&Instruction>() + size_of::<(usize, &Operation)>() };
 		let bytes = weighted(&[
 			(count, occurrence_bytes),
 			(edges, edge_bytes),

@@ -194,6 +194,10 @@ If the circuit applies A then B, the fused matrix is `B * A`. The first
 target supplies the least significant local bit. Identical ordered signed
 controls stay external. Differing controls are embedded into the matrix
 so each factor acts as the identity in its own inactive sectors.
+The verifier checks target order by first appearance. When a later
+factor changes the controls, the shared controls follow the targets
+already accumulated. Then each new factor contributes its targets and
+controls in order, skipping wires already included.
 All wires count towards the width limit. A single target with four shared controls therefore needs a limit
 of at least five, even for a two-by-two product.
 
