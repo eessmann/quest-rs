@@ -11,7 +11,7 @@ text in different tests counts each time. The four columns have separate meaning
 
 | Column | What the test does |
 | --- | --- |
-| Run | Admit 291 standalone sources and execute each one, including the expected failed runs. |
+| Run | Admit 298 standalone sources and execute each one, including the expected failed runs. |
 | Rej | Require 85 invalid inputs or incomplete snippets to fail at the declared stage. |
 | Gen | Identify 21 literals from programs assembled by Rust. Exercise the resulting programs in [generated.rs](generated.rs). |
 | Cap | Reserve 41 macro bodies containing Rust expressions for #179. These include three UI compile failures and deliberately invalid capture values. |
@@ -68,7 +68,10 @@ The zero-power builtin alias exception is characterized in
 [the source contract tests](../tests.rs).
 
 [The runner](runner.rs) starts the reference, direct and prepared paths
-from identical states. It uses seed 0 for every basis column through three
+from identical states. It also promotes each admitted program, verifies the
+linear candidate independently and compares its reachable backend requirements.
+The two admission-only cases pass the same promotion and verification.
+The runner uses seed 0 for every basis column through three
 qubits and the zero column for larger cases. A second run on every nonempty
 register uses seed 3 and a superposition of all zeros and all ones with
 relative phase i. [The backend](vector.rs) accumulates columns densely

@@ -31,7 +31,12 @@ fn dense_clifford_examples_pass_admission() -> Result<()> {
 			sources::loops("cx data[i], data[i+1]; h data[0];"),
 		),
 	] {
-		import(name, &source)?.into_typed().into_ssa()?;
+		let limits = crate::semantic::CompileLimits::default();
+		import(name, &source)?
+			.into_typed()
+			.into_ssa()?
+			.into_linear(limits)?
+			.verify(limits)?;
 	}
 	Ok(())
 }

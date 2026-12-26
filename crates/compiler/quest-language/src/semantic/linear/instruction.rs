@@ -1,0 +1,126 @@
+//! Preserve classical values, separating quantum inputs from their source operation.
+use super::{Builder, Draft, K, Place, Type, linear, ssa};
+
+impl Builder<'_> {
+	pub(super) fn lower(&self, source: Draft) -> (K, Vec<Place>) {
+		let memory = self.memory;
+		let kind = match source {
+			Draft::Constant(value) => K::Constant(value),
+			Draft::Unary { operator, value } => K::Unary { operator, value },
+			Draft::Binary {
+				left,
+				right,
+				operator,
+			} => K::Binary {
+				left,
+				right,
+				operator,
+			},
+			Draft::Cast { value, ty } => K::Cast { value, ty },
+			Draft::Index { value, index } => K::Index { value, index },
+			Draft::Array { values } => K::Array { values },
+			Draft::Capture { index, ty } => K::Capture { index, ty },
+			Draft::GateParameter { value } => K::GateParameter { value },
+			Draft::Builtin { name, arguments } => K::Builtin { name, arguments },
+			Draft::RangeAdvance { current, step, end } => K::RangeAdvance { current, step, end },
+			Draft::Assert {
+				condition, message, ..
+			} => K::Assert {
+				condition,
+				message,
+				memory,
+			},
+			Draft::Input { slot, .. } => K::Input { slot, memory },
+			Draft::Load { place, .. } => K::Load { place, memory },
+			Draft::Store {
+				place,
+				value,
+				initializing,
+				..
+			} => K::Store {
+				place,
+				value,
+				initializing,
+				memory,
+			},
+			Draft::AllocateArray { slot, .. } => K::AllocateArray { slot, memory },
+			Draft::Allocate { slot, .. } => K::Allocate { slot },
+			Draft::Gate {
+				gate,
+				arguments,
+				operands,
+				modifiers,
+				..
+			} => {
+				return (
+					K::Gate {
+						gate,
+						arguments,
+						modifiers,
+					},
+					operands,
+				);
+			}
+			Draft::Barrier { places, .. } => {
+				return (
+					K::Barrier {
+						all: places.is_empty(),
+					},
+					places,
+				);
+			}
+			Draft::Measure { place, .. } => return (K::Measure, vec![place]),
+			Draft::Reset { place, .. } => return (K::Reset, vec![place]),
+			Draft::Payload {
+				capture, places, ..
+			} => return (K::Payload { capture }, places),
+			Draft::Call {
+				region,
+				arguments,
+				controls,
+				modifiers,
+				..
+			} => {
+				let (arguments, mut places) = self.arguments(arguments);
+				let memory = arguments
+					.iter()
+					.any(|arg| matches!(arg, linear::CallArgument::Reference { .. }))
+					.then_some(memory);
+				places.extend(controls);
+				return (
+					K::Call {
+						region,
+						arguments,
+						modifiers,
+						memory,
+					},
+					places,
+				);
+			}
+		};
+		(kind, Vec::new())
+	}
+
+	fn arguments(&self, source: Vec<ssa::CallArgument>) -> (Vec<linear::CallArgument>, Vec<Place>) {
+		let mut places = Vec::new();
+		let signature = source
+			.into_iter()
+			.map(|arg| match arg {
+				ssa::CallArgument::Value(id) => linear::CallArgument::Value(id),
+				ssa::CallArgument::Reference { place, .. }
+					if self
+						.slots
+						.get(place.slot.index())
+						.is_some_and(|s| matches!(s.ty, Type::Qubit(_))) =>
+				{
+					places.push(place);
+					linear::CallArgument::Quantum
+				}
+				ssa::CallArgument::Reference { place, mutable } => {
+					linear::CallArgument::Reference { place, mutable }
+				}
+			})
+			.collect();
+		(signature, places)
+	}
+}

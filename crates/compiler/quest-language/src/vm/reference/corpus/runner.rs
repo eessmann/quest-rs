@@ -99,6 +99,12 @@ pub(super) fn exercise(
 	inputs: &RunInputs,
 	expected: &Expected,
 ) -> Result<()> {
+	let compile = crate::semantic::CompileLimits::default();
+	let linear = program.clone().into_linear(compile)?.verify(compile)?;
+	verify_eq!(linear.requirements(), program.requirements())?;
+	verify_eq!(linear.reachable_oracles(), program.reachable_oracles())?;
+	verify_eq!(linear.reachable_payloads(), program.reachable_payloads())?;
+	verify_eq!(linear.reachable_reset(), program.reachable_reset())?;
 	let width: usize = program
 		.slots()
 		.iter()
