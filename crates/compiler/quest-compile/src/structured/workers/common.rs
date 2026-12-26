@@ -32,6 +32,11 @@ pub enum StructuredWorkerError {
 		"explicit synthesis requires a bound rotation and a static, nonaliased interface at {0:?}"
 	)]
 	Unbound(StructuredOccurrence),
+	#[cfg(test)]
+	#[error(
+		"explicit synthesis requires a bound rotation and a static, nonaliased interface at {0:?}"
+	)]
+	UnboundLinear(crate::structured::edit::Occurrence),
 }
 #[derive(Debug, Clone)]
 pub struct StructuredRotationCertificate {
@@ -164,10 +169,10 @@ pub(super) fn interface(gates: &[ResolvedGate]) -> Vec<(Wire, ssa::Place)> {
 	}
 	wires
 }
-pub(super) fn as_sequence(
-	gates: &[ResolvedGate],
-	wires: &[(Wire, ssa::Place)],
-) -> Option<Sequence> {
+pub(super) fn static_wires(interface: &[(Wire, ssa::Place)]) -> Vec<Wire> {
+	interface.iter().map(|(w, _)| *w).collect()
+}
+pub(super) fn as_sequence(gates: &[ResolvedGate], wires: &[Wire]) -> Option<Sequence> {
 	let mut operations = Vec::new();
 	for gate in gates {
 		if !gate.arguments.is_empty() {
@@ -189,7 +194,7 @@ pub(super) fn as_sequence(
 		let indices = gate
 			.wires
 			.iter()
-			.map(|wire| wires.iter().position(|(item, _)| item == wire))
+			.map(|wire| wires.iter().position(|item| item == wire))
 			.collect::<Option<Vec<_>>>()?;
 		let controls = indices
 			.iter()
@@ -210,7 +215,7 @@ pub(super) fn as_sequence(
 }
 pub(super) fn lower_operation(
 	operation: &Operation,
-	wires: &[(Wire, ssa::Place)],
+	wires: &[Wire],
 	span: Option<SourceSpan>,
 ) -> Result<Vec<ResolvedGate>> {
 	if operation.gate == M::W {
@@ -266,7 +271,7 @@ pub(super) fn lower_operation(
 		.map(|q| {
 			wires
 				.get(q)
-				.cloned()
+				.copied()
 				.ok_or(LanguageError::Unsupported("worker wire"))
 		})
 		.collect::<std::result::Result<Vec<_>, _>>()?;
@@ -274,8 +279,8 @@ pub(super) fn lower_operation(
 		gate: kind,
 		arguments: vec![],
 		parameters: vec![],
-		places: operands.iter().map(|(_, p)| p.clone()).collect(),
-		wires: operands.iter().map(|(w, _)| *w).collect(),
+		places: Vec::new(),
+		wires: operands,
 		controls: controls.iter().map(|c| c.positive).collect(),
 		inverse,
 		span,
@@ -283,7 +288,7 @@ pub(super) fn lower_operation(
 }
 pub(super) fn lower(
 	sequence: &Sequence,
-	wires: &[(Wire, ssa::Place)],
+	wires: &[Wire],
 	span: Option<SourceSpan>,
 	limits: Limits,
 ) -> Result<Vec<ResolvedGate>> {
@@ -317,6 +322,7 @@ pub(super) fn lower(
 }
 pub(super) fn emit(
 	gates: Vec<ResolvedGate>,
+	wires: &[(Wire, ssa::Place)],
 	source: &ssa::Instruction,
 	allocator: &mut ssa::ValueAllocator,
 ) -> Result<(Vec<ssa::Instruction>, Vec<ValueId>, ValueId)> {
@@ -326,7 +332,18 @@ pub(super) fn emit(
 		.ok_or(LanguageError::Unsupported("worker memory"))?;
 	let mut output = Vec::new();
 	let mut ids = Vec::new();
-	for gate in gates {
+	for mut gate in gates {
+		gate.places = gate
+			.wires
+			.iter()
+			.map(|wire| {
+				wires
+					.iter()
+					.find(|(item, _)| item == wire)
+					.map(|(_, p)| p.clone())
+					.ok_or(LanguageError::Unsupported("worker wire"))
+			})
+			.collect::<std::result::Result<_, _>>()?;
 		let value = allocator
 			.allocate(ssa::Type::Memory)
 			.map_err(LanguageError::from)?;

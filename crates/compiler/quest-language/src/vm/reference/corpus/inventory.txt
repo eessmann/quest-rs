@@ -9,6 +9,7 @@ Run Rej Gen Cap  Source
   3   0   0   0  crates/compiler/quest-compile/src/structured/specialize/linear/tests.rs
   4   0   0   0  crates/compiler/quest-compile/src/structured/terminal/linear/tests.rs
   1   0   0   0  crates/compiler/quest-compile/src/structured/verified.rs
+ 13   0   0   0  crates/compiler/quest-compile/src/structured/workers/linear/tests.rs
   8   0   0   0  crates/compiler/quest-compile/src/structured/workers/mod.rs
   4   0   0   4  crates/compiler/quest-compile/tests/artifact_contract.rs
  15   0   0   0  crates/compiler/quest-compile/tests/classical_contract.rs
