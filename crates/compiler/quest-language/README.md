@@ -5,6 +5,19 @@ frontend, and circuit representation. This crate has no circuit, macro, native
 QuEST, filesystem-resolution, or global diagnostic-hook dependency. Unsafe code
 is forbidden and the workspace's strict Clippy policy applies.
 
+`pauli::PauliString` puts the highest qubit first in text. For example, `ZX`
+places Z on qubit 1 and X on qubit 0. Use `PauliString::from_pairs` to specify
+only the non-identity positions in a wide string. The product returns a power
+of i alongside the string, so X multiplied by Y gives `(1, Z)`.
+
+`pauli::PauliSum` takes exact rational weights or converts finite binary64
+weights exactly. It combines repeated strings and keeps every nonzero term,
+including the identity. `PauliSumLimits` counts input terms before combining
+them and bounds the numerator and denominator of each coefficient, including
+intermediate arithmetic. `first_noncommuting_pair()` returns the first pair
+in canonical order that fails to commute. A Trotter formula specifies its own
+term order.
+
 `GateKind::lookup(name)` (from the crate root or `gates`) resolves built-in spellings. `GateKind::definition()`
 provides canonical name, Rust adapter variant, parameter and target counts,
 intrinsic controls, effect classification, adjoint parameter mapping, and an
