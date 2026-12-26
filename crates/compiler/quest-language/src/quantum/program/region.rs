@@ -7,7 +7,8 @@ use super::{
 use crate::{
 	angle::ParameterId,
 	quantum::{
-		BitId, Error, Instruction, OccurrenceId, ProvenanceGraph, QubitId, Result, RetainedStorage,
+		BitId, Error, Instruction, OccurrenceId, ProvenanceGraph, ProvenanceNode, QubitId, Result,
+		RetainedStorage,
 		model::Occurrence,
 		storage::{StagedStorage, StorageUsage},
 	},
@@ -226,6 +227,11 @@ impl QuantumRegion {
 			if !provenance.owns(occurrence.id) || !ids.insert(occurrence.id) {
 				return Err(Error::InvalidId);
 			}
+			if let ProvenanceNode::Source(source) = provenance.node(occurrence.provenance)?
+				&& source != occurrence.id
+			{
+				return Err(Error::InvalidId);
+			}
 			validator.validate_operation(&occurrence.operation, 0)?;
 			add_retained(&mut bytes, occurrence.operation.measure(&mut staged)?)?;
 		}
@@ -238,9 +244,6 @@ impl QuantumRegion {
 		}
 		if provenance.retained_bytes()? > limits.max_provenance_bytes {
 			return Err(Error::Budget("provenance storage"));
-		}
-		for item in &occurrences {
-			provenance.node(item.provenance)?;
 		}
 		let mut graph = DiGraph::<OccurrenceId, DependencyKind, usize>::default();
 		let add_edge = |graph: &mut DiGraph<OccurrenceId, DependencyKind, usize>,

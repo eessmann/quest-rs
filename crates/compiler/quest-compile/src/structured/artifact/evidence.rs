@@ -1,6 +1,6 @@
 //! Finite-source provenance and recertified local compilation evidence records.
 use super::{AngleData, ArtifactError, ArtifactLimits, Result, invalid};
-use crate::EvidenceLocation;
+use crate::{EvidenceLocation, ProvenanceId};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -175,10 +175,8 @@ impl FiniteSourceEvidence {
 				referenced.insert(input.index());
 			}
 		}
-		for certificate in &self.certificates {
-			let root = self.validate_certificate(certificate, &nodes)?;
-			referenced.insert(root.index());
-		}
+		let certified = self.validate_certificates(&nodes)?;
+		referenced.extend(certified.roots.iter().map(|root| root.index()));
 		let mut occurrences = BTreeSet::new();
 		for item in &self.occurrences {
 			if !self.owns_occurrence(item.owner, item.index) || !occurrences.insert(item.index) {
@@ -191,6 +189,7 @@ impl FiniteSourceEvidence {
 			{
 				return Err(invalid("invalid occurrence provenance"));
 			}
+			certified.check_occurrence(item.index, item.provenance, &nodes)?;
 			referenced.insert(item.provenance.index());
 			for angle in item.targets.iter().flatten() {
 				angle.angle()?;
@@ -204,55 +203,147 @@ impl FiniteSourceEvidence {
 		Ok(())
 	}
 
-	fn validate_certificate(
+	fn validate_certificates(&self, nodes: &HistoryNodes<'_>) -> Result<CertifiedOutputs> {
+		let mut certified = CertifiedOutputs::default();
+		let mut snapshot = None;
+		let mut first_rewrite = 0;
+		let mut allocated = None::<std::ops::Range<usize>>;
+		for certificate in &self.certificates {
+			let EvidenceLocation::Finite {
+				occurrence,
+				targets,
+				controls,
+				outputs,
+				input,
+				output,
+			} = &certificate.location
+			else {
+				return Err(invalid("structured certificate in finite history"));
+			};
+			let rewrite = nodes
+				.get(&output.index())
+				.filter(|node| node.id == *output)
+				.ok_or_else(|| invalid("missing certified rewrite"))?;
+			let [parent] = rewrite.inputs.as_slice() else {
+				return Err(invalid("expected one rotation input"));
+			};
+			// Every rotation in a pass reads the same immutable snapshot.
+			// Only a later pass can consume a replacement from this one.
+			if snapshot != Some(input) {
+				snapshot = Some(input);
+				first_rewrite = output.index();
+				allocated = None;
+			}
+			if !(1..u64::MAX).contains(&input.value())
+				|| parent.index() >= first_rewrite
+				|| allocated
+					.as_ref()
+					.is_some_and(|ids| occurrence.index >= ids.start)
+				|| !self.owns_occurrence(occurrence.owner, occurrence.index)
+				|| (parent.index() < self.source_count && occurrence.index != parent.index())
+			{
+				return Err(invalid("invalid certified input"));
+			}
+			certified.check_occurrence(occurrence.index, *parent, nodes)?;
+			let mut wires = BTreeSet::new();
+			if targets.len() != 1
+				|| targets
+					.iter()
+					.chain(controls.iter().map(|c| &c.qubit))
+					.any(|q| {
+						let in_bounds = q.index < self.num_qubits;
+						q.owner != self.owner || !in_bounds || !wires.insert(q.index)
+					}) {
+				return Err(invalid("invalid certified wires"));
+			}
+			if outputs.len() != certificate.candidate.operations.len() {
+				return Err(invalid("invalid certified outputs"));
+			}
+			// An empty replacement consumes its input. Otherwise the first output
+			// reuses it, followed by one contiguous allocation from the same owner.
+			if let Some((first, fresh)) = outputs.split_first() {
+				if first != occurrence {
+					return Err(invalid("invalid certified first output"));
+				}
+				if let Some(start) = fresh.first().map(|id| id.index) {
+					// One synthesis pass allocates all fresh IDs consecutively.
+					// Other passes may allocate IDs between input snapshots.
+					let ids = allocated.get_or_insert(start..start);
+					if start != ids.end
+						|| start < self.source_count
+						|| start <= occurrence.index
+						|| certified
+							.by_id
+							.last_key_value()
+							.is_some_and(|(&last, _)| start <= last)
+						|| fresh.iter().enumerate().any(|(offset, id)| {
+							!self.owns_occurrence(id.owner, id.index)
+								|| start.checked_add(offset) != Some(id.index)
+						}) {
+						return Err(invalid("invalid certified allocation"));
+					}
+					ids.end = start
+						.checked_add(fresh.len())
+						.ok_or_else(|| invalid("certified allocation overflow"))?;
+				}
+			}
+			if certified.roots.last().is_some_and(|prior| prior >= output) {
+				return Err(invalid("out-of-order certified rewrite"));
+			}
+			certified.roots.insert(*output);
+			if outputs.is_empty() {
+				certified.by_id.insert(occurrence.index, None);
+			}
+			for id in outputs {
+				certified.by_id.insert(id.index, Some(*output));
+			}
+		}
+		Ok(certified)
+	}
+}
+
+type HistoryNodes<'a> = BTreeMap<usize, &'a HistoryEvidence>;
+
+#[derive(Default)]
+struct CertifiedOutputs {
+	roots: BTreeSet<ProvenanceId>,
+	// None marks an input consumed without a replacement.
+	by_id: BTreeMap<usize, Option<ProvenanceId>>,
+}
+
+impl CertifiedOutputs {
+	fn check_occurrence(
 		&self,
-		certificate: &CompilationEvidence,
-		nodes: &BTreeMap<usize, &HistoryEvidence>,
-	) -> Result<crate::ProvenanceId> {
-		let EvidenceLocation::Finite {
-			occurrence,
-			targets,
-			controls,
-			outputs,
-			input,
-			output,
-		} = &certificate.location
-		else {
-			return Err(invalid("structured certificate in finite history"));
+		index: usize,
+		provenance: ProvenanceId,
+		nodes: &HistoryNodes<'_>,
+	) -> Result<()> {
+		let root = match self.by_id.get(&index) {
+			Some(None) => return Err(invalid("deleted certified input")),
+			Some(Some(root)) if *root == provenance => return Ok(()),
+			_ if self.roots.contains(&provenance) => {
+				return Err(invalid("unrecorded certified output"));
+			}
+			Some(Some(root)) => root,
+			None => return Ok(()),
 		};
-		let rewrite = nodes
-			.get(&output.index())
-			.filter(|node| node.id == *output)
-			.ok_or_else(|| invalid("missing certified rewrite"))?;
-		let [parent] = rewrite.inputs.as_slice() else {
-			return Err(invalid("expected one rotation input"));
-		};
-		if !(1..u64::MAX).contains(&input.value())
-			|| !self.owns_occurrence(occurrence.owner, occurrence.index)
-			|| (parent.index() < self.source_count && occurrence.index != parent.index())
-		{
-			return Err(invalid("invalid certified input"));
+		// Exact and linear rewrites may retain an ID with new provenance.
+		// Follow only stored edges backwards, visiting shared parents once.
+		let mut pending = BTreeSet::from([provenance]);
+		while let Some(id) = pending.pop_last() {
+			let node = nodes
+				.get(&id.index())
+				.ok_or_else(|| invalid("missing provenance"))?;
+			for input in &node.inputs {
+				if input == root {
+					return Ok(());
+				}
+				if input.index() > root.index() {
+					pending.insert(*input);
+				}
+			}
 		}
-		let mut wires = BTreeSet::new();
-		if targets.len() != 1
-			|| targets
-				.iter()
-				.chain(controls.iter().map(|c| &c.qubit))
-				.any(|q| {
-					let in_bounds = q.index < self.num_qubits;
-					q.owner != self.owner || !in_bounds || !wires.insert(q.index)
-				}) {
-			return Err(invalid("invalid certified wires"));
-		}
-		let mut emitted = BTreeSet::new();
-		if outputs.len() != certificate.candidate.operations.len()
-			|| outputs
-				.iter()
-				.any(|id| !self.owns_occurrence(id.owner, id.index) || !emitted.insert(id.index))
-		{
-			return Err(invalid("invalid certified outputs"));
-		}
-		Ok(*output)
+		Err(invalid("unrelated certified output provenance"))
 	}
 }
 
