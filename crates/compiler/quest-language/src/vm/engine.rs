@@ -21,7 +21,8 @@ pub(super) struct Engine<'a, B: QuantumBackend> {
 	pub limits: InterpreterLimits,
 	pub steps: usize,
 	pub frames: usize,
-	pub completed_quantum: usize,
+	pub completed_measurements: usize,
+	pub completed_resets: usize,
 	pub storage_used: usize,
 	pub value_capacity: usize,
 	pub qubit_offsets: BTreeMap<SlotId, Vec<usize>>,
@@ -101,7 +102,8 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 			limits,
 			steps: 0,
 			frames: 0,
-			completed_quantum: 0,
+			completed_measurements: 0,
+			completed_resets: 0,
 			storage_used,
 			value_capacity,
 			qubit_offsets,
@@ -154,7 +156,8 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 		}
 		Ok(RunOutput {
 			outputs,
-			completed_quantum: self.completed_quantum,
+			completed_measurements: self.completed_measurements,
+			completed_resets: self.completed_resets,
 			allocated_qubits: self.qubit_offsets.values().map(Vec::len).sum(),
 			steps: self.steps,
 		})
@@ -166,7 +169,8 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 			block: self.context.last().map(|context| context.block),
 			instruction: None,
 			span: None,
-			completed_quantum: self.completed_quantum,
+			completed_measurements: self.completed_measurements,
+			completed_resets: self.completed_resets,
 			context: self.context.clone(),
 		})
 	}
@@ -409,8 +413,8 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 							)));
 						}
 					};
-					self.completed_quantum = self
-						.completed_quantum
+					self.completed_measurements = self
+						.completed_measurements
 						.checked_add(1)
 						.ok_or_else(|| self.fault(RuntimeCause::StepLimit))?;
 				}
@@ -444,10 +448,6 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 						)));
 					}
 				}
-				self.completed_quantum = self
-					.completed_quantum
-					.checked_add(1)
-					.ok_or_else(|| self.fault(RuntimeCause::StepLimit))?;
 				vec![RuntimeValue::Memory]
 			}
 			K::Reset { place, .. } => {
@@ -464,8 +464,8 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 							)));
 						}
 					}
-					self.completed_quantum = self
-						.completed_quantum
+					self.completed_resets = self
+						.completed_resets
 						.checked_add(1)
 						.ok_or_else(|| self.fault(RuntimeCause::StepLimit))?;
 				}
@@ -489,10 +489,6 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 						)));
 					}
 				}
-				self.completed_quantum = self
-					.completed_quantum
-					.checked_add(1)
-					.ok_or_else(|| self.fault(RuntimeCause::StepLimit))?;
 				vec![RuntimeValue::Memory]
 			}
 		};

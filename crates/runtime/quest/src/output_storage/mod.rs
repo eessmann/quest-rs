@@ -15,9 +15,10 @@ pub fn encode(output: &RunOutput, limit: usize) -> Result<Vec<u8>> {
 		bytes: Vec::new(),
 		limit,
 	};
-	encoder.word(1)?;
+	encoder.word(2)?;
 	for value in [
-		output.completed_quantum,
+		output.completed_measurements,
+		output.completed_resets,
 		output.allocated_qubits,
 		output.steps,
 		output.outputs.len(),
@@ -106,11 +107,18 @@ mod tests {
 				ClassicalValue::Scalar(ScalarValue::boolean(false)),
 			)]
 			.into(),
-			completed_quantum: 1,
+			completed_measurements: 1,
+			completed_resets: 0,
 			allocated_qubits: 1,
 			steps: 8,
 		};
 		let mut other = first.clone();
+		other.completed_measurements = 0;
+		assert_ne!(encode(&first, 4096).unwrap(), encode(&other, 4096).unwrap());
+		other = first.clone();
+		other.completed_resets = 1;
+		assert_ne!(encode(&first, 4096).unwrap(), encode(&other, 4096).unwrap());
+		other = first.clone();
 		other.steps += 1;
 		assert_ne!(encode(&first, 4096).unwrap(), encode(&other, 4096).unwrap());
 		other = first.clone();

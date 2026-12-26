@@ -75,9 +75,10 @@ impl Compiler {
 		let start = self.coerce(start, ty, None)?;
 		let end = self.expr(end)?;
 		let end = self.coerce(end, ty, None)?;
+		let step_span = step.and_then(|expression| expression.span);
 		let step = self.range_step(step)?;
-		let step = self.coerce(step, ty, None)?;
-		self.require_nonzero_range_step(step, ty)?;
+		let step = self.coerce(step, ty, step_span)?;
+		self.require_nonzero_range_step(step, ty, step_span)?;
 		let counter = self.slot(
 			"<range-index>".into(),
 			ty.clone(),
@@ -181,6 +182,7 @@ impl Compiler {
 		&mut self,
 		step: ssa::ValueId,
 		ty: &Type,
+		span: Option<crate::SourceSpan>,
 	) -> Result<(), SemanticError> {
 		if self
 			.constants
@@ -201,7 +203,7 @@ impl Compiler {
 				message: "range step cannot be zero".into(),
 				memory: self.memory,
 			},
-			None,
+			span,
 		)?;
 		Ok(())
 	}
