@@ -634,6 +634,9 @@ impl BoundParityPass {
 	}
 }
 
+/// Search from the current snapshot. The claim, steps and error bound
+/// cover only this pass. The program and the enclosing stage retain their
+/// respective histories across the search.
 #[derive(Debug, Clone)]
 pub struct PortableBeamPass(pub PortableOptions, pub BeamOptions);
 impl PortablePass<QuantumRegion> for PortableBeamPass {
@@ -723,8 +726,10 @@ impl sealed::SealedPass<Program<Verified>> for PortableBeamPass {
 		ledger: &BudgetLedger,
 	) -> std::result::Result<PassOutput<Program<Verified>, PortableSearchReport>, CompilerError>
 	{
-		let outcome = PortableOptimizer::from_verified_input(
-			input.value,
+		// The program carries its existing history through each rewrite.
+		// Only the new steps and their error increment compose at apply().
+		let outcome = PortableOptimizer::from_verified_with_ledger(
+			Staged::new(input.value),
 			self.0,
 			ledger.clone(),
 			input.allowance,

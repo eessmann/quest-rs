@@ -485,16 +485,7 @@ impl PortableOptimizer<Program<Verified>> {
 	/// Rejects unsupported global approximation composition or exhausted input budget.
 	pub fn from_verified(program: Program<Verified>, options: PortableOptions) -> Result<Self> {
 		let ledger = BudgetLedger::new(options.limits());
-		let storage = ledger.admit_structured(&program, 0)?;
-		Self::from_verified_input(program, options, ledger, storage)
-	}
-
-	pub(crate) fn from_verified_input(
-		program: Program<Verified>,
-		options: PortableOptions,
-		ledger: BudgetLedger,
-		mut storage: BudgetLease,
-	) -> Result<Self> {
+		let mut storage = ledger.admit_structured(&program, 0)?;
 		// Staging clones the program's claims, including all loaded history.
 		let bytes =
 			u64::try_from(program.provenance().heap_bytes()?).map_err(|_| Error::StorageLimit)?;

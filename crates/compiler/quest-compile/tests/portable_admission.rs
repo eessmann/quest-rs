@@ -247,6 +247,70 @@ fn staged_search_accounts_for_the_snapshot_returned_on_failure() -> Result<()> {
 }
 
 #[gtest]
+fn structured_search_composes_only_steps_since_entry() -> Result<()> {
+	use quest_compile::{
+		BudgetLedger, PortableBeamPass, PortableClaimKind, Staged, StructuredQuantumPass,
+	};
+	let program =
+		Program::<Constructed>::parse("qubit q; h q; h q; t q;", "claims.qasm")?.verify()?;
+	let ledger = BudgetLedger::new(OptimizationLimits::default());
+	let (reduced, _) =
+		Staged::from_verified(program).apply(StructuredQuantumPass::default(), &ledger)?;
+	let earlier = *reduced.claim();
+	verify_ne!(earlier.input(), earlier.output())?;
+	let (result, report) = reduced.apply(
+		PortableBeamPass(PortableOptions::default(), BeamOptions::default()),
+		&ledger,
+	)?;
+	expect_eq!(report.claim().kind(), PortableClaimKind::Unchanged);
+	expect_eq!(report.claim().input(), earlier.output());
+	expect_eq!(report.claim().output(), earlier.output());
+	expect_true!(report.selected_steps().is_empty());
+	expect_eq!(*result.claim(), earlier);
+	expect_eq!(result.provenance().selected_steps(), &[earlier]);
+	expect_eq!(result.value().provenance().selected_steps(), &[earlier]);
+	Ok(())
+}
+
+#[cfg(feature = "synthesis")]
+#[gtest]
+fn improving_search_preserves_the_prior_certificate_and_counts_its_error_once() -> Result<()> {
+	use quest_compile::{
+		BudgetLedger, NativeSynthesis, PortableBeamPass, PortableClaimKind, Staged,
+		StructuredRotationSynthesisPass,
+	};
+	let program =
+		Program::<Constructed>::parse("qubit q; rz(0.0) q; h q; h q; t q;", "certified.qasm")?
+			.verify()?;
+	let ledger = BudgetLedger::new(OptimizationLimits::default());
+	let (certified, synthesis) = Staged::from_verified(program).apply(
+		StructuredRotationSynthesisPass {
+			client: &NativeSynthesis::default(),
+			epsilon_per_rotation: 0.1,
+			seed: 17,
+			limits: quest_math::Limits::default(),
+		},
+		&ledger,
+	)?;
+	let prior = *certified.claim();
+	verify_eq!(prior.kind(), PortableClaimKind::GlobalCertified)?;
+	let bound = synthesis.operator_error_bound().or_fail()?;
+	let (result, report) = certified.apply(
+		PortableBeamPass(PortableOptions::default(), BeamOptions::default()),
+		&ledger,
+	)?;
+	verify_eq!(report.admitted(), 1)?;
+	expect_eq!(report.claim().input(), prior.output());
+	expect_eq!(report.selected_steps(), &[*report.claim()]);
+	expect_eq!(*result.claim(), prior.compose(*report.claim())?);
+	for path in [result.provenance(), result.value().provenance()] {
+		expect_eq!(path.selected_steps(), &[prior, *report.claim()]);
+		expect_eq!(path.operator_error_bound(), Some(bound));
+	}
+	Ok(())
+}
+
+#[gtest]
 fn portable_pass_holds_the_selected_snapshot_until_handoff() -> Result<()> {
 	use quest_compile::{BudgetLedger, PortableBeamPass, PortablePassExt};
 	let verified =
