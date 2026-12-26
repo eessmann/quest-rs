@@ -112,7 +112,7 @@ class Contract(unittest.TestCase):
         freeze={'schema':'quest-persisted-weighted-phase-freeze-v1','dimension':32,'max_degree':81,'reciprocal_tolerance':1e-4,'degree':1,'alpha':1.25,'scale':scale,'error_bound':1e-5,'certificate':None,'source_identity':4,'construction_identity':5,'coefficients':[0.,.5],'coefficient_sha256':hashlib.sha256(struct.pack('<dd',0.,.5)).hexdigest(),'phase_sha256':'0'*64,'spectrum_lower':lo,'spectrum_upper':hi,'physical_rescaling':1/(1.25*scale),'synthesis':{'algorithm':'InverseNlftDivideConquer','backend':'Scalar','max_completion_grid':16384,'response_tolerance':1e-11,'contractivity_margin':1e-12,'limits':{'length':16384,'bytes':33554432,'work':1000000000},'completion_grid':128,'completion_residual':1e-12,'reconstruction_residual':1e-12},'finite_polynomial_success':(.5*sigma/1.25)**2,'reciprocal_ideal_success':(1.25*scale/sigma)**2,'coefficient_rounding_bound':0.,'constructor_retained_polynomial_bytes':512,'spectral_evidence':'synthetic test shape only','phase_format':'existing QspInput::Symmetric JSON','construction':{}}
         calls=[]
         for i in range(3):
-            calls.append({'index':i,'adjoint':i==1,'fresh_basis_rhs':True,'coherent_rhs_identity_gates':0,'application':stage,'readout_stage':stage,'status':'accuracy-passed','local_simulator_initialization':{'max_rank_work_ceiling':4000000,'stage':stage},'readout':{'system_coordinates_visited':32,'total_probability':1.,'success_probability':.3,'relative_vector_error':1e-4,'relative_residual':1e-4,'recovered_norm_squared':32/13},'routing':{'source_queries':2,'child_events':6,'exact':True,'routing':{k:1 for k in runner.ROUTING}},'admission':{k:1 for k in ['max_rank_work','aggregate_work','native_dispatches','aggregate_application_payload_ceiling','control_calls','managed_rank_peak_bytes']}})
+            calls.append({'index':i,'adjoint':i==1,'fresh_basis_rhs':True,'coherent_rhs_identity_gates':0,'application':stage,'readout_stage':stage,'status':'accuracy-passed','local_simulator_initialization':{'max_rank_work_ceiling':4000000,'stage':stage},'readout':{'system_coordinates_visited':32,'total_probability':1.,'success_probability':.3,'relative_vector_error':1e-4,'relative_residual':1e-4,'recovered_norm_squared':32/13},'routing':{'source_queries':1,'child_events':3,'exact':True,'routing':{k:1 for k in runner.ROUTING}},'admission':{k:1 for k in ['max_rank_work','aggregate_work','native_dispatches','aggregate_application_payload_ceiling','control_calls','managed_rank_peak_bytes']}})
         row['result']={'status':'completed','freeze':freeze,'calls':calls,'rigorous_inverse_certificate':None,'native_os_overhead_bytes':None,'cumulative_max_rank_work':3,'fixed_declared_three_apply_work_ceiling':24000000000,'phase_import':stage,'transform_construction':stage}
         return row
 
@@ -123,6 +123,14 @@ class Contract(unittest.TestCase):
         for edit in edits:
             changed=copy.deepcopy(row);edit(changed)
             with self.assertRaises(ValueError):runner.validate_row(changed,'replay',1)
+
+    def test_rejects_repeated_response_queries_and_surplus_matching_calls(self):
+        for queries, events in [(2, 6), (1, 6)]:
+            row = self.completed_replay()
+            for call in row['result']['calls']:
+                call['routing'].update(source_queries=queries, child_events=events)
+            with self.subTest(queries=queries, events=events), self.assertRaises(ValueError):
+                runner.validate_row(row, 'replay', 1)
 
     def test_optional_uncomputed_candidate_diagnostic_stays_unknown(self):
         row=self.completed_replay();row['result']['freeze']['synthesis']['reconstruction_residual']=None
@@ -370,8 +378,10 @@ class Contract(unittest.TestCase):
 
     def test_telemetry_checked_rollup_and_missing_current_receipts(self):
         router={k:1 for k in runner.ROUTING}
-        receipts=[{"source_queries":2,"child_events":6,"exact":True,"routing":router.copy()} for _ in range(2)]
+        receipts=[{"source_queries":1,"child_events":3,"exact":True,"routing":router.copy()} for _ in range(2)]
         merged=runner.rollup(receipts)
+        self.assertEqual(merged["source_queries"],2)
+        self.assertEqual(merged["child_events"],6)
         self.assertEqual(merged["routing"]["sent_bytes"],2)
         self.assertEqual(merged["routing"]["maximum_batch_pairs"],1)
         receipts[0]["routing"]["sent_bytes"]=runner.U64_MAX

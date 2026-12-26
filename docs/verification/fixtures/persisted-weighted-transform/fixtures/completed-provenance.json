@@ -1,7 +1,7 @@
 {
   "purpose": "complete version 2 rows of a compile and two replay runs, exactly as the example wrote them",
   "command": "mpiexec -n WORLD_PARTS persisted_weighted_transform MODE OUTPUT, after publish on 8 ranks",
-  "source_binary_sha256": "d272c2a0d6dca5b055ec23d0a0b3e08f070c06285ef50f685dd0efcc3b126338",
+  "source_binary_sha256": "db73aafa7b3068c4c8b4bafd47731dc86dc65e9cff5d9c5a459aa383eda5867f",
   "receipts": [
     {
       "mode": "compile",
@@ -9,7 +9,7 @@
       "files": [
         {
           "file": "compile-v2-world1-rank0-completed.json",
-          "sha256": "98bb799897277cec9f3ae14319c786fe2861036236eedde6aa2feced2c7f1c10"
+          "sha256": "882af1d5973a84ce1e55922f5cb032d5674be30b8e5879361d2cb5c618715860"
         }
       ]
     },
@@ -19,7 +19,7 @@
       "files": [
         {
           "file": "replay-v2-world1-rank0-completed.json",
-          "sha256": "d98ac26a0547481868f495af6c0b5ca5a8d631652f9c826e6c0229d68a5a00e0"
+          "sha256": "741a8889ce2a395f361bdf63ee8b01022721110e4d7be357ff72a508bd1d29e4"
         }
       ]
     },
@@ -29,11 +29,11 @@
       "files": [
         {
           "file": "replay-v2-world2-rank0-completed.json",
-          "sha256": "31c4fb13b3bf82abafc1d031094bb97f1992cf8d6ceb10bc8d4f92ba2c4699b3"
+          "sha256": "d2e157dc8b2b9ee6d124f1a55135ec1ec8a1e49cbaa9915db777afc7e54b4b5d"
         },
         {
           "file": "replay-v2-world2-rank1-completed.json",
-          "sha256": "b6cda6bc8c22dd129b3e24dba086ad6dd1416a2538da796951a53c0c693b7ac2"
+          "sha256": "8eb9336bcd8f3917b82b6c05137133b070d70f62bff2f2a4d1720534da43e8b0"
         }
       ]
     }

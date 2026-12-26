@@ -296,7 +296,7 @@ def validate_row(row,mode,world_parts):
         if row['status']=='completed':require(passed,"completed inverse accuracy")
         else:require(any(call.get('status')=='accuracy-failure' for call in v['calls']),'accuracy failure evidence')
         t=c.get('routing');rollup([t])
-        require(t['source_queries']==2*degree and t['child_events']==6*degree,"actual source call receipt")
+        require(t['source_queries']==degree and t['child_events']==len(FIXED['weights'])*degree,"actual source call receipt")
         if parts>1:require(t['routing']['sent_bytes']>0,"actual cross-rank matching sends")
         a=c.get('admission');require(type(a) is dict,"apply admission")
         require(('preflight_work' in a)==recorded,"preflight charge of the row version")
