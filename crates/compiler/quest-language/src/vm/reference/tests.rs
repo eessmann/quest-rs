@@ -8,8 +8,9 @@ use crate::{
 	ssa::VerifiedProgram,
 	syntax::parse_source,
 	vm::{
-		ClassicalValue, GateRequest, Interpreter, InterpreterLimits, QuantumBackend, RunInputs,
-		RunOutput, RuntimeCause, RuntimeError, prepare_dispatch,
+		ClassicalValue, GateRequest, InterpreterLimits, QuantumBackend, RunInputs, RunOutput,
+		RuntimeCause, RuntimeError,
+		linear::{Interpreter, prepare_dispatch},
 	},
 };
 use googletest::prelude::*;
@@ -88,8 +89,10 @@ fn execute(
 	limits: InterpreterLimits,
 ) -> Result<[Run; 3]> {
 	let interpreter = Interpreter::new(limits);
+	let compile = CompileLimits::default();
+	let linear = program.clone().into_linear(compile)?.verify(compile)?;
 	// A tight execution budget must fail during the run, after preparation.
-	let prepared = prepare_dispatch(program, &[], InterpreterLimits::default())?;
+	let prepared = prepare_dispatch(&linear, &[], InterpreterLimits::default())?;
 	let mut reference = Backend::default();
 	let mut direct = Backend::default();
 	let mut replay = Backend::default();
@@ -97,23 +100,25 @@ fn execute(
 		super::run(program.program(), &mut reference, inputs, &[], limits)
 			.map(|result| (result, reference)),
 		interpreter
-			.run(program, &mut direct, inputs, &[])
+			.run(&linear, &mut direct, inputs, &[])
 			.map(|result| (result, direct)),
 		interpreter
-			.run_prepared(program, &prepared, &mut replay, inputs, &[])
+			.run_prepared(&linear, &prepared, &mut replay, inputs, &[])
 			.map(|result| (result, replay)),
 	])
 }
 
 #[gtest]
-fn zero_power_builtin_checks_bounds_but_has_no_lane_to_alias() -> Result<()> {
-	// At aabfa1c builtins check distinctness per dispatched lane. The #138
-	// switch deliberately changes this case to Alias for a checked take.
-	// Keep the success expectation for the reference when splitting the paths.
+fn zero_power_builtin_checks_distinctness_even_without_a_lane() -> Result<()> {
+	// At aabfa1c builtins check distinctness per dispatched lane. ADR 0029
+	// deliberately checks the entire selection even without dispatches.
 	let text = "input int i; input int j; qubit[2] q; pow(0) @ cx q[i], q[j];";
-	for result in runs(text, &[("i", 1), ("j", -1)])? {
-		let (_, backend) = result?;
-		expect_eq!(backend.gates, 0);
+	let [reference, direct, replay] = runs(text, &[("i", 1), ("j", -1)])?;
+	expect_eq!(reference?.1.gates, 0);
+	for result in [direct, replay] {
+		let error = result.err().or_fail()?;
+		expect_true!(matches!(error.cause, RuntimeCause::Alias));
+		expect_eq!(*error.span.or_fail()?, occurrence(text, "pow")?);
 	}
 	for result in runs(text, &[("i", 1), ("j", -3)])? {
 		let error = result.err().or_fail()?;
@@ -429,4 +434,56 @@ fn mixed_call_checks_classical_and_quantum_reference_bounds_in_argument_order() 
 		expect_eq!(error.completed_resets, 0);
 	}
 	Ok(())
+}
+
+#[gtest]
+fn power_overflow_precedes_bounds_and_expansion_limit_precedes_alias() -> Result<()> {
+	use crate::semantic::builder::{Int, Modifier};
+	let mut b = Builder::new()?;
+	let n = b.input::<Int<64>>("n")?;
+	let index = b.input::<Int<64>>("index")?;
+	let q = b.qubit("q", 2)?;
+	let power = Modifier::Power(b.read(&n)?);
+	b.gate_with_modifiers(
+		GateKind::Cx,
+		&[],
+		&[
+			b.index(&q, &b.integer::<64>(0)?)?,
+			b.index(&q, &b.read(&index)?)?,
+		],
+		&[power.clone(), power],
+	)?;
+	let program = b.finish(CompileLimits::default())?.into_ssa()?;
+	let defaults = InterpreterLimits::default();
+	let mut alias_seen = false;
+	for (n, index) in [(i128::from(i64::MAX), 2), (2, 0)] {
+		let mut inputs = RunInputs::default();
+		for (name, value) in [("n", n), ("index", index)] {
+			inputs.insert(
+				name,
+				ClassicalValue::Scalar(ScalarValue::signed(Width::new(64)?, value)?),
+			)?;
+		}
+		for steps in 0..=32 {
+			let [reference, direct, replay] =
+				execute(&program, &inputs, InterpreterLimits { steps, ..defaults })?;
+			let expected = reference.err().or_fail()?;
+			let alias = matches!(expected.cause, RuntimeCause::Alias);
+			alias_seen |= alias;
+			verify_true!(
+				(alias && index == 0) || matches!(expected.cause, RuntimeCause::StepLimit)
+			)?;
+			for run in [direct, replay] {
+				let failure = run.err().or_fail()?;
+				verify_eq!(failure.span, expected.span)?;
+				verify_eq!(failure.context.len(), expected.context.len())?;
+				if alias {
+					verify_true!(matches!(failure.cause, RuntimeCause::Alias))?;
+				} else {
+					verify_true!(matches!(failure.cause, RuntimeCause::StepLimit))?;
+				}
+			}
+		}
+	}
+	verify_true!(alias_seen)
 }

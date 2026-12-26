@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
 	classical::{ScalarType, ScalarValue},
-	ssa::{self, InstructionKind, ValueId, VerifiedProgram},
+	ssa::{self, BlockId, InstructionKind, VerifiedProgram},
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{cell::RefCell, rc::Rc};
@@ -18,15 +18,15 @@ use std::{cell::RefCell, rc::Rc};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DispatchId {
 	publication: PublicationId,
-	occurrence: usize,
+	occurrence: Position,
 	lane: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-struct PublicationId(u64);
+pub(super) struct PublicationId(u64);
 
 impl PublicationId {
-	fn fresh() -> Result<Self, RuntimeError<std::convert::Infallible>> {
+	pub(super) fn fresh() -> Result<Self, RuntimeError<std::convert::Infallible>> {
 		static NEXT: AtomicU64 = AtomicU64::new(1);
 		NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
 			.map(Self)
@@ -35,14 +35,14 @@ impl PublicationId {
 
 	fn lanes(
 		self,
-		occurrence: ValueId,
+		occurrence: Position,
 		requests: &[OwnedGate],
 	) -> impl ExactSizeIterator<Item = (DispatchId, &OwnedGate)> {
 		// Verification ensures every value in this publication has the same SSA owner.
 		requests.iter().enumerate().map(move |(lane, request)| {
 			let id = DispatchId {
 				publication: self,
-				occurrence: occurrence.index(),
+				occurrence,
 				lane,
 			};
 			(id, request)
@@ -50,16 +50,17 @@ impl PublicationId {
 	}
 }
 
-type Occurrence = (ValueId, Vec<OwnedGate>);
+pub(super) type Position = (BlockId, usize);
+pub(super) type Occurrence = (Position, Vec<OwnedGate>);
 
 /// Immutable dispatch publication tied to one verified SSA snapshot and capture set.
 #[derive(Debug, Clone)]
 pub struct PreparedDispatch {
-	publication: PublicationId,
+	pub(super) publication: PublicationId,
 	pub(super) snapshot: ssa::SnapshotId,
-	captures: Box<[ScalarValue]>,
-	requests: Vec<Occurrence>,
-	bytes: usize,
+	pub(super) captures: Box<[ScalarValue]>,
+	pub(super) requests: Vec<Occurrence>,
+	pub(super) bytes: usize,
 }
 impl PreparedDispatch {
 	pub(super) fn captures_match(&self, other: &[ScalarValue]) -> bool {
@@ -77,7 +78,7 @@ impl PreparedDispatch {
 
 	pub(super) fn requests_for(
 		&self,
-		occurrence: ValueId,
+		occurrence: Position,
 	) -> Option<impl ExactSizeIterator<Item = (DispatchId, &OwnedGate)>> {
 		self.requests
 			.binary_search_by_key(&occurrence, |(id, _)| *id)
@@ -118,7 +119,7 @@ impl PreparedDispatch {
 	}
 }
 #[derive(Default)]
-struct NoBackend;
+pub(super) struct NoBackend;
 impl QuantumBackend for NoBackend {
 	type Error = std::convert::Infallible;
 	fn apply_gate(&mut self, _: GateRequest<'_>) -> Result<(), Self::Error> {
@@ -146,37 +147,34 @@ impl GateBuffer {
 	}
 }
 
-impl Engine<'_, NoBackend> {
-	// The frame, publication and request index are live together during specialization.
-	fn reserve_occurrences(
-		&mut self,
-		candidates: usize,
-	) -> Result<Vec<Occurrence>, RuntimeError<std::convert::Infallible>> {
-		let storage_limit = || (*Fault::bare(RuntimeCause::StorageLimit)).finish();
-		let base = self
-			.storage_used
-			.checked_add(size_of::<PreparedDispatch>())
-			.and_then(|n| n.checked_add(std::mem::size_of_val(self.captures)))
-			.filter(|&n| n <= self.limits.storage_bytes)
-			.ok_or_else(storage_limit)?;
-		let capacity = self
-			.limits
-			.storage_bytes
-			.saturating_sub(base)
-			.checked_div(size_of::<Occurrence>())
-			.ok_or_else(storage_limit)?;
-		let mut requests = Vec::new();
-		requests
-			.try_reserve_exact(candidates.min(capacity))
-			.map_err(|_| (*Fault::bare(RuntimeCause::Allocation)).finish())?;
-		self.storage_used = requests
-			.capacity()
-			.checked_mul(size_of::<Occurrence>())
-			.and_then(|n| base.checked_add(n))
-			.filter(|&n| n <= self.limits.storage_bytes)
-			.ok_or_else(storage_limit)?;
-		Ok(requests)
-	}
+// The frame, publication and request index are live together during specialization.
+pub(super) fn reserve_occurrences(
+	scratch: usize,
+	captures: &[ScalarValue],
+	limit: usize,
+	candidates: usize,
+) -> Result<(Vec<Occurrence>, usize), RuntimeError<std::convert::Infallible>> {
+	let storage_limit = || (*Fault::bare(RuntimeCause::StorageLimit)).finish();
+	let base = scratch
+		.checked_add(size_of::<PreparedDispatch>())
+		.and_then(|n| n.checked_add(std::mem::size_of_val(captures)))
+		.filter(|&n| n <= limit)
+		.ok_or_else(storage_limit)?;
+	let capacity = limit
+		.saturating_sub(base)
+		.checked_div(size_of::<Occurrence>())
+		.ok_or_else(storage_limit)?;
+	let mut requests = Vec::new();
+	requests
+		.try_reserve_exact(candidates.min(capacity))
+		.map_err(|_| (*Fault::bare(RuntimeCause::Allocation)).finish())?;
+	let used = requests
+		.capacity()
+		.checked_mul(size_of::<Occurrence>())
+		.and_then(|n| base.checked_add(n))
+		.filter(|&n| n <= limit)
+		.ok_or_else(storage_limit)?;
+	Ok((requests, used))
 }
 
 /// Specialize only fully static gates. Potential source traps remain in the VM.
@@ -197,6 +195,7 @@ pub fn prepare_dispatch(
 		region: program.program().entry,
 		slots: vec![None; program.slots().len()],
 		values: vec![None; engine.value_capacity],
+		sparse_ids: Vec::new(),
 	};
 	for (slot, qubits) in &engine.qubit_offsets {
 		let target = frame.slots.get_mut(slot.index()).ok_or_else(|| {
@@ -214,14 +213,22 @@ pub fn prepare_dispatch(
 		.blocks()
 		.iter()
 		.filter(|block| block.region == program.program().entry)
-		.flat_map(|block| &block.instructions);
+		.flat_map(|block| {
+			block
+				.instructions
+				.iter()
+				.enumerate()
+				.map(|(index, item)| ((block.id, index), item))
+		});
 	// Reserve a bounded, contiguous occurrence index, including empty request lists.
 	let candidates = instructions
 		.clone()
-		.filter(|instruction| matches!(instruction.kind, InstructionKind::Gate { .. }))
+		.filter(|(_, instruction)| matches!(instruction.kind, InstructionKind::Gate { .. }))
 		.count();
-	let mut requests = engine.reserve_occurrences(candidates)?;
-	for instruction in instructions {
+	let (mut requests, used) =
+		reserve_occurrences(scratch, captures, limits.storage_bytes, candidates)?;
+	engine.storage_used = used;
+	for (position, instruction) in instructions {
 		match &instruction.kind {
 			InstructionKind::Constant(_)
 			| InstructionKind::Unary { .. }
@@ -231,7 +238,12 @@ pub fn prepare_dispatch(
 			| InstructionKind::Capture { .. }
 			| InstructionKind::Builtin { .. } => {
 				// Failure here is retained source behavior, never a preparation failure.
-				let _ = engine.execute_instruction(&mut frame, instruction, &mut Sink::Backend);
+				let _ = engine.execute_instruction(
+					&mut frame,
+					position,
+					instruction,
+					&mut Sink::Backend,
+				);
 			}
 			InstructionKind::Gate {
 				gate,
@@ -243,9 +255,7 @@ pub fn prepare_dispatch(
 				if requests.len() == requests.capacity() {
 					break;
 				}
-				let Some(result) = instruction.results.first() else {
-					continue;
-				};
+
 				let before = engine.storage_used;
 				let mut buffer = GateBuffer::default();
 				if engine
@@ -263,7 +273,7 @@ pub fn prepare_dispatch(
 						.filter(|&n| n <= limits.storage_bytes)
 				{
 					engine.storage_used = used;
-					requests.push((result.id, buffer.requests));
+					requests.push((position, buffer.requests));
 				} else {
 					// A failed specialization drops any lanes it already buffered.
 					engine.storage_used = before;
@@ -272,15 +282,11 @@ pub fn prepare_dispatch(
 			_ => {}
 		}
 	}
-	requests.sort_unstable_by_key(|(id, _)| *id);
 	Ok(PreparedDispatch {
 		publication: PublicationId::fresh()?,
 		snapshot: program.snapshot(),
 		captures: captures.into(),
 		requests,
-		bytes: engine
-			.storage_used
-			.checked_sub(scratch)
-			.ok_or_else(|| (*Fault::bare(RuntimeCause::StorageLimit)).finish())?,
+		bytes: engine.storage_used.saturating_sub(scratch),
 	})
 }
