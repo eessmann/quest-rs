@@ -73,6 +73,14 @@ The verifier checks each survivor against the original instruction and
 replays the binary history of each product against its consecutive inputs.
 External classical, sampling and explicit dependencies retain their own
 reasons even when several connect the same two operations.
+A verified order permits inspection only. It cannot certify matrix entries
+or produce an executable. Use the fusion passes in `quest-compile` for that.
+
+`OracleFragment::from_operations(qubits, operations, limits, tolerance, policy)`
+admits an independent coherent body in the supplied order. Its wires must
+share one owner and fit the local width. It checks operand shape, distinct
+matrix storage and per-matrix unitarity. The body carries no source snapshot
+or fusion claim.
 
 With `serde`, deserialize a finite identity into
 `quantum::evidence::RecordedId<T>`. Its `resolve(&builder)` method checks

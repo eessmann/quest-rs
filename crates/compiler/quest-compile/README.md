@@ -49,6 +49,10 @@ automatic Native V2 fusion and global approximation requirements. Portable
 `fuse` bounds product work separately. Terminal search charges a shared
 `BudgetLedger` for live inputs, candidates and scratch. Inspect `usage()` for
 cumulative work, peak bytes and current retained bytes.
+Only the compiler publishes a `FusedRegion`. Call `bound.fuse(options)?` for
+a terminal region and its report, or `bound.optimize_for(&target)?` for a
+deployment-specific publication. A public `VerifiedFusionOrder` lets you
+inspect the proposed schedule without authorizing its matrix values.
 
 `export_source` retains original QASM syntax. `export_compiled` persists optimized
 SSA, captures, exact targets, payloads and source evidence in a versioned digest

@@ -196,8 +196,7 @@ fn reconstructed_conditional_cannot_spend_operand_allowance_on_another_matrix() 
 			instructions,
 			dependencies,
 			provenance,
-		)
-		.and_then(|order| bound.into_fused(order)),
+		),
 		Err(Error::Budget(_))
 	));
 	Ok(())
@@ -345,7 +344,7 @@ fn a_product_needs_ordered_factors_and_keeps_external_dependency_reasons() -> Re
 }
 
 #[gtest]
-fn exact_fit_replacement_refreshes_the_published_allocation_keys() -> Result<()> {
+fn the_same_order_and_history_admit_both_phases_for_inspection_only() -> Result<()> {
 	let mut program = QuantumRegionBuilder::with_limits(
 		1,
 		0,
@@ -361,26 +360,35 @@ fn exact_fit_replacement_refreshes_the_published_allocation_keys() -> Result<()>
 	program.depend(first, second)?;
 	let bound = program.finish()?.bind(&[])?;
 	let mut instructions = bound.instructions().to_vec();
-	let matrix = scaled_identity(1.0)?;
-	let key = matrix.storage();
-	instructions.first_mut().ok_or(Error::InvalidId)?.operation = Operation::Numerical {
-		matrix,
-		targets: [q].into(),
-		controls: [].into(),
-	};
 	let mut history = ProvenanceGraph::edit(bound.provenance_arc().clone(), usize::MAX)?;
 	let later = instructions.pop().ok_or(Error::InvalidId)?;
 	let product = instructions.first_mut().ok_or(Error::InvalidId)?;
 	product.provenance = history.rewrite(&[product.provenance, later.provenance], usize::MAX)?;
-	let history = history.into();
-	let order =
-		VerifiedFusionOrder::verify(&bound, &[first, second], instructions, vec![], history)?;
-	let replaced = bound.into_fused(order)?;
-	expect_eq!(replaced.matrix_bytes(), 128);
-	let mut storage = RetainedStorage::default();
-	replaced.retained_bytes_with(&mut storage)?;
-	drop(replaced);
-	expect_eq!(storage.matrices().next(), Some(&key));
+	let history = std::sync::Arc::new(history);
+	// X·X acts as I. Replacing only its entries by −I reverses every
+	// amplitude. Neither structural witness authorizes publication.
+	for scale in [1.0, -1.0] {
+		let matrix = scaled_identity(scale)?;
+		let key = matrix.storage();
+		let mut proposed = product.clone();
+		proposed.operation = Operation::Numerical {
+			matrix,
+			targets: [q].into(),
+			controls: [].into(),
+		};
+		let order = VerifiedFusionOrder::verify(
+			&bound,
+			&[first, second],
+			vec![proposed],
+			vec![],
+			history.clone(),
+		)?;
+		expect_eq!(order.matrix_bytes(), 128);
+		let mut storage = RetainedStorage::default();
+		order.retained_bytes_with(&mut storage)?;
+		drop(order);
+		expect_eq!(storage.matrices().next(), Some(&key));
+	}
 	Ok(())
 }
 
@@ -399,9 +407,8 @@ fn empty_replacement_has_no_matrix_or_operation_charge() -> Result<()> {
 	.bind(&[])?;
 	let history = source.provenance_arc().clone();
 	let order = VerifiedFusionOrder::verify(&source, &[], vec![], vec![], history)?;
-	let replaced = source.into_fused(order)?;
-	expect_eq!(replaced.matrix_bytes(), 0);
-	expect_eq!(replaced.storage_walk_bytes(), 0);
+	expect_eq!(order.matrix_bytes(), 0);
+	expect_eq!(order.storage_walk_bytes(), 0);
 	Ok(())
 }
 

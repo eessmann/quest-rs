@@ -133,6 +133,19 @@ when it reuses the first ID. Every external dependency retains its
 reason after contraction. Sampling edges preserve replay order and
 cannot stand in for physical dependencies.
 
+A verified order lets you inspect a proposed schedule. For example, both
+I and −I have the right shape and history for a contraction of X followed
+by X, yet −I reverses every amplitude. Only the compiler constructs and
+publishes executable products. Replace `bound.into_fused(order)` with
+`bound.fuse(options)?` to get a `quest_compile::FusedRegion` and its
+report. Use `bound.optimize_for(&target)?` for target optimization.
+
+To build a standalone oracle, replace `OracleFragment::from_fused` with
+`OracleFragment::from_operations(qubits, operations, limits, tolerance, policy)`.
+The operation list is checked afresh for coherent operations, wire ownership
+and range, storage limits and numerical unitarity. The resulting oracle
+carries no source identity or fusion claim.
+
 ### Choosing an approximation policy
 
 The Native V2 optimizer can apply terminal fusion under

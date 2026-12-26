@@ -292,10 +292,9 @@ fn commuting_fusion_inversions_preserve_phase_in_every_control_sector() -> Resul
 			],
 			source.provenance_arc().clone(),
 		)?;
-		let result = source.clone().into_fused(order)?;
-		verify_eq!(result.instructions().get(1).map(Instruction::id), Some(b))?;
+		verify_eq!(order.instructions().get(1).map(Instruction::id), Some(b))?;
 		let (error, column) =
-			worst_column_instructions(2, source.instructions(), result.instructions())?;
+			worst_column_instructions(2, source.instructions(), order.instructions())?;
 		expect_lt!(error, 1e-14, "column {column}");
 	}
 	Ok(())

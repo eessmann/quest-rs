@@ -9,7 +9,7 @@ mod report;
 mod terminal;
 
 pub use exact::{ExactOptions, ExactPasses};
-pub use fusion::FusionStatus;
+pub use fusion::{FusedRegion, FusionStatus};
 pub use linear::{
 	Cnot, LinearCandidateStrategy, LinearOptions, LinearPasses, LinearReport, LinearRewrite,
 	LinearSynthesis, synthesize_cnot,

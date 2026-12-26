@@ -4,7 +4,7 @@ use super::fusion::{FusionStatus, FusionUsage, MatrixLeases, Order, Prepared};
 use crate::{
 	BoundGate, BoundRegion, BudgetCategory, BudgetLease, BudgetLedger, Control, CostComparison,
 	DependencyKind, Error, FusedRegion, Instruction, OccurrenceId, Operation, OptimizationTarget,
-	QubitId, Result, TargetForecast, VerifiedFusionOrder,
+	QubitId, Result, TargetForecast,
 };
 pub use search::TerminalSearch;
 use std::{
@@ -476,27 +476,24 @@ fn publish_order(
 	prepared: Prepared,
 	fusions: usize,
 ) -> Result<(FusedRegion, Option<BudgetLease>)> {
-	let dependencies =
-		prepared
-			.trace
-			.verify(source, order.iter().copied(), &output, &prepared.history)?;
 	if fusions == 0
 		&& order
 			.iter()
 			.copied()
 			.eq(source.instructions().iter().map(Instruction::id))
 	{
-		let identity = VerifiedFusionOrder::identity(source)?;
-		return Ok((source.clone().into_fused(identity)?, None));
+		prepared
+			.trace
+			.verify(source, order.iter().copied(), &output, &prepared.history)?;
+		return Ok((FusedRegion::identity(source)?, None));
 	}
-	let verified = VerifiedFusionOrder::verify(
+	let fused = FusedRegion::publish(
 		source,
 		order,
 		output,
-		dependencies,
+		prepared.trace,
 		Arc::new(prepared.history),
 	)?;
-	let fused = source.clone().into_fused(verified)?;
 	let mut graph = prepared.provenance.ok_or(Error::InvalidId)?;
 	graph.shrink(as_u64(fused.provenance().retained_bytes()?)?)?;
 	Ok((fused, Some(graph)))

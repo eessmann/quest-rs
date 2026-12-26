@@ -54,6 +54,78 @@ fn run_passes(
 }
 
 #[gtest]
+fn both_passes_build_the_identity_with_full_phase_for_two_x_gates() -> Result<()> {
+	for controlled in [false, true] {
+		// Two realizations and one product overlap. Only the product survives.
+		let mut b = QuantumRegionBuilder::with_limits(
+			2,
+			0,
+			ProgramLimits {
+				max_matrix_bytes: 384,
+				..ProgramLimits::default()
+			},
+		)?;
+		let q = b.qubit(0)?;
+		let control = Control::new(b.qubit(1)?, ControlState::Zero);
+		let controls = controlled.then_some(control);
+		let first = b.gate(Gate::X, &[q], controls.as_slice())?;
+		let second = b.gate(Gate::X, &[q], controls.as_slice())?;
+		b.depend(first, second)?;
+		let input = b.finish()?.bind(&[])?;
+		for (instructions, products) in run_passes(&input, 2)? {
+			verify_eq!(products, 1)?;
+			let [product] = instructions.as_slice() else {
+				return fail!("expected one compiler product");
+			};
+			let Operation::Numerical {
+				matrix,
+				targets,
+				controls: retained,
+			} = product.operation()
+			else {
+				return fail!("expected a numerical product");
+			};
+			verify_eq!(matrix.bytes(), 128)?;
+			verify_eq!(targets.as_ref(), &[q])?;
+			verify_eq!(retained.as_ref(), controls.as_slice())?;
+			let (error, column) =
+				worst_column_instructions(2, input.instructions(), &instructions)?;
+			expect_eq!(error, 0.0, "column {column}");
+		}
+	}
+	Ok(())
+}
+
+#[gtest]
+fn changing_only_the_product_control_sign_invalidates_the_contraction() -> Result<()> {
+	let mut b = QuantumRegionBuilder::new(2, 0)?;
+	let (q, c) = (b.qubit(0)?, b.qubit(1)?);
+	let negative = [Control::new(c, ControlState::Zero)];
+	let x = b.gate(Gate::X, &[q], &negative)?;
+	let z = b.gate(Gate::Z, &[q], &negative)?;
+	let source = b.finish()?.bind(&[])?;
+	let (fused, report) = source.clone().fuse(FusionOptions::default())?;
+	verify_eq!(report.rewrites.len(), 1)?;
+	let mut forged = fused.instructions().to_vec();
+	let [product] = forged.as_mut_slice() else {
+		return fail!("expected one product");
+	};
+	let Operation::Numerical { controls, .. } = &mut product.operation else {
+		return fail!("expected a numerical product");
+	};
+	verify_eq!(controls.as_ref(), &negative)?;
+	*controls = [Control::new(c, ControlState::One)].into();
+	let result = VerifiedFusionOrder::verify(
+		&source,
+		&[x, z],
+		forged,
+		fused.dependencies().to_vec(),
+		report.provenance,
+	);
+	verify_that!(result, err(anything()))
+}
+
+#[gtest]
 fn swapping_only_the_product_targets_invalidates_the_contraction() -> Result<()> {
 	let mut b = QuantumRegionBuilder::new(2, 0)?;
 	let x = b.gate(Gate::X, &[b.qubit(0)?], &[])?;

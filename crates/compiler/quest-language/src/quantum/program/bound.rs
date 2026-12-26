@@ -1,8 +1,7 @@
 //! Bound finite quantum region, replacement admission, dependency depth, and plan checks.
 use super::{
-	BoundSnapshotId, DependencyEdge, DependencyKind, FusedRegion, ProgramLimits,
-	QuantumRegionBuilder, RegionPlan, RegionSnapshotId, VerifiedFusionOrder, fused::check_order,
-	snapshot::add_retained,
+	BoundSnapshotId, DependencyEdge, DependencyKind, ProgramLimits, QuantumRegionBuilder,
+	RegionPlan, RegionSnapshotId, fused::check_order, snapshot::add_retained,
 };
 use crate::{
 	angle::ParameterId,
@@ -83,7 +82,7 @@ impl BoundRegion {
 		})
 	}
 
-	fn measure(
+	pub(super) fn measure(
 		&self,
 		instructions: &[Instruction],
 		instruction_capacity: usize,
@@ -94,6 +93,34 @@ impl BoundRegion {
 		let mut bytes = size_of::<Self>();
 		add_retained(
 			&mut bytes,
+			self.bindings
+				.len()
+				.checked_mul(const { size_of::<(ParameterId, f64)>() + 5 * size_of::<usize>() })
+				.ok_or(Error::Budget("bound storage"))?,
+		)?;
+		add_retained(
+			&mut bytes,
+			Self::schedule_bytes(
+				instructions,
+				instruction_capacity,
+				dependency_capacity,
+				provenance,
+				storage,
+			)?,
+		)?;
+		Ok(bytes)
+	}
+
+	pub(super) fn schedule_bytes(
+		instructions: &[Instruction],
+		instruction_capacity: usize,
+		dependency_capacity: usize,
+		provenance: &ProvenanceGraph,
+		storage: &mut StagedStorage<'_>,
+	) -> Result<usize> {
+		let mut bytes = 0;
+		add_retained(
+			&mut bytes,
 			instruction_capacity
 				.checked_mul(size_of::<Instruction>())
 				.ok_or(Error::Budget("bound storage"))?,
@@ -102,13 +129,6 @@ impl BoundRegion {
 			&mut bytes,
 			dependency_capacity
 				.checked_mul(size_of::<DependencyEdge>())
-				.ok_or(Error::Budget("bound storage"))?,
-		)?;
-		add_retained(
-			&mut bytes,
-			self.bindings
-				.len()
-				.checked_mul(const { size_of::<(ParameterId, f64)>() + 5 * size_of::<usize>() })
 				.ok_or(Error::Budget("bound storage"))?,
 		)?;
 		add_retained(&mut bytes, provenance.retained_bytes()?)?;
@@ -190,14 +210,6 @@ impl BoundRegion {
 	pub const fn provenance_arc(&self) -> &Arc<ProvenanceGraph> {
 		&self.provenance
 	}
-	/// Consume a bound region through a verified fusion order into a strictly
-	/// terminal `FusedRegion`. Cannot convert back to `BoundRegion` or `RegionPlan`.
-	/// # Errors
-	/// Rejects foreign witnesses, invalid storage accounting, or exceeded limits.
-	pub fn into_fused(self, order: VerifiedFusionOrder) -> Result<FusedRegion> {
-		FusedRegion::from_verified(self, order)
-	}
-
 	/// Check the structural obligations of a proposed exact rewrite.
 	///
 	/// This validates ordering, effects and dependencies. Only the compiler

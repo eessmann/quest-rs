@@ -143,11 +143,10 @@ fn one_edge_per_wire_is_required_even_with_other_dependency_reasons() -> Result<
 		edges.to_vec(),
 		history.clone(),
 	)?;
-	let fused = source.clone().into_fused(order)?;
 	source.check_exact_rewrite(&instructions, edges, &history)?;
 	let exact = source.clone().plan()?;
 	verify_eq!(
-		fused.stochastic_order(),
+		order.stochastic_order(),
 		vec![measure, first, second, third, fourth]
 	)?;
 	verify_eq!(

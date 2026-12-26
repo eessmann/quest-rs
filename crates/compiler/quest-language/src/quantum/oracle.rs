@@ -1,5 +1,8 @@
 //! Immutable coherent fragments. Calls retain their identity through planning.
-use super::{BoundGate, BoundRegion, Control, Error, Operation, QubitId, Result};
+use super::{
+	BoundGate, BoundRegion, Control, Error, Operation, ProgramLimits, QuantumRegionBuilder,
+	QubitId, Result,
+};
 use crate::matrix::MatrixPolicy;
 use std::{collections::BTreeSet, sync::Arc};
 
@@ -93,25 +96,30 @@ impl OracleFragment {
 			.matrix_tolerance(tolerance)?
 			.build()
 	}
-	/// Freeze a terminal fused, effect-free region in its admitted execution order.
-	/// `tolerance` applies separately to each numerical matrix, not to the body.
+	/// Admit a standalone coherent body in the supplied order, with no
+	/// source snapshot or claim about another circuit. All wires must share
+	/// an owner and lie within the local width. The program limits bound
+	/// retained storage and the matrix policy bounds each unitarity check.
 	///
 	/// # Errors
-	/// Rejects nonfinite/negative tolerance, effects, failed matrix admissions,
-	/// and excessive nesting or counts.
-	pub fn from_fused(
-		fused: super::FusedRegion,
+	/// Rejects invalid operands, effects, invalid tolerances, failed matrix
+	/// admissions, excessive nesting and exhausted storage limits.
+	pub fn from_operations(
+		qubits: usize,
+		operations: Vec<Operation>,
+		limits: ProgramLimits,
 		tolerance: f64,
 		policy: MatrixPolicy,
 	) -> Result<Self> {
 		if !tolerance.is_finite() || tolerance < 0.0 {
 			return Err(Error::NonFinite);
 		}
+		let storage = QuantumRegionBuilder::oracle_storage(qubits, &operations, limits)?;
 		Self::freeze_parts(
-			fused.num_qubits(),
-			fused.storage_walk_bytes(),
-			fused.storage_walk_work(),
-			fused.into_instructions(),
+			qubits,
+			storage.walk_bytes,
+			storage.walk_work,
+			operations,
 			tolerance,
 			policy,
 		)
@@ -121,7 +129,11 @@ impl OracleFragment {
 			program.num_qubits(),
 			program.storage_walk_bytes(),
 			program.storage_walk_work(),
-			program.instructions,
+			program
+				.instructions
+				.into_iter()
+				.map(|i| i.operation)
+				.collect(),
 			tolerance,
 			policy,
 		)
@@ -130,14 +142,14 @@ impl OracleFragment {
 		qubits: usize,
 		walk_bytes: usize,
 		walk_work: usize,
-		instructions: Vec<super::Instruction>,
+		operations: Vec<Operation>,
 		tolerance: f64,
 		policy: MatrixPolicy,
 	) -> Result<Self> {
 		let mut queries = 1usize;
 		let mut depth = 1usize;
-		for instruction in &instructions {
-			match instruction.operation() {
+		for operation in &operations {
+			match operation {
 				Operation::Gate { .. }
 				| Operation::GlobalPhase { .. }
 				| Operation::Barrier { .. } => {}
@@ -168,7 +180,7 @@ impl OracleFragment {
 				walk_bytes: walk_bytes.saturating_add(super::storage::INDEX_BYTES),
 				walk_work: walk_work.saturating_add(1),
 				tolerance,
-				operations: instructions.into_iter().map(|i| i.operation).collect(),
+				operations: operations.into_boxed_slice(),
 				queries,
 				depth,
 			}),

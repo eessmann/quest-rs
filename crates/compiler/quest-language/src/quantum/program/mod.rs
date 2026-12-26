@@ -14,7 +14,7 @@ mod validate;
 pub use bound::BoundRegion;
 pub use builder::QuantumRegionBuilder;
 pub use depth::dependency_depths;
-pub use fused::{FusedRegion, VerifiedFusionOrder};
+pub use fused::VerifiedFusionOrder;
 pub use plan::RegionPlan;
 pub use region::QuantumRegion;
 pub use snapshot::{

@@ -3,7 +3,7 @@ use super::{
 	OptimizationReport, Rewrite, RewriteKind,
 	fusion::{FusionStatus, FusionUsage, Order, Prepared, matrix_bytes},
 };
-use crate::{BoundRegion, Error, FusedRegion, Instruction, Operation, Result, VerifiedFusionOrder};
+use crate::{BoundRegion, Error, FusedRegion, Instruction, Operation, Result};
 use std::{sync::Arc, time::Instant};
 
 /// Weights for the portable numerical fusion heuristic.
@@ -282,23 +282,12 @@ impl NumericalPasses for BoundRegion {
 		report.peak_matrix_bytes = usage.peak;
 		report.fusion_status = Some(usage.status);
 		let fused = if report.rewrites.is_empty() {
-			let identity = VerifiedFusionOrder::identity(&self)?;
-			self.into_fused(identity)?
+			FusedRegion::identity(&self)?
 		} else {
 			let order: Vec<_> = self.instructions().iter().map(Instruction::id).collect();
-			let dependencies =
-				prepared
-					.trace
-					.verify(&self, order.iter().copied(), &output, &prepared.history)?;
 			let history = Arc::new(prepared.history);
-			let verified = VerifiedFusionOrder::verify(
-				&self,
-				&order,
-				output,
-				dependencies,
-				Arc::clone(&history),
-			);
-			match verified.and_then(|order| self.clone().into_fused(order)) {
+			match FusedRegion::publish(&self, &order, output, prepared.trace, Arc::clone(&history))
+			{
 				Ok(program) => {
 					report.provenance = history;
 					program
@@ -309,8 +298,7 @@ impl NumericalPasses for BoundRegion {
 				) => {
 					report.rewrites.clear();
 					report.fusion_status = Some(FusionStatus::ProgramBytes);
-					let identity = VerifiedFusionOrder::identity(&self)?;
-					self.into_fused(identity)?
+					FusedRegion::identity(&self)?
 				}
 				Err(error) => return Err(error),
 			}

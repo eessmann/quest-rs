@@ -1,25 +1,29 @@
-//! Checked fusion-order contraction and strictly terminal `FusedRegion`.
-use super::{
-	BoundRegion, BoundSnapshotId, DependencyEdge, FusedSnapshotId, ProgramLimits,
-	QuantumRegionBuilder, RegionSnapshotId, fresh_fused_snapshot_id, snapshot::add_retained,
+//! Structural verification of a proposed fusion order, independent of product generation.
+use super::{BoundRegion, BoundSnapshotId, DependencyEdge, QuantumRegionBuilder};
+use crate::quantum::{
+	Error, Instruction, OccurrenceId, Operation, ProvenanceGraph, Result, RetainedStorage,
+	storage::StorageUsage,
 };
-use crate::{
-	angle::ParameterId,
-	quantum::{
-		Error, Instruction, OccurrenceId, ProvenanceGraph, Result, RetainedStorage,
-		storage::StorageUsage,
-	},
-};
-use std::{collections::BTreeMap, mem::size_of, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc};
 
 /// Checked contraction witness verifying that a fusion order preserves every
 /// mandatory dependency edge and collapses only valid contiguous factors.
+///
+/// This structural check does not establish a product's numerical value.
+/// Even a valid witness cannot publish caller-supplied matrices for execution.
+///
+/// ```compile_fail,E0599
+/// use quest_language::quantum::{BoundRegion, VerifiedFusionOrder};
+/// fn publish(source: BoundRegion, order: VerifiedFusionOrder) {
+///     let _ = source.into_fused(order);
+/// }
+/// ```
 #[derive(Debug, Clone)]
 pub struct VerifiedFusionOrder {
-	pub(super) source: BoundSnapshotId,
-	pub(super) instructions: Vec<Instruction>,
-	pub(super) dependencies: Vec<DependencyEdge>,
-	pub(super) provenance: Arc<ProvenanceGraph>,
+	source: BoundSnapshotId,
+	instructions: Vec<Instruction>,
+	dependencies: Vec<DependencyEdge>,
+	provenance: Arc<ProvenanceGraph>,
 	storage: StorageUsage,
 }
 
@@ -77,50 +81,19 @@ impl VerifiedFusionOrder {
 			validator.validate_bound_operation(&instruction.operation, 0)?;
 		}
 		let mut staged = validator.storage.stage();
-		let mut bytes = size_of::<FusedRegion>();
-		add_retained(
-			&mut bytes,
-			instructions
-				.capacity()
-				.checked_mul(size_of::<Instruction>())
-				.ok_or(Error::Budget("fused storage"))?,
-		)?;
-		add_retained(
-			&mut bytes,
-			dependencies
-				.capacity()
-				.checked_mul(size_of::<DependencyEdge>())
-				.ok_or(Error::Budget("fused storage"))?,
-		)?;
-		add_retained(
-			&mut bytes,
-			source
-				.bindings
-				.len()
-				.checked_mul(const { size_of::<(ParameterId, f64)>() + 5 * size_of::<usize>() })
-				.ok_or(Error::Budget("fused storage"))?,
+		let bytes = source.measure(
+			&instructions,
+			instructions.capacity(),
+			dependencies.capacity(),
+			&provenance,
+			&mut staged,
 		)?;
 		let history = provenance.retained_bytes()?;
-		add_retained(&mut bytes, history)?;
-		for instruction in &instructions {
-			if let Some(span) = &instruction.source {
-				add_retained(
-					&mut bytes,
-					span.source()
-						.len()
-						.checked_add(const { 3 * size_of::<usize>() })
-						.ok_or(Error::Budget("fused storage"))?,
-				)?;
-			}
-			add_retained(&mut bytes, instruction.operation.operand_storage_bytes()?)?;
-			add_retained(&mut bytes, staged.operation(&instruction.operation)?)?;
-			add_retained(&mut bytes, instruction.angle_target_storage_bytes()?)?;
-		}
 		let storage = staged.admit(source.limits.max_matrix_bytes)?;
 		let metadata = bytes
 			.checked_sub(storage.matrix_bytes)
 			.and_then(|value| value.checked_sub(history))
-			.and_then(|value| value.checked_sub(size_of::<FusedRegion>()))
+			.and_then(|value| value.checked_sub(size_of::<BoundRegion>()))
 			.ok_or(Error::Budget("fused region storage"))?;
 		if history > source.limits.max_provenance_bytes || !source.limits.fits_metadata(metadata) {
 			return Err(Error::Budget("fused region storage"));
@@ -179,69 +152,20 @@ pub(super) fn check_order(
 	Ok(())
 }
 
-/// Strictly terminal post-fusion finite region (immutable, read-only).
-/// No conversion exists back to `QuantumRegion`, `BoundRegion`, or `RegionPlan`.
-#[derive(Debug, Clone)]
-pub struct FusedRegion {
-	storage: StorageUsage,
-	snapshot_id: FusedSnapshotId,
-	source_bound_snapshot_id: BoundSnapshotId,
-	source_region_snapshot_id: RegionSnapshotId,
-	num_qubits: usize,
-	num_bits: usize,
-	instructions: Vec<Instruction>,
-	bindings: BTreeMap<ParameterId, f64>,
-	limits: ProgramLimits,
-	dependencies: Vec<DependencyEdge>,
-	provenance: Arc<ProvenanceGraph>,
-}
-
-impl FusedRegion {
-	pub(super) fn from_verified(source: BoundRegion, order: VerifiedFusionOrder) -> Result<Self> {
-		if order.source != source.snapshot_id {
-			return Err(Error::InvalidId);
-		}
-		Ok(Self {
-			storage: order.storage,
-			snapshot_id: fresh_fused_snapshot_id()?,
-			source_bound_snapshot_id: source.snapshot_id,
-			source_region_snapshot_id: source.source_snapshot_id,
-			num_qubits: source.num_qubits,
-			num_bits: source.num_bits,
-			instructions: order.instructions,
-			bindings: source.bindings,
-			limits: source.limits,
-			dependencies: order.dependencies,
-			provenance: order.provenance,
-		})
-	}
-
+impl VerifiedFusionOrder {
+	/// The source checked for structural consistency.
 	#[must_use]
-	pub const fn snapshot_id(&self) -> FusedSnapshotId {
-		self.snapshot_id
-	}
-	#[must_use]
-	pub const fn source_bound_snapshot_id(&self) -> BoundSnapshotId {
-		self.source_bound_snapshot_id
-	}
-	#[must_use]
-	pub const fn source_region_snapshot_id(&self) -> RegionSnapshotId {
-		self.source_region_snapshot_id
-	}
-	#[must_use]
-	pub const fn num_qubits(&self) -> usize {
-		self.num_qubits
-	}
-	#[must_use]
-	pub const fn num_bits(&self) -> usize {
-		self.num_bits
+	pub const fn source_snapshot_id(&self) -> BoundSnapshotId {
+		self.source
 	}
 	#[must_use]
 	pub fn instructions(&self) -> &[Instruction] {
 		&self.instructions
 	}
-	pub(crate) fn into_instructions(self) -> Vec<Instruction> {
-		self.instructions
+	/// Discard occurrence and history metadata, retaining only the operations.
+	#[must_use]
+	pub fn into_operations(self) -> Vec<Operation> {
+		self.instructions.into_iter().map(|i| i.operation).collect()
 	}
 	#[must_use]
 	pub fn dependencies(&self) -> &[DependencyEdge] {
@@ -250,14 +174,6 @@ impl FusedRegion {
 	#[must_use]
 	pub fn provenance(&self) -> &ProvenanceGraph {
 		&self.provenance
-	}
-	#[must_use]
-	pub const fn bindings(&self) -> &BTreeMap<ParameterId, f64> {
-		&self.bindings
-	}
-	#[must_use]
-	pub const fn limits(&self) -> ProgramLimits {
-		self.limits
 	}
 	#[must_use]
 	pub const fn matrix_bytes(&self) -> usize {
@@ -277,12 +193,6 @@ impl FusedRegion {
 		super::depth::instruction_depths(&self.instructions, &self.dependencies, |_| false).0
 	}
 	#[must_use]
-	pub fn requires_density_matrix(&self) -> bool {
-		self.instructions
-			.iter()
-			.any(|instruction| instruction.operation.contains_channel())
-	}
-	#[must_use]
 	pub fn stochastic_order(&self) -> Vec<OccurrenceId> {
 		self.instructions
 			.iter()
@@ -290,68 +200,20 @@ impl FusedRegion {
 			.map(|instruction| instruction.id)
 			.collect()
 	}
-	/// Count retained oracle occurrences recursively, including nested `Conditional`s.
-	/// # Errors
-	/// Rejects query-count overflow.
-	pub fn oracle_query_count(&self) -> Result<usize> {
-		self.instructions
-			.iter()
-			.try_fold(0usize, |total, instruction| {
-				total
-					.checked_add(instruction.operation.nested_oracle_query_count()?)
-					.ok_or(Error::Budget("oracle queries"))
-			})
-	}
-	/// Conservative live fused-region bytes including distinct matrix allocations.
-	/// # Errors
-	/// Rejects storage arithmetic overflow.
-	pub fn retained_bytes(&self) -> Result<usize> {
-		self.retained_bytes_with(&mut RetainedStorage::default())
-	}
-	/// Include metadata for this fused region and payloads new to the walk.
+	/// Count this witness and its distinct retained payloads in a shared walk.
 	/// # Errors
 	/// Rejects storage arithmetic overflow.
 	pub fn retained_bytes_with(&self, storage: &mut RetainedStorage) -> Result<usize> {
 		storage.measure(|walk| {
-			let mut bytes = size_of::<Self>();
-			add_retained(
-				&mut bytes,
-				self.instructions
-					.capacity()
-					.checked_mul(size_of::<Instruction>())
-					.ok_or(Error::Budget("fused storage"))?,
-			)?;
-			add_retained(
-				&mut bytes,
-				self.dependencies
-					.capacity()
-					.checked_mul(size_of::<DependencyEdge>())
-					.ok_or(Error::Budget("fused storage"))?,
-			)?;
-			add_retained(
-				&mut bytes,
-				self.bindings
-					.len()
-					.checked_mul(const { size_of::<(ParameterId, f64)>() + 5 * size_of::<usize>() })
-					.ok_or(Error::Budget("fused storage"))?,
-			)?;
-			add_retained(&mut bytes, self.provenance.retained_bytes()?)?;
-			for instruction in &self.instructions {
-				if let Some(source) = &instruction.source {
-					add_retained(
-						&mut bytes,
-						source
-							.source()
-							.len()
-							.checked_add(const { 3 * size_of::<usize>() })
-							.ok_or(Error::Budget("fused storage"))?,
-					)?;
-				}
-				add_retained(&mut bytes, instruction.operation.operand_storage_bytes()?)?;
-				add_retained(&mut bytes, walk.operation(&instruction.operation)?)?;
-				add_retained(&mut bytes, instruction.angle_target_storage_bytes()?)?;
-			}
-			Ok(bytes)
+			BoundRegion::schedule_bytes(
+				&self.instructions,
+				self.instructions.capacity(),
+				self.dependencies.capacity(),
+				self.provenance(),
+				walk,
+			)?
+			.checked_add(size_of::<Self>())
+			.ok_or(Error::Budget("fused storage"))
 		})
 	}
 }
