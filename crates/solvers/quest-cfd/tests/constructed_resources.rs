@@ -175,8 +175,8 @@ fn actual_inverse_schedule_and_real_diagonal_recipe_charge_repeated_attempts()
 	let inv = r
 		.inverse
 		.ok_or(CfdError::Assembly("missing inverse cost"))?;
-	assert_eq!(inv.oracle_calls_forward, 2 * inv.degree);
-	assert_eq!(inv.oracle_calls_adjoint, 2 * inv.degree);
+	assert_eq!(inv.oracle_calls_forward, inv.degree);
+	assert_eq!(inv.oracle_calls_adjoint, inv.degree);
 	assert_eq!(inv.count.forward.gates, inv.count.adjoint.gates);
 	assert!(
 		inv.projector_response_bound.is_none() && inv.execution_amplitude_error_bound.is_none()
@@ -187,6 +187,11 @@ fn actual_inverse_schedule_and_real_diagonal_recipe_charge_repeated_attempts()
 	// Two passes scan all four rows and query the two coordinates of the first block.
 	assert_eq!(sampling.validation_queries, 4);
 	assert_eq!(sampling.validation_work, 8 * 128 + 4 * 2);
+	assert_eq!(
+		sampling.attempted_inverse_oracle_calls,
+		sampling.attempted_shots
+			* u64::try_from(inv.degree).map_err(|_| CfdError::InvalidInput("test degree"))?
+	);
 	assert_eq!(
 		sampling.attempted_inverse_primitives,
 		sampling.attempted_shots

@@ -144,11 +144,12 @@ must bound this **conditional normalized observable**, including postselection
 amplification and the initial-ensemble to physical-target discrepancy. A raw
 amplitude-error bound alone cannot serve as that bias bound.
 
-`sampling_cost` reports one fresh coherent preparation and complete inverse per
-attempt, the existing preparation elementary-gate count multiplied by attempts,
-`2*degree` matching-oracle calls per attempt, and measured register bits. It reads the
-classical work from the observable: decoding plus `selection_work` on **every attempt**,
-and the whole `query_work` on the first N selected outcomes. These are estimates of repeated
+`sampling_cost` charges one fresh coherent preparation and one complete inverse
+per attempt. It counts the matching queries in the prepared schedule (d at
+degree d) and multiplies them, the preparation gate count and the measured
+register width by the number of attempts. It charges decoding plus the
+observable’s `selection_work` on **every attempt** and the whole `query_work`
+on the first N selected outcomes. These are estimates of repeated
 circuits, not actual measurement records or free oracle calls. Matching-oracle
 execution/compilation has its own resource receipt; it is not an elementary gate.
 Thus the returned counters do not establish complete elementary-gate or end-to-end

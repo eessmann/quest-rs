@@ -240,9 +240,10 @@ fn successful_apply_receipts_cover_every_child_and_source_query() -> TestResult 
 		transform
 			.schedule()
 			.visit_steps(adjoint, |step| -> quest::qsvt::Result<()> {
-				if let TransformStep::Oracle { adjoint, response } = step {
-					let controls = Controls::new(16, usize::from(response) * 16)?;
-					let receipt = reference.apply(&mut register, adjoint, controls)?.telemetry;
+				if let TransformStep::Oracle { adjoint } = step {
+					let receipt = reference
+						.apply(&mut register, adjoint, Controls::NONE)?
+						.telemetry;
 					accumulate(&mut expected, receipt.routing)
 						.map_err(|_| quest::Error::Overflow)?;
 					queries += 1;
@@ -256,7 +257,7 @@ fn successful_apply_receipts_cover_every_child_and_source_query() -> TestResult 
 			.telemetry;
 		assert!(receipt.exact);
 		assert_eq!(receipt.source_queries, queries);
-		assert_eq!(receipt.source_queries, 6);
+		assert_eq!(receipt.source_queries, 3);
 		assert_eq!(receipt.child_events, events);
 		assert_eq!(counters(receipt.routing), expected);
 		assert_eq!(environment.view().allocated_bytes(), retained);

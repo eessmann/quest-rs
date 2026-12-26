@@ -124,10 +124,6 @@ impl TransformLayout {
 		}
 		Ok(())
 	}
-	/// The controls of a step in one response branch.
-	pub const fn branch(&self, response: bool, outer: Controls) -> Controls {
-		outer.also(self.response_mask, response)
-	}
 	pub fn response_gates<E>(
 		&self,
 		step: TransformStep,
@@ -147,7 +143,7 @@ impl TransformLayout {
 				visit(gate(
 					ReplayKind::Phase(angle),
 					None,
-					self.branch(true, controls),
+					controls.with_one(self.response_mask),
 				))
 			}
 			TransformStep::Projector { .. } | TransformStep::Oracle { .. } => Ok(()),
@@ -186,7 +182,10 @@ impl TransformLayout {
 				if basis & controls.mask() != controls.value() {
 					continue;
 				}
-				let factor = if projector.contains(basis) {
+				// The response may be a rank bit. Its Z sign reverses
+				// the projector phase on the entire response-one sector.
+				let response_zero = basis & self.response_mask == 0;
+				let factor = if projector.contains(basis) == response_zero {
 					positive
 				} else {
 					negative

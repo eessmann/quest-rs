@@ -242,7 +242,7 @@ fn probability_observation_preserves_all_branches_and_collective_admission()
 	assert_eq!(cost.attempted_state_preparations, plan.attempted_shots);
 	assert_eq!(
 		cost.inverse_matching_oracle_calls,
-		plan.attempted_shots * 2 * u64::try_from(prepared.report().polynomial_degree)?
+		plan.attempted_shots * u64::try_from(prepared.report().polynomial_degree)?
 	);
 	assert_eq!(
 		cost.classical_selected_sample_work,

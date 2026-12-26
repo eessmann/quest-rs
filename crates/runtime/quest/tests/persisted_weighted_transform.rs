@@ -427,8 +427,8 @@ fn immutable_persisted_three_term_cold_whole_u_and_literal_adjoint() -> Result {
 		|applied| {
 			let telemetry = applied.telemetry;
 			verify_that!(telemetry.exact, eq(true))?;
-			verify_that!(telemetry.source_queries, eq(6))?;
-			verify_that!(telemetry.child_events, eq(18))?;
+			verify_that!(telemetry.source_queries, eq(3))?;
+			verify_that!(telemetry.child_events, eq(9))?;
 			verify_that!(
 				telemetry.routing.point_to_point_sent_bytes > 0,
 				eq(parts > 1)

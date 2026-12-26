@@ -21,6 +21,50 @@ fn shift(width: usize, offset: usize) -> quest_qsvt::Result<TensorShiftEncoding>
 	)
 }
 
+// A one-bit cyclic shift is a single X, so each source query is visible
+// in the gate stream independently of the semantic step count.
+#[googletest::gtest]
+fn both_response_states_share_every_source_query() -> googletest::Result<()> {
+	use quest_qsvt::replay::TransformStep;
+	let policy = NumericalPolicy::default();
+	let source = shift(1, 1)?;
+	for degree in (0..=9).chain([50, 51]) {
+		let schedule = TransformSchedule::from_parts(
+			source.descriptor()?,
+			vec![0.1; degree + 1],
+			0.0,
+			policy,
+		)?;
+		let transform = ReplayTransform::from_schedule(source.clone(), schedule, policy)?;
+		for adjoint in [false, true] {
+			let mut queries = 0;
+			let mut rotations = 0;
+			transform
+				.schedule()
+				.visit_steps::<quest_qsvt::Error>(adjoint, |step| {
+					match step {
+						TransformStep::Oracle { .. } => queries += 1,
+						TransformStep::Projector { .. } => rotations += 1,
+						_ => {}
+					}
+					Ok(())
+				})?;
+			googletest::expect_eq!(queries, degree);
+			googletest::expect_eq!(rotations, degree + 1);
+			let mut shifts = 0;
+			transform.visit_gates(adjoint, |gate| {
+				if gate.target == Some(0) {
+					googletest::expect_eq!(gate.control_mask, 0);
+					shifts += 1;
+				}
+				Ok(())
+			})?;
+			googletest::expect_eq!(shifts, degree);
+		}
+	}
+	Ok(())
+}
+
 fn stencil() -> quest_qsvt::Result<StructuredStencilEncoding> {
 	StructuredStencilEncoding::new(
 		1,
