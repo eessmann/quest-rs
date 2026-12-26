@@ -261,7 +261,7 @@ impl NumericalPasses for BoundRegion {
 						)
 					},
 				)?
-				&& let Some(inputs) = proposal.commit(previous, &mut prepared, previous.id)?
+				&& let Some(inputs) = proposal.commit(previous, &mut prepared, Some(previous.id))?
 			{
 				report.rewrites.push(Rewrite {
 					kind: RewriteKind::NumericalFusion,

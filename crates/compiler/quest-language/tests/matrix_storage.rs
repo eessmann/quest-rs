@@ -396,16 +396,9 @@ fn publish_exact_rewrite_rejects_lost_mandatory_edge_and_fabricated_numerical_op
 	));
 	let dependencies = bound.dependencies().to_vec();
 	let mut fabricated = instructions;
+	let mut history = quest_language::quantum::ProvenanceGraph::edit(history, usize::MAX)?;
 	fabricated.push(quest_language::quantum::Instruction {
-		id: quest_language::quantum::OccurrenceId {
-			owner: bound
-				.instructions()
-				.first()
-				.ok_or(Error::InvalidId)?
-				.id
-				.owner,
-			index: 99,
-		},
+		id: history.allocate_occurrence()?,
 		provenance: fabricated.first().ok_or(Error::InvalidId)?.provenance,
 		source: None,
 		operation: Operation::Numerical {
@@ -416,7 +409,7 @@ fn publish_exact_rewrite_rejects_lost_mandatory_edge_and_fabricated_numerical_op
 		angle_targets: [].into(),
 	});
 	expect_true!(matches!(
-		bound.publish_exact_rewrite(fabricated, dependencies, history),
+		bound.publish_exact_rewrite(fabricated, dependencies, history.into()),
 		Err(Error::Unsupported(_))
 	));
 	Ok(())

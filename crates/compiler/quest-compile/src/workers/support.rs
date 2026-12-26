@@ -1,8 +1,8 @@
 //! Private shared candidate binding, provenance, and replacement helpers.
 use super::WorkerError;
 use crate::{
-	Angle, BoundAngleTarget, Control, ControlState, Error, Gate, OccurrenceId, ProvenanceGraph,
-	ProvenanceId, QuantumRegion, QubitId,
+	Angle, BoundAngleTarget, Control, ControlState, Error, Gate, ProvenanceGraph, ProvenanceId,
+	QuantumRegion, QubitId,
 };
 use dashu_base::BitTest;
 use quest_language::quantum::model::{Occurrence, SemanticOperation};
@@ -206,13 +206,11 @@ impl ProvenanceBudget {
 	}
 	pub(crate) fn finish(
 		self,
-		mut graph: ProvenanceGraph,
-		next: usize,
+		graph: ProvenanceGraph,
 	) -> Result<Arc<ProvenanceGraph>, WorkerError> {
 		if graph.retained_bytes()? > self.remaining {
 			return Err(WorkerError::Budget("aggregate provenance bytes"));
 		}
-		graph.retain_next_occurrence(next);
 		Ok(Arc::new(graph))
 	}
 	pub(crate) fn copy(&mut self, inputs: &[Occurrence]) -> Result<Vec<ProvenanceId>, WorkerError> {
@@ -229,7 +227,6 @@ pub(super) fn replacement(
 	sequence: &Sequence,
 	interface: &[QubitId],
 	inputs: &[Occurrence],
-	next: &mut usize,
 	budget: &mut ProvenanceBudget,
 	graph: &mut ProvenanceGraph,
 ) -> Result<(Vec<Occurrence>, ProvenanceId), WorkerError> {
@@ -246,14 +243,7 @@ pub(super) fn replacement(
 		let id = if index == 0 {
 			first.id
 		} else {
-			let id = OccurrenceId {
-				owner: first.id.owner,
-				index: *next,
-			};
-			*next = next
-				.checked_add(1)
-				.ok_or(WorkerError::Budget("occurrence identities"))?;
-			id
+			graph.allocate_occurrence()?
 		};
 		output.push(Occurrence {
 			id,
@@ -275,7 +265,6 @@ pub(crate) fn candidate_replacement(
 	sequence: &Sequence,
 	interface: &[QubitId],
 	inputs: &[Occurrence],
-	next: &mut usize,
 	budget: &mut ProvenanceBudget,
 	graph: &mut ProvenanceGraph,
 ) -> Result<(Vec<Occurrence>, ProvenanceId), WorkerError> {
@@ -294,13 +283,7 @@ pub(crate) fn candidate_replacement(
 		.try_reserve_exact(sequence.operations.len())
 		.map_err(|_| WorkerError::Budget("candidate allocation"))?;
 	for operation in &sequence.operations {
-		let id = OccurrenceId {
-			owner: first.id.owner,
-			index: *next,
-		};
-		*next = next
-			.checked_add(1)
-			.ok_or(WorkerError::Budget("candidate occurrence identities"))?;
+		let id = graph.allocate_occurrence()?;
 		output.push(Occurrence {
 			id,
 			provenance,

@@ -119,8 +119,8 @@ pub fn bound_as_ideal(bound: &BoundRegion) -> Result<Option<QuantumRegion>> {
 		operands
 			.targets()
 			.first()
-			.map(|q| q.owner)
-			.or_else(|| operands.controls().first().map(|c| c.qubit().owner))
+			.map(|q| q.owner())
+			.or_else(|| operands.controls().first().map(|c| c.qubit().owner()))
 	}) else {
 		return Ok(None);
 	};

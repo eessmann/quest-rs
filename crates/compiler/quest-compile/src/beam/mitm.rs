@@ -264,7 +264,6 @@ pub(super) fn exact_mitm_candidate_from_tracked(
 		local_work = report.local_work;
 		let mut budget = ProvenanceBudget::new(proof_limits);
 		let mut graph = budget.edit(&source)?;
-		let mut next = graph.next_occurrence();
 		let region_limits = Limits {
 			qubits: proof_limits.qubits.min(2),
 			..proof_limits
@@ -326,7 +325,6 @@ pub(super) fn exact_mitm_candidate_from_tracked(
 						certificate.candidate(),
 						&interface,
 						region,
-						&mut next,
 						&mut budget,
 						&mut graph,
 					)?;
@@ -345,7 +343,7 @@ pub(super) fn exact_mitm_candidate_from_tracked(
 						source.occurrences().get(end..).ok_or(Error::InvalidId)?,
 					);
 					report.after_operations = output.len();
-					report.provenance = budget.finish(graph, next)?;
+					report.provenance = budget.finish(graph)?;
 					report.outcome = Some(MitmResult::Candidate(ExactRegionCertificate {
 						occurrences: inputs,
 						provenance,

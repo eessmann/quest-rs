@@ -51,17 +51,13 @@ impl VerifiedFusionOrder {
 		dependencies: Vec<DependencyEdge>,
 		provenance: Arc<ProvenanceGraph>,
 	) -> Result<Self> {
-		let owner = source
-			.instructions
-			.first()
-			.map(|i| i.id.owner)
-			.or_else(|| source.bindings.keys().next().map(|p| p.owner))
-			.or_else(|| instructions.first().map(|i| i.id.owner));
+		let owner = source.provenance.owner();
+		if provenance.owner() != owner {
+			return Err(Error::InvalidId);
+		}
 		let mut validator =
 			QuantumRegionBuilder::with_limits(source.num_qubits, source.num_bits, source.limits)?;
-		if let Some(owner) = owner {
-			validator.owner = owner;
-		}
+		validator.owner = owner;
 		if instructions.len() > source.limits.max_operations {
 			return Err(Error::Budget("operation count"));
 		}
@@ -71,7 +67,7 @@ impl VerifiedFusionOrder {
 		let positions = check_order(&instructions, &dependencies)?;
 		for instruction in &instructions {
 			provenance.node(instruction.provenance)?;
-			if Some(instruction.id.owner) != owner {
+			if !provenance.owns(instruction.id) {
 				return Err(Error::InvalidId);
 			}
 			validator.validate_bound_operation(&instruction.operation, 0)?;

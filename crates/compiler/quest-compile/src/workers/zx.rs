@@ -371,7 +371,6 @@ impl ZxPasses for QuantumRegion {
 		}
 		let mut budget = ProvenanceBudget::new(limits);
 		let mut graph = budget.edit(&self)?;
-		let mut next = graph.next_occurrence();
 		let mut output = Vec::new();
 		output
 			.try_reserve_exact(self.occurrences().len())
@@ -402,7 +401,6 @@ impl ZxPasses for QuantumRegion {
 							certificate.candidate(),
 							&interface,
 							region,
-							&mut next,
 							&mut budget,
 							&mut graph,
 						)?;
@@ -443,7 +441,7 @@ impl ZxPasses for QuantumRegion {
 			}
 		}
 		report.after_operations = output.len();
-		report.provenance = budget.finish(graph, next)?;
+		report.provenance = budget.finish(graph)?;
 		if report.accepted.is_empty() {
 			return Ok((self, report));
 		}
@@ -519,7 +517,6 @@ pub(crate) fn zx_candidate_from_mode_tracked(
 		let mut report = ZxReport::new(&source);
 		let mut budget = ProvenanceBudget::new(limits);
 		let mut graph = budget.edit(&source)?;
-		let mut next = graph.next_occurrence();
 		for offset in start_offset..source.occurrences().len() {
 			let QuantumWindow {
 				end,
@@ -563,7 +560,6 @@ pub(crate) fn zx_candidate_from_mode_tracked(
 				certificate.candidate(),
 				&interface,
 				region,
-				&mut next,
 				&mut budget,
 				&mut graph,
 			)?;
@@ -586,7 +582,7 @@ pub(crate) fn zx_candidate_from_mode_tracked(
 			});
 			report.after_operations = output.len();
 			report.candidate_window = Some((offset, end));
-			report.provenance = budget.finish(graph, next)?;
+			report.provenance = budget.finish(graph)?;
 			let (program, claim) = crate::optimize::publish_region(
 				&source,
 				output,

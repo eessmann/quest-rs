@@ -31,6 +31,12 @@ replay give different guarantees. A numerical product can change rounding and
 has no certified error bound. Earlier certificates remain scoped to their
 original targets and replacements.
 
+Bound parity and portable rewrites check the live claim against the input and
+replacement regions before publishing the result. Checked publication retains
+the original source snapshot and parameter bindings, checks wire dependencies
+and allocates a fresh bound snapshot. A historical claim cannot authorize
+this transition.
+
 Portable search reports use `CostLabel::Exact(n)`, `UpperBound(n)` or
 `Unknown` for each figure. `PortableScore::compare` returns `Ok(None)` when
 the figures cannot establish an order. Search retains the incumbent in

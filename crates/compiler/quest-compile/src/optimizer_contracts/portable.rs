@@ -1,7 +1,7 @@
 //! Deployment-free portable optimization contracts and orchestration.
 use super::{
 	ApproximationMode, BudgetLease, BudgetLedger, BudgetUsage, CliffordCost, OptimizationLimits,
-	OptimizerSnapshot, PortableClaimKind, PortableProvenance, PortableScopedClaim, StopReason,
+	PortableClaimKind, PortableProvenance, PortableScopedClaim, StopReason,
 };
 use crate::{
 	BeamOptions, BoundRegion, ClassicalPass, CompilerError, Error, ExactOptions, ExactPasses,
@@ -711,6 +711,7 @@ impl PortableOptimizer<BoundRegion> {
 		let before_score = Some(score_bound(self.staged.value(), objective, &ledger)?);
 		let mut skipped = Vec::new();
 		if let Some(ideal) = crate::beam::bound_as_ideal_region(self.staged.value())? {
+			let input = ideal.snapshot_id();
 			let sub = PortableOptimizer::from_region_with_ledger(
 				crate::Staged::new(ideal),
 				self.options.clone(),
@@ -720,11 +721,8 @@ impl PortableOptimizer<BoundRegion> {
 			let sub_stop = sub.stop_reason();
 			let sub_rounds = sub.report().rounds();
 			let sub_generated = sub.report().generated();
-			let sub_kind = sub.claim().kind();
-			let candidate_bound = sub
-				.into_value()
-				.bind(&[])?
-				.preserve_source_snapshot(self.staged.value());
+			let link = sub.claim().into_scoped_claim();
+			let candidate_bound = sub.into_value().bind(&[])?;
 			let cand_score = score_bound(&candidate_bound, objective, &ledger)?;
 			let is_better = before_score.is_none_or(|cur| {
 				cand_score
@@ -732,16 +730,11 @@ impl PortableOptimizer<BoundRegion> {
 					.is_ok_and(|ord| ord == Some(Ordering::Less))
 			});
 			if is_better {
+				let (source, mut prov) = self.staged.into_parts();
+				let (candidate_bound, claim) =
+					crate::optimize::publish_bound_rewrite(source, input, candidate_bound, link)?;
 				let lease = ledger.admit_bound(&candidate_bound, 0)?;
-				let mut prov = self.staged.provenance().clone();
-				let step = PortableScopedClaim::unchanged(OptimizerSnapshot::Bound(
-					self.staged.value().snapshot_id(),
-				))
-				.changed(
-					OptimizerSnapshot::Bound(candidate_bound.snapshot_id()),
-					sub_kind,
-				);
-				prov.advance(step, None)?;
+				prov.advance(PortableScopedClaim::from_scoped(claim)?, None)?;
 				let staged = crate::Staged::from_parts(candidate_bound, prov);
 				let report = PortableSearchReport {
 					claim: *staged.claim(),

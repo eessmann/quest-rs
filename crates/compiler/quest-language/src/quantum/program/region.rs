@@ -207,6 +207,7 @@ impl QuantumRegion {
 		limits: ProgramLimits,
 		provenance: Arc<ProvenanceGraph>,
 	) -> Result<Self> {
+		provenance.check_interface(owner, num_qubits, num_bits, parameters.len())?;
 		let mut validator = QuantumRegionBuilder::with_limits(num_qubits, num_bits, limits)?;
 		validator.owner = owner;
 		if parameters.iter().any(String::is_empty)
@@ -222,7 +223,7 @@ impl QuantumRegion {
 		let mut staged = validator.storage.stage();
 		let mut bytes = 0usize;
 		for occurrence in &occurrences {
-			if occurrence.id.owner != owner || !ids.insert(occurrence.id) {
+			if !provenance.owns(occurrence.id) || !ids.insert(occurrence.id) {
 				return Err(Error::InvalidId);
 			}
 			validator.validate_operation(&occurrence.operation, 0)?;

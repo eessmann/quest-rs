@@ -20,9 +20,7 @@
 //! forecasts. They do not impose a wall-clock deadline or a process-RSS bound.
 use super::linear::{self, Work};
 use crate::ProvenanceGraph;
-use crate::{
-	Angle, Cnot, Error, Gate, LinearOptions, LinearRewrite, QuantumRegion, QubitId, RBig, Result,
-};
+use crate::{Angle, Cnot, Error, Gate, LinearOptions, LinearRewrite, QuantumRegion, RBig, Result};
 use dashu_base::BitTest;
 use dashu_base::Signed;
 use dashu_int::IBig;
@@ -519,9 +517,9 @@ fn adapter(operation: &SemanticOperation) -> Option<AffinePhaseOperation> {
 		_ => None,
 	}
 }
-fn operation(value: AffinePhaseOperation, owner: u64) -> Result<SemanticOperation> {
+fn operation(value: AffinePhaseOperation, region: &QuantumRegion) -> Result<SemanticOperation> {
 	let (gate, target) = match value {
-		AffinePhaseOperation::Cnot(gate) => return Ok(linear::cnot_operation(gate, owner)),
+		AffinePhaseOperation::Cnot(gate) => return linear::cnot_operation(gate, region),
 		AffinePhaseOperation::GlobalPhase { coefficient } => {
 			return Ok(SemanticOperation::GlobalPhase {
 				angle: Angle::rational_pi(coefficient)?,
@@ -540,11 +538,7 @@ fn operation(value: AffinePhaseOperation, owner: u64) -> Result<SemanticOperatio
 	};
 	Ok(SemanticOperation::Gate {
 		gate,
-		targets: vec![QubitId {
-			owner,
-			index: target,
-		}]
-		.into(),
+		targets: [region.qubit(target)?].into(),
 		controls: Arc::from([]),
 	})
 }
@@ -665,7 +659,7 @@ impl ParityPasses for QuantumRegion {
 		let operations = synthesized
 			.operations
 			.into_iter()
-			.map(|value| operation(value, self.owner()))
+			.map(|value| operation(value, &self))
 			.collect::<Result<Vec<_>>>()?;
 		let mut graph = ProvenanceGraph::edit(
 			Arc::clone(self.provenance_arc()),
@@ -772,7 +766,7 @@ impl ParityPasses for QuantumRegion {
 				let operations = result
 					.operations
 					.into_iter()
-					.map(|value| operation(value, self.owner()))
+					.map(|value| operation(value, &self))
 					.collect::<Result<Vec<_>>>()?;
 				work.charge(window.len())?;
 				let (replacement, rewrite) =

@@ -17,6 +17,14 @@ use std::{
 	sync::Arc,
 };
 
+/// An immutable executable snapshot tied to its original binding source.
+/// Source identity is retained through checked publication.
+/// ```compile_fail,E0599
+/// use quest_language::quantum::BoundRegion;
+/// fn adopt(candidate: BoundRegion, source: &BoundRegion) -> BoundRegion {
+///     candidate.preserve_source_snapshot(source)
+/// }
+/// ```
 #[derive(Debug, Clone)]
 pub struct BoundRegion {
 	pub(super) storage: StorageUsage,
@@ -159,12 +167,12 @@ impl BoundRegion {
 	pub const fn provenance_arc(&self) -> &Arc<ProvenanceGraph> {
 		&self.provenance
 	}
-	/// Preserve the original region snapshot identity across a checked symbolic
-	/// candidate binding whose source is derived from `source`.
+	/// Consume a candidate into the inputs for checked rewrite publication.
 	#[must_use]
-	pub const fn preserve_source_snapshot(mut self, source: &Self) -> Self {
-		self.source_snapshot_id = source.source_snapshot_id;
-		self
+	pub fn into_rewrite_parts(
+		self,
+	) -> (Vec<Instruction>, Vec<DependencyEdge>, Arc<ProvenanceGraph>) {
+		(self.instructions, self.dependencies, self.provenance)
 	}
 
 	/// Consume a bound region through a verified fusion order into a strictly
@@ -193,17 +201,13 @@ impl BoundRegion {
 		dependencies: Vec<DependencyEdge>,
 		provenance: Arc<ProvenanceGraph>,
 	) -> Result<Self> {
-		let owner = self
-			.instructions
-			.first()
-			.map(|i| i.id.owner)
-			.or_else(|| self.bindings.keys().next().map(|p| p.owner))
-			.or_else(|| instructions.first().map(|i| i.id.owner));
+		let owner = self.provenance.owner();
+		if provenance.owner() != owner {
+			return Err(Error::InvalidId);
+		}
 		let mut validator =
 			QuantumRegionBuilder::with_limits(self.num_qubits, self.num_bits, self.limits)?;
-		if let Some(owner) = owner {
-			validator.owner = owner;
-		}
+		validator.owner = owner;
 		if instructions.len() > self.limits.max_operations {
 			return Err(Error::Budget("operation count"));
 		}
@@ -214,7 +218,7 @@ impl BoundRegion {
 		let mut ids = BTreeSet::new();
 		for instruction in &instructions {
 			provenance.node(instruction.provenance)?;
-			if Some(instruction.id.owner) != owner || !ids.insert(instruction.id) {
+			if !provenance.owns(instruction.id) || !ids.insert(instruction.id) {
 				return Err(Error::InvalidId);
 			}
 			// Exact portable rewrites may emit gates, global phases, and barriers,

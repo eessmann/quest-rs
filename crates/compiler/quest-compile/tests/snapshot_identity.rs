@@ -68,4 +68,32 @@ mod snapshot_tests {
 		);
 		Ok(())
 	}
+
+	#[gtest]
+	fn portable_bound_rewrite_keeps_the_source_bindings_and_links_the_result() -> Result<()> {
+		let mut builder = QuantumRegionBuilder::new(1, 0)?;
+		let q = builder.qubit(0)?;
+		let p = builder.parameter("theta")?;
+		builder.gate(Gate::H, &[q], &[])?;
+		builder.gate(Gate::H, &[q], &[])?;
+		builder.gate(Gate::Rz(Angle::parameter(p)?), &[q], &[])?;
+		let source = builder.finish()?;
+		let ideal = source.snapshot_id();
+		let bound = source.bind(&[(p, 0.25)])?;
+		let input = bound.snapshot_id();
+		let outcome = PortableOptimizer::from_bound(bound, PortableOptions::default())?
+			.search(BeamOptions::default())?;
+		let result = outcome.value();
+		expect_eq!(result.instructions().len(), 1);
+		expect_eq!(result.source_snapshot_id(), ideal);
+		expect_eq!(result.binding_storage().get(&p), Some(&0.25));
+		expect_ne!(result.snapshot_id(), input);
+		expect_eq!(outcome.claim().input(), OptimizerSnapshot::Bound(input));
+		expect_eq!(
+			outcome.claim().output(),
+			OptimizerSnapshot::Bound(result.snapshot_id())
+		);
+		expect_eq!(outcome.claim().kind(), PortableClaimKind::ExactAlgebra);
+		Ok(())
+	}
 }

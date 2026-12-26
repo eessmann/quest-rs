@@ -124,7 +124,6 @@ pub(crate) fn synthesize_rotations_tracked(
 		let epsilon = quest_math::dyadic_from_bits(epsilon_per_rotation.to_bits(), limits)?;
 		let mut budget = ProvenanceBudget::new(limits);
 		let mut graph = budget.edit(&source)?;
-		let mut next = graph.next_occurrence();
 		let mut output = Vec::new();
 		for (offset, occurrence) in source.occurrences().iter().enumerate() {
 			if let Some(target) = rotation(&occurrence.operation, limits)? {
@@ -172,7 +171,6 @@ pub(crate) fn synthesize_rotations_tracked(
 					lifted.sequence(),
 					&interface,
 					std::slice::from_ref(occurrence),
-					&mut next,
 					&mut budget,
 					&mut graph,
 				)?;
@@ -200,13 +198,23 @@ pub(crate) fn synthesize_rotations_tracked(
 				version: 3,
 				scope: crate::EvidenceScope::HistoricalLocalCertificate,
 				location: crate::EvidenceLocation::Finite {
-					occurrence: certificate.occurrence,
-					targets: certificate.targets.to_vec(),
-					controls: certificate.controls.to_vec(),
+					occurrence: certificate.occurrence.into(),
+					targets: certificate
+						.targets
+						.iter()
+						.copied()
+						.map(Into::into)
+						.collect(),
+					controls: certificate
+						.controls
+						.iter()
+						.copied()
+						.map(Into::into)
+						.collect(),
 					outputs: output
 						.iter()
 						.filter(|o| o.provenance == certificate.provenance)
-						.map(|o| o.id)
+						.map(|o| o.id.into())
 						.collect(),
 					input: source.snapshot_id(),
 					output: certificate.provenance,
@@ -221,7 +229,7 @@ pub(crate) fn synthesize_rotations_tracked(
 			graph.append_evidence(Arc::new(evidence), budget.remaining)?;
 		}
 		report.after_operations = output.len();
-		report.provenance = budget.finish(graph, next)?;
+		report.provenance = budget.finish(graph)?;
 		if report.rotations.is_empty() {
 			report.operator_error_bound = None;
 			return Ok((source, report));
@@ -289,7 +297,6 @@ fn synthesize_rotations_inner(
 	let epsilon = quest_math::dyadic_from_bits(epsilon_per_rotation.to_bits(), limits)?;
 	let mut budget = ProvenanceBudget::new(limits);
 	let mut graph = budget.edit(&source)?;
-	let mut next = graph.next_occurrence();
 	let mut output = Vec::new();
 	for (_offset, occurrence) in source.occurrences().iter().enumerate() {
 		if let Some(target) = rotation(&occurrence.operation, limits)? {
@@ -333,7 +340,6 @@ fn synthesize_rotations_inner(
 				lifted.sequence(),
 				&interface,
 				std::slice::from_ref(occurrence),
-				&mut next,
 				&mut budget,
 				&mut graph,
 			)?;
@@ -361,13 +367,23 @@ fn synthesize_rotations_inner(
 			version: 3,
 			scope: crate::EvidenceScope::HistoricalLocalCertificate,
 			location: crate::EvidenceLocation::Finite {
-				occurrence: certificate.occurrence,
-				targets: certificate.targets.to_vec(),
-				controls: certificate.controls.to_vec(),
+				occurrence: certificate.occurrence.into(),
+				targets: certificate
+					.targets
+					.iter()
+					.copied()
+					.map(Into::into)
+					.collect(),
+				controls: certificate
+					.controls
+					.iter()
+					.copied()
+					.map(Into::into)
+					.collect(),
 				outputs: output
 					.iter()
 					.filter(|o| o.provenance == certificate.provenance)
-					.map(|o| o.id)
+					.map(|o| o.id.into())
 					.collect(),
 				input: source.snapshot_id(),
 				output: certificate.provenance,
@@ -382,7 +398,7 @@ fn synthesize_rotations_inner(
 		graph.append_evidence(Arc::new(evidence), budget.remaining)?;
 	}
 	report.after_operations = output.len();
-	report.provenance = budget.finish(graph, next)?;
+	report.provenance = budget.finish(graph)?;
 	if report.rotations.is_empty() {
 		report.operator_error_bound = None;
 		return Ok((source, report));

@@ -377,7 +377,6 @@ fn fuse_order(
 		.iter()
 		.map(|i| (i.id, i))
 		.collect::<BTreeMap<_, _>>();
-	let mut next_occurrence = prepared.history.next_occurrence();
 	let mut output: Vec<Instruction> = Vec::new();
 	output
 		.try_reserve_exact(order.len())
@@ -421,16 +420,9 @@ fn fuse_order(
 					ledger,
 				)?;
 				unscorable |= comparison == CostComparison::Unscorable;
-				let id = OccurrenceId {
-					owner: previous.id.owner,
-					index: next_occurrence,
-				};
 				if comparison == CostComparison::Better
-					&& product.commit(previous, &mut prepared, id)?.is_some()
+					&& product.commit(previous, &mut prepared, None)?.is_some()
 				{
-					next_occurrence = next_occurrence
-						.checked_add(1)
-						.ok_or(Error::Budget("fusion occurrence identity"))?;
 					cluster = cluster
 						.checked_add(1)
 						.ok_or(Error::Budget("fusion cluster"))?;
@@ -445,7 +437,6 @@ fn fuse_order(
 		cluster = usize::from(eligible);
 	}
 	drop(by_id);
-	prepared.history.retain_next_occurrence(next_occurrence);
 	let (fused, provenance) = publish_order(source, order, output, prepared, fusions)?;
 	Ok((
 		FusedOrder {

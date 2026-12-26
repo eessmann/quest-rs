@@ -40,6 +40,17 @@ and cannot drift out of sync with them. Parser, semantic, and runtime errors exp
 conversion helpers that preserve real resource quantities and use a typed generic
 cause when an error has no structured expected/found fields.
 
+`QuantumRegionBuilder` allocates finite qubit, bit, parameter, gate definition
+and occurrence identities. Read each identity through `owner()` and `index()`.
+Rewrites look up wires on their region and allocate replacement occurrences
+through the edited `ProvenanceGraph`. Its `source_count()` and `next_occurrence()`
+retain the original and extended ranges even after operations disappear.
+
+With `serde`, deserialize a finite identity into
+`quantum::evidence::RecordedId<T>`. Its `resolve(&builder)` method checks
+the original owner and the allocated range before returning a live identity.
+A signed control in historical evidence contains a recorded qubit.
+
 Optional features:
 
 - `serde`: serialization of diagnostic/source data and semantic gate identities;

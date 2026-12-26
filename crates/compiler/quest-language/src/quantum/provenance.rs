@@ -49,8 +49,13 @@ impl Default for ExpansionLimits {
 }
 /// Immutable public history snapshot. Transformations append to a private owned
 /// copy once per pass, then share the published graph with programs and reports.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct ProvenanceGraph {
+	owner: u64,
+	num_qubits: usize,
+	num_bits: usize,
+	pub(super) parameter_count: usize,
+	source_count: usize,
 	nodes: Vec<Node>,
 	inputs: Vec<ProvenanceId>,
 	next_occurrence: usize,
@@ -60,6 +65,76 @@ pub struct ProvenanceGraph {
 	record_bytes: usize,
 }
 impl ProvenanceGraph {
+	pub(super) const fn new(owner: u64, num_qubits: usize, num_bits: usize) -> Self {
+		Self {
+			owner,
+			num_qubits,
+			num_bits,
+			parameter_count: 0,
+			source_count: 0,
+			next_occurrence: 0,
+			nodes: Vec::new(),
+			inputs: Vec::new(),
+			evidence: Vec::new(),
+			record_bytes: 0,
+		}
+	}
+
+	/// The program that allocated this history, including an empty history.
+	#[must_use]
+	pub const fn owner(&self) -> u64 {
+		self.owner
+	}
+
+	/// Number of parameters allocated by the original builder.
+	#[must_use]
+	pub const fn parameter_count(&self) -> usize {
+		self.parameter_count
+	}
+
+	// The adapter for a bound program has already substituted every angle.
+	// It reconstructs the same wires without any free parameters.
+	pub(super) const fn check_interface(
+		&self,
+		owner: u64,
+		num_qubits: usize,
+		num_bits: usize,
+		parameters: usize,
+	) -> Result<()> {
+		if owner != self.owner
+			|| num_qubits != self.num_qubits
+			|| num_bits != self.num_bits
+			|| (parameters != 0 && parameters != self.parameter_count)
+		{
+			return Err(Error::InvalidId);
+		}
+		Ok(())
+	}
+
+	/// Original occurrence range before rewriting, including deleted sources.
+	#[must_use]
+	pub const fn source_count(&self) -> usize {
+		self.source_count
+	}
+
+	pub(super) const fn owns(&self, id: OccurrenceId) -> bool {
+		id.owner() == self.owner && id.index() < self.next_occurrence
+	}
+
+	/// Allocate the next occurrence for a replacement in this history.
+	/// # Errors
+	/// Rejects exhaustion of the program's occurrence identities.
+	pub fn allocate_occurrence(&mut self) -> Result<OccurrenceId> {
+		let index = self.next_occurrence;
+		self.next_occurrence = index
+			.checked_add(1)
+			.ok_or(Error::Budget("occurrence identities"))?;
+		Ok(OccurrenceId {
+			owner: self.owner,
+			index,
+		})
+	}
+
 	#[must_use]
 	pub const fn node_count(&self) -> usize {
 		self.nodes.len()
@@ -253,9 +328,11 @@ impl ProvenanceGraph {
 			Ok(graph) => Ok(graph),
 			Err(graph) => {
 				let mut result = Self {
+					parameter_count: graph.parameter_count,
+					source_count: graph.source_count,
 					next_occurrence: graph.next_occurrence,
 					record_bytes: graph.record_bytes,
-					..Self::default()
+					..Self::new(graph.owner, graph.num_qubits, graph.num_bits)
 				};
 				result
 					.nodes
@@ -324,7 +401,7 @@ impl ProvenanceGraph {
 	/// Stage source leaves as one atomic append, without cloning the existing graph.
 	/// # Errors
 	/// Rejects foreign history identities, exhausted storage limits, or accounting overflow.
-	pub fn sources(
+	pub(super) fn sources(
 		&mut self,
 		sources: &[OccurrenceId],
 		max_bytes: usize,
@@ -363,11 +440,16 @@ impl ProvenanceGraph {
 			output.push(id);
 		}
 		self.next_occurrence = next_occurrence;
+		self.source_count = next_occurrence;
 		Ok(output)
 	}
 	/// # Errors
 	/// Rejects foreign history identities, exhausted storage limits, or accounting overflow.
-	pub fn source(&mut self, source: OccurrenceId, max_bytes: usize) -> Result<ProvenanceId> {
+	pub(super) fn source(
+		&mut self,
+		source: OccurrenceId,
+		max_bytes: usize,
+	) -> Result<ProvenanceId> {
 		self.reserve(1, 0, max_bytes)?;
 		self.next_occurrence = self.next_occurrence.max(
 			source
@@ -375,6 +457,7 @@ impl ProvenanceGraph {
 				.checked_add(1)
 				.ok_or(Error::Budget("occurrence identities"))?,
 		);
+		self.source_count = self.next_occurrence;
 		self.append(NodeKind::Source(source))
 	}
 	/// # Errors
@@ -392,11 +475,9 @@ impl ProvenanceGraph {
 		self.inputs.extend_from_slice(inputs);
 		Ok(id)
 	}
+	/// Exclusive upper bound of allocated occurrence indices, including replacements.
 	#[must_use]
 	pub const fn next_occurrence(&self) -> usize {
 		self.next_occurrence
-	}
-	pub fn retain_next_occurrence(&mut self, next: usize) {
-		self.next_occurrence = self.next_occurrence.max(next);
 	}
 }

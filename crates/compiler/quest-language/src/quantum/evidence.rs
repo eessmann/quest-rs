@@ -1,7 +1,54 @@
 //! Typed historical certificate records. Data retention grants no proof authority.
-use super::{Control, OccurrenceId, ProvenanceId, QubitId, RegionSnapshotId};
+use super::{Control, ControlState, OccurrenceId, ProvenanceId, QubitId, RegionSnapshotId};
 use crate::ssa;
 use dashu_base::BitTest;
+
+/// An untrusted owner and index as recorded in finite history.
+/// Deserializing this pair grants no rights in a live program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields, bound = ""))]
+pub struct RecordedId<T> {
+	pub owner: u64,
+	pub index: usize,
+	#[cfg_attr(feature = "serde", serde(skip))]
+	kind: std::marker::PhantomData<T>,
+}
+
+macro_rules! record {
+	($ty:ty) => {
+		impl From<$ty> for RecordedId<$ty> {
+			fn from(id: $ty) -> Self {
+				Self {
+					owner: id.owner(),
+					index: id.index(),
+					kind: std::marker::PhantomData,
+				}
+			}
+		}
+	};
+}
+record!(OccurrenceId);
+record!(QubitId);
+
+/// A signed control recorded alongside a historical certificate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
+pub struct RecordedControl {
+	pub qubit: RecordedId<QubitId>,
+	pub state: ControlState,
+}
+
+impl From<Control> for RecordedControl {
+	fn from(control: Control) -> Self {
+		Self {
+			qubit: control.qubit().into(),
+			state: control.state(),
+		}
+	}
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum EvidenceScope {
@@ -12,10 +59,10 @@ pub enum EvidenceScope {
 #[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub enum EvidenceLocation {
 	Finite {
-		occurrence: OccurrenceId,
-		targets: Vec<QubitId>,
-		controls: Vec<Control>,
-		outputs: Vec<OccurrenceId>,
+		occurrence: RecordedId<OccurrenceId>,
+		targets: Vec<RecordedId<QubitId>>,
+		controls: Vec<RecordedControl>,
+		outputs: Vec<RecordedId<OccurrenceId>>,
 		input: RegionSnapshotId,
 		output: ProvenanceId,
 	},
@@ -55,9 +102,17 @@ impl CompilationEvidence {
 				..
 			} => targets
 				.capacity()
-				.saturating_mul(size_of::<QubitId>())
-				.saturating_add(controls.capacity().saturating_mul(size_of::<Control>()))
-				.saturating_add(outputs.capacity().saturating_mul(size_of::<OccurrenceId>())),
+				.saturating_mul(size_of::<RecordedId<QubitId>>())
+				.saturating_add(
+					controls
+						.capacity()
+						.saturating_mul(size_of::<RecordedControl>()),
+				)
+				.saturating_add(
+					outputs
+						.capacity()
+						.saturating_mul(size_of::<RecordedId<OccurrenceId>>()),
+				),
 			EvidenceLocation::Structured {
 				interface, outputs, ..
 			} => interface

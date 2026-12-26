@@ -396,10 +396,10 @@ fn historical_evidence_is_charged_once_when_copying_a_graph() -> Result<()> {
 			version: 3,
 			scope: EvidenceScope::HistoricalLocalCertificate,
 			location: EvidenceLocation::Finite {
-				occurrence: first.id(),
-				targets: vec![q],
+				occurrence: first.id().into(),
+				targets: vec![q.into()],
 				controls: vec![],
-				outputs: vec![first.id()],
+				outputs: vec![first.id().into()],
 				input: source.source_snapshot_id(),
 				output: first.provenance(),
 			},

@@ -44,7 +44,7 @@ impl FiniteSourceEvidence {
 				continue;
 			}
 			let (source, inputs) = match region.provenance().node(id)? {
-				crate::ProvenanceNode::Source(id) => (Some((id.owner, id.index())), Vec::new()),
+				crate::ProvenanceNode::Source(id) => (Some((id.owner(), id.index())), Vec::new()),
 				crate::ProvenanceNode::Rewrite(inputs) => {
 					pending.extend_from_slice(inputs);
 					(None, inputs.to_vec())
@@ -58,13 +58,13 @@ impl FiniteSourceEvidence {
 			bindings: region
 				.binding_storage()
 				.iter()
-				.map(|(id, value)| (id.owner, id.index(), value.to_bits()))
+				.map(|(id, value)| (id.owner(), id.index(), value.to_bits()))
 				.collect(),
 			occurrences: region
 				.instructions()
 				.iter()
 				.map(|i| OccurrenceEvidence {
-					owner: i.id().owner,
+					owner: i.id().owner(),
 					index: i.id().index(),
 					provenance: i.provenance(),
 					source: i

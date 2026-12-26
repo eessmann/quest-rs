@@ -2,7 +2,7 @@
 use googletest::prelude::*;
 use quest_language::quantum::{
 	BoundRegion, Control, ControlState, DependencyEdge, DependencyKind, Error, Gate, OccurrenceId,
-	ProgramLimits, QuantumRegionBuilder, VerifiedFusionOrder,
+	ProgramLimits, QuantumRegion, QuantumRegionBuilder, VerifiedFusionOrder,
 };
 
 const fn wire_edge(before: OccurrenceId, after: OccurrenceId) -> DependencyEdge {
@@ -202,5 +202,51 @@ fn changing_another_gates_control_is_a_noncommuting_hazard() -> Result<()> {
 		source.provenance_arc().clone(),
 	);
 	expect_true!(order.is_err());
+	Ok(())
+}
+
+#[gtest]
+fn an_empty_bound_region_cannot_adopt_an_unrelated_publication() -> Result<()> {
+	let source = QuantumRegionBuilder::new(1, 0)?.finish()?.bind(&[])?;
+	let foreign = hadamard_then_t()?;
+	let instructions = foreign.instructions().to_vec();
+	let edges = foreign.dependencies().to_vec();
+	let history = foreign.provenance_arc().clone();
+	expect_true!(matches!(
+		VerifiedFusionOrder::verify(
+			&source,
+			instructions.clone(),
+			edges.clone(),
+			history.clone()
+		),
+		Err(Error::InvalidId)
+	));
+	expect_true!(matches!(
+		source.publish_exact_rewrite(instructions, edges, history),
+		Err(Error::InvalidId)
+	));
+	Ok(())
+}
+
+#[gtest]
+fn rebuilding_a_program_cannot_expand_the_owners_identifier_ranges() -> Result<()> {
+	let source = QuantumRegionBuilder::new(1, 1)?.finish()?;
+	for (qubits, bits, parameters) in [
+		(2, 1, vec![]),
+		(1, 2, vec![]),
+		(1, 1, vec!["extra".to_owned()]),
+	] {
+		let enlarged = QuantumRegion::from_parts(
+			source.owner(),
+			qubits,
+			bits,
+			parameters,
+			vec![],
+			vec![],
+			source.limits(),
+			source.provenance_arc().clone(),
+		);
+		expect_true!(matches!(enlarged, Err(Error::InvalidId)));
+	}
 	Ok(())
 }

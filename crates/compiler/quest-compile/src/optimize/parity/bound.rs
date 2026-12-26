@@ -6,7 +6,7 @@ use dashu_base::BitTest;
 
 use crate::{
 	Angle, BoundAngleTarget, BoundRegion, Error, Gate, ParameterId, ProvenanceGraph, QuantumRegion,
-	QubitId, RBig, Result,
+	RBig, Result,
 };
 use dashu_base::Signed;
 use dashu_int::IBig;
@@ -537,41 +537,24 @@ fn candidate(
 	}
 	Ok(output)
 }
-fn semantic(operation: AffineOp, owner: u64) -> SemanticOperation {
-	match operation {
-		AffineOp::Cnot(gate) => linear::cnot_operation(gate, owner),
-		AffineOp::Global(angle) => SemanticOperation::GlobalPhase {
-			angle,
-			controls: Arc::from([]),
-		},
-		AffineOp::X(target) => SemanticOperation::Gate {
-			gate: Gate::X,
-			targets: vec![QubitId {
-				owner,
-				index: target,
-			}]
-			.into(),
-			controls: Arc::from([]),
-		},
-		AffineOp::Phase(target, angle) => SemanticOperation::Gate {
-			gate: Gate::Phase(angle),
-			targets: vec![QubitId {
-				owner,
-				index: target,
-			}]
-			.into(),
-			controls: Arc::from([]),
-		},
-		AffineOp::Rz(target, angle) => SemanticOperation::Gate {
-			gate: Gate::Rz(angle),
-			targets: vec![QubitId {
-				owner,
-				index: target,
-			}]
-			.into(),
-			controls: Arc::from([]),
-		},
-	}
+fn semantic(operation: AffineOp, region: &QuantumRegion) -> Result<SemanticOperation> {
+	let (gate, target) = match operation {
+		AffineOp::Cnot(gate) => return linear::cnot_operation(gate, region),
+		AffineOp::Global(angle) => {
+			return Ok(SemanticOperation::GlobalPhase {
+				angle,
+				controls: Arc::from([]),
+			});
+		}
+		AffineOp::X(target) => (Gate::X, target),
+		AffineOp::Phase(target, angle) => (Gate::Phase(angle), target),
+		AffineOp::Rz(target, angle) => (Gate::Rz(angle), target),
+	};
+	Ok(SemanticOperation::Gate {
+		gate,
+		targets: [region.qubit(target)?].into(),
+		controls: Arc::from([]),
+	})
 }
 #[expect(
 	clippy::suspicious_operation_groupings,
@@ -607,8 +590,8 @@ fn validate_source(
 		.try_reserve_exact(bound.binding_storage().len())
 		.map_err(|_| Error::Budget("symbolic parity bindings"))?;
 	for (&id, &value) in bound.binding_storage() {
-		if id.owner != source.owner()
-			|| id.index >= source.parameter_storage().len()
+		if id.owner() != source.owner()
+			|| id.index() >= source.parameter_storage().len()
 			|| !value.is_finite()
 		{
 			return Err(Error::Binding);
@@ -783,74 +766,71 @@ impl BoundParityPasses for QuantumRegion {
 			.checked_sub(outside)
 			.ok_or(Error::Budget("symbolic parity output"))?;
 		let expected = pair_signature(self.num_qubits(), &input, options, &mut work)?;
-		let generated =
-			(|| -> Result<(BoundRegion, crate::LinearRewrite, Arc<ProvenanceGraph>)> {
-				let signature = angle_signature(self.num_qubits(), &input, options, &mut work)?;
-				let limit = room
-					.min(options.linear.max_window_operations)
-					.checked_add(1)
-					.ok_or(Error::Budget("symbolic parity output"))?;
-				let candidate = candidate(&signature, limit, options, &mut work)?;
-				if pair_signature(self.num_qubits(), &candidate, options, &mut work)? != expected {
-					return Err(Error::NotUnitary);
-				}
-				let mut graph = ProvenanceGraph::edit(
-					Arc::clone(self.provenance_arc()),
-					options
-						.linear
-						.max_bytes
-						.min(self.limits().max_provenance_bytes),
-				)?;
-				let operations = candidate
-					.into_iter()
-					.map(|op| semantic(op, self.owner()))
-					.collect();
-				let (replacement, rewrite) = linear::replacement_candidate(
-					window,
-					operations,
-					room,
-					options.linear,
-					&mut graph,
-				)?;
-				let size = outside
-					.checked_add(replacement.len())
-					.ok_or(Error::Budget("symbolic parity output"))?;
-				let mut output = Vec::new();
-				output
-					.try_reserve_exact(size)
-					.map_err(|_| Error::Budget("symbolic parity allocation"))?;
-				output.extend_from_slice(self.occurrences().get(..offset).ok_or(Error::InvalidId)?);
-				output.extend(replacement);
-				output.extend_from_slice(self.occurrences().get(end..).ok_or(Error::InvalidId)?);
-				let provenance = Arc::new(graph);
-				let ideal = Self::from_parts(
-					self.owner(),
-					self.num_qubits(),
-					self.num_bits(),
-					self.parameter_storage().clone(),
-					output,
-					self.explicit_edges().clone(),
-					self.limits(),
-					Arc::clone(&provenance),
-				)?;
-				work.charge(
-					usize::try_from(ideal.binding_work_estimate()?)
-						.map_err(|_| Error::Budget("symbolic parity candidate binding work"))?,
-				)?;
-				let result = ideal.bind(&pairs)?.preserve_source_snapshot(bound);
-				Ok((result, rewrite, provenance))
-			})();
+		let generated = (|| -> Result<(BoundRegion, crate::LinearRewrite, crate::ScopedClaim)> {
+			let signature = angle_signature(self.num_qubits(), &input, options, &mut work)?;
+			let limit = room
+				.min(options.linear.max_window_operations)
+				.checked_add(1)
+				.ok_or(Error::Budget("symbolic parity output"))?;
+			let candidate = candidate(&signature, limit, options, &mut work)?;
+			if pair_signature(self.num_qubits(), &candidate, options, &mut work)? != expected {
+				return Err(Error::NotUnitary);
+			}
+			let mut graph = ProvenanceGraph::edit(
+				Arc::clone(self.provenance_arc()),
+				options
+					.linear
+					.max_bytes
+					.min(self.limits().max_provenance_bytes),
+			)?;
+			let operations = candidate
+				.into_iter()
+				.map(|op| semantic(op, self))
+				.collect::<Result<_>>()?;
+			let (replacement, rewrite) = linear::replacement_candidate(
+				window,
+				operations,
+				room,
+				options.linear,
+				&mut graph,
+			)?;
+			let size = outside
+				.checked_add(replacement.len())
+				.ok_or(Error::Budget("symbolic parity output"))?;
+			let mut output = Vec::new();
+			output
+				.try_reserve_exact(size)
+				.map_err(|_| Error::Budget("symbolic parity allocation"))?;
+			output.extend_from_slice(self.occurrences().get(..offset).ok_or(Error::InvalidId)?);
+			output.extend(replacement);
+			output.extend_from_slice(self.occurrences().get(end..).ok_or(Error::InvalidId)?);
+			let provenance = Arc::new(graph);
+			let (ideal, link) = crate::optimize::publish_region(
+				self,
+				output,
+				&provenance,
+				crate::PassClaim::ExactReplayed,
+			)?;
+			work.charge(
+				usize::try_from(ideal.binding_work_estimate()?)
+					.map_err(|_| Error::Budget("symbolic parity candidate binding work"))?,
+			)?;
+			let (result, claim) = crate::optimize::publish_bound_rewrite(
+				bound.clone(),
+				self.snapshot_id(),
+				ideal.bind(&pairs)?,
+				link,
+			)?;
+			Ok((result, rewrite, claim))
+		})();
 		match generated {
-			Ok((result, rewrite, provenance)) => {
+			Ok((result, rewrite, claim)) => {
 				report.accepted_windows = 1;
 				report.after_operations = result.instructions().len();
 				report.work = work.used;
 				report.rewrites.push(rewrite);
-				report.provenance = provenance;
-				report.claim = report.claim.changed(
-					crate::OptimizerSnapshot::Bound(result.snapshot_id()),
-					crate::PassClaim::ExactReplayed,
-				);
+				report.provenance = Arc::clone(result.provenance_arc());
+				report.claim = claim;
 				Ok((result, report))
 			}
 			Err(error) if fallback(&error) => {

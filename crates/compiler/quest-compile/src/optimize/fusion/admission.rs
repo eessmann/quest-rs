@@ -232,7 +232,7 @@ impl Proposal<'_, '_> {
 		self,
 		previous: &mut Instruction,
 		prepared: &mut Prepared,
-		id: OccurrenceId,
+		reuse: Option<OccurrenceId>,
 	) -> Result<Option<[ProvenanceId; 2]>> {
 		let Reserved {
 			order,
@@ -262,6 +262,10 @@ impl Proposal<'_, '_> {
 			.checked_sub(released)
 			.and_then(|n| n.checked_add(storage.result))
 			.ok_or(Error::Budget("fusion retained matrices"))?;
+		let id = match reuse {
+			Some(id) => id,
+			None => prepared.history.allocate_occurrence()?,
+		};
 		*previous = prepared.trace.accept(self.product, id, history);
 		if let Some(lease) = lease {
 			let Operation::Numerical { matrix, .. } = previous.operation() else {
