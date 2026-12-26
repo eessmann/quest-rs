@@ -20,6 +20,7 @@
 //! iterators include this token last, so consumers can inspect every use
 //! and definition without treating ordering as a qubit dependency.
 
+mod edit;
 mod instruction;
 mod publication;
 #[cfg(test)]
