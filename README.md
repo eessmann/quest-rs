@@ -174,9 +174,10 @@ captures evaluate once during construction. `circuit_file!` admits text from
 compiler-tracked files. `quest_language::qasm` (re-exported as `quest_compile::qasm`) provides pure in-memory text import with an
 explicit include resolver and owned source snapshots.
 
-Consume `.verify()?.lower()?.plan()?`, pass the `Program<Executable>` to `Environment::prepare`, then run against an existing register
-with `RunInputs`. The tutorials execute the same functions tested by the
-process-isolated integration test:
+Call `.verify()?.compile()?` and pass the resulting `Program<Executable>` to
+`Environment::prepare`. Run the prepared program on an existing register with
+`RunInputs`. The tutorials execute the same functions as the process-isolated
+integration test.
 
 ```sh
 cargo run -p quest-rs --example tutorials --locked
@@ -188,8 +189,9 @@ Structured compilation consumes checked stages:
 
 ```text
 source / circuit! / ProgramBuilder -> Program<Constructed>
-    -> verify -> Program<Verified> -> lower -> Program<Lowered>
-    -> plan -> Program<Executable> -> Environment::prepare -> PreparedProgram<'env>
+    -> verify -> Program<Verified>
+    -> compile -> Program<Executable>
+    -> Environment::prepare -> PreparedProgram<'env>
 ```
 
 Scalar joins and loop-carried values use SSA block arguments. Memory tokens and

@@ -161,7 +161,7 @@ it with `Program::from_region` to use the same public execution lifecycle.
 
 ```text
 construct -> Program<Constructed> -> verify -> Program<Verified>
-          -> specialize / compile -> lower -> Program<Executable>
+          -> specialize (optional) -> compile -> Program<Executable>
           -> Environment::prepare -> PreparedProgram -> run -> RunOutput
 ```
 
