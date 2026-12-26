@@ -230,11 +230,14 @@ impl FiniteSourceEvidence {
 			// Every rotation in a pass reads the same immutable snapshot.
 			// Only a later pass can consume a replacement from this one.
 			if snapshot != Some(input) {
+				if snapshot.is_some_and(|prior| prior > input) || *input >= self.ideal_snapshot {
+					return Err(invalid("out-of-order certificate input snapshot"));
+				}
 				snapshot = Some(input);
 				first_rewrite = output.index();
 				allocated = None;
 			}
-			if !(1..u64::MAX).contains(&input.value())
+			if input.value() == 0
 				|| parent.index() >= first_rewrite
 				|| allocated
 					.as_ref()

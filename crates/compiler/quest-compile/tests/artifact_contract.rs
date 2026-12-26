@@ -595,6 +595,49 @@ fn a_later_unrelated_rewrite_cannot_take_a_certified_output_id() -> Result<()> {
 
 #[cfg(feature = "synthesis")]
 #[gtest]
+fn certified_passes_read_successive_snapshots_before_the_final_publication() -> Result<()> {
+	use quest_compile::{Gate, NativeSynthesis, QuantumRegionBuilder, prelude::*};
+	let mut builder = QuantumRegionBuilder::new(1, 0)?;
+	for _ in 0..3 {
+		builder.gate(Gate::Rz(Angle::pi(1, 2)?), &[builder.qubit(0)?], &[])?;
+	}
+	let (region, _) = builder.finish()?.synthesize_rotations(
+		&NativeSynthesis::default(),
+		0.1,
+		23,
+		quest_compile::certified::Limits::default(),
+	)?;
+	let encoded = Program::<Constructed>::from_region(region, &[])?
+		.compile()?
+		.export_compiled(ArtifactLimits::default())?;
+	Program::<Executable>::load_compiled(&encoded, ArtifactLimits::default())?;
+	// Keep the same replacements and valid digest. The first two rotations
+	// may share an input while the third belongs to a later pass.
+	let with_snapshots = |inputs: [u64; 3]| {
+		mutate_artifact(&encoded, |p| {
+			let source = &mut p["finite_sources"][0];
+			source["ideal_snapshot"] = 4.into();
+			for (index, input) in inputs.into_iter().enumerate() {
+				source["certificates"][index]["location"]["Finite"]["input"] = input.into();
+			}
+		})
+	};
+	Program::<Executable>::load_compiled(&with_snapshots([1, 1, 2])?, ArtifactLimits::default())?;
+	for inputs in [[1, 2, 1], [1, 2, 4], [1, 2, 5]] {
+		let changed = with_snapshots(inputs)?;
+		expect_true!(
+			matches!(
+				Program::<Executable>::load_compiled(&changed, ArtifactLimits::default()),
+				Err(quest_compile::ArtifactError::Invalid(_))
+			),
+			"accepted inputs {inputs:?}"
+		);
+	}
+	Ok(())
+}
+
+#[cfg(feature = "synthesis")]
+#[gtest]
 fn deleted_replacements_still_require_disjoint_fresh_allocations() -> Result<()> {
 	use quest_compile::{Gate, NativeSynthesis, QuantumRegionBuilder, prelude::*};
 	let mut builder = QuantumRegionBuilder::new(1, 0)?;
