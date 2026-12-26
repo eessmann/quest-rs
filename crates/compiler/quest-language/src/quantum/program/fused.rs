@@ -296,27 +296,10 @@ impl FusedRegion {
 	pub const fn storage_walk_work(&self) -> usize {
 		self.storage.walk_work
 	}
+	/// Longest dependency path excluding sampling order, counting each operation once.
 	#[must_use]
 	pub fn dependency_depth(&self) -> usize {
-		let mut incoming: BTreeMap<_, Vec<_>> = BTreeMap::new();
-		for edge in &self.dependencies {
-			incoming.entry(edge.after).or_default().push(edge.before);
-		}
-		let mut depths = BTreeMap::new();
-		let mut maximum = 0usize;
-		for instruction in &self.instructions {
-			let depth = incoming
-				.get(&instruction.id)
-				.into_iter()
-				.flatten()
-				.filter_map(|pred| depths.get(pred).copied())
-				.max()
-				.unwrap_or(0usize)
-				.saturating_add(1);
-			depths.insert(instruction.id, depth);
-			maximum = maximum.max(depth);
-		}
-		maximum
+		super::depth::instruction_depths(&self.instructions, &self.dependencies, |_| false).0
 	}
 	#[must_use]
 	pub fn requires_density_matrix(&self) -> bool {

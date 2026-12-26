@@ -171,16 +171,17 @@ impl QuantumRegion {
 	/// Borrowed graph order is converted into owned, typed mandatory edges.
 	#[must_use]
 	pub fn dependencies(&self) -> Vec<DependencyEdge> {
-		self.graph
-			.edge_references()
-			.filter_map(|edge| {
-				Some(DependencyEdge {
-					before: *self.graph.node_weight(edge.source())?,
-					after: *self.graph.node_weight(edge.target())?,
-					kind: *edge.weight(),
-				})
+		// Scoring admits the edge copy alongside the depth walk. The graph
+		// knows the exact count, so avoid spare capacity from iterator growth.
+		let mut edges = Vec::with_capacity(self.graph.edge_count());
+		edges.extend(self.graph.edge_references().filter_map(|edge| {
+			Some(DependencyEdge {
+				before: *self.graph.node_weight(edge.source())?,
+				after: *self.graph.node_weight(edge.target())?,
+				kind: *edge.weight(),
 			})
-			.collect()
+		}));
+		edges
 	}
 	#[must_use]
 	pub fn provenance(&self) -> &ProvenanceGraph {
@@ -420,25 +421,18 @@ impl QuantumRegion {
 		&self.schedule
 	}
 	/// Longest dependency path, counting each operation (including barriers
-	/// and effects) as one layer. Explicit ordering constraints are included.
+	/// and effects) as one layer. Sampling order alone adds no depth.
 	#[must_use]
 	pub fn dependency_depth(&self) -> usize {
-		let mut depths = BTreeMap::new();
-		for id in &self.schedule {
-			// Every scheduled ID and predecessor is admitted by build().
-			let depth = self
-				.nodes
-				.get(id)
-				.into_iter()
-				.flat_map(|node| self.graph.edges_directed(*node, Direction::Incoming))
-				.filter_map(|edge| self.graph.node_weight(edge.source()))
-				.filter_map(|predecessor| depths.get(predecessor).copied())
-				.max()
-				.unwrap_or(0usize)
-				.saturating_add(1);
-			depths.insert(*id, depth);
-		}
-		depths.values().copied().max().unwrap_or(0)
+		super::depth::schedule_depths(self.schedule.iter().filter_map(|&id| {
+			let node = *self.nodes.get(&id)?;
+			let incoming = self
+				.graph
+				.edges_directed(node, Direction::Incoming)
+				.filter_map(|edge| Some((*self.graph.node_weight(edge.source())?, *edge.weight())));
+			Some((id, false, incoming))
+		}))
+		.0
 	}
 	/// # Errors
 	/// Rejects occurrence identifiers that do not belong to this program.

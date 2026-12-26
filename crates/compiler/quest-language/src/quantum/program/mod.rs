@@ -2,6 +2,7 @@
 
 mod bound;
 mod builder;
+mod depth;
 mod fused;
 mod plan;
 mod region;
@@ -11,6 +12,7 @@ mod validate;
 
 pub use bound::BoundRegion;
 pub use builder::QuantumRegionBuilder;
+pub use depth::dependency_depths;
 pub use fused::{FusedRegion, VerifiedFusionOrder};
 pub use plan::RegionPlan;
 pub use region::QuantumRegion;

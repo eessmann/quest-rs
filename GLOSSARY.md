@@ -358,7 +358,7 @@ A portable estimate of work and matrix storage in a bound region. Each **logical
 The quantities used to compare two programs under one objective and register deployment. A native forecast describes prepared payloads and dispatch recipes. A structural forecast describes the circuit's dependency graph. Both carry communication evidence.
 
 **T-depth**:
-The largest number of explicit T or T† gates along any dependency path. Gates on independent wires can share a layer. An intervening operation can connect two layers without adding a T gate.
+The largest number of explicit T or T† gates along any path of wire, classical or explicit dependencies. Sampling order alone does not form a dependency path. Gates on independent wires can share a layer. An intervening operation can connect two layers without adding a T gate.
 
 **Cost summary**:
 What one **routine** costs: its gate counts, its distinct matrices and its **path tables**. It is built from the summaries of the routines it calls, without expanding them, and feeds every estimate and forecast.

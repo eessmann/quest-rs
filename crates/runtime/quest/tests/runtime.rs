@@ -175,6 +175,68 @@ fn density_imaginary_entries_and_rectangular_blocks_keep_layout() -> googletest:
 }
 
 #[gtest]
+#[expect(
+	clippy::arithmetic_side_effects,
+	reason = "Normalized amplitudes are bounded"
+)]
+fn parallel_measurements_preserve_seeded_replay_order() -> googletest::Result<()> {
+	isolated("parallel_measurements_preserve_seeded_replay_order", || {
+		use quest::{Angle, FusionOptions, QuantumRegionBuilder, RunInputs};
+		use quest_compile::{BudgetLedger, CliffordCost, OptimizationLimits};
+
+		let mut builder = QuantumRegionBuilder::new(2, 2)?;
+		let first = builder.measure(builder.qubit(1)?, builder.bit(1)?)?;
+		builder.measure(builder.qubit(0)?, builder.bit(0)?)?;
+		// Without the sampling edge the second measurement would be ready first.
+		let phase = builder.global_phase(Angle::pi(1, 2)?, &[])?;
+		builder.depend(phase, first)?;
+		let (fused, _) = builder
+			.finish()?
+			.bind(&[])?
+			.fuse(FusionOptions::default())?;
+		let ledger = BudgetLedger::new(OptimizationLimits::default());
+		expect_eq!(
+			CliffordCost::from_fused(&fused, &ledger)?.dependency_depth(),
+			2
+		);
+
+		let env = Environment::builder().build()?;
+		let mut prepared = env.prepare(fused)?;
+		let mut direct = env.state_vector(QubitCount::new(2)?)?;
+		let mut replay = env.state_vector(QubitCount::new(2)?)?;
+		let mut distinct_bits = false;
+		for seed in 1..=16 {
+			// A phase of π/2 on |++⟩ gives i/2 in every basis state.
+			direct.init_pure(&[Complex64::new(0.0, 0.5); 4])?;
+			quest_sys::set_qu_est_seeds(&[seed]).or_fail()?;
+			let first = direct.measure(1)?.as_bool();
+			let second = direct.measure(0)?.as_bool();
+			distinct_bits |= first != second;
+
+			replay.init_plus()?;
+			quest_sys::set_qu_est_seeds(&[seed]).or_fail()?;
+			let run = prepared.run(&mut replay, &RunInputs::default())?;
+			expect_eq!(
+				run.outputs["c1"].as_scalar().or_fail()?.raw_bits()?,
+				u64::from(first)
+			);
+			expect_eq!(
+				run.outputs["c0"].as_scalar().or_fail()?.raw_bits()?,
+				u64::from(second)
+			);
+			for i in 0..4 {
+				expect_that!(
+					(replay.amplitude(i)? - direct.amplitude(i)?).norm(),
+					le(1e-12)
+				);
+			}
+		}
+		expect_true!(distinct_bits);
+		Ok(())
+	})
+}
+
+#[gtest]
 fn builder_execution_samples_each_shot_from_zero() -> googletest::Result<()> {
 	isolated("builder_execution_samples_each_shot_from_zero", || {
 		use quest::{Gate, QuantumRegionBuilder, Shots};

@@ -308,6 +308,10 @@ A smaller value at the first difference wins.
 4. Longest dependency path counting every instruction.
 5. Total instructions, including barriers and effects.
 
+Both depths follow wire, classical and explicit dependencies. Sampling order
+alone adds no depth. For example, measuring 16 disjoint qubits into separate
+bits takes one layer. Replay still samples in order for a given seed.
+
 This is a structural objective for one circuit. An oracle counts as one
 instruction. Arbitrary rotations receive no assumed T synthesis cost.
 Structured search compares changed blocks separately, preserving static

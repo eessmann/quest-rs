@@ -126,7 +126,7 @@ impl BoundRegion {
 	pub fn instructions(&self) -> &[Instruction] {
 		&self.instructions
 	}
-	/// Longest retained dependency path, with every operation costing one.
+	/// Longest dependency path excluding sampling order, counting each operation once.
 	#[must_use]
 	pub fn dependency_depth(&self) -> usize {
 		self.dependency_depths_by(|_| false).0
@@ -135,27 +135,7 @@ impl BoundRegion {
 		&self,
 		selected: impl Fn(&Instruction) -> bool,
 	) -> (usize, usize) {
-		let mut incoming: BTreeMap<_, Vec<_>> = BTreeMap::new();
-		for edge in &self.dependencies {
-			incoming.entry(edge.after).or_default().push(edge.before);
-		}
-		let mut depths = BTreeMap::new();
-		let mut maximum = (0, 0);
-		for instruction in &self.instructions {
-			// The two longest paths may have different predecessors.
-			let (all, subset) = incoming
-				.get(&instruction.id)
-				.into_iter()
-				.flatten()
-				.filter_map(|a| depths.get(a).copied())
-				.fold((0usize, 0usize), |(a, b), (x, y)| (a.max(x), b.max(y)));
-			// Both lengths are bounded by the admitted instruction count.
-			let all = all.saturating_add(1);
-			let subset = subset.saturating_add(usize::from(selected(instruction)));
-			depths.insert(instruction.id, (all, subset));
-			maximum = (maximum.0.max(all), maximum.1.max(subset));
-		}
-		maximum
+		super::depth::instruction_depths(&self.instructions, &self.dependencies, selected)
 	}
 	/// Check instruction identities and dependency order before publishing the plan.
 	/// # Errors
