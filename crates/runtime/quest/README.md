@@ -185,8 +185,11 @@ ambient rounding, underflow and native numerical policy. The interpreter
 checks every input name and type. A rejection leaves the register unchanged.
 
 After admission, any failed run leaves the register indeterminate, including
-a failure to fit the interpreter limits. Reads, copies, edits, gates,
-measurements and further runs return `Error::IndeterminateRegister`.
+a failure to fit the interpreter limits. A callback panic that unwinds
+through an admitted run propagates unchanged and leaves the register
+indeterminate. While MPI is live, any panic aborts the job.
+Reads, copies, edits, gates, measurements and further runs return
+`Error::IndeterminateRegister`.
 Shape and deployment remain available. Restore a known state with a
 successful `init_zero()`, `init_plus()` or `init_pure(&amplitudes)`.
 For debugging, `register.accept_indeterminate_state()` explicitly allows

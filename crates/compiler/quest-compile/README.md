@@ -96,7 +96,10 @@ QUEST_REGENERATE_SAVED_PROGRAM=1 cargo test --locked -p quest-compile --test sav
 ```
 
 The test loads the example and compares its bytes with a fresh export.
-Regeneration refuses to replace changed bytes at the same version.
+It also checks the macro template's JSON fields against the version, syntax
+and program in that same example. If the template fields change, update the
+expected layout in the test when raising the version. Regeneration refuses
+to replace changed bytes at the same version.
 
 Finite region insertion uses checked semantic operations and SSA operand mapping. It preserves exact-angle captures, effects and original provenance without reconstructing gate syntax or adding placeholder scalar captures for oracle bodies.
 See the [guide](../../../docs/book/src/index.md) and [interface table](../../../docs/book/src/interfaces.md).

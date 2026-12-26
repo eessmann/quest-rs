@@ -37,8 +37,11 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 		captures: &'a [ScalarValue],
 		limits: InterpreterLimits,
 	) -> VmResult<Self, B::Error> {
-		if limits.steps == 0 || limits.call_frames == 0 {
+		if limits.steps == 0 {
 			return Err(Fault::bare(RuntimeCause::StepLimit));
+		}
+		if limits.call_frames == 0 {
+			return Err(Fault::bare(RuntimeCause::FrameLimit));
 		}
 		let program = verified.program();
 		let value_capacity = program

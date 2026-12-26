@@ -39,7 +39,8 @@ impl RegisterKind for DensityMatrix {}
 
 /// A native register tied to its active environment. Cloning is explicit and deep.
 ///
-/// A failed run leaves the state indeterminate. Reads, edits, copies and further
+/// A failed run leaves the state indeterminate, including when a panic
+/// unwinds through a run after admission. Reads, edits, copies and further
 /// runs return [`Error::IndeterminateRegister`] until successful initialization
 /// or [`Self::accept_indeterminate_state`]. Shape and deployment remain available.
 pub struct Register<'env, K: RegisterKind> {
@@ -51,6 +52,21 @@ pub struct Register<'env, K: RegisterKind> {
 	indeterminate: bool,
 	kind: PhantomData<K>,
 }
+
+// A run can invoke caller code. Guard both an ordinary error and an unwind
+// without catching the panic or blocking register use inside the run.
+struct RunGuard<'run, 'env, K: RegisterKind> {
+	register: &'run mut Register<'env, K>,
+	succeeded: bool,
+}
+impl<K: RegisterKind> Drop for RunGuard<'_, '_, K> {
+	fn drop(&mut self) {
+		if !self.succeeded {
+			self.register.indeterminate = true;
+		}
+	}
+}
+
 impl<'env, K: RegisterKind> Register<'env, K> {
 	pub(crate) fn allocate(environment: &'env RuntimeResources, count: QubitCount) -> Result<Self> {
 		let reservation = Self::admit_allocation(environment, count)?;
@@ -205,7 +221,13 @@ impl<'env, K: RegisterKind> Register<'env, K> {
 		run: impl FnOnce(&mut Self) -> std::result::Result<T, E>,
 	) -> std::result::Result<T, E> {
 		self.require_determinate()?;
-		run(self).inspect_err(|_| self.indeterminate = true)
+		let mut guard = RunGuard {
+			register: self,
+			succeeded: false,
+		};
+		let output = run(guard.register)?;
+		guard.succeeded = true;
+		Ok(output)
 	}
 
 	/// Reinitialize a private working register from a prepared state. A failed

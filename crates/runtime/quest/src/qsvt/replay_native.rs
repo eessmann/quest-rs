@@ -123,10 +123,14 @@ impl<'env, C: ExecutionContext> ReplayGateExecutor<'env, C> {
 		Ok(ReplayAdmission { token, gates })
 	}
 	/// Effect-only apply of a stream [`Self::admit`] admitted. It opens no step.
+	/// Supply the same gates in the same order as during admission. The executor
+	/// checks the gate count and each gate's validity. It cannot detect a valid
+	/// substitution of the same length.
 	/// # Errors
 	/// An indeterminate register is refused even with a prior admission. An
-	/// incompatible admission, changed stream or native error fails the effect,
-	/// leaving a single-process register indeterminate. Under MPI it aborts the job.
+	/// incompatible admission, changed gate count, invalid gate, stream error or
+	/// native error fails the effect, leaving a single-process register
+	/// indeterminate. Under MPI an effect failure aborts the job.
 	pub fn apply_admitted<'r>(
 		&mut self,
 		effect: &mut Effect<'_, C>,
@@ -147,8 +151,7 @@ impl<'env, C: ExecutionContext> ReplayGateExecutor<'env, C> {
 		admission: &ReplayAdmission<'_>,
 		stream: impl FnOnce(GateVisitor<'_>) -> quest_qsvt::Result<()>,
 	) -> Result<()> {
-		const CHANGED: crate::Error =
-			crate::Error::Value("the gate stream changed after its admission");
+		const CHANGED: crate::Error = crate::Error::Value("the gate count changed after admission");
 		register.run_admitted(|register| {
 			self.stamp
 				.verify_token(&admission.token, RegisterShape::of(register))?;

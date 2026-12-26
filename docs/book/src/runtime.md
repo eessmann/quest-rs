@@ -85,8 +85,13 @@ Limits are checked quantities, not timing promises. Checked retained-size accoun
 
 After run admission, **any failure** leaves the single-process register
 indeterminate. This includes division by zero, a bad index, a failed
-assertion, exhausted limits and native errors. Even zero steps or too little
-interpreter storage count as a failed run before the first gate.
+assertion, exhausted limits and native errors. Zero steps, zero call frames
+or too little interpreter storage fail the run before the first gate.
+
+On a single process, a panic in a callback such as a gate stream propagates
+unchanged. If you catch it after it unwinds through an admitted run, the
+register is indeterminate. A panic during admission leaves the register
+unchanged. While MPI is live, any panic aborts the job.
 
 Reads, measurements, direct gates and channels, state edits, snapshots,
 copies, conversions and further runs return `Error::IndeterminateRegister`.
