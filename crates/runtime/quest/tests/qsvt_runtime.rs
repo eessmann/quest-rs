@@ -7,7 +7,7 @@ use quest::{Complex64, Environment, QubitCount};
 use quest_qsp::{PhaseSequence, WxSymmetric};
 use quest_qsvt::NumericalPolicy;
 use quest_qsvt::encoding::DenseEncodingBuilder;
-use quest_qsvt::transform::TransformBuilder;
+use quest_qsvt::transform::{TransformBuilder, ValidatedTransform};
 use std::ops::Mul;
 
 fn isolated(name: &str, body: impl FnOnce() -> googletest::Result<()>) -> googletest::Result<()> {
@@ -21,6 +21,19 @@ fn isolated(name: &str, body: impl FnOnce() -> googletest::Result<()>) -> google
 	expect_true!(status.success());
 	Ok(())
 }
+
+fn scalar_transform(phase: f64) -> Result<ValidatedTransform> {
+	let matrix = faer::Mat::from_fn(1, 1, |_, _| Complex64::new(0.3, 0.4));
+	let encoding = DenseEncodingBuilder::new(matrix.as_ref(), NumericalPolicy::default())?
+		.normalization(1.0)?
+		.build()?;
+	let phases = PhaseSequence::<WxSymmetric>::builder(vec![phase; 2]).build()?;
+	Ok(TransformBuilder::new()
+		.encoding(encoding)
+		.standard(phases)
+		.build()?)
+}
+
 #[gtest]
 fn prepared_transform_preserves_phase_mass_and_reuses_resources() -> googletest::Result<()> {
 	isolated(
@@ -28,18 +41,7 @@ fn prepared_transform_preserves_phase_mass_and_reuses_resources() -> googletest:
 		|| {
 			let snapshot = {
 				let environment = Environment::builder().build()?;
-				let matrix = faer::Mat::from_fn(1, 1, |_, _| Complex64::new(0.3, 0.4));
-				let encoding =
-					DenseEncodingBuilder::new(matrix.as_ref(), NumericalPolicy::default())?
-						.normalization(1.0)?
-						.build()?;
-				let phases =
-					PhaseSequence::<WxSymmetric>::builder(vec![std::f64::consts::FRAC_PI_4; 2])
-						.build()?;
-				let transform = TransformBuilder::new()
-					.encoding(encoding)
-					.standard(phases)
-					.build()?;
+				let transform = scalar_transform(std::f64::consts::FRAC_PI_4)?;
 				let reference = transform.materialize_block()?;
 				let width = transform.operands().num_qubits();
 				let baseline = environment.allocated_bytes();
@@ -82,14 +84,7 @@ fn an_invalid_initial_mass_fails_input_projection_and_requires_recovery() -> goo
 	support::isolated(
 		"an_invalid_initial_mass_fails_input_projection_and_requires_recovery",
 		|environment| {
-			let matrix = faer::Mat::from_fn(1, 1, |_, _| Complex64::new(0.3, 0.4));
-			let encoding = DenseEncodingBuilder::new(matrix.as_ref(), NumericalPolicy::default())?
-				.normalization(1.0)?
-				.build()?;
-			let transform = TransformBuilder::new()
-				.encoding(encoding)
-				.standard(PhaseSequence::<WxSymmetric>::builder(vec![0.2, 0.2]).build()?)
-				.build()?;
+			let transform = scalar_transform(0.2)?;
 			let mut prepared = environment.qsvt().transform(transform).prepare()?;
 			let mut register = environment.state_vector(QubitCount::new(2)?)?;
 			let mut narrow = environment.state_vector(QubitCount::new(1)?)?;
@@ -317,15 +312,7 @@ fn conditioning_distinguishes_zero_success_from_a_native_failure() -> googletest
 		"conditioning_distinguishes_zero_success_from_a_native_failure",
 		|| {
 			let environment = Environment::builder().build()?;
-			let matrix = faer::Mat::from_fn(1, 1, |_, _| Complex64::new(0.3, 0.4));
-			let encoding = DenseEncodingBuilder::new(matrix.as_ref(), NumericalPolicy::default())?
-				.normalization(1.0)?
-				.build()?;
-			let phases = PhaseSequence::<WxSymmetric>::builder(vec![0.2, 0.2]).build()?;
-			let transform = TransformBuilder::new()
-				.encoding(encoding)
-				.standard(phases)
-				.build()?;
+			let transform = scalar_transform(0.2)?;
 			let mut prepared = environment.qsvt().transform(transform).prepare()?;
 			let mut register = environment.state_vector(QubitCount::new(2)?)?;
 			register.x(0)?; // Exact input projection annihilation, not a rounded zero polynomial.

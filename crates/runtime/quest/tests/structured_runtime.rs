@@ -134,6 +134,59 @@ fn measurements_and_resets_accumulate_across_calls_in_a_loop() -> Result<()> {
 }
 
 #[gtest]
+fn loop_conversion_overflow_names_the_operand_and_call_context() -> Result<()> {
+	isolated(
+		"loop_conversion_overflow_names_the_operand_and_call_context",
+		|| {
+			use quest_compile::language::{
+				classical::{FloatWidth, ScalarValue, ValueError},
+				vm::RuntimeCause,
+			};
+			let environment = Environment::builder().build()?;
+			let mut state = environment.state_vector(QubitCount::new(1)?)?;
+			let mut inputs = RunInputs::default();
+			inputs.insert(
+				"stop",
+				quest::ClassicalValue::Scalar(ScalarValue::floating(FloatWidth::F64, 1e100)?),
+			)?;
+			for (iterable, operand) in [
+				("[bound:0]", "bound"),
+				("[0:bound]", "bound"),
+				("{0.0, bound}", "0.0, bound"),
+				("values", "values"),
+			] {
+				let source = format!(
+					"def trial(qubit target, float bound) {{
+						array[float,1] values = {{bound}};
+						x target;
+						for int i in {iterable} {{ h target; }}
+					}}
+					input float stop; qubit q; trial(q, stop);"
+				);
+				let program = Program::parse(&source, "loop.qasm")?.verify()?.compile()?;
+				let mut prepared = environment.prepare(program)?;
+				state.init_zero()?;
+				let Err(quest::Error::StructuredExecution(error)) =
+					prepared.run(&mut state, &inputs)
+				else {
+					return fail!("expected conversion overflow in {iterable}");
+				};
+				expect_true!(matches!(
+					error.cause,
+					RuntimeCause::Value(ValueError::Overflow)
+				));
+				let diagnostic = error.diagnostic();
+				expect_eq!(diagnostic.provenance.execution.len(), 2);
+				let span = diagnostic.labels.first().or_fail()?.span;
+				expect_eq!(span.range().start, source.rfind(operand).or_fail()?);
+				expect_eq!(diagnostic.sources.slice(span)?, operand);
+			}
+			Ok(())
+		},
+	)
+}
+
+#[gtest]
 fn runtime_loop_captures_once_and_reports_step_failure_location() -> Result<()> {
 	isolated(
 		"runtime_loop_captures_once_and_reports_step_failure_location",
@@ -857,6 +910,10 @@ fn resource_failure_blocks_state_use_even_before_the_first_effect() -> Result<()
 					..InterpreterLimits::default()
 				},
 				InterpreterLimits {
+					call_frames: 0,
+					..InterpreterLimits::default()
+				},
+				InterpreterLimits {
 					storage_bytes: 0,
 					..InterpreterLimits::default()
 				},
@@ -868,6 +925,8 @@ fn resource_failure_blocks_state_use_even_before_the_first_effect() -> Result<()
 				};
 				if limits.steps == 0 {
 					expect_true!(matches!(error.cause, RuntimeCause::StepLimit));
+				} else if limits.call_frames == 0 {
+					expect_true!(matches!(error.cause, RuntimeCause::FrameLimit));
 				} else {
 					expect_true!(matches!(error.cause, RuntimeCause::StorageLimit));
 				}
