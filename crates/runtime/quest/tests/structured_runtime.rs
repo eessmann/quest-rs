@@ -34,22 +34,101 @@ fn structured_feedback_and_density_reset_preserve_observations() -> Result<()> {
 				.or_fail()?;
 			let result = prepared.run(&mut state, &RunInputs::default()).or_fail()?;
 			expect_true!(result.outputs.contains_key("outcome"));
+			expect_eq!(result.completed_measurements, 1);
+			expect_eq!(result.completed_resets, 1);
 			expect_that!(state.amplitude(0).or_fail()?.re, near(1., 1e-13));
 			let mut density = environment
 				.density_matrix(QubitCount::new(2).or_fail()?)
 				.or_fail()?;
-			prepared
+			let result = prepared
 				.run(&mut density, &RunInputs::default())
 				.or_fail()?;
+			expect_eq!(result.completed_measurements, 1);
+			expect_eq!(result.completed_resets, 1);
 			expect_that!(density.entry(0, 0).or_fail()?.re, near(1., 1e-13));
 			Ok(())
 		},
 	)
 }
 #[gtest]
-fn runtime_loop_capture_once_and_step_failure_report_prefix() -> Result<()> {
+fn measurements_and_resets_accumulate_across_calls_in_a_loop() -> Result<()> {
 	isolated(
-		"runtime_loop_capture_once_and_step_failure_report_prefix",
+		"measurements_and_resets_accumulate_across_calls_in_a_loop",
+		|| {
+			use quest_compile::language::{
+				classical::{ScalarValue, ValueError, Width},
+				vm::RuntimeCause,
+			};
+			let text = "
+			def trial(qubit a, qubit b, int stop) {
+				x a;
+				int before = 1 / (stop - 1);
+				bit observed = measure a;
+				int between = 1 / (stop - 2);
+				reset a;
+				reset b;
+				int after = 1 / (stop - 3);
+			}
+			input int point;
+			qubit[2] q;
+			for int i in [0:1] { trial(q[0], q[1], point - 3*i); }
+			output bit answer = measure q[0];";
+			let program = Program::parse(text, "trial.qasm")?.verify()?.compile()?;
+			let environment = Environment::builder().build()?;
+			let mut prepared = environment.prepare(program)?;
+			let mut state = environment.state_vector(QubitCount::new(2)?)?;
+			for (point, measurements, resets, expression) in [
+				(1, 0, 0, "1 / (stop - 1)"),
+				(2, 1, 0, "1 / (stop - 2)"),
+				(3, 1, 2, "1 / (stop - 3)"),
+				(5, 2, 2, "1 / (stop - 2)"),
+			] {
+				state.init_zero()?;
+				let mut inputs = RunInputs::default();
+				inputs.insert(
+					"point",
+					quest::ClassicalValue::Scalar(ScalarValue::signed(Width::new(64)?, point)?),
+				)?;
+				let Err(quest::Error::StructuredExecution(error)) =
+					prepared.run(&mut state, &inputs)
+				else {
+					return fail!("expected a division by zero at {point}");
+				};
+				expect_true!(matches!(
+					error.cause,
+					RuntimeCause::Value(ValueError::DivisionByZero)
+				));
+				expect_eq!(error.completed_measurements, measurements);
+				expect_eq!(error.completed_resets, resets);
+				let diagnostic = error.diagnostic();
+				expect_eq!(diagnostic.provenance.execution.len(), 2);
+				expect_eq!(
+					diagnostic.labels.first().or_fail()?.span.range().start,
+					text.find(expression).or_fail()?
+				);
+			}
+			state.init_zero()?;
+			let mut inputs = RunInputs::default();
+			inputs.insert(
+				"point",
+				quest::ClassicalValue::Scalar(ScalarValue::signed(Width::new(64)?, 0)?),
+			)?;
+			let output = prepared.run(&mut state, &inputs)?;
+			expect_eq!(output.completed_measurements, 3);
+			expect_eq!(output.completed_resets, 4);
+			expect_eq!(
+				output.outputs["answer"].as_scalar().or_fail()?.raw_bits()?,
+				0
+			);
+			Ok(())
+		},
+	)
+}
+
+#[gtest]
+fn runtime_loop_captures_once_and_reports_step_failure_location() -> Result<()> {
+	isolated(
+		"runtime_loop_captures_once_and_reports_step_failure_location",
 		|| {
 			let mut captures = Vec::new();
 			let program = circuit! {
@@ -102,7 +181,8 @@ fn runtime_loop_capture_once_and_step_failure_report_prefix() -> Result<()> {
 					error.cause,
 					quest_compile::language::vm::RuntimeCause::StepLimit
 				));
-				expect_gt!(error.completed_quantum, 0);
+				expect_eq!(error.completed_measurements, 0);
+				expect_eq!(error.completed_resets, 0);
 				expect_false!(error.context.is_empty());
 				let macro_diagnostic = error.diagnostic().clone();
 				expect_true!(macro_diagnostic.labels.is_empty());
@@ -125,6 +205,7 @@ fn runtime_loop_capture_once_and_step_failure_report_prefix() -> Result<()> {
 				let mut source_plan = environment
 					.prepare((sourced).verify()?.compile()?)
 					.or_fail()?;
+				state.init_zero()?;
 				let source_error = source_plan
 					.run(&mut state, &RunInputs::default())
 					.unwrap_err();
@@ -295,7 +376,6 @@ fn prepared_static_dispatch_is_reused_with_dynamic_inputs_and_full_phase() -> Re
 					)?),
 				)?;
 				let result = prepared.run(&mut actual, &inputs);
-				// An invalid target must leave exactly the first four gates applied.
 				let applied_target = if target == 3 {
 					let quest::Error::StructuredExecution(error) = result.unwrap_err() else {
 						return fail!("expected a structured index error");
@@ -307,10 +387,13 @@ fn prepared_static_dispatch_is_reused_with_dynamic_inputs_and_full_phase() -> Re
 							length: 3
 						})
 					));
-					expect_eq!(error.completed_quantum, 4);
+					expect_eq!(error.completed_measurements, 0);
+					expect_eq!(error.completed_resets, 0);
 					None
 				} else {
-					expect_eq!(result?.completed_quantum, 5);
+					let result = result?;
+					expect_eq!(result.completed_measurements, 0);
+					expect_eq!(result.completed_resets, 0);
 					Some(target)
 				};
 				let mut finite = environment.prepare(finite_rotations(theta, applied_target)?)?;
@@ -342,7 +425,10 @@ fn prepared_static_dispatch_is_reused_with_dynamic_inputs_and_full_phase() -> Re
 						}
 						_ => prefix(index),
 					};
-					expect_that!((actual.amplitude(index)? - value).norm(), lt(2e-14));
+					// Only the successful structured runs have specified amplitudes.
+					if applied_target.is_some() {
+						expect_that!((actual.amplitude(index)? - value).norm(), lt(2e-14));
+					}
 					expect_that!((fixed.amplitude(index)? - value).norm(), lt(2e-14));
 				}
 			}
@@ -415,7 +501,8 @@ fn controlled_inverse_u_and_sx_preserve_both_branch_phases() -> Result<()> {
 					state.x(1)?;
 				}
 				let result = prepared.run(&mut state, &inputs)?;
-				expect_eq!(result.completed_quantum, 5);
+				expect_eq!(result.completed_measurements, 0);
+				expect_eq!(result.completed_resets, 0);
 				for (row, entry) in column.into_iter().enumerate() {
 					let expected = entry * std::f64::consts::FRAC_1_SQRT_2;
 					expect_that!((state.amplitude(row)? - expected).norm(), lt(2e-14));
@@ -464,7 +551,11 @@ fn immutable_specialization_reuses_dispatch_and_rejects_runtime_rebinding() -> R
 				actual.init_zero()?;
 				let output = fixed.run(&mut actual, &RunInputs::default())?;
 				expect_eq!(output.outputs, reference.outputs);
-				expect_eq!(output.completed_quantum, reference.completed_quantum);
+				expect_eq!(
+					output.completed_measurements,
+					reference.completed_measurements
+				);
+				expect_eq!(output.completed_resets, reference.completed_resets);
 				for index in 0..2 {
 					expect_that!(
 						(actual.amplitude(index)? - expected.amplitude(index)?).norm(),

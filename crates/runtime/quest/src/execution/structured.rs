@@ -473,7 +473,8 @@ impl<'env> PreparedProgram<'env> {
 	/// Execute against the current register state with default bounded limits.
 	///
 	/// # Errors
-	/// Reports configuration, deployment, input or runtime failure with the completed quantum prefix.
+	/// Reports configuration, deployment, input or execution failure. A failed
+	/// run returns no outputs and reports completed measurements and resets per qubit.
 	pub fn run<K: RegisterKind>(
 		&mut self,
 		register: &mut Register<'_, K>,
@@ -484,7 +485,8 @@ impl<'env> PreparedProgram<'env> {
 	/// Execute with explicit step, call-frame and storage budgets.
 	///
 	/// # Errors
-	/// Rejects resource and deployment admission before execution; later failures retain completed effects.
+	/// Reports the same failures as [`Self::run`], including exhausted limits.
+	/// A failed run leaves the register indeterminate.
 	pub fn run_with_limits<K: RegisterKind>(
 		&mut self,
 		register: &mut Register<'_, K>,

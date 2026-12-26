@@ -530,7 +530,8 @@ fn reject_before_effects(
 		error.cause,
 		RuntimeCause::InvalidVerifiedProgram(_)
 	));
-	expect_eq!(error.completed_quantum, 0);
+	expect_eq!(error.completed_measurements, 0);
+	expect_eq!(error.completed_resets, 0);
 	expect_true!(backend.trace.is_empty());
 
 	for prepared in [false, true] {
@@ -551,7 +552,8 @@ fn reject_before_effects(
 			return fail!("unsupported {capability} was admitted");
 		};
 		expect_true!(matches!(error.cause, RuntimeCause::Unsupported(name) if name == capability));
-		expect_eq!(error.completed_quantum, 0);
+		expect_eq!(error.completed_measurements, 0);
+		expect_eq!(error.completed_resets, 0);
 		expect_true!(backend.trace.is_empty());
 	}
 	Ok(())
@@ -630,7 +632,8 @@ fn oracle_admission_follows_the_entry_call_graph_across_both_branch_outcomes() -
 		&inputs,
 		branched.captures(),
 	)?;
-	expect_eq!(output.completed_quantum, 1);
+	expect_eq!(output.completed_measurements, 0);
+	expect_eq!(output.completed_resets, 0);
 	expect_eq!(backend.trace.len(), 1);
 
 	let unused = circuit! {
@@ -650,7 +653,8 @@ fn oracle_admission_follows_the_entry_call_graph_across_both_branch_outcomes() -
 		&RunInputs::default(),
 		unused.captures(),
 	)?;
-	expect_eq!(output.completed_quantum, 1);
+	expect_eq!(output.completed_measurements, 0);
+	expect_eq!(output.completed_resets, 0);
 	expect_eq!(backend.trace.len(), 1);
 	Ok(())
 }
