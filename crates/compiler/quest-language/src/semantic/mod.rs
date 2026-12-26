@@ -8,6 +8,7 @@ mod compile;
 mod error;
 mod expressions;
 pub mod finite;
+mod linear;
 mod module;
 mod preflight;
 #[doc(hidden)]
