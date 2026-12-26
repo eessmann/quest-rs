@@ -122,7 +122,7 @@ mod tests {
 		other.completed_resets = 1;
 		expect_ne!(encoded, encode(&other, 4096)?);
 		other = first.clone();
-		other.steps += 1;
+		other.steps = 9;
 		expect_ne!(encoded, encode(&other, 4096)?);
 		other = first.clone();
 		other.outputs.insert(
