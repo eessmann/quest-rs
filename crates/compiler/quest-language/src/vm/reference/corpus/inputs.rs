@@ -18,87 +18,90 @@ fn index(index: i128, length: usize) -> Expected {
 	Value(ValueError::Index { index, length })
 }
 
-fn cases(text: &str) -> Vec<Row> {
-	let compact = |s: &str| s.split_whitespace().collect::<String>();
-	let source = compact(text);
-	let has = |snippet: &str| source.contains(&compact(snippet));
+fn cases(id: &str) -> Result<Vec<Row>> {
 	let ok: Row = (&[], Complete);
 	let division = Value(DivisionByZero);
-	match source.as_str() {
-		"inputinti;inputintj;qubit[2]q;pow(0)@cxq[i],q[j];" => vec![
+	Ok(match id {
+		"zero-builtin" => vec![
 			ok,
 			(&[("i", 1), ("j", -1)], ZeroPowerAlias),
 			(&[("i", 1), ("j", -3)], index(-3, 2)),
 		],
-		"while(true){}" | "qubitq;while(true){xq;}" | "qubitq;while(true){rz(0.17)q;}" => {
+		"empty-loop" | "x-loop" | "rotation-loop" => {
 			vec![(&[], StepLimit)]
 		}
-		_ if has("cx q[i],q[1];") && has("input int i;") => {
+		"controlled-index" => {
 			vec![ok, (&[("i", -1)], Alias), (&[("i", -3)], index(-3, 2))]
 		}
-		_ if has("pi/0)") || has("count/zero;") => vec![(&[], division)],
-		_ if has("9223372036854775807+1") => vec![(&[], Value(Overflow))],
-		_ if has("sqrt(-1.0)") => vec![(&[], Value(NonFinite))],
-		_ if has("barrier q[1], q[1];") => vec![(&[], Alias)],
-		_ if has("def quotient(") => vec![
+		"rz-division" | "rx-division" | "count-division" => vec![(&[], division)],
+		"overflow" | "loop conversion" => vec![(&[], Value(Overflow))],
+		"nonfinite" => vec![(&[], Value(NonFinite))],
+		"checked-barrier" | "duplicate-barrier" | "aliased-rows" => vec![(&[], Alias)],
+		"quotient" => vec![
 			(&[("divisor", -1)], Complete),
 			(&[("divisor", 0)], division),
 			(&[("divisor", 1)], index(2, 1)),
 		],
-		_ if has("int j=int(sqrt(9.0))") => vec![(&[], index(3, 2))],
-		_ if has("touch(rows[j+1],rows[j+1])") => vec![(&[], Alias)],
-		_ if has("int unused=1/d;") => vec![ok, (&[("d", 0)], division)],
-		_ if has("cx q[a[0]],q[i]") => vec![ok, (&[("i", -1)], Alias)],
-		_ if has("value=a[i+1]") => vec![ok, (&[("i", 1)], index(2, 2))],
-		_ if has("int a=10/x;") => vec![ok, (&[("n", 0)], division)],
-		_ if has("output int answer = xs[i];") => {
+		"array-overflow" => vec![(&[], index(3, 2))],
+		"unused-division" => vec![ok, (&[("d", 0)], division)],
+		"array-control" => vec![ok, (&[("i", -1)], Alias)],
+		"array-bound" => vec![ok, (&[("i", 1)], index(2, 2))],
+		"reused-division" => vec![ok, (&[("n", 0)], division)],
+		"array-read" => {
 			vec![ok, (&[("i", -1)], Complete), (&[("i", 2)], index(2, 2))]
 		}
-		_ if has("input int divisor;") => vec![ok, (&[("divisor", 0)], division)],
-		_ if has("def inner(qubit") => vec![
+		"measured-divisor" | "divisor" => vec![ok, (&[("divisor", 0)], division)],
+		"nested" => vec![
 			(&[("index", 1)], division),
 			(&[("index", -2)], Alias),
 			(&[("index", 2)], index(2, 2)),
 		],
-		_ if has("def check(qubit a,") => vec![
+		"mixed-control" | "mixed" => vec![
 			(&[("i", 1)], Complete),
 			(&[("i", 0)], Alias),
 			(&[("i", 0), ("j", 2), ("k", 4)], index(2, 2)),
 		],
-		_ if has("ccx q[1], q[i], r[j]") => vec![
+		"checked-toffoli" => vec![
 			ok,
 			(&[("i", -1)], Alias),
 			(&[("i", -1), ("j", 3)], index(3, 3)),
 		],
-		_ if has("ctrl @ pair r[i]") => vec![
+		"controlled-pair" => vec![
 			(&[("j", 0)], Complete),
 			(&[("j", -1)], Alias),
 			(&[("i", 4), ("j", -3)], index(-3, 2)),
 		],
-		_ if has("pow(0) @ pair") => vec![ok, (&[("i", 1), ("j", -1)], Alias)],
-		_ if has("touch(values[i]") => vec![ok, (&[("j", 0)], Alias)],
-		_ if has("input int point;") => vec![
+		"zero-pair" => vec![ok, (&[("i", 1), ("j", -1)], Alias)],
+		"references" => vec![ok, (&[("j", 0)], Alias)],
+		"failure-order" => vec![
 			ok,
 			(&[("point", 1)], Value(DivisionByZero)),
 			(&[("point", 2)], Value(DivisionByZero)),
 			(&[("point", 3)], Value(DivisionByZero)),
 			(&[("point", 5)], division),
 		],
-		_ if has("1 / (target - 2)") => vec![ok, (&[("target", 2)], index(2, 2))],
-		_ if has("input int step;") => vec![ok, (&[("step", 0)], ZeroStep)],
-		_ if has("input int keep;") => {
+		"step-order" => vec![ok, (&[("target", 2)], index(2, 2))],
+		"zero-step" | "range" => vec![ok, (&[("step", 0)], ZeroStep)],
+		"keep" => {
 			vec![ok, (&[("keep", 1)], Complete), (&[("keep", 2)], Complete)]
 		}
-		_ if has("input int stop;") => vec![ok, (&[("stop", 7)], Complete)],
-		_ if has("let held = q[i]") => {
+		"break-reset" | "early-break" => vec![ok, (&[("stop", 7)], Complete)],
+		"held" => {
 			vec![ok, (&[("i", -1)], Complete), (&[("i", 3)], index(3, 3))]
 		}
-		_ if has("input int index;") => vec![ok, (&[("index", -1)], Complete)],
-		_ if has("input int x;") => vec![ok, (&[("x", 0)], Complete), (&[("x", 4)], Complete)],
-		_ if has("input int value;") => vec![ok, (&[("value", 0)], Complete)],
-		_ if has("input float stop;") => vec![(&[], Value(Overflow))],
-		_ => vec![ok],
-	}
+		"angle-index" => vec![
+			ok,
+			(&[("index", -1)], Complete),
+			(&[("index", 3)], index(3, 2)),
+		],
+		"window-index" | "variable-rotation" | "pair-index" | "read-index" => {
+			vec![ok, (&[("index", -1)], Complete)]
+		}
+		"switch" => vec![ok, (&[("x", 0)], Complete), (&[("x", 4)], Complete)],
+		"branch" => vec![ok, (&[("value", 0)], Complete)],
+		"default" => vec![ok],
+		_ => return Err(std::io::Error::other(format!("unknown scenario {id}")).into()),
+	})
 }
 
 fn value(ty: &Type, n: i128, flag: bool) -> Result<ClassicalValue> {
@@ -132,7 +135,7 @@ fn value(ty: &Type, n: i128, flag: bool) -> Result<ClassicalValue> {
 	Ok(ClassicalValue::Scalar(scalar))
 }
 
-pub(super) fn exercise(text: &str, program: &crate::vm::reference::Comparison) -> Result<()> {
+pub(super) fn exercise(id: &str, program: &crate::vm::reference::Comparison) -> Result<usize> {
 	let inputs = program
 		.draft
 		.slots
@@ -142,7 +145,8 @@ pub(super) fn exercise(text: &str, program: &crate::vm::reference::Comparison) -
 	let both = inputs
 		.iter()
 		.any(|s| s.ty == Type::Scalar(ScalarType::Bool));
-	for (row, expected) in cases(text) {
+	let mut completed = 0_usize;
+	for (row, expected) in cases(id)? {
 		for &(name, _) in row {
 			verify_true!(inputs.iter().any(|slot| slot.name == name))?;
 		}
@@ -175,6 +179,7 @@ pub(super) fn exercise(text: &str, program: &crate::vm::reference::Comparison) -
 			super::runner::exercise(program, &values, &expected)
 				.with_failure_message(|| format!("inputs {values:?}"))?;
 		}
+		completed = completed.saturating_add(1);
 	}
-	Ok(())
+	Ok(completed)
 }

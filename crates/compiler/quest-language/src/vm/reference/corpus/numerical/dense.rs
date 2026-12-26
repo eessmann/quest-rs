@@ -1,4 +1,4 @@
-//! Bounded dense register for numerical fixtures through four qubits.
+//! Bounded dense register for numerical fixtures through eight qubits.
 #![allow(
 	clippy::arithmetic_side_effects,
 	reason = "Complex entries of small matrices and checked wire indices"
@@ -11,11 +11,13 @@ use crate::vm::{
 };
 use googletest::{Result, prelude::*};
 use quest_compile::{BoundGate, ControlState, Operation, OracleFragment, QuantumPayload};
-use std::io;
+use std::{collections::BTreeMap, io};
 
 #[derive(Clone)]
 pub(super) struct Dense<'a> {
-	plan: &'a Plan,
+	width: usize,
+	oracles: &'a BTreeMap<usize, OracleFragment>,
+	payloads: &'a BTreeMap<usize, QuantumPayload>,
 	pub state: Mat<C>,
 	stream: u64,
 	effects: Vec<Effect>,
@@ -33,7 +35,25 @@ impl Observations for Dense<'_> {
 
 impl<'a> Dense<'a> {
 	pub(super) fn new(plan: &'a Plan, start: &[(usize, C)], density: bool, stream: u64) -> Self {
-		let dim = 1 << plan.num_qubits();
+		Self::from_banks(
+			plan.num_qubits(),
+			plan.oracle_captures(),
+			plan.quantum_payloads(),
+			start,
+			density,
+			stream,
+		)
+	}
+
+	pub(super) fn from_banks(
+		width: usize,
+		oracles: &'a BTreeMap<usize, OracleFragment>,
+		payloads: &'a BTreeMap<usize, QuantumPayload>,
+		start: &[(usize, C)],
+		density: bool,
+		stream: u64,
+	) -> Self {
+		let dim = 1 << width;
 		let ket = Mat::from_fn(dim, 1, |i, _| {
 			start
 				.iter()
@@ -42,7 +62,9 @@ impl<'a> Dense<'a> {
 		});
 		let state = if density { &ket * ket.adjoint() } else { ket };
 		Self {
-			plan,
+			width,
+			oracles,
+			payloads,
 			state,
 			stream,
 			effects: Vec::new(),
@@ -76,7 +98,7 @@ impl<'a> Dense<'a> {
 	) -> io::Result<Mat<C>> {
 		let mut used = 0;
 		for &wire in targets.iter().chain(controls.iter().map(|c| &c.qubit)) {
-			if wire >= self.plan.num_qubits() || used & (1 << wire) != 0 {
+			if wire >= self.width || used & (1 << wire) != 0 {
 				return Err(io::Error::other("bad numerical wire"));
 			}
 			used |= 1 << wire;
@@ -113,7 +135,7 @@ impl<'a> Dense<'a> {
 	}
 
 	fn bit(&self, wire: usize) -> io::Result<usize> {
-		if wire >= self.plan.num_qubits() {
+		if wire >= self.width {
 			return Err(io::Error::other("qubit out of range"));
 		}
 		Ok(1usize << wire)
@@ -154,8 +176,7 @@ impl<'a> Dense<'a> {
 
 	fn oracle(&mut self, request: OracleRequest<'_>) -> io::Result<()> {
 		let body = self
-			.plan
-			.oracle_captures()
+			.oracles
 			.get(&request.capture)
 			.ok_or_else(|| io::Error::other("missing oracle capture"))?;
 		self.body(body, request.targets, request.controls, request.adjoint)
@@ -214,17 +235,22 @@ impl<'a> Dense<'a> {
 					self.state = self.evolved(&op);
 				}
 				Operation::Gate { gate, .. } => {
+					let parameters = gate.parameters().collect::<Vec<_>>();
 					let gate = match gate {
 						BoundGate::H => GateKind::H,
 						BoundGate::X => GateKind::X,
 						BoundGate::S => GateKind::S,
+						BoundGate::Z => GateKind::Z,
+						BoundGate::Rz(_) => GateKind::Rz,
+						BoundGate::Ry(_) => GateKind::Ry,
+						BoundGate::Rx(_) => GateKind::Rx,
 						_ => return Err(io::Error::other("unsupported oracle gate")),
 					};
 					self.apply_gate(GateRequest {
 						gate,
 						targets: &targets,
 						controls: &controls,
-						parameters: &[],
+						parameters: &parameters,
 						inverse,
 					})?;
 				}
@@ -243,8 +269,7 @@ impl<'a> Dense<'a> {
 
 	fn payload(&mut self, capture: usize, wires: &[usize]) -> io::Result<()> {
 		let payload = self
-			.plan
-			.quantum_payloads()
+			.payloads
 			.get(&capture)
 			.ok_or_else(|| io::Error::other("missing payload"))?;
 		if payload.num_wires() != wires.len() {
@@ -290,6 +315,15 @@ impl QuantumBackend for Dense<'_> {
 		let op = match (gate.gate, gate.parameters, gate.targets) {
 			(GateKind::GlobalPhase, &[angle], []) => self.embed(&[], gate.controls, |_, _| {
 				C::cis(if gate.inverse { -angle } else { angle })
+			})?,
+			(GateKind::Swap, [], [_, _]) => self.embed(gate.targets, gate.controls, |r, c| {
+				C::from(f64::from(
+					r == match c {
+						1 => 2,
+						2 => 1,
+						_ => c,
+					},
+				))
 			})?,
 			(_, _, [_]) => {
 				let [a, b, c, d] = super::super::vector::matrix(gate)?;

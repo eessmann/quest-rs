@@ -63,11 +63,23 @@ pub(super) fn promote(
 		}
 	}
 	let mut blocks = Vec::with_capacity(source.blocks.len());
-	for block in source.blocks {
+	for mut block in source.blocks {
 		let region = source
 			.regions
 			.get(block.region.index())
 			.ok_or_else(|| SemanticError::invalid("missing block region"))?;
+		// In a void procedure, `end` exits just this invocation. Preserve
+		// that behavior while reserving the linear End for program exit.
+		if region.id != source.entry
+			&& region.result == Type::Void
+			&& !region.gate
+			&& let Some(ssa::Terminator::End { memory }) = block.terminator
+		{
+			block.terminator = Some(ssa::Terminator::Return {
+				value: None,
+				memory,
+			});
+		}
 		let builder = Builder {
 			interface: interfaces
 				.get(block.region.index())

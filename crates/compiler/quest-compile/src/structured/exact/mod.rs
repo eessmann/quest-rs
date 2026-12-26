@@ -1,12 +1,15 @@
 //! Guarded exact quantum transformations within independently verified SSA blocks.
-//! CFG edges never enter a quantum dependency window. Floating constants grant
-//! structural inverse equality only; they never become ideal rational-pi angles.
+//! Motion stays within a block. An exclusive acyclic chain of jumps allows
+//! paired deletion of inverse endpoints, each in its own block.
+//! Floating constants grant structural inverse equality only.
+//! They never become ideal rational-pi angles.
 //!
 //! Scalar statically indexed storage is identified by its resolved slot and
-//! normalized index. Reference parameters, broadcasts, dynamic indices, powers,
-//! unsupported effects and calls stop a window. Only nontrapping SSA constants
-//! may be hoisted before a replacement; potentially trapping classical work is
-//! retained as a boundary. Guarded cancellation can cross only disjoint gates or
+//! normalized index. Mutable scalar qubit parameters can participate.
+//! Broadcasts, dynamic indices, powers, unsupported effects and calls stop a
+//! window. Only nontrapping SSA constants may be hoisted before a replacement.
+//! Potentially trapping classical work remains a boundary.
+//! Guarded cancellation can cross only disjoint gates or
 //! known diagonal gates. Clifford+T affine windows additionally use exact phase
 //! polynomial and binary-map verification. Quarter-turn output is encoded with
 //! parameterless gates, including the proved scalar word `(S H)^3 = omega I`.

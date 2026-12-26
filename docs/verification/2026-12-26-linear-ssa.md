@@ -8,6 +8,11 @@ cases. The two loop cases are close enough to treat as comparable.
 This measurement says nothing about the cost of promotion, optimization
 or execution.
 
+The measurements and counts below are historical. Later review changes
+expanded the [interpreter corpus](../../crates/compiler/quest-language/src/vm/reference/corpus/README.md)
+and restored `end` in void procedures during promotion. These paired
+timings cover the two recorded revisions only.
+
 ## Matched verifier times
 
 Each launch runs the [same eight workloads](../../crates/compiler/quest-language/examples/verify_ssa.rs)

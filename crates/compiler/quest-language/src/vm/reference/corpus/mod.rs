@@ -100,8 +100,20 @@ fn import(name: &str, text: &str) -> qasm::Result<qasm::ImportedModule> {
 #[gtest]
 fn repository_corpus() -> Result<()> {
 	let mut rejections: BTreeSet<_> = include_str!("rejected.txt").lines().collect();
+	let mut scenarios = BTreeMap::new();
+	let mut pending = BTreeSet::new();
+	for line in include_str!("scenarios.txt").lines() {
+		let (id, rest) = line.split_once(' ').or_fail()?;
+		let (count, source) = rest.split_once(' ').or_fail()?;
+		verify_true!(pending.insert(id))?;
+		verify_true!(
+			scenarios
+				.insert(source, (id, count.parse::<usize>()?))
+				.is_none()
+		)?;
+	}
 	let mut manifest = BTreeMap::<String, [usize; 4]>::new();
-	for (name, text) in discovery::sources()? {
+	for (name, text) in discovery::discover()?.sources {
 		let key = text.trim();
 		let [run, reject, expand, capture] = manifest.entry(name.clone()).or_default();
 		if key.contains("$ {") {
@@ -127,9 +139,15 @@ fn repository_corpus() -> Result<()> {
 					.into_typed(),
 			)?;
 			*run = run.saturating_add(1);
-			inputs::exercise(&text, &program)
-				.with_failure_message(|| format!("{name} {text}"))
-				.and_log_failure();
+			let source = text.split_whitespace().collect::<String>();
+			let (id, count) = scenarios
+				.get(source.as_str())
+				.copied()
+				.unwrap_or(("default", 1));
+			let completed = inputs::exercise(id, &program)
+				.with_failure_message(|| format!("{name} {id} {text}"))?;
+			verify_eq!(completed, count).with_failure_message(|| format!("{name} {id} {text}"))?;
+			pending.remove(id);
 		}
 	}
 	let mut observed = String::from("Run Rej Gen Cap  Source\n");
@@ -143,6 +161,7 @@ fn repository_corpus() -> Result<()> {
 	if observed != include_str!("inventory.txt") {
 		println!("Updated source inventory\n{observed}");
 	}
+	verify_that!(pending, is_empty())?;
 	verify_that!(rejections, is_empty())?;
 	verify_eq!(observed.as_str(), include_str!("inventory.txt"))
 }

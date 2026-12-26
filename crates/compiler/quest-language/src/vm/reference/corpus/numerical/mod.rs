@@ -1,5 +1,6 @@
 //! Genuine finite imports and captures, before and after promotion.
 pub(super) mod captures;
+pub(super) mod constructed;
 mod dense;
 
 use super::{
@@ -32,7 +33,7 @@ impl<'a> Fixture<'a> {
 	fn new(plan: &'a Plan) -> Result<Self> {
 		// Cargo builds the frontend against the non-test language library.
 		// Cross that type boundary with original syntax, never with SSA.
-		verify_that!(plan.num_qubits(), le(4))?;
+
 		let syntax = serde_json::from_value(serde_json::to_value(plan.syntax())?)?;
 		let source =
 			crate::vm::reference::comparison(semantic::admit(syntax, CompileLimits::default())?)?;

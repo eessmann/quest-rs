@@ -63,7 +63,7 @@ Run Rej Gen Cap  Source
  49  50   7   0  crates/compiler/quest-language/tests/ssa_contract.rs
   2   6   0   0  crates/compiler/quest-language/tests/syntax_contract.rs
   2   0   0   0  crates/compiler/quest-language/tests/template_contract.rs
- 26   0   1   0  crates/compiler/quest-language/tests/vm_contract.rs
+ 28   0   1   0  crates/compiler/quest-language/tests/vm_contract.rs
   8   0   0   0  crates/compiler/quest-optimizer-worker/tests/structured_contract.rs
   0   0   1   0  crates/runtime/quest/examples/architecture_runtime.rs
   1   0   0   0  crates/runtime/quest/examples/bell_circuit.rs
