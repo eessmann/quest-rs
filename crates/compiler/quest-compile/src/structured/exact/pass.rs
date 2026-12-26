@@ -102,8 +102,9 @@ fn transform_block(
 	block.instructions = output;
 	Ok(())
 }
-pub(super) fn reaches_block(
-	blocks: &[ssa::Block],
+pub(super) fn reaches_block<B>(
+	blocks: &[B],
+	terminator: impl Fn(&B) -> Option<&ssa::Terminator>,
 	from: ssa::BlockId,
 	target: ssa::BlockId,
 	budget: &mut Budget,
@@ -119,7 +120,7 @@ pub(super) fn reaches_block(
 			continue;
 		}
 		let block = blocks.get(id.index()).ok_or(crate::Error::InvalidId)?;
-		if let Some(terminator) = &block.terminator {
+		if let Some(terminator) = terminator(block) {
 			let edges = terminator.edges();
 			budget.charge(edges.len())?;
 			pending.extend(edges.into_iter().map(|edge| edge.target));
@@ -174,7 +175,14 @@ pub(super) fn transform_straight_chains(
 		let mut seen = BTreeSet::new();
 		let endpoint = loop {
 			budget.charge(1)?;
-			if !seen.insert(next) || reaches_block(blocks, next, start.id, budget)? {
+			if !seen.insert(next)
+				|| reaches_block(
+					blocks,
+					|block| block.terminator.as_ref(),
+					next,
+					start.id,
+					budget,
+				)? {
 				break None;
 			}
 			let block = blocks.get(next.index()).ok_or(crate::Error::InvalidId)?;
@@ -309,17 +317,7 @@ fn optimize(
 	let snapshot = program.snapshot();
 	let original = program;
 	let mut program = original.program().clone();
-	let mut report = StructuredQuantumReport {
-		claim: crate::ScopedClaim::unchanged(crate::OptimizerSnapshot::Structured(snapshot)),
-		before_gates: 0,
-		after_gates: 0,
-		windows: 0,
-		identities_removed: 0,
-		inverse_pairs: 0,
-		resynthesized_windows: 0,
-		work: 0,
-		rewrites: Vec::new(),
-	};
+	let mut report = StructuredQuantumReport::new(snapshot);
 	let mut replacements = BTreeMap::new();
 	let context = Context {
 		slots: &program.slots,
@@ -372,15 +370,7 @@ fn optimize(
 	if report.rewrites.is_empty() {
 		return Ok((original, report));
 	}
-	let kind = if report.identities_removed == 0
-		&& report.inverse_pairs == 0
-		&& !options.parity
-		&& report.resynthesized_windows > 0
-	{
-		crate::PassClaim::ExactReplayed
-	} else {
-		crate::PassClaim::ExactAlgebra
-	};
+	let kind = report.kind(options.parity);
 	report.claim = report.claim.changed(
 		crate::OptimizerSnapshot::Structured(program.snapshot()),
 		kind,

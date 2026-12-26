@@ -1,18 +1,22 @@
 //! Exact algebraic cancellation, Clifford+T affine synthesis, and quarter-turn lowering.
 use super::{
 	Budget, ResolvedGate, Result, StructuredQuantumOptions, StructuredQuantumReport, Wire,
-	resolve::self_inverse,
+	resolve::{canonical, self_inverse},
 };
 use crate::{AffinePhaseOperation as A, Cnot, LanguageError, LinearOptions, ParityOptions, RBig};
 use quest_language::{GateKind as G, ssa::Place};
 use std::collections::BTreeMap;
 
 pub(super) fn inverses(left: &ResolvedGate, right: &ResolvedGate) -> bool {
-	left.gate == right.gate
+	// A shortened window can end in a freshly synthesized Sdg or Tdg.
+	// Compare the same canonical form as a resolved source instruction.
+	let (a, first_inverse) = canonical(left.gate, left.inverse);
+	let (b, second_inverse) = canonical(right.gate, right.inverse);
+	a == b
 		&& left.parameters == right.parameters
 		&& left.wires == right.wires
 		&& left.controls == right.controls
-		&& (self_inverse(left.gate) || left.inverse != right.inverse)
+		&& (self_inverse(a) || first_inverse != second_inverse)
 }
 pub(super) fn commute(left: &ResolvedGate, right: &ResolvedGate) -> bool {
 	(crate::optimize::diagonal(left.gate) && crate::optimize::diagonal(right.gate))
@@ -84,7 +88,7 @@ pub(super) fn affine(gate: &ResolvedGate, wires: &BTreeMap<Wire, usize>) -> Opti
 pub fn exact_gate(
 	kind: G,
 	targets: &[usize],
-	wires: &[(Wire, Place)],
+	wires: &[(Wire, Option<&Place>)],
 	source: &ResolvedGate,
 ) -> Result<ResolvedGate> {
 	let mut result = source.clone();
@@ -98,7 +102,9 @@ pub fn exact_gate(
 	for target in targets {
 		let (wire, place) = wires.get(*target).ok_or(crate::Error::InvalidId)?;
 		result.wires.push(*wire);
-		result.places.push(place.clone());
+		if let Some(place) = *place {
+			result.places.push(place.clone());
+		}
 	}
 	Ok(result)
 }
@@ -114,7 +120,7 @@ pub fn quarter_turns(value: &RBig) -> Option<usize> {
 pub(super) fn emit_phase(
 	quarter: usize,
 	target: usize,
-	wires: &[(Wire, Place)],
+	wires: &[(Wire, Option<&Place>)],
 	source: &ResolvedGate,
 ) -> Result<Vec<ResolvedGate>> {
 	let kinds: &[G] = match quarter {
@@ -135,7 +141,7 @@ pub(super) fn emit_phase(
 }
 pub fn lower_affine(
 	input: &[A],
-	wires: &[(Wire, Place)],
+	wires: &[(Wire, Option<&Place>)],
 	source: &ResolvedGate,
 	cap: usize,
 ) -> Result<Option<Vec<ResolvedGate>>> {
@@ -200,10 +206,12 @@ pub(super) fn resynthesize(
 				) {
 				break;
 			}
-			for (wire, place) in gate.wires.iter().zip(&gate.places) {
+			// The wire determines the proof. Only the pre-switch publisher
+			// also needs its source operand for emission.
+			for (index, wire) in gate.wires.iter().enumerate() {
 				if !map.contains_key(wire) {
 					map.insert(*wire, places.len());
-					places.push((*wire, place.clone()));
+					places.push((*wire, gate.places.get(index)));
 				}
 			}
 			let Some(operation) = affine(gate, &map) else {
