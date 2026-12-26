@@ -1,5 +1,7 @@
 //! Transactional terminal fusion for mixed executable regions.
 mod fragment;
+#[cfg(test)]
+pub(super) mod linear;
 use super::exact::{self, Context, ResolvedGate, Wire};
 use crate::{
 	Angle, ApproximationMode, BoundGate, BudgetCategory, BudgetLease, BudgetLedger, Control,
@@ -178,6 +180,10 @@ pub(crate) fn validate_target(program: &Program<Verified>, options: &TargetOptio
 	}
 	Ok(())
 }
+const fn can_fuse(options: &TargetOptions) -> bool {
+	matches!(options.target().profile(), CostProfile::NativeV2(_))
+		&& !matches!(options.approximation(), ApproximationMode::Global(_))
+}
 impl Program<Verified> {
 	pub(super) fn fuse_terminal_admitted(
 		self,
@@ -202,9 +208,7 @@ impl Program<Verified> {
 			},
 			allowance: input,
 		};
-		if !matches!(options.target().profile(), CostProfile::NativeV2(_))
-			|| matches!(options.approximation(), ApproximationMode::Global(_))
-		{
+		if !can_fuse(options) {
 			return Ok(outcome);
 		}
 		match transform(
@@ -273,9 +277,27 @@ pub(crate) fn append_local_gate(
 			)
 		})
 		.collect::<crate::Result<Vec<_>>>()?;
+	append_action(
+		builder,
+		&local,
+		resolved.gate,
+		resolved.inverse,
+		&resolved.controls,
+		&resolved.parameters,
+	)
+}
+
+fn append_action(
+	builder: &mut QuantumRegionBuilder,
+	local: &[crate::QubitId],
+	kind: GateKind,
+	inverse: bool,
+	signs: &[bool],
+	bits: &[u64],
+) -> crate::Result<()> {
 	let controls = local
 		.iter()
-		.zip(&resolved.controls)
+		.zip(signs)
 		.map(|(&qubit, &positive)| {
 			Control::new(
 				qubit,
@@ -287,30 +309,14 @@ pub(crate) fn append_local_gate(
 			)
 		})
 		.collect::<Vec<_>>();
-	let parameters = resolved
-		.parameters
-		.iter()
-		.copied()
-		.map(f64::from_bits)
-		.collect::<Vec<_>>();
-	if resolved.gate == GateKind::GlobalPhase {
+	let parameters = bits.iter().copied().map(f64::from_bits).collect::<Vec<_>>();
+	if kind == GateKind::GlobalPhase {
 		let angle = Angle::radians(*parameters.first().ok_or(crate::Error::InvalidId)?)?;
-		builder.global_phase(
-			if resolved.inverse {
-				angle.negated()?
-			} else {
-				angle
-			},
-			&controls,
-		)?;
+		builder.global_phase(if inverse { angle.negated()? } else { angle }, &controls)?;
 	} else {
-		let gate = Gate::from_bound(&BoundGate::from_kind(resolved.gate, &parameters)?)?;
+		let gate = Gate::from_bound(&BoundGate::from_kind(kind, &parameters)?)?;
 		builder.gate(
-			if resolved.inverse {
-				gate.adjoint()?
-			} else {
-				gate
-			},
+			if inverse { gate.adjoint()? } else { gate },
 			local.get(controls.len()..).ok_or(crate::Error::InvalidId)?,
 			&controls,
 		)?;
@@ -623,7 +629,10 @@ pub(crate) fn charge_verification(raw: &ssa::Program, ledger: &BudgetLedger) -> 
 		sum.checked_add(block.instructions.len())
 			.ok_or(crate::Error::WorkLimit)
 	})?;
-	let blocks = raw.blocks.len();
+	charge_graph(nodes, raw.blocks.len(), ledger)
+}
+
+pub(super) fn charge_graph(nodes: usize, blocks: usize, ledger: &BudgetLedger) -> Result<()> {
 	let work = nodes
 		.checked_mul(nodes)
 		.and_then(|n| {
