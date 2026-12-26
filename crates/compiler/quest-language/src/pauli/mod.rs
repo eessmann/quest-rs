@@ -1,4 +1,18 @@
 //! Exact Pauli operators with qubit zero on the right in text.
+//!
+//! ```
+//! use quest_language::pauli::{Pauli, PauliString, PauliSum, PauliSumLimits};
+//!
+//! let zx = PauliString::from_pairs(2, [(1, Pauli::Z), (0, Pauli::X)])?;
+//! assert_eq!(zx, "ZX".parse()?);
+//! let sum = PauliSum::from_f64(
+//!     2,
+//!     vec![(zx, 0.5), ("II".parse()?, -1.0)],
+//!     PauliSumLimits::default(),
+//! )?;
+//! assert!(sum.first_noncommuting_pair().is_none());
+//! # Ok::<(), quest_language::pauli::Error>(())
+//! ```
 
 mod string;
 mod sum;

@@ -59,6 +59,20 @@ whole-oracle unitarity. The original row and column dimensions remain separate.
 Choose `alpha` to make the supplied matrix a contraction after division; the
 builder rejects insufficient normalization instead of choosing a new scale.
 
+## Exact Pauli decomposition
+
+`encoding::decompose_pauli` splits a nonempty finite square matrix into
+`h + i k`. Both `h` and `k` are exact `quest_language::pauli::PauliSum`
+values. For a Hermitian input, `k.terms()` is empty. The decomposition keeps
+the original `dimension` and pads the bottom and right with zeros to the next
+power of two. Each term directly pairs a string with its rational weight.
+
+`PauliLimits::sum` sets the limits for each part. With a padded dimension
+of `2^n`, admission allows for up to `4^n` terms in each sum and `2098 + n`
+bits per coefficient to cover binary64 extremes and trace accumulation.
+The byte and work limits also apply before allocation. Only terms with
+nonzero weights appear in the result.
+
 ## Encodings and logical spaces
 
 For an oracle `U` on a physical space of dimension `2^n`, write `L` and `R` for
