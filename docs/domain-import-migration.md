@@ -16,7 +16,7 @@ for the rationale behind these boundaries and the bounded beam scheduler.
 
 | Crate | Common crate-root exports | Specialist domain directories | Notable retired paths |
 | --- | --- | --- | --- |
-| `quest-language` | `Angle`, `BoundAngleTarget`, `ParameterId`, `Diagnostic`, `DiagnosticCause`, `DiagnosticCode`, `Stage`, `GateKind`, `MatrixPolicy`, `NumericalOperator`, `QuantumPayload`, `SourceError`, `SourceId`, `SourceMap`, `SourceSnapshot`, `SourceSpan` | `angle`, `classical`, `diagnostic`, `gates`, `matrix`, `payload`, `qasm`, `quantum`, `rational`, `semantic`, `source`, `ssa`, `symbolic`, `syntax`, `vm` | Root glob re-exports from `gates`, `source`, `diagnostic`, and `render`; flat `angle.rs`, `diagnostic.rs`, `gates.rs`, `matrix.rs`, `payload.rs`, `rational.rs`, `source.rs`, `render.rs`, `quantum/model.rs`, `quantum/program.rs`, `ssa/verify.rs` |
+| `quest-language` | `Angle`, `BoundAngleTarget`, `ParameterId`, `Diagnostic`, `DiagnosticCause`, `DiagnosticCode`, `Stage`, `GateKind`, `MatrixPolicy`, `NumericalOperator`, `QuantumPayload`, `SourceError`, `SourceId`, `SourceMap`, `SourceSnapshot`, `SourceSpan` | `angle`, `classical`, `diagnostic`, `gates`, `matrix`, `pauli`, `payload`, `qasm`, `quantum`, `rational`, `semantic`, `source`, `ssa`, `symbolic`, `syntax`, `vm` | Root glob re-exports from `gates`, `source`, `diagnostic`, and `render`; flat `angle.rs`, `diagnostic.rs`, `gates.rs`, `matrix.rs`, `payload.rs`, `rational.rs`, `source.rs`, `render.rs`, `quantum/model.rs`, `quantum/program.rs`, `ssa/verify.rs` |
 | `quest-compile` | `BeamOptions`, `BeamReport`, `ProgramBuilder`, `CompilerError`, `LanguageError`, `OracleExport`, `Angle`, `BoundAngleTarget`, `ParameterId`, `MatrixPolicy`, `NumericalOperator`, `UnitaryAdmission`, `UnitaryEvidence`, `QuantumPayload`, `Error`, `Result`, `OracleBuilder`, `OracleFragment`, `OracleTolerance`, `RBig`, typed builder markers, provenance, model/program/optimizer/structured/pass re-exports, `prelude`, `circuit!`, `circuit_file!`, and feature-gated worker/synthesis types | `beam` (private), `builder` (private), `classical`, `diagnostics` (private), `dispatch_recipe`, `generator` (private), `optimize` (private), `optimizer` (`workers`), `optimizer_contracts` (private), `oracle` (private), `structured` (private), `workers` (private); re-exported modules `language` (`quest_language`) and `qasm` (`quest_language::qasm`) | Flat `error.rs`, `matrix.rs`, and `workers.rs` forwarding modules; wildcard `workers::*` re-export replaced by explicit public exports (`ZxPasses`, `ExactRegionCertificate`, `RotationCertificate`, `RotationSynthesisPasses`, `SkippedCandidate`, `SynthesisReport`, `WorkerError`, `ZxReport`) |
 | `quest` (`quest-rs`) | Runtime owners (`Environment`, `EnvironmentBuilder`, `EnvironmentView`, `Capabilities`, `ExecutionMode`, `StateVector`, `DensityMatrix`, `Register`, `RegisterDeployment`, `RegisterKind`, `PreparedProgram`, `SampleResult`, `PreparationReport`, `Error`, `Result`, `StructuredExecutionError`, `MemoryBudget`, `Outcome`, `Probability`, `QubitCount`, `Shots`, `faer`, `Complex64`), VM inputs/outputs, curated everyday compiler/optimizer/pass types, `prelude`, `circuit!`, `circuit_file!`, and feature-gated worker exports | `collective`, `distributed_constraints` (`mpi` + `quest_native_mpi`), `native_admission`, `preparation`, `qsvt` (`qsvt` feature) | `pub use quest_compile::*;` wildcard; flat `environment.rs`, `error.rs`, `execution.rs`, `native_admission.rs`, `output_storage.rs`, `preparation.rs`, `distributed_constraints.rs`, `collective/environment.rs`, `collective/step.rs`, `preparation/oracle.rs`, `qsvt/amplitude_preparation.rs`, `qsvt/matching.rs`, `qsvt/persisted_matching.rs`, `qsvt/source_transform.rs` |
 | `quest-qsvt` | `Complex64`, `MatrixPolicy`, `OracleFragment`, `Error`, `Result`, `NumericalPolicy` | `analysis`, `canonical`, `encoding`, `matching`, `matching_directory`, `materialize`, `portfolio`, `reciprocal`, `replay`, `state_preparation`, `structured`, `transform` | Root re-exports of encoding, matching, materialization, Pauli, replay, structured, and transform types; retired `owned_replay`, `pauli`, `matrix`, and `replay_transform` module paths; flat `analysis.rs`, `canonical.rs`, `encoding.rs`, `matching.rs`, `materialize.rs`, `replay.rs`, `structured.rs`, `transform.rs` |
@@ -39,6 +39,8 @@ and VM types live under their domain directories:
   crate root.
 - `quest_language::matrix`, `payload`, `angle`, and `rational` are standalone
   domain modules without forwarding aliases through `quantum`.
+- `quest_language::pauli` holds `Pauli`, `PauliString`, `PauliSum`, and
+  `PauliSumLimits`. The compiler exposes the same module through `language`.
 - `quantum::model`, `quantum::program`, and `ssa::verify` are now module
   directories organized by invariant; their public imports remain unchanged.
 
@@ -126,6 +128,21 @@ domain module:
 | `TransformSchedule`, `TransformStep`, `ReplayTransform` (formerly `replay_transform`) | `quest_qsvt::replay::*` |
 | `ShiftRegister`, `TensorShiftEncoding`, `StructuredStencilEncoding`, `StructuredStencilTerm` | `quest_qsvt::structured::*` |
 | `TransformBuilder`, `ValidatedTransform`, `StandardRecipe`, `CertifiedStandardRecipe`, `GeneralizedRecipe`, `RouteTarget`, `RouteResponse`, etc. | `quest_qsvt::transform::*` |
+
+For `d` returned by `decompose_pauli`, use `d.dimension()` for the original
+matrix dimension and `d.h()` and `d.k()` for the exact Pauli sums in the
+zero-padded matrix H + iK. Replace `d.num_qubits()` with `d.h().width()`
+or `d.k().width()` for the padded qubit count (`usize`). Iterate each sum's
+`terms()` to read strings and weights or call `d.into_parts()` to take
+ownership of `(dimension, h, k)`. The dense coefficient list, label lookup
+and reconstruction API have been removed.
+
+Replace `PauliLimits::max_coefficients` with `PauliLimits::sum.max_terms`
+and set the per-coefficient bit limit in `sum.max_coefficient_bits`.
+Admission budgets for two full exact sums even when the input is all zeros.
+With the default 64 MiB byte limit, the maximum padded dimension is now
+128. The previous default limits admitted dimension 256. Review
+`max_bytes` and the work and sum limits before migrating larger inputs.
 
 `Error` retains `From<quest_compile::language::angle::Error>` and
 `From<quest_compile::language::matrix::Error>` conversions.
