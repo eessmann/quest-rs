@@ -53,22 +53,6 @@ fn reserve_depth(ledger: &BudgetLedger, nodes: usize, edges: usize) -> Result<Bu
 }
 
 impl CliffordCost {
-	pub(crate) const fn from_raw(
-		t_count: u64,
-		t_depth: u64,
-		multi_qubit_count: u64,
-		dependency_depth: u64,
-		total_operations: u64,
-	) -> Self {
-		Self {
-			t_count,
-			t_depth,
-			multi_qubit_count,
-			dependency_depth,
-			total_operations,
-		}
-	}
-
 	/// Compute deployment-free Clifford+T structural counts directly on an unbound
 	/// `QuantumRegion`, enabling pre-bind portable beam search without a `DeploymentSnapshot`.
 	/// # Errors

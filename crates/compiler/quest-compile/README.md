@@ -31,6 +31,12 @@ replay give different guarantees. A numerical product can change rounding and
 has no certified error bound. Earlier certificates remain scoped to their
 original targets and replacements.
 
+Portable search reports use `CostLabel::Exact(n)`, `UpperBound(n)` or
+`Unknown` for each figure. `PortableScore::compare` returns `Ok(None)` when
+the figures cannot establish an order. Search retains the incumbent in
+that case. The [portable score guide](../../../docs/book/src/optimization.md#comparing-portable-scores)
+explains register lanes, branch bounds and the two objectives.
+
 The [optimization guide](../../../docs/book/src/optimization.md) covers migration,
 automatic Native V2 fusion and global approximation requirements. Portable
 `fuse` bounds product work separately. Terminal search charges a shared

@@ -18,8 +18,8 @@ pub use claim::{
 pub use cost::*;
 pub use options::{ApproximationBudget, ApproximationMode, TargetOptions};
 pub use portable::{
-	PortableObjective, PortableOptimizer, PortableOptions, PortableOutcome, PortableScore,
-	PortableSearchReport,
+	CostLabel, PortableObjective, PortableOptimizer, PortableOptions, PortableOutcome,
+	PortableScore, PortableSearchReport,
 };
 pub use projection::validate_mandatory_projection;
 pub use target::{

@@ -42,6 +42,33 @@ approximation evidence for that step. `cumulative_error()` adds selected
 local allowances and can survive a later fusion. Only `GlobalCertified`
 supports a whole-program error bound from `operator_error_bound()`.
 
+### Comparing portable scores
+
+Read `outcome.report().before_score()` and `after_score()` after portable
+search. Each figure in `PortableScore` carries a `CostLabel` of `Exact(n)`,
+`UpperBound(n)` or `Unknown`. Finite regions have exact counts. Structured
+programs count each broadcast lane, measurement and reset separately.
+A barrier or payload acts once on all its wires. For example, `t q;` on
+a 16-qubit register contributes 16 operations in one T layer. Sharing a
+scalar control across the lanes makes them depend on one another.
+Sampling order alone adds no depth.
+
+For a branch the compiler bounds each count by the larger arm and leaves
+depths unknown. Dynamic indices and unresolved measurement feedback can
+also leave depths unknown while operation counts stay exact. Reachable
+calls, powers and loops give unknown scores until the compiler can
+account for the entire execution.
+
+`ExactReduction` compares operations and then dependency depth. The named
+fields of `PortableScore::CliffordT` compare in order of T-count, T-depth,
+multi-qubit gate count, dependency depth and total operations. Only an
+exact tie moves the comparison to the next figure. For example, an upper
+bound of three beats an exact four, while an upper bound of four leaves
+the comparison inconclusive. Search replaces the incumbent only when
+`candidate.compare(incumbent)?` gives `Some(Ordering::Less)`. A result of
+`None` retains the incumbent and its claim. Comparing different objectives
+returns an error.
+
 ### Migrating a caller
 
 Keep the consuming calls and tuple returns. Replace `evidence()`,

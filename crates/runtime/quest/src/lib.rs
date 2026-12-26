@@ -45,10 +45,10 @@ pub use quest_compile::__macro_support;
 pub use quest_compile::language::vm::{ClassicalValue, InterpreterLimits, RunInputs, RunOutput};
 pub use quest_compile::{
 	Angle, ApproximationMode, BeamOptions, BeamReport, BoundParityPasses, BoundRegion,
-	BoundRegionExt, BudgetLedger, CompilerError, Constructed, Control, ControlState, CostProfile,
-	DeploymentKind, DeploymentSnapshot, ExactOptions, ExactPass, ExactPasses, Executable,
-	FusedRegion, FusionOptions, FusionStatus, Gate, LanguageError, LinearOptions, LinearPass,
-	LinearPasses, MatrixPolicy, NativeWeights, NumericalOperator, NumericalPasses,
+	BoundRegionExt, BudgetLedger, CompilerError, Constructed, Control, ControlState, CostLabel,
+	CostProfile, DeploymentKind, DeploymentSnapshot, ExactOptions, ExactPass, ExactPasses,
+	Executable, FusedRegion, FusionOptions, FusionStatus, Gate, LanguageError, LinearOptions,
+	LinearPass, LinearPasses, MatrixPolicy, NativeWeights, NumericalOperator, NumericalPasses,
 	OptimizationLimits, OptimizationTarget, OptimizerSnapshot, OracleBuilder, OracleExport,
 	OracleFragment, ParameterId, ParityOptions, ParityPass, ParityPasses, PassClaim, PassOutput,
 	PipelineReport, PortableClaimKind, PortableObjective, PortableOptimize, PortableOptimizer,
