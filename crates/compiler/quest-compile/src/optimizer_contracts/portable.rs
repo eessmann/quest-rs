@@ -650,33 +650,11 @@ struct BoundImprovement {
 }
 
 impl PortableOptimizer<BoundRegion> {
-	// Reconstruction, independent replay and final publication each walk
-	// the input graph. Include the ordered indices for occurrences, wire
-	// hazards and edge reasons, in addition to graph metadata and payload
-	// walk scratch. Shared matrices remain charged to their live owners.
 	fn bound_check(&self, other_metadata: u64) -> Result<BudgetLease> {
-		let input = self.staged.value();
-		let entries = input
-			.instructions()
-			.len()
-			.saturating_add(input.dependencies().len())
-			.saturating_add(input.binding_storage().len());
-		let entries = u64::try_from(entries).map_err(|_| Error::WorkLimit)?;
-		let metadata = self.input_allowance.bytes().saturating_add(other_metadata);
-		let work = entries
-			.saturating_mul(64)
-			.saturating_add(metadata.div_ceil(64))
-			.saturating_add(
-				u64::try_from(input.storage_walk_work()).map_err(|_| Error::WorkLimit)?,
-			);
-		let bytes = metadata
-			.saturating_mul(3)
-			.saturating_add(entries.saturating_mul(1024))
-			.saturating_add(
-				u64::try_from(input.storage_walk_bytes()).map_err(|_| Error::StorageLimit)?,
-			);
-		self.ledger
-			.reserve(crate::BudgetCategory::Verification, work, bytes)
+		self.ledger.reserve_bound_check(
+			self.staged.value(),
+			self.input_allowance.bytes().saturating_add(other_metadata),
+		)
 	}
 
 	fn ideal_search(

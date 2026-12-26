@@ -538,7 +538,15 @@ impl PortablePass<QuantumRegion> for ParityPass {
 /// Exact rational-pi parity folding over a `BoundRegion`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct BoundParityPass(pub ParityOptions);
-impl sealed::SealedPass<BoundRegion> for BoundParityPass {}
+impl sealed::SealedPass<BoundRegion> for BoundParityPass {
+	fn run_staged(
+		self,
+		input: sealed::Admitted<BoundRegion>,
+		ledger: &BudgetLedger,
+	) -> std::result::Result<PassOutput<BoundRegion, ParityReport>, CompilerError> {
+		Ok(self.run_admitted(input, ledger)?)
+	}
+}
 impl PortablePass<BoundRegion> for BoundParityPass {
 	type Report = ParityReport;
 	type Error = Error;
@@ -550,44 +558,61 @@ impl PortablePass<BoundRegion> for BoundParityPass {
 		input: BoundRegion,
 		ledger: &BudgetLedger,
 	) -> Result<PassOutput<BoundRegion, ParityReport>> {
-		let before = OptimizerSnapshot::Bound(input.snapshot_id());
+		self.run_admitted(sealed::Admitted::new(input, ledger)?, ledger)
+	}
+}
+
+impl BoundParityPass {
+	fn run_admitted(
+		self,
+		admitted: sealed::Admitted<BoundRegion>,
+		ledger: &BudgetLedger,
+	) -> Result<PassOutput<BoundRegion, ParityReport>> {
+		let input = admitted.value;
+		let metadata = admitted.allowance.bytes();
 		let unchanged = |input: BoundRegion| {
 			let report = ParityReport::new(
-				before,
+				OptimizerSnapshot::Bound(input.snapshot_id()),
 				input.instructions().len(),
 				std::sync::Arc::clone(input.provenance_arc()),
 			);
-			(input, report)
+			let claim = PortableScopedClaim::from_scoped(*report.claim())?;
+			Ok(PassOutput::new(input, claim, report, None).with_allowance(admitted.allowance))
 		};
-		let (value, report) = if input
+		ledger.charge_work(
+			u64::try_from(input.dependencies().len()).map_err(|_| Error::WorkLimit)?,
+		)?;
+		if input
 			.dependencies()
 			.iter()
 			.any(|e| e.kind == crate::DependencyKind::Explicit)
 		{
-			unchanged(input)
-		} else {
-			let max_work = u64::try_from(self.0.linear.max_work).map_err(|_| Error::WorkLimit)?;
-			let max_bytes =
-				u64::try_from(self.0.linear.max_bytes).map_err(|_| Error::StorageLimit)?;
-			let _storage = ledger.reserve(crate::BudgetCategory::Candidate, 0, max_bytes)?;
-			let work = ledger.reserve_work_allowance(max_work)?;
-			let result = if let Some(ideal) = crate::beam::bound_as_ideal_region(&input)? {
-				crate::optimize::replayed_parity(
-					&ideal,
-					&input,
-					0,
-					self.0,
-					input.limits().max_operations,
-					Some(ledger),
-				)?
-			} else {
-				unchanged(input)
-			};
-			work.commit(u64::try_from(result.1.work).map_err(|_| Error::WorkLimit)?)?;
-			result
+			return unchanged(input);
+		}
+
+		// Even a declined probe may reconstruct every preceding occurrence.
+		// Its cost is independent of the subsequent linear window limits.
+		let _construction = ledger.reserve_bound_check(&input, metadata)?;
+		let Some(ideal) = crate::beam::bound_as_ideal_region(&input)? else {
+			return unchanged(input);
 		};
+		let max_bytes = u64::try_from(self.0.linear.max_bytes).map_err(|_| Error::StorageLimit)?;
+		let storage = ledger.reserve(crate::BudgetCategory::Candidate, 0, max_bytes)?;
+		let (max_work, work) = ledger.pass_work(self.0.linear.max_work)?;
+		let mut options = self.0;
+		options.linear.max_work = max_work;
+		let (value, report) = crate::optimize::replayed_parity(
+			&ideal,
+			&input,
+			0,
+			options,
+			input.limits().max_operations,
+			Some(ledger),
+		)?;
+		work.commit(u64::try_from(report.work).map_err(|_| Error::WorkLimit)?)?;
 		let claim = PortableScopedClaim::from_scoped(*report.claim())?;
-		Ok(PassOutput::new(value, claim, report, None))
+		let allowance = ledger.publish_bound(&value, storage)?;
+		Ok(PassOutput::new(value, claim, report, None).with_allowance(allowance))
 	}
 }
 

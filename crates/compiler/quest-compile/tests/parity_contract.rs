@@ -562,6 +562,54 @@ fn bound_parity_rejects_an_altered_fence_or_dependency_outside_the_window() -> R
 }
 
 #[gtest]
+fn rejected_bound_parity_probe_charges_reconstruction_outside_the_linear_window() -> Result<()> {
+	use quest_compile::{
+		BoundParityPass, BudgetLedger, Error, Gate, OptimizationLimits, PortablePass,
+		QuantumRegionBuilder,
+	};
+	let mut builder = QuantumRegionBuilder::new(1, 1)?;
+	let q = builder.qubit(0)?;
+	builder.gate(Gate::H, &[q], &[])?;
+	builder.gate_if(builder.bit(0)?, true, Gate::X, &[q], &[])?;
+	let bound = builder.finish()?.bind(&[])?;
+	let mut pass = BoundParityPass::default();
+	pass.0.linear.max_work = 1;
+	pass.0.linear.max_bytes = 1;
+	let limits = OptimizationLimits::default();
+	let ledger = BudgetLedger::new(limits);
+	let unchanged = pass.run(bound.clone(), &ledger)?;
+	expect_eq!(unchanged.value().snapshot_id(), bound.snapshot_id());
+	drop(unchanged);
+	let used = ledger.usage();
+	expect_gt!(used.peak_bytes, u64::try_from(bound.retained_bytes()?)?);
+	expect_gt!(used.work, 1);
+	expect_eq!(used.retained_bytes, 0);
+
+	let tiny = BudgetLedger::new(OptimizationLimits::new(limits.max_work(), 1)?);
+	expect_true!(matches!(
+		pass.run(bound.clone(), &tiny),
+		Err(Error::StorageLimit)
+	));
+	let tiny = BudgetLedger::new(OptimizationLimits::new(1, limits.max_bytes())?);
+	expect_true!(matches!(
+		pass.run(bound.clone(), &tiny),
+		Err(Error::WorkLimit)
+	));
+	let exact = BudgetLedger::new(OptimizationLimits::new(used.work, used.peak_bytes)?);
+	drop(pass.run(bound.clone(), &exact)?);
+	expect_eq!(exact.usage(), used);
+	for (work, bytes) in [
+		(used.work.saturating_sub(1), used.peak_bytes),
+		(used.work, used.peak_bytes.saturating_sub(1)),
+	] {
+		let short = BudgetLedger::new(OptimizationLimits::new(work, bytes)?);
+		expect_true!(pass.run(bound.clone(), &short).is_err());
+		expect_eq!(short.usage().retained_bytes, 0);
+	}
+	Ok(())
+}
+
+#[gtest]
 fn bound_parity_pass_replays_a_reconstructed_input_before_publishing() -> Result<()> {
 	use quest_compile::{
 		BoundParityPass, BudgetLedger, Gate, OptimizationLimits, PortablePass, QuantumRegionBuilder,
