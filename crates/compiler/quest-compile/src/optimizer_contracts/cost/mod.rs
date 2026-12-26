@@ -6,6 +6,7 @@ mod deployment;
 mod native;
 
 pub use clifford::CliffordCost;
+pub(super) use clifford::reserve_depth;
 pub use communication::{CommunicationCost, OpaqueTrace};
 pub use deployment::{DeploymentKind, DeploymentSnapshot};
 pub use native::{NativeCost, NativeOverhead, NativeScore, NativeWeights};

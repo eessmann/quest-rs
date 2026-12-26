@@ -155,11 +155,6 @@ impl Program<Executable> {
 	pub fn embedded_regions(&self) -> &[Arc<crate::BoundRegion>] {
 		&self.state.verified.state.embedded_origins
 	}
-	pub(crate) fn current_finite_origin(&self) -> Option<&crate::BoundRegion> {
-		(self.ssa().snapshot() == self.state.verified.state.origin_snapshot)
-			.then(|| self.finite_origin())
-			.flatten()
-	}
 	/// Retained finite source, including binding obligations, occurrence spans and provenance.
 	#[must_use]
 	pub fn finite_origin(&self) -> Option<&crate::BoundRegion> {

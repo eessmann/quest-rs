@@ -183,7 +183,8 @@ fn parallel_measurements_preserve_seeded_replay_order() -> googletest::Result<()
 	isolated("parallel_measurements_preserve_seeded_replay_order", || {
 		use quest::{Angle, FusionOptions, QuantumRegionBuilder, RunInputs};
 		use quest_compile::{
-			ArtifactLimits, BudgetLedger, CliffordCost, OptimizationLimits, Program,
+			ArtifactLimits, BeamOptions, BudgetLedger, CliffordCost, OptimizationLimits,
+			PortableObjective, PortableOptimizer, PortableOptions, Program,
 		};
 
 		let mut builder = QuantumRegionBuilder::new(2, 2)?;
@@ -195,9 +196,8 @@ fn parallel_measurements_preserve_seeded_replay_order() -> googletest::Result<()
 		let bound = builder.finish()?.bind(&[])?;
 		let (fused, _) = bound.clone().fuse(FusionOptions::default())?;
 		let limits = ArtifactLimits::default();
-		let encoded = Program::from_bound_region(bound)?
-			.compile()?
-			.export_compiled(limits)?;
+		let verified = Program::from_bound_region(bound)?.verify()?;
+		let encoded = verified.clone().compile()?.export_compiled(limits)?;
 		let loaded = Program::load_compiled(&encoded, limits)?;
 		let ledger = BudgetLedger::new(OptimizationLimits::default());
 		expect_eq!(
@@ -206,7 +206,16 @@ fn parallel_measurements_preserve_seeded_replay_order() -> googletest::Result<()
 		);
 
 		let env = Environment::builder().build()?;
-		let mut programs = [env.prepare(fused)?, env.prepare(loaded)?];
+		let mut programs = vec![env.prepare(fused)?, env.prepare(loaded)?];
+		for objective in [
+			PortableObjective::ExactReduction,
+			PortableObjective::CliffordTStructural,
+		] {
+			let options = PortableOptions::default().with_objective(objective);
+			let scored = PortableOptimizer::from_verified(verified.clone(), options)?
+				.search(BeamOptions::default())?;
+			programs.push(env.prepare(scored.into_value().compile()?)?);
+		}
 		let mut direct = env.state_vector(QubitCount::new(2)?)?;
 		let mut replay = env.state_vector(QubitCount::new(2)?)?;
 		let mut distinct_bits = false;

@@ -51,7 +51,15 @@ programs count each broadcast lane, measurement and reset separately.
 A barrier or payload acts once on all its wires. For example, `t q;` on
 a 16-qubit register contributes 16 operations in one T layer. Sharing a
 scalar control across the lanes makes them depend on one another.
-Sampling order alone adds no depth.
+Sampling order alone adds no depth. Measurements into the same bit depend
+on each other even when the qubits differ. Writing separate bits of a
+register lets independent measurements share a layer.
+
+An unchanged whole-program import uses its finite dependency graph, including
+explicit dependencies between disjoint gates. An embedded or rewritten
+import may retain a dependency without a way to match its endpoints to the
+current instructions. In that case both depths are unknown. Loaded finite
+histories also leave depths unknown because they omit the dependency graph.
 
 For a branch the compiler bounds each count by the larger arm and leaves
 depths unknown. Dynamic indices and unresolved measurement feedback can

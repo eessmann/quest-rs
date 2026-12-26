@@ -45,6 +45,24 @@ pub struct Verified {
 	pub(super) retained_ir: usize,
 }
 impl Program<Verified> {
+	/// Loaded finite histories preserve provenance but have no live edge lists.
+	pub(crate) fn finite_origins(&self) -> Option<impl Iterator<Item = &crate::BoundRegion>> {
+		self.state.artifact_sources.is_empty().then(|| {
+			self.state
+				.origin
+				.iter()
+				.chain(&self.state.embedded_origins)
+				.map(AsRef::as_ref)
+		})
+	}
+
+	pub(crate) fn current_finite_origin(&self) -> Option<&crate::BoundRegion> {
+		self.state
+			.origin
+			.as_deref()
+			.filter(|_| self.ssa().snapshot() == self.state.origin_snapshot)
+	}
+
 	pub(crate) fn transform_ssa<R, E>(
 		mut self,
 		transform: impl FnOnce(ssa::VerifiedProgram) -> Result<(ssa::VerifiedProgram, R), E>,

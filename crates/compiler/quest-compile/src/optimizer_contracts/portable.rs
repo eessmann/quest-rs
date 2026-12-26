@@ -457,22 +457,36 @@ impl<T: crate::PortableStage> PortableOptimizer<T> {
 	}
 }
 
+fn score_reduction(
+	ledger: &BudgetLedger,
+	nodes: usize,
+	edges: usize,
+	depth: impl FnOnce() -> usize,
+) -> Result<PortableScore> {
+	let _scratch = super::cost::reserve_depth(ledger, nodes, edges)?;
+	let exact = |value| {
+		u64::try_from(value)
+			.map(CostLabel::Exact)
+			.map_err(|_| Error::Budget("portable score"))
+	};
+	Ok(PortableScore::ExactReduction {
+		operations: exact(nodes)?,
+		dependency_depth: exact(depth())?,
+	})
+}
+
 fn score_region(
 	region: &QuantumRegion,
 	objective: PortableObjective,
 	ledger: &BudgetLedger,
 ) -> Result<PortableScore> {
 	match objective {
-		PortableObjective::ExactReduction => Ok(PortableScore::ExactReduction {
-			operations: CostLabel::Exact(
-				u64::try_from(region.occurrences().len())
-					.map_err(|_| Error::Budget("portable score"))?,
-			),
-			dependency_depth: CostLabel::Exact(
-				u64::try_from(region.dependency_depth())
-					.map_err(|_| Error::Budget("portable score"))?,
-			),
-		}),
+		PortableObjective::ExactReduction => score_reduction(
+			ledger,
+			region.occurrences().len(),
+			region.dependency_count(),
+			|| region.dependency_depth(),
+		),
 		PortableObjective::CliffordTStructural => Ok(PortableScore::exact_clifford(
 			CliffordCost::from_region(region, ledger)?,
 		)),
@@ -485,22 +499,15 @@ fn score_bound(
 	ledger: &BudgetLedger,
 ) -> Result<PortableScore> {
 	match objective {
-		PortableObjective::ExactReduction => Ok(PortableScore::ExactReduction {
-			operations: CostLabel::Exact(
-				u64::try_from(bound.instructions().len())
-					.map_err(|_| Error::Budget("portable score"))?,
-			),
-			dependency_depth: CostLabel::Exact(
-				u64::try_from(bound.dependency_depth())
-					.map_err(|_| Error::Budget("portable score"))?,
-			),
-		}),
-		PortableObjective::CliffordTStructural => {
-			let plan = bound.clone().plan()?;
-			Ok(PortableScore::exact_clifford(CliffordCost::from_plan(
-				&plan, ledger,
-			)?))
-		}
+		PortableObjective::ExactReduction => score_reduction(
+			ledger,
+			bound.instructions().len(),
+			bound.dependencies().len(),
+			|| bound.dependency_depth(),
+		),
+		PortableObjective::CliffordTStructural => Ok(PortableScore::exact_clifford(
+			CliffordCost::from_instructions(bound.instructions(), bound.dependencies(), ledger)?,
+		)),
 	}
 }
 

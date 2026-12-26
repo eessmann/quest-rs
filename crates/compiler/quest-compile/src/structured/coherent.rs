@@ -237,7 +237,7 @@ impl Program<Executable> {
 		)?;
 		// Imported finite source keeps its exact targets and complete provenance when no compiler
 		// transformation has changed the executable snapshot.
-		if let Some(origin) = self.current_finite_origin() {
+		if let Some(origin) = self.verified_ref().current_finite_origin() {
 			if origin.instructions().iter().any(|instruction| {
 				matches!(
 					instruction.operation(),
