@@ -489,8 +489,13 @@ fn publish_order(
 		let identity = VerifiedFusionOrder::identity(source)?;
 		return Ok((source.clone().into_fused(identity)?, None));
 	}
-	let verified =
-		VerifiedFusionOrder::verify(source, output, dependencies, Arc::new(prepared.history))?;
+	let verified = VerifiedFusionOrder::verify(
+		source,
+		order,
+		output,
+		dependencies,
+		Arc::new(prepared.history),
+	)?;
 	let fused = source.clone().into_fused(verified)?;
 	let mut graph = prepared.provenance.ok_or(Error::InvalidId)?;
 	graph.shrink(as_u64(fused.provenance().retained_bytes()?)?)?;

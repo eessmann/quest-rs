@@ -59,6 +59,68 @@ pub struct Instruction {
 	pub operation: Operation,
 	pub angle_targets: Arc<[Option<BoundAngleTarget>]>,
 }
+/// Instruction equality is exact. Angles compare by bits and immutable
+/// matrix and oracle payloads must retain their allocation identities.
+impl PartialEq for Instruction {
+	fn eq(&self, other: &Self) -> bool {
+		self.id == other.id
+			&& self.provenance == other.provenance
+			&& self.source == other.source
+			&& self.angle_targets == other.angle_targets
+			&& same_operation(&self.operation, &other.operation)
+	}
+}
+
+// Binding clones immutable payload handles. Checking their identities avoids
+// re-reading dense matrices or expanding a shared oracle body.
+fn same_operation(a: &Operation, b: &Operation) -> bool {
+	if a.operands().targets() != b.operands().targets()
+		|| a.operands().controls() != b.operands().controls()
+	{
+		return false;
+	}
+	match (a, b) {
+		(Operation::Gate { gate: x, .. }, Operation::Gate { gate: y, .. }) => {
+			x.kind() == y.kind()
+				&& x.parameters()
+					.map(f64::to_bits)
+					.eq(y.parameters().map(f64::to_bits))
+		}
+		(Operation::GlobalPhase { radians: x, .. }, Operation::GlobalPhase { radians: y, .. }) => {
+			x.to_bits() == y.to_bits()
+		}
+		(Operation::Numerical { matrix: x, .. }, Operation::Numerical { matrix: y, .. }) => {
+			x.storage() == y.storage() && x.evidence_identity() == y.evidence_identity()
+		}
+		(Operation::Oracle { fragment: x, .. }, Operation::Oracle { fragment: y, .. }) => {
+			x.shares_storage_with(y) && x.is_adjoint() == y.is_adjoint()
+		}
+		(Operation::Measure { bit: x, .. }, Operation::Measure { bit: y, .. }) => x == y,
+		(Operation::Reset { .. }, Operation::Reset { .. })
+		| (Operation::Barrier { .. }, Operation::Barrier { .. }) => true,
+		(Operation::Channel { kraus: x, .. }, Operation::Channel { kraus: y, .. }) => {
+			Arc::ptr_eq(x, y)
+		}
+		(
+			Operation::Conditional {
+				bit: left_bit,
+				expected: left_value,
+				operation: left_body,
+			},
+			Operation::Conditional {
+				bit: right_bit,
+				expected: right_value,
+				operation: right_body,
+			},
+		) => {
+			left_bit == right_bit
+				&& left_value == right_value
+				&& same_operation(left_body, right_body)
+		}
+		_ => false,
+	}
+}
+
 impl Instruction {
 	#[must_use]
 	pub const fn id(&self) -> OccurrenceId {

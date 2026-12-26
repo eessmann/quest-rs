@@ -140,9 +140,9 @@ impl Forecast {
 		// Only terminal scheduling can invert a pair, and precharges those
 		// comparisons separately when it verifies the proposed schedule.
 		let work = weighted(&[
-			(count, 17),
+			(count, 24),
 			(edges, 9),
-			(wires, 9),
+			(wires, 12),
 			(payload, 2),
 			(bindings, 1),
 		])
@@ -154,13 +154,13 @@ impl Forecast {
 		// projected edges, wire indices, and the replacement validator.
 		// Its identity walk can add at most one new payload per two inputs.
 		let edge_bytes = const { 4 * size_of::<DependencyEdge>() };
-		// One ordered survivor slot per input. The extra 256 bytes per
-		// operand cover the publication check's wire and edge-count indices.
-		let occurrence_bytes = const { 1536 + size_of::<(usize, &Operation)>() };
+		// The publication verifier holds the input and factor indices,
+		// one ordered slot per input and the current product’s wire set.
+		let occurrence_bytes = const { 2048 + size_of::<(usize, &Operation)>() };
 		let bytes = weighted(&[
 			(count, occurrence_bytes),
 			(edges, edge_bytes),
-			(wires, 384 + 256),
+			(wires, 384 + 384),
 			(bindings, 512),
 		])
 		.and_then(|n| n.checked_add(source.storage_walk_bytes()))

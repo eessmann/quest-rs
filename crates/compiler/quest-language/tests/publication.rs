@@ -1,9 +1,13 @@
 //! Adversarial schedules at the two finite publication boundaries.
 use googletest::prelude::*;
 use quest_language::quantum::{
-	BoundRegion, Control, ControlState, DependencyEdge, DependencyKind, Error, Gate, OccurrenceId,
-	ProgramLimits, QuantumRegion, QuantumRegionBuilder, VerifiedFusionOrder,
+	BoundRegion, Control, ControlState, DependencyEdge, DependencyKind, Error, Gate, Instruction,
+	OccurrenceId, ProgramLimits, QuantumRegion, QuantumRegionBuilder, VerifiedFusionOrder,
 };
+
+fn source_order(source: &BoundRegion) -> Vec<OccurrenceId> {
+	source.instructions().iter().map(Instruction::id).collect()
+}
 
 const fn wire_edge(before: OccurrenceId, after: OccurrenceId) -> DependencyEdge {
 	DependencyEdge {
@@ -25,8 +29,18 @@ fn hadamard_then_t() -> quest_language::quantum::Result<BoundRegion> {
 fn fusion_rejects_swapped_h_and_t_without_a_wire_edge() -> Result<()> {
 	let source = hadamard_then_t()?;
 	let swapped = source.instructions().iter().rev().cloned().collect();
-	let result =
-		VerifiedFusionOrder::verify(&source, swapped, vec![], source.provenance_arc().clone());
+	let result = VerifiedFusionOrder::verify(
+		&source,
+		&source
+			.instructions()
+			.iter()
+			.rev()
+			.map(Instruction::id)
+			.collect::<Vec<_>>(),
+		swapped,
+		vec![],
+		source.provenance_arc().clone(),
+	);
 	expect_true!(result.is_err());
 	Ok(())
 }
@@ -53,6 +67,7 @@ fn forward_output_edges_do_not_justify_reversing_noncommuting_factors() -> Resul
 	let edges = vec![wire_edge(t.id(), h.id())];
 	let result = VerifiedFusionOrder::verify(
 		&source,
+		&[t.id(), h.id()],
 		vec![t.clone(), h.clone()],
 		edges,
 		source.provenance_arc().clone(),
@@ -80,6 +95,7 @@ fn publication_rejects_wire_edges_beyond_the_region_limit() -> Result<()> {
 	let mut edges = vec![wire_edge(before, after)];
 	VerifiedFusionOrder::verify(
 		&source,
+		&source_order(&source),
 		instructions.clone(),
 		edges.clone(),
 		history.clone(),
@@ -91,6 +107,7 @@ fn publication_rejects_wire_edges_beyond_the_region_limit() -> Result<()> {
 	expect_true!(matches!(
 		VerifiedFusionOrder::verify(
 			&source,
+			&source_order(&source),
 			instructions.clone(),
 			edges.clone(),
 			history.clone()
@@ -127,6 +144,7 @@ fn one_edge_per_wire_is_required_even_with_other_dependency_reasons() -> Result<
 	// Both complete proposals must publish before we remove one edge at a time.
 	let order = VerifiedFusionOrder::verify(
 		&source,
+		&source_order(&source),
 		instructions.clone(),
 		edges.to_vec(),
 		history.clone(),
@@ -157,6 +175,7 @@ fn one_edge_per_wire_is_required_even_with_other_dependency_reasons() -> Result<
 		expect_true!(
 			VerifiedFusionOrder::verify(
 				&source,
+				&source_order(&source),
 				instructions.clone(),
 				incomplete.clone(),
 				history.clone()
@@ -185,6 +204,7 @@ fn commuting_neighbors_cannot_hide_an_inverted_pair_that_changes_only_phase() ->
 	let source = builder.finish()?.bind(&[])?;
 	let order = VerifiedFusionOrder::verify(
 		&source,
+		&[z, id, x],
 		source.instructions().iter().rev().cloned().collect(),
 		vec![wire_edge(z, id), wire_edge(id, x)],
 		source.provenance_arc().clone(),
@@ -203,6 +223,7 @@ fn changing_another_gates_control_is_a_noncommuting_hazard() -> Result<()> {
 	let source = builder.finish()?.bind(&[])?;
 	let order = VerifiedFusionOrder::verify(
 		&source,
+		&[controlled, x],
 		source.instructions().iter().rev().cloned().collect(),
 		vec![wire_edge(controlled, x)],
 		source.provenance_arc().clone(),
@@ -221,6 +242,7 @@ fn an_empty_bound_region_cannot_adopt_an_unrelated_publication() -> Result<()> {
 	expect_true!(matches!(
 		VerifiedFusionOrder::verify(
 			&source,
+			&source_order(&source),
 			instructions.clone(),
 			edges.clone(),
 			history.clone()
@@ -286,6 +308,7 @@ fn sampling_order_cannot_replace_physical_dependencies() -> Result<()> {
 		expect_true!(
 			VerifiedFusionOrder::verify(
 				&source,
+				&source_order(&source),
 				instructions.clone(),
 				edges.clone(),
 				history.clone()
@@ -298,5 +321,26 @@ fn sampling_order_cannot_replace_physical_dependencies() -> Result<()> {
 				.is_err()
 		);
 	}
+	Ok(())
+}
+
+#[gtest]
+fn fusion_rejects_exchanged_payloads_under_unchanged_occurrence_ids() -> Result<()> {
+	let source = hadamard_then_t()?;
+	let mut instructions = source.instructions().to_vec();
+	let [h, t] = instructions.as_mut_slice() else {
+		return fail!("expected H and T");
+	};
+	std::mem::swap(&mut h.operation, &mut t.operation);
+	expect_true!(
+		VerifiedFusionOrder::verify(
+			&source,
+			&source_order(&source),
+			instructions,
+			source.dependencies().to_vec(),
+			source.provenance_arc().clone()
+		)
+		.is_err()
+	);
 	Ok(())
 }

@@ -153,7 +153,7 @@ impl BoundRegion {
 		Ok(RegionPlan(self))
 	}
 	fn check_plan(&self) -> Result<()> {
-		check_order(&self.instructions, &self.dependencies).map(drop)
+		check_order(&self.instructions, &self.dependencies)
 	}
 	#[must_use]
 	pub const fn binding_storage(&self) -> &BTreeMap<ParameterId, f64> {

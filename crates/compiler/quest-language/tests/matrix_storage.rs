@@ -3,8 +3,9 @@ use num_complex::Complex64;
 use quest_language::{
 	matrix::{MatrixPolicy, NumericalOperator},
 	quantum::{
-		Error, Gate, Operation, OracleFragment, ProgramLimits, QuantumRegion, QuantumRegionBuilder,
-		RetainedStorage, SemanticOperation,
+		DependencyEdge, DependencyKind, Error, Gate, Instruction, Operation, OracleFragment,
+		ProgramLimits, ProvenanceGraph, QuantumRegion, QuantumRegionBuilder, RetainedStorage,
+		SemanticOperation, VerifiedFusionOrder,
 	},
 };
 
@@ -185,8 +186,13 @@ fn reconstructed_conditional_cannot_spend_operand_allowance_on_another_matrix() 
 	let provenance = bound.provenance_arc().clone();
 	let dependencies = bound.dependencies().to_vec();
 	expect_true!(matches!(
-		quest_language::quantum::VerifiedFusionOrder::verify(
+		VerifiedFusionOrder::verify(
 			&bound,
+			&bound
+				.instructions()
+				.iter()
+				.map(Instruction::id)
+				.collect::<Vec<_>>(),
 			instructions,
 			dependencies,
 			provenance,
@@ -273,18 +279,86 @@ fn standalone_channel_and_structured_payload_share_only_the_matrix_allocation() 
 }
 
 #[gtest]
+fn a_single_x_cannot_be_replaced_by_an_identity_matrix() -> Result<()> {
+	let mut builder = builder(128)?;
+	let q = builder.qubit(0)?;
+	let id = builder.gate(Gate::X, &[q], &[])?;
+	let source = builder.finish()?.bind(&[])?;
+	let mut instructions = source.instructions().to_vec();
+	instructions.first_mut().ok_or(Error::InvalidId)?.operation = Operation::Numerical {
+		matrix: scaled_identity(1.0)?,
+		targets: [q].into(),
+		controls: [].into(),
+	};
+	expect_true!(
+		VerifiedFusionOrder::verify(
+			&source,
+			&[id],
+			instructions,
+			vec![],
+			source.provenance_arc().clone()
+		)
+		.is_err()
+	);
+	Ok(())
+}
+
+#[gtest]
+fn a_product_needs_ordered_factors_and_keeps_external_dependency_reasons() -> Result<()> {
+	let mut builder = QuantumRegionBuilder::new(2, 0)?;
+	let q = builder.qubit(0)?;
+	let first = builder.gate(Gate::X, &[q], &[])?;
+	let second = builder.gate(Gate::X, &[q], &[])?;
+	let last = builder.gate(Gate::T, &[builder.qubit(1)?], &[])?;
+	builder.depend(second, last)?;
+	let source = builder.finish()?.bind(&[])?;
+	let [x, y, t] = source.instructions() else {
+		return fail!("expected three factors");
+	};
+	let mut graph = ProvenanceGraph::edit(source.provenance_arc().clone(), usize::MAX)?;
+	let mut product = x.clone();
+	product.provenance = graph.rewrite(&[x.provenance, y.provenance], usize::MAX)?;
+	product.operation = Operation::Numerical {
+		matrix: scaled_identity(1.0)?,
+		targets: [q].into(),
+		controls: [].into(),
+	};
+	let verify = |order: &[_], kind| {
+		VerifiedFusionOrder::verify(
+			&source,
+			order,
+			vec![product.clone(), t.clone()],
+			vec![DependencyEdge {
+				before: first,
+				after: last,
+				kind,
+			}],
+			graph.clone().into(),
+		)
+	};
+	let order = [first, second, last];
+	verify(&order, DependencyKind::Explicit)?;
+	expect_true!(verify(&order, DependencyKind::Stochastic).is_err());
+	expect_true!(verify(&[second, first, last], DependencyKind::Explicit).is_err());
+	expect_true!(verify(&[first, first, last], DependencyKind::Explicit).is_err());
+	Ok(())
+}
+
+#[gtest]
 fn exact_fit_replacement_refreshes_the_published_allocation_keys() -> Result<()> {
 	let mut program = QuantumRegionBuilder::with_limits(
 		1,
 		0,
 		ProgramLimits {
-			max_operations: 1,
+			max_operations: 2,
 			max_matrix_bytes: 128,
 			..ProgramLimits::default()
 		},
 	)?;
 	let q = program.qubit(0)?;
-	program.gate(Gate::X, &[q], &[])?;
+	let first = program.gate(Gate::X, &[q], &[])?;
+	let second = program.gate(Gate::X, &[q], &[])?;
+	program.depend(first, second)?;
 	let bound = program.finish()?.bind(&[])?;
 	let mut instructions = bound.instructions().to_vec();
 	let matrix = scaled_identity(1.0)?;
@@ -294,13 +368,13 @@ fn exact_fit_replacement_refreshes_the_published_allocation_keys() -> Result<()>
 		targets: [q].into(),
 		controls: [].into(),
 	};
-	let history = bound.provenance_arc().clone();
-	let order = quest_language::quantum::VerifiedFusionOrder::verify(
-		&bound,
-		instructions,
-		vec![],
-		history,
-	)?;
+	let mut history = ProvenanceGraph::edit(bound.provenance_arc().clone(), usize::MAX)?;
+	let later = instructions.pop().ok_or(Error::InvalidId)?;
+	let product = instructions.first_mut().ok_or(Error::InvalidId)?;
+	product.provenance = history.rewrite(&[product.provenance, later.provenance], usize::MAX)?;
+	let history = history.into();
+	let order =
+		VerifiedFusionOrder::verify(&bound, &[first, second], instructions, vec![], history)?;
 	let replaced = bound.into_fused(order)?;
 	expect_eq!(replaced.matrix_bytes(), 128);
 	let mut storage = RetainedStorage::default();
@@ -324,8 +398,7 @@ fn empty_replacement_has_no_matrix_or_operation_charge() -> Result<()> {
 	.finish()?
 	.bind(&[])?;
 	let history = source.provenance_arc().clone();
-	let order =
-		quest_language::quantum::VerifiedFusionOrder::verify(&source, vec![], vec![], history)?;
+	let order = VerifiedFusionOrder::verify(&source, &[], vec![], vec![], history)?;
 	let replaced = source.into_fused(order)?;
 	expect_eq!(replaced.matrix_bytes(), 0);
 	expect_eq!(replaced.storage_walk_bytes(), 0);
@@ -396,7 +469,7 @@ fn publish_exact_rewrite_rejects_lost_mandatory_edge_and_fabricated_numerical_op
 	));
 	let dependencies = bound.dependencies().to_vec();
 	let mut fabricated = instructions;
-	let mut history = quest_language::quantum::ProvenanceGraph::edit(history, usize::MAX)?;
+	let mut history = ProvenanceGraph::edit(history, usize::MAX)?;
 	fabricated.push(quest_language::quantum::Instruction {
 		id: history.allocate_occurrence()?,
 		provenance: fabricated.first().ok_or(Error::InvalidId)?.provenance,

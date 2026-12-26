@@ -285,15 +285,19 @@ impl NumericalPasses for BoundRegion {
 			let identity = VerifiedFusionOrder::identity(&self)?;
 			self.into_fused(identity)?
 		} else {
-			let dependencies = prepared.trace.verify(
-				&self,
-				self.instructions().iter().map(Instruction::id),
-				&output,
-				&prepared.history,
-			)?;
+			let order: Vec<_> = self.instructions().iter().map(Instruction::id).collect();
+			let dependencies =
+				prepared
+					.trace
+					.verify(&self, order.iter().copied(), &output, &prepared.history)?;
 			let history = Arc::new(prepared.history);
-			let verified =
-				VerifiedFusionOrder::verify(&self, output, dependencies, Arc::clone(&history));
+			let verified = VerifiedFusionOrder::verify(
+				&self,
+				&order,
+				output,
+				dependencies,
+				Arc::clone(&history),
+			);
 			match verified.and_then(|order| self.clone().into_fused(order)) {
 				Ok(program) => {
 					report.provenance = history;

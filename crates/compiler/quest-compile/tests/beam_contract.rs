@@ -839,6 +839,11 @@ fn two_positive_rz_rotations_cannot_cancel_and_fusion_order_preserves_mandatory_
 	let bound = ordered.finish()?.bind(&[])?;
 	let rejected = VerifiedFusionOrder::verify(
 		&bound,
+		&bound
+			.instructions()
+			.iter()
+			.map(quest_compile::Instruction::id)
+			.collect::<Vec<_>>(),
 		bound.instructions().to_vec(),
 		Vec::new(),
 		std::sync::Arc::clone(bound.provenance_arc()),

@@ -280,6 +280,7 @@ fn commuting_fusion_inversions_preserve_phase_in_every_control_sector() -> Resul
 		};
 		let order = VerifiedFusionOrder::verify(
 			&source,
+			&[phase.id(), b, a],
 			vec![phase.clone(), later.clone(), earlier.clone()],
 			vec![
 				DependencyEdge {
