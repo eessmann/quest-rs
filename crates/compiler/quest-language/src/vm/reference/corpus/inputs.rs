@@ -25,6 +25,11 @@ fn cases(text: &str) -> Vec<Row> {
 	let ok: Row = (&[], Complete);
 	let division = Value(DivisionByZero);
 	match source.as_str() {
+		"inputinti;inputintj;qubit[2]q;pow(0)@cxq[i],q[j];" => vec![
+			ok,
+			(&[("i", 1), ("j", -1)], ZeroPowerAlias),
+			(&[("i", 1), ("j", -3)], index(-3, 2)),
+		],
 		"while(true){}" | "qubitq;while(true){xq;}" | "qubitq;while(true){rz(0.17)q;}" => {
 			vec![(&[], StepLimit)]
 		}
@@ -68,7 +73,6 @@ fn cases(text: &str) -> Vec<Row> {
 			(&[("i", 4), ("j", -3)], index(-3, 2)),
 		],
 		_ if has("pow(0) @ pair") => vec![ok, (&[("i", 1), ("j", -1)], Alias)],
-		_ if has("pow(0) @ cx") => vec![ok, (&[("i", 1), ("j", -3)], index(-3, 2))],
 		_ if has("touch(values[i]") => vec![ok, (&[("j", 0)], Alias)],
 		_ if has("input int point;") => vec![
 			ok,
