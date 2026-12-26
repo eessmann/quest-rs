@@ -6,6 +6,7 @@
 //! source language types are shared with the interpreter under test.
 
 mod admission;
+mod corpus;
 mod dispatch;
 mod engine;
 mod frames;
