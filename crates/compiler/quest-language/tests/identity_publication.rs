@@ -52,6 +52,33 @@ fn two_bindings_cannot_mix_gate_values_and_parameters() -> Result<()> {
 }
 
 #[gtest]
+fn reconstruction_rejects_swapped_ids_on_unchanged_source_leaves() -> Result<()> {
+	use quest_language::quantum::{Error, QuantumRegion};
+	let mut builder = QuantumRegionBuilder::new(1, 0)?;
+	let q = builder.qubit(0)?;
+	builder.gate(Gate::H, &[q], &[])?;
+	builder.gate(Gate::T, &[q], &[])?;
+	let region = builder.finish()?;
+	let mut occurrences = region.occurrences().clone();
+	let [h, t] = occurrences.as_mut_slice() else {
+		return fail!("expected H and T");
+	};
+	std::mem::swap(&mut h.id, &mut t.id);
+	let rebuilt = QuantumRegion::from_parts(
+		region.owner(),
+		1,
+		0,
+		vec![],
+		occurrences,
+		vec![],
+		region.limits(),
+		region.provenance_arc().clone(),
+	);
+	expect_true!(matches!(rebuilt, Err(Error::InvalidId)));
+	Ok(())
+}
+
+#[gtest]
 fn reconstruction_cannot_erase_an_unused_parameter() -> Result<()> {
 	use quest_language::quantum::{Error, QuantumRegion};
 	let mut builder = QuantumRegionBuilder::new(1, 0)?;
