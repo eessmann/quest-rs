@@ -1,12 +1,13 @@
 //! Compare only observations guaranteed by ADR 0027. Failed registers never
 //! reach the amplitude checker, and a backend error is always a test failure.
+mod controls;
 use super::{C, Vector};
 use crate::{
 	classical::ValueError,
-	ssa::VerifiedProgram,
+	ssa::{BlockId, VerifiedProgram, linear},
 	vm::{
-		Interpreter, InterpreterLimits, RunInputs, RunOutput, RuntimeCause, RuntimeError,
-		prepare_dispatch,
+		InterpreterLimits, RunInputs, RunOutput, RuntimeCause, RuntimeError,
+		linear::{Interpreter, prepare_dispatch},
 	},
 };
 use googletest::{Result, prelude::*};
@@ -15,6 +16,7 @@ use std::{f64::consts::FRAC_1_SQRT_2, io};
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Expected {
 	Complete,
+	ZeroPowerAlias,
 	Alias,
 	Value(ValueError),
 	ZeroStep,
@@ -76,6 +78,11 @@ fn compare((reference, a): (&Execution, &Vector), (other, b): (&Execution, &Vect
 			b.check(&a.state)
 		}
 		(Err(expected), Err(error)) => {
+			verify_eq!(
+				expected.block.map(BlockId::index),
+				error.block.map(BlockId::index)
+			)?;
+			verify_eq!(expected.instruction.is_some(), error.instruction.is_some())?;
 			verify_eq!(expected.span, error.span)?;
 			verify_eq!(
 				expected.completed_measurements,
@@ -94,11 +101,57 @@ fn compare((reference, a): (&Execution, &Vector), (other, b): (&Execution, &Vect
 	}
 }
 
+// The approved builtin pow(0) collision succeeds before promotion. Only
+// this exact input row requires the two linear paths to fail instead.
+fn zero_power_alias(program: &VerifiedProgram, run: &Execution) -> Result<()> {
+	verify_eq!(outcome(run)?, Expected::Alias)?;
+	let error = run.as_ref().err().or_fail()?;
+	let original = program.blocks().first().or_fail()?;
+	let gate = original
+		.instructions
+		.iter()
+		.find(|item| matches!(item.kind, crate::ssa::InstructionKind::Gate { .. }))
+		.or_fail()?;
+	verify_eq!(error.span.as_deref(), Some(&gate.span.or_fail()?))?;
+	verify_eq!(error.block, Some(original.id))?;
+	verify_true!(error.instruction.is_some())?;
+	verify_eq!(error.completed_measurements, 0)?;
+	verify_eq!(error.completed_resets, 0)?;
+	verify_eq!(error.context.len(), 1)?;
+	let frame = error.context.first().or_fail()?;
+	verify_eq!((frame.region, frame.block), (original.region, original.id))
+}
+
+struct Trial {
+	initial: Vector,
+	reference: Execution,
+	old: Vector,
+}
+
+fn check_location(program: &linear::VerifiedProgram, run: &Execution) -> Result<()> {
+	use linear::InstructionKind::{CheckedTake, Put, PutHeld, Take};
+	if let Err(error) = run
+		&& let Some(index) = error.instruction
+	{
+		let id = error.block.or_fail()?;
+		let block = program.blocks().get(id.index()).or_fail()?;
+		verify_eq!(block.id, id)?;
+		let item = block.instructions.get(index).or_fail()?;
+		verify_false!(matches!(
+			item.kind,
+			CheckedTake { .. } | Take { .. } | Put | PutHeld
+		))?;
+		verify_eq!(item.span.as_ref(), error.span.as_deref())?;
+	}
+	Ok(())
+}
+
+// Return the number of distinct walks which changed relative gate order.
 pub(super) fn exercise(
 	program: &VerifiedProgram,
 	inputs: &RunInputs,
 	expected: &Expected,
-) -> Result<()> {
+) -> Result<usize> {
 	let compile = crate::semantic::CompileLimits::default();
 	let linear = program.clone().into_linear(compile)?.verify(compile)?;
 	verify_eq!(linear.requirements(), program.requirements())?;
@@ -118,8 +171,6 @@ pub(super) fn exercise(
 	if *expected == Expected::StepLimit {
 		limits.steps = 128;
 	}
-	let prepared = prepare_dispatch(program, &[], InterpreterLimits::default())?;
-	let vm = Interpreter::new(limits);
 	let columns = if width <= 3 { 1_u64 << width } else { 1 };
 	let mut starts = (0..columns)
 		.map(|basis| Vector::new(width, basis, 0))
@@ -134,19 +185,80 @@ pub(super) fn exercise(
 		.into();
 		starts.push(plus);
 	}
+	let mut trials = Vec::new();
+	let alias = *expected == Expected::ZeroPowerAlias;
+	let baseline = if alias { &Expected::Complete } else { expected };
 	for initial in starts {
 		let mut old = initial.clone();
-		let mut current = initial.clone();
-		let mut prepared_state = initial;
 		let reference = super::super::run(program.program(), &mut old, inputs, &[], limits);
-		verify_eq!(&outcome(&reference)?, expected)?;
+		verify_eq!(&outcome(&reference)?, baseline)?;
 		if let Ok(output) = &reference {
 			verify_eq!(output.allocated_qubits, width)?;
 		}
-		let direct = vm.run(program, &mut current, inputs, &[]);
-		compare((&reference, &old), (&direct, &current))?;
-		let replay = vm.run_prepared(program, &prepared, &mut prepared_state, inputs, &[]);
-		compare((&reference, &old), (&replay, &prepared_state))?;
+		trials.push(Trial {
+			initial,
+			reference,
+			old,
+		});
+	}
+
+	let vm = Interpreter::new(limits);
+	let replay = |candidate: &linear::VerifiedProgram| -> Result<()> {
+		let prepared = prepare_dispatch(candidate, &[], InterpreterLimits::default())?;
+		for (i, trial) in trials.iter().enumerate() {
+			for prepared_run in [false, true] {
+				let mut backend = trial.initial.clone();
+				let run = if prepared_run {
+					vm.run_prepared(candidate, &prepared, &mut backend, inputs, &[])
+				} else {
+					vm.run(candidate, &mut backend, inputs, &[])
+				};
+				check_location(candidate, &run)?;
+				if alias {
+					zero_power_alias(program, &run)?;
+					verify_eq!(backend.effects, trial.old.effects)?;
+					verify_eq!(backend.stream, trial.old.stream)?;
+				} else {
+					compare((&trial.reference, &trial.old), (&run, &backend))
+						.with_failure_message(|| format!("start {i}, prepared {prepared_run}"))?;
+				}
+			}
+		}
+		Ok(())
+	};
+	replay(&linear)?;
+	let walks = super::orders::walks(&linear)?;
+	for walk in &walks {
+		replay(&walk.verify(&linear)?).with_failure_message(|| format!("{walk:?}"))?;
+	}
+	let gate_orders = walks.iter().filter(|walk| walk.gate_change).count();
+	println!(
+		"corpus {expected:?} starts={} orders={} gate_orders={gate_orders}",
+		trials.len(),
+		walks.len()
+	);
+	Ok(gate_orders)
+}
+
+#[gtest]
+fn independent_gates_move_around_calls_and_array_overwrites() -> Result<()> {
+	let body = "def flip(qubit a) { x a; }
+		 qubit[4] q; array[int,2] a = {3,4};
+		 h q[0]; x q[1]; y q[2]; s q[3];
+		 array[int,2] saved = a; a[0] = 9; flip(q[1]);
+		 output array[int,2] before = saved; output array[int,2] after = a;";
+	for (tail, expected) in [
+		("", Expected::Complete),
+		(
+			"measure q[2]; reset q[0]; output int bad = 1 / 0;",
+			Expected::Value(ValueError::DivisionByZero),
+		),
+	] {
+		let program = super::import("independent gates", &format!("{body} {tail}"))?
+			.into_typed()
+			.into_ssa()?;
+		let gate_orders = exercise(&program, &RunInputs::default(), &expected)?;
+		verify_gt!(gate_orders, 0)?;
 	}
 	Ok(())
 }

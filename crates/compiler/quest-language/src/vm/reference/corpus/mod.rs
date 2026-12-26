@@ -1,10 +1,11 @@
 //! Source and typed-builder comparisons for the pre-promotion interpreter.
-//! See README.md for coverage, input choices and outstanding fixture families.
+//! See README.md for source coverage and orders.md for the linear comparisons.
 
 mod built;
 mod discovery;
 mod generated;
 mod inputs;
+mod orders;
 mod runner;
 mod vector;
 
