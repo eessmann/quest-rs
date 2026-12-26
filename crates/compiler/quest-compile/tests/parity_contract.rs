@@ -623,14 +623,48 @@ fn bound_parity_pass_replays_a_reconstructed_input_before_publishing() -> Result
 	let origin = ideal.snapshot_id();
 	let bound = ideal.bind(&[(p, 0.75)])?;
 	let ledger = BudgetLedger::new(OptimizationLimits::default());
-	let pass = BoundParityPass::default().run(bound, &ledger)?;
-	verify_true!(pass.value().instructions().is_empty())?;
-	expect_ne!(pass.value().source_snapshot_id(), origin);
-	let (id, values) = pass.report().source_binding().or_fail()?;
+	let pass = BoundParityPass::default();
+	// Use the same cloned capacities for every measurement and replay.
+	let run = |ledger: &BudgetLedger| pass.run(bound.clone(), ledger);
+	let output = run(&ledger)?;
+	verify_true!(output.value().instructions().is_empty())?;
+	expect_ne!(output.value().source_snapshot_id(), origin);
+	let (id, values) = output.report().source_binding().or_fail()?;
 	expect_eq!(id, origin);
 	expect_eq!(values.get(&p), Some(&0.75));
 	expect_gt!(ledger.usage().retained_bytes, 0);
-	drop(pass);
-	expect_eq!(ledger.usage().retained_bytes, 0);
+	drop(output);
+	let used = ledger.usage();
+	expect_eq!(used.retained_bytes, 0);
+	for work in [used.work, u64::try_from(pass.0.linear.max_work)?] {
+		let exact = BudgetLedger::new(OptimizationLimits::new(work, used.peak_bytes)?);
+		let replay = run(&exact)?;
+		expect_true!(replay.value().instructions().is_empty());
+		let (source, binding) = replay.report().source_binding().or_fail()?;
+		expect_eq!(source, origin);
+		expect_eq!(binding.get(&p), Some(&0.75));
+		drop(replay);
+		expect_eq!(exact.usage(), used);
+	}
+	let short = BudgetLedger::new(OptimizationLimits::new(
+		used.work.saturating_sub(1),
+		used.peak_bytes,
+	)?);
+	let error = run(&short).err().or_fail()?;
+	expect_true!(
+		matches!(error, quest_compile::Error::WorkLimit),
+		"{used:?} {error:?}"
+	);
+	expect_eq!(short.usage().retained_bytes, 0);
+	let short = BudgetLedger::new(OptimizationLimits::new(
+		used.work,
+		used.peak_bytes.saturating_sub(1),
+	)?);
+	let error = run(&short).err().or_fail()?;
+	expect_true!(
+		matches!(error, quest_compile::Error::StorageLimit),
+		"{used:?} {error:?}"
+	);
+	expect_eq!(short.usage().retained_bytes, 0);
 	Ok(())
 }

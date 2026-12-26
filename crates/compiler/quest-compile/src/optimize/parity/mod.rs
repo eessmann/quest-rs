@@ -72,6 +72,9 @@ pub struct ParityReport {
 	pub accepted_windows: usize,
 	/// Original occurrence offsets of the selected beam candidate window.
 	pub candidate_window: Option<(usize, usize)>,
+	/// Work charged against the pass limit, including one unit per binding
+	/// copied into a changed bound result's report. The shared ledger also
+	/// covers reconstruction and publication outside the pass.
 	pub work: usize,
 	pub rewrites: Vec<LinearRewrite>,
 	pub provenance: Arc<ProvenanceGraph>,

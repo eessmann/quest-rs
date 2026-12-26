@@ -65,6 +65,7 @@ impl<'a> BoundReplay<'a> {
 		candidate: &BoundRegion,
 		link: ScopedClaim,
 		ledger: Option<&BudgetLedger>,
+		charge_binding: impl FnOnce(usize) -> Result<()>,
 	) -> Result<(ScopedClaim, Arc<SourceBinding>)> {
 		if link.input() != OptimizerSnapshot::Region(self.input)
 			|| link.output() != OptimizerSnapshot::Region(candidate.source_snapshot_id())
@@ -90,6 +91,9 @@ impl<'a> BoundReplay<'a> {
 				OptimizerSnapshot::Bound(candidate.snapshot_id()),
 				link.kind(),
 			);
+		// Parity already reserves its local work from the request ledger.
+		// Charge that allowance or the search ledger directly, exactly once.
+		charge_binding(self.pairs.len())?;
 		// Standalone symbolic parity includes this map in its overlap bound.
 		// In a request the report holds its own lease through the last clone.
 		let storage = ledger
@@ -100,7 +104,7 @@ impl<'a> BoundReplay<'a> {
 					.checked_mul(512)
 					.and_then(|bytes| bytes.checked_add(256))
 					.ok_or(Error::StorageLimit)?;
-				ledger.reserve(BudgetCategory::Provenance, count, bytes)
+				ledger.reserve(BudgetCategory::Provenance, 0, bytes)
 			})
 			.transpose()?;
 		Ok((

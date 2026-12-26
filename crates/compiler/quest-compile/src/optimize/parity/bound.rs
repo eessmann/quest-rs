@@ -803,7 +803,8 @@ pub fn replayed_parity(
 				.map_err(|_| Error::Budget("symbolic parity candidate binding work"))?,
 		)?;
 		let result = replay.bind(ideal)?;
-		let (claim, source_binding) = replay.publish(&result, link, ledger)?;
+		let (claim, source_binding) =
+			replay.publish(&result, link, ledger, |count| work.charge(count))?;
 		Ok((result, rewrite, claim, source_binding))
 	})();
 	match generated {

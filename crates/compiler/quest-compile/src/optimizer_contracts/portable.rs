@@ -819,7 +819,9 @@ impl PortableOptimizer<BoundRegion> {
 			return Ok(None);
 		}
 		let _check = self.bound_check(storage.bytes())?;
-		let (claim, binding) = search.replay.publish(&value, link, Some(ledger))?;
+		let (claim, binding) = search.replay.publish(&value, link, Some(ledger), |count| {
+			ledger.charge_work(u64::try_from(count).map_err(|_| Error::WorkLimit)?)
+		})?;
 		drop(ideal.allowance);
 		let step = PortableScopedClaim::from_scoped(claim)?;
 		Ok(Some(BoundImprovement {
