@@ -59,6 +59,19 @@ pub fn gate(item: &ssa::Instruction, context: &Context<'_>) -> Option<ResolvedGa
 	if wires.iter().collect::<BTreeSet<_>>().len() != wires.len() {
 		return None;
 	}
+	let (gate, controls, inverse) = normalize(*gate, modifiers)?;
+	Some(ResolvedGate {
+		gate,
+		arguments: arguments.clone(),
+		parameters,
+		places: operands.clone(),
+		wires,
+		controls,
+		inverse,
+		span: item.span,
+	})
+}
+pub fn normalize(gate: G, modifiers: &[M]) -> Option<(G, Vec<bool>, bool)> {
 	let mut inverse = false;
 	let mut controls = vec![];
 	for modifier in modifiers {
@@ -90,21 +103,12 @@ pub fn gate(item: &ssa::Instruction, context: &Context<'_>) -> Option<ResolvedGa
 			inverse = !inverse;
 			G::Sx
 		}
-		value => *value,
+		value => value,
 	};
 	if self_inverse(gate) {
 		inverse = false;
 	}
-	Some(ResolvedGate {
-		gate,
-		arguments: arguments.clone(),
-		parameters,
-		places: operands.clone(),
-		wires,
-		controls,
-		inverse,
-		span: item.span,
-	})
+	Some((gate, controls, inverse))
 }
 pub(super) const fn self_inverse(gate: G) -> bool {
 	matches!(

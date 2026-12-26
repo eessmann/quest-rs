@@ -1,9 +1,12 @@
 //! Bounded edits of independently verified candidates.
 use super::{Block, LinearType, Program, verify};
 use crate::{
-	semantic::{CompileLimits, SemanticError},
 	semantic::retained::{Heap as _, sum},
-	ssa::{BlockId, Interface, OracleId, Region, RegionId, Slot, SlotId, Terminator, Type, ValueAllocator},
+	semantic::{CompileLimits, SemanticError},
+	ssa::{
+		BlockId, Interface, OracleId, Region, RegionId, Slot, SlotId, Terminator, Type,
+		ValueAllocator,
+	},
 };
 
 impl Program {
