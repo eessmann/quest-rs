@@ -88,6 +88,43 @@ fn a_matching_in_the_standard_layout_matches_the_reference() -> Result<()> {
 	)
 }
 
+#[gtest]
+fn a_failed_source_transform_blocks_its_register_until_reinitialized() -> Result<()> {
+	support::isolated(
+		"a_failed_source_transform_blocks_its_register_until_reinitialized",
+		|environment| {
+			let portable = support::transform(support::matching(0, 1.)?)?;
+			let mut prepared =
+				environment.prepare_matching_transform(&portable, TransformLimits::default())?;
+			let mut register = environment.state_vector(prepared.num_qubits())?;
+			// A finite input overflows at the response Hadamard. The native
+			// projector then refuses to write the nonfinite amplitudes.
+			register.init_pure(&vec![Complex64::new(f64::MAX, 0.); register.dimension()])?;
+			prepared.admit(&register, false, Controls::NONE)?;
+			expect_true!(matches!(
+				prepared.apply(&mut register, false, Controls::NONE),
+				Err(Error::Runtime(quest::Error::Backend { .. }))
+			));
+			expect_true!(matches!(
+				register.total_probability(),
+				Err(quest::Error::IndeterminateRegister)
+			));
+			expect_true!(matches!(
+				prepared.source().admit(&register, false, Controls::NONE),
+				Err(Error::Runtime(quest::Error::IndeterminateRegister))
+			));
+			expect_true!(matches!(
+				prepared.apply(&mut register, true, Controls::NONE),
+				Err(Error::Runtime(quest::Error::IndeterminateRegister))
+			));
+			register.init_zero()?;
+			prepared.apply(&mut register, false, Controls::NONE)?;
+			expect_that!(register.total_probability()?, near(1., support::TOLERANCE));
+			Ok(())
+		},
+	)
+}
+
 /// Reversed targets, the response on qubit 0, and one spectator above the source.
 #[gtest]
 fn a_remapped_matching_matches_the_reference() -> Result<()> {

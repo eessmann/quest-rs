@@ -305,82 +305,77 @@ impl<C: ExecutionContext> PreparedOverlap<'_, C> {
 	/// Observe real and imaginary interference from the same transformed state, in one
 	/// collective step.
 	/// # Errors
-	/// A rejection: a changed numerical configuration. On a single process also the
-	/// completed stage prefix and its native failure; under MPI that is a job abort.
+	/// A changed numerical configuration rejects the run. After admission, a
+	/// single-process failure reports the stage, completed stage count and cause.
+	/// The next run restores the working register from the prepared state.
+	/// Under MPI a failure after the commit point aborts the job.
 	pub fn run(&mut self) -> Result<OverlapObservation> {
 		self.environment
 			.step(Operation::QsvtRunOverlap, &[self.id], |step| {
 				let token = self.stages.admit_run(RegisterShape::of(&self.working))?;
-				step.commit(token, |token, _| self.run_admitted(&token))
+				step.commit(token, |token, _| {
+					self.working
+						.restore(&self.initial, "restoring Hadamard state")
+						.map_err(|source| super::at(super::Stage::InputProjection, 0, source))?;
+					self.working.run_admitted(|working| {
+						self.stages
+							.observe(working, &mut self.scratch, self.outer, &token)
+					})
+				})
 			})
 	}
-	fn run_admitted(&mut self, token: &NumericalRunToken<'_>) -> Result<OverlapObservation> {
+}
+impl<'env> PreparedStages<'env> {
+	fn observe(
+		&mut self,
+		working: &mut Register<'env, StateVector>,
+		scratch: &mut Register<'env, StateVector>,
+		outer: i32,
+		token: &NumericalRunToken<'_>,
+	) -> Result<OverlapObservation> {
 		let mut completed = 0usize;
-		quest_sys::set_qureg_to_clone(self.working.pin(), &self.initial.native)
-			.context("restoring Hadamard state")
+		conditional_projection(&self.input, working, scratch, outer)
 			.map_err(|source| super::at(super::Stage::InputProjection, completed, source))?;
-		conditional_projection(
-			&self.stages.input,
-			&mut self.working,
-			&mut self.scratch,
-			self.outer,
-		)
-		.map_err(|source| super::at(super::Stage::InputProjection, completed, source))?;
 		completed = completed.saturating_add(1);
-		self.stages
-			.main
-			.run_admitted(&mut self.working, token)
+		self.main
+			.run_admitted(working, token)
 			.map_err(|source| super::at(super::Stage::Main, completed, source))?;
 		completed = completed.saturating_add(1);
-		if let Some(bridge) = self.stages.continuation.bridge() {
-			conditional_projection(bridge, &mut self.working, &mut self.scratch, self.outer)
+		if let Some(bridge) = self.continuation.bridge() {
+			conditional_projection(bridge, working, scratch, outer)
 				.map_err(|source| super::at(super::Stage::BridgeProjection, completed, source))?;
 			completed = completed.saturating_add(1);
 		}
-		if let Some(continuation) = self.stages.continuation.program_mut() {
+		if let Some(continuation) = self.continuation.program_mut() {
 			continuation
-				.run_admitted(&mut self.working, token)
+				.run_admitted(working, token)
 				.map_err(|source| super::at(super::Stage::Continuation, completed, source))?;
 			completed = completed.saturating_add(1);
 		}
-		conditional_projection(
-			&self.stages.output,
-			&mut self.working,
-			&mut self.scratch,
-			self.outer,
-		)
-		.map_err(|source| super::at(super::Stage::OutputProjection, completed, source))?;
+		conditional_projection(&self.output, working, scratch, outer)
+			.map_err(|source| super::at(super::Stage::OutputProjection, completed, source))?;
 		completed = completed.saturating_add(1);
 		let readout = (|| -> crate::Result<_> {
-			let retained_mass = self.working.total_probability()?;
-			let active_mass =
-				quest_sys::calc_prob_of_qubit_outcome(&self.working.native, self.outer, 1)
-					.context("reading active Hadamard mass")?;
-			quest_sys::set_qureg_to_clone(self.scratch.pin(), &self.working.native)
-				.context("copying Hadamard readout")?;
-			quest_sys::apply_hadamard(self.scratch.pin(), self.outer)
-				.context("real Hadamard readout")?;
-			let real_zero =
-				quest_sys::calc_prob_of_qubit_outcome(&self.scratch.native, self.outer, 0)
-					.context("reading real Hadamard probability")?;
-			quest_sys::apply_phase_shift(
-				self.working.pin(),
-				self.outer,
-				-std::f64::consts::FRAC_PI_2,
-			)
-			.context("imaginary Hadamard phase")?;
-			quest_sys::apply_hadamard(self.working.pin(), self.outer)
+			let retained_mass = working.total_probability()?;
+			let active_mass = quest_sys::calc_prob_of_qubit_outcome(&working.native, outer, 1)
+				.context("reading active Hadamard mass")?;
+			scratch.restore(working, "copying Hadamard readout")?;
+			quest_sys::apply_hadamard(scratch.pin(), outer).context("real Hadamard readout")?;
+			let real_zero = quest_sys::calc_prob_of_qubit_outcome(&scratch.native, outer, 0)
+				.context("reading real Hadamard probability")?;
+			quest_sys::apply_phase_shift(working.pin(), outer, -std::f64::consts::FRAC_PI_2)
+				.context("imaginary Hadamard phase")?;
+			quest_sys::apply_hadamard(working.pin(), outer)
 				.context("imaginary Hadamard readout")?;
-			let imaginary_zero =
-				quest_sys::calc_prob_of_qubit_outcome(&self.working.native, self.outer, 0)
-					.context("reading imaginary Hadamard probability")?;
+			let imaginary_zero = quest_sys::calc_prob_of_qubit_outcome(&working.native, outer, 0)
+				.context("reading imaginary Hadamard probability")?;
 			for value in [retained_mass, active_mass, real_zero, imaginary_zero] {
 				if !value.is_finite() || value < 0.0 {
 					return Err(crate::Error::Value("nonfinite or negative Hadamard mass"));
 				}
 			}
 			Ok(OverlapObservation {
-				dispatches: self.stages.dispatches,
+				dispatches: self.dispatches,
 				retained_mass,
 				active_mass,
 				real_zero,
@@ -394,14 +389,13 @@ impl<C: ExecutionContext> PreparedOverlap<'_, C> {
 		readout.map_err(|source| super::at(super::Stage::Readout, completed, source))
 	}
 }
-fn conditional_projection(
+fn conditional_projection<'env>(
 	projection: &PreparedProjection<'_>,
-	working: &mut Register<'_, StateVector>,
-	scratch: &mut Register<'_, StateVector>,
+	working: &mut Register<'env, StateVector>,
+	scratch: &mut Register<'env, StateVector>,
 	outer: i32,
 ) -> crate::Result<()> {
-	quest_sys::set_qureg_to_clone(scratch.pin(), &working.native)
-		.context("copying conditional projection scratch")?;
+	scratch.restore(working, "copying conditional projection scratch")?;
 	quest_sys::apply_qubit_projector(scratch.pin(), outer, 1)
 		.context("selecting active Hadamard branch")?;
 	projection.apply(scratch)?;

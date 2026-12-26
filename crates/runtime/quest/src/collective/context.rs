@@ -15,10 +15,16 @@ pub mod sealed {
 		fn placement(&self) -> NodePlacement;
 	}
 	/// Native access to a context's register, inside a native effect only, and what
-	/// admission reads of it: the shape run admission compares, its deployment, and
-	/// the step that allocated it, if a step did.
+	/// admission reads of it, including state availability, shape, deployment
+	/// and the step that allocated it, if a step did.
 	pub trait NativeRegister<'r> {
 		fn native(&mut self) -> &mut crate::Register<'r, crate::StateVector>;
+		fn require_determinate(&self) -> crate::Result<()>;
+		/// Guard a committed run that needs the context's full register.
+		fn run_admitted<T, E: From<crate::Error>>(
+			&mut self,
+			run: impl FnOnce(&mut Self) -> Result<T, E>,
+		) -> Result<T, E>;
 		fn shape(&self) -> crate::preparation::RegisterShape<'r>;
 		fn deployment(&self) -> crate::RegisterDeployment;
 		fn identity(&self) -> Option<Sequence>;
@@ -60,6 +66,15 @@ impl sealed::Native for Environment {
 impl<'r> sealed::NativeRegister<'r> for Register<'r, StateVector> {
 	fn native(&mut self) -> &mut Self {
 		self
+	}
+	fn require_determinate(&self) -> crate::Result<()> {
+		self.require_determinate()
+	}
+	fn run_admitted<T, E: From<crate::Error>>(
+		&mut self,
+		run: impl FnOnce(&mut Self) -> Result<T, E>,
+	) -> Result<T, E> {
+		self.run_admitted(run)
 	}
 	fn shape(&self) -> crate::preparation::RegisterShape<'r> {
 		crate::preparation::RegisterShape::of(self)

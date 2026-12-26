@@ -193,6 +193,11 @@ For debugging, `register.accept_indeterminate_state()` explicitly allows
 reuse of the unspecified state. MPI still rejects classical failures during
 preparation and aborts the job on native failures after the commit point.
 
+[Native QSVT](../../../docs/book/src/qsvt-runtime.md) follows the same register
+rule for transforms, prepared sources, gate streams and conditioning.
+`qsvt::Error::Execution` records the failed stage and `completed_stages`.
+Zero retained mass rejects conditioning and preserves the postselected state.
+
 `sample_zeroed(shots, seeds, inputs)` admits inputs before seeding and
 returns one ordinary `RunOutput` per shot. A failed run returns no outputs
 or measurement results, and a failed batch returns no shots. Sampling uses explicit

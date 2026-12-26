@@ -6,6 +6,11 @@
 //!
 //! A result exclusively borrows its register. Copying its mass observations
 //! cannot authorize conditioning after the register has been released.
+//!
+//! Rejection leaves the register untouched. On a single process, a failed
+//! run after the commit point leaves it indeterminate. Reads and further runs
+//! require successful initialization or [explicit acceptance](crate::Register::accept_indeterminate_state).
+//! Under MPI a failure after the commit point aborts the job.
 #[cfg(all(feature = "mpi", quest_native_mpi))]
 pub mod amplitude_preparation;
 mod continuation;

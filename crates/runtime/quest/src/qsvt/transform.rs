@@ -131,10 +131,11 @@ impl<'env, C: ExecutionContext> PreparedTransform<'env, C> {
 	/// collective step. Input need not be normalized; recorded masses are absolute
 	/// squared norms. No numerical payload or native matrix is constructed here.
 	/// # Errors
-	/// A rejection: a register of another environment or width, a changed numerical
-	/// configuration, or a different transform or register on another rank. On a single
-	/// process also the completed stage prefix and its native failure; under MPI that is
-	/// a job abort.
+	/// A rejection leaves the register untouched. Causes include an indeterminate
+	/// register, a different environment or width, a changed numerical configuration,
+	/// or a different transform or register on another rank.
+	/// After admission, a single-process failure leaves the register indeterminate
+	/// and reports the stage, completed stage count and cause. Under MPI it aborts the job.
 	pub fn run<'prepared, 'register>(
 		&'prepared mut self,
 		register: &'register mut C::Register<'env>,
@@ -143,9 +144,12 @@ impl<'env, C: ExecutionContext> PreparedTransform<'env, C> {
 		let mass = environment.step(Operation::QsvtRun, &[], |step| {
 			step.require_equal(&self.id.get().to_le_bytes());
 			step.require_equal(&register.identity().map_or(0, Sequence::get).to_le_bytes());
+			register.require_determinate()?;
 			let token = self.stages.admit_run(register.shape())?;
 			step.commit(token, |token, effect| {
-				run_stages(&mut self.stages, effect.register(register), &token)
+				effect
+					.register(register)
+					.run_admitted(|register| run_stages(&mut self.stages, register, &token))
 			})
 		})?;
 		Ok(ExecutionResult {
@@ -160,17 +164,13 @@ fn run_stages(
 	register: &mut Register<'_, StateVector>,
 	token: &NumericalRunToken<'_>,
 ) -> Result<MassObservation> {
-	let initial = valid_mass(register.total_probability()?)?;
 	let mut completed = 0usize;
+	let initial = stage_mass(register, Stage::InputProjection, completed)?;
 	stages
 		.input
 		.apply(register)
 		.map_err(|source| at(Stage::InputProjection, completed, source))?;
-	let input = valid_mass(
-		register
-			.total_probability()
-			.map_err(|source| at(Stage::InputProjection, completed, source))?,
-	)?;
+	let input = stage_mass(register, Stage::InputProjection, completed)?;
 	completed = completed.saturating_add(1);
 	stages
 		.main
@@ -181,11 +181,7 @@ fn run_stages(
 		projection
 			.apply(register)
 			.map_err(|source| at(Stage::BridgeProjection, completed, source))?;
-		let mass = valid_mass(
-			register
-				.total_probability()
-				.map_err(|source| at(Stage::BridgeProjection, completed, source))?,
-		)?;
+		let mass = stage_mass(register, Stage::BridgeProjection, completed)?;
 		completed = completed.saturating_add(1);
 		Some(mass)
 	} else {
@@ -201,11 +197,7 @@ fn run_stages(
 		.output
 		.apply(register)
 		.map_err(|source| at(Stage::OutputProjection, completed, source))?;
-	let retained = valid_mass(
-		register
-			.total_probability()
-			.map_err(|source| at(Stage::OutputProjection, completed, source))?,
-	)?;
+	let retained = stage_mass(register, Stage::OutputProjection, completed)?;
 	Ok(MassObservation {
 		initial,
 		input,
@@ -221,11 +213,17 @@ pub(super) const fn at(stage: Stage, completed_stages: usize, source: crate::Err
 		source,
 	}
 }
-fn valid_mass(value: f64) -> Result<f64> {
+fn stage_mass(register: &Register<'_, StateVector>, stage: Stage, completed: usize) -> Result<f64> {
+	register
+		.total_probability()
+		.and_then(valid_mass)
+		.map_err(|source| at(stage, completed, source))
+}
+fn valid_mass(value: f64) -> crate::Result<f64> {
 	if value.is_finite() && value >= 0.0 {
 		Ok(value)
 	} else {
-		Err(crate::Error::Value("nonfinite or negative squared norm").into())
+		Err(crate::Error::Value("nonfinite or negative squared norm"))
 	}
 }
 /// Numerical observations, never a mathematical error certificate or permission to condition.
@@ -300,9 +298,10 @@ impl<'prepared, 'register, 'env, C: ExecutionContext>
 	/// Consume the exclusive result and normalize the still-borrowed state, in one
 	/// collective step.
 	/// # Errors
-	/// A rejection: zero or nonfinite retained mass, or a result of a different
-	/// transform on another rank. On a single process also a native renormalization
-	/// failure; under MPI that is a job abort.
+	/// Rejects zero or nonfinite retained mass, or a result of a different
+	/// transform on another rank. Rejection preserves the postselected state.
+	/// A native renormalization failure leaves a single-process register
+	/// indeterminate and aborts the job under MPI.
 	pub fn condition(self) -> Result<ConditionedResult<'prepared, 'register, 'env, C>> {
 		let register = &mut *self.register;
 		let touched = register.identity();
@@ -314,10 +313,11 @@ impl<'prepared, 'register, 'env, C: ExecutionContext>
 					return Err(Error::ZeroSuccess);
 				}
 				step.commit((), |(), effect| {
-					Ok::<_, Error>(
-						quest_sys::set_qureg_to_renormalized(effect.register(register).pin())
-							.context("conditioning QSVT result")?,
-					)
+					effect.register(register).run_admitted(|register| {
+						quest_sys::set_qureg_to_renormalized(register.pin())
+							.context("conditioning QSVT result")
+							.map_err(Error::from)
+					})
 				})
 			})?;
 		Ok(ConditionedResult { inner: self })

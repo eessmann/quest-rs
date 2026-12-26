@@ -314,9 +314,10 @@ Run admission checks inputs, the register and numerical policy before any
 effect. Rejection leaves the register unchanged. After admission, a failed
 single-process run leaves the register indeterminate. Reads and further
 runs return `Error::IndeterminateRegister` until successful initialization
-or explicit `accept_indeterminate_state()` for debugging. The error reports
+or explicit `accept_indeterminate_state()` for debugging. Program errors report
 completed measurements and resets per qubit, with no outputs or measurement
-results.
+results. [Native QSVT](docs/book/src/qsvt-runtime.md) follows the same register
+rule and reports completed stages for a failed transform.
 
 Channels require density registers. Reset uses trajectories on
 state vectors and a complete channel on density matrices. Program sampling APIs
