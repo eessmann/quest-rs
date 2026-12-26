@@ -1,15 +1,15 @@
 {
-  "purpose": "complete version 2 rows of a compile and two replay runs, exactly as the example wrote them",
+  "purpose": "complete version 3 rows of a compile and two replay runs, exactly as the example wrote them",
   "command": "mpiexec -n WORLD_PARTS persisted_weighted_transform MODE OUTPUT, after publish on 8 ranks",
-  "source_binary_sha256": "db73aafa7b3068c4c8b4bafd47731dc86dc65e9cff5d9c5a459aa383eda5867f",
+  "source_binary_sha256": "75619b2301263969f8a6a1ce8a95167a0541ec13a4c82f9c0e132887f1c9092f",
   "receipts": [
     {
       "mode": "compile",
       "world_parts": 1,
       "files": [
         {
-          "file": "compile-v2-world1-rank0-completed.json",
-          "sha256": "882af1d5973a84ce1e55922f5cb032d5674be30b8e5879361d2cb5c618715860"
+          "file": "compile-v3-world1-rank0-completed.json",
+          "sha256": "bc527c4ecf51c9db098d7e8a01ad73b2c134f83cde5c415227c01a643388df97"
         }
       ]
     },
@@ -18,8 +18,8 @@
       "world_parts": 1,
       "files": [
         {
-          "file": "replay-v2-world1-rank0-completed.json",
-          "sha256": "741a8889ce2a395f361bdf63ee8b01022721110e4d7be357ff72a508bd1d29e4"
+          "file": "replay-v3-world1-rank0-completed.json",
+          "sha256": "707fbe7cbf674cd9cc1e0936b666ce83bdd27194a3a861b087f0a82efba19f1e"
         }
       ]
     },
@@ -28,12 +28,12 @@
       "world_parts": 2,
       "files": [
         {
-          "file": "replay-v2-world2-rank0-completed.json",
-          "sha256": "d2e157dc8b2b9ee6d124f1a55135ec1ec8a1e49cbaa9915db777afc7e54b4b5d"
+          "file": "replay-v3-world2-rank0-completed.json",
+          "sha256": "1909e879acbef5025b60423e730e54595756e768a0c79cac2ca326f494dab22d"
         },
         {
-          "file": "replay-v2-world2-rank1-completed.json",
-          "sha256": "8eb9336bcd8f3917b82b6c05137133b070d70f62bff2f2a4d1720534da43e8b0"
+          "file": "replay-v3-world2-rank1-completed.json",
+          "sha256": "5295f6f6558e3938e2668fe125c683f51c6fd8deaf7181dd318b5a4e6f405cf3"
         }
       ]
     }

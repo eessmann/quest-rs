@@ -9,6 +9,19 @@ SPEC = importlib.util.spec_from_file_location("weighted_runner", Path(__file__).
 runner = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(runner)
 
+
+V1 = "quest-persisted-weighted-transform-row-v1"
+V2 = "quest-persisted-weighted-transform-row-v2"
+
+
+def validate_historical_row(row, mode, parts):
+    """Check archived measurements independently of live job admission."""
+    schema = row.get("schema") if isinstance(row, dict) else None
+    runner.require(schema in (V1, V2), "historical row version")
+    runner.validate_receipt(row, mode, parts, schema=schema,
+                            queries_per_degree=2, charge_clone_and_preflight=schema == V1)
+
+
 class Contract(unittest.TestCase):
     def rejected(self):
         return {"schema": runner.ROW_SCHEMA, "mode": "replay", "world_rank": 0,
@@ -27,13 +40,42 @@ class Contract(unittest.TestCase):
         row = self.rejected(); row["claims"]["rigorous_inverse_certificate"] = True
         with self.assertRaises(ValueError): runner.validate_row(row, "replay", 1)
 
+    def test_live_runs_require_v3_even_for_an_early_rejection(self):
+        for version in (1, 2, 3):
+            row = self.rejected()
+            row["schema"] = f"quest-persisted-weighted-transform-row-v{version}"
+            with self.subTest(version=version):
+                if version == 3:
+                    runner.validate_row(row, "replay", 1)
+                else:
+                    with self.assertRaises(ValueError):
+                        runner.validate_row(row, "replay", 1)
+
+    def test_october_attempt_four_has_all_28_original_v1_receipts(self):
+        dataset = (Path(__file__).resolve().parents[2] / "data" /
+                   "2026-10-06-persisted-weighted-transform" / "attempt-4" / "dataset")
+        count = 0
+        for mode, parts in runner.REQUESTS:
+            for rank in range(parts):
+                path = dataset / f"receipt-{mode}-world{parts}-rank{rank}.json"
+                row = runner.decode(runner.bounded_read(path, runner.RECEIPT_BYTES))
+                with self.subTest(file=path.name):
+                    self.assertEqual(row["schema"], V1)
+                    self.assertEqual(row["world_rank"], rank)
+                    self.assertEqual(row["status"], "completed")
+                    validate_historical_row(row, mode, parts)
+                    with self.assertRaises(ValueError):
+                        runner.validate_row(row, mode, parts)
+                count += 1
+        self.assertEqual(count, 28)
+
     def test_genuine_saved_early_rejection_receipts(self):
         folder=Path(__file__).with_name('fixtures')
         provenance=json.loads((folder/'provenance.json').read_text())
         for entry in provenance['fixtures']:
             path=folder/entry['file']
             self.assertEqual(runner.digest(path),entry['sha256'])
-            row=runner.decode(path.read_bytes());runner.validate_row(row,'replay',1)
+            row=runner.decode(path.read_bytes());validate_historical_row(row,'replay',1)
             self.assertEqual(row['status'],'rejected')
         row=runner.decode((folder/'loader-rejected.json').read_bytes())
         self.assertEqual(row['stages']['completed_children'],0)
@@ -50,18 +92,43 @@ class Contract(unittest.TestCase):
         self.assertEqual(row['status'],'completed')
         self.assertEqual(row['parts'],1)
         self.assertTrue(all(c['application_payload_ceiling']==0 for c in row['stages']['children']))
-        runner.validate_row(row,'compile',1)
+        validate_historical_row(row,'compile',1)
         for value in [-1,0.0,False,True,8388609]:
             invalid=copy.deepcopy(row);invalid['stages']['children'][0]['application_payload_ceiling']=value
-            with self.subTest(value=value),self.assertRaises(ValueError):runner.validate_row(invalid,'compile',1)
+            with self.subTest(value=value),self.assertRaises(ValueError):validate_historical_row(invalid,'compile',1)
         invalid=copy.deepcopy(row);invalid['stages']['children'][0]['constructor_work']=0
-        with self.assertRaises(ValueError):runner.validate_row(invalid,'compile',1)
-        with self.assertRaises(ValueError):runner.children(row['stages'],2)
+        with self.assertRaises(ValueError):validate_historical_row(invalid,'compile',1)
+        invalid = copy.deepcopy(row)
+        invalid.update(world_parts=2, parts=2)
+        with self.assertRaises(ValueError):
+            validate_historical_row(invalid, "compile", 2)
+
+    def test_original_v2_compilation_and_replays_are_historical_only(self):
+        folder = Path(__file__).with_name("fixtures")
+        provenance = runner.decode((folder / "completed-v2-provenance.json").read_bytes())
+        self.assertEqual([(r["mode"], r["world_parts"]) for r in provenance["receipts"]],
+                         [("compile", 1), ("replay", 1), ("replay", 2)])
+        for run in provenance["receipts"]:
+            mode, parts = run["mode"], run["world_parts"]
+            self.assertEqual(len(run["files"]), parts)
+            for rank, entry in enumerate(run["files"]):
+                path = folder / entry["file"]
+                with self.subTest(file=path.name):
+                    self.assertEqual(runner.digest(path), entry["sha256"])
+                    row = runner.decode(runner.bounded_read(path, runner.RECEIPT_BYTES))
+                    self.assertEqual(row["schema"], V2)
+                    self.assertEqual(row["world_rank"], rank)
+                    self.assertEqual(row["status"], "completed")
+                    validate_historical_row(row, mode, parts)
+                    with self.assertRaises(ValueError):
+                        runner.validate_row(row, mode, parts)
 
     def test_accepts_what_the_example_really_writes(self):
         import hashlib
         folder=Path(__file__).with_name('fixtures')
         provenance=runner.decode((folder/'completed-provenance.json').read_bytes())
+        self.assertEqual([(r["mode"], r["world_parts"]) for r in provenance["receipts"]],
+                         [("compile", 1), ("replay", 1), ("replay", 2)])
         for mode,parts,files in [(e['mode'],e['world_parts'],e['files']) for e in provenance['receipts']]:
             rows=[]
             for entry in files:
@@ -72,23 +139,45 @@ class Contract(unittest.TestCase):
                     self.assertEqual(row['schema'],runner.ROW_SCHEMA)
                     self.assertEqual(row['status'],'completed')
                     runner.validate_row(row,mode,parts)
+                    with self.assertRaises(ValueError):
+                        validate_historical_row(row, mode, parts)
                 rows.append(row)
             runner.validate_coverage(rows,mode,parts)
 
-    def test_each_row_version_has_only_its_own_charges(self):
+    def test_each_row_version_has_only_its_own_charges_and_query_counts(self):
         import copy
-        folder=Path(__file__).with_name('fixtures')
-        recorded=runner.decode((folder/'compile-completed.json').read_bytes())
-        self.assertEqual(recorded['schema'],runner.RECORDED_ROW_SCHEMA)
-        runner.validate_row(recorded,'compile',1)
-        relabelled=copy.deepcopy(recorded);relabelled['schema']=runner.ROW_SCHEMA
-        with self.assertRaises(ValueError):runner.validate_row(relabelled,'compile',1)
-        row=self.completed_replay();row['schema']=runner.RECORDED_ROW_SCHEMA
-        with self.assertRaises(ValueError):runner.validate_row(row,'replay',1)
-        for child in row['stages']['children']:child['source_clone_bytes']=1
-        with self.assertRaises(ValueError):runner.validate_row(row,'replay',1)
-        for call in row['result']['calls']:call['admission']['preflight_work']=1
-        runner.validate_row(row,'replay',1)
+        for version in (V1, V2, runner.ROW_SCHEMA):
+            row = self.completed_replay()
+            row["schema"] = version
+            historical = version in (V1, V2)
+            validate = validate_historical_row if historical else runner.validate_row
+            if historical:
+                for call in row["result"]["calls"]:
+                    call["routing"].update(source_queries=2, child_events=6)
+            if version == V1:
+                for child in row["stages"]["children"]:
+                    child["source_clone_bytes"] = 1
+                for call in row["result"]["calls"]:
+                    call["admission"]["preflight_work"] = 1
+            with self.subTest(version=version):
+                validate(row, "replay", 1)
+                wrong_counts = [(1, 3), (1, 6), (2, 3)] if historical else [(2, 6), (1, 6), (2, 3)]
+                for queries, events in wrong_counts:
+                    invalid = copy.deepcopy(row)
+                    invalid["result"]["calls"][1]["routing"].update(
+                        source_queries=queries, child_events=events)
+                    with self.assertRaisesRegex(ValueError, "actual source call receipt"):
+                        validate(invalid, "replay", 1)
+                for field in ("source_clone_bytes", "preflight_work"):
+                    invalid = copy.deepcopy(row)
+                    target = (invalid["stages"]["children"][2] if field == "source_clone_bytes"
+                              else invalid["result"]["calls"][2]["admission"])
+                    if version == V1:
+                        del target[field]
+                    else:
+                        target[field] = 1
+                    with self.assertRaises(ValueError):
+                        validate(invalid, "replay", 1)
 
     def test_boolean_substitution_is_not_numeric_policy(self):
         for section,key in [('claims','rigorous_inverse_certificate'),('fixed','response')]:
@@ -123,14 +212,6 @@ class Contract(unittest.TestCase):
         for edit in edits:
             changed=copy.deepcopy(row);edit(changed)
             with self.assertRaises(ValueError):runner.validate_row(changed,'replay',1)
-
-    def test_rejects_repeated_response_queries_and_surplus_matching_calls(self):
-        for queries, events in [(2, 6), (1, 6)]:
-            row = self.completed_replay()
-            for call in row['result']['calls']:
-                call['routing'].update(source_queries=queries, child_events=events)
-            with self.subTest(queries=queries, events=events), self.assertRaises(ValueError):
-                runner.validate_row(row, 'replay', 1)
 
     def test_optional_uncomputed_candidate_diagnostic_stays_unknown(self):
         row=self.completed_replay();row['result']['freeze']['synthesis']['reconstruction_residual']=None
