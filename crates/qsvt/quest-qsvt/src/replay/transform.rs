@@ -177,7 +177,7 @@ impl<E: crate::replay::ReplayEncoding> ReplayTransform<E> {
 					projector.visit_cubes(width, |mask, value| visitor(flip(mask, value)))?;
 				}
 				TransformStep::Oracle { adjoint } => {
-					self.encoding.visit_replay(adjoint, &mut visitor)?
+					self.encoding.visit_replay(adjoint, &mut visitor)?;
 				}
 			}
 			Ok(())
