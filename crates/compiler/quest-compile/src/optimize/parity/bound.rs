@@ -5,8 +5,7 @@ use super::{ParityOptions, ParityReport};
 use dashu_base::BitTest;
 
 use crate::{
-	Angle, BoundAngleTarget, BoundRegion, Error, Gate, ParameterId, ProvenanceGraph, QuantumRegion,
-	RBig, Result,
+	Angle, BoundAngleTarget, BoundRegion, Error, Gate, ProvenanceGraph, QuantumRegion, RBig, Result,
 };
 use dashu_base::Signed;
 use dashu_int::IBig;
@@ -556,21 +555,12 @@ fn semantic(operation: AffineOp, region: &QuantumRegion) -> Result<SemanticOpera
 		controls: Arc::from([]),
 	})
 }
-#[expect(
-	clippy::suspicious_operation_groupings,
-	reason = "A bound source identity is compared to the original source publication identity"
-)]
-fn validate_source(
+fn validate_source<'a>(
 	source: &QuantumRegion,
-	bound: &BoundRegion,
+	bound: &'a BoundRegion,
 	options: ParityOptions,
-) -> Result<Vec<(ParameterId, f64)>> {
-	if bound.source_snapshot_id() != source.snapshot_id()
-		|| bound.num_qubits() != source.num_qubits()
-		|| bound.num_bits() != source.num_bits()
-		|| bound.instructions().len() != source.occurrences().len()
-		|| !source.explicit_edges().is_empty()
-	{
+) -> Result<crate::optimize::BoundReplay<'a>> {
+	if !source.explicit_edges().is_empty() {
 		return Err(Error::InvalidId);
 	}
 	// The programs share immutable matrix allocations. Only their metadata
@@ -585,29 +575,7 @@ fn validate_source(
 	if overlap > options.linear.max_bytes {
 		return Err(Error::Budget("symbolic parity overlap"));
 	}
-	let mut pairs = Vec::new();
-	pairs
-		.try_reserve_exact(bound.binding_storage().len())
-		.map_err(|_| Error::Budget("symbolic parity bindings"))?;
-	for (&id, &value) in bound.binding_storage() {
-		if id.owner() != source.owner()
-			|| id.index() >= source.parameter_storage().len()
-			|| !value.is_finite()
-		{
-			return Err(Error::Binding);
-		}
-		pairs.push((id, value));
-	}
-	if pairs.len() != source.parameter_storage().len() {
-		return Err(Error::Binding);
-	}
-	let rebound = source.clone().bind(&pairs)?; // Replays every original source obligation.
-	// We rebuild even the untouched prefix and suffix from the ideal source.
-	// A compiled replacement may share its source ID while changing either.
-	if !super::super::replay::matches_binding(&rebound, bound) {
-		return Err(Error::InvalidId);
-	}
-	Ok(pairs)
+	crate::optimize::BoundReplay::verify(bound, source)
 }
 fn fallback(error: &Error) -> bool {
 	matches!(
@@ -637,15 +605,11 @@ pub trait BoundParityPasses: Sized {
 }
 impl BoundParityPasses for QuantumRegion {
 	/// Materialize one exact symbolic affine parity candidate at the admitted
-	/// binding. The returned bound program keeps this ideal source's identity;
-	/// the caller must retain the ideal source as the binding-domain authority.
+	/// binding. A changed program has its own ideal identity and retains
+	/// the original binding in its report.
 	/// Candidate-only finite conversion failure retains the original bound input.
 	/// # Errors
 	/// Rejects foreign/malformed source, invalid binding, or exhausted search resources.
-	#[expect(
-		clippy::too_many_lines,
-		reason = "Source replay, independent exact signature, and bound publication are one transaction"
-	)]
 	fn parity_bound_candidate_from(
 		&self,
 		bound: &BoundRegion,
@@ -653,191 +617,210 @@ impl BoundParityPasses for QuantumRegion {
 		options: ParityOptions,
 		max_output_operations: usize,
 	) -> Result<(BoundRegion, ParityReport)> {
-		if start_offset > self.occurrences().len() {
+		if bound.source_snapshot_id() != self.snapshot_id() {
 			return Err(Error::InvalidId);
 		}
-		// The executable check below requires every matrix to share the
-		// source's storage. Keep this payload allowance out of all scratch.
-		let mut options = options;
-		options.linear.max_bytes = options
-			.linear
-			.max_bytes
-			.checked_sub(self.matrix_bytes())
-			.ok_or(Error::Budget("symbolic parity overlap"))?;
-		let narrowed = linear::program_preflight(self, options.linear)?;
-		let mut work = linear::program_work(self, options.linear)?;
-		work.charge(
-			usize::try_from(self.binding_work_estimate()?)
-				.map_err(|_| Error::Budget("symbolic parity binding work"))?,
-		)?;
-		let pairs = validate_source(self, bound, options)?;
-		if bound.instructions().len() > max_output_operations {
-			return Err(Error::Budget("symbolic parity output"));
-		}
-		let options = ParityOptions {
-			linear: narrowed,
-			..options
-		};
-		let mut report = ParityReport::new(
-			crate::OptimizerSnapshot::Bound(bound.snapshot_id()),
-			bound.instructions().len(),
-			Arc::clone(bound.provenance_arc()),
-		);
-		let Some(offset) = self
-			.occurrences()
-			.iter()
-			.enumerate()
-			.skip(start_offset)
-			.find_map(|(i, item)| eligible(&item.operation).then_some(i))
-		else {
+		replayed_parity(
+			self,
+			bound,
+			start_offset,
+			options,
+			max_output_operations,
+			None,
+		)
+	}
+}
+
+// Only the compiler can start from a reconstructed ideal snapshot. It
+// must replay the binding, just like the original-source entry point.
+#[expect(
+	clippy::too_many_lines,
+	reason = "Source replay, independent exact signature, and bound publication are one transaction"
+)]
+pub fn replayed_parity(
+	source: &QuantumRegion,
+	bound: &BoundRegion,
+	start_offset: usize,
+	options: ParityOptions,
+	max_output_operations: usize,
+	ledger: Option<&crate::BudgetLedger>,
+) -> Result<(BoundRegion, ParityReport)> {
+	if start_offset > source.occurrences().len() {
+		return Err(Error::InvalidId);
+	}
+	// The executable check below requires every matrix to share the
+	// source's storage. Keep this payload allowance out of all scratch.
+	let mut options = options;
+	options.linear.max_bytes = options
+		.linear
+		.max_bytes
+		.checked_sub(source.matrix_bytes())
+		.ok_or(Error::Budget("symbolic parity overlap"))?;
+	let narrowed = linear::program_preflight(source, options.linear)?;
+	let mut work = linear::program_work(source, options.linear)?;
+	work.charge(
+		usize::try_from(source.binding_work_estimate()?)
+			.map_err(|_| Error::Budget("symbolic parity binding work"))?,
+	)?;
+	let replay = validate_source(source, bound, options)?;
+	if bound.instructions().len() > max_output_operations {
+		return Err(Error::Budget("symbolic parity output"));
+	}
+	let options = ParityOptions {
+		linear: narrowed,
+		..options
+	};
+	let mut report = ParityReport::new(
+		crate::OptimizerSnapshot::Bound(bound.snapshot_id()),
+		bound.instructions().len(),
+		Arc::clone(bound.provenance_arc()),
+	);
+	let Some(offset) = source
+		.occurrences()
+		.iter()
+		.enumerate()
+		.skip(start_offset)
+		.find_map(|(i, item)| eligible(&item.operation).then_some(i))
+	else {
+		report.work = work.used;
+		return Ok((bound.clone(), report));
+	};
+	let count = source
+		.occurrences()
+		.iter()
+		.skip(offset)
+		.take(options.linear.max_window_operations)
+		.take_while(|item| eligible(&item.operation))
+		.count();
+	if count == 0 {
+		return Err(Error::Budget("symbolic parity window"));
+	}
+	// Two simultaneous exact phase tables, source/candidate summaries,
+	// replay coefficients and the output sequence can coexist here.
+	let coefficient_bytes = options.max_coefficient_bits.div_ceil(8);
+	let scratch = coefficient_bytes
+		.checked_mul(16)
+		.and_then(|bytes| bytes.checked_add(2048))
+		.and_then(|per_operation| per_operation.checked_mul(count))
+		.ok_or(Error::Budget("symbolic parity scratch"))?;
+	if scratch > options.linear.max_bytes {
+		return Err(Error::Budget("symbolic parity scratch"));
+	}
+	work.charge(count)?;
+	let end = offset
+		.checked_add(count)
+		.ok_or(Error::Budget("symbolic parity window"))?;
+	report.candidate_window = Some((offset, end));
+	report.considered_windows = 1;
+	let window = source
+		.occurrences()
+		.get(offset..end)
+		.ok_or(Error::InvalidId)?;
+	// Independent operations may be scheduled in a different order
+	// after taking an adjoint. Only occurrence identity joins them.
+	let length = bound.instructions().len();
+	let height = usize::try_from(length.checked_ilog2().unwrap_or(0))
+		.map_err(|_| Error::WorkLimit)?
+		.saturating_add(2);
+	work.charge(
+		length
+			.checked_add(count)
+			.and_then(|n| n.checked_mul(height))
+			.ok_or(Error::WorkLimit)?,
+	)?;
+	let by_id = bound
+		.instructions()
+		.iter()
+		.map(|instruction| (instruction.id(), instruction))
+		.collect::<BTreeMap<_, _>>();
+	let input = window
+		.iter()
+		.map(|item| {
+			let instruction = by_id.get(&item.id).ok_or(Error::InvalidId)?;
+			adapt(item, instruction, options, &mut work)
+		})
+		.collect::<Result<Vec<_>>>();
+	drop(by_id);
+	let input = match input {
+		Ok(input) => input,
+		Err(Error::Unsupported("signed-zero symbolic parity")) => {
 			report.work = work.used;
 			return Ok((bound.clone(), report));
-		};
-		let count = self
-			.occurrences()
-			.iter()
-			.skip(offset)
-			.take(options.linear.max_window_operations)
-			.take_while(|item| eligible(&item.operation))
-			.count();
-		if count == 0 {
-			return Err(Error::Budget("symbolic parity window"));
 		}
-		// Two simultaneous exact phase tables, source/candidate summaries,
-		// replay coefficients and the output sequence can coexist here.
-		let coefficient_bytes = options.max_coefficient_bits.div_ceil(8);
-		let scratch = coefficient_bytes
-			.checked_mul(16)
-			.and_then(|bytes| bytes.checked_add(2048))
-			.and_then(|per_operation| per_operation.checked_mul(count))
-			.ok_or(Error::Budget("symbolic parity scratch"))?;
-		if scratch > options.linear.max_bytes {
-			return Err(Error::Budget("symbolic parity scratch"));
+		Err(error) => return Err(error),
+	};
+	let outside = source
+		.occurrences()
+		.len()
+		.checked_sub(count)
+		.ok_or(Error::Budget("symbolic parity output"))?;
+	let room = max_output_operations
+		.checked_sub(outside)
+		.ok_or(Error::Budget("symbolic parity output"))?;
+	let expected = pair_signature(source.num_qubits(), &input, options, &mut work)?;
+	let generated = (|| -> Result<_> {
+		let signature = angle_signature(source.num_qubits(), &input, options, &mut work)?;
+		let limit = room
+			.min(options.linear.max_window_operations)
+			.checked_add(1)
+			.ok_or(Error::Budget("symbolic parity output"))?;
+		let candidate = candidate(&signature, limit, options, &mut work)?;
+		if pair_signature(source.num_qubits(), &candidate, options, &mut work)? != expected {
+			return Err(Error::NotUnitary);
 		}
-		work.charge(count)?;
-		let end = offset
-			.checked_add(count)
-			.ok_or(Error::Budget("symbolic parity window"))?;
-		report.candidate_window = Some((offset, end));
-		report.considered_windows = 1;
-		let window = self
-			.occurrences()
-			.get(offset..end)
-			.ok_or(Error::InvalidId)?;
-		// Independent operations may be scheduled in a different order
-		// after taking an adjoint. Only occurrence identity joins them.
-		let length = bound.instructions().len();
-		let height = usize::try_from(length.checked_ilog2().unwrap_or(0))
-			.map_err(|_| Error::WorkLimit)?
-			.saturating_add(2);
-		work.charge(
-			length
-				.checked_add(count)
-				.and_then(|n| n.checked_mul(height))
-				.ok_or(Error::WorkLimit)?,
+		let mut graph = ProvenanceGraph::edit(
+			Arc::clone(source.provenance_arc()),
+			options
+				.linear
+				.max_bytes
+				.min(source.limits().max_provenance_bytes),
 		)?;
-		let by_id = bound
-			.instructions()
-			.iter()
-			.map(|instruction| (instruction.id(), instruction))
-			.collect::<BTreeMap<_, _>>();
-		let input = window
-			.iter()
-			.map(|item| {
-				let instruction = by_id.get(&item.id).ok_or(Error::InvalidId)?;
-				adapt(item, instruction, options, &mut work)
-			})
-			.collect::<Result<Vec<_>>>();
-		drop(by_id);
-		let input = match input {
-			Ok(input) => input,
-			Err(Error::Unsupported("signed-zero symbolic parity")) => {
-				report.work = work.used;
-				return Ok((bound.clone(), report));
-			}
-			Err(error) => return Err(error),
-		};
-		let outside = self
-			.occurrences()
-			.len()
-			.checked_sub(count)
+		let operations = candidate
+			.into_iter()
+			.map(|op| semantic(op, source))
+			.collect::<Result<_>>()?;
+		let (replacement, rewrite) =
+			linear::replacement_candidate(window, operations, room, options.linear, &mut graph)?;
+		let size = outside
+			.checked_add(replacement.len())
 			.ok_or(Error::Budget("symbolic parity output"))?;
-		let room = max_output_operations
-			.checked_sub(outside)
-			.ok_or(Error::Budget("symbolic parity output"))?;
-		let expected = pair_signature(self.num_qubits(), &input, options, &mut work)?;
-		let generated = (|| -> Result<(BoundRegion, crate::LinearRewrite, crate::ScopedClaim)> {
-			let signature = angle_signature(self.num_qubits(), &input, options, &mut work)?;
-			let limit = room
-				.min(options.linear.max_window_operations)
-				.checked_add(1)
-				.ok_or(Error::Budget("symbolic parity output"))?;
-			let candidate = candidate(&signature, limit, options, &mut work)?;
-			if pair_signature(self.num_qubits(), &candidate, options, &mut work)? != expected {
-				return Err(Error::NotUnitary);
-			}
-			let mut graph = ProvenanceGraph::edit(
-				Arc::clone(self.provenance_arc()),
-				options
-					.linear
-					.max_bytes
-					.min(self.limits().max_provenance_bytes),
-			)?;
-			let operations = candidate
-				.into_iter()
-				.map(|op| semantic(op, self))
-				.collect::<Result<_>>()?;
-			let (replacement, rewrite) = linear::replacement_candidate(
-				window,
-				operations,
-				room,
-				options.linear,
-				&mut graph,
-			)?;
-			let size = outside
-				.checked_add(replacement.len())
-				.ok_or(Error::Budget("symbolic parity output"))?;
-			let mut output = Vec::new();
-			output
-				.try_reserve_exact(size)
-				.map_err(|_| Error::Budget("symbolic parity allocation"))?;
-			output.extend_from_slice(self.occurrences().get(..offset).ok_or(Error::InvalidId)?);
-			output.extend(replacement);
-			output.extend_from_slice(self.occurrences().get(end..).ok_or(Error::InvalidId)?);
-			let provenance = Arc::new(graph);
-			let (ideal, link) = crate::optimize::publish_region(
-				self,
-				output,
-				&provenance,
-				crate::PassClaim::ExactReplayed,
-			)?;
-			work.charge(
-				usize::try_from(ideal.binding_work_estimate()?)
-					.map_err(|_| Error::Budget("symbolic parity candidate binding work"))?,
-			)?;
-			let (result, claim) = crate::optimize::publish_bound_rewrite(
-				bound.clone(),
-				self.snapshot_id(),
-				ideal.bind(&pairs)?,
-				link,
-			)?;
-			Ok((result, rewrite, claim))
-		})();
-		match generated {
-			Ok((result, rewrite, claim)) => {
-				report.accepted_windows = 1;
-				report.after_operations = result.instructions().len();
-				report.work = work.used;
-				report.rewrites.push(rewrite);
-				report.provenance = Arc::clone(result.provenance_arc());
-				report.claim = claim;
-				Ok((result, report))
-			}
-			Err(error) if fallback(&error) => {
-				report.work = work.used;
-				Ok((bound.clone(), report))
-			}
-			Err(error) => Err(error),
+		let mut output = Vec::new();
+		output
+			.try_reserve_exact(size)
+			.map_err(|_| Error::Budget("symbolic parity allocation"))?;
+		output.extend_from_slice(source.occurrences().get(..offset).ok_or(Error::InvalidId)?);
+		output.extend(replacement);
+		output.extend_from_slice(source.occurrences().get(end..).ok_or(Error::InvalidId)?);
+		let provenance = Arc::new(graph);
+		let (ideal, link) = crate::optimize::publish_region(
+			source,
+			output,
+			&provenance,
+			crate::PassClaim::ExactReplayed,
+		)?;
+		work.charge(
+			usize::try_from(ideal.binding_work_estimate()?)
+				.map_err(|_| Error::Budget("symbolic parity candidate binding work"))?,
+		)?;
+		let result = replay.bind(ideal)?;
+		let (claim, source_binding) = replay.publish(&result, link, ledger)?;
+		Ok((result, rewrite, claim, source_binding))
+	})();
+	match generated {
+		Ok((result, rewrite, claim, source_binding)) => {
+			report.source_binding = Some(source_binding);
+			report.accepted_windows = 1;
+			report.after_operations = result.instructions().len();
+			report.work = work.used;
+			report.rewrites.push(rewrite);
+			report.provenance = Arc::clone(result.provenance_arc());
+			report.claim = claim;
+			Ok((result, report))
 		}
+		Err(error) if fallback(&error) => {
+			report.work = work.used;
+			Ok((bound.clone(), report))
+		}
+		Err(error) => Err(error),
 	}
 }

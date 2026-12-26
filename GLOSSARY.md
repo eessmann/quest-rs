@@ -342,7 +342,7 @@ A **checked algebraic rewrite** preserves the ideal action under the preconditio
 
 A **local certificate** checks a named replacement against its target. A **whole-program bound** also requires a proof that all relevant effects permit composition and that execution counts are bounded. **Numerical rounding** identifies a change through floating-point composition with no certified error bound.
 
-A **fusion order** lists each input occurrence exactly once in application order. Each product covers consecutive factors in that order. An internal explicit dependency can collapse only when the verified order preserves it.
+A **fusion order** lists each input occurrence exactly once in application order. Each product covers consecutive factors in that order. An internal explicit dependency can collapse only when the verified order preserves it. Each external dependency keeps its reason, including when several reasons connect the same pair.
 
 **Matrix work** charges 16 × d³ units before each attempted dense product of dimension d. A rejected product consumes work too.
 

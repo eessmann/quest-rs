@@ -105,8 +105,8 @@ impl ProvenanceGraph {
 		self.parameter_count
 	}
 
-	// The adapter for a bound program has already substituted every angle.
-	// It reconstructs the same wires without any free parameters.
+	// Even a parameter unused by the current operations is part of the
+	// owner's binding domain and of the exported history.
 	pub(super) const fn check_interface(
 		&self,
 		owner: u64,
@@ -117,7 +117,7 @@ impl ProvenanceGraph {
 		if owner != self.owner
 			|| num_qubits != self.num_qubits
 			|| num_bits != self.num_bits
-			|| (parameters != 0 && parameters != self.parameter_count)
+			|| parameters != self.parameter_count
 		{
 			return Err(Error::InvalidId);
 		}

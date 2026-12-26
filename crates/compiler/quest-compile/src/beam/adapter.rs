@@ -153,7 +153,13 @@ pub fn bound_as_ideal(bound: &BoundRegion) -> Result<Option<QuantumRegion>> {
 		owner,
 		bound.num_qubits(),
 		bound.num_bits(),
-		Vec::new(),
+		// Bound expressions have already become constants. Preserve every
+		// original parameter slot, including unused ones, in owner order.
+		bound
+			.binding_storage()
+			.keys()
+			.map(|id| format!("p{}", id.index()))
+			.collect(),
 		occurrences,
 		explicit,
 		bound.limits(),

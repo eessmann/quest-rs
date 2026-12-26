@@ -1,8 +1,8 @@
 //! Bound finite quantum region, replacement admission, dependency depth, and plan checks.
 use super::{
 	BoundSnapshotId, DependencyEdge, DependencyKind, FusedRegion, ProgramLimits,
-	QuantumRegionBuilder, RegionPlan, RegionSnapshotId, VerifiedFusionOrder,
-	fresh_bound_snapshot_id, fused::check_order, snapshot::add_retained,
+	QuantumRegionBuilder, RegionPlan, RegionSnapshotId, VerifiedFusionOrder, fused::check_order,
+	snapshot::add_retained,
 };
 use crate::{
 	angle::ParameterId,
@@ -17,8 +17,17 @@ use std::{
 	sync::Arc,
 };
 
-/// An immutable executable snapshot tied to its original binding source.
-/// Source identity is retained through checked publication.
+/// An immutable executable with the identity of the region that was bound.
+/// Proposed instructions can be checked but cannot acquire this binding.
+///
+/// ```compile_fail,E0599
+/// use quest_language::quantum::BoundRegion;
+/// fn adopt(source: BoundRegion, other: BoundRegion) {
+///     source.publish_exact_rewrite(other.instructions().to_vec(),
+///         other.dependencies().to_vec(), other.provenance_arc().clone());
+/// }
+/// ```
+///
 /// ```compile_fail,E0599
 /// use quest_language::quantum::BoundRegion;
 /// fn adopt(candidate: BoundRegion, source: &BoundRegion) -> BoundRegion {
@@ -63,21 +72,35 @@ impl BoundRegion {
 	/// # Errors
 	/// Rejects invalid semantic candidates, incompatible interfaces, and configured resource limits.
 	pub fn retained_bytes_with(&self, storage: &mut RetainedStorage) -> Result<usize> {
-		storage.measure(|walk| self.measure(walk))
+		storage.measure(|walk| {
+			self.measure(
+				&self.instructions,
+				self.instructions.capacity(),
+				self.dependencies.capacity(),
+				self.provenance(),
+				walk,
+			)
+		})
 	}
-	fn measure(&self, storage: &mut StagedStorage<'_>) -> Result<usize> {
+
+	fn measure(
+		&self,
+		instructions: &[Instruction],
+		instruction_capacity: usize,
+		dependency_capacity: usize,
+		provenance: &ProvenanceGraph,
+		storage: &mut StagedStorage<'_>,
+	) -> Result<usize> {
 		let mut bytes = size_of::<Self>();
 		add_retained(
 			&mut bytes,
-			self.instructions
-				.capacity()
+			instruction_capacity
 				.checked_mul(size_of::<Instruction>())
 				.ok_or(Error::Budget("bound storage"))?,
 		)?;
 		add_retained(
 			&mut bytes,
-			self.dependencies
-				.capacity()
+			dependency_capacity
 				.checked_mul(size_of::<DependencyEdge>())
 				.ok_or(Error::Budget("bound storage"))?,
 		)?;
@@ -88,8 +111,8 @@ impl BoundRegion {
 				.checked_mul(const { size_of::<(ParameterId, f64)>() + 5 * size_of::<usize>() })
 				.ok_or(Error::Budget("bound storage"))?,
 		)?;
-		add_retained(&mut bytes, self.provenance.retained_bytes()?)?;
-		for instruction in &self.instructions {
+		add_retained(&mut bytes, provenance.retained_bytes()?)?;
+		for instruction in instructions {
 			if let Some(source) = &instruction.source {
 				add_retained(
 					&mut bytes,
@@ -167,14 +190,6 @@ impl BoundRegion {
 	pub const fn provenance_arc(&self) -> &Arc<ProvenanceGraph> {
 		&self.provenance
 	}
-	/// Consume a candidate into the inputs for checked rewrite publication.
-	#[must_use]
-	pub fn into_rewrite_parts(
-		self,
-	) -> (Vec<Instruction>, Vec<DependencyEdge>, Arc<ProvenanceGraph>) {
-		(self.instructions, self.dependencies, self.provenance)
-	}
-
 	/// Consume a bound region through a verified fusion order into a strictly
 	/// terminal `FusedRegion`. Cannot convert back to `BoundRegion` or `RegionPlan`.
 	/// # Errors
@@ -183,24 +198,20 @@ impl BoundRegion {
 		FusedRegion::from_verified(self, order)
 	}
 
-	/// Publish a checked exact portable rewrite over this bound region.
+	/// Check the structural obligations of a proposed exact rewrite.
 	///
-	/// Preserves `source_snapshot_id` and `bindings` immutably, rejects any
-	/// fabricated numerical, channel, oracle, conditional, measurement, or reset
-	/// operation not present in the input, preserves mandatory non-`Quantum`
-	/// edges, validates limits, and mints a fresh `BoundSnapshotId`.
-	/// Each consecutive use of an output wire needs a `Quantum` edge. The
-	/// rewrite certificate is responsible for justifying any reordering.
+	/// This validates ordering, effects and dependencies. Only the compiler
+	/// can link the two executable snapshots with a live rewrite claim.
 	///
 	/// # Errors
-	/// Rejects invalid IDs, fabricated effects/payloads, dropped mandatory
-	/// dependencies, cyclic dependencies, or exceeded limits.
-	pub fn publish_exact_rewrite(
-		mut self,
-		instructions: Vec<Instruction>,
-		dependencies: Vec<DependencyEdge>,
-		provenance: Arc<ProvenanceGraph>,
-	) -> Result<Self> {
+	/// Rejects invalid identities, altered effects, missing dependencies,
+	/// cycles or exceeded limits.
+	pub fn check_exact_rewrite(
+		&self,
+		instructions: &[Instruction],
+		dependencies: &[DependencyEdge],
+		provenance: &ProvenanceGraph,
+	) -> Result<()> {
 		let owner = self.provenance.owner();
 		if provenance.owner() != owner {
 			return Err(Error::InvalidId);
@@ -214,23 +225,26 @@ impl BoundRegion {
 		if dependencies.len() > self.limits.max_dependencies {
 			return Err(Error::Budget("dependency count"));
 		}
-		let source_ids: BTreeSet<_> = self.instructions.iter().map(|i| i.id).collect();
-		let mut ids = BTreeSet::new();
-		for instruction in &instructions {
+		let mut fixed: BTreeMap<_, _> = self
+			.instructions
+			.iter()
+			.filter(|i| i.operation.contains_non_unitary_or_opaque())
+			.map(|i| (i.id, i))
+			.collect();
+		for instruction in instructions {
 			provenance.node(instruction.provenance)?;
-			if !provenance.owns(instruction.id) || !ids.insert(instruction.id) {
+			if !provenance.owns(instruction.id) {
 				return Err(Error::InvalidId);
 			}
-			// Exact portable rewrites may emit gates, global phases, and barriers,
-			// or retain existing opaque/effectful occurrences by ID.
-			if instruction.operation.contains_non_unitary_or_opaque()
-				&& !source_ids.contains(&instruction.id)
-			{
-				return Err(Error::Unsupported(
-					"exact rewrite cannot introduce numerical or effectful operations",
-				));
-			}
 			validator.validate_bound_operation(&instruction.operation, 0)?;
+			if instruction.operation.contains_non_unitary_or_opaque()
+				&& fixed.remove(&instruction.id) != Some(instruction)
+			{
+				return Err(Error::Unsupported("exact rewrite changed fixed operation"));
+			}
+		}
+		if !fixed.is_empty() {
+			return Err(Error::Unsupported("exact rewrite dropped fixed operation"));
 		}
 		let retained_mandatory: BTreeSet<_> = dependencies
 			.iter()
@@ -241,31 +255,30 @@ impl BoundRegion {
 			if edge.kind == DependencyKind::Quantum {
 				continue;
 			}
-			if !ids.contains(&edge.before)
-				|| !ids.contains(&edge.after)
-				|| !retained_mandatory.contains(&(edge.before, edge.after, edge.kind))
-			{
+			if !retained_mandatory.contains(&(edge.before, edge.after, edge.kind)) {
 				return Err(Error::Unsupported("lost mandatory dependency"));
 			}
 		}
-		super::publication::check_wire_edges(&instructions, &dependencies)?;
-		self.instructions = instructions;
-		self.dependencies = dependencies;
-		self.provenance = provenance;
-		self.snapshot_id = fresh_bound_snapshot_id()?;
-		self.check_plan()?;
+		check_order(instructions, dependencies)?;
+		super::publication::check_wire_edges(instructions, dependencies)?;
 		let mut staged = validator.storage.stage();
-		let bytes = self.measure(&mut staged)?;
-		self.storage = staged.admit(self.limits.max_matrix_bytes)?;
-		let history = self.provenance.retained_bytes()?;
+		let bytes = self.measure(
+			instructions,
+			instructions.len(),
+			dependencies.len(),
+			provenance,
+			&mut staged,
+		)?;
+		let storage = staged.admit(self.limits.max_matrix_bytes)?;
+		let history = provenance.retained_bytes()?;
 		let metadata = bytes
-			.checked_sub(self.storage.matrix_bytes)
-			.and_then(|bytes| bytes.checked_sub(history))
-			.and_then(|bytes| bytes.checked_sub(size_of::<Self>()))
+			.checked_sub(storage.matrix_bytes)
+			.and_then(|n| n.checked_sub(history))
+			.and_then(|n| n.checked_sub(size_of::<Self>()))
 			.ok_or(Error::Budget("compiled region storage"))?;
 		if history > self.limits.max_provenance_bytes || !self.limits.fits_metadata(metadata) {
 			return Err(Error::Budget("compiled region storage"));
 		}
-		Ok(self)
+		Ok(())
 	}
 }

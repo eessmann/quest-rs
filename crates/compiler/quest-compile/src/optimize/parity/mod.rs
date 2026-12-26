@@ -27,7 +27,7 @@ use dashu_int::IBig;
 use quest_language::quantum::model::SemanticOperation;
 use std::{collections::BTreeMap, sync::Arc};
 mod bound;
-pub use bound::BoundParityPasses;
+pub use bound::{BoundParityPasses, replayed_parity};
 
 /// Straight-line adapter shared by program windows and external block frontends.
 /// Coefficients multiply mathematical pi; these DTOs are admitted on every call.
@@ -64,6 +64,7 @@ impl ParitySynthesis {
 }
 #[derive(Debug, Clone)]
 pub struct ParityReport {
+	source_binding: Option<Arc<crate::optimize::SourceBinding>>,
 	claim: crate::ScopedClaim,
 	pub before_operations: usize,
 	pub after_operations: usize,
@@ -77,12 +78,23 @@ pub struct ParityReport {
 }
 
 impl ParityReport {
+	/// Original ideal snapshot and parameter values for a changed bound input.
+	#[must_use]
+	pub fn source_binding(
+		&self,
+	) -> Option<(crate::RegionSnapshotId, &BTreeMap<crate::ParameterId, f64>)> {
+		self.source_binding
+			.as_deref()
+			.map(crate::optimize::SourceBinding::view)
+	}
+
 	pub(crate) const fn new(
 		input: crate::OptimizerSnapshot,
 		before_operations: usize,
 		provenance: Arc<ProvenanceGraph>,
 	) -> Self {
 		Self {
+			source_binding: None,
 			claim: crate::ScopedClaim::unchanged(input),
 			before_operations,
 			after_operations: before_operations,

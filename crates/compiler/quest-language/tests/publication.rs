@@ -28,7 +28,7 @@ fn hadamard_then_t() -> quest_language::quantum::Result<BoundRegion> {
 #[gtest]
 fn fusion_rejects_swapped_h_and_t_without_a_wire_edge() -> Result<()> {
 	let source = hadamard_then_t()?;
-	let swapped = source.instructions().iter().rev().cloned().collect();
+	let swapped: Vec<_> = source.instructions().iter().rev().cloned().collect();
 	let result = VerifiedFusionOrder::verify(
 		&source,
 		&source
@@ -48,13 +48,9 @@ fn fusion_rejects_swapped_h_and_t_without_a_wire_edge() -> Result<()> {
 #[gtest]
 fn exact_publication_rejects_swapped_h_and_t_without_a_wire_edge() -> Result<()> {
 	let source = hadamard_then_t()?;
-	let swapped = source.instructions().iter().rev().cloned().collect();
+	let swapped: Vec<_> = source.instructions().iter().rev().cloned().collect();
 	let history = source.provenance_arc().clone();
-	expect_true!(
-		source
-			.publish_exact_rewrite(swapped, vec![], history)
-			.is_err()
-	);
+	expect_true!(source.check_exact_rewrite(&swapped, &[], &history).is_err());
 	Ok(())
 }
 
@@ -100,9 +96,7 @@ fn publication_rejects_wire_edges_beyond_the_region_limit() -> Result<()> {
 		edges.clone(),
 		history.clone(),
 	)?;
-	source
-		.clone()
-		.publish_exact_rewrite(instructions.clone(), edges.clone(), history.clone())?;
+	source.check_exact_rewrite(&instructions, &edges, &history)?;
 	edges.push(wire_edge(before, after));
 	expect_true!(matches!(
 		VerifiedFusionOrder::verify(
@@ -115,7 +109,7 @@ fn publication_rejects_wire_edges_beyond_the_region_limit() -> Result<()> {
 		Err(Error::Budget(_))
 	));
 	expect_true!(matches!(
-		source.publish_exact_rewrite(instructions, edges, history),
+		source.check_exact_rewrite(&instructions, &edges, &history),
 		Err(Error::Budget(_))
 	));
 	Ok(())
@@ -141,7 +135,7 @@ fn one_edge_per_wire_is_required_even_with_other_dependency_reasons() -> Result<
 	let history = source.provenance_arc().clone();
 	let instructions = source.instructions().to_vec();
 	let edges = source.dependencies();
-	// Both complete proposals must publish before we remove one edge at a time.
+	// Both complete proposals must pass before we remove one edge at a time.
 	let order = VerifiedFusionOrder::verify(
 		&source,
 		&source_order(&source),
@@ -150,10 +144,8 @@ fn one_edge_per_wire_is_required_even_with_other_dependency_reasons() -> Result<
 		history.clone(),
 	)?;
 	let fused = source.clone().into_fused(order)?;
-	let exact = source
-		.clone()
-		.publish_exact_rewrite(instructions.clone(), edges.to_vec(), history.clone())?
-		.plan()?;
+	source.check_exact_rewrite(&instructions, edges, &history)?;
+	let exact = source.clone().plan()?;
 	verify_eq!(
 		fused.stochastic_order(),
 		vec![measure, first, second, third, fourth]
@@ -185,8 +177,7 @@ fn one_edge_per_wire_is_required_even_with_other_dependency_reasons() -> Result<
 		);
 		expect_true!(
 			source
-				.clone()
-				.publish_exact_rewrite(instructions.clone(), incomplete, history.clone())
+				.check_exact_rewrite(&instructions, &incomplete, &history)
 				.is_err(),
 			"missing {edge:?}"
 		);
@@ -250,7 +241,7 @@ fn an_empty_bound_region_cannot_adopt_an_unrelated_publication() -> Result<()> {
 		Err(Error::InvalidId)
 	));
 	expect_true!(matches!(
-		source.publish_exact_rewrite(instructions, edges, history),
+		source.check_exact_rewrite(&instructions, &edges, &history),
 		Err(Error::InvalidId)
 	));
 	Ok(())
@@ -317,7 +308,7 @@ fn sampling_order_cannot_replace_physical_dependencies() -> Result<()> {
 		);
 		expect_true!(
 			source
-				.publish_exact_rewrite(instructions, edges, history)
+				.check_exact_rewrite(&instructions, &edges, &history)
 				.is_err()
 		);
 	}

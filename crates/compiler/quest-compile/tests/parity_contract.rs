@@ -195,7 +195,7 @@ fn program_candidate_can_start_after_an_earlier_affine_window() -> Result<()> {
 }
 
 #[gtest]
-fn bound_symbolic_parity_cancels_only_after_original_binding_and_keeps_source_identity()
+fn bound_symbolic_parity_cancels_only_after_original_binding_and_claims_a_fresh_result()
 -> Result<()> {
 	use quest_compile::{Angle, Gate, QuantumRegionBuilder};
 	let mut builder = QuantumRegionBuilder::new(1, 0)?;
@@ -222,7 +222,10 @@ fn bound_symbolic_parity_cancels_only_after_original_binding_and_keeps_source_id
 		report.claim().output(),
 		quest_compile::OptimizerSnapshot::Bound(candidate.snapshot_id())
 	);
-	expect_eq!(candidate.source_snapshot_id(), bound.source_snapshot_id());
+	expect_ne!(candidate.source_snapshot_id(), bound.source_snapshot_id());
+	let (origin, values) = report.source_binding().or_fail()?;
+	expect_eq!(origin, ideal.snapshot_id());
+	expect_eq!(values.get(&p), Some(&0.25));
 	candidate.plan()?;
 	Ok(())
 }
@@ -555,5 +558,31 @@ fn bound_parity_rejects_an_altered_fence_or_dependency_outside_the_window() -> R
 		ideal.parity_bound_candidate_from(&changed_edge, 0, ParityOptions::default(), 3),
 		Err(quest_compile::Error::InvalidId)
 	));
+	Ok(())
+}
+
+#[gtest]
+fn bound_parity_pass_replays_a_reconstructed_input_before_publishing() -> Result<()> {
+	use quest_compile::{
+		BoundParityPass, BudgetLedger, Gate, OptimizationLimits, PortablePass, QuantumRegionBuilder,
+	};
+	let mut builder = QuantumRegionBuilder::new(1, 0)?;
+	let p = builder.parameter("unused")?;
+	for _ in 0..2 {
+		builder.gate(Gate::X, &[builder.qubit(0)?], &[])?;
+	}
+	let ideal = builder.finish()?;
+	let origin = ideal.snapshot_id();
+	let bound = ideal.bind(&[(p, 0.75)])?;
+	let ledger = BudgetLedger::new(OptimizationLimits::default());
+	let pass = BoundParityPass::default().run(bound, &ledger)?;
+	verify_true!(pass.value().instructions().is_empty())?;
+	expect_ne!(pass.value().source_snapshot_id(), origin);
+	let (id, values) = pass.report().source_binding().or_fail()?;
+	expect_eq!(id, origin);
+	expect_eq!(values.get(&p), Some(&0.75));
+	expect_gt!(ledger.usage().retained_bytes, 0);
+	drop(pass);
+	expect_eq!(ledger.usage().retained_bytes, 0);
 	Ok(())
 }

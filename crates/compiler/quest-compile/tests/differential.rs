@@ -307,31 +307,37 @@ fn exact_rewrite_can_reverse_source_ids_before_fusion_without_losing_phase() -> 
 	let q = builder.qubit(0)?;
 	let negative = [Control::new(builder.qubit(1)?, ControlState::Zero)];
 	builder.global_phase(Angle::pi(1, 7)?, &[])?;
-	let a = builder.gate(Gate::H, &[q], &negative)?;
+	builder.gate(Gate::H, &[q], &negative)?;
 	let b = builder.gate(Gate::X, &[q], &negative)?;
-	let source = builder.finish()?.bind(&[])?;
-	let [phase, h, x] = source.instructions() else {
+	let ideal = builder.finish()?;
+	let source = ideal.clone().bind(&[])?;
+	let [phase, h, x] = ideal.occurrences().as_slice() else {
 		return fail!("expected a global phase and controlled H and X");
 	};
 
 	// X H = H Z exactly. Reuse X's occurrence for Z and move it before H.
 	let mut z = x.clone();
-	let Operation::Gate { gate, .. } = &mut z.operation else {
+	let SemanticOperation::Gate { gate, .. } = &mut z.operation else {
 		return fail!("expected X");
 	};
-	*gate = BoundGate::Z;
-	let exact = source.clone().publish_exact_rewrite(
+	*gate = Gate::Z;
+	let exact = QuantumRegion::from_parts(
+		ideal.owner(),
+		2,
+		0,
+		vec![],
 		vec![phase.clone(), z, h.clone()],
-		vec![
-			DependencyEdge {
-				before: b,
-				after: a,
-				kind: DependencyKind::Quantum
-			};
-			2
-		],
-		source.provenance_arc().clone(),
+		vec![],
+		ideal.limits(),
+		ideal.provenance_arc().clone(),
+	)?
+	.bind(&[])?;
+	source.check_exact_rewrite(
+		exact.instructions(),
+		exact.dependencies(),
+		exact.provenance(),
 	)?;
+	verify_ne!(source.source_snapshot_id(), exact.source_snapshot_id())?;
 	verify_eq!(exact.instructions().get(1).map(Instruction::id), Some(b))?;
 	let (fused, report) = exact.clone().fuse(FusionOptions::default())?;
 	verify_eq!(report.rewrites.len(), 1)?;

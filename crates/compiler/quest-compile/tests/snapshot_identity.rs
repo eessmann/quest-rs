@@ -74,19 +74,34 @@ mod snapshot_tests {
 		let mut builder = QuantumRegionBuilder::new(1, 0)?;
 		let q = builder.qubit(0)?;
 		let p = builder.parameter("theta")?;
+		let unused = builder.parameter("unused")?;
 		builder.gate(Gate::H, &[q], &[])?;
 		builder.gate(Gate::H, &[q], &[])?;
 		builder.gate(Gate::Rz(Angle::parameter(p)?), &[q], &[])?;
 		let source = builder.finish()?;
 		let ideal = source.snapshot_id();
-		let bound = source.bind(&[(p, 0.25)])?;
+		let bound = source.bind(&[(p, 0.25), (unused, 1.5)])?;
 		let input = bound.snapshot_id();
 		let outcome = PortableOptimizer::from_bound(bound, PortableOptions::default())?
 			.search(BeamOptions::default())?;
 		let result = outcome.value();
+		let (origin, values) = outcome.report().source_binding().or_fail()?;
+		expect_eq!(origin, ideal);
+		expect_eq!(values.get(&p), Some(&0.25));
+		expect_eq!(values.get(&unused), Some(&1.5));
 		expect_eq!(result.instructions().len(), 1);
-		expect_eq!(result.source_snapshot_id(), ideal);
+		expect_ne!(result.source_snapshot_id(), ideal);
 		expect_eq!(result.binding_storage().get(&p), Some(&0.25));
+		expect_eq!(result.binding_storage().get(&unused), Some(&1.5));
+		let limits = ArtifactLimits::default();
+		let encoded = Program::<Constructed>::from_bound_region(result.clone())?
+			.compile()?
+			.export_compiled(limits)?;
+		let loaded = Program::<Executable>::load_compiled(&encoded, limits)?;
+		let saved = loaded.artifact_sources().first().or_fail()?;
+		expect_eq!(saved.parameter_count, 2);
+		expect_eq!(saved.bindings.len(), 2);
+		expect_eq!(saved.ideal_snapshot, result.source_snapshot_id());
 		expect_ne!(result.snapshot_id(), input);
 		expect_eq!(outcome.claim().input(), OptimizerSnapshot::Bound(input));
 		expect_eq!(
@@ -94,6 +109,13 @@ mod snapshot_tests {
 			OptimizerSnapshot::Bound(result.snapshot_id())
 		);
 		expect_eq!(outcome.claim().kind(), PortableClaimKind::ExactAlgebra);
+		let report = outcome.report().clone();
+		let ledger = outcome.ledger().clone();
+		drop(outcome);
+		expect_gt!(ledger.usage().retained_bytes, 0);
+		expect_eq!(report.source_binding().or_fail()?.0, ideal);
+		drop(report);
+		expect_eq!(ledger.usage().retained_bytes, 0);
 		Ok(())
 	}
 }

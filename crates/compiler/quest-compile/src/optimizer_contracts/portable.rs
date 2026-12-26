@@ -182,6 +182,7 @@ impl PortableOptions {
 /// Read-only accounting report for one deployment-free portable search.
 #[derive(Debug, Clone)]
 pub struct PortableSearchReport {
+	source_binding: Option<std::sync::Arc<crate::optimize::SourceBinding>>,
 	claim: PortableScopedClaim,
 	selected_steps: Vec<PortableScopedClaim>,
 	objective: PortableObjective,
@@ -195,6 +196,19 @@ pub struct PortableSearchReport {
 }
 
 impl PortableSearchReport {
+	/// Original ideal snapshot and parameter values for a changed bound input.
+	#[must_use]
+	pub fn source_binding(
+		&self,
+	) -> Option<(
+		crate::RegionSnapshotId,
+		&std::collections::BTreeMap<crate::ParameterId, f64>,
+	)> {
+		self.source_binding
+			.as_deref()
+			.map(crate::optimize::SourceBinding::view)
+	}
+
 	#[must_use]
 	pub const fn claim(&self) -> &PortableScopedClaim {
 		&self.claim
@@ -674,6 +688,7 @@ impl PortableOptimizer<QuantumRegion> {
 			stop_reason = StopReason::GeneratorLimit;
 		}
 		let report = PortableSearchReport {
+			source_binding: None,
 			claim: *best.claim(),
 			selected_steps: best.provenance().selected_steps().to_vec(),
 			objective,
@@ -711,7 +726,7 @@ impl PortableOptimizer<BoundRegion> {
 		let before_score = Some(score_bound(self.staged.value(), objective, &ledger)?);
 		let mut skipped = Vec::new();
 		if let Some(ideal) = crate::beam::bound_as_ideal_region(self.staged.value())? {
-			let input = ideal.snapshot_id();
+			let replay = crate::optimize::BoundReplay::verify(self.staged.value(), &ideal)?;
 			let sub = PortableOptimizer::from_region_with_ledger(
 				crate::Staged::new(ideal),
 				self.options.clone(),
@@ -722,7 +737,7 @@ impl PortableOptimizer<BoundRegion> {
 			let sub_rounds = sub.report().rounds();
 			let sub_generated = sub.report().generated();
 			let link = sub.claim().into_scoped_claim();
-			let candidate_bound = sub.into_value().bind(&[])?;
+			let candidate_bound = replay.bind(sub.into_value())?;
 			let cand_score = score_bound(&candidate_bound, objective, &ledger)?;
 			let is_better = before_score.is_none_or(|cur| {
 				cand_score
@@ -730,13 +745,14 @@ impl PortableOptimizer<BoundRegion> {
 					.is_ok_and(|ord| ord == Some(Ordering::Less))
 			});
 			if is_better {
-				let (source, mut prov) = self.staged.into_parts();
-				let (candidate_bound, claim) =
-					crate::optimize::publish_bound_rewrite(source, input, candidate_bound, link)?;
+				let (claim, source_binding) =
+					replay.publish(&candidate_bound, link, Some(&ledger))?;
+				let (_, mut prov) = self.staged.into_parts();
 				let lease = ledger.admit_bound(&candidate_bound, 0)?;
 				prov.advance(PortableScopedClaim::from_scoped(claim)?, None)?;
 				let staged = crate::Staged::from_parts(candidate_bound, prov);
 				let report = PortableSearchReport {
+					source_binding: Some(source_binding),
 					claim: *staged.claim(),
 					selected_steps: staged.provenance().selected_steps().to_vec(),
 					objective,
@@ -759,6 +775,7 @@ impl PortableOptimizer<BoundRegion> {
 				});
 			}
 			let report = PortableSearchReport {
+				source_binding: None,
 				claim: *self.staged.claim(),
 				selected_steps: self.staged.provenance().selected_steps().to_vec(),
 				objective,
@@ -782,6 +799,7 @@ impl PortableOptimizer<BoundRegion> {
 		}
 		skipped.push("bound region contains conditional or non-liftable ops");
 		let report = PortableSearchReport {
+			source_binding: None,
 			claim: *self.staged.claim(),
 			selected_steps: self.staged.provenance().selected_steps().to_vec(),
 			objective,
@@ -871,6 +889,7 @@ impl PortableOptimizer<Program<Verified>> {
 
 		let after_score = Some(incumbent);
 		let report = PortableSearchReport {
+			source_binding: None,
 			claim: *current.claim(),
 			selected_steps: current.provenance().selected_steps().to_vec(),
 			objective,

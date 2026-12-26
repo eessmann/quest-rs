@@ -31,11 +31,12 @@ replay give different guarantees. A numerical product can change rounding and
 has no certified error bound. Earlier certificates remain scoped to their
 original targets and replacements.
 
-Bound parity and portable rewrites check the live claim against the input and
-replacement regions before publishing the result. Checked publication retains
-the original source snapshot and parameter bindings, checks wire dependencies
-and allocates a fresh bound snapshot. A historical claim cannot authorize
-this transition.
+Bound parity and portable search replay the complete input binding, check
+wire dependencies and require a live claim linking the ideal snapshots.
+A changed result has fresh ideal and bound identities. Look up the original
+ideal snapshot ID and parameter values on `ParityReport::source_binding()`
+or `PortableSearchReport::source_binding()`. Historical claims cannot
+authorize publication.
 
 Portable search reports use `CostLabel::Exact(n)`, `UpperBound(n)` or
 `Unknown` for each figure. `PortableScore::compare` returns `Ok(None)` when

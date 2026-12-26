@@ -84,11 +84,29 @@ and `claim().output()` in place of the old `input_snapshot` and
 `Error::WorkLimit` and `Error::StorageLimit` on mandatory admission.
 
 A symbolic pass names `OptimizerSnapshot::Region`, a bound pass names
-`Bound`, and verified SSA uses `Structured`. Even after `Optimizer::from_region`,
-`snapshot_id()` on the optimizer, input and outcome identifies a bound
-executable. Use `source_snapshot_id()` on the input or outcome for the
-original finite source retained for binding. Two bindings can share the
-source while having different executable identities.
+`Bound`, and verified SSA uses `Structured`. Two bindings of one ideal
+region share its `source_snapshot_id()` and have distinct executable
+`snapshot_id()` values. An exact rewrite that changes a bound region
+gets both a new ideal source and a new executable identity. Read the
+input's ideal snapshot ID and parameter values from
+`PortableSearchReport::source_binding()` or `ParityReport::source_binding()`.
+Both return `None` for an unchanged result or an unbound pass. The report
+retains the binding while any clone survives.
+
+Use `BoundRegion::check_exact_rewrite` to validate proposed instructions,
+dependencies and history. This returns `()` on success. The compiler
+replays the binding and checks the live claim linking the two ideal
+snapshots before it publishes the independently bound replacement.
+`QuantumRegion::from_parts` requires the entire parameter list, including
+parameters unused by the surviving gates.
+
+Pass the ordered source occurrence IDs as the second argument to
+`VerifiedFusionOrder::verify`. Each ID occurs exactly once. A survivor
+keeps its instruction, including its operands and angle targets. A
+numerical product needs a binary history of consecutive factors even
+when it reuses the first ID. Every external dependency retains its
+reason after contraction. Sampling edges preserve replay order and
+cannot stand in for physical dependencies.
 
 ### Choosing an approximation policy
 

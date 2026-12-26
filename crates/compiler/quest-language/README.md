@@ -63,6 +63,16 @@ and occurrence identities. Read each identity through `owner()` and `index()`.
 Rewrites look up wires on their region and allocate replacement occurrences
 through the edited `ProvenanceGraph`. Its `source_count()` and `next_occurrence()`
 retain the original and extended ranges even after operations disappear.
+`QuantumRegion::from_parts` requires the original number of parameters,
+including any unused ones.
+
+`BoundRegion::check_exact_rewrite` checks proposed instructions, history
+and dependency reasons without publishing an executable. For fusion,
+pass the ordered source occurrence IDs to `VerifiedFusionOrder::verify`.
+The verifier checks each survivor against the original instruction and
+replays the binary history of each product against its consecutive inputs.
+External classical, sampling and explicit dependencies retain their own
+reasons even when several connect the same two operations.
 
 With `serde`, deserialize a finite identity into
 `quantum::evidence::RecordedId<T>`. Its `resolve(&builder)` method checks

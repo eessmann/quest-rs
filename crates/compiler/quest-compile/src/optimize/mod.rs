@@ -19,8 +19,9 @@ pub use numerical::{
 };
 pub use parity::{
 	AffinePhaseOperation, BoundParityPasses, ParityOptions, ParityPasses, ParityReport,
-	ParitySynthesis, fold_parity, fold_parity_candidate,
+	ParitySynthesis, fold_parity, fold_parity_candidate, replayed_parity,
 };
+pub use replay::{BoundReplay, SourceBinding};
 pub use report::{OptimizationReport, Rewrite, RewriteKind};
 pub use terminal::*;
 
@@ -53,31 +54,6 @@ pub fn publish_region(
 				kind,
 			);
 	Ok((program, claim))
-}
-
-/// The input snapshot names the ideal region replayed from this binding
-/// or reconstructed by the bound adapter. Only a live exact pass claim
-/// can link it to the ideal region that produced the candidate.
-pub fn publish_bound_rewrite(
-	source: crate::BoundRegion,
-	input: crate::RegionSnapshotId,
-	candidate: crate::BoundRegion,
-	link: crate::ScopedClaim,
-) -> crate::Result<(crate::BoundRegion, crate::ScopedClaim)> {
-	use crate::{OptimizerSnapshot, PassClaim, ScopedClaim};
-	if link.input() != OptimizerSnapshot::Region(input)
-		|| link.output() != OptimizerSnapshot::Region(candidate.source_snapshot_id())
-		|| !matches!(
-			link.kind(),
-			PassClaim::ExactAlgebra | PassClaim::ExactReplayed
-		) {
-		return Err(crate::Error::InvalidId);
-	}
-	let claim = ScopedClaim::unchanged(OptimizerSnapshot::Bound(source.snapshot_id()));
-	let (instructions, dependencies, history) = candidate.into_rewrite_parts();
-	let result = source.publish_exact_rewrite(instructions, dependencies, history)?;
-	let claim = claim.changed(OptimizerSnapshot::Bound(result.snapshot_id()), link.kind());
-	Ok((result, claim))
 }
 
 /// Gates known to commute with rotations around one Pauli axis on the same

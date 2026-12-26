@@ -452,7 +452,7 @@ fn nested_conditional_emits_classical_stochastic_and_density_requirements() -> R
 }
 
 #[gtest]
-fn publish_exact_rewrite_rejects_lost_mandatory_edge_and_fabricated_numerical_op() -> Result<()> {
+fn exact_rewrite_check_rejects_lost_mandatory_edge_and_fabricated_numerical_op() -> Result<()> {
 	let mut program = builder(256)?;
 	let q = program.qubit(0)?;
 	let bit = program.bit(0)?;
@@ -462,9 +462,7 @@ fn publish_exact_rewrite_rejects_lost_mandatory_edge_and_fabricated_numerical_op
 	let history = bound.provenance_arc().clone();
 	let instructions = bound.instructions().to_vec();
 	expect_true!(matches!(
-		bound
-			.clone()
-			.publish_exact_rewrite(instructions.clone(), vec![], history.clone()),
+		bound.check_exact_rewrite(&instructions, &[], &history),
 		Err(Error::Unsupported("lost mandatory dependency"))
 	));
 	let dependencies = bound.dependencies().to_vec();
@@ -482,7 +480,7 @@ fn publish_exact_rewrite_rejects_lost_mandatory_edge_and_fabricated_numerical_op
 		angle_targets: [].into(),
 	});
 	expect_true!(matches!(
-		bound.publish_exact_rewrite(fabricated, dependencies, history.into()),
+		bound.check_exact_rewrite(&fabricated, &dependencies, &history),
 		Err(Error::Unsupported(_))
 	));
 	Ok(())

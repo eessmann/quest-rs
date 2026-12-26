@@ -430,21 +430,43 @@ impl PortablePass<BoundRegion> for BoundParityPass {
 	fn run(
 		self,
 		input: BoundRegion,
-		_ledger: &BudgetLedger,
+		ledger: &BudgetLedger,
 	) -> Result<PassOutput<BoundRegion, ParityReport>> {
-		let max_ops = input.limits().max_operations;
 		let before = OptimizerSnapshot::Bound(input.snapshot_id());
-		let (value, report) = if let Some(ideal) = crate::beam::bound_as_ideal_region(&input)? {
-			crate::BoundParityPasses::parity_bound_candidate_from(
-				&ideal, &input, 0, self.0, max_ops,
-			)?
-		} else {
+		let unchanged = |input: BoundRegion| {
 			let report = ParityReport::new(
 				before,
 				input.instructions().len(),
 				std::sync::Arc::clone(input.provenance_arc()),
 			);
 			(input, report)
+		};
+		let (value, report) = if input
+			.dependencies()
+			.iter()
+			.any(|e| e.kind == crate::DependencyKind::Explicit)
+		{
+			unchanged(input)
+		} else {
+			let max_work = u64::try_from(self.0.linear.max_work).map_err(|_| Error::WorkLimit)?;
+			let max_bytes =
+				u64::try_from(self.0.linear.max_bytes).map_err(|_| Error::StorageLimit)?;
+			let _storage = ledger.reserve(crate::BudgetCategory::Candidate, 0, max_bytes)?;
+			let work = ledger.reserve_work_allowance(max_work)?;
+			let result = if let Some(ideal) = crate::beam::bound_as_ideal_region(&input)? {
+				crate::optimize::replayed_parity(
+					&ideal,
+					&input,
+					0,
+					self.0,
+					input.limits().max_operations,
+					Some(ledger),
+				)?
+			} else {
+				unchanged(input)
+			};
+			work.commit(u64::try_from(result.1.work).map_err(|_| Error::WorkLimit)?)?;
+			result
 		};
 		let claim = PortableScopedClaim::from_scoped(*report.claim())?;
 		Ok(PassOutput::new(value, claim, report, None))
