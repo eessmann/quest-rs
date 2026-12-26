@@ -11,6 +11,8 @@ pub mod diagnostic;
 pub mod gates;
 /// Immutable matrix storage and numerical admission.
 pub mod matrix;
+/// Exact Pauli strings and sums.
+pub mod pauli;
 /// Immutable quantum effect payloads retained in checked programs.
 pub mod payload;
 /// Explicit-source `OpenQASM` 3.1 import and canonical structured export.

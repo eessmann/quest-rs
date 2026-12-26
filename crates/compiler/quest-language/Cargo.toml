@@ -22,6 +22,7 @@ num-traits.workspace = true
 petgraph.workspace = true
 
 [dev-dependencies]
+allocation-counter.workspace = true
 serde_json.workspace = true
 googletest.workspace = true
 proptest.workspace = true
