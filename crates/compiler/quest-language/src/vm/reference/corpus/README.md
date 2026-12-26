@@ -1,0 +1,85 @@
+# Pre-promotion interpreter corpus
+
+Run `cargo nextest run --locked -p quest-language --all-features -E 'test(vm::reference::corpus)'`
+from a workspace checkout. The tests read repository files at run time.
+They retire alongside the interpreter in ADR 0033.
+
+## Inventory
+
+[The inventory](inventory.txt) counts source occurrences per file. Repeated
+text in different tests counts each time. The four columns have separate meanings.
+
+| Column | What the test does |
+| --- | --- |
+| Run | Admit 291 standalone sources and execute each one, including the expected failed runs. |
+| Rej | Require 85 invalid inputs or incomplete snippets to fail at the declared stage. |
+| Gen | Identify 21 literals from programs assembled by Rust. Exercise the resulting programs in [generated.rs](generated.rs). |
+| Cap | Reserve 41 macro bodies containing Rust expressions for #179. These include three UI compile failures and deliberately invalid capture values. |
+
+[Discovery](discovery.rs) walks test and example sources, compiler and runtime
+unit tests, and the book. It decodes Rust literals and reads `circuit!` bodies
+as token streams, including source emitted by the renamed-crate tests.
+It recognizes declaration and statement prefixes plus explicit diagnostic
+fragments. Rust code that builds programs needs its own fixture.
+
+The book's includes resolve relative to the chapters. Anchors are checked,
+and each enclosing file is visited once. In particular, the file macro tests
+use `tests/fixtures/structured.qasm`, `docs/book/src/examples/bell.qasm` and the
+Bell file emitted by each renamed-crate test. The interpreter receives the
+source text. The original macro tests retain responsibility for Rust expansion,
+file tracking and compiler diagnostics.
+
+The resolver uses the pinned `stdgates.inc`, the nested `a.inc` and `b.inc`
+from `qasm_includes.rs`, and the malformed `bad.inc` from `qasm_admission.rs`.
+The syntax round-trip example's unavailable `library.inc`, malformed syntax
+and hardware fragments fail during parsing. The other rejections are listed
+in [rejected.txt](rejected.txt), the compiler UI suite and `rejection` in
+[mod.rs](mod.rs). The source tests still check missing or cyclic resolvers,
+altered standard gates, foreign builder handles, malformed SSA, and explicit
+parser, compile, frame and storage shortfalls. Valid source in such tests
+also runs here under normal limits.
+
+An inventory mismatch prints the observed rows. Check new source and generated
+families, update their input and rejection cases, and review the changed counts.
+A failed compilation, an unanticipated runtime error or a backend limit fails
+the test.
+
+## Constructed inputs
+
+| Family | Coverage |
+| --- | --- |
+| Language tests | Short-circuit expressions, invalid powers, the four typed power fixtures before corruption, 150 branches and the long output name. |
+| Compiler and runtime tests | Forecast barriers and reset, repeated optimization sequences, retained source padding, 16 individual T gates, the 100-iteration loops including 100,000 Hadamards, and four failing loop conversions. |
+| Runtime architecture example | Every layer of the 4-, 8- and 12-qubit rings. |
+| Verification example | Both 64-qubit declaration styles and indexed loops run using the same [generators](../../../../examples/verify_ssa/sources.rs) as the example. The 5,000-gate H/CX circuit and adjacent loops pass admission only here. Their full-state checks belong to #185. |
+| [Typed builders](built.rs) | Eleven programs covering tutorial control flow, scoped locals, shared expressions, gates and adjoints, mixed quantum and classical procedures, mutable and ranked arrays, and values retained after resource rejection. |
+| Finite imports and numerical work | #179 covers real scalar and oracle captures, imported regions, matrix and channel payloads, density matrices and channel rejection on state vectors. |
+
+The verification example command and inputs are unchanged. To reproduce the
+pre-migration measurement use the example from the measured revision. New
+revisions need its sibling `verify_ssa/sources.rs` as well.
+
+## Observations
+
+[Inputs](inputs.rs) supplies typed scalars and arrays, both Boolean choices,
+range and branch alternatives, normalized negative indices, aliases and
+out-of-bounds cases. The three unbounded loops must exhaust 128 steps.
+The zero-power builtin alias exception is characterized in
+[the source contract tests](../tests.rs).
+
+[The runner](runner.rs) starts the reference, direct and prepared paths
+from identical states. It uses seed 0 for every basis column through three
+qubits and the zero column for larger cases. A second run on every nonempty
+register uses seed 3 and a superposition of all zeros and all ones with
+relative phase i. [The backend](vector.rs) accumulates columns densely
+through 16 qubits and sparsely through 64. More than 65,536 occupied entries
+fails the test.
+
+Successful runs compare the full typed output including signed zeros and steps, and the union
+of both amplitude supports with absolute tolerance `2e-12`. Absent amplitudes
+are exactly zero. Phase is never adjusted. Measurement and reset order,
+outcomes and final SplitMix64 stream position are compared even on failure.
+A failed run compares the typed first cause, source span, call context and
+progress without reading the register. This checks interpreter equivalence
+with a common test backend. Native kernels and QuEST's own random stream
+remain the responsibility of the native execution tests.
