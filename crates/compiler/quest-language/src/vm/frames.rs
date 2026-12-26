@@ -38,6 +38,7 @@ impl<B: QuantumBackend> Engine<'_, B> {
 			region,
 			slots,
 			values,
+			sparse_ids: Vec::new(),
 		})
 	}
 
@@ -104,10 +105,9 @@ impl<B: QuantumBackend> Engine<'_, B> {
 				set_value(frame, value.id, argument).map_err(|cause| self.fault(cause))?;
 			}
 			for (index, instruction) in block.instructions.iter().enumerate() {
-				if let Err(mut error) = self
-					.charge(1)
-					.and_then(|()| self.execute_instruction(frame, instruction, sink))
-				{
+				if let Err(mut error) = self.charge(1).and_then(|()| {
+					self.execute_instruction(frame, (block.id, index), instruction, sink)
+				}) {
 					// A callee already located its failure in its own block.
 					if error.block == Some(block_id) {
 						error.instruction = Some(index);

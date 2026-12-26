@@ -117,11 +117,75 @@ impl Interpreter {
 	}
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub(super) enum RuntimeValue {
 	Memory,
 	Classical(ClassicalValue),
 	Qubits(Vec<usize>),
+}
+
+// A fixed array can have many singleton axes. Skip those iteratively
+// during VM-owned copies and teardown. Every remaining recursive step
+// doubles the verified element count, so depth is at most usize::BITS.
+pub(super) fn copy_classical(mut value: &ClassicalValue) -> ClassicalValue {
+	let mut depth = 0usize;
+	while let ClassicalValue::Array(items) = value
+		&& let [only] = items.as_slice()
+	{
+		value = only;
+		depth = depth.saturating_add(1);
+	}
+	let mut copy = match value {
+		ClassicalValue::Array(items) => {
+			ClassicalValue::Array(items.iter().map(copy_classical).collect())
+		}
+		ClassicalValue::Scalar(scalar) => ClassicalValue::Scalar(*scalar),
+	};
+	for _ in 0..depth {
+		copy = ClassicalValue::Array(vec![copy]);
+	}
+	copy
+}
+
+pub(super) fn clear_classical(value: &mut ClassicalValue) {
+	while let ClassicalValue::Array(items) = value {
+		if items.len() == 1
+			&& let Some(child) = items.pop()
+		{
+			*value = child;
+		} else {
+			items.iter_mut().for_each(clear_classical);
+			items.clear();
+			break;
+		}
+	}
+}
+
+impl Clone for RuntimeValue {
+	fn clone(&self) -> Self {
+		match self {
+			Self::Memory => Self::Memory,
+			Self::Classical(value) => Self::Classical(copy_classical(value)),
+			Self::Qubits(qubits) => Self::Qubits(qubits.clone()),
+		}
+	}
+}
+impl Drop for RuntimeValue {
+	fn drop(&mut self) {
+		if let Self::Classical(value) = self {
+			clear_classical(value);
+		}
+	}
+}
+impl RuntimeValue {
+	pub fn into_classical(mut self) -> Option<ClassicalValue> {
+		match &mut self {
+			Self::Classical(value) => {
+				Some(std::mem::replace(value, ClassicalValue::Array(Vec::new())))
+			}
+			_ => None,
+		}
+	}
 }
 
 pub(super) type Cell = Rc<RefCell<Option<RuntimeValue>>>;
@@ -150,6 +214,17 @@ pub(super) struct Frame {
 	pub region: RegionId,
 	pub slots: Vec<Option<Binding>>,
 	pub values: Vec<Option<RuntimeValue>>,
+	pub sparse_ids: Vec<usize>,
+}
+
+impl Frame {
+	pub fn value_index(&self, id: crate::ssa::ValueId) -> Option<usize> {
+		if self.sparse_ids.is_empty() {
+			Some(id.index())
+		} else {
+			self.sparse_ids.binary_search(&id.index()).ok()
+		}
+	}
 }
 
 #[derive(Debug, Clone, Copy)]

@@ -141,7 +141,7 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 				})?;
 			let value =
 				read_address(&binding_address(binding)).map_err(|cause| self.fault(cause))?;
-			let RuntimeValue::Classical(value) = value else {
+			let Some(value) = value.into_classical() else {
 				return Err(self.fault(RuntimeCause::InvalidVerifiedProgram(
 					"output is not classical",
 				)));
@@ -187,6 +187,7 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 	pub(super) fn execute_instruction(
 		&mut self,
 		frame: &mut Frame,
+		position: (ssa::BlockId, usize),
 		instruction: &Instruction,
 		sink: &mut Sink<'_>,
 	) -> VmResult<(), B::Error> {
@@ -230,7 +231,7 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 					.iter()
 					.map(|value| {
 						let value = get_value(frame, *value)?;
-						let RuntimeValue::Classical(value) = value else {
+						let Some(value) = value.into_classical() else {
 							return Err(RuntimeCause::InvalidVerifiedProgram(
 								"array element is not classical",
 							));
@@ -325,8 +326,12 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 						"missing admitted input",
 					))
 				})?;
-				initialize_binding(frame, *slot, RuntimeValue::Classical(input.clone()))
-					.map_err(|cause| self.fault(cause))?;
+				initialize_binding(
+					frame,
+					*slot,
+					RuntimeValue::Classical(crate::vm::runtime::copy_classical(input)),
+				)
+				.map_err(|cause| self.fault(cause))?;
 				vec![RuntimeValue::Memory]
 			}
 			K::Allocate { slot, .. } => {
@@ -381,9 +386,7 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 				modifiers,
 				..
 			} => {
-				if let Some(result) = instruction.results.first()
-					&& let Some(requests) = self.prepared.and_then(|p| p.requests_for(result.id))
-				{
+				if let Some(requests) = self.prepared.and_then(|p| p.requests_for(position)) {
 					self.replay_prepared(requests, sink)?;
 				} else {
 					self.execute_gate(frame, *gate, arguments, operands, modifiers, sink)?;
@@ -550,13 +553,13 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 		frame: &Frame,
 		place: &Place,
 	) -> VmResult<Vec<usize>, B::Error> {
-		let value =
+		let mut value =
 			read_address(&self.resolve_place(frame, place)?).map_err(|cause| self.fault(cause))?;
-		let RuntimeValue::Qubits(qubits) = value else {
+		let RuntimeValue::Qubits(qubits) = &mut value else {
 			return Err(self.fault(RuntimeCause::InvalidVerifiedProgram(
 				"quantum place is not qubits",
 			)));
 		};
-		Ok(qubits)
+		Ok(std::mem::take(qubits))
 	}
 }
