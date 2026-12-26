@@ -2,10 +2,10 @@
 #![allow(
 	clippy::arithmetic_side_effects,
 	clippy::indexing_slicing,
-	clippy::panic_in_result_fn,
 	clippy::too_many_lines,
 	reason = "Small independent full-register probability and collective failure checks"
 )]
+use googletest::prelude::*;
 use quest::collective::{CollectiveEnvironment, MpiRuntime};
 use quest_cfd::{
 	CfdError,
@@ -23,9 +23,8 @@ use quest_cfd::{
 use quest_numerics::Complex64;
 mod support;
 use support::{FREE, Still, TestObservable, layout};
-#[test]
-fn probability_observation_preserves_all_branches_and_collective_admission()
--> Result<(), Box<dyn std::error::Error>> {
+#[gtest]
+fn probability_observation_preserves_all_branches_and_collective_admission() -> Result<()> {
 	if std::env::var_os("QUEST_PROBABILITY_CHILD").is_none() {
 		for (ranks, split) in [(1, 0), (2, 0), (4, 0), (4, 1)] {
 			let status = quest_test_support::mpi::MpiTest::new(
@@ -41,7 +40,8 @@ fn probability_observation_preserves_all_branches_and_collective_admission()
 			.env("QUEST_PROBABILITY_CHILD", "1")
 			.env("QUEST_PROBABILITY_SPLIT", split.to_string())
 			.status()?;
-			assert!(status.success(), "ranks={ranks} split={split}");
+			verify_true!(status.success())
+				.with_failure_message(|| format!("ranks={ranks} split={split}"))?;
 		}
 		return Ok(());
 	}
@@ -80,7 +80,7 @@ fn probability_observation_preserves_all_branches_and_collective_admission()
 		},
 	)?
 	else {
-		return Err("zero".into());
+		return fail!("expected a prepared history inverse");
 	};
 	let mut state = env.state_vector_local(prepared.qubit_count())?;
 	let local = state.deployment().local_amplitudes();
@@ -106,7 +106,7 @@ fn probability_observation_preserves_all_branches_and_collective_admission()
 		.collect::<Vec<_>>();
 	state.write_local_amplitudes(0, &values)?;
 	let node = history.layout().node(0, 1)?;
-	assert_eq!(node.layout(), prepared.layout());
+	verify_eq!(node.layout(), prepared.layout())?;
 	let request = ProbabilityReadoutRequest {
 		projection: HistoryProjection::TemporalNode(node),
 		limits: ProbabilityReadoutLimits {
@@ -123,18 +123,24 @@ fn probability_observation_preserves_all_branches_and_collective_admission()
 	observable.selection_work = 5;
 	let before = env.view().allocated_bytes();
 	let got = prepared.reduce_probability_observable(&state, request, &observable)?;
-	assert!((got.total_probability_mass - 1.).abs() < 1e-13);
-	assert!((got.inverse_success_probability - 0.6).abs() < 1e-13);
-	assert!((got.selected_probability - 0.5).abs() < 1e-13);
-	assert!((got.selected_probability_given_inverse.ok_or("inverse")? - 5. / 6.).abs() < 1e-13);
-	assert!((got.weighted_first_moment - 1.1).abs() < 1e-13);
-	assert!((got.weighted_second_moment - 2.9).abs() < 1e-13);
-	assert!((got.conditional_expectation.ok_or("mean")? - 2.2).abs() < 1e-13);
-	assert!((got.conditional_variance.ok_or("variance")? - 0.96).abs() < 1e-13);
+	verify_lt!((got.total_probability_mass - 1.).abs(), 1e-13)?;
+	verify_lt!((got.inverse_success_probability - 0.6).abs(), 1e-13)?;
+	verify_lt!((got.selected_probability - 0.5).abs(), 1e-13)?;
+	verify_lt!(
+		(got.selected_probability_given_inverse.or_fail()? - 5. / 6.).abs(),
+		1e-13
+	)?;
+	verify_lt!((got.weighted_first_moment - 1.1).abs(), 1e-13)?;
+	verify_lt!((got.weighted_second_moment - 2.9).abs(), 1e-13)?;
+	verify_lt!((got.conditional_expectation.or_fail()? - 2.2).abs(), 1e-13)?;
+	verify_lt!((got.conditional_variance.or_fail()? - 0.96).abs(), 1e-13)?;
 	let scale = prepared.report().physical_rescaling;
-	assert!((got.physical_scaled_quadratic_functional / (scale * scale) - 1.1).abs() < 1e-13);
-	assert_eq!(env.view().allocated_bytes(), before);
-	assert_eq!(state.read_local_amplitudes(0, local)?, values);
+	verify_lt!(
+		(got.physical_scaled_quadratic_functional / (scale * scale) - 1.1).abs(),
+		1e-13
+	)?;
+	verify_eq!(env.view().allocated_bytes(), before)?;
+	verify_eq!(state.read_local_amplitudes(0, local)?, values)?;
 	for limits in [
 		ProbabilityReadoutLimits {
 			max_work: got.resources.work_bound - 1,
@@ -149,7 +155,7 @@ fn probability_observation_preserves_all_branches_and_collective_admission()
 			..request.limits
 		},
 	] {
-		assert!(
+		verify_true!(
 			prepared
 				.reduce_probability_observable(
 					&state,
@@ -157,10 +163,10 @@ fn probability_observation_preserves_all_branches_and_collective_admission()
 					&observable
 				)
 				.is_err()
-		);
-		assert_eq!(env.view().allocated_bytes(), before);
+		)?;
+		verify_eq!(env.view().allocated_bytes(), before)?;
 	}
-	assert!(
+	verify_true!(
 		prepared
 			.reduce_probability_observable(
 				&state,
@@ -168,8 +174,8 @@ fn probability_observation_preserves_all_branches_and_collective_admission()
 				&TestObservable::new(3, range, |i| Ok(Some(if i == 0 { 4. } else { 2. })))
 			)
 			.is_err()
-	);
-	assert!(
+	)?;
+	verify_true!(
 		prepared
 			.reduce_probability_observable(
 				&state,
@@ -181,10 +187,10 @@ fn probability_observation_preserves_all_branches_and_collective_admission()
 				})
 			)
 			.is_err()
-	);
+	)?;
 	let wrong = layout(2, &TemporalGrid::new(0.1, 1, TemporalOrder::Dg2)?)?;
-	assert_ne!(wrong, prepared.layout());
-	assert!(
+	verify_ne!(wrong, prepared.layout())?;
+	verify_true!(
 		prepared
 			.reduce_probability_observable(
 				&state,
@@ -195,11 +201,11 @@ fn probability_observation_preserves_all_branches_and_collective_admission()
 				&observable
 			)
 			.is_err()
-	);
+	)?;
 
 	// Changing an observable between the two passes is collectively rejected.
 	let changed = std::cell::Cell::new(false);
-	assert!(
+	verify_true!(
 		prepared
 			.reduce_probability_observable(
 				&state,
@@ -210,20 +216,26 @@ fn probability_observation_preserves_all_branches_and_collective_admission()
 				})
 			)
 			.is_err()
-	);
+	)?;
 	// Probability conditioning is separate from raw amplitudes and inverse scale.
 	let doubled = values.iter().map(|z| 2. * z).collect::<Vec<_>>();
 	state.write_local_amplitudes(0, &doubled)?;
 	let scaled = prepared.reduce_probability_observable(&state, request, &observable)?;
-	assert!((scaled.total_probability_mass - 4.).abs() < 1e-12);
-	assert!((scaled.selected_probability - got.selected_probability).abs() < 1e-13);
-	assert!((scaled.conditional_expectation.ok_or("scaled mean")? - 2.2).abs() < 1e-13);
-	assert!(
+	verify_lt!((scaled.total_probability_mass - 4.).abs(), 1e-12)?;
+	verify_lt!(
+		(scaled.selected_probability - got.selected_probability).abs(),
+		1e-13
+	)?;
+	verify_lt!(
+		(scaled.conditional_expectation.or_fail()? - 2.2).abs(),
+		1e-13
+	)?;
+	verify_lt!(
 		(scaled.physical_scaled_quadratic_functional / got.physical_scaled_quadratic_functional
 			- 4.)
-			.abs()
-			< 1e-12
-	);
+			.abs(),
+		1e-12
+	)?;
 	state.write_local_amplitudes(0, &values)?;
 	let plan = plan_sampling(
 		&SamplingRequest {
@@ -239,22 +251,22 @@ fn probability_observation_preserves_all_branches_and_collective_admission()
 		range,
 	)?;
 	let cost = prepared.sampling_cost(&plan, &observable)?;
-	assert_eq!(cost.attempted_state_preparations, plan.attempted_shots);
-	assert_eq!(
+	verify_eq!(cost.attempted_state_preparations, plan.attempted_shots)?;
+	verify_eq!(
 		cost.inverse_matching_oracle_calls,
 		plan.attempted_shots * u64::try_from(prepared.report().polynomial_degree)?
-	);
-	assert_eq!(
+	)?;
+	verify_eq!(
 		cost.classical_selected_sample_work,
 		plan.selected_shots * 17
-	);
-	assert!(!cost.quantum_measurements_executed);
+	)?;
+	verify_false!(cost.quantum_measurements_executed)?;
 	let empty = prepared.reduce_probability_observable(
 		&state,
 		request,
 		&TestObservable::new(3, range, |_| Ok(None)),
 	)?;
-	assert!(empty.conditional_expectation.is_none() && empty.conditional_variance.is_none());
-	assert_eq!(env.view().allocated_bytes(), before);
+	verify_true!(empty.conditional_expectation.is_none() && empty.conditional_variance.is_none())?;
+	verify_eq!(env.view().allocated_bytes(), before)?;
 	Ok(())
 }
