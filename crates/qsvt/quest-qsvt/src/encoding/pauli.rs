@@ -31,12 +31,35 @@ impl Default for PauliLimits {
 /// Exact decomposition A = H + iK after zero padding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PauliDecomposition {
+	dimension: usize,
+	h: PauliSum,
+	k: PauliSum,
+}
+
+impl PauliDecomposition {
 	/// Original matrix dimension before padding.
-	pub dimension: usize,
-	/// H = (A + A†)/2.
-	pub h: PauliSum,
+	#[must_use]
+	pub const fn dimension(&self) -> usize {
+		self.dimension
+	}
+
+	/// H = (A + A†)/2. Its width counts qubits after padding.
+	#[must_use]
+	pub const fn h(&self) -> &PauliSum {
+		&self.h
+	}
+
 	/// K = (A − A†)/(2i). Empty precisely when A is Hermitian.
-	pub k: PauliSum,
+	#[must_use]
+	pub const fn k(&self) -> &PauliSum {
+		&self.k
+	}
+
+	/// Take ownership of the original dimension and both sums, in order (dimension, H, K).
+	#[must_use]
+	pub fn into_parts(self) -> (usize, PauliSum, PauliSum) {
+		(self.dimension, self.h, self.k)
+	}
 }
 
 fn admit(dimension: usize, limits: PauliLimits) -> Result<usize> {

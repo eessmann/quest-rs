@@ -12,11 +12,11 @@ const fn c(x: f64) -> Complex64 {
 fn decomposition_uses_trace_convention_for_complex_nonhermitian_matrix() -> Result<()> {
 	// A=[[1,2i],[3,4]] gives I=2.5, X=1.5+i, Y=-1-1.5i, Z=-1.5.
 	let a = mat![[c(1.0), Complex64::new(0.0, 2.0)], [c(3.0), c(4.0)]];
-	let d = decompose_pauli(a.as_ref(), PauliLimits::default())?;
-	expect_eq!(d.dimension, 2);
-	expect_eq!(d.h.width(), 1);
+	let (dimension, h, k) = decompose_pauli(a.as_ref(), PauliLimits::default())?.into_parts();
+	expect_eq!(dimension, 2);
+	expect_eq!(h.width(), 1);
 	expect_eq!(
-		d.h.terms(),
+		h.terms(),
 		&[
 			("I".parse()?, "5/2".parse()?),
 			("X".parse()?, "3/2".parse()?),
@@ -24,9 +24,9 @@ fn decomposition_uses_trace_convention_for_complex_nonhermitian_matrix() -> Resu
 			("Z".parse()?, "-3/2".parse()?),
 		]
 	);
-	expect_eq!(d.k.width(), 1);
+	expect_eq!(k.width(), 1);
 	expect_eq!(
-		d.k.terms(),
+		k.terms(),
 		&[("X".parse()?, RBig::ONE), ("Y".parse()?, "-3/2".parse()?),]
 	);
 	Ok(())
@@ -42,8 +42,8 @@ fn two_qubit_tensor_order_is_little_endian() -> Result<()> {
 		}
 	});
 	let d = decompose_pauli(a.as_ref(), PauliLimits::default())?;
-	expect_eq!(d.h.terms(), &[("ZX".parse()?, RBig::ONE)]);
-	expect_true!(d.k.terms().is_empty());
+	expect_eq!(d.h().terms(), &[("ZX".parse()?, RBig::ONE)]);
+	expect_true!(d.k().terms().is_empty());
 	Ok(())
 }
 
@@ -51,10 +51,10 @@ fn two_qubit_tensor_order_is_little_endian() -> Result<()> {
 fn scalar_zero_shape_nonfinite_and_resource_boundaries_are_explicit() -> Result<()> {
 	let a = mat![[c(3.0)]];
 	let d = decompose_pauli(a.as_ref(), PauliLimits::default())?;
-	expect_eq!(d.dimension, 1);
-	expect_eq!(d.h.terms(), &[("".parse()?, RBig::from(3))]);
-	expect_eq!(d.k.width(), 0);
-	expect_true!(d.k.terms().is_empty());
+	expect_eq!(d.dimension(), 1);
+	expect_eq!(d.h().terms(), &[("".parse()?, RBig::from(3))]);
+	expect_eq!(d.k().width(), 0);
+	expect_true!(d.k().terms().is_empty());
 	for (rows, cols) in [(0, 0), (2, 3)] {
 		let invalid = Mat::from_fn(rows, cols, |_, _| c(0.0));
 		expect_true!(matches!(
@@ -87,8 +87,8 @@ fn decomposition_preserves_subnormal_identity_and_finite_huge_averages() -> Resu
 	for value in [f64::from_bits(1), f64::MAX] {
 		let a = Mat::from_fn(2, 2, |r, col| if r == col { c(value) } else { c(0.0) });
 		let d = decompose_pauli(a.as_ref(), PauliLimits::default())?;
-		expect_eq!(d.h.terms(), &[("I".parse()?, RBig::try_from(value)?)]);
-		expect_true!(d.k.terms().is_empty());
+		expect_eq!(d.h().terms(), &[("I".parse()?, RBig::try_from(value)?)]);
+		expect_true!(d.k().terms().is_empty());
 	}
 	Ok(())
 }
@@ -129,10 +129,10 @@ mod reference {
 	fn compare(a: &Mat<Complex64>, hermitian: bool) -> Result<()> {
 		let d = decompose_pauli(a.as_ref(), PauliLimits::default())?;
 		let padded = a.nrows().next_power_of_two();
-		expect_eq!(d.dimension, a.nrows());
-		verify_eq!(1usize << d.h.width(), padded)?;
-		verify_eq!(d.k.width(), d.h.width())?;
-		expect_eq!(d.k.terms().is_empty(), hermitian);
+		expect_eq!(d.dimension(), a.nrows());
+		verify_eq!(1usize << d.h().width(), padded)?;
+		verify_eq!(d.k().width(), d.h().width())?;
+		expect_eq!(d.k().terms().is_empty(), hermitian);
 		for r in 0..padded {
 			for col in 0..padded {
 				let expected = if r < a.nrows() && col < a.ncols() {
@@ -140,8 +140,8 @@ mod reference {
 				} else {
 					c(0.0)
 				};
-				let (hr, hi) = entry(&d.h, r, col)?;
-				let (kr, ki) = entry(&d.k, r, col)?;
+				let (hr, hi) = entry(d.h(), r, col)?;
+				let (kr, ki) = entry(d.k(), r, col)?;
 				expect_eq!(
 					(hr - ki, hi + kr),
 					(RBig::try_from(expected.re)?, RBig::try_from(expected.im)?),
@@ -181,6 +181,34 @@ mod reference {
 	}
 }
 
+fn measured<T>(operation: impl FnOnce() -> T) -> Result<(T, allocation_counter::AllocationInfo)> {
+	let mut result = None;
+	// Close the thread-local counter even when a test panics.
+	let stats = allocation_counter::measure(|| {
+		result = Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+			operation,
+		)));
+	});
+	let result = result
+		.or_fail()?
+		.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+	Ok((result, stats))
+}
+
+#[gtest]
+fn the_default_byte_limit_admits_padded_dimension_128_even_for_zero_inputs() -> Result<()> {
+	let limits = PauliLimits::default();
+	let largest = Mat::from_fn(128, 128, |_, _| c(0.0));
+	let result = decompose_pauli(largest.as_ref(), limits)?;
+	expect_eq!(result.h().width(), 7);
+	expect_eq!(result.k().width(), 7);
+	let larger = Mat::from_fn(129, 129, |_, _| c(0.0));
+	let (result, stats) = measured(|| decompose_pauli(larger.as_ref(), limits))?;
+	expect_true!(matches!(result, Err(Error::Budget(_))));
+	expect_eq!(stats.count_total, 0);
+	Ok(())
+}
+
 #[gtest]
 fn padded_worst_case_and_all_finite_entries_are_checked_before_allocation() -> Result<()> {
 	use quest_compile::language::pauli::PauliSumLimits;
@@ -193,8 +221,8 @@ fn padded_worst_case_and_all_finite_entries_are_checked_before_allocation() -> R
 		..PauliLimits::default()
 	};
 	let output = decompose_pauli(zero.as_ref(), exact)?;
-	expect_true!(output.h.terms().is_empty());
-	expect_true!(output.k.terms().is_empty());
+	expect_true!(output.h().terms().is_empty());
+	expect_true!(output.k().terms().is_empty());
 	for short in [
 		PauliLimits {
 			max_work: 1,
@@ -219,11 +247,8 @@ fn padded_worst_case_and_all_finite_entries_are_checked_before_allocation() -> R
 			..exact
 		},
 	] {
-		let mut result = None;
-		let stats = allocation_counter::measure(|| {
-			result = Some(decompose_pauli(zero.as_ref(), short));
-		});
-		expect_true!(matches!(result, Some(Err(Error::Budget(_)))));
+		let (result, stats) = measured(|| decompose_pauli(zero.as_ref(), short))?;
+		expect_true!(matches!(result, Err(Error::Budget(_))));
 		expect_eq!(stats.count_total, 0);
 	}
 	let invalid = Mat::from_fn(3, 3, |r, col| {
@@ -233,11 +258,8 @@ fn padded_worst_case_and_all_finite_entries_are_checked_before_allocation() -> R
 			c(f64::MAX)
 		}
 	});
-	let mut result = None;
-	let stats = allocation_counter::measure(|| {
-		result = Some(decompose_pauli(invalid.as_ref(), exact));
-	});
-	expect_true!(matches!(result, Some(Err(Error::NonFinite))));
+	let (result, stats) = measured(|| decompose_pauli(invalid.as_ref(), exact))?;
+	expect_true!(matches!(result, Err(Error::NonFinite)));
 	expect_eq!(stats.count_total, 0);
 	Ok(())
 }

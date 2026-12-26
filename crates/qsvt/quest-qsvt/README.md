@@ -62,16 +62,24 @@ builder rejects insufficient normalization instead of choosing a new scale.
 ## Exact Pauli decomposition
 
 `encoding::decompose_pauli` splits a nonempty finite square matrix into
-`h + i k`. Both `h` and `k` are exact `quest_language::pauli::PauliSum`
-values. For a Hermitian input, `k.terms()` is empty. The decomposition keeps
-the original `dimension` and pads the bottom and right with zeros to the next
-power of two. Each term directly pairs a string with its rational weight.
+H + iK. For a result `d`, `d.h()` and `d.k()` borrow exact
+`quest_language::pauli::PauliSum` values. For a Hermitian input,
+`d.k().terms()` is empty. Each term pairs a string with its rational weight.
+`d.dimension()` gives the original matrix dimension. The decomposition pads
+the bottom and right with zeros to the next power of two. Replace
+`d.num_qubits()` with `d.h().width()` or `d.k().width()` to get the padded
+qubit count as a `usize`. Use `d.into_parts()` to take ownership of
+`(dimension, h, k)`.
 
 `PauliLimits::sum` sets the limits for each part. With a padded dimension
 of `2^n`, admission allows for up to `4^n` terms in each sum and `2098 + n`
 bits per coefficient to cover binary64 extremes and trace accumulation.
-The byte and work limits also apply before allocation. Only terms with
-nonzero weights appear in the result.
+Admission checks byte and work limits before allocation, even for an
+all-zero matrix. The default 64 MiB budget covers both exact sums through
+padded dimension 128. The previous dense binary64 decomposition admitted
+dimension 256 with the default limits. For larger inputs, review
+`PauliLimits::max_bytes` along with the term, bit and work limits.
+Only terms with nonzero weights appear in the result.
 
 ## Encodings and logical spaces
 

@@ -129,11 +129,20 @@ domain module:
 | `ShiftRegister`, `TensorShiftEncoding`, `StructuredStencilEncoding`, `StructuredStencilTerm` | `quest_qsvt::structured::*` |
 | `TransformBuilder`, `ValidatedTransform`, `StandardRecipe`, `CertifiedStandardRecipe`, `GeneralizedRecipe`, `RouteTarget`, `RouteResponse`, etc. | `quest_qsvt::transform::*` |
 
-`decompose_pauli` returns the input `dimension` and two exact Pauli sums,
-`h` and `k`, for the zero-padded matrix H + iK. Iterate each sum's `terms()`
-to read strings and weights. The dense coefficient list, label lookup and
-reconstruction API have been removed. Set the per-sum limits via
-`PauliLimits::sum`.
+For `d` returned by `decompose_pauli`, use `d.dimension()` for the original
+matrix dimension and `d.h()` and `d.k()` for the exact Pauli sums in the
+zero-padded matrix H + iK. Replace `d.num_qubits()` with `d.h().width()`
+or `d.k().width()` for the padded qubit count (`usize`). Iterate each sum's
+`terms()` to read strings and weights or call `d.into_parts()` to take
+ownership of `(dimension, h, k)`. The dense coefficient list, label lookup
+and reconstruction API have been removed.
+
+Replace `PauliLimits::max_coefficients` with `PauliLimits::sum.max_terms`
+and set the per-coefficient bit limit in `sum.max_coefficient_bits`.
+Admission budgets for two full exact sums even when the input is all zeros.
+With the default 64 MiB byte limit, the maximum padded dimension is now
+128. The previous default limits admitted dimension 256. Review
+`max_bytes` and the work and sum limits before migrating larger inputs.
 
 `Error` retains `From<quest_compile::language::angle::Error>` and
 `From<quest_compile::language::matrix::Error>` conversions.
