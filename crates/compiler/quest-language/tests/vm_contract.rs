@@ -286,23 +286,25 @@ fn arrays_mutable_references_and_runtime_alias_checks_use_actual_indices() -> Re
 
 #[gtest]
 fn captures_dynamic_parameters_and_user_gate_adjoint_powers_are_exactly_ordered() -> Result<()> {
-	let mut candidate = compile(
-        "gate pair(a) q { rx(a) q; x q; } qubit[2] q; float theta = 0.25; negctrl @ inv @ pow(2) @ pair(theta) q[0], q[1];",
-    )?
-    .into_unverified();
-	let constant = candidate
-        .blocks
-        .iter_mut()
-        .flat_map(|block| &mut block.instructions)
-        .find(|item| matches!(item.kind, quest_language::ssa::InstructionKind::Constant(value) if value.ty() == quest_language::classical::ScalarType::Float(quest_language::classical::FloatWidth::F64)))
-        .ok_or_else(|| std::io::Error::other("missing float constant"))?;
-	constant.kind = quest_language::ssa::InstructionKind::Capture {
-		index: 0,
-		ty: item(&constant.results, 0)?.ty.clone(),
-	};
-	constant.effect = constant.kind.effect();
-	constant.accesses = constant.kind.accesses();
-	let program = candidate.verify(CompileLimits::default())?;
+	use quest_language::syntax::{ExpressionKind, StatementKind};
+	let source = SourceSnapshot::new(
+		SourceId::new(41),
+		"vm",
+		"gate pair(a) q { rx(a) q; x q; } qubit[2] q; float theta = 0.25; negctrl @ inv @ pow(2) @ pair(theta) q[0], q[1];",
+	);
+	let mut module = parse_source(&source)?;
+	let theta = module
+		.statements
+		.iter_mut()
+		.find_map(|statement| match &mut statement.kind {
+			StatementKind::Declare {
+				name, initializer, ..
+			} if name == "theta" => initializer.as_mut(),
+			_ => None,
+		})
+		.or_fail()?;
+	theta.kind = ExpressionKind::Capture(0);
+	let program = admit(module, CompileLimits::default())?.into_ssa()?;
 	let capture = ScalarValue::floating(quest_language::classical::FloatWidth::F64, 0.375)?;
 	let mut backend = RecordingBackend::default();
 	let output =
@@ -435,7 +437,7 @@ fn prepared_zero_power_occurrence_retains_its_request_index() -> Result<()> {
 	verify_eq!(dispatch.occurrences(), 1)?;
 	verify_eq!(dispatch.gates().count(), 0)?;
 	// Even an empty occurrence retains its identity and a request vector.
-	let entry = size_of::<(quest_language::ssa::ValueId, Vec<()>)>();
+	let entry = size_of::<((quest_language::ssa::BlockId, usize), Vec<()>)>();
 	expect_ge!(
 		dispatch.retained_bytes(),
 		std::mem::size_of_val(&dispatch).saturating_add(entry)

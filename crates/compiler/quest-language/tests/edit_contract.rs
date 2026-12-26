@@ -2,7 +2,7 @@ use googletest::prelude::*;
 use quest_language::{
 	SourceId, SourceSnapshot,
 	semantic::{self, CompileLimits},
-	ssa::Type,
+	ssa::{LinearType, Type},
 	syntax,
 };
 
@@ -40,6 +40,10 @@ fn allocated_ids_are_owned_unique_and_carry_no_publication_proof() -> Result<()>
 	let b = allocator.allocate(Type::Memory)?;
 	expect_eq!(a.id.owner(), original.id);
 	expect_ne!(a.id, b.id);
+	let q = allocator.allocate_linear(LinearType::Qubit)?;
+	let token = allocator.allocate_linear(LinearType::Order)?;
+	expect_eq!(q.id.owner(), original.id);
+	expect_ne!(q.id, token.id);
 	let mut broken = original.clone();
 	broken
 		.blocks
@@ -50,6 +54,17 @@ fn allocated_ids_are_owned_unique_and_carry_no_publication_proof() -> Result<()>
 		.expect("quantum instruction")
 		.results
 		.push(a);
+	expect_true!(broken.verify(CompileLimits::default()).is_err());
+	let mut broken = original.clone();
+	broken
+		.blocks
+		.first_mut()
+		.or_fail()?
+		.instructions
+		.last_mut()
+		.or_fail()?
+		.linear_results
+		.push(q);
 	expect_true!(broken.verify(CompileLimits::default()).is_err());
 	expect_true!(original.verify(CompileLimits::default()).is_ok());
 	Ok(())
@@ -96,7 +111,7 @@ fn synthetic_oracle_checks_all_existing_nodes_before_mutation() -> Result<()> {
 	let source = SourceSnapshot::new(
 		SourceId::new(9),
 		"node-budget.qasm",
-		"qubit q; h q; x q; t q;",
+		"qubit q; h q; reset q; t q;",
 	);
 	let mut program = semantic::admit(syntax::parse_source(&source)?, CompileLimits::default())?
 		.into_ssa()?
@@ -108,42 +123,38 @@ fn synthetic_oracle_checks_all_existing_nodes_before_mutation() -> Result<()> {
 			.iter()
 			.map(|block| {
 				block.arguments.len()
+					+ block.linear_arguments.len()
 					+ block.instructions.len()
 					+ block
 						.instructions
 						.iter()
-						.map(|item| item.results.len())
+						.map(|item| {
+							item.results.len()
+								+ item.linear_results.len()
+								+ usize::from(item.order.is_some())
+						})
 						.sum::<usize>()
 			})
 			.sum::<usize>();
+	let width = 1;
+	// One region, one memory argument, the qubits and the order token.
+	let exact = CompileLimits {
+		nodes: nodes + width + 3,
+		..CompileLimits::default()
+	};
+	let short = CompileLimits {
+		nodes: exact.nodes - 1,
+		..exact
+	};
 	let before = program.clone();
 	expect_true!(
 		program
-			.append_oracle_region(
-				9,
-				1,
-				&mut values,
-				CompileLimits {
-					nodes,
-					..CompileLimits::default()
-				}
-			)
+			.append_oracle_region(9, width, &mut values, short)
 			.is_err()
 	);
 	expect_eq!(&program, &before);
-	program.append_oracle_region(
-		9,
-		1,
-		&mut values,
-		CompileLimits {
-			nodes: nodes + 2,
-			..CompileLimits::default()
-		},
-	)?;
-	program.verify(CompileLimits {
-		nodes: nodes + 2,
-		..CompileLimits::default()
-	})?;
+	program.append_oracle_region(9, width, &mut values, exact)?;
+	program.verify(exact)?;
 	Ok(())
 }
 

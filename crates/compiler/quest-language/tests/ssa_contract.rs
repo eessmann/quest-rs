@@ -1,7 +1,7 @@
 use googletest::prelude::*;
 use quest_language::{
 	SourceId, SourceSnapshot,
-	semantic::{CompileLimits, admit},
+	semantic::{CompileLimits, ErrorKind, admit},
 	syntax::parse_source,
 };
 
@@ -103,6 +103,33 @@ fn rejects_recursive_calls_and_aliased_gate_operands() {
 }
 
 #[gtest]
+fn admission_rejects_recursion_even_in_a_constant_dead_branch() -> Result<()> {
+	let source = SourceSnapshot::new(SourceId::new(7), "ssa", "def f() { if(false) { f(); } }");
+	let error = admit(parse_source(&source)?, CompileLimits::default())
+		.err()
+		.or_fail()?;
+	verify_eq!(error.kind, ErrorKind::ControlFlow)
+}
+
+#[gtest]
+fn admission_reports_aliases_and_out_of_bounds_indices_at_the_gate_after_scalar_promotion()
+-> Result<()> {
+	for (text, expected) in [
+		("int i=1; qubit[2] q; cx q[i],q[-1];", ErrorKind::Alias),
+		("int i=2; qubit[2] q; x q[i];", ErrorKind::Numerical),
+	] {
+		let source = SourceSnapshot::new(SourceId::new(7), "ssa", text);
+		let module = parse_source(&source)?;
+		let gate = module.statements.last().or_fail()?.span.or_fail()?;
+		let error = admit(module, CompileLimits::default()).err().or_fail()?;
+		verify_eq!(error.kind, expected)?;
+		verify_eq!(error.span, Some(gate))?;
+	}
+	compile("input int i; qubit[2] q; cx q[i],q[-1];").or_fail()?;
+	Ok(())
+}
+
+#[gtest]
 fn creates_scalar_block_arguments_for_branch_and_loop_carried_values() -> Result<()> {
 	let program = compile("input bool flag; int x = 1; if (flag) { x = 2; } while (x < 4) { x += 1; } output int answer = x;")
         .map_err(|error| std::io::Error::other(error.to_string()))?;
@@ -127,42 +154,44 @@ fn creates_scalar_block_arguments_for_branch_and_loop_carried_values() -> Result
 }
 
 #[gtest]
-fn independently_rejects_foreign_ids_effect_tampering_and_unsealed_blocks() -> Result<()> {
-	use quest_language::ssa::Effect;
-	let valid =
-		compile("qubit q; x q;").map_err(|error| std::io::Error::other(error.to_string()))?;
-	let foreign =
-		compile("qubit q; x q;").map_err(|error| std::io::Error::other(error.to_string()))?;
+fn independently_rejects_foreign_ids_missing_reset_order_and_unsealed_blocks() -> Result<()> {
+	use quest_language::ssa::{InstructionKind, Terminator};
+	let valid = compile("qubit q; reset q;").or_fail()?;
+	let foreign = compile("qubit q; reset q;").or_fail()?;
 	let mut unsealed = valid.clone().into_unverified();
-	unsealed
-		.blocks
-		.first_mut()
-		.ok_or_else(|| std::io::Error::other("missing block"))?
-		.sealed = false;
+	unsealed.blocks.first_mut().or_fail()?.sealed = false;
 	verify_that!(unsealed.verify(CompileLimits::default()), err(anything()))?;
-	let mut wrong_effect = valid.clone().into_unverified();
-	wrong_effect
-		.blocks
-		.first_mut()
-		.and_then(|block| block.instructions.first_mut())
-		.ok_or_else(|| std::io::Error::other("missing instruction"))?
-		.effect = Effect::Pure;
-	verify_that!(
-		wrong_effect.verify(CompileLimits::default()),
-		err(anything())
-	)?;
+
+	let mut unordered = valid.clone().into_unverified();
+	let entry = unordered.blocks.first_mut().or_fail()?;
+	let reset = entry
+		.instructions
+		.iter_mut()
+		.find(|item| matches!(item.kind, InstructionKind::Reset))
+		.or_fail()?;
+	// Keep the token live through the exit so only the missing transition is invalid.
+	let order = reset.order.take().or_fail()?;
+	let outgoing = entry.linear_outputs.last_mut().or_fail()?;
+	verify_eq!(*outgoing, order.output)?;
+	*outgoing = order.input;
+	let error = unordered.verify(CompileLimits::default()).err().or_fail()?;
+	verify_eq!(error.kind, ErrorKind::InvalidIr)?;
+
 	let mut foreign_value = valid.into_unverified();
-	foreign_value
-		.blocks
-		.first_mut()
-		.and_then(|block| block.arguments.first_mut())
-		.ok_or_else(|| std::io::Error::other("missing memory"))?
-		.id = foreign
+	let entry = foreign_value.blocks.first_mut().or_fail()?;
+	let foreign_id = foreign
 		.blocks()
 		.first()
-		.and_then(|block| block.arguments.first())
-		.ok_or_else(|| std::io::Error::other("missing foreign memory"))?
+		.or_fail()?
+		.arguments
+		.first()
+		.or_fail()?
 		.id;
+	entry.arguments.first_mut().or_fail()?.id = foreign_id;
+	let Some(Terminator::End { memory }) = &mut entry.terminator else {
+		return fail!("expected program exit");
+	};
+	*memory = foreign_id;
 	verify_that!(
 		foreign_value.verify(CompileLimits::default()),
 		err(anything())
@@ -301,12 +330,9 @@ fn compilation_budgets_precede_recursive_ast_traversal_and_large_storage() -> Re
 
 #[gtest]
 fn repeated_gates_in_a_loop_depend_only_on_the_previous_version_of_their_qubit() -> Result<()> {
-	use quest_language::ssa::linear::InstructionKind;
-	let limits = CompileLimits::default();
+	use quest_language::ssa::InstructionKind;
 	let program = compile("qubit a; qubit b; int n = 2; while(n > 0) { x a; h b; x a; n -= 1; }")
-		.map_err(|error| std::io::Error::other(error.to_string()))?
-		.into_linear(limits)?
-		.verify(limits)?;
+		.or_fail()?;
 	let body = program
 		.blocks()
 		.iter()
@@ -452,21 +478,18 @@ fn independent_verifier_rejects_stale_memory_wrong_results_and_missing_edge_argu
 		.map_err(|error| std::io::Error::other(error.to_string()))?
 		.into_unverified();
 	let mut stale = original.clone();
-	let entry_memory = stale
-		.blocks
-		.first()
-		.and_then(|block| block.arguments.first())
-		.ok_or_else(|| std::io::Error::other("entry memory"))?
-		.id;
-	let gate = stale
-		.blocks
+	let entry = stale.blocks.first_mut().or_fail()?;
+	let entry_memory = entry.arguments.first().or_fail()?.id;
+	let memory = entry
+		.instructions
 		.iter_mut()
-		.flat_map(|block| &mut block.instructions)
-		.find(|item| matches!(item.kind, K::Gate { .. }))
-		.ok_or_else(|| std::io::Error::other("gate"))?;
-	if let K::Gate { memory, .. } = &mut gate.kind {
-		*memory = entry_memory;
-	}
+		.find_map(|item| match &mut item.kind {
+			K::Load { memory, .. } => Some(memory),
+			_ => None,
+		})
+		.or_fail()?;
+	verify_ne!(*memory, entry_memory)?;
+	*memory = entry_memory;
 	verify_that!(stale.verify(CompileLimits::default()), err(anything()))?;
 	let mut wrong = original.clone();
 	let result = wrong
@@ -494,6 +517,7 @@ fn independent_verifier_rejects_stale_memory_wrong_results_and_missing_edge_argu
 
 #[gtest]
 fn independent_verifier_rejects_forward_value_use() -> Result<()> {
+	use quest_language::ssa::InstructionKind;
 	let mut program = compile("input int n; output int result=(n+1)*2;")
 		.map_err(|error| std::io::Error::other(error.to_string()))?
 		.into_unverified();
@@ -501,22 +525,20 @@ fn independent_verifier_rejects_forward_value_use() -> Result<()> {
 		.blocks
 		.first_mut()
 		.ok_or_else(|| std::io::Error::other("block"))?;
-	let positions = block
-		.instructions
-		.iter()
-		.enumerate()
-		.filter(|(_, item)| {
-			matches!(
-				item.kind,
-				quest_language::ssa::InstructionKind::Binary { .. }
-			)
+	// Leave the order token untouched and use the later literal before it is defined.
+	let mut instructions = block.instructions.iter_mut();
+	let first = instructions
+		.find_map(|item| match &mut item.kind {
+			InstructionKind::Binary { right, .. } => Some(right),
+			_ => None,
 		})
-		.map(|(index, _)| index)
-		.collect::<Vec<_>>();
-	let [first, second] = positions.as_slice() else {
-		return Err(std::io::Error::other("two binary instructions").into());
-	};
-	block.instructions.swap(*first, *second);
+		.or_fail()?;
+	let later = instructions
+		.find(
+			|item| matches!(item.kind, InstructionKind::Constant(value) if value.to_i128() == Ok(2)),
+		)
+		.or_fail()?;
+	*first = later.results.first().or_fail()?.id;
 	verify_that!(program.verify(CompileLimits::default()), err(anything()))?;
 	Ok(())
 }
@@ -736,27 +758,24 @@ fn dynamic_explicit_casts_reject_forbidden_type_pairs_before_execution() -> Resu
 fn independent_verifier_rejects_forged_cast_between_forbidden_categories() -> Result<()> {
 	use quest_language::classical::{FloatWidth, ScalarType, ScalarValue};
 	use quest_language::ssa::{InstructionKind, Type};
-	let mut program = compile("input angle a; angle b = a; float n = 1.0;")
+	let mut program = compile("input angle[8] a; bit[8] n = bit[8](a);")
 		.or_fail()?
 		.into_unverified();
-	let angle = program
+	let (ty, results) = program
 		.blocks
-		.iter()
-		.flat_map(|block| &block.instructions)
-		.flat_map(|item| &item.results)
-		.find(|value| matches!(value.ty, Type::Scalar(ScalarType::Angle(_))))
-		.or_fail()?
-		.id;
-	let constant = program.blocks.iter_mut().flat_map(|block| &mut block.instructions)
-        .find(|item| matches!(item.kind, InstructionKind::Constant(value) if value.ty() == ScalarType::Float(FloatWidth::F64))).or_fail()?;
-	constant.kind = InstructionKind::Cast {
-		value: angle,
-		ty: ScalarType::Float(FloatWidth::F64),
-	};
-	constant.effect = constant.kind.effect();
-	constant.accesses = constant.kind.accesses();
-	verify_that!(program.verify(CompileLimits::default()).is_err(), eq(true))?;
-	// Legal floating-to-integer conversion may still trap for the actual value.
+		.iter_mut()
+		.flat_map(|block| &mut block.instructions)
+		.find_map(|item| match &mut item.kind {
+			InstructionKind::Cast { ty, .. } => Some((ty, &mut item.results)),
+			_ => None,
+		})
+		.or_fail()?;
+	// Keep the cast's order token and its declared result consistent.
+	*ty = ScalarType::Float(FloatWidth::F64);
+	results.first_mut().or_fail()?.ty = Type::Scalar(*ty);
+	let error = program.verify(CompileLimits::default()).err().or_fail()?;
+	verify_eq!(error.kind, ErrorKind::InvalidIr)?;
+	// A legal floating-to-integer conversion can still fail for the actual value.
 	let huge = ScalarValue::floating(FloatWidth::F64, f64::MAX)?;
 	verify_that!(
 		huge.cast(ScalarType::Int(quest_language::classical::Width::new(8)?))
