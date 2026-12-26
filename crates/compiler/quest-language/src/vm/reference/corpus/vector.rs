@@ -67,18 +67,10 @@ pub(super) enum Effect {
 #[derive(Clone)]
 pub(super) struct Vector {
 	width: usize,
+	active: Option<&'static [usize]>,
 	pub effects: Vec<Effect>,
 	pub stream: u64,
 	pub state: State,
-}
-
-fn bit(width: usize, wire: usize) -> io::Result<u64> {
-	if wire >= width {
-		return Err(io::Error::other("wire outside allocated register"));
-	}
-	1_u64
-		.checked_shl(u32::try_from(wire).unwrap_or(u32::MAX))
-		.ok_or_else(|| io::Error::other("wire exceeds the 64-qubit sparse backend"))
 }
 
 pub(super) fn draw(stream: &mut u64) -> f64 {
@@ -93,15 +85,38 @@ impl Vector {
 	pub(super) fn new(width: usize, basis: u64, seed: u64) -> Self {
 		Self {
 			width,
+			active: None,
 			stream: seed,
 			effects: Vec::new(),
 			state: [(basis, C::ONE)].into(),
 		}
 	}
 
+	// All other wires must remain untouched in the zero state.
+	pub(super) fn on_wires(mut self, wires: &'static [usize]) -> Self {
+		self.active = Some(wires);
+		self
+	}
+
+	fn bit(&self, wire: usize) -> io::Result<u64> {
+		let index = match self.active {
+			Some(wires) => wires
+				.iter()
+				.position(|&id| id == wire)
+				.ok_or_else(|| io::Error::other("unexpected active wire"))?,
+			None => wire,
+		};
+		if index >= self.width {
+			return Err(io::Error::other("wire outside allocated register"));
+		}
+		1_u64
+			.checked_shl(u32::try_from(index).unwrap_or(u32::MAX))
+			.ok_or_else(|| io::Error::other("wire exceeds the 64-qubit sparse backend"))
+	}
+
 	// One SplitMix64 draw for each projected qubit, even at probability 0 or 1.
 	fn sample(&mut self, wire: usize) -> io::Result<bool> {
-		let mask = bit(self.width, wire)?;
+		let mask = self.bit(wire)?;
 		let draw = draw(&mut self.stream);
 		let probability = |one| {
 			self.state
@@ -162,7 +177,7 @@ impl QuantumBackend for Vector {
 		let mut mask = 0;
 		let mut selected = 0;
 		for control in gate.controls {
-			let control_bit = bit(self.width, control.qubit)?;
+			let control_bit = self.bit(control.qubit)?;
 			mask |= control_bit;
 			if control.positive {
 				selected |= control_bit;
@@ -173,10 +188,8 @@ impl QuantumBackend for Vector {
 			(GateKind::GlobalPhase, [], &[angle]) => {
 				Action::Phase(C::cis(if gate.inverse { -angle } else { angle }))
 			}
-			(GateKind::Swap, &[a, b], []) => {
-				Action::Swap(bit(self.width, a)? | bit(self.width, b)?)
-			}
-			(_, &[wire], _) => Action::Gate(bit(self.width, wire)?, matrix(gate)?),
+			(GateKind::Swap, &[a, b], []) => Action::Swap(self.bit(a)? | self.bit(b)?),
+			(_, &[wire], _) => Action::Gate(self.bit(wire)?, matrix(gate)?),
 			_ => return Err(io::Error::other("invalid gate arity")),
 		};
 		let mut result = Columns::new(self.width);
@@ -213,7 +226,7 @@ impl QuantumBackend for Vector {
 	fn reset(&mut self, wire: usize) -> io::Result<()> {
 		let sample = self.sample(wire)?;
 		if sample {
-			let mask = bit(self.width, wire)?;
+			let mask = self.bit(wire)?;
 			self.state = self.state.iter().map(|(i, a)| (i ^ mask, *a)).collect();
 		}
 		self.effects.push(Effect::Reset(wire, sample));

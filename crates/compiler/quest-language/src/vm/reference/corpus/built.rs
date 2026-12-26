@@ -1,5 +1,6 @@
 //! Programs authored with the typed language builder. Each is admitted
 //! through the builder, without a conversion to text.
+mod extra;
 use super::{CompileLimits, inputs};
 use crate::{
 	GateKind,
@@ -11,24 +12,71 @@ use crate::{
 use googletest::{Result, prelude::*};
 
 #[gtest]
-fn typed_programs_preserve_effects_loops_outputs_and_reference_arguments() -> Result<()> {
+fn every_construction_site_has_a_disposition() -> Result<()> {
+	let inventory = super::discovery::discover()?;
+	let sites = inventory
+		.sites
+		.iter()
+		.map(|(key, kinds)| format!("{key} {}", kinds.join(",")))
+		.collect::<Vec<_>>();
+	let expected = include_str!("sites.txt")
+		.lines()
+		.filter_map(|line| line.split_once(" => ").map(|(key, _)| key))
+		.collect::<Vec<_>>();
+	if sites != expected {
+		for key in &sites {
+			println!("site {key}");
+		}
+	}
+	verify_eq!(sites, expected)?;
+	let mut required = std::collections::BTreeMap::new();
+	for line in include_str!("sites.txt").lines() {
+		let (site, disposition) = line.split_once(" => ").or_fail()?;
+		verify_false!(disposition.is_empty())?;
+		for fixture in disposition.split_whitespace() {
+			match fixture {
+				"!thread" | "!invalid-payload" | "!invalid-fragment" | "!foreign" | "!loaded"
+				| "!staged-source" | "!readonly" | "!alias" | "!invalid-procedure"
+				| "!over-budget" | "!unfinished" | "!invalid-cast" | "!unresolved" | "!pattern" => continue,
+				"@missing-handlers" => {
+					verify_true!(site.contains("#handlers_are_required_before_reset"))?;
+					continue;
+				}
+				"@power-limits" => {
+					verify_true!(site.contains("#power_overflow_precedes_bounds"))?;
+					continue;
+				}
+				_ => {}
+			}
+			let (id, count) = fixture.split_once(':').unwrap_or((fixture, "1"));
+			let count = count.parse::<usize>()?;
+			verify_eq!(*required.entry(id).or_insert(count), count)?;
+		}
+	}
+	let mut counts = super::numerical::constructed::compare()?;
+	for id in extra::compare()? {
+		let count = counts.entry(id).or_default();
+		*count = count.saturating_add(1);
+	}
 	for (name, builder) in [
-		("tutorial loop", tutorial_loop()?),
-		("hygienic locals", locals()?),
-		("shared expression", rotations(0.125, 3, 2)?),
-		("typed rotation", rotations(0.25, 0, 1)?),
-		("adjoint call", adjoint()?),
-		("array function", increment()?),
-		("mixed references", update()?),
-		("measurement procedure", observe()?),
-		("ranked arrays", ranked()?),
-		("sum after rejection", shared_sum()?),
-		("accepted element", accepted_element()?),
+		("tutorial", tutorial_loop()?),
+		("locals", locals()?),
+		("shared-expression", rotations(0.125, 3, 2)?),
+		("typed-rotation", rotations(0.25, 0, 1)?),
+		("adjoint", adjoint()?),
+		("increment", increment()?),
+		("update", update()?),
+		("observe", observe()?),
+		("ranked", ranked()?),
+		("shared-sum", shared_sum()?),
+		("accepted", accepted_element()?),
 	] {
 		let program = crate::vm::reference::comparison(builder.finish(CompileLimits::default())?)?;
-		inputs::exercise(name, &program).with_failure_message(|| name.to_string())?;
+		let rows =
+			inputs::exercise("default", &program).with_failure_message(|| name.to_string())?;
+		verify_true!(counts.insert(name, rows).is_none())?;
 	}
-	Ok(())
+	verify_eq!(counts, required)
 }
 
 fn tutorial_loop() -> Result<Builder> {

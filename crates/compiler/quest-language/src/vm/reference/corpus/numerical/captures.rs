@@ -13,6 +13,7 @@ use std::f64::consts::FRAC_1_SQRT_2;
 type Built = Program<Constructed>;
 
 fn columns(fixture: &Fixture<'_>, inputs: &RunInputs, expected: &Expected) -> Result<()> {
+	verify_that!(fixture.plan.num_qubits(), le(4))?;
 	let mut starts = Vec::new();
 	let last = (1usize << fixture.plan.num_qubits()).saturating_sub(1);
 	let plus = [

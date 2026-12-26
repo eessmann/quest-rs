@@ -2566,6 +2566,8 @@ dependencies = [
  "quest-compile",
  "quest-math",
  "quest-mathcore",
+ "quest-qsp",
+ "quest-qsvt",
  "serde",
  "serde_json",
  "sha2",

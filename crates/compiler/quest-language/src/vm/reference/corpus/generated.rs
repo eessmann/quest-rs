@@ -9,7 +9,13 @@ mod sources;
 
 fn check(name: &str, source: &str) -> Result<()> {
 	let program = crate::vm::reference::comparison(import(name, source)?.into_typed())?;
-	inputs::exercise(source, &program).with_failure_message(|| name.to_string())
+	let id = if name == "loop conversion" {
+		name
+	} else {
+		"default"
+	};
+	inputs::exercise(id, &program).with_failure_message(|| name.to_string())?;
+	Ok(())
 }
 
 #[gtest]

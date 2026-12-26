@@ -16,7 +16,10 @@ and finite import APIs. Cargo builds a separate language library for the
 frontend. The tests transfer the original syntax through Serde, admit it
 again in the test crate, and pass the actual binary64 captures to all three
 runs. They borrow the retained numerical and oracle banks directly.
-No optimized program, executable instruction or saved SSA supplies the input.
+The comparison starts from the original syntax of each structured program.
+Some tests import an already optimized or synthesized finite region. Both
+interpreters receive that same import. Neither interpreter derives its input
+from the other's executable instructions or saved SSA.
 
 [The macro fixtures](numerical/captures.rs) match the token trees discovered
 by the repository test. Each matching invocation evaluates the Rust
@@ -40,13 +43,31 @@ superposition of the all-zero and all-one columns with relative phase i.
 All entries are compared with absolute tolerance `2e-12`. Neither global
 phase nor the gain of the deliberately amplified worker fixture is removed.
 
-[The dense backend](numerical/dense.rs) is bounded to four qubits. It embeds
+[The dense backend](numerical/dense.rs) handles up to eight qubits. It embeds
 each ordered local matrix into the selected physical sectors, walks retained
 oracle bodies in the required direction and sums Kraus contributions from
 the same incoming density matrix. State-vector reset samples and clears a
 bit. Density reset traces it out and puts it in state zero without a draw.
 Failures compare cause, location, context, progress and random stream
 position, leaving the register unread.
+
+[Constructed numerical programs](numerical/constructed/mod.rs) include
+the prepared-reuse book example at both bindings, distinct and shared
+controlled matrices, nested oracles and adjoints, measurements writing a
+shared bit, and the signed matrix and channel between T and Tdg. They use
+every basis column through four qubits and a uniform superposition on every
+width to populate all signed control sectors. Density comparisons run
+through six qubits. Channels require density matrices. The two zero-matrix
+cases require measurement or reset to fail on a state vector. The 144
+[QSVT inputs](numerical/constructed/transform.rs) use state vectors, the
+original deterministic angle stream, both projector choices, all twelve
+degrees, both orientations and three control settings. The test-only
+dependencies construct the actual oracle bodies without native execution.
+
+For the [language fixtures](numerical/constructed/raw.rs) that specify only
+bank indices, the test provides an H oracle, a negatively controlled phased
+flip for matrix slots and a phase of 0.375 for the finite fragment. These
+cases run all basis columns in both representations.
 
 Known answers cover a two-target signed matrix on all 16 columns, a nested
 controlled adjoint through both finite and macro inputs, and measurement

@@ -66,7 +66,7 @@ awk '/^corpus / {
 ```
 
 The [published path record](../../../../../../../docs/verification/2026-12-26-linear-ssa.md#published-execution)
-gives these counts for the repository inventory at `784c7ee`, including
+records the smaller inventory at `784c7ee`, including
 the [dense 64-qubit Clifford examples](generated/wide.md) and
 [numerical cases](numerical.md). The final count printed by the command
 is the sum of starts times distinct changed orders across rows. Both

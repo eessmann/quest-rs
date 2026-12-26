@@ -1,5 +1,5 @@
 //! Compare only observations guaranteed by ADR 0027. Failed registers never
-//! reach the amplitude checker, and a backend error is always a test failure.
+//! reach the amplitude checker. The zero matrix fixture requires a failed projection.
 mod controls;
 use super::{C, Vector};
 use crate::{
@@ -17,6 +17,7 @@ use std::{f64::consts::FRAC_1_SQRT_2, io};
 pub(super) enum Expected {
 	Complete,
 	ZeroPowerAlias,
+	InvalidProjection,
 	OracleInverse,
 	Alias,
 	Value(ValueError),
@@ -32,6 +33,9 @@ fn outcome(run: &Execution) -> Result<Expected> {
 		Err(error) => match &error.cause {
 			RuntimeCause::Value(value) => Expected::Value(value.clone()),
 			RuntimeCause::Alias => Expected::Alias,
+			RuntimeCause::Backend(e) if e.to_string() == "invalid projection" => {
+				Expected::InvalidProjection
+			}
 			RuntimeCause::Unsupported("exact inverse or negative power of a numerical oracle") => {
 				Expected::OracleInverse
 			}
@@ -182,6 +186,10 @@ pub(super) fn exercise(
 			_ => None,
 		})
 		.sum();
+	Ok(exercise_with(program, inputs, expected, &[], width, starts(width)?)?.0)
+}
+
+pub(super) fn starts(width: usize) -> Result<Vec<Vector>> {
 	verify_that!(width, le(64))?;
 	let columns = if width <= 3 { 1_u64 << width } else { 1 };
 	let mut starts = (0..columns)
@@ -198,7 +206,7 @@ pub(super) fn exercise(
 		starts.push(plus);
 	}
 
-	Ok(exercise_with(program, inputs, expected, &[], width, starts)?.0)
+	Ok(starts)
 }
 
 pub(super) fn exercise_with<B: Observations>(
@@ -221,6 +229,9 @@ pub(super) fn exercise_with<B: Observations>(
 	verify_eq!(linear.reachable_payloads(), &summary.payloads)?;
 	verify_eq!(linear.reachable_reset(), summary.reset)?;
 	let mut limits = InterpreterLimits::default();
+	// Acyclic calls need at most one frame per region. The reference
+	// interpreter charges the entire register for every allowed frame.
+	limits.call_frames = limits.call_frames.min(linear.program().regions.len());
 	if *expected == Expected::StepLimit {
 		limits.steps = 128;
 	}
