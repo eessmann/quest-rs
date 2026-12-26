@@ -23,8 +23,7 @@ fn worker(expected_ranks: i32) -> Result<()> {
 			"independent MPI consumer",
 		)?
 		.verify()?
-		.lower()?
-		.plan()?;
+		.compile()?;
 		let mut prepared = environment.prepare_coherent(program)?;
 		let mut register = environment.state_vector(QubitCount::new(5)?)?;
 		register.init_zero()?;

@@ -49,9 +49,10 @@ bounded beam worker scheduling.
 
 ### Following a circuit through the compiler
 
-The structured path consumes `Program<Constructed>`, `Program<Verified>`,
-`Program<Lowered>` and `Program<Executable>` in order. Finite circuits can also
-enter through a `QuantumRegion` and bind parameters before numerical passes.
+On the structured path, `verify()` consumes a `Program<Constructed>` and returns
+a `Program<Verified>`. Calling `compile()` on the verified program returns a
+`Program<Executable>`. Finite circuits can also enter through a `QuantumRegion`
+and bind parameters before numerical passes.
 Use the following map to locate the code responsible for each decision.
 
 | Decision | Implementation |
