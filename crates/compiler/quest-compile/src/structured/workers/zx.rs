@@ -4,7 +4,7 @@ use super::super::{Program, Verified};
 use super::common::{
 	StructuredExactCertificate, StructuredSkippedCandidate, StructuredWorkerError,
 	StructuredZxReport, as_sequence, budget, check_input, constants, emit, interface, lower,
-	source,
+	source, static_wires,
 };
 use crate::LanguageError;
 use crate::optimizer::Client;
@@ -120,7 +120,9 @@ fn scan_window(
 		if let Some(gate) = exact::gate(item, context) {
 			gates.push(gate);
 			let wires = interface(&gates);
-			if wires.len() > limits.qubits.min(4) || as_sequence(&gates, &wires).is_none() {
+			if wires.len() > limits.qubits.min(4)
+				|| as_sequence(&gates, &static_wires(&wires)).is_none()
+			{
 				gates.pop();
 				break;
 			}
@@ -163,8 +165,8 @@ impl ZxEdit<'_> {
 				continue;
 			}
 			let wires = interface(&gates);
-			let sequence =
-				as_sequence(&gates, &wires).ok_or(LanguageError::Unsupported("ZX region"))?;
+			let sequence = as_sequence(&gates, &static_wires(&wires))
+				.ok_or(LanguageError::Unsupported("ZX region"))?;
 			let occurrences = positions
 				.iter()
 				.map(|&position| {
@@ -190,7 +192,12 @@ impl ZxEdit<'_> {
 				.optimize_zx(&sequence, request_seed, self.limits)
 				.map_err(StructuredWorkerError::from)
 				.and_then(|certificate| {
-					let gates = lower(certificate.candidate(), &wires, item.span, self.limits)?;
+					let gates = lower(
+						certificate.candidate(),
+						&static_wires(&wires),
+						item.span,
+						self.limits,
+					)?;
 					Ok((certificate, gates))
 				});
 			let window = original
@@ -204,7 +211,8 @@ impl ZxEdit<'_> {
 							.filter(|item| matches!(item.kind, K::Constant(_)))
 							.cloned(),
 					);
-					let (instructions, ids, memory) = emit(gates, item, &mut self.allocator)?;
+					let (instructions, ids, memory) =
+						emit(gates, &wires, item, &mut self.allocator)?;
 					output.extend(instructions);
 					for occurrence in &occurrences {
 						self.replacements.insert(occurrence.memory, memory);

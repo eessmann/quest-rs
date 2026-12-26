@@ -1,9 +1,9 @@
 //! Single-qubit rotation synthesis for verified structured SSA.
-use super::super::exact::{self, Context, ResolvedGate, Wire};
+use super::super::exact::{self, Context, ResolvedGate};
 use super::super::{Program, ScalarValue, Verified};
 use super::common::{
 	StructuredRotationCertificate, StructuredSynthesisReport, StructuredWorkerError, budget,
-	check_input, constants, emit, interface, lower, source,
+	check_input, constants, emit, interface, lower, source, static_wires,
 };
 use crate::{LanguageError, RBig};
 use quest_language::{
@@ -17,12 +17,12 @@ use std::collections::BTreeMap;
 type Result<T> = std::result::Result<T, StructuredWorkerError>;
 
 #[derive(Default)]
-struct RotationCounter {
-	rotations: usize,
+pub(super) struct RotationCounter {
+	pub(super) rotations: usize,
 }
 #[derive(Debug, thiserror::Error)]
 #[error("quantum observation or trace count overflow prevents a deterministic bound")]
-struct UnprovedTrace;
+pub(super) struct UnprovedTrace;
 impl quest_language::vm::QuantumBackend for RotationCounter {
 	type Error = UnprovedTrace;
 	fn apply_gate(
@@ -135,8 +135,7 @@ fn bound(
 	let count = visit(entry, program, weights, &mut BTreeMap::new(), 0)?;
 	Some(std::ops::Mul::mul(epsilon, RBig::from(count)))
 }
-type WireInterface = Vec<(Wire, ssa::Place)>;
-fn synthesize_gate(
+pub(super) fn synthesize_gate(
 	resolved: &ResolvedGate,
 	bits: u64,
 	exact_angle: Option<&crate::Angle>,
@@ -144,7 +143,7 @@ fn synthesize_gate(
 	epsilon: f64,
 	seed: u64,
 	limits: Limits,
-) -> Result<(WireInterface, quest_math::ControlledApproxCertificate)> {
+) -> Result<quest_math::ControlledApproxCertificate> {
 	let angle = if resolved.inverse {
 		(-f64::from_bits(bits)).to_bits()
 	} else {
@@ -179,11 +178,6 @@ fn synthesize_gate(
 		seed,
 		limits,
 	)?;
-	let mut wires = interface(std::slice::from_ref(resolved));
-	let target = wires
-		.pop()
-		.ok_or(LanguageError::Unsupported("rotation target"))?;
-	wires.insert(0, target);
 	let controls = resolved
 		.controls
 		.iter()
@@ -195,9 +189,14 @@ fn synthesize_gate(
 			})
 		})
 		.collect::<Result<Vec<_>>>()?;
-	let certificate =
-		quest_math::lift_controlled_rotation(&certificate, wires.len(), 0, &controls, limits)?;
-	Ok((wires, certificate))
+	let certificate = quest_math::lift_controlled_rotation(
+		&certificate,
+		resolved.wires.len(),
+		0,
+		&controls,
+		limits,
+	)?;
+	Ok(certificate)
 }
 
 impl Program<Verified> {
@@ -283,7 +282,7 @@ impl Program<Verified> {
 								.map_err(|_| budget("worker seed"))?,
 						)
 						.ok_or_else(|| budget("worker seed"))?;
-					let (wires, certificate) = synthesize_gate(
+					let certificate = synthesize_gate(
 						&resolved,
 						*bits,
 						resolved
@@ -295,14 +294,24 @@ impl Program<Verified> {
 						request_seed,
 						limits,
 					)?;
-					let gates = lower(certificate.sequence(), &wires, item.span, limits)?;
+					let mut wires = interface(std::slice::from_ref(&resolved));
+					let target = wires
+						.pop()
+						.ok_or(LanguageError::Unsupported("rotation target"))?;
+					wires.insert(0, target);
+					let gates = lower(
+						certificate.sequence(),
+						&static_wires(&wires),
+						item.span,
+						limits,
+					)?;
 					output_count = output_count
 						.checked_add(gates.len())
 						.ok_or_else(|| budget("worker output"))?;
 					if output_count > 16_384 {
 						return Err(budget("worker output"));
 					}
-					let (instructions, ids, memory) = emit(gates, item, &mut allocator)?;
+					let (instructions, ids, memory) = emit(gates, &wires, item, &mut allocator)?;
 					output.extend(instructions);
 					replacements.insert(occurrence.memory, memory);
 					let count = weights.entry(block.id).or_insert(0usize);
