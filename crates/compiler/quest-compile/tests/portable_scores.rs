@@ -450,7 +450,9 @@ fn expect_scoring_limits(verified: &Program<Verified>, objective: PortableObject
 			.with_limits(limits);
 		PortableOptimizer::from_verified(verified.clone(), options)
 	};
-	let baseline = optimizer(OptimizationLimits::default())?.search(BeamOptions::default())?;
+	let admitted = optimizer(OptimizationLimits::default())?;
+	let input = admitted.ledger().usage();
+	let baseline = admitted.search(BeamOptions::default())?;
 	let used = baseline.budget();
 	let ledger = baseline.ledger().clone();
 	expect_gt!(used.peak_bytes, used.retained_bytes);
@@ -459,20 +461,16 @@ fn expect_scoring_limits(verified: &Program<Verified>, objective: PortableObject
 	let exact = optimizer(OptimizationLimits::new(used.work, used.peak_bytes)?)?
 		.search(BeamOptions::default())?;
 	expect_eq!(exact.budget(), used);
+	// Scoring the input is mandatory. Limit the search to input admission
+	// so the first score itself cannot fit.
 	expect_true!(matches!(
-		optimizer(OptimizationLimits::new(
-			used.work.saturating_sub(1),
-			used.peak_bytes
-		)?)?
-		.search(BeamOptions::default()),
+		optimizer(OptimizationLimits::new(input.work, used.peak_bytes)?)?
+			.search(BeamOptions::default()),
 		Err(CompilerError::Semantic(Error::WorkLimit))
 	));
 	expect_true!(matches!(
-		optimizer(OptimizationLimits::new(
-			used.work,
-			used.peak_bytes.saturating_sub(1)
-		)?)?
-		.search(BeamOptions::default()),
+		optimizer(OptimizationLimits::new(used.work, input.peak_bytes)?)?
+			.search(BeamOptions::default()),
 		Err(CompilerError::Semantic(Error::StorageLimit))
 	));
 	Ok(())

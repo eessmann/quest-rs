@@ -20,10 +20,7 @@ pub(super) fn frontier(program: &QuantumRegion, ledger: &BudgetLedger) -> Result
 	)
 }
 
-pub(super) fn reserve_candidate(
-	program: &QuantumRegion,
-	ledger: &BudgetLedger,
-) -> Result<BudgetLease> {
+pub fn reserve_candidate(program: &QuantumRegion, ledger: &BudgetLedger) -> Result<BudgetLease> {
 	let _walk = ledger.reserve(
 		BudgetCategory::Verification,
 		u64::try_from(program.storage_walk_work()).map_err(|_| Error::WorkLimit)?,
