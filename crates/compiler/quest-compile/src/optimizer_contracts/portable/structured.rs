@@ -39,24 +39,44 @@ impl Depths {
 struct Paths {
 	wires: BTreeMap<(SlotId, usize), Depths>,
 	maximum: Depths,
+	wired: Depths,
+	barrier: Depths,
 }
 
 impl Paths {
+	// Every nonempty operation touches a qubit. Join those paths and
+	// carry the barrier to future uses, including untouched register lanes.
+	fn barrier(&mut self) -> Result<()> {
+		self.wired.all = add(self.wired.all, 1)?;
+		self.barrier = self.wired;
+		self.maximum = self.maximum.merge(self.barrier);
+		Ok(())
+	}
+
 	fn apply(
 		&mut self,
 		wires: impl Iterator<Item = (SlotId, usize)> + Clone,
 		is_t: bool,
 	) -> Result<()> {
+		let has_wires = wires.clone().next().is_some();
+		let start = if has_wires {
+			self.barrier
+		} else {
+			Depths::default()
+		};
 		let previous = wires
 			.clone()
 			.filter_map(|wire| self.wires.get(&wire).copied())
-			.fold(Depths::default(), Depths::merge);
+			.fold(start, Depths::merge);
 		let end = Depths {
 			all: add(previous.all, 1)?,
 			t: add(previous.t, u64::from(is_t))?,
 		};
 		for wire in wires {
 			self.wires.insert(wire, end);
+		}
+		if has_wires {
+			self.wired = self.wired.merge(end);
 		}
 		self.maximum = self.maximum.merge(end);
 		Ok(())
@@ -279,6 +299,13 @@ impl Walk<'_> {
 				{
 					// An indirect store may carry an earlier measurement result.
 					self.paths = None;
+					continue;
+				}
+				InstructionKind::Barrier { places, .. } if places.is_empty() => {
+					if let Some(paths) = &mut self.paths {
+						paths.barrier()?;
+					}
+					counts.operations = add(counts.operations, 1)?;
 					continue;
 				}
 				InstructionKind::Barrier { places, .. }

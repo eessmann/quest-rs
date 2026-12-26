@@ -279,6 +279,22 @@ fn sampling_order_adds_no_depth_across_register_lanes() -> Result<()> {
 }
 
 #[gtest]
+fn a_barrier_without_operands_connects_t_layers_across_the_register() -> Result<()> {
+	expect_scores(
+		"qubit[2] q; t q[0]; barrier; tdg q[1];",
+		Exact(3),
+		Exact(3),
+		PortableScore::CliffordT {
+			t_count: Exact(2),
+			t_depth: Exact(2),
+			multi_qubit_count: Exact(0),
+			dependency_depth: Exact(3),
+			total_operations: Exact(3),
+		},
+	)
+}
+
+#[gtest]
 fn a_barrier_propagates_every_incoming_wire_to_every_outgoing_wire() -> Result<()> {
 	expect_scores(
 		"qubit[3] q; t q[0]; h q[1]; barrier q; tdg q[2];",
@@ -474,6 +490,37 @@ fn expect_scoring_limits(verified: &Program<Verified>, objective: PortableObject
 		Err(CompilerError::Semantic(Error::StorageLimit))
 	));
 	Ok(())
+}
+
+#[gtest]
+fn a_global_phase_with_two_controls_counts_as_one_multi_qubit_gate() -> Result<()> {
+	use quest_compile::{Angle, Control, ControlState};
+	let mut builder = QuantumRegionBuilder::new(2, 0)?;
+	let controls = [
+		Control::new(builder.qubit(0)?, ControlState::One),
+		Control::new(builder.qubit(1)?, ControlState::Zero),
+	];
+	builder.global_phase(Angle::pi(1, 4)?, &controls)?;
+	let region = builder.finish()?;
+	let bound = region.clone().bind(&[])?;
+	let options = PortableOptions::default().with_objective(PortableObjective::CliffordTStructural);
+	let expected = PortableScore::CliffordT {
+		t_count: Exact(0),
+		t_depth: Exact(0),
+		multi_qubit_count: Exact(1),
+		dependency_depth: Exact(1),
+		total_operations: Exact(1),
+	};
+	let finite =
+		PortableOptimizer::from_region(region, options.clone())?.search(BeamOptions::default())?;
+	let bound_score =
+		PortableOptimizer::from_bound(bound.clone(), options)?.search(BeamOptions::default())?;
+	for report in [finite.report(), bound_score.report()] {
+		expect_eq!(report.before_score(), Some(expected));
+		expect_eq!(report.after_score(), Some(expected));
+	}
+	let imported = Program::from_bound_region(bound)?.verify()?;
+	expect_verified_scores(&imported, Exact(1), Exact(1), expected)
 }
 
 #[gtest]

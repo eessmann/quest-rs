@@ -84,9 +84,8 @@ impl CliffordCost {
 			.filter(|occ| {
 				matches!(
 					&occ.operation,
-					SemanticOperation::Gate { targets, controls, .. }
-						if targets.len().saturating_add(controls.len()) >= 2
-				)
+					SemanticOperation::Gate { .. } | SemanticOperation::GlobalPhase { .. }
+				) && occ.operation.qubits().nth(1).is_some()
 			})
 			.count();
 		let operations = region
@@ -149,9 +148,8 @@ impl CliffordCost {
 			.filter(|instruction| {
 				matches!(
 					instruction.operation(),
-					Operation::Gate { targets, controls, .. }
-						if targets.len().saturating_add(controls.len()) >= 2
-				)
+					Operation::Gate { .. } | Operation::GlobalPhase { .. }
+				) && instruction.operation().qubits().nth(1).is_some()
 			})
 			.count();
 		Ok(Self {
