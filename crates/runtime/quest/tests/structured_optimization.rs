@@ -77,6 +77,71 @@ fn compare(environment: &Environment, width: usize, source: &str, count: usize) 
 	Ok(())
 }
 #[gtest]
+#[expect(
+	clippy::arithmetic_side_effects,
+	reason = "Normalized two-qubit amplitudes and their differences are bounded"
+)]
+fn loaded_sparse_synthesis_preserves_phase_and_seeded_measurements() -> Result<()> {
+	isolated(
+		"loaded_sparse_synthesis_preserves_phase_and_seeded_measurements",
+		|| {
+			use quest_compile::{
+				Angle, ArtifactLimits, Gate, NativeSynthesis, QuantumRegionBuilder,
+				certified::Limits, prelude::*,
+			};
+			let mut builder = QuantumRegionBuilder::new(2, 1)?;
+			builder.gate(Gate::Id, &[builder.qubit(0)?], &[])?;
+			builder.gate(Gate::Rz(Angle::pi(1, 2)?), &[builder.qubit(0)?], &[])?;
+			builder.measure(builder.qubit(1)?, builder.bit(0)?)?;
+			let (sparse, _) = builder.finish()?.optimize_exact()?;
+			let (region, report) = sparse.synthesize_rotations(
+				&NativeSynthesis::default(),
+				0.1,
+				23,
+				Limits::default(),
+			)?;
+			verify_eq!(report.rotations.len(), 1)?;
+			let limits = ArtifactLimits::default();
+			let encoded = Program::from_region(region, &[])?
+				.compile()?
+				.export_compiled(limits)?;
+			let loaded = Program::load_compiled(&encoded, limits)?;
+			let source = loaded.artifact_sources().first().or_fail()?;
+			verify_eq!(source.certificates.len(), 1)?;
+			verify_gt!(source.next_occurrence, source.source_count)?;
+			verify_true!(source.occurrences.iter().all(|item| item.index != 0))?;
+
+			let env = Environment::builder().build()?;
+			let mut prepared = env.prepare(loaded)?;
+			let mut direct = env.state_vector(QubitCount::new(2)?)?;
+			let mut replay = env.state_vector(QubitCount::new(2)?)?;
+			// Rz(π/2) on the low qubit of |++⟩ multiplies its two
+			// sectors by exp(−iπ/4) and exp(iπ/4), respectively.
+			let a = Complex64::from_polar(0.5, -std::f64::consts::FRAC_PI_4);
+			for seed in 1..=8 {
+				direct.init_pure(&[a, a.conj(), a, a.conj()])?;
+				quest_sys::set_qu_est_seeds(&[seed]).or_fail()?;
+				let expected = direct.measure(1)?.as_bool();
+				replay.init_plus()?;
+				quest_sys::set_qu_est_seeds(&[seed]).or_fail()?;
+				let run = prepared.run(&mut replay, &RunInputs::default())?;
+				expect_eq!(
+					run.outputs["c0"].as_scalar().or_fail()?.raw_bits()?,
+					u64::from(expected)
+				);
+				for basis in 0..4 {
+					expect_lt!(
+						(replay.amplitude(basis)? - direct.amplitude(basis)?).norm(),
+						1e-12
+					);
+				}
+			}
+			Ok(())
+		},
+	)
+}
+
+#[gtest]
 fn exact_structured_optimization_preserves_native_state_density_and_observations() -> Result<()> {
 	isolated(
 		"exact_structured_optimization_preserves_native_state_density_and_observations",

@@ -466,6 +466,13 @@ leaf must name an original operation. A replacement may use a later number.
 Only nodes reachable from surviving operations or local certificates are
 stored, so a certified rewrite remains traceable even if it emitted no gates.
 
+Export and load check a rotation certificate against that history. An empty
+replacement consumes the input ID. Otherwise the first gate reuses that ID
+and the remaining gates receive consecutive fresh IDs. Later rewrites may
+delete those gates or keep an ID with provenance tracing back to the
+certified rewrite. Execution order can change independently of allocation
+order.
+
 Persisted rotation records have the explicit scope `HistoricalLocalCertificate`. They retain original input/output identities, occurrences, interfaces and emitted operation identities, and their local target/candidate relation is independently checked on load. They grant no current-executable equivalence or whole-program error capability after later rewrites. Finite-region synthesis attaches these records to immutable provenance, so binding, normal common-program import and compiled export retain them automatically.
 
 Artifact admission uses conservative decoded-storage bounds before deserialization, aggregates matrix/oracle reconstruction storage, and reserves only remaining storage for certificate verification. These bounds can reject an artifact whose encoded text fits the byte limit; serialized size alone is not a heap budget. Duplicate serialized payload values may reconstruct as separate allocations and are charged separately.

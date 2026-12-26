@@ -3,7 +3,7 @@ use super::{
 	ProvenanceBudget, WorkerError, admit_output, positional_controls, replacement, rotation,
 };
 use crate::{Control, Error, OccurrenceId, ProvenanceGraph, ProvenanceId, QuantumRegion, QubitId};
-use quest_language::quantum::model::SemanticOperation;
+use quest_language::quantum::model::{Occurrence, SemanticOperation};
 use quest_math::{ApproxCertificate, Limits, RBig};
 use std::sync::Arc;
 
@@ -18,6 +18,36 @@ pub struct RotationCertificate {
 	pub seed: u64,
 	pub certificate: ApproxCertificate,
 }
+impl RotationCertificate {
+	fn evidence(
+		&self,
+		input: crate::RegionSnapshotId,
+		replacement: &[Occurrence],
+		algorithm: &str,
+		epsilon_per_rotation: f64,
+		limits: Limits,
+	) -> crate::CompilationEvidence {
+		crate::CompilationEvidence {
+			version: 3,
+			scope: crate::EvidenceScope::HistoricalLocalCertificate,
+			location: crate::EvidenceLocation::Finite {
+				occurrence: self.occurrence.into(),
+				targets: self.targets.iter().copied().map(Into::into).collect(),
+				controls: self.controls.iter().copied().map(Into::into).collect(),
+				outputs: replacement.iter().map(|o| o.id.into()).collect(),
+				input,
+				output: self.provenance,
+			},
+			algorithm: algorithm.into(),
+			seed: self.seed,
+			target: self.certificate.target().clone(),
+			candidate: self.certificate.candidate().clone(),
+			epsilon_bits: epsilon_per_rotation.to_bits(),
+			limits,
+		}
+	}
+}
+
 #[derive(Debug, Clone)]
 pub struct SynthesisReport {
 	claim: crate::ScopedClaim,
@@ -174,11 +204,11 @@ pub(crate) fn synthesize_rotations_tracked(
 					&mut budget,
 					&mut graph,
 				)?;
-				output.extend(replacement);
+
 				if let Some(bound) = &mut report.operator_error_bound {
 					*bound = std::ops::Add::add(&*bound, &epsilon);
 				}
-				report.rotations.push(RotationCertificate {
+				let rotation = RotationCertificate {
 					occurrence: occurrence.id,
 					input: occurrence.provenance,
 					provenance,
@@ -186,47 +216,22 @@ pub(crate) fn synthesize_rotations_tracked(
 					controls: controls.clone(),
 					seed: request_seed,
 					certificate,
-				});
+				};
+				let evidence = rotation.evidence(
+					source.snapshot_id(),
+					&replacement,
+					client.algorithm(),
+					epsilon_per_rotation,
+					limits,
+				);
+				graph.append_evidence(Arc::new(evidence), budget.remaining)?;
+				output.extend(replacement);
+				report.rotations.push(rotation);
 			} else {
 				admit_output(output.len(), 1, source.limits().max_operations)?;
 				budget.charge(1)?;
 				output.push(occurrence.clone());
 			}
-		}
-		for certificate in &report.rotations {
-			let evidence = crate::CompilationEvidence {
-				version: 3,
-				scope: crate::EvidenceScope::HistoricalLocalCertificate,
-				location: crate::EvidenceLocation::Finite {
-					occurrence: certificate.occurrence.into(),
-					targets: certificate
-						.targets
-						.iter()
-						.copied()
-						.map(Into::into)
-						.collect(),
-					controls: certificate
-						.controls
-						.iter()
-						.copied()
-						.map(Into::into)
-						.collect(),
-					outputs: output
-						.iter()
-						.filter(|o| o.provenance == certificate.provenance)
-						.map(|o| o.id.into())
-						.collect(),
-					input: source.snapshot_id(),
-					output: certificate.provenance,
-				},
-				algorithm: client.algorithm().into(),
-				seed: certificate.seed,
-				target: certificate.certificate.target().clone(),
-				candidate: certificate.certificate.candidate().clone(),
-				epsilon_bits: epsilon_per_rotation.to_bits(),
-				limits,
-			};
-			graph.append_evidence(Arc::new(evidence), budget.remaining)?;
 		}
 		report.after_operations = output.len();
 		report.provenance = budget.finish(graph)?;
@@ -298,7 +303,7 @@ fn synthesize_rotations_inner(
 	let mut budget = ProvenanceBudget::new(limits);
 	let mut graph = budget.edit(&source)?;
 	let mut output = Vec::new();
-	for (_offset, occurrence) in source.occurrences().iter().enumerate() {
+	for occurrence in source.occurrences() {
 		if let Some(target) = rotation(&occurrence.operation, limits)? {
 			if report.rotations.len() >= 32 {
 				return Err(WorkerError::Budget("synthesis requests"));
@@ -343,11 +348,11 @@ fn synthesize_rotations_inner(
 				&mut budget,
 				&mut graph,
 			)?;
-			output.extend(replacement);
+
 			if let Some(bound) = &mut report.operator_error_bound {
 				*bound = std::ops::Add::add(&*bound, &epsilon);
 			}
-			report.rotations.push(RotationCertificate {
+			let rotation = RotationCertificate {
 				occurrence: occurrence.id,
 				input: occurrence.provenance,
 				provenance,
@@ -355,47 +360,22 @@ fn synthesize_rotations_inner(
 				controls: controls.clone(),
 				seed: request_seed,
 				certificate,
-			});
+			};
+			let evidence = rotation.evidence(
+				source.snapshot_id(),
+				&replacement,
+				client.algorithm(),
+				epsilon_per_rotation,
+				limits,
+			);
+			graph.append_evidence(Arc::new(evidence), budget.remaining)?;
+			output.extend(replacement);
+			report.rotations.push(rotation);
 		} else {
 			admit_output(output.len(), 1, source.limits().max_operations)?;
 			budget.charge(1)?;
 			output.push(occurrence.clone());
 		}
-	}
-	for certificate in &report.rotations {
-		let evidence = crate::CompilationEvidence {
-			version: 3,
-			scope: crate::EvidenceScope::HistoricalLocalCertificate,
-			location: crate::EvidenceLocation::Finite {
-				occurrence: certificate.occurrence.into(),
-				targets: certificate
-					.targets
-					.iter()
-					.copied()
-					.map(Into::into)
-					.collect(),
-				controls: certificate
-					.controls
-					.iter()
-					.copied()
-					.map(Into::into)
-					.collect(),
-				outputs: output
-					.iter()
-					.filter(|o| o.provenance == certificate.provenance)
-					.map(|o| o.id.into())
-					.collect(),
-				input: source.snapshot_id(),
-				output: certificate.provenance,
-			},
-			algorithm: client.algorithm().into(),
-			seed: certificate.seed,
-			target: certificate.certificate.target().clone(),
-			candidate: certificate.certificate.candidate().clone(),
-			epsilon_bits: epsilon_per_rotation.to_bits(),
-			limits,
-		};
-		graph.append_evidence(Arc::new(evidence), budget.remaining)?;
 	}
 	report.after_operations = output.len();
 	report.provenance = budget.finish(graph)?;

@@ -243,6 +243,21 @@ fn finite_synthesis_evidence_survives_normal_import_and_compiled_export() -> Res
 			.any(|node| node.id == report.rotations[0].provenance)
 	);
 	expect_true!(loaded.provenance().operator_error_bound().is_none());
+	// A deleted input cannot also survive as its original source occurrence.
+	let restored = mutate_artifact(&encoded, |p| {
+		let source = &mut p["finite_sources"][0];
+		let leaf = source["history"]
+			.as_array()
+			.and_then(|nodes| nodes.iter().find(|node| !node["source"].is_null()));
+		source["occurrences"] = serde_json::json!([{
+			"owner": source["owner"], "index": 0, "source": null, "targets": [],
+			"provenance": leaf.map(|node| &node["id"]),
+		}]);
+	})?;
+	expect_true!(matches!(
+		Program::<Executable>::load_compiled(&restored, ArtifactLimits::default()),
+		Err(quest_compile::ArtifactError::Invalid(_))
+	));
 	let changed = mutate_artifact(&encoded, |p| {
 		p["finite_sources"][0]["certificates"][0]["target"] = serde_json::json!({"invalid":true});
 	})?;
@@ -462,6 +477,245 @@ fn provenance_leaves_must_name_original_sources_and_use_their_allocated_nodes() 
 			),
 			"changed node {field}"
 		);
+	}
+	Ok(())
+}
+
+#[cfg(feature = "synthesis")]
+fn synthesized_region_with_surviving_leaf() -> Result<quest_compile::QuantumRegion> {
+	use quest_compile::{Gate, NativeSynthesis, QuantumRegionBuilder, prelude::*};
+
+	let mut builder = QuantumRegionBuilder::new(1, 0)?;
+	let q = builder.qubit(0)?;
+	builder.gate(Gate::Rz(Angle::pi(1, 2)?), &[q], &[])?;
+	builder.gate(Gate::H, &[q], &[])?;
+	let (region, _) = builder.finish()?.synthesize_rotations(
+		&NativeSynthesis::default(),
+		0.1,
+		23,
+		quest_compile::certified::Limits::default(),
+	)?;
+	Ok(region)
+}
+
+#[cfg(feature = "synthesis")]
+#[gtest]
+fn certified_outputs_cannot_claim_an_untouched_source_leaf() -> Result<()> {
+	let region = synthesized_region_with_surviving_leaf()?;
+	let encoded = Program::<Constructed>::from_region(region, &[])?
+		.compile()?
+		.export_compiled(ArtifactLimits::default())?;
+	Program::<Executable>::load_compiled(&encoded, ArtifactLimits::default())?;
+	rejects_history_changes(
+		&encoded,
+		&[
+			("/certificates/0/location/Finite/outputs/0/index", 1),
+			("/certificates/0/location/Finite/outputs/1/index", 1),
+		],
+	)
+}
+
+#[cfg(feature = "synthesis")]
+#[gtest]
+fn certified_replacements_must_keep_their_allocation_order_after_the_first_id() -> Result<()> {
+	let region = synthesized_region_with_surviving_leaf()?;
+	let encoded = Program::<Constructed>::from_region(region, &[])?
+		.compile()?
+		.export_compiled(ArtifactLimits::default())?;
+	let changed = mutate_artifact(&encoded, |p| {
+		let outputs =
+			&mut p["finite_sources"][0]["certificates"][0]["location"]["Finite"]["outputs"];
+		if let Some(outputs) = outputs.as_array_mut() {
+			outputs.swap(1, 2);
+		}
+	})?;
+	expect_true!(matches!(
+		Program::<Executable>::load_compiled(&changed, ArtifactLimits::default()),
+		Err(quest_compile::ArtifactError::Invalid(_))
+	));
+	Ok(())
+}
+
+#[cfg(feature = "synthesis")]
+#[gtest]
+fn every_survivor_of_a_certified_rewrite_must_be_a_recorded_output() -> Result<()> {
+	let region = synthesized_region_with_surviving_leaf()?;
+	let next = region.provenance().next_occurrence();
+	let encoded = Program::<Constructed>::from_region(region, &[])?
+		.compile()?
+		.export_compiled(ArtifactLimits::default())?;
+	let forged = mutate_artifact(&encoded, |p| {
+		let source = &mut p["finite_sources"][0];
+		source["next_occurrence"] = usize::MAX.into();
+		let root = source["certificates"][0]["location"]["Finite"]["output"].clone();
+		for item in source["occurrences"].as_array_mut().into_iter().flatten() {
+			if item["provenance"] == root {
+				item["index"] = next.into();
+				break;
+			}
+		}
+	})?;
+	expect_true!(matches!(
+		Program::<Executable>::load_compiled(&forged, ArtifactLimits::default()),
+		Err(quest_compile::ArtifactError::Invalid(_))
+	));
+	Ok(())
+}
+
+#[cfg(feature = "synthesis")]
+#[gtest]
+fn a_later_unrelated_rewrite_cannot_take_a_certified_output_id() -> Result<()> {
+	let region = synthesized_region_with_surviving_leaf()?;
+	let encoded = Program::<Constructed>::from_region(region, &[])?
+		.compile()?
+		.export_compiled(ArtifactLimits::default())?;
+	let changed = mutate_artifact(&encoded, |p| {
+		let source = &mut p["finite_sources"][0];
+		let id = serde_json::json!({"index": source["node_count"], "identity": u64::MAX - 1});
+		source["node_count"] = usize::MAX.into();
+		let leaf = source["occurrences"]
+			.as_array()
+			.and_then(|items| items.iter().find(|item| item["index"] == 1))
+			.map(|item| item["provenance"].clone());
+		if let Some(history) = source["history"].as_array_mut() {
+			history.push(serde_json::json!({"id": id, "source": null, "inputs": [leaf]}));
+		}
+		for item in source["occurrences"].as_array_mut().into_iter().flatten() {
+			if item["index"] == 0 {
+				item["provenance"] = id.clone();
+			}
+		}
+	})?;
+	expect_true!(matches!(
+		Program::<Executable>::load_compiled(&changed, ArtifactLimits::default()),
+		Err(quest_compile::ArtifactError::Invalid(_))
+	));
+	Ok(())
+}
+
+#[cfg(feature = "synthesis")]
+#[gtest]
+fn deleted_replacements_still_require_disjoint_fresh_allocations() -> Result<()> {
+	use quest_compile::{Gate, NativeSynthesis, QuantumRegionBuilder, prelude::*};
+	let mut builder = QuantumRegionBuilder::new(1, 0)?;
+	for _ in 0..2 {
+		builder.gate(Gate::Rz(Angle::pi(1, 2)?), &[builder.qubit(0)?], &[])?;
+	}
+	let (region, _) = builder.finish()?.synthesize_rotations(
+		&NativeSynthesis::default(),
+		0.1,
+		23,
+		quest_compile::certified::Limits::default(),
+	)?;
+	let encoded = Program::<Constructed>::from_region(region, &[])?
+		.compile()?
+		.export_compiled(ArtifactLimits::default())?;
+	let deleted = mutate_artifact(&encoded, |p| {
+		p["finite_sources"][0]["occurrences"] = serde_json::json!([]);
+	})?;
+	Program::<Executable>::load_compiled(&deleted, ArtifactLimits::default())?;
+	let changed = mutate_artifact(&deleted, |p| {
+		let certs = &mut p["finite_sources"][0]["certificates"];
+		let mut reused = certs[0]["location"]["Finite"]["outputs"].clone();
+		reused[0] = certs[1]["location"]["Finite"]["occurrence"].clone();
+		certs[1]["location"]["Finite"]["outputs"] = reused;
+	})?;
+	expect_true!(matches!(
+		Program::<Executable>::load_compiled(&changed, ArtifactLimits::default()),
+		Err(quest_compile::ArtifactError::Invalid(_))
+	));
+	Ok(())
+}
+
+#[cfg(feature = "synthesis")]
+#[gtest]
+fn export_rejects_a_reconstructed_survivor_with_false_certificate_provenance() -> Result<()> {
+	use quest_compile::{ArtifactError, QuantumRegion};
+	let region = synthesized_region_with_surviving_leaf()?;
+	let mut occurrences = region.occurrences().clone();
+	let root = occurrences.first().or_fail()?.provenance;
+	let h = occurrences
+		.iter_mut()
+		.find(|item| item.id.index() == 1)
+		.or_fail()?;
+	verify_ne!(h.provenance, root)?;
+	h.provenance = root;
+	let rebuilt = QuantumRegion::from_parts(
+		region.owner(),
+		1,
+		0,
+		vec![],
+		occurrences,
+		vec![],
+		region.limits(),
+		region.provenance_arc().clone(),
+	)?;
+	let program = Program::<Constructed>::from_region(rebuilt, &[])?.compile()?;
+	expect_true!(matches!(
+		program.export_compiled(ArtifactLimits::default()),
+		Err(ArtifactError::Invalid(_))
+	));
+	Ok(())
+}
+
+#[cfg(feature = "synthesis")]
+#[gtest]
+fn exact_phase_merge_retains_a_certified_id_with_descendant_provenance() -> Result<()> {
+	use quest_compile::{
+		Gate, GenerationError, QuantumRegionBuilder, RotationGenerator, prelude::*,
+	};
+	use quest_math::{ApproxCertificate, Limits, Operation, Sequence, Target};
+	// Rz(−π) = iZ. Two scalar eighth turns expose a later exact phase merge.
+	struct PhaseAndZ;
+	impl RotationGenerator for PhaseAndZ {
+		fn synthesize_rotation(
+			&self,
+			target: &Target,
+			epsilon: f64,
+			_: u64,
+			limits: Limits,
+		) -> std::result::Result<ApproxCertificate, GenerationError> {
+			use quest_math::Gate::{W, Z};
+			let candidate = Sequence {
+				qubits: 1,
+				operations: [W, W, Z]
+					.into_iter()
+					.map(|gate| Operation {
+						gate,
+						targets: if gate == W { vec![] } else { vec![0] },
+						controls: vec![],
+					})
+					.collect(),
+			};
+			Ok(quest_math::certify_rotation(
+				&candidate,
+				target,
+				epsilon.to_bits(),
+				limits,
+			)?)
+		}
+	}
+	let mut builder = QuantumRegionBuilder::new(1, 0)?;
+	let first = builder.gate(Gate::Rz(Angle::pi(-1, 1)?), &[builder.qubit(0)?], &[])?;
+	let (synthesized, report) =
+		builder
+			.finish()?
+			.synthesize_rotations(&PhaseAndZ, 0.1, 1, Limits::default())?;
+	let (merged, _) = synthesized.optimize_exact()?;
+	verify_eq!(merged.occurrences().len(), 2)?;
+	let phase = merged.occurrences().first().or_fail()?;
+	verify_eq!(phase.id, first)?;
+	verify_ne!(phase.provenance, report.rotations[0].provenance)?;
+	let adjoint = merged.clone().into_unitary()?.adjoint()?.into_program();
+	for region in [merged, adjoint] {
+		let encoded = Program::<Constructed>::from_region(region, &[])?
+			.compile()?
+			.export_compiled(ArtifactLimits::default())?;
+		let loaded = Program::<Executable>::load_compiled(&encoded, ArtifactLimits::default())?;
+		let source = loaded.artifact_sources().first().or_fail()?;
+		expect_eq!(source.occurrences.len(), 2);
+		expect_eq!(source.certificates.len(), 1);
+		expect_eq!(source.next_occurrence, 3);
 	}
 	Ok(())
 }

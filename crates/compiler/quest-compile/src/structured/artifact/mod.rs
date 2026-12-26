@@ -199,6 +199,7 @@ impl Program<Executable> {
 			..limits
 		};
 		for source in &publication.finite_sources {
+			source.validate(limits.compile)?;
 			for certificate in &source.certificates {
 				validate_evidence(certificate, proof_limits)?;
 			}
