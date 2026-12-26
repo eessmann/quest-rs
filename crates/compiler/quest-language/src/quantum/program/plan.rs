@@ -43,7 +43,8 @@ impl RegionPlan {
 		self.0.dependency_depth()
 	}
 	/// Longest dependency path and largest number of selected instructions
-	/// on any path. Unselected instructions still carry every dependency.
+	/// on any path. Both follow wire, classical and explicit dependencies
+	/// through unselected instructions and exclude sampling order.
 	#[must_use]
 	pub fn dependency_depths_by(&self, selected: impl Fn(&Instruction) -> bool) -> (usize, usize) {
 		self.0.dependency_depths_by(selected)

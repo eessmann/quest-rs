@@ -7,7 +7,8 @@ use super::{
 use crate::{
 	angle::ParameterId,
 	quantum::{
-		BitId, Error, Instruction, OccurrenceId, ProvenanceGraph, QubitId, Result, RetainedStorage,
+		BitId, Error, Instruction, OccurrenceId, ProvenanceGraph, ProvenanceNode, QubitId, Result,
+		RetainedStorage,
 		model::Occurrence,
 		storage::{StagedStorage, StorageUsage},
 	},
@@ -171,16 +172,17 @@ impl QuantumRegion {
 	/// Borrowed graph order is converted into owned, typed mandatory edges.
 	#[must_use]
 	pub fn dependencies(&self) -> Vec<DependencyEdge> {
-		self.graph
-			.edge_references()
-			.filter_map(|edge| {
-				Some(DependencyEdge {
-					before: *self.graph.node_weight(edge.source())?,
-					after: *self.graph.node_weight(edge.target())?,
-					kind: *edge.weight(),
-				})
+		// Scoring admits the edge copy alongside the depth walk. The graph
+		// knows the exact count, so avoid spare capacity from iterator growth.
+		let mut edges = Vec::with_capacity(self.graph.edge_count());
+		edges.extend(self.graph.edge_references().filter_map(|edge| {
+			Some(DependencyEdge {
+				before: *self.graph.node_weight(edge.source())?,
+				after: *self.graph.node_weight(edge.target())?,
+				kind: *edge.weight(),
 			})
-			.collect()
+		}));
+		edges
 	}
 	#[must_use]
 	pub fn provenance(&self) -> &ProvenanceGraph {
@@ -206,6 +208,7 @@ impl QuantumRegion {
 		limits: ProgramLimits,
 		provenance: Arc<ProvenanceGraph>,
 	) -> Result<Self> {
+		provenance.check_interface(owner, num_qubits, num_bits, parameters.len())?;
 		let mut validator = QuantumRegionBuilder::with_limits(num_qubits, num_bits, limits)?;
 		validator.owner = owner;
 		if parameters.iter().any(String::is_empty)
@@ -221,7 +224,12 @@ impl QuantumRegion {
 		let mut staged = validator.storage.stage();
 		let mut bytes = 0usize;
 		for occurrence in &occurrences {
-			if occurrence.id.owner != owner || !ids.insert(occurrence.id) {
+			if !provenance.owns(occurrence.id) || !ids.insert(occurrence.id) {
+				return Err(Error::InvalidId);
+			}
+			if let ProvenanceNode::Source(source) = provenance.node(occurrence.provenance)?
+				&& source != occurrence.id
+			{
 				return Err(Error::InvalidId);
 			}
 			validator.validate_operation(&occurrence.operation, 0)?;
@@ -236,9 +244,6 @@ impl QuantumRegion {
 		}
 		if provenance.retained_bytes()? > limits.max_provenance_bytes {
 			return Err(Error::Budget("provenance storage"));
-		}
-		for item in &occurrences {
-			provenance.node(item.provenance)?;
 		}
 		let mut graph = DiGraph::<OccurrenceId, DependencyKind, usize>::default();
 		let add_edge = |graph: &mut DiGraph<OccurrenceId, DependencyKind, usize>,
@@ -420,25 +425,18 @@ impl QuantumRegion {
 		&self.schedule
 	}
 	/// Longest dependency path, counting each operation (including barriers
-	/// and effects) as one layer. Explicit ordering constraints are included.
+	/// and effects) as one layer. Sampling order alone adds no depth.
 	#[must_use]
 	pub fn dependency_depth(&self) -> usize {
-		let mut depths = BTreeMap::new();
-		for id in &self.schedule {
-			// Every scheduled ID and predecessor is admitted by build().
-			let depth = self
-				.nodes
-				.get(id)
-				.into_iter()
-				.flat_map(|node| self.graph.edges_directed(*node, Direction::Incoming))
-				.filter_map(|edge| self.graph.node_weight(edge.source()))
-				.filter_map(|predecessor| depths.get(predecessor).copied())
-				.max()
-				.unwrap_or(0usize)
-				.saturating_add(1);
-			depths.insert(*id, depth);
-		}
-		depths.values().copied().max().unwrap_or(0)
+		super::depth::schedule_depths(self.schedule.iter().filter_map(|&id| {
+			let node = *self.nodes.get(&id)?;
+			let incoming = self
+				.graph
+				.edges_directed(node, Direction::Incoming)
+				.filter_map(|edge| Some((*self.graph.node_weight(edge.source())?, *edge.weight())));
+			Some((id, false, incoming))
+		}))
+		.0
 	}
 	/// # Errors
 	/// Rejects occurrence identifiers that do not belong to this program.

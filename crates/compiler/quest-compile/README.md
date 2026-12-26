@@ -31,11 +31,28 @@ replay give different guarantees. A numerical product can change rounding and
 has no certified error bound. Earlier certificates remain scoped to their
 original targets and replacements.
 
+Bound parity and portable search replay the complete input binding, check
+wire dependencies and require a live claim linking the ideal snapshots.
+A changed result has fresh ideal and bound identities. Look up the original
+ideal snapshot ID and parameter values on `ParityReport::source_binding()`
+or `PortableSearchReport::source_binding()`. Historical claims cannot
+authorize publication.
+
+Portable search reports use `CostLabel::Exact(n)`, `UpperBound(n)` or
+`Unknown` for each figure. `PortableScore::compare` returns `Ok(None)` when
+the figures cannot establish an order. Search retains the incumbent in
+that case. The [portable score guide](../../../docs/book/src/optimization.md#comparing-portable-scores)
+explains register lanes, branch bounds and the two objectives.
+
 The [optimization guide](../../../docs/book/src/optimization.md) covers migration,
 automatic Native V2 fusion and global approximation requirements. Portable
 `fuse` bounds product work separately. Terminal search charges a shared
 `BudgetLedger` for live inputs, candidates and scratch. Inspect `usage()` for
 cumulative work, peak bytes and current retained bytes.
+Only the compiler publishes a `FusedRegion`. Call `bound.fuse(options)?` for
+a terminal region and its report, or `bound.optimize_for(&target)?` for a
+deployment-specific publication. A public `VerifiedFusionOrder` lets you
+inspect the proposed schedule without authorizing its matrix values.
 
 `export_source` retains original QASM syntax. `export_compiled` persists optimized
 SSA, captures, exact targets, payloads and source evidence in a versioned digest
@@ -45,7 +62,16 @@ QASM gate definitions.
 
 Features: `macros` and `synthesis` (default), `codespan-reporting`, `serde`, and optional `workers`. Native `synthesis` calls `quest-synthesis` directly and never enables process workers. `workers` independently enables the optional process client.
 
-Compiled artifacts use format version 4 with strictly portable state, canonical decimal exact-number encodings, and historical `PortableClaimEntry` provenance (never target-fused regions, dispatch records, block schedules, or `OptimizationTarget`). Frontend templates retain format version 2 because their representation is unchanged. Unsupported versions (including v3) are rejected and must be rebuilt. Historical certificate records carry typed target, candidate, limits, identities and interfaces; loading independently recertifies their mathematical content. These local records never certify the current executable.
+Compiled artifacts use format version 5. The loader rejects every other version.
+Rebuild older files from source. Frontend templates still use version 2.
+
+The artifact stores portable state, canonical decimal exact numbers and
+historical `PortableClaimEntry` records. Target-fused regions, dispatch records,
+block schedules and `OptimizationTarget` stay out of the file. Each finite source
+records its original owner and allocation ranges. Loading checks sparse
+occurrences, provenance, bindings and certificate identities against those
+ranges and independently recertifies each local rotation. History never
+establishes a rewrite claim about the loaded executable.
 
 Finite region insertion uses checked semantic operations and SSA operand mapping. It preserves exact-angle captures, effects and original provenance without reconstructing gate syntax or adding placeholder scalar captures for oracle bodies.
 See the [guide](../../../docs/book/src/index.md) and [interface table](../../../docs/book/src/interfaces.md).

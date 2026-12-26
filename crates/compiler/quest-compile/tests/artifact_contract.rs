@@ -61,12 +61,12 @@ fn macro_and_builder_exact_captures_roundtrip_and_bad_envelopes_fail() -> Result
 				.export_source(quest_compile::qasm::ExportLimits::default())
 				.is_err()
 		);
-		let incompatible_v3 = encoded.replacen("\"version\":4", "\"version\":3", 1);
+		let incompatible_v3 = encoded.replacen("\"version\":5", "\"version\":3", 1);
 		expect_true!(matches!(
 			Program::<Executable>::load_compiled(&incompatible_v3, ArtifactLimits::default()),
 			Err(quest_compile::ArtifactError::Incompatible)
 		));
-		let incompatible = encoded.replacen("\"version\":4", "\"version\":1", 1);
+		let incompatible = encoded.replacen("\"version\":5", "\"version\":1", 1);
 		expect_true!(
 			Program::<Executable>::load_compiled(&incompatible, ArtifactLimits::default()).is_err()
 		);
@@ -86,7 +86,6 @@ fn macro_and_builder_exact_captures_roundtrip_and_bad_envelopes_fail() -> Result
 	clippy::format_collect,
 	reason = "The fixture recomputes the published hexadecimal digest"
 )]
-#[cfg(any(feature = "macros", feature = "synthesis"))]
 fn mutate_artifact(encoded: &str, change: impl FnOnce(&mut serde_json::Value)) -> Result<String> {
 	use sha2::{Digest, Sha256};
 	let mut envelope: serde_json::Value = serde_json::from_str(encoded)?;
@@ -232,7 +231,33 @@ fn finite_synthesis_evidence_survives_normal_import_and_compiled_export() -> Res
 	let program = Program::<Constructed>::from_region(region, &[])?.compile()?;
 	let encoded = program.export_compiled(ArtifactLimits::default())?;
 	let loaded = Program::<Executable>::load_compiled(&encoded, ArtifactLimits::default())?;
-	expect_eq!(loaded.artifact_sources()[0].certificates.len(), 1);
+	let history = loaded.artifact_sources().first().or_fail()?;
+	expect_eq!(history.certificates.len(), 1);
+	// Synthesizing the identity leaves no instructions to keep the rewrite reachable.
+	expect_true!(history.occurrences.is_empty());
+	expect_eq!(history.history.len(), 2);
+	expect_true!(
+		history
+			.history
+			.iter()
+			.any(|node| node.id == report.rotations[0].provenance)
+	);
+	expect_true!(loaded.provenance().operator_error_bound().is_none());
+	// A deleted input cannot also survive as its original source occurrence.
+	let restored = mutate_artifact(&encoded, |p| {
+		let source = &mut p["finite_sources"][0];
+		let leaf = source["history"]
+			.as_array()
+			.and_then(|nodes| nodes.iter().find(|node| !node["source"].is_null()));
+		source["occurrences"] = serde_json::json!([{
+			"owner": source["owner"], "index": 0, "source": null, "targets": [],
+			"provenance": leaf.map(|node| &node["id"]),
+		}]);
+	})?;
+	expect_true!(matches!(
+		Program::<Executable>::load_compiled(&restored, ArtifactLimits::default()),
+		Err(quest_compile::ArtifactError::Invalid(_))
+	));
 	let changed = mutate_artifact(&encoded, |p| {
 		p["finite_sources"][0]["certificates"][0]["target"] = serde_json::json!({"invalid":true});
 	})?;
@@ -333,5 +358,524 @@ fn artifact_unknown_fields_are_incompatible_even_with_recomputed_digest() -> Res
 	expect_true!(
 		Program::<Executable>::load_compiled(&changed, ArtifactLimits::default()).is_err()
 	);
+	Ok(())
+}
+
+fn sparse_artifact() -> Result<String> {
+	use quest_compile::{Gate, QuantumRegionBuilder, prelude::*};
+
+	let mut builder = QuantumRegionBuilder::new(2, 0)?;
+	let q = builder.qubit(1)?;
+	let theta = builder.parameter("theta")?;
+	let unused = builder.parameter("unused")?;
+	builder.gate(Gate::Id, &[q], &[])?;
+	builder.gate(Gate::Rz(Angle::parameter(theta)?), &[q], &[])?;
+	builder.gate(Gate::H, &[q], &[])?;
+	builder.gate(Gate::Id, &[q], &[])?;
+	let (region, _) = builder.finish()?.optimize_exact()?;
+	let program = Program::<Constructed>::from_region(region, &[(theta, 0.25), (unused, 0.5)])?;
+	Ok(program
+		.compile()?
+		.export_compiled(ArtifactLimits::default())?)
+}
+
+#[gtest]
+fn sparse_history_retains_allocations_after_trailing_deletion_and_reexport() -> Result<()> {
+	let mut encoded = sparse_artifact()?;
+	for _ in 0..2 {
+		let loaded = Program::<Executable>::load_compiled(&encoded, ArtifactLimits::default())?;
+		let source = loaded.artifact_sources().first().or_fail()?;
+		let indices: Vec<_> = source.occurrences.iter().map(|item| item.index).collect();
+		expect_eq!(indices, vec![1, 2]);
+		expect_eq!(source.history.len(), 2);
+		expect_eq!(source.owner, source.occurrences[0].owner);
+		expect_eq!(source.source_count, 4);
+		expect_eq!(source.next_occurrence, 4);
+		expect_eq!(source.node_count, 6);
+		expect_eq!(source.num_qubits, 2);
+		expect_eq!(source.parameter_count, 2);
+		expect_true!(loaded.finite_origin().is_none());
+		expect_eq!(
+			loaded.provenance().claim().kind(),
+			quest_compile::PortableClaimKind::Unchanged
+		);
+		encoded = loaded.export_compiled(ArtifactLimits::default())?;
+	}
+	Ok(())
+}
+
+fn rejects_history_changes(encoded: &str, cases: &[(&str, u64)]) -> Result<()> {
+	for &(path, value) in cases {
+		let changed = mutate_artifact(encoded, |p| {
+			if let Some(slot) = p.pointer_mut(&format!("/finite_sources/0{path}")) {
+				*slot = value.into();
+			}
+		})?;
+		expect_true!(
+			matches!(
+				Program::<Executable>::load_compiled(&changed, ArtifactLimits::default()),
+				Err(quest_compile::ArtifactError::Invalid(_))
+			),
+			"changed {path} to {value}"
+		);
+	}
+	Ok(())
+}
+
+#[gtest]
+fn sparse_history_rejects_foreign_duplicate_and_unallocated_occurrences_or_bindings() -> Result<()>
+{
+	let encoded = sparse_artifact()?;
+	rejects_history_changes(
+		&encoded,
+		&[
+			("/owner", u64::MAX),
+			("/ideal_snapshot", 0),
+			("/bound_snapshot", 0),
+			("/num_qubits", 0),
+			("/source_count", 5),
+			("/node_count", 3),
+			("/occurrences/0/owner", u64::MAX),
+			("/occurrences/0/index", 4),
+			("/occurrences/0/index", 2),
+			("/parameter_count", 3),
+			("/bindings/0/0", u64::MAX),
+			("/bindings/0/1", 2),
+			("/bindings/0/1", 1),
+			("/bindings/0/2", f64::INFINITY.to_bits()),
+		],
+	)
+}
+
+#[gtest]
+fn provenance_leaves_must_name_original_sources_and_use_their_allocated_nodes() -> Result<()> {
+	let encoded = sparse_artifact()?;
+	rejects_history_changes(
+		&encoded,
+		&[
+			("/history/0/source/0", u64::MAX),
+			("/history/0/source/1", 4),
+			("/history/0/source/1", 0),
+			("/occurrences/0/index", 0),
+		],
+	)?;
+	// Change both ends of the reference, so membership alone would pass.
+	for (field, value) in [("index", 6), ("identity", 0)] {
+		let changed = mutate_artifact(&encoded, |p| {
+			let source = &mut p["finite_sources"][0];
+			for node in source["history"].as_array_mut().into_iter().flatten() {
+				node["id"][field] = value.into();
+			}
+			for item in source["occurrences"].as_array_mut().into_iter().flatten() {
+				item["provenance"][field] = value.into();
+			}
+		})?;
+		expect_true!(
+			matches!(
+				Program::<Executable>::load_compiled(&changed, ArtifactLimits::default()),
+				Err(quest_compile::ArtifactError::Invalid(_))
+			),
+			"changed node {field}"
+		);
+	}
+	Ok(())
+}
+
+#[cfg(feature = "synthesis")]
+fn synthesized_region_with_surviving_leaf() -> Result<quest_compile::QuantumRegion> {
+	use quest_compile::{Gate, NativeSynthesis, QuantumRegionBuilder, prelude::*};
+
+	let mut builder = QuantumRegionBuilder::new(1, 0)?;
+	let q = builder.qubit(0)?;
+	builder.gate(Gate::Rz(Angle::pi(1, 2)?), &[q], &[])?;
+	builder.gate(Gate::H, &[q], &[])?;
+	let (region, _) = builder.finish()?.synthesize_rotations(
+		&NativeSynthesis::default(),
+		0.1,
+		23,
+		quest_compile::certified::Limits::default(),
+	)?;
+	Ok(region)
+}
+
+#[cfg(feature = "synthesis")]
+#[gtest]
+fn certified_outputs_cannot_claim_an_untouched_source_leaf() -> Result<()> {
+	let region = synthesized_region_with_surviving_leaf()?;
+	let encoded = Program::<Constructed>::from_region(region, &[])?
+		.compile()?
+		.export_compiled(ArtifactLimits::default())?;
+	Program::<Executable>::load_compiled(&encoded, ArtifactLimits::default())?;
+	rejects_history_changes(
+		&encoded,
+		&[
+			("/certificates/0/location/Finite/outputs/0/index", 1),
+			("/certificates/0/location/Finite/outputs/1/index", 1),
+		],
+	)
+}
+
+#[cfg(feature = "synthesis")]
+#[gtest]
+fn certified_replacements_must_keep_their_allocation_order_after_the_first_id() -> Result<()> {
+	let region = synthesized_region_with_surviving_leaf()?;
+	let encoded = Program::<Constructed>::from_region(region, &[])?
+		.compile()?
+		.export_compiled(ArtifactLimits::default())?;
+	let changed = mutate_artifact(&encoded, |p| {
+		let outputs =
+			&mut p["finite_sources"][0]["certificates"][0]["location"]["Finite"]["outputs"];
+		if let Some(outputs) = outputs.as_array_mut() {
+			outputs.swap(1, 2);
+		}
+	})?;
+	expect_true!(matches!(
+		Program::<Executable>::load_compiled(&changed, ArtifactLimits::default()),
+		Err(quest_compile::ArtifactError::Invalid(_))
+	));
+	Ok(())
+}
+
+#[cfg(feature = "synthesis")]
+#[gtest]
+fn every_survivor_of_a_certified_rewrite_must_be_a_recorded_output() -> Result<()> {
+	let region = synthesized_region_with_surviving_leaf()?;
+	let next = region.provenance().next_occurrence();
+	let encoded = Program::<Constructed>::from_region(region, &[])?
+		.compile()?
+		.export_compiled(ArtifactLimits::default())?;
+	let forged = mutate_artifact(&encoded, |p| {
+		let source = &mut p["finite_sources"][0];
+		source["next_occurrence"] = usize::MAX.into();
+		let root = source["certificates"][0]["location"]["Finite"]["output"].clone();
+		for item in source["occurrences"].as_array_mut().into_iter().flatten() {
+			if item["provenance"] == root {
+				item["index"] = next.into();
+				break;
+			}
+		}
+	})?;
+	expect_true!(matches!(
+		Program::<Executable>::load_compiled(&forged, ArtifactLimits::default()),
+		Err(quest_compile::ArtifactError::Invalid(_))
+	));
+	Ok(())
+}
+
+#[cfg(feature = "synthesis")]
+#[gtest]
+fn a_later_unrelated_rewrite_cannot_take_a_certified_output_id() -> Result<()> {
+	let region = synthesized_region_with_surviving_leaf()?;
+	let encoded = Program::<Constructed>::from_region(region, &[])?
+		.compile()?
+		.export_compiled(ArtifactLimits::default())?;
+	let changed = mutate_artifact(&encoded, |p| {
+		let source = &mut p["finite_sources"][0];
+		let id = serde_json::json!({"index": source["node_count"], "identity": u64::MAX - 1});
+		source["node_count"] = usize::MAX.into();
+		let leaf = source["occurrences"]
+			.as_array()
+			.and_then(|items| items.iter().find(|item| item["index"] == 1))
+			.map(|item| item["provenance"].clone());
+		if let Some(history) = source["history"].as_array_mut() {
+			history.push(serde_json::json!({"id": id, "source": null, "inputs": [leaf]}));
+		}
+		for item in source["occurrences"].as_array_mut().into_iter().flatten() {
+			if item["index"] == 0 {
+				item["provenance"] = id.clone();
+			}
+		}
+	})?;
+	expect_true!(matches!(
+		Program::<Executable>::load_compiled(&changed, ArtifactLimits::default()),
+		Err(quest_compile::ArtifactError::Invalid(_))
+	));
+	Ok(())
+}
+
+#[cfg(feature = "synthesis")]
+#[gtest]
+fn certified_passes_read_successive_snapshots_before_the_final_publication() -> Result<()> {
+	use quest_compile::{Gate, NativeSynthesis, QuantumRegionBuilder, prelude::*};
+	let mut builder = QuantumRegionBuilder::new(1, 0)?;
+	for _ in 0..3 {
+		builder.gate(Gate::Rz(Angle::pi(1, 2)?), &[builder.qubit(0)?], &[])?;
+	}
+	let (region, _) = builder.finish()?.synthesize_rotations(
+		&NativeSynthesis::default(),
+		0.1,
+		23,
+		quest_compile::certified::Limits::default(),
+	)?;
+	let encoded = Program::<Constructed>::from_region(region, &[])?
+		.compile()?
+		.export_compiled(ArtifactLimits::default())?;
+	Program::<Executable>::load_compiled(&encoded, ArtifactLimits::default())?;
+	// Keep the same replacements and valid digest. The first two rotations
+	// may share an input while the third belongs to a later pass.
+	let with_snapshots = |inputs: [u64; 3]| {
+		mutate_artifact(&encoded, |p| {
+			let source = &mut p["finite_sources"][0];
+			source["ideal_snapshot"] = 4.into();
+			for (index, input) in inputs.into_iter().enumerate() {
+				source["certificates"][index]["location"]["Finite"]["input"] = input.into();
+			}
+		})
+	};
+	Program::<Executable>::load_compiled(&with_snapshots([1, 1, 2])?, ArtifactLimits::default())?;
+	for inputs in [[1, 2, 1], [1, 2, 4], [1, 2, 5]] {
+		let changed = with_snapshots(inputs)?;
+		expect_true!(
+			matches!(
+				Program::<Executable>::load_compiled(&changed, ArtifactLimits::default()),
+				Err(quest_compile::ArtifactError::Invalid(_))
+			),
+			"accepted inputs {inputs:?}"
+		);
+	}
+	Ok(())
+}
+
+#[cfg(feature = "synthesis")]
+#[gtest]
+fn deleted_replacements_still_require_disjoint_fresh_allocations() -> Result<()> {
+	use quest_compile::{Gate, NativeSynthesis, QuantumRegionBuilder, prelude::*};
+	let mut builder = QuantumRegionBuilder::new(1, 0)?;
+	for _ in 0..2 {
+		builder.gate(Gate::Rz(Angle::pi(1, 2)?), &[builder.qubit(0)?], &[])?;
+	}
+	let (region, _) = builder.finish()?.synthesize_rotations(
+		&NativeSynthesis::default(),
+		0.1,
+		23,
+		quest_compile::certified::Limits::default(),
+	)?;
+	let encoded = Program::<Constructed>::from_region(region, &[])?
+		.compile()?
+		.export_compiled(ArtifactLimits::default())?;
+	let deleted = mutate_artifact(&encoded, |p| {
+		p["finite_sources"][0]["occurrences"] = serde_json::json!([]);
+	})?;
+	Program::<Executable>::load_compiled(&deleted, ArtifactLimits::default())?;
+	// Both certificates consume the same snapshot. No other pass can
+	// allocate an occurrence between their fresh outputs.
+	let gap = mutate_artifact(&deleted, |p| {
+		let source = &mut p["finite_sources"][0];
+		source["next_occurrence"] = usize::MAX.into();
+		let outputs = &mut source["certificates"][1]["location"]["Finite"]["outputs"];
+		for output in outputs.as_array_mut().into_iter().flatten().skip(1) {
+			if let Some(index) = output["index"].as_u64() {
+				output["index"] = index.saturating_add(1).into();
+			}
+		}
+	})?;
+	expect_true!(matches!(
+		Program::<Executable>::load_compiled(&gap, ArtifactLimits::default()),
+		Err(quest_compile::ArtifactError::Invalid(_))
+	));
+	// A pass cannot read an occurrence allocated by the same pass,
+	// even when its ID and parent provenance agree with the first record.
+	let chained = mutate_artifact(&deleted, |p| {
+		let source = &mut p["finite_sources"][0];
+		let first = source["certificates"][0]["location"]["Finite"].clone();
+		let second = &mut source["certificates"][1]["location"]["Finite"];
+		second["occurrence"] = first["outputs"][1].clone();
+		second["outputs"][0] = first["outputs"][1].clone();
+		let root = second["output"].clone();
+		if let Some(history) = source["history"].as_array_mut() {
+			history.retain(|node| node["source"][1] != 1);
+			for node in history.iter_mut().filter(|node| node["id"] == root) {
+				node["inputs"][0] = first["output"].clone();
+			}
+		}
+	})?;
+	expect_true!(matches!(
+		Program::<Executable>::load_compiled(&chained, ArtifactLimits::default()),
+		Err(quest_compile::ArtifactError::Invalid(_))
+	));
+	let changed = mutate_artifact(&deleted, |p| {
+		let certs = &mut p["finite_sources"][0]["certificates"];
+		let mut reused = certs[0]["location"]["Finite"]["outputs"].clone();
+		reused[0] = certs[1]["location"]["Finite"]["occurrence"].clone();
+		certs[1]["location"]["Finite"]["outputs"] = reused;
+	})?;
+	expect_true!(matches!(
+		Program::<Executable>::load_compiled(&changed, ArtifactLimits::default()),
+		Err(quest_compile::ArtifactError::Invalid(_))
+	));
+	Ok(())
+}
+
+#[cfg(feature = "synthesis")]
+#[gtest]
+fn export_rejects_a_reconstructed_survivor_with_false_certificate_provenance() -> Result<()> {
+	use quest_compile::{ArtifactError, QuantumRegion};
+	let region = synthesized_region_with_surviving_leaf()?;
+	let mut occurrences = region.occurrences().clone();
+	let root = occurrences.first().or_fail()?.provenance;
+	let h = occurrences
+		.iter_mut()
+		.find(|item| item.id.index() == 1)
+		.or_fail()?;
+	verify_ne!(h.provenance, root)?;
+	h.provenance = root;
+	let rebuilt = QuantumRegion::from_parts(
+		region.owner(),
+		1,
+		0,
+		vec![],
+		occurrences,
+		vec![],
+		region.limits(),
+		region.provenance_arc().clone(),
+	)?;
+	let program = Program::<Constructed>::from_region(rebuilt, &[])?.compile()?;
+	expect_true!(matches!(
+		program.export_compiled(ArtifactLimits::default()),
+		Err(ArtifactError::Invalid(_))
+	));
+	Ok(())
+}
+
+#[cfg(feature = "synthesis")]
+#[gtest]
+fn exact_phase_merge_retains_a_certified_id_with_descendant_provenance() -> Result<()> {
+	use quest_compile::{
+		Gate, GenerationError, QuantumRegionBuilder, RotationGenerator, prelude::*,
+	};
+	use quest_math::{ApproxCertificate, Limits, Operation, Sequence, Target};
+	// Rz(−π) = iZ. Two scalar eighth turns expose a later exact phase merge.
+	struct PhaseAndZ;
+	impl RotationGenerator for PhaseAndZ {
+		fn synthesize_rotation(
+			&self,
+			target: &Target,
+			epsilon: f64,
+			_: u64,
+			limits: Limits,
+		) -> std::result::Result<ApproxCertificate, GenerationError> {
+			use quest_math::Gate::{W, Z};
+			let candidate = Sequence {
+				qubits: 1,
+				operations: [W, W, Z]
+					.into_iter()
+					.map(|gate| Operation {
+						gate,
+						targets: if gate == W { vec![] } else { vec![0] },
+						controls: vec![],
+					})
+					.collect(),
+			};
+			Ok(quest_math::certify_rotation(
+				&candidate,
+				target,
+				epsilon.to_bits(),
+				limits,
+			)?)
+		}
+	}
+	let mut builder = QuantumRegionBuilder::new(1, 0)?;
+	let first = builder.gate(Gate::Rz(Angle::pi(-1, 1)?), &[builder.qubit(0)?], &[])?;
+	let (synthesized, report) =
+		builder
+			.finish()?
+			.synthesize_rotations(&PhaseAndZ, 0.1, 1, Limits::default())?;
+	let (merged, _) = synthesized.optimize_exact()?;
+	verify_eq!(merged.occurrences().len(), 2)?;
+	let phase = merged.occurrences().first().or_fail()?;
+	verify_eq!(phase.id, first)?;
+	verify_ne!(phase.provenance, report.rotations[0].provenance)?;
+	let adjoint = merged.clone().into_unitary()?.adjoint()?.into_program();
+	for region in [merged, adjoint] {
+		let encoded = Program::<Constructed>::from_region(region, &[])?
+			.compile()?
+			.export_compiled(ArtifactLimits::default())?;
+		let loaded = Program::<Executable>::load_compiled(&encoded, ArtifactLimits::default())?;
+		let source = loaded.artifact_sources().first().or_fail()?;
+		expect_eq!(source.occurrences.len(), 2);
+		expect_eq!(source.certificates.len(), 1);
+		expect_eq!(source.next_occurrence, 3);
+	}
+	Ok(())
+}
+
+#[cfg(feature = "synthesis")]
+#[gtest]
+fn certificate_identities_must_belong_to_the_finite_history() -> Result<()> {
+	use quest_compile::{
+		Control, ControlState, Gate, NativeSynthesis, QuantumRegionBuilder, prelude::*,
+	};
+
+	let mut builder = QuantumRegionBuilder::new(2, 0)?;
+	builder.gate(
+		Gate::Rz(Angle::pi(1, 2)?),
+		&[builder.qubit(1)?],
+		&[Control::new(builder.qubit(0)?, ControlState::Zero)],
+	)?;
+	let (region, _) = builder.finish()?.synthesize_rotations(
+		&NativeSynthesis::default(),
+		0.1,
+		23,
+		quest_compile::certified::Limits::default(),
+	)?;
+	let encoded = Program::<Constructed>::from_region(region, &[])?
+		.compile()?
+		.export_compiled(ArtifactLimits::default())?;
+	let loaded = Program::<Executable>::load_compiled(&encoded, ArtifactLimits::default())?;
+	let source = loaded.artifact_sources().first().or_fail()?;
+	expect_gt!(source.next_occurrence, source.source_count);
+	let limit = u64::try_from(source.next_occurrence)?;
+	rejects_history_changes(
+		&encoded,
+		&[
+			("/certificates/0/location/Finite/occurrence/owner", u64::MAX),
+			("/certificates/0/location/Finite/occurrence/index", limit),
+			("/certificates/0/location/Finite/targets/0/owner", u64::MAX),
+			("/certificates/0/location/Finite/targets/0/index", 2),
+			(
+				"/certificates/0/location/Finite/controls/0/qubit/owner",
+				u64::MAX,
+			),
+			("/certificates/0/location/Finite/controls/0/qubit/index", 2),
+			("/certificates/0/location/Finite/controls/0/qubit/index", 1),
+			("/certificates/0/location/Finite/outputs/0/owner", u64::MAX),
+			("/certificates/0/location/Finite/outputs/0/index", limit),
+			("/certificates/0/location/Finite/outputs/1/index", 0),
+			("/certificates/0/location/Finite/output/identity", u64::MAX),
+			("/certificates/0/location/Finite/output/index", 2),
+			("/certificates/0/location/Finite/input", 0),
+		],
+	)?;
+	let moved = mutate_artifact(&encoded, |p| {
+		p["evidence"] = p["finite_sources"][0]["certificates"].clone();
+	})?;
+	expect_true!(matches!(
+		Program::<Executable>::load_compiled(&moved, ArtifactLimits::default()),
+		Err(quest_compile::ArtifactError::Invalid(_))
+	));
+	Ok(())
+}
+
+#[gtest]
+fn sparse_history_rejects_unreferenced_nodes_and_excess_register_width() -> Result<()> {
+	let encoded = sparse_artifact()?;
+	let orphan = mutate_artifact(&encoded, |p| {
+		if let Some(items) = p["finite_sources"][0]["occurrences"].as_array_mut() {
+			items.pop();
+		}
+	})?;
+	expect_true!(matches!(
+		Program::<Executable>::load_compiled(&orphan, ArtifactLimits::default()),
+		Err(quest_compile::ArtifactError::Invalid(_))
+	));
+	let wide = mutate_artifact(&encoded, |p| {
+		p["finite_sources"][0]["num_qubits"] = 3.into();
+	})?;
+	let mut limits = ArtifactLimits::default();
+	limits.compile.qubits = 2;
+	expect_true!(matches!(
+		Program::<Executable>::load_compiled(&wide, limits),
+		Err(quest_compile::ArtifactError::Budget)
+	));
 	Ok(())
 }

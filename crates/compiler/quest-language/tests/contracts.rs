@@ -2,6 +2,35 @@ use googletest::prelude::*;
 use quest_language::{GateKind, SourceError, SourceId, SourceSnapshot};
 
 #[gtest]
+fn depth_requires_a_valid_replay_order_even_for_parallel_measurements() -> Result<()> {
+	use quest_language::quantum::{Error, QuantumRegionBuilder, dependency_depths};
+	let mut builder = QuantumRegionBuilder::new(2, 2)?;
+	let a = builder.measure(builder.qubit(0)?, builder.bit(0)?)?;
+	let b = builder.measure(builder.qubit(1)?, builder.bit(1)?)?;
+	let edges = builder.finish()?.dependencies();
+	let mut other = QuantumRegionBuilder::new(1, 1)?;
+	let foreign = other.measure(other.qubit(0)?, other.bit(0)?)?;
+
+	verify_eq!(dependency_depths(&[(a, true), (b, true)], &edges)?, (1, 1))?;
+	expect_true!(matches!(
+		dependency_depths(&[(b, true), (a, true)], &edges),
+		Err(Error::Cycle)
+	));
+	for invalid in [
+		&[(a, true), (b, false), (a, true)][..],
+		&[(a, true), (b, false), (foreign, false)],
+		&[(a, false)],
+		&[(b, false)],
+	] {
+		expect_true!(matches!(
+			dependency_depths(invalid, &edges),
+			Err(Error::InvalidId)
+		));
+	}
+	Ok(())
+}
+
+#[gtest]
 fn controlled_gate_signature_separates_controls_from_targets() -> Result<()> {
 	let gate = GateKind::lookup("ccx")
 		.ok_or_else(|| std::io::Error::other("missing ccx"))?

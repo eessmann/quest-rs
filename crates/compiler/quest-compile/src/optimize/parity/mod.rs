@@ -20,16 +20,14 @@
 //! forecasts. They do not impose a wall-clock deadline or a process-RSS bound.
 use super::linear::{self, Work};
 use crate::ProvenanceGraph;
-use crate::{
-	Angle, Cnot, Error, Gate, LinearOptions, LinearRewrite, QuantumRegion, QubitId, RBig, Result,
-};
+use crate::{Angle, Cnot, Error, Gate, LinearOptions, LinearRewrite, QuantumRegion, RBig, Result};
 use dashu_base::BitTest;
 use dashu_base::Signed;
 use dashu_int::IBig;
 use quest_language::quantum::model::SemanticOperation;
 use std::{collections::BTreeMap, sync::Arc};
 mod bound;
-pub use bound::BoundParityPasses;
+pub use bound::{BoundParityPasses, replayed_parity};
 
 /// Straight-line adapter shared by program windows and external block frontends.
 /// Coefficients multiply mathematical pi; these DTOs are admitted on every call.
@@ -66,6 +64,7 @@ impl ParitySynthesis {
 }
 #[derive(Debug, Clone)]
 pub struct ParityReport {
+	source_binding: Option<Arc<crate::optimize::SourceBinding>>,
 	claim: crate::ScopedClaim,
 	pub before_operations: usize,
 	pub after_operations: usize,
@@ -73,18 +72,32 @@ pub struct ParityReport {
 	pub accepted_windows: usize,
 	/// Original occurrence offsets of the selected beam candidate window.
 	pub candidate_window: Option<(usize, usize)>,
+	/// Work charged against the pass limit, including one unit per binding
+	/// copied into a changed bound result's report. The shared ledger also
+	/// covers reconstruction and publication outside the pass.
 	pub work: usize,
 	pub rewrites: Vec<LinearRewrite>,
 	pub provenance: Arc<ProvenanceGraph>,
 }
 
 impl ParityReport {
+	/// Original ideal snapshot and parameter values for a changed bound input.
+	#[must_use]
+	pub fn source_binding(
+		&self,
+	) -> Option<(crate::RegionSnapshotId, &BTreeMap<crate::ParameterId, f64>)> {
+		self.source_binding
+			.as_deref()
+			.map(crate::optimize::SourceBinding::view)
+	}
+
 	pub(crate) const fn new(
 		input: crate::OptimizerSnapshot,
 		before_operations: usize,
 		provenance: Arc<ProvenanceGraph>,
 	) -> Self {
 		Self {
+			source_binding: None,
 			claim: crate::ScopedClaim::unchanged(input),
 			before_operations,
 			after_operations: before_operations,
@@ -519,9 +532,9 @@ fn adapter(operation: &SemanticOperation) -> Option<AffinePhaseOperation> {
 		_ => None,
 	}
 }
-fn operation(value: AffinePhaseOperation, owner: u64) -> Result<SemanticOperation> {
+fn operation(value: AffinePhaseOperation, region: &QuantumRegion) -> Result<SemanticOperation> {
 	let (gate, target) = match value {
-		AffinePhaseOperation::Cnot(gate) => return Ok(linear::cnot_operation(gate, owner)),
+		AffinePhaseOperation::Cnot(gate) => return linear::cnot_operation(gate, region),
 		AffinePhaseOperation::GlobalPhase { coefficient } => {
 			return Ok(SemanticOperation::GlobalPhase {
 				angle: Angle::rational_pi(coefficient)?,
@@ -540,11 +553,7 @@ fn operation(value: AffinePhaseOperation, owner: u64) -> Result<SemanticOperatio
 	};
 	Ok(SemanticOperation::Gate {
 		gate,
-		targets: vec![QubitId {
-			owner,
-			index: target,
-		}]
-		.into(),
+		targets: [region.qubit(target)?].into(),
 		controls: Arc::from([]),
 	})
 }
@@ -665,7 +674,7 @@ impl ParityPasses for QuantumRegion {
 		let operations = synthesized
 			.operations
 			.into_iter()
-			.map(|value| operation(value, self.owner()))
+			.map(|value| operation(value, &self))
 			.collect::<Result<Vec<_>>>()?;
 		let mut graph = ProvenanceGraph::edit(
 			Arc::clone(self.provenance_arc()),
@@ -772,7 +781,7 @@ impl ParityPasses for QuantumRegion {
 				let operations = result
 					.operations
 					.into_iter()
-					.map(|value| operation(value, self.owner()))
+					.map(|value| operation(value, &self))
 					.collect::<Result<Vec<_>>>()?;
 				work.charge(window.len())?;
 				let (replacement, rewrite) =

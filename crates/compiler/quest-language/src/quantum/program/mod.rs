@@ -2,8 +2,10 @@
 
 mod bound;
 mod builder;
+mod depth;
 mod fused;
 mod plan;
+mod publication;
 mod region;
 mod snapshot;
 mod unitary;
@@ -11,7 +13,8 @@ mod validate;
 
 pub use bound::BoundRegion;
 pub use builder::QuantumRegionBuilder;
-pub use fused::{FusedRegion, VerifiedFusionOrder};
+pub use depth::dependency_depths;
+pub use fused::VerifiedFusionOrder;
 pub use plan::RegionPlan;
 pub use region::QuantumRegion;
 pub use snapshot::{

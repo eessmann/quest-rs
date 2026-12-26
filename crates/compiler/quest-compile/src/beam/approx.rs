@@ -276,7 +276,6 @@ pub(super) fn approx_mitm_candidate_from_tracked(
 		local_work = report.local_work;
 		let mut budget = ProvenanceBudget::new(proof_limits);
 		let mut graph = budget.edit(&source)?;
-		let mut next = graph.next_occurrence();
 		for offset in start_offset..source.occurrences().len() {
 			let occurrence = source.occurrences().get(offset).ok_or(Error::InvalidId)?;
 			let operand_count = occurrence.operation.qubits().count();
@@ -374,7 +373,6 @@ pub(super) fn approx_mitm_candidate_from_tracked(
 						lifted.sequence(),
 						&interface,
 						region_source,
-						&mut next,
 						&mut budget,
 						&mut graph,
 					)?;
@@ -393,7 +391,7 @@ pub(super) fn approx_mitm_candidate_from_tracked(
 						source.occurrences().get(end..).ok_or(Error::InvalidId)?,
 					);
 					report.after_operations = output.len();
-					report.provenance = budget.finish(graph, next)?;
+					report.provenance = budget.finish(graph)?;
 					report.outcome = Some(MitmResult::Candidate(ApproxRegionCertificate {
 						occurrence: original_id,
 						input,

@@ -16,7 +16,7 @@ pub struct Region {
 	pub gate: bool,
 	pub oracle: Option<OracleId>,
 	/// True only for target-fused synthetic oracle regions inside a target publication.
-	/// Portable verification and Artifact v4 reject `terminal_fused == true`.
+	/// Portable verification and Artifact v5 reject `terminal_fused == true`.
 	#[cfg_attr(feature = "serde", serde(default))]
 	pub terminal_fused: bool,
 }

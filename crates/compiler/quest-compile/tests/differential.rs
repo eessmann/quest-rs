@@ -258,3 +258,91 @@ fn bound_parity_keeps_adjoint_rotation_angles_with_their_occurrences() -> Result
 	expect_lt!(error, 2e-12);
 	Ok(())
 }
+
+#[gtest]
+fn commuting_fusion_inversions_preserve_phase_in_every_control_sector() -> Result<()> {
+	let angle = Angle::pi(1, 3)?;
+	for (first, second, state) in [
+		(Gate::X, Gate::Rx(angle.clone()), ControlState::Zero),
+		(Gate::Y, Gate::Ry(angle.clone()), ControlState::Zero),
+		(Gate::S, Gate::Rz(angle.clone()), ControlState::Zero),
+		(Gate::H, Gate::X, ControlState::One),
+	] {
+		let mut builder = QuantumRegionBuilder::new(2, 0)?;
+		let q = builder.qubit(0)?;
+		let c = builder.qubit(1)?;
+		builder.global_phase(angle.clone(), &[])?;
+		let a = builder.gate(first, &[q], &[Control::new(c, ControlState::Zero)])?;
+		let b = builder.gate(second, &[q], &[Control::new(c, state)])?;
+		let source = builder.finish()?.bind(&[])?;
+		let [phase, earlier, later] = source.instructions() else {
+			return fail!("expected a global phase and two controlled gates");
+		};
+		let order = VerifiedFusionOrder::verify(
+			&source,
+			&[phase.id(), b, a],
+			vec![phase.clone(), later.clone(), earlier.clone()],
+			vec![
+				DependencyEdge {
+					before: b,
+					after: a,
+					kind: DependencyKind::Quantum
+				};
+				2
+			],
+			source.provenance_arc().clone(),
+		)?;
+		verify_eq!(order.instructions().get(1).map(Instruction::id), Some(b))?;
+		let (error, column) =
+			worst_column_instructions(2, source.instructions(), order.instructions())?;
+		expect_lt!(error, 1e-14, "column {column}");
+	}
+	Ok(())
+}
+
+#[gtest]
+fn exact_rewrite_can_reverse_source_ids_before_fusion_without_losing_phase() -> Result<()> {
+	let mut builder = QuantumRegionBuilder::new(2, 0)?;
+	let q = builder.qubit(0)?;
+	let negative = [Control::new(builder.qubit(1)?, ControlState::Zero)];
+	builder.global_phase(Angle::pi(1, 7)?, &[])?;
+	builder.gate(Gate::H, &[q], &negative)?;
+	let b = builder.gate(Gate::X, &[q], &negative)?;
+	let ideal = builder.finish()?;
+	let source = ideal.clone().bind(&[])?;
+	let [phase, h, x] = ideal.occurrences().as_slice() else {
+		return fail!("expected a global phase and controlled H and X");
+	};
+
+	// X H = H Z exactly. Reuse X's occurrence for Z and move it before H.
+	let mut z = x.clone();
+	let SemanticOperation::Gate { gate, .. } = &mut z.operation else {
+		return fail!("expected X");
+	};
+	*gate = Gate::Z;
+	let exact = QuantumRegion::from_parts(
+		ideal.owner(),
+		2,
+		0,
+		vec![],
+		vec![phase.clone(), z, h.clone()],
+		vec![],
+		ideal.limits(),
+		ideal.provenance_arc().clone(),
+	)?
+	.bind(&[])?;
+	source.check_exact_rewrite(
+		exact.instructions(),
+		exact.dependencies(),
+		exact.provenance(),
+	)?;
+	verify_ne!(source.source_snapshot_id(), exact.source_snapshot_id())?;
+	verify_eq!(exact.instructions().get(1).map(Instruction::id), Some(b))?;
+	let (fused, report) = exact.clone().fuse(FusionOptions::default())?;
+	verify_eq!(report.rewrites.len(), 1)?;
+	for published in [exact.instructions(), fused.instructions()] {
+		let (error, column) = worst_column_instructions(2, source.instructions(), published)?;
+		expect_lt!(error, 1e-14, "column {column}");
+	}
+	Ok(())
+}

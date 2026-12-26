@@ -58,6 +58,35 @@ and cannot drift out of sync with them. Parser, semantic, and runtime errors exp
 conversion helpers that preserve real resource quantities and use a typed generic
 cause when an error has no structured expected/found fields.
 
+`QuantumRegionBuilder` allocates finite qubit, bit, parameter, gate definition
+and occurrence identities. Read each identity through `owner()` and `index()`.
+Rewrites look up wires on their region and allocate replacement occurrences
+through the edited `ProvenanceGraph`. Its `source_count()` and `next_occurrence()`
+retain the original and extended ranges even after operations disappear.
+`QuantumRegion::from_parts` requires the original number of parameters,
+including any unused ones.
+
+`BoundRegion::check_exact_rewrite` checks proposed instructions, history
+and dependency reasons without publishing an executable. For fusion,
+pass the ordered source occurrence IDs to `VerifiedFusionOrder::verify`.
+The verifier checks each survivor against the original instruction and
+replays the binary history of each product against its consecutive inputs.
+External classical, sampling and explicit dependencies retain their own
+reasons even when several connect the same two operations.
+A verified order permits inspection only. It cannot certify matrix entries
+or produce an executable. Use the fusion passes in `quest-compile` for that.
+
+`OracleFragment::from_operations(qubits, operations, limits, tolerance, policy)`
+admits an independent coherent body in the supplied order. Its wires must
+share one owner and fit the local width. It checks operand shape, distinct
+matrix storage and per-matrix unitarity. The body carries no source snapshot
+or fusion claim.
+
+With `serde`, deserialize a finite identity into
+`quantum::evidence::RecordedId<T>`. Its `resolve(&builder)` method checks
+the original owner and the allocated range before returning a live identity.
+A signed control in historical evidence contains a recorded qubit.
+
 Optional features:
 
 - `serde`: serialization of diagnostic/source data and semantic gate identities;

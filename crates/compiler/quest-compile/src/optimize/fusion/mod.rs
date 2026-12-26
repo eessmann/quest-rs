@@ -2,10 +2,12 @@
 mod admission;
 mod order;
 mod prepare;
+mod region;
 pub use admission::FusionStatus;
 pub(super) use admission::{FusionUsage, MatrixLeases, Order};
 pub(super) use order::Products;
 pub(super) use prepare::Prepared;
+pub use region::FusedRegion;
 
 use crate::{
 	Control, ControlState, Error, Instruction, MatrixPolicy, NumericalOperator, Operation, QubitId,

@@ -1,8 +1,8 @@
 use googletest::{Result, prelude::*};
 use quest_compile::{
-	Angle, BudgetLedger, Control, ControlState, CostComparison, CostProfile, DeploymentKind,
-	DeploymentSnapshot, Error, Gate, OptimizationLimits, OptimizationTarget, QuantumRegionBuilder,
-	RegionPlan,
+	Angle, BudgetLedger, CliffordCost, Control, ControlState, CostComparison, CostProfile,
+	DeploymentKind, DeploymentSnapshot, Error, FusionOptions, Gate, NumericalPasses,
+	OptimizationLimits, OptimizationTarget, QuantumRegionBuilder, RegionPlan,
 };
 
 fn target() -> quest_compile::Result<OptimizationTarget> {
@@ -57,13 +57,113 @@ fn t_depth_crosses_explicit_edges_and_can_follow_a_shorter_path() -> Result<()> 
 	// The longer H-H-H path sets total depth. The T-H path sets T-depth.
 	builder.gate(Gate::Swap, &[b, c], &[])?;
 	builder.gate(Gate::Tdg, &[c], &[])?;
-	let plan = builder.finish()?.bind(&[])?.plan()?;
+	let region = builder.finish()?;
+	let ledger = BudgetLedger::new(OptimizationLimits::default());
+	let cost = CliffordCost::from_region(&region, &ledger)?;
+	expect_eq!((cost.t_depth(), cost.dependency_depth()), (2, 5));
+	let plan = region.bind(&[])?.plan()?;
 	expect_eq!(metrics(&plan)?, [2, 2, 1, 5, 7]);
 	Ok(())
 }
 
 #[gtest]
-fn t_depth_follows_stochastic_and_classical_dependencies_between_wires() -> Result<()> {
+fn parallel_measurements_have_depth_one_through_binding_and_fusion() -> Result<()> {
+	let mut builder = QuantumRegionBuilder::new(16, 16)?;
+	let mut measured = Vec::new();
+	for wire in 0..16 {
+		measured.push(builder.measure(builder.qubit(wire)?, builder.bit(wire)?)?);
+	}
+	let region = builder.finish()?;
+	expect_eq!(region.dependency_depth(), 1);
+	for &[before, after] in measured.array_windows() {
+		expect_true!(region.has_dependency(before, after)?);
+	}
+	let bound = region.bind(&[])?;
+	expect_eq!(bound.dependency_depth(), 1);
+	let plan = bound.clone().plan()?;
+	expect_eq!(plan.dependency_depth(), 1);
+	expect_eq!(plan.stochastic_order(), measured);
+	let (fused, report) = bound.fuse(FusionOptions::default())?;
+	expect_eq!((report.before_depth, report.after_depth), (1, 1));
+	expect_eq!(fused.dependency_depth(), 1);
+	expect_eq!(fused.stochastic_order(), measured);
+	Ok(())
+}
+
+#[gtest]
+fn sampling_edges_still_consume_the_full_depth_walk_budget() -> Result<()> {
+	// Both graphs have three instructions and two edges.
+	let baseline = BudgetLedger::new(OptimizationLimits::default());
+	CliffordCost::from_plan(
+		&gates(&[(Gate::T, 0), (Gate::H, 0), (Gate::Tdg, 0)])?,
+		&baseline,
+	)?;
+	let used = baseline.usage();
+	let mut builder = QuantumRegionBuilder::new(3, 3)?;
+	for wire in 0..3 {
+		builder.measure(builder.qubit(wire)?, builder.bit(wire)?)?;
+	}
+	let region = builder.finish()?;
+	let exact = BudgetLedger::new(OptimizationLimits::new(used.work, used.peak_bytes)?);
+	expect_eq!(
+		CliffordCost::from_region(&region, &exact)?.dependency_depth(),
+		1
+	);
+	expect_eq!(exact.usage(), used);
+	let short = BudgetLedger::new(OptimizationLimits::new(
+		used.work.saturating_sub(1),
+		used.peak_bytes,
+	)?);
+	expect_true!(matches!(
+		CliffordCost::from_region(&region, &short),
+		Err(Error::WorkLimit)
+	));
+	expect_eq!(short.usage().retained_bytes, 0);
+	let short = BudgetLedger::new(OptimizationLimits::new(
+		used.work,
+		used.peak_bytes.saturating_sub(1),
+	)?);
+	expect_true!(matches!(
+		CliffordCost::from_region(&region, &short),
+		Err(Error::StorageLimit)
+	));
+	expect_eq!(short.usage().retained_bytes, 0);
+	Ok(())
+}
+
+#[gtest]
+fn disjoint_measure_t_h_measure_circuits_share_one_t_layer() -> Result<()> {
+	let mut builder = QuantumRegionBuilder::new(16, 32)?;
+	for (wire, output) in (0..16).zip(16..32) {
+		let q = builder.qubit(wire)?;
+		builder.measure(q, builder.bit(wire)?)?;
+		builder.gate(Gate::T, &[q], &[])?;
+		builder.gate(Gate::H, &[q], &[])?;
+		builder.measure(q, builder.bit(output)?)?;
+	}
+	let region = builder.finish()?;
+	let ledger = BudgetLedger::new(OptimizationLimits::default());
+	let unbound = CliffordCost::from_region(&region, &ledger)?;
+	expect_eq!(region.dependency_depth(), 4);
+	let bound = region.bind(&[])?;
+	expect_eq!(bound.dependency_depth(), 4);
+	let plan = CliffordCost::from_plan(&bound.clone().plan()?, &ledger)?;
+	// Retain the explicit T gates so all three scores describe the same instructions.
+	let (fused, _) = bound.fuse(FusionOptions {
+		max_fused_operations: 1,
+		..FusionOptions::default()
+	})?;
+	expect_eq!(fused.dependency_depth(), 4);
+	for cost in [unbound, plan, CliffordCost::from_fused(&fused, &ledger)?] {
+		expect_eq!(cost.dependency_depth(), 4);
+		expect_eq!((cost.t_count(), cost.t_depth()), (16, 1));
+	}
+	expect_eq!(ledger.usage().retained_bytes, 0);
+	Ok(())
+}
+
+#[gtest]
+fn t_depth_follows_classical_dependencies_but_ignores_sampling_order() -> Result<()> {
 	let mut builder = QuantumRegionBuilder::new(3, 1)?;
 	let (first, measured, last) = (builder.qubit(0)?, builder.qubit(1)?, builder.qubit(2)?);
 	let flag = builder.bit(0)?;
@@ -73,7 +173,7 @@ fn t_depth_follows_stochastic_and_classical_dependencies_between_wires() -> Resu
 	builder.gate_if(flag, true, Gate::H, &[last], &[])?;
 	builder.gate(Gate::Tdg, &[last], &[])?;
 	let plan = builder.finish()?.bind(&[])?.plan()?;
-	expect_eq!(metrics(&plan)?, [2, 2, 0, 5, 5]);
+	expect_eq!(metrics(&plan)?, [2, 1, 0, 3, 5]);
 	Ok(())
 }
 

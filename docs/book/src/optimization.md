@@ -14,7 +14,7 @@ Portable passes (`Staged<T>`, `RegionPipeline`, `StructuredPipeline`,
 `PassClaim::NumericalRounding` (enforced by `PortableClaimKind`). Target
 publications (`TargetRegion`, `TargetProgram`, and opt-in `FusedRegion`) are
 pure-Rust and strictly terminal: they cannot re-enter portable passes, convert
-back to `BoundRegion`/`Program<Executable>`, or export Artifact v4. Pass any of
+back to `BoundRegion`/`Program<Executable>`, or export Artifact v5. Pass any of
 the four finalized publications (`Program<Executable>`, `TargetProgram`,
 `TargetRegion`, or `FusedRegion`) directly to `Environment::prepare` or
 `CollectiveEnvironment::prepare_coherent`.
@@ -42,6 +42,64 @@ approximation evidence for that step. `cumulative_error()` adds selected
 local allowances and can survive a later fusion. Only `GlobalCertified`
 supports a whole-program error bound from `operator_error_bound()`.
 
+### Comparing portable scores
+
+Read `outcome.report().before_score()` and `after_score()` after portable
+search. Each figure in `PortableScore` carries a `CostLabel` of `Exact(n)`,
+`UpperBound(n)` or `Unknown`. Finite regions have exact counts. Structured
+programs count each broadcast lane, measurement and reset separately.
+A barrier or payload acts once on all its wires. For example, `t q;` on
+a 16-qubit register contributes 16 operations in one T layer. Sharing a
+scalar control across the lanes makes them depend on one another.
+Sampling order alone adds no depth. Measurements into the same bit depend
+on each other even when the qubits differ. Writing separate bits of a
+register lets independent measurements share a layer.
+
+An unchanged whole-program import uses its finite dependency graph, including
+explicit dependencies between disjoint gates. An embedded or rewritten
+import may retain a dependency without a way to match its endpoints to the
+current instructions. In that case both depths are unknown. Loaded finite
+histories also leave depths unknown because they omit the dependency graph.
+
+For a branch the compiler bounds each count by the larger arm and leaves
+depths unknown. Dynamic indices and unresolved measurement feedback can
+also leave depths unknown while operation counts stay exact. Reachable
+calls, powers and loops give unknown scores until the compiler can
+account for the entire execution.
+
+`ExactReduction` compares operations and then dependency depth. The named
+fields of `PortableScore::CliffordT` compare in order of T-count, T-depth,
+multi-qubit gate count, dependency depth and total operations. Only an
+exact tie moves the comparison to the next figure. For example, an upper
+bound of three beats an exact four, while an upper bound of four leaves
+the comparison inconclusive. Search replaces the incumbent only when
+`candidate.compare(incumbent)?` gives `Some(Ordering::Less)`. A result of
+`None` retains the incumbent and its claim. Comparing different objectives
+returns an error.
+
+### Admission during portable search
+
+Both objectives charge the input and its first score to the request ledger.
+If either fails, search returns an error. Later proposals reserve storage
+before copying the incumbent and charge generation, verification and scoring
+even if the comparison is inconclusive. A loop with an unknown score still
+costs work for every instruction in its body. The structured passes reserve
+their configured working storage (64 MiB by default) alongside the live
+programs. Bound search also holds the ideal result while it binds and
+checks the new executable against the original.
+
+When an optional proposal reaches the shared work or storage limit, inspect
+`outcome.stop_reason()` for `WorkLimit` or `StorageLimit`. The outcome keeps
+the last admitted program, score and claim. Its `budget()` includes work
+spent on discarded proposals. Their temporary storage contributes to
+`peak_bytes` and is released before publication.
+
+After `staged.apply(PortableBeamPass(options, beam), &ledger)`, read the
+same reason from `report.stop_reason()`. The report covers only that pass.
+The stage keeps earlier claims and adds each error contribution once.
+If the required rollback copy cannot fit, `apply` returns a `StageError`
+with the untouched input before cloning it.
+
 ### Migrating a caller
 
 Keep the consuming calls and tuple returns. Replace `evidence()`,
@@ -57,11 +115,42 @@ and `claim().output()` in place of the old `input_snapshot` and
 `Error::WorkLimit` and `Error::StorageLimit` on mandatory admission.
 
 A symbolic pass names `OptimizerSnapshot::Region`, a bound pass names
-`Bound`, and verified SSA uses `Structured`. Even after `Optimizer::from_region`,
-`snapshot_id()` on the optimizer, input and outcome identifies a bound
-executable. Use `source_snapshot_id()` on the input or outcome for the
-original finite source retained for binding. Two bindings can share the
-source while having different executable identities.
+`Bound`, and verified SSA uses `Structured`. Two bindings of one ideal
+region share its `source_snapshot_id()` and have distinct executable
+`snapshot_id()` values. An exact rewrite that changes a bound region
+gets both a new ideal source and a new executable identity. Read the
+input's ideal snapshot ID and parameter values from
+`PortableSearchReport::source_binding()` or `ParityReport::source_binding()`.
+Both return `None` for an unchanged result or an unbound pass. The report
+retains the binding while any clone survives.
+
+Use `BoundRegion::check_exact_rewrite` to validate proposed instructions,
+dependencies and history. This returns `()` on success. The compiler
+replays the binding and checks the live claim linking the two ideal
+snapshots before it publishes the independently bound replacement.
+`QuantumRegion::from_parts` requires the entire parameter list, including
+parameters unused by the surviving gates.
+
+Pass the ordered source occurrence IDs as the second argument to
+`VerifiedFusionOrder::verify`. Each ID occurs exactly once. A survivor
+keeps its instruction, including its operands and angle targets. A
+numerical product needs a binary history of consecutive factors even
+when it reuses the first ID. Every external dependency retains its
+reason after contraction. Sampling edges preserve replay order and
+cannot stand in for physical dependencies.
+
+A verified order lets you inspect a proposed schedule. For example, both
+I and −I have the right shape and history for a contraction of X followed
+by X, yet −I reverses every amplitude. Only the compiler constructs and
+publishes executable products. Replace `bound.into_fused(order)` with
+`bound.fuse(options)?` to get a `quest_compile::FusedRegion` and its
+report. Use `bound.optimize_for(&target)?` for target optimization.
+
+To build a standalone oracle, replace `OracleFragment::from_fused` with
+`OracleFragment::from_operations(qubits, operations, limits, tolerance, policy)`.
+The operation list is checked afresh for coherent operations, wire ownership
+and range, storage limits and numerical unitarity. The resulting oracle
+carries no source identity or fusion claim.
 
 ### Choosing an approximation policy
 
@@ -141,6 +230,10 @@ If the circuit applies A then B, the fused matrix is `B * A`. The first
 target supplies the least significant local bit. Identical ordered signed
 controls stay external. Differing controls are embedded into the matrix
 so each factor acts as the identity in its own inactive sectors.
+The verifier checks target order by first appearance. When a later
+factor changes the controls, the shared controls follow the targets
+already accumulated. Then each new factor contributes its targets and
+controls in order, skipping wires already included.
 All wires count towards the width limit. A single target with four shared controls therefore needs a limit
 of at least five, even for a two-by-two product.
 
@@ -308,6 +401,10 @@ A smaller value at the first difference wins.
 4. Longest dependency path counting every instruction.
 5. Total instructions, including barriers and effects.
 
+Both depths follow wire, classical and explicit dependencies. Sampling order
+alone adds no depth. For example, measuring 16 disjoint qubits into separate
+bits takes one layer. Replay still samples in order for a given seed.
+
 This is a structural objective for one circuit. An oracle counts as one
 instruction. Arbitrary rotations receive no assumed T synthesis cost.
 Structured search compares changed blocks separately, preserving static
@@ -407,7 +504,22 @@ a test circuit supplies no bound for other inputs.
 
 `export_compiled(ArtifactLimits)` serializes the optimized SSA, scalar capture bits, exact targets, numerical payloads, oracle banks and numerical admission tolerances, source locations, original finite binding/provenance records, conventions, publication identity and resource limits. Its SHA-256 envelope detects corruption; it is not a mathematical certificate.
 
-`Program<Executable>::load_compiled` checks the version and conventions, checks the digest, applies caller resource limits, independently verifies the executable SSA and source syntax, validates captures and payload interfaces, and reconstructs numerical/oracle admissions. It retains the serialized executable graph even when it differs from source syntax. Native resources and prepared dispatch records are rebuilt. Incompatible versions require rebuilding from source.
+`Program<Executable>::load_compiled` checks the version and conventions, checks the digest, applies caller resource limits, independently verifies the executable SSA and source syntax, validates captures and payload interfaces, and reconstructs numerical/oracle admissions. It retains the serialized executable graph even when it differs from source syntax. Native resources and prepared dispatch records are rebuilt. The loader accepts only version 5. Rebuild older files from source.
+
+A rewrite may remove the highest numbered operation, leave gaps, or allocate
+new occurrences. Version 5 saves the original owner, qubit and parameter counts,
+the occurrence limits before and after rewrites, and the full provenance node
+count. The loader checks each recorded identity against its own range. A source
+leaf must name an original operation. A replacement may use a later number.
+Only nodes reachable from surviving operations or local certificates are
+stored, so a certified rewrite remains traceable even if it emitted no gates.
+
+Export and load check a rotation certificate against that history. An empty
+replacement consumes the input ID. Otherwise the first gate reuses that ID
+and the remaining gates receive consecutive fresh IDs. Later rewrites may
+delete those gates or keep an ID with provenance tracing back to the
+certified rewrite. Execution order can change independently of allocation
+order.
 
 Persisted rotation records have the explicit scope `HistoricalLocalCertificate`. They retain original input/output identities, occurrences, interfaces and emitted operation identities, and their local target/candidate relation is independently checked on load. They grant no current-executable equivalence or whole-program error capability after later rewrites. Finite-region synthesis attaches these records to immutable provenance, so binding, normal common-program import and compiled export retain them automatically.
 

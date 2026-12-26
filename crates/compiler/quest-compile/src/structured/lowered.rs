@@ -101,7 +101,7 @@ impl Program<Executable> {
 	pub const fn provenance(&self) -> &crate::PortableProvenance {
 		self.state.verified.provenance()
 	}
-	/// Historical portable claims loaded from Artifact v4 (data, not live proofs).
+	/// Historical portable claims loaded from Artifact v5 (data, not live proofs).
 	#[must_use]
 	pub fn historical_claims(&self) -> &[crate::PortableClaimEntry] {
 		self.state.verified.provenance().historical_claims()
@@ -154,11 +154,6 @@ impl Program<Executable> {
 	#[must_use]
 	pub fn embedded_regions(&self) -> &[Arc<crate::BoundRegion>] {
 		&self.state.verified.state.embedded_origins
-	}
-	pub(crate) fn current_finite_origin(&self) -> Option<&crate::BoundRegion> {
-		(self.ssa().snapshot() == self.state.verified.state.origin_snapshot)
-			.then(|| self.finite_origin())
-			.flatten()
 	}
 	/// Retained finite source, including binding obligations, occurrence spans and provenance.
 	#[must_use]

@@ -1,8 +1,7 @@
 //! Bound finite quantum region, replacement admission, dependency depth, and plan checks.
 use super::{
-	BoundSnapshotId, DependencyEdge, DependencyKind, FusedRegion, ProgramLimits,
-	QuantumRegionBuilder, RegionPlan, RegionSnapshotId, VerifiedFusionOrder,
-	fresh_bound_snapshot_id, fused::check_order, snapshot::add_retained,
+	BoundSnapshotId, DependencyEdge, DependencyKind, ProgramLimits, QuantumRegionBuilder,
+	RegionPlan, RegionSnapshotId, fused::check_order, snapshot::add_retained,
 };
 use crate::{
 	angle::ParameterId,
@@ -17,6 +16,23 @@ use std::{
 	sync::Arc,
 };
 
+/// An immutable executable with the identity of the region that was bound.
+/// Proposed instructions can be checked but cannot acquire this binding.
+///
+/// ```compile_fail,E0599
+/// use quest_language::quantum::BoundRegion;
+/// fn adopt(source: BoundRegion, other: BoundRegion) {
+///     source.publish_exact_rewrite(other.instructions().to_vec(),
+///         other.dependencies().to_vec(), other.provenance_arc().clone());
+/// }
+/// ```
+///
+/// ```compile_fail,E0599
+/// use quest_language::quantum::BoundRegion;
+/// fn adopt(candidate: BoundRegion, source: &BoundRegion) -> BoundRegion {
+///     candidate.preserve_source_snapshot(source)
+/// }
+/// ```
 #[derive(Debug, Clone)]
 pub struct BoundRegion {
 	pub(super) storage: StorageUsage,
@@ -55,24 +71,26 @@ impl BoundRegion {
 	/// # Errors
 	/// Rejects invalid semantic candidates, incompatible interfaces, and configured resource limits.
 	pub fn retained_bytes_with(&self, storage: &mut RetainedStorage) -> Result<usize> {
-		storage.measure(|walk| self.measure(walk))
+		storage.measure(|walk| {
+			self.measure(
+				&self.instructions,
+				self.instructions.capacity(),
+				self.dependencies.capacity(),
+				self.provenance(),
+				walk,
+			)
+		})
 	}
-	fn measure(&self, storage: &mut StagedStorage<'_>) -> Result<usize> {
+
+	pub(super) fn measure(
+		&self,
+		instructions: &[Instruction],
+		instruction_capacity: usize,
+		dependency_capacity: usize,
+		provenance: &ProvenanceGraph,
+		storage: &mut StagedStorage<'_>,
+	) -> Result<usize> {
 		let mut bytes = size_of::<Self>();
-		add_retained(
-			&mut bytes,
-			self.instructions
-				.capacity()
-				.checked_mul(size_of::<Instruction>())
-				.ok_or(Error::Budget("bound storage"))?,
-		)?;
-		add_retained(
-			&mut bytes,
-			self.dependencies
-				.capacity()
-				.checked_mul(size_of::<DependencyEdge>())
-				.ok_or(Error::Budget("bound storage"))?,
-		)?;
 		add_retained(
 			&mut bytes,
 			self.bindings
@@ -80,8 +98,41 @@ impl BoundRegion {
 				.checked_mul(const { size_of::<(ParameterId, f64)>() + 5 * size_of::<usize>() })
 				.ok_or(Error::Budget("bound storage"))?,
 		)?;
-		add_retained(&mut bytes, self.provenance.retained_bytes()?)?;
-		for instruction in &self.instructions {
+		add_retained(
+			&mut bytes,
+			Self::schedule_bytes(
+				instructions,
+				instruction_capacity,
+				dependency_capacity,
+				provenance,
+				storage,
+			)?,
+		)?;
+		Ok(bytes)
+	}
+
+	pub(super) fn schedule_bytes(
+		instructions: &[Instruction],
+		instruction_capacity: usize,
+		dependency_capacity: usize,
+		provenance: &ProvenanceGraph,
+		storage: &mut StagedStorage<'_>,
+	) -> Result<usize> {
+		let mut bytes = 0;
+		add_retained(
+			&mut bytes,
+			instruction_capacity
+				.checked_mul(size_of::<Instruction>())
+				.ok_or(Error::Budget("bound storage"))?,
+		)?;
+		add_retained(
+			&mut bytes,
+			dependency_capacity
+				.checked_mul(size_of::<DependencyEdge>())
+				.ok_or(Error::Budget("bound storage"))?,
+		)?;
+		add_retained(&mut bytes, provenance.retained_bytes()?)?;
+		for instruction in instructions {
 			if let Some(source) = &instruction.source {
 				add_retained(
 					&mut bytes,
@@ -126,7 +177,7 @@ impl BoundRegion {
 	pub fn instructions(&self) -> &[Instruction] {
 		&self.instructions
 	}
-	/// Longest retained dependency path, with every operation costing one.
+	/// Longest dependency path excluding sampling order, counting each operation once.
 	#[must_use]
 	pub fn dependency_depth(&self) -> usize {
 		self.dependency_depths_by(|_| false).0
@@ -135,27 +186,7 @@ impl BoundRegion {
 		&self,
 		selected: impl Fn(&Instruction) -> bool,
 	) -> (usize, usize) {
-		let mut incoming: BTreeMap<_, Vec<_>> = BTreeMap::new();
-		for edge in &self.dependencies {
-			incoming.entry(edge.after).or_default().push(edge.before);
-		}
-		let mut depths = BTreeMap::new();
-		let mut maximum = (0, 0);
-		for instruction in &self.instructions {
-			// The two longest paths may have different predecessors.
-			let (all, subset) = incoming
-				.get(&instruction.id)
-				.into_iter()
-				.flatten()
-				.filter_map(|a| depths.get(a).copied())
-				.fold((0usize, 0usize), |(a, b), (x, y)| (a.max(x), b.max(y)));
-			// Both lengths are bounded by the admitted instruction count.
-			let all = all.saturating_add(1);
-			let subset = subset.saturating_add(usize::from(selected(instruction)));
-			depths.insert(instruction.id, (all, subset));
-			maximum = (maximum.0.max(all), maximum.1.max(subset));
-		}
-		maximum
+		super::depth::instruction_depths(&self.instructions, &self.dependencies, selected)
 	}
 	/// Check instruction identities and dependency order before publishing the plan.
 	/// # Errors
@@ -179,103 +210,87 @@ impl BoundRegion {
 	pub const fn provenance_arc(&self) -> &Arc<ProvenanceGraph> {
 		&self.provenance
 	}
-	/// Preserve the original region snapshot identity across a checked symbolic
-	/// candidate binding whose source is derived from `source`.
-	#[must_use]
-	pub const fn preserve_source_snapshot(mut self, source: &Self) -> Self {
-		self.source_snapshot_id = source.source_snapshot_id;
-		self
-	}
-
-	/// Consume a bound region through a verified fusion order into a strictly
-	/// terminal `FusedRegion`. Cannot convert back to `BoundRegion` or `RegionPlan`.
-	/// # Errors
-	/// Rejects foreign witnesses, invalid storage accounting, or exceeded limits.
-	pub fn into_fused(self, order: VerifiedFusionOrder) -> Result<FusedRegion> {
-		FusedRegion::from_verified(self, order)
-	}
-
-	/// Publish a checked exact portable rewrite over this bound region.
+	/// Check the structural obligations of a proposed exact rewrite.
 	///
-	/// Preserves `source_snapshot_id` and `bindings` immutably, rejects any
-	/// fabricated numerical, channel, oracle, conditional, measurement, or reset
-	/// operation not present in the input, checks mandatory non-`Quantum` edge
-	/// preservation, validates limits, and mints a fresh `BoundSnapshotId`.
+	/// This validates ordering, effects and dependencies. Only the compiler
+	/// can link the two executable snapshots with a live rewrite claim.
 	///
 	/// # Errors
-	/// Rejects invalid IDs, fabricated effects/payloads, dropped mandatory
-	/// dependencies, cyclic dependencies, or exceeded limits.
-	pub fn publish_exact_rewrite(
-		mut self,
-		instructions: Vec<Instruction>,
-		dependencies: Vec<DependencyEdge>,
-		provenance: Arc<ProvenanceGraph>,
-	) -> Result<Self> {
-		let owner = self
-			.instructions
-			.first()
-			.map(|i| i.id.owner)
-			.or_else(|| self.bindings.keys().next().map(|p| p.owner))
-			.or_else(|| instructions.first().map(|i| i.id.owner));
+	/// Rejects invalid identities, altered effects, missing dependencies,
+	/// cycles or exceeded limits.
+	pub fn check_exact_rewrite(
+		&self,
+		instructions: &[Instruction],
+		dependencies: &[DependencyEdge],
+		provenance: &ProvenanceGraph,
+	) -> Result<()> {
+		let owner = self.provenance.owner();
+		if provenance.owner() != owner {
+			return Err(Error::InvalidId);
+		}
 		let mut validator =
 			QuantumRegionBuilder::with_limits(self.num_qubits, self.num_bits, self.limits)?;
-		if let Some(owner) = owner {
-			validator.owner = owner;
-		}
+		validator.owner = owner;
 		if instructions.len() > self.limits.max_operations {
 			return Err(Error::Budget("operation count"));
 		}
-		let source_ids: BTreeSet<_> = self.instructions.iter().map(|i| i.id).collect();
-		let mut ids = BTreeSet::new();
-		for instruction in &instructions {
+		if dependencies.len() > self.limits.max_dependencies {
+			return Err(Error::Budget("dependency count"));
+		}
+		let mut fixed: BTreeMap<_, _> = self
+			.instructions
+			.iter()
+			.filter(|i| i.operation.contains_non_unitary_or_opaque())
+			.map(|i| (i.id, i))
+			.collect();
+		for instruction in instructions {
 			provenance.node(instruction.provenance)?;
-			if Some(instruction.id.owner) != owner || !ids.insert(instruction.id) {
+			if !provenance.owns(instruction.id) {
 				return Err(Error::InvalidId);
 			}
-			// Exact portable rewrites may emit gates, global phases, and barriers,
-			// or retain existing opaque/effectful occurrences by ID.
-			if instruction.operation.contains_non_unitary_or_opaque()
-				&& !source_ids.contains(&instruction.id)
-			{
-				return Err(Error::Unsupported(
-					"exact rewrite cannot introduce numerical or effectful operations",
-				));
-			}
 			validator.validate_bound_operation(&instruction.operation, 0)?;
+			if instruction.operation.contains_non_unitary_or_opaque()
+				&& fixed.remove(&instruction.id) != Some(instruction)
+			{
+				return Err(Error::Unsupported("exact rewrite changed fixed operation"));
+			}
+		}
+		if !fixed.is_empty() {
+			return Err(Error::Unsupported("exact rewrite dropped fixed operation"));
 		}
 		let retained_mandatory: BTreeSet<_> = dependencies
 			.iter()
 			.filter(|edge| edge.kind != DependencyKind::Quantum)
-			.map(|edge| (edge.before, edge.after))
+			.map(|edge| (edge.before, edge.after, edge.kind))
 			.collect();
 		for edge in &self.dependencies {
 			if edge.kind == DependencyKind::Quantum {
 				continue;
 			}
-			if !ids.contains(&edge.before)
-				|| !ids.contains(&edge.after)
-				|| !retained_mandatory.contains(&(edge.before, edge.after))
-			{
+			if !retained_mandatory.contains(&(edge.before, edge.after, edge.kind)) {
 				return Err(Error::Unsupported("lost mandatory dependency"));
 			}
 		}
-		self.instructions = instructions;
-		self.dependencies = dependencies;
-		self.provenance = provenance;
-		self.snapshot_id = fresh_bound_snapshot_id()?;
-		self.check_plan()?;
+		check_order(instructions, dependencies)?;
+		super::publication::check_wire_edges(instructions, dependencies)?;
 		let mut staged = validator.storage.stage();
-		let bytes = self.measure(&mut staged)?;
-		self.storage = staged.admit(self.limits.max_matrix_bytes)?;
-		let history = self.provenance.retained_bytes()?;
+		let bytes = self.measure(
+			instructions,
+			instructions.len(),
+			dependencies.len(),
+			provenance,
+			&mut staged,
+		)?;
+		let storage = staged.admit(self.limits.max_matrix_bytes)?;
+		let history = provenance.retained_bytes()?;
 		let metadata = bytes
-			.checked_sub(self.storage.matrix_bytes)
-			.and_then(|bytes| bytes.checked_sub(history))
-			.and_then(|bytes| bytes.checked_sub(size_of::<Self>()))
+			.checked_sub(storage.matrix_bytes)
+			.and_then(|n| n.checked_sub(history))
+			.and_then(|n| n.checked_sub(size_of::<Self>()))
 			.ok_or(Error::Budget("compiled region storage"))?;
 		if history > self.limits.max_provenance_bytes || !self.limits.fits_metadata(metadata) {
 			return Err(Error::Budget("compiled region storage"));
 		}
-		Ok(self)
+		Ok(())
 	}
 }

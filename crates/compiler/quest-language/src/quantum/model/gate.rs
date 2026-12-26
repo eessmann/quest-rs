@@ -10,12 +10,29 @@ use std::collections::BTreeMap;
 macro_rules! owned_id {
 	($name:ident) => {
 		#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-		#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+		#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+		#[doc = concat!(
+					"An identity allocated by its finite program. Its index is read-only.\n",
+					"```compile_fail,E0616\n",
+					"fn forge(mut id: quest_language::quantum::", stringify!($name), ") { id.index = 1; }\n",
+					"```",
+				)]
+		#[cfg_attr(feature = "serde", doc = concat!(
+					"\nSerialized data cannot create a live identity directly.\n",
+					"```compile_fail,E0277\n",
+					"fn forge(json: &str) { let _ = serde_json::from_str::<quest_language::quantum::",
+					stringify!($name), ">(json); }\n",
+					"```",
+				))]
 		pub struct $name {
-			pub owner: u64,
-			pub index: usize,
+			pub(in crate::quantum) owner: u64,
+			pub(in crate::quantum) index: usize,
 		}
 		impl $name {
+			#[must_use]
+			pub const fn owner(self) -> u64 {
+				self.owner
+			}
 			#[must_use]
 			pub const fn index(self) -> usize {
 				self.index
@@ -36,7 +53,7 @@ pub enum ControlState {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Control {
 	qubit: QubitId,
 	state: ControlState,

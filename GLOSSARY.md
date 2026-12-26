@@ -342,7 +342,7 @@ A **checked algebraic rewrite** preserves the ideal action under the preconditio
 
 A **local certificate** checks a named replacement against its target. A **whole-program bound** also requires a proof that all relevant effects permit composition and that execution counts are bounded. **Numerical rounding** identifies a change through floating-point composition with no certified error bound.
 
-A **fusion order** lists each input occurrence exactly once in application order. Each product covers consecutive factors in that order. An internal explicit dependency can collapse only when the verified order preserves it.
+A **fusion order** lists each input occurrence exactly once in application order. Each product covers consecutive factors in that order. An internal explicit dependency can collapse only when the verified order preserves it. Each external dependency keeps its reason, including when several reasons connect the same pair.
 
 **Matrix work** charges 16 × d³ units before each attempted dense product of dimension d. A rejected product consumes work too.
 
@@ -358,7 +358,7 @@ A portable estimate of work and matrix storage in a bound region. Each **logical
 The quantities used to compare two programs under one objective and register deployment. A native forecast describes prepared payloads and dispatch recipes. A structural forecast describes the circuit's dependency graph. Both carry communication evidence.
 
 **T-depth**:
-The largest number of explicit T or T† gates along any dependency path. Gates on independent wires can share a layer. An intervening operation can connect two layers without adding a T gate.
+The largest number of explicit T or T† gates along any path of wire, classical or explicit dependencies. Sampling order alone does not form a dependency path. Gates on independent wires can share a layer. An intervening operation can connect two layers without adding a T gate.
 
 **Cost summary**:
 What one **routine** costs: its gate counts, its distinct matrices and its **path tables**. It is built from the summaries of the routines it calls, without expanding them, and feeds every estimate and forecast.

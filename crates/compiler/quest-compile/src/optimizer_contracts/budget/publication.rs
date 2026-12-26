@@ -14,6 +14,36 @@ fn bytes(value: usize) -> Result<u64> {
 }
 
 impl BudgetLedger {
+	// Reconstruction, independent replay and final publication each walk
+	// the input graph. Include the ordered indices for occurrences, wire
+	// hazards and edge reasons, in addition to graph metadata and payload
+	// walk scratch. Shared matrices remain charged to their live owners.
+	pub(crate) fn reserve_bound_check(
+		&self,
+		input: &BoundRegion,
+		metadata: u64,
+	) -> Result<BudgetLease> {
+		let entries = input
+			.instructions()
+			.len()
+			.saturating_add(input.dependencies().len())
+			.saturating_add(input.binding_storage().len());
+		let entries = u64::try_from(entries).map_err(|_| Error::WorkLimit)?;
+		let work = entries
+			.saturating_mul(64)
+			.saturating_add(metadata.div_ceil(64))
+			.saturating_add(
+				u64::try_from(input.storage_walk_work()).map_err(|_| Error::WorkLimit)?,
+			);
+		let bytes = metadata
+			.saturating_mul(3)
+			.saturating_add(entries.saturating_mul(1024))
+			.saturating_add(
+				u64::try_from(input.storage_walk_bytes()).map_err(|_| Error::StorageLimit)?,
+			);
+		self.reserve(BudgetCategory::Verification, work, bytes)
+	}
+
 	pub(crate) fn admit_bound(&self, program: &BoundRegion, report: usize) -> Result<BudgetLease> {
 		self.admit_program(
 			program.storage_walk_bytes(),

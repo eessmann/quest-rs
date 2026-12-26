@@ -18,8 +18,8 @@ fn digest(value: &str) -> String {
 		.map(|byte| format!("{byte:02x}"))
 		.collect()
 }
-const VERSION: u32 = 4;
-const CONVENTIONS: &str = "quest-ssa-v1;target0-lsb;full-phase;signed-controls;binary64-captures;exact-affine-distinct;portable-v4";
+const VERSION: u32 = 5;
+const CONVENTIONS: &str = "quest-ssa-v1;target0-lsb;full-phase;signed-controls;binary64-captures;exact-affine-distinct;portable-v5";
 #[derive(Debug, Clone, Copy)]
 pub struct ArtifactLimits {
 	pub bytes: usize,
@@ -161,7 +161,7 @@ impl Program<Executable> {
 			.any(|region| region.terminal_fused)
 		{
 			return Err(ArtifactError::Invalid(
-				"target-fused region cannot be exported in portable Artifact v4".into(),
+				"target-fused region cannot be exported in portable Artifact v5".into(),
 			));
 		}
 		let claims = self.provenance().export_entries()?;
@@ -199,6 +199,7 @@ impl Program<Executable> {
 			..limits
 		};
 		for source in &publication.finite_sources {
+			source.validate(limits.compile)?;
 			for certificate in &source.certificates {
 				validate_evidence(certificate, proof_limits)?;
 			}
@@ -272,10 +273,13 @@ impl Program<Executable> {
 			..limits
 		};
 		for evidence in &p.evidence {
+			if let crate::EvidenceLocation::Finite { .. } = evidence.location {
+				return Err(invalid("finite certificate without finite history"));
+			}
 			validate_evidence(evidence, proof_limits)?;
 		}
 		for evidence in &p.finite_sources {
-			evidence.validate()?;
+			evidence.validate(compile)?;
 			for certificate in &evidence.certificates {
 				validate_evidence(certificate, proof_limits)?;
 			}
@@ -285,7 +289,7 @@ impl Program<Executable> {
 		}
 		if p.program.regions.iter().any(|region| region.terminal_fused) {
 			return Err(ArtifactError::Invalid(
-				"target-fused region rejected in portable Artifact v4".into(),
+				"target-fused region rejected in portable Artifact v5".into(),
 			));
 		}
 		let typed = TypedModule::from_compiled_parts(p.source, p.program, compile)

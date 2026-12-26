@@ -195,7 +195,7 @@ fn program_candidate_can_start_after_an_earlier_affine_window() -> Result<()> {
 }
 
 #[gtest]
-fn bound_symbolic_parity_cancels_only_after_original_binding_and_keeps_source_identity()
+fn bound_symbolic_parity_cancels_only_after_original_binding_and_claims_a_fresh_result()
 -> Result<()> {
 	use quest_compile::{Angle, Gate, QuantumRegionBuilder};
 	let mut builder = QuantumRegionBuilder::new(1, 0)?;
@@ -222,7 +222,10 @@ fn bound_symbolic_parity_cancels_only_after_original_binding_and_keeps_source_id
 		report.claim().output(),
 		quest_compile::OptimizerSnapshot::Bound(candidate.snapshot_id())
 	);
-	expect_eq!(candidate.source_snapshot_id(), bound.source_snapshot_id());
+	expect_ne!(candidate.source_snapshot_id(), bound.source_snapshot_id());
+	let (origin, values) = report.source_binding().or_fail()?;
+	expect_eq!(origin, ideal.snapshot_id());
+	expect_eq!(values.get(&p), Some(&0.25));
 	candidate.plan()?;
 	Ok(())
 }
@@ -555,5 +558,113 @@ fn bound_parity_rejects_an_altered_fence_or_dependency_outside_the_window() -> R
 		ideal.parity_bound_candidate_from(&changed_edge, 0, ParityOptions::default(), 3),
 		Err(quest_compile::Error::InvalidId)
 	));
+	Ok(())
+}
+
+#[gtest]
+fn rejected_bound_parity_probe_charges_reconstruction_outside_the_linear_window() -> Result<()> {
+	use quest_compile::{
+		BoundParityPass, BudgetLedger, Error, Gate, OptimizationLimits, PortablePass,
+		QuantumRegionBuilder,
+	};
+	let mut builder = QuantumRegionBuilder::new(1, 1)?;
+	let q = builder.qubit(0)?;
+	builder.gate(Gate::H, &[q], &[])?;
+	builder.gate_if(builder.bit(0)?, true, Gate::X, &[q], &[])?;
+	let bound = builder.finish()?.bind(&[])?;
+	let mut pass = BoundParityPass::default();
+	pass.0.linear.max_work = 1;
+	pass.0.linear.max_bytes = 1;
+	let limits = OptimizationLimits::default();
+	let ledger = BudgetLedger::new(limits);
+	let unchanged = pass.run(bound.clone(), &ledger)?;
+	expect_eq!(unchanged.value().snapshot_id(), bound.snapshot_id());
+	drop(unchanged);
+	let used = ledger.usage();
+	expect_gt!(used.peak_bytes, u64::try_from(bound.retained_bytes()?)?);
+	expect_gt!(used.work, 1);
+	expect_eq!(used.retained_bytes, 0);
+
+	let tiny = BudgetLedger::new(OptimizationLimits::new(limits.max_work(), 1)?);
+	expect_true!(matches!(
+		pass.run(bound.clone(), &tiny),
+		Err(Error::StorageLimit)
+	));
+	let tiny = BudgetLedger::new(OptimizationLimits::new(1, limits.max_bytes())?);
+	expect_true!(matches!(
+		pass.run(bound.clone(), &tiny),
+		Err(Error::WorkLimit)
+	));
+	let exact = BudgetLedger::new(OptimizationLimits::new(used.work, used.peak_bytes)?);
+	drop(pass.run(bound.clone(), &exact)?);
+	expect_eq!(exact.usage(), used);
+	for (work, bytes) in [
+		(used.work.saturating_sub(1), used.peak_bytes),
+		(used.work, used.peak_bytes.saturating_sub(1)),
+	] {
+		let short = BudgetLedger::new(OptimizationLimits::new(work, bytes)?);
+		expect_true!(pass.run(bound.clone(), &short).is_err());
+		expect_eq!(short.usage().retained_bytes, 0);
+	}
+	Ok(())
+}
+
+#[gtest]
+fn bound_parity_pass_replays_a_reconstructed_input_before_publishing() -> Result<()> {
+	use quest_compile::{
+		BoundParityPass, BudgetLedger, Gate, OptimizationLimits, PortablePass, QuantumRegionBuilder,
+	};
+	let mut builder = QuantumRegionBuilder::new(1, 0)?;
+	let p = builder.parameter("unused")?;
+	for _ in 0..2 {
+		builder.gate(Gate::X, &[builder.qubit(0)?], &[])?;
+	}
+	let ideal = builder.finish()?;
+	let origin = ideal.snapshot_id();
+	let bound = ideal.bind(&[(p, 0.75)])?;
+	let ledger = BudgetLedger::new(OptimizationLimits::default());
+	let pass = BoundParityPass::default();
+	// Use the same cloned capacities for every measurement and replay.
+	let run = |ledger: &BudgetLedger| pass.run(bound.clone(), ledger);
+	let output = run(&ledger)?;
+	verify_true!(output.value().instructions().is_empty())?;
+	expect_ne!(output.value().source_snapshot_id(), origin);
+	let (id, values) = output.report().source_binding().or_fail()?;
+	expect_eq!(id, origin);
+	expect_eq!(values.get(&p), Some(&0.75));
+	expect_gt!(ledger.usage().retained_bytes, 0);
+	drop(output);
+	let used = ledger.usage();
+	expect_eq!(used.retained_bytes, 0);
+	for work in [used.work, u64::try_from(pass.0.linear.max_work)?] {
+		let exact = BudgetLedger::new(OptimizationLimits::new(work, used.peak_bytes)?);
+		let replay = run(&exact)?;
+		expect_true!(replay.value().instructions().is_empty());
+		let (source, binding) = replay.report().source_binding().or_fail()?;
+		expect_eq!(source, origin);
+		expect_eq!(binding.get(&p), Some(&0.75));
+		drop(replay);
+		expect_eq!(exact.usage(), used);
+	}
+	let short = BudgetLedger::new(OptimizationLimits::new(
+		used.work.saturating_sub(1),
+		used.peak_bytes,
+	)?);
+	let error = run(&short).err().or_fail()?;
+	expect_true!(
+		matches!(error, quest_compile::Error::WorkLimit),
+		"{used:?} {error:?}"
+	);
+	expect_eq!(short.usage().retained_bytes, 0);
+	let short = BudgetLedger::new(OptimizationLimits::new(
+		used.work,
+		used.peak_bytes.saturating_sub(1),
+	)?);
+	let error = run(&short).err().or_fail()?;
+	expect_true!(
+		matches!(error, quest_compile::Error::StorageLimit),
+		"{used:?} {error:?}"
+	);
+	expect_eq!(short.usage().retained_bytes, 0);
 	Ok(())
 }

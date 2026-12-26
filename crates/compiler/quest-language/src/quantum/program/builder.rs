@@ -6,6 +6,7 @@ use crate::{
 	quantum::{
 		BitId, Control, Error, Gate, GateDefinitionId, OccurrenceId, OracleFragment,
 		ProvenanceGraph, QubitId, Result, RetainedStorage, SourceSpan,
+		evidence::RecordedId,
 		model::{Occurrence, SemanticOperation, remap_operands},
 	},
 };
@@ -55,7 +56,7 @@ impl QuantumRegionBuilder {
 			limits,
 			source: None,
 			storage: RetainedStorage::default(),
-			provenance: ProvenanceGraph::default(),
+			provenance: ProvenanceGraph::new(owner, num_qubits, num_bits),
 		})
 	}
 	#[must_use]
@@ -105,6 +106,7 @@ impl QuantumRegionBuilder {
 			index: self.parameters.len(),
 		};
 		self.parameters.push(name);
+		self.provenance.parameter_count = self.parameters.len();
 		Ok(id)
 	}
 	pub fn set_source(&mut self, source: Option<SourceSpan>) {
@@ -544,3 +546,24 @@ impl QuantumRegionBuilder {
 		)
 	}
 }
+
+macro_rules! resolve_record {
+	($id:ident, $($limit:tt)+) => {
+		impl RecordedId<$id> {
+			/// Look up a recorded identity in its original live builder.
+			/// # Errors
+			/// Rejects a foreign owner or an index outside the allocated range.
+			pub const fn resolve(self, builder: &QuantumRegionBuilder) -> Result<$id> {
+				if self.owner != builder.owner || self.index >= builder.$($limit)+ {
+					return Err(Error::InvalidId);
+				}
+				Ok($id { owner: builder.owner, index: self.index })
+			}
+		}
+	};
+}
+resolve_record!(QubitId, num_qubits);
+resolve_record!(BitId, num_bits);
+resolve_record!(ParameterId, parameters.len());
+resolve_record!(GateDefinitionId, definitions.len());
+resolve_record!(OccurrenceId, occurrences.len());

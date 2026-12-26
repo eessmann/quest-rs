@@ -4,7 +4,7 @@ use super::fusion::{FusionStatus, FusionUsage, MatrixLeases, Order, Prepared};
 use crate::{
 	BoundGate, BoundRegion, BudgetCategory, BudgetLease, BudgetLedger, Control, CostComparison,
 	DependencyKind, Error, FusedRegion, Instruction, OccurrenceId, Operation, OptimizationTarget,
-	QubitId, Result, TargetForecast, VerifiedFusionOrder,
+	QubitId, Result, TargetForecast,
 };
 pub use search::TerminalSearch;
 use std::{
@@ -147,7 +147,7 @@ fn gate_interface(op: &Operation) -> Option<(&[QubitId], &[Control])> {
 		_ => None,
 	}
 }
-fn commute(a: &Operation, b: &Operation, ledger: &BudgetLedger) -> Result<bool> {
+fn commute(a: &Operation, b: &Operation, ledger: &BudgetLedger, checks: usize) -> Result<bool> {
 	let (Some((ta, ca)), Some((tb, cb))) = (gate_interface(a), gate_interface(b)) else {
 		return Ok(false);
 	};
@@ -165,6 +165,7 @@ fn commute(a: &Operation, b: &Operation, ledger: &BudgetLedger) -> Result<bool> 
 		ledger,
 		left.checked_mul(right)
 			.and_then(|n| n.checked_mul(8))
+			.and_then(|n| n.checked_mul(checks))
 			.ok_or(Error::Budget("commutation work"))?,
 	)?;
 	if super::numerical::is_diagonal(a) && super::numerical::is_diagonal(b)
@@ -281,8 +282,12 @@ pub(super) fn commutation_schedule(
 		for later in 0..window.len() {
 			for earlier in 0..later {
 				if mandatory.contains(&(window[earlier].id, window[later].id))
-					|| !commute(&window[earlier].operation, &window[later].operation, ledger)?
-				{
+					|| !commute(
+						&window[earlier].operation,
+						&window[later].operation,
+						ledger,
+						1,
+					)? {
 					edges[earlier][later] = true;
 					degree[later] = degree[later]
 						.checked_add(1)
@@ -321,13 +326,18 @@ pub(super) fn commutation_schedule(
 				}
 			}
 		}
-		// Check inversions independently of the ready queue and edge table.
+		// Charge each inversion twice, once for the schedule check here
+		// and once for independent publication if both operands survive.
 		for later in 0..window.len() {
 			for earlier in 0..later {
 				if positions[earlier] > positions[later]
 					&& (mandatory.contains(&(window[earlier].id, window[later].id))
-						|| !commute(&window[earlier].operation, &window[later].operation, ledger)?)
-				{
+						|| !commute(
+							&window[earlier].operation,
+							&window[later].operation,
+							ledger,
+							2,
+						)?) {
 					return Err(Error::Unsupported("invalid commutation proposal"));
 				}
 			}
@@ -367,7 +377,6 @@ fn fuse_order(
 		.iter()
 		.map(|i| (i.id, i))
 		.collect::<BTreeMap<_, _>>();
-	let mut next_occurrence = prepared.history.next_occurrence();
 	let mut output: Vec<Instruction> = Vec::new();
 	output
 		.try_reserve_exact(order.len())
@@ -411,16 +420,9 @@ fn fuse_order(
 					ledger,
 				)?;
 				unscorable |= comparison == CostComparison::Unscorable;
-				let id = OccurrenceId {
-					owner: previous.id.owner,
-					index: next_occurrence,
-				};
 				if comparison == CostComparison::Better
-					&& product.commit(previous, &mut prepared, id)?.is_some()
+					&& product.commit(previous, &mut prepared, None)?.is_some()
 				{
-					next_occurrence = next_occurrence
-						.checked_add(1)
-						.ok_or(Error::Budget("fusion occurrence identity"))?;
 					cluster = cluster
 						.checked_add(1)
 						.ok_or(Error::Budget("fusion cluster"))?;
@@ -435,7 +437,6 @@ fn fuse_order(
 		cluster = usize::from(eligible);
 	}
 	drop(by_id);
-	prepared.history.retain_next_occurrence(next_occurrence);
 	let (fused, provenance) = publish_order(source, order, output, prepared, fusions)?;
 	Ok((
 		FusedOrder {
@@ -475,22 +476,24 @@ fn publish_order(
 	prepared: Prepared,
 	fusions: usize,
 ) -> Result<(FusedRegion, Option<BudgetLease>)> {
-	let dependencies =
-		prepared
-			.trace
-			.verify(source, order.iter().copied(), &output, &prepared.history)?;
 	if fusions == 0
 		&& order
 			.iter()
 			.copied()
 			.eq(source.instructions().iter().map(Instruction::id))
 	{
-		let identity = VerifiedFusionOrder::identity(source)?;
-		return Ok((source.clone().into_fused(identity)?, None));
+		prepared
+			.trace
+			.verify(source, order.iter().copied(), &output, &prepared.history)?;
+		return Ok((FusedRegion::identity(source)?, None));
 	}
-	let verified =
-		VerifiedFusionOrder::verify(source, output, dependencies, Arc::new(prepared.history))?;
-	let fused = source.clone().into_fused(verified)?;
+	let fused = FusedRegion::publish(
+		source,
+		order,
+		output,
+		prepared.trace,
+		Arc::new(prepared.history),
+	)?;
 	let mut graph = prepared.provenance.ok_or(Error::InvalidId)?;
 	graph.shrink(as_u64(fused.provenance().retained_bytes()?)?)?;
 	Ok((fused, Some(graph)))

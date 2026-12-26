@@ -176,7 +176,7 @@ impl Search<'_> {
 			.checked_sub(self.source.matrix_bytes())
 			.and_then(|bytes| bytes.checked_sub(self.source.provenance().retained_bytes().ok()?))
 			.ok_or(Error::StorageLimit)?;
-		// Source clone, replacement instruction buffers, and validation plan.
+		// Source bindings, replacement instruction buffers and validation scratch.
 		// Additional per-occurrence space covers the by-ID index, lease vector
 		// and operand vectors for a merged interface. Payloads are leased separately.
 		let bytes = metadata

@@ -42,9 +42,9 @@ pub use diagnostics::{CompilerError, LanguageError};
 #[cfg(any(feature = "workers", feature = "synthesis"))]
 pub use generator::*;
 pub use optimize::{
-	AffinePhaseOperation, BoundParityPasses, Cnot, ExactOptions, ExactPasses, FusionOptions,
-	FusionStatus, LinearCandidateStrategy, LinearOptions, LinearPasses, LinearReport,
-	LinearRewrite, LinearSynthesis, LogicalChange, LogicalEstimate, NumericalPasses,
+	AffinePhaseOperation, BoundParityPasses, Cnot, ExactOptions, ExactPasses, FusedRegion,
+	FusionOptions, FusionStatus, LinearCandidateStrategy, LinearOptions, LinearPasses,
+	LinearReport, LinearRewrite, LinearSynthesis, LogicalChange, LogicalEstimate, NumericalPasses,
 	OptimizationReport, ParityOptions, ParityPasses, ParityReport, ParitySynthesis, Rewrite,
 	RewriteKind, SimulatorProfile, TerminalOptions, TerminalReport, TerminalStatus, fold_parity,
 	fold_parity_candidate, synthesize_cnot,

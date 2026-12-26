@@ -1,13 +1,19 @@
 //! Angle parameter identities and error types.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// A parameter allocated by its finite program. Its index is read-only.
+/// ```compile_fail,E0616
+/// fn forge(mut id: quest_language::ParameterId) { id.index = 1; }
+/// ```
 pub struct ParameterId {
-	#[doc(hidden)]
-	pub owner: u64,
-	#[doc(hidden)]
-	pub index: usize,
+	pub(crate) owner: u64,
+	pub(crate) index: usize,
 }
 impl ParameterId {
+	#[must_use]
+	pub const fn owner(self) -> u64 {
+		self.owner
+	}
 	#[must_use]
 	pub const fn index(self) -> usize {
 		self.index

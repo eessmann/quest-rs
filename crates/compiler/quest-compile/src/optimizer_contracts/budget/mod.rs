@@ -142,6 +142,19 @@ impl BudgetLedger {
 	pub(crate) fn charge_work(&self, work: u64) -> Result<()> {
 		lock(&self.state).reserve(self.limits, work, 0)
 	}
+	/// Narrow the local work ceiling to the shared request. A failed pass
+	/// spends its reservation. A successful pass reports the work it used.
+	pub(crate) fn pass_work(&self, limit: usize) -> Result<(usize, WorkAllowance)> {
+		let (remaining, _) = self.remaining()?;
+		let maximum = remaining.min(u64::try_from(limit).map_err(|_| Error::WorkLimit)?);
+		if maximum == 0 {
+			return Err(Error::WorkLimit);
+		}
+		Ok((
+			usize::try_from(maximum).map_err(|_| Error::WorkLimit)?,
+			self.reserve_work_allowance(maximum)?,
+		))
+	}
 	pub(crate) fn reserve_work_allowance(&self, maximum: u64) -> Result<WorkAllowance> {
 		self.charge_work(maximum)?;
 		Ok(WorkAllowance {

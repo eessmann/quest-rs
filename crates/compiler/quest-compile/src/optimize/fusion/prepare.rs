@@ -3,7 +3,7 @@
 use super::Products;
 use crate::{
 	BoundRegion, BudgetCategory, BudgetLease, BudgetLedger, DependencyEdge, Error, Instruction,
-	ProvenanceGraph, Result,
+	Operation, ProvenanceGraph, Result,
 };
 use std::sync::Arc;
 
@@ -134,12 +134,17 @@ impl Forecast {
 			.map_err(|_| Error::Budget("fusion index work"))?
 			.saturating_add(2);
 		// Per-item index operations for ordering, replay, projection, plan
-		// validation and depth estimates. Each projected wire occurs at
-		// most as often as it did across its original factors.
+		// validation and depth estimates. Publication also looks up each
+		// survivor, scans the output edges and indexes each wire and hazard.
+		// Scan the ordered product factors for eligible operations, shared
+		// signed controls and the first appearance of each target.
+		// Each projected wire occurs at most as often as in its input factors.
+		// Only terminal scheduling can invert a pair, and precharges those
+		// comparisons separately when it verifies the proposed schedule.
 		let work = weighted(&[
-			(count, 16),
-			(edges, 8),
-			(wires, 6),
+			(count, 27),
+			(edges, 9),
+			(wires, 13),
 			(payload, 2),
 			(bindings, 1),
 		])
@@ -151,10 +156,14 @@ impl Forecast {
 		// projected edges, wire indices, and the replacement validator.
 		// Its identity walk can add at most one new payload per two inputs.
 		let edge_bytes = const { 4 * size_of::<DependencyEdge>() };
+		// The publication verifier holds the input and factor indices,
+		// an ordered factor view, inversion slots and the current wire set.
+		let occurrence_bytes =
+			const { 2048 + size_of::<&Instruction>() + size_of::<(usize, &Operation)>() };
 		let bytes = weighted(&[
-			(count, 1536),
+			(count, occurrence_bytes),
 			(edges, edge_bytes),
-			(wires, 384),
+			(wires, 384 + 384),
 			(bindings, 512),
 		])
 		.and_then(|n| n.checked_add(source.storage_walk_bytes()))

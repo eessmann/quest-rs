@@ -1,5 +1,5 @@
 //! Spec #104 compiler and non-QuEST seam tests (portable pass algebra,
-//! pure-Rust backend execution, Artifact v4, nested conditionals, `MatrixTable`).
+//! pure-Rust backend execution, Artifact v5, nested conditionals, `MatrixTable`).
 #![allow(
 	clippy::arithmetic_side_effects,
 	clippy::indexing_slicing,
@@ -212,7 +212,7 @@ fn run_exec(exec: &Program<quest_compile::Executable>) -> Result<PureRustSv> {
 }
 
 #[gtest]
-fn controlled_rotation_sweep_portable_rewrite_bind_execute_and_v4_roundtrip() -> Result<()> {
+fn controlled_rotation_sweep_portable_rewrite_bind_execute_and_v5_roundtrip() -> Result<()> {
 	let mut builder = QuantumRegionBuilder::new(2, 0)?;
 	let q0 = builder.qubit(0)?;
 	let q1 = builder.qubit(1)?;
@@ -263,7 +263,7 @@ fn controlled_rotation_sweep_portable_rewrite_bind_execute_and_v4_roundtrip() ->
 		}
 	}
 
-	// Artifact v4 round-trip preserves historical claims, mints fresh SnapshotId, rebuilds dispatch.
+	// Artifact v5 round-trip preserves historical claims, mints fresh SnapshotId, rebuilds dispatch.
 	let pre_exec = staged_opt
 		.bind(&[(theta, 0.4)])?
 		.into_verified()?
@@ -298,7 +298,7 @@ fn controlled_rotation_sweep_portable_rewrite_bind_execute_and_v4_roundtrip() ->
 }
 
 #[gtest]
-fn effectful_program_portable_v4_and_target_optimization() -> Result<()> {
+fn effectful_program_portable_v5_and_target_optimization() -> Result<()> {
 	let source = r#"
 		qubit q;
 		bit c;
@@ -388,7 +388,7 @@ fn portable_claim_kind_excludes_numerical_rounding_and_compose_rejects_mismatche
 	let b1 = r1.clone().bind(&[])?;
 	let (fused, fusion_report) = b1.clone().fuse(quest_compile::FusionOptions::default())?;
 
-	// Fused/Target snapshots are unrepresentable in persisted Artifact v4 claim records.
+	// Fused/Target snapshots are unrepresentable in persisted Artifact v5 claim records.
 	expect_true!(
 		PersistedSnapshot::try_from(OptimizerSnapshot::Fused(fused.snapshot_id())).is_err()
 	);
@@ -427,21 +427,27 @@ fn portable_claim_kind_excludes_numerical_rounding_and_compose_rejects_mismatche
 }
 
 #[gtest]
-fn artifact_v4_rejects_v3_and_tampered_digest() -> Result<()> {
+fn artifact_v5_rejects_other_versions_and_tampered_digest() -> Result<()> {
 	let mut builder = QuantumRegionBuilder::new(1, 0)?;
 	builder.gate(Gate::H, &[builder.qubit(0)?], &[])?;
 	let exec = builder.finish()?.bind(&[])?.into_executable()?;
 	let encoded = exec.export_compiled(ArtifactLimits::default())?;
 
-	let mut v3: serde_json::Value = serde_json::from_str(&encoded)?;
-	v3["version"] = serde_json::json!(3);
-	expect_true!(matches!(
-		Program::<quest_compile::Executable>::load_compiled(
-			&serde_json::to_string(&v3)?,
-			ArtifactLimits::default()
-		),
-		Err(ArtifactError::Incompatible)
-	));
+	let mut envelope: serde_json::Value = serde_json::from_str(&encoded)?;
+	expect_eq!(envelope["version"], serde_json::json!(5));
+	for version in [0, 1, 2, 3, 4, 6, u32::MAX] {
+		envelope["version"] = version.into();
+		expect_true!(
+			matches!(
+				Program::<quest_compile::Executable>::load_compiled(
+					&serde_json::to_string(&envelope)?,
+					ArtifactLimits::default()
+				),
+				Err(ArtifactError::Incompatible)
+			),
+			"artifact version {version}"
+		);
+	}
 
 	let mut tampered: serde_json::Value = serde_json::from_str(&encoded)?;
 	tampered["payload"] = serde_json::json!("{}");
@@ -453,7 +459,7 @@ fn artifact_v4_rejects_v3_and_tampered_digest() -> Result<()> {
 		Err(ArtifactError::Integrity)
 	));
 
-	// Craft a digest-valid v4 envelope containing a target-fused region.
+	// Craft a digest-valid v5 envelope containing a target-fused region.
 	let (payload_str, digest) = tampered_payload_with_terminal_fused(&encoded)?;
 	let mut fused_env: serde_json::Value = serde_json::from_str(&encoded)?;
 	fused_env["payload"] = serde_json::json!(payload_str);

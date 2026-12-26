@@ -1,5 +1,6 @@
 //! Scoped semantic claims, portable claim algebra, and historical persisted claim records.
 use crate::{BoundSnapshotId, FusedSnapshotId, RBig, RegionSnapshotId};
+use dashu_base::BitTest;
 use quest_language::ssa;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -56,7 +57,7 @@ pub enum PassClaim {
 	NumericalRounding,
 }
 
-/// Guarantees permitted in strictly portable stages and persisted v4 artifacts.
+/// Guarantees permitted in strictly portable stages and persisted v5 artifacts.
 /// `NumericalRounding` is unrepresentable by construction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PortableClaimKind {
@@ -96,7 +97,7 @@ impl TryFrom<PassClaim> for PortableClaimKind {
 	}
 }
 
-/// Snapshot identities that may appear inside persisted portable Artifact v4 records.
+/// Snapshot identities that may appear inside persisted portable Artifact v5 records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum PersistedSnapshot {
@@ -120,7 +121,7 @@ impl TryFrom<OptimizerSnapshot> for PersistedSnapshot {
 	}
 }
 
-/// Historical portable claim entry persisted inside Artifact v4.
+/// Historical portable claim entry persisted inside Artifact v5.
 /// Explicitly historical data on reload, never a live equivalence proof.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -209,7 +210,7 @@ impl PortableScopedClaim {
 		})
 	}
 
-	/// Convert to a persisted historical entry for Artifact v4 export.
+	/// Convert to a persisted historical entry for Artifact v5 export.
 	/// # Errors
 	/// Rejects fused or target snapshot identities.
 	pub fn to_entry(self) -> crate::Result<PortableClaimEntry> {
@@ -269,6 +270,52 @@ impl PortableProvenance {
 		}
 	}
 
+	// Charge the capacity of the two independent vectors, including historical
+	// entries loaded from artifacts. A new step can grow only the live path.
+	fn step_capacity(&self) -> usize {
+		let capacity = self.selected_steps.capacity();
+		if self.selected_steps.len() < capacity {
+			capacity
+		} else {
+			capacity.saturating_mul(2).max(4)
+		}
+	}
+
+	fn storage(&self, steps: usize) -> crate::Result<usize> {
+		let error = self.cumulative_error.as_ref().map_or(0, |bound| {
+			bound
+				.numerator()
+				.bit_len()
+				.div_ceil(8)
+				.saturating_add(bound.denominator().bit_len().div_ceil(8))
+				.saturating_mul(2)
+				.saturating_add(64)
+		});
+		steps
+			.checked_mul(size_of::<PortableScopedClaim>())
+			.and_then(|n| {
+				n.checked_add(
+					self.historical_claims
+						.capacity()
+						.checked_mul(size_of::<PortableClaimEntry>())?,
+				)
+			})
+			.and_then(|n| n.checked_add(error))
+			.ok_or(crate::Error::StorageLimit)
+	}
+
+	pub(crate) fn heap_bytes(&self) -> crate::Result<usize> {
+		self.storage(self.selected_steps.capacity())
+	}
+
+	pub(crate) fn step_bytes(&self) -> crate::Result<u64> {
+		u64::try_from(self.storage(self.step_capacity())?).map_err(|_| crate::Error::StorageLimit)
+	}
+
+	pub(crate) fn into_cumulative_error(self) -> Option<RBig> {
+		self.cumulative_error
+	}
+
 	pub(crate) fn advance(
 		&mut self,
 		step: PortableScopedClaim,
@@ -278,7 +325,14 @@ impl PortableProvenance {
 			self.claim = self.claim.compose(step)?;
 			return Ok(());
 		}
-		self.claim = self.claim.compose(step)?;
+		let claim = self.claim.compose(step)?;
+		// Use exactly the growth admitted by step_bytes, independent of Vec's
+		// preferred growth factor.
+		self.selected_steps.reserve_exact(
+			self.step_capacity()
+				.saturating_sub(self.selected_steps.len()),
+		);
+		self.claim = claim;
 		self.selected_steps.push(step);
 		if let Some(increment) = error_increment {
 			let next = self.cumulative_error.as_ref().map_or_else(
@@ -338,7 +392,7 @@ impl PortableProvenance {
 		self.cumulative_error.as_ref()
 	}
 
-	/// Historical portable claims loaded from a v4 artifact (data, not live proofs).
+	/// Historical portable claims loaded from a v5 artifact (data, not live proofs).
 	#[must_use]
 	pub fn historical_claims(&self) -> &[PortableClaimEntry] {
 		&self.historical_claims

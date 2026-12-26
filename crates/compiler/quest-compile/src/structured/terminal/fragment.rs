@@ -36,8 +36,23 @@ pub(super) fn freeze(
 				_ => (work, peak),
 			}
 		});
-	let _validation = ledger.reserve(BudgetCategory::Verification, count(work)?, count(gram)?)?;
-	let oracle = OracleFragment::from_fused(fused, 1e-10, MatrixPolicy::default())?;
+	// Recheck the standalone operation list against its own wire interface.
+	// One operand set overlaps the index of distinct live matrix allocations.
+	let work = work
+		.saturating_add(fused.storage_walk_work())
+		.saturating_add(gates.saturating_mul(wires).saturating_mul(32));
+	let operand_scratch = wires.saturating_mul(384);
+	let scratch = gram.max(fused.storage_walk_bytes().saturating_add(operand_scratch));
+	let _validation =
+		ledger.reserve(BudgetCategory::Verification, count(work)?, count(scratch)?)?;
+	let limits = fused.limits();
+	let oracle = OracleFragment::from_operations(
+		wires,
+		fused.into_operations(),
+		limits,
+		1e-10,
+		MatrixPolicy::default(),
+	)?;
 	// Discard finite metadata now. Its allocation keys stay live until the
 	// structured publication takes ownership or this transaction rolls back.
 	lease.shrink(0)?;

@@ -17,7 +17,7 @@
 //! These are logical resource bounds, not process-RSS or wall-clock guarantees.
 //! Unsupported width or exhausted budgets return an error without publishing
 //! a partially replaced program.
-use crate::{Control, ControlState, Error, Gate, OccurrenceId, QuantumRegion, QubitId, Result};
+use crate::{Control, ControlState, Error, Gate, OccurrenceId, QuantumRegion, Result};
 use crate::{ProvenanceGraph, ProvenanceId};
 use quest_language::quantum::model::{Occurrence, SemanticOperation};
 use std::{collections::BTreeMap, sync::Arc};
@@ -302,23 +302,12 @@ pub fn cnot(operation: &SemanticOperation) -> Option<Cnot> {
 		_ => None,
 	}
 }
-pub fn cnot_operation(gate: Cnot, owner: u64) -> SemanticOperation {
-	SemanticOperation::Gate {
+pub fn cnot_operation(gate: Cnot, region: &QuantumRegion) -> Result<SemanticOperation> {
+	Ok(SemanticOperation::Gate {
 		gate: Gate::X,
-		targets: vec![QubitId {
-			owner,
-			index: gate.target,
-		}]
-		.into(),
-		controls: vec![Control::new(
-			QubitId {
-				owner,
-				index: gate.control,
-			},
-			ControlState::One,
-		)]
-		.into(),
-	}
+		targets: [region.qubit(gate.target)?].into(),
+		controls: [Control::new(region.qubit(gate.control)?, ControlState::One)].into(),
+	})
 }
 pub fn replacement(
 	window: &[Occurrence],
@@ -384,15 +373,8 @@ pub fn replacement_candidate(
 	output
 		.try_reserve_exact(operations.len())
 		.map_err(|_| Error::Budget("candidate allocation"))?;
-	let mut next = provenance.next_occurrence();
 	for operation in operations {
-		let id = OccurrenceId {
-			owner: first.id.owner,
-			index: next,
-		};
-		next = next
-			.checked_add(1)
-			.ok_or(Error::Budget("candidate occurrence identities"))?;
+		let id = provenance.allocate_occurrence()?;
 		output.push(Occurrence {
 			id,
 			provenance: history,
@@ -400,7 +382,6 @@ pub fn replacement_candidate(
 			operation,
 		});
 	}
-	provenance.retain_next_occurrence(next);
 	let rewrite = LinearRewrite {
 		inputs,
 		provenance: history,
@@ -603,8 +584,8 @@ impl LinearPasses for QuantumRegion {
 				work.charge(window.len())?;
 				let operations = best
 					.into_iter()
-					.map(|gate| cnot_operation(gate, self.owner()))
-					.collect();
+					.map(|gate| cnot_operation(gate, &self))
+					.collect::<Result<_>>()?;
 				let (replacement, rewrite) = if strategy.is_some() {
 					replacement_candidate(
 						window,

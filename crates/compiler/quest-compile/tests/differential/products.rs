@@ -1,5 +1,5 @@
 //! Supplied matrices exercised through both consuming public passes.
-use super::{runner, worst_column_instructions};
+use super::{reference::scalar_run_instructions, runner, worst_column_instructions};
 use googletest::{Result, prelude::*};
 use num_complex::Complex64 as C;
 use proptest::prelude::*;
@@ -51,6 +51,144 @@ fn run_passes(
 		(portable.instructions().to_vec(), report.rewrites.len()),
 		(terminal.instructions().to_vec(), count),
 	])
+}
+
+#[gtest]
+fn both_passes_build_the_identity_with_full_phase_for_two_x_gates() -> Result<()> {
+	for controlled in [false, true] {
+		// Two realizations and one product overlap. Only the product survives.
+		let mut b = QuantumRegionBuilder::with_limits(
+			2,
+			0,
+			ProgramLimits {
+				max_matrix_bytes: 384,
+				..ProgramLimits::default()
+			},
+		)?;
+		let q = b.qubit(0)?;
+		let control = Control::new(b.qubit(1)?, ControlState::Zero);
+		let controls = controlled.then_some(control);
+		let first = b.gate(Gate::X, &[q], controls.as_slice())?;
+		let second = b.gate(Gate::X, &[q], controls.as_slice())?;
+		b.depend(first, second)?;
+		let input = b.finish()?.bind(&[])?;
+		for (instructions, products) in run_passes(&input, 2)? {
+			verify_eq!(products, 1)?;
+			let [product] = instructions.as_slice() else {
+				return fail!("expected one compiler product");
+			};
+			let Operation::Numerical {
+				matrix,
+				targets,
+				controls: retained,
+			} = product.operation()
+			else {
+				return fail!("expected a numerical product");
+			};
+			verify_eq!(matrix.bytes(), 128)?;
+			verify_eq!(targets.as_ref(), &[q])?;
+			verify_eq!(retained.as_ref(), controls.as_slice())?;
+			let (error, column) =
+				worst_column_instructions(2, input.instructions(), &instructions)?;
+			expect_eq!(error, 0.0, "column {column}");
+		}
+	}
+	Ok(())
+}
+
+#[gtest]
+fn changing_only_the_product_control_sign_invalidates_the_contraction() -> Result<()> {
+	let mut b = QuantumRegionBuilder::new(2, 0)?;
+	let (q, c) = (b.qubit(0)?, b.qubit(1)?);
+	let negative = [Control::new(c, ControlState::Zero)];
+	let x = b.gate(Gate::X, &[q], &negative)?;
+	let z = b.gate(Gate::Z, &[q], &negative)?;
+	let source = b.finish()?.bind(&[])?;
+	let (fused, report) = source.clone().fuse(FusionOptions::default())?;
+	verify_eq!(report.rewrites.len(), 1)?;
+	let mut forged = fused.instructions().to_vec();
+	let [product] = forged.as_mut_slice() else {
+		return fail!("expected one product");
+	};
+	let Operation::Numerical { controls, .. } = &mut product.operation else {
+		return fail!("expected a numerical product");
+	};
+	verify_eq!(controls.as_ref(), &negative)?;
+	*controls = [Control::new(c, ControlState::One)].into();
+	let result = VerifiedFusionOrder::verify(
+		&source,
+		&[x, z],
+		forged,
+		fused.dependencies().to_vec(),
+		report.provenance,
+	);
+	verify_that!(result, err(anything()))
+}
+
+#[gtest]
+fn swapping_only_the_product_targets_invalidates_the_contraction() -> Result<()> {
+	let mut b = QuantumRegionBuilder::new(2, 0)?;
+	let x = b.gate(Gate::X, &[b.qubit(0)?], &[])?;
+	let z = b.gate(Gate::Z, &[b.qubit(1)?], &[])?;
+	let source = b.finish()?.bind(&[])?;
+	let (fused, report) = source.clone().fuse(FusionOptions::default())?;
+	verify_eq!(report.rewrites.len(), 1)?;
+	let (error, column) =
+		worst_column_instructions(2, source.instructions(), fused.instructions())?;
+	expect_eq!(error, 0.0, "column {column}");
+
+	let mut forged = fused.instructions().to_vec();
+	let [product] = forged.as_mut_slice() else {
+		return fail!("expected one product");
+	};
+	let Operation::Numerical { targets, .. } = &mut product.operation else {
+		return fail!("expected a matrix product");
+	};
+	std::sync::Arc::make_mut(targets).reverse();
+
+	let (zero, one) = (C::default(), C::from(1.0));
+	let initial = vec![one, zero, zero, zero];
+	verify_eq!(
+		scalar_run_instructions(source.instructions(), initial.clone())?,
+		vec![zero, one, zero, zero]
+	)?;
+	verify_eq!(
+		scalar_run_instructions(&forged, initial)?,
+		vec![zero, zero, one, zero]
+	)?;
+	let result = VerifiedFusionOrder::verify(
+		&source,
+		&[x, z],
+		forged,
+		fused.dependencies().to_vec(),
+		report.provenance,
+	);
+	verify_that!(result, err(anything()))
+}
+
+#[gtest]
+fn a_late_control_sign_change_embeds_the_shared_control_after_the_accumulated_targets() -> Result<()>
+{
+	let mut b = QuantumRegionBuilder::new(4, 0)?;
+	let (q0, q1, q2, q3) = (b.qubit(0)?, b.qubit(1)?, b.qubit(2)?, b.qubit(3)?);
+	let negative = [Control::new(q2, ControlState::Zero)];
+	let x = b.gate(Gate::X, &[q0], &negative)?;
+	let z = b.gate(Gate::Z, &[q1], &negative)?;
+	let y = b.gate(Gate::Y, &[q3], &[Control::new(q2, ControlState::One)])?;
+	b.depend(x, z)?;
+	b.depend(z, y)?;
+	let input = b.finish()?.bind(&[])?;
+	for (program, _) in run_passes(&input, 4)? {
+		let [product] = program.as_slice() else {
+			return fail!("expected one product of all three gates");
+		};
+		let operands = product.operation().operands();
+		expect_eq!(operands.targets(), &[q0, q1, q2, q3]);
+		expect_true!(operands.controls().is_empty());
+		let (error, column) = worst_column_instructions(4, input.instructions(), &program)?;
+		expect_eq!(error, 0.0, "column {column}");
+	}
+	Ok(())
 }
 
 // Bounded dyadic entries give exact products. The fixtures have

@@ -9,7 +9,7 @@ mod report;
 mod terminal;
 
 pub use exact::{ExactOptions, ExactPasses};
-pub use fusion::FusionStatus;
+pub use fusion::{FusedRegion, FusionStatus};
 pub use linear::{
 	Cnot, LinearCandidateStrategy, LinearOptions, LinearPasses, LinearReport, LinearRewrite,
 	LinearSynthesis, synthesize_cnot,
@@ -19,8 +19,9 @@ pub use numerical::{
 };
 pub use parity::{
 	AffinePhaseOperation, BoundParityPasses, ParityOptions, ParityPasses, ParityReport,
-	ParitySynthesis, fold_parity, fold_parity_candidate,
+	ParitySynthesis, fold_parity, fold_parity_candidate, replayed_parity,
 };
+pub use replay::{BoundReplay, SourceBinding};
 pub use report::{OptimizationReport, Rewrite, RewriteKind};
 pub use terminal::*;
 
