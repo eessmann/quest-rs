@@ -42,10 +42,27 @@ fn previous_template_version_is_rejected_without_legacy_decode() -> Result<()> {
 	let module = semantic::admit(syntax::parse_source(&source)?, CompileLimits::default())?;
 	let encoded = template::encode(&module)?;
 	let mut value: serde_json::Value = serde_json::from_str(&encoded)?;
-	expect_eq!(value["version"].as_u64(), Some(2));
-	value["version"] = 1.into();
-	expect_true!(
-		template::load(&serde_json::to_string(&value)?, CompileLimits::default()).is_err()
+	let current = value["version"].as_u64().or_fail()?;
+	value["version"] = 2.into();
+	let error = template::load(&serde_json::to_string(&value)?, CompileLimits::default())
+		.err()
+		.or_fail()?;
+	let message = error.to_string();
+	expect_that!(message, contains_substring("found version 2"));
+	expect_that!(
+		message,
+		contains_substring(format!("need version {current}"))
 	);
+	expect_that!(message, contains_substring("rebuild from source"));
+	Ok(())
+}
+
+#[gtest]
+fn outdated_template_reports_the_version_even_when_its_ssa_no_longer_decodes() -> Result<()> {
+	let old = r#"{"program":{"old_layout":[]},"version":2}"#;
+	let error = template::load(old, CompileLimits::default())
+		.err()
+		.or_fail()?;
+	expect_that!(error.to_string(), contains_substring("found version 2"));
 	Ok(())
 }

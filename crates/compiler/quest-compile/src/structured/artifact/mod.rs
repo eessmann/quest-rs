@@ -4,6 +4,7 @@ use super::super::{
 	Program, ScalarValue, SourceMap, TypedModule, ssa, syntax,
 };
 use crate::{Operation, OracleFragment, QuantumPayload};
+use quest_language::semantic::{STORAGE_VERSION, incompatible_storage_version};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -18,8 +19,7 @@ fn digest(value: &str) -> String {
 		.map(|byte| format!("{byte:02x}"))
 		.collect()
 }
-const VERSION: u32 = 5;
-const CONVENTIONS: &str = "quest-ssa-v1;target0-lsb;full-phase;signed-controls;binary64-captures;exact-affine-distinct;portable-v5";
+const CONVENTIONS: &str = "quest-ssa;target0-lsb;full-phase;signed-controls;binary64-captures;exact-affine-distinct;portable";
 #[derive(Debug, Clone, Copy)]
 pub struct ArtifactLimits {
 	pub bytes: usize,
@@ -37,8 +37,12 @@ impl Default for ArtifactLimits {
 }
 #[derive(Debug, thiserror::Error)]
 pub enum ArtifactError {
-	#[error("compiled artifact version or conventions are incompatible; rebuild from source")]
-	Incompatible,
+	#[error(
+		"incompatible compiled artifact (found version {found}, need version {needed}). Please rebuild from source"
+	)]
+	Incompatible { found: u32, needed: u32 },
+	#[error("incompatible compiled artifact conventions. Please rebuild from source")]
+	IncompatibleConventions,
 	#[error("compiled artifact integrity mismatch")]
 	Integrity,
 	#[error("compiled artifact exceeds its resource limits")]
@@ -62,6 +66,28 @@ struct Envelope {
 	digest: String,
 	payload: String,
 }
+
+impl Envelope {
+	fn decode(encoded: &str) -> Result<Self> {
+		let decoded = serde_json::from_str::<Self>(encoded);
+		let version = decoded.as_ref().ok().map(|envelope| envelope.version);
+		if let Some(found) = incompatible_storage_version(encoded, version) {
+			return Err(ArtifactError::Incompatible {
+				found,
+				needed: STORAGE_VERSION,
+			});
+		}
+		let envelope = decoded.map_err(invalid)?;
+		if envelope.conventions != CONVENTIONS {
+			return Err(ArtifactError::IncompatibleConventions);
+		}
+		if envelope.digest != digest(&envelope.payload) {
+			return Err(ArtifactError::Integrity);
+		}
+		Ok(envelope)
+	}
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Publication {
@@ -161,7 +187,7 @@ impl Program<Executable> {
 			.any(|region| region.terminal_fused)
 		{
 			return Err(ArtifactError::Invalid(
-				"target-fused region cannot be exported in portable Artifact v5".into(),
+				"cannot export a target-fused region in a portable artifact".into(),
 			));
 		}
 		let claims = self.provenance().export_entries()?;
@@ -209,7 +235,7 @@ impl Program<Executable> {
 			return Err(ArtifactError::Budget);
 		}
 		let envelope = Envelope {
-			version: VERSION,
+			version: STORAGE_VERSION,
 			conventions: CONVENTIONS.into(),
 			digest: digest(&payload),
 			payload,
@@ -237,13 +263,7 @@ impl Program<Executable> {
 		if decoded_bytes > limits.bytes.min(limits.compile.storage_bytes) {
 			return Err(ArtifactError::Budget);
 		}
-		let envelope: Envelope = serde_json::from_str(encoded).map_err(invalid)?;
-		if envelope.version != VERSION || envelope.conventions != CONVENTIONS {
-			return Err(ArtifactError::Incompatible);
-		}
-		if envelope.digest != digest(&envelope.payload) {
-			return Err(ArtifactError::Integrity);
-		}
+		let envelope = Envelope::decode(encoded)?;
 		let p: Publication = serde_json::from_str(&envelope.payload).map_err(invalid)?;
 		let compile = CompileLimits {
 			nodes: p.limits.nodes.min(limits.compile.nodes),
@@ -289,7 +309,7 @@ impl Program<Executable> {
 		}
 		if p.program.regions.iter().any(|region| region.terminal_fused) {
 			return Err(ArtifactError::Invalid(
-				"target-fused region rejected in portable Artifact v5".into(),
+				"portable artifacts cannot contain target-fused regions".into(),
 			));
 		}
 		let typed = TypedModule::from_compiled_parts(p.source, p.program, compile)

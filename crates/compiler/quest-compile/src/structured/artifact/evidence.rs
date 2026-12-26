@@ -355,9 +355,6 @@ pub(super) fn validate_evidence(
 	evidence: &CompilationEvidence,
 	limits: ArtifactLimits,
 ) -> Result<()> {
-	if evidence.version != 3 {
-		return Err(ArtifactError::Incompatible);
-	}
 	let mut policy = evidence.limits;
 	policy.bytes = policy.bytes.min(limits.bytes);
 	policy.gates = policy.gates.min(limits.compile.nodes);

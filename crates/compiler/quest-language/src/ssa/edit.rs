@@ -59,7 +59,7 @@ impl Program {
 	}
 
 	/// Append a target-fused synthetic oracle interface to an unverified target
-	/// transaction. Portable verification and Artifact v5 reject `terminal_fused`.
+	/// transaction. Portable verification and artifact loading reject `terminal_fused`.
 	/// # Errors
 	/// Rejects foreign allocators, capture collisions and resource exhaustion.
 	pub fn append_target_oracle_region(
