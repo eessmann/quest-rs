@@ -15,6 +15,19 @@ pub struct ProvenanceId {
 	index: usize,
 	identity: u64,
 }
+impl ProvenanceId {
+	/// Position in the append-only graph, including nodes omitted from sparse history.
+	#[must_use]
+	pub const fn index(self) -> usize {
+		self.index
+	}
+
+	/// Allocation identity distinguishing independent edits at the same position.
+	#[must_use]
+	pub const fn identity(self) -> u64 {
+		self.identity
+	}
+}
 #[derive(Debug, Clone)]
 enum NodeKind {
 	Source(OccurrenceId),

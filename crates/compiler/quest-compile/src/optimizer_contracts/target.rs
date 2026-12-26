@@ -241,7 +241,7 @@ pub struct TargetPlanRef<'a> {
 ///
 /// Cannot convert back to `QuantumRegion`, `BoundRegion`, `Program<Verified>`, or
 /// `Program<Executable>`, cannot re-enter portable passes, cannot reset its `ScopedClaim`,
-/// and cannot be exported as a v4 portable artifact.
+/// and cannot be exported as a v5 portable artifact.
 #[derive(Debug)]
 pub struct TargetPublication<K> {
 	snapshot_id: TargetSnapshotId,
@@ -834,7 +834,7 @@ impl TargetOptimizer<RegionOptimizerInput> {
 
 impl TargetOptimizer<StructuredOptimizerInput> {
 	/// Admit a strictly portable `Program<Executable>` (freshly compiled OR loaded
-	/// from Artifact v4) for pure-Rust target optimization.
+	/// from Artifact v5) for pure-Rust target optimization.
 	/// # Errors
 	/// Rejects mismatched deployment width, channel-on-state-vector, structured
 	/// global approximation, or exhausted input budget.

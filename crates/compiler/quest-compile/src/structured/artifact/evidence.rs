@@ -1,11 +1,22 @@
 //! Finite-source provenance and recertified local compilation evidence records.
 use super::{AngleData, ArtifactError, ArtifactLimits, Result, invalid};
+use crate::EvidenceLocation;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FiniteSourceEvidence {
+	/// Original builder owner, including when all instructions have been removed.
+	pub owner: u64,
+	pub num_qubits: usize,
+	pub parameter_count: usize,
+	/// Exclusive occurrence limit before rewrites.
+	pub source_count: usize,
+	/// Exclusive occurrence limit after allocating all replacements.
+	pub next_occurrence: usize,
+	/// Full provenance graph length. Only reachable nodes are stored below.
+	pub node_count: usize,
 	pub ideal_snapshot: crate::RegionSnapshotId,
 	pub bound_snapshot: crate::BoundSnapshotId,
 	pub bindings: Vec<(u64, usize, u64)>,
@@ -32,6 +43,7 @@ pub struct HistoryEvidence {
 
 impl FiniteSourceEvidence {
 	pub(super) fn encode(region: &crate::BoundRegion) -> Result<Self> {
+		let graph = region.provenance();
 		let mut history = Vec::new();
 		let mut seen = BTreeSet::new();
 		let mut pending = region
@@ -39,11 +51,18 @@ impl FiniteSourceEvidence {
 			.iter()
 			.map(quest_language::quantum::Instruction::provenance)
 			.collect::<Vec<_>>();
+		// A later rewrite can delete all outputs of a certified step.
+		for certificate in graph.evidence() {
+			let EvidenceLocation::Finite { output, .. } = certificate.location else {
+				return Err(invalid("structured certificate in finite history"));
+			};
+			pending.push(output);
+		}
 		while let Some(id) = pending.pop() {
 			if !seen.insert(id) {
 				continue;
 			}
-			let (source, inputs) = match region.provenance().node(id)? {
+			let (source, inputs) = match graph.node(id)? {
 				crate::ProvenanceNode::Source(id) => (Some((id.owner(), id.index())), Vec::new()),
 				crate::ProvenanceNode::Rewrite(inputs) => {
 					pending.extend_from_slice(inputs);
@@ -53,6 +72,12 @@ impl FiniteSourceEvidence {
 			history.push(HistoryEvidence { id, source, inputs });
 		}
 		Ok(Self {
+			owner: graph.owner(),
+			num_qubits: region.num_qubits(),
+			parameter_count: graph.parameter_count(),
+			source_count: graph.source_count(),
+			next_occurrence: graph.next_occurrence(),
+			node_count: graph.node_count(),
 			ideal_snapshot: region.source_snapshot_id(),
 			bound_snapshot: region.snapshot_id(),
 			bindings: region
@@ -78,75 +103,156 @@ impl FiniteSourceEvidence {
 				})
 				.collect(),
 			history,
-			certificates: region
-				.provenance()
+			certificates: graph
 				.evidence()
 				.iter()
 				.map(|record| record.as_ref().clone())
 				.collect(),
 		})
 	}
-	pub(super) fn validate(&self) -> Result<()> {
-		if self
-			.bindings
-			.iter()
-			.any(|(_, _, v)| !f64::from_bits(*v).is_finite())
+
+	const fn owns_occurrence(&self, owner: u64, index: usize) -> bool {
+		owner == self.owner && index < self.next_occurrence
+	}
+
+	pub(super) fn validate(&self, limits: crate::CompileLimits) -> Result<()> {
+		if self.num_qubits > limits.qubits
+			|| self.history.len() > limits.nodes
+			|| self.occurrences.len() > limits.nodes
+			|| self.bindings.len() > limits.nodes
 		{
-			return Err(invalid("nonfinite original binding"));
+			return Err(ArtifactError::Budget);
 		}
-		let nodes = self.history.iter().map(|h| &h.id).collect::<BTreeSet<_>>();
-		if nodes.len() != self.history.len() {
-			return Err(invalid("duplicate provenance identity"));
+		if !(1..u64::MAX).contains(&self.owner)
+			|| !(1..u64::MAX).contains(&self.ideal_snapshot.value())
+			|| !(1..u64::MAX).contains(&self.bound_snapshot.value())
+			|| self.num_qubits == 0
+			|| self.source_count > self.next_occurrence
+			|| self.source_count > self.node_count
+		{
+			return Err(invalid("inconsistent finite allocation ranges"));
 		}
-		let mut degrees = BTreeMap::new();
-		let mut users: BTreeMap<&crate::ProvenanceId, Vec<&crate::ProvenanceId>> = BTreeMap::new();
-		let mut queue = std::collections::VecDeque::new();
-		for h in &self.history {
-			if h.source.is_some() && !h.inputs.is_empty() {
-				return Err(invalid("source provenance inputs"));
+		// Binding stores one value per original parameter in index order.
+		if self.bindings.len() != self.parameter_count
+			|| self
+				.bindings
+				.iter()
+				.enumerate()
+				.any(|(expected, &(owner, index, bits))| {
+					owner != self.owner || index != expected || !f64::from_bits(bits).is_finite()
+				}) {
+			return Err(invalid("invalid original binding"));
+		}
+		// Index the stored subset only. Neither range bound is an allocation size.
+		let mut nodes = BTreeMap::new();
+		for node in &self.history {
+			let index = node.id.index();
+			let source = (index < self.source_count).then_some((self.owner, index));
+			if index >= self.node_count
+				|| node.source != source
+				|| (source.is_some() && !node.inputs.is_empty())
+				|| nodes.insert(index, node).is_some()
+			{
+				return Err(invalid("inconsistent provenance node"));
 			}
-			degrees.insert(&h.id, h.inputs.len());
-			if h.inputs.is_empty() {
-				queue.push_back(&h.id);
+		}
+		// Nodes are appended after their inputs, so checking each edge also rules out cycles.
+		let mut referenced = BTreeSet::new();
+		let mut previous = 0;
+		for node in nodes.values() {
+			if node.id.identity() <= previous || node.id.identity() == u64::MAX {
+				return Err(invalid("invalid provenance identity"));
 			}
-			for input in &h.inputs {
-				if !nodes.contains(input) {
-					return Err(invalid("missing provenance input"));
+			previous = node.id.identity();
+			for input in &node.inputs {
+				if input.index() >= node.id.index()
+					|| nodes
+						.get(&input.index())
+						.is_none_or(|parent| parent.id != *input)
+				{
+					return Err(invalid("invalid provenance input"));
 				}
-				users.entry(input).or_default().push(&h.id);
+				referenced.insert(input.index());
 			}
 		}
-		let mut visited = 0usize;
-		while let Some(id) = queue.pop_front() {
-			visited = visited.saturating_add(1);
-			if let Some(next) = users.get(id) {
-				for user in next {
-					let degree = degrees
-						.get_mut(user)
-						.ok_or_else(|| invalid("provenance degree"))?;
-					*degree = degree
-						.checked_sub(1)
-						.ok_or_else(|| invalid("provenance edge"))?;
-					if *degree == 0 {
-						queue.push_back(user);
-					}
-				}
-			}
+		for certificate in &self.certificates {
+			let root = self.validate_certificate(certificate, &nodes)?;
+			referenced.insert(root.index());
 		}
-		if visited != nodes.len() {
-			return Err(invalid("cyclic provenance"));
-		}
+		let mut occurrences = BTreeSet::new();
 		for item in &self.occurrences {
-			if !nodes.contains(&item.provenance)
-				|| item.source.as_ref().is_some_and(|(_, a, b)| a > b)
+			if !self.owns_occurrence(item.owner, item.index) || !occurrences.insert(item.index) {
+				return Err(invalid("invalid finite occurrence"));
+			}
+			if nodes.get(&item.provenance.index()).is_none_or(|node| {
+				node.id != item.provenance
+					|| node.source.is_some_and(|(_, index)| index != item.index)
+			}) || item.source.as_ref().is_some_and(|(_, a, b)| a > b)
 			{
 				return Err(invalid("invalid occurrence provenance"));
 			}
+			referenced.insert(item.provenance.index());
 			for angle in item.targets.iter().flatten() {
 				angle.angle()?;
 			}
 		}
+		// With all edges pointing backwards, every unreferenced node would be
+		// the root of a component detached from both instructions and certificates.
+		if referenced.len() != nodes.len() {
+			return Err(invalid("unreferenced provenance node"));
+		}
 		Ok(())
+	}
+
+	fn validate_certificate(
+		&self,
+		certificate: &CompilationEvidence,
+		nodes: &BTreeMap<usize, &HistoryEvidence>,
+	) -> Result<crate::ProvenanceId> {
+		let EvidenceLocation::Finite {
+			occurrence,
+			targets,
+			controls,
+			outputs,
+			input,
+			output,
+		} = &certificate.location
+		else {
+			return Err(invalid("structured certificate in finite history"));
+		};
+		let rewrite = nodes
+			.get(&output.index())
+			.filter(|node| node.id == *output)
+			.ok_or_else(|| invalid("missing certified rewrite"))?;
+		let [parent] = rewrite.inputs.as_slice() else {
+			return Err(invalid("expected one rotation input"));
+		};
+		if !(1..u64::MAX).contains(&input.value())
+			|| !self.owns_occurrence(occurrence.owner, occurrence.index)
+			|| (parent.index() < self.source_count && occurrence.index != parent.index())
+		{
+			return Err(invalid("invalid certified input"));
+		}
+		let mut wires = BTreeSet::new();
+		if targets.len() != 1
+			|| targets
+				.iter()
+				.chain(controls.iter().map(|c| &c.qubit))
+				.any(|q| {
+					let in_bounds = q.index < self.num_qubits;
+					q.owner != self.owner || !in_bounds || !wires.insert(q.index)
+				}) {
+			return Err(invalid("invalid certified wires"));
+		}
+		let mut emitted = BTreeSet::new();
+		if outputs.len() != certificate.candidate.operations.len()
+			|| outputs
+				.iter()
+				.any(|id| !self.owns_occurrence(id.owner, id.index) || !emitted.insert(id.index))
+		{
+			return Err(invalid("invalid certified outputs"));
+		}
+		Ok(*output)
 	}
 }
 

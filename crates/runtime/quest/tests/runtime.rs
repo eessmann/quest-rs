@@ -182,7 +182,9 @@ fn density_imaginary_entries_and_rectangular_blocks_keep_layout() -> googletest:
 fn parallel_measurements_preserve_seeded_replay_order() -> googletest::Result<()> {
 	isolated("parallel_measurements_preserve_seeded_replay_order", || {
 		use quest::{Angle, FusionOptions, QuantumRegionBuilder, RunInputs};
-		use quest_compile::{BudgetLedger, CliffordCost, OptimizationLimits};
+		use quest_compile::{
+			ArtifactLimits, BudgetLedger, CliffordCost, OptimizationLimits, Program,
+		};
 
 		let mut builder = QuantumRegionBuilder::new(2, 2)?;
 		let first = builder.measure(builder.qubit(1)?, builder.bit(1)?)?;
@@ -190,10 +192,13 @@ fn parallel_measurements_preserve_seeded_replay_order() -> googletest::Result<()
 		// Without the sampling edge the second measurement would be ready first.
 		let phase = builder.global_phase(Angle::pi(1, 2)?, &[])?;
 		builder.depend(phase, first)?;
-		let (fused, _) = builder
-			.finish()?
-			.bind(&[])?
-			.fuse(FusionOptions::default())?;
+		let bound = builder.finish()?.bind(&[])?;
+		let (fused, _) = bound.clone().fuse(FusionOptions::default())?;
+		let limits = ArtifactLimits::default();
+		let encoded = Program::from_bound_region(bound)?
+			.compile()?
+			.export_compiled(limits)?;
+		let loaded = Program::load_compiled(&encoded, limits)?;
 		let ledger = BudgetLedger::new(OptimizationLimits::default());
 		expect_eq!(
 			CliffordCost::from_fused(&fused, &ledger)?.dependency_depth(),
@@ -201,7 +206,7 @@ fn parallel_measurements_preserve_seeded_replay_order() -> googletest::Result<()
 		);
 
 		let env = Environment::builder().build()?;
-		let mut prepared = env.prepare(fused)?;
+		let mut programs = [env.prepare(fused)?, env.prepare(loaded)?];
 		let mut direct = env.state_vector(QubitCount::new(2)?)?;
 		let mut replay = env.state_vector(QubitCount::new(2)?)?;
 		let mut distinct_bits = false;
@@ -213,22 +218,24 @@ fn parallel_measurements_preserve_seeded_replay_order() -> googletest::Result<()
 			let second = direct.measure(0)?.as_bool();
 			distinct_bits |= first != second;
 
-			replay.init_plus()?;
-			quest_sys::set_qu_est_seeds(&[seed]).or_fail()?;
-			let run = prepared.run(&mut replay, &RunInputs::default())?;
-			expect_eq!(
-				run.outputs["c1"].as_scalar().or_fail()?.raw_bits()?,
-				u64::from(first)
-			);
-			expect_eq!(
-				run.outputs["c0"].as_scalar().or_fail()?.raw_bits()?,
-				u64::from(second)
-			);
-			for i in 0..4 {
-				expect_that!(
-					(replay.amplitude(i)? - direct.amplitude(i)?).norm(),
-					le(1e-12)
+			for prepared in &mut programs {
+				replay.init_plus()?;
+				quest_sys::set_qu_est_seeds(&[seed]).or_fail()?;
+				let run = prepared.run(&mut replay, &RunInputs::default())?;
+				expect_eq!(
+					run.outputs["c1"].as_scalar().or_fail()?.raw_bits()?,
+					u64::from(first)
 				);
+				expect_eq!(
+					run.outputs["c0"].as_scalar().or_fail()?.raw_bits()?,
+					u64::from(second)
+				);
+				for i in 0..4 {
+					expect_that!(
+						(replay.amplitude(i)? - direct.amplitude(i)?).norm(),
+						le(1e-12)
+					);
+				}
 			}
 		}
 		expect_true!(distinct_bits);
