@@ -1,7 +1,11 @@
 //! The original checked source accompanies the current execution snapshot.
 
 use super::{CompileLimits, MacroLocation, SourceMap, ssa, syntax};
-use crate::LanguageError;
+use crate::{
+	LanguageError,
+	classical::{OptimizationLimits, OptimizationReport},
+};
+use quest_language::semantic::SemanticError;
 use quest_language::semantic::{
 	builder::Builder,
 	template::{self, Files},
@@ -83,6 +87,57 @@ pub struct Invocation {
 }
 
 impl Invocation {
+	#[cfg_attr(not(test), expect(dead_code, reason = "awaits consuming stage switch"))]
+	pub(crate) fn optimize_classical(
+		&self,
+		mut limits: OptimizationLimits,
+	) -> Result<(Self, OptimizationReport), SemanticError> {
+		limits.compile.storage_bytes = limits.compile.storage_bytes.min(limits.storage_bytes);
+		limits.compile = self.edit_limits(limits.compile)?;
+		limits.storage_bytes = limits.compile.storage_bytes;
+		self.transform(|owner| crate::classical::optimize_routines(owner, limits))
+	}
+
+	// The pass charges its live input. The source shares that entire owner
+	// initially, then only its immutable capture bank after the first edit.
+	pub(super) fn edit_limits(
+		&self,
+		limits: CompileLimits,
+	) -> Result<CompileLimits, SemanticError> {
+		let original = self.original.verified();
+		let (walk, shared) = if original.snapshot() == self.execution.snapshot() {
+			(limits, original.retained_bytes())
+		} else {
+			(
+				crate::classical::reserve(limits, crate::classical::table_bytes(&self.execution)?)?,
+				original.capture_bytes(),
+			)
+		};
+		let retained = self.original.retained_bytes(walk)?;
+		let extra = retained
+			.checked_sub(shared)
+			.and_then(|n| n.checked_add(size_of::<Self>()))
+			.ok_or_else(|| SemanticError::budget("retained source storage"))?;
+		crate::classical::reserve(limits, extra)
+	}
+
+	/// A pass can replace only the execution publication. Keep the original
+	/// checked owner and all source coordinates available on either outcome.
+	#[cfg_attr(not(test), expect(dead_code, reason = "awaits consuming stage switch"))]
+	pub(super) fn transform<R, E>(
+		&self,
+		pass: impl FnOnce(&ssa::VerifiedRoutineProgram) -> Result<(ssa::VerifiedRoutineProgram, R), E>,
+	) -> Result<(Self, R), E> {
+		let (execution, result) = pass(&self.execution)?;
+		Ok((
+			Self {
+				original: Arc::clone(&self.original),
+				execution,
+			},
+			result,
+		))
+	}
+
 	pub(crate) fn structured(
 		builder: Builder,
 		captures: &ssa::Captures,
@@ -421,3 +476,6 @@ mod tests {
 		Ok(())
 	}
 }
+
+#[cfg(test)]
+mod passes;

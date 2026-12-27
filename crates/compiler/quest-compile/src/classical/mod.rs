@@ -4,9 +4,35 @@ pub(super) mod fixtures;
 pub(super) mod indices;
 mod linear;
 pub use linear::optimize;
+pub(super) use linear::{optimize_routines, working_bytes};
 pub(super) mod order;
 use quest_language::semantic::{CompileLimits, SemanticError};
 use quest_language::ssa::SnapshotId;
+
+pub(super) fn table_bytes(
+	owner: &quest_language::ssa::VerifiedRoutineProgram,
+) -> Result<usize, SemanticError> {
+	owner
+		.retained_bytes()
+		.checked_sub(owner.capture_bytes())
+		.ok_or_else(|| SemanticError::invalid("shared capture storage"))
+}
+
+pub(super) fn reserve(
+	mut limits: CompileLimits,
+	bytes: usize,
+) -> Result<CompileLimits, SemanticError> {
+	limits.storage_bytes = limits.storage_bytes.checked_sub(bytes).ok_or_else(|| {
+		SemanticError::limit(
+			quest_language::diagnostic::ResourceKind::StorageBytes,
+			bytes,
+			limits.storage_bytes,
+			"working storage budget exceeded",
+		)
+	})?;
+	Ok(limits)
+}
+
 /// Independent hard limits for analysis and the returned executable representation.
 #[derive(Debug, Clone, Copy)]
 pub struct OptimizationLimits {

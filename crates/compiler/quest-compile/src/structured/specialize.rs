@@ -62,20 +62,23 @@ fn static_scalar<'a>(
 }
 type BoundInputs = BTreeMap<ssa::SlotId, (ssa::Type, ClassicalValue)>;
 
-fn bindings(
-	slots: &[ssa::Slot],
+fn bindings<R: Copy + Eq>(
+	entry: R,
+	slots: &[ssa::Slot<R>],
 	inputs: &RunInputs,
 	complete: bool,
-	retained_bytes: usize,
+	working_bytes: usize,
 	limits: CompileLimits,
-) -> Result<(BoundInputs, Vec<InputBinding>), LanguageError> {
+) -> Result<(BoundInputs, Vec<InputBinding>, usize), LanguageError> {
 	let mut bound = BTreeMap::new();
 	let mut records = Vec::new();
 	let mut extra = 0usize;
 	for (name, value) in inputs.iter() {
 		let slot = slots
 			.iter()
-			.find(|slot| slot.interface == ssa::Interface::Input && slot.name == name)
+			.find(|slot| {
+				slot.region == entry && slot.interface == ssa::Interface::Input && slot.name == name
+			})
 			.ok_or(LanguageError::Unsupported(
 				"unknown or already bound immutable input",
 			))?;
@@ -96,9 +99,8 @@ fn bindings(
 					.map_err(|_| LanguageError::Budget("immutable input evidence storage"))?,
 			)
 			.ok_or(LanguageError::Budget("immutable input evidence storage"))?;
-		if retained_bytes
-			.checked_mul(2)
-			.and_then(|n| n.checked_add(extra))
+		if working_bytes
+			.checked_add(extra)
 			.ok_or(LanguageError::Budget("immutable input storage"))?
 			> limits.storage_bytes
 		{
@@ -112,13 +114,14 @@ fn bindings(
 		});
 	}
 	if complete
-		&& slots
-			.iter()
-			.any(|slot| slot.interface == ssa::Interface::Input && !bound.contains_key(&slot.id))
-	{
+		&& slots.iter().any(|slot| {
+			slot.region == entry
+				&& slot.interface == ssa::Interface::Input
+				&& !bound.contains_key(&slot.id)
+		}) {
 		return Err(LanguageError::Unsupported("missing immutable input"));
 	}
-	Ok((bound, records))
+	Ok((bound, records, extra))
 }
 impl Program<Verified> {
 	/// Bind every remaining input interface once, retaining immutable source and binding obligations.

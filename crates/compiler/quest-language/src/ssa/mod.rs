@@ -21,6 +21,8 @@
 //! and definition without treating ordering as a qubit dependency.
 
 pub(crate) mod bindings;
+#[doc(hidden)]
+pub use bindings::edit as gate_edits;
 mod edit;
 mod instruction;
 mod publication;

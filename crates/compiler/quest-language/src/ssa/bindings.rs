@@ -152,8 +152,4 @@ impl Heap for Step {
 	}
 }
 
-#[cfg_attr(
-	not(test),
-	expect(dead_code, reason = "awaits the structured pass switch")
-)]
 pub mod edit;
