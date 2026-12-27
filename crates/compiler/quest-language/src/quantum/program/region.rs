@@ -512,6 +512,14 @@ impl QuantumRegion {
 	pub const fn parameter_storage(&self) -> &Vec<String> {
 		&self.parameters
 	}
+	/// The immutable graph inserts exactly one node per occurrence in
+	/// vector order. An occurrence ID itself need not be a dense index.
+	pub(crate) fn occurrence(&self, id: OccurrenceId) -> Option<&Occurrence> {
+		self.occurrences
+			.get(self.nodes.get(&id)?.index())
+			.filter(|site| site.id == id)
+	}
+
 	#[must_use]
 	pub const fn occurrences(&self) -> &Vec<Occurrence> {
 		&self.occurrences

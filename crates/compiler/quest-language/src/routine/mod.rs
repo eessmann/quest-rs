@@ -1,0 +1,321 @@
+//! Shared handles to checked definitions. Only independently verified
+//! snapshots can supply a program entry and its captured values.
+
+mod definition;
+mod finite;
+
+pub use finite::FiniteHistory;
+
+use crate::{
+	diagnostic::ResourceKind,
+	quantum::ControlState,
+	semantic::{CompileLimits, ErrorKind, SemanticError, retained::sum},
+	ssa::{RepeatCount, RoutineBody, RoutineId, RoutineKind, Type, VerifiedRoutineProgram},
+};
+use std::{marker::PhantomData, sync::Arc};
+
+/// Exact gates and calls, with an exact inverse.
+#[derive(Debug, Clone, Copy)]
+pub struct Unitary;
+
+/// Coherent work with per-matrix numerical admission.
+#[derive(Debug, Clone, Copy)]
+pub struct Numerical;
+
+/// General procedure calls, including measurements and control flow.
+#[derive(Debug, Clone, Copy)]
+pub struct Effectful;
+
+mod sealed {
+	pub trait Sealed {}
+	impl Sealed for super::Unitary {}
+	impl Sealed for super::Numerical {}
+	impl Sealed for super::Effectful {}
+}
+
+/// The capability retained by a handle.
+pub trait Kind: sealed::Sealed + Copy {
+	const KIND: RoutineKind;
+}
+
+impl Kind for Unitary {
+	const KIND: RoutineKind = RoutineKind::Unitary;
+}
+impl Kind for Numerical {
+	const KIND: RoutineKind = RoutineKind::Numerical;
+}
+impl Kind for Effectful {
+	const KIND: RoutineKind = RoutineKind::Effectful;
+}
+
+/// Kinds which support a coherent call and its adjoint.
+pub trait Coherent: Kind {}
+impl Coherent for Unitary {}
+impl Coherent for Numerical {}
+
+/// An immutable view of a routine. Cloning the handle shares its definition.
+///
+/// A numerical adjoint carries no exact inverse law. An effectful routine
+/// supports neither adjoint nor inverse, even after a zero repetition.
+///
+/// ```compile_fail,E0599
+/// use quest_language::{Routine, Numerical};
+/// fn inverse(handle: Routine<Numerical>) { let _ = handle.inverse(); }
+/// ```
+/// ```compile_fail,E0599
+/// use quest_language::{Routine, Effectful};
+/// fn reverse(handle: Routine<Effectful>) { let _ = handle.adjoint(); }
+/// ```
+/// ```compile_fail,E0599
+/// use quest_language::{Routine, Effectful};
+/// fn inverse(handle: Routine<Effectful>) { let _ = handle.inverse(); }
+/// ```
+///
+/// A wrapper that weakens a handle also loses signed powers.
+///
+/// ```compile_fail,E0599
+/// use quest_language::{Numerical, Routine, Unitary};
+/// fn through_wrapper(handle: Routine<Unitary>) {
+///     let weakened: Routine<Numerical> = handle.into();
+///     let _ = weakened.pow(-1);
+/// }
+/// ```
+///
+/// Use `From` to give up capabilities. A conversion cannot recover them.
+///
+/// ```compile_fail,E0277
+/// use quest_language::{Routine, Numerical, Unitary};
+/// fn strengthen(handle: Routine<Numerical>) -> Routine<Unitary> { handle.into() }
+/// ```
+/// ```compile_fail,E0277
+/// use quest_language::{Routine, Numerical, Effectful};
+/// fn strengthen(handle: Routine<Effectful>) -> Routine<Numerical> { handle.into() }
+/// ```
+#[derive(Debug, Clone)]
+pub struct Routine<K: Kind> {
+	entry: Entry,
+	kind: PhantomData<K>,
+}
+
+#[derive(Debug, Clone)]
+struct Entry {
+	owner: VerifiedRoutineProgram,
+	id: RoutineId,
+	width: usize,
+	angles: usize,
+	history: Option<Arc<FiniteHistory>>,
+	returns_value: bool,
+	controls: Option<Arc<[ControlState]>>,
+	adjoint: bool,
+	repeat: RepeatCount,
+}
+
+impl<K: Kind> Routine<K> {
+	/// Select a checked definition, retaining the snapshot and its captures.
+	/// # Errors
+	/// Rejects a foreign or missing ID, a main program with its own I/O and
+	/// allocations, or a stronger kind than was verified.
+	pub fn from_verified(
+		owner: &VerifiedRoutineProgram,
+		id: RoutineId,
+	) -> Result<Self, SemanticError> {
+		let program = owner.program();
+		let row = program
+			.routine(id)
+			.ok_or_else(|| SemanticError::invalid("unknown or foreign routine"))?;
+		if program.entry == id && matches!(row.body, RoutineBody::ControlFlow { .. }) {
+			return Err(SemanticError::new(
+				ErrorKind::Type,
+				"the main program cannot be called",
+			));
+		}
+		if row.kind != K::KIND
+			&& row.kind != RoutineKind::Unitary
+			&& K::KIND != RoutineKind::Effectful
+		{
+			return Err(SemanticError::new(
+				ErrorKind::Type,
+				"routine kind is too weak",
+			));
+		}
+		let (width, angles) = row
+			.parameters
+			.iter()
+			.try_fold((0, 0), |(total, angles), slot| {
+				match program.slots.get(slot.index()).map(|slot| &slot.ty) {
+					Some(Type::Qubit(width)) => Ok((sum([total, *width])?, angles)),
+					Some(_) => Ok((total, sum([angles, 1])?)),
+					None => Err(SemanticError::invalid("missing routine parameter")),
+				}
+			})?;
+		Ok(Self {
+			entry: Entry {
+				owner: owner.clone(),
+				id,
+				width,
+				angles,
+				history: None,
+				returns_value: row.result != Type::Void,
+				controls: None,
+				adjoint: false,
+				repeat: RepeatCount::ONE,
+			},
+			kind: PhantomData,
+		})
+	}
+
+	/// Source occurrences and mandatory order for a directly imported finite definition.
+	#[must_use]
+	pub fn finite_history(&self) -> Option<&FiniteHistory> {
+		self.entry.history.as_deref()
+	}
+
+	/// Quantum width including the controls on this view.
+	#[must_use]
+	pub const fn num_qubits(&self) -> usize {
+		self.entry.width
+	}
+
+	#[must_use]
+	pub const fn repetitions(&self) -> usize {
+		self.entry.repeat.get()
+	}
+
+	/// Repeat without copying any body or argument.
+	/// # Errors
+	/// Rejects overflow and zero invocations of a procedure with a result.
+	pub fn repeat(&self, count: usize) -> Result<Self, SemanticError> {
+		if count == 0 && self.entry.returns_value {
+			return Err(SemanticError::new(
+				ErrorKind::Type,
+				"a procedure result requires at least one invocation",
+			));
+		}
+		let mut view = self.clone();
+		view.entry.repeat = self.entry.repeat.checked_mul(count)?;
+		Ok(view)
+	}
+
+	/// Identity compares definitions. It says nothing about their arguments or modifiers.
+	#[must_use]
+	pub fn same_entry<T: Kind>(&self, other: &Routine<T>) -> bool {
+		self.entry.id == other.entry.id
+			&& self.entry.owner.snapshot() == other.entry.owner.snapshot()
+	}
+}
+
+impl From<Routine<Unitary>> for Routine<Numerical> {
+	fn from(source: Routine<Unitary>) -> Self {
+		Self {
+			entry: source.entry,
+			kind: PhantomData,
+		}
+	}
+}
+
+impl From<Routine<Unitary>> for Routine<Effectful> {
+	fn from(source: Routine<Unitary>) -> Self {
+		Self {
+			entry: source.entry,
+			kind: PhantomData,
+		}
+	}
+}
+
+impl From<Routine<Numerical>> for Routine<Effectful> {
+	fn from(source: Routine<Numerical>) -> Self {
+		Self {
+			entry: source.entry,
+			kind: PhantomData,
+		}
+	}
+}
+
+impl<K: Coherent> Routine<K> {
+	#[must_use]
+	pub const fn num_angles(&self) -> usize {
+		self.entry.angles
+	}
+
+	#[must_use]
+	pub const fn is_adjoint(&self) -> bool {
+		self.entry.adjoint
+	}
+
+	/// Reverse the direction of this invocation, including its global phase.
+	#[must_use]
+	pub fn adjoint(&self) -> Self {
+		let mut view = self.clone();
+		view.entry.adjoint = !view.entry.adjoint;
+		view
+	}
+
+	/// Ordered signs of the extra control wires at the end of this interface.
+	#[must_use]
+	pub fn controls(&self) -> &[ControlState] {
+		self.entry.controls.as_deref().unwrap_or_default()
+	}
+
+	/// Add outer controls before the existing control suffix.
+	/// # Errors
+	/// Rejects width overflow or insufficient wire and storage allowances.
+	pub fn controlled(
+		&self,
+		signs: &[ControlState],
+		limits: CompileLimits,
+	) -> Result<Self, SemanticError> {
+		let width = sum([self.num_qubits(), signs.len()])?;
+		check(ResourceKind::Qubits, width, limits.qubits)?;
+		let mut view = self.clone();
+		if !signs.is_empty() {
+			let count = sum([signs.len(), self.controls().len()])?;
+			let bytes = bytes::<ControlState>(count)?;
+			// Reserve the temporary vector, the Arc payload and its header together.
+			check(
+				ResourceKind::StorageBytes,
+				sum([bytes, bytes, size_of::<[usize; 2]>()])?,
+				limits.storage_bytes,
+			)?;
+			let mut controls = Vec::with_capacity(count);
+			controls.extend_from_slice(signs);
+			controls.extend_from_slice(self.controls());
+			view.entry.width = width;
+			view.entry.controls = Some(controls.into());
+		}
+		Ok(view)
+	}
+}
+
+impl Routine<Unitary> {
+	#[must_use]
+	pub fn inverse(&self) -> Self {
+		self.adjoint()
+	}
+
+	/// Apply a signed power. A negative exponent uses the exact inverse.
+	/// # Errors
+	/// Rejects overflow with earlier repetitions.
+	pub fn pow(&self, exponent: isize) -> Result<Self, SemanticError> {
+		let mut view = self.repeat(exponent.unsigned_abs())?;
+		view.entry.adjoint ^= exponent.is_negative();
+		Ok(view)
+	}
+}
+
+fn check(resource: ResourceKind, demand: usize, limit: usize) -> Result<(), SemanticError> {
+	if demand > limit {
+		return Err(SemanticError::limit(
+			resource,
+			demand,
+			limit,
+			"routine construction limit exceeded",
+		));
+	}
+	Ok(())
+}
+
+fn bytes<T>(count: usize) -> Result<usize, SemanticError> {
+	count
+		.checked_mul(size_of::<T>())
+		.ok_or_else(|| SemanticError::budget("routine storage overflow"))
+}
