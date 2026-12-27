@@ -32,6 +32,9 @@ impl SourceSpan {
 			end,
 		})
 	}
+	pub(in crate::quantum) fn file_name(&self) -> Arc<str> {
+		self.source.clone()
+	}
 	/// Source identifier; text is supplied by the frontend's source resolver.
 	#[must_use]
 	pub fn source(&self) -> &str {

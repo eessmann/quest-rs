@@ -117,7 +117,7 @@ impl BudgetLedger {
 			u64::try_from(walk_work).map_err(|_| Error::WorkLimit)?,
 			bytes(walk_bytes)?,
 		)?;
-		let mut walk = RetainedStorage::default();
+		let mut walk = RetainedStorage::for_publication();
 		let metadata = measure(&mut walk)?
 			.checked_sub(walk.matrix_bytes())
 			.ok_or(Error::StorageLimit)?;

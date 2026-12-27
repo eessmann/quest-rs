@@ -43,7 +43,11 @@ impl Paths {
 	}
 
 	// Administrative steps move values without adding a layer.
-	pub fn transport(&mut self, item: &Instruction, layout: &Layout<'_>) -> Result<bool> {
+	pub fn transport<R, M>(
+		&mut self,
+		item: &Instruction<R, M>,
+		layout: &Layout<'_, R>,
+	) -> Result<bool> {
 		match &item.kind {
 			K::Allocate { .. } => self.allocate(item)?,
 			K::Take { indices } => self.take(item, indices)?,
@@ -54,7 +58,7 @@ impl Paths {
 		Ok(true)
 	}
 
-	fn allocate(&mut self, item: &Instruction) -> Result<()> {
+	fn allocate<R, M>(&mut self, item: &Instruction<R, M>) -> Result<()> {
 		let value = item.linear_results.first().ok_or(Error::InvalidId)?;
 		self.values.insert(value.id, Lanes::default());
 		Ok(())
@@ -80,7 +84,7 @@ impl Paths {
 		Ok(())
 	}
 
-	fn take(&mut self, item: &Instruction, indices: &[usize]) -> Result<()> {
+	fn take<R, M>(&mut self, item: &Instruction<R, M>, indices: &[usize]) -> Result<()> {
 		let [remaining, qubits @ ..] = item.linear_results.as_slice() else {
 			return Err(Error::InvalidId);
 		};
@@ -93,11 +97,11 @@ impl Paths {
 
 	// The runtime check stays in the graph. Known indices still identify
 	// lanes for scoring. An unresolved selection leaves depths unknown.
-	fn checked_take(
+	fn checked_take<R, M>(
 		&mut self,
-		item: &Instruction,
+		item: &Instruction<R, M>,
 		checks: &[Check],
-		layout: &Layout<'_>,
+		layout: &Layout<'_, R>,
 	) -> Result<bool> {
 		let (held, selected) = item
 			.linear_results
@@ -133,7 +137,7 @@ impl Paths {
 		Ok(true)
 	}
 
-	fn put(&mut self, item: &Instruction) -> Result<()> {
+	fn put<R, M>(&mut self, item: &Instruction<R, M>) -> Result<()> {
 		let (remainders, selected) = item
 			.linear_operands
 			.split_at_checked(item.linear_results.len())
@@ -155,7 +159,7 @@ impl Paths {
 
 	// Each stored exception to the base depth is visited at most once
 	// by a joint operation. All lanes leave it at the same depth.
-	pub fn joint(&mut self, item: &Instruction) -> Result<()> {
+	pub fn joint<R, M>(&mut self, item: &Instruction<R, M>) -> Result<()> {
 		let all = matches!(item.kind, K::Barrier { all: true });
 		let mut previous = if all { self.barrier } else { Depths::default() };
 		for id in &item.linear_operands {
@@ -189,9 +193,9 @@ impl Paths {
 		Ok(())
 	}
 
-	pub fn broadcast(
+	pub fn broadcast<R, M>(
 		&mut self,
-		item: &Instruction,
+		item: &Instruction<R, M>,
 		lanes: usize,
 		is_t: bool,
 		bit: Option<(SlotId, usize)>,

@@ -60,6 +60,8 @@ impl Argument {
 }
 
 pub struct Unresolved {
+	#[cfg(feature = "templates")]
+	pub(super) syntax_bytes: usize,
 	pub(super) syntax: Arc<syntax::Module>,
 	source: compile::CheckedDraft,
 	imports: Vec<compile::Import>,
@@ -91,6 +93,8 @@ impl Unresolved {
 		let source = source.promote(limits)?;
 		reserve(&mut limits, source.program.heap()?)?;
 		Ok(Self {
+			#[cfg(feature = "templates")]
+			syntax_bytes,
 			syntax: Arc::new(syntax),
 			source,
 			imports,

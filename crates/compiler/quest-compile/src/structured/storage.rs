@@ -1,7 +1,9 @@
 //! Preflight structured payload walks without expanding repeated oracle calls.
+use super::{CompilationEvidence, FiniteSourceEvidence, InputSpecialization, ssa};
 use super::{Program, Verified, artifact, source_storage};
 use crate::{BudgetLease, BudgetLedger, Error, LanguageError};
 use quest_language::quantum::RetainedStorage;
+use std::sync::Arc;
 
 /// Cache bounds when a publication changes. Request admission must be
 /// able to reserve its first traversal without walking the banks itself.
@@ -12,31 +14,45 @@ pub(super) struct StorageWalk {
 	evidence_bytes: usize,
 }
 
+impl StorageWalk {
+	const fn total_work(&self) -> usize {
+		self.work.saturating_add(
+			self.evidence_bytes
+				.div_ceil(artifact::EVIDENCE_BYTE_ALLOWANCE),
+		)
+	}
+
+	fn record(
+		&mut self,
+		sources: &[FiniteSourceEvidence],
+		publishers: &[ssa::SnapshotId],
+		evidence: &[CompilationEvidence],
+		inputs: &[InputSpecialization],
+	) -> Result<(), LanguageError> {
+		// One work unit per encoded byte bounds nested records and immutable arrays.
+		self.evidence_bytes = artifact::evidence_storage(&(sources, publishers, evidence, inputs))
+			.map_err(|_| LanguageError::Budget("artifact evidence storage"))?;
+		Ok(())
+	}
+}
+
 impl Program<Verified> {
 	pub(crate) const fn storage_walk_bytes(&self) -> usize {
 		self.state.walk.bytes
 	}
 
-	pub(crate) const fn storage_walk_work(&self) -> usize {
-		self.state.walk.work.saturating_add(
-			self.state
-				.walk
-				.evidence_bytes
-				.div_ceil(artifact::EVIDENCE_BYTE_ALLOWANCE),
-		)
+	pub(crate) fn storage_walk_work(&self) -> usize {
+		self.state.walk.total_work()
 	}
 
 	pub(super) fn refresh_evidence(&mut self) -> Result<(), LanguageError> {
-		// One work unit per encoded byte bounds nested evidence and
-		// specialization visits, including the values of immutable arrays.
-		self.state.walk.evidence_bytes = artifact::evidence_storage(&(
-			&self.state.artifact_sources,
-			&self.state.artifact_publishers,
-			&self.state.compilation_evidence,
-			&self.state.specializations,
-		))
-		.map_err(|_| LanguageError::Budget("artifact evidence storage"))?;
-		Ok(())
+		let state = &mut self.state;
+		state.walk.record(
+			&state.artifact_sources,
+			&state.artifact_publishers,
+			&state.compilation_evidence,
+			&state.specializations,
+		)
 	}
 
 	pub(super) fn refresh_walk(&mut self) {
@@ -208,5 +224,245 @@ impl BudgetLedger {
 				bytes.checked_add(report_bytes).ok_or(Error::StorageLimit)
 			},
 		)
+	}
+}
+
+/// The facts and records of a checked invocation borrowed for one ledger
+/// operation. Only the live publication and its lease own these allocations.
+#[cfg_attr(not(test), expect(dead_code, reason = "awaits consuming stage switch"))]
+pub(crate) struct Publication<'a> {
+	input: &'a super::source::Invocation,
+	entry: ssa::BlockId,
+	loaded: bool,
+	whole: Option<&'a crate::builder::WholeOrigin>,
+	embedded: &'a [Arc<crate::BoundRegion>],
+	provenance: &'a crate::PortableProvenance,
+	walk: StorageWalk,
+}
+
+impl super::source::Invocation {
+	#[cfg_attr(not(test), expect(dead_code, reason = "awaits consuming stage switch"))]
+	pub(crate) fn publication<'a>(
+		&'a self,
+		provenance: &'a crate::PortableProvenance,
+	) -> crate::Result<Publication<'a>> {
+		if provenance.claim().output()
+			!= crate::OptimizerSnapshot::Structured(self.verified().snapshot())
+		{
+			return Err(Error::InvalidId);
+		}
+		let graph = self.verified().program();
+		let ssa::RoutineBody::ControlFlow { entry } =
+			graph.routine(graph.entry).ok_or(Error::InvalidId)?.body
+		else {
+			return Err(Error::InvalidId);
+		};
+		let (mut work, mut bytes) = self.original().storage_walk();
+		if self.original().verified().snapshot() != self.verified().snapshot() {
+			// Independent verification may have retained a different bank.
+			// Allow a complete walk of both publications even for shared captures.
+			let (visits, scratch) = RetainedStorage::execution_walk(self.verified());
+			work = work.saturating_add(visits);
+			bytes = bytes.saturating_add(scratch);
+		}
+		Ok(Publication {
+			input: self,
+			entry,
+			loaded: false,
+			whole: None,
+			embedded: &[],
+			provenance,
+			walk: StorageWalk {
+				bytes,
+				work,
+				..Default::default()
+			},
+		})
+	}
+}
+
+#[cfg_attr(not(test), expect(dead_code, reason = "awaits consuming stage switch"))]
+impl<'a> Publication<'a> {
+	pub(crate) fn cfg(&self) -> (&ssa::RoutineProgram, ssa::BlockId) {
+		(self.input.verified().program(), self.entry)
+	}
+
+	pub(crate) fn records(
+		mut self,
+		sources: &'a [FiniteSourceEvidence],
+		publishers: &'a [ssa::SnapshotId],
+		evidence: &'a [CompilationEvidence],
+		inputs: &'a [InputSpecialization],
+	) -> crate::Result<Self> {
+		self.loaded = !sources.is_empty();
+		self.walk
+			.record(sources, publishers, evidence, inputs)
+			.map_err(|_| Error::StorageLimit)?;
+		Ok(self)
+	}
+
+	pub(crate) fn whole(mut self, origin: &'a crate::builder::WholeOrigin) -> crate::Result<Self> {
+		if origin.snapshot() != self.input.original().verified().snapshot() {
+			return Err(Error::InvalidId);
+		}
+		self.whole = Some(origin);
+		Ok(self)
+	}
+
+	pub(crate) const fn embedded(mut self, origins: &'a [Arc<crate::BoundRegion>]) -> Self {
+		self.embedded = origins;
+		self
+	}
+
+	pub(crate) fn current(&self) -> Option<&crate::BoundRegion> {
+		self.whole
+			.filter(|origin| {
+				!self.loaded
+					&& self.embedded.is_empty()
+					&& origin.snapshot() == self.input.verified().snapshot()
+			})
+			.map(|origin| origin.input().as_ref())
+	}
+
+	fn regions(&self) -> impl Iterator<Item = &Arc<crate::BoundRegion>> {
+		self.whole
+			.into_iter()
+			.map(crate::builder::WholeOrigin::input)
+			.chain(self.embedded)
+	}
+
+	pub(crate) fn origins(&self) -> Option<impl Iterator<Item = &crate::BoundRegion>> {
+		(!self.loaded).then(|| self.regions().map(AsRef::as_ref))
+	}
+
+	fn bounds(&self) -> (usize, usize) {
+		self.regions().fold(
+			(self.walk.total_work(), self.walk.bytes),
+			|(work, bytes), origin| {
+				let (visits, scratch) = RetainedStorage::origin_walk(origin);
+				(work.saturating_add(visits), bytes.saturating_add(scratch))
+			},
+		)
+	}
+
+	fn measure(&self, storage: &mut RetainedStorage) -> crate::Result<usize> {
+		let source = self
+			.input
+			.original()
+			.retained_bytes_with(
+				storage,
+				super::CompileLimits {
+					storage_bytes: usize::MAX,
+					nodes: usize::MAX,
+					..Default::default()
+				},
+			)
+			.map_err(|_| Error::StorageLimit)?;
+		let execution =
+			if self.input.original().verified().snapshot() == self.input.verified().snapshot() {
+				0
+			} else {
+				storage.execution(self.input.verified())?
+			};
+		let origins = self
+			.regions()
+			.try_fold(size_of_val(self.embedded), |total, origin| {
+				total
+					.checked_add(storage.origin(origin)?)
+					.ok_or(Error::StorageLimit)
+			})?;
+		let path = self.provenance.heap_bytes()?;
+		source
+			.checked_add(execution)
+			.and_then(|n| n.checked_add(origins))
+			.and_then(|n| n.checked_add(self.walk.evidence_bytes))
+			.and_then(|n| n.checked_add(path))
+			.and_then(|n| n.checked_add(size_of::<StorageWalk>()))
+			.and_then(|n| n.checked_add(size_of::<Option<crate::builder::WholeOrigin>>()))
+			// Four evidence lists plus the embedded region handles.
+			.and_then(|n| n.checked_add(size_of::<[Vec<()>; 5]>()))
+			.and_then(|n| n.checked_add(size_of::<super::source::Invocation>()))
+			.and_then(|n| n.checked_add(size_of::<crate::PortableProvenance>()))
+			.ok_or(Error::StorageLimit)
+	}
+
+	pub(crate) fn admit(&self, ledger: &BudgetLedger, report: usize) -> crate::Result<BudgetLease> {
+		let (work, bytes) = self.bounds();
+		ledger.admit_program(bytes, work, report, |storage| self.measure(storage))
+	}
+	pub(crate) fn publish(
+		&self,
+		ledger: &BudgetLedger,
+		trial: BudgetLease,
+		report: usize,
+		limit: usize,
+	) -> crate::Result<BudgetLease> {
+		let (work, bytes) = self.bounds();
+		ledger.publish_program(bytes, work, trial, |storage| {
+			let retained = self.measure(storage)?;
+			if retained > limit {
+				return Err(Error::StorageLimit);
+			}
+			retained.checked_add(report).ok_or(Error::StorageLimit)
+		})
+	}
+
+	/// Keep the live source and incumbent while the pass constructs and
+	/// independently verifies its trial. The lease transfers to publish.
+	pub(crate) fn reserve_edit(
+		&self,
+		ledger: &BudgetLedger,
+		bytes: usize,
+	) -> crate::Result<BudgetLease> {
+		let owner = self.input.verified();
+		let graph = owner.program();
+		// Bound every inspection before walking the tables. The retained
+		// graph includes operands, modifiers, binding expressions and phases.
+		let table = crate::classical::table_bytes(owner).map_err(|_| Error::StorageLimit)?;
+		let visits = table
+			.div_ceil(size_of::<usize>())
+			.saturating_add(self.walk.total_work())
+			.saturating_add(owner.captures().exact.len());
+		ledger.charge_work(u64::try_from(visits).map_err(|_| Error::WorkLimit)?)?;
+		let mut blocks = graph.blocks.len();
+		let mut nodes = graph.blocks.iter().try_fold(0usize, |count, block| {
+			count
+				.checked_add(block.instructions.len())
+				.ok_or(Error::WorkLimit)
+		})?;
+		for angle in owner.captures().exact.values() {
+			ledger.charge_work(angle.equivalence_work_estimate()?)?;
+		}
+		for row in &graph.routines {
+			let ssa::RoutineBody::Coherent(body) = &row.body else {
+				continue;
+			};
+			blocks = blocks.checked_add(1).ok_or(Error::WorkLimit)?;
+			nodes = nodes
+				.checked_add(body.instructions.len())
+				.and_then(|n| n.checked_add(body.phase.len()))
+				.ok_or(Error::WorkLimit)?;
+			for item in &body.instructions {
+				if let ssa::CoherentOperation::Matrix { capture, .. } = item.operation {
+					let Some(crate::QuantumPayload::Matrix { matrix, .. }) =
+						owner.captures().quantum.get(&capture)
+					else {
+						return Err(Error::InvalidId);
+					};
+					let work = u64::try_from(matrix.dimension())
+						.ok()
+						.and_then(|n| n.checked_pow(3))
+						.and_then(|n| n.checked_mul(16))
+						.ok_or(Error::WorkLimit)?;
+					ledger.charge_work(work)?;
+				}
+			}
+		}
+		super::terminal::charge_graph(nodes, blocks, ledger)?;
+		let scratch = u64::try_from(bytes)
+			.map_err(|_| Error::StorageLimit)?
+			.checked_add(self.provenance.step_bytes()?)
+			.ok_or(Error::StorageLimit)?;
+		ledger.reserve(crate::BudgetCategory::Candidate, 0, scratch)
 	}
 }

@@ -279,10 +279,14 @@ pub(crate) fn charge_verification(raw: &ssa::Program, ledger: &BudgetLedger) -> 
 		sum.checked_add(block.instructions.len())
 			.ok_or(crate::Error::WorkLimit)
 	})?;
-	charge_graph(nodes, raw.blocks.len(), ledger)
+	charge_graph(nodes, raw.blocks.len(), ledger).map_err(Into::into)
 }
 
-pub(super) fn charge_graph(nodes: usize, blocks: usize, ledger: &BudgetLedger) -> Result<()> {
+pub(super) fn charge_graph(
+	nodes: usize,
+	blocks: usize,
+	ledger: &BudgetLedger,
+) -> crate::Result<()> {
 	let work = nodes
 		.checked_mul(nodes)
 		.and_then(|n| {
@@ -292,7 +296,7 @@ pub(super) fn charge_graph(nodes: usize, blocks: usize, ledger: &BudgetLedger) -
 				.and_then(|b| n.checked_add(b))
 		})
 		.ok_or(crate::Error::WorkLimit)?;
-	ledger.reserve(BudgetCategory::Verification, count(work)?, 0)?;
+	ledger.charge_work(u64::try_from(work).map_err(|_| Error::WorkLimit)?)?;
 	Ok(())
 }
 pub(super) fn append_local_gate(

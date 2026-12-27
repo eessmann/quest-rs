@@ -29,9 +29,23 @@ pub struct RetainedStorage {
 	files: BTreeMap<usize, Arc<crate::routine::link::Files>>,
 	lineages: BTreeMap<SnapshotId, usize>,
 	matrix_bytes: usize,
+	shared: BTreeSet<DefinitionStorage>,
+	share_captures: bool,
 }
 
 impl RetainedStorage {
+	/// An optimizer lease can retain each component of the immutable capture
+	/// bank by allocation. Independent construction instead admits each
+	/// verified snapshot with the complete non-matrix bank allowance.
+	#[doc(hidden)]
+	#[must_use]
+	pub fn for_publication() -> Self {
+		Self {
+			share_captures: true,
+			..Self::default()
+		}
+	}
+
 	/// Distinct padded matrix payloads counted so far.
 	#[must_use]
 	pub const fn matrix_bytes(&self) -> usize {
@@ -74,12 +88,19 @@ impl RetainedStorage {
 	pub(super) fn stage(&self) -> StagedStorage<'_> {
 		StagedStorage {
 			prior: self,
-			added: Self::default(),
+			added: Self {
+				share_captures: self.share_captures,
+				..Self::default()
+			},
 			visits: 0,
 		}
 	}
 	pub(super) fn commit(&mut self, pending: PendingStorage) {
-		if self.matrices.is_empty() && self.oracles.is_empty() && self.publications.is_empty() {
+		if self.matrices.is_empty()
+			&& self.oracles.is_empty()
+			&& self.publications.is_empty()
+			&& self.shared.is_empty()
+		{
 			*self = pending.added;
 			return;
 		}
@@ -89,6 +110,7 @@ impl RetainedStorage {
 		self.publications.extend(pending.added.publications);
 		self.histories.extend(pending.added.histories);
 		self.files.extend(pending.added.files);
+		self.shared.extend(pending.added.shared);
 		self.lineages.extend(pending.added.lineages);
 	}
 	pub(super) fn measure(
@@ -143,6 +165,7 @@ impl StagedStorage<'_> {
 			.and_then(|n| n.checked_add(self.added.histories.len()))
 			.and_then(|n| n.checked_add(self.added.lineages.len()))
 			.and_then(|n| n.checked_add(self.added.files.len()))
+			.and_then(|n| n.checked_add(self.added.shared.len()))
 			.and_then(|entries| entries.checked_mul(INDEX_BYTES))
 			.ok_or(Error::Budget("payload walk storage"))?;
 		let walk_work = self.visits;

@@ -1,8 +1,9 @@
 //! Portable checked frontend templates. Serialized witnesses are never trusted.
+use super::retained::{Heap as _, sum};
 use super::{
 	CompileLimits, STORAGE_VERSION, SemanticError, TypedModule, incompatible_storage_version,
 };
-use crate::{SourceId, routine::link::Linked, ssa, syntax};
+use crate::{SourceId, quantum::RetainedStorage, routine::link::Linked, ssa, syntax};
 use std::sync::Arc;
 
 #[doc(hidden)]
@@ -23,10 +24,42 @@ enum ScalarSlots {
 #[doc(hidden)]
 #[derive(Debug)]
 pub struct Invocation {
+	walk: (usize, usize),
+	syntax_bytes: usize,
 	syntax: Arc<syntax::Module>,
 	scalars: ScalarSlots,
 	linked: Linked,
 	files: Arc<Files>,
+}
+
+// The positional scalar map always comes from the same immutable syntax.
+// Retain both until the optimizer drops the last lease for this template.
+#[derive(Debug, Clone)]
+pub(crate) struct SyntaxStorage {
+	syntax: Arc<syntax::Module>,
+	sites: Option<Arc<Vec<super::declarations::ScalarSite>>>,
+}
+
+impl SyntaxStorage {
+	pub(crate) fn identity(&self) -> usize {
+		Arc::as_ptr(&self.syntax).addr()
+	}
+	fn retained_bytes(&self, syntax_bytes: usize) -> Result<usize, SemanticError> {
+		let header = size_of::<[usize; 2]>();
+		let sites = if let Some(sites) = &self.sites {
+			sum([
+				header,
+				size_of_val(sites.as_ref()),
+				sites
+					.capacity()
+					.checked_mul(size_of::<super::declarations::ScalarSite>())
+					.ok_or_else(|| SemanticError::budget("scalar site storage"))?,
+			])?
+		} else {
+			0
+		};
+		sum([header, syntax_bytes, sites])
+	}
 }
 
 impl Invocation {
@@ -35,44 +68,36 @@ impl Invocation {
 	/// # Errors
 	/// Rejects exhausted work or storage during the retained allocation walk.
 	#[doc(hidden)]
-	pub fn retained_bytes(&self, mut limits: CompileLimits) -> Result<usize, SemanticError> {
-		use super::retained::{Heap as _, sum};
-		let header = size_of::<[usize; 2]>();
-		let sites = match &self.scalars {
-			ScalarSlots::Structured(_) => 0,
-			ScalarSlots::Template(sites) => sum([
-				header,
-				size_of_val(sites.as_ref()),
-				sites
-					.capacity()
-					.checked_mul(size_of::<super::declarations::ScalarSite>())
-					.ok_or_else(|| SemanticError::budget("scalar site storage"))?,
-			])?,
+	pub fn retained_bytes(&self, limits: CompileLimits) -> Result<usize, SemanticError> {
+		self.retained_bytes_with(&mut RetainedStorage::default(), limits)
+	}
+
+	/// Account for the immutable source on a walk shared with other live owners.
+	/// # Errors
+	/// Rejects exhausted work or storage while indexing shared allocations.
+	#[doc(hidden)]
+	pub fn retained_bytes_with(
+		&self,
+		storage: &mut RetainedStorage,
+		limits: CompileLimits,
+	) -> Result<usize, SemanticError> {
+		let syntax = SyntaxStorage {
+			syntax: self.syntax.clone(),
+			sites: match &self.scalars {
+				ScalarSlots::Structured(_) => None,
+				ScalarSlots::Template(sites) => Some(sites.clone()),
+			},
 		};
-		// Empty files have no reserved source ID and are absent from lineage.
-		let files = if self.linked.files(self.verified().snapshot()).is_none() {
-			self.files.retained_bytes()
-		} else {
-			0
-		};
-		let source = sum([
-			header,
-			size_of::<Self>(),
-			header,
-			size_of::<syntax::Module>(),
-			self.syntax.heap()?,
-			sites,
-			files,
-		])?;
-		limits.storage_bytes = limits.storage_bytes.checked_sub(source).ok_or_else(|| {
-			SemanticError::limit(
-				crate::diagnostic::ResourceKind::StorageBytes,
-				source,
-				limits.storage_bytes,
-				"source storage",
-			)
-		})?;
-		sum([source, self.linked.retained_bytes(limits)?])
+		let bytes = syntax.retained_bytes(self.syntax_bytes)?;
+		self.linked
+			.retained_bytes(storage, limits, syntax, bytes, &self.files)
+	}
+
+	/// Bound storage walk visits and identity scratch independently of repeats.
+	#[doc(hidden)]
+	#[must_use]
+	pub const fn storage_walk(&self) -> (usize, usize) {
+		self.walk
 	}
 
 	/// Move the original builder syntax and its checked definitions together.
@@ -85,10 +110,13 @@ impl Invocation {
 		limits: CompileLimits,
 	) -> Result<Self, SemanticError> {
 		let (syntax, linked) = builder.finish_structured(captures, files.reserved(), limits)?;
+		let linked = linked.with_files(Arc::clone(files));
 		Ok(Self {
+			syntax_bytes: sum([size_of::<syntax::Module>(), syntax.heap()?])?,
 			syntax: Arc::new(syntax),
 			scalars: ScalarSlots::Structured(captures.scalars.len()),
-			linked: linked.with_files(Arc::clone(files)),
+			walk: linked.storage_walk(),
+			linked,
 			files: Arc::clone(files),
 		})
 	}
@@ -165,10 +193,13 @@ impl Unresolved {
 		files: &Arc<Files>,
 	) -> Result<Invocation, SemanticError> {
 		let linked = self.bind(captures, arguments)?.link(files.reserved())?;
+		let linked = linked.with_files(Arc::clone(files));
 		Ok(Invocation {
+			syntax_bytes: self.syntax_bytes,
 			syntax: Arc::clone(&self.syntax),
 			scalars: ScalarSlots::Template(Arc::clone(&self.scalars)),
-			linked: linked.with_files(Arc::clone(files)),
+			walk: linked.storage_walk(),
+			linked,
 			files: Arc::clone(files),
 		})
 	}

@@ -1,11 +1,29 @@
 //! Owned keys for charging one definition across overlapping publications.
 //! Keep every address-based key pinned and the verified owner inaccessible.
+mod origin;
 use super::{Arc, FiniteHistory, RetainedStorage, SnapshotId, VerifiedRoutineProgram};
-use crate::routine::link::Files;
+use crate::{Angle, QuantumPayload, classical::ScalarValue, routine::link::Files, ssa::Captures};
+use std::collections::BTreeMap;
 use std::{cmp::Ordering, fmt};
 
 #[derive(Clone)]
 enum Allocation {
+	Targets(Arc<[crate::quantum::QubitId]>),
+	Controls(Arc<[crate::quantum::Control]>),
+	Angles(Arc<[Option<crate::BoundAngleTarget>]>),
+	FileName(Arc<str>),
+	Evidence(Arc<crate::quantum::evidence::CompilationEvidence>),
+	Signs(Arc<[bool]>),
+	Operators(Arc<[crate::NumericalOperator]>),
+	Origin(Arc<crate::quantum::BoundRegion>),
+	Provenance(Arc<crate::quantum::ProvenanceGraph>),
+	Scalars(Arc<[ScalarValue]>),
+	Exact(Arc<BTreeMap<usize, Angle>>),
+	Quantum(Arc<BTreeMap<usize, QuantumPayload>>),
+	#[cfg(feature = "templates")]
+	Syntax(crate::semantic::template::SyntaxStorage),
+	#[cfg(feature = "templates")]
+	Source(SnapshotId),
 	Publication(VerifiedRoutineProgram),
 	History(Arc<FiniteHistory>),
 	Files(Arc<Files>),
@@ -14,6 +32,22 @@ enum Allocation {
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum Identity {
+	Targets(usize),
+	Controls(usize),
+	Angles(usize),
+	FileName(usize),
+	Evidence(usize),
+	Signs(usize),
+	Operators(usize),
+	Origin(usize),
+	Provenance(usize),
+	Scalars(usize),
+	Exact(usize),
+	Quantum(usize),
+	#[cfg(feature = "templates")]
+	Syntax(usize),
+	#[cfg(feature = "templates")]
+	Source(SnapshotId),
 	Publication(SnapshotId),
 	History(usize),
 	Files(usize),
@@ -24,8 +58,70 @@ enum Identity {
 pub struct DefinitionStorage(Allocation, usize);
 
 impl DefinitionStorage {
+	pub(super) fn payload(payload: &QuantumPayload) -> super::Result<Self> {
+		let (_, bytes) = payload
+			.capture_storage()
+			.map_err(|_| super::Error::StorageLimit)?;
+		let allocation = match payload {
+			QuantumPayload::Matrix { control_states, .. } => {
+				Allocation::Signs(control_states.clone())
+			}
+			QuantumPayload::Channel(channel) => Allocation::Operators(channel.operator_storage()),
+		};
+		Ok(Self(allocation, bytes))
+	}
+
+	pub(super) fn captures(bank: &Captures, non_matrix: usize) -> super::Result<[Self; 3]> {
+		let scalars = bank
+			.scalar_storage()
+			.map_err(|_| super::Error::StorageLimit)?;
+		let quantum = bank
+			.quantum_index_storage()
+			.map_err(|_| super::Error::StorageLimit)?;
+		// The verifier already included every exact source in this charge.
+		// Avoid re-traversing those graphs just to measure an immutable bank.
+		let exact = non_matrix
+			.checked_sub(scalars)
+			.and_then(|n| n.checked_sub(quantum))
+			.ok_or(super::Error::StorageLimit)?;
+		Ok([
+			Self(Allocation::Scalars(bank.scalars.clone()), scalars),
+			Self(Allocation::Exact(bank.exact.clone()), exact),
+			Self(Allocation::Quantum(bank.quantum.clone()), quantum),
+		])
+	}
+
+	#[cfg(feature = "templates")]
+	pub(super) const fn source(id: SnapshotId, bytes: usize) -> Self {
+		Self(Allocation::Source(id), bytes)
+	}
+
+	#[cfg(feature = "templates")]
+	pub(super) const fn syntax(
+		syntax: crate::semantic::template::SyntaxStorage,
+		bytes: usize,
+	) -> Self {
+		Self(Allocation::Syntax(syntax), bytes)
+	}
+
 	fn identity(&self) -> Identity {
 		match &self.0 {
+			Allocation::Targets(values) => Identity::Targets(Arc::as_ptr(values).addr()),
+			Allocation::Controls(values) => Identity::Controls(Arc::as_ptr(values).addr()),
+			Allocation::Angles(values) => Identity::Angles(Arc::as_ptr(values).addr()),
+			Allocation::FileName(values) => Identity::FileName(Arc::as_ptr(values).addr()),
+			Allocation::Evidence(values) => Identity::Evidence(Arc::as_ptr(values).addr()),
+			Allocation::Signs(values) => Identity::Signs(Arc::as_ptr(values).addr()),
+			Allocation::Operators(values) => Identity::Operators(Arc::as_ptr(values).addr()),
+			Allocation::Provenance(graph) => Identity::Provenance(Arc::as_ptr(graph).addr()),
+			Allocation::Origin(region) => Identity::Origin(Arc::as_ptr(region).addr()),
+			Allocation::Scalars(values) => Identity::Scalars(Arc::as_ptr(values).addr()),
+			Allocation::Exact(values) => Identity::Exact(Arc::as_ptr(values).addr()),
+			Allocation::Quantum(values) => Identity::Quantum(Arc::as_ptr(values).addr()),
+			#[cfg(feature = "templates")]
+			Allocation::Syntax(syntax) => Identity::Syntax(syntax.identity()),
+			#[cfg(feature = "templates")]
+			Allocation::Source(id) => Identity::Source(*id),
 			Allocation::Publication(owner) => Identity::Publication(owner.snapshot()),
 			Allocation::History(history) => Identity::History(Arc::as_ptr(history).addr()),
 			Allocation::Files(files) => Identity::Files(Arc::as_ptr(files).addr()),
@@ -72,6 +168,7 @@ impl RetainedStorage {
 			.saturating_add(self.histories.len())
 			.saturating_add(self.files.len())
 			.saturating_add(self.lineages.len())
+			.saturating_add(self.shared.len())
 	}
 
 	#[doc(hidden)]
@@ -89,6 +186,10 @@ impl RetainedStorage {
 			.lineages
 			.iter()
 			.map(|(&id, &bytes)| DefinitionStorage(Allocation::Lineage(id), bytes));
-		owners.chain(histories).chain(files).chain(lineages)
+		owners
+			.chain(histories)
+			.chain(files)
+			.chain(lineages)
+			.chain(self.shared.iter().cloned())
 	}
 }
