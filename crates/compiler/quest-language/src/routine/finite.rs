@@ -4,7 +4,7 @@
 	not(test),
 	expect(dead_code, reason = "awaits retained finite builder switch")
 )]
-mod call;
+pub mod call;
 #[cfg(test)]
 mod tests;
 use super::{Coherent, Numerical, Routine, Unitary, bytes, check, definition::Definition};

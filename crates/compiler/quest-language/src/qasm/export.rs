@@ -249,7 +249,7 @@ impl Writer {
 				self.finite_operation(operation, qubits, bits)?;
 				self.push(" }")?;
 			}
-			F::Oracle { .. } | F::Payload { .. } => {
+			F::Call { .. } | F::Oracle { .. } | F::Payload { .. } => {
 				return Err(unsupported(
 					"finite oracle or payload requires an explicit portable decomposition",
 				));

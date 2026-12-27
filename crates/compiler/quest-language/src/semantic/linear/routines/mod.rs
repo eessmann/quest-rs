@@ -24,11 +24,12 @@ impl Destination for RoutineId {
 	fn modifiers(
 		gates: &GateDecisions,
 		raw: Vec<GateModifier>,
+		repeat: ssa::RepeatCount,
 		budget: &mut Values,
 	) -> Result<Self::Modifiers, SemanticError> {
 		let powers = power_ids(&raw);
 		if powers.clone().all(|id| gates.powers.contains_key(&id)) {
-			let fixed = coherent_modifiers(gates, &raw)?;
+			let fixed = coherent_modifiers(gates, &raw, repeat)?;
 			return Ok(CallModifiers {
 				controls: fixed.controls,
 				adjoint: fixed.adjoint,
@@ -104,6 +105,7 @@ fn signs(raw: &[GateModifier]) -> (Vec<crate::quantum::ControlState>, bool) {
 fn coherent_modifiers(
 	gates: &GateDecisions,
 	raw: &[GateModifier],
+	repeat: ssa::RepeatCount,
 ) -> Result<CallModifiers, SemanticError> {
 	let mut product = 1_i128;
 	for id in power_ids(raw) {
@@ -121,7 +123,7 @@ fn coherent_modifiers(
 	Ok(CallModifiers {
 		controls,
 		adjoint: adjoint ^ (product < 0),
-		repeat: ssa::RepeatCount::ONE.checked_mul(magnitude)?,
+		repeat: repeat.checked_mul(magnitude)?,
 	})
 }
 

@@ -402,6 +402,7 @@ impl Compiler {
 		let values = self.emit(
 			K::Call {
 				region: id,
+				repeat: crate::ssa::RepeatCount::ONE,
 				arguments: actual,
 				controls,
 				modifiers,

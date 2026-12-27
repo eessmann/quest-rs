@@ -56,6 +56,7 @@ trait Destination: Copy + Ord {
 	fn modifiers(
 		facts: &Self::Facts,
 		raw: Vec<ssa::GateModifier>,
+		repeat: ssa::RepeatCount,
 		budget: &mut Values,
 	) -> Result<Self::Modifiers, SemanticError>;
 	fn powers(modifiers: &Self::Modifiers) -> impl Iterator<Item = ValueId>;
@@ -72,6 +73,7 @@ impl Destination for ssa::RegionId {
 	fn modifiers(
 		(): &(),
 		raw: Self::Modifiers,
+		_: ssa::RepeatCount,
 		_: &mut Values,
 	) -> Result<Self::Modifiers, SemanticError> {
 		Ok(raw)

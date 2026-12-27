@@ -82,6 +82,8 @@ pub enum InstructionKind {
 		region: RegionId,
 		arguments: Vec<CallArgument>,
 		controls: Vec<Place>,
+		// A finite call already has a checked count. It emits no arithmetic step.
+		repeat: crate::ssa::RepeatCount,
 		modifiers: Vec<GateModifier>,
 		memory: ValueId,
 	},

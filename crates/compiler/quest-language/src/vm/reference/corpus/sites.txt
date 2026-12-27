@@ -46,6 +46,7 @@ crates/compiler/quest-compile/tests/unified_program.rs#payload_shape_and_backend
 crates/compiler/quest-compile/tests/unified_program.rs#ranked_array_admission_rejects_readonly_writes_and_invalid_dimensions ProgramBuilder => !readonly
 crates/compiler/quest-compile/tests/unified_program.rs#ranked_array_slices_preserve_alias_checks_and_array_return_values ProgramBuilder => !alias
 crates/compiler/quest-compile/tests/unified_program.rs#ranked_builder_arrays_preserve_io_shapes_and_mixed_reference_effects ProgramBuilder => ranked
+crates/compiler/quest-compile/tests/unified_program.rs#rejected_feedback_leaves_no_origin_or_capture_and_aliases_fail_at_finish ProgramBuilder,ProgramBuilder,region,region,ProgramBuilder,region => feedback !foreign !alias
 crates/compiler/quest-compile/tests/unified_program.rs#typed_builder_embeds_finite_exact_feedback_in_common_program ProgramBuilder,region => embedded-feedback
 crates/compiler/quest-compile/tests/unified_program.rs#typed_builder_supports_effects_definitions_outputs_and_modifiers ProgramBuilder => adjoint
 crates/compiler/quest-compile/tests/unified_program.rs#typed_effectful_procedure_accepts_quantum_and_classical_reference_parameters ProgramBuilder => observe
@@ -53,6 +54,14 @@ crates/compiler/quest-compile/tests/unified_program.rs#typed_mixed_signature_pre
 crates/compiler/quest-compile/tests/unified_program.rs#typed_mixed_signature_rejects_readonly_write_and_foreign_arguments ProgramBuilder,ProgramBuilder,ProgramBuilder => !readonly !foreign
 crates/compiler/quest-compile/tests/unified_program.rs#typed_procedure_quantum_shape_and_unitary_context_are_checked ProgramBuilder,ProgramBuilder => !invalid-procedure
 crates/compiler/quest-compile/tests/worker_contract.rs#numerical_oracle_calls_keep_local_certificates_without_a_global_bound from_bound_region => worker-payload:2
+crates/compiler/quest-language/src/semantic/builder/fragment/tests.rs#check_corruption Builder => !staged-source !foreign
+crates/compiler/quest-language/src/semantic/builder/fragment/tests.rs#linked_call Builder => !staged-source
+crates/compiler/quest-language/src/semantic/builder/fragment/tests.rs#one_byte_short_rejects_the_whole_append_including_its_declaration Builder => !staged-source !over-budget
+crates/compiler/quest-language/src/semantic/builder/fragment/tests.rs#ordinary_and_conditional_calls_keep_each_binding_and_share_the_checked_child Builder => !staged-source
+crates/compiler/quest-language/src/semantic/builder/fragment/tests.rs#oversized_fragment_leaves_the_caller_ready_for_an_exact_fit Builder,append_finite_fragment,append_finite_fragment => !staged-source !over-budget
+crates/compiler/quest-language/src/semantic/builder/fragment/tests.rs#rejected_append_then_feedback_preserves_angles_controls_and_channel_tolerance Builder,Builder => !staged-source !foreign
+crates/compiler/quest-language/src/semantic/builder/fragment/tests.rs#two_finite_owners_with_local_matrix_zero_keep_their_own_payload Builder => !staged-source
+crates/compiler/quest-language/src/semantic/builder/fragment/tests.rs#zero_count_checks_bounds_before_alias_only_on_the_selected_path Builder => !staged-source
 crates/compiler/quest-language/src/semantic/builder/procedure_imports.rs#an_external_array_result_cannot_change_to_a_reference Builder,Builder => !staged-source
 crates/compiler/quest-language/src/semantic/builder/procedure_imports.rs#an_imported_failure_retains_source_and_completed_resets_in_order Builder => !staged-source
 crates/compiler/quest-language/src/semantic/builder/procedure_imports.rs#an_imported_procedure_is_illegal_even_in_an_unused_gate Builder,Builder => !invalid-procedure

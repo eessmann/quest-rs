@@ -56,11 +56,13 @@ impl<R: super::Destination> Builder<'_, R> {
 				modifiers,
 				..
 			} => {
+				let modifiers =
+					R::modifiers(self.facts, modifiers, ssa::RepeatCount::ONE, self.values)?;
 				return Ok((
 					K::Gate {
 						gate,
 						arguments,
-						modifiers: R::modifiers(self.facts, modifiers, self.values)?,
+						modifiers,
 					},
 					operands,
 				));
@@ -83,6 +85,7 @@ impl<R: super::Destination> Builder<'_, R> {
 				arguments,
 				controls,
 				modifiers,
+				repeat,
 				..
 			} => {
 				let (arguments, mut places) = self.arguments(arguments);
@@ -95,7 +98,7 @@ impl<R: super::Destination> Builder<'_, R> {
 					K::Call {
 						region: R::id(region),
 						arguments,
-						modifiers: R::modifiers(self.facts, modifiers, self.values)?,
+						modifiers: R::modifiers(self.facts, modifiers, repeat, self.values)?,
 						memory,
 					},
 					places,

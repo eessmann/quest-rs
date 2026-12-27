@@ -27,6 +27,7 @@ pub(super) struct Compiler {
 	pub region: RegionId,
 	pub scopes: Vec<BTreeMap<String, Binding>>,
 	pub functions: BTreeMap<String, Function>,
+	pub imports: Vec<Import>,
 	pub types: BTreeMap<ValueId, Type>,
 	pub constants: BTreeMap<ValueId, ScalarValue>,
 	pub type_constants: BTreeMap<String, ScalarValue>,
@@ -147,6 +148,7 @@ pub(super) fn source(
 		region,
 		scopes: vec![BTreeMap::new()],
 		functions: BTreeMap::new(),
+		imports: Vec::new(),
 		types: BTreeMap::from([(memory, Type::Memory)]),
 		constants: BTreeMap::new(),
 		type_constants: BTreeMap::new(),
@@ -157,7 +159,7 @@ pub(super) fn source(
 		next_value: 1,
 	};
 	compiler.register_constants(&module.statements)?;
-	let imports = compiler.declarations(&module.statements)?;
+	compiler.imports = compiler.declarations(&module.statements)?;
 	compiler.body(&module.statements, false)?;
 	if !compiler.terminated()? {
 		compiler.terminate(ssa::Terminator::End {
@@ -190,14 +192,14 @@ pub(super) fn source(
 		&compiler.program,
 		limits,
 		&compiler.gate_conditions,
-		&imports,
+		&compiler.imports,
 	)?;
 	Ok((
 		CheckedDraft {
 			program: compiler.program,
 			gates,
 		},
-		imports,
+		compiler.imports,
 	))
 }
 impl Compiler {
