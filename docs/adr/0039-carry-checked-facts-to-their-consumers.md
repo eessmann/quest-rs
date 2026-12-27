@@ -39,6 +39,11 @@ for fresh verification. A target publication stays terminal
   requirements from reachable uses
   ([ADR 0019](0019-verify-reachable-requirements-and-prepare-target-recipes.md)).
   Loading bytes or trusting a kind tag cannot issue a verified snapshot.
+- For [channel captures](https://github.com/eessmann/quest-rs/issues/139#issuecomment-8113747615),
+  `QuantumPayload::Channel` holds an immutable `KrausChannel` checked against
+  the supplied matrices, tolerance and policy. Carry that tolerance through
+  finite construction, structured import and binding. On load check the
+  stored matrices again at the recorded tolerance.
 - Rebinding a capture or editing a program produces a candidate. Recheck
   it before publishing a fresh snapshot. Preserve the original on a failed
   speculative edit. A dispatch ID or rewrite claim from the old snapshot
