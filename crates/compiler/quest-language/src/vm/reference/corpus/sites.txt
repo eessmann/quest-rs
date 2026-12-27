@@ -52,7 +52,7 @@ crates/compiler/quest-compile/tests/unified_program.rs#typed_mixed_signature_rej
 crates/compiler/quest-compile/tests/unified_program.rs#typed_procedure_quantum_shape_and_unitary_context_are_checked ProgramBuilder,ProgramBuilder => !invalid-procedure
 crates/compiler/quest-compile/tests/worker_contract.rs#numerical_oracle_calls_keep_local_certificates_without_a_global_bound from_bound_region => worker-payload:2
 crates/compiler/quest-language/src/semantic/linear/tests.rs#finite_fragment_preserves_oracle_control_and_payload_order_and_zero_qubit_phase Builder,append_finite_fragment => fragment
-crates/compiler/quest-language/src/semantic/linear/tests.rs#inverse_through_a_nested_numerical_oracle_can_fail_but_adjoint_cannot Builder => numerical-inverse
+crates/compiler/quest-language/src/semantic/linear/tests.rs#power_through_a_nested_numerical_oracle_keeps_order_but_adjoint_does_not Builder => numerical-adjoint
 crates/compiler/quest-language/src/vm/execution/tests.rs#checked_payload_barriers_and_signed_adjoint_oracles_keep_physical_order Builder => payload-barrier
 crates/compiler/quest-language/src/vm/execution/tests.rs#exact_storage_covers_deep_single_element_writes_and_one_short_rejects Builder => deep-array
 crates/compiler/quest-language/src/vm/execution/tests.rs#failed_specialization_releases_lanes_for_a_later_static_occurrence Builder => power:2

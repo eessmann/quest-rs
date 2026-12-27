@@ -1,0 +1,5 @@
+error: numerical oracle power requires an unsigned or statically nonnegative count
+ --> tests/ui/oracle_signed_power.rs:7:13
+  |
+7 |         pow(n) @ block q[0], q[1];
+  |             ^

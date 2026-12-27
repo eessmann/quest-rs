@@ -30,14 +30,20 @@ pub(super) struct Compiler {
 	pub constants: BTreeMap<ValueId, ScalarValue>,
 	pub type_constants: BTreeMap<String, ScalarValue>,
 	pub loops: Vec<(BlockId, BlockId)>,
+	pub gate_conditions: BTreeMap<BlockId, crate::SourceSpan>,
 	pub depth: usize,
 	pub nodes: usize,
 	pub next_value: usize,
 }
-pub fn compile(
+pub(super) struct CheckedDraft {
+	pub program: draft::Program,
+	pub gates: super::validate::GateDecisions,
+}
+
+pub(super) fn compile(
 	module: &syntax::Module,
 	limits: CompileLimits,
-) -> Result<draft::Program, SemanticError> {
+) -> Result<CheckedDraft, SemanticError> {
 	let owner = ssa::ProgramId::fresh()?;
 	let region = RegionId::new(owner, 0);
 	let entry = BlockId::new(owner, 0);
@@ -80,6 +86,7 @@ pub fn compile(
 		constants: BTreeMap::new(),
 		type_constants: BTreeMap::new(),
 		loops: Vec::new(),
+		gate_conditions: BTreeMap::new(),
 		depth: 0,
 		nodes: 1,
 		next_value: 1,
@@ -114,10 +121,13 @@ pub fn compile(
 	}
 	// Validate memory IR before scalar promotion, then independently verify the promoted result.
 	super::allocation::hoist(&mut compiler.program)?;
-	super::validate::verify(&compiler.program, limits)?;
+	let gates = super::validate::verify(&compiler.program, limits, &compiler.gate_conditions)?;
 	let source = super::promote::promote(super::cfg::prune(compiler.program)?, limits)?;
 	super::validate::indices(&source)?;
-	Ok(source)
+	Ok(CheckedDraft {
+		program: source,
+		gates,
+	})
 }
 impl Compiler {
 	pub fn budget(&mut self) -> Result<(), SemanticError> {
@@ -287,12 +297,24 @@ impl Compiler {
 		condition: ValueId,
 		then_target: BlockId,
 		else_target: BlockId,
+		span: Option<crate::SourceSpan>,
 	) -> Result<(), SemanticError> {
 		if self.ty(condition)? != &Type::Scalar(ScalarType::Bool) {
 			return Err(SemanticError::new(
 				ErrorKind::Type,
 				"condition must have bool type",
 			));
+		}
+		// Keep the original condition even for a switch lowered to case
+		// comparisons or a literal while lowered to an unconditional jump.
+		if let Some(span) = span
+			&& self
+				.program
+				.regions
+				.get(self.region.index())
+				.is_some_and(|r| r.gate)
+		{
+			self.gate_conditions.insert(self.block, span);
 		}
 		if let Some(value) = self
 			.constants

@@ -3,11 +3,8 @@
 mod allocation;
 pub mod builder;
 mod cfg;
-pub(crate) mod draft;
-mod validate;
-#[cfg(test)]
-pub(crate) use compile::compile as lower;
 mod compile;
+pub(crate) mod draft;
 mod error;
 mod expressions;
 pub mod finite;
@@ -20,11 +17,22 @@ mod statements;
 #[cfg(feature = "templates")]
 pub mod template;
 mod types;
+mod validate;
 
 pub use error::{CompileLimits, ErrorKind, SemanticError};
 pub use module::{TypedModule, admit};
 pub(crate) use types::storage_size;
 use types::{binary_type, place_type};
+
+#[cfg(test)]
+pub(crate) fn lower(
+	module: &crate::syntax::Module,
+	limits: CompileLimits,
+) -> Result<draft::Program, SemanticError> {
+	// Keep the original expressions, control flow and uncombined modifiers
+	// for the independent pre-promotion interpreter.
+	Ok(compile::compile(module, limits)?.program)
+}
 
 /// Shared by compiled artifacts and the checked templates embedded by circuit macros.
 #[cfg(feature = "templates")]

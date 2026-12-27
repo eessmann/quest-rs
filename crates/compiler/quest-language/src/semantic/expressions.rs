@@ -506,9 +506,9 @@ impl Compiler {
 		let rhs = self.new_block()?;
 		let merge = self.new_block()?;
 		if operator == syntax::BinaryOperator::And {
-			self.branch(left, rhs, merge)?;
+			self.branch(left, rhs, merge, span)?;
 		} else {
-			self.branch(left, merge, rhs)?;
+			self.branch(left, merge, rhs, span)?;
 		}
 		self.switch_block(rhs)?;
 		let value = self.expr(right)?;

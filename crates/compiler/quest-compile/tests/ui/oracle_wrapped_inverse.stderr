@@ -1,0 +1,5 @@
+error: numerical oracle requires adjoint; inverse and negative powers require exact semantics
+ --> tests/ui/oracle_wrapped_inverse.rs:7:9
+  |
+7 |         inv @ wrapper q[0], q[1];
+  |         ^^^

@@ -350,6 +350,7 @@ impl Compiler {
 					condition,
 					if *expected { then_block } else { join },
 					if *expected { join } else { then_block },
+					span,
 				)?;
 				self.switch_block(then_block)?;
 				self.finite_operation(operation, qubits, bits, captures, span)?;

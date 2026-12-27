@@ -12,12 +12,14 @@ use std::collections::{BTreeMap, BTreeSet};
 mod assignment;
 mod calls;
 mod definitions;
+mod gates;
 mod graph;
 mod instruction;
 mod interfaces;
 mod resources;
 
 use crate::ssa::dominance::Dominance;
+pub(super) use gates::GateDecisions;
 
 pub(super) struct Definition<'a> {
 	pub block: BlockId,
@@ -37,7 +39,11 @@ impl Context<'_> {
 			.ok_or_else(|| SemanticError::invalid("unknown or foreign SSA value"))
 	}
 }
-pub(super) fn verify(program: &Program, limits: CompileLimits) -> Result<(), SemanticError> {
+pub(super) fn verify(
+	program: &Program,
+	limits: CompileLimits,
+	gate_conditions: &BTreeMap<BlockId, crate::SourceSpan>,
+) -> Result<GateDecisions, SemanticError> {
 	resources::verify(program, limits)?;
 	let context = definitions::collect(program)?;
 	interfaces::verify(program)?;
@@ -63,7 +69,8 @@ pub(super) fn verify(program: &Program, limits: CompileLimits) -> Result<(), Sem
 		}
 	}
 	assignment::verify(&context, &predecessors)?;
-	calls::verify(program, limits.call_depth)
+	let calls = calls::verify(program, limits.call_depth)?;
+	gates::resolve(&context.for_gates(), gate_conditions, calls)
 }
 pub(super) fn node_count(program: &Program) -> Result<usize, SemanticError> {
 	let mut nodes = program.regions.len();

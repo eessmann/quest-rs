@@ -97,8 +97,12 @@ pub fn admit(module: syntax::Module, limits: CompileLimits) -> Result<TypedModul
 			"retained syntax exceeds storage budget",
 		));
 	}
-	let program = compile::compile(&module, limits)?;
-	let program = super::linear::promote(program, limits)?;
+	let source = compile::compile(&module, limits)?;
+	// An untyped captured body supplies no evidence of an exact inverse.
+	if let Some(requirement) = source.gates.exact_captures.values().next() {
+		return Err(requirement.numerical_error());
+	}
+	let program = super::linear::promote(source.program, limits)?;
 	let program = program.verify(limits)?;
 	Ok(TypedModule {
 		syntax: module,

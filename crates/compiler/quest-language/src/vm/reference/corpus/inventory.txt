@@ -20,7 +20,7 @@ Run Rej Gen Cap  Source
   2   0   0   3  crates/compiler/quest-compile/tests/macro_contract.rs
   1   0   0   1  crates/compiler/quest-compile/tests/macro_renamed.rs
   2   0   1   0  crates/compiler/quest-compile/tests/optimizer_contract.rs
-  0   0   0   5  crates/compiler/quest-compile/tests/oracle_contract.rs
+  0   0   0   4  crates/compiler/quest-compile/tests/oracle_contract.rs
   4   0   1   0  crates/compiler/quest-compile/tests/portable_admission.rs
  17   0   1   0  crates/compiler/quest-compile/tests/portable_scores.rs
   2   0   0   0  crates/compiler/quest-compile/tests/portable_target_seam.rs
@@ -40,7 +40,11 @@ Run Rej Gen Cap  Source
   0   1   0   0  crates/compiler/quest-compile/tests/ui/nonfinite_literal.rs
   0   1   0   0  crates/compiler/quest-compile/tests/ui/opaque_expression.rs
   0   0   0   1  crates/compiler/quest-compile/tests/ui/oracle_capture_type.rs
+  0   0   0   1  crates/compiler/quest-compile/tests/ui/oracle_double_inverse.rs
+  0   0   0   1  crates/compiler/quest-compile/tests/ui/oracle_hidden_power.rs
   0   0   0   1  crates/compiler/quest-compile/tests/ui/oracle_inverse.rs
+  0   0   0   1  crates/compiler/quest-compile/tests/ui/oracle_signed_power.rs
+  0   0   0   1  crates/compiler/quest-compile/tests/ui/oracle_wrapped_inverse.rs
   0   1   0   0  crates/compiler/quest-compile/tests/ui/structured_alias.rs
   0   0   0   1  crates/compiler/quest-compile/tests/ui/structured_capture_type.rs
   0   1   0   0  crates/compiler/quest-compile/tests/ui/structured_gate_effect.rs
@@ -58,7 +62,7 @@ Run Rej Gen Cap  Source
   0   3   0   0  crates/compiler/quest-language/tests/contracts.rs
   7   0   0   0  crates/compiler/quest-language/tests/edit_contract.rs
   8   0   0   0  crates/compiler/quest-language/tests/linear_dependencies.rs
-  3   3   0   0  crates/compiler/quest-language/tests/qasm_admission.rs
+  4  11   0   0  crates/compiler/quest-language/tests/qasm_admission.rs
   1   0   0   0  crates/compiler/quest-language/tests/qasm_finite_conditionals.rs
  10   1   0   0  crates/compiler/quest-language/tests/qasm_includes.rs
   3   4   0   0  crates/compiler/quest-language/tests/qasm_roundtrip.rs
@@ -66,7 +70,7 @@ Run Rej Gen Cap  Source
  51  50   7   0  crates/compiler/quest-language/tests/ssa_contract.rs
   2   6   0   0  crates/compiler/quest-language/tests/syntax_contract.rs
   2   0   0   0  crates/compiler/quest-language/tests/template_contract.rs
- 29   0   1   0  crates/compiler/quest-language/tests/vm_contract.rs
+ 31   0   1   0  crates/compiler/quest-language/tests/vm_contract.rs
   1   0   0   1  crates/compiler/quest-macros/src/adapter.rs
   8   0   0   0  crates/compiler/quest-optimizer-worker/tests/structured_contract.rs
   0   0   1   0  crates/runtime/quest/examples/architecture_runtime.rs

@@ -253,30 +253,6 @@ fn nested_call_adjoint_reverses_oracle_order_and_preserves_controls() -> googlet
 
 #[cfg(feature = "macros")]
 #[gtest]
-fn inverse_of_a_gate_containing_a_numerical_oracle_fails_before_dispatch() -> googletest::Result<()>
-{
-	let body = fragment()?;
-	let plan = quest_compile::circuit! {
-		oracle block[2] = ${body};
-		gate wrapper a, b { block a, b; }
-		qubit[2] q;
-		inv @ wrapper q[0], q[1];
-	}?
-	.compile()?;
-	let mut backend = OracleRecorder::default();
-	let result = quest_compile::language::vm::Interpreter::default().run(
-		plan.ssa(),
-		&mut backend,
-		&quest_compile::language::vm::RunInputs::default(),
-		plan.captures(),
-	);
-	expect_true!(result.is_err());
-	expect_true!(backend.calls.is_empty());
-	Ok(())
-}
-
-#[cfg(feature = "macros")]
-#[gtest]
 fn capture_arity_is_checked_before_a_verified_plan_exists() -> googletest::Result<()> {
 	let body = fragment()?;
 	let program = quest_compile::circuit! {
@@ -290,24 +266,30 @@ fn capture_arity_is_checked_before_a_verified_plan_exists() -> googletest::Resul
 
 #[cfg(feature = "macros")]
 #[gtest]
-fn negative_runtime_power_of_oracle_never_dispatches() -> googletest::Result<()> {
+fn unsigned_runtime_powers_compose_with_static_signed_counts() -> googletest::Result<()> {
+	use quest_compile::language::{
+		classical::{ScalarValue, Width},
+		vm::{ClassicalValue, Interpreter, RunInputs},
+	};
 	let body = fragment()?;
 	let plan = quest_compile::circuit! {
 		oracle block[2] = ${body};
+		gate wrapper a, b { adjoint @ pow(1 + 1) @ block a, b; }
 		qubit[2] q;
-		int n = -1;
-		pow(n) @ block q[0], q[1];
+		input uint[8] n;
+		pow(n) @ wrapper q[0], q[1];
 	}?
 	.compile()?;
-	let mut backend = OracleRecorder::default();
-	let result = quest_compile::language::vm::Interpreter::default().run(
-		plan.ssa(),
-		&mut backend,
-		&quest_compile::language::vm::RunInputs::default(),
-		plan.captures(),
-	);
-	expect_true!(result.is_err());
-	expect_true!(backend.calls.is_empty());
+	for (count, expected) in [(0, 0), (2, 4)] {
+		let mut inputs = RunInputs::default();
+		inputs.insert(
+			"n",
+			ClassicalValue::Scalar(ScalarValue::unsigned(Width::new(8)?, count)?),
+		)?;
+		let mut backend = OracleRecorder::default();
+		Interpreter::default().run(plan.ssa(), &mut backend, &inputs, plan.captures())?;
+		verify_eq!(backend.calls, vec![(0, vec![0, 1], vec![], true); expected])?;
+	}
 	Ok(())
 }
 

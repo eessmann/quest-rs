@@ -1,0 +1,5 @@
+error: numerical oracle requires adjoint; inverse and negative powers require exact semantics
+ --> tests/ui/oracle_hidden_power.rs:8:30
+  |
+8 |                 pow(0) @ pow(-2) @ pow(-3) @ inner a;
+  |                              ^
