@@ -9,12 +9,13 @@ Run Rej Gen Cap  Source
   3   0   0   0  crates/compiler/quest-compile/src/structured/specialize/linear/tests.rs
   4   0   0   0  crates/compiler/quest-compile/src/structured/terminal/tests.rs
   1   0   0   0  crates/compiler/quest-compile/src/structured/verified.rs
- 13   0   0   0  crates/compiler/quest-compile/src/structured/workers/linear/tests.rs
+ 18   0   0   0  crates/compiler/quest-compile/src/structured/workers/linear/tests.rs
   8   0   0   0  crates/compiler/quest-compile/src/structured/workers/mod.rs
   4   0   0   4  crates/compiler/quest-compile/tests/artifact_contract.rs
  16   0   0   0  crates/compiler/quest-compile/tests/classical_contract.rs
   0   2   0   0  crates/compiler/quest-compile/tests/diagnostics.rs
   0   0   0   1  crates/compiler/quest-compile/tests/finite_semantic_contract.rs
+  1   0   0   0  crates/compiler/quest-compile/tests/fixtures/broadcast_count_overflow.qasm
   1   0   0   0  crates/compiler/quest-compile/tests/fixtures/structured.qasm
   2   0   0   3  crates/compiler/quest-compile/tests/macro_contract.rs
   1   0   0   1  crates/compiler/quest-compile/tests/macro_renamed.rs

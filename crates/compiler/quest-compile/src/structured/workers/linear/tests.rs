@@ -204,28 +204,53 @@ fn synthesis_bounds_calls_and_exclusive_paths_but_keeps_unproved_counts_local() 
 			Some(2),
 		),
 		(
+			"gate turn q { rz(0.16) q; } qubit[2] q; input bool choice; if(choice){turn q;}",
+			Some(2),
+		),
+		(
+			"gate turn q { rz(0.15) q; } qubit[4] c; qubit q; input bool choice; if(choice){negctrl @ turn c,q;}",
+			Some(4),
+		),
+		(
+			"gate turn q { rz(0.15) q; } qubit[3] c; qubit[3] q; input bool choice; if(choice){ctrl @ turn c,q;}",
+			Some(3),
+		),
+		(
+			"gate turn q { rz(0.15) q; } gate twice a { turn a; turn a; }
+			 def apply(qubit[3] data) { twice data; }
+			 qubit[3] q; input bool choice; if(choice){apply(q);}else{turn q[0];}",
+			Some(6),
+		),
+		(
+			"gate turn q { rz(0.15) q; } qubit[2] q; input int count; pow(count) @ turn q;",
+			None,
+		),
+		(
+			include_str!("../../../../tests/fixtures/broadcast_count_overflow.qasm"),
+			None,
+		),
+		(
 			"qubit q; input int count; int n=0; while(n<count){rz(0.0) q; n+=1;}",
 			None,
 		),
 		("qubit q; bit result = measure q; rx(0.0) q;", None),
 		("qubit q; reset q; ry(0.0) q;", None),
 	] {
-		let source = compile(text)?;
-		let (candidate, report) = synthesize_rotations(
-			&source,
-			&[],
-			&BTreeMap::new(),
-			&Proposal(vec![]),
-			0.125,
-			19,
-			Limits::default(),
+		let source = Program::<Constructed>::parse(text, "workers.qasm")?.verify()?;
+		let input = source.ssa().snapshot();
+		let (candidate, report) =
+			source.synthesize_rotations(&Proposal(vec![]), 0.125, 19, Limits::default())?;
+		verify_eq!(report.claim().input(), OptimizerSnapshot::Structured(input))?;
+		verify_eq!(
+			report.claim().output(),
+			OptimizerSnapshot::Structured(candidate.ssa().snapshot())
 		)?;
 		let expected =
 			count.map(|n| std::ops::Div::div(quest_math::RBig::from(n), quest_math::RBig::from(8)));
-		verify_eq!(report.operator_error_bound, expected)
+		verify_eq!(report.operator_error_bound(), expected.as_ref())
 			.with_failure_message(|| text.to_owned())?;
 		verify_eq!(
-			report.claim.kind(),
+			report.claim().kind(),
 			if count.is_some() {
 				PassClaim::GlobalCertified
 			} else {
@@ -238,7 +263,9 @@ fn synthesis_bounds_calls_and_exclusive_paths_but_keeps_unproved_counts_local() 
 			verify_true!(rotation.outputs.is_empty())?;
 		}
 		let checked = candidate
-			.into_unverified()
+			.ssa()
+			.program()
+			.clone()
 			.verify(CompileLimits::default())?;
 		verify_false!(
 			checked
