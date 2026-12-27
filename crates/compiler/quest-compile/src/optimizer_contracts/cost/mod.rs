@@ -12,8 +12,8 @@ pub use deployment::{DeploymentKind, DeploymentSnapshot};
 pub use native::{NativeCost, NativeOverhead, NativeScore, NativeWeights};
 
 use crate::{
-	BoundRegion, BudgetCategory, BudgetLedger, Error, FusedRegion, Operation, RBig, RegionPlan,
-	Result,
+	BoundRegion, BudgetCategory, BudgetLedger, Error, FusedRegion, RBig, RegionPlan, Result,
+	dispatch_recipe::ForecastOperation,
 };
 use dashu_base::BitTest;
 use dashu_int::IBig;
@@ -199,7 +199,7 @@ impl OptimizationTarget {
 	pub(crate) fn forecast_operations<'a>(
 		&self,
 		width: usize,
-		operations: impl Iterator<Item = &'a Operation> + Clone,
+		operations: impl Iterator<Item = impl Into<ForecastOperation<'a>>> + Clone,
 		ledger: &BudgetLedger,
 	) -> Result<TargetForecast> {
 		let CostProfile::NativeV2(weights) = self.profile else {
@@ -216,7 +216,7 @@ impl OptimizationTarget {
 	fn with_trace<'a>(
 		&self,
 		objective: Objective,
-		operations: impl Iterator<Item = &'a Operation> + Clone,
+		operations: impl Iterator<Item = impl Into<ForecastOperation<'a>>> + Clone,
 		ledger: &BudgetLedger,
 	) -> Result<TargetForecast> {
 		let communication = if self.deployment.distributed() {

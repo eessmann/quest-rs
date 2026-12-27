@@ -14,7 +14,7 @@ impl RetainedStorage {
 	) -> Result<(usize, CompileLimits)> {
 		let mut staged = self.stage();
 		let mut bytes = staged.publication(owner, &mut limits)?;
-		if !self.lineages.contains(&owner.snapshot()) {
+		if !self.lineages.contains_key(&owner.snapshot()) {
 			if let Some(lineage) = lineage {
 				let count = lineage.index_entries().map_err(|_| Error::StorageLimit)?;
 				// Include the lineage itself, its four maps and one full
@@ -26,7 +26,7 @@ impl RetainedStorage {
 				reserve(&mut limits, INDEX_BYTES)?;
 				reserve(&mut limits, metadata)?;
 				bytes = bytes.checked_add(metadata).ok_or(Error::StorageLimit)?;
-				staged.added.lineages.insert(owner.snapshot());
+				staged.added.lineages.insert(owner.snapshot(), metadata);
 				// The same source files can survive several independent links.
 				// Pin each allocation for as long as its address is indexed.
 				for files in lineage.source_storage() {
@@ -57,7 +57,7 @@ impl RetainedStorage {
 				reserve(&mut limits, INDEX_BYTES)?;
 				reserve(&mut limits, cost)?;
 				bytes = bytes.checked_add(cost).ok_or(Error::StorageLimit)?;
-				staged.added.histories.insert(key, history.clone());
+				staged.added.histories.insert(key, (history.clone(), cost));
 			}
 		}
 		let pending = staged.finish(max_matrix_bytes)?;
@@ -80,6 +80,7 @@ impl StagedStorage<'_> {
 		}
 		reserve(remaining, INDEX_BYTES)?;
 		let mut bytes = owner.retained_bytes();
+		let mut metadata = bytes;
 		let mut local = BTreeSet::new();
 		for payload in owner.captures().quantum.values() {
 			work(remaining)?;
@@ -105,6 +106,11 @@ impl StagedStorage<'_> {
 				if !shared {
 					reserve(remaining, INDEX_BYTES)?;
 				}
+				// A publication lease owns its non-matrix share. The matrix
+				// lease follows the allocation across independent publications.
+				metadata = metadata
+					.checked_sub(matrix.bytes())
+					.ok_or(Error::StorageLimit)?;
 				local.insert(key);
 				if self.matrix(matrix)? == 0 {
 					bytes = bytes
@@ -114,7 +120,9 @@ impl StagedStorage<'_> {
 			}
 		}
 		reserve(remaining, bytes)?;
-		self.added.publications.insert(id, owner.clone());
+		self.added
+			.publications
+			.insert(id, (owner.clone(), metadata));
 		Ok(bytes)
 	}
 }

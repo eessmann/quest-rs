@@ -36,6 +36,24 @@ impl Callee {
 	}
 }
 
+impl PartialEq for Invocation {
+	fn eq(&self, other: &Self) -> bool {
+		self.owner == other.owner
+			&& self.identity() == other.identity()
+			&& self.kind() == other.kind()
+			&& self.targets == other.targets
+			&& self.controls == other.controls
+			&& self.adjoint == other.adjoint
+			&& self.repeat == other.repeat
+			&& self.angles.len() == other.angles.len()
+			&& self
+				.angles
+				.iter()
+				.zip(other.angles.iter())
+				.all(|(a, b)| a.same_source(b))
+	}
+}
+
 impl Invocation {
 	#[must_use]
 	pub fn targets(&self) -> &[QubitId] {
@@ -100,6 +118,16 @@ struct BoundArgument {
 pub struct BoundInvocation {
 	symbolic: Invocation,
 	arguments: Arc<[BoundArgument]>,
+}
+
+impl PartialEq for BoundInvocation {
+	fn eq(&self, other: &Self) -> bool {
+		self.symbolic == other.symbolic
+			&& self
+				.arguments()
+				.map(|(x, t)| (x.to_bits(), t))
+				.eq(other.arguments().map(|(x, t)| (x.to_bits(), t)))
+	}
 }
 
 impl BoundInvocation {
@@ -184,7 +212,7 @@ impl Definition {
 			reserve(&mut limits, size_of_val(signs.as_ref()))?;
 		}
 		let exact = opaque::required(entry, &mut limits)?;
-		let limits = entry.reserve(storage, max_matrix_bytes, limits)?;
+		let (_, limits) = entry.reserve(storage, max_matrix_bytes, limits)?;
 		Ok((
 			Self {
 				callee: child,

@@ -977,3 +977,21 @@ fn worker_search_retains_proof_leases_until_outcome_drops() -> Result<()> {
 	expect_eq!(ledger.usage().retained_bytes, 0);
 	Ok(())
 }
+
+#[gtest]
+fn bound_scalar_only_search_gets_the_caller_from_provenance() -> Result<()> {
+	use quest_compile::Angle;
+	let mut builder = QuantumRegionBuilder::new(1, 0)?;
+	let spare = builder.parameter("unused")?;
+	builder.global_phase(Angle::pi(1, 4)?, &[])?;
+	builder.global_phase(Angle::pi(-1, 4)?, &[])?;
+	let original = builder.finish()?.bind(&[(spare, -0.)])?;
+	let id = original.snapshot_id();
+	let owner = original.provenance().owner();
+	let outcome =
+		TargetOptimizer::from_bound(original, options(1)?)?.search(BeamOptions::default())?;
+	expect_eq!(outcome.source_snapshot_id(), OptimizerSnapshot::Bound(id));
+	expect_eq!(outcome.provenance().owner(), owner);
+	expect_eq!(outcome.instructions().len(), 0);
+	Ok(())
+}

@@ -14,4 +14,6 @@ pub use model::*;
 pub use oracle::*;
 pub use program::*;
 pub use provenance::*;
+#[doc(hidden)]
+pub use storage::DefinitionStorage;
 pub use storage::RetainedStorage;

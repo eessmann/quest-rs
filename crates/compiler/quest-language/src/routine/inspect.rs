@@ -109,3 +109,68 @@ impl<'a> RoutineDefinition<'a> {
 		Some(matrix)
 	}
 }
+
+pub mod profile;
+
+impl<'a> RoutineDefinition<'a> {
+	pub(crate) const fn owner(self) -> &'a VerifiedRoutineProgram {
+		self.owner
+	}
+
+	/// Follow a direct edge without searching the other positions.
+	#[must_use]
+	pub fn child_at(self, position: usize, ordinal: usize) -> Option<Self> {
+		let item = self.body.instructions.get(position)?;
+		let edge = item.operation.bindings().nth(ordinal)?;
+		Self::select(self.owner, edge.routine)
+	}
+}
+
+/// Exercise real checked calls in dependent crates until the finite enum switch.
+/// # Errors
+/// Applies the finite definition, call site and parameter binding checks.
+pub fn bind<K: Coherent>(
+	caller: &crate::quantum::QuantumRegion,
+	handle: Routine<K>,
+	targets: &[crate::quantum::QubitId],
+	controls: &[crate::quantum::Control],
+	angles: &[crate::Angle],
+	parameters: &[(crate::ParameterId, f64)],
+) -> crate::quantum::Result<super::BoundInvocation> {
+	let limits = caller.limits();
+	let (definition, remaining) = super::finite::call::Definition::new(
+		handle.into(),
+		&mut crate::quantum::RetainedStorage::default(),
+		limits.max_matrix_bytes,
+		limits.compile,
+	)?;
+	let (call, _) = definition.invoke(caller.provenance(), targets, controls, angles, remaining)?;
+	rebind(caller, &call, parameters)
+}
+
+/// Rebind exactly the source preserved by a finite call.
+/// # Errors
+/// Rejects incomplete, mismatched or nonfinite inputs and exhausted limits.
+pub fn rebind(
+	caller: &crate::quantum::QuantumRegion,
+	call: &Invocation,
+	parameters: &[(crate::ParameterId, f64)],
+) -> crate::quantum::Result<super::BoundInvocation> {
+	call.bind(&mut caller.bindings(parameters)?)
+}
+
+/// Count the definition once across all its live invocations. The caller
+/// charges each invocation’s own arguments and operands separately.
+/// # Errors
+/// Rejects exhausted storage or work limits.
+pub fn retain(
+	call: &Invocation,
+	storage: &mut crate::quantum::RetainedStorage,
+	limits: crate::semantic::CompileLimits,
+) -> crate::quantum::Result<(usize, crate::semantic::CompileLimits)> {
+	let entry = match call.handle() {
+		Callee::Unitary(handle) => &handle.entry,
+		Callee::Numerical(handle) => &handle.entry,
+	};
+	entry.reserve(storage, usize::MAX, limits)
+}
