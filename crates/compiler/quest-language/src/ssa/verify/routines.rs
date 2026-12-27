@@ -198,6 +198,18 @@ impl VerifiedRoutineProgram {
 		self.0.bound.capture_bytes()
 	}
 
+	/// Reachable blocks in table order, accounting for both local edges
+	/// and whether the owning routine can run from this entry.
+	pub(crate) fn reachable_blocks(
+		&self,
+	) -> impl Iterator<Item = &Block<RoutineId, CallModifiers<Repetition>>> + Clone {
+		self.program()
+			.blocks
+			.iter()
+			.zip(&self.0.graph.live_blocks)
+			.filter_map(|(block, &live)| live.then_some(block))
+	}
+
 	/// Reachable capture keys, matrices and their ordered raw control signs.
 	pub fn reachable_matrices(&self) -> impl Iterator<Item = (usize, &NumericalOperator, &[bool])> {
 		self.0

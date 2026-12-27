@@ -1,0 +1,289 @@
+//! Specialize fixed entry operations without executing a program or choosing a path.
+use super::{
+	Fault, InterpreterLimits, K, Registers, RunInputs, Runnable, RuntimeCause, RuntimeError,
+	allocate, checks, classical,
+	dispatch::{Builtin, Lane},
+	runtime_storage, storage,
+};
+use crate::{
+	ssa::SnapshotId,
+	vm::{
+		DispatchId, GateRequest,
+		prepared::{Position, PublicationId},
+	},
+};
+use std::{convert::Infallible, sync::Arc};
+
+/// Fixed lanes borrow their complete request. Late-bound lanes receive their
+/// actual wires, arguments and direction at the backend on every use.
+#[derive(Debug, Clone, Copy)]
+pub enum PreparedGate<'a> {
+	Fixed(GateRequest<'a>),
+	#[expect(
+		dead_code,
+		reason = "shared routine profiles add late-bound lanes in #201"
+	)]
+	LateBound,
+}
+
+#[derive(Debug)]
+struct Occurrence {
+	position: Position,
+	repeat: usize,
+	steps: usize,
+	lanes: Vec<Lane>,
+}
+
+impl Occurrence {
+	// Check the entire occurrence before allocating any of its lanes.
+	// An optional miss leaves the allowance for a smaller later occurrence.
+	fn fixed(
+		position: Position,
+		builtin: &Builtin<'_>,
+		used: usize,
+		limit: usize,
+	) -> Option<(Self, usize)> {
+		let width = builtin.width();
+		let broadcast = builtin
+			.power
+			.builtin::<Infallible>(width, usize::MAX)
+			.ok()?;
+		let steps = broadcast.steps();
+		let count = if steps == 0 { 0 } else { width.get() };
+		let bytes = builtin
+			.lane_bytes()?
+			.checked_mul(count)?
+			.checked_add(used)?;
+		if bytes > limit {
+			return None;
+		}
+		let mut lanes = Vec::new();
+		lanes.try_reserve_exact(count).ok()?;
+		for (index, inverse) in broadcast.lanes().take(count) {
+			let mut lane = builtin.lane().ok()?;
+			lane.bind(builtin, index, inverse);
+			lanes.push(lane);
+		}
+		let occurrence = Self {
+			position,
+			steps,
+			repeat: builtin.power.count(),
+			lanes,
+		};
+		Some((occurrence, bytes))
+	}
+
+	fn requests(
+		&self,
+		publication: PublicationId,
+	) -> impl Iterator<Item = (DispatchId, GateRequest<'_>)> {
+		self.lanes
+			.iter()
+			.enumerate()
+			.map(move |(index, lane)| (publication.lane(self.position, index), lane.request()))
+	}
+}
+
+#[derive(Debug)]
+struct Publication {
+	snapshot: SnapshotId,
+	id: PublicationId,
+	entries: Vec<Occurrence>,
+	bytes: usize,
+}
+
+/// A publication for a single verified snapshot, including its immutable captures.
+/// Clones share the original lanes and their IDs.
+#[derive(Debug, Clone)]
+pub struct PreparedDispatch(Arc<Publication>);
+
+impl PreparedDispatch {
+	pub(super) fn snapshot(&self) -> SnapshotId {
+		self.0.snapshot
+	}
+
+	/// The number of prepared occurrences, including fixed zero powers.
+	#[must_use]
+	pub fn occurrences(&self) -> usize {
+		self.0.entries.len()
+	}
+
+	/// The publication and its retained lanes, excluding the program and run scratch.
+	#[must_use]
+	pub fn retained_bytes(&self) -> usize {
+		self.0.bytes
+	}
+
+	/// Report each lane once in ascending occurrence and lane order.
+	pub fn gates(&self) -> impl Iterator<Item = (DispatchId, PreparedGate<'_>)> {
+		self.0
+			.entries
+			.iter()
+			.flat_map(|entry| entry.requests(self.0.id))
+			.map(|(id, request)| (id, PreparedGate::Fixed(request)))
+	}
+
+	pub(super) fn fixed(
+		&self,
+		position: Position,
+	) -> Option<(usize, impl Iterator<Item = (DispatchId, GateRequest<'_>)>)> {
+		let index = self
+			.0
+			.entries
+			.binary_search_by_key(&position, |entry| entry.position)
+			.ok()?;
+		let entry = self.0.entries.get(index)?;
+		let requests = (0..entry.repeat).flat_map(move |_| entry.requests(self.0.id));
+		Some((entry.steps, requests))
+	}
+}
+
+impl Publication {
+	fn reserve(
+		snapshot: SnapshotId,
+		candidates: usize,
+		limit: usize,
+	) -> Result<Self, RuntimeError<Infallible>> {
+		// Include the caller handle and both reference counts. The verified
+		// program already owns and accounts for the capture bank.
+		const BASE: usize =
+			size_of::<PreparedDispatch>() + size_of::<[usize; 2]>() + size_of::<Publication>();
+		let storage_limit = || Fault::bare(RuntimeCause::StorageLimit).finish();
+		let capacity = limit
+			.checked_sub(BASE)
+			.and_then(|n| n.checked_div(size_of::<Occurrence>()))
+			.ok_or_else(storage_limit)?
+			.min(candidates);
+		let mut entries = Vec::new();
+		entries
+			.try_reserve_exact(capacity)
+			.map_err(|_| Fault::bare(RuntimeCause::Allocation).finish())?;
+		let bytes = entries
+			.capacity()
+			.checked_mul(size_of::<Occurrence>())
+			.and_then(|n| n.checked_add(BASE))
+			.filter(|&n| n <= limit)
+			.ok_or_else(storage_limit)?;
+		Ok(Self {
+			snapshot,
+			id: PublicationId::fresh()?,
+			entries,
+			bytes,
+		})
+	}
+}
+
+/// Prepare fixed builtins with one request per lane and no backend effects.
+/// # Errors
+/// Rejects empty step or frame budgets, exhausted IDs and insufficient mandatory storage.
+pub fn prepare_dispatch(
+	runnable: Runnable<'_>,
+	limits: InterpreterLimits,
+) -> Result<PreparedDispatch, RuntimeError<Infallible>> {
+	if limits.steps == 0 {
+		return Err(Fault::bare(RuntimeCause::StepLimit).finish());
+	}
+	if limits.call_frames == 0 {
+		return Err(Fault::bare(RuntimeCause::FrameLimit).finish());
+	}
+	let storage_limit = || Fault::bare(RuntimeCause::StorageLimit).finish();
+	let limit = runtime_storage(runnable, limits.call_frames)
+		.and_then(|scratch| limits.storage_bytes.checked_sub(scratch))
+		.ok_or_else(storage_limit)?;
+	let program = runnable.verified;
+	let table = program.program();
+	let blocks = program
+		.reachable_blocks()
+		.filter(|block| block.region == table.entry);
+	let candidates = blocks
+		.clone()
+		.flat_map(|block| &block.instructions)
+		.filter(|item| matches!(item.kind, K::Gate { .. }))
+		.count();
+	let mut publication = Publication::reserve(program.snapshot(), candidates, limit)?;
+	let (allocation, _) = allocate(&table.slots);
+	let mut frame = storage::cells(table.slots.len(), &table.blocks);
+	let inputs = RunInputs::default();
+	for block in blocks {
+		let mut registers = Registers::new(block);
+		// Every predecessor returns the same whole slots in the order checked
+		// by ownership verification. No branch choice or loop trip is needed.
+		if block.id != runnable.entry {
+			let positions = table
+				.slots
+				.iter()
+				.zip(&allocation)
+				.filter(|(slot, wire)| slot.region == table.entry && wire.width != 0);
+			for (argument, (_, &wires)) in block.linear_arguments.iter().zip(positions) {
+				let _ = registers.set::<Infallible>(argument.id, wires);
+			}
+		}
+		for (index, item) in block.instructions.iter().enumerate() {
+			if publication.entries.len() == publication.entries.capacity() {
+				return Ok(PreparedDispatch(Arc::new(publication)));
+			}
+			match &item.kind {
+				K::Constant(_)
+				| K::Unary { .. }
+				| K::Binary { .. }
+				| K::Cast { .. }
+				| K::GateParameter { .. }
+				| K::Capture { .. }
+				| K::Builtin { .. } => {
+					let _ = classical::evaluate::<_, _, Infallible>(
+						&mut frame,
+						item,
+						&table.slots,
+						&inputs,
+						&program.captures().scalars,
+					);
+				}
+				K::CheckedTake { checks } => {
+					// Even when a run input is unknown, the held prefix is
+					// forwarded before the first check. PutHeld restores it.
+					if let Some(operation) = item
+						.linear_results
+						.get(item.linear_operands.len())
+						.and_then(|first| registers.consumer(first.id))
+						.and_then(|i| block.instructions.get(i))
+					{
+						let _ = super::selection::check::<Infallible>(
+							&frame,
+							table,
+							usize::MAX,
+							&mut registers,
+							item,
+							operation,
+							checks,
+						);
+					}
+					continue;
+				}
+				K::Gate { .. } => {
+					// The checked group records its power only after every
+					// bound and the distinctness check have succeeded.
+					let power = match item
+						.linear_operands
+						.first()
+						.and_then(|id| registers.selection(*id))
+					{
+						Some(group) if group.power.is_none() => continue,
+						Some(group) => group.power,
+						None => None,
+					};
+					if let Ok(builtin) =
+						Builtin::resolve::<Infallible>(&frame, &registers, item, power)
+						&& let Some((occurrence, bytes)) =
+							Occurrence::fixed((block.id, index), &builtin, publication.bytes, limit)
+					{
+						publication.entries.push(occurrence);
+						publication.bytes = bytes;
+					}
+				}
+				_ => {}
+			}
+			let _ = checks::transport::<_, _, Infallible>(&allocation, item, &mut registers);
+		}
+	}
+	Ok(PreparedDispatch(Arc::new(publication)))
+}

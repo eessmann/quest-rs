@@ -29,6 +29,7 @@ pub(super) struct Effects {
 #[derive(Debug)]
 pub(super) struct CheckedGraph {
 	pub effects: Vec<Effects>,
+	pub live_blocks: Vec<bool>,
 	pub payloads: BTreeSet<usize>,
 	pub reset: bool,
 	pub last_invocations: BTreeMap<ValueId, NonZeroUsize>,
@@ -118,6 +119,7 @@ pub(super) fn verify(locals: LocalRoutines<'_>) -> Result<CheckedGraph, Semantic
 	})?;
 	let mut checked = CheckedGraph {
 		effects,
+		live_blocks: Vec::with_capacity(program.blocks.len()),
 		payloads: BTreeSet::new(),
 		reset: false,
 		last_invocations: locals.context.last_invocations,
@@ -146,6 +148,7 @@ impl CheckedGraph {
 			.ok_or_else(|| SemanticError::budget("routine effects storage"))?;
 		sum([
 			effects,
+			self.live_blocks.capacity(),
 			tree(self.payloads.len())?,
 			tree(self.last_invocations.len())?,
 		])
@@ -225,7 +228,9 @@ impl CheckedGraph {
 			}
 		}
 		for block in &program.blocks {
-			if self.live(block.region.index()) && blocks.contains(&block.id) {
+			let live = self.live(block.region.index()) && blocks.contains(&block.id);
+			self.live_blocks.push(live);
+			if live {
 				for item in &block.instructions {
 					match item.kind {
 						K::Payload { capture } => {

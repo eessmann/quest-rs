@@ -1,11 +1,12 @@
 //! Execution of checked routine programs from their control-flow entry.
 
 mod dispatch;
+pub mod prepared;
 mod procedure;
 mod selection;
 use super::{
-	Binding, Fault, Frame, InterpreterLimits, QuantumBackend, RunInputs, RunOutput, RuntimeCause,
-	RuntimeContext, RuntimeError, RuntimeValue, binding_address,
+	AdmittedInputs, Binding, Fault, Frame, InterpreterLimits, QuantumBackend, RunInputs, RunOutput,
+	RuntimeCause, RuntimeContext, RuntimeError, RuntimeValue, binding_address,
 	coherent::Coherent,
 	edge_values,
 	execution::{
@@ -23,6 +24,7 @@ use crate::{
 		Terminator, Type, VerifiedRoutineProgram,
 	},
 };
+use prepared::PreparedDispatch;
 use procedure::{Cursor, Procedure};
 use std::collections::BTreeMap;
 
@@ -54,6 +56,25 @@ impl VerifiedRoutineProgram {
 }
 
 impl Runnable<'_> {
+	/// Admit a batch's inputs for this verified entry before reserving run storage.
+	pub(crate) fn admit<E>(
+		self,
+		inputs: &RunInputs,
+	) -> Result<AdmittedInputs<'_>, RuntimeError<E>> {
+		let program = self.verified;
+		let table = program.program();
+		inputs.admit_slots(&table.slots, program.snapshot(), |slot| {
+			table.blocks.iter().find_map(|block| {
+				let (index, item) =
+					block.instructions.iter().enumerate().find(
+						|(_, item)| matches!(item.kind, K::Input {slot: id, ..} if id == slot),
+					)?;
+				let ctx = self.context(block);
+				Some((ctx.block, ctx.region, index, item.span))
+			})
+		})
+	}
+
 	fn context(self, block: &Block) -> RuntimeContext {
 		let table = self.verified.program();
 		let index = table
@@ -136,19 +157,70 @@ pub fn run<B: QuantumBackend>(
 	inputs: &RunInputs,
 	limits: InterpreterLimits,
 ) -> Result<RunOutput, RuntimeError<B::Error>> {
+	execute(runnable, None, backend, &runnable.admit(inputs)?, limits)
+}
+
+/// Replay a publication on its original snapshot with this run's inputs.
+pub fn run_prepared<B: QuantumBackend>(
+	runnable: Runnable<'_>,
+	dispatch: &PreparedDispatch,
+	backend: &mut B,
+	inputs: &RunInputs,
+	limits: InterpreterLimits,
+) -> Result<RunOutput, RuntimeError<B::Error>> {
+	run_admitted(
+		runnable,
+		dispatch,
+		backend,
+		&runnable.admit(inputs)?,
+		limits,
+	)
+}
+
+/// Execute after batch admission. The same snapshot must own both proofs.
+pub fn run_admitted<B: QuantumBackend>(
+	runnable: Runnable<'_>,
+	dispatch: &PreparedDispatch,
+	backend: &mut B,
+	inputs: &AdmittedInputs<'_>,
+	limits: InterpreterLimits,
+) -> Result<RunOutput, RuntimeError<B::Error>> {
+	let snapshot = runnable.verified.snapshot();
+	if inputs.snapshot != snapshot || dispatch.snapshot() != snapshot {
+		return Err(Fault::bare(RuntimeCause::InvalidVerifiedProgram(
+			"prepared dispatch publication mismatch",
+		))
+		.finish());
+	}
+	execute(runnable, Some(dispatch), backend, inputs, limits)
+}
+
+fn allocate(slots: &[ssa::Slot<RoutineId>]) -> (Vec<Wires>, usize) {
+	let mut allocated_qubits = 0usize;
+	let mut allocation = Vec::with_capacity(slots.len());
+	for slot in slots {
+		let width = match slot.ty {
+			Type::Qubit(width) if !slot.reference => width,
+			_ => 0,
+		};
+		allocation.push(Wires {
+			base: allocated_qubits,
+			width,
+		});
+		allocated_qubits = allocated_qubits.saturating_add(width);
+	}
+	(allocation, allocated_qubits)
+}
+
+fn execute<B: QuantumBackend>(
+	runnable: Runnable<'_>,
+	prepared: Option<&PreparedDispatch>,
+	backend: &mut B,
+	inputs: &AdmittedInputs<'_>,
+	limits: InterpreterLimits,
+) -> Result<RunOutput, RuntimeError<B::Error>> {
 	let program = runnable.verified;
 	let table = program.program();
-	let inputs = inputs.admit_slots(&table.slots, program.snapshot(), |slot| {
-		table.blocks.iter().find_map(|block| {
-			let (index, item) = block
-				.instructions
-				.iter()
-				.enumerate()
-				.find(|(_, item)| matches!(item.kind, K::Input {slot: id, ..} if id == slot))?;
-			let ctx = runnable.context(block);
-			Some((ctx.block, ctx.region, index, item.span))
-		})
-	})?;
 	let handlers = Handlers::<B>::admit(program)?;
 	if limits.steps == 0 {
 		return Err(Fault::bare(RuntimeCause::StepLimit).finish());
@@ -171,20 +243,9 @@ pub fn run<B: QuantumBackend>(
 		},
 		external,
 	)?;
-	let mut allocated_qubits = 0usize;
-	let mut allocation = Vec::with_capacity(table.slots.len());
-	for slot in &table.slots {
-		let width = match slot.ty {
-			Type::Qubit(width) if !slot.reference => width,
-			_ => 0,
-		};
-		allocation.push(Wires {
-			base: allocated_qubits,
-			width,
-		});
-		allocated_qubits = allocated_qubits.saturating_add(width);
-	}
+	let (allocation, allocated_qubits) = allocate(&table.slots);
 	Engine {
+		prepared,
 		runnable,
 		coherent,
 		handlers,
@@ -242,6 +303,7 @@ impl State {
 }
 
 struct Engine<'a, B: QuantumBackend> {
+	prepared: Option<&'a PreparedDispatch>,
 	runnable: Runnable<'a>,
 	backend: &'a mut B,
 	inputs: &'a RunInputs,
@@ -292,7 +354,7 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 		match &item.kind {
 			K::Payload { .. } | K::Barrier { .. } => self.effect(item, registers)?,
 			K::Measure | K::Reset => self.sample(item, registers)?,
-			K::Gate { .. } => self.gate(item, registers, power)?,
+			K::Gate { .. } => self.gate((block.id, index), item, registers, power)?,
 			K::Call { region, .. } => {
 				let callee = table
 					.routine(*region)
@@ -310,10 +372,17 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 			}
 			K::Allocate { .. } | K::Take { .. } | K::Put | K::PutHeld => {}
 			K::CheckedTake { checks } => {
-				return self
-					.check(registers, item, operation, checks)
-					.map(|()| None)
-					.map_err(|c| self.state.error(c));
+				return selection::check(
+					&self.frame,
+					table,
+					self.state.remaining(),
+					registers,
+					item,
+					operation,
+					checks,
+				)
+				.map(|()| None)
+				.map_err(|c| self.state.error(c));
 			}
 			_ => {
 				return classical::evaluate(
