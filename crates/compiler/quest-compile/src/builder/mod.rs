@@ -1,23 +1,58 @@
 //! The program construction entrypoint shares the text frontend's typed semantics.
 mod capture;
 mod import;
+#[cfg(test)]
+mod tests;
 pub use capture::{AngleCapture, CapturedAngle, capture_angle};
 
-use crate::{Constructed, LanguageError, OracleFragment, Program};
+use crate::{Constructed, LanguageError, OracleFragment, Program, structured::source::Invocation};
 use quest_language::{
 	SourceMap,
 	semantic::{
 		CompileLimits,
 		builder::{self, GateDefinition},
 	},
+	ssa::Captures,
 };
-use std::ops::{Deref, DerefMut};
+use std::{
+	collections::BTreeMap,
+	ops::{Deref, DerefMut},
+	sync::Arc,
+};
+
+// Move both maps without copying their values. Allocating the immutable
+// scalar slice overlaps the old vector until all its elements have moved.
+// The complete bank and its verification scratch are admitted at linkage.
+fn freeze(
+	bank: builder::CaptureBank,
+	limits: CompileLimits,
+) -> Result<(Captures, BTreeMap<usize, OracleFragment>), LanguageError> {
+	let scalar_bytes = size_of_val(bank.scalars.as_slice());
+	let peak = bank
+		.scalars
+		.capacity()
+		.checked_mul(size_of::<quest_language::classical::ScalarValue>())
+		.and_then(|n| n.checked_add(scalar_bytes))
+		// Strong and weak reference counts for each of the three Arcs.
+		.and_then(|n| n.checked_add(size_of::<[usize; 6]>()))
+		.and_then(|n| n.checked_add(size_of_val(&bank.exact)))
+		.and_then(|n| n.checked_add(size_of_val(&bank.quantum)));
+	if peak.is_none_or(|bytes| bytes > limits.storage_bytes) {
+		return Err(LanguageError::Budget("capture publication"));
+	}
+	let captures = Captures {
+		scalars: bank.scalars.into(),
+		exact: bank.exact.into(),
+		quantum: bank.quantum.into(),
+	};
+	Ok((captures, bank.oracles))
+}
 
 /// Construct classical control flow and immutable quantum payloads in one program.
 #[derive(Debug)]
 pub struct ProgramBuilder {
 	semantic: builder::Builder,
-	origins: Vec<std::sync::Arc<crate::BoundRegion>>,
+	origins: Vec<Arc<crate::BoundRegion>>,
 	bank: builder::CaptureBank,
 }
 impl ProgramBuilder {
@@ -114,12 +149,33 @@ impl ProgramBuilder {
 	/// # Errors
 	/// Rejects type, control-flow, effect, alias, and resource violations.
 	pub fn finish(self) -> Result<Program<Constructed>, LanguageError> {
-		let typed = self.semantic.finish(CompileLimits::default())?;
-		Program::from_template(typed, self.bank.scalars, SourceMap::default(), Vec::new())
-			.with_angle_captures(self.bank.exact)
-			.with_quantum_payloads(self.bank.quantum)
-			.with_oracles(self.bank.oracles)
+		let limits = CompileLimits::default();
+		let typed = self.semantic.finish(limits)?;
+		let (captures, oracles) = freeze(self.bank, limits)?;
+		Program::from_captures(typed, captures, SourceMap::default(), Vec::new())
+			.with_oracles(oracles)
 			.map(|program| program.with_embedded_origins(self.origins))
+	}
+
+	// The public finish moves to this publication together with the
+	// consuming compiler stages. Only the source retains finite origins.
+	#[cfg_attr(
+		not(test),
+		expect(dead_code, reason = "awaits the consuming stage switch")
+	)]
+	fn into_invocation(
+		self,
+		limits: CompileLimits,
+	) -> Result<(Invocation, Vec<Arc<crate::BoundRegion>>), LanguageError> {
+		let (captures, _) = freeze(self.bank, limits)?;
+		let invocation = Invocation::structured(
+			self.semantic,
+			&captures,
+			SourceMap::default(),
+			Vec::new(),
+			limits,
+		)?;
+		Ok((invocation, self.origins))
 	}
 }
 impl Deref for ProgramBuilder {
@@ -150,7 +206,7 @@ impl ProgramBuilder {
 			return Err(crate::Error::MatrixDimension.into());
 		}
 		self.append_target_instructions(region.instructions(), qubits, bits)?;
-		self.origins.push(std::sync::Arc::new(region));
+		self.origins.push(Arc::new(region));
 		Ok(())
 	}
 	pub(crate) fn append_target_instructions(

@@ -1,23 +1,11 @@
 //! One immutable template per macro site, one linked owner per evaluation.
-pub use crate::structured::source::Invocation;
-use crate::{Angle, AngleCapture, LanguageError, MacroLocation, capture_angle};
+pub use crate::structured::source::{Invocation, Template};
+use crate::{Angle, AngleCapture, LanguageError, capture_angle};
 use quest_language::{
-	Routine, SourceMap, Unitary,
-	classical::ScalarValue,
-	routine::Coherent,
-	semantic::{
-		CompileLimits,
-		template::{Argument, Files, Unresolved},
-	},
+	Routine, Unitary, classical::ScalarValue, routine::Coherent, semantic::template::Argument,
 	ssa::Captures,
-	syntax,
 };
-use std::{collections::BTreeMap, sync::Arc};
-
-pub struct Template {
-	input: Unresolved,
-	files: Arc<Files>,
-}
+use std::collections::BTreeMap;
 
 /// Accumulate scalar and handle captures in separate namespaces while
 /// executing each Rust expression once, in lexical order.
@@ -68,31 +56,6 @@ impl Arguments {
 
 impl Template {
 	/// # Errors
-	/// Rejects malformed or oversized source before caching the unresolved draft.
-	pub fn load(
-		tokens: &[syntax::Token],
-		sources: SourceMap,
-		locations: Vec<MacroLocation>,
-	) -> Result<Self, LanguageError> {
-		let (files, limits) = Files::new(sources, locations, CompileLimits::default())?;
-		let located = |diagnostic| {
-			LanguageError::Diagnostic(Box::new(MacroLocation::attach(
-				diagnostic,
-				files.locations(),
-			)))
-		};
-		let syntax =
-			syntax::parse_tokens(tokens, syntax::ParseLimits::default()).map_err(|error| {
-				located(
-					error.into_diagnostic(quest_language::Stage::Parsing, files.sources().clone()),
-				)
-			})?;
-		let input = quest_language::qasm::admit_template(syntax, files.sources(), limits)
-			.map_err(|diagnostic| located(*diagnostic))?;
-		Ok(Self { input, files })
-	}
-
-	/// # Errors
 	/// Rejects mismatched actuals and failed verification of this invocation.
 	pub fn invoke(&self, arguments: Arguments) -> Result<Invocation, LanguageError> {
 		let captures = Captures {
@@ -100,6 +63,6 @@ impl Template {
 			exact: arguments.exact.into(),
 			..Captures::default()
 		};
-		Invocation::bind(&self.input, &captures, &arguments.handles, &self.files)
+		self.bind(&captures, &arguments.handles)
 	}
 }

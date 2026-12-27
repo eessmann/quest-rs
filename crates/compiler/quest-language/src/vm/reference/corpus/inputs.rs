@@ -29,11 +29,20 @@ fn counted() -> Vec<Row> {
 	]
 }
 
+fn unsigned_power() -> Vec<Row> {
+	vec![
+		(&[("count", 0)], Complete),
+		(&[("count", 3)], Complete),
+		(&[("count", 1)], Complete),
+	]
+}
+
 fn cases(id: &str) -> Result<Vec<Row>> {
 	let ok: Row = (&[], Complete);
 	let division = Value(DivisionByZero);
 	Ok(match id {
 		"counted" => counted(),
+		"unsigned-power" => unsigned_power(),
 		"zero-builtin" => vec![
 			ok,
 			(&[("i", 1), ("j", -1)], ZeroPowerAlias),

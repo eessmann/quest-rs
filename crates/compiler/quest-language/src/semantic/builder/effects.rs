@@ -1,7 +1,7 @@
 //! Typed interfaces, quantum effects, and call modifiers.
 use super::{
 	Bit, Builder, Classical, E, ErrorKind, Expr, Expression, Float, GateKind, Int, Local,
-	PhantomData, ProgramId, Qubit, S, SemanticError, SharedExpression, expression, syntax,
+	PhantomData, ProgramId, Qubit, S, SemanticError, SharedExpression, Uint, expression, syntax,
 };
 
 /// Checked operation modifier; powers retain their classical expression and traps.
@@ -9,8 +9,14 @@ use super::{
 pub enum Modifier {
 	Adjoint,
 	Inverse,
-	Control { positive: bool, count: usize },
+	Control {
+		positive: bool,
+		count: usize,
+	},
+	/// A signed count. Numerical calls require a statically nonnegative value.
 	Power(Expr<Int<64>>),
+	/// A count that can vary at run time even for numerical calls.
+	UnsignedPower(Expr<Uint<64>>),
 }
 
 /// Builder-owned gate definition. Calls retain checked arity and effects.
@@ -101,6 +107,12 @@ impl Builder {
 		));
 		Ok(())
 	}
+	fn power<T: Classical>(&self, count: &Expr<T>) -> Result<syntax::Modifier, SemanticError> {
+		self.check(count.owner)?;
+		Ok(syntax::Modifier::Power(
+			count.expression.materialize(self.expression_limits)?,
+		))
+	}
 	fn modifiers(&self, modifiers: &[Modifier]) -> Result<Vec<syntax::Modifier>, SemanticError> {
 		modifiers
 			.iter()
@@ -120,12 +132,8 @@ impl Builder {
 							count: Some(expression(E::Number(count.to_string()))),
 						}
 					}
-					Modifier::Power(power) => {
-						self.check(power.owner)?;
-						syntax::Modifier::Power(
-							power.expression.materialize(self.expression_limits)?,
-						)
-					}
+					Modifier::Power(count) => self.power(count)?,
+					Modifier::UnsignedPower(count) => self.power(count)?,
 				})
 			})
 			.collect()
@@ -169,10 +177,6 @@ impl Builder {
 	}
 	/// Stage one coherent declaration at the supplied position. Finite
 	/// appends can retain this pair until all their operations are admitted.
-	#[cfg_attr(
-		not(test),
-		expect(dead_code, reason = "awaits structured builder switch")
-	)]
 	pub(in crate::semantic) fn gate_declaration(
 		&self,
 		name: String,
@@ -208,12 +212,26 @@ impl Builder {
 			crate::semantic::declarations::Declaration::Gate(handle),
 		))
 	}
+}
 
-	#[cfg_attr(
-		not(test),
-		expect(dead_code, reason = "awaits structured builder switch")
-	)]
-	pub(in crate::semantic) fn import_gate<K: crate::routine::Coherent>(
+// Keep the method out of ordinary lookup until the public finish owns
+// the linked invocation. The compiler uses this implementation directly.
+#[doc(hidden)]
+pub trait GateImports {
+	/// Import a coherent routine with its own wire and angle arities.
+	/// Use the returned definition with `call_gate` in this builder.
+	/// # Errors
+	/// Rejects invalid module scope, names, width and resource limits.
+	/// Compilation checks all modifiers through local gate definitions.
+	fn import_gate<K: crate::routine::Coherent>(
+		&mut self,
+		name: &str,
+		handle: crate::Routine<K>,
+	) -> Result<GateDefinition, SemanticError>;
+}
+
+impl GateImports for Builder {
+	fn import_gate<K: crate::routine::Coherent>(
 		&mut self,
 		name: &str,
 		handle: crate::Routine<K>,
@@ -236,7 +254,9 @@ impl Builder {
 		self.imports.push(import);
 		Ok(definition)
 	}
+}
 
+impl Builder {
 	/// Define a unitary gate using the same typed builder and scoped handles.
 	/// # Errors
 	/// Rejects invalid declarations and any nonunitary effect during admission.
