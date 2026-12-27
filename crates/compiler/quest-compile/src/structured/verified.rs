@@ -139,14 +139,11 @@ impl Program<Verified> {
 					),
 				))
 			})?;
-		let changed = report.constants_folded > 0
-			|| report.common_expressions_removed > 0
-			|| report.branches_simplified > 0
-			|| report.unreachable_blocks_removed > 0
-			|| report.dead_instructions_removed > 0;
+		// Removing a whole definition can change ownership without removing
+		// an ordinary control-flow block or scalar instruction.
 		let after = program.snapshot();
 		self.state.program = program;
-		if changed {
+		if before != after {
 			let step =
 				crate::PortableScopedClaim::unchanged(crate::OptimizerSnapshot::Structured(before))
 					.changed(

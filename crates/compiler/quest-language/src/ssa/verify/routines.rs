@@ -144,6 +144,27 @@ impl RoutineProgram {
 }
 
 impl VerifiedRoutineProgram {
+	// Reuse a checked publication only if the caller could still admit its
+	// table and call graph under the requested output limits.
+	pub(crate) fn admit_unchanged(&self, limits: CompileLimits) -> Result<(), SemanticError> {
+		let admission = resources::admit(&RoutineId::tables(self.program()), limits)?;
+		resources::charge(
+			ResourceKind::StorageBytes,
+			self.capture_bytes(),
+			admission.remaining.storage_bytes,
+		)?;
+		let depth = self
+			.0
+			.graph
+			.effects
+			.iter()
+			.map(|effect| effect.frames)
+			.max()
+			.unwrap_or_default();
+		resources::charge(ResourceKind::CallFrames, depth, limits.call_depth)?;
+		Ok(())
+	}
+
 	/// Storage for one publication, including the capture bank and retained proofs.
 	#[must_use]
 	pub fn retained_bytes(&self) -> usize {
@@ -168,11 +189,9 @@ impl VerifiedRoutineProgram {
 	}
 
 	/// Bind a local position to this immutable snapshot before editing.
-	#[cfg_attr(
-		not(test),
-		expect(dead_code, reason = "awaits the structured pass switch")
-	)]
-	pub(crate) fn block_handle(&self, block: BlockId) -> Option<BlockHandle> {
+	#[doc(hidden)]
+	#[must_use]
+	pub fn block_handle(&self, block: BlockId) -> Option<BlockHandle> {
 		let handle = BlockHandle {
 			snapshot: self.snapshot(),
 			block,
@@ -194,7 +213,9 @@ impl VerifiedRoutineProgram {
 	}
 
 	/// This whole bank can be shared when an edit preserves capture keys.
-	pub(crate) fn capture_bytes(&self) -> usize {
+	#[doc(hidden)]
+	#[must_use]
+	pub fn capture_bytes(&self) -> usize {
 		self.0.bound.capture_bytes()
 	}
 
@@ -239,7 +260,9 @@ impl VerifiedRoutineProgram {
 
 	/// True if any call to this definition needs the caller's order token,
 	/// even when the count is zero. Local references can require it too.
-	pub(crate) fn requires_order(&self, routine: RoutineId) -> Option<bool> {
+	#[doc(hidden)]
+	#[must_use]
+	pub fn requires_order(&self, routine: RoutineId) -> Option<bool> {
 		self.program().routine(routine)?;
 		self.0.graph.effects.get(routine.index()).map(|e| e.ordered)
 	}

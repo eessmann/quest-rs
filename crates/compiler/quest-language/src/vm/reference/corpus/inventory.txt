@@ -7,6 +7,10 @@ Run Rej Gen Cap  Source
   4   0   3   0  crates/compiler/quest-compile/src/structured/pipeline/forecast.rs
   7   0   0   0  crates/compiler/quest-compile/src/structured/pipeline/tests.rs
   1   0   0   0  crates/compiler/quest-compile/src/structured/source.rs
+  2   0   0   0  crates/compiler/quest-compile/src/structured/source/passes.rs
+  6   0   0   0  crates/compiler/quest-compile/src/structured/source/passes/calls.rs
+  2   0   0   0  crates/compiler/quest-compile/src/structured/source/passes/limits.rs
+  4   0   0   0  crates/compiler/quest-compile/src/structured/source/passes/powers.rs
   3   0   0   0  crates/compiler/quest-compile/src/structured/specialize/linear/tests.rs
   4   0   0   0  crates/compiler/quest-compile/src/structured/terminal/tests.rs
   1   0   0   0  crates/compiler/quest-compile/src/structured/verified.rs

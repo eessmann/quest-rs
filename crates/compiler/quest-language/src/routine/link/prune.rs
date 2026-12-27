@@ -188,11 +188,10 @@ fn ordered(
 impl VerifiedRoutineProgram {
 	/// Keep only definitions referenced from selected blocks. The original
 	/// remains available even when the new candidate fails verification.
-	pub(crate) fn prune(
-		&self,
-		decisions: &[(BlockHandle, bool)],
-		limits: CompileLimits,
-	) -> Result<Self> {
+	/// # Errors
+	/// Rejects stale or duplicate decisions, exhausted limits and invalid edits.
+	#[doc(hidden)]
+	pub fn prune(&self, decisions: &[(BlockHandle, bool)], limits: CompileLimits) -> Result<Self> {
 		let mut admission = Admission::pruning(self, limits)?;
 		let blocks = Blocks::new(self, decisions, &mut admission)?;
 		let table = self.program();
@@ -205,6 +204,7 @@ impl VerifiedRoutineProgram {
 			&& plan.rows.len() == table.routines.len()
 			&& plan.blocks.len() == table.blocks.len()
 		{
+			self.admit_unchanged(limits)?;
 			return Ok(self.clone());
 		}
 		// Preserve source order even when a later declaration calls an

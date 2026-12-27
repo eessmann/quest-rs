@@ -10,6 +10,7 @@ crates/compiler/quest-compile/src/structured/constructed.rs#a_single_payload_mus
 crates/compiler/quest-compile/src/structured/source.rs#source_free_builders_report_alias_errors_directly Builder => !alias
 crates/compiler/quest-compile/src/structured/source.rs#structured_finish_admits_the_worker_input Builder => worker-storage
 crates/compiler/quest-compile/src/structured/source.rs#structured_finish_keeps_the_checked_bank_and_source_for_both_walks Builder => rotations
+crates/compiler/quest-compile/src/structured/source/passes/calls.rs#a_definition_only_change_preserves_both_select_and_conjugation_bindings Builder => select-conjugation
 crates/compiler/quest-compile/src/structured/terminal/tests.rs#a_bound_rotation_can_fuse_without_replacing_an_existing_oracle Builder => prior-oracle
 crates/compiler/quest-compile/src/structured/workers/linear/tests.rs#native_synthesis_preserves_the_exact_capture_and_propagates_cancellation from_bound_region => zero-rotation
 crates/compiler/quest-compile/src/structured/workers/linear/tests.rs#zx_reports_declines_failed_phase_checks_and_exhaustion_without_changing_the_snapshot ProgramBuilder => worker-storage

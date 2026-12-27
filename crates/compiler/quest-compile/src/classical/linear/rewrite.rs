@@ -1,9 +1,7 @@
 //! Substitute classical CSE results, including the repeated operands of
 //! a checked take and its operation. Each replacement is the first retained
 //! occurrence in a block, so substitutions cannot form chains.
-use quest_language::ssa::{
-	CallArgument, Check, GateModifier, InstructionKind as K, Terminator, ValueId,
-};
+use quest_language::ssa::{CallArgument, Check, InstructionKind as K, Terminator, ValueId};
 use std::collections::BTreeMap;
 
 type Substitutions = BTreeMap<ValueId, ValueId>;
@@ -15,15 +13,12 @@ fn replace(map: &Substitutions) -> impl Fn(&mut ValueId) + Copy {
 		}
 	}
 }
-pub(super) fn instruction(kind: &mut K, map: &Substitutions) {
+pub(super) fn instruction<R: super::Flow>(
+	kind: &mut super::Kind<R>,
+	map: &Substitutions,
+	budget: &mut super::Budget,
+) -> Result<(), super::SemanticError> {
 	let value = replace(map);
-	let powers = |modifiers: &mut [GateModifier]| {
-		for modifier in modifiers {
-			if let GateModifier::Power(id) = modifier {
-				value(id);
-			}
-		}
-	};
 	match kind {
 		K::Unary { value: id, .. } | K::Cast { value: id, .. } | K::GateParameter { value: id } => {
 			value(id);
@@ -55,6 +50,7 @@ pub(super) fn instruction(kind: &mut K, map: &Substitutions) {
 		}
 		K::CheckedTake { checks } => {
 			for check in checks {
+				budget.tick()?;
 				match check {
 					Check::Power(id) => value(id),
 					Check::Selection { indices, .. } => indices.iter_mut().for_each(value),
@@ -76,7 +72,7 @@ pub(super) fn instruction(kind: &mut K, map: &Substitutions) {
 					CallArgument::Quantum => {}
 				}
 			}
-			powers(modifiers);
+			R::rewrite_powers(modifiers, value, budget)?;
 		}
 		K::Gate {
 			arguments,
@@ -84,7 +80,7 @@ pub(super) fn instruction(kind: &mut K, map: &Substitutions) {
 			..
 		} => {
 			arguments.iter_mut().for_each(value);
-			powers(modifiers);
+			R::rewrite_powers(modifiers, value, budget)?;
 		}
 		// Storage versions are never eligible for substitution.
 		K::Constant(_)
@@ -100,6 +96,7 @@ pub(super) fn instruction(kind: &mut K, map: &Substitutions) {
 		| K::Payload { .. }
 		| K::Barrier { .. } => {}
 	}
+	Ok(())
 }
 pub(super) fn terminator(term: &mut Terminator, map: &Substitutions) {
 	let value = replace(map);

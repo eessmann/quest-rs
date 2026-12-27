@@ -7,10 +7,6 @@ pub use files::Files;
 #[cfg(feature = "templates")]
 pub use files::MacroLocation;
 mod forward;
-#[cfg_attr(
-	not(test),
-	expect(dead_code, reason = "awaits the structured pass switch")
-)]
 mod prune;
 use super::{Entry, FiniteHistory, Kind, Routine, check};
 use crate::{
@@ -122,6 +118,44 @@ impl Lineage {
 }
 
 impl Linked {
+	#[cfg(feature = "templates")]
+	pub(crate) fn retained_bytes(&self, mut limits: CompileLimits) -> Result<usize> {
+		use crate::diagnostic::ResourceKind;
+		let declarations = self
+			.declarations
+			.capacity()
+			.checked_mul(size_of::<RoutineId>())
+			.ok_or_else(|| SemanticError::budget("declaration storage"))?;
+		limits.storage_bytes = limits
+			.storage_bytes
+			.checked_sub(declarations)
+			.ok_or_else(|| {
+				SemanticError::limit(
+					ResourceKind::StorageBytes,
+					declarations,
+					limits.storage_bytes,
+					"declaration storage",
+				)
+			})?;
+		let lineage = self.lineage.as_deref();
+		let (publication, _) = crate::quantum::RetainedStorage::default()
+			.publication(
+				&self.verified,
+				usize::MAX,
+				limits,
+				lineage,
+				lineage.into_iter().flat_map(Lineage::histories),
+			)
+			.map_err(|error| {
+				let (kind, limit) = match error {
+					crate::quantum::Error::WorkLimit => (ResourceKind::CompileNodes, limits.nodes),
+					_ => (ResourceKind::StorageBytes, limits.storage_bytes),
+				};
+				SemanticError::limit(kind, limit.saturating_add(1), limit, "linked source budget")
+			})?;
+		sum([declarations, publication])
+	}
+
 	/// No external names to resolve or origins to rebase.
 	pub(crate) const fn local(verified: VerifiedRoutineProgram) -> Self {
 		Self {

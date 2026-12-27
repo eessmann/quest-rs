@@ -30,6 +30,51 @@ pub struct Invocation {
 }
 
 impl Invocation {
+	/// Include source syntax, the original checked publication and its lineage once.
+	///
+	/// # Errors
+	/// Rejects exhausted work or storage during the retained allocation walk.
+	#[doc(hidden)]
+	pub fn retained_bytes(&self, mut limits: CompileLimits) -> Result<usize, SemanticError> {
+		use super::retained::{Heap as _, sum};
+		let header = size_of::<[usize; 2]>();
+		let sites = match &self.scalars {
+			ScalarSlots::Structured(_) => 0,
+			ScalarSlots::Template(sites) => sum([
+				header,
+				size_of_val(sites.as_ref()),
+				sites
+					.capacity()
+					.checked_mul(size_of::<super::declarations::ScalarSite>())
+					.ok_or_else(|| SemanticError::budget("scalar site storage"))?,
+			])?,
+		};
+		// Empty files have no reserved source ID and are absent from lineage.
+		let files = if self.linked.files(self.verified().snapshot()).is_none() {
+			self.files.retained_bytes()
+		} else {
+			0
+		};
+		let source = sum([
+			header,
+			size_of::<Self>(),
+			header,
+			size_of::<syntax::Module>(),
+			self.syntax.heap()?,
+			sites,
+			files,
+		])?;
+		limits.storage_bytes = limits.storage_bytes.checked_sub(source).ok_or_else(|| {
+			SemanticError::limit(
+				crate::diagnostic::ResourceKind::StorageBytes,
+				source,
+				limits.storage_bytes,
+				"source storage",
+			)
+		})?;
+		sum([source, self.linked.retained_bytes(limits)?])
+	}
+
 	/// Move the original builder syntax and its checked definitions together.
 	/// # Errors
 	/// Rejects invalid use of the actual captures, malformed input or exhausted limits.

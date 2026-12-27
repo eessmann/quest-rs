@@ -94,7 +94,10 @@ impl VerifiedRoutineProgram {
 	/// Publish one independently verified snapshot, or preserve the
 	/// previous snapshot for an empty batch. Equivalence of the selected
 	/// and emitted gates is the caller's responsibility.
-	pub(crate) fn edit_gates(&self, edits: &[GateEdit], limits: CompileLimits) -> Result<Edited> {
+	/// # Errors
+	/// Rejects stale or inconsistent edits and exhausted limits.
+	#[doc(hidden)]
+	pub fn edit_gates(&self, edits: &[GateEdit], limits: CompileLimits) -> Result<Edited> {
 		if edits.is_empty() {
 			return Ok(Edited {
 				program: self.clone(),
@@ -191,7 +194,10 @@ impl StaticGate<'_> {
 impl VerifiedRoutineProgram {
 	/// One entry per current instruction. A missing gate or a change
 	/// of segment is a boundary, including a source-only checkpoint.
-	pub(crate) fn static_gates(
+	/// # Errors
+	/// Rejects stale handles and exhausted limits.
+	#[doc(hidden)]
+	pub fn static_gates(
 		&self,
 		handle: BlockHandle,
 		remaining: &mut CompileLimits,

@@ -64,6 +64,7 @@ fn every_construction_site_has_a_disposition() -> Result<()> {
 		("shared-expression", rotations(0.125, 3, 2)?),
 		("typed-rotation", rotations(0.25, 0, 1)?),
 		("adjoint", adjoint()?),
+		("select-conjugation", select_conjugation()?),
 		("increment", increment()?),
 		("update", update()?),
 		("observe", observe()?),
@@ -135,6 +136,40 @@ fn adjoint() -> Result<Builder> {
 	b.measure(&q, &result)?;
 	b.reset(&q)?;
 	b.barrier(&[q])?;
+	Ok(b)
+}
+
+// Author the equivalent primitive sequence independently of the imported
+// select and conjugation. Selector controls never apply to the outside.
+fn select_conjugation() -> Result<Builder> {
+	let mut b = Builder::new()?;
+	let target = b.qubit("q", 1)?;
+	let selector = b.qubit("selector", 1)?;
+	b.gate(GateKind::H, &[], std::slice::from_ref(&target))?;
+	b.gate_with_modifiers(
+		GateKind::X,
+		&[],
+		&[selector.clone(), target.clone()],
+		&[Modifier::Control {
+			positive: false,
+			count: 1,
+		}],
+	)?;
+	b.gate_with_modifiers(
+		GateKind::H,
+		&[],
+		std::slice::from_ref(&target),
+		&[Modifier::Adjoint],
+	)?;
+	b.gate_with_modifiers(
+		GateKind::S,
+		&[],
+		&[selector, target],
+		&[Modifier::Control {
+			positive: true,
+			count: 1,
+		}],
+	)?;
 	Ok(b)
 }
 
