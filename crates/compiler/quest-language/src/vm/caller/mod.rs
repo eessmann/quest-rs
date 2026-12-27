@@ -18,7 +18,7 @@ use crate::{
 	},
 };
 use frame::{Event, Frame};
-pub use replay::Admitted;
+pub use replay::{Admitted, Replay};
 use scalars::{Evaluation, Scalars, formals};
 use std::num::NonZeroUsize;
 
