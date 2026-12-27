@@ -802,3 +802,5 @@ fn nested_builtin_and_call_loops_keep_ordered_factor_uses_after_linking() -> Res
 	expect_eq!(checked, 2);
 	Ok(())
 }
+
+mod prune;
