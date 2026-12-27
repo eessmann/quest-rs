@@ -23,6 +23,7 @@
 mod edit;
 mod instruction;
 mod publication;
+mod routine;
 #[cfg(test)]
 mod tests;
 mod verify;
@@ -33,12 +34,17 @@ mod program;
 mod types;
 pub use edit::ValueAllocator;
 pub use ids::{
-	BlockHandle, BlockId, LinearId, OracleId, ProgramId, RegionId, SlotId, SnapshotId, ValueId,
+	BlockHandle, BlockId, LinearId, OracleId, ProgramId, RegionId, RoutineId, SlotId, SnapshotId,
+	ValueId,
 };
 pub use instruction::{CallArgument, Check, Instruction, InstructionKind, Order};
 pub use instruction::{Edge, Terminator};
 pub use program::{BackendRequirements, Region};
 pub use publication::VerifiedProgram;
+pub use routine::{
+	CallModifiers, CoherentBody, CoherentInstruction, CoherentOperation, PhaseTerm, RepeatCount,
+	Routine, RoutineAngle, RoutineBinding, RoutineBody, RoutineKind, RoutineProgram,
+};
 pub use types::{Access, AccessMode, Effect, GateModifier, Interface, Place, Slot, Type, Value};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,12 +74,12 @@ pub struct LinearValue {
 
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct Block {
+pub struct Block<R = RegionId, M = Vec<GateModifier>> {
 	pub id: BlockId,
-	pub region: RegionId,
+	pub region: R,
 	pub arguments: Vec<Value>,
 	pub linear_arguments: Vec<LinearValue>,
-	pub instructions: Vec<Instruction>,
+	pub instructions: Vec<Instruction<R, M>>,
 	pub terminator: Option<Terminator>,
 	/// One tuple of whole values for the chosen successor or region exit.
 	/// Both arms of a branch pass this exact tuple, consuming it once.
@@ -93,7 +99,7 @@ pub struct Program {
 	pub slots: Vec<Slot>,
 }
 
-impl Block {
+impl<R, M> Block<R, M> {
 	/// Each classical CFG edge paired with the linear tuple it passes.
 	/// On exit the region receives `linear_outputs` directly.
 	pub fn successors(&self) -> impl Iterator<Item = (&Edge, &[LinearId])> {

@@ -35,7 +35,7 @@ macro_rules! identity {
     )* };
 }
 // Separate newtypes prevent mixing logical identifier categories.
-identity!(SlotId, ValueId, BlockId, RegionId, LinearId);
+identity!(SlotId, ValueId, BlockId, RegionId, RoutineId, LinearId);
 
 /// Identity of one immutable verified publication; clones retain this identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
