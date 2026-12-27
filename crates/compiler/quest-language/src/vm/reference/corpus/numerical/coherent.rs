@@ -133,7 +133,7 @@ fn nested_matrix_calls_match_every_column_in_both_directions_and_inactive_sector
 		verify_eq!(empty.matrices().count(), 0)?;
 		for basis in 0..16 {
 			let mut backend =
-				Dense::from_banks(4, &oracles, &payloads, &[(basis, C::ONE)], false, 0);
+				Dense::<false>::from_banks(4, &oracles, &payloads, &[(basis, C::ONE)], 0);
 			direct::run(
 				runnable,
 				&mut backend,
@@ -149,7 +149,7 @@ fn nested_matrix_calls_match_every_column_in_both_directions_and_inactive_sector
 			});
 			backend.check(&column)?;
 			let mut prepared =
-				Dense::from_banks(4, &oracles, &payloads, &[(basis, C::ONE)], false, 0);
+				Dense::<false>::from_banks(4, &oracles, &payloads, &[(basis, C::ONE)], 0);
 			direct::run_prepared(
 				runnable,
 				&dispatch,

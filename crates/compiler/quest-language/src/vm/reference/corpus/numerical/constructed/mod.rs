@@ -72,14 +72,7 @@ fn exercise(check: Check, built: Built) -> Result<()> {
 		} else {
 			runner::starts(width)?
 		};
-		runner::exercise_with(
-			&fixture.source,
-			&inputs,
-			&Expected::Complete,
-			&fixture.captures,
-			width,
-			starts,
-		)?;
+		fixture.compare(starts, &inputs, &Expected::Complete)?;
 		return Ok(());
 	}
 	verify_that!(width, le(8))?;
@@ -101,44 +94,50 @@ fn exercise(check: Check, built: Built) -> Result<()> {
 		.quantum_payloads()
 		.values()
 		.any(|p| matches!(p, QuantumPayload::Channel(_)));
+	let density = width <= 6 && !matches!(check, Check::InvalidProjection | Check::StateVector);
+	verify_true!(!channel || density)?;
+	if !channel {
+		columns::<false>(&fixture, check)?;
+	}
+	if density {
+		columns::<true>(&fixture, check)?;
+	}
+	Ok(())
+}
+
+fn columns<const DENSITY: bool>(fixture: &Fixture<'_>, check: Check) -> Result<()> {
+	let plan = fixture.plan;
+	let width = plan.num_qubits();
 	let mut starts = Vec::new();
 	let dim = 1usize << width;
 	// Populate every control sector, including mixed-sign profiles.
 	let uniform = (0..dim)
 		.map(|i| Ok((i, C::from(f64::from(u32::try_from(dim)?).sqrt().recip()))))
 		.collect::<Result<Vec<_>>>()?;
-	for density in [false, true] {
-		if (!density && channel)
-			|| (density
-				&& (width > 6 || matches!(check, Check::InvalidProjection | Check::StateVector)))
-		{
-			continue;
+	if width <= 4 {
+		for column in 0..dim {
+			starts.push(Dense::<DENSITY>::new(plan, &[(column, C::ONE)], 0));
 		}
-		if width <= 4 {
-			for column in 0..dim {
-				starts.push(Dense::new(&plan, &[(column, C::ONE)], density, 0));
-			}
-		} else if matches!(check, Check::Standard) {
-			// Distinct phases make a permutation visible even on a
-			// wide input whose control sectors all have equal weight.
-			let phased = uniform
-				.iter()
-				.map(|&(i, amplitude)| {
-					let phase = f64::from(u32::try_from(i)?) * 0.125;
-					Ok((i, C::from_polar(amplitude.re, phase)))
-				})
-				.collect::<Result<Vec<_>>>()?;
-			starts.push(Dense::new(&plan, &phased, density, 0));
-		}
-		starts.push(Dense::new(&plan, &uniform, density, 3));
+	} else if matches!(check, Check::Standard) {
+		// Distinct phases make a permutation visible even on a
+		// wide input whose control sectors all have equal weight.
+		let phased = uniform
+			.iter()
+			.map(|&(i, amplitude)| {
+				let phase = f64::from(u32::try_from(i)?) * 0.125;
+				Ok((i, C::from_polar(amplitude.re, phase)))
+			})
+			.collect::<Result<Vec<_>>>()?;
+		starts.push(Dense::<DENSITY>::new(plan, &phased, 0));
 	}
+	starts.push(Dense::<DENSITY>::new(plan, &uniform, 3));
 	verify_false!(starts.is_empty())?;
 	let expected = if matches!(check, Check::InvalidProjection) {
 		Expected::InvalidProjection
 	} else {
 		Expected::Complete
 	};
-	fixture.compare(starts, &inputs, &expected)?;
+	fixture.compare(starts, &RunInputs::default(), &expected)?;
 	Ok(())
 }
 
