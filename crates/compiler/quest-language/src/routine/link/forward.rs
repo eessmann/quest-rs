@@ -14,19 +14,27 @@ use crate::{
 pub(super) struct Forward<'a> {
 	entry: &'a Entry,
 	kind: RoutineKind,
+	angles_first: bool,
 	pub(super) target: usize,
 }
 
 impl<'a> Forward<'a> {
 	pub(super) fn for_view(import: &Import<'a>, target: usize) -> Result<Option<Self>> {
 		let entry = import.entry;
-		let definition = entry
-			.owner
-			.program()
+		let program = entry.owner.program();
+		let definition = program
 			.routine(entry.id)
 			.ok_or_else(|| SemanticError::invalid("unknown imported definition"))?;
+		let angles_first = import.angles_first
+			&& definition.parameters.iter().take(entry.angles).any(|id| {
+				program
+					.slots
+					.get(id.index())
+					.is_some_and(|slot| matches!(slot.ty, Type::Qubit(_)))
+			});
 		if matches!(definition.body, RoutineBody::ControlFlow { .. })
-			|| (definition.kind == import.kind
+			|| (!angles_first
+				&& definition.kind == import.kind
 				&& !entry.adjoint
 				&& entry.controls.is_none()
 				&& entry.repeat == RepeatCount::ONE)
@@ -36,6 +44,7 @@ impl<'a> Forward<'a> {
 		Ok(Some(Self {
 			entry,
 			kind: import.kind,
+			angles_first,
 			target,
 		}))
 	}
@@ -55,6 +64,7 @@ impl<'a> Forward<'a> {
 			.ok_or_else(|| SemanticError::invalid("unknown imported definition"))?;
 		let id = program.routine_id(program.routines.len());
 		let controls = self.entry.controls.as_deref().unwrap_or_default();
+		let start = program.slots.len();
 		let mut parameters = Vec::with_capacity(self.slots()?);
 		let mut angles = Vec::with_capacity(self.entry.angles);
 		let mut wires = Vec::with_capacity(self.entry.width);
@@ -88,7 +98,9 @@ impl<'a> Forward<'a> {
 				reference: wire,
 				interface: Interface::Parameter,
 			});
-			parameters.push(slot);
+			if !self.angles_first || !wire {
+				parameters.push(slot);
+			}
 			if wire {
 				if original.is_some() {
 					wires.push(wires.len());
@@ -105,6 +117,13 @@ impl<'a> Forward<'a> {
 					Angle::parameter(name).map_err(|_| SemanticError::budget("imported angle"))?,
 				));
 			}
+		}
+		if self.angles_first {
+			// Only change the signature. Each binding and the ordered control
+			// suffix already follow their original order within each category.
+			let slots = program.slots.iter().skip(start);
+			let wires = slots.filter(|slot| matches!(slot.ty, Type::Qubit(_)));
+			parameters.extend(wires.map(|slot| slot.id));
 		}
 		let order = values.allocate_linear(LinearType::Order)?;
 		linear_outputs.push(order.id);

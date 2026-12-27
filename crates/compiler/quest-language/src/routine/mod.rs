@@ -1,12 +1,11 @@
 //! Shared handles to checked definitions. Only independently verified
 //! snapshots can supply a program entry and its captured values.
 
+mod compose;
+#[cfg(test)]
+mod compose_tests;
 mod definition;
 mod finite;
-#[cfg_attr(
-	not(test),
-	expect(dead_code, reason = "awaits typed composition and structured import")
-)]
 pub(crate) mod link;
 #[cfg(test)]
 mod link_tests;
@@ -56,9 +55,18 @@ impl Kind for Effectful {
 }
 
 /// Kinds which support a coherent call and its adjoint.
-pub trait Coherent: Kind {}
-impl Coherent for Unitary {}
-impl Coherent for Numerical {}
+pub trait Coherent: Kind {
+	/// The weaker capability of the two arms of a select.
+	type SelectedWith<One: Coherent>: Coherent;
+}
+
+impl Coherent for Unitary {
+	type SelectedWith<One: Coherent> = One;
+}
+
+impl Coherent for Numerical {
+	type SelectedWith<One: Coherent> = Self;
+}
 
 /// An immutable view of a routine. Cloning the handle shares its definition.
 ///
