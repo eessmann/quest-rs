@@ -4,6 +4,7 @@ use quest_compile::{BeamOptions, NativeSynthesis, PortableOptimizer, PortableOpt
 pub(super) fn programs() -> Result<Cases> {
 	let mut cases = scores()?;
 	cases.extend(artifacts()?);
+	cases.extend(channel_artifacts()?);
 	cases.extend(sweep()?);
 
 	for (name, gates) in [
@@ -169,6 +170,34 @@ fn scores() -> Result<Cases> {
 	)?;
 	cases.push(("multi-phase", direct(finite)?));
 	Ok(cases)
+}
+
+fn channel_artifacts() -> Result<Cases> {
+	let policy = MatrixPolicy::default();
+	let near = op(Mat::from_fn(2, 2, |r, c| {
+		C::from(if r == c { 0.99 } else { 0.0 })
+	}))?;
+	let mut finite = Region::new(1, 0)?;
+	finite.channel(vec![near.clone()], &[finite.qubit(0)?], 0.1)?;
+	let region = finite.finish()?;
+	let mut embedded = ProgramBuilder::new()?;
+	let q = embedded.qubit("q", 1)?;
+	embedded.region(region.clone().bind(&[])?, &[q], &[])?;
+	let mut structured = ProgramBuilder::new()?;
+	let q = structured.qubit("q", 1)?;
+	structured.channel(vec![near], &[q], 0.1, policy)?;
+
+	let mut scalar = ProgramBuilder::new()?;
+	scalar.qubit("q", 1)?;
+	let identity = op(Mat::identity(1, 1))?;
+	scalar.channel(vec![identity.clone()], &[], -0.0, policy)?;
+	scalar.channel(vec![identity], &[], -0.0, policy)?;
+	Ok(vec![
+		("channel-tolerance", Program::from_region(region, &[])?),
+		("channel-tolerance", embedded.finish()?),
+		("channel-tolerance", structured.finish()?),
+		("scalar-channels", scalar.finish()?),
+	])
 }
 
 fn artifacts() -> Result<Cases> {

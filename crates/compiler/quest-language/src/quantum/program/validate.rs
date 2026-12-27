@@ -99,13 +99,9 @@ impl QuantumRegionBuilder {
 			SemanticOperation::Barrier { qubits } => {
 				self.operands(qubits, &[])?;
 			}
-			SemanticOperation::Channel { kraus, targets } => {
+			SemanticOperation::Channel { channel, targets } => {
 				self.operands(targets, &[])?;
-				if kraus.is_empty()
-					|| kraus
-						.iter()
-						.any(|matrix| matrix.num_qubits() != targets.len())
-				{
+				if channel.num_qubits() != targets.len() {
 					return Err(Error::MatrixDimension);
 				}
 			}
@@ -157,8 +153,8 @@ impl QuantumRegionBuilder {
 				targets: targets.clone(),
 				controls: controls.clone(),
 			},
-			Operation::Channel { kraus, targets } => SemanticOperation::Channel {
-				kraus: kraus.clone(),
+			Operation::Channel { channel, targets } => SemanticOperation::Channel {
+				channel: channel.clone(),
 				targets: targets.clone(),
 			},
 			Operation::Measure { qubit, bit } => SemanticOperation::Measure {

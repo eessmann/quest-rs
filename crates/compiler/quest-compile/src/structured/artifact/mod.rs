@@ -137,7 +137,8 @@ impl Program<Executable> {
 		let matrix_copies = self.quantum_payloads().values().try_fold(0usize, |n, p| {
 			n.checked_add(match p {
 				QuantumPayload::Matrix { matrix, .. } => matrix.bytes(),
-				QuantumPayload::Channel { kraus } => kraus
+				QuantumPayload::Channel(channel) => channel
+					.operators()
 					.iter()
 					.try_fold(0usize, |n, m| n.checked_add(m.bytes()))
 					.ok_or(ArtifactError::Budget)?,
@@ -201,8 +202,8 @@ impl Program<Executable> {
 			payloads: self
 				.quantum_payloads()
 				.iter()
-				.map(|(id, p)| Ok((*id, PayloadData::encode(p)?)))
-				.collect::<Result<_>>()?,
+				.map(|(id, p)| (*id, PayloadData::encode(p)))
+				.collect(),
 			oracles: self
 				.oracle_captures()
 				.iter()
@@ -449,16 +450,28 @@ impl Publication {
 			}
 			Ok(bytes)
 		}
+		// The four-copy allowance alone can miss the padded Gram buffer
+		// for scalar operators. Each decoded matrix stays live for the
+		// following channels, but each Gram buffer is released immediately.
+		let policy = crate::MatrixPolicy {
+			max_bytes: usize::MAX,
+		};
 		let mut bytes = 0usize;
+		let mut retained = 0usize;
+		let mut peak = 0usize;
 		for payload in self.payloads.values() {
-			match payload {
-				PayloadData::Matrix { matrix: m, .. } => {
-					bytes = bytes.checked_add(matrix(m)?).ok_or(ArtifactError::Budget)?;
-				}
-				PayloadData::Channel { kraus, .. } => {
-					for m in kraus {
-						bytes = bytes.checked_add(matrix(m)?).ok_or(ArtifactError::Budget)?;
-					}
+			let (matrices, channel) = match payload {
+				PayloadData::Matrix { matrix, .. } => (std::slice::from_ref(matrix), false),
+				PayloadData::Channel { kraus, .. } => (kraus.as_slice(), true),
+			};
+			for m in matrices {
+				bytes = bytes.checked_add(matrix(m)?).ok_or(ArtifactError::Budget)?;
+				let padded = policy
+					.check(m.dimension, 1)
+					.map_err(|_| ArtifactError::Budget)?;
+				retained = retained.checked_add(padded).ok_or(ArtifactError::Budget)?;
+				if channel {
+					peak = peak.max(retained.checked_add(padded).ok_or(ArtifactError::Budget)?);
 				}
 			}
 		}
@@ -467,7 +480,7 @@ impl Publication {
 				.checked_add(oracle(body, 0)?)
 				.ok_or(ArtifactError::Budget)?;
 		}
-		Ok(bytes)
+		Ok(bytes.max(peak))
 	}
 }
 pub(in crate::structured) const EVIDENCE_BYTE_ALLOWANCE: usize = 128;

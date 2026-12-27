@@ -522,7 +522,7 @@ impl TargetProgram {
 			.reachable_payloads()
 			.iter()
 			.filter_map(|id| self.body.payloads.get(id))
-			.any(|payload| matches!(payload, QuantumPayload::Channel { .. }))
+			.any(QuantumPayload::requires_density_matrix)
 	}
 	/// Read-only borrowed view for runtime preparers; exposes no `Program<Executable>`.
 	#[must_use]
@@ -1078,7 +1078,7 @@ fn validate_structured_target(
 	}
 	let reachable_channel = program
 		.reachable_quantum_payloads()
-		.any(|(_, payload)| matches!(payload, QuantumPayload::Channel { .. }));
+		.any(|(_, payload)| payload.requires_density_matrix());
 	if reachable_channel && options.target.deployment().kind() != DeploymentKind::DensityMatrix {
 		return Err(Error::Unsupported("channel requires density deployment"));
 	}

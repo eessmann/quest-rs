@@ -290,13 +290,13 @@ impl<'a> Dense<'a> {
 				self.state = self.evolved(&op);
 				Ok(())
 			}
-			QuantumPayload::Channel { kraus } => {
+			QuantumPayload::Channel(channel) => {
 				if self.state.ncols() == 1 {
 					return Err(io::Error::other("channel requires a density matrix"));
 				}
 				// Each term acts on the same input, including its off-diagonal entries.
 				let mut out = Mat::<C>::zeros(self.state.nrows(), self.state.ncols());
-				for k in kraus.iter() {
+				for k in channel.operators() {
 					let op = self.embed(wires, &[], |i, j| k.view()[(i, j)])?;
 					out += self.evolved(&op);
 				}

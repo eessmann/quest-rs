@@ -66,8 +66,8 @@ the test.
 ### Accounting for Rust construction sites
 
 [The site inventory](sites.txt) records file, enclosing function, and the
-sequence of construction calls in source order. The 121 functions with
-builder or import calls contain 164 matches. The scanner also tracks
+sequence of construction calls in source order. The 123 functions with
+builder or import calls contain 169 matches. The scanner also tracks
 manually constructed captures and finite statements. These account for six
 more matches across five additional functions and one already counted.
 The scanner requires parentheses on method calls. This excludes six
@@ -76,9 +76,9 @@ The scanner requires parentheses on method calls. This excludes six
 | Match | Occurrences |
 | --- | ---: |
 | `Builder` construction, including five thread and two temporary directory builders | 35 |
-| `ProgramBuilder` construction | 27 |
-| `Program::from_region` and `Program::from_bound_region` | 54 and 29 |
-| `.region()` and `.append_finite_fragment()` | 5 and 4 |
+| `ProgramBuilder` construction | 30 |
+| `Program::from_region` and `Program::from_bound_region` | 55 and 29 |
+| `.region()` and `.append_finite_fragment()` | 6 and 4 |
 | `.into_executable()` and `.into_verified()` | 5 each |
 | `ExpressionKind::Capture` and `StatementKind::Finite` | 3 each |
 
@@ -87,7 +87,7 @@ After `=>`, each fixture ID names a family in [built.rs](built.rs),
 A suffix such as `:2` requires the indicated number of fixtures across the
 family. Repeated IDs reuse identical inputs. For example, several collective
 tests prepare the same Bell program. The test checks the complete list of
-126 functions and the counts of all 103 families, totalling 301 fixtures. A fixture
+128 functions and the counts of all 105 families, totalling 305 fixtures. A fixture
 can execute multiple input rows. The captured Rx/Rz broadcast runs the
 deterministic property generator and both signs of every generated angle.
 The manually edited pair gate uses the 0.375 capture. The finite conditional

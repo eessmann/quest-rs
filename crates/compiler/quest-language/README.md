@@ -7,6 +7,12 @@ corpus uses `quest-compile` for real captures and finite imports. The library
 requires no filesystem resolver or global diagnostic hook. Unsafe code is
 forbidden and the workspace's strict Clippy policy applies.
 
+Construct a channel with `KrausChannel::new(operators, tolerance, policy)`.
+Its operators must have the same dimension and satisfy the completeness
+check at the supplied tolerance. Keep the result in `QuantumPayload::Channel`
+or a finite channel operation. Cloning a channel shares the checked operators.
+Use `operators()` to borrow them and `tolerance()` to read the original limit.
+
 `pauli::PauliString` puts the highest qubit first in text. For example, `ZX`
 places Z on qubit 1 and X on qubit 0. Use `PauliString::from_pairs` to specify
 only the non-identity positions in a wide string. The product returns a power

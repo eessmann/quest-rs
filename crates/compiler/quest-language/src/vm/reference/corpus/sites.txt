@@ -17,6 +17,8 @@ crates/compiler/quest-compile/tests/artifact_contract.rs#every_survivor_of_a_cer
 crates/compiler/quest-compile/tests/artifact_contract.rs#exact_phase_merge_retains_a_certified_id_with_descendant_provenance from_region => merged-phase:2
 crates/compiler/quest-compile/tests/artifact_contract.rs#export_rejects_a_reconstructed_survivor_with_false_certificate_provenance from_region => synth-leaf
 crates/compiler/quest-compile/tests/artifact_contract.rs#finite_synthesis_evidence_survives_normal_import_and_compiled_export from_region => synth-zero
+crates/compiler/quest-compile/tests/artifact_contract.rs#loaded_channel_uses_the_supplied_tolerance_for_every_readmission ProgramBuilder,region,ProgramBuilder,from_region => channel-tolerance:3
+crates/compiler/quest-compile/tests/artifact_contract.rs#loaded_scalar_channels_need_the_retained_matrices_and_one_padded_gram_buffer ProgramBuilder => scalar-channels
 crates/compiler/quest-compile/tests/artifact_contract.rs#macro_and_builder_exact_captures_roundtrip ProgramBuilder => exact-quarter
 crates/compiler/quest-compile/tests/artifact_contract.rs#matrix_channel_oracle_and_finite_provenance_roundtrip from_region,ProgramBuilder => artifact-binding matrix-channel-oracle
 crates/compiler/quest-compile/tests/artifact_contract.rs#sparse_artifact from_region => sparse-artifact

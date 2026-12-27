@@ -333,10 +333,10 @@ fn walk_native(op: &Operation, requests: &mut Requests<'_>) -> Result<PreparedOp
 				targets: native_targets,
 			})
 		}
-		Operation::Channel { kraus, targets } => {
+		Operation::Channel { channel, targets } => {
 			requests.fixed(target_bytes(targets.len().max(1))?)?;
 			Ok(PreparedOp::Channel {
-				channel: requests.channel(kraus)?,
+				channel: requests.channel(channel)?,
 				targets: if targets.is_empty() {
 					vec![0]
 				} else {
@@ -530,7 +530,7 @@ mod walk_tests {
 				}
 			}
 			Request::Channel(index) => Operation::Channel {
-				kraus: std::sync::Arc::clone(fixtures.channel(*index)),
+				channel: fixtures.channel(*index).clone(),
 				targets: targets(fixtures.channel_width(*index))?.into(),
 			},
 			Request::Reset => Operation::Reset {

@@ -1,5 +1,5 @@
 //! Immutable numerical payloads with explicit effectful dispatch semantics.
-use crate::NumericalOperator;
+use crate::{KrausChannel, NumericalOperator};
 use std::sync::Arc;
 #[derive(Debug, Clone)]
 pub enum QuantumPayload {
@@ -9,7 +9,14 @@ pub enum QuantumPayload {
 		control_states: Arc<[bool]>,
 	},
 	/// Ordered wires contain the Kraus targets. This operation needs a density matrix.
-	Channel { kraus: Arc<[NumericalOperator]> },
+	///
+	/// ```compile_fail
+	/// use quest_language::{NumericalOperator, QuantumPayload};
+	/// fn unchecked(operators: Vec<NumericalOperator>) -> QuantumPayload {
+	///     QuantumPayload::Channel(operators.into())
+	/// }
+	/// ```
+	Channel(KrausChannel),
 }
 impl QuantumPayload {
 	#[must_use]
@@ -19,12 +26,12 @@ impl QuantumPayload {
 				matrix,
 				control_states,
 			} => matrix.num_qubits().saturating_add(control_states.len()),
-			Self::Channel { kraus } => kraus.first().map_or(0, NumericalOperator::num_qubits),
+			Self::Channel(channel) => channel.num_qubits(),
 		}
 	}
 	#[must_use]
 	pub const fn requires_density_matrix(&self) -> bool {
-		matches!(self, Self::Channel { .. })
+		matches!(self, Self::Channel(_))
 	}
 	/// Include each operator handle and each distinct padded matrix allocation.
 	#[must_use]

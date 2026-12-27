@@ -85,7 +85,9 @@ pub(super) fn retained(
 	for payload in bank.quantum.values() {
 		let (handles, data) = match payload {
 			QuantumPayload::Matrix { control_states, .. } => (1, control_states.len()),
-			QuantumPayload::Channel { kraus } => (kraus.len(), size_of_val(kraus.as_ref())),
+			QuantumPayload::Channel(channel) => {
+				(channel.operators().len(), size_of_val(channel.operators()))
+			}
 		};
 		count = sum([count, handles])?;
 		metadata = sum([metadata, bytes::<usize>(2)?, data])?;
@@ -109,8 +111,8 @@ pub(super) fn retained(
 	for payload in bank.quantum.values() {
 		match payload {
 			QuantumPayload::Matrix { matrix, .. } => keys.push(matrix.storage()),
-			QuantumPayload::Channel { kraus } => {
-				keys.extend(kraus.iter().map(NumericalOperator::storage));
+			QuantumPayload::Channel(channel) => {
+				keys.extend(channel.operators().iter().map(NumericalOperator::storage));
 			}
 		}
 	}

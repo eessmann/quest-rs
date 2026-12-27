@@ -63,7 +63,7 @@ pub use workers::{
 
 pub use quest_language::angle::{Angle, BoundAngleTarget, ParameterId};
 pub use quest_language::matrix::{
-	MatrixPolicy, NumericalOperator, UnitaryAdmission, UnitaryEvidence,
+	KrausChannel, MatrixPolicy, NumericalOperator, UnitaryAdmission, UnitaryEvidence,
 };
 pub use quest_language::payload::QuantumPayload;
 pub use quest_language::quantum::{

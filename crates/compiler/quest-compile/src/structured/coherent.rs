@@ -92,7 +92,7 @@ impl Recorder<'_> {
 				self.builder
 					.numerical(matrix.clone(), &self.targets(target_wires)?, &controls)?;
 			}
-			QuantumPayload::Channel { .. } => return Err(Error::NotUnitary),
+			QuantumPayload::Channel(_) => return Err(Error::NotUnitary),
 		}
 		Ok(())
 	}
@@ -185,7 +185,7 @@ pub fn coherent_region_from_parts(
 		.reachable_payloads()
 		.iter()
 		.filter_map(|id| payloads.get(id))
-		.any(|payload| matches!(payload, QuantumPayload::Channel { .. }))
+		.any(QuantumPayload::requires_density_matrix)
 	{
 		return Err(Error::NotUnitary.into());
 	}

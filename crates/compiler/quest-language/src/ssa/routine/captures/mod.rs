@@ -1,7 +1,7 @@
 //! Bind external values to one untrusted candidate, without issuing a snapshot.
 use super::{CoherentOperation, CompileLimits, RoutineBody, RoutineProgram, SemanticError};
 use crate::{
-	Angle, NumericalOperator, QuantumPayload,
+	Angle, KrausChannel, NumericalOperator, QuantumPayload,
 	classical::{FloatWidth, ScalarType, ScalarValue},
 	matrix,
 	ssa::{InstructionKind, Type},
@@ -49,16 +49,16 @@ impl BoundCandidate {
 					matrix,
 					control_states,
 				} => Some((index, matrix, control_states.as_ref())),
-				QuantumPayload::Channel { .. } => None,
+				QuantumPayload::Channel(_) => None,
 			})
 	}
 
-	pub fn channels(&self) -> impl Iterator<Item = (usize, &[NumericalOperator])> {
+	pub fn channels(&self) -> impl Iterator<Item = (usize, &KrausChannel)> {
 		self.captures
 			.quantum
 			.iter()
 			.filter_map(|(&index, payload)| match payload {
-				QuantumPayload::Channel { kraus } => Some((index, kraus.as_ref())),
+				QuantumPayload::Channel(channel) => Some((index, channel)),
 				QuantumPayload::Matrix { .. } => None,
 			})
 	}
@@ -93,24 +93,7 @@ pub(in crate::ssa) fn bind(
 		remaining.storage_bytes,
 		matrix_work,
 	)?;
-	let instructions = || program.blocks.iter().flat_map(|block| &block.instructions);
-	// Check each channel once, before a shared use can take its width
-	// from the first Kraus operator. Completeness tolerance belongs to
-	// channel construction and artifact readmission.
-	for (&index, payload) in captures.quantum.iter() {
-		if let QuantumPayload::Channel { kraus } = payload
-			&& kraus
-				.first()
-				.is_none_or(|first| kraus.iter().any(|k| k.dimension() != first.dimension()))
-		{
-			let span = instructions().find_map(|item| match item.kind {
-				InstructionKind::Payload { capture } if capture == index => item.span,
-				_ => None,
-			});
-			return Err(SemanticError::invalid(format!("invalid Kraus capture {index}")).at(span));
-		}
-	}
-	for item in instructions() {
+	for item in program.blocks.iter().flat_map(|block| &block.instructions) {
 		if let InstructionKind::Payload { capture } = item.kind
 			&& captures
 				.quantum
@@ -157,17 +140,14 @@ pub(in crate::ssa) fn bind(
 	})
 }
 
-// A raw matrix has a control prefix. The channel table has already been
-// checked for a common target width across all its operators.
+// A raw matrix has a control prefix. A channel consumes only targets.
 fn accepts_width(payload: &QuantumPayload, operands: usize) -> bool {
 	match payload {
 		QuantumPayload::Matrix {
 			matrix,
 			control_states,
 		} => operands.checked_sub(control_states.len()) == Some(matrix.num_qubits()),
-		QuantumPayload::Channel { kraus } => {
-			kraus.first().is_some_and(|k| k.num_qubits() == operands)
-		}
+		QuantumPayload::Channel(channel) => channel.num_qubits() == operands,
 	}
 }
 

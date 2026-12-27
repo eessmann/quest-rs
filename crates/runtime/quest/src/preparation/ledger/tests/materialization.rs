@@ -181,7 +181,7 @@ impl ReturnedIds {
 			.channels
 			.keys()
 			.map(|&index| {
-				let operators = fixtures.channel(index).len();
+				let operators = fixtures.channel(index).operators().len();
 				kraus_map(fixtures.channel_width(index), operators, gpu)
 			})
 			.sum::<usize>();

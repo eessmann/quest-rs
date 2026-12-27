@@ -105,8 +105,8 @@ fn source_operation(instruction: &Instruction) -> Result<Option<SemanticOperatio
 		Operation::Barrier { qubits } => SemanticOperation::Barrier {
 			qubits: Arc::clone(qubits),
 		},
-		Operation::Channel { kraus, targets } => SemanticOperation::Channel {
-			kraus: Arc::clone(kraus),
+		Operation::Channel { channel, targets } => SemanticOperation::Channel {
+			channel: channel.clone(),
 			targets: Arc::clone(targets),
 		},
 		Operation::Conditional { .. } => return Ok(None),

@@ -108,21 +108,14 @@ impl ProgramBuilder {
 		tolerance: f64,
 		policy: crate::MatrixPolicy,
 	) -> Result<(), LanguageError> {
-		quest_language::matrix::check_channel(&kraus, tolerance, policy)?;
-		if kraus
-			.first()
-			.is_none_or(|matrix| matrix.num_qubits() != targets.len())
-		{
+		let channel = crate::KrausChannel::new(kraus, tolerance, policy)?;
+		if channel.num_qubits() != targets.len() {
 			return Err(crate::Error::MatrixDimension.into());
 		}
 		let capture = self.payloads.len();
 		self.semantic.payload(capture, targets)?;
-		self.payloads.insert(
-			capture,
-			crate::QuantumPayload::Channel {
-				kraus: kraus.into(),
-			},
-		);
+		self.payloads
+			.insert(capture, crate::QuantumPayload::Channel(channel));
 		Ok(())
 	}
 	/// Consume construction through the same checker used for source admission.

@@ -100,7 +100,7 @@ fn exercise(check: Check, built: Built) -> Result<()> {
 	let channel = plan
 		.quantum_payloads()
 		.values()
-		.any(|p| matches!(p, QuantumPayload::Channel { .. }));
+		.any(|p| matches!(p, QuantumPayload::Channel(_)));
 	let mut starts = Vec::new();
 	let dim = 1usize << width;
 	// Populate every control sector, including mixed-sign profiles.

@@ -17,10 +17,12 @@ use crate::{
 pub fn matrix_bytes(operation: &Operation) -> Result<usize> {
 	match operation {
 		Operation::Numerical { matrix, .. } => Ok(matrix.bytes()),
-		Operation::Channel { kraus, .. } => kraus.iter().try_fold(0usize, |sum, k| {
-			sum.checked_add(k.bytes())
-				.ok_or(Error::Budget("program matrices"))
-		}),
+		Operation::Channel { channel, .. } => {
+			channel.operators().iter().try_fold(0usize, |sum, k| {
+				sum.checked_add(k.bytes())
+					.ok_or(Error::Budget("program matrices"))
+			})
+		}
 		Operation::Conditional { operation, .. } => matrix_bytes(operation),
 		_ => Ok(0),
 	}

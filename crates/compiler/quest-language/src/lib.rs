@@ -37,6 +37,6 @@ pub mod vm;
 pub use angle::{Angle, BoundAngleTarget, ParameterId};
 pub use diagnostic::{Diagnostic, DiagnosticCause, DiagnosticCode, Stage};
 pub use gates::GateKind;
-pub use matrix::{MatrixPolicy, NumericalOperator};
+pub use matrix::{KrausChannel, MatrixPolicy, NumericalOperator};
 pub use payload::QuantumPayload;
 pub use source::{SourceError, SourceId, SourceMap, SourceSnapshot, SourceSpan};

@@ -98,8 +98,8 @@ fn same_operation(a: &Operation, b: &Operation) -> bool {
 		(Operation::Measure { bit: x, .. }, Operation::Measure { bit: y, .. }) => x == y,
 		(Operation::Reset { .. }, Operation::Reset { .. })
 		| (Operation::Barrier { .. }, Operation::Barrier { .. }) => true,
-		(Operation::Channel { kraus: x, .. }, Operation::Channel { kraus: y, .. }) => {
-			Arc::ptr_eq(x, y)
+		(Operation::Channel { channel: x, .. }, Operation::Channel { channel: y, .. }) => {
+			x.shares_storage_with(y)
 		}
 		(
 			Operation::Conditional {

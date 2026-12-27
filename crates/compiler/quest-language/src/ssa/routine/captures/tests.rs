@@ -1,7 +1,7 @@
 //! The capture boundary rejects invalid uses before the verifier can publish.
 use super::{Captures, bind};
 use crate::{
-	Angle, MatrixPolicy, NumericalOperator, QuantumPayload, SourceId, SourceSpan,
+	Angle, KrausChannel, MatrixPolicy, NumericalOperator, QuantumPayload, SourceId, SourceSpan,
 	classical::{FloatWidth, ScalarType, ScalarValue},
 	matrix::UnitaryAdmission,
 	quantum::ControlState,
@@ -177,6 +177,14 @@ fn identity(dim: usize) -> Result<NumericalOperator> {
 	)?)
 }
 
+fn channel(matrix: NumericalOperator) -> Result<QuantumPayload> {
+	Ok(QuantumPayload::Channel(KrausChannel::new(
+		vec![matrix],
+		-0.0,
+		MatrixPolicy::default(),
+	)?))
+}
+
 fn bank(payload: QuantumPayload) -> Captures {
 	Captures {
 		quantum: Arc::new([(5, payload)].into()),
@@ -189,18 +197,13 @@ fn an_unused_procedure_still_needs_matching_kraus_targets() -> Result<()> {
 	let span = SourceSpan::location(SourceId::new(1), 11..21)?;
 	let procedure = inactive_payload(1, 5, span)?;
 	let limits = CompileLimits::default();
-	let channel = |kraus| bank(QuantumPayload::Channel { kraus });
-	let bound = bind(procedure.clone(), channel([identity(2)?].into()), limits, 0)?;
-	let (id, operators) = bound.channels().next().or_fail()?;
+	let bound = bind(procedure.clone(), bank(channel(identity(2)?)?), limits, 0)?;
+	let (id, checked) = bound.channels().next().or_fail()?;
 	expect_eq!(id, 5);
-	expect_eq!(operators.len(), 1);
+	expect_eq!(checked.operators().len(), 1);
+	expect_eq!(checked.tolerance().to_bits(), (-0.0_f64).to_bits());
 	expect_eq!(bound.matrices().count(), 0);
-	for captures in [
-		Captures::default(),
-		channel([].into()),
-		channel([identity(4)?].into()),
-		channel([identity(2)?, identity(4)?].into()),
-	] {
+	for captures in [Captures::default(), bank(channel(identity(4)?)?)] {
 		let error = bind(procedure.clone(), captures, limits, 0)
 			.err()
 			.or_fail()?;
@@ -258,9 +261,7 @@ fn even_an_inactive_coherent_use_requires_a_matching_unsigned_matrix_payload() -
 	bind(candidate.clone(), matrix(identity(2)?), limits, 128)?;
 	for captures in [
 		Captures::default(),
-		bank(QuantumPayload::Channel {
-			kraus: [identity(2)?].into(),
-		}),
+		bank(channel(identity(2)?)?),
 		bank(QuantumPayload::Matrix {
 			matrix: identity(1)?,
 			control_states: [true].into(),
@@ -388,19 +389,14 @@ fn verification_needs_one_gram_buffer_beyond_the_retained_shared_matrices() -> R
 						control_states: Arc::default(),
 					},
 				),
-				(
-					9,
-					QuantumPayload::Channel {
-						kraus: [other].into(),
-					},
-				),
+				(9, other),
 			]
 			.into(),
 		),
 		..Captures::default()
 	};
 	let limits = CompileLimits::default();
-	let shared = pair(admitted);
+	let shared = pair(channel(admitted)?);
 	let bound = bind(candidate.clone(), shared.clone(), limits, 128)?;
 	let exact = CompileLimits {
 		storage_bytes: bound.capture_bytes().checked_add(bytes).or_fail()?,
@@ -420,7 +416,7 @@ fn verification_needs_one_gram_buffer_beyond_the_retained_shared_matrices() -> R
 		crate::diagnostic::ResourceKind::StorageBytes
 	);
 	// Numerically identical entries in another allocation need their own padded storage.
-	let separate = pair(identity(2)?);
+	let separate = pair(channel(identity(2)?)?);
 	let distinct = bind(candidate.clone(), separate.clone(), limits, 128)?;
 	expect_eq!(distinct.capture_bytes(), exact.storage_bytes);
 	verify_true!(bind(candidate, separate, exact, 128).is_err())
