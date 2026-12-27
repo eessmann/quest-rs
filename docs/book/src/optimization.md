@@ -180,22 +180,34 @@ The exported syntax in this tutorial still contains `else`, although the executa
 
 ## Structured quantum windows
 
-The explicit `optimize_quantum` pass works within individual SSA blocks. It
-resolves static scalar qubit places and constant indices, cancels exact inverse
+The explicit `optimize_quantum` pass keeps gate motion within individual SSA
+blocks. It traces linear qubits to static register positions, cancels exact inverse
 pairs across proven commuting operations, and resynthesizes CNOT/Clifford+T affine
-parity windows. It never puts CFG back edges into a quantum DAG.
+parity windows.
 
 ```rust
 {{#include ../../../crates/compiler/quest-compile/tests/tutorials.rs:structured_quantum_optimization}}
 ```
 
-Calls, effects, barriers, dynamic operands, reference-parameter slots, broadcasts,
-and power modifiers end these windows. Identical floating parameter bits may
-justify structural cancellation against an explicit inverse; they do not become
-ideal rational-π angles or permit floating angle merging. The pass preserves
-syntax, captures and sources, records input/output occurrence provenance, and
+Mutable scalar qubit parameters can participate in a window. Calls, effects,
+barriers, dynamic operands, broadcasts and power modifiers end it. Across an
+exclusive acyclic chain of jumps, the pass can delete a pair of inverse gates
+at the two endpoints. Each deletion stays in its original block.
+
+Identical floating parameter bits may justify structural cancellation against
+an explicit inverse. They never become ideal rational-π angles or permit
+floating angle merging. The pass preserves syntax, captures and sources,
+records input/output occurrence provenance, and
 independently verifies all SSA after transformation. `StructuredQuantumOptions`
 separates work, storage, compile and linear-synthesis limits.
+
+A structured rewrite identifies each input occurrence by block, instruction
+index and optional source span. Read its outputs as
+[linear IDs](ssa.md#working-with-the-low-level-api) grouped by emitted
+operation. For each operation, read all its results in the report's
+`(SlotId, index)` interface order, or operand order when no interface is
+given. For example, a rotation certificate lists the target first, then
+its controls. A two-qubit gate contributes two results. Deletions have none.
 
 `Program<Executable>::optimize_for(&target)` (and `TargetOptimizer::from_executable`)
 tries numerical fusion in static windows under the chosen target policy,
@@ -445,17 +457,18 @@ Certificates retain both the target and the accepted candidate. Reports distingu
 `Program<Verified>::synthesize_rotations` replaces bound
 `rx`, `ry` and `rz` operations on static, nonaliased scalar operands. Run
 `optimize_classical` first to expose evaluated parameter expressions; once-evaluated
-Rust captures are also available to the compiler analysis. Runtime input angles,
-dynamic targets and reference-parameter interfaces fail an explicit synthesis
-request with the original occurrence attached.
+Rust captures are also available to the compiler analysis. Runtime input angles
+and dynamic targets fail an explicit synthesis request with the original
+occurrence attached. A mutable scalar qubit parameter can be a static wire
+inside a gate definition.
 
 ```rust
 {{#include ../../../crates/runtime/quest/examples/tutorials.rs:structured_certified_loop}}
 ```
 
 Every accepted replacement has a project-owned controlled certificate, its ordered
-SSA places, seed, source occurrence and fresh result IDs. An additional exact
-check proves the adapter from certified gates into SSA, including every scalar
+static wires, seed, source occurrence and fresh linear result IDs. An additional
+exact check proves the adapter from certified gates into SSA, including every scalar
 `W` factor. The complete replacement program passes independent SSA verification.
 Original source, definitions and captures remain available through source export. Compiled export retains the accepted SSA and serialized certificate evidence, including the generator identity, seed, target, candidate, limits and publication identities. Loading independently rechecks these rotation certificates.
 
@@ -470,7 +483,11 @@ interpreter steps, 64 call frames and 64 MiB of storage.
 
 If that trace cannot complete, the report instead composes sequential costs and
 takes the maximum across exclusive branches through acyclic control flow and
-nonrecursive calls. Both analyses withhold the bound for unsupported
+nonrecursive calls. A gate call contributes the count for its entire body,
+including nested calls, once per broadcast lane. Controls can supply the
+width. A procedure taking a whole register runs once. If a call count is
+unknown or overflows, the report keeps the local certificates and withholds
+the whole-program bound. Both analyses withhold the bound for unsupported
 payloads (including channels), captured oracles or unproved effects.
 For example, the matrix `2I` after an approximate rotation can double
 its error. Counting that rotation once could underestimate the result.
@@ -507,7 +524,8 @@ a test circuit supplies no bound for other inputs.
 `Program<Executable>::load_compiled` checks the version and conventions, checks the digest, applies caller resource limits, independently verifies the executable SSA and source syntax, validates captures and payload interfaces, and reconstructs numerical/oracle admissions. It retains the serialized executable graph even when it differs from source syntax. Native resources and prepared dispatch records are rebuilt.
 
 Compiled artifacts and the templates embedded by circuit macros share storage
-version 6. Keep the source so you can rebuild when that version changes.
+version 7, which stores linear qubit values and the order token. Version 6
+files are refused. Rebuild from source and recompile macro invocations.
 `ArtifactError::Incompatible { found, needed }` reports both versions.
 `ArtifactError::IncompatibleConventions` means that the version matches but the
 file disagrees about conventions such as full phase or signed controls.

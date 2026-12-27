@@ -1,5 +1,6 @@
 //! Optional certified candidate stages for verified structured SSA.
 mod common;
+mod linear;
 mod synthesis;
 #[cfg(feature = "workers")]
 mod zx;
@@ -13,9 +14,8 @@ pub use common::{
 mod tests {
 	use super::super::exact::Wire;
 	use super::common::{as_sequence, lower};
-	use super::synthesis::trace_count;
+	use super::linear::trace_count;
 	use googletest::prelude::*;
-	use quest_language::ssa;
 	use quest_math::{Gate as M, Limits, Operation, Sequence};
 
 	#[gtest]
@@ -54,17 +54,9 @@ mod tests {
 			.ssa()
 			.slots()
 			.iter()
-			.map(|slot| {
-				(
-					Wire {
-						slot: slot.id,
-						index: 0,
-					},
-					ssa::Place {
-						slot: slot.id,
-						indices: vec![],
-					},
-				)
+			.map(|slot| Wire {
+				slot: slot.id,
+				index: 0,
 			})
 			.collect::<Vec<_>>();
 		for controls in [

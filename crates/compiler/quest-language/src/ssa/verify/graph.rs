@@ -91,16 +91,11 @@ pub(super) fn check_block(
 		for operand in item.kind.operands() {
 			check_use(context, block, order, operand, dominators)?;
 		}
-		if item.effect != item.kind.effect() || item.accesses != item.kind.accesses() {
-			return Err(SemanticError::invalid(
-				"instruction effect or alias metadata mismatch",
-			));
-		}
 		if item.kind.memory().is_some_and(|input| input != memory) {
 			return Err(SemanticError::invalid("effect uses stale memory state"));
 		}
 		instruction::check(context, block, item).map_err(|error| error.at(item.span))?;
-		instruction::gate_effect(context, block, item).map_err(|error| error.at(item.span))?;
+
 		if let Some(result) = item.results.last().filter(|value| value.ty == Type::Memory) {
 			memory = result.id;
 		}

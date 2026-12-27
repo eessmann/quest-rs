@@ -72,16 +72,17 @@ Features: `macros` and `synthesis` (default), `codespan-reporting`, `serde`, and
 ## Saved programs and circuit templates
 
 Compiled artifacts and the checked templates embedded by `circuit!` and
-`circuit_file!` share storage version 6. Keep the source. Loading a different
-version reports the version found and the version needed, and asks you to
-rebuild from source. For a saved program, match
+`circuit_file!` share storage version 7 for [linear SSA](../../../docs/book/src/ssa.md#linear-qubits).
+Keep the source. Loading a different version reports the version found and
+the version needed, and asks you to rebuild from source. For a saved
+program, match
 `ArtifactError::Incompatible { found, needed }`. A disagreement about
 conventions such as target order or full phase gives
 `ArtifactError::IncompatibleConventions` instead.
 
 The artifact stores portable state, canonical decimal exact numbers and
-historical `PortableClaimEntry` records. Target-fused regions, dispatch records,
-block schedules and `OptimizationTarget` stay out of the file. Each finite source
+historical `PortableClaimEntry` records. Target-fused regions, dispatch records
+and `OptimizationTarget` stay out of the file. Each finite source
 records its original owner and allocation ranges. Loading checks sparse
 occurrences, provenance, bindings and certificate identities against those
 ranges and independently recertifies each local rotation. History never

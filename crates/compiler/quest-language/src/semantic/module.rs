@@ -61,7 +61,7 @@ impl TypedModule {
 		retained::sum([
 			std::mem::size_of::<Self>(),
 			self.syntax.heap()?,
-			self.program.program().heap()?,
+			self.program.heap()?,
 		])
 	}
 	/// Move the export authority and verified executable representation without cloning.
@@ -98,7 +98,7 @@ pub fn admit(module: syntax::Module, limits: CompileLimits) -> Result<TypedModul
 		));
 	}
 	let program = compile::compile(&module, limits)?;
-	// Admission itself must reject definite-assignment and verifier errors.
+	let program = super::linear::promote(program, limits)?;
 	let program = program.verify(limits)?;
 	Ok(TypedModule {
 		syntax: module,

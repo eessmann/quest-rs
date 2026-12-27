@@ -1,7 +1,9 @@
 //! Checked owned allocation accounting; excludes allocator bookkeeping and shared sources.
+use crate::semantic::draft;
+use crate::semantic::draft::InstructionKind as K;
 mod syntax;
 use super::SemanticError;
-use crate::ssa::{self, InstructionKind as K};
+use crate::ssa::{self};
 use std::mem::size_of;
 
 pub trait Heap {
@@ -72,12 +74,11 @@ fields!(ssa::Value: ty);
 fields!(ssa::Slot: name,ty);
 fields!(ssa::Region: name,parameters,result);
 fields!(ssa::Place: indices);
-fields!(ssa::Access: place);
-fields!(ssa::Instruction: results,kind,accesses);
-fields!(ssa::Block: arguments,instructions,terminator,predecessors);
-fields!(ssa::Program: regions,blocks,slots);
+fields!(draft::Instruction: results,kind);
+fields!(draft::Block: arguments,instructions,terminator,predecessors);
+fields!(draft::Program: regions,blocks,slots);
 fields!(ssa::Edge: arguments);
-impl Heap for ssa::CallArgument {
+impl Heap for draft::CallArgument {
 	fn heap(&self) -> Result<usize, SemanticError> {
 		match self {
 			Self::Value(_) => Ok(0),
@@ -132,6 +133,81 @@ impl Heap for K {
 			| Self::Input { .. }
 			| Self::AllocateArray { .. }
 			| Self::Allocate { .. } => Ok(0),
+		}
+	}
+}
+
+mod linear {
+	use super::{Heap, SemanticError, sum};
+	use crate::ssa::{self, Check, InstructionKind as K, LinearType};
+	inline!(ssa::LinearId);
+	fields!(ssa::Program: regions,blocks,slots);
+	fields!(ssa::Block: arguments,linear_arguments,instructions,terminator,linear_outputs,predecessors);
+	fields!(ssa::Instruction: results,kind,linear_operands,linear_results);
+	fields!(ssa::LinearValue: ty);
+
+	impl Heap for LinearType {
+		fn heap(&self) -> Result<usize, SemanticError> {
+			match self {
+				Self::Register { out, .. } => out.heap(),
+				Self::Qubit | Self::Held { .. } | Self::Order => Ok(0),
+			}
+		}
+	}
+	impl Heap for ssa::CallArgument {
+		fn heap(&self) -> Result<usize, SemanticError> {
+			match self {
+				Self::Reference { place, .. } => place.heap(),
+				Self::Value(_) | Self::Quantum => Ok(0),
+			}
+		}
+	}
+	impl Heap for Check {
+		fn heap(&self) -> Result<usize, SemanticError> {
+			match self {
+				Self::Selection { indices, .. } => indices.heap(),
+				Self::Power(_) => Ok(0),
+				Self::Reference(place) => place.heap(),
+			}
+		}
+	}
+	impl Heap for K {
+		fn heap(&self) -> Result<usize, SemanticError> {
+			match self {
+				Self::Array { values } => values.heap(),
+				Self::Builtin { name, arguments } => sum([name.heap()?, arguments.heap()?]),
+				Self::Capture { ty, .. } => ty.heap(),
+				Self::Assert { message, .. } => message.heap(),
+				Self::Load { place, .. } | Self::Store { place, .. } => place.heap(),
+				Self::Take { indices } => indices.heap(),
+				Self::CheckedTake { checks } => checks.heap(),
+				Self::Call {
+					arguments,
+					modifiers,
+					..
+				} => sum([arguments.heap()?, modifiers.heap()?]),
+				Self::Gate {
+					arguments,
+					modifiers,
+					..
+				} => sum([arguments.heap()?, modifiers.heap()?]),
+				Self::Constant(_)
+				| Self::Unary { .. }
+				| Self::Binary { .. }
+				| Self::Cast { .. }
+				| Self::GateParameter { .. }
+				| Self::Index { .. }
+				| Self::RangeAdvance { .. }
+				| Self::Input { .. }
+				| Self::AllocateArray { .. }
+				| Self::Allocate { .. }
+				| Self::Put
+				| Self::PutHeld
+				| Self::Measure
+				| Self::Reset
+				| Self::Payload { .. }
+				| Self::Barrier { .. } => Ok(0),
+			}
 		}
 	}
 }

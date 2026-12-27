@@ -1,8 +1,13 @@
-//! Check call frames for every region and collect backend requirements for the entry.
+//! Check all call paths bottom-up. Collect backend requirements in one
+//! traversal from the entry instead of copying sets through every caller.
+use super::{BlockId, Program, SemanticError, Summary, instruction};
 use crate::{
 	diagnostic::ResourceKind,
-	semantic::{ErrorKind, SemanticError},
-	ssa::{BackendRequirements, BlockId, InstructionKind, Program},
+	semantic::ErrorKind,
+	ssa::{
+		BackendRequirements, CallArgument, GateModifier, Instruction, InstructionKind as K,
+		Terminator, Type,
+	},
 };
 use petgraph::{
 	algo::toposort,
@@ -11,122 +16,174 @@ use petgraph::{
 };
 use std::collections::BTreeSet;
 
-#[derive(Clone)]
-struct RegionSummary {
+#[derive(Clone, Copy, Default)]
+struct Effects {
 	frames: usize,
-	requirements: BackendRequirements,
-	payloads: BTreeSet<usize>,
-	oracles: BTreeSet<usize>,
-	reset: bool,
+	ordered: bool,
+	oracle: bool,
 }
 
-pub(in crate::ssa) struct VerifiedSummary {
-	pub requirements: BackendRequirements,
-	pub reachable_payloads: BTreeSet<usize>,
-	pub reachable_oracles: BTreeSet<usize>,
-	pub reachable_reset: bool,
-}
-
-fn region_summary(
-	graph: &DiGraph<RegionSummary, bool, usize>,
-	index: NodeIndex<usize>,
-) -> Result<&RegionSummary, SemanticError> {
-	graph
-		.node_weight(index)
-		.ok_or_else(|| SemanticError::invalid("unknown call region"))
-}
-
-fn region_summary_mut(
-	graph: &mut DiGraph<RegionSummary, bool, usize>,
-	index: NodeIndex<usize>,
-) -> Result<&mut RegionSummary, SemanticError> {
-	graph
-		.node_weight_mut(index)
-		.ok_or_else(|| SemanticError::invalid("unknown call region"))
+struct Site<'a> {
+	item: &'a Instruction,
+	reachable: bool,
 }
 
 pub(super) fn verify(
 	program: &Program,
 	reachable: &BTreeSet<BlockId>,
 	limit: usize,
-) -> Result<VerifiedSummary, SemanticError> {
-	// Definitions and call signatures have already checked dense region IDs.
-	// Keep every call for cycle and frame checks. Its weight records whether
-	// the caller's entry can reach the call site and require the callee's handlers.
-	let mut graph = DiGraph::<RegionSummary, bool, usize>::with_capacity(program.regions.len(), 0);
+) -> Result<Summary, SemanticError> {
+	let mut graph = DiGraph::<Effects, Site<'_>, usize>::with_capacity(program.regions.len(), 0);
 	for region in &program.regions {
-		let mut oracles = BTreeSet::new();
-		if let Some(id) = &region.oracle {
-			oracles.insert(id.index());
-		}
-		graph.add_node(RegionSummary {
-			frames: 0,
-			requirements: BackendRequirements {
-				payload: false,
-				oracle: region.oracle.is_some(),
-			},
-			payloads: BTreeSet::new(),
-			oracles,
-			reset: false,
+		graph.add_node(Effects {
+			oracle: region.oracle.is_some(),
+			..Effects::default()
 		});
 	}
 	for block in &program.blocks {
 		let caller = NodeIndex::new(block.region.index());
 		let live = reachable.contains(&block.id);
-		for instruction in &block.instructions {
-			match instruction.kind {
-				InstructionKind::Call { region, .. } => {
-					graph
-						.try_add_edge(caller, NodeIndex::new(region.index()), live)
-						.map_err(|_| SemanticError::invalid("unknown call region"))?;
+		// End returns no value. In a non-void region this makes the
+		// call itself fallible even if the block has no instructions.
+		let mut ordered = matches!(block.terminator, Some(Terminator::End { .. }))
+			&& program
+				.regions
+				.get(block.region.index())
+				.ok_or_else(|| SemanticError::invalid("missing caller"))?
+				.result
+				!= Type::Void;
+		for item in &block.instructions {
+			if let K::Call { region, .. } = item.kind {
+				graph
+					.try_add_edge(
+						caller,
+						NodeIndex::new(region.index()),
+						Site {
+							item,
+							reachable: live,
+						},
+					)
+					.map_err(|_| SemanticError::invalid("missing call destination"))?;
+			} else {
+				let required = instruction::ordered(&item.kind);
+				if required != item.order.is_some() {
+					return Err(
+						SemanticError::invalid("missing or unexpected order token").at(item.span)
+					);
 				}
-				InstructionKind::Payload { capture, .. } if live => {
-					let summary = region_summary_mut(&mut graph, caller)?;
-					summary.requirements.payload = true;
-					summary.payloads.insert(capture);
-				}
-				InstructionKind::Reset { .. } if live => {
-					region_summary_mut(&mut graph, caller)?.reset = true;
-				}
-				_ => {}
+				ordered |= required;
 			}
 		}
+		graph
+			.node_weight_mut(caller)
+			.ok_or_else(|| SemanticError::invalid("missing caller"))?
+			.ordered |= ordered;
 	}
 	let order = toposort(&graph, None).map_err(|_| {
 		SemanticError::new(ErrorKind::ControlFlow, "recursive calls are unsupported")
 	})?;
 	for caller in order.into_iter().rev() {
-		let mut summary = region_summary(&graph, caller)?.clone();
-		for call in graph.edges(caller) {
-			let child = region_summary(&graph, call.target())?;
-			summary.frames = summary.frames.max(child.frames);
-			if *call.weight() {
-				summary.requirements.payload |= child.requirements.payload;
-				summary.requirements.oracle |= child.requirements.oracle;
-				summary.payloads.extend(child.payloads.iter().copied());
-				summary.oracles.extend(child.oracles.iter().copied());
-				summary.reset |= child.reset;
+		let mut effects = *graph
+			.node_weight(caller)
+			.ok_or_else(|| SemanticError::invalid("missing caller"))?;
+		for edge in graph.edges(caller) {
+			let child = graph
+				.node_weight(edge.target())
+				.ok_or_else(|| SemanticError::invalid("missing callee"))?;
+			let item = edge.weight().item;
+			let K::Call {
+				arguments,
+				modifiers,
+				..
+			} = &item.kind
+			else {
+				return Err(SemanticError::invalid("missing call"));
+			};
+			// A buffered oracle can reject an exact inverse or negative
+			// power even when its own body is empty. Adjoint is supported.
+			effects.oracle |= child.oracle;
+			let ordered = child.ordered
+				|| (child.oracle
+					&& modifiers
+						.iter()
+						.any(|m| matches!(m, GateModifier::Inverse | GateModifier::Power(_))))
+				|| arguments
+					.iter()
+					.any(|arg| matches!(arg, CallArgument::Reference { .. }));
+			if ordered != item.order.is_some() {
+				return Err(
+					SemanticError::invalid("missing or unexpected call order token").at(item.span),
+				);
 			}
+			effects.ordered |= ordered;
+			effects.frames = effects.frames.max(child.frames);
 		}
-		summary.frames = summary
+		effects.frames = effects
 			.frames
 			.checked_add(1)
 			.ok_or_else(|| SemanticError::budget("call depth overflow"))?;
-		if summary.frames > limit {
+		if effects.frames > limit {
 			return Err(SemanticError::limit(
 				ResourceKind::CallFrames,
-				summary.frames,
+				effects.frames,
 				limit,
 				"call depth budget exceeded",
 			));
 		}
-		*region_summary_mut(&mut graph, caller)? = summary;
+		*graph
+			.node_weight_mut(caller)
+			.ok_or_else(|| SemanticError::invalid("missing caller"))? = effects;
 	}
-	let entry = region_summary(&graph, NodeIndex::new(program.entry.index()))?;
-	Ok(VerifiedSummary {
-		requirements: entry.requirements,
-		reachable_payloads: entry.payloads.clone(),
-		reachable_oracles: entry.oracles.clone(),
-		reachable_reset: entry.reset,
-	})
+	Ok(requirements(program, reachable, &graph))
+}
+
+fn requirements(
+	program: &Program,
+	reachable: &BTreeSet<BlockId>,
+	graph: &DiGraph<Effects, Site<'_>, usize>,
+) -> Summary {
+	let mut pending = vec![NodeIndex::new(program.entry.index())];
+	let mut live = BTreeSet::new();
+	let mut oracles = BTreeSet::new();
+	while let Some(id) = pending.pop() {
+		if live.insert(id.index()) {
+			if let Some(oracle) = program
+				.regions
+				.get(id.index())
+				.and_then(|region| region.oracle.as_ref())
+			{
+				oracles.insert(oracle.index());
+			}
+			pending.extend(
+				graph
+					.edges(id)
+					.filter(|edge| edge.weight().reachable)
+					.map(|edge| edge.target()),
+			);
+		}
+	}
+	let mut payloads = BTreeSet::new();
+	let mut reset = false;
+	for block in &program.blocks {
+		if live.contains(&block.region.index()) && reachable.contains(&block.id) {
+			for item in &block.instructions {
+				match item.kind {
+					K::Payload { capture } => {
+						payloads.insert(capture);
+					}
+					K::Reset => reset = true,
+					_ => {}
+				}
+			}
+		}
+	}
+	Summary {
+		requirements: BackendRequirements {
+			payload: !payloads.is_empty(),
+			oracle: !oracles.is_empty(),
+		},
+		reachable_payloads: payloads,
+		reachable_oracles: oracles,
+		reachable_reset: reset,
+	}
 }

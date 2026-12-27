@@ -126,6 +126,12 @@ fn mutate_artifact(encoded: &str, change: impl FnOnce(&mut serde_json::Value)) -
 fn artifact_load_rechecks_ir_and_capture_evidence_even_with_valid_digest() -> Result<()> {
 	let program = circuit! {qubit q;rz(${Angle::pi(1,4)?}) q;}?.compile()?;
 	let encoded = program.export_compiled(ArtifactLimits::default())?;
+	let dropped = mutate_artifact(&encoded, |p| {
+		p["program"]["blocks"][0]["linear_outputs"] = serde_json::json!([]);
+	})?;
+	expect_true!(
+		Program::<Executable>::load_compiled(&dropped, ArtifactLimits::default()).is_err()
+	);
 	let broken = mutate_artifact(&encoded, |p| p["program"]["blocks"] = serde_json::json!([]))?;
 	expect_true!(Program::<Executable>::load_compiled(&broken, ArtifactLimits::default()).is_err());
 	let changed = mutate_artifact(&encoded, |p| {
@@ -190,7 +196,8 @@ fn matrix_channel_oracle_and_finite_provenance_roundtrip() -> Result<()> {
 #[gtest]
 fn synthesis_artifact_retains_and_rechecks_certificate_evidence() -> Result<()> {
 	let program = circuit! {qubit q;rz(${Angle::pi(0,1)?}) q;}?.verify()?;
-	let (compiled, _) = program.synthesize_rotations(
+	let original = program.ssa().snapshot();
+	let (compiled, report) = program.synthesize_rotations(
 		&quest_compile::NativeSynthesis::default(),
 		0.1,
 		17,
@@ -201,6 +208,31 @@ fn synthesis_artifact_retains_and_rechecks_certificate_evidence() -> Result<()> 
 	let loaded = Program::<Executable>::load_compiled(&encoded, ArtifactLimits::default())?;
 	expect_eq!(loaded.compilation_evidence().len(), 1);
 	expect_eq!(loaded.compilation_evidence()[0].seed, 17);
+	let rotation = report.rotations.first().or_fail()?;
+	let quest_compile::EvidenceLocation::Structured {
+		block,
+		instruction,
+		span,
+		interface,
+		outputs,
+		input,
+		output,
+	} = &loaded.compilation_evidence().first().or_fail()?.location
+	else {
+		return fail!("missing structured synthesis evidence");
+	};
+	verify_eq!(
+		(*block, *instruction, *span),
+		(
+			rotation.occurrence.block,
+			rotation.occurrence.instruction,
+			rotation.occurrence.span
+		)
+	)?;
+	verify_eq!(interface, &rotation.interface)?;
+	verify_eq!(outputs, &rotation.outputs)?;
+	verify_eq!((*input, *output), (original, executable.ssa().snapshot()))?;
+
 	let previous_evidence = mutate_artifact(&encoded, |p| {
 		let certificate = &mut p["evidence"][0];
 		expect_true!(certificate.get("version").is_none());
@@ -896,5 +928,19 @@ fn sparse_history_rejects_unreferenced_nodes_and_excess_register_width() -> Resu
 		Program::<Executable>::load_compiled(&wide, limits),
 		Err(quest_compile::ArtifactError::Budget)
 	));
+	Ok(())
+}
+
+#[gtest]
+fn version_six_program_requires_rebuild_before_decoding_quantum_places() -> Result<()> {
+	let old = r#"{"version":6,"payload":"{}"}"#;
+	let error = Program::<Executable>::load_compiled(old, ArtifactLimits::default())
+		.err()
+		.or_fail()?;
+	expect_that!(
+		error.to_string(),
+		contains_substring("found version 6, need version 7")
+	);
+	expect_that!(error.to_string(), contains_substring("rebuild from source"));
 	Ok(())
 }

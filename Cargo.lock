@@ -2561,12 +2561,17 @@ dependencies = [
  "num-complex",
  "num-traits",
  "petgraph 0.8.3",
+ "proc-macro2",
  "proptest",
+ "quest-compile",
  "quest-math",
  "quest-mathcore",
+ "quest-qsp",
+ "quest-qsvt",
  "serde",
  "serde_json",
  "sha2",
+ "syn 3.0.10",
  "thiserror 2.0.21",
 ]
 

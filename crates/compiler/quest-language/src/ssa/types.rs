@@ -86,19 +86,12 @@ pub enum Effect {
 pub enum AccessMode {
 	Read,
 	Write,
-	Quantum,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Access {
 	pub place: Place,
 	pub mode: AccessMode,
-}
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub enum CallArgument {
-	Value(ValueId),
-	Reference { place: Place, mutable: bool },
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

@@ -123,16 +123,20 @@ pub struct AdmittedInputs<'a> {
 }
 
 impl RunInputs {
-	/// Check the full input interface before reserving run storage or seeding a batch.
-	/// # Errors
-	/// Reports unexpected names or the declaration of a missing or mistyped input.
-	#[doc(hidden)]
-	pub fn admit<E>(
+	pub(super) fn admit_slots<E>(
 		&self,
-		program: &ssa::VerifiedProgram,
+		slots: &[ssa::Slot],
+		snapshot: ssa::SnapshotId,
+		locate: impl FnOnce(
+			ssa::SlotId,
+		) -> Option<(
+			ssa::BlockId,
+			ssa::RegionId,
+			usize,
+			Option<crate::SourceSpan>,
+		)>,
 	) -> Result<AdmittedInputs<'_>, RuntimeError<E>> {
-		let declared = program
-			.slots()
+		let declared = slots
 			.iter()
 			.filter(|slot| slot.interface == ssa::Interface::Input);
 		let mut count = 0usize;
@@ -147,21 +151,11 @@ impl RunInputs {
 			};
 			// Only the rejection path needs to find the declaration's source occurrence.
 			let mut error = Fault::bare(cause);
-			for block in program.blocks() {
-				let mut instructions = block.instructions.iter().enumerate();
-				let Some((index, instruction)) = instructions.find(|(_, instruction)| {
-					matches!(instruction.kind, ssa::InstructionKind::Input { slot: id, .. } if id == slot.id)
-				}) else {
-					continue;
-				};
-				error.block = Some(block.id);
+			if let Some((block, region, index, span)) = locate(slot.id) {
+				error.block = Some(block);
 				error.instruction = Some(index);
-				error.span = instruction.span;
-				error.context.push(RuntimeContext {
-					region: block.region,
-					block: block.id,
-				});
-				break;
+				error.span = span;
+				error.context.push(RuntimeContext { region, block });
 			}
 			return Err((*error).finish());
 		}
@@ -175,7 +169,7 @@ impl RunInputs {
 			return Err((*Fault::bare(RuntimeCause::UnexpectedInput(name.clone()))).finish());
 		}
 		Ok(AdmittedInputs {
-			snapshot: program.snapshot(),
+			snapshot,
 			inputs: self,
 		})
 	}

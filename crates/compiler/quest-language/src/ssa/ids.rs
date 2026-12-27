@@ -22,11 +22,12 @@ impl ProgramId {
 	}
 }
 macro_rules! identity {
-    ($($name:ident),*) => { $(
+    ($($(#[$constructor:meta])* $name:ident),*) => { $(
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
         #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
         pub struct $name { owner: ProgramId, index: usize }
         impl $name {
+            $(#[$constructor])*
             pub(crate) const fn new(owner: ProgramId, index: usize) -> Self { Self { owner, index } }
             #[must_use] pub const fn owner(self) -> ProgramId { self.owner }
             #[must_use] pub const fn index(self) -> usize { self.index }
@@ -34,7 +35,7 @@ macro_rules! identity {
     )* };
 }
 // Separate newtypes prevent mixing logical identifier categories.
-identity!(SlotId, ValueId, BlockId, RegionId);
+identity!(SlotId, ValueId, BlockId, RegionId, LinearId);
 
 /// Identity of one immutable verified publication; clones retain this identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

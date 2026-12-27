@@ -16,7 +16,18 @@ OpenQASM `input` declarations instead name classical values supplied through `Ru
 
 A `gate` definition has real-valued gate parameters and quantum operands. Its body must remain unitary: calls to other admitted gates and global phase are supported; measurement, reset, classical side effects, or an effectful subroutine do not become valid because they are hidden inside a definition. Definitions can be referenced before their source declaration. Recursive call graphs are rejected.
 
-A `def` subroutine has typed classical and quantum arguments, may return a typed classical value, and may perform effects permitted by its interface. Control flow must supply a return on every reachable path when a return value is required. Qubits are allocated only at global module scope; quantum arguments are references to those existing qubits.
+A `def` subroutine has typed classical and quantum arguments, may return a
+typed classical value, and may perform effects permitted by its interface.
+Qubits are allocated only at global module scope. Quantum arguments refer
+to those existing qubits.
+
+A function with a declared result must supply a matching value at each
+`return`. A reachable path that falls through the closing brace is a
+compile error. An explicit `end` exits the current invocation without
+a value. In a void procedure the caller resumes. In a function with a
+declared result, taking that path fails at the call site with
+`InvalidVerifiedProgram("instruction result count changed after verification")`.
+Other paths can still return a value normally.
 
 ## Arrays and references
 

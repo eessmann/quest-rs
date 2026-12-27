@@ -1,12 +1,14 @@
 //! Bounded scalar storage promotion, separate from the independent verifier.
 use super::{CompileLimits, SemanticError};
-use crate::ssa::{self, BlockId, InstructionKind as K, SlotId, Type, ValueId};
+use crate::semantic::draft;
+use crate::semantic::draft::InstructionKind as K;
+use crate::ssa::{self, BlockId, SlotId, Type, ValueId};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn promote(
-	mut program: ssa::Program,
+	mut program: draft::Program,
 	limits: CompileLimits,
-) -> Result<ssa::Program, SemanticError> {
+) -> Result<draft::Program, SemanticError> {
 	let candidates = candidates(&program);
 	let entries = entries(&program, &candidates);
 	let mut next = program
@@ -90,7 +92,6 @@ pub(super) fn promote(
 	for block in &mut program.blocks {
 		for item in &mut block.instructions {
 			rewrite_kind(&mut item.kind, &replacements)?;
-			item.accesses = item.kind.accesses();
 		}
 		if let Some(term) = &mut block.terminator {
 			append_edges(
@@ -105,7 +106,7 @@ pub(super) fn promote(
 	}
 	Ok(program)
 }
-fn candidates(program: &ssa::Program) -> BTreeSet<SlotId> {
+fn candidates(program: &draft::Program) -> BTreeSet<SlotId> {
 	let mut set = program
 		.slots
 		.iter()
@@ -115,9 +116,9 @@ fn candidates(program: &ssa::Program) -> BTreeSet<SlotId> {
 		.map(|slot| slot.id)
 		.collect::<BTreeSet<_>>();
 	for item in program.blocks.iter().flat_map(|block| &block.instructions) {
-		for access in item.kind.accesses() {
-			if !access.place.indices.is_empty() {
-				set.remove(&access.place.slot);
+		for place in item.kind.places() {
+			if !place.indices.is_empty() {
+				set.remove(&place.slot);
 			}
 		}
 		if let K::AllocateArray { slot, .. } = &item.kind {
@@ -125,7 +126,7 @@ fn candidates(program: &ssa::Program) -> BTreeSet<SlotId> {
 		}
 		if let K::Call { arguments, .. } = &item.kind {
 			for argument in arguments {
-				if let ssa::CallArgument::Reference { place, .. } = argument {
+				if let draft::CallArgument::Reference { place, .. } = argument {
 					set.remove(&place.slot);
 				}
 			}
@@ -134,7 +135,7 @@ fn candidates(program: &ssa::Program) -> BTreeSet<SlotId> {
 	set
 }
 fn entries(
-	program: &ssa::Program,
+	program: &draft::Program,
 	candidates: &BTreeSet<SlotId>,
 ) -> BTreeMap<BlockId, BTreeSet<SlotId>> {
 	let mut exits: BTreeMap<_, _> = program
@@ -218,7 +219,7 @@ fn rewrite_modifiers(
 	}
 	Ok(())
 }
-pub fn rewrite_kind(
+pub(super) fn rewrite_kind(
 	kind: &mut K,
 	replacements: &BTreeMap<ValueId, ValueId>,
 ) -> Result<(), SemanticError> {
@@ -279,10 +280,10 @@ pub fn rewrite_kind(
 			}
 			for argument in arguments {
 				match argument {
-					ssa::CallArgument::Value(value) => {
+					draft::CallArgument::Value(value) => {
 						*value = resolve(*value, replacements)?;
 					}
-					ssa::CallArgument::Reference { place, .. } => {
+					draft::CallArgument::Reference { place, .. } => {
 						rewrite_place(place, replacements)?;
 					}
 				}
@@ -345,7 +346,7 @@ fn append_edges(
 	}
 	Ok(())
 }
-pub fn rewrite_terminator(
+pub(super) fn rewrite_terminator(
 	term: &mut ssa::Terminator,
 	replacements: &BTreeMap<ValueId, ValueId>,
 ) -> Result<(), SemanticError> {

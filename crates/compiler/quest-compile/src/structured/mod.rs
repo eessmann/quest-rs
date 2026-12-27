@@ -12,6 +12,7 @@ pub(super) use quest_language::{
 mod artifact;
 mod coherent;
 mod constructed;
+mod edit;
 mod exact;
 mod lowered;
 mod pipeline;
@@ -33,7 +34,7 @@ pub use exact::{
 	StructuredQuantumReport, StructuredQuantumRewrite,
 };
 use lowered::source_storage;
-pub use lowered::{BlockSchedule, Executable, StructuredResources};
+pub use lowered::{Executable, StructuredResources};
 pub use pipeline::*;
 pub use specialize::{InputBinding, InputSpecialization};
 pub use terminal::*;

@@ -1,4 +1,5 @@
 //! Immutable named input binding over the checked executable graph.
+mod linear;
 use super::{CompileLimits, Executable, Program, ScalarValue, Verified, artifact, ssa};
 use crate::LanguageError;
 use quest_language::vm::{ClassicalValue, RunInputs};
@@ -40,22 +41,9 @@ fn units(value: &ClassicalValue) -> Option<usize> {
 			.try_fold(1usize, |n, v| n.checked_add(units(v)?)),
 	}
 }
-fn instruction(
-	kind: ssa::InstructionKind,
-	results: Vec<ssa::Value>,
-	span: Option<quest_language::SourceSpan>,
-) -> ssa::Instruction {
-	ssa::Instruction {
-		effect: kind.effect(),
-		accesses: kind.accesses(),
-		kind,
-		results,
-		span,
-	}
-}
 fn static_scalar<'a>(
 	place: &ssa::Place,
-	bound: &'a BTreeMap<ssa::SlotId, (ssa::Type, ClassicalValue)>,
+	bound: &'a BoundInputs,
 	constants: &BTreeMap<ssa::ValueId, ScalarValue>,
 ) -> Option<&'a ScalarValue> {
 	let (_, mut value) = bound.get(&place.slot).map(|(ty, v)| (ty, v))?;
@@ -72,32 +60,65 @@ fn static_scalar<'a>(
 		None
 	}
 }
-fn emit(
-	value: &ClassicalValue,
-	ty: &ssa::Type,
-	allocator: &mut ssa::ValueAllocator,
-	span: Option<quest_language::SourceSpan>,
-) -> Result<(ssa::ValueId, Vec<ssa::Instruction>), LanguageError> {
-	let mut emitted = Vec::new();
-	let kind = match value {
-		ClassicalValue::Scalar(v) => ssa::InstructionKind::Constant(*v),
-		ClassicalValue::Array(values) => {
-			let element = ty
-				.indexed()
-				.ok_or(LanguageError::Unsupported("immutable input shape"))?;
-			let mut items = Vec::with_capacity(values.len());
-			for v in values {
-				let (id, nested) = emit(v, &element, allocator, span)?;
-				emitted.extend(nested);
-				items.push(id);
-			}
-			ssa::InstructionKind::Array { values: items }
+type BoundInputs = BTreeMap<ssa::SlotId, (ssa::Type, ClassicalValue)>;
+
+fn bindings(
+	slots: &[ssa::Slot],
+	inputs: &RunInputs,
+	complete: bool,
+	retained_bytes: usize,
+	limits: CompileLimits,
+) -> Result<(BoundInputs, Vec<InputBinding>), LanguageError> {
+	let mut bound = BTreeMap::new();
+	let mut records = Vec::new();
+	let mut extra = 0usize;
+	for (name, value) in inputs.iter() {
+		let slot = slots
+			.iter()
+			.find(|slot| slot.interface == ssa::Interface::Input && slot.name == name)
+			.ok_or(LanguageError::Unsupported(
+				"unknown or already bound immutable input",
+			))?;
+		if !value.matches_type(&slot.ty) {
+			return Err(LanguageError::Unsupported("immutable input type or shape"));
 		}
-	};
-	let result = allocator.allocate(ty.clone())?;
-	let id = result.id;
-	emitted.push(instruction(kind, vec![result], span));
-	Ok((id, emitted))
+		extra = extra
+			.checked_add(
+				units(value)
+					.and_then(|n| n.checked_mul(1024))
+					.and_then(|n| n.checked_add(name.len()))
+					.ok_or(LanguageError::Budget("immutable input storage"))?,
+			)
+			.ok_or(LanguageError::Budget("immutable input storage"))?;
+		extra = extra
+			.checked_add(
+				artifact::evidence_storage(&(name, &slot.ty, value))
+					.map_err(|_| LanguageError::Budget("immutable input evidence storage"))?,
+			)
+			.ok_or(LanguageError::Budget("immutable input evidence storage"))?;
+		if retained_bytes
+			.checked_mul(2)
+			.and_then(|n| n.checked_add(extra))
+			.ok_or(LanguageError::Budget("immutable input storage"))?
+			> limits.storage_bytes
+		{
+			return Err(LanguageError::Budget("immutable input storage"));
+		}
+		bound.insert(slot.id, (slot.ty.clone(), value.clone()));
+		records.push(InputBinding {
+			name: name.into(),
+			ty: slot.ty.clone(),
+			value: value.clone(),
+		});
+	}
+	if complete
+		&& slots
+			.iter()
+			.any(|slot| slot.interface == ssa::Interface::Input && !bound.contains_key(&slot.id))
+	{
+		return Err(LanguageError::Unsupported("missing immutable input"));
+	}
+	Ok((bound, records))
 }
 impl Program<Verified> {
 	/// Bind every remaining input interface once, retaining immutable source and binding obligations.
@@ -114,67 +135,12 @@ impl Program<Verified> {
 	}
 	fn specialize_inputs(self, inputs: &RunInputs, complete: bool) -> Result<Self, LanguageError> {
 		let limits = CompileLimits::default();
-		let mut bound = BTreeMap::new();
-		let mut records = Vec::new();
-		let mut extra = 0usize;
-		for (name, value) in inputs.iter() {
-			let slot = self
-				.state
-				.program
-				.slots()
-				.iter()
-				.find(|slot| slot.interface == ssa::Interface::Input && slot.name == name)
-				.ok_or(LanguageError::Unsupported(
-					"unknown or already bound immutable input",
-				))?;
-			if !value.matches_type(&slot.ty) {
-				return Err(LanguageError::Unsupported("immutable input type or shape"));
-			}
-			extra = extra
-				.checked_add(
-					units(value)
-						.and_then(|n| n.checked_mul(1024))
-						.and_then(|n| n.checked_add(name.len()))
-						.ok_or(LanguageError::Budget("immutable input storage"))?,
-				)
-				.ok_or(LanguageError::Budget("immutable input storage"))?;
-			extra = extra
-				.checked_add(
-					artifact::evidence_storage(&(name, &slot.ty, value))
-						.map_err(|_| LanguageError::Budget("immutable input evidence storage"))?,
-				)
-				.ok_or(LanguageError::Budget("immutable input evidence storage"))?;
-			if self
-				.retained_bytes()?
-				.checked_mul(2)
-				.and_then(|n| n.checked_add(extra))
-				.ok_or(LanguageError::Budget("immutable input storage"))?
-				> limits.storage_bytes
-			{
-				return Err(LanguageError::Budget("immutable input storage"));
-			}
-			bound.insert(slot.id, (slot.ty.clone(), value.clone()));
-			records.push(InputBinding {
-				name: name.into(),
-				ty: slot.ty.clone(),
-				value: value.clone(),
-			});
-		}
-		if complete
-			&& self.state.program.slots().iter().any(|slot| {
-				slot.interface == ssa::Interface::Input && !bound.contains_key(&slot.id)
-			}) {
-			return Err(LanguageError::Unsupported("missing immutable input"));
-		}
-		let before = self.state.program.snapshot();
-		let (mut result, after) = self.transform_ssa(|program| -> Result<_, LanguageError> {
-			specialize_graph(program, &bound, limits)
+		let retained_bytes = self.retained_bytes()?;
+		let (mut result, record) = self.transform_ssa(|program| {
+			linear::specialize_graph(program, inputs, complete, retained_bytes, limits)
 		})?;
-		result.state.specializations.push(InputSpecialization {
-			input: before,
-			output: after,
-			bindings: records,
-		});
+		let after = record.output;
+		result.state.specializations.push(record);
 		result
 			.state
 			.provenance
@@ -192,91 +158,4 @@ impl Program<Executable> {
 	pub fn input_specializations(&self) -> &[InputSpecialization] {
 		&self.state.verified.state.specializations
 	}
-}
-
-fn specialize_graph(
-	program: ssa::VerifiedProgram,
-	bound: &BTreeMap<ssa::SlotId, (ssa::Type, ClassicalValue)>,
-	limits: CompileLimits,
-) -> Result<(ssa::VerifiedProgram, ssa::SnapshotId), LanguageError> {
-	let mut raw = program.into_unverified();
-	let mut allocator = raw.value_allocator(limits)?;
-	let constants = raw
-		.blocks
-		.iter()
-		.flat_map(|b| &b.instructions)
-		.filter_map(|i| {
-			if let ssa::InstructionKind::Constant(value) = &i.kind {
-				Some((i.results.first()?.id, *value))
-			} else {
-				None
-			}
-		})
-		.collect::<BTreeMap<_, _>>();
-	// Replacing an index operand with a literal can turn a deferred source bounds trap
-	// into a verifier rejection. Keep these loads in the VM; their storage is still bound once.
-	let mut deferred_indices = std::collections::BTreeSet::new();
-	for item in raw.blocks.iter().flat_map(|b| &b.instructions) {
-		deferred_indices.extend(
-			item.accesses
-				.iter()
-				.flat_map(|a| a.place.indices.iter().copied()),
-		);
-		if let ssa::InstructionKind::Index { index, .. } = item.kind {
-			deferred_indices.insert(index);
-		}
-	}
-	for slot in &mut raw.slots {
-		if bound.contains_key(&slot.id) {
-			slot.interface = ssa::Interface::Local;
-		}
-	}
-	for block in &mut raw.blocks {
-		let mut output = Vec::new();
-		for item in std::mem::take(&mut block.instructions) {
-			match &item.kind {
-				ssa::InstructionKind::Input { slot, memory } if bound.contains_key(slot) => {
-					let (ty, value) = bound
-						.get(slot)
-						.ok_or(LanguageError::Unsupported("immutable input disappeared"))?;
-					let (value, emitted) = emit(value, ty, &mut allocator, item.span)?;
-					output.extend(emitted);
-					output.push(instruction(
-						ssa::InstructionKind::Store {
-							place: ssa::Place {
-								slot: *slot,
-								indices: vec![],
-							},
-							value,
-							memory: *memory,
-							initializing: true,
-						},
-						item.results,
-						item.span,
-					));
-				}
-				ssa::InstructionKind::Load { place, .. } => {
-					if let Some(value) = static_scalar(place, bound, &constants).filter(|_| {
-						!item
-							.results
-							.iter()
-							.any(|v| deferred_indices.contains(&v.id))
-					}) {
-						output.push(instruction(
-							ssa::InstructionKind::Constant(*value),
-							item.results,
-							item.span,
-						));
-					} else {
-						output.push(item);
-					}
-				}
-				_ => output.push(item),
-			}
-		}
-		block.instructions = output;
-	}
-	let checked = raw.verify(limits)?;
-	let snapshot = checked.snapshot();
-	Ok((checked, snapshot))
 }

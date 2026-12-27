@@ -1,8 +1,12 @@
 //! Bounded exact classical transformations. Results become visible only after re-verification.
-mod cleanup;
-mod constants;
+#[cfg(test)]
+pub(super) mod fixtures;
+pub(super) mod indices;
+mod linear;
+pub use linear::optimize;
+pub(super) mod order;
 use quest_language::semantic::{CompileLimits, SemanticError};
-use quest_language::ssa::{Program, SnapshotId, VerifiedProgram};
+use quest_language::ssa::SnapshotId;
 /// Independent hard limits for analysis and the returned executable representation.
 #[derive(Debug, Clone, Copy)]
 pub struct OptimizationLimits {
@@ -67,80 +71,6 @@ impl Budget {
 		})?;
 		Ok(())
 	}
-}
-/// Consume an immutable verified program and publish only a reverified transformed result.
-///
-/// Preserve the original snapshot on a no-op. Failure exposes no partial candidate.
-/// Export syntax, sources and host captures remain with their external owning wrapper.
-///
-/// # Errors
-/// Reports exhausted analysis budgets or independent verification failures.
-pub fn optimize(
-	program: VerifiedProgram,
-	limits: OptimizationLimits,
-) -> Result<(VerifiedProgram, OptimizationReport), SemanticError> {
-	preflight(&program, limits)?;
-	let mut report = OptimizationReport::new(program.snapshot());
-	let original = program;
-	let mut program = original.program().clone();
-	let mut budget = Budget {
-		remaining: limits.work,
-		limit: limits.work,
-	};
-	let lattice = constants::analyze(&program, limits, &mut budget, &mut report)?;
-	constants::apply(&mut program, &lattice, &mut budget, &mut report)?;
-	drop(lattice);
-	cleanup::predecessors(&mut program)?;
-	let before = program.blocks.len();
-	program = quest_language::semantic::cfg::prune(program)?;
-	report.unreachable_blocks_removed = before.saturating_sub(program.blocks.len());
-	cleanup::common_expressions(&mut program, &mut budget, &mut report)?;
-	cleanup::dead_instructions(&mut program, &mut budget, &mut report)?;
-	report.work = limits.work.saturating_sub(budget.remaining);
-	let compile = CompileLimits {
-		storage_bytes: limits.compile.storage_bytes.min(limits.storage_bytes),
-		..limits.compile
-	};
-	let verified = program.verify(compile)?;
-	if report.constants_folded == 0
-		&& report.branches_simplified == 0
-		&& report.unreachable_blocks_removed == 0
-		&& report.common_expressions_removed == 0
-		&& report.dead_instructions_removed == 0
-	{
-		return Ok((original, report));
-	}
-	report.claim = report.claim.changed(
-		crate::OptimizerSnapshot::Structured(verified.snapshot()),
-		crate::PassClaim::ExactAlgebra,
-	);
-	Ok((verified, report))
-}
-fn preflight(program: &VerifiedProgram, limits: OptimizationLimits) -> Result<(), SemanticError> {
-	let nodes = program.blocks().iter().try_fold(0usize, |count, block| {
-		count
-			.checked_add(block.arguments.len())
-			.and_then(|count| count.checked_add(block.instructions.len()))
-			.ok_or_else(|| SemanticError::budget("optimizer node count overflow"))
-	})?;
-	let working = program
-		.retained_bytes()?
-		.checked_mul(3)
-		.and_then(|size| {
-			nodes
-				.checked_mul(512)
-				.and_then(|nodes| size.checked_add(nodes))
-		})
-		.ok_or_else(|| SemanticError::budget("optimizer storage estimate overflow"))?;
-	if working > limits.storage_bytes {
-		return Err(SemanticError::limit(
-			quest_language::diagnostic::ResourceKind::StorageBytes,
-			working,
-			limits.storage_bytes,
-			"optimizer working storage budget exceeded",
-		));
-	}
-	Ok(())
 }
 pub(super) fn scalar_equal(
 	left: quest_language::classical::ScalarValue,

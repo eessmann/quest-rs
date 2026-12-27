@@ -1,10 +1,11 @@
 //! Reachability cleanup before scalar promotion.
 use super::SemanticError;
-use crate::ssa::{BlockId, Program, Terminator};
+use crate::semantic::draft::Program;
+use crate::ssa::{BlockId, Terminator};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[must_use]
-pub fn reachable(program: &Program, entry: BlockId) -> BTreeSet<BlockId> {
+pub(super) fn reachable(program: &Program, entry: BlockId) -> BTreeSet<BlockId> {
 	let mut seen = BTreeSet::new();
 	let mut pending = vec![entry];
 	while let Some(id) = pending.pop() {
@@ -21,7 +22,7 @@ pub fn reachable(program: &Program, entry: BlockId) -> BTreeSet<BlockId> {
 	}
 	seen
 }
-pub fn prune(mut program: Program) -> Result<Program, SemanticError> {
+pub(super) fn prune(mut program: Program) -> Result<Program, SemanticError> {
 	let reachable = program
 		.regions
 		.iter()

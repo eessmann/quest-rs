@@ -221,6 +221,66 @@ fn both_interpreter_paths_reject_an_invalid_array_shape_before_the_first_request
 }
 
 #[gtest]
+fn verified_gate_body_barriers_fail_during_buffering_at_the_edited_instruction() -> Result<()> {
+	use quest_language::ssa::InstructionKind;
+	for all in [false, true] {
+		let mut candidate = compile("gate fenced a { h a; } qubit q; fenced q;")?.into_unverified();
+		let gate = candidate
+			.blocks
+			.iter_mut()
+			.flat_map(|b| &mut b.instructions)
+			.find(|op| matches!(op.kind, InstructionKind::Gate { .. }))
+			.or_fail()?;
+		gate.kind = InstructionKind::Barrier { all };
+		let span = gate.span.or_fail()?;
+		let program = candidate.verify(CompileLimits::default())?;
+		let dispatch = prepare_dispatch(&program, &[], InterpreterLimits::default())?;
+		let vm = Interpreter::default();
+		let inputs = RunInputs::default();
+		for prepared in [false, true] {
+			let mut backend = RecordingBackend::default();
+			let error = if prepared {
+				failed(vm.run_prepared(&program, &dispatch, &mut backend, &inputs, &[]))?
+			} else {
+				failed(vm.run(&program, &mut backend, &inputs, &[]))?
+			};
+			verify_true!(matches!(
+				error.cause,
+				RuntimeCause::InvalidVerifiedProgram("barrier inside unitary gate")
+			))?;
+			verify_eq!(*error.span.or_fail()?, span)?;
+			verify_eq!(error.context.len(), 2)?;
+			verify_true!(backend.barriers.is_empty())?;
+		}
+	}
+	Ok(())
+}
+
+#[gtest]
+fn end_in_a_void_subroutine_resumes_the_caller() -> Result<()> {
+	for source in [
+		"def finish() { end; } finish(); qubit q; x q;",
+		"def stop(qubit q) { end; } qubit q; stop(q); x q;",
+	] {
+		let program = compile(source)?;
+		let dispatch = prepare_dispatch(&program, &[], InterpreterLimits::default())?;
+		let vm = Interpreter::default();
+		let inputs = RunInputs::default();
+		let mut direct = RecordingBackend::default();
+		let mut prepared = RecordingBackend::default();
+		vm.run(&program, &mut direct, &inputs, &[])?;
+		vm.run_prepared(&program, &dispatch, &mut prepared, &inputs, &[])?;
+		for backend in [direct, prepared] {
+			verify_eq!(backend.gates.len(), 1)?;
+			let gate = backend.gates.first().or_fail()?;
+			expect_eq!(gate.gate, GateKind::X);
+			expect_eq!(gate.targets, [0]);
+		}
+	}
+	Ok(())
+}
+
+#[gtest]
 fn executes_cfg_backedges_branches_returns_and_owned_outputs() -> Result<()> {
 	let program = compile(
 		"def add(int n) -> int { return n + 1; } input bool flag; int n = 0; while (n < 3) { n += 1; } if (flag) { n = add(n); } output int answer = n;",
@@ -286,23 +346,25 @@ fn arrays_mutable_references_and_runtime_alias_checks_use_actual_indices() -> Re
 
 #[gtest]
 fn captures_dynamic_parameters_and_user_gate_adjoint_powers_are_exactly_ordered() -> Result<()> {
-	let mut candidate = compile(
-        "gate pair(a) q { rx(a) q; x q; } qubit[2] q; float theta = 0.25; negctrl @ inv @ pow(2) @ pair(theta) q[0], q[1];",
-    )?
-    .into_unverified();
-	let constant = candidate
-        .blocks
-        .iter_mut()
-        .flat_map(|block| &mut block.instructions)
-        .find(|item| matches!(item.kind, quest_language::ssa::InstructionKind::Constant(value) if value.ty() == quest_language::classical::ScalarType::Float(quest_language::classical::FloatWidth::F64)))
-        .ok_or_else(|| std::io::Error::other("missing float constant"))?;
-	constant.kind = quest_language::ssa::InstructionKind::Capture {
-		index: 0,
-		ty: item(&constant.results, 0)?.ty.clone(),
-	};
-	constant.effect = constant.kind.effect();
-	constant.accesses = constant.kind.accesses();
-	let program = candidate.verify(CompileLimits::default())?;
+	use quest_language::syntax::{ExpressionKind, StatementKind};
+	let source = SourceSnapshot::new(
+		SourceId::new(41),
+		"vm",
+		"gate pair(a) q { rx(a) q; x q; } qubit[2] q; float theta = 0.25; negctrl @ inv @ pow(2) @ pair(theta) q[0], q[1];",
+	);
+	let mut module = parse_source(&source)?;
+	let theta = module
+		.statements
+		.iter_mut()
+		.find_map(|statement| match &mut statement.kind {
+			StatementKind::Declare {
+				name, initializer, ..
+			} if name == "theta" => initializer.as_mut(),
+			_ => None,
+		})
+		.or_fail()?;
+	theta.kind = ExpressionKind::Capture(0);
+	let program = admit(module, CompileLimits::default())?.into_ssa()?;
 	let capture = ScalarValue::floating(quest_language::classical::FloatWidth::F64, 0.375)?;
 	let mut backend = RecordingBackend::default();
 	let output =
@@ -435,7 +497,7 @@ fn prepared_zero_power_occurrence_retains_its_request_index() -> Result<()> {
 	verify_eq!(dispatch.occurrences(), 1)?;
 	verify_eq!(dispatch.gates().count(), 0)?;
 	// Even an empty occurrence retains its identity and a request vector.
-	let entry = size_of::<(quest_language::ssa::ValueId, Vec<()>)>();
+	let entry = size_of::<((quest_language::ssa::BlockId, usize), Vec<()>)>();
 	expect_ge!(
 		dispatch.retained_bytes(),
 		std::mem::size_of_val(&dispatch).saturating_add(entry)

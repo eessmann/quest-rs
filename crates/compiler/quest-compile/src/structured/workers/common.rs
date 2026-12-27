@@ -1,13 +1,9 @@
 //! Shared structured worker errors, reports, and SSA window lowering helpers.
-use super::super::exact::{self, ResolvedGate, Wire};
-use super::super::{ScalarValue, StructuredOccurrence};
+use super::super::StructuredOccurrence;
+use super::super::exact::{ResolvedGate, Wire};
 use crate::{LanguageError, RBig};
-use quest_language::{
-	GateKind as G, SourceSpan,
-	ssa::{self, InstructionKind as K, ValueId},
-};
+use quest_language::{GateKind as G, SourceSpan, ssa};
 use quest_math::{ExactCertificate, Gate as M, Limits, Operation, Sequence};
-use std::collections::BTreeMap;
 
 type Result<T> = std::result::Result<T, StructuredWorkerError>;
 
@@ -37,10 +33,10 @@ pub enum StructuredWorkerError {
 pub struct StructuredRotationCertificate {
 	pub occurrence: StructuredOccurrence,
 	/// Target first, followed by signed controls in caller order.
-	pub interface: Vec<ssa::Place>,
+	pub interface: Vec<(ssa::SlotId, usize)>,
 	pub seed: u64,
 	pub certificate: quest_math::ControlledApproxCertificate,
-	pub outputs: Vec<ValueId>,
+	pub outputs: Vec<ssa::LinearId>,
 }
 #[derive(Debug, Clone)]
 pub struct StructuredSynthesisReport {
@@ -67,10 +63,10 @@ impl StructuredSynthesisReport {
 #[derive(Debug, Clone)]
 pub struct StructuredExactCertificate {
 	pub occurrences: Vec<StructuredOccurrence>,
-	pub interface: Vec<ssa::Place>,
+	pub interface: Vec<(ssa::SlotId, usize)>,
 	pub seed: u64,
 	pub certificate: ExactCertificate,
-	pub outputs: Vec<ValueId>,
+	pub outputs: Vec<ssa::LinearId>,
 }
 #[derive(Debug, Clone)]
 pub struct StructuredSkippedCandidate {
@@ -90,84 +86,10 @@ impl StructuredZxReport {
 	}
 }
 
-#[cfg(feature = "workers")]
-impl StructuredZxReport {
-	pub(super) const fn new(snapshot: ssa::SnapshotId) -> Self {
-		Self {
-			claim: crate::ScopedClaim::unchanged(crate::OptimizerSnapshot::Structured(snapshot)),
-			accepted: Vec::new(),
-			skipped: Vec::new(),
-		}
-	}
-}
-
 pub(super) fn budget(reason: &'static str) -> StructuredWorkerError {
 	LanguageError::Budget(reason).into()
 }
-pub(super) fn constants(
-	program: &ssa::VerifiedProgram,
-	captures: &[ScalarValue],
-) -> BTreeMap<ValueId, ScalarValue> {
-	program
-		.blocks()
-		.iter()
-		.flat_map(|block| &block.instructions)
-		.filter_map(|item| {
-			if let (K::Constant(value), [result]) = (&item.kind, item.results.as_slice()) {
-				Some((result.id, *value))
-			} else if let (K::Capture { index, .. }, [result]) =
-				(&item.kind, item.results.as_slice())
-			{
-				captures.get(*index).map(|value| (result.id, *value))
-			} else {
-				None
-			}
-		})
-		.collect()
-}
-pub(super) fn source(
-	block: ssa::BlockId,
-	instruction: usize,
-	item: &ssa::Instruction,
-) -> Result<StructuredOccurrence> {
-	Ok(StructuredOccurrence {
-		block,
-		instruction,
-		memory: exact::memory_result(item)?,
-		span: item.span,
-	})
-}
-pub(super) fn check_input(program: &ssa::VerifiedProgram) -> Result<()> {
-	let bytes = program
-		.retained_bytes()
-		.map_err(LanguageError::from)?
-		.checked_mul(8)
-		.ok_or_else(|| budget("worker IR storage"))?;
-	let instructions = program.blocks().iter().try_fold(0usize, |count, block| {
-		count
-			.checked_add(block.instructions.len())
-			.ok_or_else(|| budget("worker IR instructions"))
-	})?;
-	if bytes > 64 * 1024 * 1024 || instructions > 16_384 {
-		return Err(budget("worker IR storage"));
-	}
-	Ok(())
-}
-pub(super) fn interface(gates: &[ResolvedGate]) -> Vec<(Wire, ssa::Place)> {
-	let mut wires = Vec::new();
-	for gate in gates {
-		for (wire, place) in gate.wires.iter().zip(&gate.places) {
-			if !wires.iter().any(|(item, _)| item == wire) {
-				wires.push((*wire, place.clone()));
-			}
-		}
-	}
-	wires
-}
-pub(super) fn as_sequence(
-	gates: &[ResolvedGate],
-	wires: &[(Wire, ssa::Place)],
-) -> Option<Sequence> {
+pub(super) fn as_sequence(gates: &[ResolvedGate], wires: &[Wire]) -> Option<Sequence> {
 	let mut operations = Vec::new();
 	for gate in gates {
 		if !gate.arguments.is_empty() {
@@ -189,7 +111,7 @@ pub(super) fn as_sequence(
 		let indices = gate
 			.wires
 			.iter()
-			.map(|wire| wires.iter().position(|(item, _)| item == wire))
+			.map(|wire| wires.iter().position(|item| item == wire))
 			.collect::<Option<Vec<_>>>()?;
 		let controls = indices
 			.iter()
@@ -210,7 +132,7 @@ pub(super) fn as_sequence(
 }
 pub(super) fn lower_operation(
 	operation: &Operation,
-	wires: &[(Wire, ssa::Place)],
+	wires: &[Wire],
 	span: Option<SourceSpan>,
 ) -> Result<Vec<ResolvedGate>> {
 	if operation.gate == M::W {
@@ -266,7 +188,7 @@ pub(super) fn lower_operation(
 		.map(|q| {
 			wires
 				.get(q)
-				.cloned()
+				.copied()
 				.ok_or(LanguageError::Unsupported("worker wire"))
 		})
 		.collect::<std::result::Result<Vec<_>, _>>()?;
@@ -274,8 +196,8 @@ pub(super) fn lower_operation(
 		gate: kind,
 		arguments: vec![],
 		parameters: vec![],
-		places: operands.iter().map(|(_, p)| p.clone()).collect(),
-		wires: operands.iter().map(|(w, _)| *w).collect(),
+
+		wires: operands,
 		controls: controls.iter().map(|c| c.positive).collect(),
 		inverse,
 		span,
@@ -283,7 +205,7 @@ pub(super) fn lower_operation(
 }
 pub(super) fn lower(
 	sequence: &Sequence,
-	wires: &[(Wire, ssa::Place)],
+	wires: &[Wire],
 	span: Option<SourceSpan>,
 	limits: Limits,
 ) -> Result<Vec<ResolvedGate>> {
@@ -314,27 +236,4 @@ pub(super) fn lower(
 		},
 	)?;
 	Ok(gates)
-}
-pub(super) fn emit(
-	gates: Vec<ResolvedGate>,
-	source: &ssa::Instruction,
-	allocator: &mut ssa::ValueAllocator,
-) -> Result<(Vec<ssa::Instruction>, Vec<ValueId>, ValueId)> {
-	let mut memory = source
-		.kind
-		.memory()
-		.ok_or(LanguageError::Unsupported("worker memory"))?;
-	let mut output = Vec::new();
-	let mut ids = Vec::new();
-	for gate in gates {
-		let value = allocator
-			.allocate(ssa::Type::Memory)
-			.map_err(LanguageError::from)?;
-		let mut instruction = exact::emit(gate, source, memory);
-		memory = value.id;
-		instruction.results = vec![value];
-		ids.push(memory);
-		output.push(instruction);
-	}
-	Ok((output, ids, memory))
 }

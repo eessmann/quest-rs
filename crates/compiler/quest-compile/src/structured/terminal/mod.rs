@@ -1,18 +1,20 @@
 //! Transactional terminal fusion for mixed executable regions.
 mod fragment;
-use super::exact::{self, Context, ResolvedGate, Wire};
+#[cfg(test)]
+mod tests;
+use super::edit::{Editor, Replacement, ResolvedGate, StructuredOccurrence, View, Window};
+use super::exact::Wire;
 use crate::{
 	Angle, ApproximationMode, BoundGate, BudgetCategory, BudgetLease, BudgetLedger, Control,
-	ControlState, CostProfile, Gate, LanguageError, Program, QuantumRegionBuilder,
-	StructuredQuantumError, TargetOptions, TerminalOptions, TerminalStatus, Verified,
+	ControlState, CostProfile, Error, FusionStatus, Gate, LanguageError, OracleFragment, PassClaim,
+	Program, QuantumRegionBuilder, StructuredQuantumError, TargetOptions, TerminalStatus, Verified,
 };
 use quest_language::{
 	GateKind,
 	classical::ScalarValue,
 	semantic::CompileLimits,
-	ssa::{self, InstructionKind as K},
+	ssa::{self, Block, InstructionKind as K, LinearId, SlotId, VerifiedProgram},
 };
-use std::collections::BTreeMap;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StructuredTerminalError {
@@ -72,35 +74,30 @@ pub struct StructuredTerminalReport {
 /// Immediate source occurrences and the fixed ordered oracle interface.
 #[derive(Debug, Clone)]
 pub struct StructuredFusion {
-	pub inputs: Vec<crate::StructuredOccurrence>,
-	pub interface: Vec<ssa::Place>,
+	pub inputs: Vec<StructuredOccurrence>,
+	pub outputs: Vec<LinearId>,
+	pub interface: Vec<(SlotId, usize)>,
 	pub capture: usize,
 }
+
 fn report_storage(rewrites: &[StructuredFusion], capacity: usize) -> usize {
-	let fixed = capacity.saturating_mul(size_of::<StructuredFusion>());
-	rewrites.iter().fold(fixed, |total, rewrite| {
-		let bytes = total
-			.saturating_add(
-				rewrite
-					.inputs
-					.capacity()
-					.saturating_mul(size_of::<crate::StructuredOccurrence>()),
-			)
-			.saturating_add(
-				rewrite
-					.interface
-					.capacity()
-					.saturating_mul(size_of::<ssa::Place>()),
-			);
-		rewrite.interface.iter().fold(bytes, |total, place| {
-			total.saturating_add(
-				place
-					.indices
-					.capacity()
-					.saturating_mul(size_of::<ssa::ValueId>()),
-			)
-		})
-	})
+	rewrites.iter().fold(
+		capacity.saturating_mul(size_of::<StructuredFusion>()),
+		|bytes, r| {
+			bytes
+				.saturating_add(
+					r.inputs
+						.capacity()
+						.saturating_mul(size_of::<StructuredOccurrence>()),
+				)
+				.saturating_add(r.outputs.capacity().saturating_mul(size_of::<LinearId>()))
+				.saturating_add(
+					r.interface
+						.capacity()
+						.saturating_mul(size_of::<(SlotId, usize)>()),
+				)
+		},
+	)
 }
 
 impl StructuredTerminalReport {
@@ -178,10 +175,13 @@ pub(crate) fn validate_target(program: &Program<Verified>, options: &TargetOptio
 	}
 	Ok(())
 }
+const fn can_fuse(options: &TargetOptions) -> bool {
+	matches!(options.target().profile(), CostProfile::NativeV2(_))
+		&& !matches!(options.approximation(), ApproximationMode::Global(_))
+}
 impl Program<Verified> {
 	pub(super) fn fuse_terminal_admitted(
 		self,
-		terminal: TerminalOptions,
 		options: &TargetOptions,
 		ledger: &BudgetLedger,
 		input: BudgetLease,
@@ -202,20 +202,20 @@ impl Program<Verified> {
 			},
 			allowance: input,
 		};
-		if !matches!(options.target().profile(), CostProfile::NativeV2(_))
-			|| matches!(options.approximation(), ApproximationMode::Global(_))
-		{
+		if !can_fuse(options) {
 			return Ok(outcome);
 		}
-		match transform(
-			&outcome.program,
-			terminal,
-			options,
+		let mut search = Search {
 			ledger,
-			metadata,
-			report_bytes,
-		) {
-			Ok((Some((program, rewrites, publication)), status, fusion)) => {
+			options,
+			status: TerminalStatus::Complete,
+			fusion: None,
+		};
+		let result = search.transform(&outcome.program, metadata, report_bytes);
+		outcome.report.fusion = search.fusion;
+		outcome.report.status = search.status;
+		match result {
+			Ok(Some((program, rewrites, publication))) => {
 				outcome.report.claim = outcome.report.claim.changed(
 					crate::OptimizerSnapshot::Structured(program.ssa().snapshot()),
 					crate::PassClaim::NumericalRounding,
@@ -223,59 +223,26 @@ impl Program<Verified> {
 				outcome.program = program;
 				outcome.report.windows = rewrites.len();
 				outcome.report.rewrites = rewrites;
-				outcome.report.status = status;
-				outcome.report.fusion = fusion;
 				outcome.allowance = publication;
 			}
-			Ok((None, status, fusion)) => {
-				outcome.report.status = status;
-				outcome.report.fusion = fusion;
-			}
-			Err(failure) => {
-				let (error, fusion) = *failure;
-				outcome.report.fusion = fusion;
-				outcome.report.status = error.exhaustion()?;
-			}
+			Ok(None) => (),
+			Err(error) => outcome.report.status = error.exhaustion()?,
 		}
 		Ok(outcome)
 	}
 }
 
-fn local_program(
-	gates: &[ResolvedGate],
-	wires: &[(Wire, ssa::Place)],
-) -> crate::Result<crate::BoundRegion> {
-	let mut builder = QuantumRegionBuilder::new(wires.len(), 0)?;
-	for resolved in gates {
-		append_local_gate(&mut builder, resolved, wires)?;
-	}
-	builder.finish()?.bind(&[])
-}
-
-#[expect(
-	clippy::redundant_pub_crate,
-	reason = "Shared adapter must not be reexported by the public glob"
-)]
-pub(crate) fn append_local_gate(
+fn append_action(
 	builder: &mut QuantumRegionBuilder,
-	resolved: &ResolvedGate,
-	wires: &[(Wire, ssa::Place)],
+	local: &[crate::QubitId],
+	kind: GateKind,
+	inverse: bool,
+	signs: &[bool],
+	bits: &[u64],
 ) -> crate::Result<()> {
-	let local = resolved
-		.wires
-		.iter()
-		.map(|wire| {
-			builder.qubit(
-				wires
-					.iter()
-					.position(|(known, _)| known == wire)
-					.ok_or(crate::Error::InvalidId)?,
-			)
-		})
-		.collect::<crate::Result<Vec<_>>>()?;
 	let controls = local
 		.iter()
-		.zip(&resolved.controls)
+		.zip(signs)
 		.map(|(&qubit, &positive)| {
 			Control::new(
 				qubit,
@@ -287,30 +254,14 @@ pub(crate) fn append_local_gate(
 			)
 		})
 		.collect::<Vec<_>>();
-	let parameters = resolved
-		.parameters
-		.iter()
-		.copied()
-		.map(f64::from_bits)
-		.collect::<Vec<_>>();
-	if resolved.gate == GateKind::GlobalPhase {
+	let parameters = bits.iter().copied().map(f64::from_bits).collect::<Vec<_>>();
+	if kind == GateKind::GlobalPhase {
 		let angle = Angle::radians(*parameters.first().ok_or(crate::Error::InvalidId)?)?;
-		builder.global_phase(
-			if resolved.inverse {
-				angle.negated()?
-			} else {
-				angle
-			},
-			&controls,
-		)?;
+		builder.global_phase(if inverse { angle.negated()? } else { angle }, &controls)?;
 	} else {
-		let gate = Gate::from_bound(&BoundGate::from_kind(resolved.gate, &parameters)?)?;
+		let gate = Gate::from_bound(&BoundGate::from_kind(kind, &parameters)?)?;
 		builder.gate(
-			if resolved.inverse {
-				gate.adjoint()?
-			} else {
-				gate
-			},
+			if inverse { gate.adjoint()? } else { gate },
 			local.get(controls.len()..).ok_or(crate::Error::InvalidId)?,
 			&controls,
 		)?;
@@ -319,301 +270,6 @@ pub(crate) fn append_local_gate(
 }
 
 type Publication = (Program<Verified>, Vec<StructuredFusion>, BudgetLease);
-type TransformResult = std::result::Result<
-	(
-		Option<Publication>,
-		TerminalStatus,
-		Option<crate::FusionStatus>,
-	),
-	Box<(StructuredTerminalError, Option<crate::FusionStatus>)>,
->;
-#[expect(
-	clippy::too_many_lines,
-	reason = "Keep SSA and native-fragment preparation in a single atomic publication transaction"
-)]
-fn transform(
-	source: &Program<Verified>,
-	terminal: TerminalOptions,
-	options: &TargetOptions,
-	ledger: &BudgetLedger,
-	metadata: u64,
-	report_bytes: usize,
-) -> TransformResult {
-	let mut fusion: Option<crate::FusionStatus> = None;
-	let result: Result<(Option<Publication>, TerminalStatus)> = (|| {
-		// SSA, constants, gates and verifier tables. Existing matrix payloads remain
-		// borrowed from the input and need no second reservation.
-		let mut scratch =
-			ledger.reserve(BudgetCategory::Candidate, 0, metadata.saturating_mul(8))?;
-		#[allow(clippy::collection_is_never_read)]
-		// Keeps RAII BudgetLease tokens alive until return.
-		let mut allowances = Vec::new();
-		let scan_items = source
-			.ssa()
-			.blocks()
-			.iter()
-			.try_fold(0usize, |sum, block| {
-				block.instructions.iter().try_fold(sum, |sum, item| {
-					let extra = match &item.kind {
-						K::Gate {
-							arguments,
-							operands,
-							modifiers,
-							..
-						} => arguments
-							.len()
-							.checked_add(operands.len())
-							.and_then(|n| n.checked_add(modifiers.len())),
-						_ => Some(0),
-					}
-					.ok_or(crate::Error::WorkLimit)?;
-					sum.checked_add(extra)
-						.and_then(|n| n.checked_add(1))
-						.ok_or(crate::Error::WorkLimit)
-				})
-			})?;
-		ledger.reserve(
-			BudgetCategory::Verification,
-			count(scan_items.checked_mul(64).ok_or(crate::Error::WorkLimit)?)?,
-			0,
-		)?;
-		let constants = source
-			.ssa()
-			.blocks()
-			.iter()
-			.flat_map(|block| &block.instructions)
-			.filter_map(|item| match (&item.kind, item.results.as_slice()) {
-				(K::Constant(value), [result]) => Some((result.id, *value)),
-				(K::Capture { index, .. }, [result]) => source
-					.captures()
-					.get(*index)
-					.map(|value| (result.id, *value)),
-				_ => None,
-			})
-			.collect::<BTreeMap<_, ScalarValue>>();
-		let mut raw = source.ssa().clone().into_unverified();
-		let compile = CompileLimits {
-			storage_bytes: usize::try_from(options.limits().max_bytes())
-				.map_err(|_| LanguageError::Budget("terminal storage"))?,
-			..CompileLimits::default()
-		};
-		charge_verification(&raw, ledger)?;
-		let mut values = raw.value_allocator(compile).map_err(LanguageError::from)?;
-		let mut bank = source.oracle_bank().clone();
-		let mut capture = bank.keys().next_back().copied().map_or_else(
-			|| Ok(source.captures().len()),
-			|last| {
-				last.checked_add(1)
-					.map(|next| next.max(source.captures().len()))
-					.ok_or(LanguageError::Budget("terminal capture"))
-			},
-		)?;
-		let original_blocks = raw.blocks.len();
-		let mut rewrites = Vec::new();
-		let mut status = TerminalStatus::Complete;
-		for block_index in 0..original_blocks {
-			let block = raw.blocks.get(block_index).ok_or(crate::Error::InvalidId)?;
-			if raw
-				.regions
-				.get(block.region.index())
-				.ok_or(crate::Error::InvalidId)?
-				.gate
-			{
-				continue;
-			}
-			let mut output = Vec::new();
-			let instructions = block.instructions.clone();
-			let mut offset = 0usize;
-			while offset < instructions.len() {
-				let context = Context {
-					slots: &raw.slots,
-					constants: &constants,
-				};
-				let first = instructions.get(offset).ok_or(crate::Error::InvalidId)?;
-				let Some(first_gate) = exact::gate(first, &context) else {
-					output.push(first.clone());
-					offset = offset
-						.checked_add(1)
-						.ok_or(LanguageError::Budget("terminal offset"))?;
-					continue;
-				};
-				let mut gates = vec![first_gate];
-				let mut end = offset
-					.checked_add(1)
-					.ok_or(LanguageError::Budget("terminal offset"))?;
-				let mut last_gate = offset;
-				while let Some(item) = instructions.get(end) {
-					if gates.len() >= 64 {
-						break;
-					}
-					if let Some(gate) = exact::gate(item, &context) {
-						gates.push(gate);
-						last_gate = end;
-					} else if !matches!(item.kind, K::Constant(_)) {
-						break;
-					}
-					end = end
-						.checked_add(1)
-						.ok_or(LanguageError::Budget("terminal offset"))?;
-				}
-				let operands = gates.iter().try_fold(0usize, |sum, gate| {
-					sum.checked_add(gate.wires.len())
-						.ok_or(crate::Error::WorkLimit)
-				})?;
-				let interface_work = operands
-					.checked_mul(operands)
-					.and_then(|n| n.checked_add(gates.len().checked_mul(256)?))
-					.ok_or(crate::Error::WorkLimit)?;
-				let _interface = ledger.reserve(
-					BudgetCategory::Candidate,
-					count(interface_work)?,
-					count(
-						operands
-							.checked_mul(512)
-							.ok_or(LanguageError::Budget("terminal interface storage"))?,
-					)?,
-				)?;
-				let mut wires = Vec::<(Wire, ssa::Place)>::new();
-				for gate in &gates {
-					for (wire, place) in gate.wires.iter().zip(&gate.places) {
-						if !wires.iter().any(|(known, _)| known == wire) {
-							wires.push((*wire, place.clone()));
-						}
-					}
-				}
-				if gates.len() < 2
-					|| wires.is_empty()
-					|| wires.len() > options.target().deployment().width()
-				{
-					output.extend_from_slice(
-						instructions
-							.get(offset..end)
-							.ok_or(crate::Error::InvalidId)?,
-					);
-					offset = end;
-					continue;
-				}
-				let bound = local_program(&gates, &wires)?;
-				let candidate = crate::optimize::TerminalSearch::run_embedded(
-					&bound,
-					terminal,
-					options.target(),
-					ledger,
-				)?;
-				if matches!(fusion, None | Some(crate::FusionStatus::Complete)) {
-					fusion = Some(candidate.report.fusion_status());
-				}
-				status = match candidate.report.status() {
-					TerminalStatus::Complete => status,
-					other => other,
-				};
-				let Some((fused, lease)) = candidate.winner.filter(|_| {
-					candidate.report.claim().kind() == crate::PassClaim::NumericalRounding
-				}) else {
-					output.extend_from_slice(
-						instructions
-							.get(offset..end)
-							.ok_or(crate::Error::InvalidId)?,
-					);
-					offset = end;
-					continue;
-				};
-				let (fragment, kept_lease) =
-					fragment::freeze(fused, lease, gates.len(), wires.len(), ledger, &mut scratch)?;
-				allowances.push(kept_lease);
-				let region = raw
-					.append_target_oracle_region(capture, wires.len(), &mut values, compile)
-					.map_err(LanguageError::from)?;
-				let kind = K::Call {
-					region,
-					arguments: wires
-						.iter()
-						.map(|(_, place)| ssa::CallArgument::Reference {
-							place: place.clone(),
-							mutable: true,
-						})
-						.collect(),
-					controls: vec![],
-					modifiers: vec![],
-					memory: first.kind.memory().ok_or(crate::Error::InvalidId)?,
-				};
-				for (position, item) in instructions
-					.get(offset..end)
-					.ok_or(crate::Error::InvalidId)?
-					.iter()
-					.enumerate()
-				{
-					if matches!(item.kind, K::Constant(_)) {
-						output.push(item.clone());
-					}
-					if offset.checked_add(position) == Some(last_gate) {
-						output.push(ssa::Instruction {
-							results: item.results.clone(),
-							effect: kind.effect(),
-							accesses: kind.accesses(),
-							kind: kind.clone(),
-							span: first.span,
-						});
-					}
-				}
-				let inputs = instructions
-					.get(offset..end)
-					.ok_or(crate::Error::InvalidId)?
-					.iter()
-					.enumerate()
-					.filter(|(_, item)| matches!(item.kind, K::Gate { .. }))
-					.map(|(position, item)| {
-						Ok(crate::StructuredOccurrence {
-							block: raw
-								.blocks
-								.get(block_index)
-								.ok_or(crate::Error::InvalidId)?
-								.id,
-							instruction: offset
-								.checked_add(position)
-								.ok_or(LanguageError::Budget("terminal source occurrence"))?,
-							memory: exact::memory_result(item)?,
-							span: item.span,
-						})
-					})
-					.collect::<Result<Vec<_>>>()?;
-				rewrites.push(StructuredFusion {
-					inputs,
-					interface: wires.iter().map(|(_, place)| place.clone()).collect(),
-					capture,
-				});
-				bank.insert(capture, fragment);
-				capture = capture
-					.checked_add(1)
-					.ok_or(LanguageError::Budget("terminal capture"))?;
-				offset = end;
-			}
-			raw.blocks
-				.get_mut(block_index)
-				.ok_or(crate::Error::InvalidId)?
-				.instructions = output;
-		}
-		drop(constants);
-		if rewrites.is_empty() {
-			return Ok((None, status));
-		}
-		charge_verification(&raw, ledger)?;
-		let verified = raw.verify_target(compile).map_err(LanguageError::from)?;
-		let published = source.clone().publish_oracles(verified, bank)?;
-		let publication = ledger.publish_structured(
-			&published,
-			scratch,
-			report_bytes.saturating_add(report_storage(&rewrites, rewrites.capacity())),
-			compile.storage_bytes,
-		)?;
-		Ok((Some((published, rewrites, publication)), status))
-	})();
-	match result {
-		Ok((publication, status)) => Ok((publication, status, fusion)),
-		Err(error) => Err(Box::new((error, fusion))),
-	}
-}
-
 #[expect(
 	clippy::redundant_pub_crate,
 	reason = "Shared accounting must not be reexported by the public glob"
@@ -623,7 +279,10 @@ pub(crate) fn charge_verification(raw: &ssa::Program, ledger: &BudgetLedger) -> 
 		sum.checked_add(block.instructions.len())
 			.ok_or(crate::Error::WorkLimit)
 	})?;
-	let blocks = raw.blocks.len();
+	charge_graph(nodes, raw.blocks.len(), ledger)
+}
+
+pub(super) fn charge_graph(nodes: usize, blocks: usize, ledger: &BudgetLedger) -> Result<()> {
 	let work = nodes
 		.checked_mul(nodes)
 		.and_then(|n| {
@@ -635,4 +294,317 @@ pub(crate) fn charge_verification(raw: &ssa::Program, ledger: &BudgetLedger) -> 
 		.ok_or(crate::Error::WorkLimit)?;
 	ledger.reserve(BudgetCategory::Verification, count(work)?, 0)?;
 	Ok(())
+}
+pub(super) fn append_local_gate(
+	builder: &mut QuantumRegionBuilder,
+	gate: &ResolvedGate,
+	wires: &[Wire],
+) -> crate::Result<()> {
+	let local = gate
+		.wires
+		.iter()
+		.map(|wire| {
+			builder.qubit(
+				wires
+					.iter()
+					.position(|w| w == wire)
+					.ok_or(Error::InvalidId)?,
+			)
+		})
+		.collect::<crate::Result<Vec<_>>>()?;
+	append_action(
+		builder,
+		&local,
+		gate.gate,
+		gate.inverse,
+		&gate.controls,
+		&gate.parameters,
+	)
+}
+
+struct Search<'a> {
+	ledger: &'a BudgetLedger,
+	options: &'a TargetOptions,
+	status: TerminalStatus,
+	fusion: Option<FusionStatus>,
+}
+
+struct Proposal {
+	wires: Vec<Wire>,
+	body: OracleFragment,
+	lease: BudgetLease,
+}
+
+fn selections<'a>(
+	block: &'a Block,
+	view: &'a View<'_>,
+) -> impl Iterator<Item = (Vec<usize>, Vec<&'a ResolvedGate>)> {
+	let mut input = block.instructions.iter().enumerate().peekable();
+	// Independent checked groups can overlap. No synthetic call may
+	// run until all held registers have been restored.
+	let mut held = 0usize;
+	std::iter::from_fn(move || {
+		while let Some((index, item)) = input.next() {
+			match item.kind {
+				K::CheckedTake { .. } => held = held.saturating_add(1),
+				K::PutHeld => held = held.saturating_sub(1),
+				_ => (),
+			}
+			if held != 0 {
+				continue;
+			}
+			let Some(first) = view.gate(index) else {
+				continue;
+			};
+			let mut gates = vec![first];
+			let mut positions = vec![index];
+			while gates.len() < 64
+				&& let Some(&(offset, op)) = input.peek()
+			{
+				if let Some(gate) = view.gate(offset) {
+					gates.push(gate);
+					positions.push(offset);
+				} else if !matches!(op.kind, K::Constant(_) | K::Take { .. } | K::Put) {
+					break;
+				}
+				input.next();
+			}
+
+			return Some((positions, gates));
+		}
+		None
+	})
+}
+
+impl Search<'_> {
+	fn propose(
+		&mut self,
+		gates: &[&ResolvedGate],
+		scratch: &mut BudgetLease,
+	) -> Result<Option<Proposal>> {
+		let operands = gates.iter().try_fold(0usize, |sum, gate| {
+			sum.checked_add(gate.wires.len()).ok_or(Error::WorkLimit)
+		})?;
+		let work = operands
+			.checked_mul(operands)
+			.and_then(|n| n.checked_add(gates.len().checked_mul(256)?))
+			.ok_or(Error::WorkLimit)?;
+		let _interface = self.ledger.reserve(
+			BudgetCategory::Candidate,
+			count(work)?,
+			count(operands.saturating_mul(512))?,
+		)?;
+		let mut wires = Vec::new();
+		for gate in gates {
+			for &wire in &gate.wires {
+				if !wires.contains(&wire) {
+					wires.push(wire);
+				}
+			}
+		}
+		if gates.len() < 2
+			|| wires.is_empty()
+			|| wires.len() > self.options.target().deployment().width()
+		{
+			return Ok(None);
+		}
+		let mut builder = QuantumRegionBuilder::new(wires.len(), 0)?;
+		for gate in gates {
+			append_local_gate(&mut builder, gate, &wires)?;
+		}
+		let bound = builder.finish()?.bind(&[])?;
+		let candidate = crate::optimize::TerminalSearch::run_embedded(
+			&bound,
+			self.options.terminal(),
+			self.options.target(),
+			self.ledger,
+		)?;
+		if matches!(self.fusion, None | Some(FusionStatus::Complete)) {
+			self.fusion = Some(candidate.report.fusion_status());
+		}
+		if candidate.report.status() != TerminalStatus::Complete {
+			self.status = candidate.report.status();
+		}
+		let Some((fused, lease)) = candidate
+			.winner
+			.filter(|_| candidate.report.claim().kind() == PassClaim::NumericalRounding)
+		else {
+			return Ok(None);
+		};
+		let (body, lease) =
+			fragment::freeze(fused, lease, gates.len(), wires.len(), self.ledger, scratch)?;
+		Ok(Some(Proposal { wires, body, lease }))
+	}
+
+	fn transform(
+		&mut self,
+		source: &Program<Verified>,
+		metadata: u64,
+		proof: usize,
+	) -> Result<Option<Publication>> {
+		let graph = source.ssa();
+		let captures = source.captures();
+		let mut scratch =
+			self.ledger
+				.reserve(BudgetCategory::Candidate, 0, metadata.saturating_mul(8))?;
+		let work = scan_items(graph)?.checked_mul(64).ok_or(Error::WorkLimit)?;
+		self.ledger.charge_work(count(work)?)?;
+		let compile = CompileLimits {
+			storage_bytes: usize::try_from(scratch.bytes()).map_err(|_| Error::StorageLimit)?,
+			..CompileLimits::default()
+		};
+		let mut editor = Editor::new(graph, captures, compile, work)?;
+		let mut capture = source.oracle_bank().keys().next_back().copied().map_or(
+			Ok(captures.len()),
+			|last| {
+				last.checked_add(1)
+					.map(|id| id.max(captures.len()))
+					.ok_or(LanguageError::Budget("terminal capture"))
+			},
+		)?;
+		let mut bank = source.oracle_bank().clone();
+		let mut windows = Vec::new();
+		let mut fragments = Vec::new();
+		let mut interfaces = Vec::new();
+		for block in graph.blocks() {
+			if graph
+				.regions()
+				.get(block.region.index())
+				.ok_or(Error::InvalidId)?
+				.gate
+			{
+				continue;
+			}
+			let handle = graph.block_handle(block.id).ok_or(Error::InvalidId)?;
+			let view = editor.block(handle)?;
+			for (positions, gates) in selections(block, &view) {
+				let Some(proposal) = self.propose(&gates, &mut scratch)? else {
+					continue;
+				};
+				bank.insert(capture, proposal.body);
+				fragments.push(proposal.lease);
+				interfaces.push((
+					capture,
+					proposal.wires.iter().map(|w| (w.slot, w.index)).collect(),
+				));
+				windows.push(Window {
+					block: handle,
+					positions,
+					interface: Some(proposal.wires),
+					replacement: Replacement::Oracle(capture),
+				});
+				capture = capture
+					.checked_add(1)
+					.ok_or(LanguageError::Budget("terminal capture"))?;
+			}
+		}
+		drop(editor);
+		if windows.is_empty() {
+			return Ok(None);
+		}
+		let edited = apply(graph, windows, captures, self.ledger, &mut scratch)?;
+		let rewrites = edited
+			.rewrites
+			.into_iter()
+			.zip(interfaces)
+			.map(|(edit, (capture, interface))| StructuredFusion {
+				inputs: edit.inputs,
+				outputs: edit.outputs,
+				interface,
+				capture,
+			})
+			.collect::<Vec<_>>();
+		let bytes = proof.saturating_add(report_storage(&rewrites, rewrites.capacity()));
+		let published = source.clone().publish_oracles(edited.program, bank)?;
+		let publication =
+			self.ledger
+				.publish_structured(&published, scratch, bytes, compile.storage_bytes)?;
+		drop(fragments);
+		Ok(Some((published, rewrites, publication)))
+	}
+}
+
+pub(super) fn scan_items(graph: &VerifiedProgram) -> Result<usize> {
+	let mut count = graph.slots().len();
+	for block in graph.blocks() {
+		count = count.saturating_add(block.linear_arguments.len());
+		for op in &block.instructions {
+			let nested = match &op.kind {
+				K::Gate {
+					arguments,
+					modifiers,
+					..
+				} => arguments.len().saturating_add(modifiers.len()),
+				K::Call {
+					arguments,
+					modifiers,
+					..
+				} => arguments.len().saturating_add(modifiers.len()),
+				K::CheckedTake { checks } => checks.len(),
+				_ => 0,
+			};
+			count = count
+				.checked_add(1)
+				.and_then(|n| n.checked_add(op.linear_operands.len()))
+				.and_then(|n| n.checked_add(nested))
+				.ok_or(Error::WorkLimit)?;
+		}
+	}
+	Ok(count)
+}
+
+fn apply(
+	graph: &VerifiedProgram,
+	windows: Vec<Window>,
+	captures: &[ScalarValue],
+	ledger: &BudgetLedger,
+	scratch: &mut BudgetLease,
+) -> Result<crate::structured::edit::Edited> {
+	// Both verification walks and the writer are bounded before editing.
+	let mut nodes = 0usize;
+	let mut added = 0usize;
+	let mut plans = windows.iter().peekable();
+	for block in graph.blocks() {
+		let mut open = 0usize;
+		nodes = nodes
+			.checked_add(block.instructions.len())
+			.ok_or(Error::WorkLimit)?;
+		for (index, op) in block.instructions.iter().enumerate() {
+			match op.kind {
+				K::Take { .. } => open = open.saturating_add(1),
+				K::Put => open = open.saturating_sub(1),
+				_ => (),
+			}
+			if let Some(plan) =
+				plans.next_if(|w| w.block.id() == block.id && w.positions.last() == Some(&index))
+			{
+				// Temporarily close every open tuple, take the call operands,
+				// emit one call, then undo the administrative operations.
+				let width = plan.interface.as_ref().ok_or(Error::InvalidId)?.len();
+				added = added
+					.saturating_add(1)
+					.saturating_add(open.saturating_add(width).saturating_mul(2));
+			}
+		}
+	}
+	charge_graph(nodes, graph.blocks().len(), ledger)?;
+	charge_graph(
+		nodes.saturating_add(added),
+		graph.blocks().len().saturating_add(windows.len()),
+		ledger,
+	)?;
+	let storage_bytes = graph
+		.retained_bytes()
+		.map_err(LanguageError::from)?
+		.saturating_mul(16)
+		.saturating_add(added.saturating_mul(4096));
+	ledger.extend(scratch, count(storage_bytes)?)?;
+	let (work, allowance) = ledger.pass_work(usize::MAX)?;
+	let limits = CompileLimits {
+		storage_bytes,
+		..CompileLimits::default()
+	};
+	let edited = Editor::new(graph, captures, limits, work)?.apply(windows)?;
+	allowance.commit(count(edited.work)?)?;
+	Ok(edited)
 }

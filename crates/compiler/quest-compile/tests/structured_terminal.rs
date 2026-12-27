@@ -129,7 +129,9 @@ fn structured_pipeline_declines_unknown_mpi_communication() -> Result<()> {
 		DeploymentSnapshot::new(DeploymentKind::StateVector, 1, false, true, false, 0, 2, 1)?,
 		CostProfile::NativeV2(NativeWeights::default()),
 	)?);
-	let outcome = TargetOptimizer::from_executable(program, opts)?.optimize()?;
+	let optimizer = TargetOptimizer::from_executable(program.clone(), opts)?;
+	let admitted = optimizer.ledger().usage();
+	let outcome = optimizer.optimize()?;
 	expect_true!(
 		outcome
 			.report()
@@ -137,6 +139,39 @@ fn structured_pipeline_declines_unknown_mpi_communication() -> Result<()> {
 			.contains(&TargetSkippedStage::UnknownCommunication)
 	);
 	expect_eq!(outcome.fused_window_count(), 0);
+
+	// At exactly the work needed to admit the input, local cleanup must
+	// stop. The distributed target skips cleanup and Clifford+T skips fusion.
+	let limits = OptimizationLimits::new(admitted.work, OptimizationLimits::default().max_bytes())?;
+	let local = options(1, ApproximationMode::Disabled)?
+		.target()
+		.deployment();
+	for (deployment, expected) in [
+		(local, StopReason::WorkLimit),
+		(outcome.deployment(), StopReason::Complete),
+	] {
+		let target = OptimizationTarget::once(deployment, CostProfile::CliffordTV2)?;
+		let opts = TargetOptions::default_for(target).with_limits(limits);
+		let publication = TargetOptimizer::from_executable(program.clone(), opts)?.optimize()?;
+		expect_eq!(publication.stop_reason(), expected);
+		expect_eq!(publication.claim().kind(), PassClaim::Unchanged);
+		expect_eq!(
+			publication.as_target_plan().ssa.snapshot(),
+			program.ssa().snapshot()
+		);
+		expect_eq!(
+			publication
+				.report()
+				.skipped_stages()
+				.contains(&TargetSkippedStage::UnknownCommunication),
+			deployment.distributed()
+		);
+		let ledger = publication.ledger().clone();
+		expect_eq!(ledger.usage().work, admitted.work);
+		expect_ge!(ledger.usage().retained_bytes, admitted.retained_bytes);
+		drop(publication);
+		expect_eq!(ledger.usage().retained_bytes, 0);
+	}
 	Ok(())
 }
 
