@@ -18,17 +18,16 @@ use std::collections::BTreeSet;
 type Result<T> = std::result::Result<T, SemanticError>;
 const RADIANS: Type = Type::Scalar(ScalarType::Float(FloatWidth::F64));
 
-#[expect(dead_code, reason = "consumed by whole-table certification in #195")]
 pub(super) struct LocalRoutines<'a> {
 	pub context: Context<'a, RoutineId>,
 	pub reachable: BTreeSet<BlockId>,
 	pub remaining: CompileLimits,
 	pub calls: Vec<Call<'a>>,
+	pub binding_order: BTreeSet<RoutineId>,
 }
 
 // In definition order, even at repeat zero. The two references of a
 // structured operation remain separate when they name the same child.
-#[expect(dead_code, reason = "consumed by whole-table certification in #195")]
 pub(super) struct Call<'a> {
 	pub caller: RoutineId,
 	pub binding: &'a RoutineBinding,
@@ -48,12 +47,9 @@ struct Verifier<'a> {
 	// Which child uses each position in the non-control prefix.
 	wires: Vec<u8>,
 	angle_scratch: usize,
+	binding_order: BTreeSet<RoutineId>,
 }
 
-#[cfg_attr(
-	not(test),
-	expect(dead_code, reason = "called by whole-table certification in #195")
-)]
 pub(super) fn verify(mut cfg: ControlFlow<'_, RoutineId>) -> Result<LocalRoutines<'_>> {
 	let mut edges = 0;
 	let mut width = 0;
@@ -96,6 +92,7 @@ pub(super) fn verify(mut cfg: ControlFlow<'_, RoutineId>) -> Result<LocalRoutine
 		calls: resources::reserve(edges, &mut cfg.remaining)?,
 		wires: resources::reserve(width, &mut cfg.remaining)?,
 		angle_scratch: 0,
+		binding_order: BTreeSet::new(),
 		cfg,
 	};
 	for routine in verifier.cfg.context.program.rows {
@@ -131,6 +128,7 @@ pub(super) fn verify(mut cfg: ControlFlow<'_, RoutineId>) -> Result<LocalRoutine
 		reachable: verifier.cfg.reachable,
 		remaining: verifier.cfg.remaining,
 		calls: verifier.calls,
+		binding_order: verifier.binding_order,
 	})
 }
 

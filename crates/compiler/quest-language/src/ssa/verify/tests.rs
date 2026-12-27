@@ -1,7 +1,5 @@
-//! Hand-edited routine candidates. Exercise acceptance only, without minting
-//! an executable while the whole-table verifier is under construction.
+//! Hand-edited candidates at the public routine verification boundary.
 mod coherent;
-use super::control_flow;
 use crate::{
 	classical::{FloatWidth, ScalarType},
 	quantum::ControlState,
@@ -9,7 +7,7 @@ use crate::{
 	ssa::{
 		Block, CallArgument, CallModifiers, CoherentBody, Instruction, InstructionKind as K,
 		Interface, LinearType, Order, PhaseTerm, Place, RepeatCount, Routine, RoutineAngle,
-		RoutineBody, RoutineId, RoutineKind, RoutineProgram, Slot, Terminator, Type,
+		RoutineBody, RoutineKind, RoutineProgram, Slot, Terminator, Type,
 	},
 };
 use googletest::prelude::*;
@@ -46,9 +44,9 @@ fn main_program() -> Result<RoutineProgram> {
 #[gtest]
 fn main_requires_an_entry_owned_by_the_same_program() -> Result<()> {
 	let mut program = main_program()?;
-	control_flow::<RoutineId>(&program, CompileLimits::default())?;
+	program.clone().verify(CompileLimits::default())?;
 	program.entry = main_program()?.entry;
-	verify_true!(control_flow::<RoutineId>(&program, CompileLimits::default()).is_err())
+	verify_true!(program.verify(CompileLimits::default()).is_err())
 }
 
 fn coherent_root() -> Result<RoutineProgram> {
@@ -96,7 +94,7 @@ fn coherent_root() -> Result<RoutineProgram> {
 fn only_a_coherent_root_can_take_formals_and_it_cannot_have_program_io() -> Result<()> {
 	let mut root = coherent_root()?;
 	let limits = CompileLimits::default();
-	control_flow::<RoutineId>(&root, limits)?;
+	root.clone().verify(limits)?;
 	root.slots.push(Slot {
 		id: root.slot_id(2),
 		region: root.entry,
@@ -106,7 +104,7 @@ fn only_a_coherent_root_can_take_formals_and_it_cannot_have_program_io() -> Resu
 		mutable: false,
 		reference: false,
 	});
-	verify_true!(control_flow::<RoutineId>(&root, limits).is_err())?;
+	verify_true!(root.verify(limits).is_err())?;
 
 	let mut main = main_program()?;
 	let id = main.slot_id(0);
@@ -120,7 +118,7 @@ fn only_a_coherent_root_can_take_formals_and_it_cannot_have_program_io() -> Resu
 		reference: false,
 	});
 	main.routines.first_mut().or_fail()?.parameters.push(id);
-	verify_true!(control_flow::<RoutineId>(&main, limits).is_err())
+	verify_true!(main.verify(limits).is_err())
 }
 
 fn with_bindings() -> Result<RoutineProgram> {
@@ -191,24 +189,24 @@ fn with_bindings() -> Result<RoutineProgram> {
 fn caller_arithmetic_requires_order_even_when_the_prior_token_still_reaches_return() -> Result<()> {
 	let mut program = with_bindings()?;
 	let limits = CompileLimits::default();
-	control_flow::<RoutineId>(&program, limits)?;
+	program.clone().verify(limits)?;
 	let block = program.blocks.first_mut().or_fail()?;
 	let check = block.instructions.last_mut().or_fail()?;
 	block.linear_outputs = vec![check.order.take().or_fail()?.input];
-	verify_true!(control_flow::<RoutineId>(&program, limits).is_err())
+	verify_true!(program.verify(limits).is_err())
 }
 
 #[gtest]
 fn bindings_must_be_a_single_attached_block_of_scalar_work() -> Result<()> {
 	let original = with_bindings()?;
 	let limits = CompileLimits::default();
-	control_flow::<RoutineId>(&original, limits)?;
+	original.clone().verify(limits)?;
 	let mut broken = original.clone();
 	let RoutineBody::Coherent(body) = &mut broken.routines.first_mut().or_fail()?.body else {
 		return fail!("expected coherent root");
 	};
 	body.bindings = None;
-	verify_true!(control_flow::<RoutineId>(&broken, limits).is_err())?;
+	verify_true!(broken.verify(limits).is_err())?;
 
 	let mut broken = original.clone();
 	let block = broken.blocks.first_mut().or_fail()?;
@@ -232,7 +230,7 @@ fn bindings_must_be_a_single_attached_block_of_scalar_work() -> Result<()> {
 		order: None,
 		span: None,
 	});
-	verify_true!(control_flow::<RoutineId>(&broken, limits).is_err())?;
+	verify_true!(broken.verify(limits).is_err())?;
 	let mut broken = original;
 	let mut values = broken.value_allocator(limits)?;
 	let memory = values.allocate(Type::Memory)?;
@@ -251,19 +249,22 @@ fn bindings_must_be_a_single_attached_block_of_scalar_work() -> Result<()> {
 		predecessors: vec![],
 		sealed: true,
 	});
-	verify_true!(control_flow::<RoutineId>(&broken, limits).is_err())
+	verify_true!(broken.verify(limits).is_err())
 }
 
 #[gtest]
 fn budget_covers_the_inline_body_its_binding_block_and_verifier_scratch() -> Result<()> {
 	use crate::diagnostic::ResourceKind;
-	let mut program = with_bindings()?;
-	program
-		.blocks
-		.first_mut()
-		.or_fail()?
-		.linear_outputs
-		.reserve(512);
+	let candidate = || -> Result<RoutineProgram> {
+		let mut program = with_bindings()?;
+		program
+			.blocks
+			.first_mut()
+			.or_fail()?
+			.linear_outputs
+			.reserve(512);
+		Ok(program)
+	};
 	let limits = CompileLimits {
 		// One routine, two blocks, two formals. Two instructions produce
 		// two scalars, with one memory argument, four linear definitions
@@ -272,20 +273,37 @@ fn budget_covers_the_inline_body_its_binding_block_and_verifier_scratch() -> Res
 		slots: 2,
 		nodes: 11,
 		qubits: 1,
-		storage_bytes: program.retained_bytes()?,
 		..CompileLimits::default()
 	};
-	let Err(error) = control_flow::<RoutineId>(&program, limits) else {
-		return fail!("verifier scratch was free");
-	};
-	let usage = error.resource.or_fail()?;
-	verify_eq!(usage.resource, ResourceKind::StorageBytes)?;
-	let bytes = usize::try_from(usage.requested)?;
+	let mut low = candidate()?.retained_bytes()?;
+	let mut bytes = limits.storage_bytes;
+	verify_true!(
+		candidate()?
+			.verify(CompileLimits {
+				storage_bytes: low,
+				..limits
+			})
+			.is_err()
+	)?;
+	while low < bytes {
+		let middle = low.midpoint(bytes);
+		if candidate()?
+			.verify(CompileLimits {
+				storage_bytes: middle,
+				..limits
+			})
+			.is_ok()
+		{
+			bytes = middle;
+		} else {
+			low = middle.checked_add(1).or_fail()?;
+		}
+	}
 	let exact = CompileLimits {
 		storage_bytes: bytes,
 		..limits
 	};
-	control_flow::<RoutineId>(&program, exact)?;
+	candidate()?.verify(exact)?;
 	for (short, resource) in [
 		(
 			CompileLimits { blocks: 1, ..exact },
@@ -308,7 +326,7 @@ fn budget_covers_the_inline_body_its_binding_block_and_verifier_scratch() -> Res
 			ResourceKind::StorageBytes,
 		),
 	] {
-		let Err(error) = control_flow::<RoutineId>(&program, short) else {
+		let Err(error) = candidate()?.verify(short) else {
 			return fail!("accepted short {resource:?} allowance");
 		};
 		verify_eq!(error.resource.or_fail()?.resource, resource)?;
@@ -457,13 +475,13 @@ fn inactive_calls_require_ordered_references_owned_destinations_and_positional_r
 -> Result<()> {
 	let original = mixed_calls()?;
 	let limits = CompileLimits::default();
-	control_flow::<RoutineId>(&original, limits)?;
+	original.clone().verify(limits)?;
 
 	let mut broken = original.clone();
 	let block = broken.blocks.first_mut().or_fail()?;
 	let call = block.instructions.last_mut().or_fail()?;
 	*block.linear_outputs.last_mut().or_fail()? = call.order.take().or_fail()?.input;
-	verify_true!(control_flow::<RoutineId>(&broken, limits).is_err())?;
+	verify_true!(broken.verify(limits).is_err())?;
 
 	let mut broken = original.clone();
 	let block = broken.blocks.first_mut().or_fail()?;
@@ -471,7 +489,7 @@ fn inactive_calls_require_ordered_references_owned_destinations_and_positional_r
 		return fail!("missing caller output");
 	};
 	std::mem::swap(target, control);
-	verify_true!(control_flow::<RoutineId>(&broken, limits).is_err())?;
+	verify_true!(broken.verify(limits).is_err())?;
 
 	let mut broken = original.clone();
 	let block = broken.blocks.first_mut().or_fail()?;
@@ -479,7 +497,7 @@ fn inactive_calls_require_ordered_references_owned_destinations_and_positional_r
 		return fail!("missing coherent call");
 	};
 	*region = coherent_root()?.entry;
-	verify_true!(control_flow::<RoutineId>(&broken, limits).is_err())?;
+	verify_true!(broken.verify(limits).is_err())?;
 
 	let mut broken = original;
 	let block = broken.blocks.first_mut().or_fail()?;
@@ -487,7 +505,7 @@ fn inactive_calls_require_ordered_references_owned_destinations_and_positional_r
 		return fail!("missing effectful call");
 	};
 	modifiers.adjoint = true;
-	verify_true!(control_flow::<RoutineId>(&broken, limits).is_err())
+	verify_true!(broken.verify(limits).is_err())
 }
 
 #[gtest]
@@ -506,7 +524,7 @@ fn zero_repetitions_can_pass_memory_but_cannot_supply_a_procedure_result() -> Re
 		return fail!("missing procedure call");
 	};
 	modifiers.repeat = zero;
-	control_flow::<RoutineId>(&program, limits)?;
+	program.clone().verify(limits)?;
 
 	let mut values = program.value_allocator(limits)?;
 	let result = Type::Scalar(ScalarType::Bool);
@@ -533,7 +551,7 @@ fn zero_repetitions_can_pass_memory_but_cannot_supply_a_procedure_result() -> Re
 		.last_mut()
 		.or_fail()?;
 	call.results.insert(0, values.allocate(result)?);
-	verify_true!(control_flow::<RoutineId>(&program, limits).is_err())?;
+	verify_true!(program.clone().verify(limits).is_err())?;
 
 	let call = program
 		.blocks
@@ -546,6 +564,162 @@ fn zero_repetitions_can_pass_memory_but_cannot_supply_a_procedure_result() -> Re
 		return fail!("missing procedure call");
 	};
 	modifiers.repeat = RepeatCount::ONE.checked_mul(3)?;
-	control_flow::<RoutineId>(&program, limits)?;
+	let result = call.results.first().or_fail()?.id;
+	verify_eq!(
+		program
+			.verify(limits)?
+			.last_invocation(result)
+			.or_fail()?
+			.get(),
+		3
+	)?;
 	Ok(())
+}
+
+#[gtest]
+fn only_an_unchanged_publication_keeps_its_identity_and_captures() -> Result<()> {
+	use crate::ssa::Captures;
+	use crate::{Angle, classical::ScalarValue};
+	let limits = CompileLimits::default();
+	let mut program = with_bindings()?;
+	let block = program.blocks.first_mut().or_fail()?;
+	let first = block.instructions.first_mut().or_fail()?;
+	first.kind = K::Capture {
+		index: 0,
+		ty: first.results.first().or_fail()?.ty.clone(),
+	};
+	let mut values = program.value_allocator(limits)?;
+	let block = program.blocks.first_mut().or_fail()?;
+	let input = block.linear_arguments.last().or_fail()?.id;
+	let output = values.allocate_linear(LinearType::Order)?.id;
+	block.instructions.first_mut().or_fail()?.order = Some(Order { input, output });
+	block
+		.instructions
+		.last_mut()
+		.or_fail()?
+		.order
+		.as_mut()
+		.or_fail()?
+		.input = output;
+
+	let captures = |radians: f64, exact: Angle| -> Result<Captures> {
+		Ok(Captures {
+			scalars: [ScalarValue::floating(FloatWidth::F64, radians)?].into(),
+			exact: std::sync::Arc::new([(0, exact)].into()),
+			..Captures::default()
+		})
+	};
+	verify_true!(program.clone().verify(limits).is_err())?;
+	let first = program
+		.clone()
+		.verify_with_captures(captures(-0.0, Angle::radians(-0.0)?)?, limits)?;
+	let clone = first.clone();
+	verify_eq!(clone.snapshot(), first.snapshot())?;
+	verify_true!(
+		program
+			.clone()
+			.verify_with_captures(captures(-0.0, Angle::pi(0, 1)?)?, limits)
+			.is_err()
+	)?;
+	let next = program.verify_with_captures(captures(0.0, Angle::pi(0, 1)?)?, limits)?;
+	verify_ne!(clone.snapshot(), next.snapshot())?;
+	verify_eq!(
+		clone
+			.captures()
+			.scalars
+			.first()
+			.or_fail()?
+			.to_f64()?
+			.to_bits(),
+		(-0.0_f64).to_bits()
+	)?;
+	verify_eq!(
+		next.captures()
+			.scalars
+			.first()
+			.or_fail()?
+			.to_f64()?
+			.to_bits(),
+		0
+	)?;
+	Ok(())
+}
+
+fn shared_chain(depth: usize) -> Result<RoutineProgram> {
+	use crate::ssa::{CoherentInstruction, CoherentOperation, RoutineBinding};
+	let limits = CompileLimits::default();
+	let mut program = RoutineProgram::with_capacity(depth, 0, 0, limits)?;
+	let mut values = program.value_allocator(limits)?;
+	for index in 0..depth {
+		let order = values.allocate_linear(LinearType::Order)?;
+		let next = index.checked_add(1).or_fail()?;
+		let mut body = CoherentBody {
+			linear_outputs: vec![order.id],
+			linear_arguments: vec![order],
+			..CoherentBody::default()
+		};
+		if next < depth {
+			let child = RoutineBinding {
+				routine: program.routine_id(next),
+				wires: vec![],
+				angles: vec![],
+			};
+			body.instructions.push(CoherentInstruction {
+				operation: CoherentOperation::Conjugation {
+					outside: child.clone(),
+					middle: child,
+				},
+				modifiers: CallModifiers::default(),
+				linear_operands: vec![],
+				linear_results: vec![],
+				span: None,
+			});
+		}
+		program.routines.push(Routine {
+			id: program.routine_id(index),
+			name: format!("f{index}"),
+			kind: RoutineKind::Unitary,
+			result: Type::Void,
+			parameters: vec![],
+			body: RoutineBody::Coherent(body),
+		});
+	}
+	Ok(program)
+}
+
+#[gtest]
+fn frame_limit_counts_stored_frames_without_unrolling_shared_paths() -> Result<()> {
+	use crate::{diagnostic::ResourceKind, semantic::ErrorKind, ssa::CoherentOperation};
+	let limits = CompileLimits {
+		call_depth: 2048,
+		..CompileLimits::default()
+	};
+	let mut program = shared_chain(2048)?;
+	program.entry = program.routine_id(2047);
+	let checked = program.clone().verify(limits)?;
+	verify_eq!(checked.call_frames(program.entry), Some(1))?;
+	verify_eq!(checked.call_frames(program.routine_id(0)), Some(2048))?;
+	let short = CompileLimits {
+		call_depth: 2047,
+		..limits
+	};
+	let error = program.clone().verify(short).err().or_fail()?;
+	let usage = error.resource.or_fail()?;
+	verify_eq!(usage.resource, ResourceKind::CallFrames)?;
+	verify_eq!(usage.requested, 2048)?;
+	// The entry is a leaf. An unreachable zero-repeat edge still closes a cycle.
+	let start = program.routine_id(0);
+	let RoutineBody::Coherent(body) = &mut program.routines.get_mut(2046).or_fail()?.body else {
+		return fail!("expected coherent child");
+	};
+	let site = body.instructions.first_mut().or_fail()?;
+	site.modifiers.repeat = RepeatCount::ONE.checked_mul(0)?;
+	let CoherentOperation::Conjugation { middle, .. } = &mut site.operation else {
+		return fail!("expected conjugation");
+	};
+	middle.routine = start;
+	verify_eq!(
+		program.verify(limits).err().or_fail()?.kind,
+		ErrorKind::ControlFlow
+	)
 }

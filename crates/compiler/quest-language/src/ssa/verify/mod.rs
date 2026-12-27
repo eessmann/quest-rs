@@ -8,6 +8,7 @@ mod instruction;
 mod interfaces;
 mod ownership;
 mod resources;
+pub(super) mod routines;
 mod tables;
 use super::Program;
 use crate::{
@@ -68,7 +69,8 @@ pub(super) struct Summary {
 }
 
 pub(super) fn verify(program: &Program, limits: CompileLimits) -> Result<Summary, SemanticError> {
-	let cfg = control_flow::<crate::ssa::RegionId>(program, limits)?;
+	let admitted = resources::admit(&crate::ssa::RegionId::tables(program), limits)?;
+	let cfg = control_flow::<crate::ssa::RegionId>(program, &admitted)?;
 	calls::verify(cfg)
 }
 
@@ -84,12 +86,11 @@ struct ControlFlow<'a, R: Owner> {
 #[cfg(test)]
 mod tests;
 
-fn control_flow<R: Owner>(
-	candidate: &R::Candidate,
-	limits: CompileLimits,
-) -> Result<ControlFlow<'_, R>, SemanticError> {
+fn control_flow<'a, R: Owner>(
+	candidate: &'a R::Candidate,
+	admitted: &resources::Admission,
+) -> Result<ControlFlow<'a, R>, SemanticError> {
 	let program = R::tables(candidate);
-	let admitted = resources::admit(&program, limits)?;
 	let mut linear = ownership::Ownership::<R>::new(R::tables(candidate), admitted.linear);
 	let context = definitions::collect(program)?;
 	let program = &context.program;

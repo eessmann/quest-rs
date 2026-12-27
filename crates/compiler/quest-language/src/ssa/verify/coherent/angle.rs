@@ -52,10 +52,23 @@ impl Verifier<'_> {
 				.ok_or_else(|| Error::budget("coherent angle scratch overflow"))?,
 		)?;
 		let program = self.cfg.context.program.candidate;
-		for id in angle
+		let parameters = angle
 			.parameters()
-			.map_err(|_| Error::invalid("invalid coherent angle source"))?
-		{
+			.map_err(|_| Error::invalid("invalid coherent angle source"))?;
+		// Binding is caller work. Even cancelled leaves contribute source
+		// obligations, which must precede any effect of the invocation.
+		if parameters.is_empty() {
+			let heap = angle
+				.retained_bytes()
+				.map_err(|_| Error::budget("closed angle storage"))?;
+			self.scratch(crate::ssa::routine::captures::replay_bytes(angle, heap)?)?;
+			angle
+				.evaluate(&std::collections::BTreeMap::new())
+				.map_err(|_| Error::invalid("unrepresentable closed angle source"))?;
+			return Ok(());
+		}
+		self.binding_order.insert(caller.id);
+		for id in parameters {
 			// Control flow already proved that each parameter slot appears
 			// exactly once in the owning routine's formal list.
 			if id.owner() != program.angle_owner

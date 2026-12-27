@@ -1,12 +1,5 @@
 //! Program-local definitions for editing. No candidate is executable by construction.
 
-#[cfg_attr(
-	not(test),
-	expect(
-		dead_code,
-		reason = "the whole-table verifier consumes these bindings in #195"
-	)
-)]
 pub(super) mod captures;
 mod coherent;
 mod retained;

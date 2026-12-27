@@ -72,6 +72,8 @@ fn operand_nodes(op: &Op, storage: usize) -> Result<usize, SemanticError> {
 
 pub(super) struct Admission {
 	pub linear: usize,
+	pub matrix_uses: usize,
+	pub retained: usize,
 	pub remaining: CompileLimits,
 }
 
@@ -83,6 +85,7 @@ pub(super) fn admit<R: Owner>(
 	let mut blocks = program.blocks.len();
 	let mut nodes = program.rows.len();
 	let mut linear = 0;
+	let mut matrix_uses = 0;
 	// The inline coherent body is one additional block. Its optional
 	// scalar binding block is already in the ordinary CFG table.
 	for row in program.signatures() {
@@ -96,6 +99,9 @@ pub(super) fn admit<R: Owner>(
 				nodes = sum([nodes, count])?;
 			}
 			for item in &body.instructions {
+				if matches!(item.operation, Op::Matrix { .. }) {
+					matrix_uses = sum([matrix_uses, 1])?;
+				}
 				let count = operand_nodes(&item.operation, limits.storage_bytes)
 					.map_err(|error| error.at(item.span))?;
 				nodes = sum([nodes, count])?;
@@ -169,7 +175,12 @@ pub(super) fn admit<R: Owner>(
 		bytes(blocks, sum([1536, assignment])?)?,
 	])?;
 	remaining.storage_bytes = charge(ResourceKind::StorageBytes, working, limits.storage_bytes)?;
-	Ok(Admission { linear, remaining })
+	Ok(Admission {
+		linear,
+		matrix_uses,
+		retained,
+		remaining,
+	})
 }
 
 pub(super) fn reserve<T>(

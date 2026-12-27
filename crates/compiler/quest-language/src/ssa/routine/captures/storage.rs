@@ -48,7 +48,7 @@ fn angle_storage(
 	retained: usize,
 	limit: usize,
 ) -> Result<(usize, usize), SemanticError> {
-	let replay = if angle.is_exact() {
+	if angle.is_exact() {
 		let nodes = angle
 			.equivalence_work_estimate()
 			.ok()
@@ -56,17 +56,18 @@ fn angle_storage(
 			.ok_or_else(|| SemanticError::budget("angle source nodes"))?;
 		let stack = bytes::<[usize; 2]>(nodes.max(2))?;
 		admit(retained, stack, limit)?;
-		256 * 1024
-	} else {
-		0
-	};
+	}
 	let heap = angle
 		.retained_bytes()
 		.map_err(|_| SemanticError::budget("angle capture storage"))?;
-	Ok((
-		sum([retained, heap])?,
-		sum([replay, bytes::<[u8; 4]>(heap)?])?,
-	))
+	Ok((sum([retained, heap])?, replay_bytes(angle, heap)?))
+}
+
+// Also used for closed sources in a coherent body. The angle and its
+// source stack are admitted separately before this replay.
+pub(in crate::ssa) fn replay_bytes(angle: &Angle, heap: usize) -> Result<usize, SemanticError> {
+	let replay = if angle.is_exact() { 256 * 1024 } else { 0 };
+	sum([replay, bytes::<[u8; 4]>(heap)?])
 }
 
 pub(super) fn retained(

@@ -9,15 +9,26 @@ use crate::{
 use std::{collections::BTreeMap, sync::Arc};
 
 mod storage;
+pub(in crate::ssa) use storage::replay_bytes;
 #[cfg(test)]
 mod tests;
 
+/// External values for one candidate.
+///
+/// Scalar and exact angle indices share a
+/// namespace. Quantum payloads use a separate namespace. Passing this bank
+/// into verification binds its immutable contents to the resulting snapshot.
 #[derive(Clone, Debug, Default)]
-pub(in crate::ssa) struct Captures {
+pub struct Captures {
 	pub scalars: Arc<[ScalarValue]>,
 	pub exact: Arc<BTreeMap<usize, Angle>>,
 	pub quantum: Arc<BTreeMap<usize, QuantumPayload>>,
 }
+
+// Three Arc headers and two empty map objects. No scalar cells.
+pub(in crate::ssa) const EMPTY_BYTES: usize = size_of::<[usize; 6]>()
+	+ size_of::<BTreeMap<usize, Angle>>()
+	+ size_of::<BTreeMap<usize, QuantumPayload>>();
 
 #[derive(Debug)]
 pub(in crate::ssa) struct BoundCandidate {
@@ -64,6 +75,20 @@ impl BoundCandidate {
 	}
 }
 
+pub(in crate::ssa) fn scalar_span(
+	program: &RoutineProgram,
+	index: usize,
+) -> Option<crate::SourceSpan> {
+	program
+		.blocks
+		.iter()
+		.flat_map(|block| &block.instructions)
+		.find_map(|item| match item.kind {
+			InstructionKind::Capture { index: used, .. } if used == index => item.span,
+			_ => None,
+		})
+}
+
 /// Consume the actual inputs together so a later verifier cannot mutate
 /// the candidate or replace a capture without discarding these checks.
 /// The table and CFG already have an allowance. Charge only the bank and
@@ -75,24 +100,7 @@ pub(in crate::ssa) fn bind(
 	remaining: CompileLimits,
 	matrix_work: usize,
 ) -> Result<BoundCandidate, SemanticError> {
-	let scalar_span = |index| {
-		program
-			.blocks
-			.iter()
-			.flat_map(|block| &block.instructions)
-			.find_map(|item| match item.kind {
-				InstructionKind::Capture { index: used, .. } if used == index => item.span,
-				_ => None,
-			})
-	};
-	let capture_bytes = storage::retained(&captures, remaining.storage_bytes, scalar_span)?;
-	check_matrices(
-		&program,
-		&captures,
-		capture_bytes,
-		remaining.storage_bytes,
-		matrix_work,
-	)?;
+	let scalar_span = |index| scalar_span(&program, index);
 	for item in program.blocks.iter().flat_map(|block| &block.instructions) {
 		if let InstructionKind::Payload { capture } = item.kind
 			&& captures
@@ -117,6 +125,14 @@ pub(in crate::ssa) fn bind(
 			.at(item.span));
 		}
 	}
+	let capture_bytes = storage::retained(&captures, remaining.storage_bytes, scalar_span)?;
+	check_matrices(
+		&program,
+		&captures,
+		capture_bytes,
+		remaining.storage_bytes,
+		matrix_work,
+	)?;
 	// Check every supplied source once, even if a rewrite removed its last use.
 	for (&index, angle) in captures.exact.iter() {
 		let actual = captures
