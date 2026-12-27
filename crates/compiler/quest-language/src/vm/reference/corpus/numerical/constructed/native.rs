@@ -136,6 +136,11 @@ fn channels() -> Result<Cases> {
 	b.measure(q, c)?;
 	b.gate_if(c, false, Gate::X, &[q], &[])?;
 	cases.push(("reset-branch", direct(b)?));
+	Ok(cases)
+}
+
+pub(super) fn zero_projections() -> Result<Cases> {
+	let mut cases = Vec::new();
 	for reset in [false, true] {
 		let mut b = Region::new(1, 1)?;
 		let (q, c) = (b.qubit(0)?, b.bit(0)?);
@@ -219,6 +224,11 @@ fn matrices() -> Result<Cases> {
 	let mut b = Region::new(6, 0)?;
 	b.gate(Gate::H, &[b.qubit(0)?], &[])?;
 	cases.push(("existing-owner", direct(b)?));
+	Ok(cases)
+}
+
+pub(super) fn swap_profiles() -> Result<Cases> {
+	let mut cases = Vec::new();
 	for admit in [false, true] {
 		let mut b = Region::new(6, 0)?;
 		let matrix = op(Mat::from_fn(32, 32, |r, c| {

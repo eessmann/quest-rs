@@ -90,8 +90,7 @@ pub(super) fn programs() -> Result<Cases> {
 	Ok(cases)
 }
 
-fn scores() -> Result<Cases> {
-	let mut cases = Vec::new();
+pub(super) fn sparse_register() -> Result<Cases> {
 	let mut builder = ProgramBuilder::new()?;
 	let register = builder.qubit("q", 1_000_000)?;
 	let a = builder.index(&register, &builder.integer::<64>(1)?)?;
@@ -102,7 +101,11 @@ fn scores() -> Result<Cases> {
 	builder.if_else(&condition, |_| Ok(()), |_| Ok(()))?;
 	builder.gate(G::Cx, &[], &[a.clone(), last])?;
 	builder.gate(G::Tdg, &[], &[a])?;
-	cases.push(("sparse-register", builder.finish()?));
+	Ok(vec![("sparse-register", builder.finish()?)])
+}
+
+fn scores() -> Result<Cases> {
+	let mut cases = Vec::new();
 
 	let mut builder = ProgramBuilder::new()?;
 	let a = builder.qubit("a", 1)?;

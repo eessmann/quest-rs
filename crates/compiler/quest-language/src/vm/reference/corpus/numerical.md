@@ -59,8 +59,16 @@ the prepared-reuse book example at both bindings, distinct and shared
 controlled matrices, nested oracles and adjoints, measurements writing a
 shared bit, and the signed matrix and channel between T and Tdg. They use
 every basis column through four qubits and a uniform superposition on every
-width to populate all signed control sectors. Density comparisons run
-through six qubits. Channels require density matrices. The two zero-matrix
+width to populate all signed control sectors. Standard cases above four
+qubits also assign a distinct phase to each basis component, so a
+permutation changes the state. For the two six-qubit swap profiles a
+known answer sends column 0 to column 1. A second input carries amplitudes
+½, −½, i/2 and −i/2 in columns 1, 2, 32 and 34. They must appear in
+columns 0, 2, 33 and 34 respectively, exercising both control polarities
+and unchanged columns. Both inputs run on vectors and density matrices.
+
+Density comparisons run through six qubits. Channels require density
+matrices. The two zero-matrix
 cases require measurement or reset to fail on a state vector. The 144
 [QSVT inputs](numerical/constructed/transform.rs) use state vectors, the
 original deterministic angle stream, both projector choices, all twelve
