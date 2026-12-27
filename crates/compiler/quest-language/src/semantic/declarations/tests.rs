@@ -498,7 +498,7 @@ fn structured_calls_preserve_shared_imports_and_independent_capture_namespaces()
 		policy,
 		limits,
 	)?);
-	let handles = [child.clone(), child];
+	let handles = [child.clone(), child].map(super::Declaration::Gate);
 	let channel = KrausChannel::new(vec![matrix.clone()], 1.0e-7, policy)?;
 	let values = Captures {
 		quantum: std::collections::BTreeMap::from([(0, QuantumPayload::Channel(channel))]).into(),
@@ -586,8 +586,8 @@ fn declarations_share_one_child_but_keep_independently_bound_owners_apart() -> R
 fn structured_counts_use_the_wrapped_handle_capability_before_simplification() -> Result<()> {
 	let limits = CompileLimits::default();
 	let exact = exact(1, 0)?;
-	let strong = [Callee::Unitary(exact.clone())];
-	let weak = [Callee::Numerical(exact.into())];
+	let strong = [super::Declaration::Gate(Callee::Unitary(exact.clone()))];
+	let weak = [super::Declaration::Gate(Callee::Numerical(exact.into()))];
 	let values = Captures::default();
 	for (source, legal) in [
 		(

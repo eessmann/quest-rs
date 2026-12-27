@@ -217,7 +217,7 @@ impl Compiler {
 						let params = (0..targets.len())
 							.map(|i| (format!("q{i}"), Type::Qubit(1), true, true))
 							.collect();
-						self.declare_function(&name, params, Type::Void, true, &[])?;
+						self.declare_function(&name, params, Type::Void, true, Some(&[]))?;
 						let region = self.program.regions.last_mut().ok_or_else(|| {
 							SemanticError::invalid("missing finite oracle region")
 						})?;

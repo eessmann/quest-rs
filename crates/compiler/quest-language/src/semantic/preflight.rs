@@ -149,11 +149,11 @@ impl<'a> Scan<'a> {
 				}
 			}
 			S::GateDeclaration { body, .. } => self.body(body, depth)?,
-			S::Subroutine {
-				parameters,
-				result,
-				body,
-				..
+			S::ProcedureImport {
+				parameters, result, ..
+			}
+			| S::Subroutine {
+				parameters, result, ..
 			} => {
 				for parameter in parameters {
 					self.push(Node::Type(&parameter.ty), depth)?;
@@ -161,7 +161,9 @@ impl<'a> Scan<'a> {
 				if let Some(ty) = result {
 					self.push(Node::Type(ty), depth)?;
 				}
-				self.body(body, depth)?;
+				if let S::Subroutine { body, .. } = &statement.kind {
+					self.body(body, depth)?;
+				}
 			}
 			S::Barrier(values)
 			| S::Payload {

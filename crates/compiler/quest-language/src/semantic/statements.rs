@@ -114,6 +114,7 @@ impl Compiler {
 				modifiers,
 			} => self.gate(name, arguments, operands, modifiers, span),
 			S::Routine { .. }
+			| S::ProcedureImport { .. }
 			| S::Oracle { .. }
 			| S::GateDeclaration { .. }
 			| S::Subroutine { .. } => {

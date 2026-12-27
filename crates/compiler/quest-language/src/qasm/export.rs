@@ -308,7 +308,7 @@ impl Writer {
 				}
 				Ok(())
 			}
-			StatementKind::Routine { name, .. } => {
+			StatementKind::ProcedureImport { name, .. } | StatementKind::Routine { name, .. } => {
 				Err(unsupported(&format!("unresolved routine {name}")))
 			}
 			StatementKind::Oracle { .. } | StatementKind::Payload { .. } => Err(unsupported(
