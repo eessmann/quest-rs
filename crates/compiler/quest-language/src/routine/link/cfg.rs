@@ -6,12 +6,66 @@ use crate::{
 	ssa::{
 		self, BlockId, CallArgument, CallModifiers, Check, InstructionKind as K, Place,
 		PowerFactor, RepeatCount, Repetition, RoutineId, Terminator, ValueId,
+		bindings::{Action, BlockSource, Target},
 	},
 };
 
 pub(super) type Block = ssa::Block<RoutineId, CallModifiers<Repetition>>;
 
+impl<'a> Source<'a> {
+	pub(super) fn checkpoints(self, id: BlockId) -> Option<&'a BlockSource> {
+		self.program.source.get(id.index()).and_then(Option::as_ref)
+	}
+}
+
 impl Rebase<'_> {
+	// The path's block and instruction numbers belong to the original
+	// source. Only the SSA references and source spans are program-local.
+	pub(super) fn checkpoints(
+		&mut self,
+		source: Source<'_>,
+		id: BlockId,
+	) -> Result<Option<BlockSource>> {
+		let Some(mut record) = source.checkpoints(id).cloned() else {
+			return Ok(None);
+		};
+		record.routine = self.routine(source, record.routine)?;
+		for step in record.path.iter_mut().flat_map(|block| &mut block.steps) {
+			step.span = self.span(source, step.span)?;
+			self.action(source, &mut step.action)
+				.map_err(|e| e.at(step.span))?;
+		}
+		Ok(Some(record))
+	}
+
+	fn action(&self, source: Source<'_>, action: &mut Action) -> Result<()> {
+		let places = match action {
+			Action::Scalar(result) => {
+				*result = self.value(source, *result)?;
+				return Ok(());
+			}
+			Action::Barrier(places) => places,
+			Action::Quantum {
+				target,
+				arguments,
+				operands,
+				..
+			} => {
+				if let Target::Call(id) = target {
+					*id = self.routine(source, *id)?;
+				}
+				for id in arguments {
+					*id = self.value(source, *id)?;
+				}
+				operands
+			}
+		};
+		for place in places {
+			self.place(source, place)?;
+		}
+		Ok(())
+	}
+
 	pub(super) fn block_id(&self, source: Source<'_>, id: BlockId) -> Result<BlockId> {
 		self.blocks
 			.get(&(source.snapshot, id))

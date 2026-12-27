@@ -15,6 +15,7 @@ impl RoutineProgram {
 	pub fn retained_bytes(&self) -> Result<usize, SemanticError> {
 		sum([
 			size_of::<Self>(),
+			self.source.heap()?,
 			self.routines.heap()?,
 			self.blocks.heap()?,
 			self.slots.heap()?,

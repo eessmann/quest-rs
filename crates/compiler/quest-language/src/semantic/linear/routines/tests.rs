@@ -9,7 +9,7 @@ fn check(text: &str, limits: CompileLimits) -> Result<crate::ssa::VerifiedRoutin
 	let source = SourceSnapshot::new(SourceId::new(1), "routines", text);
 	let syntax = parse_source(&source)?;
 	let draft = compile::compile(&syntax, limits)?;
-	Ok(super::lower(draft, limits)?.program.verify(limits)?)
+	Ok(super::lower(draft, limits)?.verify(limits)?)
 }
 
 #[gtest]
@@ -273,6 +273,7 @@ fn shared_calls_use_only_the_selected_static_paths_and_one_frame_per_level() -> 
 
 #[gtest]
 fn phases_and_radians_keep_one_admission_cost_at_zero_one_and_a_million() -> Result<()> {
+	use crate::diagnostic::ResourceKind;
 	let text = include_str!("../../../vm/reference/corpus/runner/static_phase.qasm");
 	let admit = |count| {
 		check(
@@ -280,9 +281,60 @@ fn phases_and_radians_keep_one_admission_cost_at_zero_one_and_a_million() -> Res
 			CompileLimits::default(),
 		)
 	};
-	let once = admit(1)?.retained_bytes();
-	verify_eq!(admit(0)?.retained_bytes(), once)?;
-	verify_eq!(admit(1_000_000)?.retained_bytes(), once)
+	let once = admit(1)?;
+	// Measure the exact allowance of one invocation. Both the inactive
+	// call and a million repetitions must fit the same allowance and
+	// still reject a one-unit shortfall.
+	let minimum = |max: usize, limits: fn(usize) -> CompileLimits| -> Result<usize> {
+		let (mut low, mut high) = (0_usize, max);
+		while low < high {
+			let middle = low.midpoint(high);
+			if once.program().clone().verify(limits(middle)).is_ok() {
+				high = middle;
+			} else {
+				low = middle.checked_add(1).or_fail()?;
+			}
+		}
+		Ok(high)
+	};
+	let defaults = CompileLimits::default();
+	let nodes = minimum(defaults.nodes, |nodes| CompileLimits {
+		nodes,
+		..CompileLimits::default()
+	})?;
+	let storage_bytes = minimum(defaults.storage_bytes, |storage_bytes| CompileLimits {
+		storage_bytes,
+		..CompileLimits::default()
+	})?;
+	let exact = CompileLimits {
+		nodes,
+		storage_bytes,
+		..defaults
+	};
+	for count in [0, 1, 1_000_000] {
+		let checked = admit(count)?;
+		verify_eq!(checked.retained_bytes(), once.retained_bytes())?;
+		let verify = |limits| checked.program().clone().verify(limits);
+		verify(exact)?;
+		let short_work = CompileLimits {
+			nodes: nodes.checked_sub(1).or_fail()?,
+			..exact
+		};
+		let short_storage = CompileLimits {
+			storage_bytes: storage_bytes.checked_sub(1).or_fail()?,
+			..exact
+		};
+		for (limits, kind) in [
+			(short_work, ResourceKind::CompileNodes),
+			(short_storage, ResourceKind::StorageBytes),
+		] {
+			verify_eq!(
+				verify(limits).err().or_fail()?.resource.or_fail()?.resource,
+				kind
+			)?;
+		}
+	}
+	Ok(())
 }
 
 #[gtest]
@@ -387,4 +439,299 @@ fn every_definition_must_fit_before_the_table_is_built() -> Result<()> {
 		verify_eq!(error.requested, 5)?;
 	}
 	Ok(())
+}
+
+#[gtest]
+fn a_child_cannot_bind_a_later_parent_expression() -> Result<()> {
+	use crate::ssa::{CoherentOperation, RoutineBody};
+	let limits = CompileLimits::default();
+	let text = include_str!("../../../vm/reference/corpus/runner/nested_call.qasm");
+	let original = check(text, limits)?;
+	let mut candidate = original.program().clone();
+	let outer = candidate
+		.routines
+		.iter_mut()
+		.find(|r| r.name == "outer")
+		.or_fail()?;
+	let RoutineBody::Coherent(body) = &mut outer.body else {
+		return fail!("expected a gate");
+	};
+	let later = body
+		.instructions
+		.iter()
+		.rev()
+		.find_map(|op| match &op.operation {
+			CoherentOperation::Gate { angles, .. } => angles.first().cloned(),
+			_ => None,
+		})
+		.or_fail()?;
+	let child = body
+		.instructions
+		.iter_mut()
+		.find_map(|op| match &mut op.operation {
+			CoherentOperation::Call(binding) => binding.angles.first_mut(),
+			_ => None,
+		})
+		.or_fail()?;
+	*child = later;
+	verify_true!(candidate.verify(limits).is_err())
+}
+
+#[gtest]
+fn a_shared_child_keeps_distinct_actual_arguments_even_in_an_unused_gate() -> Result<()> {
+	use crate::ssa::{CoherentOperation, RoutineBody};
+	let limits = CompileLimits::default();
+	let original = check(
+		"gate leaf(t) a { rz(1 / t) a; }
+		gate pair(t) a { leaf(t) a; pow(0) @ leaf(t-1) a; }
+		qubit q;",
+		limits,
+	)?;
+	let mut changed = original.program().clone();
+	let pair = changed
+		.routines
+		.iter_mut()
+		.find(|r| r.name == "pair")
+		.or_fail()?;
+	let RoutineBody::Coherent(body) = &mut pair.body else {
+		return fail!("expected a gate");
+	};
+	let mut calls = body
+		.instructions
+		.iter_mut()
+		.filter_map(|item| match &mut item.operation {
+			CoherentOperation::Call(binding) => Some(binding),
+			_ => None,
+		});
+	let earlier = calls.next().or_fail()?.angles.clone();
+	calls.next().or_fail()?.angles = earlier;
+	verify_true!(changed.verify(limits).is_err())
+}
+
+#[gtest]
+fn a_source_barrier_requires_order_through_a_zero_power_and_a_wrapper() -> Result<()> {
+	use crate::ssa::InstructionKind;
+	let limits = CompileLimits::default();
+	let original = check(
+		"gate fenced a { barrier a; }
+		gate wrap a { pow(0) @ fenced a; }
+		def use_wire(qubit q) { wrap q; } qubit q;",
+		limits,
+	)?;
+	let mut changed = original.program().clone();
+	let block = changed
+		.blocks
+		.iter_mut()
+		.find(|b| {
+			b.instructions
+				.iter()
+				.any(|op| matches!(op.kind, InstructionKind::Call { .. }))
+		})
+		.or_fail()?;
+	for item in &mut block.instructions {
+		if let Some(order) = item.order.take() {
+			*block.linear_outputs.last_mut().or_fail()? = order.input;
+		}
+	}
+	verify_true!(changed.verify(limits).is_err())
+}
+
+const UNUSED: &str = "gate leaf a,b { cx b,a; }
+	gate checked(t) a,b {
+		if (true) { gphase(2); negctrl @ x a,b; }
+		pow(0) @ leaf a[int(t)],a[int(t)-1];
+		barrier b;
+	} qubit q;";
+
+#[gtest]
+fn a_zero_power_with_colliding_formals_still_checks_the_child_and_the_source_tuple() -> Result<()> {
+	use crate::ssa::bindings::{Action, Site, Target};
+	let limits = CompileLimits::default();
+	let original = check(UNUSED, limits)?;
+	let gate = original
+		.program()
+		.routines
+		.iter()
+		.find(|r| r.name == "checked")
+		.or_fail()?;
+	expect_eq!(original.call_frames(gate.id), Some(2));
+	let other = *gate.parameters.last().or_fail()?;
+	let foreign = check(UNUSED, limits)?.program().entry;
+	for edit in 0..6 {
+		let mut program = original.program().clone();
+		let record = program
+			.source
+			.iter_mut()
+			.flatten()
+			.find(|r| r.routine == gate.id)
+			.or_fail()?;
+		let (target, arguments, operands) = record
+			.path
+			.iter_mut()
+			.flat_map(|b| &mut b.steps)
+			.find_map(|step| match &mut step.action {
+				Action::Quantum {
+					target,
+					arguments,
+					operands,
+					site: Site::Collision(_),
+				} => Some((target, arguments, operands)),
+				_ => None,
+			})
+			.or_fail()?;
+		let first = operands.first_mut().or_fail()?;
+		match edit {
+			0 => first.slot = other,
+			1 => *target = Target::Call(foreign),
+			2 => *target = Target::Gate(crate::GateKind::X),
+			3 => arguments.push(*first.indices.first().or_fail()?),
+			4 => {
+				operands.pop();
+			}
+			_ => first
+				.indices
+				.push(crate::ssa::ValueId::new(foreign.owner(), 0)),
+		}
+		expect_true!(program.verify(limits).is_err(), "edit {edit}");
+	}
+	Ok(())
+}
+
+#[gtest]
+fn source_order_includes_blocks_phase_conversion_controls_and_barrier() -> Result<()> {
+	use crate::ssa::bindings::{Action, Site};
+	let limits = CompileLimits::default();
+	let original = check(UNUSED, limits)?;
+	let gate = original
+		.program()
+		.routines
+		.iter()
+		.find(|r| r.name == "checked")
+		.or_fail()?;
+	for edit in 0..7 {
+		let mut program = original.program().clone();
+		let record = program
+			.source
+			.iter_mut()
+			.flatten()
+			.find(|r| r.routine == gate.id)
+			.or_fail()?;
+		match edit {
+			0 => record.path.first_mut().or_fail()?.next = None,
+			1 => record.path.clear(),
+			2 => {
+				for block in &mut record.path {
+					block
+						.steps
+						.retain(|s| !matches!(s.action, Action::Barrier(_)));
+				}
+			}
+			3 => {
+				let places = record
+					.path
+					.iter_mut()
+					.flat_map(|b| &mut b.steps)
+					.find_map(|s| match &mut s.action {
+						Action::Quantum {
+							site: Site::Operation(_),
+							operands,
+							..
+						} => Some(operands),
+						_ => None,
+					})
+					.or_fail()?;
+				places.reverse();
+			}
+			4 => {
+				let phase = record
+					.path
+					.iter_mut()
+					.flat_map(|b| &mut b.steps)
+					.find(|s| {
+						matches!(
+							s.action,
+							Action::Quantum {
+								site: Site::Phase(_),
+								..
+							}
+						)
+					})
+					.or_fail()?;
+				phase.scalars.end = phase.scalars.start;
+			}
+			5 => {
+				let last = record.path.last_mut().or_fail()?;
+				last.steps.reverse();
+			}
+			_ => {
+				program.source.pop();
+			}
+		}
+		expect_true!(program.verify(limits).is_err(), "edit {edit}");
+	}
+	Ok(())
+}
+
+#[gtest]
+fn linking_keeps_a_child_referenced_only_by_a_collision_and_its_source_locations() -> Result<()> {
+	use crate::{
+		Routine, Unitary,
+		routine::link::{Import, link},
+		ssa::RoutineBody,
+	};
+	let limits = CompileLimits::default();
+	let library = check(UNUSED, limits)?;
+	let id = library
+		.program()
+		.routines
+		.iter()
+		.find(|r| r.name == "checked")
+		.or_fail()?
+		.id;
+	let handle = Routine::<Unitary>::from_verified(&library, id)?;
+	let caller = check(
+		include_str!("../../../vm/reference/corpus/runner/nested_call.qasm"),
+		limits,
+	)?;
+	let local = caller.program().routine_id(caller.program().routines.len());
+	let linked = link(
+		caller.program(),
+		caller.captures(),
+		&[Import::new(local, &handle)],
+		limits,
+	)?;
+	let definition = linked
+		.verified()
+		.program()
+		.routines
+		.iter()
+		.find(|r| r.name == "checked")
+		.or_fail()?;
+	verify_eq!(linked.verified().call_frames(definition.id), Some(2))?;
+	let RoutineBody::Coherent(body) = &definition.body else {
+		return fail!("expected a gate");
+	};
+	let location = body.phase.first().or_fail()?.span.or_fail()?;
+	verify_eq!(
+		linked.source_origin(location.source()),
+		Some((Some(library.snapshot()), SourceId::new(1)))
+	)
+}
+
+#[gtest]
+fn the_selected_binding_path_cannot_revisit_a_source_block() -> Result<()> {
+	let limits = CompileLimits::default();
+	let checked = check(UNUSED, limits)?;
+	let mut changed = checked.program().clone();
+	let path = &mut changed
+		.source
+		.iter_mut()
+		.flatten()
+		.find(|r| r.path.len() > 1)
+		.or_fail()?
+		.path;
+	let entry = path.first().or_fail()?.index;
+	path.first_mut().or_fail()?.next = Some(entry);
+	path.get_mut(1).or_fail()?.index = entry;
+	verify_true!(changed.verify(limits).is_err())
 }
