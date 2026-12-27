@@ -40,6 +40,18 @@ pub struct MatrixRequest<'a> {
 pub type MatrixHandler<B> =
 	fn(&mut B, MatrixRequest<'_>) -> Result<(), <B as QuantumBackend>::Error>;
 
+/// A checked Kraus channel and its ordered target wires.
+#[derive(Debug, Clone, Copy)]
+pub struct ChannelRequest<'a> {
+	pub capture: usize,
+	pub channel: &'a crate::KrausChannel,
+	pub targets: &'a [usize],
+}
+
+/// Apply a borrowed channel to the ordered targets.
+pub type ChannelHandler<B> =
+	fn(&mut B, ChannelRequest<'_>) -> Result<(), <B as QuantumBackend>::Error>;
+
 /// A retained oracle request; the backend resolves only the local capture ID.
 #[derive(Debug, Clone, Copy)]
 pub struct OracleRequest<'a> {
@@ -67,6 +79,8 @@ pub trait QuantumBackend {
 
 	/// Handler for matrices in a checked routine program.
 	const MATRIX: Option<MatrixHandler<Self>> = None;
+	/// Handler for channels in a checked routine program.
+	const CHANNEL: Option<ChannelHandler<Self>> = None;
 	/// Handler for numerical payloads identified by a program-local capture index.
 	const PAYLOAD: Option<PayloadHandler<Self>> = None;
 	/// Handler for retained oracle calls.
@@ -94,6 +108,31 @@ pub trait QuantumBackend {
 	/// # Errors
 	/// Returns the backend error if the barrier fails.
 	fn barrier(&mut self, qubits: &[usize]) -> Result<(), Self::Error>;
+}
+
+/// Optional operations admitted for this particular checked owner.
+/// Both successors count, even when one is never taken on this run.
+pub(super) struct Handlers<'a, B: QuantumBackend> {
+	pub program: &'a ssa::VerifiedRoutineProgram,
+	pub matrix: Option<MatrixHandler<B>>,
+	pub channel: Option<ChannelHandler<B>>,
+}
+
+impl<'a, B: QuantumBackend> Handlers<'a, B> {
+	pub fn admit(program: &'a ssa::VerifiedRoutineProgram) -> Result<Self, RuntimeError<B::Error>> {
+		let required = program.requirements();
+		if required.matrix() && B::MATRIX.is_none() {
+			return Err(Fault::bare(RuntimeCause::Unsupported("matrix")).finish());
+		}
+		if required.channel() && B::CHANNEL.is_none() {
+			return Err(Fault::bare(RuntimeCause::Unsupported("channel")).finish());
+		}
+		Ok(Self {
+			program,
+			matrix: B::MATRIX,
+			channel: B::CHANNEL,
+		})
+	}
 }
 
 /// Owned classical input or output, including nested fixed arrays.
@@ -144,7 +183,7 @@ pub struct AdmittedInputs<'a> {
 impl RunInputs {
 	pub(super) fn admit_slots<E>(
 		&self,
-		slots: &[ssa::Slot],
+		slots: &[ssa::Slot<impl Copy>],
 		snapshot: ssa::SnapshotId,
 		locate: impl FnOnce(
 			ssa::SlotId,

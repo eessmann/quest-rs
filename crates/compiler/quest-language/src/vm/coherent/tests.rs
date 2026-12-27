@@ -148,13 +148,12 @@ impl Call<'_> {
 			completed_measurements: 0,
 			completed_resets: 0,
 		};
-		Coherent::new(program, self.limits, self.controls.len())?.execute(
-			invocation,
-			progress,
-			self.operands,
-			self.controls,
-			backend,
-		)
+		Coherent::new(
+			&crate::vm::interface::Handlers::admit(program)?,
+			self.limits,
+			self.controls.len(),
+		)?
+		.execute(invocation, progress, self.operands, self.controls, backend)
 	}
 }
 
@@ -351,7 +350,7 @@ fn a_million_fixed_calls_take_the_same_memory_and_binding_steps_as_one() -> Resu
 			steps: count.checked_add(6).or_fail()?,
 			storage_bytes: 4096,
 		};
-		let bytes = Coherent::<Counter>::storage_bytes(&checked, limits, 0).or_fail()?;
+		let bytes = super::storage_bytes(&checked, limits, 0).or_fail()?;
 		verify_le!(bytes, 4096)?;
 		limits.storage_bytes = bytes;
 		let run = |limits, counter: &mut Counter| {

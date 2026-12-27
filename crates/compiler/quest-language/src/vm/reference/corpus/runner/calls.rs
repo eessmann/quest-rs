@@ -66,10 +66,25 @@ impl QuantumBackend for Trace {
 	}
 }
 
+struct Program {
+	original: reference::Comparison,
+	checked: crate::ssa::VerifiedRoutineProgram,
+}
+
+fn program(name: &str, source: &str) -> Result<Program> {
+	let module = import(name, source)?.into_typed();
+	let checked =
+		crate::semantic::linked(module.syntax(), crate::semantic::CompileLimits::default())?;
+	Ok(Program {
+		original: reference::comparison(module)?,
+		checked,
+	})
+}
+
 // Compare the public paths with a fresh lowering, then check the common
 // observation against a worked example. Preparation has its own budget.
 fn observe(
-	program: &reference::Comparison,
+	program: &Program,
 	inputs: &RunInputs,
 	limits: InterpreterLimits,
 	vector: Vector,
@@ -79,8 +94,17 @@ fn observe(
 		gates: Vec::new(),
 	};
 	let mut old = initial.clone();
-	let expected = reference::run(&program.draft, &mut old, inputs, &[], limits);
-	let checked = &program.checked;
+	let expected = reference::run(&program.original.draft, &mut old, inputs, &[], limits);
+	let mut direct = initial.clone();
+	let run = crate::vm::direct::run(
+		program.checked.runnable().or_fail()?,
+		&mut direct,
+		inputs,
+		limits,
+	);
+	compare((&expected, &old.vector), (&run, &direct.vector))?;
+	verify_eq!(direct.gates, old.gates)?;
+	let checked = &program.original.checked;
 	let dispatch = prepare_dispatch(checked, &[], InterpreterLimits::default())?;
 	let vm = Interpreter::new(limits);
 	for prepared in [false, true] {
@@ -97,7 +121,7 @@ fn observe(
 }
 
 fn nested(theta: f64, count: i128, seed: u64) -> Result<(Execution, Trace)> {
-	let program = reference::comparison(import("nested call", NESTED)?.into_typed())?;
+	let program = program("nested call", NESTED)?;
 	let mut inputs = RunInputs::default();
 	inputs.insert(
 		"theta",
@@ -200,7 +224,7 @@ fn successful_signed_broadcast_keeps_seeded_outputs_and_phase() -> Result<()> {
 fn counted_broadcasts_preserve_conditional_phase_and_distinguish_lane_order() -> Result<()> {
 	use GateKind::{Cx, GlobalPhase};
 	let source = include_str!("counted.qasm");
-	let program = reference::comparison(import("counted", source)?.into_typed())?;
+	let program = program("counted", source)?;
 	// When q[0] is clear each pulse contributes pi/4 on each lane.
 	// Exactly one of the pulse and the final builtin flips both targets
 	// if either source bit is set. Two repetitions undo both flips.
@@ -267,7 +291,7 @@ const REPEATED: &str = include_str!("repeated_adjoint.qasm");
 
 #[gtest]
 fn one_missing_replay_step_refuses_the_whole_call() -> Result<()> {
-	let program = reference::comparison(import("repeat", REPEATED)?.into_typed())?;
+	let program = program("repeat", REPEATED)?;
 	// Seven caller steps, twelve for each lane and eighteen dispatches.
 	// The caller's terminator needs one more step after the last request.
 	for steps in [50, 49, 48] {
@@ -305,7 +329,7 @@ fn one_missing_replay_step_refuses_the_whole_call() -> Result<()> {
 #[gtest]
 fn adjoint_reverses_both_lanes_and_gates_and_controls_the_phase() -> Result<()> {
 	use GateKind::{GlobalPhase, S, X};
-	let program = reference::comparison(import("repeat", REPEATED)?.into_typed())?;
+	let program = program("repeat", REPEATED)?;
 	let mut expected = Vec::new();
 	for _ in 0..3 {
 		for target in [2, 1] {
@@ -351,7 +375,7 @@ fn adjoint_reverses_both_lanes_and_gates_and_controls_the_phase() -> Result<()> 
 fn nested_phases_distinguish_both_sign_orders_and_both_angle_bindings() -> Result<()> {
 	use std::f64::consts::FRAC_PI_8;
 	let text = include_str!("static_phase.qasm");
-	let program = reference::comparison(import("nested phases", text)?.into_typed())?;
+	let program = program("nested phases", text)?;
 	// On q0=1,q3=0 the first binding gives -(pi/2) + pi/8 per twist,
 	// repeated three times backwards. With the signs reversed the second
 	// binding gives pi/8 per twist, three times forwards. The extra phase
@@ -382,7 +406,7 @@ fn nested_phases_distinguish_both_sign_orders_and_both_angle_bindings() -> Resul
 #[gtest]
 fn final_shared_path_matches_the_source_failure_and_step_boundary() -> Result<()> {
 	let source = include_str!("shared.qasm");
-	let program = reference::comparison(import("shared", source)?.into_typed())?;
+	let program = program("shared", source)?;
 	for steps in [37_873, 37_874] {
 		let limits = InterpreterLimits {
 			steps,
@@ -407,6 +431,77 @@ fn final_shared_path_matches_the_source_failure_and_step_boundary() -> Result<()
 			source.find("1.0 /").or_fail()?
 		)?;
 		verify_that!(trace.gates, is_empty())?;
+	}
+	Ok(())
+}
+
+#[gtest]
+fn changing_inputs_on_one_snapshot_preserves_nested_progress_at_any_step() -> Result<()> {
+	use proptest::test_runner::{Config, RngAlgorithm, TestCaseError, TestRng, TestRunner};
+	let program = program("changing bindings", NESTED)?;
+	let mut runner = TestRunner::new_with_rng(
+		Config {
+			failure_persistence: None,
+			..Config::default()
+		},
+		TestRng::deterministic_rng(RngAlgorithm::ChaCha),
+	);
+	verify_gt!(runner.config().cases, 0)?;
+	let cases = (-3_i128..=3, -1_i32..=8, 0_u64..=6, 1_usize..=128);
+	runner
+		.run(&cases, |(count, theta, seed, steps)| {
+			let case = || -> Result<()> {
+				let mut inputs = RunInputs::default();
+				inputs.insert(
+					"theta",
+					ClassicalValue::Scalar(ScalarValue::floating(
+						FloatWidth::F64,
+						f64::from(theta) * 0.5,
+					)?),
+				)?;
+				inputs.insert(
+					"count",
+					ClassicalValue::Scalar(ScalarValue::signed(Width::new(64)?, count)?),
+				)?;
+				observe(
+					&program,
+					&inputs,
+					InterpreterLimits {
+						steps,
+						..InterpreterLimits::default()
+					},
+					Vector::new(3, 0, seed),
+				)
+				.map(|_| ())
+			};
+			case().map_err(|error| TestCaseError::fail(error.to_string()))
+		})
+		.map_err(|error| io::Error::other(error.to_string()))?;
+	Ok(())
+}
+
+#[gtest]
+fn gate_barrier_keeps_the_original_dispatch_charge_and_diagnostic() -> Result<()> {
+	let program = program("fence", "gate fenced a { barrier a; } qubit q; fenced q;")?;
+	for steps in [7, 8] {
+		let (run, trace) = observe(
+			&program,
+			&RunInputs::default(),
+			InterpreterLimits {
+				steps,
+				..InterpreterLimits::default()
+			},
+			Vector::new(1, 0, 0),
+		)?;
+		verify_that!(trace.gates, is_empty())?;
+		verify_true!(matches!(
+			(steps, run.err().or_fail()?.cause),
+			(7, RuntimeCause::StepLimit)
+				| (
+					8,
+					RuntimeCause::InvalidVerifiedProgram("barrier inside unitary gate")
+				)
+		))?;
 	}
 	Ok(())
 }

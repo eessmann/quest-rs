@@ -134,19 +134,17 @@ fn repository_corpus() -> Result<()> {
 			rejections.remove(key);
 			*reject = reject.saturating_add(1);
 		} else {
-			let program = crate::vm::reference::comparison(
-				import(&name, &text)
-					.or_fail()
-					.with_failure_message(|| format!("{name} {text}"))?
-					.into_typed(),
-			)?;
+			let module = import(&name, &text)
+				.or_fail()
+				.with_failure_message(|| format!("{name} {text}"))?
+				.into_typed();
 			*run = run.saturating_add(1);
 			let source = text.split_whitespace().collect::<String>();
 			let (id, count) = scenarios
 				.get(source.as_str())
 				.copied()
 				.unwrap_or(("default", 1));
-			let completed = inputs::exercise(id, &program)
+			let completed = inputs::exercise_source(id, module)
 				.with_failure_message(|| format!("{name} {id} {text}"))?;
 			verify_eq!(completed, count).with_failure_message(|| format!("{name} {id} {text}"))?;
 			pending.remove(id);

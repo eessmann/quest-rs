@@ -88,24 +88,22 @@ impl Layout {
 	}
 }
 
-impl<'a, B: QuantumBackend> Coherent<'a, B> {
-	pub fn storage_bytes(
-		program: &VerifiedRoutineProgram,
-		limits: InterpreterLimits,
-		external: usize,
-	) -> Option<usize> {
-		let scratch = Layout::new(program, limits, external)?.bytes()?;
-		Bindings::storage_bytes(program, limits)?.checked_add(scratch)
-	}
+pub(super) fn storage_bytes(
+	program: &VerifiedRoutineProgram,
+	limits: InterpreterLimits,
+	external: usize,
+) -> Option<usize> {
+	let scratch = Layout::new(program, limits, external)?.bytes()?;
+	Bindings::storage_bytes(program, limits)?.checked_add(scratch)
+}
 
+impl<'a, B: QuantumBackend> Coherent<'a, B> {
 	pub fn new(
-		program: &'a VerifiedRoutineProgram,
+		handlers: &super::interface::Handlers<'a, B>,
 		limits: InterpreterLimits,
 		external: usize,
 	) -> std::result::Result<Self, RuntimeError<B::Error>> {
-		if program.requirements().matrix() && B::MATRIX.is_none() {
-			return Err(Fault::bare(RuntimeCause::Unsupported("matrix")).finish());
-		}
+		let program = handlers.program;
 		let layout = Layout::new(program, limits, external)
 			.ok_or_else(|| Fault::bare(RuntimeCause::StorageLimit).finish())?;
 		// Deduct every live replay buffer before caller admission. Its
@@ -126,7 +124,7 @@ impl<'a, B: QuantumBackend> Coherent<'a, B> {
 		Ok(Self {
 			bindings,
 			scratch: Scratch {
-				matrix: B::MATRIX,
+				matrix: handlers.matrix,
 				external,
 				stack: reserve(layout.depth)?,
 				wires,

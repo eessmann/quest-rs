@@ -7,8 +7,10 @@ use super::{C, Dense, Mat};
 use crate::{
 	Angle, MatrixPolicy, Numerical, NumericalOperator, Routine, Unitary,
 	quantum::{ControlState, Gate, QuantumRegionBuilder},
+	routine::link::{Import, link},
 	semantic::CompileLimits,
-	vm::coherent::tests::{Call, linked, wire},
+	ssa::{CallArgument, CallModifiers, InstructionKind as K},
+	vm::{InterpreterLimits, RunInputs, direct},
 };
 use googletest::prelude::*;
 use std::{collections::BTreeMap, f64::consts::FRAC_1_SQRT_2};
@@ -35,7 +37,11 @@ fn nested_matrix_calls_match_every_column_in_both_directions_and_inactive_sector
 	let choice = arm
 		.select(&arm.adjoint().repeat(2)?, limits)?
 		.controlled(&[ControlState::Zero], limits)?;
-	let checked = linked(&choice, &[3, 0, 1, 2], &[])?;
+	// Route the exact checked qubit tuple through an imported routine.
+	// The independent verifier checks the edited call and its actual bank.
+	let module = super::super::import("projection", "qubit[4] q; barrier q[3],q[0],q[1],q[2];")?
+		.into_typed();
+	let base = crate::semantic::linked(module.syntax(), limits)?;
 
 	// A = H M H exp(3i/8), with H on the low matrix bit (wire 3).
 	// Bit 2 bypasses both arms. Bit 1 chooses A or (A†)².
@@ -63,15 +69,39 @@ fn nested_matrix_calls_match_every_column_in_both_directions_and_inactive_sector
 	let oracles = BTreeMap::new();
 	let payloads = BTreeMap::new();
 	for adjoint in [false, true] {
+		let mut caller = base.program().clone();
+		let import = caller.routine_id(caller.routines.len());
+		let site = caller
+			.blocks
+			.iter_mut()
+			.flat_map(|b| &mut b.instructions)
+			.find(|item| matches!(item.kind, K::Barrier { .. }))
+			.or_fail()?;
+		site.kind = K::Call {
+			region: import,
+			arguments: vec![CallArgument::Quantum; 4],
+			modifiers: CallModifiers {
+				adjoint,
+				..CallModifiers::default()
+			},
+			memory: None,
+		};
+		let linked = link(
+			&caller,
+			base.captures(),
+			&[Import::new(import, &choice)],
+			limits,
+		)?;
+		let runnable = linked.verified().runnable().or_fail()?;
 		for basis in 0..16 {
 			let mut backend =
 				Dense::from_banks(4, &oracles, &payloads, &[(basis, C::ONE)], false, 0);
-			Call {
-				operands: &[wire(0), wire(1), wire(2), wire(3)],
-				adjoint,
-				..Call::default()
-			}
-			.run(&checked, &mut backend)?;
+			direct::run(
+				runnable,
+				&mut backend,
+				&RunInputs::default(),
+				InterpreterLimits::default(),
+			)?;
 			let column = Mat::from_fn(16, 1, |i, _| {
 				if adjoint {
 					expected[(basis, i)].conj()

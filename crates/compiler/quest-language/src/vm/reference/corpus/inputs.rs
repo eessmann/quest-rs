@@ -160,7 +160,27 @@ fn value(ty: &Type, n: i128, flag: bool) -> Result<ClassicalValue> {
 	Ok(ClassicalValue::Scalar(scalar))
 }
 
+pub(super) fn exercise_source(id: &str, module: crate::semantic::TypedModule) -> Result<usize> {
+	let checked =
+		crate::semantic::linked(module.syntax(), crate::semantic::CompileLimits::default())?;
+	let runnable = checked.runnable().or_fail()?;
+	let original = crate::vm::reference::comparison(module)?;
+	exercise_rows(id, &original, |values, expected| {
+		super::runner::exercise_source(&original, runnable, values, expected)
+	})
+}
+
 pub(super) fn exercise(id: &str, program: &crate::vm::reference::Comparison) -> Result<usize> {
+	exercise_rows(id, program, |values, expected| {
+		super::runner::exercise(program, values, expected).map(|_| ())
+	})
+}
+
+fn exercise_rows(
+	id: &str,
+	program: &crate::vm::reference::Comparison,
+	run: impl Fn(&RunInputs, &Expected) -> Result<()>,
+) -> Result<usize> {
 	let inputs = program
 		.draft
 		.slots
@@ -201,8 +221,7 @@ pub(super) fn exercise(id: &str, program: &crate::vm::reference::Comparison) -> 
 				};
 				values.insert(name, input)?;
 			}
-			super::runner::exercise(program, &values, &expected)
-				.with_failure_message(|| format!("inputs {values:?}"))?;
+			run(&values, &expected).with_failure_message(|| format!("inputs {values:?}"))?;
 		}
 		completed = completed.saturating_add(1);
 	}
