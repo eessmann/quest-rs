@@ -61,6 +61,7 @@ Run Rej Gen Cap  Source
   9   0   0   0  crates/compiler/quest-language/src/semantic/linear/routines/tests.rs
   3   0   0   0  crates/compiler/quest-language/src/semantic/linear/routines/tests/caller.rs
   7   0   0   0  crates/compiler/quest-language/src/semantic/linear/tests.rs
+  5   0   0   0  crates/compiler/quest-language/src/ssa/bindings/edit/tests.rs
   1   0   0   0  crates/compiler/quest-language/src/vm/reference/corpus/runner/counted.qasm
   1   0   0   0  crates/compiler/quest-language/src/vm/reference/corpus/runner/nested_call.qasm
   1   0   0   0  crates/compiler/quest-language/src/vm/reference/corpus/runner/repeated_adjoint.qasm

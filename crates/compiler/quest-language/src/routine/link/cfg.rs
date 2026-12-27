@@ -6,7 +6,7 @@ use crate::{
 	ssa::{
 		self, BlockId, CallArgument, CallModifiers, Check, InstructionKind as K, Place,
 		PowerFactor, RepeatCount, Repetition, RoutineId, Terminator, ValueId,
-		bindings::{Action, BlockSource, Target},
+		bindings::{Action, BlockSource, Site, Target},
 	},
 };
 
@@ -49,8 +49,13 @@ impl Rebase<'_> {
 				target,
 				arguments,
 				operands,
-				..
+				site,
 			} => {
+				if let Site::Edited(edit) = site {
+					for id in &mut edit.radians {
+						*id = self.value(source, *id)?;
+					}
+				}
 				if let Target::Call(id) = target {
 					*id = self.routine(source, *id)?;
 				}

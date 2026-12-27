@@ -4,7 +4,7 @@ use crate::{
 	semantic::{CompileLimits, retained::sum},
 	ssa::{
 		CoherentBody, CoherentOperation, RoutineId,
-		bindings::{Action, Site},
+		bindings::{Action, Emission, Site, Step},
 		verify::resources,
 	},
 };
@@ -55,14 +55,26 @@ impl Ownership<'_, RoutineId> {
 			.and_then(Option::as_ref)
 			.into_iter()
 			.flat_map(|record| &record.path)
-			.flat_map(|block| &block.steps)
-			.filter_map(|step| match &step.action {
-				Action::Quantum {
-					site: Site::Operation(_),
-					operands,
-					..
-				} => Some(operands),
-				_ => None,
+			.flat_map(|block| {
+				block.steps.iter().flat_map(|step| {
+					let (original, emitted) = match &step.action {
+						Action::Quantum {
+							site: Site::Operation(_),
+							operands,
+							..
+						} => (Some(Source::Original(operands)), &[][..]),
+						Action::Quantum {
+							site: Site::Edited(edit),
+							..
+						} => (None, edit.emissions.as_slice()),
+						_ => (None, &[][..]),
+					};
+					original.into_iter().chain(
+						emitted
+							.iter()
+							.map(|item| Source::Edited(&block.steps, item)),
+					)
+				})
 			});
 		for item in &body.instructions {
 			if item.linear_operands.len() != item.linear_results.len() {
@@ -81,23 +93,10 @@ impl Ownership<'_, RoutineId> {
 				inputs.push(slot);
 				positions.push(slot.index());
 			}
-			if let Some(operands) = source.next() {
-				let prefix = if matches!(item.operation, CoherentOperation::Gate { .. }) {
-					item.modifiers.controls.len()
-				} else {
-					0
-				};
-				let Some((controls, rest)) = operands.split_at_checked(prefix) else {
-					return Err(Error::invalid("missing source controls").at(item.span));
-				};
-				if rest
-					.iter()
-					.chain(controls)
-					.map(|p| p.slot)
-					.ne(inputs.iter().copied())
-				{
-					return Err(Error::invalid("misplaced source operand").at(item.span));
-				}
+			if let Some(expected) = source.next() {
+				expected
+					.check(item, &inputs)
+					.map_err(|error| error.at(item.span))?;
 			}
 			for (&slot, result) in inputs.iter().zip(&item.linear_results) {
 				self.result(result, Origin::Whole(slot))
@@ -131,4 +130,53 @@ fn wire_slots(
 		.iter()
 		.try_fold(formals, |n, item| sum([n, item.linear_operands.len()]))?;
 	resources::reserve(count, remaining)
+}
+
+enum Source<'a> {
+	Original(&'a [crate::ssa::Place]),
+	Edited(&'a [Step], &'a Emission),
+}
+
+impl Source<'_> {
+	fn check(&self, item: &crate::ssa::CoherentInstruction, inputs: &[SlotId]) -> Result<()> {
+		match self {
+			Self::Original(operands) => {
+				let prefix = if matches!(item.operation, CoherentOperation::Gate { .. }) {
+					item.modifiers.controls.len()
+				} else {
+					0
+				};
+				let (controls, rest) = operands
+					.split_at_checked(prefix)
+					.ok_or_else(|| Error::invalid("missing source controls"))?;
+				if rest
+					.iter()
+					.chain(controls)
+					.map(|p| p.slot)
+					.ne(inputs.iter().copied())
+				{
+					return Err(Error::invalid("misplaced source operand"));
+				}
+			}
+			Self::Edited(steps, emission) => {
+				if emission.operands.len() != inputs.len() {
+					return Err(Error::invalid("edited operand count"));
+				}
+				for (&(index, operand), &slot) in emission.operands.iter().zip(inputs) {
+					let Some(Action::Quantum {
+						site: Site::Edited(_),
+						operands,
+						..
+					}) = steps.get(index).map(|step| &step.action)
+					else {
+						return Err(Error::invalid("missing source for edited operand"));
+					};
+					if operands.get(operand).map(|p| p.slot) != Some(slot) {
+						return Err(Error::invalid("misplaced edited operand"));
+					}
+				}
+			}
+		}
+		Ok(())
+	}
 }

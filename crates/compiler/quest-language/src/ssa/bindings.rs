@@ -64,9 +64,53 @@ pub enum Action {
 pub enum Site {
 	Phase(usize),
 	Operation(usize),
+	/// The original builtin is still checked and charged at this site.
+	Edited(Box<EditedSite>),
 	/// No linear tuple can encode two uses of one width-one formal.
 	/// After all bounds, the builtin expansion limit precedes alias.
 	Collision(CallModifiers),
+}
+
+#[derive(Debug, Clone)]
+pub struct EditedSite {
+	/// The position in the current body, including empty replacements.
+	pub start: usize,
+	pub original: CallModifiers,
+	/// Results of the original source conversions, even after deletion.
+	pub radians: Vec<ValueId>,
+	/// One correspondence per consecutive emitted instruction.
+	pub emissions: Vec<Emission>,
+}
+
+/// Projections into original static builtins of this source block.
+/// The pair is (original instruction, argument or operand ordinal).
+/// Neither coordinate changes when SSA IDs are rebased.
+#[derive(Debug, Clone)]
+pub struct Emission {
+	pub origin: usize,
+	pub arguments: Vec<(usize, usize)>,
+	pub operands: Vec<(usize, usize)>,
+	pub modifiers: CallModifiers,
+}
+
+impl Heap for Emission {
+	fn heap(&self) -> Result<usize, SemanticError> {
+		sum([
+			self.arguments.heap()?,
+			self.operands.heap()?,
+			self.modifiers.heap()?,
+		])
+	}
+}
+
+impl Heap for EditedSite {
+	fn heap(&self) -> Result<usize, SemanticError> {
+		sum([
+			self.original.heap()?,
+			self.radians.heap()?,
+			self.emissions.heap()?,
+		])
+	}
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -100,9 +144,16 @@ impl Heap for Step {
 				operands.heap()?,
 				match site {
 					Site::Collision(modifiers) => modifiers.heap()?,
+					Site::Edited(site) => site.heap()?,
 					Site::Phase(_) | Site::Operation(_) => 0,
 				},
 			]),
 		}
 	}
 }
+
+#[cfg_attr(
+	not(test),
+	expect(dead_code, reason = "awaits the structured pass switch")
+)]
+pub mod edit;

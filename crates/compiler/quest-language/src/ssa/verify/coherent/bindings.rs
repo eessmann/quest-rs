@@ -6,7 +6,7 @@ use super::{
 use crate::ssa::{
 	CoherentBody, InstructionKind as K, Place, RoutineAngle, RoutineKind, RoutineProgram, Type,
 	ValueId,
-	bindings::{Action, BlockSource, Site, Step, Target},
+	bindings::{Action, BlockSource, EditedSite, Site, Step, Target},
 	verify::Block,
 };
 
@@ -102,11 +102,32 @@ impl Cursor<'_, '_> {
 				return Err(Error::invalid("out of order source block"));
 			}
 			resources::work(block.steps.len(), &mut self.verifier.cfg.remaining)?;
+			let mut first = 0;
 			for (position, step) in block.steps.iter().enumerate() {
 				if step.instruction != position {
 					return Err(Error::invalid("out of order caller checkpoint").at(step.span));
 				}
 				self.step(step).map_err(|error| error.at(step.span))?;
+				match &step.action {
+					Action::Scalar(_) => (),
+					Action::Quantum {
+						site: Site::Edited(edit),
+						..
+					} => {
+						self.emissions(edit, &block.steps, first..=position)
+							.map_err(|error| error.at(step.span))?;
+					}
+					Action::Quantum {
+						site: Site::Operation(index),
+						target: Target::Gate(_),
+						operands,
+						..
+					} if operands.iter().all(|p| p.indices.is_empty())
+						&& self.body.instructions.get(*index).is_some_and(|item| {
+							item.modifiers.repeat == crate::ssa::RepeatCount::ONE
+						}) => {}
+					_ => first = position.saturating_add(1),
+				}
 			}
 			next = block.next;
 		}
@@ -116,6 +137,99 @@ impl Cursor<'_, '_> {
 			|| self.operation != self.body.instructions.len()
 		{
 			return Err(Error::invalid("incomplete caller bindings"));
+		}
+		Ok(())
+	}
+
+	// The provenance of every result must terminate in the original
+	// source, even after repeated edits. Check coverage with one cursor.
+	fn emissions(
+		&mut self,
+		edit: &EditedSite,
+		steps: &[Step],
+		range: std::ops::RangeInclusive<usize>,
+	) -> Result<()> {
+		let source = |index| {
+			let step: &Step = steps
+				.get(index)
+				.filter(|_| range.contains(&index))
+				.ok_or_else(|| Error::invalid("edited gate crosses source boundary"))?;
+			let Action::Quantum {
+				site: Site::Edited(site),
+				..
+			} = &step.action
+			else {
+				return Err(Error::invalid("expected an edited builtin"));
+			};
+			Ok((step.span, site))
+		};
+		let remaining = &mut self.verifier.cfg.remaining;
+		resources::work(edit.emissions.len(), remaining)?;
+		for emission in &edit.emissions {
+			let item = self
+				.body
+				.instructions
+				.get(self.operation)
+				.ok_or_else(|| Error::invalid("missing emitted instruction"))?;
+			let Op::Gate { angles, .. } = &item.operation else {
+				return Err(Error::invalid("only builtins can be emitted"));
+			};
+			resources::work(emission.operands.len(), remaining)?;
+			resources::work(emission.arguments.len(), remaining)?;
+			if item.span != source(emission.origin)?.0
+				|| angles.len() != emission.arguments.len()
+				|| item.modifiers.repeat != crate::ssa::RepeatCount::ONE
+				|| item.modifiers != emission.modifiers
+				|| emission
+					.operands
+					.iter()
+					.any(|(index, _)| !range.contains(index))
+			{
+				return Err(Error::invalid("invalid emitted gate binding"));
+			}
+			for (&(index, ordinal), angle) in emission.arguments.iter().zip(angles) {
+				if !matches!(angle,RoutineAngle::Value(id) if source(index)?.1.radians.get(ordinal)==Some(id))
+				{
+					return Err(Error::invalid("wrong angle at emitted gate"));
+				}
+			}
+			self.operation = self.operation.saturating_add(1);
+		}
+		Ok(())
+	}
+
+	fn original(
+		&mut self,
+		site: &EditedSite,
+		target: Target,
+		arguments: usize,
+		operands: &[Place],
+	) -> Result<()> {
+		let Target::Gate(gate) = target else {
+			return Err(Error::invalid("only a builtin can be replaced"));
+		};
+		let definition = gate.definition();
+		let controls = site.original.controls.len();
+		if site.start != self.operation
+			|| site.original.repeat != crate::ssa::RepeatCount::ONE
+			|| definition.parameter_count != arguments
+			|| site.radians.len() != arguments
+			|| super::sum([
+				definition.target_count,
+				definition.intrinsic_controls,
+				controls,
+			])? != operands.len()
+			|| operands.is_empty()
+			|| operands.iter().any(|place| !place.indices.is_empty())
+		{
+			return Err(Error::invalid("invalid edited source gate"));
+		}
+		let mut slots = resources::reserve(operands.len(), &mut self.verifier.cfg.remaining)?;
+		slots.extend(operands.iter().map(|place| place.slot));
+		slots.sort_unstable();
+		slots.dedup();
+		if slots.len() != operands.len() {
+			return Err(Error::invalid("colliding source gate cannot be edited"));
 		}
 		Ok(())
 	}
@@ -194,6 +308,10 @@ impl Cursor<'_, '_> {
 							}
 							_ => return Err(Error::invalid("unexpected source operation")),
 						})
+					}
+					Site::Edited(site) => {
+						self.original(site, *target, arguments.len(), operands)?;
+						None
 					}
 					Site::Collision(modifiers) => {
 						self.ordered = true;
@@ -351,6 +469,16 @@ impl Cursor<'_, '_> {
 					.ok_or_else(|| Error::invalid("missing radians"))?
 					.id
 			};
+			if let Action::Quantum {
+				site: Site::Edited(site),
+				..
+			} = &step.action
+				&& site.radians.get(position) != Some(&radians)
+			{
+				return Err(Error::invalid(
+					"wrong retained radians at source checkpoint",
+				));
+			}
 			if let Some(angles) = angles
 				&& !matches!(angles.get(position),Some(RoutineAngle::Value(id)) if *id == radians)
 			{

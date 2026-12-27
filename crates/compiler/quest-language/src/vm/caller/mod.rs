@@ -190,6 +190,10 @@ impl<'a> Bindings<'a> {
 		{
 			self.charge(count)?;
 		}
+		self.replay_count(count)
+	}
+
+	fn replay_count<E>(&mut self, count: usize) -> Result<(), E> {
 		let frame = self
 			.stack
 			.last_mut()
@@ -286,6 +290,16 @@ impl<'a> Bindings<'a> {
 							self.charge(modifiers.repeat.get())?;
 						}
 						Err(RuntimeCause::Alias)
+					}
+					Site::Edited(edit) => {
+						for &id in &edit.radians {
+							self.scalars
+								.angle(&ssa::RoutineAngle::Value(id), Evaluation::Check)?;
+						}
+						// The original dispatch is caller work. Each emitted gate
+						// projects already checked arguments and replays once.
+						self.charge(edit.original.repeat.get())?;
+						self.replay_count(edit.emissions.len())
 					}
 					Site::Phase(index) => self.phase(
 						body.phase
