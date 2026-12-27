@@ -2,14 +2,12 @@
 //! remains marked, so IDs cannot be redefined in this or any later block.
 mod checked;
 mod operation;
-use super::{Program, SemanticError as Error};
-use crate::ssa::{
-	Block, Instruction, InstructionKind as K, LinearId, LinearType, LinearValue, SlotId, Type,
-};
+use super::{Block, Instruction, Owner, Root, SemanticError as Error, Tables};
+use crate::ssa::{InstructionKind as K, LinearId, LinearType, LinearValue, SlotId, Type};
 use std::collections::{BTreeMap, HashSet};
 
 #[derive(Clone, Copy)]
-enum Origin<'a> {
+enum Origin<'a, R: Owner> {
 	New,
 	Used,
 	Order,
@@ -17,36 +15,36 @@ enum Origin<'a> {
 	Remainder(SlotId, &'a [usize]),
 	Element(SlotId, usize),
 	Held {
-		take: &'a Instruction,
+		take: &'a Instruction<R>,
 		position: usize,
 		slot: SlotId,
 	},
 	Selected {
-		take: &'a Instruction,
+		take: &'a Instruction<R>,
 		position: usize,
 		width: usize,
 	},
 	Updated {
-		take: &'a Instruction,
+		take: &'a Instruction<R>,
 		position: usize,
 	},
 }
 
 type Result<T> = std::result::Result<T, Error>;
 
-pub(super) struct Ownership<'a> {
-	program: &'a Program,
+pub(super) struct Ownership<'a, R: Owner> {
+	program: Tables<'a, R>,
 	// Index the common case directly. Edits can leave gaps. Never grow
 	// this table by a candidate's declared ID.
-	dense: Vec<Origin<'a>>,
-	sparse: BTreeMap<usize, Origin<'a>>,
+	dense: Vec<Origin<'a, R>>,
+	sparse: BTreeMap<usize, Origin<'a, R>>,
 	live: usize,
 	taken: usize,
 	groups: usize,
 }
 
-impl<'a> Ownership<'a> {
-	pub fn new(program: &'a Program, count: usize) -> Self {
+impl<'a, R: Owner> Ownership<'a, R> {
+	pub fn new(program: Tables<'a, R>, count: usize) -> Self {
 		Self {
 			program,
 			dense: vec![Origin::New; count],
@@ -57,7 +55,7 @@ impl<'a> Ownership<'a> {
 		}
 	}
 
-	fn entry(&mut self, id: LinearId) -> Result<&mut Origin<'a>> {
+	fn entry(&mut self, id: LinearId) -> Result<&mut Origin<'a, R>> {
 		if id.owner() != self.program.id {
 			return Err(Error::invalid("foreign linear ID"));
 		}
@@ -67,7 +65,7 @@ impl<'a> Ownership<'a> {
 			self.sparse.entry(id.index()).or_insert(Origin::New)
 		})
 	}
-	fn define(&mut self, id: LinearId, origin: Origin<'a>) -> Result<()> {
+	fn define(&mut self, id: LinearId, origin: Origin<'a, R>) -> Result<()> {
 		let entry = self.entry(id)?;
 		if !matches!(entry, Origin::New) {
 			return Err(Error::invalid("multiple linear definitions"));
@@ -79,7 +77,7 @@ impl<'a> Ownership<'a> {
 			.ok_or_else(|| Error::budget("linear definition count"))?;
 		Ok(())
 	}
-	fn consume(&mut self, id: LinearId) -> Result<Origin<'a>> {
+	fn consume(&mut self, id: LinearId) -> Result<Origin<'a, R>> {
 		let origin = std::mem::replace(self.entry(id)?, Origin::Used);
 		if matches!(origin, Origin::New | Origin::Used) {
 			return Err(Error::invalid("undefined or already consumed linear value"));
@@ -102,7 +100,7 @@ impl<'a> Ownership<'a> {
 		};
 		Ok(*width)
 	}
-	fn result(&mut self, def: &LinearValue, origin: Origin<'a>) -> Result<()> {
+	fn result(&mut self, def: &LinearValue, origin: Origin<'a, R>) -> Result<()> {
 		let valid = match (origin, &def.ty) {
 			(Origin::Order, LinearType::Order) | (Origin::Element(..), LinearType::Qubit) => true,
 			(Origin::Whole(slot), ty) => whole(ty, self.slot_width(slot)?),
@@ -119,13 +117,13 @@ impl<'a> Ownership<'a> {
 		self.define(def.id, origin)
 	}
 
-	pub fn block(&mut self, block: &'a Block, positions: &[SlotId]) -> Result<()> {
-		let region = self
-			.program
-			.regions
-			.get(block.region.index())
-			.ok_or_else(|| Error::invalid("missing region"))?;
-		let incoming = if region.entry == block.id && region.id == self.program.entry {
+	pub fn block(
+		&mut self,
+		block: &'a Block<R>,
+		positions: &[SlotId],
+		root: Root<R>,
+	) -> Result<()> {
+		let incoming = if matches!(root, Root::Main { block: entry, .. } if entry == block.id) {
 			&[]
 		} else {
 			positions
@@ -168,8 +166,8 @@ impl<'a> Ownership<'a> {
 
 	fn instruction(
 		&mut self,
-		item: &'a Instruction,
-		inputs: &[Origin<'a>],
+		item: &'a Instruction<R>,
+		inputs: &[Origin<'a, R>],
 		positions: &[SlotId],
 	) -> Result<()> {
 		if let Some(order) = item.order {

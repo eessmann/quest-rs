@@ -1,14 +1,35 @@
 //! Check the calling convention against the destination signature.
 use super::{
-	Block, Context, ErrorKind, Instruction, K, SemanticError, Type, modifiers_check, place_type,
-	slot,
+	Block, Context, ErrorKind, Instruction, K, Owner, SemanticError, Signature, Type,
+	modifiers_check, place_type, slot,
 };
-use crate::ssa::{CallArgument, Place, ValueId};
+use crate::ssa::{CallArgument, Place, ValueId, verify::tables::Modifiers};
 
-pub(super) fn verify(
-	context: &Context<'_>,
-	block: &Block,
-	item: &Instruction,
+// Collect the count alongside the other facts about each definition.
+// The signature check below independently requires one value before
+// the optional memory result for each non-void call.
+pub(in crate::ssa::verify) fn last_invocation<R: Owner>(
+	item: &Instruction<R>,
+) -> Result<Option<(ValueId, std::num::NonZeroUsize)>, SemanticError> {
+	if let K::Call { modifiers, .. } = &item.kind
+		&& let Modifiers::Call(call) = R::modifiers(modifiers)
+		&& let Some(value) = item.results.first()
+		&& value.ty != Type::Memory
+	{
+		let count = std::num::NonZeroUsize::new(call.repeat.get()).ok_or_else(|| {
+			SemanticError::invalid("a procedure result requires at least one invocation")
+				.at(item.span)
+		})?;
+		return Ok(Some((value.id, count)));
+	}
+	Ok(None)
+}
+
+pub(super) fn verify<R: Owner>(
+	context: &Context<'_, R>,
+	caller: &Signature<'_, R>,
+	block: &Block<R>,
+	item: &Instruction<R>,
 ) -> Result<(), SemanticError> {
 	let K::Call {
 		region,
@@ -19,30 +40,31 @@ pub(super) fn verify(
 	else {
 		return Err(SemanticError::invalid("missing call"));
 	};
-	let program = context.program;
-	let callee = program
-		.regions
-		.get(region.index())
-		.filter(|r| r.id == *region && r.id != program.entry)
+	let program = &context.program;
+	let destination = program
+		.get(*region)
+		.filter(|r| Some(r.id) != context.root.main())
 		.ok_or_else(|| SemanticError::invalid("invalid call destination"))?;
-	if arguments.len() != callee.parameters.len() {
+	if arguments.len() != destination.parameters.len() {
 		return Err(SemanticError::invalid("call arity mismatch"));
 	}
-	if !callee.gate
-		&& (!modifiers.is_empty()
-			|| program
-				.regions
-				.get(block.region.index())
-				.is_some_and(|r| r.gate))
-	{
+	let modifiers = R::modifiers(modifiers);
+	let restricted = match modifiers {
+		Modifiers::Gate(items) => !items.is_empty(),
+		Modifiers::Call(call) => call.adjoint || !call.controls.is_empty(),
+	};
+	if !destination.body.allows_controls() && (restricted || caller.body.allows_controls()) {
 		return Err(SemanticError::new(
 			ErrorKind::Type,
 			"mixed subroutine with gate modifiers or in a gate",
 		));
 	}
-	let mut operands = modifiers_check(context, modifiers)?;
+	let mut operands = match modifiers {
+		Modifiers::Gate(items) => modifiers_check(context, items)?,
+		Modifiers::Call(call) => call.controls.len(),
+	};
 	let mut references = Vec::new();
-	for (argument, id) in arguments.iter().zip(&callee.parameters) {
+	for (argument, id) in arguments.iter().zip(destination.parameters) {
 		let parameter = program
 			.slots
 			.get(id.index())
@@ -86,7 +108,12 @@ pub(super) fn verify(
 	if memory.is_some() == references.is_empty() {
 		return Err(SemanticError::invalid("invalid reference call memory"));
 	}
-	let result = (callee.result != Type::Void).then_some(&callee.result);
+	// Reference checks can fail in the caller even if the callee itself is
+	// total. Remaining order requirements come from the call graph.
+	if matches!(modifiers, Modifiers::Call(_)) && !references.is_empty() && item.order.is_none() {
+		return Err(SemanticError::invalid("missing reference call order token"));
+	}
+	let result = (*destination.result != Type::Void).then_some(destination.result);
 	if item
 		.results
 		.iter()
@@ -107,7 +134,10 @@ enum Index {
 	Dynamic(ValueId),
 }
 
-fn disjoint(context: &Context<'_>, references: Vec<(&Place, bool)>) -> Result<(), SemanticError> {
+fn disjoint<R: Owner>(
+	context: &Context<'_, R>,
+	references: Vec<(&Place, bool)>,
+) -> Result<(), SemanticError> {
 	if references.len() < 2 {
 		return Ok(());
 	}
