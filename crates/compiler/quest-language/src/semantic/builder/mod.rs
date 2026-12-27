@@ -35,6 +35,8 @@ mod effects;
 pub use effects::{GateDefinition, Modifier};
 mod expressions;
 mod shared;
+#[cfg(test)]
+mod storage;
 mod types;
 use super::{CompileLimits, ErrorKind, SemanticError, TypedModule};
 use crate::{
