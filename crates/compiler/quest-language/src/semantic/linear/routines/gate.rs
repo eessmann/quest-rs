@@ -7,12 +7,10 @@ use crate::{
 	ssa::{
 		BlockId, CoherentBody, CoherentInstruction, CoherentOperation, LinearId, LinearType, Place,
 		RoutineAngle, SlotId, Terminator, Type, ValueId,
+		bindings::{Action, BindingBlock, Site, Step, Target},
 	},
 };
-use std::{
-	collections::{BTreeMap, BTreeSet},
-	ops::Range,
-};
+use std::collections::{BTreeMap, BTreeSet};
 const RADIANS: Type = Type::Scalar(ScalarType::Float(FloatWidth::F64));
 
 pub(super) struct Names {
@@ -53,52 +51,42 @@ impl Names {
 
 pub(super) struct Gate {
 	pub body: CoherentBody,
-	pub work: Vec<SourceBlock>,
+	pub ordered: bool,
+	pub work: Vec<BindingBlock>,
 	positions: BTreeMap<SlotId, usize>,
 	scalars: Vec<draft::Instruction>,
 	radians: BTreeSet<ValueId>,
 }
 
-// One frame per invocation, one step per original block, source instruction
-// and terminator. Calls charge their nested replay on return. Keep the path
-// independent of repeat counts, including when no effects will execute.
-#[cfg_attr(test, expect(dead_code, reason = "pending caller verification"))]
-pub(super) struct SourceBlock {
-	id: BlockId,
-	steps: Vec<Step>,
-	terminator: Terminator,
-}
+fn call_arguments(
+	arguments: Vec<draft::CallArgument>,
+	values: &mut Values,
+) -> Result<(Vec<ValueId>, Vec<Place>), SemanticError> {
+	let count = arguments
+		.iter()
+		.filter(|arg| matches!(arg, draft::CallArgument::Value(_)))
+		.count();
+	values.charge(
+		count,
+		bytes(
+			count,
+			const { size_of::<RoutineAngle>() + size_of::<ValueId>() },
+		)?,
+	)?;
+	let mut actuals = Vec::with_capacity(count);
+	let mut operands = Vec::new();
 
-#[cfg_attr(test, expect(dead_code, reason = "pending caller verification"))]
-struct Step {
-	// Conversions of builtin parameters belong to the builtin's own
-	// instruction step. They run before its modifier and bounds checks.
-	scalars: Range<usize>,
-	action: Action,
-}
-#[cfg_attr(test, expect(dead_code, reason = "pending caller verification"))]
-enum Action {
-	Scalar,
-	Phase(usize),
-	// Different indices into one width-one formal either fail a bound
-	// or alias. Even a zero repeat must check both. Such an operation
-	// has no possible linear tuple or reachable quantum effect.
-	Collision {
-		operation: CoherentOperation,
-		modifiers: ssa::CallModifiers,
-		operands: Vec<Place>,
-		span: Option<SourceSpan>,
-	},
-	// Check bounds and aliases and debit the original dispatch before
-	// reporting "barrier inside unitary gate". Never turn this into a fence.
-	Barrier {
-		places: Vec<Place>,
-		span: Option<SourceSpan>,
-	},
-	Operation {
-		position: usize,
-		operands: Vec<Place>,
-	},
+	for argument in arguments {
+		match argument {
+			draft::CallArgument::Value(id) => {
+				actuals.push(id);
+			}
+			draft::CallArgument::Reference { place, .. } => {
+				operands.push(place);
+			}
+		}
+	}
+	Ok((actuals, operands))
 }
 
 impl Gate {
@@ -125,6 +113,7 @@ impl Gate {
 		Ok(Self {
 			body,
 			positions,
+			ordered: false,
 			work: Vec::new(),
 			scalars: Vec::new(),
 			radians: BTreeSet::new(),
@@ -146,13 +135,13 @@ impl Gate {
 				.get_mut(current.index())
 				.ok_or_else(|| SemanticError::invalid("missing gate block"))?;
 			let count = block.instructions.len();
-			values.charge(1, const { 4 * size_of::<SourceBlock>() })?;
+			values.charge(1, const { 4 * size_of::<BindingBlock>() })?;
 			// The source step, scalar IDs and angle-type lookup stay
 			// live alongside the new instructions until publication.
 			values.charge(count, bytes(count, const { size_of::<Step>() + 128 })?)?;
 			let mut steps = Vec::with_capacity(count);
 			for item in std::mem::take(&mut block.instructions) {
-				steps.push(self.step(item, gates, names, values)?);
+				steps.push(self.step(steps.len(), item, gates, names, values)?);
 			}
 			let terminator = block
 				.terminator
@@ -178,10 +167,11 @@ impl Gate {
 				Terminator::Return { value: None, .. } => None,
 				_ => return Err(SemanticError::invalid("invalid gate exit")),
 			};
-			self.work.push(SourceBlock {
-				id: current,
+			self.work.push(BindingBlock {
+				index: current.index(),
+				terminator: count,
 				steps,
-				terminator,
+				next: next.map(BlockId::index),
 			});
 			let Some(target) = next else { break };
 			current = target;
@@ -204,6 +194,7 @@ impl Gate {
 
 	fn step(
 		&mut self,
+		instruction: usize,
 		item: draft::Instruction,
 		gates: &GateDecisions,
 		names: &mut Names,
@@ -212,7 +203,10 @@ impl Gate {
 		let span = item.span;
 		let start = self.scalars.len();
 		let action = match item.kind {
-			K::Barrier { places, .. } => Action::Barrier { places, span },
+			K::Barrier { places, .. } => {
+				self.ordered = true;
+				Action::Barrier(places)
+			}
 			K::Call {
 				region,
 				arguments,
@@ -220,33 +214,25 @@ impl Gate {
 				modifiers,
 				..
 			} => {
-				let count = arguments
-					.iter()
-					.filter(|arg| matches!(arg, draft::CallArgument::Value(_)))
-					.count();
-				values.charge(0, bytes(count, size_of::<RoutineAngle>())?)?;
-				let mut operands = Vec::new();
-				let mut angles = Vec::with_capacity(count);
-				for argument in arguments {
-					match argument {
-						draft::CallArgument::Value(id) => {
-							angles.push(RoutineAngle::Value(id));
-						}
-						draft::CallArgument::Reference { place, .. } => {
-							operands.push(place);
-						}
-					}
-				}
+				let (actuals, mut operands) = call_arguments(arguments, values)?;
+				let angles = actuals.iter().copied().map(RoutineAngle::Value).collect();
 				let wires = (0..operands.len()).collect();
 				operands.extend(controls);
+				let routine = RoutineId::id(region);
 				let operation = CoherentOperation::Call(ssa::RoutineBinding {
-					routine: RoutineId::id(region),
-					angles,
+					routine,
 					wires,
+					angles,
 				});
 				let modifiers =
 					super::coherent_modifiers(gates, &modifiers).map_err(|error| error.at(span))?;
-				self.push(operation, modifiers, operands, span, values)?
+				let site = self.push(operation, modifiers, &operands, span, values)?;
+				Action::Quantum {
+					target: Target::Call(routine),
+					arguments: actuals,
+					operands,
+					site,
+				}
 			}
 			K::Gate {
 				gate,
@@ -257,8 +243,8 @@ impl Gate {
 			} => {
 				let modifiers =
 					super::coherent_modifiers(gates, &modifiers).map_err(|error| error.at(span))?;
-				let angles = self.builtin_angles(arguments, span, names, values)?;
-				if gate == GateKind::GlobalPhase && modifiers.controls.is_empty() {
+				let angles = self.builtin_angles(&arguments, span, names, values)?;
+				let site = if gate == GateKind::GlobalPhase && modifiers.controls.is_empty() {
 					let [angle] = <[RoutineAngle; 1]>::try_from(angles)
 						.map_err(|_| SemanticError::invalid("expected one phase angle"))?;
 					values.instructions(1, 0)?;
@@ -270,15 +256,21 @@ impl Gate {
 						repeat: modifiers.repeat,
 						span,
 					});
-					Action::Phase(position)
+					Site::Phase(position)
 				} else {
 					self.push(
 						CoherentOperation::Gate { gate, angles },
 						modifiers,
-						operands,
+						&operands,
 						span,
 						values,
 					)?
+				};
+				Action::Quantum {
+					target: Target::Gate(gate),
+					arguments,
+					operands,
+					site,
 				}
 			}
 			_ => {
@@ -288,11 +280,18 @@ impl Gate {
 						.filter(|result| result.ty == RADIANS)
 						.map(|result| result.id),
 				);
+				let result = item
+					.results
+					.first()
+					.ok_or_else(|| SemanticError::invalid("expected scalar binding"))?
+					.id;
 				self.scalars.push(item);
-				Action::Scalar
+				Action::Scalar(result)
 			}
 		};
 		Ok(Step {
+			instruction,
+			span,
 			scalars: start..self.scalars.len(),
 			action,
 		})
@@ -300,7 +299,7 @@ impl Gate {
 
 	fn builtin_angles(
 		&mut self,
-		arguments: Vec<ValueId>,
+		arguments: &[ValueId],
 		span: Option<SourceSpan>,
 		names: &mut Names,
 		values: &mut Values,
@@ -319,8 +318,8 @@ impl Gate {
 			)?,
 		)?;
 		arguments
-			.into_iter()
-			.map(|id| self.radians(id, span, names))
+			.iter()
+			.map(|&id| self.radians(id, span, names))
 			.collect()
 	}
 
@@ -348,23 +347,20 @@ impl Gate {
 		&mut self,
 		operation: CoherentOperation,
 		modifiers: ssa::CallModifiers,
-		operands: Vec<Place>,
+		operands: &[Place],
 		span: Option<SourceSpan>,
 		values: &mut Values,
-	) -> Result<Action, SemanticError> {
+	) -> Result<Site, SemanticError> {
 		values.instructions(1, 0)?;
+		self.ordered |= operands.iter().any(|place| !place.indices.is_empty());
 		let mut seen = BTreeSet::new();
 		if operands.iter().any(|operand| !seen.insert(operand.slot)) {
-			return Ok(Action::Collision {
-				operation,
-				modifiers,
-				operands,
-				span,
-			});
+			self.ordered = true;
+			return Ok(Site::Collision(modifiers));
 		}
 		let mut linear_operands = Vec::<LinearId>::with_capacity(operands.len());
 		let mut linear_results = Vec::with_capacity(operands.len());
-		for operand in &operands {
+		for operand in operands {
 			let position = self
 				.positions
 				.get(&operand.slot)
@@ -392,6 +388,6 @@ impl Gate {
 			linear_results,
 			span,
 		});
-		Ok(Action::Operation { position, operands })
+		Ok(Site::Operation(position))
 	}
 }

@@ -60,6 +60,7 @@ impl Values {
 		self.order(
 			&mut program.blocks,
 			Callers::<RegionId>::new(),
+			BTreeSet::new(),
 			program
 				.regions
 				.iter()
@@ -79,6 +80,7 @@ impl Values {
 		&mut self,
 		blocks: &mut [super::Block<R>],
 		mut callers: Callers<R>,
+		mut effects: BTreeSet<R>,
 		oracles: BTreeSet<R>,
 		returns: impl Fn(R) -> bool,
 	) -> Result<(), SemanticError> {
@@ -90,8 +92,7 @@ impl Values {
 			}
 		}
 		let numerical = calling(&callers, oracles);
-		let effects = calling(
-			&callers,
+		effects.extend(
 			blocks
 				.iter()
 				.filter(|block| {
@@ -104,9 +105,9 @@ impl Values {
 						|| (matches!(block.terminator, Some(Terminator::End { .. }))
 							&& returns(block.region))
 				})
-				.map(|block| block.region)
-				.collect(),
+				.map(|block| block.region),
 		);
+		let effects = calling(&callers, effects);
 		for block in blocks {
 			let argument = self.define(LinearType::Order)?;
 			let mut input = argument.id;

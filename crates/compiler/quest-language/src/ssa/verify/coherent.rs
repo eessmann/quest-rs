@@ -1,6 +1,7 @@
 //! Check every inline body against its own signature and the supplied
 //! program. A local proof cannot authorize execution or a native kernel.
 mod angle;
+mod bindings;
 use super::{BlockId, CompileLimits, Context, ControlFlow, SemanticError, resources};
 use crate::{
 	GateKind,
@@ -22,16 +23,17 @@ pub(super) struct LocalRoutines<'a> {
 	pub context: Context<'a, RoutineId>,
 	pub reachable: BTreeSet<BlockId>,
 	pub remaining: CompileLimits,
-	pub calls: Vec<Call<'a>>,
+	pub calls: Vec<Call>,
 	pub binding_order: BTreeSet<RoutineId>,
 }
 
-// In definition order, even at repeat zero. The two references of a
-// structured operation remain separate when they name the same child.
-pub(super) struct Call<'a> {
+// One edge per child reference. Zero repetitions and collisions keep
+// their kind, cycle, depth and order obligations without backend work.
+pub(super) struct Call {
 	pub caller: RoutineId,
-	pub binding: &'a RoutineBinding,
-	pub instruction: &'a CoherentInstruction,
+	pub callee: RoutineId,
+	pub active: bool,
+	pub span: Option<crate::SourceSpan>,
 }
 
 #[derive(Clone, Copy)]
@@ -43,7 +45,7 @@ struct Caller {
 
 struct Verifier<'a> {
 	cfg: ControlFlow<'a, RoutineId>,
-	calls: Vec<Call<'a>>,
+	calls: Vec<Call>,
 	// Which child uses each position in the non-control prefix.
 	wires: Vec<u8>,
 	angle_scratch: usize,
@@ -51,7 +53,8 @@ struct Verifier<'a> {
 }
 
 pub(super) fn verify(mut cfg: ControlFlow<'_, RoutineId>) -> Result<LocalRoutines<'_>> {
-	let mut edges = 0;
+	let mut edges = bindings::inactive_calls(cfg.context.program.candidate);
+	resources::work(edges, &mut cfg.remaining)?;
 	let mut width = 0;
 	for routine in cfg.context.program.rows {
 		let RoutineBody::Coherent(body) = &routine.body else {
@@ -95,6 +98,7 @@ pub(super) fn verify(mut cfg: ControlFlow<'_, RoutineId>) -> Result<LocalRoutine
 		binding_order: BTreeSet::new(),
 		cfg,
 	};
+	verifier.bindings()?;
 	for routine in verifier.cfg.context.program.rows {
 		if let RoutineBody::Coherent(body) = &routine.body {
 			let caller = Caller {
@@ -270,8 +274,9 @@ impl<'a> Verifier<'a> {
 		}
 		self.calls.push(Call {
 			caller: caller.id,
-			binding,
-			instruction: item,
+			callee: binding.routine,
+			active: item.modifiers.repeat.get() != 0,
+			span: item.span,
 		});
 		Ok(child)
 	}

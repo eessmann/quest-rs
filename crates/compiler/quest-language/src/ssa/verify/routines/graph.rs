@@ -69,13 +69,11 @@ pub(super) fn verify(locals: LocalRoutines<'_>) -> Result<CheckedGraph, Semantic
 	for call in locals.calls {
 		let site = Site {
 			cfg: None,
-			active: call.instruction.modifiers.repeat.get() != 0,
+			active: call.active,
 		};
 		graph
-			.try_add_edge(node(call.caller), node(call.binding.routine), site)
-			.map_err(|_| {
-				SemanticError::invalid("missing coherent callee").at(call.instruction.span)
-			})?;
+			.try_add_edge(node(call.caller), node(call.callee), site)
+			.map_err(|_| SemanticError::invalid("missing coherent callee").at(call.span))?;
 	}
 	for block in &program.blocks {
 		let index = block.region.index();

@@ -1,4 +1,4 @@
-//! Lower checked source into a private candidate ahead of caller verification.
+//! Preserve caller work and its source order on the untrusted routine candidate.
 mod gate;
 #[cfg(test)]
 mod tests;
@@ -13,16 +13,6 @@ use crate::{
 		RoutineId, RoutineKind, Type,
 	},
 };
-
-struct Lowered {
-	program: ssa::RoutineProgram,
-	// The old interpreter reports source blocks, even when selecting
-	// gate arms removed some of them from the new block table.
-	#[cfg_attr(test, expect(dead_code, reason = "pending caller verification"))]
-	source_blocks: Vec<ssa::BlockId>,
-	#[cfg_attr(test, expect(dead_code, reason = "pending caller verification"))]
-	work: BTreeMap<RoutineId, Vec<gate::SourceBlock>>,
-}
 
 impl Destination for RoutineId {
 	type Modifiers = CallModifiers<Repetition>;
@@ -134,7 +124,10 @@ fn coherent_modifiers(
 	})
 }
 
-fn lower(source: CheckedDraft, limits: CompileLimits) -> Result<Lowered, SemanticError> {
+fn lower(
+	source: CheckedDraft,
+	limits: CompileLimits,
+) -> Result<ssa::RoutineProgram, SemanticError> {
 	let CheckedDraft { mut program, gates } = source;
 	if let Some(requirement) = gates.exact_captures.values().next() {
 		return Err(requirement.numerical_error());
@@ -143,6 +136,7 @@ fn lower(source: CheckedDraft, limits: CompileLimits) -> Result<Lowered, Semanti
 	let mut names = gate::Names::new(&program)?;
 	let mut bodies = BTreeMap::new();
 	let mut work = BTreeMap::new();
+	let mut effects = BTreeSet::new();
 	let mut callers = super::order::Callers::new();
 	for row in program.regions.iter().filter(|row| row.gate) {
 		if row.oracle.is_some() {
@@ -164,20 +158,13 @@ fn lower(source: CheckedDraft, limits: CompileLimits) -> Result<Lowered, Semanti
 				callers.entry(binding.routine).or_default().push(id);
 			}
 		}
+		if gate.ordered {
+			effects.insert(id);
+		}
 		bodies.insert(id, gate.body);
 		work.insert(id, gate.work);
 	}
-	let source_blocks = program
-		.blocks
-		.iter()
-		.filter(|block| {
-			program
-				.regions
-				.get(block.region.index())
-				.is_some_and(|row| !row.gate || row.entry == block.id)
-		})
-		.map(|block| block.id)
-		.collect();
+	let source = block_sources(&program, work);
 	let program = crate::semantic::cfg::prune(program)?;
 	let mut blocks = super::blocks::<RoutineId>(
 		program.blocks,
@@ -211,25 +198,48 @@ fn lower(source: CheckedDraft, limits: CompileLimits) -> Result<Lowered, Semanti
 			kind,
 		});
 	}
-	values.order(&mut blocks, callers, BTreeSet::new(), |id| {
+	values.order(&mut blocks, callers, effects, BTreeSet::new(), |id| {
 		routines
 			.get(id.index())
 			.is_some_and(|row| row.result != Type::Void)
 	})?;
 	let slots = program.slots.into_iter().map(slot).collect();
-	Ok(Lowered {
-		source_blocks,
-		work,
-		program: ssa::RoutineProgram {
-			id: program.id,
-			angle_owner: crate::quantum::program::fresh_program_owner()
-				.map_err(|_| SemanticError::budget("routine angle identity exhausted"))?,
-			entry: RoutineId::id(program.entry),
-			routines,
-			blocks,
-			slots,
-		},
+	Ok(ssa::RoutineProgram {
+		source,
+		id: program.id,
+		angle_owner: crate::quantum::program::fresh_program_owner()
+			.map_err(|_| SemanticError::budget("routine angle identity exhausted"))?,
+		entry: RoutineId::id(program.entry),
+		routines,
+		blocks,
+		slots,
 	})
+}
+
+// Gate entries become scalar blocks. Keep original coordinates for
+// every retained CFG block, including those after a pruned gate arm.
+fn block_sources(
+	program: &crate::semantic::draft::Program,
+	mut work: BTreeMap<RoutineId, Vec<ssa::bindings::BindingBlock>>,
+) -> Vec<Option<ssa::bindings::BlockSource>> {
+	program
+		.blocks
+		.iter()
+		.filter(|block| {
+			program
+				.regions
+				.get(block.region.index())
+				.is_some_and(|row| !row.gate || row.entry == block.id)
+		})
+		.map(|block| {
+			let routine = RoutineId::id(block.region);
+			Some(ssa::bindings::BlockSource {
+				routine,
+				index: block.id.index(),
+				path: work.remove(&routine).unwrap_or_default(),
+			})
+		})
+		.collect()
 }
 
 fn slot(slot: ssa::Slot) -> ssa::Slot<RoutineId> {

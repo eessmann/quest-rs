@@ -52,6 +52,9 @@ pub struct RoutineProgram {
 	// Finite programs and SSA must never mint the same symbolic parameter.
 	pub(crate) angle_owner: u64,
 	pub entry: RoutineId,
+	/// A table without source blocks needs no mapping. In linked tables
+	/// a synthetic block has no original source location.
+	pub(crate) source: Vec<Option<super::bindings::BlockSource>>,
 	pub routines: Vec<Routine>,
 	pub blocks: Vec<Block<RoutineId, CallModifiers<Repetition>>>,
 	pub slots: Vec<Slot<RoutineId>>,
@@ -97,6 +100,7 @@ impl RoutineProgram {
 			angle_owner: crate::quantum::program::fresh_program_owner()
 				.map_err(|_| SemanticError::budget("routine angle identity exhausted"))?,
 			entry: RoutineId::new(id, 0),
+			source: Vec::new(),
 			routines: reserve(routines)?,
 			blocks: reserve(blocks)?,
 			slots: reserve(slots)?,
