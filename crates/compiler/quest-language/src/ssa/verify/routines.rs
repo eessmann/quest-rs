@@ -146,7 +146,10 @@ impl RoutineProgram {
 impl VerifiedRoutineProgram {
 	// Reuse a checked publication only if the caller could still admit its
 	// table and call graph under the requested output limits.
-	pub(crate) fn admit_unchanged(&self, limits: CompileLimits) -> Result<(), SemanticError> {
+	/// # Errors
+	/// Rejects a publication exceeding the requested compile limits.
+	#[doc(hidden)]
+	pub fn admit_unchanged(&self, limits: CompileLimits) -> Result<(), SemanticError> {
 		let admission = resources::admit(&RoutineId::tables(self.program()), limits)?;
 		resources::charge(
 			ResourceKind::StorageBytes,
@@ -199,7 +202,9 @@ impl VerifiedRoutineProgram {
 		self.block(handle).map(|_| handle)
 	}
 
-	pub(crate) fn block(
+	#[doc(hidden)]
+	#[must_use]
+	pub fn block(
 		&self,
 		handle: BlockHandle,
 	) -> Option<&Block<RoutineId, CallModifiers<Repetition>>> {

@@ -14,10 +14,10 @@ impl Part {
 	}
 }
 
-fn endpoint(
-	blocks: &[Block],
+fn endpoint<R: Eq, M>(
+	blocks: &[Block<R, M>],
 	plans: &[Plan],
-	start: &Block,
+	start: &Block<R, M>,
 	budget: &mut Budget,
 ) -> Result<Option<(usize, usize, usize)>> {
 	let Some(Terminator::Jump(edge)) = &start.terminator else {
@@ -83,8 +83,8 @@ impl Plan {
 	}
 }
 
-pub(super) fn cancel(
-	blocks: &[Block],
+pub(super) fn cancel<R: Eq, M>(
+	blocks: &[Block<R, M>],
 	mut plans: Vec<Plan>,
 	budget: &mut Budget,
 ) -> Result<(Vec<Plan>, Chains)> {
