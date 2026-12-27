@@ -1,5 +1,9 @@
 # Native QSVT stays in quest
 
+[ADR 0041](0041-prepare-gate-circuits-for-the-actual-deployment.md) supersedes the dedicated execution paths described below. The crate boundary stands. Portable projection, projector rotation and gate descriptions belong to the compiler. QuEST preparation and execution stay in `quest`. The QSVT migration removes custom state updates and keeps distributed data preparation and loading.
+
+## Original scope
+
 Native QSVT stays in `quest::qsvt`, behind `quest`'s `qsvt` feature. This covers everything that runs QSVT on QuEST registers:
 - the prepared sources and `PreparedSourceTransform`;
 - the QSVT composites;

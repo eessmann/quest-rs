@@ -58,6 +58,28 @@ which proofs to run in a separate CI job.
 | [Preparation ledger](../crates/runtime/quest/src/preparation/ledger/tests.rs) | Extend generated request sequences to vary sharing, rejection and release. Compare live charges with a separate accounting model. | Native resource lifetimes, subprocess isolation and real MPI runs. |
 | [Matching](../crates/qsvt/quest-qsvt/tests/matching.rs) and [cell forces](../crates/solvers/quest-cfd/tests/force_recipe.rs) | Vary small sparse matrices and physical states. Compare the encoded block with the source matrix at the declared scale, and forces with the independent dense calculation. | Known sign errors and [recorded solver trajectories](../crates/solvers/quest-cfd/tests/golden_rk4.rs). |
 
+## Test gate preparation through public interfaces
+
+Follow [ADR 0041](adr/0041-prepare-gate-circuits-for-the-actual-deployment.md). Use CPU `prepare` and MPI
+`prepare_coherent` for the same generated coherent programs. Vary the local
+partition independently of rank and node memory. Force direct gates,
+structured patches, general dense synthesis and rejection. Check the
+exact limits and one unit short against the
+[matrix admission cases](../crates/runtime/quest/tests/native_admission.rs).
+Extend the Kani pilot to partition shifts, overflow and concurrent charges.
+
+Compare full complex columns with independent matrices, including controlled
+Pauli products and rotations. Check direct projection weights separately
+from coherent projector rotations. Reject an insufficient synthesis bound
+and a numerical change to a run promising identical samples. Check exact
+outputs, seeds, reuse and rejection before effects.
+
+Extend the [two-branch comparisons](../crates/runtime/quest/tests/qsvt_two_branch.rs)
+to distributed gate generation with one, two and four ranks. Preserve
+logical query counts. Record actual gates, peak bytes, preparation time
+and warm timings under comparable deployments. Report measured slowdowns
+even when the gate-only transition permits them.
+
 ## When a replacement is ready
 
 Map the old assertions to the new property or a retained example. Replay

@@ -6,7 +6,7 @@ Today a source declares its own identity, and nothing compares its two direction
 
 ## Decision
 
-- **Open to anyone.** A source gives its number of qubits and its gates in both directions, and declares nothing else. The fast native kernels stay sealed ([ADR 0009](0009-prepared-sources-compose-under-one-collective-step.md)).
+- **Open to anyone.** A source gives its number of qubits and its gates in both directions, and declares nothing else. The source supplies gate descriptions only.
 - **One operation type.** The stream lends the program's own operations, without allocating for each gate. This replaces `ReplayGate` and `ReplayKind`. Only unitary gates with fixed angles are allowed: no matrices, calls or measurements. So the routine is always a **unitary routine**.
 - **What admission checks.** Every gate must be valid for the qubits given. The backward stream must be the forward one with each gate inverted and the order reversed. Both are compared by a fingerprint that needs no stored gates. Work has a limit, and a source over it is refused.
 - **What admission works out.** The digest and the exact **cost summary**.
@@ -14,8 +14,8 @@ Today a source declares its own identity, and nothing compares its two direction
 - **Later replays are checked.** Every complete replay recomputes the fingerprint and must match the admitted one. If it does not match during a run, the run has failed ([ADR 0027](0027-a-failed-run-leaves-the-register-indeterminate.md)).
 - **The digest** is a SHA-256 of the number of qubits and the forward gates. Two recipes that emit the same gates agree, and a pass may merge them into one entry.
 - **Passes treat it as closed.** They may invert, control, repeat, cancel, move and price calls to it. A pass may expand it into stored gates only under a size limit. Saving a program needs that expansion first.
-- **Running it.** The target uses a native kernel if one is registered, and otherwise streams the gates.
-- **Native-only bodies.** No single rank can stream a matrix spread over MPI. This project's own code may supply a body with no stream. It is identified by its verified record digest, its cost is unknown, and it runs only on a native kernel.
+- **Running it.** The executor prepares supported gates under [ADR 0041](0041-prepare-gate-circuits-for-the-actual-deployment.md). Preserve the checked stream, its direction and ordered controls.
+- **Distributed sources.** Ranks may coordinate a bounded stream of gate descriptions from sharded data. Agree on the same sequence without gathering the matrix. A record digest alone cannot authorise execution. Only QuEST moves amplitudes during gates.
 
 ## Considered Options
 
