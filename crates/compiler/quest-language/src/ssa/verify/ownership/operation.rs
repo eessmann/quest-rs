@@ -1,9 +1,9 @@
 //! Operand constraints imposed by physical operations.
-use super::{Error, Instruction, K, Origin, Ownership, Result, SlotId, Type};
+use super::{Error, Instruction, K, Origin, Owner, Ownership, Result, SlotId, Type};
 use crate::classical::{ScalarType, Width};
 
-impl Ownership<'_> {
-	fn width(&self, origin: Origin<'_>) -> Result<usize> {
+impl<R: Owner> Ownership<'_, R> {
+	fn width(&self, origin: Origin<'_, R>) -> Result<usize> {
 		match origin {
 			Origin::Whole(id) => self.slot_width(id),
 			Origin::Element(..) => Ok(1),
@@ -12,7 +12,7 @@ impl Ownership<'_> {
 		}
 	}
 
-	fn broadcast(&self, inputs: &[Origin<'_>]) -> Result<()> {
+	fn broadcast(&self, inputs: &[Origin<'_, R>]) -> Result<()> {
 		let mut lanes = 1;
 		for input in inputs {
 			let width = self.width(*input)?;
@@ -28,8 +28,8 @@ impl Ownership<'_> {
 
 	pub(super) fn operation(
 		&self,
-		item: &Instruction,
-		inputs: &[Origin<'_>],
+		item: &Instruction<R>,
+		inputs: &[Origin<'_, R>],
 		positions: &[SlotId],
 	) -> Result<()> {
 		match &item.kind {
@@ -37,8 +37,7 @@ impl Ownership<'_> {
 			K::Call { region, .. } => {
 				let callee = self
 					.program
-					.regions
-					.get(region.index())
+					.get(*region)
 					.ok_or_else(|| Error::invalid("missing callee"))?;
 				let selected = usize::from(matches!(inputs.first(), Some(Origin::Selected { .. })));
 				if self.groups != selected
@@ -52,7 +51,7 @@ impl Ownership<'_> {
 						"a register unrelated to the call is not whole",
 					));
 				}
-				if callee.gate {
+				if callee.body.allows_controls() {
 					self.broadcast(inputs)?;
 				} else {
 					let formal = callee.parameters.iter().filter_map(|id| {

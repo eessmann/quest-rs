@@ -1,6 +1,6 @@
 //! Check all call paths bottom-up. Collect backend requirements in one
 //! traversal from the entry instead of copying sets through every caller.
-use super::{BlockId, Program, SemanticError, Summary, instruction};
+use super::{BlockId, ControlFlow, Program, SemanticError, Summary, instruction};
 use crate::{
 	diagnostic::ResourceKind,
 	semantic::ErrorKind,
@@ -28,11 +28,11 @@ struct Site<'a> {
 	reachable: bool,
 }
 
-pub(super) fn verify(
-	program: &Program,
-	reachable: &BTreeSet<BlockId>,
-	limit: usize,
-) -> Result<Summary, SemanticError> {
+pub(super) fn verify(cfg: ControlFlow<'_, crate::ssa::RegionId>) -> Result<Summary, SemanticError> {
+	let program = cfg.context.program.candidate;
+	let reachable = cfg.reachable;
+	let limit = cfg.remaining.call_depth;
+	drop((cfg.context, cfg.linear));
 	let mut graph = DiGraph::<Effects, Site<'_>, usize>::with_capacity(program.regions.len(), 0);
 	for region in &program.regions {
 		graph.add_node(Effects {
@@ -65,13 +65,7 @@ pub(super) fn verify(
 					)
 					.map_err(|_| SemanticError::invalid("missing call destination"))?;
 			} else {
-				let required = instruction::ordered(&item.kind);
-				if required != item.order.is_some() {
-					return Err(
-						SemanticError::invalid("missing or unexpected order token").at(item.span)
-					);
-				}
-				ordered |= required;
+				ordered |= instruction::local_order(item)?.is_some();
 			}
 		}
 		graph
@@ -134,7 +128,7 @@ pub(super) fn verify(
 			.node_weight_mut(caller)
 			.ok_or_else(|| SemanticError::invalid("missing caller"))? = effects;
 	}
-	Ok(requirements(program, reachable, &graph))
+	Ok(requirements(program, &reachable, &graph))
 }
 
 fn requirements(

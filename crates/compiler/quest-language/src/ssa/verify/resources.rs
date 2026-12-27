@@ -1,24 +1,20 @@
 //! Bound every candidate-dependent allocation before building any tables.
-use super::{CompileLimits, Program, SemanticError};
+use super::{Body, CompileLimits, Owner, SemanticError, Tables};
 use crate::{
 	diagnostic::ResourceKind,
-	semantic::{
-		retained::{Heap as _, sum},
-		storage_size,
-	},
-	ssa::{InstructionKind as K, Type, VerifiedProgram},
+	semantic::{retained::sum, storage_size},
+	ssa::{InstructionKind as K, Type},
 };
 
-fn charge(kind: ResourceKind, requested: usize, limit: usize) -> Result<(), SemanticError> {
-	if requested > limit {
-		return Err(SemanticError::limit(
+fn charge(kind: ResourceKind, requested: usize, limit: usize) -> Result<usize, SemanticError> {
+	limit.checked_sub(requested).ok_or_else(|| {
+		SemanticError::limit(
 			kind,
 			requested,
 			limit,
 			"linear SSA verification budget exceeded",
-		));
-	}
-	Ok(())
+		)
+	})
 }
 
 fn bytes(count: usize, size: usize) -> Result<usize, SemanticError> {
@@ -27,10 +23,33 @@ fn bytes(count: usize, size: usize) -> Result<usize, SemanticError> {
 		.ok_or_else(|| SemanticError::budget("verification working storage overflow"))
 }
 
-pub(super) fn admit(program: &Program, limits: CompileLimits) -> Result<usize, SemanticError> {
-	let blocks = program.blocks.len();
-	charge(ResourceKind::CompileBlocks, blocks, limits.blocks)?;
-	charge(
+pub(super) struct Admission {
+	pub linear: usize,
+	pub remaining: CompileLimits,
+}
+
+pub(super) fn admit<R: Owner>(
+	program: &Tables<'_, R>,
+	limits: CompileLimits,
+) -> Result<Admission, SemanticError> {
+	let mut remaining = limits;
+	let mut blocks = program.blocks.len();
+	let mut nodes = program.rows.len();
+	let mut linear = 0;
+	// The inline coherent body is one additional block. Its optional
+	// scalar binding block is already in the ordinary CFG table.
+	for row in program.signatures() {
+		if let Body::Coherent(body, _) = row.body {
+			blocks = sum([blocks, 1])?;
+			nodes = sum([nodes, body.instructions.len(), body.phase.len()])?;
+			linear = sum([linear, body.linear_arguments.len()])?;
+			for item in &body.instructions {
+				linear = sum([linear, item.linear_results.len()])?;
+			}
+		}
+	}
+	remaining.blocks = charge(ResourceKind::CompileBlocks, blocks, limits.blocks)?;
+	remaining.slots = charge(
 		ResourceKind::CompileSlots,
 		program.slots.len(),
 		limits.slots,
@@ -39,7 +58,7 @@ pub(super) fn admit(program: &Program, limits: CompileLimits) -> Result<usize, S
 	let mut qubits = 0;
 	let mut classical = 0;
 	let mut rank = 1;
-	for slot in &program.slots {
+	for slot in program.slots {
 		storage = sum([storage, storage_size(&slot.ty)?])?;
 		if let Type::Qubit(width) = slot.ty {
 			qubits = sum([qubits, width])?;
@@ -50,11 +69,9 @@ pub(super) fn admit(program: &Program, limits: CompileLimits) -> Result<usize, S
 			}
 		}
 	}
-	charge(ResourceKind::Qubits, qubits, limits.qubits)?;
+	remaining.qubits = charge(ResourceKind::Qubits, qubits, limits.qubits)?;
 	let mut partial = 0;
-	let mut nodes = program.regions.len();
-	let mut linear = 0;
-	for block in &program.blocks {
+	for block in program.blocks {
 		nodes = sum([nodes, block.arguments.len(), block.instructions.len()])?;
 		linear = sum([linear, block.linear_arguments.len()])?;
 		for item in &block.instructions {
@@ -76,17 +93,17 @@ pub(super) fn admit(program: &Program, limits: CompileLimits) -> Result<usize, S
 			}
 		}
 	}
-	charge(
+	remaining.nodes = charge(
 		ResourceKind::CompileNodes,
 		sum([nodes, linear])?,
 		limits.nodes,
 	)?;
 
 	// Allow for nested operand scratch and type copies, definition tables,
-	// call graph, capture sets, two successors per block, and simultaneous
-	// incoming/outgoing assignment facts including partial writes. Neither
+	// last invocation counts, call graph, capture sets, two successors
+	// per block, and simultaneous incoming/outgoing assignment facts including partial writes. Neither
 	// the largest ID nor the declared width determines a table length.
-	let retained = sum([size_of::<VerifiedProgram>(), program.heap()?])?;
+	let retained = R::retained(program.candidate)?;
 	let paths = bytes(partial, sum([128, bytes(rank, size_of::<usize>())?])?)?;
 	let assignment = sum([bytes(classical, 512)?, bytes(paths, 4)?])?;
 	let working = sum([
@@ -96,6 +113,6 @@ pub(super) fn admit(program: &Program, limits: CompileLimits) -> Result<usize, S
 		bytes(linear, 256)?,
 		bytes(blocks, sum([1536, assignment])?)?,
 	])?;
-	charge(ResourceKind::StorageBytes, working, limits.storage_bytes)?;
-	Ok(linear)
+	remaining.storage_bytes = charge(ResourceKind::StorageBytes, working, limits.storage_bytes)?;
+	Ok(Admission { linear, remaining })
 }
