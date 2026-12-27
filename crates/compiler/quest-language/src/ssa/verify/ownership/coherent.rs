@@ -2,7 +2,11 @@
 use super::{Error, Origin, Ownership, Result, SlotId, Type};
 use crate::{
 	semantic::CompileLimits,
-	ssa::{CoherentBody, RoutineId, verify::resources},
+	ssa::{
+		CoherentBody, CoherentOperation, RoutineId,
+		bindings::{Action, Site},
+		verify::resources,
+	},
 };
 
 impl Ownership<'_, RoutineId> {
@@ -41,6 +45,23 @@ impl Ownership<'_, RoutineId> {
 			.max()
 			.unwrap_or(0);
 		let mut inputs = resources::reserve(width, remaining)?;
+		// Compare against live linear origins, independent of the producer's
+		// mapping. The separate checkpoint verifier checks total coverage.
+		let mut source = body
+			.bindings
+			.and_then(|id| self.program.candidate.source.get(id.index()))
+			.and_then(Option::as_ref)
+			.into_iter()
+			.flat_map(|record| &record.path)
+			.flat_map(|block| &block.steps)
+			.filter_map(|step| match &step.action {
+				Action::Quantum {
+					site: Site::Operation(_),
+					operands,
+					..
+				} => Some(operands),
+				_ => None,
+			});
 		for item in &body.instructions {
 			if item.linear_operands.len() != item.linear_results.len() {
 				return Err(
@@ -56,6 +77,24 @@ impl Ownership<'_, RoutineId> {
 					return Err(Error::invalid("expected a coherent qubit").at(item.span));
 				};
 				inputs.push(slot);
+			}
+			if let Some(operands) = source.next() {
+				let prefix = if matches!(item.operation, CoherentOperation::Gate { .. }) {
+					item.modifiers.controls.len()
+				} else {
+					0
+				};
+				let Some((controls, rest)) = operands.split_at_checked(prefix) else {
+					return Err(Error::invalid("missing source controls").at(item.span));
+				};
+				if rest
+					.iter()
+					.chain(controls)
+					.map(|p| p.slot)
+					.ne(inputs.iter().copied())
+				{
+					return Err(Error::invalid("misplaced source operand").at(item.span));
+				}
 			}
 			for (&slot, result) in inputs.iter().zip(&item.linear_results) {
 				self.result(result, Origin::Whole(slot))

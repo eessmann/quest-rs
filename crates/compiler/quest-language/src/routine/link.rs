@@ -12,6 +12,7 @@ use crate::{
 		self, BlockId, Captures, CoherentOperation as Op, LinearId, ProgramId, RepeatCount,
 		RoutineAngle, RoutineBinding, RoutineBody, RoutineId, RoutineKind, RoutineProgram, Slot,
 		SlotId, SnapshotId, ValueId, VerifiedRoutineProgram,
+		bindings::{Action, Site, Target},
 	},
 };
 use forward::Forward;
@@ -177,6 +178,24 @@ impl<'a> Plan<'a> {
 			if let Some(blocks) = by_routine.get(&(source.snapshot, row.id)) {
 				for block in blocks {
 					admission.work(block.instructions.len())?;
+					// A call with colliding formals has no linear operation,
+					// yet its declaration belongs to this import's closure.
+					if let Some(record) = source.checkpoints(block.id) {
+						admission.work(record.path.len())?;
+						for part in &record.path {
+							admission.work(part.steps.len())?;
+							for step in &part.steps {
+								if let Action::Quantum {
+									target: Target::Call(child),
+									site: Site::Collision(_),
+									..
+								} = step.action
+								{
+									self.include(source, child)?;
+								}
+							}
+						}
+					}
 				}
 				for item in blocks.iter().flat_map(|block| &block.instructions) {
 					if let ssa::InstructionKind::Call { region, .. } = item.kind {
@@ -554,6 +573,15 @@ fn caller_sources(caller: &RoutineProgram) -> BTreeMap<(Option<SnapshotId>, Sour
 			}
 		}
 	}
+	for step in caller
+		.source
+		.iter()
+		.flatten()
+		.flat_map(|record| &record.path)
+		.flat_map(|part| &part.steps)
+	{
+		record(step.span);
+	}
 	for item in caller.blocks.iter().flat_map(|b| &b.instructions) {
 		record(item.span);
 	}
@@ -615,7 +643,17 @@ pub fn link(
 		return Err(SemanticError::invalid("missing template entry"));
 	}
 	rebase.namespaces(&mut program)?;
+	let mapped = plan
+		.blocks
+		.iter()
+		.any(|(source, _)| !source.program.source.is_empty());
+	if mapped {
+		program.source = Vec::with_capacity(plan.blocks.len());
+	}
 	for &(source, block) in &plan.blocks {
+		if mapped {
+			program.source.push(rebase.checkpoints(source, block.id)?);
+		}
 		program.blocks.push(rebase.block(source, block)?);
 	}
 	program.entry = rebase.routine(Source::template(caller, captures), caller.entry)?;

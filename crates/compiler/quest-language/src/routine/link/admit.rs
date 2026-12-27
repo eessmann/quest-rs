@@ -7,8 +7,14 @@ use super::{
 	RoutineProgram, SemanticError, check, sum,
 };
 use crate::{
-	Angle, diagnostic::ResourceKind, matrix::MatrixStorage, semantic::retained::Heap,
-	ssa::CoherentBody,
+	Angle,
+	diagnostic::ResourceKind,
+	matrix::MatrixStorage,
+	semantic::retained::Heap,
+	ssa::{
+		CoherentBody,
+		bindings::{Action, BlockSource},
+	},
 };
 use std::{collections::BTreeSet, sync::Arc};
 
@@ -173,6 +179,9 @@ impl Admission {
 	}
 
 	fn tables(&mut self, program: &RoutineProgram) -> Result<()> {
+		if !program.source.is_empty() && program.source.len() != program.blocks.len() {
+			return Err(SemanticError::invalid("incomplete source block map"));
+		}
 		self.index(sum([
 			program.routines.len(),
 			program.blocks.len(),
@@ -232,6 +241,33 @@ impl Admission {
 		Ok(admission)
 	}
 
+	fn checkpoints(&mut self, record: &BlockSource) -> Result<()> {
+		self.work(record.path.len())?;
+		for block in &record.path {
+			// Each checkpoint may contribute its own source to the map.
+			self.index(block.steps.len())?;
+			for step in &block.steps {
+				let operands = match &step.action {
+					Action::Scalar(_) => continue,
+					Action::Barrier(places) => places,
+					Action::Quantum {
+						arguments,
+						operands,
+						..
+					} => {
+						self.work(arguments.len())?;
+						operands
+					}
+				};
+				self.work(operands.len())?;
+				for place in operands {
+					self.work(place.indices.len())?;
+				}
+			}
+		}
+		Ok(())
+	}
+
 	pub(super) fn copies(&mut self, plan: &Plan<'_>) -> Result<()> {
 		let mut copied = 0;
 		for (_, row) in &plan.rows {
@@ -240,7 +276,12 @@ impl Admission {
 			}
 			copied = sum([copied, size_of_val(*row), row.heap()?])?;
 		}
-		for (_, block) in &plan.blocks {
+		for (source, block) in &plan.blocks {
+			if let Some(record) = source.checkpoints(block.id) {
+				self.checkpoints(record)?;
+				copied = sum([copied, record.heap()?])?;
+			}
+			copied = sum([copied, size_of::<Option<BlockSource>>()])?;
 			self.index(sum([
 				block.instructions.len(),
 				block.arguments.len(),
