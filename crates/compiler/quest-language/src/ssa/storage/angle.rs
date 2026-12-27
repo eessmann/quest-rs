@@ -93,10 +93,12 @@ impl Reader<'_> {
 // A source stays borrowed for the lifetime of the writer. Addresses serve
 // only as in-memory lookup keys and cannot be recycled during a write.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct Key<'p>(*const Source, std::marker::PhantomData<&'p Source>);
+pub(super) struct Key<'p>(*const Source, usize, std::marker::PhantomData<&'p Source>);
 impl<'p> Key<'p> {
-	const fn new(source: &'p Source) -> Self {
-		Self(std::ptr::from_ref(source), std::marker::PhantomData)
+	const fn new(source: &'p Source, scope: usize) -> Self {
+		// Closed subexpressions can be shared across tables and banks.
+		let scope = if source.has_parameters() { scope } else { 0 };
+		Self(std::ptr::from_ref(source), scope, std::marker::PhantomData)
 	}
 }
 impl<'p, W: Output> Writer<'p, W> {
@@ -139,7 +141,7 @@ impl<'p, W: Output> Writer<'p, W> {
 		self.budget.grow(&mut stack, 1)?;
 		stack.push((expr.source(), false));
 		while let Some((source, ready)) = stack.pop() {
-			let key = Key::new(source);
+			let key = Key::new(source, self.formal_scope);
 			if self.ordinals.contains_key(&key) {
 				continue;
 			}
@@ -157,10 +159,8 @@ impl<'p, W: Output> Writer<'p, W> {
 				continue;
 			}
 			self.node(source, table)?;
-			// A full root plus a further B-tree node for every five entries.
-			if self.ordinals.len().is_multiple_of(5) {
-				self.budget.reserve(size_of::<[usize; 40]>())?;
-			}
+			self.budget
+				.tree_entry::<Key<'p>, usize>(self.ordinals.len())?;
 			self.ordinals.insert(key, self.ordinals.len());
 		}
 		self.budget
@@ -172,7 +172,7 @@ impl<'p, W: Output> Writer<'p, W> {
 		self.index(
 			*self
 				.ordinals
-				.get(&Key::new(source))
+				.get(&Key::new(source, self.formal_scope))
 				.ok_or_else(|| Error::invalid("missing source ordinal"))?,
 		)
 	}

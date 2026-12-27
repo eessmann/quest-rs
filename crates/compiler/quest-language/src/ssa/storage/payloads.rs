@@ -92,6 +92,7 @@ pub(super) struct Pool {
 	matrices: Vec<NumericalOperator>,
 	channels: Vec<KrausChannel>,
 	remaining: MatrixPolicy,
+	verification_scratch: usize,
 	work: usize,
 }
 
@@ -101,8 +102,37 @@ impl Pool {
 			matrices: Vec::new(),
 			channels: Vec::new(),
 			remaining,
+			verification_scratch: 0,
 			work,
 		}
+	}
+
+	fn debit(&mut self, dim: usize, count: usize) -> Result<usize> {
+		let work = dim
+			.checked_pow(3)
+			.and_then(|n| n.checked_mul(16))
+			.and_then(|n| n.checked_mul(count))
+			.ok_or_else(|| Error::budget("stored matrix work overflow"))?;
+		self.work = self
+			.work
+			.checked_sub(work)
+			.ok_or_else(|| Error::budget("stored matrix work"))?;
+		Ok(work)
+	}
+
+	// Independent verification checks each stored coherent instruction
+	// once, after all banks have been read. Reserve its product against
+	// the aggregate matrix policy without granting native evidence.
+	pub(super) fn coherent_product(&mut self, matrix: &NumericalOperator) -> Result<()> {
+		self.debit(matrix.dimension(), 1)?;
+		self.verification_scratch = self.verification_scratch.max(matrix.bytes());
+		self.check_peak()
+	}
+	fn check_peak(&self) -> Result<()> {
+		if self.verification_scratch > self.remaining.max_bytes {
+			return Err(Error::budget("stored coherent matrix scratch"));
+		}
+		Ok(())
 	}
 }
 
@@ -199,17 +229,7 @@ impl Reader<'_> {
 			.check(dim, 1)
 			.map_err(|e| numerical(&e))?;
 		self.budget.check(padded)?;
-		let work = dim
-			.checked_pow(3)
-			.and_then(|n| n.checked_mul(16))
-			.and_then(|n| n.checked_mul(count))
-			.ok_or_else(|| Error::budget("stored matrix work overflow"))?;
-		self.payloads.work = self
-			.payloads
-			.work
-			.checked_sub(work)
-			.ok_or_else(|| Error::budget("stored matrix work"))?;
-		Ok(work)
+		self.payloads.debit(dim, count)
 	}
 
 	fn operator(&mut self) -> Result<NumericalOperator> {
@@ -281,6 +301,7 @@ impl Reader<'_> {
 			.max_bytes
 			.checked_sub(padded)
 			.ok_or_else(|| Error::budget("stored matrix bytes"))?;
+		self.payloads.check_peak()?;
 		// Fill the admitted compact allocation directly from the borrowed
 		// row-major bytes. There is no second matrix-sized staging buffer.
 		let op = NumericalOperator::from_fn(dim, policy, |row, col| {

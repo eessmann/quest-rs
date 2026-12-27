@@ -95,6 +95,7 @@ impl<W: std::io::Write + ?Sized> Output for &mut W {
 	}
 }
 pub struct Writer<'p, W> {
+	pub(super) formal_scope: usize,
 	pub(super) banks: std::collections::BTreeMap<super::captures::Key, usize>,
 	pub(super) payloads: super::payloads::Ordinals,
 	pub(super) ordinals: std::collections::BTreeMap<super::angle::Key<'p>, usize>,
@@ -116,6 +117,7 @@ impl<W: Output> Writer<'_, W> {
 		let mut budget = Budget(limits);
 		budget.reserve(live)?;
 		Ok(Self {
+			formal_scope: 0,
 			budget,
 			sink,
 			ordinals: std::collections::BTreeMap::new(),
@@ -209,15 +211,20 @@ impl<'a> Reader<'a> {
 		))
 	}
 	// Reject a truncated length prefix before reserving a result table.
+	pub(super) fn require(&self, bytes: usize) -> Result<()> {
+		if bytes > self.input.len() {
+			return Err(Error::invalid("truncated stored table"));
+		}
+		Ok(())
+	}
 	pub fn count(&mut self, item_minimum: usize) -> Result<usize> {
 		let count = self.index()?;
 		self.budget.work(count)?;
-		if count
-			.checked_mul(item_minimum)
-			.is_none_or(|bytes| bytes > self.input.len())
-		{
-			return Err(Error::invalid("truncated stored table"));
-		}
+		self.require(
+			count
+				.checked_mul(item_minimum)
+				.ok_or_else(|| Error::budget("stored table length"))?,
+		)?;
 		Ok(count)
 	}
 	pub fn index(&mut self) -> Result<usize> {

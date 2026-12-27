@@ -3,6 +3,7 @@
 	clippy::arithmetic_side_effects,
 	reason = "Bounded complex products and division by 64 in the independent oracle"
 )]
+mod programs;
 use super::{C, Dense, Mat};
 use crate::{
 	Angle, MatrixPolicy, Numerical, NumericalOperator, Routine,
@@ -25,14 +26,11 @@ use std::{collections::BTreeMap, io};
 fn restore(source: &VerifiedRoutineProgram) -> Result<VerifiedRoutineProgram> {
 	let limits = CompileLimits::default();
 	let mut writer = Writer::buffer(limits, source.retained_bytes())?;
-	writer.captures(source)?;
+	writer.program(source)?;
 	let data = writer.finish();
 	let mut reader = Reader::new(&data, limits)?;
-	let bank = reader.captures()?;
-	Ok(source
-		.program()
-		.clone()
-		.verify_with_captures(bank, reader.finish()?)?)
+	let candidate = reader.program()?;
+	Ok(candidate.verify(reader.finish()?)?)
 }
 
 #[derive(Debug, PartialEq, Clone)]
