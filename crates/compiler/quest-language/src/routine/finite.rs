@@ -22,6 +22,7 @@ type Result<T> = std::result::Result<T, SemanticError>;
 
 #[derive(Debug)]
 struct Site {
+	matrix_instruction: Option<usize>,
 	id: OccurrenceId,
 	provenance: ProvenanceId,
 	source: Option<SourceSpan>,
@@ -115,20 +116,20 @@ impl Routine<Numerical> {
 		&self,
 		id: OccurrenceId,
 	) -> Option<(&NumericalOperator, UnitaryAdmission)> {
-		self.finite_history()?.provenance(id)?;
+		let position = self
+			.finite_history()?
+			.sites
+			.iter()
+			.find(|site| site.id == id)?
+			.matrix_instruction?;
 		let owner = &self.entry.owner;
 		let RoutineBody::Coherent(body) = &owner.program().routine(self.entry.id)?.body else {
 			return None;
 		};
-		let admission = body
-			.instructions
-			.iter()
-			.find_map(|item| match item.operation {
-				Op::Matrix { capture, admission } if capture == id.index() => Some(admission),
-				_ => None,
-			})?;
-		let QuantumPayload::Matrix { matrix, .. } = owner.captures().quantum.get(&id.index())?
-		else {
+		let Op::Matrix { capture, admission } = body.instructions.get(position)?.operation else {
+			return None;
+		};
+		let QuantumPayload::Matrix { matrix, .. } = owner.captures().quantum.get(&capture)? else {
 			return None;
 		};
 		Some((matrix, admission))
@@ -346,6 +347,24 @@ fn angle_error(error: &crate::angle::Error) -> SemanticError {
 }
 
 impl FiniteHistory {
+	pub(super) fn retained_bytes(&self) -> Result<usize> {
+		let metadata = sum([
+			size_of::<Self>(),
+			size_of::<[usize; 2]>(),
+			bytes::<Site>(self.sites.capacity())?,
+			bytes::<(OccurrenceId, OccurrenceId)>(self.explicit.capacity())?,
+			self.graph
+				.retained_bytes()
+				.map_err(|_| SemanticError::budget("finite history"))?,
+		])?;
+		self.sites
+			.iter()
+			.filter_map(|site| site.source.as_ref())
+			.try_fold(metadata, |total, source| {
+				sum([total, size_of::<[usize; 2]>(), source.source().len()])
+			})
+	}
+
 	fn reserve(
 		count: usize,
 		edges: usize,
@@ -460,6 +479,7 @@ impl Import {
 			self.limits.storage_bytes = subtract(self.limits.storage_bytes, bytes)?;
 		}
 		self.history.sites.push(Site {
+			matrix_instruction: None,
 			id,
 			provenance,
 			source: source.cloned(),
@@ -533,6 +553,14 @@ impl Import {
 		let admission = matrix
 			.check_unitary(checks.tolerance, checks.policy)
 			.map_err(|error| matrix_error(&error))?;
+		// Payload keys change when linking. Instruction positions within a
+		// finite definition remain in the original admitted order.
+		let site = self
+			.history
+			.sites
+			.last_mut()
+			.ok_or_else(|| SemanticError::invalid("missing finite site"))?;
+		site.matrix_instruction = Some(self.body.instructions.len());
 		let capture = id.index();
 		self.payloads.insert(
 			capture,
