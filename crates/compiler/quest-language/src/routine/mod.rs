@@ -69,13 +69,6 @@ impl Coherent for Numerical {
 }
 
 /// A coherent handle with the capability chosen by this caller.
-#[cfg_attr(
-	not(test),
-	expect(
-		dead_code,
-		reason = "retained calls await the source and builder switch"
-	)
-)]
 #[derive(Debug, Clone)]
 pub(crate) enum Callee {
 	Unitary(Routine<Unitary>),
@@ -162,7 +155,28 @@ impl Entry {
 	}
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "source imports await linkage"))]
+impl<K: Coherent> From<Routine<K>> for Callee {
+	fn from(handle: Routine<K>) -> Self {
+		// The kind belongs to the view. Its owner may still have a
+		// stronger definition after a caller has weakened the handle.
+		if K::KIND == RoutineKind::Unitary {
+			Self::Unitary(Routine {
+				entry: handle.entry,
+				kind: PhantomData,
+			})
+		} else {
+			Self::Numerical(Routine {
+				entry: handle.entry,
+				kind: PhantomData,
+			})
+		}
+	}
+}
+
+#[cfg_attr(
+	all(not(test), not(feature = "templates")),
+	expect(dead_code, reason = "source imports await linkage")
+)]
 impl Callee {
 	pub(crate) fn reserve(
 		&self,

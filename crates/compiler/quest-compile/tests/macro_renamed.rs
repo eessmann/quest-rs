@@ -67,8 +67,24 @@ compiler_alias = {{ package = "quest-compile", path = {compile_crate:?}, default
 		r#"fn main() -> Result<(), Box<dyn std::error::Error>> {
 	let mut oracle_builder = compiler_alias::QuantumRegionBuilder::new(1, 0)?;
 	oracle_builder.gate(compiler_alias::Gate::H, &[oracle_builder.qubit(0)?], &[])?;
+	let region = oracle_builder.finish()?;
+	let step = compiler_alias::Routine::<compiler_alias::Unitary>::from_region(
+		&region, Default::default(),
+	)?;
+	let __arguments = 0.25_f64;
+	let bound = compiler_alias::__macro_support::invoke! {
+		include "stdgates.inc";
+		routine pulse[1] = ${step};
+		qubit q;
+		rz(${__arguments}) q;
+		inv @ pulse q;
+	}?;
+	assert_eq!(bound.verified().captures().scalars.len(), 1);
+	assert!(bound.locations().iter().any(|loc| loc.file.ends_with("main.rs")));
+	assert!(bound.sources().iter().any(|src| src.name().ends_with("stdgates.inc")));
+
 	let fragment = compiler_alias::OracleFragment::from_program(
-		oracle_builder.finish()?.bind(&[])?,
+		region.bind(&[])?,
 		0.0,
 		compiler_alias::MatrixPolicy::default(),
 	)?;

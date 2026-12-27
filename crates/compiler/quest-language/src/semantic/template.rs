@@ -2,7 +2,39 @@
 use super::{
 	CompileLimits, STORAGE_VERSION, SemanticError, TypedModule, incompatible_storage_version,
 };
-use crate::{ssa, syntax};
+use crate::{SourceId, routine::link::Linked, ssa, syntax};
+
+#[doc(hidden)]
+pub use super::declarations::{Argument, Requirement, Unresolved};
+
+/// Fresh linkage of the actual arguments. Keep the declaration and
+/// source correspondence with the verified owner.
+#[doc(hidden)]
+pub struct Invocation(Linked);
+
+impl Invocation {
+	#[must_use]
+	pub const fn verified(&self) -> &ssa::VerifiedRoutineProgram {
+		self.0.verified()
+	}
+}
+
+impl Unresolved {
+	/// Bind the original positional obligations before linkage.
+	/// # Errors
+	/// Rejects mismatched captures, invalid callers and exhausted limits.
+	#[doc(hidden)]
+	pub fn invoke(
+		&self,
+		captures: &ssa::Captures,
+		arguments: &[Argument],
+		sources: &[SourceId],
+	) -> Result<Invocation, SemanticError> {
+		self.bind(captures, arguments)?
+			.link(sources)
+			.map(Invocation)
+	}
+}
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Template<S = syntax::Module, P = ssa::Program> {

@@ -19,26 +19,33 @@ use crate::{
 
 /// The constraint emitted at the Rust capture expression.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Requirement {
+pub enum Requirement {
 	Unitary,
 	Coherent,
 }
 
 /// The constructor records the Rust constraint used before erasure. A
 /// caller cannot present a weakened handle as a unitary obligation.
-pub(super) struct Argument {
+pub struct Argument {
 	position: usize,
 	requirement: Requirement,
 	callee: Callee,
 }
 
 impl Argument {
-	pub(super) const fn unitary(position: usize, handle: Routine<Unitary>) -> Self {
+	#[must_use]
+	pub const fn unitary(position: usize, handle: Routine<Unitary>) -> Self {
 		Self {
 			position,
 			requirement: Requirement::Unitary,
 			callee: Callee::Unitary(handle),
 		}
+	}
+
+	/// Require a coherent handle before erasing its Rust type.
+	#[must_use]
+	pub fn routine<K: crate::routine::Coherent>(position: usize, handle: Routine<K>) -> Self {
+		Self::coherent(position, Callee::from(handle))
 	}
 
 	pub(super) const fn coherent(position: usize, callee: Callee) -> Self {
@@ -50,7 +57,7 @@ impl Argument {
 	}
 }
 
-pub(super) struct Unresolved {
+pub struct Unresolved {
 	syntax: syntax::Module,
 	source: compile::CheckedDraft,
 	imports: Vec<compile::Import>,
@@ -59,7 +66,7 @@ pub(super) struct Unresolved {
 }
 
 impl Unresolved {
-	pub(super) fn admit(
+	pub(crate) fn admit(
 		syntax: syntax::Module,
 		mut limits: CompileLimits,
 	) -> Result<Self, SemanticError> {
@@ -80,11 +87,18 @@ impl Unresolved {
 		})
 	}
 
-	pub(super) const fn syntax(&self) -> &syntax::Module {
+	#[must_use]
+	pub const fn syntax(&self) -> &syntax::Module {
 		&self.syntax
 	}
 
-	pub(super) fn requirements(&self) -> impl Iterator<Item = (usize, Requirement)> {
+	/// The original operation that requires this unitary handle.
+	#[must_use]
+	pub fn exact_span(&self, position: usize) -> Option<crate::SourceSpan> {
+		self.source.gates.exact_captures.get(&position)?.span()
+	}
+
+	pub fn requirements(&self) -> impl ExactSizeIterator<Item = (usize, Requirement)> {
 		self.imports.iter().map(|import| {
 			let obligation = if self
 				.source

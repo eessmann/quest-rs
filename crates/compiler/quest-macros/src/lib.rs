@@ -4,6 +4,14 @@
 use proc_macro::TokenStream;
 use proc_macro2::{Ident, Span, TokenStream as Tokens};
 use quote::quote;
+/// The checked invocation consumed by the compiler construction stage.
+#[doc(hidden)]
+#[proc_macro]
+pub fn __quest_invoke(input: TokenStream) -> TokenStream {
+	frontend::invoke(input.into())
+		.unwrap_or_else(syn::Error::into_compile_error)
+		.into()
+}
 #[proc_macro]
 pub fn circuit(input: TokenStream) -> TokenStream {
 	frontend::expand(input.into())

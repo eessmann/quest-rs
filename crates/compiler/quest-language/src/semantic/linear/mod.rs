@@ -7,8 +7,8 @@ mod elements;
 mod instruction;
 mod order;
 #[cfg_attr(
-	not(test),
-	expect(dead_code, reason = "source publication waits for caller checks")
+	all(not(test), not(feature = "templates")),
+	expect(dead_code, reason = "source imports await the structured builder")
 )]
 pub(super) mod routines;
 #[cfg(test)]
