@@ -7,7 +7,7 @@ static NEXT_SNAPSHOT: AtomicU64 = AtomicU64::new(1);
 static NEXT_BOUND_SNAPSHOT: AtomicU64 = AtomicU64::new(1);
 static NEXT_FUSED_SNAPSHOT: AtomicU64 = AtomicU64::new(1);
 
-pub(super) fn fresh_program_owner() -> Result<u64> {
+pub fn fresh_program_owner() -> Result<u64> {
 	NEXT_PROGRAM
 		.try_update(Ordering::Relaxed, Ordering::Relaxed, |x| x.checked_add(1))
 		.map_err(|_| Error::Budget("program identifiers"))

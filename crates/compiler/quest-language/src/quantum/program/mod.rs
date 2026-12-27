@@ -17,6 +17,7 @@ pub use depth::dependency_depths;
 pub use fused::VerifiedFusionOrder;
 pub use plan::RegionPlan;
 pub use region::QuantumRegion;
+pub(crate) use snapshot::fresh_program_owner;
 pub use snapshot::{
 	BoundSnapshotId, DependencyEdge, DependencyKind, FusedSnapshotId, ProgramLimits,
 	RegionSnapshotId, fresh_bound_snapshot_id, fresh_fused_snapshot_id, fresh_snapshot_id,

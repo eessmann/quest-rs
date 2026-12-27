@@ -56,9 +56,9 @@ pub enum Interface {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct Slot {
+pub struct Slot<R = RegionId> {
 	pub id: SlotId,
-	pub region: RegionId,
+	pub region: R,
 	pub name: String,
 	pub ty: Type,
 	pub mutable: bool,

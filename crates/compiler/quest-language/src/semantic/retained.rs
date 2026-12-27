@@ -71,7 +71,11 @@ macro_rules! fields {
     ($ty:ty: $($field:ident),+) => { impl Heap for $ty { fn heap(&self)->Result<usize, SemanticError> { sum([$(self.$field.heap()?),+]) } } };
 }
 fields!(ssa::Value: ty);
-fields!(ssa::Slot: name,ty);
+impl<R> Heap for ssa::Slot<R> {
+	fn heap(&self) -> Result<usize, SemanticError> {
+		sum([self.name.heap()?, self.ty.heap()?])
+	}
+}
 fields!(ssa::Region: name,parameters,result);
 fields!(ssa::Place: indices);
 fields!(draft::Instruction: results,kind);
@@ -142,8 +146,28 @@ mod linear {
 	use crate::ssa::{self, Check, InstructionKind as K, LinearType};
 	inline!(ssa::LinearId);
 	fields!(ssa::Program: regions,blocks,slots);
-	fields!(ssa::Block: arguments,linear_arguments,instructions,terminator,linear_outputs,predecessors);
-	fields!(ssa::Instruction: results,kind,linear_operands,linear_results);
+	impl<R, M: Heap> Heap for ssa::Block<R, M> {
+		fn heap(&self) -> Result<usize, SemanticError> {
+			sum([
+				self.arguments.heap()?,
+				self.linear_arguments.heap()?,
+				self.instructions.heap()?,
+				self.terminator.heap()?,
+				self.linear_outputs.heap()?,
+				self.predecessors.heap()?,
+			])
+		}
+	}
+	impl<R, M: Heap> Heap for ssa::Instruction<R, M> {
+		fn heap(&self) -> Result<usize, SemanticError> {
+			sum([
+				self.results.heap()?,
+				self.kind.heap()?,
+				self.linear_operands.heap()?,
+				self.linear_results.heap()?,
+			])
+		}
+	}
 	fields!(ssa::LinearValue: ty);
 
 	impl Heap for LinearType {
@@ -171,7 +195,7 @@ mod linear {
 			}
 		}
 	}
-	impl Heap for K {
+	impl<R, M: Heap> Heap for K<R, M> {
 		fn heap(&self) -> Result<usize, SemanticError> {
 			match self {
 				Self::Array { values } => values.heap(),
