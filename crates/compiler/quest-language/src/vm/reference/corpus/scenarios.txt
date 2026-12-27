@@ -26,6 +26,7 @@ missing-result 1 deff(boolflag)->int{if(flag){return7;}end;}outputintanswer=f(fa
 mixed 3 defcheck(qubita,qubitb,mutablearray[int,2]row,qubitc){resetc;row[0]=1;}inputinti;inputintj;inputintk;qubit[3]q;array[int,2,2]values={{0,1},{2,3}};check(q[0],q[i],values[j],q[k]);
 mixed-control 3 defcheck(qubita,qubitb,mutablearray[int,2]row,qubitc){resetc;row[0]=1;}gatepaira,b{cxa,b;}inputinti;inputintj;inputintk;qubit[3]q;qubit[4]r;array[int,2,2]values={{0,1},{2,3}};check(q[0],q[i],values[j],q[k]);negctrl@pow(0)@pairr[i],q[0],q[j];
 nested 3 definner(qubit[2]q,inti){bitb=measureq[1];resetq[0];cxq[0],q[i];resetq;}defouter(qubit[2]q,inti){inner(q,i);}inputintindex;qubit[2]q;outer(q,index);outputintbad=1/(index-index);
+nested-call 5 gateinner(theta)a{ha;rz(pi/theta)a;}gateouter(theta)a{xa;inner(theta)a;rx(sqrt(theta-1.0))a;}inputfloattheta;inputintcount;qubitflag;qubit[2]data;hflag;outputbitcoin=measureflag;resetdata[0];negctrl@pow(count)@outer(theta)flag,data;outputbit[2]sample=measuredata;resetdata;
 nested-end 1 defstop()->int{end;}defvia()->int{returnstop();}qubitq;bitb=measureq;intx=via();resetq;outputintanswer=x+(1+2);
 nonfinite 1 qubitq;xq;bitb=measureq;floatunused=sqrt(-1.0);resetq;zq;
 overflow 1 qubitq;xq;bitb=measureq;intunused=9223372036854775807+1;resetq;zq;
@@ -34,6 +35,7 @@ quotient 3 defquotient(intd)->int{return7/d;}defouter(intn)->int{returnquotient(
 range 2 inputintstart;inputintstep;inputintend;intcount=0;forintiin[start:step:end]{count+=1;}outputintanswer=count;
 read-index 2 defrotate(qubittarget,floatangle_value){ry(angle_value)target;}defread(qubittarget,floatangle_value)->bit{rotate(target,angle_value);returnmeasuretarget;}inputfloattheta;inputintindex;qubit[8]data;letchosen=data[index];outputbitresult=read(chosen,theta);
 references 2 deftouch(mutablearray[int,2]a,mutablearray[int,2]b){a[0]=1;b[0]=2;}inputinti;inputintj;array[int,2,2]values={{0,0},{0,0}};touch(values[i],values[j]);
+repeated-adjoint 1 gatepulsea{gphase(pi/4);xa;sa;}qubitpositive;qubit[2]data;qubitnegative;inv@negctrl@ctrl@pow(3)@pulsenegative,positive,data;
 reused-division 2 inputintn;intx=n;inta=10/x;intb=10/x;intunused=1/x;outputintresult=a+b;
 rotation-loop 1 qubitq;while(true){rz(0.17)q;}
 rx-division 1 qubitq;xq;rx(pi/0)q;

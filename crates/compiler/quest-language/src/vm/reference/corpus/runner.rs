@@ -1,5 +1,6 @@
 //! Compare only observations guaranteed by ADR 0027. Failed registers never
 //! reach the amplitude checker. The zero matrix fixture requires a failed projection.
+mod calls;
 mod controls;
 use super::{C, Vector};
 use crate::{
