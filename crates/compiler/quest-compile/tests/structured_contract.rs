@@ -53,6 +53,35 @@ fn capture_admission_rejects_missing_values() -> Result<()> {
 			column: 9,
 		}],
 	)?;
+	#[cfg(feature = "macros")]
+	{
+		use quest_compile::__macro_support::{Arguments, Template};
+		let template = Template::load(
+			&tokens,
+			quest_compile::language::SourceMap::default(),
+			program.locations().to_vec(),
+		)?;
+		let failed = template.invoke(Arguments::new(0, 0)?).unwrap_err();
+		let diagnostic = failed.diagnostic().or_fail()?;
+		verify_eq!(
+			diagnostic.stage,
+			quest_compile::language::Stage::Verification
+		)?;
+		verify_eq!(diagnostic.occurrence, Some(span))?;
+		verify_true!(matches!(
+			diagnostic.cause,
+			quest_compile::language::DiagnosticCause::LanguageFailure {
+				kind: quest_compile::language::diagnostic::LanguageFailureKind::RuntimeCapture,
+				..
+			}
+		))?;
+		verify_true!(
+			diagnostic
+				.notes
+				.iter()
+				.any(|note| note.contains("consumer.rs:17:9"))
+		)?;
+	}
 	let error = program.verify().unwrap_err();
 	let diagnostic = error.diagnostic().or_fail()?;
 	expect_true!(matches!(
@@ -72,7 +101,36 @@ fn capture_admission_rejects_missing_values() -> Result<()> {
 
 #[gtest]
 fn parsed_language_error_owns_renderable_source() -> Result<()> {
-	let error = Program::<Constructed>::parse("qubit q; missing q;", "bad.qasm").unwrap_err();
+	let text = "qubit q; missing q;";
+	#[cfg(feature = "macros")]
+	{
+		use quest_compile::{
+			__macro_support::Template,
+			language::{SourceId, SourceMap, SourceSnapshot, Stage, syntax},
+		};
+
+		let source = SourceSnapshot::new(SourceId::new(55), "bad.qasm", text);
+		let tokens = syntax::lex(&source, syntax::ParseLimits::default())?;
+		let map = SourceMap::try_from(vec![source])?;
+		for (tokens, stage, target) in [
+			(&tokens[2..], Stage::Parsing, ";"),
+			(&tokens[..], Stage::Admission, "missing"),
+		] {
+			let error = Template::load(tokens, map.clone(), vec![])
+				.err()
+				.or_fail()?;
+			let diagnostic = error.diagnostic().or_fail()?;
+			verify_eq!(diagnostic.stage, stage)?;
+			diagnostic.validate_sources()?;
+			verify_eq!(
+				diagnostic
+					.sources
+					.slice(diagnostic.labels.first().or_fail()?.span)?,
+				target
+			)?;
+		}
+	}
+	let error = Program::<Constructed>::parse(text, "bad.qasm").unwrap_err();
 	let diagnostic = error.diagnostic().or_fail()?;
 	expect_eq!(diagnostic.stage, quest_compile::language::Stage::Admission);
 	expect_eq!(diagnostic.labels.len(), 1);

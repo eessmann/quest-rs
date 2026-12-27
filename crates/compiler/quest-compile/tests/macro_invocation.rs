@@ -60,6 +60,13 @@ fn mixed_captures_keep_rust_order_hygiene_and_scalar_identity() -> Result<()> {
 			again(${{ visits.push(5); __exact.clone() }}) q;
 		}?;
 		prop_assert_eq!(visits, [1, 2, 3, 4, 5]);
+		let source = invocation.original();
+		for (position, key) in [Some(0), None, Some(1), None, Some(2), None]
+			.into_iter()
+			.enumerate()
+		{
+			prop_assert_eq!(source.scalar_index(position), key);
+		}
 		let captures = invocation.verified().captures();
 		prop_assert_eq!(captures.scalars.len(), 3);
 		prop_assert_eq!(
@@ -147,4 +154,279 @@ fn routine_as_a_gate_name_remains_a_call_inside_a_procedure() -> Result<()> {
 	}?;
 	let owner = invocation.verified();
 	verify_eq!(owner.call_frames(owner.program().entry), Some(3))
+}
+
+#[derive(Default)]
+struct Rotations(Vec<u64>);
+
+impl quest_compile::language::vm::QuantumBackend for Rotations {
+	type Error = std::io::Error;
+
+	fn apply_gate(
+		&mut self,
+		request: quest_compile::language::vm::GateRequest<'_>,
+	) -> std::io::Result<()> {
+		let [angle] = request.parameters else {
+			return Err(std::io::Error::other("expected one angle"));
+		};
+		if request.gate != quest_compile::language::GateKind::Rz
+			|| request.targets != [0]
+			|| request.inverse
+			|| !request.controls.is_empty()
+		{
+			return Err(std::io::Error::other("expected rz on the first qubit"));
+		}
+		self.0.push(angle.to_bits());
+		Ok(())
+	}
+	fn measure(&mut self, _: usize) -> std::io::Result<bool> {
+		Err(std::io::Error::other("unexpected measurement"))
+	}
+	fn reset(&mut self, _: usize) -> std::io::Result<()> {
+		Err(std::io::Error::other("unexpected reset"))
+	}
+	fn barrier(&mut self, _: &[usize]) -> std::io::Result<()> {
+		Err(std::io::Error::other("unexpected barrier"))
+	}
+}
+
+#[gtest]
+fn one_binding_reuses_dispatch_across_inputs_but_never_after_rebinding() -> Result<()> {
+	use quest_compile::language::{
+		classical::ScalarValue,
+		vm::{ClassicalValue, InterpreterLimits, RunInputs, RuntimeCause, direct},
+	};
+
+	let pulse = |width| -> Result<_> {
+		let mut builder = QuantumRegionBuilder::new(width, 0)?;
+		let theta = builder.parameter("theta")?;
+		builder.gate(
+			Gate::Rz(Angle::parameter(theta)?),
+			&[builder.qubit(0)?],
+			&[],
+		)?;
+		Ok(Routine::<Unitary>::from_region(
+			&builder.finish()?,
+			CompileLimits::default(),
+		)?)
+	};
+	let bind = |handle, angle: f64| {
+		invoke! {
+			routine pulse(theta)[1] = ${handle};
+			input bool enabled;
+			qubit q;
+			if (enabled) { pulse(${angle}) q; }
+		}
+	};
+	let limits = InterpreterLimits::default();
+	let first = bind(pulse(1)?, -0.0)?;
+	let entry = first.verified().runnable().or_fail()?;
+	let dispatch = direct::prepared::prepare_dispatch(entry, limits)?;
+	let clone = first.clone();
+	let second_entry = clone.verified().runnable().or_fail()?;
+	verify_true!(bind(pulse(2)?, 1.5).is_err())?;
+	let next = bind(pulse(1)?, 0.625)?;
+	let next_entry = next.verified().runnable().or_fail()?;
+	let next_dispatch = direct::prepared::prepare_dispatch(next_entry, limits)?;
+	for enabled in [true, false] {
+		let mut inputs = RunInputs::default();
+		inputs.insert(
+			"enabled",
+			ClassicalValue::Scalar(ScalarValue::boolean(enabled)),
+		)?;
+		let mut stale = Rotations::default();
+		let error =
+			direct::run_prepared(next_entry, &dispatch, &mut stale, &inputs, limits).unwrap_err();
+		verify_true!(matches!(
+			error.cause,
+			RuntimeCause::InvalidVerifiedProgram(_)
+		))?;
+		verify_true!(stale.0.is_empty())?;
+		for (run, prepared, angle) in [
+			(second_entry, &dispatch, -0.0_f64),
+			(next_entry, &next_dispatch, 0.625),
+		] {
+			let mut plain = Rotations::default();
+			let mut replay = Rotations::default();
+			let output = direct::run(run, &mut plain, &inputs, limits)?;
+			verify_eq!(
+				direct::run_prepared(run, prepared, &mut replay, &inputs, limits)?,
+				output
+			)?;
+			let expected: Vec<_> = enabled.then_some(angle.to_bits()).into_iter().collect();
+			verify_eq!(plain.0, expected)?;
+			verify_eq!(replay.0, expected)?;
+		}
+	}
+	Ok(())
+}
+
+#[gtest]
+fn a_shared_nested_import_keeps_its_original_call_location() -> Result<()> {
+	use quest_compile::language::vm::{InterpreterLimits, RunInputs, RuntimeCause, direct};
+
+	let leaf = invoke! {
+		gate divide(t) a { rz(1.0 / t) a; }
+	}?;
+	let row = leaf
+		.verified()
+		.program()
+		.routines
+		.iter()
+		.find(|row| row.name == "divide")
+		.or_fail()?;
+	let import = leaf.original().routine::<Unitary>(row.id)?;
+	let wrap = || {
+		invoke! {
+			routine base(t)[1] = ${import.clone()};
+			gate outer(t) a { base(t) a; }
+		}
+	};
+	let parent = || -> Result<_> {
+		let parent = wrap()?;
+		let row = parent
+			.verified()
+			.program()
+			.routines
+			.iter()
+			.find(|row| row.name == "outer")
+			.or_fail()?;
+		Ok(parent.original().routine::<Unitary>(row.id)?)
+	};
+	let left = parent()?;
+	let right = parent()?;
+	let caller = invoke! {
+		routine left(t)[1] = ${left};
+		routine unused(t)[1] = ${import.clone()};
+		routine right(t)[1] = ${right};
+		routine same(t)[1] = ${import};
+		qubit q;
+		left(2.0) q;
+		right(0.0) q;
+	}?;
+	let original = caller.original();
+	let [first, unused, other, alias] = original.declarations() else {
+		return fail!("the four source declarations must all resolve");
+	};
+	verify_ne!(first, other)?;
+	verify_eq!(unused, alias)?;
+	let entry = caller.verified().runnable().or_fail()?;
+	let limits = InterpreterLimits::default();
+	let dispatch = direct::prepared::prepare_dispatch(entry, limits)?;
+	verify_eq!(dispatch.gates().count(), 1)?;
+	for prepared in [false, true] {
+		let mut backend = Rotations::default();
+		let inputs = RunInputs::default();
+		let error = if prepared {
+			direct::run_prepared(entry, &dispatch, &mut backend, &inputs, limits)
+		} else {
+			direct::run(entry, &mut backend, &inputs, limits)
+		}
+		.unwrap_err();
+		verify_true!(matches!(error.cause, RuntimeCause::Value(_)))?;
+		let span = *error.span.as_deref().or_fail()?;
+		let (snapshot, source) = original.source_origin(span.source()).or_fail()?;
+		verify_eq!(snapshot, Some(leaf.verified().snapshot()))?;
+		verify_true!(
+			caller
+				.locations()
+				.iter()
+				.all(|location| location.span.source() != span.source())
+		)?;
+		let old = leaf
+			.locations()
+			.iter()
+			.find(|loc| loc.span.source() == source && loc.span.range() == span.range())
+			.or_fail()?;
+		let diagnostic = caller.diagnostic(&error);
+		let expected = format!("{}:{}:{}", old.file, old.line, old.column);
+		verify_true!(diagnostic.notes.iter().any(|note| note.contains(&expected)))?;
+	}
+	Ok(())
+}
+
+#[gtest]
+fn diagnostics_identify_the_correct_file_when_independent_imports_share_a_source_id() -> Result<()>
+{
+	use quest_compile::{
+		__macro_support::{Arguments, Template},
+		language::{
+			SourceId, SourceMap, SourceSnapshot,
+			classical::ScalarValue,
+			syntax,
+			vm::{ClassicalValue, InterpreterLimits, RunInputs, RuntimeCause, direct},
+		},
+	};
+
+	let exercise = |id| -> Result<()> {
+		let id = SourceId::new(id);
+		let definition = |name| -> Result<_> {
+			let snapshot = SourceSnapshot::new(id, name, "gate divide(t) a { rz(1.0 / t) a; }");
+			let tokens = syntax::lex(&snapshot, syntax::ParseLimits::default())?;
+			let input = Template::load(
+				&tokens,
+				SourceMap::try_from(vec![snapshot.clone()])?,
+				vec![],
+			)?;
+			let owner = input.invoke(Arguments::new(0, 0)?)?;
+			let source = owner.original();
+			verify_eq!(source.sources().get(id), Some(&snapshot))?;
+			let row = source
+				.verified()
+				.program()
+				.routines
+				.iter()
+				.find(|row| row.name == "divide")
+				.or_fail()?;
+			Ok((
+				source.verified().snapshot(),
+				source.routine::<Unitary>(row.id)?,
+			))
+		};
+		let (first, left) = definition("left.qasm")?;
+		let (second, right) = definition("right.qasm")?;
+		let caller = invoke! {
+			routine left(t)[1] = ${left};
+			routine right(t)[1] = ${right};
+			input bool first;
+			qubit q;
+			if (first) { left(0.0) q; } else { right(0.0) q; }
+		}?;
+		let entry = caller.verified().runnable().or_fail()?;
+		let limits = InterpreterLimits::default();
+		let dispatch = direct::prepared::prepare_dispatch(entry, limits)?;
+		for (flag, origin, name) in [(true, first, "left.qasm"), (false, second, "right.qasm")] {
+			let mut inputs = RunInputs::default();
+			inputs.insert("first", ClassicalValue::Scalar(ScalarValue::boolean(flag)))?;
+			let error =
+				direct::run_prepared(entry, &dispatch, &mut Rotations::default(), &inputs, limits)
+					.unwrap_err();
+			verify_true!(matches!(error.cause, RuntimeCause::Value(_)))?;
+			let emitted = error.span.as_deref().or_fail()?.source();
+			verify_eq!(
+				caller.original().source_origin(emitted),
+				Some((Some(origin), id))
+			)?;
+			let diagnostic = caller.diagnostic(&error);
+			diagnostic.validate_sources()?;
+			verify_eq!(diagnostic.sources.get(id).or_fail()?.name(), name)?;
+			let span = diagnostic.labels.first().or_fail()?.span;
+			// The parser locates binary expressions at their left operand.
+			verify_eq!(diagnostic.sources.slice(span)?, "1.0")?;
+		}
+		Ok(())
+	};
+
+	let mut runner = TestRunner::new_with_rng(
+		Config {
+			cases: 24,
+			failure_persistence: None,
+			..Config::default()
+		},
+		TestRng::deterministic_rng(RngAlgorithm::ChaCha),
+	);
+	runner.run(&prop_oneof![0..=4u64, any::<u64>()], |id| {
+		exercise(id).map_err(|error| TestCaseError::fail(error.to_string()))
+	})?;
+	Ok(())
 }

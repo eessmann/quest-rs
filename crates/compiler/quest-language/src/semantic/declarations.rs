@@ -17,6 +17,8 @@ use crate::{
 	syntax,
 };
 
+use std::sync::Arc;
+
 /// The constraint emitted at the Rust capture expression.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Requirement {
@@ -58,10 +60,10 @@ impl Argument {
 }
 
 pub struct Unresolved {
-	syntax: syntax::Module,
+	pub(super) syntax: Arc<syntax::Module>,
 	source: compile::CheckedDraft,
 	imports: Vec<compile::Import>,
-	scalars: Vec<ScalarSite>,
+	pub(super) scalars: Arc<Vec<ScalarSite>>,
 	limits: CompileLimits,
 }
 
@@ -89,17 +91,25 @@ impl Unresolved {
 		let source = source.promote(limits)?;
 		reserve(&mut limits, source.program.heap()?)?;
 		Ok(Self {
-			syntax,
+			syntax: Arc::new(syntax),
 			source,
 			imports,
-			scalars,
+			scalars: Arc::new(scalars),
 			limits,
 		})
 	}
 
 	#[must_use]
-	pub const fn syntax(&self) -> &syntax::Module {
+	pub fn syntax(&self) -> &syntax::Module {
 		&self.syntax
+	}
+
+	/// The original expression position and span for a compact scalar index.
+	#[must_use]
+	pub fn scalar_site(&self, index: usize) -> Option<(usize, Option<SourceSpan>)> {
+		self.scalars
+			.get(index)
+			.map(|site| (site.position, site.span))
 	}
 
 	/// The original operation that requires this unitary handle.
@@ -234,8 +244,9 @@ impl Binding<'_> {
 	}
 }
 
-struct ScalarSite {
-	position: usize,
+#[derive(Debug)]
+pub(super) struct ScalarSite {
+	pub(super) position: usize,
 	span: Option<SourceSpan>,
 }
 
@@ -345,6 +356,9 @@ fn decision_bytes(
 	// Allow a full tree node per decision and the live declaration table.
 	sum([
 		size_of::<Unresolved>(),
+		size_of::<syntax::Module>(),
+		size_of::<Vec<ScalarSite>>(),
+		size_of::<[usize; 4]>(),
 		size_of_val(imports),
 		decisions
 			.checked_mul(1024)

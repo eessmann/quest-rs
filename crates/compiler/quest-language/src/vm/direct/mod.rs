@@ -43,7 +43,8 @@ impl VerifiedRoutineProgram {
 	/// Verification already established that a control-flow root is
 	/// parameterless and void. A coherent root may only be called.
 	#[must_use]
-	pub(crate) fn runnable(&self) -> Option<Runnable<'_>> {
+	#[doc(hidden)]
+	pub fn runnable(&self) -> Option<Runnable<'_>> {
 		let program = self.program();
 		let RoutineBody::ControlFlow { entry } = program.routine(program.entry)?.body else {
 			return None;
@@ -178,7 +179,7 @@ pub fn run_prepared<B: QuantumBackend>(
 }
 
 /// Execute after batch admission. The same snapshot must own both proofs.
-pub fn run_admitted<B: QuantumBackend>(
+pub(crate) fn run_admitted<B: QuantumBackend>(
 	runnable: Runnable<'_>,
 	dispatch: &PreparedDispatch,
 	backend: &mut B,

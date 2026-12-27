@@ -24,14 +24,7 @@ pub struct Constructed {
 	pub(super) sources: SourceMap,
 	pub(super) locations: Arc<[MacroLocation]>,
 }
-/// Compiler coordinates retained when the enclosing Rust source text is unavailable.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct MacroLocation {
-	pub span: quest_language::SourceSpan,
-	pub file: String,
-	pub line: usize,
-	pub column: usize,
-}
+pub use quest_language::semantic::template::MacroLocation;
 impl Program<Constructed> {
 	/// Parse a self-contained source. Includes use the explicit `quest_language::qasm` resolver.
 	///
@@ -352,31 +345,6 @@ impl Program<Constructed> {
 		self.verify()
 	}
 }
-impl MacroLocation {
-	pub(crate) fn attach(
-		mut diagnostic: quest_language::Diagnostic,
-		locations: &[Self],
-	) -> quest_language::Diagnostic {
-		if diagnostic.labels.is_empty()
-			&& let Some(span) = diagnostic.occurrence
-		{
-			if diagnostic.sources.slice(span).is_ok() {
-				diagnostic.labels.push(quest_language::diagnostic::Label {
-					span,
-					style: quest_language::diagnostic::LabelStyle::Primary,
-					message: diagnostic.message.clone(),
-				});
-			} else if let Some(location) = locations.iter().find(|location| location.span == span) {
-				diagnostic.notes.push(format!(
-					"Rust source location: {}:{}:{}",
-					location.file, location.line, location.column
-				));
-			}
-		}
-		diagnostic
-	}
-}
-
 impl Program<Constructed> {
 	pub(crate) fn with_embedded_origins(mut self, regions: Vec<Arc<crate::BoundRegion>>) -> Self {
 		self.state.embedded_origins = regions;

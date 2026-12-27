@@ -1,28 +1,22 @@
 //! One immutable template per macro site, one linked owner per evaluation.
+pub use crate::structured::source::Invocation;
 use crate::{Angle, AngleCapture, LanguageError, MacroLocation, capture_angle};
 use quest_language::{
-	Routine, SourceId, SourceMap, Unitary,
+	Routine, SourceMap, Unitary,
 	classical::ScalarValue,
 	routine::Coherent,
 	semantic::{
 		CompileLimits,
-		template::{self, Argument, Unresolved},
+		template::{Argument, Files, Unresolved},
 	},
-	ssa::{Captures, VerifiedRoutineProgram},
+	ssa::Captures,
 	syntax,
 };
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 pub struct Template {
 	input: Unresolved,
-	sources: SourceMap,
-	locations: Vec<MacroLocation>,
-	reserved: Box<[SourceId]>,
-}
-
-pub struct Invocation {
-	template: &'static Template,
-	bound: template::Invocation,
+	files: Arc<Files>,
 }
 
 /// Accumulate scalar and handle captures in separate namespaces while
@@ -80,72 +74,32 @@ impl Template {
 		sources: SourceMap,
 		locations: Vec<MacroLocation>,
 	) -> Result<Self, LanguageError> {
-		let syntax = syntax::parse_tokens(tokens, syntax::ParseLimits::default())?;
-		let input =
-			quest_language::qasm::admit_template(syntax, &sources, CompileLimits::default())?;
-		let ids = sources
-			.iter()
-			.map(quest_language::SourceSnapshot::id)
-			.chain(locations.iter().map(|loc| loc.span.source()));
-		let mut reserved = Vec::new();
-		reserved
-			.try_reserve_exact(ids.size_hint().0)
-			.map_err(|_| LanguageError::Budget("source identities"))?;
-		reserved.extend(ids);
-		reserved.sort_unstable();
-		reserved.dedup();
-		Ok(Self {
-			input,
-			sources,
-			locations,
-			reserved: reserved.into_boxed_slice(),
-		})
+		let (files, limits) = Files::new(sources, locations, CompileLimits::default())?;
+		let located = |diagnostic| {
+			LanguageError::Diagnostic(Box::new(MacroLocation::attach(
+				diagnostic,
+				files.locations(),
+			)))
+		};
+		let syntax =
+			syntax::parse_tokens(tokens, syntax::ParseLimits::default()).map_err(|error| {
+				located(
+					error.into_diagnostic(quest_language::Stage::Parsing, files.sources().clone()),
+				)
+			})?;
+		let input = quest_language::qasm::admit_template(syntax, files.sources(), limits)
+			.map_err(|diagnostic| located(*diagnostic))?;
+		Ok(Self { input, files })
 	}
 
 	/// # Errors
 	/// Rejects mismatched actuals and failed verification of this invocation.
-	pub fn invoke(&'static self, arguments: Arguments) -> Result<Invocation, LanguageError> {
+	pub fn invoke(&self, arguments: Arguments) -> Result<Invocation, LanguageError> {
 		let captures = Captures {
 			scalars: arguments.scalars.into(),
 			exact: arguments.exact.into(),
 			..Captures::default()
 		};
-		let bound = self
-			.input
-			.invoke(&captures, &arguments.handles, &self.reserved)
-			.map_err(|error| {
-				let diagnostic = error
-					.into_diagnostic(quest_language::Stage::Verification, self.sources.clone());
-				LanguageError::Diagnostic(Box::new(MacroLocation::attach(
-					diagnostic,
-					&self.locations,
-				)))
-			})?;
-		Ok(Invocation {
-			template: self,
-			bound,
-		})
-	}
-}
-
-impl Invocation {
-	#[must_use]
-	pub const fn verified(&self) -> &VerifiedRoutineProgram {
-		self.bound.verified()
-	}
-
-	#[must_use]
-	pub const fn syntax(&self) -> &syntax::Module {
-		self.template.input.syntax()
-	}
-
-	#[must_use]
-	pub const fn sources(&self) -> &SourceMap {
-		&self.template.sources
-	}
-
-	#[must_use]
-	pub fn locations(&self) -> &[MacroLocation] {
-		&self.template.locations
+		Invocation::bind(&self.input, &captures, &arguments.handles, &self.files)
 	}
 }
