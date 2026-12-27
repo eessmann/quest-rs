@@ -1,4 +1,5 @@
 //! Reconstructed operands at the verification, binding and execution boundaries.
+mod stored_captures;
 use super::{Reader, Writer};
 use crate::{
 	Angle, GateKind,
