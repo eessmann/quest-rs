@@ -3,19 +3,108 @@ use super::{
 	CompileLimits, STORAGE_VERSION, SemanticError, TypedModule, incompatible_storage_version,
 };
 use crate::{SourceId, routine::link::Linked, ssa, syntax};
+use std::sync::Arc;
 
 #[doc(hidden)]
 pub use super::declarations::{Argument, Requirement, Unresolved};
+#[doc(hidden)]
+pub use crate::routine::link::{Files, MacroLocation};
+
+/// Structured keys already address the caller's scalar bank. Rust
+/// expressions also include routine handles, removed before verification.
+#[derive(Debug)]
+enum ScalarSlots {
+	Structured(usize),
+	Template(Arc<Vec<super::declarations::ScalarSite>>),
+}
 
 /// Fresh linkage of the actual arguments. Keep the declaration and
 /// source correspondence with the verified owner.
 #[doc(hidden)]
-pub struct Invocation(Linked);
+#[derive(Debug)]
+pub struct Invocation {
+	syntax: Arc<syntax::Module>,
+	scalars: ScalarSlots,
+	linked: Linked,
+	files: Arc<Files>,
+}
 
 impl Invocation {
+	/// Move the original builder syntax and its checked definitions together.
+	/// # Errors
+	/// Rejects invalid use of the actual captures, malformed input or exhausted limits.
+	pub fn structured(
+		builder: super::builder::Builder,
+		captures: &ssa::Captures,
+		files: &Arc<Files>,
+		limits: CompileLimits,
+	) -> Result<Self, SemanticError> {
+		let (syntax, linked) = builder.finish_structured(captures, files.reserved(), limits)?;
+		Ok(Self {
+			syntax: Arc::new(syntax),
+			scalars: ScalarSlots::Structured(captures.scalars.len()),
+			linked: linked.with_files(Arc::clone(files)),
+			files: Arc::clone(files),
+		})
+	}
+
+	#[must_use]
+	pub fn sources(&self) -> &crate::SourceMap {
+		self.files.sources()
+	}
+
+	#[must_use]
+	pub fn locations(&self) -> &[MacroLocation] {
+		self.files.locations()
+	}
+
+	#[must_use]
+	pub fn syntax(&self) -> &syntax::Module {
+		&self.syntax
+	}
+
+	/// Resolve an original caller expression to a scalar in the original bank.
+	/// Routine declarations and positions outside this caller have no scalar.
+	#[must_use]
+	pub fn scalar_index(&self, position: usize) -> Option<usize> {
+		match &self.scalars {
+			ScalarSlots::Structured(len) => (position < *len).then_some(position),
+			ScalarSlots::Template(sites) => sites
+				.binary_search_by_key(&position, |site| site.position)
+				.ok(),
+		}
+	}
+
+	/// Imported declarations in source order, including unused entries and aliases.
+	#[must_use]
+	pub fn declarations(&self) -> &[ssa::RoutineId] {
+		self.linked.declarations()
+	}
+
+	/// Extract a checked handle with its source and shared import identities.
+	/// # Errors
+	/// Rejects unknown definitions, program entries and incompatible kinds.
+	pub fn routine<K: crate::routine::Kind>(
+		&self,
+		id: ssa::RoutineId,
+	) -> Result<crate::Routine<K>, SemanticError> {
+		self.linked.routine(id)
+	}
+
+	/// Resolve an emitted span to its original publication and source ID.
+	#[must_use]
+	pub fn source_origin(&self, source: SourceId) -> Option<(Option<ssa::SnapshotId>, SourceId)> {
+		self.linked.source_origin(source)
+	}
+
+	#[must_use]
+	pub fn files(&self, snapshot: ssa::SnapshotId) -> Option<&Files> {
+		self.linked.files(snapshot)
+	}
+
 	#[must_use]
 	pub const fn verified(&self) -> &ssa::VerifiedRoutineProgram {
-		self.0.verified()
+		self.linked.verified()
 	}
 }
 
@@ -28,11 +117,15 @@ impl Unresolved {
 		&self,
 		captures: &ssa::Captures,
 		arguments: &[Argument],
-		sources: &[SourceId],
+		files: &Arc<Files>,
 	) -> Result<Invocation, SemanticError> {
-		self.bind(captures, arguments)?
-			.link(sources)
-			.map(Invocation)
+		let linked = self.bind(captures, arguments)?.link(files.reserved())?;
+		Ok(Invocation {
+			syntax: Arc::clone(&self.syntax),
+			scalars: ScalarSlots::Template(Arc::clone(&self.scalars)),
+			linked: linked.with_files(Arc::clone(files)),
+			files: Arc::clone(files),
+		})
 	}
 }
 

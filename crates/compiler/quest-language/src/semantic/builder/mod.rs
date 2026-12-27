@@ -305,7 +305,7 @@ impl Builder {
 		Ok(())
 	}
 	#[cfg_attr(
-		not(test),
+		all(not(test), not(feature = "templates")),
 		expect(dead_code, reason = "awaits structured builder switch")
 	)]
 	pub(in crate::semantic) fn finish_structured(

@@ -4,23 +4,13 @@
 	not(test),
 	expect(
 		dead_code,
-		reason = "the routine walk consumes admitted calls at cutover"
+		reason = "admitted program access awaits coherent preparation"
 	)
 )]
 pub(crate) mod caller;
-#[cfg_attr(
-	not(test),
-	expect(dead_code, reason = "awaits the CFG interpreter switch")
-)]
 mod coherent;
-#[cfg_attr(
-	not(test),
-	expect(
-		dead_code,
-		reason = "pending coordinated interpreter and dispatch switch"
-	)
-)]
-pub(crate) mod direct;
+#[doc(hidden)]
+pub mod direct;
 mod dispatch;
 mod error;
 mod execution;
@@ -28,7 +18,6 @@ mod interface;
 mod prepared;
 #[cfg(test)]
 mod reference;
-#[cfg_attr(not(test), expect(dead_code, reason = "pending routine execution"))]
 pub(crate) mod repetition;
 mod runtime;
 mod storage;

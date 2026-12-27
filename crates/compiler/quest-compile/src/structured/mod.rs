@@ -16,6 +16,18 @@ mod edit;
 mod exact;
 mod lowered;
 mod pipeline;
+#[cfg_attr(
+	all(not(test), not(feature = "macros")),
+	expect(
+		dead_code,
+		reason = "structured caller publication awaits the builder switch"
+	)
+)]
+#[expect(
+	clippy::redundant_pub_crate,
+	reason = "Keep the staged invocation out of the compiler's public glob export"
+)]
+pub(super) mod source;
 mod specialize;
 mod storage;
 mod terminal;

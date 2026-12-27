@@ -229,6 +229,7 @@ impl Admission {
 		admission.captures(captures, false)?;
 		let mut seen = BTreeSet::new();
 		let mut histories = BTreeSet::new();
+		let mut files = BTreeSet::new();
 		for import in imports {
 			let entry = import.entry;
 			if let Some(signs) = &entry.controls {
@@ -244,7 +245,16 @@ impl Admission {
 					info.origins.len(),
 					info.sources.len(),
 					info.histories.len(),
+					// Live origin metadata, deduplication and destination maps.
+					info.files.len(),
+					info.files.len(),
+					info.files.len(),
 				])?)?;
+				for sources in info.source_storage() {
+					if files.insert(Arc::as_ptr(sources)) {
+						admission.storage(sources.retained_bytes())?;
+					}
+				}
 				for history in info.histories.values() {
 					admission.history(history)?;
 				}

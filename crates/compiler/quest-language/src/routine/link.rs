@@ -2,6 +2,10 @@
 //! verifier can turn the resulting table and actual bank into a publication.
 mod admit;
 mod cfg;
+mod files;
+pub use files::Files;
+#[cfg(feature = "templates")]
+pub use files::MacroLocation;
 mod forward;
 #[cfg_attr(
 	not(test),
@@ -81,7 +85,7 @@ pub struct Linked {
 	verified: VerifiedRoutineProgram,
 	lineage: Option<Arc<Lineage>>,
 	#[cfg_attr(
-		not(test),
+		all(not(test), not(feature = "templates")),
 		expect(dead_code, reason = "awaits structured source export")
 	)]
 	declarations: Vec<RoutineId>,
@@ -89,11 +93,12 @@ pub struct Linked {
 
 /// Only the handles extracted here inherit the original identity of an
 /// unchanged import. A new external verification gets no such evidence.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct Lineage {
 	origins: BTreeMap<RoutineId, (SnapshotId, RoutineId)>,
 	histories: BTreeMap<RoutineId, Arc<FiniteHistory>>,
 	sources: BTreeMap<SourceId, (Option<SnapshotId>, SourceId)>,
+	files: BTreeMap<SnapshotId, Arc<Files>>,
 }
 
 impl Lineage {
@@ -102,8 +107,21 @@ impl Lineage {
 		self.histories.values()
 	}
 
+	pub(super) fn source_storage(&self) -> impl Iterator<Item = &Arc<Files>> {
+		self.files.values()
+	}
+
 	pub(super) fn index_entries(&self) -> Result<usize> {
-		sum([self.origins.len(), self.histories.len(), self.sources.len()])
+		let entries = sum([
+			self.origins.len(),
+			self.histories.len(),
+			self.sources.len(),
+			self.files.len(),
+		])?;
+		// RetainedStorage charges each lineage index in 1 KiB units.
+		self.source_storage().try_fold(entries, |total, files| {
+			sum([total, files.retained_bytes().div_ceil(1024)])
+		})
 	}
 }
 
@@ -119,7 +137,7 @@ impl Linked {
 
 	/// In declaration order, including unused imports and aliases.
 	#[cfg_attr(
-		not(test),
+		all(not(test), not(feature = "templates")),
 		expect(dead_code, reason = "awaits structured source export")
 	)]
 	pub(crate) fn declarations(&self) -> &[RoutineId] {
@@ -140,13 +158,15 @@ impl Linked {
 		Ok(handle)
 	}
 
-	#[cfg_attr(not(test), expect(dead_code, reason = "awaits structured import"))]
+	#[cfg_attr(
+		all(not(test), not(feature = "templates")),
+		expect(dead_code, reason = "awaits structured import")
+	)]
 	pub fn source_origin(&self, source: SourceId) -> Option<(Option<SnapshotId>, SourceId)> {
-		self.lineage
-			.as_ref()
-			.map_or(Some((None, source)), |lineage| {
-				lineage.sources.get(&source).copied()
-			})
+		if self.declarations.is_empty() {
+			return Some((None, source));
+		}
+		self.lineage.as_ref()?.sources.get(&source).copied()
 	}
 }
 
@@ -739,6 +759,7 @@ pub fn with_sources(
 		.iter()
 		.map(|i| rebase.routine(source, i.local))
 		.collect::<Result<Vec<_>>>()?;
+	lineage.retain_imported_files(&plan, &rebase.sources);
 	lineage.sources = rebase
 		.sources
 		.into_iter()
