@@ -1,10 +1,10 @@
 //! The running charge for the resources requested during one preparation.
 
 use crate::{Error, Result};
-use std::collections::BTreeMap;
 
 /// The closed set of resource kinds. Pools are typed, so dispatch never downcasts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(usize)]
 pub(in crate::preparation) enum Kind {
 	/// One private allocation per distinct action.
 	GateDecomposition,
@@ -12,10 +12,10 @@ pub(in crate::preparation) enum Kind {
 	GateLookup,
 	/// Count signed descriptors. Charge their native pairs on first use only.
 	MatrixVariant,
-	/// The two matrix indexes and requests live until uploads are built.
-	MatrixLookup,
-	/// Both row-major transfers live until native materialization.
-	MatrixUpload,
+	/// Matrix and channel indexes and requests live until uploads are built.
+	NativeLookup,
+	/// Row-major transfers live until native materialization.
+	NativeUpload,
 	/// A native Kraus map, deduplicated by the channel's identity.
 	KrausChannel,
 	/// The owner's one native reset map.
@@ -25,7 +25,16 @@ pub(in crate::preparation) enum Kind {
 	/// Control and target buffers, oracle frames and retained run bits.
 	Scratch,
 	/// IR, source and provenance bytes, and per-instruction slots.
-	Fixed,
+	Fixed, // Last discriminant sizes the inline ledger.
+}
+impl Kind {
+	#[expect(
+		clippy::as_conversions,
+		reason = "Kind has a usize representation with contiguous discriminants"
+	)]
+	const fn index(self) -> usize {
+		self as usize
+	}
 }
 /// What one kind was charged: its deduplicated count and its bytes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -33,18 +42,29 @@ pub(super) struct Entry {
 	pub(super) count: usize,
 	pub(super) bytes: usize,
 }
-/// Every charge so far, by kind.
+/// Even a zero-byte charge must fit an empty allowance. Keep the closed
+/// set of counters inline so recording a charge never allocates.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Estimate {
-	pub(super) kinds: BTreeMap<Kind, Entry>,
+	kinds: [Entry; Kind::Fixed.index() + 1],
 }
+#[expect(
+	clippy::indexing_slicing,
+	reason = "One inline slot per Kind discriminant, through Fixed inclusive"
+)]
 impl Estimate {
-	pub(super) fn kind(&self, kind: Kind) -> Entry {
-		self.kinds.get(&kind).copied().unwrap_or_default()
+	pub(super) const fn kind(&self, kind: Kind) -> Entry {
+		self.kinds[kind.index()]
+	}
+	const fn entry(&mut self, kind: Kind) -> &mut Entry {
+		&mut self.kinds[kind.index()]
+	}
+	pub(super) fn release(&mut self, kind: Kind) -> Entry {
+		std::mem::take(self.entry(kind))
 	}
 	pub(super) fn total(&self) -> Result<usize> {
 		self.kinds
-			.values()
+			.iter()
 			.try_fold(0_usize, |sum, entry| sum.checked_add(entry.bytes))
 			.ok_or(Error::Overflow)
 	}
@@ -70,7 +90,7 @@ impl Budget {
 		bytes: usize,
 	) -> Result<()> {
 		let total = self.total_with(bytes)?;
-		let entry = self.estimate.kinds.entry(kind).or_default();
+		let entry = self.estimate.entry(kind);
 		*entry = Entry {
 			count: entry.count.checked_add(count).ok_or(Error::Overflow)?,
 			bytes: entry.bytes.checked_add(bytes).ok_or(Error::Overflow)?,

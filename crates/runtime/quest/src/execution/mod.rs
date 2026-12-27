@@ -3,11 +3,19 @@ mod channel;
 mod controls;
 mod gate;
 mod matrix;
+#[cfg_attr(
+	not(test),
+	expect(
+		dead_code,
+		reason = "consumed by the coordinated prepared runtime switch"
+	)
+)]
+mod profiles;
 #[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
 mod region;
 mod structured;
 
-pub use channel::{prepare_kraus, reset_channel};
+pub use channel::{ChannelUpload, reset_channel};
 pub use controls::{NativeControls, control_profile, quantum_controls};
 pub use gate::{apply_action, execute_recipe};
 #[cfg(feature = "qsvt")]

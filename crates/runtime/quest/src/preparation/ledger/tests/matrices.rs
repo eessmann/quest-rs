@@ -37,9 +37,13 @@ fn repeated_unitary_requests_still_validate_evidence_and_control_width() -> goog
 	let strict = inputs(usize::MAX);
 	for profile in [[false], [true]] {
 		expect_true!(matches!(
-			requests
-				.matrices
-				.request(&skewed, &profile, 2, &strict, &mut requests.budget),
+			requests.matrices.request(
+				Source::Standalone(&skewed),
+				&profile,
+				2,
+				&strict,
+				&mut requests.budget
+			),
 			Err(Error::Value(_))
 		));
 	}

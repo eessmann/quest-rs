@@ -1,6 +1,6 @@
 //! Signed matrix descriptors and their physical pairs in first-request order.
 
-use super::{Budget, Kind, PreparationInputs};
+use super::{Budget, Kind, PreparationInputs, Requests};
 use crate::{
 	Error, Result,
 	execution::{self, MatrixDispatch, MatrixUpload, NativeMatrix},
@@ -9,6 +9,7 @@ use crate::{
 use quest_compile::{
 	NumericalOperator,
 	dispatch_recipe::{MatrixRecipe, MatrixTable},
+	language::vm::{MatrixRequest, direct::prepared::PreparedDispatch},
 };
 
 /// One signed descriptor, independent of the physical pair it selects.
@@ -20,8 +21,82 @@ impl MatrixId {
 	}
 }
 
+type ProfileKey = (usize, usize);
+
+/// The runtime assigns each signed use in a publication its native
+/// descriptor once. Replay needs only the capture and the current signs.
+pub struct ProfileMatrices(Vec<(ProfileKey, MatrixId)>);
+#[cfg_attr(
+	not(test),
+	expect(
+		dead_code,
+		reason = "consumed by the coordinated prepared runtime switch"
+	)
+)]
+impl ProfileMatrices {
+	/// Assign native variants after the owner admits its snapshot and bank.
+	pub(crate) fn request(
+		requests: &mut Requests<'_>,
+		dispatch: &PreparedDispatch,
+	) -> Result<Self> {
+		let profiles = dispatch.matrices();
+		requests.fixed(
+			profiles
+				.len()
+				.checked_mul(size_of::<(ProfileKey, MatrixId)>())
+				.ok_or(Error::Overflow)?,
+		)?;
+		let mut bindings = matrix_buffer(profiles.len())?;
+		for (capture, matrix, signs) in profiles {
+			let id = requests.matrices.request(
+				Source::Capture(matrix),
+				signs,
+				requests.width,
+				&requests.inputs,
+				&mut requests.budget,
+			)?;
+			let key = Self::matrix_key(capture, signs.iter().copied())?;
+			bindings.push((key, id));
+		}
+		bindings.sort_unstable_by_key(|(key, _)| *key);
+		Ok(Self(bindings))
+	}
+
+	pub(crate) fn get(&self, request: &MatrixRequest<'_>) -> Result<MatrixId> {
+		let key = Self::matrix_key(
+			request.capture,
+			request.controls.iter().map(|control| control.positive),
+		)?;
+		self.0
+			.binary_search_by_key(&key, |(k, _)| *k)
+			.ok()
+			.and_then(|i| self.0.get(i))
+			.map(|&(_, id)| id)
+			.ok_or(Error::Value("missing matrix profile"))
+	}
+
+	/// A leading one preserves the length, including all-negative prefixes.
+	/// Native dimensions already bound each profile below `usize::BITS`.
+	fn matrix_key(capture: usize, mut signs: impl Iterator<Item = bool>) -> Result<ProfileKey> {
+		let bits = signs.try_fold(1usize, |acc, positive| {
+			acc.checked_mul(2)
+				.map(|n| n | usize::from(positive))
+				.ok_or(Error::Overflow)
+		})?;
+		Ok((capture, bits))
+	}
+}
+
 #[derive(Clone, Copy)]
 struct MatrixPairId(usize);
+
+/// A verified snapshot already holds and accounts for its entire capture
+/// bank. A standalone pair must include the matrix storage in its own charge.
+#[derive(Clone, Copy)]
+pub(super) enum Source<'a> {
+	Standalone(&'a NumericalOperator),
+	Capture(&'a NumericalOperator),
+}
 
 type PairRequest = (NumericalOperator, Vec<bool>);
 
@@ -46,12 +121,16 @@ impl MatrixVariants {
 	/// request never shortcuts admission.
 	pub(super) fn request(
 		&mut self,
-		matrix: &NumericalOperator,
+		source: Source<'_>,
 		profile: &[bool],
 		width: usize,
 		inputs: &PreparationInputs,
 		budget: &mut Budget,
 	) -> Result<MatrixId> {
+		let (matrix, source_bytes) = match source {
+			Source::Standalone(matrix) => (matrix, matrix.bytes()),
+			Source::Capture(matrix) => (matrix, 0),
+		};
 		execution::admit_native_unitary(matrix, inputs.fingerprint.validation_epsilon)?;
 		let recipe = MatrixRecipe::new(matrix, profile)?;
 		if usize::try_from(recipe.width()).map_err(|_| Error::Overflow)? > width {
@@ -64,7 +143,7 @@ impl MatrixVariants {
 		let existing = self.pair_ids.get_pair(recipe).copied();
 		let mut charge = MatrixCharge::profile(recipe, self.ids.is_empty())?;
 		if existing.is_none() {
-			charge.add_pair(matrix, recipe, entries, inputs.gpu)?;
+			charge.add_pair(source_bytes, recipe, entries, inputs.gpu)?;
 		}
 		// Each exact growth can briefly keep its old buffer. The two growths
 		// happen in sequence, so only the larger overlap needs headroom.
@@ -89,8 +168,8 @@ impl MatrixVariants {
 			reserve_slot(&mut self.pairs)?;
 		}
 		budget.charge(Kind::MatrixVariant, 1, charge.retained)?;
-		budget.charge(Kind::MatrixLookup, 0, charge.lookup)?;
-		budget.charge(Kind::MatrixUpload, 0, charge.upload)?;
+		budget.charge(Kind::NativeLookup, 0, charge.lookup)?;
+		budget.charge(Kind::NativeUpload, 0, charge.upload)?;
 		let pair = if let Some(id) = existing {
 			id
 		} else {
@@ -121,7 +200,7 @@ impl MatrixVariants {
 
 // Each vector slot is charged once. Reject any spare capacity outside
 // that admission before publishing a new descriptor or pair.
-fn reserve_slot<T>(slots: &mut Vec<T>) -> Result<()> {
+pub(super) fn reserve_slot<T>(slots: &mut Vec<T>) -> Result<()> {
 	let target = slots.len().checked_add(1).ok_or(Error::Overflow)?;
 	slots.try_reserve_exact(1).map_err(|_| Error::Allocation)?;
 	if slots.capacity() != target {
@@ -173,7 +252,7 @@ impl MatrixCharge {
 	}
 	fn add_pair(
 		&mut self,
-		matrix: &NumericalOperator,
+		source_bytes: usize,
 		recipe: MatrixRecipe<'_>,
 		entries: usize,
 		gpu: bool,
@@ -190,7 +269,7 @@ impl MatrixCharge {
 		self.retained = self
 			.retained
 			.checked_add(native)
-			.and_then(|n| n.checked_add(matrix.bytes()))
+			.and_then(|n| n.checked_add(source_bytes))
 			.and_then(|n| n.checked_add(size_of::<NativeMatrix>()))
 			.ok_or(Error::Overflow)?;
 		self.lookup = self
