@@ -8,38 +8,56 @@ use quest_language::semantic::{
 };
 use std::sync::Arc;
 
-/// A verified program can change during optimization. The declaration
-/// correspondence applies only to the original independent publication.
-#[derive(Debug, Clone)]
-pub struct Invocation {
-	original: Arc<template::Invocation>,
-	execution: ssa::VerifiedRoutineProgram,
+/// A source with unresolved import and scalar obligations. Only the
+/// actual arguments of an invocation can discharge them.
+pub struct Template {
+	input: template::Unresolved,
+	files: Arc<Files>,
 }
 
-impl Invocation {
-	#[cfg_attr(
-		not(test),
-		expect(dead_code, reason = "awaits the structured builder switch")
-	)]
-	pub(crate) fn structured(
-		builder: Builder,
-		captures: &ssa::Captures,
+// Keep the pinned-library check and both diagnostic stages together for
+// cached templates and for tokens supplied directly to the compiler.
+pub(super) fn admit_tokens<T>(
+	tokens: &[syntax::Token],
+	sources: &SourceMap,
+	locations: &[MacroLocation],
+	limits: CompileLimits,
+	admit: fn(syntax::Module, &SourceMap, CompileLimits) -> quest_language::qasm::Result<T>,
+) -> Result<T, LanguageError> {
+	let located = |diagnostic| {
+		LanguageError::Diagnostic(Box::new(MacroLocation::attach(diagnostic, locations)))
+	};
+	let syntax = syntax::parse_tokens(tokens, syntax::ParseLimits::default()).map_err(|error| {
+		located(error.into_diagnostic(quest_language::Stage::Parsing, sources.clone()))
+	})?;
+	admit(syntax, sources, limits).map_err(|diagnostic| located(*diagnostic))
+}
+
+impl Template {
+	/// # Errors
+	/// Rejects malformed or oversized source before caching the unresolved draft.
+	pub fn load(
+		tokens: &[syntax::Token],
 		sources: SourceMap,
 		locations: Vec<MacroLocation>,
-		limits: CompileLimits,
 	) -> Result<Self, LanguageError> {
-		let (files, limits) = Files::new(sources, locations, limits)?;
-		let bound = template::Invocation::structured(builder, captures, &files, limits);
-		Self::checked(bound, &files)
+		let (files, limits) = Files::new(sources, locations, CompileLimits::default())?;
+		let input = admit_tokens(
+			tokens,
+			files.sources(),
+			files.locations(),
+			limits,
+			quest_language::qasm::admit_template,
+		)?;
+		Ok(Self { input, files })
 	}
 
-	#[cfg(feature = "macros")]
 	pub(crate) fn bind(
-		input: &template::Unresolved,
+		&self,
 		captures: &ssa::Captures,
 		handles: &[template::Argument],
-		files: &Arc<Files>,
-	) -> Result<Self, LanguageError> {
+	) -> Result<Invocation, LanguageError> {
+		let Self { input, files } = self;
 		// The frontend can supply tokens before supplying any scalar values.
 		// Report a missing expression here, with its original position.
 		if let Some((index, span)) = input.scalar_site(captures.scalars.len()) {
@@ -52,7 +70,29 @@ impl Invocation {
 			))));
 		}
 		let bound = input.invoke(captures, handles, files);
-		Self::checked(bound, files)
+		Invocation::checked(bound, files)
+	}
+}
+
+/// A verified program can change during optimization. The declaration
+/// correspondence applies only to the original independent publication.
+#[derive(Debug, Clone)]
+pub struct Invocation {
+	original: Arc<template::Invocation>,
+	execution: ssa::VerifiedRoutineProgram,
+}
+
+impl Invocation {
+	pub(crate) fn structured(
+		builder: Builder,
+		captures: &ssa::Captures,
+		sources: SourceMap,
+		locations: Vec<MacroLocation>,
+		limits: CompileLimits,
+	) -> Result<Self, LanguageError> {
+		let (files, limits) = Files::new(sources, locations, limits)?;
+		let bound = template::Invocation::structured(builder, captures, &files, limits);
+		Self::checked(bound, &files)
 	}
 
 	fn checked(
@@ -181,6 +221,87 @@ mod tests {
 		fn barrier(&mut self, _: &[usize]) -> std::io::Result<()> {
 			Err(std::io::Error::other("unexpected barrier"))
 		}
+	}
+
+	#[gtest]
+	fn unresolved_frontend_keeps_scalar_obligations_until_verification() -> Result<()> {
+		use super::{MacroLocation, Template};
+		use quest_language::{
+			SourceId, SourceSnapshot, Stage, diagnostic::LanguageFailureKind, syntax,
+		};
+		let source = SourceSnapshot::new(SourceId::new(9), "binding.qasm", "qubit q; rz(0.5) q;");
+		let mut tokens = syntax::lex(&source, syntax::ParseLimits::default())?;
+		let angle = tokens
+			.iter_mut()
+			.find(|token| matches!(token.kind, syntax::TokenKind::Number(_)))
+			.or_fail()?;
+		let span = angle.span.or_fail()?;
+		angle.kind = syntax::TokenKind::Capture(0);
+		let location = MacroLocation {
+			span,
+			file: "caller.rs".into(),
+			line: 8,
+			column: 5,
+		};
+		let mut sources = SourceMap::default();
+		sources.insert(source)?;
+		let inline = Template::load(&tokens, SourceMap::default(), vec![location.clone()])?;
+		let pending = Template::load(&tokens, sources, vec![location])?;
+		let bind = |value: f64| {
+			let captures = Captures {
+				scalars: [ScalarValue::floating(FloatWidth::F64, value)?].into(),
+				..Captures::default()
+			};
+			pending.bind(&captures, &[])
+		};
+		let before = bind(-0.0)?;
+		let missing = pending.bind(&Captures::default(), &[]).unwrap_err();
+		let diagnostic = missing.diagnostic().or_fail()?;
+		verify_eq!(diagnostic.stage, Stage::Verification)?;
+		verify_eq!(diagnostic.occurrence, Some(span))?;
+		verify_true!(matches!(
+			diagnostic.cause,
+			quest_language::DiagnosticCause::LanguageFailure {
+				kind: LanguageFailureKind::RuntimeCapture,
+				..
+			}
+		))?;
+		verify_eq!(diagnostic.labels.first().or_fail()?.span, span)?;
+		verify_eq!(diagnostic.sources.slice(span)?, "0.5")?;
+		let rust = inline.bind(&Captures::default(), &[]).unwrap_err();
+		verify_true!(
+			rust.diagnostic()
+				.or_fail()?
+				.notes
+				.iter()
+				.any(|note| note.contains("caller.rs:8:5"))
+		)?;
+		let after = bind(0.25)?;
+		drop(pending);
+		for (caller, expected) in [(before, -0.0_f64), (after, 0.25)] {
+			let entry = caller.verified().runnable().or_fail()?;
+			let limits = InterpreterLimits::default();
+			let dispatch = direct::prepared::prepare_dispatch(entry, limits)?;
+			let mut observer = Observe::default();
+			verify_eq!(caller.locations().first().or_fail()?.span, span)?;
+			verify_true!(caller.sources().get(span.source()).is_some())?;
+			let result = direct::run_prepared(
+				entry,
+				&dispatch,
+				&mut observer,
+				&RunInputs::default(),
+				limits,
+			)?;
+			verify_eq!(observer.0, [(GateKind::Rz, vec![expected.to_bits()])])?;
+			let short = InterpreterLimits {
+				steps: result.steps.checked_sub(1).or_fail()?,
+				..limits
+			};
+			let error = direct::run(entry, &mut Observe::default(), &RunInputs::default(), short)
+				.unwrap_err();
+			verify_eq!(caller.diagnostic(&error).stage, Stage::Execution)?;
+		}
+		Ok(())
 	}
 
 	#[gtest]

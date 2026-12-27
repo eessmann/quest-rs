@@ -306,10 +306,6 @@ impl<K: Kind> Routine<K> {
 	}
 }
 
-#[cfg_attr(
-	all(not(test), not(feature = "templates")),
-	expect(dead_code, reason = "awaits structured imports")
-)]
 impl Routine<Effectful> {
 	/// The signature follows the original parameter order. A weakened
 	/// coherent view adds its control wires after those parameters.

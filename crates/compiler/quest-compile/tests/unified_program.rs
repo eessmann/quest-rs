@@ -144,6 +144,37 @@ fn typed_builder_supports_effects_definitions_outputs_and_modifiers() -> Result<
 	Ok(())
 }
 #[gtest]
+fn unsigned_powers_use_each_runs_count_in_both_walks() -> Result<()> {
+	use quest_compile::{
+		Uint,
+		language::{
+			classical::{ScalarValue, Width},
+			vm::{ClassicalValue, InterpreterLimits},
+		},
+	};
+	let mut b = ProgramBuilder::new()?;
+	let q = [b.qubit("q", 1)?];
+	let count = b.input::<Uint<64>>("count")?;
+	let power = Modifier::UnsignedPower(b.read(&count)?);
+	b.gate_with_modifiers(GateKind::X, &[], &q, &[power])?;
+	let program = b.finish()?.compile()?;
+	for count in [0, 3, 1] {
+		let mut inputs = RunInputs::default();
+		inputs.insert(
+			"count",
+			ClassicalValue::Scalar(ScalarValue::unsigned(Width::new(64)?, count)?),
+		)?;
+		let mut direct = Backend::default();
+		let mut replay = Backend::default();
+		Interpreter::default().run(program.ssa(), &mut direct, &inputs, program.captures())?;
+		program.execute(&mut replay, &inputs, InterpreterLimits::default())?;
+		verify_eq!(direct.trace.len(), usize::try_from(count)?)?;
+		verify_eq!(replay.trace, direct.trace)?;
+	}
+	Ok(())
+}
+
+#[gtest]
 fn static_recipes_preserve_runtime_inputs_and_checked_captures() -> Result<()> {
 	let p =
 		circuit! {input float theta;qubit[2] q;h q[0];ctrl @ rz(0.25) q[0],q[1];rx(theta) q[1];}?

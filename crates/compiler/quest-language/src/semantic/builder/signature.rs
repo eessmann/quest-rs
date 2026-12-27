@@ -164,10 +164,6 @@ impl<A: Signature, B: Signature> Signature for (A, B) {
 		Ok(values)
 	}
 }
-#[cfg_attr(
-	not(test),
-	expect(dead_code, reason = "awaits structured builder switch")
-)]
 fn signature_type(ty: &syntax::Type) -> Result<crate::ssa::Type, SemanticError> {
 	crate::semantic::compile::Compiler::resolve_type_with(ty, &|expr| {
 		let E::Number(text) = &expr.kind else {
@@ -188,11 +184,90 @@ pub struct Subroutine<Sig: Signature, R: Classical> {
 	signature: Sig,
 	marker: PhantomData<R>,
 }
+// As for GateImports, the common linked finish must replace the old
+// public consumer before these methods become inherent.
+#[doc(hidden)]
+pub trait ProcedureImports {
+	/// Import a void procedure.
+	/// # Errors
+	/// Rejects invalid module scope, names, limits or a mismatched signature or result.
+	fn import_procedure<Sig: Signature>(
+		&mut self,
+		name: &str,
+		signature: Sig,
+		handle: crate::Routine<crate::Effectful>,
+	) -> Result<Procedure<Sig>, SemanticError>;
+	/// Import a subroutine with a scalar result.
+	/// # Errors
+	/// Rejects invalid module scope, names, limits or a mismatched signature or result.
+	fn import_subroutine<Sig: Signature, R: Classical>(
+		&mut self,
+		name: &str,
+		signature: Sig,
+		handle: crate::Routine<crate::Effectful>,
+	) -> Result<Subroutine<Sig, R>, SemanticError>;
+	/// Import a subroutine with a ranked array result.
+	/// # Errors
+	/// Rejects invalid module scope, names, limits or a mismatched signature or result.
+	fn import_array_subroutine<Sig: Signature, T: Classical, const R: usize>(
+		&mut self,
+		name: &str,
+		signature: Sig,
+		shape: [usize; R],
+		handle: crate::Routine<crate::Effectful>,
+	) -> Result<ArraySubroutine<Sig, T, R>, SemanticError>;
+}
+
+impl ProcedureImports for Builder {
+	fn import_procedure<Sig: Signature>(
+		&mut self,
+		name: &str,
+		signature: Sig,
+		handle: crate::Routine<crate::Effectful>,
+	) -> Result<Procedure<Sig>, SemanticError> {
+		let name = self.declare_procedure(name, &signature, None, handle)?;
+		Ok(Procedure {
+			owner: self.owner,
+			name,
+			signature,
+		})
+	}
+
+	fn import_subroutine<Sig: Signature, R: Classical>(
+		&mut self,
+		name: &str,
+		signature: Sig,
+		handle: crate::Routine<crate::Effectful>,
+	) -> Result<Subroutine<Sig, R>, SemanticError> {
+		let name = self.declare_procedure(name, &signature, Some(R::syntax_type()?), handle)?;
+		Ok(Subroutine {
+			owner: self.owner,
+			name,
+			signature,
+			marker: PhantomData,
+		})
+	}
+
+	fn import_array_subroutine<Sig: Signature, T: Classical, const R: usize>(
+		&mut self,
+		name: &str,
+		signature: Sig,
+		shape: [usize; R],
+		handle: crate::Routine<crate::Effectful>,
+	) -> Result<ArraySubroutine<Sig, T, R>, SemanticError> {
+		let result = super::ranked::array_type::<T>(&shape, false)?;
+		let name = self.declare_procedure(name, &signature, Some(result), handle)?;
+		Ok(ArraySubroutine {
+			owner: self.owner,
+			name,
+			signature,
+			shape,
+			marker: PhantomData,
+		})
+	}
+}
+
 impl Builder {
-	#[cfg_attr(
-		not(test),
-		expect(dead_code, reason = "awaits structured builder switch")
-	)]
 	fn declare_procedure<Sig: Signature>(
 		&mut self,
 		name: &str,
@@ -255,24 +330,6 @@ impl Builder {
 		Ok(name)
 	}
 
-	#[cfg_attr(
-		not(test),
-		expect(dead_code, reason = "awaits structured builder switch")
-	)]
-	pub(in crate::semantic) fn import_subroutine<Sig: Signature, R: Classical>(
-		&mut self,
-		name: &str,
-		signature: Sig,
-		handle: crate::Routine<crate::Effectful>,
-	) -> Result<Subroutine<Sig, R>, SemanticError> {
-		let name = self.declare_procedure(name, &signature, Some(R::syntax_type()?), handle)?;
-		Ok(Subroutine {
-			owner: self.owner,
-			name,
-			signature,
-			marker: PhantomData,
-		})
-	}
 	/// Define a subroutine with any nested combination of value/reference parameters.
 	/// # Errors
 	/// Rejects non-module definitions, invalid signature types and body failures; shared admission checks reference capabilities.
@@ -408,24 +465,6 @@ pub struct Procedure<Sig: Signature> {
 	signature: Sig,
 }
 impl Builder {
-	#[cfg_attr(
-		not(test),
-		expect(dead_code, reason = "awaits structured builder switch")
-	)]
-	pub(in crate::semantic) fn import_procedure<Sig: Signature>(
-		&mut self,
-		name: &str,
-		signature: Sig,
-		handle: crate::Routine<crate::Effectful>,
-	) -> Result<Procedure<Sig>, SemanticError> {
-		let name = self.declare_procedure(name, &signature, None, handle)?;
-		Ok(Procedure {
-			owner: self.owner,
-			name,
-			signature,
-		})
-	}
-
 	/// Define a procedure over any compositional classical/quantum signature.
 	/// # Errors
 	/// Rejects nested definitions and body failures; shared admission checks effects and reference capabilities.
@@ -547,31 +586,6 @@ pub struct ArraySubroutine<Sig: Signature, T: Classical, const R: usize> {
 	marker: PhantomData<T>,
 }
 impl Builder {
-	#[cfg_attr(
-		not(test),
-		expect(dead_code, reason = "awaits structured builder switch")
-	)]
-	pub(in crate::semantic) fn import_array_subroutine<
-		Sig: Signature,
-		T: Classical,
-		const R: usize,
-	>(
-		&mut self,
-		name: &str,
-		signature: Sig,
-		shape: [usize; R],
-		handle: crate::Routine<crate::Effectful>,
-	) -> Result<ArraySubroutine<Sig, T, R>, SemanticError> {
-		let result = super::ranked::array_type::<T>(&shape, false)?;
-		let name = self.declare_procedure(name, &signature, Some(result), handle)?;
-		Ok(ArraySubroutine {
-			owner: self.owner,
-			name,
-			signature,
-			shape,
-			marker: PhantomData,
-		})
-	}
 	/// Define a subroutine returning an array by value.
 	/// # Errors
 	/// Rejects invalid scope, shapes, foreign handles and body failures.
