@@ -279,3 +279,35 @@ fn adjoint_reverses_both_lanes_and_gates_and_controls_the_phase() -> Result<()> 
 	}
 	Ok(())
 }
+
+#[gtest]
+fn nested_phases_distinguish_both_sign_orders_and_both_angle_bindings() -> Result<()> {
+	use std::f64::consts::FRAC_PI_8;
+	let text = include_str!("static_phase.qasm");
+	let program = reference::comparison(import("nested phases", text)?.into_typed())?;
+	// On q0=1,q3=0 the first binding gives -(pi/2) + pi/8 per twist,
+	// repeated three times backwards. With the signs reversed the second
+	// binding gives pi/8 per twist, three times forwards. The extra phase
+	// of one radian applies only on q1=0,q2=1, where CX is inactive.
+	for input in 0..16 {
+		let (run, trace) = observe(
+			&program,
+			&RunInputs::default(),
+			InterpreterLimits::default(),
+			Vector::new(4, input, 0),
+		)?;
+		run?;
+		let extra = if input & 6 == 4 { 3.0 } else { 0.0 };
+		let flipped = if input & 2 == 2 { input ^ 4 } else { input };
+		let (output, angle) = match input & 9 {
+			1 => (flipped, 9.0_f64.mul_add(FRAC_PI_8, -extra)),
+			8 => (flipped, 3.0_f64.mul_add(FRAC_PI_8, extra)),
+			_ => (input, 0.0),
+		};
+		trace
+			.vector
+			.check(&[(output, C::from_polar(1.0, angle))])
+			.with_failure_message(|| format!("input {input}"))?;
+	}
+	Ok(())
+}

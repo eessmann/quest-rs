@@ -39,7 +39,8 @@ fn cases(id: &str) -> Result<Vec<Row>> {
 		"buffered-bound" => vec![(&[], index(1, 1))],
 		"overflow" | "loop conversion" => vec![(&[], Value(Overflow))],
 		"nonfinite" => vec![(&[], Value(NonFinite))],
-		"buffered-alias" | "checked-barrier" | "duplicate-barrier" | "aliased-rows" => {
+		"bound-alias" | "buffered-alias" | "checked-barrier" | "duplicate-barrier"
+		| "aliased-rows" => {
 			vec![(&[], Alias)]
 		}
 		"quotient" => vec![

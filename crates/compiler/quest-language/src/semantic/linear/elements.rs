@@ -9,7 +9,7 @@ pub(super) struct Take {
 	elements: BTreeMap<usize, LinearId>,
 }
 
-impl Builder<'_> {
+impl<R: super::Destination> Builder<'_, R> {
 	pub(super) fn element(
 		&mut self,
 		slot: SlotId,
