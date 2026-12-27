@@ -227,6 +227,7 @@ impl Gate {
 				arguments,
 				controls,
 				modifiers,
+				repeat,
 				..
 			} => {
 				let (actuals, mut operands) = call_arguments(arguments, values)?;
@@ -239,8 +240,8 @@ impl Gate {
 					wires,
 					angles,
 				});
-				let modifiers =
-					super::coherent_modifiers(gates, &modifiers).map_err(|error| error.at(span))?;
+				let modifiers = super::coherent_modifiers(gates, &modifiers, repeat)
+					.map_err(|error| error.at(span))?;
 				let site = self.push(operation, modifiers, &operands, span, values)?;
 				Action::Quantum {
 					target: Target::Call(routine),
@@ -256,8 +257,8 @@ impl Gate {
 				modifiers,
 				..
 			} => {
-				let modifiers =
-					super::coherent_modifiers(gates, &modifiers).map_err(|error| error.at(span))?;
+				let modifiers = super::coherent_modifiers(gates, &modifiers, ssa::RepeatCount::ONE)
+					.map_err(|error| error.at(span))?;
 				let angles = self.builtin_angles(&arguments, span, names, values)?;
 				let site = if gate == GateKind::GlobalPhase && modifiers.controls.is_empty() {
 					let [angle] = <[RoutineAngle; 1]>::try_from(angles)

@@ -6,26 +6,19 @@ pub use capture::{AngleCapture, CapturedAngle, capture_angle};
 use crate::{Constructed, LanguageError, OracleFragment, Program};
 use quest_language::{
 	SourceMap,
-	classical::ScalarValue,
 	semantic::{
 		CompileLimits,
 		builder::{self, GateDefinition},
 	},
 };
-use std::{
-	collections::BTreeMap,
-	ops::{Deref, DerefMut},
-};
+use std::ops::{Deref, DerefMut};
 
 /// Construct classical control flow and immutable quantum payloads in one program.
 #[derive(Debug)]
 pub struct ProgramBuilder {
 	semantic: builder::Builder,
 	origins: Vec<std::sync::Arc<crate::BoundRegion>>,
-	captures: Vec<ScalarValue>,
-	exact: BTreeMap<usize, crate::Angle>,
-	payloads: BTreeMap<usize, crate::QuantumPayload>,
-	oracles: BTreeMap<usize, OracleFragment>,
+	bank: builder::CaptureBank,
 }
 impl ProgramBuilder {
 	/// # Errors
@@ -34,10 +27,7 @@ impl ProgramBuilder {
 		Ok(Self {
 			semantic: builder::Builder::new()?,
 			origins: Vec::new(),
-			captures: Vec::new(),
-			exact: BTreeMap::new(),
-			payloads: BTreeMap::new(),
-			oracles: BTreeMap::new(),
+			bank: builder::CaptureBank::default(),
 		})
 	}
 	/// Bind a captured immutable oracle once and return its builder-owned definition.
@@ -48,9 +38,9 @@ impl ProgramBuilder {
 		name: &str,
 		fragment: OracleFragment,
 	) -> Result<GateDefinition, LanguageError> {
-		let index = self.oracles.len();
+		let index = self.bank.oracles.len();
 		let definition = self.semantic.oracle(name, fragment.num_qubits(), index)?;
-		self.oracles.insert(index, fragment);
+		self.bank.oracles.insert(index, fragment);
 		Ok(definition)
 	}
 	/// Bind an explicit exact angle or an opaque floating value exactly once.
@@ -61,12 +51,13 @@ impl ProgramBuilder {
 		value: impl crate::AngleCapture,
 	) -> Result<builder::Expr<builder::Float<64>>, LanguageError> {
 		let value = crate::capture_angle(value)?;
-		let index = self.captures.len();
+		let index = self.bank.scalars.len();
+		let capture = self.semantic.capture(index)?;
 		if let Some(exact) = value.exact() {
-			self.exact.insert(index, exact.clone());
+			self.bank.exact.insert(index, exact.clone());
 		}
-		self.captures.push(value.scalar());
-		Ok(self.semantic.capture(index)?)
+		self.bank.scalars.push(value.scalar());
+		Ok(capture)
 	}
 	/// Embed an immutable numerical matrix with explicit signed controls.
 	/// Targets and controls must be scalar quantum places; index register handles explicitly.
@@ -81,14 +72,14 @@ impl ProgramBuilder {
 		if matrix.num_qubits() != targets.len() {
 			return Err(crate::Error::MatrixDimension.into());
 		}
-		let capture = self.payloads.len();
+		let capture = self.bank.quantum.len();
 		let operands = controls
 			.iter()
 			.map(|(q, _)| q.clone())
 			.chain(targets.iter().cloned())
 			.collect::<Vec<_>>();
 		self.semantic.payload(capture, &operands)?;
-		self.payloads.insert(
+		self.bank.quantum.insert(
 			capture,
 			crate::QuantumPayload::Matrix {
 				matrix,
@@ -112,9 +103,10 @@ impl ProgramBuilder {
 		if channel.num_qubits() != targets.len() {
 			return Err(crate::Error::MatrixDimension.into());
 		}
-		let capture = self.payloads.len();
+		let capture = self.bank.quantum.len();
 		self.semantic.payload(capture, targets)?;
-		self.payloads
+		self.bank
+			.quantum
 			.insert(capture, crate::QuantumPayload::Channel(channel));
 		Ok(())
 	}
@@ -123,10 +115,10 @@ impl ProgramBuilder {
 	/// Rejects type, control-flow, effect, alias, and resource violations.
 	pub fn finish(self) -> Result<Program<Constructed>, LanguageError> {
 		let typed = self.semantic.finish(CompileLimits::default())?;
-		Program::from_template(typed, self.captures, SourceMap::default(), Vec::new())
-			.with_angle_captures(self.exact)
-			.with_quantum_payloads(self.payloads)
-			.with_oracles(self.oracles)
+		Program::from_template(typed, self.bank.scalars, SourceMap::default(), Vec::new())
+			.with_angle_captures(self.bank.exact)
+			.with_quantum_payloads(self.bank.quantum)
+			.with_oracles(self.bank.oracles)
 			.map(|program| program.with_embedded_origins(self.origins))
 	}
 }
@@ -157,21 +149,7 @@ impl ProgramBuilder {
 		if qubits.len() != region.num_qubits() || bits.len() != region.num_bits() {
 			return Err(crate::Error::MatrixDimension.into());
 		}
-		let mut import = import::Import {
-			captures: self.captures.clone(),
-			exact: self.exact.clone(),
-			oracles: self.oracles.clone(),
-			payloads: self.payloads.clone(),
-		};
-		let mut body = Vec::new();
-		for instruction in region.instructions() {
-			body.push(import.operation(instruction.operation(), instruction.angle_targets())?);
-		}
-		self.semantic.append_finite_fragment(body, qubits, bits)?;
-		self.captures = import.captures;
-		self.exact = import.exact;
-		self.oracles = import.oracles;
-		self.payloads = import.payloads;
+		self.append_target_instructions(region.instructions(), qubits, bits)?;
 		self.origins.push(std::sync::Arc::new(region));
 		Ok(())
 	}
@@ -181,21 +159,8 @@ impl ProgramBuilder {
 		qubits: &[builder::Qubit],
 		bits: &[builder::Local<builder::Bit<1>>],
 	) -> Result<(), LanguageError> {
-		let mut import = import::Import {
-			captures: self.captures.clone(),
-			exact: self.exact.clone(),
-			oracles: self.oracles.clone(),
-			payloads: self.payloads.clone(),
-		};
-		let mut body = Vec::new();
-		for instruction in instructions {
-			body.push(import.operation(instruction.operation(), instruction.angle_targets())?);
-		}
-		self.semantic.append_finite_fragment(body, qubits, bits)?;
-		self.captures = import.captures;
-		self.exact = import.exact;
-		self.oracles = import.oracles;
-		self.payloads = import.payloads;
-		Ok(())
+		Ok(self
+			.semantic
+			.append_instructions(&mut self.bank, instructions, qubits, bits)?)
 	}
 }

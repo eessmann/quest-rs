@@ -29,6 +29,8 @@ pub use signature::{
 };
 mod fragment;
 pub use arrays::{Array, ArrayFunction, Function};
+#[doc(hidden)]
+pub use fragment::CaptureBank;
 mod effects;
 pub use effects::{GateDefinition, Modifier};
 mod expressions;

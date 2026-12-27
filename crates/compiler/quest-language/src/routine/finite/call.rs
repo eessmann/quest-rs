@@ -13,7 +13,7 @@ use crate::{
 use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Debug, Clone)]
-pub(super) struct Invocation<A = Angle> {
+pub struct Invocation<A = Angle> {
 	owner: u64,
 	callee: Callee,
 	targets: Arc<[QubitId]>,
@@ -24,24 +24,53 @@ pub(super) struct Invocation<A = Angle> {
 }
 
 impl<A> Invocation<A> {
-	pub(super) fn targets(&self) -> &[QubitId] {
+	pub(crate) fn targets(&self) -> &[QubitId] {
 		&self.targets
 	}
-	pub(super) fn controls(&self) -> &[Control] {
+	pub(crate) fn controls(&self) -> &[Control] {
 		&self.controls
+	}
+	pub(crate) fn identity(&self) -> (SnapshotId, RoutineId, bool) {
+		let entry = match &self.callee {
+			Callee::Unitary(handle) => &handle.entry,
+			Callee::Numerical(handle) => &handle.entry,
+		};
+		(
+			entry.owner.snapshot(),
+			entry.id,
+			matches!(self.callee, Callee::Numerical(_)),
+		)
 	}
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct BoundArgument {
+pub struct BoundArgument {
 	radians: f64,
 	target: BoundAngleTarget,
+}
+
+impl Invocation<BoundArgument> {
+	pub(crate) fn arguments(&self) -> impl ExactSizeIterator<Item = (f64, &BoundAngleTarget)> {
+		self.angles.iter().map(|arg| (arg.radians, &arg.target))
+	}
+	pub(crate) const fn callee(&self, owner: u64) -> Result<&Callee> {
+		if self.owner != owner {
+			return Err(Error::InvalidId);
+		}
+		Ok(&self.callee)
+	}
+	pub(crate) const fn is_adjoint(&self) -> bool {
+		self.adjoint
+	}
+	pub(crate) const fn repeat(&self) -> RepeatCount {
+		self.repeat
+	}
 }
 
 impl Invocation {
 	/// Use the actuals checked by the finite caller. Leave this invocation
 	/// available for another parameter sweep, including after a failed bind.
-	pub(super) fn bind(
+	pub(crate) fn bind(
 		&self,
 		caller: &BoundRegion,
 		mut limits: CompileLimits,
@@ -93,7 +122,7 @@ impl Invocation {
 
 	/// Bind the interface, leaving symbolic actuals in the caller's namespace.
 	/// All failure paths leave the caller and the allocation walk available.
-	pub(super) fn new(
+	pub(crate) fn new(
 		caller: &QuantumRegion,
 		mut child: Callee,
 		wires: &[QubitId],
@@ -287,15 +316,7 @@ impl<'a> super::Import<'a> {
 		if self.history.graph.owner() != call.owner {
 			return Err(SemanticError::invalid("foreign finite invocation"));
 		}
-		let entry = match &call.callee {
-			Callee::Unitary(handle) => &handle.entry,
-			Callee::Numerical(handle) => &handle.entry,
-		};
-		let key = (
-			entry.owner.snapshot(),
-			entry.id,
-			matches!(call.callee, Callee::Numerical(_)),
-		);
+		let key = call.identity();
 		let work = sum([call.targets.len(), call.controls.len(), call.angles.len()])?;
 		self.remaining_nodes = self
 			.remaining_nodes

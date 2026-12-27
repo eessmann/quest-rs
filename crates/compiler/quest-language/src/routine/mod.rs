@@ -5,7 +5,7 @@ mod compose;
 #[cfg(test)]
 mod compose_tests;
 mod definition;
-mod finite;
+pub(crate) mod finite;
 pub(crate) mod link;
 #[cfg(test)]
 mod link_tests;

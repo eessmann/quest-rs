@@ -156,7 +156,13 @@ impl Heap for syntax::Expression {
 impl Heap for crate::semantic::finite::FiniteOperation {
 	fn heap(&self) -> Result<usize, SemanticError> {
 		match self {
-			Self::Gate {
+			Self::Call {
+				arguments,
+				targets,
+				controls,
+				..
+			}
+			| Self::Gate {
 				arguments,
 				targets,
 				controls,
