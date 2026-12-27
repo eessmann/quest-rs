@@ -67,6 +67,17 @@ pub(super) struct Lineage {
 	sources: BTreeMap<SourceId, (Option<SnapshotId>, SourceId)>,
 }
 
+impl Lineage {
+	/// Read-only finite source records retained alongside imported definitions.
+	pub(super) fn histories(&self) -> impl Iterator<Item = &Arc<FiniteHistory>> {
+		self.histories.values()
+	}
+
+	pub(super) fn index_entries(&self) -> Result<usize> {
+		sum([self.origins.len(), self.histories.len(), self.sources.len()])
+	}
+}
+
 impl Linked {
 	pub const fn verified(&self) -> &VerifiedRoutineProgram {
 		&self.verified

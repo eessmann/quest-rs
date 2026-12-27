@@ -18,7 +18,12 @@ use std::collections::BTreeMap;
 
 // Only phases and calls on computational basis states. Every operation here
 // is diagonal, so no direction can change a bit or reorder the state.
-fn phase(program: &RoutineProgram, id: RoutineId, bits: &[bool], actuals: &[f64]) -> Result<f64> {
+pub(super) fn phase(
+	program: &RoutineProgram,
+	id: RoutineId,
+	bits: &[bool],
+	actuals: &[f64],
+) -> Result<f64> {
 	let row = program.routine(id).or_fail()?;
 	let RoutineBody::Coherent(body) = &row.body else {
 		return Err(SemanticError::invalid("expected a coherent routine").into());

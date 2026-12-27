@@ -1,5 +1,12 @@
 //! Import the finished builder's admitted schedule. Keep only provenance and
 //! explicit order beside the checked program, never a second body.
+#[cfg_attr(
+	not(test),
+	expect(dead_code, reason = "awaits retained finite builder switch")
+)]
+mod call;
+#[cfg(test)]
+mod tests;
 use super::{Coherent, Numerical, Routine, Unitary, bytes, check, definition::Definition};
 use crate::{
 	Angle, GateKind, MatrixPolicy, NumericalOperator, ParameterId, QuantumPayload,
@@ -271,23 +278,7 @@ impl<K: Coherent> Routine<K> {
 			.history
 			.explicit
 			.extend_from_slice(region.explicit_edges());
-		let mut bindings = BTreeMap::new();
-		for (id, name) in region.parameters() {
-			import.charge(name.len())?;
-			let slot = import.program.slot_id(id.index());
-			import
-				.program
-				.slots
-				.get_mut(id.index())
-				.ok_or_else(|| SemanticError::invalid("missing angle slot"))?
-				.name
-				.push_str(name);
-			bindings.insert(
-				id,
-				Angle::parameter(import.program.angle_parameter(slot)?)
-					.map_err(|error| angle_error(&error))?,
-			);
-		}
+		let bindings = import.formals(region)?;
 		for id in region.schedule() {
 			let site = region
 				.occurrence(*id)
@@ -347,7 +338,11 @@ fn angle_error(error: &crate::angle::Error) -> SemanticError {
 }
 
 impl FiniteHistory {
-	pub(super) fn retained_bytes(&self) -> Result<usize> {
+	pub(crate) const fn storage_work(&self) -> usize {
+		self.sites.len()
+	}
+
+	pub(crate) fn retained_bytes(&self) -> Result<usize> {
 		let metadata = sum([
 			size_of::<Self>(),
 			size_of::<[usize; 2]>(),
@@ -397,7 +392,8 @@ impl FiniteHistory {
 	}
 }
 
-struct Import {
+struct Import<'a> {
+	calls: call::Imports<'a>,
 	program: RoutineProgram,
 	body: CoherentBody,
 	values: ValueAllocator,
@@ -410,7 +406,7 @@ struct Import {
 	limits: CompileLimits,
 }
 
-impl Import {
+impl Import<'_> {
 	fn new(
 		width: usize,
 		angles: usize,
@@ -440,6 +436,7 @@ impl Import {
 			values,
 		} = Definition::new(width, angles, instructions, phases, limits)?;
 		Ok(Self {
+			calls: call::Imports::default(),
 			program,
 			body,
 			values,
@@ -485,6 +482,26 @@ impl Import {
 			source: source.cloned(),
 		});
 		Ok(())
+	}
+
+	fn formals(&mut self, region: &QuantumRegion) -> Result<BTreeMap<ParameterId, Angle>> {
+		let mut bindings = BTreeMap::new();
+		for (id, name) in region.parameters() {
+			self.charge(name.len())?;
+			let slot = self.program.slot_id(id.index());
+			self.program
+				.slots
+				.get_mut(id.index())
+				.ok_or_else(|| SemanticError::invalid("missing angle slot"))?
+				.name
+				.push_str(name);
+			bindings.insert(
+				id,
+				Angle::parameter(self.program.angle_parameter(slot)?)
+					.map_err(|error| angle_error(&error))?,
+			);
+		}
+		Ok(bindings)
 	}
 
 	fn expression(
@@ -595,6 +612,17 @@ impl Import {
 	}
 
 	fn emit(&mut self, operation: Op, targets: &[QubitId], controls: &[Control]) -> Result<()> {
+		self.emit_modified(operation, targets, controls, false, RepeatCount::ONE)
+	}
+
+	fn emit_modified(
+		&mut self,
+		operation: Op,
+		targets: &[QubitId],
+		controls: &[Control],
+		adjoint: bool,
+		repeat: RepeatCount,
+	) -> Result<()> {
 		let count = sum([targets.len(), controls.len()])?;
 		self.charge(sum([
 			bytes::<LinearId>(count)?,
@@ -624,7 +652,8 @@ impl Import {
 			linear_results,
 			modifiers: CallModifiers {
 				controls: controls.iter().map(|c| c.state()).collect(),
-				..CallModifiers::default()
+				adjoint,
+				repeat,
 			},
 			span: None,
 		});
@@ -632,7 +661,7 @@ impl Import {
 	}
 
 	fn finish<K: Coherent>(mut self) -> Result<Routine<K>> {
-		if !self.payloads.is_empty() {
+		if !self.payloads.is_empty() || !self.calls.is_empty() {
 			self.charge(const { size_of::<Captures>() + 256 })?;
 		}
 		let id = self.program.entry;
@@ -644,16 +673,24 @@ impl Import {
 			kind: K::KIND,
 			body: RoutineBody::Coherent(self.body),
 		});
-		let checked = if self.payloads.is_empty() {
-			self.program.verify(self.limits)?
+		let mut routine = if self.calls.is_empty() && self.payloads.is_empty() {
+			Routine::<K>::from_verified(&self.program.verify(self.limits)?, id)?
 		} else {
 			let captures = Captures {
 				quantum: Arc::new(self.payloads),
 				..Captures::default()
 			};
-			self.program.verify_with_captures(captures, self.limits)?
+			if self.calls.is_empty() {
+				let checked = self.program.verify_with_captures(captures, self.limits)?;
+				Routine::<K>::from_verified(&checked, id)?
+			} else {
+				let limits = CompileLimits {
+					nodes: self.remaining_nodes,
+					..self.limits
+				};
+				self.calls.link(&self.program, &captures, limits)?
+			}
 		};
-		let mut routine = Routine::<K>::from_verified(&checked, id)?;
 		routine.entry.history = Some(Arc::new(self.history));
 		Ok(routine)
 	}
