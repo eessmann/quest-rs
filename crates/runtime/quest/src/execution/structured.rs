@@ -4,10 +4,13 @@ use crate::preparation::{
 	Requests, ResetId,
 };
 use crate::{
-	Environment, Error, Outcome, QubitCount, Register, RegisterDeployment, RegisterKind, Result,
+	Environment, Error, QubitCount, Register, RegisterDeployment, RegisterKind, Result,
 	environment::{Reservation, RuntimeResources},
 	error::{BackendResult, StructuredExecutionError},
-	execution::{NativeControls, apply_action, execute_matrix, gate::StaticGate},
+	execution::{
+		execute_matrix,
+		profiles::{FixedGates, Operands},
+	},
 	values::reserve_vec,
 };
 use quest_compile::{
@@ -170,11 +173,10 @@ pub struct PreparedProgram<'env> {
 	report: crate::PreparationReport,
 	pools: Pools,
 	payloads: BTreeMap<usize, Payload>,
-	static_gates: Vec<(vm::DispatchId, StaticGate)>,
+	static_gates: FixedGates,
 	oracle_ids: BTreeMap<usize, (OracleId, bool)>,
 	reset: Option<ResetId>,
-	controls: NativeControls,
-	targets: Vec<i32>,
+	operands: Operands,
 	stamp: NumericalStamp<'env>,
 	_reservation: Reservation<'env>,
 	qubits: usize,
@@ -284,21 +286,13 @@ impl Environment {
 				.ok_or(Error::Overflow)?,
 		)?;
 		let oracle_ids = requests.structured_oracles(width, &plan.ssa, &plan.oracles)?;
-		let (count, bytes) = static_storage(&plan.dispatch)?;
-		requests.fixed(bytes)?;
-		let mut static_gates = reserve_vec(count)?;
-		// Prepared dispatch yields ascending occurrence/lane IDs for binary search.
-		for (id, request) in plan.dispatch.gates() {
-			static_gates.push((id, StaticGate::prepare(&mut requests, request, width)?));
-		}
+		let static_gates = FixedGates::request(&mut requests, plan.dispatch.gates())?;
 		let reset = if plan.ssa.reachable_reset() {
 			Some(requests.reset()?)
 		} else {
 			None
 		};
-		requests.scratch(width.checked_mul(32).ok_or(Error::Overflow)?)?;
-		let controls = NativeControls::with_capacity(width, false)?;
-		let targets = reserve_vec(width)?;
+		let operands = Operands::request(&mut requests)?;
 		let admitted = requests.admit()?;
 		let (reservation, _uploads) = admitted.reserve(&self.resources)?;
 		let stamp = NumericalStamp::new(
@@ -315,8 +309,7 @@ impl Environment {
 			static_gates,
 			oracle_ids,
 			reset,
-			controls,
-			targets,
+			operands,
 			stamp,
 			_reservation: reservation,
 			qubits: width,
@@ -329,19 +322,6 @@ impl Environment {
 			portable_plan: plan.portable_plan,
 		})
 	}
-}
-fn static_storage(dispatch: &vm::PreparedDispatch) -> Result<(usize, usize)> {
-	dispatch
-		.gates()
-		.try_fold((0usize, 0usize), |(count, bytes), (_, request)| {
-			let operands =
-				StaticGate::operand_bytes(request.targets.len(), request.controls.len())?;
-			let bytes = bytes
-				.checked_add(size_of::<(vm::DispatchId, StaticGate)>())
-				.and_then(|n| n.checked_add(operands))
-				.ok_or(Error::Overflow)?;
-			Ok((count.checked_add(1).ok_or(Error::Overflow)?, bytes))
-		})
 }
 fn check_register_deployment(
 	required: Option<DeploymentSnapshot>,
@@ -548,8 +528,7 @@ impl<'env> PreparedProgram<'env> {
 				payloads: &self.payloads,
 				static_gates: &self.static_gates,
 				oracle_ids: &self.oracle_ids,
-				controls: &mut self.controls,
-				targets: &mut self.targets,
+				operands: &mut self.operands,
 			};
 			vm::Interpreter::new(limits)
 				.run_admitted(
@@ -585,10 +564,9 @@ struct Backend<'a, 'env, K: RegisterKind> {
 	reset: Option<ResetId>,
 	pools: &'a mut Pools,
 	payloads: &'a BTreeMap<usize, Payload>,
-	static_gates: &'a [(vm::DispatchId, StaticGate)],
+	static_gates: &'a FixedGates,
 	oracle_ids: &'a BTreeMap<usize, (OracleId, bool)>,
-	controls: &'a mut NativeControls,
-	targets: &'a mut Vec<i32>,
+	operands: &'a mut Operands,
 }
 impl<K: RegisterKind> Backend<'_, '_, K> {
 	fn payload(&mut self, capture: usize, wires: &[usize]) -> Result<()> {
@@ -602,35 +580,20 @@ impl<K: RegisterKind> Backend<'_, '_, K> {
 			} => (*width, *controls),
 			Payload::Channel { width, .. } => (*width, 0),
 		};
-		if wires.len() != width || width.max(1) > self.targets.capacity() {
+		if wires.len() != width {
 			return Err(Error::Value("numerical payload wire arity"));
 		}
-		self.targets.clear();
-		// Native matrix recipes embed targets in low bits, controls in high bits.
-		for &wire in wires
-			.get(controls..)
-			.ok_or(Error::Overflow)?
-			.iter()
-			.chain(wires.get(..controls).ok_or(Error::Overflow)?)
-		{
-			self.targets.push(self.register.check_qubit(wire)?);
-		}
-		if self.targets.is_empty() {
-			self.targets.push(self.register.check_qubit(0)?);
-		}
+		let (controls, targets) = wires.split_at_checked(controls).ok_or(Error::Overflow)?;
+		let targets = self
+			.operands
+			.wires(self.register, targets.iter().chain(controls).copied())?;
 		match entry {
-			Payload::Matrix { variant, .. } => execute_matrix(
-				self.pools.matrix(*variant)?,
-				self.register,
-				self.targets,
-				false,
-			),
-			Payload::Channel { channel, .. } => quest_sys::mix_kraus_map(
-				self.register.pin(),
-				self.targets,
-				self.pools.channel(*channel)?,
-			)
-			.context("executing numerical channel"),
+			Payload::Matrix { variant, .. } => {
+				execute_matrix(self.pools.matrix(*variant)?, self.register, targets, false)
+			}
+			Payload::Channel { channel, .. } => {
+				super::profiles::channel(self.register, self.pools, *channel, targets)
+			}
 		}
 	}
 }
@@ -652,53 +615,16 @@ impl<K: RegisterKind> QuantumBackend for Backend<'_, '_, K> {
 	});
 
 	fn apply_prepared_gate(&mut self, id: vm::DispatchId, _request: GateRequest<'_>) -> Result<()> {
-		let (_, gate) = self
-			.static_gates
-			.binary_search_by_key(&id, |(key, _)| *key)
-			.ok()
-			.and_then(|index| self.static_gates.get(index))
-			.ok_or(Error::Value("missing static dispatch"))?;
-		gate.execute(self.register)
+		self.static_gates.execute(self.register, id)
 	}
 	fn apply_gate(&mut self, request: GateRequest<'_>) -> Result<()> {
-		self.targets.clear();
-		for target in request.targets {
-			if self.targets.len() == self.targets.capacity() {
-				return Err(Error::Value("target scratch capacity exceeded"));
-			}
-			self.targets.push(self.register.check_qubit(*target)?);
-		}
-		self.controls.load(
-			request
-				.controls
-				.iter()
-				.map(|control| Ok((self.register.check_qubit(control.qubit)?, control.positive))),
-			self.targets.first().copied(),
-		)?;
-		apply_action(
-			self.register,
-			request.action()?,
-			self.targets,
-			self.controls,
-		)
+		self.operands.gate(self.register, request, None)
 	}
 	fn measure(&mut self, qubit: usize) -> Result<bool> {
 		Ok(self.register.measure(qubit)?.as_bool())
 	}
 	fn reset(&mut self, qubit: usize) -> Result<()> {
-		let target = self.register.check_qubit(qubit)?;
-		if self.register.is_density() {
-			let reset = self
-				.reset
-				.ok_or(Error::Value("missing prepared reset map"))?;
-			quest_sys::mix_kraus_map(self.register.pin(), &[target], self.pools.reset(reset)?)
-				.context("resetting structured density qubit")
-		} else {
-			if self.register.measure(qubit)? == Outcome::One {
-				self.register.x(qubit)?;
-			}
-			Ok(())
-		}
+		super::profiles::reset(self.register, self.pools, self.reset, qubit)
 	}
 	fn barrier(&mut self, qubits: &[usize]) -> Result<()> {
 		for qubit in qubits {

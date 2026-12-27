@@ -2759,6 +2759,7 @@ dependencies = [
 name = "quest-rs"
 version = "0.1.0"
 dependencies = [
+ "allocation-counter",
  "criterion",
  "csv",
  "cxx",

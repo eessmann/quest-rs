@@ -78,3 +78,42 @@ fn a_channel_is_one_map_and_the_reset_map_is_one_per_owner() -> googletest::Resu
 	expect_eq!(admitted.estimate().kind(Kind::ResetMap).count, 1);
 	Ok(())
 }
+
+#[gtest]
+fn channel_materialization_only_allocates_native_handles() -> googletest::Result<()> {
+	let environment = Environment::builder().build()?;
+	let mut requests = Requests::new(&environment.resources.preparation_inputs()?, 2)?;
+	let channel = KrausChannel::new(vec![swap()?], 0.0, MatrixPolicy::default())?;
+	let id = requests.channel(&channel)?;
+	let reset = requests.reset()?;
+	let admitted = requests.admit()?;
+	let before = environment.allocated_bytes();
+	let (held, uploads) = admitted.reserve(&environment.resources)?;
+	let mut result = None;
+	let allocated = allocation_counter::measure(|| result = Some(admitted.materialize()));
+	let pools = result.or_fail()??;
+	drop(uploads);
+	pools.channel(id)?;
+	pools.reset(reset)?;
+	expect_eq!(allocated.count_total, 0);
+	drop(pools);
+	drop(held);
+	verify_eq!(environment.allocated_bytes(), before)
+}
+
+#[gtest]
+fn a_zero_allowance_rejects_before_allocating_any_metadata() -> googletest::Result<()> {
+	let mut requests = Requests::new(&inputs(0), 1)?;
+	let mut result = None;
+	let allocated = allocation_counter::measure(|| {
+		result = Some(requests.fixed(0).and_then(|()| requests.scratch(1)));
+	});
+	verify_true!(matches!(
+		result,
+		Some(Err(Error::Budget {
+			requested: 1,
+			available: 0
+		}))
+	))?;
+	verify_eq!(allocated.count_total, 0)
+}

@@ -116,6 +116,7 @@ crates/runtime/quest/examples/support/reuse.rs#bindings from_region => changed-b
 crates/runtime/quest/examples/support/reuse.rs#matrices from_region => signed-matrices:2
 crates/runtime/quest/examples/support/reuse.rs#nested from_region => nested-reuse
 crates/runtime/quest/examples/support/reuse.rs#rotations from_region => repeated-rotations:2
+crates/runtime/quest/src/execution/profiles/tests.rs#channels_and_resets_are_admitted_together_before_a_density_run Builder => profile-channel
 crates/runtime/quest/tests/collective_runtime.rs#collective_budget_failure_precedes_native_allocation from_bound_region => bell
 crates/runtime/quest/tests/collective_runtime.rs#collective_compares_full_semantics_and_prepared_identity from_bound_region,from_bound_region,from_bound_region => different:12 bell oracle-40
 crates/runtime/quest/tests/collective_runtime.rs#collective_mismatched_payload_and_preflight_recover_together from_bound_region,from_region,from_bound_region => oracle-37 oracle-38 coherent-measure bell

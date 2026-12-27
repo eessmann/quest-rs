@@ -93,19 +93,62 @@ struct Publication {
 	bytes: usize,
 }
 
+/// Backend storage to use with this lane. Only fixed lanes retain operands.
+#[doc(hidden)]
+pub enum GateBinding {
+	Fixed,
+	Constant(usize),
+	Dynamic,
+}
+
 /// A publication for a single verified snapshot, including its immutable captures.
 /// Clones share the original lanes and their IDs.
 #[derive(Debug, Clone)]
 pub struct PreparedDispatch(Arc<Publication>);
 
 impl PreparedDispatch {
+	/// Resolve a lane only within the publication that issued it.
+	#[doc(hidden)]
+	#[must_use]
+	pub fn binding(&self, id: DispatchId) -> Option<GateBinding> {
+		use crate::vm::prepared::Site;
+		Some(match id.site(self.0.id)? {
+			Site::Builtin(..) => GateBinding::Fixed,
+			Site::Procedure(..) => GateBinding::Dynamic,
+			Site::Coherent(profile, index) => self
+				.0
+				.profiles
+				.constant(profile, index)
+				.map_or(GateBinding::Dynamic, GateBinding::Constant),
+		})
+	}
+
+	/// Resolved actions of coherent gates, one per definition site.
+	/// The backend supplies both directions and binds actual operands at use.
+	#[doc(hidden)]
+	#[must_use]
+	pub fn constant_actions(&self) -> &[crate::quantum::GateAction] {
+		&self.0.profiles.actions
+	}
+
+	/// Only these lanes have operands which can be retained by a backend.
+	#[doc(hidden)]
+	pub fn fixed_gates(&self) -> impl Iterator<Item = (DispatchId, GateRequest<'_>)> {
+		self.0
+			.entries
+			.iter()
+			.flat_map(|entry| entry.requests(self.0.id))
+	}
+
 	pub(super) fn snapshot(&self) -> SnapshotId {
 		self.0.program.snapshot()
 	}
 
 	/// Distinct capture and ordered-sign pairs. Both directions use the
 	/// same immutable operator. Actual wire bindings arrive at dispatch.
-	pub fn matrices(&self) -> impl Iterator<Item = (usize, &crate::NumericalOperator, &[bool])> {
+	pub fn matrices(
+		&self,
+	) -> impl ExactSizeIterator<Item = (usize, &crate::NumericalOperator, &[bool])> {
 		self.0
 			.profiles
 			.matrices
@@ -130,6 +173,14 @@ impl PreparedDispatch {
 		self.0.entries.len().saturating_add(self.0.profiles.count())
 	}
 
+	/// Snapshot storage includes the immutable capture bank. Backends
+	/// retaining this publication charge it once across all signed profiles.
+	#[doc(hidden)]
+	#[must_use]
+	pub fn program_bytes(&self) -> usize {
+		self.0.program.retained_bytes()
+	}
+
 	/// The publication and its retained lanes, excluding the program and run scratch.
 	#[must_use]
 	pub fn retained_bytes(&self) -> usize {
@@ -141,10 +192,7 @@ impl PreparedDispatch {
 	/// control signs and broadcast ordinal. For `LateBound`, use the
 	/// request supplied to the backend on every visit.
 	pub fn gates(&self) -> impl Iterator<Item = (DispatchId, PreparedGate<'_>)> {
-		self.0
-			.entries
-			.iter()
-			.flat_map(|entry| entry.requests(self.0.id))
+		self.fixed_gates()
 			.map(|(id, request)| (id, PreparedGate::Fixed(request)))
 			.chain(
 				self.0

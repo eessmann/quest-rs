@@ -7,9 +7,12 @@ use super::{
 };
 use crate::vm::prepared::Site as GateSite;
 use crate::{
-	NumericalOperator, QuantumPayload,
-	quantum::ControlState,
-	ssa::{CoherentOperation as Op, LinearType, PowerFactor, Repetition, RoutineBody, RoutineId},
+	GateKind, NumericalOperator, QuantumPayload,
+	quantum::{ControlState, GateAction},
+	ssa::{
+		CoherentOperation as Op, LinearType, PowerFactor, Repetition, RoutineAngle, RoutineBody,
+		RoutineId,
+	},
 };
 use std::{cmp::Reverse, collections::BTreeMap, convert::Infallible};
 
@@ -29,6 +32,7 @@ enum Site {
 #[derive(Debug)]
 enum Step {
 	Gate,
+	Constant(usize),
 	Call(ProfileId),
 	Pair([ProfileId; 2]),
 	Other,
@@ -47,9 +51,17 @@ pub(super) struct Profiles {
 	sites: Vec<(Position, Site)>,
 	rows: Vec<Profile>,
 	pub matrices: Matrices,
+	pub actions: Vec<GateAction>,
 }
 
 impl Profiles {
+	pub(super) fn constant(&self, row: usize, index: usize) -> Option<usize> {
+		match self.rows.get(row)?.steps.get(index)? {
+			Step::Constant(action) => Some(*action),
+			_ => None,
+		}
+	}
+
 	fn site(&self, position: Position) -> Option<&Site> {
 		let index = self.sites.binary_search_by_key(&position, |s| s.0).ok()?;
 		Some(&self.sites.get(index)?.1)
@@ -88,7 +100,8 @@ impl Profiles {
 				.iter()
 				.enumerate()
 				.filter_map(move |(index, step)| {
-					matches!(step, Step::Gate).then_some((GateSite::Coherent(id, index), row.width))
+					matches!(step, Step::Gate | Step::Constant(_))
+						.then_some((GateSite::Coherent(id, index), row.width))
 				})
 		}))
 	}
@@ -293,7 +306,60 @@ impl Walk<'_> {
 		Ok(())
 	}
 
-	fn visit(&mut self, id: ProfileId, routine: RoutineId, inherited: &[bool]) -> Result<()> {
+	// Locations and controls are always supplied at the call. A resolved
+	// action is independent of them and can be shared by every profile.
+	fn gate(
+		&mut self,
+		previous: Option<ProfileId>,
+		index: usize,
+		gate: GateKind,
+		angles: &[RoutineAngle],
+	) -> Result<Step> {
+		if let Some(id) = previous {
+			return Ok(self
+				.profiles
+				.constant(id.0, index)
+				.map_or(Step::Gate, Step::Constant));
+		}
+		let mut parameters = [0.; 3];
+		let values = parameters.get_mut(..angles.len()).ok_or_else(invalid)?;
+		for (slot, angle) in values.iter_mut().zip(angles) {
+			*slot = match angle {
+				RoutineAngle::Value(_) => return Ok(Step::Gate),
+				RoutineAngle::Bound { radians, .. } => *radians,
+				RoutineAngle::Expression(expression) => {
+					// Exact binding needs the caller's expression scratch.
+					// Discovery may overlap it only with enough headroom.
+					// Any unresolved work stays at the normal caller check.
+					let scratch = self.budget.limit.saturating_sub(self.budget.retained_limit);
+					if expression.is_exact() && self.budget.admit(scratch).is_err() {
+						return Ok(Step::Gate);
+					}
+					let Ok((value, _)) = expression.bind_target(&|_| None) else {
+						return Ok(Step::Gate);
+					};
+					value
+				}
+			};
+		}
+		let action = GateAction::from_kind(gate, values).map_err(|_| invalid())?;
+		let actions = &mut self.profiles.actions;
+		if actions.len() == actions.capacity() {
+			let more = self.budget.grow(actions)?;
+			actions.try_reserve_exact(more).map_err(allocation)?;
+		}
+		let index = actions.len();
+		actions.push(action);
+		Ok(Step::Constant(index))
+	}
+
+	fn visit(
+		&mut self,
+		id: ProfileId,
+		routine: RoutineId,
+		inherited: &[bool],
+		previous: Option<ProfileId>,
+	) -> Result<()> {
 		let definition = self
 			.program
 			.program()
@@ -342,17 +408,22 @@ impl Walk<'_> {
 						width,
 					)?,
 				]),
-				Op::Gate { .. } => Step::Gate,
+				Op::Gate { gate, angles } => self.gate(previous, steps.len(), *gate, angles)?,
 				Op::Fence => Step::Other,
 			});
 		}
-		steps.extend(body.phase.iter().map(|term| {
-			if term.repeat.get() == 0 {
+		for term in &body.phase {
+			steps.push(if term.repeat.get() == 0 {
 				Step::Other
 			} else {
-				Step::Gate
-			}
-		}));
+				self.gate(
+					previous,
+					steps.len(),
+					GateKind::GlobalPhase,
+					std::slice::from_ref(&term.angle),
+				)?
+			});
+		}
 		self.profiles.rows.get_mut(id.0).ok_or_else(invalid)?.steps = steps;
 		Ok(())
 	}
@@ -443,8 +514,14 @@ pub(super) fn discover(
 			sites.push(((block.id, index), site));
 		}
 	}
+	// The queue orders all profiles of a definition consecutively.
+	let mut previous = None;
 	while let Some(((_, routine, signs), id)) = walk.pending.pop_first() {
-		walk.visit(id, routine, &signs)?;
+		let shared = previous
+			.filter(|&(last, _)| last == routine)
+			.map(|(_, id)| id);
+		walk.visit(id, routine, &signs, shared)?;
+		previous = Some((routine, id));
 		walk.budget.live = walk
 			.budget
 			.live

@@ -43,7 +43,7 @@ pub use quest_compile::dispatch_recipe::{GateRecipeLibrary, GateRecipeStorage, R
 pub(crate) use ledger::tests as ledger_tests;
 #[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
 pub(crate) use ledger::{Admitted, PreparationInputs};
-pub(crate) use ledger::{ChannelId, MatrixId, OracleId, Pools, Requests, ResetId};
+pub(crate) use ledger::{ChannelId, MatrixId, OracleId, Pools, ProfileMatrices, Requests, ResetId};
 #[cfg(feature = "qsvt")]
 pub(crate) use measured::{Measured, Retained};
 pub(crate) use stamp::{NumericalRunToken, NumericalStamp, RegisterShape};

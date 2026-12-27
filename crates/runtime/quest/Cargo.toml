@@ -30,6 +30,7 @@ quest-qsvt-io = { workspace = true, optional = true }
 mpi = { workspace = true, optional = true }
 
 [dev-dependencies]
+allocation-counter.workspace = true
 quest-test-support.workspace = true
 serde_json.workspace = true
 csv.workspace = true
