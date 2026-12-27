@@ -11,7 +11,7 @@ text in different tests counts each time. The four columns have separate meaning
 
 | Column | What the test does |
 | --- | --- |
-| Run | Admit 376 standalone sources and execute each one, including the expected failed runs. |
+| Run | Admit 380 standalone sources and execute each one, including the expected failed runs. |
 | Rej | Require 88 invalid inputs or incomplete snippets to fail at the declared stage. |
 | Gen | Identify 21 literals from programs assembled by Rust. Exercise the resulting programs in [generated.rs](generated.rs). |
 | Cap | Check 41 [captured templates](numerical.md). Execute 35, reject two nonfinite scalar captures and one mismatched oracle width, and match three compile-fail UI cases. |
@@ -113,13 +113,15 @@ execution counts.
 
 [Inputs](inputs.rs) supplies typed scalars and arrays, both Boolean choices,
 range and branch alternatives, normalized negative indices, aliases and
-out-of-bounds cases. [Required scenarios](scenarios.txt) pin 44 IDs to
+out-of-bounds cases. [Required scenarios](scenarios.txt) pin 47 IDs to
 complete sources with whitespace removed. Each occurrence must exercise
 the required number of rows before Boolean expansion. A missing ID, a
 changed source or a dropped failure row fails the test. The three unbounded
 loops must exhaust 128 steps.
-The zero-power builtin alias exception is characterized in
-[the source contract tests](../tests.rs).
+The [source contract tests](../tests.rs) also check the zero-power builtin
+alias exception and the step at which a buffered barrier fails. The corpus
+requires the exact barrier diagnostic on all three paths. An invalid
+operand must still report a bound or alias failure first.
 
 [The runner](runner.rs) starts the reference, direct and prepared paths
 from identical states. It lowers the admitted syntax again for the reference

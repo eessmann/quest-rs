@@ -18,6 +18,7 @@ pub(super) enum Expected {
 	Complete,
 	ZeroPowerAlias,
 	InvalidProjection,
+	BufferedBarrier,
 	OracleInverse,
 	Alias,
 	Value(ValueError),
@@ -33,6 +34,9 @@ fn outcome(run: &Execution) -> Result<Expected> {
 		Err(error) => match &error.cause {
 			RuntimeCause::Value(value) => Expected::Value(value.clone()),
 			RuntimeCause::Alias => Expected::Alias,
+			RuntimeCause::InvalidVerifiedProgram("barrier inside unitary gate") => {
+				Expected::BufferedBarrier
+			}
 			RuntimeCause::Backend(e) if e.to_string() == "invalid projection" => {
 				Expected::InvalidProjection
 			}

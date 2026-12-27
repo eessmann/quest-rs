@@ -106,6 +106,14 @@ explicit region calls. Edit `ssa::Program`, then call `verify(limits)`.
 Only a checked `ssa::VerifiedProgram` can execute. The verifier checks
 ownership, dominance, interfaces, aliases, effects, control flow and budgets.
 
+A barrier inside a user-defined gate passes admission and verification.
+When execution reaches it while buffering the gate, the interpreter checks
+bounds and aliases, charges the barrier step and reports
+`InvalidVerifiedProgram("barrier inside unitary gate")` at the barrier.
+A top-level barrier still reaches the backend.
+[Issue #191](https://github.com/eessmann/quest-rs/issues/191) tracks
+support for executing buffered barriers.
+
 Fixed arrays and bit registers support proven partial initialization; uncertain
 indices require the relevant subtree to be initialized. Proven overlapping
 mutable references are rejected statically, and unresolved dynamic overlap is

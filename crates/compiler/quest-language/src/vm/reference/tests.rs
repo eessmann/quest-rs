@@ -107,6 +107,70 @@ fn execute(
 }
 
 #[gtest]
+fn buffered_barriers_charge_the_effect_before_reporting_the_failure() -> Result<()> {
+	let text = "gate fenced a { barrier a; } qubit q; fenced q;";
+	let source = SourceSnapshot::new(SOURCE, "reference", text);
+	let program =
+		crate::vm::reference::comparison(admit(parse_source(&source)?, CompileLimits::default())?)?;
+	// Entry and callee each charge for their frame and block. The allocation,
+	// call and barrier instructions use three more steps, then the effect costs one.
+	for steps in [7, 8] {
+		let limits = InterpreterLimits {
+			steps,
+			..InterpreterLimits::default()
+		};
+		for result in execute(&program, &RunInputs::default(), limits)? {
+			let error = result.err().or_fail()?;
+			expect_eq!(error.span.as_deref(), Some(&occurrence(text, "barrier")?));
+			expect_eq!(error.context.len(), 2);
+			expect_eq!(error.completed_measurements, 0);
+			expect_eq!(error.completed_resets, 0);
+			expect_true!(
+				matches!(
+					(steps, &error.cause),
+					(7, RuntimeCause::StepLimit)
+						| (
+							8,
+							RuntimeCause::InvalidVerifiedProgram("barrier inside unitary gate")
+						)
+				),
+				"limit {steps}: {error:?}"
+			);
+		}
+	}
+	Ok(())
+}
+
+#[gtest]
+fn buffered_barriers_check_bounds_then_aliases_before_the_effect() -> Result<()> {
+	for (text, invalid_index) in [
+		(
+			"gate fenced(index) a { barrier a,a,a[int(index)]; } qubit q; fenced(1.0) q;",
+			true,
+		),
+		("gate fenced a { barrier a,a; } qubit q; fenced q;", false),
+	] {
+		for result in runs(text, &[])? {
+			let error = result.err().or_fail()?;
+			verify_eq!(*error.span.or_fail()?, occurrence(text, "barrier")?)?;
+			verify_eq!(error.context.len(), 2)?;
+			if invalid_index {
+				verify_true!(matches!(
+					error.cause,
+					RuntimeCause::Value(ValueError::Index {
+						index: 1,
+						length: 1
+					})
+				))?;
+			} else {
+				verify_true!(matches!(error.cause, RuntimeCause::Alias))?;
+			}
+		}
+	}
+	Ok(())
+}
+
+#[gtest]
 fn zero_power_builtin_checks_distinctness_even_without_a_lane() -> Result<()> {
 	// At aabfa1c builtins check distinctness per dispatched lane. ADR 0029
 	// deliberately checks the entire selection even without dispatches.
