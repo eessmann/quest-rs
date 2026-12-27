@@ -27,6 +27,12 @@ pub(in crate::semantic) enum RequiresUnitary {
 }
 
 impl RequiresUnitary {
+	pub(in crate::semantic) const fn span(self) -> Option<SourceSpan> {
+		match self {
+			Self::Inverse(span) | Self::NegativePower(span) | Self::SignedPower(span) => span,
+		}
+	}
+
 	pub(in crate::semantic) fn numerical_error(self) -> SemanticError {
 		self.error_for("oracle")
 	}

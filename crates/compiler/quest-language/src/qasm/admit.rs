@@ -128,3 +128,18 @@ pub fn admit_expanded(
 	let module = super::registry::expand(module, sources)?;
 	crate::semantic::admit(module, limits).map_err(|error| semantic_error(error, sources, &[]))
 }
+
+/// Apply pinned-library checks before deriving a macro's obligations.
+/// # Errors
+/// Rejects unsupported definitions and invalid unbound source.
+#[cfg(feature = "templates")]
+#[doc(hidden)]
+pub fn admit_template(
+	module: crate::syntax::Module,
+	sources: &SourceMap,
+	limits: CompileLimits,
+) -> Result<crate::semantic::template::Unresolved> {
+	let module = super::registry::expand(module, sources)?;
+	crate::semantic::template::Unresolved::admit(module, limits)
+		.map_err(|error| semantic_error(error, sources, &[]))
+}

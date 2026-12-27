@@ -16,6 +16,9 @@ mod stdlib;
 pub use resolve::NoIncludes;
 pub use stdlib::{STANDARD_GATES, StandardLibrary, UPSTREAM_COMMIT, UPSTREAM_STANDARD_GATES};
 mod admit;
+#[cfg(feature = "templates")]
+#[doc(hidden)]
+pub use admit::admit_template;
 pub use admit::{ImportedModule, admit_expanded, export, export_typed, import};
 
 mod registry;

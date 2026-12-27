@@ -1,0 +1,11 @@
+error: gate pulse expects 1 angle arguments
+ --> tests/ui/routine_signature.rs:6:23
+  |
+6 |         gate wrap a { pulse a; }
+  |                       ^^^^^
+
+error: gate pair expects 2 wire operands after controls
+  --> tests/ui/routine_signature.rs:16:9
+   |
+16 |         pair q;
+   |         ^^^^

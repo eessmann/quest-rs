@@ -1,6 +1,6 @@
 //! Allocation-identity accounting for immutable payload graphs.
 #[cfg_attr(
-	not(test),
+	all(not(test), not(feature = "templates")),
 	expect(dead_code, reason = "staged for retained finite calls")
 )]
 mod routine;

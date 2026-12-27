@@ -1,0 +1,56 @@
+error[E0308]: mismatched types
+ --> tests/ui/routine_wrapper.rs:5:29
+  |
+5 |         routine step[1] = ${body};
+  |                             ^^^^ expected `Routine<Unitary>`, found `Routine<Numerical>`
+...
+9 |         inv @ inv @ outer q;
+  |         --- arguments to this method are incorrect
+  |
+  = note: expected struct `Routine<quest_compile::Unitary>`
+             found struct `Routine<quest_compile::Numerical>`
+note: method defined here
+ --> src/invocation.rs
+  |
+  | impl Arguments {
+...
+  |     pub fn unitary(&mut self, position: usize, handle: Routine<Unitary>) {
+  |            ^^^^^^^
+
+error[E0308]: mismatched types
+  --> tests/ui/routine_wrapper.rs:16:29
+   |
+16 |         routine step[1] = ${weak};
+   |                             ^^^^ expected `Routine<Unitary>`, found `Routine<Numerical>`
+...
+19 |         pow(0) @ pow(-2) @ wrap q;
+   |                      - arguments to this method are incorrect
+   |
+   = note: expected struct `Routine<quest_compile::Unitary>`
+              found struct `Routine<quest_compile::Numerical>`
+note: method defined here
+  --> src/invocation.rs
+   |
+   | impl Arguments {
+...
+   |     pub fn unitary(&mut self, position: usize, handle: Routine<Unitary>) {
+   |            ^^^^^^^
+
+error[E0308]: mismatched types
+  --> tests/ui/routine_wrapper.rs:25:29
+   |
+25 |         routine step[1] = ${body};
+   |                             ^^^^ expected `Routine<Unitary>`, found `Routine<Numerical>`
+...
+29 |         if (false) { pow(n) @ wrap q; }
+   |                          - arguments to this method are incorrect
+   |
+   = note: expected struct `Routine<quest_compile::Unitary>`
+              found struct `Routine<quest_compile::Numerical>`
+note: method defined here
+  --> src/invocation.rs
+   |
+   | impl Arguments {
+...
+   |     pub fn unitary(&mut self, position: usize, handle: Routine<Unitary>) {
+   |            ^^^^^^^

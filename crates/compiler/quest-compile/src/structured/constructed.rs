@@ -96,12 +96,12 @@ impl Program<Constructed> {
 			syntax::parse_tokens(tokens, syntax::ParseLimits::default()).map_err(|error| {
 				let diagnostic =
 					error.into_diagnostic(quest_language::Stage::Parsing, sources.clone());
-				LanguageError::Diagnostic(Box::new(attach_macro_location(diagnostic, &locations)))
+				LanguageError::Diagnostic(Box::new(MacroLocation::attach(diagnostic, &locations)))
 			})?;
 		let typed =
 			quest_language::qasm::admit_expanded(module, &sources, CompileLimits::default())
 				.map_err(|diagnostic| {
-					LanguageError::Diagnostic(Box::new(attach_macro_location(
+					LanguageError::Diagnostic(Box::new(MacroLocation::attach(
 						*diagnostic,
 						&locations,
 					)))
@@ -298,7 +298,7 @@ impl Program<Constructed> {
 					let mut diagnostic = LanguageError::Capture { index: *index }
 						.into_diagnostic(quest_language::Stage::Verification, sources.clone());
 					diagnostic.occurrence = instruction.span;
-					LanguageError::Diagnostic(Box::new(attach_macro_location(
+					LanguageError::Diagnostic(Box::new(MacroLocation::attach(
 						diagnostic, &locations,
 					)))
 				})?;
@@ -306,7 +306,7 @@ impl Program<Constructed> {
 					let mut diagnostic = LanguageError::Capture { index: *index }
 						.into_diagnostic(quest_language::Stage::Verification, sources.clone());
 					diagnostic.occurrence = instruction.span;
-					return Err(LanguageError::Diagnostic(Box::new(attach_macro_location(
+					return Err(LanguageError::Diagnostic(Box::new(MacroLocation::attach(
 						diagnostic, &locations,
 					))));
 				}
@@ -352,27 +352,29 @@ impl Program<Constructed> {
 		self.verify()
 	}
 }
-fn attach_macro_location(
-	mut diagnostic: quest_language::Diagnostic,
-	locations: &[MacroLocation],
-) -> quest_language::Diagnostic {
-	if diagnostic.labels.is_empty()
-		&& let Some(span) = diagnostic.occurrence
-	{
-		if diagnostic.sources.slice(span).is_ok() {
-			diagnostic.labels.push(quest_language::diagnostic::Label {
-				span,
-				style: quest_language::diagnostic::LabelStyle::Primary,
-				message: diagnostic.message.clone(),
-			});
-		} else if let Some(location) = locations.iter().find(|location| location.span == span) {
-			diagnostic.notes.push(format!(
-				"Rust source location: {}:{}:{}",
-				location.file, location.line, location.column
-			));
+impl MacroLocation {
+	pub(crate) fn attach(
+		mut diagnostic: quest_language::Diagnostic,
+		locations: &[Self],
+	) -> quest_language::Diagnostic {
+		if diagnostic.labels.is_empty()
+			&& let Some(span) = diagnostic.occurrence
+		{
+			if diagnostic.sources.slice(span).is_ok() {
+				diagnostic.labels.push(quest_language::diagnostic::Label {
+					span,
+					style: quest_language::diagnostic::LabelStyle::Primary,
+					message: diagnostic.message.clone(),
+				});
+			} else if let Some(location) = locations.iter().find(|location| location.span == span) {
+				diagnostic.notes.push(format!(
+					"Rust source location: {}:{}:{}",
+					location.file, location.line, location.column
+				));
+			}
 		}
+		diagnostic
 	}
-	diagnostic
 }
 
 impl Program<Constructed> {

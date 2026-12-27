@@ -1,0 +1,44 @@
+error[E0308]: mismatched types
+ --> tests/ui/routine_effectful.rs:5:29
+  |
+5 |         routine step[1] = ${body};
+  |                             ^^^^ expected `Routine<Unitary>`, found `Routine<Effectful>`
+...
+8 |         inv @ wrap q;
+  |         --- arguments to this method are incorrect
+  |
+  = note: expected struct `Routine<quest_compile::Unitary>`
+             found struct `Routine<quest_compile::Effectful>`
+note: method defined here
+ --> src/invocation.rs
+  |
+  | impl Arguments {
+...
+  |     pub fn unitary(&mut self, position: usize, handle: Routine<Unitary>) {
+  |            ^^^^^^^
+
+error[E0277]: the trait bound `quest_compile::Effectful: quest_compile::quest_language::routine::Coherent` is not satisfied
+  --> tests/ui/routine_effectful.rs:14:29
+   |
+13 |       let _ = invoke! {
+   |  _____________-
+14 | |         routine step[1] = ${body};
+   | |                             ^^^^ the trait `quest_compile::quest_language::routine::Coherent` is not implemented for `quest_compile::Effectful`
+15 | |     };
+   | |_____- required by a bound introduced by this call
+   |
+help: the following other types implement trait `quest_compile::quest_language::routine::Coherent`
+  --> $WORKSPACE/crates/compiler/quest-language/src/routine/mod.rs
+   |
+   | impl Coherent for Unitary {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^ `quest_compile::Unitary`
+...
+   | impl Coherent for Numerical {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^ `quest_compile::Numerical`
+note: required by a bound in `quest_compile::__macro_support::Arguments::coherent`
+  --> src/invocation.rs
+   |
+   | impl Arguments {
+...
+   |     pub fn coherent<K: Coherent>(&mut self, position: usize, handle: Routine<K>) {
+   |                        ^^^^^^^^ required by this bound in `Arguments::coherent`
