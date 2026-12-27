@@ -1,5 +1,5 @@
 //! The capture boundary rejects invalid uses before the verifier can publish.
-use super::{Captures, bind};
+use super::bind;
 use crate::{
 	Angle, KrausChannel, MatrixPolicy, NumericalOperator, QuantumPayload, SourceId, SourceSpan,
 	classical::{FloatWidth, ScalarType, ScalarValue},
@@ -7,9 +7,9 @@ use crate::{
 	quantum::ControlState,
 	semantic::CompileLimits,
 	ssa::{
-		Block, CallModifiers, CoherentBody, CoherentInstruction, CoherentOperation, Instruction,
-		InstructionKind, Interface, LinearType, RepeatCount, Routine, RoutineBody, RoutineKind,
-		RoutineProgram, Slot, Terminator, Type,
+		Block, CallModifiers, Captures, CoherentBody, CoherentInstruction, CoherentOperation,
+		Instruction, InstructionKind, Interface, LinearType, RepeatCount, Routine, RoutineBody,
+		RoutineKind, RoutineProgram, Slot, Terminator, Type,
 	},
 };
 use googletest::prelude::*;
@@ -64,6 +64,11 @@ fn scalar_program(index: usize, span: SourceSpan) -> Result<RoutineProgram> {
 			order: None,
 			span: Some(span),
 		});
+	let block = program.blocks.first_mut().or_fail()?;
+	let input = block.linear_arguments.first().or_fail()?.id;
+	let output = values.allocate_linear(LinearType::Order)?.id;
+	block.instructions.first_mut().or_fail()?.order = Some(crate::ssa::Order { input, output });
+	block.linear_outputs = vec![output];
 	Ok(program)
 }
 
@@ -75,14 +80,10 @@ fn a_missing_or_mistyped_scalar_reports_its_use() -> Result<()> {
 		..Captures::default()
 	};
 	for index in [0, usize::MAX] {
-		let error = bind(
-			scalar_program(index, span)?,
-			captures.clone(),
-			CompileLimits::default(),
-			0,
-		)
-		.err()
-		.or_fail()?;
+		let error = scalar_program(index, span)?
+			.verify_with_captures(captures.clone(), CompileLimits::default())
+			.err()
+			.or_fail()?;
 		expect_eq!(error.span, Some(span));
 	}
 	Ok(())
@@ -100,12 +101,14 @@ fn an_angle_must_match_the_actual_scalar_down_to_the_sign_of_zero() -> Result<()
 		})
 	};
 	let limits = CompileLimits::default();
-	let error = bind(candidate.clone(), bank(Angle::pi(0, 1)?)?, limits, 0)
+	let error = candidate
+		.clone()
+		.verify_with_captures(bank(Angle::pi(0, 1)?)?, limits)
 		.err()
 		.or_fail()?;
 	expect_eq!(error.span, Some(span));
 	let root = candidate.entry;
-	let bound = bind(candidate, bank(Angle::radians(-0.0)?)?, limits, 0)?;
+	let bound = candidate.verify_with_captures(bank(Angle::radians(-0.0)?)?, limits)?;
 	expect_eq!(bound.program().entry, root);
 	let value = bound.captures().scalars.first().or_fail()?.to_f64()?;
 	verify_eq!(value.to_bits(), (-0.0_f64).to_bits())
@@ -197,14 +200,20 @@ fn an_unused_procedure_still_needs_matching_kraus_targets() -> Result<()> {
 	let span = SourceSpan::location(SourceId::new(1), 11..21)?;
 	let procedure = inactive_payload(1, 5, span)?;
 	let limits = CompileLimits::default();
-	let bound = bind(procedure.clone(), bank(channel(identity(2)?)?), limits, 0)?;
-	let (id, checked) = bound.channels().next().or_fail()?;
-	expect_eq!(id, 5);
+	let bound = procedure
+		.clone()
+		.verify_with_captures(bank(channel(identity(2)?)?), limits)?;
+	let QuantumPayload::Channel(checked) = bound.captures().quantum.get(&5).or_fail()? else {
+		return fail!("missing channel");
+	};
 	expect_eq!(checked.operators().len(), 1);
 	expect_eq!(checked.tolerance().to_bits(), (-0.0_f64).to_bits());
-	expect_eq!(bound.matrices().count(), 0);
+	verify_eq!(bound.reachable_channels().count(), 0)?;
+	verify_eq!(bound.reachable_matrices().count(), 0)?;
 	for captures in [Captures::default(), bank(channel(identity(4)?)?)] {
-		let error = bind(procedure.clone(), captures, limits, 0)
+		let error = procedure
+			.clone()
+			.verify_with_captures(captures, limits)
 			.err()
 			.or_fail()?;
 		expect_eq!(error.span, Some(span));
@@ -258,7 +267,9 @@ fn even_an_inactive_coherent_use_requires_a_matching_unsigned_matrix_payload() -
 		span,
 	)?;
 	let limits = CompileLimits::default();
-	bind(candidate.clone(), matrix(identity(2)?), limits, 128)?;
+	candidate
+		.clone()
+		.verify_with_captures(matrix(identity(2)?), limits)?;
 	for captures in [
 		Captures::default(),
 		bank(channel(identity(2)?)?),
@@ -268,7 +279,9 @@ fn even_an_inactive_coherent_use_requires_a_matching_unsigned_matrix_payload() -
 		}),
 		matrix(identity(4)?),
 	] {
-		let error = bind(candidate.clone(), captures, limits, 128)
+		let error = candidate
+			.clone()
+			.verify_with_captures(captures, limits)
 			.err()
 			.or_fail()?;
 		expect_eq!(error.span, Some(span));
@@ -298,8 +311,13 @@ fn routine_admission_is_recomputed_even_when_the_operator_has_native_evidence() 
 		tolerance: 1.0,
 	};
 	let original = coherent_matrix(admission, span)?;
-	bind(original.clone(), matrix(identity(2)?), limits, 128)?;
-	let error = bind(original, substituted, limits, 128).err().or_fail()?;
+	original
+		.clone()
+		.verify_with_captures(matrix(identity(2)?), limits)?;
+	let error = original
+		.verify_with_captures(substituted, limits)
+		.err()
+		.or_fail()?;
 	expect_eq!(error.span, Some(span));
 	for (residual, tolerance) in [
 		(f64::NAN, 0.0),
@@ -314,7 +332,8 @@ fn routine_admission_is_recomputed_even_when_the_operator_has_native_evidence() 
 			},
 			span,
 		)?;
-		let error = bind(invalid, matrix(identity(2)?), limits, 128)
+		let error = invalid
+			.verify_with_captures(matrix(identity(2)?), limits)
 			.err()
 			.or_fail()?;
 		expect_eq!(error.span, Some(span));
@@ -473,25 +492,32 @@ fn raw_controls_keep_their_order_and_routine_admission_never_grants_native_evide
 		matrix: admitted,
 		control_states: [false, true].into(),
 	});
-	let bound = bind(raw.clone(), captures, limits, 0)?;
-	let (index, operator, signs) = bound.matrices().next().or_fail()?;
-	expect_eq!(index, 5);
+	let bound = raw.clone().verify_with_captures(captures, limits)?;
+	let QuantumPayload::Matrix {
+		matrix: operator,
+		control_states: signs,
+	} = bound.captures().quantum.get(&5).or_fail()?
+	else {
+		return fail!("expected a raw matrix");
+	};
 	expect_eq!(operator.evidence_identity(), evidence);
-	expect_eq!(signs, &[false, true]);
-	expect_eq!(bound.channels().count(), 0);
-	let mismatch = bind(raw, matrix(plain.clone()), limits, 0)
+	expect_eq!(signs.as_ref(), &[false, true]);
+	expect_eq!(bound.reachable_channels().count(), 0);
+	let mismatch = raw
+		.verify_with_captures(matrix(plain.clone()), limits)
 		.err()
 		.or_fail()?;
 	expect_eq!(mismatch.span, Some(span));
-	let candidate = coherent_matrix(
+	let mut candidate = coherent_matrix(
 		UnitaryAdmission {
 			tolerance: 0.0,
 			residual: 0.0,
 		},
 		span,
 	)?;
-	let bound = bind(candidate, matrix(plain.clone()), limits, 128)?;
-	let (_, op, signs) = bound.matrices().next().or_fail()?;
+	candidate.entry = candidate.routine_id(1);
+	let bound = candidate.verify_with_captures(matrix(plain.clone()), limits)?;
+	let (_, op, signs) = bound.reachable_matrices().next().or_fail()?;
 	expect_true!(signs.is_empty());
 	expect_true!(op.unitary_evidence().is_none());
 	verify_eq!(op.storage(), plain.storage())
@@ -514,7 +540,190 @@ fn unused_angle_evidence_cannot_reinterpret_a_boolean_or_erase_a_parameter() -> 
 			exact: Arc::new([(index, source)].into()),
 			..Captures::default()
 		};
-		verify_true!(bind(program.clone(), bank, CompileLimits::default(), 0).is_err())?;
+		verify_true!(
+			program
+				.clone()
+				.verify_with_captures(bank, CompileLimits::default())
+				.is_err()
+		)?;
 	}
 	Ok(())
+}
+
+#[gtest]
+fn requirements_follow_actual_payload_kinds_and_skip_zero_calls() -> Result<()> {
+	let limits = CompileLimits::default();
+	let span = SourceSpan::location(SourceId::new(1), 2..8)?;
+	let mut program = inactive_payload(1, 5, span)?;
+	let mut values = program.value_allocator(limits)?;
+	let slot = program.slot_id(1);
+	let callee = program.routine_id(1);
+	program.slots.push(Slot {
+		id: slot,
+		region: program.entry,
+		name: "local".into(),
+		ty: Type::Qubit(1),
+		interface: Interface::Local,
+		mutable: true,
+		reference: false,
+	});
+	let q = values.allocate_linear(LinearType::Qubit)?;
+	let result = values.allocate_linear(LinearType::Qubit)?;
+	let main = program.blocks.first_mut().or_fail()?;
+	main.linear_outputs.insert(0, result.id);
+	main.instructions.push(Instruction {
+		kind: InstructionKind::Allocate { slot },
+		linear_operands: vec![],
+		linear_results: vec![q.clone()],
+		results: vec![],
+		span: None,
+		order: None,
+	});
+	main.instructions.push(Instruction {
+		kind: InstructionKind::Call {
+			region: callee,
+			arguments: vec![crate::ssa::CallArgument::Quantum],
+			modifiers: CallModifiers::default(),
+			memory: None,
+		},
+		linear_operands: vec![q.id],
+		linear_results: vec![result],
+		results: vec![],
+		span: None,
+		order: None,
+	});
+	let matrix_bank = matrix(identity(2)?);
+	let channel_bank = bank(channel(identity(2)?)?);
+	let checked = program.clone().verify_with_captures(matrix_bank, limits)?;
+	verify_true!(checked.requirements().matrix())?;
+	verify_false!(checked.requirements().channel())?;
+	verify_eq!(checked.reachable_matrices().next().or_fail()?.0, 5)?;
+	let checked = program
+		.clone()
+		.verify_with_captures(channel_bank.clone(), limits)?;
+	verify_true!(checked.requirements().channel())?;
+	verify_false!(checked.requirements().matrix())?;
+	verify_eq!(checked.reachable_channels().next().or_fail()?.0, 5)?;
+	let site = program
+		.blocks
+		.first_mut()
+		.or_fail()?
+		.instructions
+		.last_mut()
+		.or_fail()?;
+	let InstructionKind::Call { modifiers, .. } = &mut site.kind else {
+		return fail!("missing call");
+	};
+	modifiers.repeat = RepeatCount::ONE.checked_mul(0)?;
+	verify_true!(program.clone().verify(limits).is_err())?;
+	let checked = program.verify_with_captures(channel_bank, limits)?;
+	verify_false!(checked.requirements().channel())?;
+	verify_eq!(checked.reachable_channels().count(), 0)
+}
+
+#[gtest]
+fn coherent_matrix_checks_apply_at_zero_and_are_shared_across_repeats() -> Result<()> {
+	let limits = CompileLimits::default();
+	let span = SourceSpan::location(SourceId::new(1), 27..33)?;
+	let mut program = coherent_matrix(
+		UnitaryAdmission {
+			residual: 0.0,
+			tolerance: 0.0,
+		},
+		span,
+	)?;
+	program.entry = program.routine_id(1);
+	let captures = matrix(identity(2)?);
+	let checked = program
+		.clone()
+		.verify_with_captures(captures.clone(), limits)?;
+	verify_true!(checked.requirements().matrix())?;
+	let (_, operator, _) = checked.reachable_matrices().next().or_fail()?;
+	verify_true!(operator.unitary_evidence().is_none())?;
+	let RoutineBody::Coherent(body) = &mut program.routines.last_mut().or_fail()?.body else {
+		return fail!("expected coherent body");
+	};
+	body.instructions.first_mut().or_fail()?.modifiers.repeat = RepeatCount::ONE.checked_mul(0)?;
+	verify_eq!(
+		program.clone().verify(limits).err().or_fail()?.span,
+		Some(span)
+	)?;
+	let checked = program.verify_with_captures(captures, limits)?;
+	verify_false!(checked.requirements().matrix())?;
+	verify_eq!(checked.reachable_matrices().count(), 0)
+}
+
+#[gtest]
+fn public_admission_charges_capture_source_work_and_retained_storage() -> Result<()> {
+	let span = SourceSpan::location(SourceId::new(1), 31..33)?;
+	let program = scalar_program(0, span)?;
+	let captures = Captures {
+		scalars: [ScalarValue::floating(
+			FloatWidth::F64,
+			std::f64::consts::PI,
+		)?]
+		.into(),
+		exact: Arc::new([(0, Angle::pi(1, 1)?)].into()),
+		..Captures::default()
+	};
+	// One routine, one memory argument, one capture and its result, two
+	// order definitions, and one source node in the supplied bank.
+	let limits = CompileLimits {
+		nodes: 7,
+		..CompileLimits::default()
+	};
+	let published = program
+		.clone()
+		.verify_with_captures(captures.clone(), limits)?;
+	let retained = published.retained_bytes();
+	verify_gt!(retained, program.retained_bytes()?)?;
+	let work = CompileLimits { nodes: 6, ..limits };
+	let err = program
+		.clone()
+		.verify_with_captures(captures.clone(), work)
+		.err()
+		.or_fail()?;
+	verify_eq!(err.span, Some(span))?;
+	verify_eq!(
+		err.resource.or_fail()?.resource,
+		crate::diagnostic::ResourceKind::CompileNodes
+	)?;
+	let mut low = retained;
+	let mut high = limits.storage_bytes;
+	while low < high {
+		let middle = low.midpoint(high);
+		let limits = CompileLimits {
+			storage_bytes: middle,
+			..limits
+		};
+		if program
+			.clone()
+			.verify_with_captures(captures.clone(), limits)
+			.is_ok()
+		{
+			high = middle;
+		} else {
+			low = middle.checked_add(1).or_fail()?;
+		}
+	}
+	program.clone().verify_with_captures(
+		captures.clone(),
+		CompileLimits {
+			storage_bytes: high,
+			..limits
+		},
+	)?;
+	let short = CompileLimits {
+		storage_bytes: high.checked_sub(1).or_fail()?,
+		..limits
+	};
+	let err = program
+		.verify_with_captures(captures, short)
+		.err()
+		.or_fail()?;
+	verify_eq!(err.span, Some(span))?;
+	verify_eq!(
+		err.resource.or_fail()?.resource,
+		crate::diagnostic::ResourceKind::StorageBytes
+	)
 }

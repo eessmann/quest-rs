@@ -10,7 +10,6 @@ use crate::{
 		CallModifiers, CoherentBody, CoherentInstruction, CoherentOperation as Op, LinearId,
 		LinearType, PhaseTerm, RepeatCount, Routine, RoutineAngle, RoutineBinding, RoutineBody,
 		RoutineId, RoutineKind, RoutineProgram, Type,
-		verify::{coherent, control_flow},
 	},
 };
 use googletest::prelude::*;
@@ -19,7 +18,7 @@ fn check(
 	program: &RoutineProgram,
 	limits: CompileLimits,
 ) -> std::result::Result<(), SemanticError> {
-	coherent::verify(control_flow::<RoutineId>(program, limits)?)?;
+	program.clone().verify(limits)?;
 	Ok(())
 }
 
@@ -279,9 +278,25 @@ fn only_weaker_kinds_can_be_claimed_even_for_unexecuted_operations() -> Result<(
 		},
 		zero_power()?,
 	)?;
-	verify_true!(check(&program, limits).is_err())?;
+	let matrix = crate::NumericalOperator::from_fn(2, crate::MatrixPolicy::default(), |r, c| {
+		f64::from(r == c).into()
+	})?;
+	let payload = crate::QuantumPayload::Matrix {
+		matrix,
+		control_states: std::sync::Arc::default(),
+	};
+	let captures = crate::ssa::Captures {
+		quantum: std::sync::Arc::new([(0, payload)].into()),
+		..crate::ssa::Captures::default()
+	};
+	verify_true!(
+		program
+			.clone()
+			.verify_with_captures(captures.clone(), limits)
+			.is_err()
+	)?;
 	program.routines.first_mut().or_fail()?.kind = Numerical;
-	check(&program, limits)?;
+	program.clone().verify_with_captures(captures, limits)?;
 	let child = add_child(&mut program, Numerical, 1)?;
 	instruction(&mut program)?.operation = Op::Call(bind(child, &[0]));
 	check(&program, limits)?;
@@ -659,4 +674,84 @@ fn a_source_in_the_second_select_arm_needs_storage_before_any_angle_traversal() 
 		ResourceKind::StorageBytes
 	)?;
 	verify_eq!(error.span, span)
+}
+
+#[gtest]
+fn caller_order_includes_a_nested_binding_even_at_zero_repeats() -> Result<()> {
+	use crate::ssa::{InstructionKind, Order};
+	let limits = CompileLimits::default();
+	let mut program = mixed_calls()?;
+	let child = add_child(&mut program, RoutineKind::Unitary, 0)?;
+	let theta = Angle::parameter(
+		program.angle_parameter(
+			program
+				.routines
+				.last()
+				.or_fail()?
+				.parameters
+				.first()
+				.copied()
+				.or_fail()?,
+		)?,
+	)?;
+	let RoutineBody::Coherent(leaf) = &mut program.routines.last_mut().or_fail()?.body else {
+		return fail!("expected child");
+	};
+	leaf.phase.push(PhaseTerm {
+		before_instruction: 0,
+		angle: RoutineAngle::Expression(theta.added(&theta)?),
+		adjoint: false,
+		repeat: RepeatCount::ONE,
+		span: None,
+	});
+	root(&mut program)?.instructions.push(CoherentInstruction {
+		operation: Op::Call(bind(child, &[])),
+		modifiers: CallModifiers::default(),
+		linear_operands: vec![],
+		linear_results: vec![],
+		span: None,
+	});
+	let mut values = program.value_allocator(limits)?;
+	let block = program.blocks.first_mut().or_fail()?;
+	let site = block.instructions.get_mut(1).or_fail()?;
+	let InstructionKind::Call { modifiers, .. } = &mut site.kind else {
+		return fail!("expected call");
+	};
+	modifiers.repeat = RepeatCount::ONE.checked_mul(0)?;
+	verify_true!(program.clone().verify(limits).is_err())?;
+	let block = program.blocks.first_mut().or_fail()?;
+	let input = block.linear_arguments.last().or_fail()?.id;
+	let output = values.allocate_linear(LinearType::Order)?.id;
+	block.instructions.get_mut(1).or_fail()?.order = Some(Order { input, output });
+	block
+		.instructions
+		.last_mut()
+		.or_fail()?
+		.order
+		.as_mut()
+		.or_fail()?
+		.input = output;
+	program.clone().verify(limits)?;
+	let RoutineBody::Coherent(leaf) = &mut program.routines.last_mut().or_fail()?.body else {
+		return fail!("expected child");
+	};
+	leaf.phase.clear();
+	verify_true!(program.verify(limits).is_err())
+}
+
+#[gtest]
+fn a_closed_phase_must_have_finite_source_values_even_at_zero_power() -> Result<()> {
+	let mut program = coherent_root()?;
+	let huge = Angle::rational_pi(crate::rational::RBig::from(std::ops::Shl::shl(
+		dashu_int::IBig::from(1),
+		1100usize,
+	)))?;
+	root(&mut program)?.phase.push(PhaseTerm {
+		before_instruction: 0,
+		angle: RoutineAngle::Expression(huge.added(&huge.negated()?)?),
+		adjoint: false,
+		repeat: RepeatCount::ONE.checked_mul(0)?,
+		span: None,
+	});
+	verify_true!(program.verify(CompileLimits::default()).is_err())
 }
