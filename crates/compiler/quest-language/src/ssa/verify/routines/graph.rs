@@ -5,8 +5,8 @@ use crate::{
 	diagnostic::ResourceKind,
 	semantic::{ErrorKind, SemanticError, retained::sum},
 	ssa::{
-		BlockId, CoherentOperation, InstructionKind as K, RoutineBody, RoutineId, RoutineProgram,
-		Terminator, Type, ValueId, verify::Instruction,
+		BlockId, CoherentOperation, InstructionKind as K, PowerFactor, Repetition, RoutineBody,
+		RoutineId, RoutineProgram, Terminator, Type, ValueId, verify::Instruction,
 	},
 };
 use petgraph::{
@@ -99,7 +99,11 @@ pub(super) fn verify(locals: LocalRoutines<'_>) -> Result<CheckedGraph, Semantic
 			{
 				let site = Site {
 					cfg: Some(item),
-					active: reachable && modifiers.repeat.get() != 0,
+					active: reachable
+						&& match &modifiers.repeat {
+							Repetition::Fixed(count) => count.get() != 0,
+							Repetition::Loop(factors) => !factors.contains(&PowerFactor::Known(0)),
+						},
 				};
 				graph
 					.try_add_edge(node(block.region), node(region), site)

@@ -175,7 +175,7 @@ pub enum InstructionKind<R = RegionId, M = Vec<GateModifier>> {
 	Gate {
 		gate: GateKind,
 		arguments: Vec<ValueId>,
-		modifiers: Vec<GateModifier>,
+		modifiers: M,
 	},
 }
 
@@ -236,11 +236,11 @@ impl InstructionKind {
 	}
 }
 
-impl InstructionKind<super::RoutineId, super::CallModifiers> {
-	/// All classical uses. The fixed repeat count reads no classical value.
+impl InstructionKind<super::RoutineId, super::CallModifiers<super::Repetition>> {
+	/// All classical uses, including each runtime power factor.
 	#[must_use]
 	pub fn classical_operands(&self) -> Vec<ValueId> {
-		self.operands_with(|_| std::iter::empty())
+		self.operands_with(|modifiers| modifiers.repeat.powers())
 	}
 }
 
@@ -329,7 +329,7 @@ impl<R, M> InstructionKind<R, M> {
 
 	fn operands_with<'a, I: Iterator<Item = ValueId>>(
 		&'a self,
-		call_powers: impl FnOnce(&'a M) -> I,
+		factors: impl FnOnce(&'a M) -> I,
 	) -> Vec<ValueId> {
 		let mut values = self.memory().into_iter().collect::<Vec<_>>();
 		match self {
@@ -364,7 +364,7 @@ impl<R, M> InstructionKind<R, M> {
 				..
 			} => {
 				values.extend(arguments);
-				values.extend(powers(modifiers));
+				values.extend(factors(modifiers));
 			}
 			Self::Call {
 				arguments,
@@ -378,7 +378,7 @@ impl<R, M> InstructionKind<R, M> {
 						CallArgument::Quantum => {}
 					}
 				}
-				values.extend(call_powers(modifiers));
+				values.extend(factors(modifiers));
 			}
 			Self::Constant(_)
 			| Self::Input { .. }

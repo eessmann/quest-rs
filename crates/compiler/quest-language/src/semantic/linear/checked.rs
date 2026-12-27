@@ -1,6 +1,6 @@
 //! One bounds sequence and one distinctness check per operation.
 use super::{Builder, K, LinearType, Op, Place, SemanticError, SlotId, operation, whole};
-use crate::ssa::{Check, GateModifier};
+use crate::ssa::Check;
 use std::collections::{BTreeMap, BTreeSet};
 
 impl<R: super::Destination> Builder<'_, R> {
@@ -60,7 +60,7 @@ impl<R: super::Destination> Builder<'_, R> {
 		});
 		let mut checks = Vec::new();
 		match &op.kind {
-			K::Gate { modifiers, .. } => checks.extend(powers(modifiers)),
+			K::Gate { modifiers, .. } => checks.extend(R::powers(modifiers).map(Check::Power)),
 			K::Call {
 				arguments,
 				modifiers,
@@ -79,7 +79,7 @@ impl<R: super::Destination> Builder<'_, R> {
 						crate::ssa::CallArgument::Value(_) => {}
 					}
 				}
-				checks.extend(powers(R::checks(modifiers)));
+				checks.extend(R::powers(modifiers).map(Check::Power));
 			}
 			_ => {}
 		}
@@ -127,11 +127,4 @@ impl<R: super::Destination> Builder<'_, R> {
 		self.instructions.extend([take, op, put]);
 		Ok(())
 	}
-}
-
-fn powers(modifiers: &[GateModifier]) -> impl Iterator<Item = Check> + '_ {
-	modifiers.iter().filter_map(|modifier| match modifier {
-		GateModifier::Power(value) => Some(Check::Power(*value)),
-		_ => None,
-	})
 }

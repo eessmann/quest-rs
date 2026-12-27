@@ -222,7 +222,7 @@ fn bindings_must_be_a_single_attached_block_of_scalar_work() -> Result<()> {
 		kind: K::Gate {
 			gate: crate::GateKind::GlobalPhase,
 			arguments: vec![theta],
-			modifiers: vec![],
+			modifiers: CallModifiers::default(),
 		},
 		results: vec![],
 		linear_operands: vec![],
@@ -430,7 +430,7 @@ fn mixed_calls() -> Result<RoutineProgram> {
 			modifiers: CallModifiers {
 				controls: vec![ControlState::Zero],
 				adjoint: true,
-				repeat: RepeatCount::ONE.checked_mul(1_000_000)?,
+				repeat: crate::ssa::Repetition::Fixed(RepeatCount::ONE.checked_mul(1_000_000)?),
 			},
 		},
 		results: vec![],
@@ -468,6 +468,96 @@ fn mixed_calls() -> Result<RoutineProgram> {
 	block.linear_arguments = vec![q, c, order];
 	block.linear_outputs = vec![new_q.id, new_c.id, after.id];
 	Ok(program)
+}
+
+#[gtest]
+fn inactive_counted_calls_check_every_factor_before_cancellation() -> Result<()> {
+	use crate::{
+		classical::{ScalarValue, Width},
+		ssa::{
+			PowerFactor::{Known, Value},
+			Repetition,
+		},
+	};
+	let limits = CompileLimits::default();
+	let mut candidate = mixed_calls()?;
+	let mut values = candidate.value_allocator(limits)?;
+	let block = candidate.blocks.first_mut().or_fail()?;
+	let angle = block
+		.instructions
+		.first()
+		.or_fail()?
+		.results
+		.first()
+		.or_fail()?
+		.id;
+	let mut factor = |value: ScalarValue| -> Result<_> {
+		let result = values.allocate(Type::Scalar(value.ty()))?;
+		let id = result.id;
+		block.instructions.insert(
+			0,
+			Instruction {
+				kind: K::Constant(value),
+				results: vec![result],
+				linear_operands: vec![],
+				linear_results: vec![],
+				order: None,
+				span: None,
+			},
+		);
+		Ok(Value(id))
+	};
+	let signed = factor(ScalarValue::signed(Width::new(64)?, -1)?)?;
+	let unsigned = factor(ScalarValue::unsigned(Width::new(64)?, 2)?)?;
+	// A defined integer from later in the block still cannot supply
+	// a factor at this call.
+	let value = ScalarValue::unsigned(Width::new(64)?, 5)?;
+	let later = values.allocate(Type::Scalar(value.ty()))?;
+	block.instructions.push(Instruction {
+		kind: K::Constant(value),
+		results: vec![later.clone()],
+		linear_operands: vec![],
+		linear_results: vec![],
+		order: None,
+		span: None,
+	});
+	let check = |kind, factors| -> Result<_> {
+		let mut program = candidate.clone();
+		program.routines.first_mut().or_fail()?.kind = kind;
+		let modifiers = program
+			.blocks
+			.iter_mut()
+			.flat_map(|b| &mut b.instructions)
+			.find_map(|i| match &mut i.kind {
+				K::Call {
+					region, modifiers, ..
+				} if *region == program.entry => Some(modifiers),
+				_ => None,
+			})
+			.or_fail()?;
+		modifiers.repeat = Repetition::Loop(factors);
+		Ok(program.verify(limits))
+	};
+	check(RoutineKind::Unitary, vec![signed, Known(-2)])??;
+	check(RoutineKind::Numerical, vec![unsigned, Known(3)])??;
+	for factors in [
+		vec![],
+		vec![Known(3)],
+		vec![unsigned, Known(i128::MAX)],
+		vec![Value(angle)],
+		vec![Value(later.id)],
+		vec![unsigned, Value(angle)],
+	] {
+		verify_true!(check(RoutineKind::Unitary, factors)?.is_err())?;
+	}
+	for factors in [
+		vec![signed, signed],
+		vec![Known(0), unsigned, Known(-1)],
+		vec![Known(0), signed],
+	] {
+		verify_true!(check(RoutineKind::Numerical, factors)?.is_err())?;
+	}
+	Ok(())
 }
 
 #[gtest]
@@ -523,7 +613,7 @@ fn zero_repetitions_can_pass_memory_but_cannot_supply_a_procedure_result() -> Re
 	let K::Call { modifiers, .. } = &mut call.kind else {
 		return fail!("missing procedure call");
 	};
-	modifiers.repeat = zero;
+	modifiers.repeat = crate::ssa::Repetition::Fixed(zero);
 	program.clone().verify(limits)?;
 
 	let mut values = program.value_allocator(limits)?;
@@ -563,7 +653,7 @@ fn zero_repetitions_can_pass_memory_but_cannot_supply_a_procedure_result() -> Re
 	let K::Call { modifiers, .. } = &mut call.kind else {
 		return fail!("missing procedure call");
 	};
-	modifiers.repeat = RepeatCount::ONE.checked_mul(3)?;
+	modifiers.repeat = crate::ssa::Repetition::Fixed(RepeatCount::ONE.checked_mul(3)?);
 	let result = call.results.first().or_fail()?.id;
 	verify_eq!(
 		program

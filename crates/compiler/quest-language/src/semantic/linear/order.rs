@@ -1,6 +1,6 @@
 //! Sequence sampling and possible classical failures, including in callees.
 use super::{K, LinearType, SemanticError, Values};
-use crate::ssa::{GateModifier, Order, Program, RegionId, Terminator, Type};
+use crate::ssa::{Order, Program, RegionId, Terminator, Type};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) type Callers<R> = BTreeMap<R, Vec<R>>;
@@ -24,13 +24,7 @@ fn ordered<R: super::Destination>(kind: &super::Kind<R>, numerical: &BTreeSet<R>
 			region,
 			modifiers,
 			..
-		} => {
-			memory.is_some()
-				|| (numerical.contains(region)
-					&& R::checks(modifiers)
-						.iter()
-						.any(|m| matches!(m, GateModifier::Inverse | GateModifier::Power(_))))
-		}
+		} => memory.is_some() || (numerical.contains(region) && R::may_invert(modifiers)),
 		K::CheckedTake { .. }
 		| K::Measure
 		| K::Reset

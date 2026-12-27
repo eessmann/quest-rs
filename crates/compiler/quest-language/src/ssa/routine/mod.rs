@@ -5,8 +5,8 @@ mod coherent;
 mod retained;
 
 pub use coherent::{
-	CallModifiers, CoherentBody, CoherentInstruction, CoherentOperation, PhaseTerm, RepeatCount,
-	RoutineAngle, RoutineBinding,
+	CallModifiers, CoherentBody, CoherentInstruction, CoherentOperation, PhaseTerm, PowerFactor,
+	RepeatCount, Repetition, RoutineAngle, RoutineBinding,
 };
 
 use super::{Block, BlockId, ProgramId, RoutineId, Slot, SlotId, Type, ValueAllocator};
@@ -53,7 +53,7 @@ pub struct RoutineProgram {
 	pub(crate) angle_owner: u64,
 	pub entry: RoutineId,
 	pub routines: Vec<Routine>,
-	pub blocks: Vec<Block<RoutineId, CallModifiers>>,
+	pub blocks: Vec<Block<RoutineId, CallModifiers<Repetition>>>,
 	pub slots: Vec<Slot<RoutineId>>,
 }
 
@@ -73,7 +73,7 @@ impl RoutineProgram {
 		let size = sum([
 			size_of::<Self>(),
 			bytes::<Routine>(routines)?,
-			bytes::<Block<RoutineId, CallModifiers>>(blocks)?,
+			bytes::<Block<RoutineId, CallModifiers<Repetition>>>(blocks)?,
 			bytes::<Slot<RoutineId>>(slots)?,
 		])?;
 		for (resource, demand, limit) in [

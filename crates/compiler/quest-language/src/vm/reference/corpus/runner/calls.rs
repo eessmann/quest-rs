@@ -196,6 +196,73 @@ fn successful_signed_broadcast_keeps_seeded_outputs_and_phase() -> Result<()> {
 	Ok(())
 }
 
+#[gtest]
+fn counted_broadcasts_preserve_conditional_phase_and_distinguish_lane_order() -> Result<()> {
+	use GateKind::{Cx, GlobalPhase};
+	let source = include_str!("counted.qasm");
+	let program = reference::comparison(import("counted", source)?.into_typed())?;
+	// When q[0] is clear each pulse contributes pi/4 on each lane.
+	// Exactly one of the pulse and the final builtin flips both targets
+	// if either source bit is set. Two repetitions undo both flips.
+	for (count, phase, flip) in [
+		(-2, -C::ONE, false),
+		(-1, C::I, true),
+		(0, C::ONE, false),
+		(1, -C::I, true),
+		(2, -C::ONE, false),
+	] {
+		let mut inputs = RunInputs::default();
+		for (name, value) in [("count", count), ("i", 0), ("j", 1)] {
+			inputs.insert(
+				name,
+				ClassicalValue::Scalar(ScalarValue::signed(Width::new(64)?, value)?),
+			)?;
+		}
+		for input in 0..16 {
+			let (run, trace) = observe(
+				&program,
+				&inputs,
+				InterpreterLimits::default(),
+				Vector::new(4, input, 0),
+			)?;
+			run?;
+			let output = if flip && input & 3 != 0 {
+				input ^ 0b1100
+			} else {
+				input
+			};
+			trace
+				.vector
+				.check(&[(output, if input & 1 == 0 { phase } else { C::ONE })])?;
+			if count == 2 {
+				let actual = trace
+					.gates
+					.iter()
+					.map(|g| (g.gate, g.targets.first().copied(), g.inverse))
+					.collect::<Vec<_>>();
+				verify_eq!(
+					actual,
+					[
+						(GlobalPhase, None, true),
+						(Cx, Some(3), true),
+						(GlobalPhase, None, true),
+						(Cx, Some(2), true),
+						(GlobalPhase, None, true),
+						(Cx, Some(3), true),
+						(GlobalPhase, None, true),
+						(Cx, Some(2), true),
+						(Cx, Some(2), false),
+						(Cx, Some(3), false),
+						(Cx, Some(2), false),
+						(Cx, Some(3), false),
+					]
+				)?;
+			}
+		}
+	}
+	Ok(())
+}
+
 const REPEATED: &str = include_str!("repeated_adjoint.qasm");
 
 #[gtest]

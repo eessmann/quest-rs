@@ -1,0 +1,112 @@
+//! Resolve an effectful caller's power once on the chosen path.
+use super::RuntimeCause;
+use crate::{
+	classical::ScalarValue,
+	ssa::{CallModifiers, PowerFactor, Repetition, ValueId},
+};
+use std::num::NonZeroUsize;
+
+/// The direction and count for this visit to the instruction. Resolution
+/// belongs at the operation's power checkpoint, even on a checked take.
+/// Keep this value until the bounds and caller checks have completed.
+#[derive(Clone, Copy)]
+pub struct BoundPower {
+	adjoint: bool,
+	count: usize,
+}
+
+impl BoundPower {
+	pub(crate) fn bind<E>(
+		modifiers: &CallModifiers<Repetition>,
+		mut read: impl FnMut(ValueId) -> Result<ScalarValue, RuntimeCause<E>>,
+	) -> Result<Self, RuntimeCause<E>> {
+		let mut adjoint = modifiers.adjoint;
+		let count = match &modifiers.repeat {
+			Repetition::Fixed(count) => count.get(),
+			Repetition::Loop(factors) => {
+				let mut product = 1_i128;
+				for factor in factors {
+					let value = match factor {
+						PowerFactor::Known(n) => *n,
+						PowerFactor::Value(id) => {
+							read(*id)?.to_i128().map_err(RuntimeCause::Value)?
+						}
+					};
+					product = product.checked_mul(value).ok_or(RuntimeCause::StepLimit)?;
+				}
+				adjoint ^= product < 0;
+				usize::try_from(product.unsigned_abs()).map_err(|_| RuntimeCause::StepLimit)?
+			}
+		};
+		Ok(Self { adjoint, count })
+	}
+
+	/// Check after bounds and before alias. Each lane costs one dispatch.
+	pub(crate) fn builtin<E>(
+		self,
+		width: NonZeroUsize,
+		remaining: usize,
+	) -> Result<Broadcast, RuntimeCause<E>> {
+		self.admit(width, width.get(), remaining, false)
+	}
+
+	/// Bind every lane in source order before calling this, even at zero.
+	/// Replay charges the whole bound sequence and reverses the lanes of
+	/// an adjointed call. An empty sequence has no replay loop to execute.
+	pub(crate) fn call<E>(
+		self,
+		width: NonZeroUsize,
+		dispatches_per_broadcast: usize,
+		remaining: usize,
+	) -> Result<Broadcast, RuntimeCause<E>> {
+		self.admit(width, dispatches_per_broadcast, remaining, self.adjoint)
+	}
+
+	fn admit<E>(
+		self,
+		width: NonZeroUsize,
+		work: usize,
+		remaining: usize,
+		reverse_lanes: bool,
+	) -> Result<Broadcast, RuntimeCause<E>> {
+		let steps = work
+			.checked_mul(self.count)
+			.filter(|&n| n <= remaining)
+			.ok_or(RuntimeCause::StepLimit)?;
+		Ok(Broadcast {
+			steps,
+			width,
+			count: if steps == 0 { 0 } else { self.count },
+			adjoint: self.adjoint,
+			reverse_lanes,
+		})
+	}
+}
+
+/// Debit the admitted steps once before the first effect. The iterator
+/// then needs only the current repetition and lane, with no expansion.
+pub struct Broadcast {
+	steps: usize,
+	width: NonZeroUsize,
+	count: usize,
+	adjoint: bool,
+	reverse_lanes: bool,
+}
+
+impl Broadcast {
+	pub(crate) const fn steps(&self) -> usize {
+		self.steps
+	}
+
+	pub(crate) fn lanes(self) -> impl Iterator<Item = (usize, bool)> {
+		let mut lanes = std::iter::repeat_n(0..self.width.get(), self.count).flatten();
+		std::iter::from_fn(move || {
+			let lane = if self.reverse_lanes {
+				lanes.next_back()
+			} else {
+				lanes.next()
+			};
+			lane.map(|index| (index, self.adjoint))
+		})
+	}
+}

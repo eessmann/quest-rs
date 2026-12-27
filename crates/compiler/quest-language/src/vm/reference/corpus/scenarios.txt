@@ -14,6 +14,7 @@ checked-barrier 1 inputinti;inputintj;qubit[2]q;qubit[3]r;leta=q[i];pow(0)@ccxq[
 checked-toffoli 3 inputinti;inputintj;qubit[2]q;qubit[3]r;ccxq[1],q[i],r[j];
 controlled-index 3 inputinti;qubit[2]q;hq[1];cxq[i],q[1];
 controlled-pair 3 gatepaira,b{cxa,b;}inputinti;inputintj;qubit[2]q;qubit[3]r;ctrl@pairr[i],q[1],q[j];
+counted 6 gatepulsea,b{cxa,b;gphase(pi/4);}inputintcount;inputinti;inputintj;qubit[2]q;qubit[2]target;negctrl@pow(count)@pow(-1)@pulseq[i],q[j],target;pow(count)@cxq[i],target;
 count-division 1 inputfloattheta;inputintcount;qubitq;rx(theta)q;intzero=0;inttrap=count/zero;
 divisor 2 qubitq;inputintdivisor;hq;intvalue=1/divisor;hq;
 duplicate-barrier 1 qubit[2]q;bitb=measureq[0];resetq[1];barrierq[1],q[1];resetq;

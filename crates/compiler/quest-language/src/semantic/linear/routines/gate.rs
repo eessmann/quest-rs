@@ -245,7 +245,7 @@ impl Gate {
 					wires,
 				});
 				let modifiers =
-					RoutineId::modifiers(gates, modifiers).map_err(|error| error.at(span))?;
+					super::coherent_modifiers(gates, &modifiers).map_err(|error| error.at(span))?;
 				self.push(operation, modifiers, operands, span, values)?
 			}
 			K::Gate {
@@ -256,7 +256,7 @@ impl Gate {
 				..
 			} => {
 				let modifiers =
-					RoutineId::modifiers(gates, modifiers).map_err(|error| error.at(span))?;
+					super::coherent_modifiers(gates, &modifiers).map_err(|error| error.at(span))?;
 				let angles = self.builtin_angles(arguments, span, names, values)?;
 				if gate == GateKind::GlobalPhase && modifiers.controls.is_empty() {
 					let [angle] = <[RoutineAngle; 1]>::try_from(angles)

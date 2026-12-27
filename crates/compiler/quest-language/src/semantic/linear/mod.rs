@@ -56,8 +56,10 @@ trait Destination: Copy + Ord {
 	fn modifiers(
 		facts: &Self::Facts,
 		raw: Vec<ssa::GateModifier>,
+		budget: &mut Values,
 	) -> Result<Self::Modifiers, SemanticError>;
-	fn checks(modifiers: &Self::Modifiers) -> &[ssa::GateModifier];
+	fn powers(modifiers: &Self::Modifiers) -> impl Iterator<Item = ValueId>;
+	fn may_invert(modifiers: &Self::Modifiers) -> bool;
 	fn inline(gate: bool) -> bool;
 }
 
@@ -67,11 +69,23 @@ impl Destination for ssa::RegionId {
 	fn id(region: ssa::RegionId) -> Self {
 		region
 	}
-	fn modifiers((): &(), raw: Self::Modifiers) -> Result<Self::Modifiers, SemanticError> {
+	fn modifiers(
+		(): &(),
+		raw: Self::Modifiers,
+		_: &mut Values,
+	) -> Result<Self::Modifiers, SemanticError> {
 		Ok(raw)
 	}
-	fn checks(modifiers: &Self::Modifiers) -> &[ssa::GateModifier] {
+	fn powers(modifiers: &Self::Modifiers) -> impl Iterator<Item = ValueId> {
+		modifiers.iter().filter_map(|modifier| match modifier {
+			ssa::GateModifier::Power(id) => Some(*id),
+			_ => None,
+		})
+	}
+	fn may_invert(modifiers: &Self::Modifiers) -> bool {
 		modifiers
+			.iter()
+			.any(|m| matches!(m, ssa::GateModifier::Inverse | ssa::GateModifier::Power(_)))
 	}
 	fn inline(_: bool) -> bool {
 		false

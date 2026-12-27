@@ -18,10 +18,22 @@ fn index(index: i128, length: usize) -> Expected {
 	Value(ValueError::Index { index, length })
 }
 
+fn counted() -> Vec<Row> {
+	vec![
+		(&[("count", 2)], Complete),
+		(&[("count", -2)], Complete),
+		(&[("count", 0)], Complete),
+		(&[("count", 0), ("j", 0)], Alias),
+		(&[("count", 0), ("j", 2), ("i", 3)], index(2, 2)),
+		(&[("count", 0), ("i", 2)], index(2, 2)),
+	]
+}
+
 fn cases(id: &str) -> Result<Vec<Row>> {
 	let ok: Row = (&[], Complete);
 	let division = Value(DivisionByZero);
 	Ok(match id {
+		"counted" => counted(),
 		"zero-builtin" => vec![
 			ok,
 			(&[("i", 1), ("j", -1)], ZeroPowerAlias),

@@ -717,7 +717,7 @@ fn caller_order_includes_a_nested_binding_even_at_zero_repeats() -> Result<()> {
 	let InstructionKind::Call { modifiers, .. } = &mut site.kind else {
 		return fail!("expected call");
 	};
-	modifiers.repeat = RepeatCount::ONE.checked_mul(0)?;
+	modifiers.repeat = crate::ssa::Repetition::Fixed(RepeatCount::ONE.checked_mul(0)?);
 	verify_true!(program.clone().verify(limits).is_err())?;
 	let block = program.blocks.first_mut().or_fail()?;
 	let input = block.linear_arguments.last().or_fail()?.id;

@@ -7,6 +7,8 @@ mod interface;
 mod prepared;
 #[cfg(test)]
 mod reference;
+#[cfg_attr(not(test), expect(dead_code, reason = "pending routine execution"))]
+pub(crate) mod repetition;
 mod runtime;
 mod storage;
 

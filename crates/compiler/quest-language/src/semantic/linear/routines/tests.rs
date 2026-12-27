@@ -13,6 +13,235 @@ fn check(text: &str, limits: CompileLimits) -> Result<crate::ssa::VerifiedRoutin
 }
 
 #[gtest]
+fn a_signed_runtime_broadcast_enters_the_nested_definition_once_per_level() -> Result<()> {
+	let source = include_str!("../../../vm/reference/corpus/runner/nested_call.qasm");
+	let checked = check(source, CompileLimits::default())?;
+	verify_true!(checked.reachable_reset())?;
+	verify_eq!(checked.call_frames(checked.program().entry), Some(3))
+}
+
+#[gtest]
+fn removing_or_reordering_a_count_check_invalidates_the_candidate() -> Result<()> {
+	use crate::ssa::{Check, InstructionKind};
+	let source = include_str!("../../../vm/reference/corpus/runner/counted.qasm");
+	let limits = CompileLimits::default();
+	let original = check(source, limits)?;
+	for (occurrence, remove) in [(0, true), (1, true), (0, false), (1, false)] {
+		let mut candidate = original.program().clone();
+		let checks = candidate
+			.blocks
+			.iter_mut()
+			.flat_map(|b| &mut b.instructions)
+			.filter_map(|item| match &mut item.kind {
+				InstructionKind::CheckedTake { checks } => Some(checks),
+				_ => None,
+			})
+			.nth(occurrence)
+			.or_fail()?;
+		if remove {
+			checks.retain(|c| !matches!(c, Check::Power(_)));
+		} else {
+			checks.rotate_left(1);
+		}
+		verify_true!(candidate.verify(limits).is_err())?;
+	}
+	Ok(())
+}
+
+#[gtest]
+fn repeated_uses_of_one_count_input_each_consume_verification_work() -> Result<()> {
+	use crate::{
+		diagnostic::ResourceKind,
+		ssa::{InstructionKind, Repetition},
+	};
+	let source = "input int count; qubit q; pow(count) @ x q;";
+	let limits = CompileLimits {
+		nodes: 512,
+		..CompileLimits::default()
+	};
+	let checked = check(source, limits)?;
+	let mut changed = checked.program().clone();
+	let factors = changed
+		.blocks
+		.iter_mut()
+		.flat_map(|b| &mut b.instructions)
+		.find_map(|item| match &mut item.kind {
+			InstructionKind::Gate { modifiers, .. } => match &mut modifiers.repeat {
+				Repetition::Loop(factors) => Some(factors),
+				Repetition::Fixed(_) => None,
+			},
+			_ => None,
+		})
+		.or_fail()?;
+	let factor = *factors.first().or_fail()?;
+	factors.resize(limits.nodes, factor);
+	let usage = changed
+		.clone()
+		.verify(limits)
+		.err()
+		.or_fail()?
+		.resource
+		.or_fail()?;
+	verify_eq!(usage.resource, ResourceKind::CompileNodes)?;
+	let exact = CompileLimits {
+		nodes: usize::try_from(usage.requested)?,
+		..limits
+	};
+	changed.clone().verify(exact)?;
+	verify_true!(
+		changed
+			.verify(CompileLimits {
+				nodes: exact.nodes.checked_sub(1).or_fail()?,
+				..limits
+			})
+			.is_err()
+	)
+}
+
+#[gtest]
+fn runtime_powers_admit_a_whole_broadcast_then_visit_the_lanes_in_source_order() -> Result<()> {
+	use crate::{
+		classical::{ScalarValue, Width},
+		ssa::InstructionKind,
+		vm::{RuntimeCause, repetition::BoundPower},
+	};
+	use std::num::NonZeroUsize;
+	let source = include_str!("../../../vm/reference/corpus/runner/counted.qasm");
+	let program = check(source, CompileLimits::default())?;
+	let width = NonZeroUsize::new(2).or_fail()?;
+	for count in [2_i32, -2, 0] {
+		let input = ScalarValue::signed(Width::new(64)?, i128::from(count))?;
+		let mut visits = Vec::new();
+		let mut steps = 0_usize;
+		for item in program
+			.program()
+			.blocks
+			.iter()
+			.flat_map(|b| &b.instructions)
+		{
+			let (call, modifiers) = match &item.kind {
+				InstructionKind::Call { modifiers, .. } => (true, modifiers),
+				InstructionKind::Gate { modifiers, .. } => (false, modifiers),
+				_ => continue,
+			};
+			let power = BoundPower::bind::<std::io::Error>(modifiers, |_| Ok(input)).or_fail()?;
+			// The gate definition has two effects on each of two lanes.
+			let admit = |remaining| {
+				if call {
+					power.call::<std::io::Error>(width, 4, remaining)
+				} else {
+					power.builtin::<std::io::Error>(width, remaining)
+				}
+			};
+			let limit: usize = if count == 0 {
+				0
+			} else if call {
+				8
+			} else {
+				4
+			};
+			if let Some(short) = limit.checked_sub(1) {
+				verify_true!(matches!(admit(short), Err(RuntimeCause::StepLimit)))?;
+			}
+			let broadcast = admit(limit).or_fail()?;
+			steps = steps.checked_add(broadcast.steps()).or_fail()?;
+			visits.extend(broadcast.lanes());
+		}
+		// pow(count) @ pow(-1) reverses the whole user call on positive
+		// inputs. A builtin adjoint keeps the forward broadcast order.
+		let expected = match count {
+			2 => vec![
+				(1, true),
+				(0, true),
+				(1, true),
+				(0, true),
+				(0, false),
+				(1, false),
+				(0, false),
+				(1, false),
+			],
+			-2 => vec![
+				(0, false),
+				(1, false),
+				(0, false),
+				(1, false),
+				(0, true),
+				(1, true),
+				(0, true),
+				(1, true),
+			],
+			_ => vec![],
+		};
+		verify_eq!(visits, expected)?;
+		verify_eq!(steps, if count == 0 { 0 } else { 12 })?;
+	}
+	Ok(())
+}
+
+#[gtest]
+fn a_runtime_zero_prevents_later_overflow_but_cannot_repair_earlier_overflow() -> Result<()> {
+	use crate::{
+		classical::{ScalarValue, Width},
+		ssa::InstructionKind,
+		vm::{RuntimeCause, repetition::BoundPower},
+	};
+	use std::{io, num::NonZeroUsize};
+	let source = include_str!("../../../vm/reference/corpus/runner/nested_call.qasm");
+	let bind = |expression: &str, count| -> Result<_> {
+		let input = ScalarValue::signed(Width::new(64)?, count)?;
+		let program = check(
+			&source.replace("pow(count)", expression),
+			CompileLimits::default(),
+		)?;
+		let modifiers = program
+			.program()
+			.blocks
+			.iter()
+			.flat_map(|b| &b.instructions)
+			.find_map(|item| match &item.kind {
+				InstructionKind::Call { modifiers, .. } => Some(modifiers),
+				_ => None,
+			})
+			.or_fail()?;
+		Ok(BoundPower::bind::<io::Error>(modifiers, |_| Ok(input)))
+	};
+	// 2^64 fits the signed product but cannot become a loop count.
+	// Multiplying it by itself overflows even the signed product.
+	let wide = "pow(4294967296) @ pow(4294967296)";
+	let power = format!("{wide} @ pow(count)");
+	let width = NonZeroUsize::new(2).or_fail()?;
+	let zero = bind(&power, 0)?.or_fail()?;
+	verify_eq!(
+		zero.call::<io::Error>(width, 4, 0)
+			.or_fail()?
+			.lanes()
+			.next(),
+		None
+	)?;
+	verify_true!(matches!(bind(&power, 1)?, Err(RuntimeCause::StepLimit)))?;
+	verify_true!(matches!(
+		bind(&format!("{wide} @ {wide} @ pow(count)"), 0)?,
+		Err(RuntimeCause::StepLimit)
+	))?;
+	bind(&format!("pow(count) @ {wide} @ {wide}"), 0)?.or_fail()?;
+	// The magnitude of INT64_MIN fits a 64-bit count. Two lanes do
+	// not fit the step budget. An empty call still has no replay work.
+	let large = bind("pow(count)", i128::from(i64::MIN))?.or_fail()?;
+	verify_true!(matches!(
+		large.builtin::<io::Error>(width, usize::MAX),
+		Err(RuntimeCause::StepLimit)
+	))?;
+	verify_eq!(
+		large
+			.call::<io::Error>(width, 0, 0)
+			.or_fail()?
+			.lanes()
+			.next(),
+		None
+	)
+}
+
+#[gtest]
 fn procedure_calls_preserve_inputs_results_resets_and_register_positions() -> Result<()> {
 	let program = check(
 		"def read(qubit q) -> bit { reset q; return measure q; }

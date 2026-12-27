@@ -31,21 +31,67 @@ impl RepeatCount {
 	}
 }
 
-/// One normalized set of modifiers. Each sign corresponds to one control
-/// in the suffix of the instruction's linear operands, in the same order.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CallModifiers {
-	pub controls: Vec<ControlState>,
-	pub adjoint: bool,
-	pub repeat: RepeatCount,
+impl Default for RepeatCount {
+	fn default() -> Self {
+		Self::ONE
+	}
 }
 
-impl Default for CallModifiers {
+/// A factor of a runtime power. Keeping constant factors in source order
+/// preserves overflow before a later zero, even between runtime inputs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PowerFactor {
+	Known(i128),
+	Value(ValueId),
+}
+
+/// Repetition in an effectful block. The loop encloses the complete
+/// broadcast. It has no CFG edge and adds no source steps.
+///
+/// Resolve the signed product once, before checking distinctness.
+/// A negative product toggles the adjoint, and its magnitude gives the
+/// iteration count. Even at zero, check all operands and caller bindings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Repetition {
+	Fixed(RepeatCount),
+	Loop(Vec<PowerFactor>),
+}
+
+impl Default for Repetition {
+	fn default() -> Self {
+		Self::Fixed(RepeatCount::ONE)
+	}
+}
+
+impl Repetition {
+	pub(crate) fn powers(&self) -> impl Iterator<Item = ValueId> + '_ {
+		let factors = match self {
+			Self::Fixed(_) => &[][..],
+			Self::Loop(factors) => factors.as_slice(),
+		};
+		factors.iter().filter_map(|factor| match factor {
+			PowerFactor::Known(_) => None,
+			PowerFactor::Value(id) => Some(*id),
+		})
+	}
+}
+
+/// One normalized set of modifiers. The signs follow the wire order of
+/// the explicit controls. CFG builtins have a control prefix. User calls
+/// and coherent instructions have a control suffix.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallModifiers<N = RepeatCount> {
+	pub controls: Vec<ControlState>,
+	pub adjoint: bool,
+	pub repeat: N,
+}
+
+impl<N: Default> Default for CallModifiers<N> {
 	fn default() -> Self {
 		Self {
 			controls: Vec::new(),
 			adjoint: false,
-			repeat: RepeatCount::ONE,
+			repeat: N::default(),
 		}
 	}
 }

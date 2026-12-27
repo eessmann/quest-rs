@@ -614,7 +614,7 @@ fn requirements_follow_actual_payload_kinds_and_skip_zero_calls() -> Result<()> 
 	let InstructionKind::Call { modifiers, .. } = &mut site.kind else {
 		return fail!("missing call");
 	};
-	modifiers.repeat = RepeatCount::ONE.checked_mul(0)?;
+	modifiers.repeat = crate::ssa::Repetition::Fixed(RepeatCount::ONE.checked_mul(0)?);
 	verify_true!(program.clone().verify(limits).is_err())?;
 	let checked = program.verify_with_captures(channel_bank, limits)?;
 	verify_false!(checked.requirements().channel())?;

@@ -324,6 +324,51 @@ fn integer(ty: &Type) -> Result<(), SemanticError> {
 	}
 }
 
+// Check the candidate's own operands, including unused definitions and
+// every factor of a zero power. Only a unitary destination permits a
+// signed input. A proven nonnegative source expression is stored as Known.
+fn repetition<R: Owner>(
+	context: &Context<'_, R>,
+	repeat: &ssa::Repetition,
+	unitary: bool,
+) -> Result<(), SemanticError> {
+	let ssa::Repetition::Loop(factors) = repeat else {
+		return Ok(());
+	};
+	let mut dynamic = false;
+	for factor in factors {
+		let signed = match factor {
+			ssa::PowerFactor::Value(id) => {
+				dynamic = true;
+				match context.ty(*id)? {
+					Type::Scalar(ScalarType::Uint(_)) => false,
+					Type::Scalar(ScalarType::Int(_)) => true,
+					_ => return Err(SemanticError::invalid("gate power requires int or uint")),
+				}
+			}
+			ssa::PowerFactor::Known(value) => {
+				if !(i128::from(i64::MIN)..=i128::from(u64::MAX)).contains(value) {
+					return Err(SemanticError::invalid(
+						"power factor exceeds the scalar range",
+					));
+				}
+				*value < 0
+			}
+		};
+		if signed && !unitary {
+			return Err(SemanticError::invalid(
+				"signed repetition requires a unitary routine",
+			));
+		}
+	}
+	if !dynamic {
+		return Err(SemanticError::invalid(
+			"counted loop requires a runtime factor",
+		));
+	}
+	Ok(())
+}
+
 fn modifiers_check<R: Owner>(
 	context: &Context<'_, R>,
 	modifiers: &[ssa::GateModifier],
@@ -438,7 +483,7 @@ fn gate_signature<R: Owner>(
 	context: &Context<'_, R>,
 	gate: crate::GateKind,
 	arguments: &[ValueId],
-	modifiers: &[ssa::GateModifier],
+	modifiers: &R::Modifiers,
 	operands: usize,
 ) -> Result<(), SemanticError> {
 	let definition = gate.definition();
@@ -448,7 +493,13 @@ fn gate_signature<R: Owner>(
 	for id in arguments {
 		real_parameter(context.ty(*id)?)?;
 	}
-	let controls = modifiers_check(context, modifiers)?;
+	let controls = match R::modifiers(modifiers) {
+		super::tables::Modifiers::Gate(items) => modifiers_check(context, items)?,
+		super::tables::Modifiers::Call(call) => {
+			repetition(context, &call.repeat, true)?;
+			call.controls.len()
+		}
+	};
 	let arity = definition
 		.intrinsic_controls
 		.checked_add(definition.target_count)
