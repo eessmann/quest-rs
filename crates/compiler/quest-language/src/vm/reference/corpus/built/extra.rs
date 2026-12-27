@@ -212,6 +212,13 @@ fn finite_conditionals() -> Result<Vec<&'static str>> {
 pub(super) fn compare() -> Result<Vec<&'static str>> {
 	type Exercise = fn() -> Result<()>;
 	let mut cases = finite_conditionals()?;
+	let mut caller = Builder::new()?;
+	let q = [caller.qubit("q", 1)?];
+	let count = caller.input::<crate::semantic::builder::Uint<64>>("count")?;
+	let power = Modifier::UnsignedPower(caller.read(&count)?);
+	caller.gate_with_modifiers(GateKind::X, &[], &q, &[power])?;
+	let rows = inputs::exercise_source("unsigned-power", caller.finish(CompileLimits::default())?)?;
+	cases.extend(std::iter::repeat_n("unsigned-power", rows));
 	let singles: &[(&str, Exercise)] = &[
 		("captured-pair", captured_pair),
 		("dynamic", dynamic),

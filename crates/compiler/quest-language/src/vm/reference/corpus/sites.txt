@@ -1,3 +1,7 @@
+crates/compiler/quest-compile/src/builder/tests.rs#imported_procedures_share_writes_and_return_the_last_result ProgramBuilder,ProgramBuilder => !staged-source
+crates/compiler/quest-compile/src/builder/tests.rs#mixed_captures_retain_their_authority_at_the_exact_storage_limit ProgramBuilder,region => !staged-source
+crates/compiler/quest-compile/src/builder/tests.rs#modified_turn ProgramBuilder => !staged-source
+crates/compiler/quest-compile/src/builder/tests.rs#numerical_wrapper_uses_the_current_count_and_each_sites_phase ProgramBuilder => !staged-source
 crates/compiler/quest-compile/src/optimizer/process.rs#run Builder,Builder,Builder => !thread
 crates/compiler/quest-compile/src/optimizer_contracts/portable/structured/tests.rs#explicit_dependencies_require_the_current_finite_snapshot from_bound_region,ProgramBuilder,region => serial-t:2
 crates/compiler/quest-compile/src/optimizer_contracts/portable/structured/tests.rs#matrices_and_channels_each_join_their_wires_once ProgramBuilder => signed-channel
@@ -56,6 +60,7 @@ crates/compiler/quest-compile/tests/unified_program.rs#typed_effectful_procedure
 crates/compiler/quest-compile/tests/unified_program.rs#typed_mixed_signature_preserves_reference_alias_effects_and_scalar_types ProgramBuilder => update
 crates/compiler/quest-compile/tests/unified_program.rs#typed_mixed_signature_rejects_readonly_write_and_foreign_arguments ProgramBuilder,ProgramBuilder,ProgramBuilder => !readonly !foreign
 crates/compiler/quest-compile/tests/unified_program.rs#typed_procedure_quantum_shape_and_unitary_context_are_checked ProgramBuilder,ProgramBuilder => !invalid-procedure
+crates/compiler/quest-compile/tests/unified_program.rs#unsigned_powers_use_each_runs_count_in_both_walks ProgramBuilder => unsigned-power:3
 crates/compiler/quest-compile/tests/worker_contract.rs#numerical_oracle_calls_keep_local_certificates_without_a_global_bound from_bound_region => worker-payload:2
 crates/compiler/quest-language/src/semantic/builder/fragment/tests.rs#check_corruption Builder => !staged-source !foreign
 crates/compiler/quest-language/src/semantic/builder/fragment/tests.rs#linked_call Builder => !staged-source

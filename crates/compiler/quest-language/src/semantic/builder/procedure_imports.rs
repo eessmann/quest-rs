@@ -1,5 +1,8 @@
 //! Structured declarations through caller resolution and direct execution.
-use super::{ArrayRef, Builder, CompileLimits, Int, ValueParameter};
+use super::{
+	ArrayRef, Builder, CompileLimits, Int, ValueParameter,
+	imports::{GateImports as _, ProcedureImports as _},
+};
 use crate::{
 	Effectful, Routine,
 	classical::{ScalarValue, Width},

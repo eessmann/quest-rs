@@ -1,5 +1,6 @@
 //! Finite appends observed at the checked caller and execution boundaries.
 use super::{Builder, CaptureBank, FiniteOperation as F};
+use crate::semantic::builder::imports::{GateImports as _, ProcedureImports as _};
 use crate::{
 	Angle, GateKind, MatrixPolicy, NumericalOperator,
 	classical::{FloatWidth, ScalarValue},

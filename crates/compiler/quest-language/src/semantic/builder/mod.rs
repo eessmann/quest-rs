@@ -32,6 +32,12 @@ pub use arrays::{Array, ArrayFunction, Function};
 #[doc(hidden)]
 pub use fragment::CaptureBank;
 mod effects;
+#[doc(hidden)]
+pub mod imports {
+	// Require explicit opt-in from the compiler even when a caller
+	// brings the complete typed builder vocabulary into scope.
+	pub use super::{effects::GateImports, signature::ProcedureImports};
+}
 pub use effects::{GateDefinition, Modifier};
 mod expressions;
 mod shared;
