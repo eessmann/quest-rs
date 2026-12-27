@@ -11,6 +11,8 @@
 
 use dashu_base::BitTest;
 mod source;
+#[cfg(feature = "templates")]
+pub(crate) mod storage;
 
 use std::collections::BTreeMap;
 use std::fmt;

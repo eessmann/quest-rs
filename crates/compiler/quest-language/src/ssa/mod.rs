@@ -25,6 +25,12 @@ mod edit;
 mod instruction;
 mod publication;
 mod routine;
+#[cfg(feature = "templates")]
+#[cfg_attr(
+	not(test),
+	expect(dead_code, reason = "private encoding until the stored program switch")
+)]
+pub(crate) mod storage;
 #[cfg(test)]
 mod tests;
 mod verify;
