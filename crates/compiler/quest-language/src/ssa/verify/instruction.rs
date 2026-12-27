@@ -401,10 +401,13 @@ const fn ordered<R, M>(kind: &K<R, M>) -> bool {
 
 // The caller may check a scalar before the coherent walk. Even a gate
 // with no linear operands would execute an effect during that check.
+// Pure array literals may feed scalar indexing. Check their dimensions,
+// element types and the index independently in pure_types.
 const fn binding<R, M>(kind: &K<R, M>) -> bool {
 	matches!(
 		kind,
 		K::Constant(_)
+			| K::Array { .. }
 			| K::Unary { .. }
 			| K::Binary { .. }
 			| K::Cast { .. }

@@ -3,9 +3,9 @@ use super::{K, LinearType, SemanticError, Values};
 use crate::ssa::{GateModifier, Order, Program, RegionId, Terminator, Type};
 use std::collections::{BTreeMap, BTreeSet};
 
-type Callers = BTreeMap<RegionId, Vec<RegionId>>;
+pub(super) type Callers<R> = BTreeMap<R, Vec<R>>;
 
-fn ordered(kind: &K, numerical: &BTreeSet<RegionId>) -> bool {
+fn ordered<R: super::Destination>(kind: &super::Kind<R>, numerical: &BTreeSet<R>) -> bool {
 	match kind {
 		K::Constant(_)
 		| K::Array { .. }
@@ -27,7 +27,7 @@ fn ordered(kind: &K, numerical: &BTreeSet<RegionId>) -> bool {
 		} => {
 			memory.is_some()
 				|| (numerical.contains(region)
-					&& modifiers
+					&& R::checks(modifiers)
 						.iter()
 						.any(|m| matches!(m, GateModifier::Inverse | GateModifier::Power(_))))
 		}
@@ -49,7 +49,7 @@ fn ordered(kind: &K, numerical: &BTreeSet<RegionId>) -> bool {
 	}
 }
 
-fn calling(callers: &Callers, mut effects: BTreeSet<RegionId>) -> BTreeSet<RegionId> {
+fn calling<R: Ord + Copy>(callers: &Callers<R>, mut effects: BTreeSet<R>) -> BTreeSet<R> {
 	let mut work = effects.iter().copied().collect::<Vec<_>>();
 	while let Some(region) = work.pop() {
 		for &caller in callers.get(&region).into_iter().flatten() {
@@ -63,27 +63,42 @@ fn calling(callers: &Callers, mut effects: BTreeSet<RegionId>) -> BTreeSet<Regio
 
 impl Values {
 	pub(super) fn thread_order(&mut self, program: &mut Program) -> Result<(), SemanticError> {
-		let mut callers = Callers::new();
-		for block in &program.blocks {
-			for op in &block.instructions {
-				if let K::Call { region, .. } = op.kind {
-					callers.entry(region).or_default().push(block.region);
-				}
-			}
-		}
-		let numerical = calling(
-			&callers,
+		self.order(
+			&mut program.blocks,
+			Callers::<RegionId>::new(),
 			program
 				.regions
 				.iter()
 				.filter(|r| r.oracle.is_some())
 				.map(|r| r.id)
 				.collect(),
-		);
+			|id| {
+				program
+					.regions
+					.get(id.index())
+					.is_some_and(|r| r.result != Type::Void)
+			},
+		)
+	}
+
+	pub(super) fn order<R: super::Destination>(
+		&mut self,
+		blocks: &mut [super::Block<R>],
+		mut callers: Callers<R>,
+		oracles: BTreeSet<R>,
+		returns: impl Fn(R) -> bool,
+	) -> Result<(), SemanticError> {
+		for block in &*blocks {
+			for op in &block.instructions {
+				if let K::Call { region, .. } = op.kind {
+					callers.entry(region).or_default().push(block.region);
+				}
+			}
+		}
+		let numerical = calling(&callers, oracles);
 		let effects = calling(
 			&callers,
-			program
-				.blocks
+			blocks
 				.iter()
 				.filter(|block| {
 					block
@@ -93,12 +108,12 @@ impl Values {
 						// An explicit end supplies no value. A typed caller
 						// fails when it tries to bind the missing result.
 						|| (matches!(block.terminator, Some(Terminator::End { .. }))
-							&& program.regions.get(block.region.index()).is_some_and(|r| r.result != Type::Void))
+							&& returns(block.region))
 				})
 				.map(|block| block.region)
 				.collect(),
 		);
-		for block in &mut program.blocks {
+		for block in blocks {
 			let argument = self.define(LinearType::Order)?;
 			let mut input = argument.id;
 			block.linear_arguments.push(argument);

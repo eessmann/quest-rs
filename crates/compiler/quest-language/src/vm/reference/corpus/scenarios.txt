@@ -6,6 +6,7 @@ array-overflow 1 qubitq;array[int,2]a={0,1};intj=int(sqrt(9.0));bitb=measureq;ou
 array-read 3 inputinti;array[int,2]xs={1,2};outputintanswer=xs[i];
 branch 2 qubitq;inputintvalue;if(value>0){xq;}
 break-reset 2 inputintstop;qubit[4]q;bit[4]out;forintiin[0:2]{if(i==stop){break;}rx(sin(-float(i)))q[i];out[i]=measureq[i];if(i==1){continue;}resetq[i+1];}barrierq;
+bound-alias 1 gateboth(t)a{cxa[int(t)],a[int(t)-1];}qubitq;pow(0)@both(0.0)q;
 buffered-alias 1 gatefenceda{barriera,a;}qubitq;fencedq;
 buffered-barrier 1 gatefenceda{barriera;}qubitq;fencedq;
 buffered-bound 1 gatefenced(index)a{barriera,a,a[int(index)];}qubitq;fenced(1.0)q;
