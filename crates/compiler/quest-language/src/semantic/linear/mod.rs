@@ -323,10 +323,18 @@ impl<R: Destination> Builder<'_, R> {
 			let Some(wires) = self.known(&places) else {
 				return self.checked(op, places);
 			};
-			for (slot, index) in wires {
+			if let &[(slot, index)] = wires.as_slice() {
+				// apply admits the definition and its use before either
+				// allocation. A single wire needs no spare vector capacity.
 				let (input, output) = self.apply(slot, index, op.span)?;
-				op.linear_operands.push(input);
-				op.linear_results.push(output);
+				op.linear_operands = vec![input];
+				op.linear_results = vec![output];
+			} else {
+				for (slot, index) in wires {
+					let (input, output) = self.apply(slot, index, op.span)?;
+					op.linear_operands.push(input);
+					op.linear_results.push(output);
+				}
 			}
 		}
 		self.instructions.push(op);
