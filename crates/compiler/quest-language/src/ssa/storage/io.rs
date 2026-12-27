@@ -12,6 +12,18 @@ pub fn bytes<T>(count: usize) -> Result<usize> {
 }
 
 impl Budget {
+	// A root and at most one additional node per five entries. Allow
+	// eleven key-value pairs, twelve edges and the node header.
+	pub fn tree_entry<K, V>(&mut self, current: usize) -> Result<()> {
+		if current.is_multiple_of(5) {
+			self.reserve(crate::semantic::retained::sum([
+				bytes::<(K, V)>(11)?,
+				bytes::<usize>(16)?,
+			])?)?;
+		}
+		Ok(())
+	}
+
 	pub fn work(&mut self, count: usize) -> Result<()> {
 		let left = &mut self.0.nodes;
 		*left = left.checked_sub(count).ok_or_else(|| {
@@ -83,6 +95,8 @@ impl<W: std::io::Write + ?Sized> Output for &mut W {
 	}
 }
 pub struct Writer<'p, W> {
+	pub(super) banks: std::collections::BTreeMap<super::captures::Key, usize>,
+	pub(super) payloads: super::payloads::Ordinals,
 	pub(super) ordinals: std::collections::BTreeMap<super::angle::Key<'p>, usize>,
 	pub budget: Budget,
 	sink: W,
@@ -105,6 +119,8 @@ impl<W: Output> Writer<'_, W> {
 			budget,
 			sink,
 			ordinals: std::collections::BTreeMap::new(),
+			banks: std::collections::BTreeMap::new(),
+			payloads: super::payloads::Ordinals::default(),
 		})
 	}
 	pub fn finish(self) -> W {
@@ -119,6 +135,10 @@ impl<W: Output> Writer<'_, W> {
 	pub fn word(&mut self, value: u64) -> Result<()> {
 		self.bytes(&value.to_le_bytes())
 	}
+	pub fn count(&mut self, count: usize) -> Result<()> {
+		self.budget.work(count)?;
+		self.index(count)
+	}
 	pub fn index(&mut self, index: usize) -> Result<()> {
 		self.word(u64::try_from(index).map_err(|_| Error::budget("stored index"))?)
 	}
@@ -126,12 +146,36 @@ impl<W: Output> Writer<'_, W> {
 
 pub struct Reader<'a> {
 	verification_bytes: usize,
+	pub(super) banks: Vec<crate::ssa::Captures>,
+	pub(super) payloads: super::payloads::Pool,
 	pub(super) nodes: Vec<super::angle::Node>,
 	pub budget: Budget,
 	input: &'a [u8],
 }
 impl<'a> Reader<'a> {
 	pub fn new(input: &'a [u8], limits: CompileLimits) -> Result<Self> {
+		// As in routine verification, one product needs an input and
+		// its padded Gram buffer, and each use costs at least one node.
+		let work = (limits.storage_bytes / 32)
+			.isqrt()
+			.saturating_pow(3)
+			.saturating_mul(16)
+			.saturating_mul(limits.nodes);
+		Self::with_matrices(
+			input,
+			limits,
+			crate::MatrixPolicy {
+				max_bytes: limits.storage_bytes,
+			},
+			work,
+		)
+	}
+	pub fn with_matrices(
+		input: &'a [u8],
+		limits: CompileLimits,
+		matrices: crate::MatrixPolicy,
+		work: usize,
+	) -> Result<Self> {
 		let mut budget = Budget(limits);
 		budget.reserve(input.len())?;
 		Ok(Self {
@@ -139,6 +183,8 @@ impl<'a> Reader<'a> {
 			budget,
 			input,
 			nodes: Vec::new(),
+			banks: Vec::new(),
+			payloads: super::payloads::Pool::new(matrices, work),
 		})
 	}
 	pub fn bytes(&mut self, len: usize) -> Result<&'a [u8]> {
@@ -161,6 +207,18 @@ impl<'a> Reader<'a> {
 				.try_into()
 				.map_err(|_| Error::invalid("truncated word"))?,
 		))
+	}
+	// Reject a truncated length prefix before reserving a result table.
+	pub fn count(&mut self, item_minimum: usize) -> Result<usize> {
+		let count = self.index()?;
+		self.budget.work(count)?;
+		if count
+			.checked_mul(item_minimum)
+			.is_none_or(|bytes| bytes > self.input.len())
+		{
+			return Err(Error::invalid("truncated stored table"));
+		}
+		Ok(count)
 	}
 	pub fn index(&mut self) -> Result<usize> {
 		usize::try_from(self.word()?).map_err(|_| Error::budget("stored index"))

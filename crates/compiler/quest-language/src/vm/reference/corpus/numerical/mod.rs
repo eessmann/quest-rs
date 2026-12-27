@@ -5,6 +5,8 @@ mod coherent;
 pub(super) mod constructed;
 mod dense;
 mod requests;
+#[cfg(feature = "templates")]
+mod stored_captures;
 
 use super::{
 	C, RunInputs,
