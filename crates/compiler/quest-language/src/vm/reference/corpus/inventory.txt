@@ -9,12 +9,13 @@ Run Rej Gen Cap  Source
   3   0   0   0  crates/compiler/quest-compile/src/structured/specialize/linear/tests.rs
   4   0   0   0  crates/compiler/quest-compile/src/structured/terminal/tests.rs
   1   0   0   0  crates/compiler/quest-compile/src/structured/verified.rs
- 13   0   0   0  crates/compiler/quest-compile/src/structured/workers/linear/tests.rs
+ 18   0   0   0  crates/compiler/quest-compile/src/structured/workers/linear/tests.rs
   8   0   0   0  crates/compiler/quest-compile/src/structured/workers/mod.rs
   4   0   0   4  crates/compiler/quest-compile/tests/artifact_contract.rs
  16   0   0   0  crates/compiler/quest-compile/tests/classical_contract.rs
   0   2   0   0  crates/compiler/quest-compile/tests/diagnostics.rs
   0   0   0   1  crates/compiler/quest-compile/tests/finite_semantic_contract.rs
+  1   0   0   0  crates/compiler/quest-compile/tests/fixtures/broadcast_count_overflow.qasm
   1   0   0   0  crates/compiler/quest-compile/tests/fixtures/structured.qasm
   2   0   0   3  crates/compiler/quest-compile/tests/macro_contract.rs
   1   0   0   1  crates/compiler/quest-compile/tests/macro_renamed.rs
@@ -51,7 +52,7 @@ Run Rej Gen Cap  Source
   1   0   0   4  crates/compiler/quest-compile/tests/worker_contract.rs
   3   0   1   0  crates/compiler/quest-language/examples/verify_ssa.rs
   7   0   0   0  crates/compiler/quest-language/src/semantic/linear/tests.rs
- 11   2   0   0  crates/compiler/quest-language/src/vm/reference/tests.rs
+ 14   2   0   0  crates/compiler/quest-language/src/vm/reference/tests.rs
   0   3   0   0  crates/compiler/quest-language/tests/contracts.rs
   7   0   0   0  crates/compiler/quest-language/tests/edit_contract.rs
   8   0   0   0  crates/compiler/quest-language/tests/linear_dependencies.rs
@@ -63,7 +64,7 @@ Run Rej Gen Cap  Source
  49  50   7   0  crates/compiler/quest-language/tests/ssa_contract.rs
   2   6   0   0  crates/compiler/quest-language/tests/syntax_contract.rs
   2   0   0   0  crates/compiler/quest-language/tests/template_contract.rs
- 28   0   1   0  crates/compiler/quest-language/tests/vm_contract.rs
+ 29   0   1   0  crates/compiler/quest-language/tests/vm_contract.rs
   8   0   0   0  crates/compiler/quest-optimizer-worker/tests/structured_contract.rs
   0   0   1   0  crates/runtime/quest/examples/architecture_runtime.rs
   1   0   0   0  crates/runtime/quest/examples/bell_circuit.rs

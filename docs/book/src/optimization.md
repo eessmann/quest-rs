@@ -457,9 +457,10 @@ Certificates retain both the target and the accepted candidate. Reports distingu
 `Program<Verified>::synthesize_rotations` replaces bound
 `rx`, `ry` and `rz` operations on static, nonaliased scalar operands. Run
 `optimize_classical` first to expose evaluated parameter expressions; once-evaluated
-Rust captures are also available to the compiler analysis. Runtime input angles,
-dynamic targets and reference-parameter interfaces fail an explicit synthesis
-request with the original occurrence attached.
+Rust captures are also available to the compiler analysis. Runtime input angles
+and dynamic targets fail an explicit synthesis request with the original
+occurrence attached. A mutable scalar qubit parameter can be a static wire
+inside a gate definition.
 
 ```rust
 {{#include ../../../crates/runtime/quest/examples/tutorials.rs:structured_certified_loop}}
@@ -482,7 +483,11 @@ interpreter steps, 64 call frames and 64 MiB of storage.
 
 If that trace cannot complete, the report instead composes sequential costs and
 takes the maximum across exclusive branches through acyclic control flow and
-nonrecursive calls. Both analyses withhold the bound for unsupported
+nonrecursive calls. A gate call contributes the count for its entire body,
+including nested calls, once per broadcast lane. Controls can supply the
+width. A procedure taking a whole register runs once. If a call count is
+unknown or overflows, the report keeps the local certificates and withholds
+the whole-program bound. Both analyses withhold the bound for unsupported
 payloads (including channels), captured oracles or unproved effects.
 For example, the matrix `2I` after an approximate rotation can double
 its error. Counting that rotation once could underestimate the result.

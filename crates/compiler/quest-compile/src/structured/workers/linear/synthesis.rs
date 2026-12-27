@@ -7,7 +7,7 @@ use super::{
 	budget, editor, lower,
 };
 use crate::{Angle, RBig, RotationGenerator};
-use quest_language::ssa::{BlockId, GateModifier, Program, ValueId};
+use quest_language::ssa::{BlockId, GateModifier, Instruction, LinearType, Program, ValueId};
 use quest_language::vm::{Interpreter, InterpreterLimits, RunInputs};
 use std::collections::BTreeMap;
 
@@ -28,6 +28,22 @@ pub fn trace_count(
 	.run(program, &mut backend, &RunInputs::default(), captures)
 	.ok()?;
 	Some(backend.rotations)
+}
+
+// Verified gate calls return one value per operand, including external
+// controls. All non-scalar widths must agree, so they describe one broadcast.
+fn broadcast_lanes(call: &Instruction) -> Option<usize> {
+	call.linear_results
+		.iter()
+		.try_fold(1, |lanes, value| match &value.ty {
+			LinearType::Qubit => Some(lanes),
+			LinearType::Register { width, out }
+				if out.is_empty() && (lanes == 1 || lanes == *width) =>
+			{
+				Some(*width)
+			}
+			_ => None,
+		})
 }
 
 // When a concrete trace is unavailable, count the longest acyclic path.
@@ -67,7 +83,14 @@ impl Paths<'_> {
 					{
 						return None;
 					}
-					total = total.checked_add(self.visit(callee.entry, next)?)?;
+					// Procedures receive whole registers in one invocation.
+					let lanes = if callee.gate {
+						broadcast_lanes(item)?
+					} else {
+						1
+					};
+					let body = self.visit(callee.entry, next)?;
+					total = total.checked_add(body.checked_mul(lanes)?)?;
 				}
 				_ => {}
 			}

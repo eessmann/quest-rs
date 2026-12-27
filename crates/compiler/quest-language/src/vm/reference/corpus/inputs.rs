@@ -34,9 +34,13 @@ fn cases(id: &str) -> Result<Vec<Row>> {
 			vec![ok, (&[("i", -1)], Alias), (&[("i", -3)], index(-3, 2))]
 		}
 		"rz-division" | "rx-division" | "count-division" => vec![(&[], division)],
+		"buffered-barrier" => vec![(&[], BufferedBarrier)],
+		"buffered-bound" => vec![(&[], index(1, 1))],
 		"overflow" | "loop conversion" => vec![(&[], Value(Overflow))],
 		"nonfinite" => vec![(&[], Value(NonFinite))],
-		"checked-barrier" | "duplicate-barrier" | "aliased-rows" => vec![(&[], Alias)],
+		"buffered-alias" | "checked-barrier" | "duplicate-barrier" | "aliased-rows" => {
+			vec![(&[], Alias)]
+		}
 		"quotient" => vec![
 			(&[("divisor", -1)], Complete),
 			(&[("divisor", 0)], division),

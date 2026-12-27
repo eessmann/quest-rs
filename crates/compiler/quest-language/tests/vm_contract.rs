@@ -221,6 +221,42 @@ fn both_interpreter_paths_reject_an_invalid_array_shape_before_the_first_request
 }
 
 #[gtest]
+fn verified_gate_body_barriers_fail_during_buffering_at_the_edited_instruction() -> Result<()> {
+	use quest_language::ssa::InstructionKind;
+	for all in [false, true] {
+		let mut candidate = compile("gate fenced a { h a; } qubit q; fenced q;")?.into_unverified();
+		let gate = candidate
+			.blocks
+			.iter_mut()
+			.flat_map(|b| &mut b.instructions)
+			.find(|op| matches!(op.kind, InstructionKind::Gate { .. }))
+			.or_fail()?;
+		gate.kind = InstructionKind::Barrier { all };
+		let span = gate.span.or_fail()?;
+		let program = candidate.verify(CompileLimits::default())?;
+		let dispatch = prepare_dispatch(&program, &[], InterpreterLimits::default())?;
+		let vm = Interpreter::default();
+		let inputs = RunInputs::default();
+		for prepared in [false, true] {
+			let mut backend = RecordingBackend::default();
+			let error = if prepared {
+				failed(vm.run_prepared(&program, &dispatch, &mut backend, &inputs, &[]))?
+			} else {
+				failed(vm.run(&program, &mut backend, &inputs, &[]))?
+			};
+			verify_true!(matches!(
+				error.cause,
+				RuntimeCause::InvalidVerifiedProgram("barrier inside unitary gate")
+			))?;
+			verify_eq!(*error.span.or_fail()?, span)?;
+			verify_eq!(error.context.len(), 2)?;
+			verify_true!(backend.barriers.is_empty())?;
+		}
+	}
+	Ok(())
+}
+
+#[gtest]
 fn end_in_a_void_subroutine_resumes_the_caller() -> Result<()> {
 	for source in [
 		"def finish() { end; } finish(); qubit q; x q;",

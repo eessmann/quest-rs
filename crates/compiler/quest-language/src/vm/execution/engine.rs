@@ -340,6 +340,12 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 		sink: &Sink<'_>,
 	) -> VmResult<(), B::Error> {
 		if !matches!(sink, Sink::Backend) {
+			if matches!(item.kind, K::Barrier { .. }) {
+				// A checked take has already tested bounds and aliases. As in
+				// the original interpreter, charge the barrier before failing.
+				self.charge(1)?;
+				return Err(self.invalid("barrier inside unitary gate"));
+			}
 			return Err(self.invalid("effect inside unitary gate"));
 		}
 		let mut operands = item
