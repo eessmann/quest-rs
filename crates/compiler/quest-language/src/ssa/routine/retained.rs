@@ -82,12 +82,11 @@ impl Heap for CoherentInstruction {
 		let op = match &self.operation {
 			CoherentOperation::Gate { angles, .. } => angles.heap()?,
 			CoherentOperation::Matrix { .. } | CoherentOperation::Fence => 0,
-			CoherentOperation::Call(_)
-			| CoherentOperation::Conjugation { .. }
-			| CoherentOperation::Select { .. } => self
-				.operation
-				.bindings()
-				.try_fold(0, |size, binding| sum([size, binding.heap()?]))?,
+			CoherentOperation::Call(binding) => binding.heap()?,
+			CoherentOperation::Conjugation { outside, middle } => {
+				sum([outside.heap()?, middle.heap()?])?
+			}
+			CoherentOperation::Select { zero, one, .. } => sum([zero.heap()?, one.heap()?])?,
 		};
 		sum([
 			self.modifiers.heap()?,

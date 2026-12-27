@@ -1,6 +1,7 @@
 //! Independent checks on a stored linear candidate.
 mod assignment;
 mod calls;
+mod coherent;
 mod definitions;
 mod graph;
 mod instruction;
