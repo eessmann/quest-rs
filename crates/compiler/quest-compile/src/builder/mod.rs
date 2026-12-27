@@ -163,7 +163,7 @@ impl ProgramBuilder {
 		not(test),
 		expect(dead_code, reason = "awaits the consuming stage switch")
 	)]
-	fn into_invocation(
+	pub(crate) fn into_invocation(
 		self,
 		limits: CompileLimits,
 	) -> Result<(Invocation, Vec<Arc<crate::BoundRegion>>), LanguageError> {
@@ -218,5 +218,19 @@ impl ProgramBuilder {
 		Ok(self
 			.semantic
 			.append_instructions(&mut self.bank, instructions, qubits, bits)?)
+	}
+}
+
+// The dependency list applies to precisely the snapshot of this whole import.
+pub struct WholeOrigin {
+	snapshot: quest_language::ssa::SnapshotId,
+	input: Arc<crate::BoundRegion>,
+}
+impl WholeOrigin {
+	pub(crate) const fn snapshot(&self) -> quest_language::ssa::SnapshotId {
+		self.snapshot
+	}
+	pub(crate) const fn input(&self) -> &Arc<crate::BoundRegion> {
+		&self.input
 	}
 }

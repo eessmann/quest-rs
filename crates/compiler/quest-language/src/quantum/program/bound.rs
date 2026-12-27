@@ -71,15 +71,20 @@ impl BoundRegion {
 	/// # Errors
 	/// Rejects invalid semantic candidates, incompatible interfaces, and configured resource limits.
 	pub fn retained_bytes_with(&self, storage: &mut RetainedStorage) -> Result<usize> {
-		storage.measure(|walk| {
-			self.measure(
-				&self.instructions,
-				self.instructions.capacity(),
-				self.dependencies.capacity(),
-				self.provenance(),
-				walk,
-			)
-		})
+		storage.measure(|walk| self.measure_live(walk))
+	}
+
+	pub(in crate::quantum) fn measure_live(
+		&self,
+		storage: &mut StagedStorage<'_>,
+	) -> Result<usize> {
+		self.measure(
+			&self.instructions,
+			self.instructions.capacity(),
+			self.dependencies.capacity(),
+			self.provenance(),
+			storage,
+		)
 	}
 
 	pub(super) fn measure(

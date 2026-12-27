@@ -29,7 +29,11 @@ mod pipeline;
 )]
 pub(super) mod source;
 mod specialize;
-mod storage;
+#[expect(
+	clippy::redundant_pub_crate,
+	reason = "Shared internally with the portable scorer"
+)]
+pub(super) mod storage;
 mod terminal;
 mod verified;
 #[cfg(any(feature = "workers", feature = "synthesis"))]

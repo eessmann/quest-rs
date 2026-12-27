@@ -99,7 +99,7 @@ pub struct Lineage {
 
 impl Lineage {
 	/// Read-only finite source records retained alongside imported definitions.
-	pub(super) fn histories(&self) -> impl Iterator<Item = &Arc<FiniteHistory>> {
+	pub(crate) fn histories(&self) -> impl Iterator<Item = &Arc<FiniteHistory>> {
 		self.histories.values()
 	}
 
@@ -119,32 +119,33 @@ impl Lineage {
 
 impl Linked {
 	#[cfg(feature = "templates")]
-	pub(crate) fn retained_bytes(&self, mut limits: CompileLimits) -> Result<usize> {
-		use crate::diagnostic::ResourceKind;
+	pub(crate) fn retained_bytes(
+		&self,
+		storage: &mut crate::quantum::RetainedStorage,
+		limits: CompileLimits,
+		syntax: crate::semantic::template::SyntaxStorage,
+		syntax_bytes: usize,
+		files: &Arc<Files>,
+	) -> Result<usize> {
+		use crate::{diagnostic::ResourceKind, semantic::template::Invocation};
 		let declarations = self
 			.declarations
 			.capacity()
 			.checked_mul(size_of::<RoutineId>())
 			.ok_or_else(|| SemanticError::budget("declaration storage"))?;
-		limits.storage_bytes = limits
-			.storage_bytes
-			.checked_sub(declarations)
-			.ok_or_else(|| {
-				SemanticError::limit(
-					ResourceKind::StorageBytes,
-					declarations,
-					limits.storage_bytes,
-					"declaration storage",
-				)
-			})?;
-		let lineage = self.lineage.as_deref();
-		let (publication, _) = crate::quantum::RetainedStorage::default()
-			.publication(
+		let source = sum([
+			size_of::<Invocation>(),
+			size_of::<[usize; 2]>(),
+			declarations,
+		])?;
+		storage
+			.source(
 				&self.verified,
-				usize::MAX,
+				self.lineage.as_deref(),
+				files,
+				source,
+				(syntax, syntax_bytes),
 				limits,
-				lineage,
-				lineage.into_iter().flat_map(Lineage::histories),
 			)
 			.map_err(|error| {
 				let (kind, limit) = match error {
@@ -152,8 +153,12 @@ impl Linked {
 					_ => (ResourceKind::StorageBytes, limits.storage_bytes),
 				};
 				SemanticError::limit(kind, limit.saturating_add(1), limit, "linked source budget")
-			})?;
-		sum([declarations, publication])
+			})
+	}
+
+	#[cfg(feature = "templates")]
+	pub(crate) fn storage_walk(&self) -> (usize, usize) {
+		crate::quantum::RetainedStorage::source_walk(&self.verified, self.lineage.as_deref())
 	}
 
 	/// No external names to resolve or origins to rebase.

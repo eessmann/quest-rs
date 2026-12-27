@@ -65,6 +65,9 @@ pub enum BoundAngleTarget {
 }
 
 impl Angle {
+	pub(crate) const fn expression(&self) -> &AngleExpr {
+		&self.0
+	}
 	// Retained calls preserve the source tree, including the sign of
 	// an opaque zero under negation, across binding and optimizer replay.
 	pub(crate) fn same_source(&self, other: &Self) -> bool {

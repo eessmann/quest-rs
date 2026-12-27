@@ -135,6 +135,22 @@ fn mixed_captures_retain_their_authority_at_the_exact_storage_limit() -> Result<
 		origins.first().or_fail()?.snapshot_id(),
 		region.snapshot_id()
 	)?;
+	let path = crate::PortableProvenance::unchanged(crate::OptimizerSnapshot::Structured(
+		caller.verified().snapshot(),
+	));
+	let ledger = crate::BudgetLedger::new(crate::OptimizationLimits::default());
+	let publication = caller.publication(&path)?.embedded(&origins);
+	let retained = publication.admit(&ledger, 0)?;
+	let active = ledger.usage();
+	let short = publication.reserve_edit(&ledger, 1)?;
+	verify_true!(matches!(
+		publication.publish(&ledger, short, 0, 1),
+		Err(crate::Error::StorageLimit)
+	))?;
+	verify_eq!(ledger.usage().retained_bytes, active.retained_bytes)?;
+	verify_gt!(ledger.usage().work, active.work)?;
+	drop(retained);
+	verify_eq!(ledger.usage().retained_bytes, 0)?;
 	let entry = caller.verified().runnable().or_fail()?;
 	let limits = InterpreterLimits::default();
 	let inputs = RunInputs::default();

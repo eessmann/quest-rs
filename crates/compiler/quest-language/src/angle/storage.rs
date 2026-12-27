@@ -3,9 +3,6 @@ use super::{Angle, AngleExpr, Error, Result, SymbolicAngle};
 use crate::symbolic::Expr;
 use std::collections::BTreeMap;
 impl Angle {
-	pub(crate) const fn expression(&self) -> &AngleExpr {
-		&self.0
-	}
 	pub(crate) fn restored_parameterized(expr: Expr, owner: u64) -> Result<Self> {
 		if !expr.has_source_parameters() {
 			return Err(Error::Binding);

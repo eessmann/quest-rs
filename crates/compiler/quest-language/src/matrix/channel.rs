@@ -53,6 +53,10 @@ impl KrausChannel {
 		Arc::ptr_eq(&self.operators, &other.operators)
 	}
 
+	pub(crate) fn operator_storage(&self) -> Arc<[NumericalOperator]> {
+		Arc::clone(&self.operators)
+	}
+
 	#[must_use]
 	pub fn operators(&self) -> &[NumericalOperator] {
 		&self.operators

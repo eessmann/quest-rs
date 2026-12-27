@@ -15,7 +15,30 @@ impl Program<Constructed> {
 	/// # Errors
 	/// Rejects incompatible operand interfaces, captures, or SSA effects.
 	pub fn from_bound_region(region: BoundRegion) -> Result<Self, LanguageError> {
-		let mut builder = crate::ProgramBuilder::new()?;
+		Ok(crate::ProgramBuilder::import_region(&region)?
+			.finish()?
+			.with_origin(region))
+	}
+}
+
+impl crate::ProgramBuilder {
+	#[cfg_attr(not(test), expect(dead_code, reason = "awaits consuming stage switch"))]
+	pub(crate) fn checked_region(
+		input: BoundRegion,
+	) -> Result<(super::Invocation, super::WholeOrigin), LanguageError> {
+		let (invocation, _) =
+			Self::import_region(&input)?.into_invocation(super::CompileLimits::default())?;
+		let snapshot = invocation.verified().snapshot();
+		Ok((
+			invocation,
+			super::WholeOrigin {
+				snapshot,
+				input: input.into(),
+			},
+		))
+	}
+	fn import_region(region: &BoundRegion) -> Result<Self, LanguageError> {
+		let mut builder = Self::new()?;
 		let mut qubits = Vec::new();
 		for q in 0..region.num_qubits() {
 			qubits.push(builder.qubit(&format!("q{q}"), 1)?);
@@ -26,6 +49,6 @@ impl Program<Constructed> {
 			bits.push(builder.output(&format!("c{c}"), &zero)?);
 		}
 		builder.append_target_instructions(region.instructions(), &qubits, &bits)?;
-		Ok(builder.finish()?.with_origin(region))
+		Ok(builder)
 	}
 }

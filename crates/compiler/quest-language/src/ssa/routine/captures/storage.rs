@@ -70,28 +70,47 @@ pub(in crate::ssa) fn replay_bytes(angle: &Angle, heap: usize) -> Result<usize, 
 	sum([replay, bytes::<[u8; 4]>(heap)?])
 }
 
+impl Captures {
+	// Keep the per-Arc charges identical for verification and live publications.
+	pub(crate) fn scalar_storage(&self) -> Result<usize, SemanticError> {
+		sum([bytes::<usize>(2)?, size_of_val(self.scalars.as_ref())])
+	}
+
+	pub(crate) fn quantum_index_storage(&self) -> Result<usize, SemanticError> {
+		sum([
+			bytes::<usize>(2)?,
+			tree::<QuantumPayload>(self.quantum.len())?,
+		])
+	}
+}
+
+impl QuantumPayload {
+	pub(crate) fn capture_storage(&self) -> Result<(usize, usize), SemanticError> {
+		let (handles, data) = match self {
+			Self::Matrix { control_states, .. } => (1, control_states.len()),
+			Self::Channel(channel) => (channel.operators().len(), size_of_val(channel.operators())),
+		};
+		Ok((handles, sum([bytes::<usize>(2)?, data])?))
+	}
+}
+
 pub(super) fn retained(
 	bank: &Captures,
 	limit: usize,
 	span: impl Fn(usize) -> Option<crate::SourceSpan>,
 ) -> Result<usize, SemanticError> {
-	// Three Arc headers. Inline fields belong to the enclosing publication.
-	let mut metadata = sum([
-		bytes::<usize>(6)?,
-		size_of_val(bank.scalars.as_ref()),
-		tree::<Angle>(bank.exact.len())?,
-		tree::<QuantumPayload>(bank.quantum.len())?,
-	])?;
+	// Each immutable component owns its own header and backing storage.
 	let mut count = 0;
+	let mut metadata = sum([
+		bank.scalar_storage()?,
+		bank.quantum_index_storage()?,
+		bytes::<usize>(2)?,
+		tree::<Angle>(bank.exact.len())?,
+	])?;
 	for payload in bank.quantum.values() {
-		let (handles, data) = match payload {
-			QuantumPayload::Matrix { control_states, .. } => (1, control_states.len()),
-			QuantumPayload::Channel(channel) => {
-				(channel.operators().len(), size_of_val(channel.operators()))
-			}
-		};
+		let (handles, storage) = payload.capture_storage()?;
 		count = sum([count, handles])?;
-		metadata = sum([metadata, bytes::<usize>(2)?, data])?;
+		metadata = sum([metadata, storage])?;
 	}
 	let mut peak = 0;
 	let mut largest = None;
