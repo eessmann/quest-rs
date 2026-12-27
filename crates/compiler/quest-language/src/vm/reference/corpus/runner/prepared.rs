@@ -44,10 +44,21 @@ fn addresses(request: GateRequest<'_>) -> [usize; 3] {
 struct Trace {
 	gates: Vec<Gate>,
 	prepared: Vec<(DispatchId, [usize; 3])>,
+	matrices: Vec<matrices::Matrix>,
 }
 
 impl QuantumBackend for Trace {
 	type Error = io::Error;
+	const MATRIX: Option<crate::vm::MatrixHandler<Self>> = Some(|backend, request| {
+		backend.matrices.push(matrices::Matrix {
+			capture: request.capture,
+			evidence: request.matrix.evidence_identity(),
+			targets: request.targets.to_vec(),
+			controls: request.controls.to_vec(),
+			adjoint: request.adjoint,
+		});
+		Ok(())
+	});
 
 	fn apply_prepared_gate(&mut self, id: DispatchId, request: GateRequest<'_>) -> io::Result<()> {
 		self.prepared.push((id, addresses(request)));
@@ -612,4 +623,5 @@ fn the_publication_and_scratch_are_mandatory_even_without_any_lanes() -> Result<
 	))
 }
 
+mod matrices;
 mod profiles;

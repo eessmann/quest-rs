@@ -194,6 +194,16 @@ pub(super) fn exercise_source(
 	expected: &Expected,
 ) -> Result<()> {
 	let (_, trials) = source_trials(program, inputs, expected)?;
+	exercise_linked(program, runnable, inputs, expected, &trials)
+}
+
+pub(super) fn exercise_linked<B: Observations>(
+	program: &crate::vm::reference::Comparison,
+	runnable: crate::vm::direct::Runnable<'_>,
+	inputs: &RunInputs,
+	expected: &Expected,
+	trials: &[Trial<B>],
+) -> Result<()> {
 	let limits = source_limits(program, expected);
 	let dispatch =
 		crate::vm::direct::prepared::prepare_dispatch(runnable, InterpreterLimits::default())?;

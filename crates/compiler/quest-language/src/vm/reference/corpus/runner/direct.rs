@@ -272,6 +272,7 @@ fn both_checked_handlers_are_admitted_before_any_effect_and_receive_ordered_wire
 	let mut matrix = Effects::<true, false>::default();
 	let mut channel = Effects::<false, true>::default();
 	let mut full = Effects::<true, true>::default();
+	let dispatch = direct::prepared::prepare_dispatch(runnable, limits)?;
 	for (err, expected) in [
 		(
 			direct::run(runnable, &mut matrix, &inputs, limits)
@@ -285,13 +286,24 @@ fn both_checked_handlers_are_admitted_before_any_effect_and_receive_ordered_wire
 				.or_fail()?,
 			"matrix",
 		),
+		(
+			direct::run_prepared(runnable, &dispatch, &mut matrix, &inputs, limits)
+				.err()
+				.or_fail()?,
+			"channel",
+		),
+		(
+			direct::run_prepared(runnable, &dispatch, &mut channel, &inputs, limits)
+				.err()
+				.or_fail()?,
+			"matrix",
+		),
 	] {
 		verify_true!(matches!(err.cause, RuntimeCause::Unsupported(name) if name==expected))?;
 	}
 	verify_true!(matrix.seen.is_empty() && channel.seen.is_empty())?;
 	direct::run(runnable, &mut full, &inputs, limits)?;
 	verify_eq!(full.seen, ["gate", "all", "matrix", "pair", "channel"])?;
-	let dispatch = direct::prepared::prepare_dispatch(runnable, limits)?;
 	verify_eq!(
 		dispatch
 			.matrices()

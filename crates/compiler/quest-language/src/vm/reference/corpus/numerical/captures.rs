@@ -13,6 +13,15 @@ use std::f64::consts::FRAC_1_SQRT_2;
 type Built = Program<Constructed>;
 
 fn columns(fixture: &Fixture<'_>, inputs: &RunInputs, expected: &Expected) -> Result<()> {
+	check_columns::<false>(fixture, inputs, expected)?;
+	check_columns::<true>(fixture, inputs, expected)
+}
+
+fn check_columns<const DENSITY: bool>(
+	fixture: &Fixture<'_>,
+	inputs: &RunInputs,
+	expected: &Expected,
+) -> Result<()> {
 	verify_that!(fixture.plan.num_qubits(), le(4))?;
 	let mut starts = Vec::new();
 	let last = (1usize << fixture.plan.num_qubits()).saturating_sub(1);
@@ -20,12 +29,11 @@ fn columns(fixture: &Fixture<'_>, inputs: &RunInputs, expected: &Expected) -> Re
 		(0, C::from(FRAC_1_SQRT_2)),
 		(last, C::new(0., FRAC_1_SQRT_2)),
 	];
-	for density in [false, true] {
-		for column in 0..=last {
-			starts.push(Dense::new(fixture.plan, &[(column, C::ONE)], density, 0));
-		}
-		starts.push(Dense::new(fixture.plan, &plus, density, 3));
+
+	for column in 0..=last {
+		starts.push(Dense::<DENSITY>::new(fixture.plan, &[(column, C::ONE)], 0));
 	}
+	starts.push(Dense::<DENSITY>::new(fixture.plan, &plus, 3));
 	fixture.compare(starts, inputs, expected)?;
 	Ok(())
 }

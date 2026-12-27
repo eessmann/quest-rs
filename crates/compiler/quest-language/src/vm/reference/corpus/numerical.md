@@ -14,8 +14,20 @@ The language unit tests depend on the compiler only for testing. This lets
 [the fixtures](numerical/mod.rs) call the real `circuit!`, `ProgramBuilder`
 and finite import APIs. Cargo builds a separate language library for the
 frontend. The tests transfer the original syntax through Serde, admit it
-again in the test crate, and pass the actual binary64 captures to all three
-runs. They borrow the retained numerical and oracle banks directly.
+again in the test crate, and pass the actual binary64 captures to each
+run. The draft and original linear paths borrow the retained numerical
+and oracle banks directly.
+
+For compiled fixtures with scalar or numerical captures and no legacy
+oracle declarations, the tests
+[reconstruct the capture inputs](numerical/bank.rs) in the test crate.
+They replay exact constants, copy matrix entries and signs, and retain
+operator evidence and channel tolerances through fresh admission. The
+checked routine linker binds those values to the original syntax. Direct
+and prepared execution then borrow each matrix or channel from that
+snapshot and compare the same starts against the draft. The [typed
+routine cases](numerical/coherent.rs) exercise nested numerical imports
+against independently calculated complex columns.
 The comparison starts from the original syntax of each structured program.
 Some tests import an already optimized or synthesized finite region. Both
 interpreters receive that same import. Neither interpreter derives its input
@@ -52,6 +64,20 @@ the same incoming density matrix. State-vector reset samples and clears a
 bit. Density reset traces it out and puts it in state zero without a draw.
 Failures compare cause, location, context, progress and random stream
 position, leaving the register unread.
+
+The [borrowed request checks](numerical/requests.rs) include a channel
+on a reversed target pair, a state vector that must reject a reachable
+channel before reset, and a scalar on a zero-wire register. The scalar
+2i multiplies the vector by 2i and the density matrix by 4. The two
+representations have identical dimensions in this case. The backend
+that advertises channel support always constructs density matrices.
+
+The [recorder property](runner/prepared/matrices.rs) permutes four wires,
+varies both control signs, direction and per-operator unitary evidence,
+and invokes one numerical routine twice. It checks the actual borrowed
+matrix and zero-target phase requests against both call sites. The
+phase uses one late-bound lane with different wires and directions.
+The test uses 48 reproducible ChaCha cases with shrinking.
 
 [Constructed numerical programs](numerical/constructed/mod.rs) include
 the prepared-reuse book example at both bindings, distinct and shared

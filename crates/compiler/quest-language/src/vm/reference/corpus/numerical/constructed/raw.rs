@@ -33,20 +33,16 @@ fn execute(
 			},
 		);
 	}
-	let mut starts = Vec::new();
-	for density in [false, true] {
-		for col in 0..(1usize << width) {
-			starts.push(Dense::from_banks(
-				width,
-				&oracles,
-				&payloads,
-				&[(col, C::ONE)],
-				density,
-				0,
-			));
-		}
-	}
-	runner::exercise_with(&source, inputs, expected, captures, width, starts)?;
+	let columns = 0..(1usize << width);
+	let vectors = columns
+		.clone()
+		.map(|col| Dense::<false>::from_banks(width, &oracles, &payloads, &[(col, C::ONE)], 0))
+		.collect();
+	runner::exercise_with(&source, inputs, expected, captures, width, vectors)?;
+	let densities = columns
+		.map(|col| Dense::<true>::from_banks(width, &oracles, &payloads, &[(col, C::ONE)], 0))
+		.collect();
+	runner::exercise_with(&source, inputs, expected, captures, width, densities)?;
 	Ok(())
 }
 

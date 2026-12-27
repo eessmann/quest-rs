@@ -72,8 +72,17 @@ pub(crate) fn linked(
 	syntax: &crate::syntax::Module,
 	limits: CompileLimits,
 ) -> Result<crate::ssa::VerifiedRoutineProgram, SemanticError> {
+	linked_with_captures(syntax, &crate::ssa::Captures::default(), limits)
+}
+
+#[cfg(test)]
+pub(crate) fn linked_with_captures(
+	syntax: &crate::syntax::Module,
+	captures: &crate::ssa::Captures,
+	limits: CompileLimits,
+) -> Result<crate::ssa::VerifiedRoutineProgram, SemanticError> {
 	Ok(
-		declarations::structured(syntax, &crate::ssa::Captures::default(), &[], &[], limits)?
+		declarations::structured(syntax, captures, &[], &[], limits)?
 			.verified()
 			.clone(),
 	)
