@@ -3,7 +3,7 @@ use super::{
 	Block, Context, ErrorKind, Instruction, K, Owner, SemanticError, Signature, Type,
 	modifiers_check, place_type, slot,
 };
-use crate::ssa::{CallArgument, Place, ValueId, verify::tables::Modifiers};
+use crate::ssa::{CallArgument, Place, Repetition, ValueId, verify::tables::Modifiers};
 
 // Collect the count alongside the other facts about each definition.
 // The signature check below independently requires one value before
@@ -16,7 +16,13 @@ pub(in crate::ssa::verify) fn last_invocation<R: Owner>(
 		&& let Some(value) = item.results.first()
 		&& value.ty != Type::Memory
 	{
-		let count = std::num::NonZeroUsize::new(call.repeat.get()).ok_or_else(|| {
+		let Repetition::Fixed(repeat) = call.repeat else {
+			return Err(SemanticError::invalid(
+				"a procedure result requires a fixed positive count",
+			)
+			.at(item.span));
+		};
+		let count = std::num::NonZeroUsize::new(repeat.get()).ok_or_else(|| {
 			SemanticError::invalid("a procedure result requires at least one invocation")
 				.at(item.span)
 		})?;
@@ -61,7 +67,17 @@ pub(super) fn verify<R: Owner>(
 	}
 	let mut operands = match modifiers {
 		Modifiers::Gate(items) => modifiers_check(context, items)?,
-		Modifiers::Call(call) => call.controls.len(),
+		Modifiers::Call(call) => {
+			super::repetition(
+				context,
+				&call.repeat,
+				matches!(
+					destination.body,
+					super::Body::Coherent(_, crate::ssa::RoutineKind::Unitary)
+				),
+			)?;
+			call.controls.len()
+		}
 	};
 	let mut references = Vec::new();
 	for (argument, id) in arguments.iter().zip(destination.parameters) {

@@ -4,7 +4,9 @@
 use super::{
 	Error, Instruction, K, LinearType, LinearValue, Origin, Owner, Ownership, Result, whole,
 };
-use crate::ssa::{CallArgument, Check, GateModifier};
+use crate::ssa::{
+	CallArgument, Check, GateModifier, PowerFactor, Repetition, verify::tables::Modifiers,
+};
 
 impl<'a, R: Owner> Ownership<'a, R> {
 	pub(super) fn checked_take(
@@ -163,7 +165,7 @@ impl<'a, R: Owner> Ownership<'a, R> {
 fn matches_checks<R: Owner>(item: &Instruction<R>, checks: &[Check]) -> bool {
 	let mut remaining = checks.iter();
 	let modifiers = match &item.kind {
-		K::Gate { modifiers, .. } => modifiers.as_slice(),
+		K::Gate { modifiers, .. } => R::modifiers(modifiers),
 		K::Call {
 			arguments,
 			modifiers,
@@ -185,19 +187,23 @@ fn matches_checks<R: Owner>(item: &Instruction<R>, checks: &[Check]) -> bool {
 					}
 				}
 			}
-			match R::modifiers(modifiers) {
-				crate::ssa::verify::tables::Modifiers::Gate(items) => items,
-				crate::ssa::verify::tables::Modifiers::Call(_) => &[],
-			}
+			R::modifiers(modifiers)
 		}
-		_ => &[],
+		_ => Modifiers::Gate(&[]),
 	};
-	for modifier in modifiers {
-		if let GateModifier::Power(id) = modifier
-			&& !matches!(remaining.next(), Some(Check::Power(actual)) if actual == id)
-		{
-			return false;
-		}
-	}
-	remaining.all(|check| matches!(check, Check::Selection { .. }))
+	let mut next = |id| matches!(remaining.next(), Some(Check::Power(actual)) if actual == id);
+	let matches = match modifiers {
+		Modifiers::Gate(items) => items.iter().all(|m| match m {
+			GateModifier::Power(id) => next(id),
+			_ => true,
+		}),
+		Modifiers::Call(call) => match &call.repeat {
+			Repetition::Fixed(_) => true,
+			Repetition::Loop(factors) => factors.iter().all(|factor| match factor {
+				PowerFactor::Known(_) => true,
+				PowerFactor::Value(id) => next(id),
+			}),
+		},
+	};
+	matches && remaining.all(|check| matches!(check, Check::Selection { .. }))
 }

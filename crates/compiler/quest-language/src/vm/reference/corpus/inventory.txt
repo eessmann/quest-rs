@@ -55,8 +55,9 @@ Run Rej Gen Cap  Source
   7   0   0   5  crates/compiler/quest-compile/tests/unified_program.rs
   1   0   0   4  crates/compiler/quest-compile/tests/worker_contract.rs
   3   0   1   0  crates/compiler/quest-language/examples/verify_ssa.rs
-  5   0   0   0  crates/compiler/quest-language/src/semantic/linear/routines/tests.rs
+  6   0   0   0  crates/compiler/quest-language/src/semantic/linear/routines/tests.rs
   7   0   0   0  crates/compiler/quest-language/src/semantic/linear/tests.rs
+  1   0   0   0  crates/compiler/quest-language/src/vm/reference/corpus/runner/counted.qasm
   1   0   0   0  crates/compiler/quest-language/src/vm/reference/corpus/runner/nested_call.qasm
   1   0   0   0  crates/compiler/quest-language/src/vm/reference/corpus/runner/repeated_adjoint.qasm
   1   0   0   0  crates/compiler/quest-language/src/vm/reference/corpus/runner/static_phase.qasm

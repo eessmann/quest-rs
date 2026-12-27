@@ -2,8 +2,8 @@
 //! their IDs and the call modifier representation differ between forms.
 use crate::semantic::SemanticError;
 use crate::ssa::{
-	self, BlockId, CallModifiers, CoherentBody, GateModifier, ProgramId, Region, RegionId, Routine,
-	RoutineBody, RoutineId, RoutineKind, Slot, SlotId, Type, ValueId,
+	self, BlockId, CallModifiers, CoherentBody, GateModifier, ProgramId, Region, RegionId,
+	Repetition, Routine, RoutineBody, RoutineId, RoutineKind, Slot, SlotId, Type, ValueId,
 };
 
 pub(super) type Block<R> = ssa::Block<R, <R as Owner>::Modifiers>;
@@ -64,7 +64,7 @@ impl Body<'_> {
 
 pub(super) enum Modifiers<'a> {
 	Gate(&'a [GateModifier]),
-	Call(&'a CallModifiers),
+	Call(&'a CallModifiers<Repetition>),
 }
 
 pub(super) trait Owner: Copy + Eq + 'static {
@@ -125,7 +125,7 @@ impl Owner for RegionId {
 impl Owner for RoutineId {
 	type Candidate = ssa::RoutineProgram;
 	type Row = Routine;
-	type Modifiers = CallModifiers;
+	type Modifiers = CallModifiers<Repetition>;
 
 	fn tables(program: &Self::Candidate) -> Tables<'_, Self> {
 		Tables {
@@ -158,7 +158,7 @@ impl Owner for RoutineId {
 			},
 		}
 	}
-	fn operands(kind: &ssa::InstructionKind<Self, CallModifiers>) -> Vec<ValueId> {
+	fn operands(kind: &ssa::InstructionKind<Self, Self::Modifiers>) -> Vec<ValueId> {
 		kind.classical_operands()
 	}
 	fn modifiers(modifiers: &Self::Modifiers) -> Modifiers<'_> {

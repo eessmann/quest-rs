@@ -43,8 +43,9 @@ pub use program::{BackendRequirements, Region};
 pub use publication::VerifiedProgram;
 pub use routine::captures::Captures;
 pub use routine::{
-	CallModifiers, CoherentBody, CoherentInstruction, CoherentOperation, PhaseTerm, RepeatCount,
-	Routine, RoutineAngle, RoutineBinding, RoutineBody, RoutineKind, RoutineProgram,
+	CallModifiers, CoherentBody, CoherentInstruction, CoherentOperation, PhaseTerm, PowerFactor,
+	RepeatCount, Repetition, Routine, RoutineAngle, RoutineBinding, RoutineBody, RoutineKind,
+	RoutineProgram,
 };
 pub use types::{Access, AccessMode, Effect, GateModifier, Interface, Place, Slot, Type, Value};
 pub use verify::routines::{RoutineRequirements, VerifiedRoutineProgram};

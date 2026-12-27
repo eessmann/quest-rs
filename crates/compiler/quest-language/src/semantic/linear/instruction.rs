@@ -4,7 +4,7 @@ use crate::semantic::draft;
 
 impl<R: super::Destination> Builder<'_, R> {
 	pub(super) fn lower(
-		&self,
+		&mut self,
 		source: Draft,
 	) -> Result<(super::Kind<R>, Vec<Place>), super::SemanticError> {
 		let memory = self.memory;
@@ -60,7 +60,7 @@ impl<R: super::Destination> Builder<'_, R> {
 					K::Gate {
 						gate,
 						arguments,
-						modifiers,
+						modifiers: R::modifiers(self.facts, modifiers, self.values)?,
 					},
 					operands,
 				));
@@ -95,7 +95,7 @@ impl<R: super::Destination> Builder<'_, R> {
 					K::Call {
 						region: R::id(region),
 						arguments,
-						modifiers: R::modifiers(self.facts, modifiers)?,
+						modifiers: R::modifiers(self.facts, modifiers, self.values)?,
 						memory,
 					},
 					places,

@@ -9,7 +9,8 @@ use super::{CompileLimits, Destination, SemanticError, Values, budget::bytes, ss
 use crate::{
 	semantic::{compile::CheckedDraft, validate::GateDecisions},
 	ssa::{
-		CallModifiers, GateModifier, RegionId, Routine, RoutineBody, RoutineId, RoutineKind, Type,
+		CallModifiers, GateModifier, PowerFactor, RegionId, Repetition, Routine, RoutineBody,
+		RoutineId, RoutineKind, Type,
 	},
 };
 
@@ -24,7 +25,7 @@ struct Lowered {
 }
 
 impl Destination for RoutineId {
-	type Modifiers = CallModifiers;
+	type Modifiers = CallModifiers<Repetition>;
 	type Facts = GateDecisions;
 	fn id(region: RegionId) -> Self {
 		Self::new(region.owner(), region.index())
@@ -32,49 +33,105 @@ impl Destination for RoutineId {
 	fn modifiers(
 		gates: &GateDecisions,
 		raw: Vec<GateModifier>,
-	) -> Result<CallModifiers, SemanticError> {
-		use crate::quantum::ControlState;
-		let mut controls = Vec::new();
-		let mut adjoint = false;
-		let mut product = 1i128;
-		for modifier in raw {
-			match modifier {
-				GateModifier::Inverse | GateModifier::Adjoint => adjoint = !adjoint,
-				GateModifier::Power(id) => {
-					let factor = gates.powers.get(&id).ok_or_else(|| {
-						SemanticError::new(
-							crate::semantic::ErrorKind::Capability,
-							"dynamic power requires an effectful loop",
-						)
-					})?;
-					product = product
-						.checked_mul(*factor)
-						.ok_or_else(|| SemanticError::budget("gate power product overflow"))?;
-				}
-				GateModifier::Control { positive, count } => {
-					let state = if positive {
-						ControlState::One
-					} else {
-						ControlState::Zero
-					};
-					controls.extend(std::iter::repeat_n(state, count));
-				}
-			}
+		budget: &mut Values,
+	) -> Result<Self::Modifiers, SemanticError> {
+		let powers = power_ids(&raw);
+		if powers.clone().all(|id| gates.powers.contains_key(&id)) {
+			let fixed = coherent_modifiers(gates, &raw)?;
+			return Ok(CallModifiers {
+				controls: fixed.controls,
+				adjoint: fixed.adjoint,
+				repeat: Repetition::Fixed(fixed.repeat),
+			});
 		}
-		let magnitude = usize::try_from(product.unsigned_abs())
-			.map_err(|_| SemanticError::budget("gate repetition count overflow"))?;
+
+		// Resolve the entire product on the chosen path. A dynamic zero
+		// can prevent a later overflow. Include check storage before
+		// growing a checked take, independent of the loop's trip count.
+		let count = powers.clone().count();
+		budget.charge(
+			count,
+			bytes(
+				count,
+				const { size_of::<PowerFactor>() + 2 * size_of::<ssa::Check>() },
+			)?,
+		)?;
+		let mut factors = Vec::with_capacity(count);
+		for id in powers {
+			factors.push(match gates.powers.get(&id) {
+				Some(&value) => PowerFactor::Known(value),
+				None => PowerFactor::Value(id),
+			});
+		}
+		let (controls, adjoint) = signs(&raw);
 		Ok(CallModifiers {
 			controls,
-			adjoint: adjoint ^ (product < 0),
-			repeat: ssa::RepeatCount::ONE.checked_mul(magnitude)?,
+			adjoint,
+			repeat: Repetition::Loop(factors),
 		})
 	}
-	fn checks(_: &Self::Modifiers) -> &[GateModifier] {
-		&[]
+	fn powers(modifiers: &Self::Modifiers) -> impl Iterator<Item = ssa::ValueId> {
+		modifiers.repeat.powers()
+	}
+	fn may_invert(_: &Self::Modifiers) -> bool {
+		// Raw exactness requirements have already been checked.
+		false
 	}
 	fn inline(gate: bool) -> bool {
 		gate
 	}
+}
+
+fn power_ids(raw: &[GateModifier]) -> impl Iterator<Item = ssa::ValueId> + Clone {
+	raw.iter().filter_map(|modifier| match modifier {
+		GateModifier::Power(id) => Some(*id),
+		_ => None,
+	})
+}
+
+fn signs(raw: &[GateModifier]) -> (Vec<crate::quantum::ControlState>, bool) {
+	use crate::quantum::ControlState;
+	let mut controls = Vec::new();
+	let mut adjoint = false;
+	for modifier in raw {
+		match *modifier {
+			GateModifier::Inverse | GateModifier::Adjoint => adjoint = !adjoint,
+			GateModifier::Power(_) => {}
+			GateModifier::Control { positive, count } => {
+				let state = if positive {
+					ControlState::One
+				} else {
+					ControlState::Zero
+				};
+				controls.extend(std::iter::repeat_n(state, count));
+			}
+		}
+	}
+	(controls, adjoint)
+}
+
+fn coherent_modifiers(
+	gates: &GateDecisions,
+	raw: &[GateModifier],
+) -> Result<CallModifiers, SemanticError> {
+	let mut product = 1_i128;
+	for id in power_ids(raw) {
+		let factor = gates
+			.powers
+			.get(&id)
+			.ok_or_else(|| SemanticError::invalid("unresolved power inside a gate"))?;
+		product = product
+			.checked_mul(*factor)
+			.ok_or_else(|| SemanticError::budget("gate power product overflow"))?;
+	}
+	let magnitude = usize::try_from(product.unsigned_abs())
+		.map_err(|_| SemanticError::budget("gate repetition count overflow"))?;
+	let (controls, adjoint) = signs(raw);
+	Ok(CallModifiers {
+		controls,
+		adjoint: adjoint ^ (product < 0),
+		repeat: ssa::RepeatCount::ONE.checked_mul(magnitude)?,
+	})
 }
 
 fn lower(source: CheckedDraft, limits: CompileLimits) -> Result<Lowered, SemanticError> {

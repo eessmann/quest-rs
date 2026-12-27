@@ -137,6 +137,14 @@ pub(super) fn admit<R: Owner>(
 		linear = sum([linear, block.linear_arguments.len()])?;
 		for item in &block.instructions {
 			nodes = sum([nodes, item.results.len()])?;
+			// A candidate can reuse the same value in arbitrarily many
+			// factors. Bound the checks before constructing operand lists.
+			if let K::Gate { modifiers, .. } | K::Call { modifiers, .. } = &item.kind
+				&& let super::tables::Modifiers::Call(call) = R::modifiers(modifiers)
+				&& let crate::ssa::Repetition::Loop(factors) = &call.repeat
+			{
+				nodes = sum([nodes, factors.len()])?;
+			}
 			// Repeating a single input in successive array literals can
 			// multiply the payload while the candidate itself stays small.
 			for result in &item.results {

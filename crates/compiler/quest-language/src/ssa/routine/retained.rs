@@ -102,3 +102,18 @@ impl Heap for super::CallModifiers {
 		super::bytes::<crate::quantum::ControlState>(self.controls.capacity())
 	}
 }
+
+impl Heap for super::CallModifiers<super::Repetition> {
+	fn heap(&self) -> Result<usize, SemanticError> {
+		let factors = match &self.repeat {
+			super::Repetition::Fixed(_) => 0,
+			super::Repetition::Loop(values) => {
+				super::bytes::<super::PowerFactor>(values.capacity())?
+			}
+		};
+		sum([
+			super::bytes::<crate::quantum::ControlState>(self.controls.capacity())?,
+			factors,
+		])
+	}
+}
