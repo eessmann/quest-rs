@@ -74,6 +74,7 @@ pub use quest_language::semantic::builder::{
 	GateDefinition, Int, Local, Modifier, Procedure, Qubit, QubitArrayParameter, QubitParameter,
 	RankedArray, RankedArrayRef, Signature, Subroutine, Uint, ValueParameter,
 };
+pub use quest_language::{Effectful, Numerical, Routine, Unitary};
 
 pub use quest_language::quantum::provenance::{
 	ExpansionLimits, ProvenanceGraph, ProvenanceId, ProvenanceNode,

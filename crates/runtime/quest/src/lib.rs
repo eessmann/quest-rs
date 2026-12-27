@@ -67,3 +67,4 @@ pub use quest_compile::{
 	ApproximateBeamPasses, BeamCertificate, BeamMitmStatus, BeamWorkerDisposition,
 	BeamWorkerFamily, BeamWorkerTraceEntry, MeetInTheMiddlePasses, ZxPasses, ZxReport, optimizer,
 };
+pub use quest_compile::{Effectful, Numerical, Routine, Unitary};

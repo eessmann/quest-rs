@@ -21,6 +21,8 @@ pub mod qasm;
 pub mod quantum;
 /// Project-wide exact rational storage and checked conversion.
 pub mod rational;
+/// Shared, typed routine handles.
+pub mod routine;
 /// Typed structured semantic admission.
 pub mod semantic;
 /// Immutable, caller-identified source snapshots and checked byte spans.
@@ -39,4 +41,5 @@ pub use diagnostic::{Diagnostic, DiagnosticCause, DiagnosticCode, Stage};
 pub use gates::GateKind;
 pub use matrix::{KrausChannel, MatrixPolicy, NumericalOperator};
 pub use payload::QuantumPayload;
+pub use routine::{Effectful, Numerical, Routine, Unitary};
 pub use source::{SourceError, SourceId, SourceMap, SourceSnapshot, SourceSpan};
