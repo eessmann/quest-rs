@@ -2,7 +2,7 @@
 use super::super::StructuredOccurrence;
 use super::super::exact::{ResolvedGate, Wire};
 use crate::{LanguageError, RBig};
-use quest_language::{GateKind as G, SourceSpan, ssa};
+use quest_language::{GateKind as G, ssa};
 use quest_math::{ExactCertificate, Gate as M, Limits, Operation, Sequence};
 
 type Result<T> = std::result::Result<T, StructuredWorkerError>;
@@ -133,7 +133,7 @@ pub(super) fn as_sequence(gates: &[ResolvedGate], wires: &[Wire]) -> Option<Sequ
 pub(super) fn lower_operation(
 	operation: &Operation,
 	wires: &[Wire],
-	span: Option<SourceSpan>,
+	source: (usize, Option<quest_language::SourceSpan>),
 ) -> Result<Vec<ResolvedGate>> {
 	if operation.gate == M::W {
 		// Every scalar omega is retained as the exact chronological word H,S,H,S,H,S.
@@ -151,7 +151,7 @@ pub(super) fn lower_operation(
 					controls: operation.controls.clone(),
 				},
 				wires,
-				span,
+				source,
 			)?);
 		}
 		return Ok(output);
@@ -200,13 +200,15 @@ pub(super) fn lower_operation(
 		wires: operands,
 		controls: controls.iter().map(|c| c.positive).collect(),
 		inverse,
-		span,
+		span: source.1,
+		origin: source.0,
+		original: None,
 	}])
 }
 pub(super) fn lower(
 	sequence: &Sequence,
 	wires: &[Wire],
-	span: Option<SourceSpan>,
+	source: (usize, Option<quest_language::SourceSpan>),
 	limits: Limits,
 ) -> Result<Vec<ResolvedGate>> {
 	let count = sequence
@@ -223,7 +225,7 @@ pub(super) fn lower(
 		.try_reserve_exact(count)
 		.map_err(|_| budget("worker lowering allocation"))?;
 	for operation in &sequence.operations {
-		gates.extend(lower_operation(operation, wires, span)?);
+		gates.extend(lower_operation(operation, wires, source)?);
 	}
 	let reconstructed =
 		as_sequence(&gates, wires).ok_or(LanguageError::Unsupported("worker lowering"))?;

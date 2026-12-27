@@ -65,6 +65,7 @@ fn every_construction_site_has_a_disposition() -> Result<()> {
 		("typed-rotation", rotations(0.25, 0, 1)?),
 		("adjoint", adjoint()?),
 		("select-conjugation", select_conjugation()?),
+		("opaque-pair", opaque_pair()?),
 		("increment", increment()?),
 		("update", update()?),
 		("observe", observe()?),
@@ -78,6 +79,22 @@ fn every_construction_site_has_a_disposition() -> Result<()> {
 		verify_true!(counts.insert(name, rows).is_none())?;
 	}
 	verify_eq!(counts, required)
+}
+
+fn opaque_pair() -> Result<Builder> {
+	let mut b = Builder::new()?;
+	let q = [b.qubit("q", 1)?];
+	for gate in [
+		GateKind::X,
+		GateKind::X,
+		GateKind::H,
+		GateKind::H,
+		GateKind::S,
+		GateKind::S,
+	] {
+		b.gate(gate, &[], &q)?;
+	}
+	Ok(b)
 }
 
 fn tutorial_loop() -> Result<Builder> {
