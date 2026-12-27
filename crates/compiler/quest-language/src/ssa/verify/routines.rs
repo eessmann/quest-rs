@@ -6,7 +6,8 @@ use crate::{
 	diagnostic::ResourceKind,
 	semantic::{CompileLimits, SemanticError, retained::sum},
 	ssa::{
-		Captures, ProgramId, RoutineId, RoutineProgram, SnapshotId,
+		Block, BlockHandle, BlockId, CallModifiers, Captures, ProgramId, Repetition, RoutineId,
+		RoutineProgram, SnapshotId,
 		routine::captures::{self, BoundCandidate},
 	},
 };
@@ -164,6 +165,37 @@ impl VerifiedRoutineProgram {
 	#[must_use]
 	pub fn requirements(&self) -> RoutineRequirements {
 		self.0.requirements
+	}
+
+	/// Bind a local position to this immutable snapshot before editing.
+	#[cfg_attr(
+		not(test),
+		expect(dead_code, reason = "awaits the structured pass switch")
+	)]
+	pub(crate) fn block_handle(&self, block: BlockId) -> Option<BlockHandle> {
+		let handle = BlockHandle {
+			snapshot: self.snapshot(),
+			block,
+		};
+		self.block(handle).map(|_| handle)
+	}
+
+	pub(crate) fn block(
+		&self,
+		handle: BlockHandle,
+	) -> Option<&Block<RoutineId, CallModifiers<Repetition>>> {
+		if handle.snapshot() != self.snapshot() {
+			return None;
+		}
+		self.program()
+			.blocks
+			.get(handle.id().index())
+			.filter(|block| block.id == handle.id())
+	}
+
+	/// This whole bank can be shared when an edit preserves capture keys.
+	pub(crate) fn capture_bytes(&self) -> usize {
+		self.0.bound.capture_bytes()
 	}
 
 	/// Reachable capture keys, matrices and their ordered raw control signs.

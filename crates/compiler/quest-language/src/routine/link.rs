@@ -3,6 +3,11 @@
 mod admit;
 mod cfg;
 mod forward;
+#[cfg_attr(
+	not(test),
+	expect(dead_code, reason = "awaits the structured pass switch")
+)]
+mod prune;
 use super::{Entry, FiniteHistory, Kind, Routine, check};
 use crate::{
 	Angle, ParameterId, QuantumPayload, SourceId, SourceSpan,
@@ -209,7 +214,12 @@ impl<'a> Plan<'a> {
 			.is_some_and(|(selected, row)| selected.snapshot == source.snapshot && row.id == id)
 	}
 
-	fn closure(&mut self, mut cursor: usize, admission: &mut admit::Admission) -> Result<()> {
+	fn closure(
+		&mut self,
+		mut cursor: usize,
+		admission: &mut admit::Admission,
+		keep: impl Fn(BlockId) -> bool,
+	) -> Result<()> {
 		let mut by_routine = BTreeMap::<Origin, Vec<&cfg::Block>>::new();
 		for source in &self.sources {
 			for (index, block) in source.program.blocks.iter().enumerate() {
@@ -217,6 +227,9 @@ impl<'a> Plan<'a> {
 					|| source.program.routine(block.region).is_none()
 				{
 					return Err(SemanticError::invalid("invalid block owner"));
+				}
+				if !keep(block.id) {
+					continue;
 				}
 				by_routine
 					.entry((source.snapshot, block.region))
@@ -270,7 +283,7 @@ impl<'a> Plan<'a> {
 		}
 		for &source in &self.sources {
 			for block in &source.program.blocks {
-				if self.selected(source, block.region) {
+				if keep(block.id) && self.selected(source, block.region) {
 					self.blocks.push((source, block));
 				}
 			}
@@ -343,7 +356,7 @@ impl<'a> Plan<'a> {
 				return Err(SemanticError::invalid("duplicate or foreign import"));
 			}
 		}
-		plan.closure(caller.routines.len(), admission)?;
+		plan.closure(caller.routines.len(), admission, |_| true)?;
 		for import in imports {
 			let alias = plan
 				.ids
@@ -359,6 +372,7 @@ impl<'a> Plan<'a> {
 	}
 }
 
+#[derive(Default)]
 struct Bank {
 	scalars: Vec<ScalarValue>,
 	exact: BTreeMap<usize, Angle>,
@@ -472,6 +486,9 @@ impl Rebase<'_> {
 			return Ok(None);
 		};
 
+		if source.snapshot.is_none() {
+			return Ok(Some(span));
+		}
 		let origin = source
 			.lineage
 			.and_then(|l| l.sources.get(&span.source()))
@@ -709,70 +726,14 @@ pub fn with_sources(
 	}
 	let plan = Plan::collect(caller, captures, imports, &mut admission)?;
 	let ids = reserve_sources(sources, &mut admission)?;
-	admission.copies(&plan)?;
-	let slots = plan
-		.forwards
-		.iter()
-		.try_fold(plan.slots.len(), |count, (view, _)| {
-			sum([count, view.slots()?])
-		})?;
-	let mut program = RoutineProgram::with_capacity(
-		sum([plan.rows.len(), plan.forwards.len()])?,
-		plan.blocks.len(),
-		slots,
+	admission.copies(&plan, Some(caller))?;
+	let (program, rebase, mut lineage) = rebuild(
+		&plan,
+		Bank::caller(captures),
+		caller_sources(caller, ids),
+		None,
 		limits,
 	)?;
-	let mut rebase = Rebase {
-		plan: &plan,
-		bank: Bank::caller(captures),
-		values: BTreeMap::new(),
-		blocks: BTreeMap::new(),
-		sources: caller_sources(caller, ids),
-		next_source: 0,
-		dest: program.id,
-		angle_owner: program.angle_owner,
-		slots: BTreeMap::new(),
-		linear: BTreeMap::new(),
-	};
-	if caller.routine(caller.entry).is_none() {
-		return Err(SemanticError::invalid("missing template entry"));
-	}
-	rebase.namespaces(&mut program)?;
-	let mapped = plan
-		.blocks
-		.iter()
-		.any(|(source, _)| !source.program.source.is_empty());
-	if mapped {
-		program.source = Vec::with_capacity(plan.blocks.len());
-	}
-	for &(source, block) in &plan.blocks {
-		if mapped {
-			program.source.push(rebase.checkpoints(source, block.id)?);
-		}
-		program.blocks.push(rebase.block(source, block)?);
-	}
-	program.entry = rebase.routine(Source::template(caller, captures), caller.entry)?;
-	let mut lineage = Lineage::default();
-	for &(source, row) in &plan.rows {
-		let definition = rebase.definition(source, row)?;
-		if let (Some(snapshot), origin) = source.origin(row.id) {
-			lineage.origins.insert(definition.id, (snapshot, origin));
-		}
-		if let Some(history) = source
-			.lineage
-			.and_then(|l| l.histories.get(&row.id))
-			.or_else(|| plan.histories.get(&definition.id.index()))
-		{
-			lineage.histories.insert(definition.id, Arc::clone(history));
-		}
-		program.routines.push(definition);
-	}
-	if !plan.forwards.is_empty() {
-		let mut values = program.value_allocator(limits)?;
-		for (view, target) in &plan.forwards {
-			view.append(*target, &mut program, &mut values)?;
-		}
-	}
 	let source = Source::template(caller, captures);
 	let declarations = imports
 		.iter()
@@ -794,4 +755,84 @@ pub fn with_sources(
 		lineage: Some(Arc::new(lineage)),
 		declarations,
 	})
+}
+
+// Both import resolution and pruning use the same definition and use
+// renaming pass. Callers admit the plan before allocating these tables.
+fn rebuild<'a>(
+	plan: &'a Plan<'a>,
+	bank: Bank,
+	sources: Sources,
+	selection: Option<&prune::Selection>,
+	limits: CompileLimits,
+) -> Result<(RoutineProgram, Rebase<'a>, Lineage)> {
+	let template = *plan
+		.sources
+		.first()
+		.ok_or_else(|| SemanticError::invalid("missing template"))?;
+	let caller = template.program;
+	let slots = plan
+		.forwards
+		.iter()
+		.try_fold(plan.slots.len(), |count, (view, _)| {
+			sum([count, view.slots()?])
+		})?;
+	let mut program = RoutineProgram::with_capacity(
+		sum([plan.rows.len(), plan.forwards.len()])?,
+		plan.blocks.len(),
+		slots,
+		limits,
+	)?;
+	let mut rebase = Rebase {
+		plan,
+		bank,
+		values: BTreeMap::new(),
+		blocks: BTreeMap::new(),
+		sources,
+		next_source: 0,
+		dest: program.id,
+		angle_owner: program.angle_owner,
+		slots: BTreeMap::new(),
+		linear: BTreeMap::new(),
+	};
+	if caller.routine(caller.entry).is_none() {
+		return Err(SemanticError::invalid("missing template entry"));
+	}
+	rebase.namespaces(&mut program)?;
+	let mapped = plan
+		.blocks
+		.iter()
+		.any(|(source, _)| !source.program.source.is_empty());
+	if mapped {
+		program.source = Vec::with_capacity(plan.blocks.len());
+	}
+	for &(source, block) in &plan.blocks {
+		if mapped {
+			program.source.push(rebase.checkpoints(source, block.id)?);
+		}
+		program.blocks.push(rebase.block(source, block, selection)?);
+	}
+	program.entry = rebase.routine(template, caller.entry)?;
+	let mut lineage = Lineage::default();
+	for &(source, row) in &plan.rows {
+		let definition = rebase.definition(source, row)?;
+		if let (Some(snapshot), origin) = source.origin(row.id) {
+			lineage.origins.insert(definition.id, (snapshot, origin));
+		}
+		if let Some(history) = source
+			.lineage
+			.and_then(|l| l.histories.get(&row.id))
+			.or_else(|| plan.histories.get(&definition.id.index()))
+		{
+			lineage.histories.insert(definition.id, Arc::clone(history));
+		}
+		program.routines.push(definition);
+	}
+	if !plan.forwards.is_empty() {
+		let mut values = program.value_allocator(limits)?;
+		for (view, target) in &plan.forwards {
+			view.append(*target, &mut program, &mut values)?;
+		}
+	}
+	Ok((program, rebase, lineage))
 }

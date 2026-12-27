@@ -4,7 +4,7 @@
 use super::super::bytes;
 use super::{
 	Captures, CompileLimits, Import, Op, Plan, QuantumPayload, Result, RoutineAngle, RoutineBody,
-	RoutineProgram, SemanticError, check, sum,
+	RoutineProgram, SemanticError, VerifiedRoutineProgram, check, sum,
 };
 use crate::{
 	Angle,
@@ -189,24 +189,43 @@ impl Admission {
 		])?)
 	}
 
-	pub(super) fn inputs(
-		caller: &RoutineProgram,
-		captures: &Captures,
-		imports: &[Import<'_>],
-		limits: CompileLimits,
-	) -> Result<Self> {
+	fn start(program: &RoutineProgram, limits: CompileLimits) -> Result<Self> {
 		let mut admission = Self {
 			remaining: limits,
 			matrices: BTreeSet::new(),
 			histories: BTreeSet::new(),
 			angle_peak: 0,
 		};
+		admission.tables(program)?;
+		// Small roots for the definition, value, origin and capture maps.
+		admission.storage(24 * 1024)?;
+		Ok(admission)
+	}
+
+	pub(super) fn pruning(owner: &VerifiedRoutineProgram, limits: CompileLimits) -> Result<Self> {
+		let mut admission = Self::start(owner.program(), limits)?;
+		admission.storage(owner.retained_bytes())?;
+		// Selected successors, work queue and live block set.
+		admission.index(owner.program().blocks.len())?;
+		Ok(admission)
+	}
+
+	pub(super) fn recheck(mut self, owner: &VerifiedRoutineProgram) -> Result<CompileLimits> {
+		// The verifier charges the same immutable bank in the new owner.
+		self.remaining.storage_bytes = sum([self.remaining.storage_bytes, owner.capture_bytes()])?;
+		Ok(self.remaining)
+	}
+
+	pub(super) fn inputs(
+		caller: &RoutineProgram,
+		captures: &Captures,
+		imports: &[Import<'_>],
+		limits: CompileLimits,
+	) -> Result<Self> {
+		let mut admission = Self::start(caller, limits)?;
 		admission.index(imports.len())?;
 		// One destination ID per declaration, including repeated aliases.
 		admission.storage(bytes::<super::RoutineId>(imports.len())?)?;
-		admission.tables(caller)?;
-		// Small roots for the definition, value, origin and capture maps.
-		admission.storage(24 * 1024)?;
 		admission.captures(captures, false)?;
 		let mut seen = BTreeSet::new();
 		let mut histories = BTreeSet::new();
@@ -273,7 +292,11 @@ impl Admission {
 		Ok(())
 	}
 
-	pub(super) fn copies(&mut self, plan: &Plan<'_>) -> Result<()> {
+	pub(super) fn copies(
+		&mut self,
+		plan: &Plan<'_>,
+		template: Option<&RoutineProgram>,
+	) -> Result<()> {
 		let mut copied = 0;
 		for (_, row) in &plan.rows {
 			if let RoutineBody::Coherent(body) = &row.body {
@@ -321,12 +344,11 @@ impl Admission {
 			self.index(count)?;
 			copied = sum([copied, 2048, bytes::<[u8; 2048]>(count)?])?;
 		}
-		// The borrowed candidate remains available after success or failure.
-		let caller = plan
-			.sources
-			.first()
-			.ok_or_else(|| SemanticError::invalid("missing template"))?;
-		self.storage(caller.program.retained_bytes()?)?;
+		// An unresolved template stays live. A verified pruning input
+		// was charged in full when we started, including its entire bank.
+		if let Some(caller) = template {
+			self.storage(caller.retained_bytes()?)?;
+		}
 		check(
 			ResourceKind::StorageBytes,
 			sum([copied, self.angle_peak])?,

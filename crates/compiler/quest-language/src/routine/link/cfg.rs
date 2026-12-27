@@ -79,8 +79,16 @@ impl Rebase<'_> {
 			.ok_or_else(|| SemanticError::invalid("foreign or missing SSA value"))
 	}
 
-	pub(super) fn block(&mut self, source: Source<'_>, input: &Block) -> Result<Block> {
+	pub(super) fn block(
+		&mut self,
+		source: Source<'_>,
+		input: &Block,
+		selection: Option<&super::prune::Selection>,
+	) -> Result<Block> {
 		let mut block = input.clone();
+		if let Some(selection) = selection {
+			selection.apply(&mut block)?;
+		}
 		block.id = self.block_id(source, block.id)?;
 		block.region = self.routine(source, block.region)?;
 		for predecessor in &mut block.predecessors {
