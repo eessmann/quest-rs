@@ -1,5 +1,6 @@
 //! Hand-edited routine candidates. Exercise acceptance only, without minting
 //! an executable while the whole-table verifier is under construction.
+mod coherent;
 use super::control_flow;
 use crate::{
 	classical::{FloatWidth, ScalarType},

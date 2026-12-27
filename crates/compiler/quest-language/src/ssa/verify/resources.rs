@@ -3,10 +3,14 @@ use super::{Body, CompileLimits, Owner, SemanticError, Tables};
 use crate::{
 	diagnostic::ResourceKind,
 	semantic::{retained::sum, storage_size},
-	ssa::{InstructionKind as K, Type},
+	ssa::{CoherentOperation as Op, InstructionKind as K, RoutineAngle, Type},
 };
 
-fn charge(kind: ResourceKind, requested: usize, limit: usize) -> Result<usize, SemanticError> {
+pub(super) fn charge(
+	kind: ResourceKind,
+	requested: usize,
+	limit: usize,
+) -> Result<usize, SemanticError> {
 	limit.checked_sub(requested).ok_or_else(|| {
 		SemanticError::limit(
 			kind,
@@ -21,6 +25,49 @@ fn bytes(count: usize, size: usize) -> Result<usize, SemanticError> {
 	count
 		.checked_mul(size)
 		.ok_or_else(|| SemanticError::budget("verification working storage overflow"))
+}
+
+// Counting retained angle storage itself walks the source. Admit the
+// doubling stack before that first traversal. The stack is released
+// before verifier allocation, and the retained source already exceeds it.
+fn source_nodes(angles: &[RoutineAngle], storage: usize) -> Result<usize, SemanticError> {
+	let mut total = 0;
+	for angle in angles {
+		if let RoutineAngle::Expression(source) = angle
+			&& source.is_exact()
+		{
+			let nodes = angle_nodes(source)?;
+			let stack = bytes(nodes.max(2), size_of::<[usize; 2]>())?;
+			charge(ResourceKind::StorageBytes, stack, storage)?;
+			total = sum([total, nodes])?;
+		}
+	}
+	Ok(total)
+}
+
+pub(super) fn angle_nodes(angle: &crate::Angle) -> Result<usize, SemanticError> {
+	angle
+		.equivalence_work_estimate()
+		.ok()
+		.and_then(|count| usize::try_from(count).ok())
+		.ok_or_else(|| SemanticError::budget("coherent angle source size overflow"))
+}
+
+fn operand_nodes(op: &Op, storage: usize) -> Result<usize, SemanticError> {
+	match op {
+		Op::Gate { angles, .. } => source_nodes(angles, storage),
+		Op::Matrix { .. } | Op::Fence => Ok(0),
+		Op::Call(binding) => source_nodes(&binding.angles, storage),
+		Op::Conjugation { outside, middle }
+		| Op::Select {
+			zero: outside,
+			one: middle,
+			..
+		} => sum([
+			source_nodes(&outside.angles, storage)?,
+			source_nodes(&middle.angles, storage)?,
+		]),
+	}
 }
 
 pub(super) struct Admission {
@@ -43,7 +90,15 @@ pub(super) fn admit<R: Owner>(
 			blocks = sum([blocks, 1])?;
 			nodes = sum([nodes, body.instructions.len(), body.phase.len()])?;
 			linear = sum([linear, body.linear_arguments.len()])?;
+			for term in &body.phase {
+				let count = source_nodes(std::slice::from_ref(&term.angle), limits.storage_bytes)
+					.map_err(|error| error.at(term.span))?;
+				nodes = sum([nodes, count])?;
+			}
 			for item in &body.instructions {
+				let count = operand_nodes(&item.operation, limits.storage_bytes)
+					.map_err(|error| error.at(item.span))?;
+				nodes = sum([nodes, count])?;
 				linear = sum([linear, item.linear_results.len()])?;
 			}
 		}
@@ -115,4 +170,25 @@ pub(super) fn admit<R: Owner>(
 	])?;
 	remaining.storage_bytes = charge(ResourceKind::StorageBytes, working, limits.storage_bytes)?;
 	Ok(Admission { linear, remaining })
+}
+
+pub(super) fn reserve<T>(
+	count: usize,
+	remaining: &mut CompileLimits,
+) -> Result<Vec<T>, SemanticError> {
+	remaining.storage_bytes = charge(
+		ResourceKind::StorageBytes,
+		bytes(count, size_of::<T>())?,
+		remaining.storage_bytes,
+	)?;
+	let mut space = Vec::new();
+	space
+		.try_reserve_exact(count)
+		.map_err(|_| SemanticError::budget("coherent verifier storage"))?;
+	Ok(space)
+}
+
+pub(super) fn work(count: usize, remaining: &mut CompileLimits) -> Result<(), SemanticError> {
+	remaining.nodes = charge(ResourceKind::CompileNodes, count, remaining.nodes)?;
+	Ok(())
 }

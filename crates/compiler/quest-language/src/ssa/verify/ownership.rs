@@ -1,6 +1,7 @@
 //! The live set starts and ends empty at every block. A consumed entry
 //! remains marked, so IDs cannot be redefined in this or any later block.
 mod checked;
+mod coherent;
 mod operation;
 use super::{Block, Instruction, Owner, Root, SemanticError as Error, Tables};
 use crate::ssa::{InstructionKind as K, LinearId, LinearType, LinearValue, SlotId, Type};
