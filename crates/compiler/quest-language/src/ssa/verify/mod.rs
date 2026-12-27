@@ -7,6 +7,7 @@ mod instruction;
 mod interfaces;
 mod ownership;
 mod resources;
+mod tables;
 use super::Program;
 use crate::{
 	classical::ScalarValue,
@@ -14,19 +15,42 @@ use crate::{
 	ssa::{BackendRequirements, BlockId, Type, ValueId, dominance::Dominance},
 };
 use std::collections::{BTreeMap, BTreeSet};
+use tables::{Block, Body, Instruction, Owner, Signature, Tables};
 
-pub(super) struct Definition<'a> {
+struct Definition<'a> {
 	pub block: BlockId,
 	pub order: usize,
 	pub ty: &'a Type,
 }
-pub(super) struct Context<'a> {
-	pub program: &'a Program,
+
+// Only runnable mains own allocations and program I/O. A coherent root
+// has the same formal interface as a coherent child.
+#[derive(Clone, Copy)]
+enum Root<R> {
+	Main { owner: R, block: BlockId },
+	Coherent,
+}
+
+impl<R: Copy> Root<R> {
+	const fn main(self) -> Option<R> {
+		match self {
+			Self::Main { owner, .. } => Some(owner),
+			Self::Coherent => None,
+		}
+	}
+}
+
+struct Context<'a, R: Owner> {
+	root: Root<R>,
+	pub program: Tables<'a, R>,
 	pub values: BTreeMap<ValueId, Definition<'a>>,
 	pub blocks: Vec<BTreeSet<BlockId>>,
 	pub constants: BTreeMap<ValueId, ScalarValue>,
+	// A repeated procedure defines its classical result on the final
+	// invocation. Memory transport alone needs no invocation.
+	last_invocations: BTreeMap<ValueId, std::num::NonZeroUsize>,
 }
-impl Context<'_> {
+impl<R: Owner> Context<'_, R> {
 	pub fn ty(&self, value: ValueId) -> Result<&Type, SemanticError> {
 		self.values
 			.get(&value)
@@ -43,14 +67,41 @@ pub(super) struct Summary {
 }
 
 pub(super) fn verify(program: &Program, limits: CompileLimits) -> Result<Summary, SemanticError> {
-	let count = resources::admit(program, limits)?;
-	let mut linear = ownership::Ownership::new(program, count);
+	let cfg = control_flow::<crate::ssa::RegionId>(program, limits)?;
+	calls::verify(cfg)
+}
+
+// Keep facts tied to the candidate. Only subsequent verification stages
+// consume this value. It confers no right to execute a routine.
+struct ControlFlow<'a, R: Owner> {
+	context: Context<'a, R>,
+	linear: ownership::Ownership<'a, R>,
+	reachable: BTreeSet<BlockId>,
+	remaining: CompileLimits,
+}
+
+#[cfg(test)]
+mod tests;
+
+fn control_flow<R: Owner>(
+	candidate: &R::Candidate,
+	limits: CompileLimits,
+) -> Result<ControlFlow<'_, R>, SemanticError> {
+	let program = R::tables(candidate);
+	let admitted = resources::admit(&program, limits)?;
+	let mut linear = ownership::Ownership::<R>::new(R::tables(candidate), admitted.linear);
 	let context = definitions::collect(program)?;
+	let program = &context.program;
 
 	interfaces::verify(&context)?;
 	let predecessors = graph::edges(&context)?;
-	for (region, blocks) in program.regions.iter().zip(&context.blocks) {
-		let positions = if region.id == program.entry {
+	for (region, blocks) in program.signatures().zip(&context.blocks) {
+		let Some(entry) = region.body.entry() else {
+			continue;
+		};
+		let positions = if matches!(region.body, Body::Coherent(..)) {
+			Vec::new()
+		} else if Some(region.id) == context.root.main() {
 			program
 				.slots
 				.iter()
@@ -70,16 +121,21 @@ pub(super) fn verify(program: &Program, limits: CompileLimits) -> Result<Summary
 				})
 				.collect()
 		};
-		let dominators = Dominance::new(region.entry, blocks, &predecessors)?;
+		let dominators = Dominance::new(entry, blocks, &predecessors)?;
 		for id in blocks {
 			let block = program
 				.blocks
 				.get(id.index())
 				.ok_or_else(|| SemanticError::invalid("missing block"))?;
-			graph::check_block(&context, block, &dominators)?;
-			linear.block(block, &positions)?;
+			graph::check_block(&context, &region, block, &dominators)?;
+			linear.block(block, &positions, context.root)?;
 		}
 	}
 	let reachable = assignment::verify(&context, &predecessors)?;
-	calls::verify(program, &reachable, limits.call_depth)
+	Ok(ControlFlow {
+		context,
+		linear,
+		reachable,
+		remaining: admitted.remaining,
+	})
 }

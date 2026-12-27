@@ -1,32 +1,45 @@
 //! Region, slot, block, and SSA value-definition ownership verification.
-use super::{BlockId, Context, Definition, Program, Type, ValueId};
+use super::{BlockId, Body, Context, Definition, Owner, Root, Tables, Type, ValueId};
 use crate::{classical::ScalarValue, semantic::SemanticError, ssa};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) fn collect(program: &Program) -> Result<Context<'_>, SemanticError> {
-	if program
-		.regions
-		.get(program.entry.index())
-		.is_none_or(|region| region.id != program.entry)
-	{
-		return Err(SemanticError::invalid("missing program entry"));
-	}
-	for (index, region) in program.regions.iter().enumerate() {
+fn root<R: Owner>(program: &Tables<'_, R>) -> Result<Root<R>, SemanticError> {
+	let entry = program
+		.get(program.entry)
+		.ok_or_else(|| SemanticError::invalid("missing program entry"))?;
+	Ok(match entry.body {
+		Body::Region(region) => Root::Main {
+			owner: entry.id,
+			block: region.entry,
+		},
+		Body::ControlFlow(block, _) => Root::Main {
+			owner: entry.id,
+			block,
+		},
+		Body::Coherent(..) => Root::Coherent,
+	})
+}
+
+pub(super) fn collect<R: Owner>(program: Tables<'_, R>) -> Result<Context<'_, R>, SemanticError> {
+	let root = root(&program)?;
+	for (index, region) in program.signatures().enumerate() {
 		if region.id.owner() != program.id || region.id.index() != index {
 			return Err(SemanticError::invalid(
 				"foreign or duplicate region identity",
 			));
 		}
-		let entry = program
-			.blocks
-			.get(region.entry.index())
-			.ok_or_else(|| SemanticError::invalid("missing region entry"))?;
-		if entry.id != region.entry || entry.region != region.id {
-			return Err(SemanticError::invalid(
-				"region entry belongs to another region",
-			));
+		if let Some(id) = region.body.entry() {
+			let entry = program
+				.blocks
+				.get(id.index())
+				.ok_or_else(|| SemanticError::invalid("missing region entry"))?;
+			if entry.id != id || entry.region != region.id {
+				return Err(SemanticError::invalid(
+					"region entry belongs to another region",
+				));
+			}
 		}
-		for parameter in &region.parameters {
+		for parameter in region.parameters {
 			let slot = program
 				.slots
 				.get(parameter.index())
@@ -44,22 +57,21 @@ pub(super) fn collect(program: &Program) -> Result<Context<'_>, SemanticError> {
 	for (index, slot) in program.slots.iter().enumerate() {
 		if slot.id.owner() != program.id
 			|| slot.id.index() != index
-			|| program
-				.regions
-				.get(slot.region.index())
-				.is_none_or(|region| region.id != slot.region)
+			|| program.get(slot.region).is_none()
 		{
 			return Err(SemanticError::invalid("foreign slot identity"));
 		}
 	}
 	let mut context = Context {
-		program,
+		root,
 		values: BTreeMap::new(),
 		constants: BTreeMap::new(),
-		blocks: vec![BTreeSet::new(); program.regions.len()],
+		last_invocations: BTreeMap::new(),
+		blocks: vec![BTreeSet::new(); program.rows.len()],
+		program,
 	};
-	for (index, block) in program.blocks.iter().enumerate() {
-		if block.id.owner() != program.id
+	for (index, block) in context.program.blocks.iter().enumerate() {
+		if block.id.owner() != context.program.id
 			|| block.id.index() != index
 			|| !block.sealed
 			|| block.terminator.is_none()
@@ -68,11 +80,7 @@ pub(super) fn collect(program: &Program) -> Result<Context<'_>, SemanticError> {
 				"foreign, unsealed, or unterminated block",
 			));
 		}
-		if program
-			.regions
-			.get(block.region.index())
-			.is_none_or(|region| region.id != block.region)
-		{
+		if context.program.get(block.region).is_none() {
 			return Err(SemanticError::invalid("foreign block region"));
 		}
 		context
@@ -87,6 +95,9 @@ pub(super) fn collect(program: &Program) -> Result<Context<'_>, SemanticError> {
 			let order = position
 				.checked_add(1)
 				.ok_or_else(|| SemanticError::budget("instruction position overflow"))?;
+			if let Some((id, count)) = super::instruction::last_invocation(instruction)? {
+				context.last_invocations.insert(id, count);
+			}
 			for value in &instruction.results {
 				context.insert_value(value, block.id, order)?;
 			}
@@ -94,18 +105,18 @@ pub(super) fn collect(program: &Program) -> Result<Context<'_>, SemanticError> {
 	}
 	// Constant indices matter only to classical reference aliasing and
 	// definite assignment. Quantum origins are checked from linear values.
-	if program.slots.iter().any(|slot| {
+	if context.program.slots.iter().any(|slot| {
 		matches!(
 			slot.ty,
 			Type::Array { .. } | Type::Scalar(crate::classical::ScalarType::Bit(_))
 		)
 	}) {
-		context.constants = constant_values(program, &context.values);
+		context.constants = constant_values(&context.program, &context.values);
 	}
 	Ok(context)
 }
-fn constant_values(
-	program: &Program,
+fn constant_values<R: Owner>(
+	program: &Tables<'_, R>,
 	definitions: &BTreeMap<ValueId, Definition<'_>>,
 ) -> BTreeMap<ValueId, ScalarValue> {
 	use ssa::InstructionKind as K;
@@ -137,7 +148,7 @@ fn constant_values(
 	}
 	constants
 }
-impl<'a> Context<'a> {
+impl<'a, R: Owner> Context<'a, R> {
 	fn insert_value(
 		&mut self,
 		value: &'a ssa::Value,

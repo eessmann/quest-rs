@@ -1,10 +1,10 @@
 //! CFG edge validation, dominance-checked uses, and block-level memory-state threading.
-use super::{BlockId, Context, Dominance, Type, ValueId, instruction};
-use crate::{semantic::SemanticError, ssa::Block};
+use super::{Block, BlockId, Context, Dominance, Owner, Signature, Type, ValueId, instruction};
+use crate::semantic::SemanticError;
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) fn edges(
-	context: &Context<'_>,
+pub(super) fn edges<R: Owner>(
+	context: &Context<'_, R>,
 ) -> Result<BTreeMap<BlockId, BTreeSet<BlockId>>, SemanticError> {
 	let mut predecessors: BTreeMap<_, BTreeSet<_>> = context
 		.program
@@ -12,7 +12,7 @@ pub(super) fn edges(
 		.iter()
 		.map(|block| (block.id, BTreeSet::new()))
 		.collect();
-	for block in &context.program.blocks {
+	for block in context.program.blocks {
 		let terminator = block
 			.terminator
 			.as_ref()
@@ -39,7 +39,7 @@ pub(super) fn edges(
 				.insert(block.id);
 		}
 	}
-	for block in &context.program.blocks {
+	for block in context.program.blocks {
 		let recorded = block.predecessors.iter().copied().collect::<BTreeSet<_>>();
 		if recorded.len() != block.predecessors.len()
 			|| predecessors.get(&block.id) != Some(&recorded)
@@ -51,9 +51,9 @@ pub(super) fn edges(
 	}
 	Ok(predecessors)
 }
-fn check_use(
-	context: &Context<'_>,
-	block: &Block,
+fn check_use<R: Owner>(
+	context: &Context<'_, R>,
+	block: &Block<R>,
 	order: usize,
 	value: ValueId,
 	dominators: &Dominance,
@@ -73,9 +73,10 @@ fn check_use(
 	}
 	Ok(())
 }
-pub(super) fn check_block(
-	context: &Context<'_>,
-	block: &Block,
+pub(super) fn check_block<R: Owner>(
+	context: &Context<'_, R>,
+	region: &Signature<'_, R>,
+	block: &Block<R>,
 	dominators: &Dominance,
 ) -> Result<(), SemanticError> {
 	let mut memory = block
@@ -88,13 +89,13 @@ pub(super) fn check_block(
 		let order = position
 			.checked_add(1)
 			.ok_or_else(|| SemanticError::budget("instruction position overflow"))?;
-		for operand in item.kind.operands() {
+		for operand in R::operands(&item.kind) {
 			check_use(context, block, order, operand, dominators)?;
 		}
 		if item.kind.memory().is_some_and(|input| input != memory) {
 			return Err(SemanticError::invalid("effect uses stale memory state"));
 		}
-		instruction::check(context, block, item).map_err(|error| error.at(item.span))?;
+		instruction::check(context, region, block, item).map_err(|error| error.at(item.span))?;
 
 		if let Some(result) = item.results.last().filter(|value| value.ty == Type::Memory) {
 			memory = result.id;
@@ -112,5 +113,5 @@ pub(super) fn check_block(
 			return Err(SemanticError::invalid("edge passes stale memory state"));
 		}
 	}
-	instruction::terminator(context, block, terminator, memory)
+	instruction::terminator(context, region, terminator, memory)
 }
