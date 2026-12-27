@@ -7,7 +7,8 @@ use super::super::vector::{Effect, draw};
 use super::{C, Mat, Plan, runner::Observations};
 use crate::GateKind;
 use crate::vm::{
-	GateRequest, OracleHandler, OracleRequest, PayloadHandler, QuantumBackend, QuantumControl,
+	GateRequest, MatrixHandler, MatrixRequest, OracleHandler, OracleRequest, PayloadHandler,
+	QuantumBackend, QuantumControl,
 };
 use googletest::{Result, prelude::*};
 use quest_compile::{BoundGate, ControlState, Operation, OracleFragment, QuantumPayload};
@@ -267,6 +268,19 @@ impl<'a> Dense<'a> {
 		Ok(())
 	}
 
+	fn matrix(&mut self, request: MatrixRequest<'_>) -> io::Result<()> {
+		let matrix = request.matrix.view();
+		let op = self.embed(request.targets, request.controls, |i, j| {
+			if request.adjoint {
+				matrix[(j, i)].conj()
+			} else {
+				matrix[(i, j)]
+			}
+		})?;
+		self.state = self.evolved(&op);
+		Ok(())
+	}
+
 	fn payload(&mut self, capture: usize, wires: &[usize]) -> io::Result<()> {
 		let payload = self
 			.payloads
@@ -309,6 +323,7 @@ impl<'a> Dense<'a> {
 
 impl QuantumBackend for Dense<'_> {
 	type Error = io::Error;
+	const MATRIX: Option<MatrixHandler<Self>> = Some(Self::matrix);
 	const ORACLE: Option<OracleHandler<Self>> = Some(Self::oracle);
 	const PAYLOAD: Option<PayloadHandler<Self>> = Some(Self::payload);
 	fn apply_gate(&mut self, gate: GateRequest<'_>) -> io::Result<()> {

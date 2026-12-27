@@ -1,5 +1,6 @@
 //! Genuine finite imports and captures, before and after promotion.
 pub(super) mod captures;
+mod coherent;
 pub(super) mod constructed;
 mod dense;
 

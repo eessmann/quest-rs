@@ -23,6 +23,23 @@ pub struct GateRequest<'a> {
 	pub inverse: bool,
 }
 
+/// A checked matrix from this program's capture bank.
+///
+/// The first target is the least significant matrix bit. An adjoint applies the conjugate
+/// transpose on the subspace selected by the ordered signed controls.
+#[derive(Debug, Clone, Copy)]
+pub struct MatrixRequest<'a> {
+	pub capture: usize,
+	pub matrix: &'a crate::NumericalOperator,
+	pub targets: &'a [usize],
+	pub controls: &'a [QuantumControl],
+	pub adjoint: bool,
+}
+
+/// Apply a borrowed matrix in its requested direction.
+pub type MatrixHandler<B> =
+	fn(&mut B, MatrixRequest<'_>) -> Result<(), <B as QuantumBackend>::Error>;
+
 /// A retained oracle request; the backend resolves only the local capture ID.
 #[derive(Debug, Clone, Copy)]
 pub struct OracleRequest<'a> {
@@ -48,6 +65,8 @@ pub type OracleHandler<B> =
 pub trait QuantumBackend {
 	type Error: StdError + Send + Sync + 'static;
 
+	/// Handler for matrices in a checked routine program.
+	const MATRIX: Option<MatrixHandler<Self>> = None;
 	/// Handler for numerical payloads identified by a program-local capture index.
 	const PAYLOAD: Option<PayloadHandler<Self>> = None;
 	/// Handler for retained oracle calls.

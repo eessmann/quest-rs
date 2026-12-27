@@ -25,6 +25,15 @@ impl<'b, 'a> Admitted<'b, 'a> {
 pub struct Replay<'b, 'a>(&'b mut Bindings<'a>);
 type Result<T> = std::result::Result<T, &'static str>;
 impl<'a> Replay<'_, 'a> {
+	pub fn wire_slots(&self) -> Result<(&'a [usize], &'a [usize])> {
+		let frame = self.0.stack.last().ok_or("no active binding")?;
+		let width = frame.body.linear_arguments.len().saturating_sub(1);
+		self.0
+			.program
+			.coherent_slots(frame.id)
+			.and_then(|slots| slots.split_at_checked(width))
+			.ok_or("missing formal qubits")
+	}
 	pub fn body(&self) -> Result<&'a CoherentBody> {
 		self.0
 			.stack
@@ -104,6 +113,15 @@ impl<'a> Replay<'_, 'a> {
 		self.0.stack.pop();
 		Ok(())
 	}
+	pub fn matrix(&self, capture: usize) -> Result<&'a crate::NumericalOperator> {
+		let Some(crate::QuantumPayload::Matrix { matrix, .. }) =
+			self.0.program.captures().quantum.get(&capture)
+		else {
+			return Err("missing admitted matrix");
+		};
+		Ok(matrix)
+	}
+
 	pub fn phase(&self, position: usize) -> Result<f64> {
 		let term = self.body()?.phase.get(position).ok_or("phase index")?;
 		self.0

@@ -1,7 +1,7 @@
 //! Inline bodies use the same linear namespace as ordinary blocks.
 use super::{Error, Origin, Ownership, Result, SlotId, Type};
 use crate::{
-	semantic::CompileLimits,
+	semantic::{CompileLimits, retained::sum},
 	ssa::{
 		CoherentBody, CoherentOperation, RoutineId,
 		bindings::{Action, Site},
@@ -15,7 +15,7 @@ impl Ownership<'_, RoutineId> {
 		parameters: &[SlotId],
 		body: &CoherentBody,
 		remaining: &mut CompileLimits,
-	) -> Result<()> {
+	) -> Result<Vec<usize>> {
 		let Some((order, arguments)) = body.linear_arguments.split_last() else {
 			return Err(Error::invalid("missing coherent order token"));
 		};
@@ -34,7 +34,9 @@ impl Ownership<'_, RoutineId> {
 				"coherent wire count does not match signature",
 			));
 		}
+		let mut positions = wire_slots(body, arguments.len(), remaining)?;
 		for (argument, slot) in arguments.iter().zip(wires.clone()) {
+			positions.push(slot.index());
 			self.result(argument, Origin::Whole(slot))?;
 		}
 		self.result(order, Origin::Order)?;
@@ -77,6 +79,7 @@ impl Ownership<'_, RoutineId> {
 					return Err(Error::invalid("expected a coherent qubit").at(item.span));
 				};
 				inputs.push(slot);
+				positions.push(slot.index());
 			}
 			if let Some(operands) = source.next() {
 				let prefix = if matches!(item.operation, CoherentOperation::Gate { .. }) {
@@ -112,6 +115,20 @@ impl Ownership<'_, RoutineId> {
 		if self.live != 0 {
 			return Err(Error::invalid("dropped coherent wire"));
 		}
-		Ok(())
+		Ok(positions)
 	}
+}
+
+// A wire keeps its original slot in either direction. Retain that
+// fact once per formal and operand, independent of sparse linear IDs.
+fn wire_slots(
+	body: &CoherentBody,
+	formals: usize,
+	remaining: &mut CompileLimits,
+) -> Result<Vec<usize>> {
+	let count = body
+		.instructions
+		.iter()
+		.try_fold(formals, |n, item| sum([n, item.linear_operands.len()]))?;
+	resources::reserve(count, remaining)
 }

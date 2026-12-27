@@ -52,7 +52,29 @@ struct Verifier<'a> {
 	binding_order: BTreeSet<RoutineId>,
 }
 
-pub(super) fn verify(mut cfg: ControlFlow<'_, RoutineId>) -> Result<LocalRoutines<'_>> {
+/// Formal slots followed by the instruction operands in definition order.
+/// A control-flow routine has no inline operands.
+#[derive(Debug)]
+pub(super) struct WireSlots(pub Vec<Vec<usize>>);
+
+impl WireSlots {
+	pub(super) fn heap(&self) -> Result<usize> {
+		let bytes = |count: usize, size| {
+			count
+				.checked_mul(size)
+				.ok_or_else(|| SemanticError::budget("coherent operand storage"))
+		};
+		let rows = bytes(self.0.capacity(), size_of::<Vec<usize>>())?;
+		self.0.iter().try_fold(rows, |n, row| {
+			sum([n, bytes(row.capacity(), size_of::<usize>())?])
+		})
+	}
+}
+
+pub(super) fn verify(
+	mut cfg: ControlFlow<'_, RoutineId>,
+) -> Result<(LocalRoutines<'_>, WireSlots)> {
+	let mut slots = resources::reserve(cfg.context.program.rows.len(), &mut cfg.remaining)?;
 	let mut edges = bindings::inactive_calls(cfg.context.program.candidate);
 	resources::work(edges, &mut cfg.remaining)?;
 	let mut width = 0;
@@ -63,6 +85,7 @@ pub(super) fn verify(mut cfg: ControlFlow<'_, RoutineId>) -> Result<LocalRoutine
 					"control flow requires an effectful routine",
 				));
 			}
+			slots.push(Vec::new());
 			continue;
 		};
 		for id in &routine.parameters {
@@ -78,8 +101,10 @@ pub(super) fn verify(mut cfg: ControlFlow<'_, RoutineId>) -> Result<LocalRoutine
 				));
 			}
 		}
-		cfg.linear
-			.coherent(&routine.parameters, body, &mut cfg.remaining)?;
+		slots.push(
+			cfg.linear
+				.coherent(&routine.parameters, body, &mut cfg.remaining)?,
+		);
 		for item in &body.instructions {
 			let count = match item.operation {
 				Op::Call(_) => 1,
@@ -127,13 +152,16 @@ pub(super) fn verify(mut cfg: ControlFlow<'_, RoutineId>) -> Result<LocalRoutine
 			}
 		}
 	}
-	Ok(LocalRoutines {
-		context: verifier.cfg.context,
-		reachable: verifier.cfg.reachable,
-		remaining: verifier.cfg.remaining,
-		calls: verifier.calls,
-		binding_order: verifier.binding_order,
-	})
+	Ok((
+		LocalRoutines {
+			context: verifier.cfg.context,
+			reachable: verifier.cfg.reachable,
+			remaining: verifier.cfg.remaining,
+			calls: verifier.calls,
+			binding_order: verifier.binding_order,
+		},
+		WireSlots(slots),
+	))
 }
 
 impl<'a> Verifier<'a> {

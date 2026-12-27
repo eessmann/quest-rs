@@ -23,6 +23,7 @@ struct Publication {
 	snapshot: SnapshotId,
 	retained_bytes: usize,
 	graph: graph::CheckedGraph,
+	wires: coherent::WireSlots,
 	requirements: RoutineRequirements,
 }
 
@@ -114,8 +115,9 @@ impl RoutineProgram {
 		// independent check. Only the final publication can leave this module.
 		let base = sum([extra, admission.retained, bound.capture_bytes()])?;
 		let control_flow = control_flow::<RoutineId>(bound.program(), &admission)?;
-		let graph = graph::verify(coherent::verify(control_flow)?)?;
-		let retained_bytes = sum([base, graph.heap()?])?;
+		let (local, wires) = coherent::verify(control_flow)?;
+		let graph = graph::verify(local)?;
+		let retained_bytes = sum([base, graph.heap()?, wires.heap()?])?;
 		resources::charge(
 			ResourceKind::StorageBytes,
 			retained_bytes,
@@ -134,6 +136,7 @@ impl RoutineProgram {
 			snapshot: SnapshotId(ProgramId::fresh()?),
 			retained_bytes,
 			graph,
+			wires,
 			requirements,
 		})))
 	}
@@ -188,6 +191,20 @@ impl VerifiedRoutineProgram {
 	#[must_use]
 	pub fn last_invocation(&self, result: crate::ssa::ValueId) -> Option<std::num::NonZeroUsize> {
 		self.0.graph.last_invocations.get(&result).copied()
+	}
+
+	/// True if any call to this definition needs the caller's order token,
+	/// even when the count is zero. Local references can require it too.
+	#[expect(dead_code, reason = "used by structured linking at cutover")]
+	pub(crate) fn requires_order(&self, routine: RoutineId) -> Option<bool> {
+		self.program().routine(routine)?;
+		self.0.graph.effects.get(routine.index()).map(|e| e.ordered)
+	}
+
+	/// Formal qubit slots followed by each instruction's operand slots.
+	pub(crate) fn coherent_slots(&self, routine: RoutineId) -> Option<&[usize]> {
+		self.program().routine(routine)?;
+		self.0.wires.0.get(routine.index()).map(Vec::as_slice)
 	}
 
 	/// Maximum frame count including this entry. Inactive calls count.

@@ -4,7 +4,7 @@ use super::super::RuntimeCause;
 use crate::ssa::{Block, Instruction, InstructionKind as K, LinearId};
 
 #[derive(Clone, Copy, Default)]
-pub(super) struct Wires {
+pub(in crate::vm) struct Wires {
 	pub base: usize,
 	pub width: usize,
 }

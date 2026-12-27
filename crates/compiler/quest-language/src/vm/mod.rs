@@ -8,6 +8,11 @@
 	)
 )]
 pub(crate) mod caller;
+#[cfg_attr(
+	not(test),
+	expect(dead_code, reason = "awaits the CFG interpreter switch")
+)]
+mod coherent;
 mod dispatch;
 mod error;
 mod execution;
@@ -26,8 +31,9 @@ pub use execution::{Interpreter, output_storage, prepare_dispatch, runtime_stora
 #[doc(hidden)]
 pub use interface::AdmittedInputs;
 pub use interface::{
-	ClassicalValue, GateRequest, InputError, InterpreterLimits, OracleHandler, OracleRequest,
-	PayloadHandler, QuantumBackend, QuantumControl, RunInputs, RunOutput,
+	ClassicalValue, GateRequest, InputError, InterpreterLimits, MatrixHandler, MatrixRequest,
+	OracleHandler, OracleRequest, PayloadHandler, QuantumBackend, QuantumControl, RunInputs,
+	RunOutput,
 };
 pub use prepared::{DispatchId, PreparedDispatch};
 use runtime::{

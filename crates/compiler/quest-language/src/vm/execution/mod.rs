@@ -6,6 +6,7 @@ mod dispatch;
 mod engine;
 mod prepared;
 mod registers;
+pub(super) use registers::Wires;
 mod storage;
 
 use super::{
