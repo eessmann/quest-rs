@@ -202,8 +202,10 @@ storage has its own memory state. An independent verifier checks ownership,
 dominance, types, interfaces, predecessor sealing and resource bounds.
 Classical and static-window quantum SSA optimization are explicit and reverified.
 Frozen structured syntax remains the authority for canonical export.
-Quantum windows admit guarded inverse cancellation and CNOT/Clifford+T
-parity resynthesis without crossing effects or control-flow edges.
+Quantum windows support guarded inverse cancellation and CNOT/Clifford+T
+parity resynthesis within a block. Across an exclusive acyclic chain of
+jumps, the optimizer can delete inverse gates at the two endpoints.
+Each deletion stays in its original block.
 
 This is a bounded OpenQASM 3.1 simulator profile, not pulse/timed hardware
 execution. Numeric widths are 1–64 bits and floats are binary32/binary64. `pi` is
