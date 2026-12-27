@@ -7,7 +7,7 @@ use crate::{
 	ssa::{self, Interface, SlotId, Type, ValueId},
 };
 use std::rc::Rc;
-pub(super) fn output_storage_inner(slots: &[ssa::Slot]) -> Option<usize> {
+pub(super) fn output_storage_inner<R>(slots: &[ssa::Slot<R>]) -> Option<usize> {
 	// A full B-tree node per entry overcounts sparse nodes and internal edges.
 	const NODE: usize =
 		16 * (size_of::<String>() + size_of::<ClassicalValue>() + size_of::<usize>());

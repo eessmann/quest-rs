@@ -1,13 +1,13 @@
 //! Execution of independently verified linear SSA.
 mod calls;
-mod checks;
-mod classical;
+pub(super) mod checks;
+pub(super) mod classical;
 mod dispatch;
 mod engine;
 mod prepared;
-mod registers;
+pub(super) mod registers;
 pub(super) use registers::Wires;
-mod storage;
+pub(super) mod storage;
 
 use super::{
 	AdmittedInputs, Fault, InterpreterLimits, PreparedDispatch, QuantumBackend, RunInputs,

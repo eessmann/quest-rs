@@ -1,6 +1,6 @@
 //! A whole register, held remainder and static remainder all carry the same
 //! physical interval. Only a take changes which subinterval a result names.
-use super::super::RuntimeCause;
+use super::super::{Address, RuntimeCause, repetition::BoundPower};
 use crate::ssa::{Block, Instruction, InstructionKind as K, LinearId};
 
 #[derive(Clone, Copy, Default)]
@@ -26,17 +26,31 @@ impl Wires {
 	}
 }
 
-/// Direct indexing for the dense IDs produced by promotion. After edits,
-/// use a sorted list of definitions rather than allocating by the largest ID.
-pub(super) struct Registers {
+/// A checked group's first selection identifies its consumer.
+pub(in crate::vm) struct Selection {
+	first: usize,
+	consumer: usize,
+	resolved: Resolved,
+}
+
+/// The call consumes these in the same order as the source checks.
+#[derive(Default)]
+pub(in crate::vm) struct Resolved {
+	pub power: Option<BoundPower>,
+	pub references: Vec<Address>,
+}
+
+/// Direct indexing for the dense IDs produced by promotion. A sorted
+/// list covers sparse edits without allocating by the largest ID.
+pub(in crate::vm) struct Registers {
 	base: usize,
 	ids: Vec<usize>,
 	values: Vec<Wires>,
-	checked: Vec<(usize, usize)>,
+	checked: Vec<Selection>,
 }
 
 impl Registers {
-	pub fn new(block: &Block) -> Self {
+	pub fn new<R, M>(block: &Block<R, M>) -> Self {
 		let definitions = || {
 			block
 				.linear_arguments
@@ -73,16 +87,20 @@ impl Registers {
 				if matches!(item.kind, K::CheckedTake { .. })
 					&& let Some(first) = item.linear_results.get(item.linear_operands.len())
 				{
-					checked.push((first.id.index(), 0));
+					checked.push(Selection {
+						first: first.id.index(),
+						consumer: 0,
+						resolved: Resolved::default(),
+					});
 				}
 			}
-			checked.sort_unstable();
+			checked.sort_unstable_by_key(|entry| entry.first);
 			for (index, item) in block.instructions.iter().enumerate() {
 				if let Some(id) = item.linear_operands.first()
-					&& let Ok(i) = checked.binary_search_by_key(&id.index(), |&(key, _)| key)
+					&& let Ok(i) = checked.binary_search_by_key(&id.index(), |entry| entry.first)
 					&& let Some(entry) = checked.get_mut(i)
 				{
-					entry.1 = index;
+					entry.consumer = index;
 				}
 			}
 		}
@@ -97,9 +115,17 @@ impl Registers {
 	pub fn consumer(&self, id: LinearId) -> Option<usize> {
 		let i = self
 			.checked
-			.binary_search_by_key(&id.index(), |&(key, _)| key)
+			.binary_search_by_key(&id.index(), |entry| entry.first)
 			.ok()?;
-		Some(self.checked.get(i)?.1)
+		Some(self.checked.get(i)?.consumer)
+	}
+
+	pub fn selection(&mut self, id: LinearId) -> Option<&mut Resolved> {
+		let index = self
+			.checked
+			.binary_search_by_key(&id.index(), |entry| entry.first)
+			.ok()?;
+		Some(&mut self.checked.get_mut(index)?.resolved)
 	}
 
 	fn position(&self, id: LinearId) -> Option<usize> {
@@ -141,7 +167,10 @@ impl Registers {
 
 	// Operations and puts preserve positions. For both puts only the
 	// remainder prefix has results. The restored selections need no lookup.
-	pub fn forward<E>(&mut self, item: &Instruction) -> Result<(), RuntimeCause<E>> {
+	pub fn forward<E>(
+		&mut self,
+		item: &Instruction<impl Sized, impl Sized>,
+	) -> Result<(), RuntimeCause<E>> {
 		for (&source, result) in item.linear_operands.iter().zip(&item.linear_results) {
 			self.set(result.id, self.get(source)?)?;
 		}

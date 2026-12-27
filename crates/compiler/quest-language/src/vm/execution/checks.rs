@@ -10,40 +10,7 @@ impl<B: QuantumBackend> Engine<'_, B> {
 		item: &Instruction,
 		registers: &mut Registers,
 	) -> VmResult<(), B::Error> {
-		match &item.kind {
-			K::Allocate { slot } => {
-				let result = item
-					.linear_results
-					.first()
-					.ok_or_else(|| self.invalid("allocation result"))?;
-				let wires = self
-					.allocation
-					.get(slot.index())
-					.ok_or_else(|| self.invalid("allocation slot"))?;
-				registers.set(result.id, *wires).map_err(|c| self.fault(c))
-			}
-			K::Take { indices } => {
-				let input = item
-					.linear_operands
-					.first()
-					.ok_or_else(|| self.invalid("take operand"))?;
-				let wires = registers.get(*input).map_err(|c| self.fault(c))?;
-				let (remainder, selected) = item
-					.linear_results
-					.split_first()
-					.ok_or_else(|| self.invalid("take remainder"))?;
-				registers
-					.set(remainder.id, wires)
-					.map_err(|c| self.fault(c))?;
-				for (&index, result) in indices.iter().zip(selected) {
-					registers
-						.set(result.id, wires.lane(index))
-						.map_err(|c| self.fault(c))?;
-				}
-				Ok(())
-			}
-			_ => registers.forward(item).map_err(|c| self.fault(c)),
-		}
+		transport(&self.allocation, item, registers).map_err(|c| self.fault(c))
 	}
 
 	pub(super) fn power(&self, frame: &Frame, id: ValueId) -> VmResult<i128, B::Error> {
@@ -127,5 +94,41 @@ impl<B: QuantumBackend> Engine<'_, B> {
 			registers.set(id, wires).map_err(|c| self.fault(c))?;
 		}
 		Ok(())
+	}
+}
+
+pub(in crate::vm) fn transport<R, M, E>(
+	allocation: &[super::Wires],
+	item: &Instruction<R, M>,
+	registers: &mut Registers,
+) -> Result<(), RuntimeCause<E>> {
+	match &item.kind {
+		K::Allocate { slot } => {
+			let result = item
+				.linear_results
+				.first()
+				.ok_or_else(|| RuntimeCause::InvalidVerifiedProgram("allocation result"))?;
+			let wires = allocation
+				.get(slot.index())
+				.ok_or_else(|| RuntimeCause::InvalidVerifiedProgram("allocation slot"))?;
+			registers.set(result.id, *wires)
+		}
+		K::Take { indices } => {
+			let input = item
+				.linear_operands
+				.first()
+				.ok_or_else(|| RuntimeCause::InvalidVerifiedProgram("take operand"))?;
+			let wires = registers.get(*input)?;
+			let (remainder, selected) = item
+				.linear_results
+				.split_first()
+				.ok_or_else(|| RuntimeCause::InvalidVerifiedProgram("take remainder"))?;
+			registers.set(remainder.id, wires)?;
+			for (&index, result) in indices.iter().zip(selected) {
+				registers.set(result.id, wires.lane(index))?;
+			}
+			Ok(())
+		}
+		_ => registers.forward(item),
 	}
 }

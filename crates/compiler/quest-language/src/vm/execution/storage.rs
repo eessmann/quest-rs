@@ -1,11 +1,11 @@
 //! Reservations for execution and specialization. Definitions and slots are
 //! unique across the acyclic call graph, so classical cells need only one table.
 use super::super::{
-	Binding, Frame, QuantumControl, RuntimeContext, RuntimeValue,
+	Address, Binding, Frame, QuantumControl, RuntimeContext, RuntimeValue,
 	storage::{output_storage_inner, type_bytes},
 };
 use super::{VerifiedProgram, registers::Wires};
-use crate::ssa::{Block, InstructionKind as K, Type, Value};
+use crate::ssa::{Block, Check, InstructionKind as K, Type, Value};
 use std::cell::RefCell;
 
 fn payload(ty: &Type) -> Option<usize> {
@@ -29,7 +29,7 @@ fn sum<const N: usize>(values: [usize; N]) -> Option<usize> {
 	values.into_iter().try_fold(0usize, usize::checked_add)
 }
 
-fn definitions(block: &Block) -> impl Iterator<Item = &Value> + Clone {
+fn definitions<R, M>(block: &Block<R, M>) -> impl Iterator<Item = &Value> + Clone {
 	block
 		.arguments
 		.iter()
@@ -37,7 +37,11 @@ fn definitions(block: &Block) -> impl Iterator<Item = &Value> + Clone {
 }
 
 pub(super) fn classical_frame(program: &VerifiedProgram) -> Frame {
-	let defs = program.blocks().iter().flat_map(definitions);
+	cells(program.slots().len(), program.blocks())
+}
+
+pub(in crate::vm) fn cells<R, M>(slots: usize, blocks: &[Block<R, M>]) -> Frame {
+	let defs = blocks.iter().flat_map(definitions);
 	let count = defs.clone().count();
 	let mut sparse_ids = Vec::new();
 	if defs.clone().any(|v| v.id.index() >= count) {
@@ -46,7 +50,7 @@ pub(super) fn classical_frame(program: &VerifiedProgram) -> Frame {
 		sparse_ids.sort_unstable();
 	}
 	Frame {
-		slots: vec![None; program.slots().len()],
+		slots: vec![None; slots],
 		values: vec![None; count],
 		sparse_ids,
 	}
@@ -56,13 +60,38 @@ pub(super) fn classical_frame(program: &VerifiedProgram) -> Frame {
 /// buffers grow against the remaining allowance as requests are emitted.
 #[must_use]
 pub fn runtime_storage(program: &VerifiedProgram, call_frames: usize) -> Option<usize> {
-	let frames = call_frames.min(program.regions().len());
+	cfg_bytes(
+		program.slots(),
+		program.blocks(),
+		call_frames.min(program.regions().len()),
+	)
+}
+
+// Multiple groups can be held in the same block. Each address may
+// include a reference path inherited from an outer procedure.
+fn selection_bytes(group: &[Check], paths: usize) -> Option<usize> {
+	let count = group
+		.iter()
+		.filter(|check| matches!(check, Check::Reference(_)))
+		.count();
+	sum([
+		size_of::<super::registers::Selection>(),
+		bytes::<Address>(count)?,
+		bytes::<usize>(count.checked_mul(paths)?)?,
+	])
+}
+
+pub(in crate::vm) fn cfg_bytes<R, M>(
+	frame_slots: &[crate::ssa::Slot<R>],
+	blocks: &[Block<R, M>],
+	frames: usize,
+) -> Option<usize> {
 	let mut wires = 0usize;
 	let mut slots = 0usize;
 	let mut largest = 0usize;
 	let mut paths = 0usize;
 	let mut references = 0usize;
-	for slot in program.slots() {
+	for slot in frame_slots {
 		if let Type::Qubit(width) = slot.ty
 			&& !slot.reference
 		{
@@ -80,9 +109,9 @@ pub fn runtime_storage(program: &VerifiedProgram, call_frames: usize) -> Option<
 	let mut max_block = 0usize;
 	let mut all_blocks = 0usize;
 	let mut scratch = 0usize;
-	for block in program.blocks() {
+	for block in blocks {
 		let mut count = block.linear_arguments.len();
-		let mut checks = 0usize;
+		let mut held = 0usize;
 		for item in &block.instructions {
 			count = sum([
 				count,
@@ -92,11 +121,13 @@ pub fn runtime_storage(program: &VerifiedProgram, call_frames: usize) -> Option<
 			let operands = item.linear_operands.len();
 			let extra = match &item.kind {
 				K::Barrier { all: false } => bytes::<usize>(wires)?,
-				K::CheckedTake { .. } => {
-					checks = checks.checked_add(1)?;
+				K::CheckedTake { checks: group } => {
+					held = held.checked_add(selection_bytes(group, paths)?)?;
 					bytes::<(crate::ssa::LinearId, Wires)>(item.linear_results.len())?
 				}
-				K::Call { .. } => bytes::<Wires>(operands)?,
+				K::Call { arguments, .. } => {
+					bytes::<Wires>(operands)?.checked_add(bytes::<f64>(arguments.len())?)?
+				}
 				K::Assert { message, .. } => message.len(),
 				K::Load { place, .. } | K::Store { place, .. } => {
 					bytes::<usize>(place.indices.len())?
@@ -126,7 +157,7 @@ pub fn runtime_storage(program: &VerifiedProgram, call_frames: usize) -> Option<
 		let block_storage = sum([
 			bytes::<Wires>(count)?,
 			bytes::<usize>(count)?,
-			bytes::<(usize, usize)>(checks)?,
+			held,
 			bytes::<Wires>(block.linear_outputs.len())?,
 		])?;
 		max_block = max_block.max(block_storage);
@@ -147,9 +178,9 @@ pub fn runtime_storage(program: &VerifiedProgram, call_frames: usize) -> Option<
 		512,
 	])?;
 	sum([
-		output_storage(program)?,
+		output_storage_inner(frame_slots)?,
 		slots,
-		program.slots().len().checked_mul(cells)?,
+		frame_slots.len().checked_mul(cells)?,
 		bytes::<usize>(paths.checked_mul(references)?)?,
 		values.checked_mul(2)?,
 		largest.checked_mul(3)?,

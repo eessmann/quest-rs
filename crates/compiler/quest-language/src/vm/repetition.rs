@@ -16,6 +16,10 @@ pub struct BoundPower {
 }
 
 impl BoundPower {
+	pub(super) const fn count(self) -> usize {
+		self.count
+	}
+
 	pub(crate) fn bind<E>(
 		modifiers: &CallModifiers<Repetition>,
 		mut read: impl FnMut(ValueId) -> Result<ScalarValue, RuntimeCause<E>>,

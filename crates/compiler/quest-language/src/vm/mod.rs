@@ -13,6 +13,14 @@ pub(crate) mod caller;
 	expect(dead_code, reason = "awaits the CFG interpreter switch")
 )]
 mod coherent;
+#[cfg_attr(
+	not(test),
+	expect(
+		dead_code,
+		reason = "pending coordinated interpreter and dispatch switch"
+	)
+)]
+pub(crate) mod direct;
 mod dispatch;
 mod error;
 mod execution;
@@ -31,9 +39,9 @@ pub use execution::{Interpreter, output_storage, prepare_dispatch, runtime_stora
 #[doc(hidden)]
 pub use interface::AdmittedInputs;
 pub use interface::{
-	ClassicalValue, GateRequest, InputError, InterpreterLimits, MatrixHandler, MatrixRequest,
-	OracleHandler, OracleRequest, PayloadHandler, QuantumBackend, QuantumControl, RunInputs,
-	RunOutput,
+	ChannelHandler, ChannelRequest, ClassicalValue, GateRequest, InputError, InterpreterLimits,
+	MatrixHandler, MatrixRequest, OracleHandler, OracleRequest, PayloadHandler, QuantumBackend,
+	QuantumControl, RunInputs, RunOutput,
 };
 pub use prepared::{DispatchId, PreparedDispatch};
 use runtime::{
