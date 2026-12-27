@@ -59,7 +59,10 @@ type Result<T> = std::result::Result<T, StructuredQuantumError>;
 #[derive(Debug, Clone)]
 pub struct StructuredQuantumReport {
 	pub(super) claim: crate::ScopedClaim,
+	/// Stored CFG builtins and source-backed coherent gates and phases.
+	/// Each occurrence counts once, independent of invocation count.
 	pub before_gates: usize,
+	/// The same occurrences counted on the published output graph.
 	pub after_gates: usize,
 	pub windows: usize,
 	pub identities_removed: usize,
@@ -128,4 +131,4 @@ mod pass;
 mod resolve;
 pub(super) use super::edit::ResolvedGate;
 pub use super::edit::{StructuredOccurrence, StructuredQuantumRewrite};
-pub(super) use resolve::normalize;
+pub(super) use resolve::{canonical, normalize};

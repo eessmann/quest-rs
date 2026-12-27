@@ -6,7 +6,10 @@ use super::{
 	ScalarValue, ScopedClaim, StructuredOccurrence, StructuredWorkerError, VerifiedProgram, Window,
 	budget, editor, lower,
 };
-use crate::{Angle, RBig, RotationGenerator};
+use crate::{
+	Angle, RBig, RotationGenerator,
+	structured::edit::{Item, ResolvedGate},
+};
 use quest_language::ssa::{BlockId, GateModifier, Instruction, LinearType, Program, ValueId};
 use quest_language::vm::{Interpreter, InterpreterLimits, RunInputs};
 use std::collections::BTreeMap;
@@ -151,6 +154,31 @@ fn request_seed(seed: u64, index: usize) -> Result<u64> {
 		.ok_or_else(|| budget("worker seed"))
 }
 
+const fn rotation(
+	item: &Item,
+	block: BlockId,
+	instruction: usize,
+) -> Result<Option<(&ResolvedGate, u64)>> {
+	let (kind, span) = match item {
+		Item::Gate(gate) => (gate.gate, gate.span),
+		Item::Unbound { gate, span } => (*gate, *span),
+		_ => return Ok(None),
+	};
+	if !matches!(kind, G::Rx | G::Ry | G::Rz) {
+		return Ok(None);
+	}
+	if let Item::Gate(gate) = item
+		&& let [bits] = gate.parameters.as_slice()
+	{
+		return Ok(Some((gate, *bits)));
+	}
+	Err(StructuredWorkerError::Unbound(StructuredOccurrence {
+		block,
+		instruction,
+		span,
+	}))
+}
+
 pub fn synthesize_rotations(
 	source: &VerifiedProgram,
 	captures: &[ScalarValue],
@@ -172,32 +200,15 @@ pub fn synthesize_rotations(
 	for block in source.blocks() {
 		let handle = source.block_handle(block.id).ok_or(Error::InvalidId)?;
 		let view = editor.block(handle)?;
-		for (instruction, item) in block.instructions.iter().enumerate() {
-			if !matches!(
-				item.kind,
-				K::Gate {
-					gate: G::Rx | G::Ry | G::Rz,
-					..
-				}
-			) {
+		for (instruction, item) in view.items() {
+			let Some((gate, bits)) = rotation(item, block.id, instruction)? else {
 				continue;
-			}
-			let unbound = || {
-				StructuredWorkerError::Unbound(StructuredOccurrence {
-					block: block.id,
-					instruction,
-					span: item.span,
-				})
-			};
-			let gate = view.gate(instruction).ok_or_else(unbound)?;
-			let [bits] = gate.parameters.as_slice() else {
-				return Err(unbound());
 			};
 			let request_seed = request_seed(seed, proofs.len())?;
 			editor.work().charge(gate.wires.len())?;
 			let certificate = synthesize_gate(
 				gate,
-				*bits,
+				bits,
 				gate.arguments
 					.first()
 					.and_then(|v| exact_values.get(v))
@@ -209,9 +220,14 @@ pub fn synthesize_rotations(
 			)?;
 			let mut interface = gate.wires.clone();
 			// The certificate has one target followed by caller-ordered controls.
-			let target = interface.pop().ok_or_else(unbound)?;
+			let target = interface.pop().ok_or(Error::InvalidId)?;
 			interface.insert(0, target);
-			let gates = lower(certificate.sequence(), &interface, item.span, limits)?;
+			let gates = lower(
+				certificate.sequence(),
+				&interface,
+				(gate.origin, gate.span),
+				limits,
+			)?;
 			editor.work().charge(gates.len())?;
 			count = count
 				.checked_add(gates.len())

@@ -70,9 +70,12 @@ impl quest_language::vm::QuantumBackend for Exact {
 		use quest_math::Gate as M;
 		let gate = match (req.gate, req.inverse) {
 			(G::H, _) => M::H,
+			(G::Z, _) => M::Z,
 			(G::X | G::Cx | G::Ccx, _) => M::X,
 			(G::T, false) => M::T,
 			(G::S, false) => M::S,
+			(G::S, true) => M::Sdg,
+			(G::T, true) => M::Tdg,
 			_ => return Err(std::io::Error::other("unsupported exact gate")),
 		};
 		self.0.push(quest_math::Operation {
@@ -389,3 +392,5 @@ fn joins_and_loop_backedges_do_not_authorize_inverse_deletion() -> Result<()> {
 	}
 	Ok(())
 }
+
+mod routines;

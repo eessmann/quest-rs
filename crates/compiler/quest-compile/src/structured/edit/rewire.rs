@@ -5,33 +5,34 @@ use super::{
 	StructuredOccurrence, StructuredQuantumRewrite, View, Window, Wire, view::Position,
 };
 
+use super::view::Modifiers;
 use crate::{Error, LanguageError};
-use quest_language::ssa::{CallArgument, RegionId};
+use quest_language::ssa::CallArgument;
 use quest_language::{
 	SourceSpan,
-	ssa::{GateModifier, LinearType, ValueAllocator},
+	ssa::{LinearType, ValueAllocator},
 };
 use std::{collections::BTreeSet, iter::Enumerate, vec::IntoIter};
 
-pub(super) struct Writer<'a, 'b> {
-	view: View<'a>,
+pub(super) struct Writer<'a, 'b, R, M> {
+	view: View<'a, R>,
 	budget: &'b mut Budget,
 	values: &'b mut ValueAllocator,
 	current: BTreeMap<Position, LinearId>,
 	open: BTreeMap<SlotId, Vec<usize>>,
-	input: Enumerate<IntoIter<Instruction>>,
-	output: Vec<Instruction>,
+	input: Enumerate<IntoIter<Instruction<R, M>>>,
+	output: Vec<Instruction<R, M>>,
 }
 
-impl<'a, 'b> Writer<'a, 'b> {
+impl<'a, 'b, R: Copy, M: Modifiers> Writer<'a, 'b, R, M> {
 	pub fn new(
-		view: View<'a>,
-		block: &mut Block,
+		view: View<'a, R>,
+		block: &mut Block<R, M>,
 		budget: &'b mut Budget,
 		values: &'b mut ValueAllocator,
 	) -> Result<Self> {
 		let instructions = std::mem::take(&mut block.instructions);
-		budget.charge(instructions.len(), size_of::<Instruction>())?;
+		budget.charge(instructions.len(), size_of::<Instruction<R, M>>())?;
 		let current = block
 			.linear_arguments
 			.iter()
@@ -56,7 +57,7 @@ impl<'a, 'b> Writer<'a, 'b> {
 		Ok(*self.current.get(key).ok_or(Error::InvalidId)?)
 	}
 
-	fn retain(&mut self, mut item: Instruction) -> Result<()> {
+	fn retain(&mut self, mut item: Instruction<R, M>) -> Result<()> {
 		match &item.kind {
 			K::Take { .. } | K::Put => {
 				let input = item.linear_operands.first().ok_or(Error::InvalidId)?;
@@ -131,35 +132,10 @@ impl<'a, 'b> Writer<'a, 'b> {
 	pub fn replace(
 		&mut self,
 		window: Window,
-		oracles: &BTreeMap<usize, RegionId>,
+		oracles: &BTreeMap<usize, R>,
 	) -> Result<StructuredQuantumRewrite> {
-		let mut selected = BTreeSet::new();
-		let mut parameters = BTreeMap::new();
-		for &index in &window.positions {
-			let gate = self.view.gate(index).ok_or(Error::InvalidId)?;
-			self.budget.charge(gate.wires.len(), 128)?;
-			selected.extend(gate.wires.iter().copied());
-			self.budget.charge(gate.arguments.len(), 128)?;
-			parameters.extend(
-				gate.arguments
-					.iter()
-					.copied()
-					.zip(gate.parameters.iter().copied()),
-			);
-		}
+		let (selected, order) = self.view.selection(&window, self.budget)?;
 		let inputs = self.select(&window, &selected)?;
-		let mut order = BTreeMap::new();
-		if let Some(interface) = &window.interface {
-			self.budget.charge(interface.len(), 128)?;
-			for (index, &wire) in interface.iter().enumerate() {
-				if !selected.contains(&wire) || order.insert(wire, index).is_some() {
-					return Err(Error::InvalidId.into());
-				}
-			}
-			if order.len() != selected.len() {
-				return Err(Error::InvalidId.into());
-			}
-		}
 		let span = inputs.first().and_then(|input| input.span);
 		if matches!(&window.replacement, Replacement::Gates(gates) if gates.is_empty()) {
 			return Ok(StructuredQuantumRewrite {
@@ -181,27 +157,14 @@ impl<'a, 'b> Writer<'a, 'b> {
 				let kind = K::Call {
 					region,
 					arguments: vec![CallArgument::Quantum; wires.len()],
-					modifiers: vec![],
+					modifiers: M::explicit(&[], false),
 					memory: None,
 				};
 				outputs = self.emit(kind, &wires, span, &order)?;
 			}
 			Replacement::Gates(gates) => {
 				for gate in gates {
-					self.budget.charge(gate.wires.len(), 384)?;
-					self.budget.charge(gate.controls.len(), 96)?;
-					self.budget.charge(gate.arguments.len(), 64)?;
-					if gate.wires.iter().any(|wire| !selected.contains(wire))
-						|| gate.arguments.len() != gate.parameters.len()
-						|| gate
-							.arguments
-							.iter()
-							.zip(&gate.parameters)
-							.any(|(id, bits)| parameters.get(id) != Some(bits))
-					{
-						return Err(Error::InvalidId.into());
-					}
-					let kind = gate.kind();
+					let kind = gate.kind()?;
 					outputs.extend(self.emit(kind, &gate.wires, gate.span, &order)?);
 				}
 			}
@@ -214,7 +177,7 @@ impl<'a, 'b> Writer<'a, 'b> {
 
 	fn emit(
 		&mut self,
-		kind: K,
+		kind: K<R, M>,
 		wires: &[Wire],
 		span: Option<SourceSpan>,
 		order: &BTreeMap<Wire, usize>,
@@ -252,7 +215,7 @@ impl<'a, 'b> Writer<'a, 'b> {
 		Ok(outputs.into_iter().map(|(_, id)| id).collect())
 	}
 
-	pub fn finish(mut self, block: &mut Block) -> Result<()> {
+	pub fn finish(mut self, block: &mut Block<R, M>) -> Result<()> {
 		while let Some((_, item)) = self.input.next() {
 			self.retain(item)?;
 		}
@@ -265,22 +228,17 @@ impl<'a, 'b> Writer<'a, 'b> {
 }
 
 impl ResolvedGate {
-	fn kind(&self) -> K {
-		let modifiers = self
-			.controls
-			.iter()
-			.map(|&positive| GateModifier::Control { positive, count: 1 })
-			.chain(self.inverse.then_some(GateModifier::Inverse))
-			.collect();
-		K::Gate {
-			gate: self.gate,
+	fn kind<R, M: Modifiers>(&self) -> Result<K<R, M>> {
+		let (gate, adjoint, explicit) = self.emission()?;
+		Ok(K::Gate {
+			gate,
 			arguments: self.arguments.clone(),
-			modifiers,
-		}
+			modifiers: M::explicit(explicit, adjoint),
+		})
 	}
 }
 
-impl Writer<'_, '_> {
+impl<R: Copy, M: Modifiers> Writer<'_, '_, R, M> {
 	// A replacement may need elements that a retained put already restored.
 	// Rebuild only those tuples, then recover the original shapes at the end.
 	fn prepare(
@@ -393,5 +351,68 @@ impl Writer<'_, '_> {
 		}
 		self.current.insert(key, current);
 		Ok(old)
+	}
+}
+
+impl<R> View<'_, R> {
+	// The compiler owns the correspondence between parameters and actual
+	// execution bits. The language checks SSA validity and source coverage.
+	pub(super) fn selection(
+		&self,
+		window: &Window,
+		budget: &mut Budget,
+	) -> Result<(BTreeSet<Wire>, BTreeMap<Wire, usize>)> {
+		if window.positions.is_empty() || !window.positions.is_sorted_by(|a, b| a < b) {
+			return Err(Error::InvalidId.into());
+		}
+		let mut selected = BTreeSet::new();
+		let mut parameters = BTreeMap::new();
+		for &index in &window.positions {
+			let gate = self.gate(index).ok_or(Error::InvalidId)?;
+			budget.charge(gate.wires.len(), 128)?;
+			selected.extend(gate.wires.iter().copied());
+			budget.charge(gate.arguments.len(), 128)?;
+			parameters.extend(
+				gate.arguments
+					.iter()
+					.copied()
+					.zip(gate.parameters.iter().copied()),
+			);
+		}
+		let mut order = BTreeMap::new();
+		if let Some(interface) = &window.interface {
+			budget.charge(interface.len(), 128)?;
+			for (index, &wire) in interface.iter().enumerate() {
+				if !selected.contains(&wire) || order.insert(wire, index).is_some() {
+					return Err(Error::InvalidId.into());
+				}
+			}
+			if order.len() != selected.len() {
+				return Err(Error::InvalidId.into());
+			}
+		}
+
+		if let Replacement::Gates(gates) = &window.replacement {
+			for gate in gates {
+				budget.charge(gate.wires.len(), 384)?;
+				budget.charge(gate.controls.len(), 96)?;
+				budget.charge(gate.arguments.len(), 64)?;
+				if window.positions.binary_search(&gate.origin).is_err()
+					|| self
+						.gate(gate.origin)
+						.is_none_or(|source| source.span != gate.span)
+					|| gate.wires.iter().any(|wire| !selected.contains(wire))
+					|| gate.arguments.len() != gate.parameters.len()
+					|| gate
+						.arguments
+						.iter()
+						.zip(&gate.parameters)
+						.any(|(id, bits)| parameters.get(id) != Some(bits))
+				{
+					return Err(Error::InvalidId.into());
+				}
+			}
+		}
+		Ok((selected, order))
 	}
 }
