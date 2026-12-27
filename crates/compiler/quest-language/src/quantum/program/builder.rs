@@ -2,7 +2,7 @@
 use super::{ProgramLimits, QuantumRegion, UnitaryCircuit, snapshot::fresh_program_owner};
 use crate::{
 	angle::{Angle, ParameterId},
-	matrix::{MatrixPolicy, NumericalOperator},
+	matrix::{KrausChannel, MatrixPolicy, NumericalOperator},
 	quantum::{
 		BitId, Control, Error, Gate, GateDefinitionId, OccurrenceId, OracleFragment,
 		ProvenanceGraph, QubitId, Result, RetainedStorage, SourceSpan,
@@ -488,10 +488,11 @@ impl QuantumRegionBuilder {
 		tolerance: f64,
 	) -> Result<OccurrenceId> {
 		self.operands(targets, &[])?;
-		let k = kraus.first().ok_or(Error::MatrixShape)?;
-		if k.num_qubits() != targets.len() {
+		// Refuse the wrong interface before staging or computing the Gram sum.
+		let first = kraus.first().ok_or(Error::MatrixShape)?;
+		if first.num_qubits() != targets.len() {
 			return Err(Error::Arity {
-				expected: k.num_qubits(),
+				expected: first.num_qubits(),
 				actual: targets.len(),
 			});
 		}
@@ -500,15 +501,15 @@ impl QuantumRegionBuilder {
 			staged.matrix(matrix)?;
 		}
 		let pending = staged.finish(self.limits.max_matrix_bytes)?;
-		crate::matrix::check_channel_gram(
-			&kraus,
+		let channel = KrausChannel::from_admitted_inputs(
+			kraus,
 			tolerance,
 			MatrixPolicy {
 				max_bytes: pending.remaining,
 			},
 		)?;
 		let id = self.push(SemanticOperation::Channel {
-			kraus: kraus.into(),
+			channel,
 			targets: targets.into(),
 		})?;
 		self.storage.commit(pending);

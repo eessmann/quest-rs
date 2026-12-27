@@ -2,7 +2,7 @@
 use super::{BitId, BoundGate, Control, Gate, QubitId};
 use crate::{
 	angle::{Angle, BoundAngleTarget, ParameterId},
-	matrix::NumericalOperator,
+	matrix::{KrausChannel, NumericalOperator},
 	quantum::{Error, OracleFragment, Result},
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -39,7 +39,7 @@ pub enum SemanticOperation {
 		qubits: Arc<[QubitId]>,
 	},
 	Channel {
-		kraus: Arc<[NumericalOperator]>,
+		channel: KrausChannel,
 		targets: Arc<[QubitId]>,
 	},
 	Conditional {
@@ -81,7 +81,7 @@ pub enum Operation {
 		qubits: Arc<[QubitId]>,
 	},
 	Channel {
-		kraus: Arc<[NumericalOperator]>,
+		channel: KrausChannel,
 		targets: Arc<[QubitId]>,
 	},
 	Conditional {
@@ -256,8 +256,8 @@ impl Operation {
 			} => bank(targets.as_ref())?.checked_add(bank(controls.as_ref())?),
 			Self::GlobalPhase { controls, .. } => Some(bank(controls.as_ref())?),
 			Self::Barrier { qubits } => Some(bank(qubits.as_ref())?),
-			Self::Channel { targets, kraus } => {
-				bank(targets.as_ref())?.checked_add(bank(kraus.as_ref())?)
+			Self::Channel { targets, channel } => {
+				bank(targets.as_ref())?.checked_add(bank(channel.operators())?)
 			}
 			Self::Conditional { operation, .. } => operation
 				.operand_storage_bytes()?
@@ -487,9 +487,9 @@ impl SemanticOperation {
 				},
 				vec![],
 			),
-			Self::Channel { kraus, targets } => (
+			Self::Channel { channel, targets } => (
 				Operation::Channel {
-					kraus: kraus.clone(),
+					channel: channel.clone(),
 					targets: targets.clone(),
 				},
 				vec![],

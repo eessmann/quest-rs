@@ -3,13 +3,10 @@ use crate::{Complex64, Error, Result, error::BackendResult, values::reserve_vec}
 use cxx::UniquePtr;
 
 pub fn prepare_kraus(
-	kraus: &[quest_compile::NumericalOperator],
+	channel: &quest_compile::KrausChannel,
 ) -> Result<UniquePtr<quest_sys::KrausMap>> {
-	let dim = kraus
-		.first()
-		.ok_or(Error::Value("empty Kraus channel"))?
-		.dimension()
-		.max(2);
+	let kraus = channel.operators();
+	let dim = channel.dimension().max(2);
 	let mut values = reserve_vec(
 		dim.checked_mul(dim)
 			.and_then(|n| n.checked_mul(kraus.len()))
@@ -18,7 +15,7 @@ pub fn prepare_kraus(
 	for matrix in kraus {
 		for r in 0..dim {
 			for c in 0..dim {
-				let v = if matrix.dimension() == 1 {
+				let v = if channel.dimension() == 1 {
 					if r == c {
 						matrix.view()[(0, 0)]
 					} else {

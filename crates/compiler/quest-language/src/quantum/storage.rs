@@ -2,7 +2,7 @@
 mod semantic;
 
 use super::{Error, Operation, OracleFragment, Result};
-use crate::matrix::{MatrixStorage, NumericalOperator};
+use crate::matrix::{KrausChannel, MatrixStorage, NumericalOperator};
 use std::collections::{BTreeMap, BTreeSet};
 
 // Include a staged and a committed B-tree node for each live identity.
@@ -47,8 +47,8 @@ impl RetainedStorage {
 					matrix,
 					control_states,
 				} => (control_states.len(), walk.matrix(matrix)?),
-				crate::QuantumPayload::Channel { kraus } => {
-					(size_of_val(kraus.as_ref()), walk.channel(kraus)?)
+				crate::QuantumPayload::Channel(channel) => {
+					(size_of_val(channel.operators()), walk.channel(channel)?)
 				}
 			};
 			metadata
@@ -162,8 +162,8 @@ impl StagedStorage<'_> {
 					.ok_or(Error::Budget("oracle storage"))
 			})
 	}
-	fn channel(&mut self, kraus: &[NumericalOperator]) -> Result<usize> {
-		kraus.iter().try_fold(0usize, |sum, matrix| {
+	fn channel(&mut self, channel: &KrausChannel) -> Result<usize> {
+		channel.operators().iter().try_fold(0usize, |sum, matrix| {
 			sum.checked_add(self.matrix(matrix)?)
 				.ok_or(Error::Budget("channel storage"))
 		})
@@ -173,7 +173,7 @@ impl StagedStorage<'_> {
 		match operation {
 			Operation::Numerical { matrix, .. } => self.matrix(matrix),
 			Operation::Oracle { fragment, .. } => self.oracle(fragment),
-			Operation::Channel { kraus, .. } => self.channel(kraus),
+			Operation::Channel { channel, .. } => self.channel(channel),
 			// operand_storage_bytes already includes the boxed body's operands.
 			Operation::Conditional { operation, .. } => self.operation(operation),
 			_ => Ok(0),
@@ -202,7 +202,7 @@ impl crate::QuantumPayload {
 	pub fn storage_walk_work(&self) -> usize {
 		match self {
 			Self::Matrix { .. } => 1,
-			Self::Channel { kraus } => kraus.len(),
+			Self::Channel(channel) => channel.operators().len(),
 		}
 	}
 	/// Scratch for a retained walk assuming all the matrices are distinct.

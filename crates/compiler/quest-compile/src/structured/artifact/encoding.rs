@@ -1,7 +1,7 @@
 //! Canonical JSON encodings for angles, matrices, payloads, and oracle bodies.
 use super::{ArtifactError, ArtifactLimits, Result, invalid};
 use crate::{
-	Angle, BoundAngleTarget, BoundGate, Control, ControlState, Gate, MatrixPolicy,
+	Angle, BoundAngleTarget, BoundGate, Control, ControlState, Gate, KrausChannel, MatrixPolicy,
 	NumericalOperator, Operation, OracleFragment, QuantumPayload, QuantumRegionBuilder,
 };
 use serde::{Deserialize, Serialize};
@@ -131,8 +131,8 @@ pub(super) enum PayloadData {
 	},
 }
 impl PayloadData {
-	pub(super) fn encode(payload: &QuantumPayload) -> Result<Self> {
-		Ok(match payload {
+	pub(super) fn encode(payload: &QuantumPayload) -> Self {
+		match payload {
 			QuantumPayload::Matrix {
 				matrix,
 				control_states,
@@ -140,24 +140,11 @@ impl PayloadData {
 				matrix: MatrixData::encode(matrix),
 				controls: control_states.to_vec(),
 			},
-			QuantumPayload::Channel { kraus } => {
-				let tolerance = match quest_language::matrix::check_channel(
-					kraus,
-					0.0,
-					MatrixPolicy::default(),
-				) {
-					Ok(()) => 0.0,
-					Err(quest_language::matrix::Error::ChannelCompleteness {
-						residual, ..
-					}) => residual,
-					Err(error) => return Err(crate::Error::from(error).into()),
-				};
-				Self::Channel {
-					kraus: kraus.iter().map(MatrixData::encode).collect(),
-					tolerance: tolerance.to_bits(),
-				}
-			}
-		})
+			QuantumPayload::Channel(channel) => Self::Channel {
+				kraus: channel.operators().iter().map(MatrixData::encode).collect(),
+				tolerance: channel.tolerance().to_bits(),
+			},
+		}
 	}
 	pub(super) fn decode(self, limits: ArtifactLimits) -> Result<QuantumPayload> {
 		Ok(match self {
@@ -170,17 +157,16 @@ impl PayloadData {
 					.into_iter()
 					.map(|m| m.decode(limits))
 					.collect::<Result<Vec<_>>>()?;
-				quest_language::matrix::check_channel(
-					&kraus,
-					f64::from_bits(tolerance),
-					MatrixPolicy {
-						max_bytes: limits.matrix_bytes,
-					},
+				QuantumPayload::Channel(
+					KrausChannel::new(
+						kraus,
+						f64::from_bits(tolerance),
+						MatrixPolicy {
+							max_bytes: limits.matrix_bytes,
+						},
+					)
+					.map_err(crate::Error::from)?,
 				)
-				.map_err(crate::Error::from)?;
-				QuantumPayload::Channel {
-					kraus: kraus.into(),
-				}
 			}
 		})
 	}

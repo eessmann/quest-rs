@@ -32,9 +32,11 @@ impl SemanticOperation {
 			Self::GlobalPhase { angle, .. } => angle.retained_bytes()?,
 			Self::Numerical { matrix, .. } => storage.matrix(matrix)?,
 			Self::Oracle { fragment, .. } => storage.oracle(fragment)?,
-			Self::Channel { kraus, .. } => array(kraus.len(), size_of::<NumericalOperator>())?
-				.checked_add(storage.channel(kraus)?)
-				.ok_or(Error::Budget("ideal channel storage"))?,
+			Self::Channel { channel, .. } => {
+				array(channel.operators().len(), size_of::<NumericalOperator>())?
+					.checked_add(storage.channel(channel)?)
+					.ok_or(Error::Budget("ideal channel storage"))?
+			}
 			Self::Conditional { operation, .. } => {
 				// The boxed body owns the operand arrays.
 				return size_of::<Self>()

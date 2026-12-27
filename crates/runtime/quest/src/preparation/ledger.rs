@@ -22,11 +22,11 @@ use crate::{
 };
 use cxx::UniquePtr;
 use quest_compile::{
-	GateAction, NumericalOperator, OracleFragment,
+	GateAction, KrausChannel, NumericalOperator, OracleFragment,
 	dispatch_recipe::{GateDecomposition, GateRecipeLibrary},
 	language::vm::QuantumControl,
 };
-use std::{collections::BTreeMap, sync::Arc};
+use std::collections::BTreeMap;
 
 /// What preparation admission reads from its environment: one snapshot, read once by
 /// the caller. A composite passes the same snapshot to every part, and a collective
@@ -151,19 +151,15 @@ impl OracleId {
 }
 
 /// Native operators and superoperator, with their staging.
-fn kraus_bytes(kraus: &[NumericalOperator], gpu: bool) -> Result<usize> {
-	let dimension = kraus
-		.first()
-		.ok_or(Error::Value("empty Kraus channel"))?
-		.dimension()
-		.max(2);
+fn kraus_bytes(channel: &KrausChannel, gpu: bool) -> Result<usize> {
+	let dimension = channel.dimension().max(2);
 	let square = dimension.checked_mul(dimension).ok_or(Error::Overflow)?;
 	let count = square
 		.checked_mul(square)
 		.and_then(|n| n.checked_mul(if gpu { 8 } else { 4 }))
 		.and_then(|n| {
 			square
-				.checked_mul(kraus.len())
+				.checked_mul(channel.operators().len())
 				.and_then(|m| m.checked_mul(6))
 				.and_then(|m| n.checked_add(m))
 		})
@@ -181,7 +177,7 @@ pub struct Requests<'library> {
 	budget: Budget,
 	gates: GateRequests<'library>,
 	matrices: MatrixVariants,
-	channels: Vec<Arc<[NumericalOperator]>>,
+	channels: Vec<KrausChannel>,
 	channel_ids: BTreeMap<usize, ChannelId>,
 	reset: bool,
 	oracles: OracleBodies,
@@ -223,18 +219,19 @@ impl<'library> Requests<'library> {
 			.request(matrix, profile, self.width, &self.inputs, &mut self.budget)
 	}
 	/// A native Kraus map, shared by every request of the same channel.
-	pub(crate) fn channel(&mut self, kraus: &Arc<[NumericalOperator]>) -> Result<ChannelId> {
-		let bytes = kraus_bytes(kraus, self.inputs.gpu)?;
-		let key = kraus.as_ptr().addr();
+	pub(crate) fn channel(&mut self, channel: &KrausChannel) -> Result<ChannelId> {
+		// The retained clone keeps this nonempty operator slice alive.
+		let key = channel.operators().as_ptr().addr();
 		if let Some(&id) = self.channel_ids.get(&key) {
 			return Ok(id);
 		}
+		let bytes = kraus_bytes(channel, self.inputs.gpu)?;
 		self.budget.charge(Kind::KrausChannel, 1, bytes)?;
 		self.channels
 			.try_reserve(1)
 			.map_err(|_| Error::Allocation)?;
 		let id = ChannelId(self.channels.len());
-		self.channels.push(Arc::clone(kraus));
+		self.channels.push(channel.clone());
 		self.channel_ids.insert(key, id);
 		Ok(id)
 	}
@@ -358,7 +355,7 @@ pub struct Admitted {
 	report: PreparationReport,
 	matrices: MatrixPool,
 	pairs: Vec<MatrixUpload>,
-	channels: Vec<Arc<[NumericalOperator]>>,
+	channels: Vec<KrausChannel>,
 	reset: bool,
 	oracles: OracleCache,
 	estimate: Estimate,
@@ -409,8 +406,8 @@ impl Admitted {
 			matrices.pairs.push(pair.materialize()?);
 		}
 		let mut channels = reserve_vec(self.channels.len())?;
-		for kraus in &self.channels {
-			channels.push(execution::prepare_kraus(kraus)?);
+		for channel in &self.channels {
+			channels.push(execution::prepare_kraus(channel)?);
 		}
 		let reset = if self.reset {
 			Some(execution::reset_channel()?)

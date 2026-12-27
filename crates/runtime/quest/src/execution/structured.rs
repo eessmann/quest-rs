@@ -269,9 +269,9 @@ impl Environment {
 					controls: control_states.len(),
 					width: payload.num_wires(),
 				},
-				QuantumPayload::Channel { kraus } => Payload::Channel {
-					channel: requests.channel(kraus)?,
-					width: payload.num_wires(),
+				QuantumPayload::Channel(channel) => Payload::Channel {
+					channel: requests.channel(channel)?,
+					width: channel.num_qubits(),
 				},
 			};
 			payloads.insert(id, entry);

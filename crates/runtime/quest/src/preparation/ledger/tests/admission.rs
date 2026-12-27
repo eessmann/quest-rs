@@ -63,11 +63,12 @@ fn profile_discovery_obeys_the_preparation_budget() -> googletest::Result<()> {
 
 #[gtest]
 fn a_channel_is_one_map_and_the_reset_map_is_one_per_owner() -> googletest::Result<()> {
-	let kraus: Arc<[NumericalOperator]> = Arc::from(vec![swap()?]);
+	let matrix = swap()?;
+	let channel = KrausChannel::new(vec![matrix.clone()], 0.0, MatrixPolicy::default())?;
 	let mut requests = Requests::new(&inputs(usize::MAX), 2)?;
-	let first = requests.channel(&kraus)?;
-	expect_eq!(requests.channel(&Arc::clone(&kraus))?, first);
-	let other: Arc<[NumericalOperator]> = Arc::from(vec![swap()?]);
+	let first = requests.channel(&channel)?;
+	expect_eq!(requests.channel(&channel.clone())?, first);
+	let other = KrausChannel::new(vec![matrix], 0.0, MatrixPolicy::default())?;
 	expect_ne!(requests.channel(&other)?, first);
 	requests.reset()?;
 	requests.reset()?;

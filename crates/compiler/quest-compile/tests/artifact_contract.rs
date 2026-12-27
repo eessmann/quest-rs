@@ -152,6 +152,102 @@ fn artifact_load_rechecks_ir_and_capture_evidence_even_with_valid_digest() -> Re
 	Ok(())
 }
 #[gtest]
+fn loaded_scalar_channels_need_the_retained_matrices_and_one_padded_gram_buffer() -> Result<()> {
+	use quest_compile::{ArtifactError, MatrixPolicy, NumericalOperator};
+	let policy = MatrixPolicy::default();
+	let mut builder = ProgramBuilder::new()?;
+	builder.qubit("q", 1)?;
+	let scalar = NumericalOperator::from_fn(1, policy, |_, _| num_complex::Complex64::ONE)?;
+	builder.channel(vec![scalar.clone()], &[], -0.0, policy)?;
+	builder.channel(vec![scalar], &[], -0.0, policy)?;
+	let saved = builder
+		.finish()?
+		.compile()?
+		.export_compiled(ArtifactLimits::default())?;
+	// Each stored entry reconstructs a separate padded matrix. The last
+	// completeness check also needs one live 64-byte Gram buffer.
+	let load = |matrix_bytes| {
+		Program::<Executable>::load_compiled(
+			&saved,
+			ArtifactLimits {
+				matrix_bytes,
+				..ArtifactLimits::default()
+			},
+		)
+	};
+	expect_true!(matches!(load(191), Err(ArtifactError::Budget)));
+	let loaded = load(192)?;
+	expect_eq!(loaded.quantum_payloads().len(), 2);
+	for payload in loaded.quantum_payloads().values() {
+		let quest_compile::QuantumPayload::Channel(channel) = payload else {
+			return fail!("expected a scalar channel");
+		};
+		expect_eq!(channel.tolerance().to_bits(), (-0.0_f64).to_bits());
+	}
+	Ok(())
+}
+
+#[gtest]
+fn loaded_channel_uses_the_supplied_tolerance_for_every_readmission() -> Result<()> {
+	use quest_compile::{MatrixPolicy, NumericalOperator, QuantumRegionBuilder};
+	let policy = MatrixPolicy::default();
+	let limits = ArtifactLimits::default();
+	let near = NumericalOperator::from_fn(2, policy, |r, c| {
+		num_complex::Complex64::from(if r == c { 0.99 } else { 0.0 })
+	})?;
+	let mut finite = QuantumRegionBuilder::new(1, 0)?;
+	finite.channel(vec![near.clone()], &[finite.qubit(0)?], 0.1)?;
+	let finite = finite.finish()?;
+	let mut embedded = ProgramBuilder::new()?;
+	let q = embedded.qubit("q", 1)?;
+	embedded.region(finite.clone().bind(&[])?, &[q], &[])?;
+	let mut structured = ProgramBuilder::new()?;
+	let q = structured.qubit("q", 1)?;
+	expect_true!(
+		structured
+			.channel(vec![near.clone()], std::slice::from_ref(&q), 0.01, policy)
+			.is_err()
+	);
+	structured.channel(vec![near], &[q], 0.1, policy)?;
+	for program in [
+		Program::<Constructed>::from_region(finite, &[])?.compile()?,
+		embedded.finish()?.compile()?,
+		structured.finish()?.compile()?,
+	] {
+		let encoded = program.export_compiled(limits)?;
+		let loaded = Program::<Executable>::load_compiled(&encoded, limits)?;
+		for executable in [&program, &loaded] {
+			expect_eq!(executable.quantum_payloads().len(), 1);
+			let Some(quest_compile::QuantumPayload::Channel(channel)) =
+				executable.quantum_payloads().get(&0)
+			else {
+				return fail!("expected one checked channel");
+			};
+			expect_eq!(channel.tolerance().to_bits(), 0.1_f64.to_bits());
+		}
+		let saved = loaded.export_compiled(limits)?;
+		// Changing one diagonal raises the residual from ~0.028 to ~0.062,
+		// still within the original 0.1 allowance. A zero diagonal exceeds it.
+		for (value, accepted) in [(0.97_f64, true), (0.0, false), (f64::NAN, false)] {
+			let changed = mutate_artifact(&saved, |p| {
+				p["payloads"]["0"]["Channel"]["kraus"][0]["entries"][0][0] = value.to_bits().into();
+			})?;
+			expect_eq!(
+				Program::<Executable>::load_compiled(&changed, limits).is_ok(),
+				accepted
+			);
+		}
+		for tolerance in [0.01_f64, -1.0, f64::INFINITY, f64::NAN] {
+			let changed = mutate_artifact(&saved, |p| {
+				p["payloads"]["0"]["Channel"]["tolerance"] = tolerance.to_bits().into();
+			})?;
+			expect_true!(Program::<Executable>::load_compiled(&changed, limits).is_err());
+		}
+	}
+	Ok(())
+}
+
+#[gtest]
 fn matrix_channel_oracle_and_finite_provenance_roundtrip() -> Result<()> {
 	use quest_compile::{BoundGate, Gate, MatrixPolicy, OracleFragment, QuantumRegionBuilder};
 	let mut finite = QuantumRegionBuilder::new(1, 0)?;

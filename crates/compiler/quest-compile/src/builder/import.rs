@@ -136,14 +136,13 @@ impl Import {
 						.collect(),
 				}
 			}
-			Operation::Channel { kraus, targets: qs } => {
+			Operation::Channel {
+				channel,
+				targets: qs,
+			} => {
 				let capture = self.payloads.len();
-				self.payloads.insert(
-					capture,
-					QuantumPayload::Channel {
-						kraus: kraus.clone(),
-					},
-				);
+				self.payloads
+					.insert(capture, QuantumPayload::Channel(channel.clone()));
 				F::Payload {
 					capture,
 					operands: targets(qs),

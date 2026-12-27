@@ -67,18 +67,18 @@ fn nested_body(inner: &OracleFragment) -> crate::Result<OracleFragment> {
 
 pub struct Fixtures {
 	matrices: Vec<NumericalOperator>,
-	channels: Vec<Arc<[NumericalOperator]>>,
+	channels: Vec<KrausChannel>,
 	oracles: Vec<OracleFragment>,
 }
 impl Fixtures {
 	pub(crate) fn matrix(&self, index: usize) -> &NumericalOperator {
 		&self.matrices[index]
 	}
-	pub(crate) fn channel(&self, index: usize) -> &Arc<[NumericalOperator]> {
+	pub(crate) fn channel(&self, index: usize) -> &KrausChannel {
 		&self.channels[index]
 	}
 	pub(crate) fn channel_width(&self, index: usize) -> usize {
-		self.channels[index][0].num_qubits()
+		self.channels[index].num_qubits()
 	}
 	pub(crate) fn oracle(&self, index: usize) -> &OracleFragment {
 		&self.oracles[index]
@@ -102,16 +102,19 @@ pub fn fixtures() -> crate::Result<Fixtures> {
 	let dense = operator(4, |row, col| f64::from(row == col ^ 3))?;
 	let unitary = swap()?.admit_unitary(1e-12, MatrixPolicy::default(), 64)?;
 	let half = std::f64::consts::FRAC_1_SQRT_2;
-	let dephasing: Arc<[NumericalOperator]> = Arc::from(vec![
-		operator(2, |row, col| if row == col { half } else { 0.0 })?,
-		operator(2, |row, col| match (row, col) {
-			(0, 0) => half,
-			(1, 1) => -half,
-			_ => 0.0,
-		})?,
-	]);
-	let swap_channel: Arc<[NumericalOperator]> =
-		Arc::from(vec![operator(4, |row, col| f64::from(row == col ^ 3))?]);
+	let dephasing = KrausChannel::new(
+		vec![
+			operator(2, |row, col| if row == col { half } else { 0.0 })?,
+			operator(2, |row, col| match (row, col) {
+				(0, 0) => half,
+				(1, 1) => -half,
+				_ => 0.0,
+			})?,
+		],
+		1e-12,
+		MatrixPolicy::default(),
+	)?;
+	let swap_channel = KrausChannel::new(vec![dense.clone()], 0.0, MatrixPolicy::default())?;
 	let numerical = numerical_body(&hadamard)?;
 	let nested = nested_body(&numerical)?;
 	Ok(Fixtures {
