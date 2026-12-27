@@ -21,6 +21,12 @@ pub struct DispatchId {
 	lane: usize,
 }
 
+impl DispatchId {
+	pub(super) fn site(self, publication: PublicationId) -> Option<Site> {
+		(self.publication == publication).then_some(self.occurrence)
+	}
+}
+
 // The publication already fixes the SSA owner. Use the compact block
 // index or the profile index, followed by a position within that body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
