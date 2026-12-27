@@ -11,7 +11,7 @@ text in different tests counts each time. The four columns have separate meaning
 
 | Column | What the test does |
 | --- | --- |
-| Run | Admit 393 standalone sources and execute each one, including the expected failed runs. |
+| Run | Admit 399 standalone sources and execute each one, including the expected failed runs. |
 | Rej | Require 96 invalid inputs or incomplete snippets to fail at the declared stage. |
 | Gen | Identify 21 literals from programs assembled by Rust. Exercise the resulting programs in [generated.rs](generated.rs). |
 | Cap | Check 45 [captured templates](numerical.md). Execute 35, reject two nonfinite scalar captures and one mismatched oracle width, and match seven compile-fail UI cases. |
@@ -121,7 +121,7 @@ execution counts.
 
 [Inputs](inputs.rs) supplies typed scalars and arrays, both Boolean choices,
 range and branch alternatives, normalized negative indices, aliases and
-out-of-bounds cases. [Required scenarios](scenarios.txt) pin 51 IDs to
+out-of-bounds cases. [Required scenarios](scenarios.txt) pin 52 IDs to
 complete sources with whitespace removed. Each occurrence must exercise
 the required number of rows before Boolean expansion. A missing ID, a
 changed source or a dropped failure row fails the test. The three unbounded
@@ -140,7 +140,8 @@ at zero power and with the negative control inactive. Two seeds exercise
 successful calls with different samples. The [repeated adjoint](runner/repeated_adjoint.qasm)
 checks all 16 basis columns against hand-derived amplitudes. At 48 steps
 the VM refuses the call before dispatch. At 49 it dispatches all 18 requests
-and stops at the caller's terminator. At 50 it finishes.
+and stops at the caller's terminator. At 50 it finishes. The [nested phases](runner/static_phase.qasm)
+exercise both control polarities and two angle bindings on all 16 basis columns.
 
 [The runner](runner.rs) starts the reference, direct and prepared paths
 from identical states. It lowers the admitted syntax again for the reference

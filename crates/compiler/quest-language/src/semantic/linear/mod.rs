@@ -6,6 +6,11 @@ mod checked;
 mod elements;
 mod instruction;
 mod order;
+#[cfg_attr(
+	not(test),
+	expect(dead_code, reason = "source publication waits for caller checks")
+)]
+mod routines;
 #[cfg(test)]
 mod tests;
 
@@ -23,8 +28,68 @@ pub(super) fn promote(
 	limits: CompileLimits,
 ) -> Result<ssa::Program, SemanticError> {
 	let mut values = Values::new(&source, limits)?;
+	let blocks = blocks::<ssa::RegionId>(
+		source.blocks,
+		&source.regions,
+		&source.slots,
+		&mut values,
+		&(),
+	)?;
+	let mut program = ssa::Program {
+		id: source.id,
+		entry: source.entry,
+		regions: source.regions,
+		slots: source.slots,
+		blocks,
+	};
+	values.thread_order(&mut program)?;
+	Ok(program)
+}
+
+// Both publication formats share one implementation of takes, puts,
+// memory and classical data flow during migration. Only calls differ.
+trait Destination: Copy + Ord {
+	type Modifiers;
+	type Facts;
+
+	fn id(region: ssa::RegionId) -> Self;
+	fn modifiers(
+		facts: &Self::Facts,
+		raw: Vec<ssa::GateModifier>,
+	) -> Result<Self::Modifiers, SemanticError>;
+	fn checks(modifiers: &Self::Modifiers) -> &[ssa::GateModifier];
+	fn inline(gate: bool) -> bool;
+}
+
+impl Destination for ssa::RegionId {
+	type Modifiers = Vec<ssa::GateModifier>;
+	type Facts = ();
+	fn id(region: ssa::RegionId) -> Self {
+		region
+	}
+	fn modifiers((): &(), raw: Self::Modifiers) -> Result<Self::Modifiers, SemanticError> {
+		Ok(raw)
+	}
+	fn checks(modifiers: &Self::Modifiers) -> &[ssa::GateModifier] {
+		modifiers
+	}
+	fn inline(_: bool) -> bool {
+		false
+	}
+}
+
+type Block<R> = ssa::Block<R, <R as Destination>::Modifiers>;
+type Op<R> = Instruction<R, <R as Destination>::Modifiers>;
+type Kind<R> = K<R, <R as Destination>::Modifiers>;
+
+fn blocks<R: Destination>(
+	source: Vec<draft::Block>,
+	regions: &[ssa::Region],
+	slots: &[Slot],
+	values: &mut Values,
+	facts: &R::Facts,
+) -> Result<Vec<Block<R>>, SemanticError> {
 	let indices = source
-		.blocks
 		.iter()
 		.flat_map(|b| &b.instructions)
 		.filter_map(|inst| {
@@ -37,24 +102,23 @@ pub(super) fn promote(
 			))
 		})
 		.collect::<BTreeMap<_, _>>();
-	let mut interfaces = source
-		.regions
+	let mut interfaces = regions
 		.iter()
 		.map(|region| {
 			region
 				.parameters
 				.iter()
 				.copied()
+				.filter(|_| !R::inline(region.gate))
 				.filter(|id| {
-					source
-						.slots
+					slots
 						.get(id.index())
 						.is_some_and(|s| matches!(s.ty, Type::Qubit(_)))
 				})
 				.collect::<Vec<_>>()
 		})
 		.collect::<Vec<_>>();
-	for slot in &source.slots {
+	for slot in slots {
 		if matches!(slot.ty, Type::Qubit(_)) && !slot.reference {
 			interfaces
 				.get_mut(slot.region.index())
@@ -62,18 +126,18 @@ pub(super) fn promote(
 				.push(slot.id);
 		}
 	}
-	let mut blocks = Vec::with_capacity(source.blocks.len());
-	for block in source.blocks {
-		let region = source
-			.regions
+	let mut blocks = Vec::with_capacity(source.len());
+	for block in source {
+		let region = regions
 			.get(block.region.index())
 			.ok_or_else(|| SemanticError::invalid("missing block region"))?;
-		let builder = Builder {
+		let builder = Builder::<R> {
+			facts,
 			interface: interfaces
 				.get(block.region.index())
 				.ok_or_else(|| SemanticError::invalid("missing region interface"))?,
-			values: &mut values,
-			slots: &source.slots,
+			values,
+			slots,
 			indices: &indices,
 			current: BTreeMap::new(),
 			open: BTreeMap::new(),
@@ -86,25 +150,18 @@ pub(super) fn promote(
 		};
 		blocks.push(builder.block(block, region.entry)?);
 	}
-	let mut program = ssa::Program {
-		id: source.id,
-		entry: source.entry,
-		regions: source.regions,
-		slots: source.slots,
-		blocks,
-	};
-	values.thread_order(&mut program)?;
-	Ok(program)
+	Ok(blocks)
 }
 
-struct Builder<'a> {
+struct Builder<'a, R: Destination> {
+	facts: &'a R::Facts,
 	values: &'a mut Values,
 	slots: &'a [Slot],
 	interface: &'a [SlotId],
 	indices: &'a BTreeMap<ValueId, usize>,
 	current: BTreeMap<SlotId, LinearId>,
 	open: BTreeMap<SlotId, elements::Take>,
-	instructions: Vec<Instruction>,
+	instructions: Vec<Op<R>>,
 	memory: ValueId,
 }
 
@@ -119,7 +176,7 @@ const fn whole(width: usize) -> LinearType {
 	}
 }
 
-const fn operation(kind: K, span: Option<SourceSpan>) -> Instruction {
+const fn operation<R, M>(kind: K<R, M>, span: Option<SourceSpan>) -> Instruction<R, M> {
 	Instruction {
 		kind,
 		span,
@@ -130,7 +187,7 @@ const fn operation(kind: K, span: Option<SourceSpan>) -> Instruction {
 	}
 }
 
-impl Builder<'_> {
+impl<R: Destination> Builder<'_, R> {
 	fn width(&self, slot: SlotId) -> Result<usize, SemanticError> {
 		if let Some(Slot {
 			ty: Type::Qubit(width),
@@ -147,7 +204,7 @@ impl Builder<'_> {
 		mut self,
 		source: draft::Block,
 		entry: ssa::BlockId,
-	) -> Result<ssa::Block, SemanticError> {
+	) -> Result<Block<R>, SemanticError> {
 		let mut linear_arguments = Vec::new();
 		for &slot in self.interface {
 			if source.id != entry || self.slots.get(slot.index()).is_some_and(|s| s.reference) {
@@ -197,7 +254,7 @@ impl Builder<'_> {
 		}
 		Ok(ssa::Block {
 			id: source.id,
-			region: source.region,
+			region: R::id(source.region),
 			arguments: source.arguments,
 			linear_arguments,
 			instructions: self.instructions,
@@ -214,7 +271,7 @@ impl Builder<'_> {
 				"a qubit cannot be loaded as a classical value",
 			));
 		}
-		let (kind, places) = self.lower(item.kind);
+		let (kind, places) = self.lower(item.kind)?;
 		let call = matches!(kind, K::Call { .. });
 		if call {
 			// Only the call's own operands may be out at a call boundary.
