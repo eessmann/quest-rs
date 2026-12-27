@@ -28,6 +28,7 @@ pub struct Import<'a> {
 	local: RoutineId,
 	entry: &'a Entry,
 	kind: RoutineKind,
+	angles_first: bool,
 }
 
 impl<'a> Import<'a> {
@@ -36,6 +37,16 @@ impl<'a> Import<'a> {
 			local,
 			entry: &handle.entry,
 			kind: K::KIND,
+			angles_first: false,
+		}
+	}
+
+	/// Typed select pairs positions within the two categories. Its SSA
+	/// arms must also agree on the order of the parameter types.
+	pub(super) const fn angles_first(self) -> Self {
+		Self {
+			angles_first: true,
+			..self
 		}
 	}
 }
@@ -66,6 +77,7 @@ impl Linked {
 		Ok(handle)
 	}
 
+	#[cfg_attr(not(test), expect(dead_code, reason = "awaits structured import"))]
 	pub fn source_origin(&self, source: SourceId) -> Option<(Option<SnapshotId>, SourceId)> {
 		self.lineage.sources.get(&source).copied()
 	}
