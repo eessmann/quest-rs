@@ -125,7 +125,7 @@ pub(in crate::ssa) fn bind(
 			.at(item.span));
 		}
 	}
-	let capture_bytes = storage::retained(&captures, remaining.storage_bytes, scalar_span)?;
+	let capture_bytes = captures.admit_storage(remaining.storage_bytes, scalar_span)?;
 	check_matrices(
 		&program,
 		&captures,
@@ -133,27 +133,46 @@ pub(in crate::ssa) fn bind(
 		remaining.storage_bytes,
 		matrix_work,
 	)?;
-	// Check every supplied source once, even if a rewrite removed its last use.
-	for (&index, angle) in captures.exact.iter() {
-		let actual = captures
-			.scalars
-			.get(index)
-			.filter(|scalar| scalar.ty() == ScalarType::Float(FloatWidth::F64))
-			.and_then(|scalar| scalar.to_f64().ok());
-		let expected = angle.evaluate(&BTreeMap::new());
-		if !matches!((actual, expected), (Some(value), Ok(radians)) if value.to_bits() == radians.to_bits())
-		{
-			return Err(
-				SemanticError::invalid(format!("invalid angle capture {index}"))
-					.at(scalar_span(index)),
-			);
-		}
-	}
+	captures.check_exact(scalar_span)?;
 	Ok(BoundCandidate {
 		program,
 		captures,
 		capture_bytes,
 	})
+}
+
+impl Captures {
+	pub(crate) fn admit_storage(
+		&self,
+		limit: usize,
+		span: impl Fn(usize) -> Option<crate::SourceSpan>,
+	) -> Result<usize, SemanticError> {
+		storage::retained(self, limit, span)
+	}
+
+	/// Call after admitting the bank and its evaluation scratch.
+	pub(crate) fn check_exact(
+		&self,
+		scalar_span: impl Fn(usize) -> Option<crate::SourceSpan>,
+	) -> Result<(), SemanticError> {
+		// Check every supplied source once, even if a rewrite removed its last use.
+		for (&index, angle) in self.exact.iter() {
+			let actual = self
+				.scalars
+				.get(index)
+				.filter(|scalar| scalar.ty() == ScalarType::Float(FloatWidth::F64))
+				.and_then(|scalar| scalar.to_f64().ok());
+			let expected = angle.evaluate(&BTreeMap::new());
+			if !matches!((actual, expected), (Some(value), Ok(radians)) if value.to_bits() == radians.to_bits())
+			{
+				return Err(
+					SemanticError::invalid(format!("invalid angle capture {index}"))
+						.at(scalar_span(index)),
+				);
+			}
+		}
+		Ok(())
+	}
 }
 
 // A raw matrix has a control prefix. A channel consumes only targets.

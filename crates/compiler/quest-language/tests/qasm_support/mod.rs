@@ -65,6 +65,14 @@ fn statements(body: &mut [Statement]) {
 			| StatementKind::Break
 			| StatementKind::Continue
 			| StatementKind::End => {}
+			StatementKind::Routine {
+				arity,
+				capture_span,
+				..
+			} => {
+				*capture_span = None;
+				expression(arity);
+			}
 			StatementKind::Oracle { arity: value, .. }
 			| StatementKind::Alias { value, .. }
 			| StatementKind::Reset(value)

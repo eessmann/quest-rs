@@ -308,6 +308,9 @@ impl Writer {
 				}
 				Ok(())
 			}
+			StatementKind::Routine { name, .. } => {
+				Err(unsupported(&format!("unresolved routine {name}")))
+			}
 			StatementKind::Oracle { .. } | StatementKind::Payload { .. } => Err(unsupported(
 				"oracle capture requires an explicit portable decomposition",
 			)),

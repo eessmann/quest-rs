@@ -28,14 +28,22 @@ pub(in crate::semantic) enum RequiresUnitary {
 
 impl RequiresUnitary {
 	pub(in crate::semantic) fn numerical_error(self) -> SemanticError {
+		self.error_for("oracle")
+	}
+
+	pub(in crate::semantic) fn error_for(self, name: &str) -> SemanticError {
 		let (span, message) = match self {
 			Self::Inverse(span) | Self::NegativePower(span) => (
 				span,
-				"numerical oracle requires adjoint; inverse and negative powers require exact semantics",
+				format!(
+					"numerical {name} requires adjoint; inverse and negative powers require exact semantics"
+				),
 			),
 			Self::SignedPower(span) => (
 				span,
-				"numerical oracle power requires an unsigned or statically nonnegative count",
+				format!(
+					"numerical {name} power requires an unsigned or statically nonnegative count"
+				),
 			),
 		};
 		SemanticError::new(ErrorKind::Capability, message).at(span)
@@ -46,6 +54,7 @@ pub(super) fn resolve(
 	context: &Context<'_>,
 	conditions: &BTreeMap<BlockId, SourceSpan>,
 	calls: CallGraph,
+	imports: &[crate::semantic::compile::Import],
 ) -> Result<GateDecisions, SemanticError> {
 	let program = context.program;
 	let mut decisions = GateDecisions::default();
@@ -74,7 +83,7 @@ pub(super) fn resolve(
 			}
 		}
 	}
-	decisions.exact_captures = calls.exact_captures(program, requirements);
+	decisions.exact_captures = calls.exact_captures(program, requirements, imports);
 	decisions.resolve_branches(context, conditions)?;
 	Ok(decisions)
 }

@@ -11,8 +11,8 @@ text in different tests counts each time. The four columns have separate meaning
 
 | Column | What the test does |
 | --- | --- |
-| Run | Admit 408 standalone sources and execute each one, including the expected failed runs. |
-| Rej | Require 96 invalid inputs or incomplete snippets to fail at the declared stage. |
+| Run | Admit 411 standalone sources and execute each one, including the expected failed runs. |
+| Rej | Require 115 invalid inputs or incomplete snippets to fail at the declared stage. |
 | Gen | Identify 21 literals from programs assembled by Rust. Exercise the resulting programs in [generated.rs](generated.rs). |
 | Cap | Check 45 [captured templates](numerical.md). Execute 35, reject two nonfinite scalar captures and one mismatched oracle width, and match seven compile-fail UI cases. |
 
@@ -40,7 +40,10 @@ file tracking and compiler diagnostics.
 The resolver uses the pinned `stdgates.inc`, the nested `a.inc` and `b.inc`
 from `qasm_includes.rs`, and the malformed `bad.inc` from `qasm_admission.rs`.
 The syntax round-trip example's unavailable `library.inc`, malformed syntax
-and hardware fragments fail during parsing. The other rejections are listed
+and hardware fragments fail during parsing. The [declaration tests](../../../semantic/declarations/tests.rs) replace
+placeholder identifiers with Rust capture tokens. Plain source containing
+those identifiers in a routine declaration must fail to parse.
+The other rejections are listed
 in [rejected.txt](rejected.txt), the compiler UI suite and `rejection` in
 [mod.rs](mod.rs). The source tests still check missing or cyclic resolvers,
 altered standard gates, foreign builder handles, malformed SSA, and explicit

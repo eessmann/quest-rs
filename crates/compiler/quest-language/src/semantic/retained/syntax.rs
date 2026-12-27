@@ -23,6 +23,12 @@ impl Heap for S {
 			} => sum([operations.heap()?, qubits.heap()?, bits.heap()?]),
 			Self::Include(name) => name.heap(),
 			Self::Oracle { name, arity, .. } => sum([name.heap()?, arity.heap()?]),
+			Self::Routine {
+				name,
+				parameters,
+				arity,
+				..
+			} => sum([name.heap()?, parameters.heap()?, arity.heap()?]),
 			Self::Alias { name, value } => sum([name.heap()?, value.heap()?]),
 			Self::Qubit { name, size } => sum([name.heap()?, size.heap()?]),
 			Self::Declare {

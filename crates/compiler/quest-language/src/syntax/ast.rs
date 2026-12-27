@@ -98,6 +98,15 @@ pub enum StatementKind {
 	Break,
 	Continue,
 	End,
+	/// A Rust handle at this capture position must supply the declared interface.
+	#[cfg_attr(feature = "serde", serde(skip))]
+	Routine {
+		name: String,
+		parameters: Vec<String>,
+		arity: Expression,
+		capture: usize,
+		capture_span: Option<SourceSpan>,
+	},
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

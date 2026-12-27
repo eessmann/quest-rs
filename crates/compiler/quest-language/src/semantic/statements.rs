@@ -113,7 +113,10 @@ impl Compiler {
 				operands,
 				modifiers,
 			} => self.gate(name, arguments, operands, modifiers, span),
-			S::Oracle { .. } | S::GateDeclaration { .. } | S::Subroutine { .. } => {
+			S::Routine { .. }
+			| S::Oracle { .. }
+			| S::GateDeclaration { .. }
+			| S::Subroutine { .. } => {
 				if self.region != self.program.entry || self.scopes.len() != 1 {
 					Err(SemanticError::new(
 						ErrorKind::ControlFlow,
@@ -165,16 +168,31 @@ impl Compiler {
 					span,
 				)
 			}
-			S::Expression(expression) => {
-				if let syntax::ExpressionKind::Call(name, arguments) = &expression.kind {
-					self.call(name, arguments, Vec::new(), Vec::new(), span)?;
-				} else {
-					self.expr(expression)?;
-				}
-				Ok(())
-			}
+			S::Expression(expression) => self.expression_statement(expression, span),
 			_ => self.control_statement(statement),
 		}
+	}
+	fn expression_statement(
+		&mut self,
+		expression: &Expression,
+		span: Option<crate::SourceSpan>,
+	) -> Result<(), SemanticError> {
+		if let syntax::ExpressionKind::Call(name, arguments) = &expression.kind {
+			// Without trailing operands the parser cannot distinguish
+			// a gate from a procedure. Keep the angle list separate.
+			if self
+				.functions
+				.get(name)
+				.and_then(|function| self.program.regions.get(function.region.index()))
+				.is_some_and(|region| region.gate)
+			{
+				return self.gate(name, arguments, &[], &[], span);
+			}
+			self.call(name, arguments, Vec::new(), Vec::new(), span)?;
+		} else {
+			self.expr(expression)?;
+		}
+		Ok(())
 	}
 	fn control_statement(&mut self, statement: &Statement) -> Result<(), SemanticError> {
 		match &statement.kind {
@@ -429,6 +447,25 @@ impl Compiler {
 			let control_expressions = operands.get(..count).ok_or_else(|| {
 				SemanticError::new(ErrorKind::Type, "missing controlled gate operands")
 			})?;
+			let angles = region.parameters.partition_point(|id| {
+				self.program
+					.slots
+					.get(id.index())
+					.is_some_and(|slot| !slot.reference)
+			});
+			let wires = region.parameters.len().saturating_sub(angles);
+			if arguments.len() != angles {
+				return Err(SemanticError::new(
+					ErrorKind::Type,
+					format!("gate {name} expects {angles} angle arguments"),
+				));
+			}
+			if operands.len().saturating_sub(count) != wires {
+				return Err(SemanticError::new(
+					ErrorKind::Type,
+					format!("gate {name} expects {wires} wire operands after controls"),
+				));
+			}
 			let controls = control_expressions
 				.iter()
 				.map(|operand| self.place(operand).map(|binding| binding.place))

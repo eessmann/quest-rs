@@ -43,6 +43,7 @@ pub(super) fn verify(
 	program: &Program,
 	limits: CompileLimits,
 	gate_conditions: &BTreeMap<BlockId, crate::SourceSpan>,
+	imports: &[super::compile::Import],
 ) -> Result<GateDecisions, SemanticError> {
 	resources::verify(program, limits)?;
 	let context = definitions::collect(program)?;
@@ -70,7 +71,7 @@ pub(super) fn verify(
 	}
 	assignment::verify(&context, &predecessors)?;
 	let calls = calls::verify(program, limits.call_depth)?;
-	gates::resolve(&context.for_gates(), gate_conditions, calls)
+	gates::resolve(&context.for_gates(), gate_conditions, calls, imports)
 }
 pub(super) fn node_count(program: &Program) -> Result<usize, SemanticError> {
 	let mut nodes = program.regions.len();

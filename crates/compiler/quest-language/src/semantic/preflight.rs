@@ -111,7 +111,9 @@ impl<'a> Scan<'a> {
 				self.expressions(qubits, depth)?;
 				self.expressions(bits, depth)?;
 			}
-			S::Oracle { arity, .. } => self.push(Node::Expression(arity), depth)?,
+			S::Oracle { arity, .. } | S::Routine { arity, .. } => {
+				self.push(Node::Expression(arity), depth)?;
+			}
 			S::Qubit { size, .. } => self.optional(size.as_ref(), depth)?,
 			S::Declare {
 				ty, initializer, ..

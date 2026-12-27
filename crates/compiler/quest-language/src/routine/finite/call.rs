@@ -1,9 +1,9 @@
 //! One retained coherent call. Its definition keeps its checked capability.
 //! Only the invocation carries ordered extra controls, direction and count.
 use crate::{
-	Angle, BoundAngleTarget, Numerical, ParameterId, Routine, Unitary,
+	Angle, BoundAngleTarget, ParameterId, Routine,
 	quantum::{BoundRegion, Control, Error, QuantumRegion, QubitId, Result, RetainedStorage},
-	routine::{Coherent, Entry, link},
+	routine::{Callee, Coherent, Entry, link},
 	semantic::{CompileLimits, SemanticError, retained::sum},
 	ssa::{
 		Captures, CoherentOperation, RepeatCount, RoutineAngle, RoutineBinding, RoutineId,
@@ -11,12 +11,6 @@ use crate::{
 	},
 };
 use std::{collections::BTreeMap, sync::Arc};
-
-#[derive(Debug, Clone)]
-pub(super) enum Callee {
-	Unitary(Routine<Unitary>),
-	Numerical(Routine<Numerical>),
-}
 
 #[derive(Debug, Clone)]
 pub(super) struct Invocation<A = Angle> {
@@ -151,22 +145,7 @@ impl Invocation {
 			}
 			reserve(&mut limits, angle.retained_bytes()?)?;
 		}
-		let lineage = entry.lineage.as_deref();
-		let entries = lineage
-			.map(link::Lineage::index_entries)
-			.transpose()
-			.map_err(|_| Error::StorageLimit)?;
-		let histories = entry
-			.history
-			.iter()
-			.chain(lineage.into_iter().flat_map(link::Lineage::histories));
-		let (_, limits) = storage.publication(
-			&entry.owner,
-			caller.limits().max_matrix_bytes,
-			limits,
-			entries,
-			histories,
-		)?;
+		let limits = entry.reserve(storage, caller.limits().max_matrix_bytes, limits)?;
 		let mut ordered = Vec::with_capacity(signs);
 		ordered.extend_from_slice(controls);
 		ordered.extend(

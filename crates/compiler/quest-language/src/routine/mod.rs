@@ -68,6 +68,20 @@ impl Coherent for Numerical {
 	type SelectedWith<One: Coherent> = Self;
 }
 
+/// A coherent handle with the capability chosen by this caller.
+#[cfg_attr(
+	not(test),
+	expect(
+		dead_code,
+		reason = "retained calls await the source and builder switch"
+	)
+)]
+#[derive(Debug, Clone)]
+pub(crate) enum Callee {
+	Unitary(Routine<Unitary>),
+	Numerical(Routine<Numerical>),
+}
+
 /// An immutable view of a routine. Cloning the handle shares its definition.
 ///
 /// A numerical adjoint carries no exact inverse law. An effectful routine
@@ -124,6 +138,52 @@ struct Entry {
 	controls: Option<Arc<[ControlState]>>,
 	adjoint: bool,
 	repeat: RepeatCount,
+}
+
+impl Entry {
+	fn reserve(
+		&self,
+		storage: &mut crate::quantum::RetainedStorage,
+		max_matrix_bytes: usize,
+		limits: CompileLimits,
+	) -> crate::quantum::Result<CompileLimits> {
+		let lineage = self.lineage.as_deref();
+		let entries = lineage
+			.map(link::Lineage::index_entries)
+			.transpose()
+			.map_err(|_| crate::quantum::Error::StorageLimit)?;
+		let histories = self
+			.history
+			.iter()
+			.chain(lineage.into_iter().flat_map(link::Lineage::histories));
+		let (_, remaining) =
+			storage.publication(&self.owner, max_matrix_bytes, limits, entries, histories)?;
+		Ok(remaining)
+	}
+}
+
+#[cfg_attr(not(test), expect(dead_code, reason = "source imports await linkage"))]
+impl Callee {
+	pub(crate) fn reserve(
+		&self,
+		storage: &mut crate::quantum::RetainedStorage,
+		mut limits: CompileLimits,
+	) -> Result<CompileLimits, SemanticError> {
+		let entry = match self {
+			Self::Unitary(handle) => &handle.entry,
+			Self::Numerical(handle) => &handle.entry,
+		};
+		if let Some(signs) = &entry.controls {
+			let bytes = sum([size_of_val(signs.as_ref()), size_of::<[usize; 2]>()])?;
+			limits.storage_bytes = limits
+				.storage_bytes
+				.checked_sub(bytes)
+				.ok_or_else(|| SemanticError::budget("routine handle controls"))?;
+		}
+		entry
+			.reserve(storage, usize::MAX, limits)
+			.map_err(|_| SemanticError::budget("captured routine exceeds template limits"))
+	}
 }
 
 impl<K: Kind> Routine<K> {

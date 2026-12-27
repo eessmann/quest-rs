@@ -86,17 +86,7 @@ impl TypedModule {
 /// # Errors
 /// Rejects unsupported constructs, invalid types, invalid control flow and budget excesses.
 pub fn admit(module: syntax::Module, limits: CompileLimits) -> Result<TypedModule, SemanticError> {
-	use retained::Heap as _;
-	preflight::check(&module, limits)?;
-	let syntax_bytes = retained::sum([std::mem::size_of::<syntax::Module>(), module.heap()?])?;
-	if syntax_bytes > limits.storage_bytes {
-		return Err(SemanticError::limit(
-			ResourceKind::StorageBytes,
-			syntax_bytes,
-			limits.storage_bytes,
-			"retained syntax exceeds storage budget",
-		));
-	}
+	admit_syntax(&module, limits)?;
 	let source = compile::compile(&module, limits)?;
 	// An untyped captured body supplies no evidence of an exact inverse.
 	if let Some(requirement) = source.gates.exact_captures.values().next() {
@@ -108,4 +98,22 @@ pub fn admit(module: syntax::Module, limits: CompileLimits) -> Result<TypedModul
 		syntax: module,
 		program,
 	})
+}
+
+pub(super) fn admit_syntax(
+	module: &syntax::Module,
+	limits: CompileLimits,
+) -> Result<usize, SemanticError> {
+	use retained::Heap as _;
+	preflight::check(module, limits)?;
+	let syntax_bytes = retained::sum([std::mem::size_of::<syntax::Module>(), module.heap()?])?;
+	if syntax_bytes > limits.storage_bytes {
+		return Err(SemanticError::limit(
+			ResourceKind::StorageBytes,
+			syntax_bytes,
+			limits.storage_bytes,
+			"retained syntax exceeds storage budget",
+		));
+	}
+	Ok(syntax_bytes)
 }
