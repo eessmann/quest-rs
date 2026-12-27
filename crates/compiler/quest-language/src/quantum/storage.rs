@@ -1,9 +1,21 @@
 //! Allocation-identity accounting for immutable payload graphs.
+#[cfg_attr(
+	not(test),
+	expect(dead_code, reason = "staged for retained finite calls")
+)]
+mod routine;
 mod semantic;
+#[cfg(test)]
+mod tests;
 
 use super::{Error, Operation, OracleFragment, Result};
 use crate::matrix::{KrausChannel, MatrixStorage, NumericalOperator};
+use crate::{
+	routine::FiniteHistory,
+	ssa::{SnapshotId, VerifiedRoutineProgram},
+};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 // Include a staged and a committed B-tree node for each live identity.
 pub(super) const INDEX_BYTES: usize = 1024;
@@ -14,6 +26,9 @@ pub(super) const INDEX_BYTES: usize = 1024;
 pub struct RetainedStorage {
 	matrices: BTreeSet<MatrixStorage>,
 	oracles: BTreeMap<usize, OracleFragment>,
+	publications: BTreeMap<SnapshotId, VerifiedRoutineProgram>,
+	histories: BTreeMap<usize, Arc<FiniteHistory>>,
+	lineages: BTreeSet<SnapshotId>,
 	matrix_bytes: usize,
 }
 
@@ -65,13 +80,16 @@ impl RetainedStorage {
 		}
 	}
 	pub(super) fn commit(&mut self, pending: PendingStorage) {
-		if self.matrices.is_empty() && self.oracles.is_empty() {
+		if self.matrices.is_empty() && self.oracles.is_empty() && self.publications.is_empty() {
 			*self = pending.added;
 			return;
 		}
 		self.matrix_bytes = pending.total;
 		self.matrices.extend(pending.added.matrices);
 		self.oracles.extend(pending.added.oracles);
+		self.publications.extend(pending.added.publications);
+		self.histories.extend(pending.added.histories);
+		self.lineages.extend(pending.added.lineages);
 	}
 	pub(super) fn measure(
 		&mut self,
@@ -121,6 +139,9 @@ impl StagedStorage<'_> {
 			.matrices
 			.len()
 			.checked_add(self.added.oracles.len())
+			.and_then(|n| n.checked_add(self.added.publications.len()))
+			.and_then(|n| n.checked_add(self.added.histories.len()))
+			.and_then(|n| n.checked_add(self.added.lineages.len()))
 			.and_then(|entries| entries.checked_mul(INDEX_BYTES))
 			.ok_or(Error::Budget("payload walk storage"))?;
 		let walk_work = self.visits;
