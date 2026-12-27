@@ -31,17 +31,26 @@ Other work runs alongside. Pauli strings and sums can land at any time. Pauli ro
 
 The [map](https://github.com/eessmann/quest-rs/issues/108) owns the order and
 blocking links. Apply [ADR 0039](0039-carry-checked-facts-to-their-consumers.md)
+and [ADR 0040](0040-prefer-property-tests-and-bounded-kani-proofs.md)
 within the existing steps. At each boundary say who checks a fact, which
-value carries it, and what change requires a fresh check.
+value carries it, and what change requires a fresh check. Prefer generated
+properties for the rules below. Preserve each issue's mandatory examples,
+exhaustive cases, independent verifiers and measurements.
 
 | Work | What to demonstrate |
 |---|---|
-| [4 · Routines](https://github.com/eessmann/quest-rs/issues/139) | Link one template twice with different captures. Reject a mismatched capture and stale dispatch. Compare full amplitudes, outputs, seeded samples and first failures. Measure shared paths separately from [fixed repeats](0038-programs-run-and-are-prepared-without-expanding-routines.md#what-scales-with-the-program). |
-| [5 · Costs and evidence](https://github.com/eessmann/quest-rs/issues/140) | Preserve exact, upper-bound and unknown figures. Check small nested cases by independent expansion. Keep approximation evidence tied to its intended operator and separate from a rewrite claim. |
-| [6 · Passes](https://github.com/eessmann/quest-rs/issues/141) | Verify the edited candidate against its captures before publishing the new snapshot. Reject stale claims and prove a failed edit leaves the admitted input available. |
-| [7 · Builder](https://github.com/eessmann/quest-rs/issues/142) | Move the remaining callers onto checked construction. Remove the old representations and retain independent dense comparisons. |
-| [Pauli rotations](https://github.com/eessmann/quest-rs/issues/144) and [Trotter formulas](https://github.com/eessmann/quest-rs/issues/145) | Check empty support under control and independently reconstruct the bound from the actual term order and angles. |
-| [QSVT](https://github.com/eessmann/quest-rs/issues/146) | Exercise a changed replay after admission. Keep success-sector evidence separate from whole-program bounds. Compare the native path with an independent small example. |
+| [4 · Routines](https://github.com/eessmann/quest-rs/issues/139) | Generate small call graphs. Link one template twice with different captures. Reject a mismatched capture and stale dispatch. Compare full amplitudes, outputs, seeded samples and first failures. Measure shared paths separately from [fixed repeats](0038-programs-run-and-are-prepared-without-expanding-routines.md#what-scales-with-the-program). |
+| [5 · Costs and evidence](https://github.com/eessmann/quest-rs/issues/140) | Vary nesting, signed controls and repeats. Compare counts, depth and T-depth with independent expansion. Preserve exact, upper-bound and unknown figures. Keep approximation evidence tied to its intended operator and separate from a rewrite claim. |
+| [6 · Passes](https://github.com/eessmann/quest-rs/issues/141) | Generate sections that exercise an exact rewrite. Require the rewrite and compare every complex column without phase alignment. Verify the edited candidate against its captures before publishing the new snapshot. Reject stale claims and check that a failed edit leaves the admitted input available. |
+| [7 · Builder](https://github.com/eessmann/quest-rs/issues/142) | Move callers and generators onto checked construction. Remove the old representations and interpreter. Compare small generated programs with independent dense calculations. |
+| [Pauli strings and sums](https://github.com/eessmann/quest-rs/issues/143) | Generate short products and exact weighted sums. Compare the full matrix, including the power of i returned by multiplication, with independently constructed matrices. |
+| [Pauli rotations](https://github.com/eessmann/quest-rs/issues/144) and [Trotter formulas](https://github.com/eessmann/quest-rs/issues/145) | Keep the [exhaustive small rotations](0032-a-pauli-rotation-is-a-core-operation-beside-the-gate-registry.md), including empty support under control. Vary term order and angles at each formula order. Independently reconstruct the bound from the actual rotations. |
+| [QSVT](https://github.com/eessmann/quest-rs/issues/146) | Generate small encodings and both degree parities. Compare the native path with the independent dense two-branch definition. Exercise a changed replay after admission. Keep success-sector evidence separate from whole-program bounds. |
+
+Use the [Kani pilot](../testing-plan.md#2-pilot-kani-on-the-same-boundary)
+as a model for bounded checks such as overflow when multiplying a gate
+count by a repeat count. Keep the independent expansion and native tests.
+The pilot adds no dependency between build issues.
 
 ## Considered Options
 
