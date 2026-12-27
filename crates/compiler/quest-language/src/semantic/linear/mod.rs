@@ -10,7 +10,7 @@ mod order;
 	not(test),
 	expect(dead_code, reason = "source publication waits for caller checks")
 )]
-mod routines;
+pub(super) mod routines;
 #[cfg(test)]
 mod tests;
 

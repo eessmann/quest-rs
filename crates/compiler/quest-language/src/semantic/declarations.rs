@@ -1,9 +1,10 @@
 //! Check declarations on the source draft before any imports are linked.
+mod resolve;
 #[cfg(test)]
 mod tests;
 
 use crate::{
-	Routine, SourceSpan, Unitary,
+	Routine, SourceId, SourceSpan, Unitary,
 	classical::{FloatWidth, ScalarType},
 	quantum::RetainedStorage,
 	routine::Callee,
@@ -65,22 +66,7 @@ impl Unresolved {
 		let syntax_bytes = admit_syntax(&syntax, limits)?;
 		reserve(&mut limits, syntax_bytes)?;
 		let (mut source, imports) = compile::source(&syntax, limits)?;
-		let decisions = sum([
-			source.gates.branches.len(),
-			source.gates.powers.len(),
-			source.gates.exact_captures.len(),
-		])?;
-		// Allow a full tree node per decision and the live declaration table.
-		reserve(
-			&mut limits,
-			sum([
-				size_of::<Self>(),
-				size_of_val(imports.as_slice()),
-				decisions
-					.checked_mul(1024)
-					.ok_or_else(|| SemanticError::budget("routine decisions"))?,
-			])?,
-		)?;
+		reserve(&mut limits, decision_bytes(&source, &imports)?)?;
 		let scalars = compact(&mut source.program, &imports, limits)?;
 		reserve(&mut limits, size_of_val(scalars.as_slice()))?;
 		let source = source.promote(limits)?;
@@ -148,20 +134,7 @@ impl Unresolved {
 				}
 				_ => {}
 			}
-			let (width, angles) = match &actual.callee {
-				Callee::Unitary(handle) => (handle.num_qubits(), handle.num_angles()),
-				Callee::Numerical(handle) => (handle.num_qubits(), handle.num_angles()),
-			};
-			if width != declaration.width || angles != declaration.angles {
-				return Err(SemanticError::new(
-					ErrorKind::Type,
-					format!(
-						"routine capture expects {} wires and {} angles, got {width} wires and {angles} angles",
-						declaration.width, declaration.angles,
-					),
-				)
-				.at(declaration.span));
-			}
+			declaration.check(&actual.callee)?;
 			remaining = actual
 				.callee
 				.reserve(&mut storage, remaining)
@@ -202,10 +175,12 @@ impl Unresolved {
 				.checked_sub(nodes)
 				.ok_or_else(|| SemanticError::budget("template angle work"))?;
 		}
-		captures.admit_storage(remaining.storage_bytes, scalar_span)?;
+		let bytes = captures.admit_storage(remaining.storage_bytes, scalar_span)?;
+		reserve(&mut remaining, bytes)?;
 		captures.check_exact(scalar_span)?;
 		Ok(Binding {
 			template: self,
+			remaining,
 			captures,
 			handles,
 		})
@@ -216,6 +191,7 @@ impl Unresolved {
 /// declarations before the linker consumes them.
 pub(super) struct Binding<'a> {
 	template: &'a Unresolved,
+	remaining: CompileLimits,
 	captures: &'a Captures,
 	handles: &'a [Argument],
 }
@@ -225,7 +201,7 @@ impl Binding<'_> {
 		self.captures
 	}
 
-	pub(super) fn imports(&self) -> impl Iterator<Item = (RegionId, &Callee)> {
+	pub(super) fn imports(&self) -> impl ExactSizeIterator<Item = (RegionId, &Callee)> {
 		self.template
 			.imports
 			.iter()
@@ -303,4 +279,132 @@ fn reserve(limits: &mut CompileLimits, bytes: usize) -> Result<(), SemanticError
 		.checked_sub(bytes)
 		.ok_or_else(|| SemanticError::budget("template storage"))?;
 	Ok(())
+}
+
+impl compile::Import {
+	fn check(&self, actual: &Callee) -> Result<(), SemanticError> {
+		let (width, angles) = match actual {
+			Callee::Unitary(handle) => (handle.num_qubits(), handle.num_angles()),
+			Callee::Numerical(handle) => (handle.num_qubits(), handle.num_angles()),
+		};
+		if width != self.width || angles != self.angles {
+			return Err(SemanticError::new(
+				ErrorKind::Type,
+				format!(
+					"routine capture expects {} wires and {} angles, got {width} wires and {angles} angles",
+					self.width, self.angles,
+				),
+			)
+			.at(self.span));
+		}
+		Ok(())
+	}
+}
+
+fn decision_bytes(
+	source: &compile::CheckedDraft,
+	imports: &[compile::Import],
+) -> Result<usize, SemanticError> {
+	let decisions = sum([
+		source.gates.branches.len(),
+		source.gates.powers.len(),
+		source.gates.exact_captures.len(),
+	])?;
+	// Allow a full tree node per decision and the live declaration table.
+	sum([
+		size_of::<Unresolved>(),
+		size_of_val(imports),
+		decisions
+			.checked_mul(1024)
+			.ok_or_else(|| SemanticError::budget("routine decisions"))?,
+	])
+}
+
+/// Structured builders supply separate scalar, payload and routine banks.
+/// One scalar may be used at several sites. Do not compact source positions.
+pub(super) fn structured(
+	syntax: &syntax::Module,
+	captures: &Captures,
+	handles: &[Callee],
+	sources: &[SourceId],
+	mut limits: CompileLimits,
+) -> Result<crate::routine::link::Linked, SemanticError> {
+	let syntax_bytes = admit_syntax(syntax, limits)?;
+	reserve(
+		&mut limits,
+		sum([syntax_bytes, size_of_val(captures), size_of_val(handles)])?,
+	)?;
+	let mut remaining = limits;
+	let retained = captures.admit_storage(remaining.storage_bytes, |_| None)?;
+	reserve(
+		&mut remaining,
+		sum([retained, size_of::<RetainedStorage>()])?,
+	)?;
+	let mut storage = RetainedStorage::default();
+	// A local payload and an imported definition can share a matrix.
+	for payload in captures.quantum.values() {
+		reserve(&mut remaining, payload.storage_walk_bytes())?;
+		remaining.nodes = remaining
+			.nodes
+			.checked_sub(payload.storage_walk_work())
+			.ok_or_else(|| SemanticError::budget("payload storage walk"))?;
+		storage
+			.payload(payload)
+			.map_err(|_| SemanticError::budget("payload storage"))?;
+	}
+	for handle in handles {
+		remaining = handle.reserve(&mut storage, remaining)?;
+	}
+	drop(storage);
+	let (source, declarations) = compile::source(syntax, remaining)?;
+	let decisions = decision_bytes(&source, &declarations)?;
+	reserve(&mut remaining, decisions)?;
+	reserve(&mut limits, decisions)?;
+	if handles.len() != declarations.len() {
+		return Err(SemanticError::invalid("wrong number of routine captures"));
+	}
+	for (position, (declaration, handle)) in declarations.iter().zip(handles).enumerate() {
+		if declaration.capture != position {
+			return Err(
+				SemanticError::invalid("wrong routine capture position").at(declaration.span)
+			);
+		}
+		if let Some(required) = source.gates.exact_captures.get(&position)
+			&& matches!(handle, Callee::Numerical(_))
+		{
+			return Err(required.error_for("routine").at(declaration.span));
+		}
+		declaration.check(handle)?;
+	}
+	let source = source.promote(remaining)?;
+	let imports = declarations.iter().map(|d| d.region).zip(handles);
+	resolve::publish(
+		source.program,
+		&source.gates,
+		captures,
+		imports,
+		source_ids(syntax, sources),
+		remaining,
+		limits,
+	)
+}
+
+fn source_ids<'a>(
+	syntax: &'a syntax::Module,
+	reserved: &'a [SourceId],
+) -> impl Iterator<Item = SourceId> + 'a {
+	reserved
+		.iter()
+		.copied()
+		.chain(syntax.statements.iter().flat_map(|statement| {
+			let capture = match &statement.kind {
+				syntax::StatementKind::Routine { capture_span, .. } => *capture_span,
+				_ => None,
+			};
+			statement
+				.span
+				.into_iter()
+				.chain(capture)
+				.map(SourceSpan::source)
+		}))
 }

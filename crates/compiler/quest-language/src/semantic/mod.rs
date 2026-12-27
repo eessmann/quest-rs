@@ -65,3 +65,16 @@ pub fn incompatible_storage_version(encoded: &str, decoded: Option<u32>) -> Opti
 		})
 		.filter(|version| *version != STORAGE_VERSION)
 }
+
+/// Staged comparison with the routine interpreter for self-contained sources.
+#[cfg(test)]
+pub(crate) fn linked(
+	syntax: &crate::syntax::Module,
+	limits: CompileLimits,
+) -> Result<crate::ssa::VerifiedRoutineProgram, SemanticError> {
+	Ok(
+		declarations::structured(syntax, &crate::ssa::Captures::default(), &[], &[], limits)?
+			.verified()
+			.clone(),
+	)
+}

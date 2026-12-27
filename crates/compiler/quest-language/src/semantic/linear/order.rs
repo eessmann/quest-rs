@@ -43,7 +43,10 @@ fn ordered<R: super::Destination>(kind: &super::Kind<R>, numerical: &BTreeSet<R>
 	}
 }
 
-fn calling<R: Ord + Copy>(callers: &Callers<R>, mut effects: BTreeSet<R>) -> BTreeSet<R> {
+pub(super) fn calling<R: Ord + Copy>(
+	callers: &Callers<R>,
+	mut effects: BTreeSet<R>,
+) -> BTreeSet<R> {
 	let mut work = effects.iter().copied().collect::<Vec<_>>();
 	while let Some(region) = work.pop() {
 		for &caller in callers.get(&region).into_iter().flatten() {

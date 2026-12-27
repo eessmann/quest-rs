@@ -195,7 +195,6 @@ impl VerifiedRoutineProgram {
 
 	/// True if any call to this definition needs the caller's order token,
 	/// even when the count is zero. Local references can require it too.
-	#[expect(dead_code, reason = "used by structured linking at cutover")]
 	pub(crate) fn requires_order(&self, routine: RoutineId) -> Option<bool> {
 		self.program().routine(routine)?;
 		self.0.graph.effects.get(routine.index()).map(|e| e.ordered)

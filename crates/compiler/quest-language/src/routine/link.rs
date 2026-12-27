@@ -42,9 +42,28 @@ impl<'a> Import<'a> {
 		}
 	}
 
+	pub(crate) const fn local(&self) -> RoutineId {
+		self.local
+	}
+
+	pub(crate) const fn kind(&self) -> RoutineKind {
+		self.kind
+	}
+
+	/// Forwarding angle parameters creates new symbolic binding work, even
+	/// for an otherwise unordered definition that ignores those angles.
+	pub(crate) fn requires_order(&self) -> Result<bool> {
+		let ordered = self
+			.entry
+			.owner
+			.requires_order(self.entry.id)
+			.ok_or_else(|| SemanticError::invalid("unknown imported definition"))?;
+		Ok(ordered || (self.entry.angles != 0 && Forward::for_view(self)?.is_some()))
+	}
+
 	/// Typed select pairs positions within the two categories. Its SSA
 	/// arms must also agree on the order of the parameter types.
-	pub(super) const fn angles_first(self) -> Self {
+	pub(crate) const fn angles_first(self) -> Self {
 		Self {
 			angles_first: true,
 			..self
@@ -55,7 +74,12 @@ impl<'a> Import<'a> {
 #[derive(Debug)]
 pub struct Linked {
 	verified: VerifiedRoutineProgram,
-	lineage: Arc<Lineage>,
+	lineage: Option<Arc<Lineage>>,
+	#[cfg_attr(
+		not(test),
+		expect(dead_code, reason = "awaits structured source export")
+	)]
+	declarations: Vec<RoutineId>,
 }
 
 /// Only the handles extracted here inherit the original identity of an
@@ -79,19 +103,45 @@ impl Lineage {
 }
 
 impl Linked {
+	/// No external names to resolve or origins to rebase.
+	pub(crate) const fn local(verified: VerifiedRoutineProgram) -> Self {
+		Self {
+			verified,
+			lineage: None,
+			declarations: Vec::new(),
+		}
+	}
+
+	/// In declaration order, including unused imports and aliases.
+	#[cfg_attr(
+		not(test),
+		expect(dead_code, reason = "awaits structured source export")
+	)]
+	pub(crate) fn declarations(&self) -> &[RoutineId] {
+		&self.declarations
+	}
+
 	pub const fn verified(&self) -> &VerifiedRoutineProgram {
 		&self.verified
 	}
 	pub fn routine<K: Kind>(&self, id: RoutineId) -> Result<Routine<K>> {
 		let mut handle = Routine::<K>::from_verified(&self.verified, id)?;
-		handle.entry.lineage = Some(self.lineage.clone());
-		handle.entry.history = self.lineage.histories.get(&id).cloned();
+		handle.entry.lineage.clone_from(&self.lineage);
+		handle.entry.history = self
+			.lineage
+			.as_ref()
+			.and_then(|l| l.histories.get(&id))
+			.cloned();
 		Ok(handle)
 	}
 
 	#[cfg_attr(not(test), expect(dead_code, reason = "awaits structured import"))]
 	pub fn source_origin(&self, source: SourceId) -> Option<(Option<SnapshotId>, SourceId)> {
-		self.lineage.sources.get(&source).copied()
+		self.lineage
+			.as_ref()
+			.map_or(Some((None, source)), |lineage| {
+				lineage.sources.get(&source).copied()
+			})
 	}
 }
 
@@ -132,7 +182,7 @@ struct Plan<'a> {
 	ids: BTreeMap<Origin, usize>,
 	blocks: Vec<(Source<'a>, &'a cfg::Block)>,
 	procedures: BTreeMap<RoutineId, RepeatCount>,
-	forwards: Vec<Forward<'a>>,
+	forwards: Vec<(Forward<'a>, usize)>,
 	histories: BTreeMap<usize, Arc<FiniteHistory>>,
 }
 
@@ -299,9 +349,10 @@ impl<'a> Plan<'a> {
 				.ids
 				.get_mut(&(None, import.local))
 				.ok_or_else(|| SemanticError::invalid("missing import"))?;
-			if let Some(wrapper) = Forward::for_view(import, *alias)? {
+			if let Some(wrapper) = Forward::for_view(import)? {
+				let target = *alias;
 				*alias = sum([plan.rows.len(), plan.forwards.len()])?;
-				plan.forwards.push(wrapper);
+				plan.forwards.push((wrapper, target));
 			}
 		}
 		Ok(plan)
@@ -318,6 +369,17 @@ struct Bank {
 }
 
 impl Bank {
+	fn caller(captures: &Captures) -> Self {
+		Self {
+			quantum: (*captures.quantum).clone(),
+			payloads: BTreeMap::new(),
+			next_payload: 0,
+			scalars: captures.scalars.to_vec(),
+			exact: (*captures.exact).clone(),
+			indices: BTreeMap::new(),
+		}
+	}
+
 	fn quantum(&mut self, source: Source<'_>, key: usize) -> Result<usize> {
 		let value = source
 			.captures
@@ -565,10 +627,11 @@ impl Rebase<'_> {
 	}
 }
 
+type Sources = BTreeMap<(Option<SnapshotId>, SourceId), SourceId>;
+
 // Failed links carry a template span without a linked source map. Never
 // rename the caller's locations or allow an import to claim one.
-fn caller_sources(caller: &RoutineProgram) -> BTreeMap<(Option<SnapshotId>, SourceId), SourceId> {
-	let mut ids = BTreeMap::new();
+fn caller_sources(caller: &RoutineProgram, mut ids: Sources) -> Sources {
 	let mut record = |span: Option<SourceSpan>| {
 		if let Some(span) = span {
 			ids.insert((None, span.source()), span.source());
@@ -599,6 +662,21 @@ fn caller_sources(caller: &RoutineProgram) -> BTreeMap<(Option<SnapshotId>, Sour
 	ids
 }
 
+fn reserve_sources(
+	sources: impl Iterator<Item = SourceId>,
+	admission: &mut admit::Admission,
+) -> Result<Sources> {
+	let mut ids = Sources::new();
+	for id in sources {
+		admission.work(1)?;
+		if let std::collections::btree_map::Entry::Vacant(entry) = ids.entry((None, id)) {
+			admission.index(1)?;
+			entry.insert(id);
+		}
+	}
+	Ok(ids)
+}
+
 /// Resolve only explicitly declared imports. All local rows are retained,
 /// including unreachable definitions. Imported closures include every static
 /// edge, even at zero repetitions. Inputs stay available after failure.
@@ -606,6 +684,17 @@ pub fn link(
 	caller: &RoutineProgram,
 	captures: &Captures,
 	imports: &[Import<'_>],
+	limits: CompileLimits,
+) -> Result<Linked> {
+	with_sources(caller, captures, imports, std::iter::empty(), limits)
+}
+
+/// Reserve source identities even if a source has no emitted instruction.
+pub fn with_sources(
+	caller: &RoutineProgram,
+	captures: &Captures,
+	imports: &[Import<'_>],
+	sources: impl Iterator<Item = SourceId>,
 	limits: CompileLimits,
 ) -> Result<Linked> {
 	let mut admission = admit::Admission::inputs(caller, captures, imports, limits)?;
@@ -619,31 +708,26 @@ pub fn link(
 		));
 	}
 	let plan = Plan::collect(caller, captures, imports, &mut admission)?;
+	let ids = reserve_sources(sources, &mut admission)?;
 	admission.copies(&plan)?;
 	let slots = plan
 		.forwards
 		.iter()
-		.try_fold(plan.slots.len(), |count, view| sum([count, view.slots()?]))?;
+		.try_fold(plan.slots.len(), |count, (view, _)| {
+			sum([count, view.slots()?])
+		})?;
 	let mut program = RoutineProgram::with_capacity(
 		sum([plan.rows.len(), plan.forwards.len()])?,
 		plan.blocks.len(),
 		slots,
 		limits,
 	)?;
-	let bank = Bank {
-		quantum: (*captures.quantum).clone(),
-		payloads: BTreeMap::new(),
-		next_payload: 0,
-		scalars: captures.scalars.to_vec(),
-		exact: (*captures.exact).clone(),
-		indices: BTreeMap::new(),
-	};
 	let mut rebase = Rebase {
 		plan: &plan,
-		bank,
+		bank: Bank::caller(captures),
 		values: BTreeMap::new(),
 		blocks: BTreeMap::new(),
-		sources: caller_sources(caller),
+		sources: caller_sources(caller, ids),
 		next_source: 0,
 		dest: program.id,
 		angle_owner: program.angle_owner,
@@ -685,10 +769,15 @@ pub fn link(
 	}
 	if !plan.forwards.is_empty() {
 		let mut values = program.value_allocator(limits)?;
-		for view in &plan.forwards {
-			view.append(&mut program, &mut values)?;
+		for (view, target) in &plan.forwards {
+			view.append(*target, &mut program, &mut values)?;
 		}
 	}
+	let source = Source::template(caller, captures);
+	let declarations = imports
+		.iter()
+		.map(|i| rebase.routine(source, i.local))
+		.collect::<Result<Vec<_>>>()?;
 	lineage.sources = rebase
 		.sources
 		.into_iter()
@@ -702,6 +791,7 @@ pub fn link(
 	let limits = admission.verification(&captures)?;
 	Ok(Linked {
 		verified: program.verify_with_captures(captures, limits)?,
-		lineage: Arc::new(lineage),
+		lineage: Some(Arc::new(lineage)),
+		declarations,
 	})
 }
