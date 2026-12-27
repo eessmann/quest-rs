@@ -2,6 +2,7 @@
 mod frame;
 mod replay;
 mod scalars;
+pub(super) use scalars::sizing;
 #[cfg(test)]
 mod tests;
 

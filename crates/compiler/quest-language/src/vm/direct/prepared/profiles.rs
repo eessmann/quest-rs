@@ -8,11 +8,9 @@ use super::{
 use crate::vm::prepared::Site as GateSite;
 use crate::{
 	GateKind, NumericalOperator, QuantumPayload,
-	quantum::{ControlState, GateAction},
-	ssa::{
-		CoherentOperation as Op, LinearType, PowerFactor, Repetition, RoutineAngle, RoutineBody,
-		RoutineId,
-	},
+	quantum::GateAction,
+	routine::inspect::profile::{self, Signs},
+	ssa::{LinearType, PowerFactor, Repetition, RoutineAngle, RoutineBody, RoutineId},
 };
 use std::{cmp::Reverse, collections::BTreeMap, convert::Infallible};
 
@@ -231,23 +229,12 @@ impl Budget {
 		Ok(more)
 	}
 
-	fn signs(
-		&self,
-		inherited: &[bool],
-		explicit: &[ControlState],
-		selector: Option<bool>,
-	) -> Result<Vec<bool>> {
-		let count = inherited
-			.len()
-			.checked_add(explicit.len())
-			.and_then(|n| n.checked_add(usize::from(selector.is_some())))
-			.ok_or_else(storage)?;
+	fn signs(&self, signs: Signs<'_>) -> Result<Vec<bool>> {
+		let count = signs.count();
 		self.admit(count)?;
 		let mut result = Vec::new();
 		result.try_reserve_exact(count).map_err(allocation)?;
-		result.extend_from_slice(inherited);
-		result.extend(explicit.iter().map(|s| *s == ControlState::One));
-		result.extend(selector);
+		result.extend(signs.values());
 		Ok(result)
 	}
 }
@@ -376,40 +363,21 @@ impl Walk<'_> {
 			.ok_or_else(storage)?;
 		let mut steps = self.budget.reserve(count)?;
 		for item in &body.instructions {
-			let explicit = item.modifiers.controls.as_slice();
-			steps.push(match &item.operation {
-				_ if item.modifiers.repeat.get() == 0 => Step::Other,
-				Op::Matrix { capture, .. } => {
-					self.matrix(*capture, self.budget.signs(inherited, explicit, None)?)?;
+			use profile::Step as Request;
+			steps.push(match profile::step(item, inherited) {
+				Request::Matrix(capture, signs) => {
+					self.matrix(capture, self.budget.signs(signs)?)?;
 					Step::Other
 				}
-				Op::Call(binding) => Step::Call(self.include(
-					binding.routine,
-					self.budget.signs(inherited, explicit, None)?,
-					width,
-				)?),
-				Op::Conjugation { outside, middle } => Step::Pair([
-					self.include(outside.routine, Vec::new(), width)?,
-					self.include(
-						middle.routine,
-						self.budget.signs(inherited, explicit, None)?,
-						width,
-					)?,
+				Request::Call(child) => {
+					Step::Call(self.include(child.id, self.budget.signs(child.signs)?, width)?)
+				}
+				Request::Pair([first, second]) => Step::Pair([
+					self.include(first.id, self.budget.signs(first.signs)?, width)?,
+					self.include(second.id, self.budget.signs(second.signs)?, width)?,
 				]),
-				Op::Select { zero, one, .. } => Step::Pair([
-					self.include(
-						zero.routine,
-						self.budget.signs(inherited, explicit, Some(false))?,
-						width,
-					)?,
-					self.include(
-						one.routine,
-						self.budget.signs(inherited, explicit, Some(true))?,
-						width,
-					)?,
-				]),
-				Op::Gate { gate, angles } => self.gate(previous, steps.len(), *gate, angles)?,
-				Op::Fence => Step::Other,
+				Request::Gate(gate, angles, _) => self.gate(previous, steps.len(), gate, angles)?,
+				Request::Skip => Step::Other,
 			});
 		}
 		for term in &body.phase {
@@ -489,7 +457,7 @@ pub(super) fn discover(
 				{
 					Site::Call(walk.include(
 						*region,
-						walk.budget.signs(&[], &modifiers.controls, None)?,
+						walk.budget.signs(Signs::new(&[], &modifiers.controls))?,
 						width(item),
 					)?)
 				}
@@ -500,7 +468,10 @@ pub(super) fn discover(
 						.get(capture)
 						.ok_or_else(invalid)?
 					{
-						walk.matrix(*capture, walk.budget.signs(control_states, &[], None)?)?;
+						walk.matrix(
+							*capture,
+							walk.budget.signs(Signs::new(control_states, &[]))?,
+						)?;
 					}
 					continue;
 				}

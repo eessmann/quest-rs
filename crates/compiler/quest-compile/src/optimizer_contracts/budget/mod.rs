@@ -1,7 +1,7 @@
 //! Per-request work and storage reservations.
 mod publication;
 use crate::{Error, Result};
-use quest_language::matrix::MatrixStorage;
+use quest_language::{matrix::MatrixStorage, quantum::DefinitionStorage};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -65,6 +65,7 @@ pub struct BudgetUsage {
 struct LedgerState {
 	usage: BudgetUsage,
 	matrices: BTreeMap<MatrixStorage, usize>,
+	definitions: BTreeMap<DefinitionStorage, usize>,
 }
 
 impl LedgerState {
@@ -126,6 +127,7 @@ impl BudgetLedger {
 			category,
 			bytes,
 			matrices: Vec::new(),
+			definitions: Vec::new(),
 			state: Arc::clone(&self.state),
 		})
 	}
@@ -198,12 +200,17 @@ pub struct BudgetLease {
 	category: BudgetCategory,
 	bytes: u64,
 	matrices: Vec<MatrixStorage>,
+	definitions: Vec<DefinitionStorage>,
 	state: SharedState,
 }
 impl BudgetLease {
+	const fn unindexed(&self) -> bool {
+		self.matrices.is_empty() && self.definitions.is_empty()
+	}
+
 	/// Transfer an unindexed reservation without a release and reacquisition gap.
 	pub(crate) fn absorb(&mut self, mut other: Self) -> Result<()> {
-		if !Arc::ptr_eq(&self.state, &other.state) || !other.matrices.is_empty() {
+		if !Arc::ptr_eq(&self.state, &other.state) || !other.unindexed() {
 			return Err(Error::InvalidId);
 		}
 		self.bytes = self
@@ -232,6 +239,6 @@ impl Drop for BudgetLease {
 	fn drop(&mut self) {
 		let mut state = lock(&self.state);
 		state.release(self.bytes);
-		state.release_matrices(&mut self.matrices);
+		state.release_allocations(self);
 	}
 }

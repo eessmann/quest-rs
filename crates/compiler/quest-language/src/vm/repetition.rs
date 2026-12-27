@@ -16,6 +16,13 @@ pub struct BoundPower {
 }
 
 impl BoundPower {
+	pub(super) const fn fixed(count: crate::ssa::RepeatCount, adjoint: bool) -> Self {
+		Self {
+			adjoint,
+			count: count.get(),
+		}
+	}
+
 	pub(super) const fn count(self) -> usize {
 		self.count
 	}

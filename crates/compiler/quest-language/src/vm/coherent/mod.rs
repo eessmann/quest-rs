@@ -1,5 +1,6 @@
 //! Replay an admitted coherent invocation directly into a backend.
 //! The enclosing CFG accounts for its own live frames and actuals.
+pub(super) mod finite;
 mod frame;
 #[cfg(test)]
 pub(super) mod tests;
@@ -37,6 +38,7 @@ fn dispatch<B: QuantumBackend>(
 
 struct Scratch<'a, B: QuantumBackend> {
 	matrix: Option<MatrixHandler<B>>,
+	boundary: Option<finite::Boundary<B>>,
 	external: usize,
 	stack: Vec<Frame<'a>>,
 	wires: Vec<usize>,
@@ -138,6 +140,7 @@ impl<'a, B: QuantumBackend> Coherent<'a, B> {
 			bindings,
 			scratch: Scratch {
 				matrix: handlers.matrix,
+				boundary: None,
 				external,
 				stack: reserve(layout.depth)?,
 				wires,
@@ -228,6 +231,10 @@ impl<'a, B: QuantumBackend> Scratch<'a, B> {
 					self.stack.pop();
 					if !self.stack.is_empty() {
 						replay.leave().map_err(invalid)?;
+						if let Some(observe) = self.boundary {
+							observe(backend, finite::NestedCall::Leave)
+								.map_err(RuntimeCause::Backend)?;
+						}
 					}
 				}
 				Some(Event::Phase { index, adjoint }) => {
@@ -261,7 +268,7 @@ impl<'a, B: QuantumBackend> Scratch<'a, B> {
 					backend,
 				)?,
 				Some(Event::Child(site, child)) => {
-					self.enter(replay, &site, child, start, prepared)?;
+					self.enter(replay, &site, child, start, prepared, backend)?;
 				}
 			}
 		}
@@ -288,14 +295,15 @@ impl<'a, B: QuantumBackend> Scratch<'a, B> {
 		Ok(targets)
 	}
 
-	fn enter<E>(
+	fn enter(
 		&mut self,
 		replay: &mut Replay<'_, 'a>,
 		site: &Site<'a>,
 		child: Child,
 		start: usize,
 		parent: Option<PreparedCall<'a>>,
-	) -> Result<(), E> {
+		backend: &mut B,
+	) -> Result<(), B::Error> {
 		let ordinal = child.ordinal();
 		if !replay
 			.child_has_work(site.index, ordinal)
@@ -333,6 +341,24 @@ impl<'a, B: QuantumBackend> Scratch<'a, B> {
 			let slot = *site.operands.get(position).ok_or(invalid("child wire"))?;
 			let wire = self.wire(slot)?;
 			*self.wires.get_mut(formal).ok_or(invalid("formal wire"))? = wire;
+		}
+		if let Some(observe) = self.boundary {
+			self.targets.clear();
+			for &formal in formals {
+				self.targets.push(self.wire(formal)?);
+			}
+			observe(
+				backend,
+				finite::NestedCall::Enter {
+					targets: &self.targets,
+					controls: self
+						.controls
+						.get(start..)
+						.ok_or(invalid("child controls"))?,
+					adjoint: site.adjoint,
+				},
+			)
+			.map_err(RuntimeCause::Backend)?;
 		}
 		let prepared = parent
 			.map(|p| p.child(site.index, ordinal))

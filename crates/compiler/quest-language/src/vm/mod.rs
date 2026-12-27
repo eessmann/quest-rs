@@ -10,6 +10,8 @@
 pub(crate) mod caller;
 mod coherent;
 #[doc(hidden)]
+pub use coherent::finite::{FiniteReplay, NestedCall};
+#[doc(hidden)]
 pub mod direct;
 mod dispatch;
 mod error;
