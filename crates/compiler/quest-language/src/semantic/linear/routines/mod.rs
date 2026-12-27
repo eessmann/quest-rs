@@ -7,7 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{CompileLimits, Destination, SemanticError, Values, budget::bytes, ssa};
 use crate::{
-	semantic::{compile::CheckedDraft, validate::GateDecisions},
+	routine::link::Import,
+	semantic::{draft, validate::GateDecisions},
 	ssa::{
 		CallModifiers, GateModifier, PowerFactor, RegionId, Repetition, Routine, RoutineBody,
 		RoutineId, RoutineKind, Type,
@@ -124,19 +125,24 @@ fn coherent_modifiers(
 	})
 }
 
-fn lower(
-	source: CheckedDraft,
+pub(in crate::semantic) fn lower(
+	mut program: draft::Program,
+	gates: &GateDecisions,
+	imports: &[Import<'_>],
 	limits: CompileLimits,
 ) -> Result<ssa::RoutineProgram, SemanticError> {
-	let CheckedDraft { mut program, gates } = source;
-	if let Some(requirement) = gates.exact_captures.values().next() {
-		return Err(requirement.numerical_error());
-	}
-	let mut values = admit(&program, &gates, limits)?;
+	let mut values = admit(&program, gates, limits)?;
+	// The order and numerical sets include declared IDs outside the table.
+	values.charge(imports.len(), bytes(imports.len(), 1024)?)?;
 	let mut names = gate::Names::new(&program)?;
 	let mut bodies = BTreeMap::new();
 	let mut work = BTreeMap::new();
 	let mut effects = BTreeSet::new();
+	for import in imports {
+		if import.requires_order()? {
+			effects.insert(import.local());
+		}
+	}
 	let mut callers = super::order::Callers::new();
 	for row in program.regions.iter().filter(|row| row.gate) {
 		if row.oracle.is_some() {
@@ -149,14 +155,12 @@ fn lower(
 		let gate = Gate::new(row, &program.slots, &mut values)?.select(
 			&mut program.blocks,
 			row.entry,
-			&gates,
+			gates,
 			&mut names,
 			&mut values,
 		)?;
-		for item in &gate.body.instructions {
-			for binding in item.operation.bindings() {
-				callers.entry(binding.routine).or_default().push(id);
-			}
+		for child in gate.calls() {
+			callers.entry(child).or_default().push(id);
 		}
 		if gate.ordered {
 			effects.insert(id);
@@ -164,6 +168,14 @@ fn lower(
 		bodies.insert(id, gate.body);
 		work.insert(id, gate.work);
 	}
+	let numerical = super::order::calling(
+		&callers,
+		imports
+			.iter()
+			.filter(|import| import.kind() == RoutineKind::Numerical)
+			.map(Import::local)
+			.collect(),
+	);
 	let source = block_sources(&program, work);
 	let program = crate::semantic::cfg::prune(program)?;
 	let mut blocks = super::blocks::<RoutineId>(
@@ -171,7 +183,7 @@ fn lower(
 		&program.regions,
 		&program.slots,
 		&mut values,
-		&gates,
+		gates,
 	)?;
 	let mut routines = Vec::with_capacity(program.regions.len());
 	for region in program.regions {
@@ -180,7 +192,12 @@ fn lower(
 				.remove(&RoutineId::id(region.id))
 				.ok_or_else(|| SemanticError::invalid("missing coherent definition"))?;
 			body.bindings = Some(region.entry);
-			(RoutineKind::Unitary, RoutineBody::Coherent(body))
+			let kind = if numerical.contains(&RoutineId::id(region.id)) {
+				RoutineKind::Numerical
+			} else {
+				RoutineKind::Unitary
+			};
+			(kind, RoutineBody::Coherent(body))
 		} else {
 			(
 				RoutineKind::Effectful,

@@ -53,7 +53,7 @@ impl Admission {
 	// BTree index nodes hold up to eleven pairs and twelve links. Reserve
 	// roots separately, then allow a split per five keys. The allowances
 	// also cover the growing work queue and simultaneous reallocations.
-	fn index(&mut self, count: usize) -> Result<()> {
+	pub(super) fn index(&mut self, count: usize) -> Result<()> {
 		self.work(count)?;
 		self.storage(bytes::<[u8; 512]>(count)?)
 	}
@@ -202,6 +202,8 @@ impl Admission {
 			angle_peak: 0,
 		};
 		admission.index(imports.len())?;
+		// One destination ID per declaration, including repeated aliases.
+		admission.storage(bytes::<super::RoutineId>(imports.len())?)?;
 		admission.tables(caller)?;
 		// Small roots for the definition, value, origin and capture maps.
 		admission.storage(24 * 1024)?;
@@ -210,6 +212,9 @@ impl Admission {
 		let mut histories = BTreeSet::new();
 		for import in imports {
 			let entry = import.entry;
+			if let Some(signs) = &entry.controls {
+				admission.storage(sum([size_of_val(signs.as_ref()), size_of::<[usize; 2]>()])?)?;
+			}
 			if let Some(history) = &entry.history {
 				admission.history(history)?;
 			}
@@ -311,7 +316,7 @@ impl Admission {
 		for (_, slot) in &plan.slots {
 			copied = sum([copied, size_of_val(*slot), slot.heap()?])?;
 		}
-		for forward in &plan.forwards {
+		for (forward, _) in &plan.forwards {
 			let count = forward.slots()?;
 			self.index(count)?;
 			copied = sum([copied, 2048, bytes::<[u8; 2048]>(count)?])?;

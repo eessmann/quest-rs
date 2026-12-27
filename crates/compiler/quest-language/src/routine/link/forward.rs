@@ -15,11 +15,10 @@ pub(super) struct Forward<'a> {
 	entry: &'a Entry,
 	kind: RoutineKind,
 	angles_first: bool,
-	pub(super) target: usize,
 }
 
 impl<'a> Forward<'a> {
-	pub(super) fn for_view(import: &Import<'a>, target: usize) -> Result<Option<Self>> {
+	pub(super) fn for_view(import: &Import<'a>) -> Result<Option<Self>> {
 		let entry = import.entry;
 		let program = entry.owner.program();
 		let definition = program
@@ -45,7 +44,6 @@ impl<'a> Forward<'a> {
 			entry,
 			kind: import.kind,
 			angles_first,
-			target,
 		}))
 	}
 
@@ -55,6 +53,7 @@ impl<'a> Forward<'a> {
 
 	pub(super) fn append(
 		&self,
+		target: usize,
 		program: &mut RoutineProgram,
 		values: &mut ValueAllocator,
 	) -> Result<()> {
@@ -130,7 +129,7 @@ impl<'a> Forward<'a> {
 		linear_arguments.push(order);
 		let call = CoherentInstruction {
 			operation: CoherentOperation::Call(RoutineBinding {
-				routine: program.routine_id(self.target),
+				routine: program.routine_id(target),
 				wires,
 				angles,
 			}),

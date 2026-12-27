@@ -90,6 +90,21 @@ fn call_arguments(
 }
 
 impl Gate {
+	// A colliding call has a source checkpoint but no linear operation.
+	// Its kind and order obligations still propagate to every wrapper.
+	pub(super) fn calls(&self) -> impl Iterator<Item = RoutineId> {
+		self.work
+			.iter()
+			.flat_map(|block| &block.steps)
+			.filter_map(|step| match step.action {
+				Action::Quantum {
+					target: Target::Call(id),
+					..
+				} => Some(id),
+				_ => None,
+			})
+	}
+
 	pub(super) fn new(
 		row: &ssa::Region,
 		slots: &[ssa::Slot],

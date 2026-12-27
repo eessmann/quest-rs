@@ -1,15 +1,10 @@
-use crate::{
-	SourceId, SourceSnapshot,
-	semantic::{CompileLimits, compile},
-	syntax::parse_source,
-};
+use crate::{SourceId, SourceSnapshot, semantic::CompileLimits, syntax::parse_source};
 use googletest::prelude::*;
 
 fn check(text: &str, limits: CompileLimits) -> Result<crate::ssa::VerifiedRoutineProgram> {
 	let source = SourceSnapshot::new(SourceId::new(1), "routines", text);
 	let syntax = parse_source(&source)?;
-	let draft = compile::compile(&syntax, limits)?;
-	Ok(super::lower(draft, limits)?.verify(limits)?)
+	Ok(crate::semantic::linked(&syntax, limits)?)
 }
 
 #[gtest]
@@ -402,8 +397,9 @@ fn power_products_check_every_factor_before_narrowing_the_final_magnitude() -> R
 		),
 	] {
 		let source = SourceSnapshot::new(SourceId::new(1), "powers", replace(&power));
-		let draft = compile::compile(&parse_source(&source)?, limits)?;
-		let error = super::lower(draft, limits).err().or_fail()?;
+		let error = crate::semantic::linked(&parse_source(&source)?, limits)
+			.err()
+			.or_fail()?;
 		verify_eq!(error.kind, ErrorKind::Resource)?;
 		verify_eq!(error.message.as_str(), message)?;
 		verify_eq!(source.slice(error.span.or_fail()?)?, "pow")?;
@@ -429,8 +425,7 @@ fn every_definition_must_fit_before_the_table_is_built() -> Result<()> {
 			..limits
 		};
 		let source = SourceSnapshot::new(SourceId::new(1), "limits", source);
-		let draft = compile::compile(&parse_source(&source)?, short)?;
-		let error = super::lower(draft, short)
+		let error = crate::semantic::linked(&parse_source(&source)?, short)
 			.err()
 			.or_fail()?
 			.resource
