@@ -4,23 +4,24 @@ Three types hold a reusable piece of circuit today, each with its own rules. `Or
 
 ## Decision
 
-- **Three kinds.** The kind is a Rust type on a routine's handle and a field in the program that the verifier checks.
+- **Three kinds.** Checked constructors issue `Routine<Unitary>`, `Routine<Numerical>` and `Routine<Effectful>`. A handle can give up guarantees. The low-level `ssa::Routine` is editable, so the independent verifier checks its claimed kind against its body, callees and actual captures ([ADR 0039](0039-carry-checked-facts-to-their-consumers.md)).
 
-  | Kind | Holds | Invert, control, select | Repeat | V†·V cancels |
-  |---|---|---|---|---|
-  | **Unitary** | exact gates and unitary routines | yes | yes | yes |
-  | **Numerical** | also matrices checked as unitary within a tolerance | yes | yes | no |
-  | **Effectful** | also measurement, reset, channels, other matrices, run-time control flow and work that can fail | no | yes | no |
+  | Kind | Holds | Adjoint, control, select | Exact inverse and V†·V cancellation |
+  |---|---|---|---|
+  | **Unitary** | exact gates and unitary routines | yes | yes |
+  | **Numerical** | also matrices checked as unitary within a tolerance | yes | no |
+  | **Effectful** | also measurement, reset, channels, other matrices, run-time control flow and work that can fail | no | no |
 
 - **No stage on a routine.** The whole program is parametric or bound. Fused code exists only in a target publication ([ADR 0026](0026-separate-portable-pass-algebra-from-target-publications.md)), which has its own program type, so `terminal_fused` goes.
-- **One form for modifiers.** A call stores an adjoint flag, a repeat count and a set of signed controls. The three commute, so there is only one way to write a call. `inv @` on a numerical routine is a compile error.
+- **Check modifiers before simplifying.** Check each source modifier through wrappers, even under a zero power or two inverses. A numerical routine permits `adjoint @` and rejects `inv @`. Only unitary routines allow negative powers. Normalize a legal call to an adjoint flag, a checked nonnegative count and an ordered list of signed controls.
 - **Known counts.** Inside unitary and numerical routines every repeat and loop count is known when compiling, and nothing branches at run time. In an effectful routine, a power with a run-time count is a loop.
+- **Dynamic counts.** A numerical routine called from effectful code requires an unsigned count or a static proof that the count is nonnegative. Reject an unproven signed count at compile time. A procedure returning a value requires a positive count and returns the last result. A void procedure may run zero times. Enforce the result rule in low-level SSA and execution too.
 - **One global phase.** Each unitary or numerical routine owns one exact phase beside its body. Control turns it into a phase on the controls. In an effectful routine `gphase` stays an ordinary operation.
 - **Two structures besides calls.** A **conjugation** is V, then A, then V†, where V must be a unitary routine. A **select** runs one routine when a qubit is 0 and another when it is 1.
-- **Simplifying them is a pass.** Controlling only the middle of a conjugation, and dropping the qubit from a select whose routines are the same, each record a claim.
+- **Simplifying them is a pass.** A rewrite to control only the middle of a conjugation records a claim. Dropping a selector also needs a claim and requires the same routine with equivalent bindings and modifiers in both arms. Calling the same entry with different angles can change the result.
 - **Same means the same entry.** Two routines are the same only if they are one entry in the program. Nothing compares matrices. A pass may merge identical routines first.
 
-`gate` and `def` keep their names in source code. A `gate` becomes a unitary or numerical routine, and a `def` becomes an effectful one.
+`gate` and `def` keep their names in source code. A `gate` becomes a unitary or numerical routine, and a `def` becomes an effectful one. The `circuit!` routine declaration takes unitary or numerical handles. Use the structured API for effectful calls.
 
 ## Considered Options
 
@@ -37,3 +38,4 @@ Three types hold a reusable piece of circuit today, each with its own rules. `Or
 - A generated body declares nothing. Admission works out its kind and identity ([ADR 0036](0036-a-streamed-body-is-checked-by-streaming-it-both-ways.md)).
 
 Decided in [What is the review's block called, and what does its type guarantee?](https://github.com/eessmann/quest-rs/issues/117).
+See the decisions on [signed powers](https://github.com/eessmann/quest-rs/issues/139#issuecomment-8113218884) and [procedure results](https://github.com/eessmann/quest-rs/issues/139#issuecomment-8113471322).
