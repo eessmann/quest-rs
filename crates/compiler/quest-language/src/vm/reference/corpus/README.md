@@ -11,16 +11,24 @@ text in different tests counts each time. The four columns have separate meaning
 
 | Column | What the test does |
 | --- | --- |
-| Run | Admit 385 standalone sources and execute each one, including the expected failed runs. |
+| Run | Admit 388 standalone sources and execute each one, including the expected failed runs. |
 | Rej | Require 88 invalid inputs or incomplete snippets to fail at the declared stage. |
 | Gen | Identify 21 literals from programs assembled by Rust. Exercise the resulting programs in [generated.rs](generated.rs). |
-| Cap | Check 41 [captured templates](numerical.md). Execute 35, reject two nonfinite scalar captures and one mismatched oracle width, and match three compile-fail UI cases. |
+| Cap | Check 42 [captured templates](numerical.md). Execute 36, reject two nonfinite scalar captures and one mismatched oracle width, and match three compile-fail UI cases. |
 
-[Discovery](discovery.rs) walks test and example sources, compiler and runtime
-unit tests, and the book. It decodes Rust literals and reads `circuit!` bodies
-as token streams, including source emitted by the renamed-crate tests.
-It recognizes declaration and statement prefixes plus explicit diagnostic
-fragments. Rust code that builds programs needs its own fixture.
+[Discovery](discovery.rs) walks tests, examples and unit tests across the
+workspace, the book and the native MPI consumer. It decodes Rust literals,
+including the MPI consumer's five-qubit input. It reads `circuit!` bodies
+as token streams, including generated source from the renamed-crate tests
+and the native consumer's Rust format string. Both `quote!` inputs in the
+macro adapter run here. One tests bit strings and comparison operators,
+and the other supplies [two captures](numerical.md).
+
+The scanner recognizes declaration and statement prefixes plus explicit
+diagnostic fragments. Individual Rust documentation lines, the native
+build tests' C and C++ functions, CMake and shell snippets, and the
+`quest_sys` clone check are not OpenQASM inputs. Rust code that builds
+programs needs its own fixture.
 
 The book's includes resolve relative to the chapters. Anchors are checked,
 and each enclosing file is visited once. In particular, the file macro tests
@@ -58,8 +66,8 @@ the test.
 ### Accounting for Rust construction sites
 
 [The site inventory](sites.txt) records file, enclosing function, and the
-sequence of construction calls in source order. The 118 functions with
-builder or import calls contain 161 matches. The scanner also tracks
+sequence of construction calls in source order. The 121 functions with
+builder or import calls contain 164 matches. The scanner also tracks
 manually constructed captures and finite statements. These account for six
 more matches across five additional functions and one already counted.
 The scanner requires parentheses on method calls. This excludes six
@@ -67,7 +75,7 @@ The scanner requires parentheses on method calls. This excludes six
 
 | Match | Occurrences |
 | --- | ---: |
-| `Builder` construction, including four thread builders | 32 |
+| `Builder` construction, including five thread and two temporary directory builders | 35 |
 | `ProgramBuilder` construction | 27 |
 | `Program::from_region` and `Program::from_bound_region` | 54 and 29 |
 | `.region()` and `.append_finite_fragment()` | 5 and 4 |
@@ -79,7 +87,7 @@ After `=>`, each fixture ID names a family in [built.rs](built.rs),
 A suffix such as `:2` requires the indicated number of fixtures across the
 family. Repeated IDs reuse identical inputs. For example, several collective
 tests prepare the same Bell program. The test checks the complete list of
-123 functions and the counts of all 103 families, totalling 301 fixtures. A fixture
+126 functions and the counts of all 103 families, totalling 301 fixtures. A fixture
 can execute multiple input rows. The captured Rx/Rz broadcast runs the
 deterministic property generator and both signs of every generated angle.
 The manually edited pair gate uses the 0.375 capture. The finite conditional
@@ -90,7 +98,7 @@ The following markers account for sites with no separate fixture.
 | Marker | Disposition |
 | --- | --- |
 | `@missing-handlers`, `@power-limits` | [Dedicated comparisons](../tests.rs) exercise failures with backend or resource constraints. |
-| `!thread`, `!pattern` | Thread construction or syntax pattern matching. |
+| `!thread`, `!tempdir`, `!pattern` | Thread or temporary directory construction and syntax pattern matching. |
 | `!loaded`, `!staged-source` | Loading an existing artifact or advancing a source already counted in the literal inventory. |
 | `!foreign`, `!readonly`, `!alias`, `!invalid-procedure`, `!invalid-cast` | The builder tests require rejection of those handles, accesses, signatures or conversions. |
 | `!invalid-payload`, `!invalid-fragment`, `!unresolved` | Rejected numerical binding, failed import or unresolved capture in an export test. |

@@ -17,8 +17,17 @@ fn candidate(text: &str) -> bool {
 	if matches!(text.trim(), "cx q, unknown;" | "example q;" | "a; reset q") {
 		return true;
 	}
-	// Shell fixtures and Rust diagnostics can start with the same words.
-	if text.starts_with("if test ") || text.starts_with("input=") || text == "gate table: {error}" {
+	// The native build tests compile C and C++ functions returning int.
+	if text.starts_with("int ") && text.contains(") { return ") && !text.contains("def ") {
+		return false;
+	}
+	// CMake, shell fixtures and Rust diagnostics can start with the same words.
+	if text.contains("quest_sys::")
+		|| text.starts_with("if(EXISTS ")
+		|| text.starts_with("if test ")
+		|| text.starts_with("input=")
+		|| text == "gate table: {error}"
+	{
 		return false;
 	}
 	(text.contains(';')
@@ -68,25 +77,43 @@ fn rust(tokens: TokenStream) -> Result<Vec<String>> {
 	while let Some(token) = tokens.next() {
 		match token {
 			TokenTree::Ident(name)
-				if name == "circuit"
+				if (name == "circuit" || name == "quote")
 					&& matches!(tokens.peek(),Some(TokenTree::Punct(p)) if p.as_char()=='!') =>
 			{
 				tokens.next();
 				let Some(TokenTree::Group(group)) = tokens.next() else {
-					return Err(io::Error::other("invalid circuit macro").into());
+					return Err(io::Error::other("missing macro body").into());
 				};
-				sources.push(group.stream().to_string());
+				let body = group.stream().to_string();
+				if name == "circuit" || candidate(&body) {
+					sources.push(body);
+				} else {
+					sources.extend(rust(group.stream())?);
+				}
 			}
 			TokenTree::Literal(lit) => {
 				if let Ok(literal) = syn::parse2::<syn::LitStr>(TokenTree::Literal(lit).into()) {
 					let text = literal.value();
-					if text.contains("::circuit!") && text.contains("fn main") {
+					if text.contains("{crate_name}::circuit!") {
+						// The native consumer is a format string. Expand the crate
+						// placeholder and escaped braces before reading its macro.
+						let source = text
+							.replace("{crate_name}", "quest")
+							.replace("{{", "{")
+							.replace("}}", "}");
+						sources.extend(rust(source.parse()?)?);
+					} else if text.contains("::circuit!") && text.contains("fn main") {
 						sources.extend(rust(text.parse()?)?);
 					} else if candidate(&text) {
 						sources.push(text);
 					}
 				}
 			}
+			// proc_macro2 turns individual Rust documentation lines into
+			// #[doc = "..."] attributes, including snippets such as "let".
+			TokenTree::Group(group)
+				if group.delimiter() == proc_macro2::Delimiter::Bracket
+					&& group.stream().to_string().starts_with("doc = ") => {}
 			TokenTree::Group(group) => sources.extend(rust(group.stream())?),
 			_ => {}
 		}
@@ -219,6 +246,8 @@ pub(super) fn discover() -> Result<Inventory> {
 		.canonicalize()?;
 	let book = book_sources(&root)?;
 	let mut paths = files(&root.join("crates"))?;
+	let mpi_consumer = root.join("docs/verification/fixtures/native-mpi-consumer/src");
+	paths.extend(files(&mpi_consumer)?);
 	paths.extend(book.iter().cloned());
 	paths.sort();
 	paths.dedup();
@@ -238,16 +267,10 @@ pub(super) fn discover() -> Result<Inventory> {
 			continue;
 		}
 		let text = fs::read_to_string(&path)?;
-		let unit_test = [
-			"quest-compile",
-			"quest-language",
-			"quest-optimizer-worker",
-			"quest",
-		]
-		.iter()
-		.any(|package| name.contains(&format!("/{package}/src/")))
-			&& (text.contains("#[gtest]") || text.contains("#[test]"));
+		let unit_test =
+			name.contains("/src/") && (text.contains("#[gtest]") || text.contains("#[test]"));
 		if book.contains(&path)
+			|| path.starts_with(&mpi_consumer)
 			|| name.contains("/tests/")
 			|| name.contains("/examples/")
 			|| unit_test

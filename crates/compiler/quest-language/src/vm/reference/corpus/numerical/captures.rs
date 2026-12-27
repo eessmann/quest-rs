@@ -135,6 +135,13 @@ pub(in super::super) fn exercise(path: &str, key: &str) -> Result<()> {
 		return ui(name, key);
 	}
 	match name {
+		"adapter.rs" => {
+			// The adapter parser test names two placeholder expressions.
+			let first = || 0.125_f64;
+			let second = || -0.375_f64;
+			sample!(key, run, {qubit q; gate f(a) q { rx(a) q; } while (true) { f(${first()}) q; ry(${second()}) q; break; }});
+			fail!("unclassified adapter capture")
+		}
 		"oracle_contract.rs" => oracle_contract(key),
 		"oracle_runtime.rs" => oracle_runtime(key),
 		"structured_runtime.rs" => runtime(key),

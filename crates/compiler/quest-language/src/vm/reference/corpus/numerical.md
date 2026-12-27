@@ -24,11 +24,14 @@ from the other's executable instructions or saved SSA.
 [The macro fixtures](numerical/captures.rs) match the token trees discovered
 by the repository test. Each matching invocation evaluates the Rust
 expressions in scope. A new body without a matching fixture fails the test.
-The original tests still check macro source tracking and one-time evaluation.
+For the macro adapter's parser test the placeholders `first()` and
+`second()` have no Rust definitions. The execution fixture binds them
+to 0.125 and −0.375 radians respectively. The original tests still check
+capture order, macro source tracking and one-time evaluation.
 
 | Occurrences in the Cap column | Required outcome |
 | --- | --- |
-| 33 | Complete on state vectors and density matrices. The dynamic target also has out-of-bounds and alias rows. Both values of the oracle branch input run. |
+| 34 | Complete on state vectors and density matrices. The dynamic target also has out-of-bounds and alias rows. Both values of the oracle branch input run. |
 | 2 | Refuse an exact inverse through a wrapper and a negative run-time power of a numerical oracle during execution. |
 | 2 | Reject a nonfinite scalar capture during construction. |
 | 1 | Refuse a mismatched oracle width during verification. |
