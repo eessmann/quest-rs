@@ -9,14 +9,15 @@ impl RetainedStorage {
 		owner: &VerifiedRoutineProgram,
 		max_matrix_bytes: usize,
 		mut limits: CompileLimits,
-		lineage_entries: Option<usize>,
+		lineage: Option<&crate::routine::link::Lineage>,
 		histories: impl Iterator<Item = &'a Arc<FiniteHistory>>,
 	) -> Result<(usize, CompileLimits)> {
 		let mut staged = self.stage();
 		let mut bytes = staged.publication(owner, &mut limits)?;
 		if !self.lineages.contains(&owner.snapshot()) {
-			if let Some(count) = lineage_entries {
-				// Include the lineage itself, its three maps and one full
+			if let Some(lineage) = lineage {
+				let count = lineage.index_entries().map_err(|_| Error::StorageLimit)?;
+				// Include the lineage itself, its four maps and one full
 				// B-tree node per retained source or entry.
 				let metadata = count
 					.checked_add(1)
@@ -26,6 +27,21 @@ impl RetainedStorage {
 				reserve(&mut limits, metadata)?;
 				bytes = bytes.checked_add(metadata).ok_or(Error::StorageLimit)?;
 				staged.added.lineages.insert(owner.snapshot());
+				// The same source files can survive several independent links.
+				// Pin each allocation for as long as its address is indexed.
+				for files in lineage.source_storage() {
+					work(&mut limits)?;
+					staged.visit()?;
+					let key = Arc::as_ptr(files).addr();
+					if self.files.contains_key(&key) || staged.added.files.contains_key(&key) {
+						continue;
+					}
+					let cost = files.retained_bytes();
+					reserve(&mut limits, INDEX_BYTES)?;
+					reserve(&mut limits, cost)?;
+					bytes = bytes.checked_add(cost).ok_or(Error::StorageLimit)?;
+					staged.added.files.insert(key, files.clone());
+				}
 			}
 			for history in histories {
 				work(&mut limits)?;

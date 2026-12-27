@@ -18,7 +18,7 @@ impl QuantumRegionBuilder {
 		}
 		let mut validator = Self::with_limits(qubits, 0, limits)?;
 		let mut owner_known = false;
-		let mut staged = validator.storage.stage();
+		let mut staged = validator.records.storage.stage();
 		let mut bytes = size_of_val(operations);
 		for operation in operations {
 			if !matches!(
@@ -32,7 +32,7 @@ impl QuantumRegionBuilder {
 				return Err(Error::NotUnitary);
 			}
 			if !owner_known && let Some(q) = operation.qubits().next() {
-				validator.owner = q.owner();
+				validator.records.owner = q.owner();
 				owner_known = true;
 			}
 			validator.validate_bound_operation(operation, 0)?;

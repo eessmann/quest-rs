@@ -219,20 +219,17 @@ fn rejected_append_then_feedback_preserves_angles_controls_and_channel_tolerance
 use super::import::Append;
 use crate::{
 	Routine, Unitary,
-	quantum::{QuantumRegion, RetainedStorage},
-	routine::{
-		Callee,
-		finite::call::{BoundArgument, Invocation},
-	},
+	quantum::{ProgramLimits, program::Records},
+	routine::finite::call::{BoundInvocation, Definition, Invocation},
 };
 
 fn bind_call(
-	source: &QuantumRegion,
+	source: &mut Records<Definition, Invocation>,
 	child: &Routine<Unitary>,
 	theta: Angle,
 	adjoint: bool,
 	count: usize,
-) -> Result<Invocation<BoundArgument>> {
+) -> Result<BoundInvocation> {
 	let limits = CompileLimits::default();
 	let view = if adjoint {
 		child.adjoint()
@@ -242,16 +239,14 @@ fn bind_call(
 	let view = view
 		.controlled(&[ControlState::One], limits)?
 		.repeat(count)?;
-	let (call, _) = Invocation::new(
-		source,
-		Callee::Unitary(view),
+	let id = source.define(if adjoint { "reverse" } else { "forward" }, view)?;
+	let site = source.call(
+		id,
 		&[source.qubit(1)?, source.qubit(0)?],
-		&[Control::new(source.qubit(2)?, ControlState::Zero)],
 		&[theta],
-		&mut RetainedStorage::default(),
-		limits,
+		&[Control::new(source.qubit(2)?, ControlState::Zero)],
 	)?;
-	Ok(call.bind(&source.clone().bind(&[])?, limits)?.0)
+	Ok(source.invocation(site)?.bind(&mut source.bindings(&[])?)?)
 }
 
 fn rotation() -> Result<Routine<Unitary>> {
@@ -279,10 +274,10 @@ fn link(builder: Builder, values: CaptureBank) -> Result<crate::routine::link::L
 #[gtest]
 fn ordinary_and_conditional_calls_keep_each_binding_and_share_the_checked_child() -> Result<()> {
 	use crate::semantic::builder::{Float, QubitParameter, ValueParameter};
-	let source = QuantumRegionBuilder::new(3, 1)?.finish()?;
+	let mut source = Records::with_limits(3, 1, ProgramLimits::default())?;
 	let child = rotation()?;
-	let first = bind_call(&source, &child, Angle::radians(-0.0)?, false, 1)?;
-	let second = bind_call(&source, &child, Angle::pi(1, 4)?, true, 2)?;
+	let first = bind_call(&mut source, &child, Angle::radians(-0.0)?, false, 1)?;
+	let second = bind_call(&mut source, &child, Angle::pi(1, 4)?, true, 2)?;
 	let mut b = Builder::new()?;
 	let qs = [b.qubit("a", 1)?, b.qubit("b", 1)?, b.qubit("c", 1)?];
 	let bit = [b.output("last", &b.bitstring::<1>("0")?)?];
@@ -353,8 +348,8 @@ fn ordinary_and_conditional_calls_keep_each_binding_and_share_the_checked_child(
 
 #[gtest]
 fn one_byte_short_rejects_the_whole_append_including_its_declaration() -> Result<()> {
-	let source = QuantumRegionBuilder::new(3, 0)?.finish()?;
-	let call = bind_call(&source, &rotation()?, Angle::pi(1, 4)?, false, 1)?;
+	let mut source = Records::with_limits(3, 0, ProgramLimits::default())?;
+	let call = bind_call(&mut source, &rotation()?, Angle::pi(1, 4)?, false, 1)?;
 	let mut simple = QuantumRegionBuilder::new(3, 0)?;
 	simple.reset(simple.qubit(0)?)?;
 	let simple = simple.finish()?.bind(&[])?;
@@ -529,8 +524,8 @@ fn zero_count_checks_bounds_before_alias_only_on_the_selected_path() -> Result<(
 		b.index(&reg, &b.read(&j)?)?,
 		b.index(&reg, &b.integer::<64>(0)?)?,
 	];
-	let source = QuantumRegionBuilder::new(3, 1)?.finish()?;
-	let call = bind_call(&source, &rotation()?, Angle::pi(1, 4)?, true, 0)?;
+	let mut source = Records::with_limits(3, 1, ProgramLimits::default())?;
+	let call = bind_call(&mut source, &rotation()?, Angle::pi(1, 4)?, true, 0)?;
 	let mut values = CaptureBank::default();
 	let mut append = Append::new(&mut b, &mut values);
 	let conditional = F::Conditional {
@@ -576,26 +571,33 @@ fn zero_count_checks_bounds_before_alias_only_on_the_selected_path() -> Result<(
 	Ok(())
 }
 
-fn linked_call(
+fn linked_rotation(
 	child: &Routine<Unitary>,
 	value: f64,
 	adjoint: bool,
 	count: usize,
 ) -> Result<crate::routine::link::Linked> {
-	let source = QuantumRegionBuilder::new(3, 0)?.finish()?;
-	let call = bind_call(&source, child, Angle::radians(value)?, adjoint, count)?;
+	let mut source = Records::with_limits(3, 0, ProgramLimits::default())?;
+	let call = bind_call(&mut source, child, Angle::radians(value)?, adjoint, count)?;
+	linked_call(source.owner(), &[call])
+}
+
+fn linked_call(owner: u64, calls: &[BoundInvocation]) -> Result<crate::routine::link::Linked> {
 	let mut b = Builder::new()?;
 	let wires = [b.qubit("a", 1)?, b.qubit("b", 1)?, b.qubit("c", 1)?];
 	let mut values = CaptureBank::default();
 	let mut append = Append::new(&mut b, &mut values);
-	let operation = append.call(source.owner(), &call)?;
-	append.commit(vec![operation], &wires, &[])?;
+	let operations = calls
+		.iter()
+		.map(|call| append.call(owner, call))
+		.collect::<std::result::Result<Vec<_>, _>>()?;
+	append.commit(operations, &wires, &[])?;
 	link(b, values)
 }
 
 #[gtest]
 fn maximum_repeat_is_admitted_without_expansion_and_fails_before_effects() -> Result<()> {
-	let linked = linked_call(&rotation()?, 0.0, true, usize::MAX)?;
+	let linked = linked_rotation(&rotation()?, 0.0, true, usize::MAX)?;
 	let runnable = linked.verified().runnable().or_fail()?;
 	let limits = InterpreterLimits {
 		steps: 100,
@@ -611,7 +613,7 @@ fn maximum_repeat_is_admitted_without_expansion_and_fails_before_effects() -> Re
 }
 
 fn check_nested(child: &Routine<Unitary>, value: f64, adjoint: bool, count: usize) -> Result<()> {
-	let linked = linked_call(child, value, adjoint, count)?;
+	let linked = linked_rotation(child, value, adjoint, count)?;
 	let runnable = linked.verified().runnable().or_fail()?;
 	let limits = InterpreterLimits::default();
 	let inputs = RunInputs::default();
@@ -677,17 +679,15 @@ fn two_finite_owners_with_local_matrix_zero_keep_their_own_payload() -> Result<(
 			NumericalOperator::from_fn(2, policy, |i, j| f64::from((i == j) == diagonal).into())?;
 		leaf.numerical(matrix, &[leaf.qubit(0)?], &[])?;
 		let gate = Routine::<Numerical>::from_region(&leaf.finish()?, 0.0, policy, limits)?;
-		let source = QuantumRegionBuilder::new(2, 0)?.finish()?;
-		let (call, _) = Invocation::new(
-			&source,
-			Callee::Numerical(gate),
+		let mut source = Records::with_limits(2, 0, ProgramLimits::default())?;
+		let id = source.define("matrix", gate)?;
+		let site = source.call(
+			id,
 			&[source.qubit(0)?],
-			&[Control::new(source.qubit(1)?, ControlState::Zero)],
 			&[],
-			&mut RetainedStorage::default(),
-			limits,
+			&[Control::new(source.qubit(1)?, ControlState::Zero)],
 		)?;
-		let (call, _) = call.bind(&source.clone().bind(&[])?, limits)?;
+		let call = source.invocation(site)?.bind(&mut source.bindings(&[])?)?;
 		let mut append = Append::new(&mut b, &mut values);
 		let operation = append.call(source.owner(), &call)?;
 		append.commit(vec![operation], &wires, &[])?;
@@ -707,4 +707,66 @@ fn two_finite_owners_with_local_matrix_zero_keep_their_own_payload() -> Result<(
 			Event::Matrix(vec![0], vec![control(1, false)], false, true)
 		]
 	)
+}
+
+#[gtest]
+fn caller_edges_move_a_whole_call_with_its_source_and_bound_angles() -> Result<()> {
+	use crate::quantum::{ExpansionLimits, SourceSpan};
+	let mut source = Records::with_limits(3, 0, ProgramLimits::default())?;
+	let id = source.define("rotation", rotation()?)?;
+	let theta = source.parameter("theta")?;
+	let span = SourceSpan::new("sweep", 7, 15)?;
+	source.set_source(Some(span.clone()));
+	let a = source.call(id, &[source.qubit(1)?], &[Angle::pi(1, 4)?], &[])?;
+	source.set_source(None);
+	let b = source.call(
+		id,
+		&[source.qubit(0)?],
+		&[Angle::parameter(theta)?.negated()?],
+		&[],
+	)?;
+	source.depend(b, a)?;
+	let mut bindings = source.bindings(&[(theta, 0.0)])?;
+	let mut calls = Vec::new();
+	for site in source.scheduled()? {
+		let leaves = source
+			.provenance()
+			.source_leaves(site.provenance, ExpansionLimits::default())?;
+		verify_eq!(leaves, vec![site.id])?;
+		verify_eq!(site.source.as_ref(), (site.id == a).then_some(&span))?;
+		calls.push(site.operation.bind(&mut bindings)?);
+	}
+	let linked = linked_call(source.owner(), &calls)?;
+	let runnable = linked.verified().runnable().or_fail()?;
+	let limits = InterpreterLimits::default();
+	let inputs = RunInputs::default();
+	let mut observed = Observer::default();
+	direct::run(runnable, &mut observed, &inputs, limits)?;
+	let mut expected = Vec::new();
+	for (wire, theta) in [(0, -0.0_f64), (1, std::f64::consts::FRAC_PI_4)] {
+		expected.push(Event::Gate(
+			GateKind::GlobalPhase,
+			vec![theta.to_bits()],
+			vec![],
+			vec![],
+			false,
+		));
+		expected.push(Event::Gate(
+			GateKind::Rz,
+			vec![theta.to_bits()],
+			vec![wire],
+			vec![],
+			false,
+		));
+	}
+	verify_eq!(observed.events, expected)?;
+	let dispatch = direct::prepared::prepare_dispatch(runnable, limits)?;
+	let mut prepared = Observer::default();
+	direct::run_prepared(runnable, &dispatch, &mut prepared, &inputs, limits)?;
+	verify_eq!(prepared.events, expected)?;
+	source.depend(a, b)?;
+	verify_true!(matches!(
+		source.scheduled(),
+		Err(crate::quantum::Error::Cycle)
+	))
 }

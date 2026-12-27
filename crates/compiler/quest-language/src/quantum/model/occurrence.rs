@@ -43,12 +43,14 @@ impl SourceSpan {
 	}
 }
 
+pub type Occurrence = StoredOccurrence<SemanticOperation>;
+
 #[derive(Debug, Clone)]
-pub struct Occurrence {
+pub struct StoredOccurrence<O> {
 	pub id: OccurrenceId,
 	pub provenance: ProvenanceId,
 	pub source: Option<SourceSpan>,
-	pub operation: SemanticOperation,
+	pub operation: O,
 }
 
 #[derive(Debug, Clone)]

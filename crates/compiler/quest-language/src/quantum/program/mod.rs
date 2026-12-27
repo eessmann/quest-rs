@@ -13,9 +13,12 @@ mod validate;
 
 pub use bound::BoundRegion;
 pub use builder::QuantumRegionBuilder;
+#[cfg(test)]
+pub(crate) use builder::Records;
 pub use depth::dependency_depths;
 pub use fused::VerifiedFusionOrder;
 pub use plan::RegionPlan;
+pub(crate) use region::Bindings;
 pub use region::QuantumRegion;
 pub(crate) use snapshot::fresh_program_owner;
 pub use snapshot::{

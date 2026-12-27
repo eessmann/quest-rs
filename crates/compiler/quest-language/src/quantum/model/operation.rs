@@ -1,11 +1,11 @@
 //! Semantic and bound quantum operations, operand views, and operand remapping.
 use super::{BitId, BoundGate, Control, Gate, QubitId};
 use crate::{
-	angle::{Angle, BoundAngleTarget, ParameterId},
+	angle::{Angle, BoundAngleTarget},
 	matrix::{KrausChannel, NumericalOperator},
 	quantum::{Error, OracleFragment, Result},
 };
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
 #[derive(Debug, Clone)]
 pub enum SemanticOperation {
@@ -419,9 +419,9 @@ impl SemanticOperation {
 	}
 	/// # Errors
 	/// Rejects invalid semantic candidates, incompatible interfaces, and configured resource limits.
-	pub fn bind(
+	pub(in crate::quantum) fn bind(
 		&self,
-		b: &BTreeMap<ParameterId, f64>,
+		b: &mut crate::quantum::program::Bindings,
 	) -> Result<(Operation, Vec<Option<BoundAngleTarget>>)> {
 		Ok(match self {
 			Self::Gate {
@@ -429,7 +429,7 @@ impl SemanticOperation {
 				targets,
 				controls,
 			} => {
-				let (gate, identities) = gate.bind(b)?;
+				let (gate, identities) = gate.bind(b.values())?;
 				(
 					Operation::Gate {
 						gate,
@@ -440,7 +440,7 @@ impl SemanticOperation {
 				)
 			}
 			Self::GlobalPhase { angle, controls } => {
-				let (radians, target) = angle.evaluate_target(b)?;
+				let (radians, target) = angle.evaluate_target(b.values())?;
 				(
 					Operation::GlobalPhase {
 						radians,

@@ -56,6 +56,12 @@ pub(super) fn add_retained(total: &mut usize, addition: usize) -> Result<()> {
 
 #[derive(Debug, Clone, Copy)]
 pub struct ProgramLimits {
+	/// Cumulative work and storage for defining and calling retained routines.
+	/// Binding gets a fresh budget shared by all the calls in the region.
+	/// Width includes caller and handle controls. Depth counts verified frames,
+	/// including inactive calls. Block and slot limits apply when constructing
+	/// the SSA table, which is shared unchanged by finite calls.
+	pub compile: crate::semantic::CompileLimits,
 	pub max_qubits: usize,
 	pub max_bits: usize,
 	pub max_operations: usize,
@@ -76,6 +82,7 @@ impl ProgramLimits {
 impl Default for ProgramLimits {
 	fn default() -> Self {
 		Self {
+			compile: crate::semantic::CompileLimits::default(),
 			max_qubits: 1024,
 			max_bits: 1 << 20,
 			max_operations: 1 << 20,
