@@ -140,3 +140,65 @@ fn semantic_include_failure_owns_label_and_expansion_trace() -> Result<()> {
 	}
 	Ok(())
 }
+
+fn rejected_gate(source: &str, expression: &str) -> Result<()> {
+	let diagnostic = import(
+		SourceSnapshot::new(SourceId::new(1), "gate.qasm", source),
+		&mut quest_language::qasm::NoIncludes,
+		ImportLimits::default(),
+		CompileLimits::default(),
+	)
+	.err()
+	.or_fail()?;
+	verify_eq!(diagnostic.stage, quest_language::Stage::Admission)?;
+	verify_true!(matches!(
+		diagnostic.cause,
+		quest_language::DiagnosticCause::InvalidControlFlow { .. }
+	))?;
+	let span = diagnostic.occurrence.or_fail()?;
+	verify_eq!(span.range().start, source.find(expression).or_fail()?)?;
+	verify_true!(expression.starts_with(diagnostic.sources.slice(span)?))
+}
+
+#[gtest]
+fn gate_branches_require_known_conditions_even_in_unused_definitions_and_dead_arms() -> Result<()> {
+	rejected_gate("gate unused(a) q { if (a > 0.0) { x q; } }", "a > 0.0")?;
+	rejected_gate(
+		"gate outer(a) q { if (true) { h q; } else { if (a < 1.0) { x q; } } }",
+		"a < 1.0",
+	)
+}
+
+#[gtest]
+fn gate_control_flow_must_resolve_to_a_finite_path() -> Result<()> {
+	rejected_gate(
+		"gate delay_gate(a) q { while (a > 0.0) { x q; break; } }",
+		"a > 0.0",
+	)?;
+	rejected_gate(
+		"gate choose(a) q { switch (int(a)) { case 1 { x q; } } }",
+		"int",
+	)?;
+	rejected_gate("gate forever q { while (true) { x q; } }", "true")?;
+	rejected_gate("gate spin q { while (1 < 2) { continue; } }", "1")?;
+	import(
+		SourceSnapshot::new(
+			SourceId::new(1),
+			"gate.qasm",
+			"gate once q { while (2 < 1) { x q; } while (true) { switch (1 + 1) { case 2 { h q; break; } default { continue; } } } } qubit q; once q;",
+		),
+		&mut quest_language::qasm::NoIncludes,
+		ImportLimits::default(),
+		CompileLimits::default(),
+	)?;
+	Ok(())
+}
+
+#[gtest]
+fn every_gate_power_factor_must_be_known_before_repetition_or_cancellation() -> Result<()> {
+	rejected_gate("gate turn(a) q { pow(0) @ pow(int(a)) @ x q; }", "int(a)")?;
+	rejected_gate(
+		"gate inner q { h q; } gate outer(a) q { if (false) { pow(uint(a)) @ inner q; } }",
+		"uint(a)",
+	)
+}

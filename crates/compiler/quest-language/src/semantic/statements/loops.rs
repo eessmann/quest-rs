@@ -33,7 +33,7 @@ impl Compiler {
 		self.jump(header)?;
 		self.switch_block(header)?;
 		let test = self.expr(condition)?;
-		self.branch(test, loop_body, exit)?;
+		self.branch(test, loop_body, exit, condition.span)?;
 		self.switch_block(loop_body)?;
 		self.loops.push((exit, header));
 		self.body(body, true)?;
@@ -130,7 +130,7 @@ impl Compiler {
 		let forward = self.binary(B::And, positive, before)?;
 		let backward = self.binary(B::And, negative, after)?;
 		let condition = self.binary(B::Or, forward, backward)?;
-		self.branch(condition, work, exit)?;
+		self.branch(condition, work, exit, None)?;
 		self.switch_block(work)?;
 		self.effect(
 			K::Store {
@@ -178,7 +178,7 @@ impl Compiler {
 			},
 			None,
 		)?;
-		self.branch(more, header, exit)?;
+		self.branch(more, header, exit, None)?;
 		self.switch_block(exit)
 	}
 	fn range_step(&mut self, step: Option<&Expression>) -> Result<ssa::ValueId, SemanticError> {
@@ -282,7 +282,7 @@ impl Compiler {
 			None,
 		)?;
 		let condition = self.binary(B::Less, index, bound)?;
-		self.branch(condition, work, exit)?;
+		self.branch(condition, work, exit, None)?;
 		self.switch_block(work)?;
 		let value = self.emit_one(
 			K::Index {

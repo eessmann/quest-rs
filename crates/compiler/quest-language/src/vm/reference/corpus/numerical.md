@@ -31,11 +31,10 @@ capture order, macro source tracking and one-time evaluation.
 
 | Occurrences in the Cap column | Required outcome |
 | --- | --- |
-| 34 | Complete on state vectors and density matrices. The dynamic target also has out-of-bounds and alias rows. Both values of the oracle branch input run. |
-| 2 | Refuse an exact inverse through a wrapper and a negative run-time power of a numerical oracle during execution. |
+| 35 | Complete on state vectors and density matrices. The dynamic target also has out-of-bounds and alias rows. Both values of the oracle branch input and unsigned counts 0 and 2 run. |
 | 2 | Reject a nonfinite scalar capture during construction. |
 | 1 | Refuse a mismatched oracle width during verification. |
-| 3 | Match the UI sources for bad scalar type, bad oracle type and direct inverse. The compiler's compile-fail suite checks the actual diagnostics. |
+| 7 | Match the UI sources for bad scalar and oracle types, direct and wrapped inverses, two inverses at zero power, hidden negative factors and a signed run-time count. The compiler's compile-fail suite checks the actual diagnostics. |
 
 ## What is checked
 

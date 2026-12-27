@@ -412,21 +412,6 @@ impl Compiler {
 				.ok_or_else(|| {
 					SemanticError::new(ErrorKind::UnknownSymbol, format!("unknown gate {name}"))
 				})?;
-			if region.oracle.is_some()
-				&& modifiers.iter().any(|modifier| match modifier {
-					ssa::GateModifier::Inverse => true,
-					ssa::GateModifier::Power(value) => self
-						.constants
-						.get(value)
-						.and_then(|value| value.to_i128().ok())
-						.is_some_and(|value| value < 0),
-					_ => false,
-				}) {
-				return Err(SemanticError::new(
-					ErrorKind::Capability,
-					"numerical oracle requires adjoint; inverse and negative powers require exact semantics",
-				));
-			}
 			if !region.gate {
 				return Err(SemanticError::new(
 					ErrorKind::Type,
@@ -498,11 +483,11 @@ impl Compiler {
 		then_body: &[Statement],
 		else_body: &[Statement],
 	) -> Result<(), SemanticError> {
-		let condition = self.expr(condition)?;
+		let test = self.expr(condition)?;
 		let yes = self.new_block()?;
 		let no = self.new_block()?;
 		let merge = self.new_block()?;
-		self.branch(condition, yes, no)?;
+		self.branch(test, yes, no, condition.span)?;
 		self.switch_block(yes)?;
 		self.body(then_body, true)?;
 		if !self.terminated()? {
@@ -627,6 +612,7 @@ impl Compiler {
 				condition.ok_or_else(|| SemanticError::invalid("missing case condition"))?,
 				matched,
 				next,
+				expression.span,
 			)?;
 			self.switch_block(matched)?;
 			self.body(body, true)?;

@@ -1,0 +1,5 @@
+error: numerical oracle requires adjoint; inverse and negative powers require exact semantics
+ --> tests/ui/oracle_double_inverse.rs:8:9
+  |
+8 |         inv @ inv @ pow(0) @ outer q;
+  |         ^^^

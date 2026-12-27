@@ -21,7 +21,6 @@ pub(super) enum Expected {
 	InvalidProjection,
 	BufferedBarrier,
 	MissingResult,
-	OracleInverse,
 	Alias,
 	Value(ValueError),
 	ZeroStep,
@@ -44,9 +43,6 @@ fn outcome(run: &Execution) -> Result<Expected> {
 			) => Expected::MissingResult,
 			RuntimeCause::Backend(e) if e.to_string() == "invalid projection" => {
 				Expected::InvalidProjection
-			}
-			RuntimeCause::Unsupported("exact inverse or negative power of a numerical oracle") => {
-				Expected::OracleInverse
 			}
 			RuntimeCause::StepLimit => Expected::StepLimit,
 			RuntimeCause::Assertion(message) if message == "range step cannot be zero" => {
