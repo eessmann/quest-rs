@@ -1,9 +1,7 @@
 //! Allocation-identity accounting for immutable payload graphs.
-#[cfg_attr(
-	all(not(test), not(feature = "templates")),
-	expect(dead_code, reason = "staged for retained finite calls")
-)]
+mod definition;
 mod routine;
+pub use definition::DefinitionStorage;
 mod semantic;
 #[cfg(test)]
 mod tests;
@@ -26,10 +24,10 @@ pub(super) const INDEX_BYTES: usize = 1024;
 pub struct RetainedStorage {
 	matrices: BTreeSet<MatrixStorage>,
 	oracles: BTreeMap<usize, OracleFragment>,
-	publications: BTreeMap<SnapshotId, VerifiedRoutineProgram>,
-	histories: BTreeMap<usize, Arc<FiniteHistory>>,
+	publications: BTreeMap<SnapshotId, (VerifiedRoutineProgram, usize)>,
+	histories: BTreeMap<usize, (Arc<FiniteHistory>, usize)>,
 	files: BTreeMap<usize, Arc<crate::routine::link::Files>>,
-	lineages: BTreeSet<SnapshotId>,
+	lineages: BTreeMap<SnapshotId, usize>,
 	matrix_bytes: usize,
 }
 

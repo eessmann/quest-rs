@@ -1,7 +1,8 @@
 //! `QuEST` dispatch inventory and exact, dimensionless Native V2 scoring.
 use super::{CommunicationCost, DeploymentKind, DeploymentSnapshot, OpaqueTrace};
 use crate::{
-	BudgetLedger, Error, Operation, RBig, Result,
+	BudgetLedger, Error, RBig, Result,
+	dispatch_recipe::ForecastOperation,
 	dispatch_recipe::{PreparedRecipeInventory, RecipeLimits},
 };
 use dashu_int::IBig;
@@ -77,7 +78,7 @@ impl NativeCost {
 
 	pub(super) fn from_operations<'a>(
 		width: usize,
-		operations: impl Iterator<Item = &'a Operation>,
+		operations: impl Iterator<Item = impl Into<ForecastOperation<'a>>>,
 		deployment: DeploymentSnapshot,
 		ledger: &BudgetLedger,
 	) -> Result<Self> {

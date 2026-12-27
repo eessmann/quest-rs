@@ -269,16 +269,7 @@ fn angle_storage(table: &RoutineProgram, limit: usize) -> Option<usize> {
 		let RoutineBody::Coherent(body) = &row.body else {
 			continue;
 		};
-		let arguments = body.instructions.iter().flat_map(|item| {
-			let angles = match &item.operation {
-				super::Op::Gate { angles, .. } => angles.as_slice(),
-				_ => &[],
-			};
-			angles
-				.iter()
-				.chain(item.operation.bindings().flat_map(|child| &child.angles))
-		});
-		for angle in body.phase.iter().map(|term| &term.angle).chain(arguments) {
+		for angle in sources(body) {
 			let RoutineAngle::Expression(expression) = angle else {
 				continue;
 			};
@@ -295,4 +286,58 @@ fn angle_storage(table: &RoutineProgram, limit: usize) -> Option<usize> {
 		}
 	}
 	Some(peak)
+}
+
+fn sources(body: &crate::ssa::CoherentBody) -> impl Iterator<Item = &RoutineAngle> {
+	let arguments = body.instructions.iter().flat_map(|item| {
+		let angles = match &item.operation {
+			super::Op::Gate { angles, .. } => angles.as_slice(),
+			_ => &[],
+		};
+		angles
+			.iter()
+			.chain(item.operation.bindings().flat_map(|child| &child.angles))
+	});
+	body.phase.iter().map(|term| &term.angle).chain(arguments)
+}
+
+// Estimate finite-call layout work before traversing an expression's
+// allocation graph. Sizing itself uses the cached source node count.
+pub(in crate::vm) fn sizing(
+	table: &RoutineProgram,
+	limit: usize,
+) -> crate::quantum::Result<(usize, usize)> {
+	use crate::quantum::Error;
+	let mut remaining = limit;
+	let mut scratch = 0;
+	for row in &table.routines {
+		let RoutineBody::Coherent(body) = &row.body else {
+			continue;
+		};
+		remaining = remaining
+			.checked_sub(body.instructions.len())
+			.ok_or(Error::WorkLimit)?;
+		if let Some(block) = body.bindings.and_then(|id| table.blocks.get(id.index())) {
+			remaining = remaining
+				.checked_sub(block.instructions.len())
+				.ok_or(Error::WorkLimit)?;
+			for item in &block.instructions {
+				remaining = remaining
+					.checked_sub(item.results.len())
+					.ok_or(Error::WorkLimit)?;
+			}
+		}
+		for angle in sources(body) {
+			remaining = remaining.checked_sub(1).ok_or(Error::WorkLimit)?;
+			if let RoutineAngle::Expression(expression) = angle
+				&& expression.is_exact()
+			{
+				let nodes = usize::try_from(expression.equivalence_work_estimate()?)
+					.map_err(|_| Error::WorkLimit)?;
+				remaining = remaining.checked_sub(nodes).ok_or(Error::WorkLimit)?;
+				scratch = scratch.max(nodes.max(2).checked_mul(512).ok_or(Error::StorageLimit)?);
+			}
+		}
+	}
+	Ok((limit.saturating_sub(remaining), scratch))
 }
