@@ -211,9 +211,21 @@ paths must resolve native dependencies with loader overrides cleared.
 MPI tests require local networking, including the two- and four-rank subprocess
 tests; run them outside a sandbox that blocks local MPI communication.
 
+### Choosing tests
+
+Prefer property tests for behavior that holds across inputs. Use `proptest`
+with an independent reference or invariant and make failures reproducible.
+Cover invalid inputs and lifecycle changes. Keep explicit regressions and
+required boundary cases.
+Name tests after behavior and use explicit numerical tolerances.
+For small bounded Rust rules, prefer a Kani proof when exhaustive checking
+is practical. See [ADR 0040](docs/adr/0040-prefer-property-tests-and-bounded-kani-proofs.md)
+and the [testing plan](docs/testing-plan.md). Kani is planned separately
+from the acceptance commands above.
+
 Use `googletest` with `#[gtest]` for runtime assertions and build-helper
-regressions; compile-fail harnesses use `#[test]`. Name tests after behavior,
-cover invalid inputs and lifecycle changes, and use explicit numerical tolerances.
+regressions. A [property test](crates/compiler/quest-compile/tests/differential.rs)
+can run a `proptest` runner inside `#[gtest]`. Compile-fail harnesses use `#[test]`.
 Preserve the serialized `quest-sys` group in `.config/nextest.toml` and existing
 subprocess isolation. No numerical coverage threshold is configured.
 
