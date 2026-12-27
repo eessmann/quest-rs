@@ -172,6 +172,18 @@ impl StagedStorage<'_> {
 			}
 		}
 		if self.prior.share_captures {
+			for angle in owner.captures().exact.values() {
+				let Some(key) = super::DefinitionStorage::angle(angle)? else {
+					continue;
+				};
+				metadata = metadata
+					.checked_sub(key.bytes())
+					.ok_or(Error::StorageLimit)?;
+				bytes = bytes.checked_sub(key.bytes()).ok_or(Error::StorageLimit)?;
+				shared = shared
+					.checked_add(self.shared(key, remaining)?)
+					.ok_or(Error::StorageLimit)?;
+			}
 			let table = owner
 				.retained_bytes()
 				.checked_sub(owner.capture_bytes())
@@ -285,7 +297,25 @@ impl RetainedStorage {
 				.saturating_add(1)
 				.saturating_add(matrices.saturating_mul(2));
 		}
-		(work, entries.saturating_mul(INDEX_BYTES))
+		// The symbolic source walk uses a doubling stack of references.
+		// Reuse that scratch for the next angle.
+		let mut stack = 0usize;
+		for angle in owner.captures().exact.values() {
+			let nodes = angle
+				.equivalence_work_estimate()
+				.ok()
+				.and_then(|n| usize::try_from(n).ok())
+				.unwrap_or(usize::MAX);
+			if angle.is_exact() {
+				stack = stack.max(nodes.max(2).saturating_mul(size_of::<[usize; 2]>()));
+			}
+			entries = entries.saturating_add(1);
+			work = work.saturating_add(2).saturating_add(nodes);
+		}
+		(
+			work,
+			entries.saturating_mul(INDEX_BYTES).saturating_add(stack),
+		)
 	}
 
 	/// Account for an independently verified execution on the same walk as its source.

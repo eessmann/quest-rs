@@ -236,9 +236,9 @@ fn checked_indices_keep_their_counts_and_only_resolved_selections_carry_depth() 
 
 #[gtest]
 fn barriers_join_their_operands_and_wireless_phase_has_its_own_layer() -> Result<()> {
-	let program = source(
-		"qubit[3] q; t q[0]; barrier q[0],q[1]; tdg q[1]; t q[2]; tdg q[2]; barrier q; t q[2]; barrier; tdg q[0]; gphase(0.25);",
-	)?;
+	let text = "qubit[3] q; t q[0]; barrier q[0],q[1]; tdg q[1]; t q[2]; tdg q[2]; barrier q; t q[2]; barrier; tdg q[0]; gphase(0.25);";
+	admission::publish_reduction(&checked(text)?)?;
+	let program = source(text)?;
 	check(
 		&program,
 		PortableScore::CliffordT {

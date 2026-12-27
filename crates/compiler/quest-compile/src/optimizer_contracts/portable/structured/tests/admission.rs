@@ -276,6 +276,11 @@ fn immutable_capture_allocations_share_independently_even_when_unreachable() -> 
 			.sum::<u64>();
 		verify_eq!(*cost, costs[0].checked_add(extra).or_fail()?)?;
 	}
+	let fresh_angle = Captures {
+		exact: Arc::new(BTreeMap::from([(0, Angle::pi(1, 4)?)])),
+		..bank.clone()
+	};
+	verify_gt!(measure(&verify(fresh_angle)?)?, costs[2])?;
 	let cloned_handles = Captures {
 		quantum: Arc::new((*bank.quantum).clone()),
 		..bank.clone()
@@ -380,23 +385,6 @@ fn inconclusive_pruning_keeps_the_bound_snapshot_dispatch_and_history() -> Resul
 	verify_true!(improvement(before, published, || proposal.score(objective, &ledger))?.is_none())?;
 	verify_eq!(ledger.usage().retained_bytes, active.retained_bytes)?;
 	verify_gt!(ledger.usage().work, active.work)?;
-	// A tie releases its allowance. A strictly better exact score keeps it
-	// until the selected publication itself is released.
-	let tie = proposal.admit(&ledger, 0)?;
-	verify_true!(improvement(after, tie, || proposal.score(objective, &ledger))?.is_none())?;
-	verify_eq!(ledger.usage().retained_bytes, active.retained_bytes)?;
-	let next = proposal.admit(&ledger, 0)?;
-	let overlap = ledger.usage();
-	let worse = PortableScore::ExactReduction {
-		operations: Exact(4),
-		dependency_depth: Unknown,
-	};
-	let (selected, lease) =
-		improvement(worse, next, || proposal.score(objective, &ledger))?.or_fail()?;
-	verify_eq!(selected, after)?;
-	verify_eq!(ledger.usage().retained_bytes, overlap.retained_bytes)?;
-	drop(lease);
-	verify_eq!(ledger.usage().retained_bytes, active.retained_bytes)?;
 	verify_eq!(path.claim().output(), Structured(history[0].output))?;
 	verify_eq!(source.verified().snapshot(), history[0].input)?;
 	verify_eq!(
@@ -467,5 +455,57 @@ fn scoring_shortfalls_leave_the_previous_publication_live() -> Result<()> {
 	verify_eq!(ledger.usage().retained_bytes, active.retained_bytes)?;
 	verify_gt!(ledger.usage().work, active.work)?;
 	drop(original);
+	verify_eq!(ledger.usage().retained_bytes, 0)
+}
+
+pub(super) fn publish_reduction(input: &Invocation) -> Result<()> {
+	use crate::{
+		OptimizerSnapshot::Structured, PortableProvenance, PortableScopedClaim,
+		StructuredQuantumOptions,
+	};
+	let ledger = BudgetLedger::new(OptimizationLimits::default());
+	let objective = PortableObjective::CliffordTStructural;
+	let path = PortableProvenance::unchanged(Structured(input.verified().snapshot()));
+	let incumbent = input.publication(&path)?;
+	let first = incumbent.admit(&ledger, 0)?;
+	let before = incumbent.score(objective, &ledger)?;
+	let options = StructuredQuantumOptions::default();
+	let trial = incumbent.reserve_edit(&ledger, options.storage_bytes)?;
+	let (work, allowance) = ledger.pass_work(options.work)?;
+	let (optimized, report) =
+		input.optimize_quantum(StructuredQuantumOptions { work, ..options })?;
+	allowance.commit(u64::try_from(report.work)?)?;
+	verify_eq!(report.inverse_pairs, 1)?;
+	let mut next = path.clone();
+	next.advance(PortableScopedClaim::from_scoped(*report.claim())?, None)?;
+	drop(report);
+	let publication = optimized.publication(&next)?;
+	let proposal = publication.publish(&ledger, trial, 0, options.compile.storage_bytes)?;
+	let both = ledger.usage();
+	let (after, selected) =
+		improvement(before, proposal, || publication.score(objective, &ledger))?.or_fail()?;
+	verify_eq!(
+		after,
+		PortableScore::CliffordT {
+			t_count: Exact(4),
+			t_depth: Exact(4),
+			multi_qubit_count: Exact(0),
+			dependency_depth: Exact(7),
+			total_operations: Exact(8)
+		}
+	)?;
+	verify_eq!(ledger.usage().retained_bytes, both.retained_bytes)?;
+	drop(first);
+	let accepted = ledger.usage();
+	verify_lt!(accepted.retained_bytes, both.retained_bytes)?;
+	verify_gt!(accepted.retained_bytes, 0)?;
+	let tie = publication.admit(&ledger, 0)?;
+	verify_true!(improvement(after, tie, || publication.score(objective, &ledger))?.is_none())?;
+	verify_eq!(ledger.usage().retained_bytes, accepted.retained_bytes)?;
+	verify_eq!(
+		next.claim().output(),
+		Structured(optimized.verified().snapshot())
+	)?;
+	drop(selected);
 	verify_eq!(ledger.usage().retained_bytes, 0)
 }

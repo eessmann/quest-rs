@@ -13,6 +13,8 @@ enum Allocation {
 	Angles(Arc<[Option<crate::BoundAngleTarget>]>),
 	FileName(Arc<str>),
 	Evidence(Arc<crate::quantum::evidence::CompilationEvidence>),
+	Symbolic(Arc<crate::angle::SymbolicAngle>),
+	Negative(Arc<crate::angle::AngleExpr>),
 	Signs(Arc<[bool]>),
 	Operators(Arc<[crate::NumericalOperator]>),
 	Origin(Arc<crate::quantum::BoundRegion>),
@@ -37,6 +39,8 @@ enum Identity {
 	Angles(usize),
 	FileName(usize),
 	Evidence(usize),
+	Symbolic(usize),
+	Negative(usize),
 	Signs(usize),
 	Operators(usize),
 	Origin(usize),
@@ -58,6 +62,16 @@ enum Identity {
 pub struct DefinitionStorage(Allocation, usize);
 
 impl DefinitionStorage {
+	pub(super) fn angle(angle: &Angle) -> super::Result<Option<Self>> {
+		use crate::angle::AngleExpr;
+		let allocation = match angle.expression() {
+			AngleExpr::Symbolic(source) => Allocation::Symbolic(source.clone()),
+			AngleExpr::Negative(inner) => Allocation::Negative(inner.clone()),
+			AngleExpr::Opaque(_) => return Ok(None),
+		};
+		Ok(Some(Self(allocation, angle.retained_bytes()?)))
+	}
+
 	pub(super) fn payload(payload: &QuantumPayload) -> super::Result<Self> {
 		let (_, bytes) = payload
 			.capture_storage()
@@ -78,8 +92,8 @@ impl DefinitionStorage {
 		let quantum = bank
 			.quantum_index_storage()
 			.map_err(|_| super::Error::StorageLimit)?;
-		// The verifier already included every exact source in this charge.
-		// Avoid re-traversing those graphs just to measure an immutable bank.
+		// Matrix, control, operator and angle allocations already have
+		// their own keys, leaving just the three collection charges.
 		let exact = non_matrix
 			.checked_sub(scalars)
 			.and_then(|n| n.checked_sub(quantum))
@@ -111,6 +125,8 @@ impl DefinitionStorage {
 			Allocation::Angles(values) => Identity::Angles(Arc::as_ptr(values).addr()),
 			Allocation::FileName(values) => Identity::FileName(Arc::as_ptr(values).addr()),
 			Allocation::Evidence(values) => Identity::Evidence(Arc::as_ptr(values).addr()),
+			Allocation::Symbolic(values) => Identity::Symbolic(Arc::as_ptr(values).addr()),
+			Allocation::Negative(values) => Identity::Negative(Arc::as_ptr(values).addr()),
 			Allocation::Signs(values) => Identity::Signs(Arc::as_ptr(values).addr()),
 			Allocation::Operators(values) => Identity::Operators(Arc::as_ptr(values).addr()),
 			Allocation::Provenance(graph) => Identity::Provenance(Arc::as_ptr(graph).addr()),

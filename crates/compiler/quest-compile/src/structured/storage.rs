@@ -41,7 +41,7 @@ impl Program<Verified> {
 		self.state.walk.bytes
 	}
 
-	pub(crate) fn storage_walk_work(&self) -> usize {
+	pub(crate) const fn storage_walk_work(&self) -> usize {
 		self.state.walk.total_work()
 	}
 
