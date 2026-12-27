@@ -187,3 +187,42 @@ fn rejected_work_matrix_or_storage_growth_rolls_back_before_retry() -> Result<()
 	expect_eq!(storage.matrix_bytes(), maximum);
 	Ok(())
 }
+
+#[cfg(feature = "templates")]
+#[gtest]
+fn independently_linked_handles_pay_once_for_shared_source_text() -> Result<()> {
+	use crate::{
+		SourceId, SourceMap, SourceSnapshot, Unitary,
+		routine::link::{Files, Linked},
+	};
+	let limits = CompileLimits::default();
+	let source = || -> Result<_> {
+		let mut sources = SourceMap::default();
+		sources.insert(SourceSnapshot::new(
+			SourceId::new(0),
+			"shared",
+			"a".repeat(256 * 1024),
+		))?;
+		Ok(Files::new(sources, vec![], limits)?.0)
+	};
+	let handle = |files| -> Result<_> {
+		let owner = empty()?.verify(limits)?;
+		let id = owner.program().entry;
+		Ok(Linked::local(owner)
+			.with_files(files)
+			.routine::<Unitary>(id)?)
+	};
+	let shared = source()?;
+	let a = handle(shared.clone())?;
+	let b = handle(shared)?;
+	let independent = handle(source()?)?;
+	let mut storage = RetainedStorage::default();
+	let budget = CompileLimits {
+		storage_bytes: 384 * 1024,
+		..limits
+	};
+	let remaining = a.reserve_import(&mut storage, budget)?;
+	verify_true!(independent.reserve_import(&mut storage, remaining).is_err())?;
+	b.reserve_import(&mut storage, remaining)?;
+	Ok(())
+}

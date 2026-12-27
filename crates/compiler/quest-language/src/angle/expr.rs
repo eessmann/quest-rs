@@ -290,6 +290,9 @@ impl Angle {
 			None
 		}
 	}
+	pub(crate) fn is_signed_parameter(&self) -> bool {
+		matches!(&self.0, AngleExpr::Symbolic(value) if value.signed_parameter_leaf().is_some())
+	}
 	#[must_use]
 	pub fn safe_inverse(&self) -> bool {
 		match &self.0 {

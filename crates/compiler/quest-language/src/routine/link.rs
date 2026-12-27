@@ -94,7 +94,7 @@ pub struct Linked {
 /// Only the handles extracted here inherit the original identity of an
 /// unchanged import. A new external verification gets no such evidence.
 #[derive(Clone, Debug, Default)]
-pub(super) struct Lineage {
+pub struct Lineage {
 	origins: BTreeMap<RoutineId, (SnapshotId, RoutineId)>,
 	histories: BTreeMap<RoutineId, Arc<FiniteHistory>>,
 	sources: BTreeMap<SourceId, (Option<SnapshotId>, SourceId)>,
@@ -107,21 +107,17 @@ impl Lineage {
 		self.histories.values()
 	}
 
-	pub(super) fn source_storage(&self) -> impl Iterator<Item = &Arc<Files>> {
+	pub fn source_storage(&self) -> impl Iterator<Item = &Arc<Files>> {
 		self.files.values()
 	}
 
-	pub(super) fn index_entries(&self) -> Result<usize> {
-		let entries = sum([
+	pub fn index_entries(&self) -> Result<usize> {
+		sum([
 			self.origins.len(),
 			self.histories.len(),
 			self.sources.len(),
 			self.files.len(),
-		])?;
-		// RetainedStorage charges each lineage index in 1 KiB units.
-		self.source_storage().try_fold(entries, |total, files| {
-			sum([total, files.retained_bytes().div_ceil(1024)])
-		})
+		])
 	}
 }
 

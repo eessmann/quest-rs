@@ -7,7 +7,7 @@ use crate::{
 		Control, ControlState, Instruction, Operation, OracleFragment, QubitId, RetainedStorage,
 	},
 	rational::RBig,
-	routine::finite::call::{BoundArgument, Invocation},
+	routine::BoundInvocation,
 	semantic::declarations::Declaration,
 	semantic::retained::sum,
 	ssa::{RoutineId, SnapshotId},
@@ -188,23 +188,21 @@ impl<'a> Append<'a> {
 		not(test),
 		expect(dead_code, reason = "awaits public finite call variant")
 	)]
-	pub(super) fn call(
-		&mut self,
-		owner: u64,
-		call: &Invocation<BoundArgument>,
-	) -> Result<F, SemanticError> {
+	pub(super) fn call(&mut self, owner: u64, bound: &BoundInvocation) -> Result<F, SemanticError> {
+		let call = bound.symbolic();
 		let handle = call
 			.callee(owner)
 			.map_err(|_| SemanticError::invalid("foreign finite invocation"))?;
-		let key = call.identity();
+		let key = call.import_key();
 		self.budget
 			.visit(sum([1, call.targets().len(), call.controls().len()])?)?;
 		self.budget.reserve::<usize>(call.targets().len())?;
 		self.budget
 			.reserve::<(usize, bool)>(call.controls().len())?;
 		let arguments = self.arguments(
-			call.arguments().len(),
-			call.arguments()
+			bound.arguments().len(),
+			bound
+				.arguments()
 				.map(|(radians, target)| (radians, Some(target))),
 		)?;
 		let declaration = if let Some(position) = self.views.get(&key) {

@@ -28,6 +28,7 @@ pub struct RetainedStorage {
 	oracles: BTreeMap<usize, OracleFragment>,
 	publications: BTreeMap<SnapshotId, VerifiedRoutineProgram>,
 	histories: BTreeMap<usize, Arc<FiniteHistory>>,
+	files: BTreeMap<usize, Arc<crate::routine::link::Files>>,
 	lineages: BTreeSet<SnapshotId>,
 	matrix_bytes: usize,
 }
@@ -89,6 +90,7 @@ impl RetainedStorage {
 		self.oracles.extend(pending.added.oracles);
 		self.publications.extend(pending.added.publications);
 		self.histories.extend(pending.added.histories);
+		self.files.extend(pending.added.files);
 		self.lineages.extend(pending.added.lineages);
 	}
 	pub(super) fn measure(
@@ -142,6 +144,7 @@ impl StagedStorage<'_> {
 			.and_then(|n| n.checked_add(self.added.publications.len()))
 			.and_then(|n| n.checked_add(self.added.histories.len()))
 			.and_then(|n| n.checked_add(self.added.lineages.len()))
+			.and_then(|n| n.checked_add(self.added.files.len()))
 			.and_then(|entries| entries.checked_mul(INDEX_BYTES))
 			.ok_or(Error::Budget("payload walk storage"))?;
 		let walk_work = self.visits;

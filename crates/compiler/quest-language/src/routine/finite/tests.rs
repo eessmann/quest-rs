@@ -12,6 +12,20 @@ use crate::{
 };
 use googletest::prelude::*;
 
+fn invoke(
+	caller: &crate::quantum::QuantumRegion,
+	child: Callee,
+	wires: &[crate::quantum::QubitId],
+	controls: &[Control],
+	angles: &[Angle],
+	storage: &mut RetainedStorage,
+	limits: CompileLimits,
+) -> crate::quantum::Result<(Invocation, CompileLimits)> {
+	let (definition, limits) =
+		super::call::Definition::new(child, storage, caller.limits().max_matrix_bytes, limits)?;
+	definition.invoke(caller.provenance(), wires, controls, angles, limits)
+}
+
 fn rotation() -> Result<Routine<Unitary>> {
 	let mut builder = QuantumRegionBuilder::new(1, 0)?;
 	let theta = Angle::parameter(builder.parameter("theta")?)?;
@@ -38,7 +52,7 @@ fn caller_checks_foreign_leaves_and_all_wires_before_aliases_even_at_zero() -> R
 	let c = caller.qubit(2)?;
 	let mut storage = RetainedStorage::default();
 	let mut check = |wires: &[_], controls: &[_], angles: &[_]| {
-		Invocation::new(
+		invoke(
 			&caller,
 			Callee::Unitary(view.clone()),
 			wires,
@@ -119,7 +133,7 @@ fn one_child_in_both_directions_keeps_each_actual_and_full_controlled_phase() ->
 		let mut storage = RetainedStorage::default();
 		let forward = leaf.controlled(&[One], limits)?.repeat(count)?;
 		let reverse = leaf.controlled(&[Zero], limits)?.inverse().repeat(count)?;
-		let (first, rest) = Invocation::new(
+		let (first, rest) = invoke(
 			&caller,
 			Callee::Unitary(forward),
 			&local,
@@ -128,7 +142,7 @@ fn one_child_in_both_directions_keeps_each_actual_and_full_controlled_phase() ->
 			&mut storage,
 			limits,
 		)?;
-		let (second, rest) = Invocation::new(
+		let (second, rest) = invoke(
 			&caller,
 			Callee::Unitary(reverse),
 			&local,
@@ -196,7 +210,7 @@ fn rebind_one_call_after_a_foreign_binding_preserves_each_signed_zero_and_exact_
 		Angle::pi(1, 4)?,
 		Angle::radians(-0.0)?,
 	];
-	let (call, _) = Invocation::new(
+	let (call, _) = invoke(
 		&caller,
 		Callee::Unitary(child),
 		&[caller.qubit(0)?],
@@ -207,7 +221,11 @@ fn rebind_one_call_after_a_foreign_binding_preserves_each_signed_zero_and_exact_
 	)?;
 	let bind = |value| -> Result<_> {
 		let bound = caller.clone().bind(&[(theta, value)])?;
-		let (resolved, _) = call.bind(&bound, limits)?;
+		let resolved = call.bind(&mut caller.bindings(&[(theta, value)])?)?;
+		// Both the signed formal and the opaque actual can evaluate to
+		// dyadic negative zero. They retain different binding obligations.
+		verify_eq!(resolved.symbolic().angles(), args.as_slice())?;
+		verify_eq!(call.identity(), resolved.symbolic().identity())?;
 		let (history, limits) =
 			super::FiniteHistory::reserve(0, 0, bound.provenance_arc(), limits)?;
 		let mut import = super::Import::new(1, 0, 1, 0, history, 0, limits)?;
@@ -215,8 +233,11 @@ fn rebind_one_call_after_a_foreign_binding_preserves_each_signed_zero_and_exact_
 		Ok(import.finish::<Unitary>()?.entry.owner)
 	};
 	let negative = bind(0.0)?;
-	let foreign = QuantumRegionBuilder::new(1, 0)?.finish()?.bind(&[])?;
-	expect_true!(matches!(call.bind(&foreign, limits), Err(Error::InvalidId)));
+	let foreign = QuantumRegionBuilder::new(1, 0)?.finish()?;
+	expect_true!(matches!(
+		call.bind(&mut foreign.bindings(&[])?),
+		Err(Error::InvalidId)
+	));
 	let positive = bind(-0.0)?;
 	expect_ne!(negative.snapshot(), positive.snapshot());
 	for (owner, expected) in [(negative, -0.0f64), (positive, 0.0f64)] {
@@ -279,11 +300,16 @@ fn shared_history_survives_relinking_and_only_the_first_use_pays_for_sources() -
 	let caller = QuantumRegionBuilder::new(2, 0)?.finish()?;
 	let wires = &[caller.qubit(1)?, caller.qubit(0)?];
 	let make = |callee, storage: &mut RetainedStorage| {
-		Invocation::new(&caller, callee, wires, &[], &[], storage, limits)
+		invoke(&caller, callee, wires, &[], &[], storage, limits)
 	};
 	let mut storage = RetainedStorage::default();
 	let (call, start) = make(Callee::Unitary(leaf.clone()), &mut storage)?;
 	let (weak, later) = make(Callee::Numerical(leaf.clone().into()), &mut storage)?;
+	let view = crate::routine::inspect::invocation(&weak);
+	verify_eq!(view.identity(), call.identity())?;
+	verify_eq!(view.kind(), crate::ssa::RoutineKind::Numerical)?;
+	verify_eq!(call.kind(), crate::ssa::RoutineKind::Unitary)?;
+	verify_eq!(view.call_frames(), 1)?;
 	expect_gt!(
 		later
 			.storage_bytes
@@ -297,6 +323,28 @@ fn shared_history_survives_relinking_and_only_the_first_use_pays_for_sources() -
 	);
 	expect_true!(link::<Unitary>(&caller, std::slice::from_ref(&weak), limits).is_err());
 	let parent = link::<Numerical>(&caller, &[call.clone(), weak], limits)?;
+	let root = crate::routine::inspect::routine(&parent);
+	let child = root
+		.body()
+		.instructions
+		.iter()
+		.flat_map(|gate| gate.operation.bindings())
+		.next()
+		.or_fail()?
+		.routine;
+	let order = root
+		.child(child)
+		.or_fail()?
+		.body()
+		.instructions
+		.iter()
+		.filter_map(|site| match &site.operation {
+			crate::ssa::CoherentOperation::Gate { gate, .. } => Some(*gate),
+			_ => None,
+		})
+		.collect::<Vec<_>>();
+	verify_eq!(order, vec![crate::GateKind::H, crate::GateKind::X])?;
+	verify_true!(root.child(call.identity().1).is_none())?;
 	let mut fresh = RetainedStorage::default();
 	let (nested, cost) = make(Callee::Numerical(parent.clone()), &mut fresh)?;
 	expect_gt!(
@@ -360,7 +408,7 @@ fn independent_definitions_stay_distinct_after_a_failed_link_and_retry() -> Resu
 	let outer = QuantumRegionBuilder::new(1, 0)?.finish()?;
 	let mut storage = RetainedStorage::default();
 	let mut invoke = |child| {
-		Invocation::new(
+		invoke(
 			&outer,
 			Callee::Unitary(child),
 			&[outer.qubit(0)?],
@@ -417,7 +465,7 @@ fn a_zero_power_keeps_the_matrix_without_requesting_a_backend_handler() -> Resul
 		Control::new(caller.qubit(0)?, One),
 	];
 	let mut make = |repeat| -> Result<_> {
-		let (call, _) = Invocation::new(
+		let (call, _) = invoke(
 			&caller,
 			Callee::Numerical(child.adjoint().repeat(repeat)?),
 			&[caller.qubit(1)?],
@@ -427,6 +475,17 @@ fn a_zero_power_keeps_the_matrix_without_requesting_a_backend_handler() -> Resul
 			limits,
 		)?;
 		expect_eq!(call.controls(), &controls);
+		let view = crate::routine::inspect::invocation(&call);
+		let key = view
+			.body()
+			.instructions
+			.iter()
+			.find_map(|site| match &site.operation {
+				crate::ssa::CoherentOperation::Matrix { capture, .. } => Some(*capture),
+				_ => None,
+			})
+			.or_fail()?;
+		verify_eq!(view.matrix(key).or_fail()?.storage(), raw.storage())?;
 		Ok(link::<Numerical>(&caller, &[call], limits)?.entry.owner)
 	};
 	let inactive = make(0)?;
@@ -439,5 +498,35 @@ fn a_zero_power_keeps_the_matrix_without_requesting_a_backend_handler() -> Resul
 	expect_true!(retained.unitary_evidence().is_none());
 	expect_true!(inactive.captures().quantum.values().any(|payload|
         matches!(payload, crate::QuantumPayload::Matrix{matrix,..} if matrix.storage()==raw.storage())));
+	Ok(())
+}
+
+#[gtest]
+fn opaque_actual_cannot_enter_a_compound_angle_through_a_forwarding_call() -> Result<()> {
+	let limits = CompileLimits::default();
+	let mut builder = QuantumRegionBuilder::new(1, 0)?;
+	let formal = Angle::parameter(builder.parameter("theta")?)?;
+	builder.global_phase(formal.added(&formal.negated()?)?, &[])?;
+	let child = Routine::<Unitary>::from_region(&builder.finish()?, limits)?;
+	let nested = child.select(&rotation()?, limits)?.repeat(0)?;
+	let caller = QuantumRegionBuilder::new(2, 0)?.finish()?;
+	let mut storage = RetainedStorage::default();
+	let wires = [caller.qubit(0)?, caller.qubit(1)?];
+	let mut invoke = |angle| {
+		invoke(
+			&caller,
+			Callee::Unitary(nested.clone()),
+			&wires,
+			&[],
+			&[angle],
+			&mut storage,
+			limits,
+		)
+	};
+	expect_true!(matches!(
+		invoke(Angle::radians(0.0)?),
+		Err(Error::Unsupported("opaque compound angle substitution"))
+	));
+	invoke(Angle::pi(1, 3)?)?;
 	Ok(())
 }

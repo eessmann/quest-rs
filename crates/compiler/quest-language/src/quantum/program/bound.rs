@@ -230,7 +230,7 @@ impl BoundRegion {
 		}
 		let mut validator =
 			QuantumRegionBuilder::with_limits(self.num_qubits, self.num_bits, self.limits)?;
-		validator.owner = owner;
+		validator.records.owner = owner;
 		if instructions.len() > self.limits.max_operations {
 			return Err(Error::Budget("operation count"));
 		}
@@ -273,7 +273,7 @@ impl BoundRegion {
 		}
 		check_order(instructions, dependencies)?;
 		super::publication::check_wire_edges(instructions, dependencies)?;
-		let mut staged = validator.storage.stage();
+		let mut staged = validator.records.storage.stage();
 		let bytes = self.measure(
 			instructions,
 			instructions.len(),

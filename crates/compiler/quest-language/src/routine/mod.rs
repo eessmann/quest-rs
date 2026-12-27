@@ -10,7 +10,12 @@ pub(crate) mod link;
 #[cfg(test)]
 mod link_tests;
 
-pub use finite::FiniteHistory;
+pub use finite::{
+	FiniteHistory,
+	call::{BoundInvocation, Invocation},
+};
+#[doc(hidden)]
+pub mod inspect;
 
 use crate::{
 	diagnostic::ResourceKind,
@@ -141,16 +146,12 @@ impl Entry {
 		limits: CompileLimits,
 	) -> crate::quantum::Result<CompileLimits> {
 		let lineage = self.lineage.as_deref();
-		let entries = lineage
-			.map(link::Lineage::index_entries)
-			.transpose()
-			.map_err(|_| crate::quantum::Error::StorageLimit)?;
 		let histories = self
 			.history
 			.iter()
 			.chain(lineage.into_iter().flat_map(link::Lineage::histories));
 		let (_, remaining) =
-			storage.publication(&self.owner, max_matrix_bytes, limits, entries, histories)?;
+			storage.publication(&self.owner, max_matrix_bytes, limits, lineage, histories)?;
 		Ok(remaining)
 	}
 }

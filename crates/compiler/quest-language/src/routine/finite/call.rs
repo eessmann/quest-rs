@@ -1,57 +1,81 @@
 //! One retained coherent call. Its definition keeps its checked capability.
 //! Only the invocation carries ordered extra controls, direction and count.
+mod opaque;
 use crate::{
 	Angle, BoundAngleTarget, ParameterId, Routine,
-	quantum::{BoundRegion, Control, Error, QuantumRegion, QubitId, Result, RetainedStorage},
+	quantum::{
+		Control, Error, ProvenanceGraph, QubitId, Result, RetainedStorage, program::Bindings,
+	},
 	routine::{Callee, Coherent, Entry, link},
 	semantic::{CompileLimits, SemanticError, retained::sum},
 	ssa::{
 		Captures, CoherentOperation, RepeatCount, RoutineAngle, RoutineBinding, RoutineId,
-		RoutineProgram, SnapshotId,
+		RoutineKind, RoutineProgram, SnapshotId,
 	},
 };
 use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Debug, Clone)]
-pub struct Invocation<A = Angle> {
+/// One checked finite use of a coherent definition, before parameter binding.
+pub struct Invocation {
 	owner: u64,
 	callee: Callee,
 	targets: Arc<[QubitId]>,
 	controls: Arc<[Control]>,
-	angles: Arc<[A]>,
+	angles: Arc<[Angle]>,
 	adjoint: bool,
 	repeat: RepeatCount,
 }
 
-impl<A> Invocation<A> {
-	pub(crate) fn targets(&self) -> &[QubitId] {
+impl Callee {
+	const fn entry(&self) -> &Entry {
+		match self {
+			Self::Unitary(handle) => &handle.entry,
+			Self::Numerical(handle) => &handle.entry,
+		}
+	}
+}
+
+impl Invocation {
+	#[must_use]
+	pub fn targets(&self) -> &[QubitId] {
 		&self.targets
 	}
-	pub(crate) fn controls(&self) -> &[Control] {
+	/// Ordered outer controls followed by the controls of the handle.
+	#[must_use]
+	pub fn controls(&self) -> &[Control] {
 		&self.controls
 	}
-	pub(crate) fn identity(&self) -> (SnapshotId, RoutineId, bool) {
-		let entry = match &self.callee {
-			Callee::Unitary(handle) => &handle.entry,
-			Callee::Numerical(handle) => &handle.entry,
-		};
-		(
-			entry.owner.snapshot(),
-			entry.id,
-			matches!(self.callee, Callee::Numerical(_)),
-		)
+	/// Actual expressions in the calling region's parameter namespace.
+	#[must_use]
+	pub fn angles(&self) -> &[Angle] {
+		&self.angles
 	}
-}
-
-#[derive(Debug, Clone)]
-pub struct BoundArgument {
-	radians: f64,
-	target: BoundAngleTarget,
-}
-
-impl Invocation<BoundArgument> {
-	pub(crate) fn arguments(&self) -> impl ExactSizeIterator<Item = (f64, &BoundAngleTarget)> {
-		self.angles.iter().map(|arg| (arg.radians, &arg.target))
+	/// The immutable definition, independent of capability and modifiers.
+	#[must_use]
+	pub fn identity(&self) -> (SnapshotId, RoutineId) {
+		let entry = self.callee.entry();
+		(entry.owner.snapshot(), entry.id)
+	}
+	/// The capability at this use, including any deliberate weakening.
+	#[must_use]
+	pub const fn kind(&self) -> RoutineKind {
+		match &self.callee {
+			Callee::Unitary(_) => RoutineKind::Unitary,
+			Callee::Numerical(_) => RoutineKind::Numerical,
+		}
+	}
+	#[must_use]
+	pub const fn is_adjoint(&self) -> bool {
+		self.adjoint
+	}
+	#[must_use]
+	pub const fn repeat(&self) -> RepeatCount {
+		self.repeat
+	}
+	pub(crate) fn import_key(&self) -> (SnapshotId, RoutineId, bool) {
+		let (snapshot, id) = self.identity();
+		(snapshot, id, self.kind() == RoutineKind::Numerical)
 	}
 	pub(crate) const fn callee(&self, owner: u64) -> Result<&Callee> {
 		if self.owner != owner {
@@ -59,27 +83,48 @@ impl Invocation<BoundArgument> {
 		}
 		Ok(&self.callee)
 	}
-	pub(crate) const fn is_adjoint(&self) -> bool {
-		self.adjoint
+	pub(in crate::routine) const fn handle(&self) -> &Callee {
+		&self.callee
 	}
-	pub(crate) const fn repeat(&self) -> RepeatCount {
-		self.repeat
+}
+
+#[derive(Debug, Clone)]
+struct BoundArgument {
+	radians: f64,
+	target: BoundAngleTarget,
+}
+
+/// One resolved use. The original checked expressions remain available for
+/// later symbolic edits, even if two distinct sources have identical targets.
+#[derive(Debug, Clone)]
+pub struct BoundInvocation {
+	symbolic: Invocation,
+	arguments: Arc<[BoundArgument]>,
+}
+
+impl BoundInvocation {
+	#[must_use]
+	pub const fn symbolic(&self) -> &Invocation {
+		&self.symbolic
+	}
+	/// Radian values and exact evidence in caller order.
+	pub fn arguments(&self) -> impl ExactSizeIterator<Item = (f64, &BoundAngleTarget)> {
+		self.arguments.iter().map(|arg| (arg.radians, &arg.target))
 	}
 }
 
 impl Invocation {
 	/// Use the actuals checked by the finite caller. Leave this invocation
 	/// available for another parameter sweep, including after a failed bind.
-	pub(crate) fn bind(
-		&self,
-		caller: &BoundRegion,
-		mut limits: CompileLimits,
-	) -> Result<(Invocation<BoundArgument>, CompileLimits)> {
-		if self.owner != caller.provenance().owner() {
-			return Err(Error::InvalidId);
-		}
-		reserve(&mut limits, size_of::<Invocation<BoundArgument>>())?;
-		reserve(&mut limits, size_of::<[usize; 2]>())?;
+	pub(crate) fn bind(&self, caller: &mut Bindings) -> Result<BoundInvocation> {
+		let actuals = caller.for_owner(self.owner)?;
+		let mut limits = caller.remaining;
+		check_interface(self.callee.entry(), self.controls.len(), limits)?;
+		work(&mut limits, 1)?;
+		reserve(&mut limits, size_of::<BoundInvocation>())?;
+		// The bound use keeps the original source Arc alive.
+		reserve(&mut limits, size_of::<[usize; 4]>())?;
+		reserve(&mut limits, size_of_val(self.angles()))?;
 		// A temporary vector and the final Arc overlap during publication.
 		reserve(&mut limits, bytes::<[BoundArgument; 2]>(self.angles.len())?)?;
 		let mut angles = Vec::with_capacity(self.angles.len());
@@ -95,42 +140,69 @@ impl Invocation {
 				if bytes::<[usize; 2]>(nodes.max(2))? > limits.storage_bytes {
 					return Err(Error::StorageLimit);
 				}
-				let scratch = bytes::<[u8; 4]>(source.retained_bytes()?)?
+				let retained = source.retained_bytes()?;
+				reserve(&mut limits, retained)?;
+				let scratch = bytes::<[u8; 4]>(retained)?
 					.checked_add(256 * 1024)
 					.ok_or(Error::StorageLimit)?;
 				if scratch > limits.storage_bytes {
 					return Err(Error::StorageLimit);
 				}
+			} else {
+				reserve(&mut limits, source.retained_bytes()?)?;
 			}
-			let (radians, target) = source.evaluate_target(caller.binding_storage())?;
+			let (radians, target) = source.evaluate_target(actuals)?;
 			reserve(&mut limits, target.coefficient_bytes()?)?;
 			angles.push(BoundArgument { radians, target });
 		}
+		caller.remaining = limits;
+		Ok(BoundInvocation {
+			symbolic: self.clone(),
+			arguments: angles.into(),
+		})
+	}
+}
+
+#[derive(Debug)]
+pub struct Definition {
+	callee: Callee,
+	exact: Vec<bool>,
+}
+
+impl Definition {
+	pub(crate) fn new(
+		child: Callee,
+		storage: &mut RetainedStorage,
+		max_matrix_bytes: usize,
+		mut limits: CompileLimits,
+	) -> Result<(Self, CompileLimits)> {
+		let entry = child.entry();
+		check_interface(entry, 0, limits)?;
+		work(&mut limits, 1)?;
+		if let Some(signs) = &entry.controls {
+			reserve(&mut limits, size_of::<[usize; 2]>())?;
+			reserve(&mut limits, size_of_val(signs.as_ref()))?;
+		}
+		let exact = opaque::required(entry, &mut limits)?;
+		let limits = entry.reserve(storage, max_matrix_bytes, limits)?;
 		Ok((
-			Invocation {
-				owner: self.owner,
-				callee: self.callee.clone(),
-				targets: self.targets.clone(),
-				controls: self.controls.clone(),
-				angles: angles.into(),
-				adjoint: self.adjoint,
-				repeat: self.repeat,
+			Self {
+				callee: child,
+				exact,
 			},
 			limits,
 		))
 	}
-
 	/// Bind the interface, leaving symbolic actuals in the caller's namespace.
-	/// All failure paths leave the caller and the allocation walk available.
-	pub(crate) fn new(
-		caller: &QuantumRegion,
-		mut child: Callee,
+	pub(crate) fn invoke(
+		&self,
+		caller: &ProvenanceGraph,
 		wires: &[QubitId],
 		controls: &[Control],
 		angles: &[Angle],
-		storage: &mut RetainedStorage,
 		mut limits: CompileLimits,
-	) -> Result<(Self, CompileLimits)> {
+	) -> Result<(Invocation, CompileLimits)> {
+		let mut child = self.callee.clone();
 		let entry: &mut Entry = match &mut child {
 			Callee::Unitary(handle) => &mut handle.entry,
 			Callee::Numerical(handle) => &mut handle.entry,
@@ -144,6 +216,7 @@ impl Invocation {
 		if angles.len() != entry.angles {
 			return Err(Error::Binding);
 		}
+		check_interface(entry, controls.len(), limits)?;
 		let count = check_wires(caller, wires, controls, &mut limits)?;
 		let suffix = entry.controls.as_deref().unwrap_or_default();
 		let width = entry
@@ -153,7 +226,7 @@ impl Invocation {
 		let (targets, extra) = wires.split_at_checked(width).ok_or(Error::InvalidId)?;
 		let signs = count.checked_sub(width).ok_or(Error::InvalidId)?;
 		// Reserve the three Arc headers and the temporary control vector.
-		reserve(&mut limits, size_of::<Self>())?;
+		work(&mut limits, 1)?;
 		reserve(&mut limits, size_of::<[usize; 6]>())?;
 		reserve(&mut limits, bytes::<QubitId>(width)?)?;
 		reserve(&mut limits, bytes::<[Control; 2]>(signs)?)?;
@@ -165,16 +238,24 @@ impl Invocation {
 			if bytes::<[u8; 512]>(nodes.max(2))? > limits.storage_bytes {
 				return Err(Error::StorageLimit);
 			}
+			let parameter_count = caller.parameter_count();
 			if angle
 				.parameters()?
 				.iter()
-				.any(|p| p.owner() != caller.owner() || p.index() >= caller.parameters().len())
+				.any(|p| p.owner() != caller.owner() || p.index() >= parameter_count)
 			{
 				return Err(Error::InvalidId);
 			}
 			reserve(&mut limits, angle.retained_bytes()?)?;
 		}
-		let limits = entry.reserve(storage, caller.limits().max_matrix_bytes, limits)?;
+		if angles
+			.iter()
+			.zip(&self.exact)
+			.any(|(angle, &required)| required && !angle.is_exact())
+		{
+			return Err(Error::Unsupported("opaque compound angle substitution"));
+		}
+
 		let mut ordered = Vec::with_capacity(signs);
 		ordered.extend_from_slice(controls);
 		ordered.extend(
@@ -188,7 +269,7 @@ impl Invocation {
 		let adjoint = std::mem::take(&mut entry.adjoint);
 		let repeat = std::mem::take(&mut entry.repeat);
 		Ok((
-			Self {
+			Invocation {
 				callee: child,
 				owner: caller.owner(),
 				targets: targets.into(),
@@ -202,8 +283,22 @@ impl Invocation {
 	}
 }
 
+fn check_interface(entry: &Entry, outer: usize, limits: CompileLimits) -> Result<()> {
+	if entry
+		.width
+		.checked_add(outer)
+		.is_none_or(|width| width > limits.qubits)
+	{
+		return Err(Error::Budget("routine width"));
+	}
+	if entry.owner.call_frames(entry.id).ok_or(Error::InvalidId)? > limits.call_depth {
+		return Err(Error::Budget("routine depth"));
+	}
+	Ok(())
+}
+
 fn check_wires(
-	caller: &QuantumRegion,
+	caller: &ProvenanceGraph,
 	wires: &[QubitId],
 	controls: &[Control],
 	limits: &mut CompileLimits,
@@ -217,10 +312,7 @@ fn check_wires(
 		.iter()
 		.copied()
 		.chain(controls.iter().map(|c| c.qubit()));
-	if operands
-		.clone()
-		.any(|q| caller.qubit(q.index()).ok() != Some(q))
-	{
+	if operands.clone().any(|q| !caller.owns_qubit(q)) {
 		return Err(Error::InvalidId);
 	}
 	// Sort only scratch indices. Control order determines a native profile.
@@ -291,11 +383,13 @@ impl<'a> super::Import<'a> {
 		call: &'a Invocation,
 		formals: &BTreeMap<ParameterId, Angle>,
 	) -> super::Result<()> {
-		self.emit_call(call, |import, angle| import.expression(angle, formals))
+		self.emit_call(call, call.angles(), |import, angle| {
+			import.expression(angle, formals)
+		})
 	}
 
-	pub(super) fn bound_call(&mut self, call: &'a Invocation<BoundArgument>) -> super::Result<()> {
-		self.emit_call(call, |import, arg| {
+	pub(super) fn bound_call(&mut self, call: &'a BoundInvocation) -> super::Result<()> {
+		self.emit_call(call.symbolic(), &call.arguments, |import, arg| {
 			let heap = arg
 				.target
 				.coefficient_bytes()
@@ -310,14 +404,15 @@ impl<'a> super::Import<'a> {
 
 	fn emit_call<A>(
 		&mut self,
-		call: &'a Invocation<A>,
+		call: &'a Invocation,
+		actuals: &[A],
 		angle: impl Fn(&mut Self, &A) -> super::Result<RoutineAngle>,
 	) -> super::Result<()> {
 		if self.history.graph.owner() != call.owner {
 			return Err(SemanticError::invalid("foreign finite invocation"));
 		}
-		let key = call.identity();
-		let work = sum([call.targets.len(), call.controls.len(), call.angles.len()])?;
+		let key = call.import_key();
+		let work = sum([call.targets.len(), call.controls.len(), actuals.len()])?;
 		self.remaining_nodes = self
 			.remaining_nodes
 			.checked_sub(work)
@@ -336,10 +431,10 @@ impl<'a> super::Import<'a> {
 		};
 		self.charge(sum([
 			super::bytes::<usize>(call.targets.len())?,
-			super::bytes::<RoutineAngle>(call.angles.len())?,
+			super::bytes::<RoutineAngle>(actuals.len())?,
 		])?)?;
-		let mut angles = Vec::with_capacity(call.angles.len());
-		for a in call.angles.iter() {
+		let mut angles = Vec::with_capacity(actuals.len());
+		for a in actuals {
 			angles.push(angle(self, a)?);
 		}
 		let binding = RoutineBinding {
