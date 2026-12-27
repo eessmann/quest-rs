@@ -2,11 +2,11 @@
 use super::super::{
 	Address, ClassicalValue, Frame, QuantumBackend, RuntimeCause, RuntimeValue, VmResult,
 	binding_address, get_value, index_runtime_value, initialize_binding, read_address,
-	scalar_from_i128, scalar_value, set_value, type_length, write_address, zero_runtime_value,
+	scalar_value, set_value, type_length, write_address, zero_runtime_value,
 };
 use super::Engine;
 use crate::{
-	classical::{FloatWidth, ScalarValue, ValueError},
+	classical::{FloatWidth, ScalarValue},
 	ssa::{self, Instruction, InstructionKind, Place, SlotId, Type},
 };
 impl<B: QuantumBackend> Engine<'_, B> {
@@ -101,39 +101,11 @@ impl<B: QuantumBackend> Engine<'_, B> {
 				let current = scalar_value(frame, *current).map_err(|cause| self.fault(cause))?;
 				let step = scalar_value(frame, *step).map_err(|cause| self.fault(cause))?;
 				let end = scalar_value(frame, *end).map_err(|cause| self.fault(cause))?;
-				let current_integer = current
-					.to_i128()
-					.map_err(RuntimeCause::Value)
+				let (successor, more) = super::super::runtime::advance(current, step, end)
 					.map_err(|cause| self.fault(cause))?;
-				let step_integer = step
-					.to_i128()
-					.map_err(RuntimeCause::Value)
-					.map_err(|cause| self.fault(cause))?;
-				let end_integer = end
-					.to_i128()
-					.map_err(RuntimeCause::Value)
-					.map_err(|cause| self.fault(cause))?;
-				if step_integer == 0 {
-					return Err(
-						self.fault(RuntimeCause::Assertion("range step cannot be zero".into()))
-					);
-				}
-				let next = current_integer
-					.checked_add(step_integer)
-					.ok_or_else(|| self.fault(RuntimeCause::Value(ValueError::Overflow)))?;
-				let more = if step_integer > 0 {
-					next <= end_integer
-				} else {
-					next >= end_integer
-				};
-				let successor = if more {
-					scalar_from_i128(current.ty(), next).map_err(|cause| self.fault(cause))?
-				} else {
-					current
-				};
 				vec![
 					RuntimeValue::Classical(ClassicalValue::Scalar(successor)),
-					RuntimeValue::Classical(ClassicalValue::Scalar(ScalarValue::boolean(more))),
+					RuntimeValue::Classical(ClassicalValue::Scalar(more)),
 				]
 			}
 			K::Assert {

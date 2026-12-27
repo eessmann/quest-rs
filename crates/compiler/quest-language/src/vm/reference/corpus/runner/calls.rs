@@ -378,3 +378,35 @@ fn nested_phases_distinguish_both_sign_orders_and_both_angle_bindings() -> Resul
 	}
 	Ok(())
 }
+
+#[gtest]
+fn final_shared_path_matches_the_source_failure_and_step_boundary() -> Result<()> {
+	let source = include_str!("shared.qasm");
+	let program = reference::comparison(import("shared", source)?.into_typed())?;
+	for steps in [37_873, 37_874] {
+		let limits = InterpreterLimits {
+			steps,
+			..InterpreterLimits::default()
+		};
+		let (run, trace) = observe(
+			&program,
+			&RunInputs::default(),
+			limits,
+			Vector::new(2, 0, 0),
+		)?;
+		let error = run.err().or_fail()?;
+		verify_true!(matches!(
+			(steps, &error.cause),
+			(37_873, RuntimeCause::StepLimit)
+				| (37_874, RuntimeCause::Value(ValueError::DivisionByZero))
+		))
+		.with_failure_message(|| format!("{error:?}"))?;
+		verify_eq!(error.context.len(), 12)?;
+		verify_eq!(
+			error.span.or_fail()?.range().start,
+			source.find("1.0 /").or_fail()?
+		)?;
+		verify_that!(trace.gates, is_empty())?;
+	}
+	Ok(())
+}

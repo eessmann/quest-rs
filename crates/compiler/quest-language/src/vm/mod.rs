@@ -1,5 +1,13 @@
 //! Bounded execution of independently verified SSA.
 
+#[cfg_attr(
+	not(test),
+	expect(
+		dead_code,
+		reason = "the routine walk consumes admitted calls at cutover"
+	)
+)]
+pub(crate) mod caller;
 mod dispatch;
 mod error;
 mod execution;
@@ -24,7 +32,7 @@ pub use interface::{
 pub use prepared::{DispatchId, PreparedDispatch};
 use runtime::{
 	Address, Binding, Frame, GateBuffer, ModifierValues, OwnedGate, QuantumKind, RuntimeValue,
-	Sink, bit_value, gate_storage, scalar_from_i128,
+	Sink, bit_value, gate_storage,
 };
 use storage::{
 	binding_address, classical_matches, edge_values, get_value, index_runtime_value,

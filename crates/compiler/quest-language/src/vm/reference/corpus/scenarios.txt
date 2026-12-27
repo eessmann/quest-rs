@@ -42,6 +42,7 @@ reused-division 2 inputintn;intx=n;inta=10/x;intb=10/x;intunused=1/x;outputintre
 rotation-loop 1 qubitq;while(true){rz(0.17)q;}
 rx-division 1 qubitq;xq;rx(pi/0)q;
 rz-division 1 qubitq;rz(pi/0)q;
+shared 1 gateleaf(t)a{xa;rz(1.0/t)a;}gatelevel1(t)a{leaf(t)a;leaf(t-1.0)a;}gatelevel2(t)a{level1(t)a;level1(t-2.0)a;}gatelevel3(t)a{level2(t)a;level2(t-4.0)a;}gatelevel4(t)a{level3(t)a;level3(t-8.0)a;}gatelevel5(t)a{level4(t)a;level4(t-16.0)a;}gatelevel6(t)a{level5(t)a;level5(t-32.0)a;}gatelevel7(t)a{level6(t)a;level6(t-64.0)a;}gatelevel8(t)a{level7(t)a;level7(t-128.0)a;}gatelevel9(t)a{level8(t)a;level8(t-256.0)a;}gatelevel10(t)a{level9(t)a;level9(t-512.0)a;}qubitflag;qubitdata;inv@negctrl@level10(1023.0)flag,data;
 step-order 2 inputinttarget;qubit[2]q;xq[0];xq[0];hq;bitobserved=measureq[0];resetq[1];xq[target];intquotient=1/(target-2);bitlater=measureq[1];
 switch 3 inputintx;inty;switch(x){case0{y=1;}case1,2{y=2;}default{y=3;}}outputintresult=y;
 unused-division 2 defleaf(qubitt){intn=1+2;if(n==3){xt;}else{resett;}}defouter(qubitt){leaf(t);}qubitq;inputintd;outer(q);bitb=measureq;intunused=1/d;resetq;intlater=2/d;

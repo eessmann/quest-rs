@@ -735,3 +735,5 @@ fn the_selected_binding_path_cannot_revisit_a_source_block() -> Result<()> {
 	path.get_mut(1).or_fail()?.index = entry;
 	verify_true!(changed.verify(limits).is_err())
 }
+
+mod caller;

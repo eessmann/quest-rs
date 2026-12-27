@@ -154,10 +154,34 @@ pub(super) fn gate_storage(request: &OwnedGate) -> Option<usize> {
 		)
 }
 
-pub(super) fn scalar_from_i128<E>(
-	ty: ScalarType,
-	value: i128,
-) -> Result<ScalarValue, RuntimeCause<E>> {
+pub(super) fn advance<E>(
+	current: ScalarValue,
+	step: ScalarValue,
+	end: ScalarValue,
+) -> Result<(ScalarValue, ScalarValue), RuntimeCause<E>> {
+	let start = current.to_i128().map_err(RuntimeCause::Value)?;
+	let delta = step.to_i128().map_err(RuntimeCause::Value)?;
+	let last = end.to_i128().map_err(RuntimeCause::Value)?;
+	if delta == 0 {
+		return Err(RuntimeCause::Assertion("range step cannot be zero".into()));
+	}
+	let next = start
+		.checked_add(delta)
+		.ok_or(RuntimeCause::Value(ValueError::Overflow))?;
+	let more = if delta > 0 {
+		next <= last
+	} else {
+		next >= last
+	};
+	let successor = if more {
+		scalar_from_i128(current.ty(), next)?
+	} else {
+		current
+	};
+	Ok((successor, ScalarValue::boolean(more)))
+}
+
+fn scalar_from_i128<E>(ty: ScalarType, value: i128) -> Result<ScalarValue, RuntimeCause<E>> {
 	match ty {
 		ScalarType::Int(width) => ScalarValue::signed(width, value).map_err(RuntimeCause::Value),
 		ScalarType::Uint(width) => ScalarValue::unsigned(
