@@ -1,8 +1,8 @@
 //! Resolve the ordered physical wires at this visit. Only the coherent
 //! walker expands a call, one backend request at a time.
 use super::{
-	Engine, Instruction, K, QuantumBackend, Registers, RuntimeCause, RuntimeError, scalar_value,
-	selection::width,
+	Engine, Frame, Instruction, K, QuantumBackend, Registers, RuntimeCause, RuntimeError, Wires,
+	scalar_value, selection::width,
 };
 use crate::{
 	GateKind,
@@ -11,9 +11,149 @@ use crate::{
 	vm::{
 		GateRequest, QuantumControl,
 		caller::{Invocation, Progress},
+		prepared::Position,
 		repetition::BoundPower,
 	},
 };
+
+// The same resolver produces a scratch request for direct dispatch and
+// the retained requests of a fixed broadcast.
+const PARAMETERS: usize = {
+	let mut max = 0;
+	let mut registry = GateKind::ALL;
+	while let [kind, rest @ ..] = registry {
+		let count = kind.definition().parameter_count;
+		if count > max {
+			max = count;
+		}
+		registry = rest;
+	}
+	max
+};
+
+pub(super) struct Builtin<'a> {
+	gate: GateKind,
+	parameters: [f64; PARAMETERS],
+	signs: &'a [ControlState],
+	wires: Vec<Wires>,
+	controls: usize,
+	pub power: BoundPower,
+}
+
+#[derive(Debug)]
+pub(super) struct Lane {
+	gate: GateKind,
+	parameters: [f64; PARAMETERS],
+	targets: Vec<usize>,
+	controls: Vec<QuantumControl>,
+	inverse: bool,
+}
+
+impl<'a> Builtin<'a> {
+	pub fn resolve<E>(
+		frame: &Frame,
+		registers: &Registers,
+		item: &'a Instruction,
+		checked: Option<BoundPower>,
+	) -> Result<Self, RuntimeCause<E>> {
+		let K::Gate {
+			gate,
+			arguments,
+			modifiers,
+		} = &item.kind
+		else {
+			return Err(RuntimeCause::InvalidVerifiedProgram("gate"));
+		};
+		let mut parameters = [0.0; PARAMETERS];
+		for (param, &id) in parameters.iter_mut().zip(arguments) {
+			*param = scalar_value(frame, id)?
+				.to_f64()
+				.map_err(RuntimeCause::Value)?;
+		}
+		let power = match checked {
+			Some(power) => power,
+			None => BoundPower::bind(modifiers, |id| scalar_value(frame, id))?,
+		};
+		let wires = registers.resolve(&item.linear_operands)?;
+		Ok(Self {
+			gate: *gate,
+			parameters,
+			signs: &modifiers.controls,
+			controls: modifiers
+				.controls
+				.len()
+				.saturating_add(gate.definition().intrinsic_controls),
+			wires,
+			power,
+		})
+	}
+
+	pub fn width(&self) -> std::num::NonZeroUsize {
+		width(&self.wires)
+	}
+
+	pub fn lane_bytes(&self) -> Option<usize> {
+		let targets = self.wires.len().checked_sub(self.controls)?;
+		size_of::<Lane>()
+			.checked_add(size_of::<QuantumControl>().checked_mul(self.controls)?)?
+			.checked_add(size_of::<usize>().checked_mul(targets)?)
+	}
+
+	pub fn lane(&self) -> Result<Lane, std::collections::TryReserveError> {
+		let mut targets = Vec::new();
+		let mut controls = Vec::new();
+		targets.try_reserve_exact(self.wires.len().saturating_sub(self.controls))?;
+		controls.try_reserve_exact(self.controls)?;
+		Ok(Lane {
+			gate: self.gate,
+			parameters: self.parameters,
+			targets,
+			controls,
+			inverse: false,
+		})
+	}
+}
+
+impl Lane {
+	pub fn bind(&mut self, builtin: &Builtin<'_>, lane: usize, inverse: bool) {
+		self.inverse = inverse;
+		self.controls.clear();
+		self.targets.clear();
+		self.controls
+			.extend(
+				builtin
+					.wires
+					.iter()
+					.take(builtin.controls)
+					.enumerate()
+					.map(|(i, w)| QuantumControl {
+						qubit: w.lane(lane).base,
+						positive: builtin.signs.get(i) != Some(&ControlState::Zero),
+					}),
+			);
+		self.targets.extend(
+			builtin
+				.wires
+				.iter()
+				.skip(builtin.controls)
+				.map(|w| w.lane(lane).base),
+		);
+	}
+
+	pub fn request(&self) -> GateRequest<'_> {
+		GateRequest {
+			gate: self.gate,
+			// PARAMETERS is the maximum over this same registry.
+			parameters: self
+				.parameters
+				.split_at(self.gate.definition().parameter_count)
+				.0,
+			controls: &self.controls,
+			targets: &self.targets,
+			inverse: self.inverse,
+		}
+	}
+}
 
 impl<B: QuantumBackend> Engine<'_, B> {
 	fn radians(&self, id: ssa::ValueId) -> Result<f64, RuntimeError<B::Error>> {
@@ -24,65 +164,35 @@ impl<B: QuantumBackend> Engine<'_, B> {
 
 	pub(super) fn gate(
 		&mut self,
+		position: Position,
 		item: &Instruction,
 		registers: &Registers,
 		power: Option<BoundPower>,
 	) -> Result<(), RuntimeError<B::Error>> {
-		let K::Gate {
-			gate,
-			arguments,
-			modifiers,
-		} = &item.kind
-		else {
-			return Err(self.invalid("gate"));
-		};
-		let mut params = [0.0; GateKind::U.definition().parameter_count];
-		let parameters = params
-			.get_mut(..arguments.len())
-			.ok_or_else(|| self.invalid("gate arguments"))?;
-		for (param, &value) in parameters.iter_mut().zip(arguments) {
-			*param = self.radians(value)?;
+		if let Some((steps, requests)) = self.prepared.and_then(|dispatch| dispatch.fixed(position))
+		{
+			self.state.charge(steps)?;
+			for (id, request) in requests {
+				self.backend
+					.apply_prepared_gate(id, request)
+					.map_err(|e| self.state.error(RuntimeCause::Backend(e)))?;
+			}
+			return Ok(());
 		}
-		let power = power
-			.map_or_else(|| self.bind(modifiers), Ok)
+		let builtin = Builtin::resolve(&self.frame, registers, item, power)
 			.map_err(|c| self.state.error(c))?;
-		let operands = registers
-			.resolve(&item.linear_operands)
-			.map_err(|c| self.state.error(c))?;
-		let broadcast = power
-			.builtin(width(&operands), self.state.remaining())
+		let broadcast = builtin
+			.power
+			.builtin(builtin.width(), self.state.remaining())
 			.map_err(|c| self.state.error(c))?;
 		self.state.charge(broadcast.steps())?;
-		let n = modifiers
-			.controls
-			.len()
-			.saturating_add(gate.definition().intrinsic_controls);
-		let (control_wires, target_wires) = operands
-			.split_at_checked(n)
-			.ok_or_else(|| self.invalid("gate controls"))?;
-		let mut controls = Vec::with_capacity(n);
-		let mut targets = Vec::with_capacity(target_wires.len());
+		let mut request = builtin
+			.lane()
+			.map_err(|_| self.state.error(RuntimeCause::Allocation))?;
 		for (lane, inverse) in broadcast.lanes() {
-			controls.clear();
-			targets.clear();
-			controls.extend(
-				control_wires
-					.iter()
-					.enumerate()
-					.map(|(i, w)| QuantumControl {
-						qubit: w.lane(lane).base,
-						positive: modifiers.controls.get(i) != Some(&ControlState::Zero),
-					}),
-			);
-			targets.extend(target_wires.iter().map(|w| w.lane(lane).base));
+			request.bind(&builtin, lane, inverse);
 			self.backend
-				.apply_gate(GateRequest {
-					gate: *gate,
-					parameters,
-					targets: &targets,
-					controls: &controls,
-					inverse,
-				})
+				.apply_gate(request.request())
 				.map_err(|e| self.state.error(RuntimeCause::Backend(e)))?;
 		}
 		Ok(())

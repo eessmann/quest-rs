@@ -3,6 +3,7 @@
 mod calls;
 mod controls;
 mod direct;
+mod prepared;
 use super::{C, Vector};
 use crate::{
 	classical::{ScalarValue, ValueError},
@@ -194,16 +195,24 @@ pub(super) fn exercise_source(
 ) -> Result<()> {
 	let (_, trials) = source_trials(program, inputs, expected)?;
 	let limits = source_limits(program, expected);
+	let dispatch =
+		crate::vm::direct::prepared::prepare_dispatch(runnable, InterpreterLimits::default())?;
 	for trial in trials {
-		let mut backend = trial.initial;
-		let run = crate::vm::direct::run(runnable, &mut backend, inputs, limits);
-		if *expected == Expected::ZeroPowerAlias {
-			verify_eq!(outcome(&run)?, Expected::Alias)?;
-			backend.check_progress(&trial.old)?;
-			let error = run.err().or_fail()?;
-			verify_true!(error.instruction.is_some() && error.span.is_some())?;
-		} else {
-			compare((&trial.reference, &trial.old), (&run, &backend))?;
+		for prepared in [false, true] {
+			let mut backend = trial.initial.clone();
+			let run = if prepared {
+				crate::vm::direct::run_prepared(runnable, &dispatch, &mut backend, inputs, limits)
+			} else {
+				crate::vm::direct::run(runnable, &mut backend, inputs, limits)
+			};
+			if *expected == Expected::ZeroPowerAlias {
+				verify_eq!(outcome(&run)?, Expected::Alias)?;
+				backend.check_progress(&trial.old)?;
+				let error = run.err().or_fail()?;
+				verify_true!(error.instruction.is_some() && error.span.is_some())?;
+			} else {
+				compare((&trial.reference, &trial.old), (&run, &backend))?;
+			}
 		}
 	}
 	Ok(())

@@ -31,20 +31,24 @@ impl PublicationId {
 			.map_err(|_| (*Fault::bare(RuntimeCause::DispatchIdExhausted)).finish())
 	}
 
+	pub(super) const fn lane(self, occurrence: Position, lane: usize) -> DispatchId {
+		DispatchId {
+			publication: self,
+			occurrence,
+			lane,
+		}
+	}
+
 	fn lanes(
 		self,
 		occurrence: Position,
 		requests: &[OwnedGate],
 	) -> impl ExactSizeIterator<Item = (DispatchId, &OwnedGate)> {
 		// Verification ensures every value in this publication has the same SSA owner.
-		requests.iter().enumerate().map(move |(lane, request)| {
-			let id = DispatchId {
-				publication: self,
-				occurrence,
-				lane,
-			};
-			(id, request)
-		})
+		requests
+			.iter()
+			.enumerate()
+			.map(move |(lane, request)| (self.lane(occurrence, lane), request))
 	}
 }
 
