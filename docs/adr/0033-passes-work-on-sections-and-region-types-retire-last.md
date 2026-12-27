@@ -27,6 +27,22 @@ Each step merges on its own, passes its tests and removes what it replaces.
 
 Other work runs alongside. Pauli strings and sums can land at any time. Pauli rotations follow step 4, and their rewrites arrive in step 6. Trotter formulas and QSVT routines follow step 5.
 
+### Carry the checks through the migration
+
+The [map](https://github.com/eessmann/quest-rs/issues/108) owns the order and
+blocking links. Apply [ADR 0039](0039-carry-checked-facts-to-their-consumers.md)
+within the existing steps. At each boundary say who checks a fact, which
+value carries it, and what change requires a fresh check.
+
+| Work | What to demonstrate |
+|---|---|
+| [4 · Routines](https://github.com/eessmann/quest-rs/issues/139) | Link one template twice with different captures. Reject a mismatched capture and stale dispatch. Compare full amplitudes, outputs, seeded samples and first failures. Measure shared paths separately from [fixed repeats](0038-programs-run-and-are-prepared-without-expanding-routines.md#what-scales-with-the-program). |
+| [5 · Costs and evidence](https://github.com/eessmann/quest-rs/issues/140) | Preserve exact, upper-bound and unknown figures. Check small nested cases by independent expansion. Keep approximation evidence tied to its intended operator and separate from a rewrite claim. |
+| [6 · Passes](https://github.com/eessmann/quest-rs/issues/141) | Verify the edited candidate against its captures before publishing the new snapshot. Reject stale claims and prove a failed edit leaves the admitted input available. |
+| [7 · Builder](https://github.com/eessmann/quest-rs/issues/142) | Move the remaining callers onto checked construction. Remove the old representations and retain independent dense comparisons. |
+| [Pauli rotations](https://github.com/eessmann/quest-rs/issues/144) and [Trotter formulas](https://github.com/eessmann/quest-rs/issues/145) | Check empty support under control and independently reconstruct the bound from the actual term order and angles. |
+| [QSVT](https://github.com/eessmann/quest-rs/issues/146) | Exercise a changed replay after admission. Keep success-sector evidence separate from whole-program bounds. Compare the native path with an independent small example. |
+
 ## Considered Options
 
 - **Rewrite each pass directly on SSA.** The passes and the search are most of the compiler, and their tests would have to change at the same time as their algorithms.
