@@ -290,7 +290,26 @@ fn both_checked_handlers_are_admitted_before_any_effect_and_receive_ordered_wire
 	}
 	verify_true!(matrix.seen.is_empty() && channel.seen.is_empty())?;
 	direct::run(runnable, &mut full, &inputs, limits)?;
-	verify_eq!(full.seen, ["gate", "all", "matrix", "pair", "channel"])
+	verify_eq!(full.seen, ["gate", "all", "matrix", "pair", "channel"])?;
+	let dispatch = direct::prepared::prepare_dispatch(runnable, limits)?;
+	verify_eq!(
+		dispatch
+			.matrices()
+			.map(|(key, op, signs)| (key, op.dimension(), signs))
+			.collect::<Vec<_>>(),
+		[(7, 2, [false, true].as_slice())]
+	)?;
+	verify_eq!(
+		dispatch
+			.channels()
+			.map(|(key, channel)| (key, channel.tolerance().to_bits()))
+			.collect::<Vec<_>>(),
+		[(4, (-0.0f64).to_bits())]
+	)?;
+	verify_false!(dispatch.requires_reset())?;
+	let mut prepared = Effects::<true, true>::default();
+	direct::run_prepared(runnable, &dispatch, &mut prepared, &inputs, limits)?;
+	verify_eq!(prepared.seen, full.seen)
 }
 
 #[gtest]

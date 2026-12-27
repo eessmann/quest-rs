@@ -367,7 +367,9 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 							return Ok(Some(call));
 						}
 					}
-					RoutineBody::Coherent(_) => self.call(item, registers, power, location)?,
+					RoutineBody::Coherent(_) => {
+						self.call(item, registers, power, (block.id, location))?;
+					}
 				}
 			}
 			K::Allocate { .. } | K::Take { .. } | K::Put | K::PutHeld => {}

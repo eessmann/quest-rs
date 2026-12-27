@@ -153,7 +153,14 @@ impl Call<'_> {
 			self.limits,
 			self.controls.len(),
 		)?
-		.execute(invocation, progress, self.operands, self.controls, backend)
+		.execute(
+			invocation,
+			progress,
+			self.operands,
+			self.controls,
+			None,
+			backend,
+		)
 	}
 }
 
