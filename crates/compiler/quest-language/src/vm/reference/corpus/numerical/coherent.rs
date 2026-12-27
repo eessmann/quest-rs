@@ -93,6 +93,44 @@ fn nested_matrix_calls_match_every_column_in_both_directions_and_inactive_sector
 			limits,
 		)?;
 		let runnable = linked.verified().runnable().or_fail()?;
+		let limits = InterpreterLimits::default();
+		let dispatch = direct::prepared::prepare_dispatch(runnable, limits)?;
+		let mut profiles = dispatch
+			.matrices()
+			.map(|(key, matrix, signs)| (key, matrix.dimension(), signs))
+			.collect::<Vec<_>>();
+		profiles.sort_unstable();
+		let key = linked.verified().reachable_matrices().next().or_fail()?.0;
+		verify_eq!(
+			profiles,
+			[
+				(key, 4, [false, false].as_slice()),
+				(key, 4, [false, true].as_slice())
+			]
+		)?;
+		let mut zero = linked.verified().program().clone();
+		let row = zero
+			.blocks
+			.iter_mut()
+			.find(|b| b.region == zero.entry)
+			.or_fail()?;
+		let call = row
+			.instructions
+			.iter_mut()
+			.find(|i| matches!(i.kind, K::Call { .. }))
+			.or_fail()?;
+		let K::Call { modifiers, .. } = &mut call.kind else {
+			return fail!("expected call");
+		};
+		modifiers.repeat =
+			crate::ssa::Repetition::Fixed(crate::ssa::RepeatCount::ONE.checked_mul(0)?);
+		let zero = zero.verify_with_captures(
+			linked.verified().captures().clone(),
+			CompileLimits::default(),
+		)?;
+		let empty = direct::prepared::prepare_dispatch(zero.runnable().or_fail()?, limits)?;
+		verify_eq!(empty.gates().count(), 0)?;
+		verify_eq!(empty.matrices().count(), 0)?;
 		for basis in 0..16 {
 			let mut backend =
 				Dense::from_banks(4, &oracles, &payloads, &[(basis, C::ONE)], false, 0);
@@ -110,6 +148,16 @@ fn nested_matrix_calls_match_every_column_in_both_directions_and_inactive_sector
 				}
 			});
 			backend.check(&column)?;
+			let mut prepared =
+				Dense::from_banks(4, &oracles, &payloads, &[(basis, C::ONE)], false, 0);
+			direct::run_prepared(
+				runnable,
+				&dispatch,
+				&mut prepared,
+				&RunInputs::default(),
+				limits,
+			)?;
+			prepared.check(&column)?;
 		}
 	}
 	Ok(())

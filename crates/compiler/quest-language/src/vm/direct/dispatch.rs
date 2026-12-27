@@ -189,11 +189,16 @@ impl<B: QuantumBackend> Engine<'_, B> {
 		let mut request = builtin
 			.lane()
 			.map_err(|_| self.state.error(RuntimeCause::Allocation))?;
+		let prepared = self.prepared.and_then(|d| d.builtin(position));
 		for (lane, inverse) in broadcast.lanes() {
 			request.bind(&builtin, lane, inverse);
-			self.backend
-				.apply_gate(request.request())
-				.map_err(|e| self.state.error(RuntimeCause::Backend(e)))?;
+			match &prepared {
+				Some(id) => self
+					.backend
+					.apply_prepared_gate(id(lane), request.request()),
+				None => self.backend.apply_gate(request.request()),
+			}
+			.map_err(|e| self.state.error(RuntimeCause::Backend(e)))?;
 		}
 		Ok(())
 	}
@@ -203,7 +208,7 @@ impl<B: QuantumBackend> Engine<'_, B> {
 		item: &Instruction,
 		registers: &Registers,
 		power: Option<BoundPower>,
-		instruction: usize,
+		position: Position,
 	) -> Result<(), RuntimeError<B::Error>> {
 		let K::Call {
 			region,
@@ -235,7 +240,7 @@ impl<B: QuantumBackend> Engine<'_, B> {
 		let progress = Progress {
 			context: &self.state.context,
 			steps: self.state.steps,
-			instruction,
+			instruction: position.1,
 			span: item.span,
 			completed_measurements: self.state.completed_measurements,
 			completed_resets: self.state.completed_resets,
@@ -245,6 +250,7 @@ impl<B: QuantumBackend> Engine<'_, B> {
 			progress,
 			&operands,
 			&modifiers.controls,
+			self.prepared.and_then(|d| d.call(position)),
 			self.backend,
 		)?;
 		Ok(())

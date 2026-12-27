@@ -495,12 +495,18 @@ fn fixed_repetition_scales_executions_but_neither_storage_nor_preparation() -> R
 		}
 	}
 
-	let measure = |count: usize| -> Result<_> {
-		let program = source(&format!("qubit q; pow({count}) @ x q;"))?;
+	let measure = |count: usize, routine: bool| -> Result<_> {
+		let program = if routine {
+			source(&format!(
+				"gate flip a {{ x a; }} qubit q; pow({count}) @ flip q;"
+			))?
+		} else {
+			source(&format!("qubit q; pow({count}) @ x q;"))?
+		};
 		let runnable = program.runnable().or_fail()?;
 		let limits = InterpreterLimits {
 			storage_bytes: 4096,
-			call_frames: 1,
+			call_frames: if routine { 2 } else { 1 },
 			..InterpreterLimits::default()
 		};
 		let mut dispatch = None;
@@ -548,7 +554,10 @@ fn fixed_repetition_scales_executions_but_neither_storage_nor_preparation() -> R
 			replay.bytes_total,
 		))
 	};
-	verify_eq!(measure(1)?, measure(1_000_000)?)
+	for routine in [false, true] {
+		verify_eq!(measure(1, routine)?, measure(1_000_000, routine)?)?;
+	}
+	Ok(())
 }
 
 #[gtest]
@@ -602,3 +611,5 @@ fn the_publication_and_scratch_are_mandatory_even_without_any_lanes() -> Result<
 		RuntimeCause::StepLimit
 	))
 }
+
+mod profiles;

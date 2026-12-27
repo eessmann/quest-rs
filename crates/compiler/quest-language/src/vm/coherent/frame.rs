@@ -1,11 +1,12 @@
 //! Merge phase terms and instructions in either direction. Keep original
 //! indices for scalar bindings, even while reversing select arms.
-use super::{Op, Replay};
+use super::{Op, PreparedCall, Replay};
 use crate::ssa::{CoherentBody, CoherentInstruction};
 use std::ops::Range;
 
 pub(super) struct Frame<'a> {
 	body: &'a CoherentBody,
+	pub prepared: Option<PreparedCall<'a>>,
 	instructions: Range<usize>,
 	phases: Range<usize>,
 	slots: &'a [usize],
@@ -53,11 +54,13 @@ impl<'a> Frame<'a> {
 		replay: &Replay<'_, 'a>,
 		slots: &'a [usize],
 		controls: Range<usize>,
+		prepared: Option<PreparedCall<'a>>,
 		adjoint: bool,
 	) -> Result<Self, &'static str> {
 		let body = replay.body()?;
 		Ok(Self {
 			body,
+			prepared,
 			instructions: 0..body.instructions.len(),
 			phases: 0..body.phase.len(),
 			slots,

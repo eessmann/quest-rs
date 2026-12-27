@@ -1,4 +1,6 @@
-//! Specialize fixed entry operations without executing a program or choosing a path.
+//! Prepare shared routine profiles and optionally specialize fixed entry
+//! operations without executing a program or choosing a path.
+mod profiles;
 use super::{
 	Fault, InterpreterLimits, K, Registers, RunInputs, Runnable, RuntimeCause, RuntimeError,
 	allocate, checks, classical,
@@ -6,7 +8,7 @@ use super::{
 	runtime_storage, storage,
 };
 use crate::{
-	ssa::SnapshotId,
+	ssa::{SnapshotId, VerifiedRoutineProgram},
 	vm::{
 		DispatchId, GateRequest,
 		prepared::{Position, PublicationId},
@@ -19,10 +21,6 @@ use std::{convert::Infallible, sync::Arc};
 #[derive(Debug, Clone, Copy)]
 pub enum PreparedGate<'a> {
 	Fixed(GateRequest<'a>),
-	#[expect(
-		dead_code,
-		reason = "shared routine profiles add late-bound lanes in #201"
-	)]
 	LateBound,
 }
 
@@ -84,9 +82,12 @@ impl Occurrence {
 	}
 }
 
+pub(in crate::vm) use profiles::PreparedCall;
+
 #[derive(Debug)]
 struct Publication {
-	snapshot: SnapshotId,
+	program: VerifiedRoutineProgram,
+	profiles: profiles::Profiles,
 	id: PublicationId,
 	entries: Vec<Occurrence>,
 	bytes: usize,
@@ -99,13 +100,34 @@ pub struct PreparedDispatch(Arc<Publication>);
 
 impl PreparedDispatch {
 	pub(super) fn snapshot(&self) -> SnapshotId {
-		self.0.snapshot
+		self.0.program.snapshot()
+	}
+
+	/// Distinct capture and ordered-sign pairs. Both directions use the
+	/// same immutable operator. Actual wire bindings arrive at dispatch.
+	pub fn matrices(&self) -> impl Iterator<Item = (usize, &crate::NumericalOperator, &[bool])> {
+		self.0
+			.profiles
+			.matrices
+			.iter()
+			.map(|((capture, signs), matrix)| (*capture, matrix, signs.as_slice()))
+	}
+
+	/// Each reachable channel is already checked against its own tolerance.
+	pub fn channels(&self) -> impl Iterator<Item = (usize, &crate::KrausChannel)> {
+		self.0.program.reachable_channels()
+	}
+
+	/// Includes a reset in either successor of a reachable conditional.
+	#[must_use]
+	pub fn requires_reset(&self) -> bool {
+		self.0.program.reachable_reset()
 	}
 
 	/// The number of prepared occurrences, including fixed zero powers.
 	#[must_use]
 	pub fn occurrences(&self) -> usize {
-		self.0.entries.len()
+		self.0.entries.len().saturating_add(self.0.profiles.count())
 	}
 
 	/// The publication and its retained lanes, excluding the program and run scratch.
@@ -114,13 +136,31 @@ impl PreparedDispatch {
 		self.0.bytes
 	}
 
-	/// Report each lane once in ascending occurrence and lane order.
+	/// Report each lane once in ascending ID order. Repeats, adjoints and
+	/// distinct callers share a lane for the same gate occurrence, ordered
+	/// control signs and broadcast ordinal. For `LateBound`, use the
+	/// request supplied to the backend on every visit.
 	pub fn gates(&self) -> impl Iterator<Item = (DispatchId, PreparedGate<'_>)> {
 		self.0
 			.entries
 			.iter()
 			.flat_map(|entry| entry.requests(self.0.id))
 			.map(|(id, request)| (id, PreparedGate::Fixed(request)))
+			.chain(
+				self.0
+					.profiles
+					.gates(self.0.id)
+					.map(|id| (id, PreparedGate::LateBound)),
+			)
+	}
+
+	pub(super) fn call(&self, position: Position) -> Option<PreparedCall<'_>> {
+		self.0.profiles.call(self.0.id, position)
+	}
+
+	pub(super) fn builtin(&self, position: Position) -> Option<impl Fn(usize) -> DispatchId> {
+		let site = self.0.profiles.builtin(position)?;
+		Some(move |lane| self.0.id.dispatch(site, lane))
 	}
 
 	pub(super) fn fixed(
@@ -140,17 +180,18 @@ impl PreparedDispatch {
 
 impl Publication {
 	fn reserve(
-		snapshot: SnapshotId,
-		candidates: usize,
+		program: &VerifiedRoutineProgram,
 		limit: usize,
+		peak: usize,
 	) -> Result<Self, RuntimeError<Infallible>> {
 		// Include the caller handle and both reference counts. The verified
 		// program already owns and accounts for the capture bank.
 		const BASE: usize =
 			size_of::<PreparedDispatch>() + size_of::<[usize; 2]>() + size_of::<Publication>();
 		let storage_limit = || Fault::bare(RuntimeCause::StorageLimit).finish();
+		let (profiles, base, candidates) = profiles::discover(program, BASE, limit, peak)?;
 		let capacity = limit
-			.checked_sub(BASE)
+			.checked_sub(base)
 			.and_then(|n| n.checked_div(size_of::<Occurrence>()))
 			.ok_or_else(storage_limit)?
 			.min(candidates);
@@ -161,11 +202,12 @@ impl Publication {
 		let bytes = entries
 			.capacity()
 			.checked_mul(size_of::<Occurrence>())
-			.and_then(|n| n.checked_add(BASE))
+			.and_then(|n| n.checked_add(base))
 			.filter(|&n| n <= limit)
 			.ok_or_else(storage_limit)?;
 		Ok(Self {
-			snapshot,
+			program: program.clone(),
+			profiles,
 			id: PublicationId::fresh()?,
 			entries,
 			bytes,
@@ -173,7 +215,8 @@ impl Publication {
 	}
 }
 
-/// Prepare fixed builtins with one request per lane and no backend effects.
+/// Prepare reachable routine profiles, then use remaining storage for
+/// fixed entry builtins. Preparation never invokes a backend.
 /// # Errors
 /// Rejects empty step or frame budgets, exhausted IDs and insufficient mandatory storage.
 pub fn prepare_dispatch(
@@ -195,12 +238,10 @@ pub fn prepare_dispatch(
 	let blocks = program
 		.reachable_blocks()
 		.filter(|block| block.region == table.entry);
-	let candidates = blocks
-		.clone()
-		.flat_map(|block| &block.instructions)
-		.filter(|item| matches!(item.kind, K::Gate { .. }))
-		.count();
-	let mut publication = Publication::reserve(program.snapshot(), candidates, limit)?;
+	let mut publication = Publication::reserve(program, limit, limits.storage_bytes)?;
+	if publication.entries.capacity() == 0 {
+		return Ok(PreparedDispatch(Arc::new(publication)));
+	}
 	let (allocation, _) = allocate(&table.slots);
 	let mut frame = storage::cells(table.slots.len(), &table.blocks);
 	let inputs = RunInputs::default();

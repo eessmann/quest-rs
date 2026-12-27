@@ -8,6 +8,7 @@ use super::{
 	Fault, GateRequest, InterpreterLimits, MatrixHandler, MatrixRequest, QuantumBackend,
 	QuantumControl, RuntimeCause, RuntimeError,
 	caller::{Admitted, Bindings, Invocation, Progress, Replay},
+	direct::prepared::PreparedCall,
 	execution::Wires,
 };
 use crate::{
@@ -20,6 +21,18 @@ use frame::{Child, Event, Frame, Site};
 pub(super) struct Coherent<'a, B: QuantumBackend> {
 	bindings: Bindings<'a>,
 	scratch: Scratch<'a, B>,
+}
+
+fn dispatch<B: QuantumBackend>(
+	backend: &mut B,
+	lane: Option<super::DispatchId>,
+	request: GateRequest<'_>,
+) -> Result<(), B::Error> {
+	match lane {
+		Some(id) => backend.apply_prepared_gate(id, request),
+		None => backend.apply_gate(request),
+	}
+	.map_err(RuntimeCause::Backend)
 }
 
 struct Scratch<'a, B: QuantumBackend> {
@@ -140,12 +153,13 @@ impl<'a, B: QuantumBackend> Coherent<'a, B> {
 		progress: Progress<'_>,
 		operands: &[Wires],
 		signs: &[ControlState],
+		prepared: Option<PreparedCall<'a>>,
 		backend: &mut B,
 	) -> std::result::Result<usize, RuntimeError<B::Error>> {
 		let admitted = self.bindings.admit(invocation, progress)?;
 		let steps = admitted.steps();
 		self.scratch
-			.run(admitted, operands, signs, backend)
+			.run(admitted, operands, signs, prepared, backend)
 			.map_err(|cause| RuntimeError {
 				cause,
 				block: progress.context.last().map(|ctx| ctx.block),
@@ -165,6 +179,7 @@ impl<'a, B: QuantumBackend> Scratch<'a, B> {
 		admitted: Admitted<'_, 'a>,
 		operands: &[Wires],
 		signs: &[ControlState],
+		prepared: Option<PreparedCall<'a>>,
 		backend: &mut B,
 	) -> Result<(), B::Error> {
 		let (broadcast, mut replay) = admitted.into_replay();
@@ -190,17 +205,24 @@ impl<'a, B: QuantumBackend> Scratch<'a, B> {
 						positive: *sign == ControlState::One,
 					}),
 			);
-			self.stack
-				.push(Frame::new(&replay, slots, 0..signs.len(), adjoint).map_err(invalid)?);
-			self.walk(&mut replay, backend)?;
+			self.stack.push(
+				Frame::new(&replay, slots, 0..signs.len(), prepared, adjoint).map_err(invalid)?,
+			);
+			self.walk(&mut replay, lane, backend)?;
 		}
 		Ok(())
 	}
 
-	fn walk(&mut self, replay: &mut Replay<'_, 'a>, backend: &mut B) -> Result<(), B::Error> {
+	fn walk(
+		&mut self,
+		replay: &mut Replay<'_, 'a>,
+		lane: usize,
+		backend: &mut B,
+	) -> Result<(), B::Error> {
 		while let Some(frame) = self.stack.last_mut() {
 			self.controls.truncate(frame.controls.end);
 			let start = frame.controls.start;
+			let prepared = frame.prepared;
 			match frame.next(replay).map_err(invalid)? {
 				None => {
 					self.stack.pop();
@@ -225,12 +247,22 @@ impl<'a, B: QuantumBackend> Scratch<'a, B> {
 							.ok_or(invalid("phase controls"))?,
 						inverse: adjoint,
 					};
+					let lane = prepared
+						.map(|call| call.lane(body.instructions.len().saturating_add(index), lane));
 					for _ in 0..term.repeat.get() {
-						backend.apply_gate(request).map_err(RuntimeCause::Backend)?;
+						dispatch(backend, lane, request)?;
 					}
 				}
-				Some(Event::Leaf(site)) => self.leaf(replay, &site, start, backend)?,
-				Some(Event::Child(site, child)) => self.enter(replay, &site, child, start)?,
+				Some(Event::Leaf(site)) => self.leaf(
+					replay,
+					&site,
+					start,
+					prepared.map(|call| call.lane(site.index, lane)),
+					backend,
+				)?,
+				Some(Event::Child(site, child)) => {
+					self.enter(replay, &site, child, start, prepared)?;
+				}
 			}
 		}
 		Ok(())
@@ -262,6 +294,7 @@ impl<'a, B: QuantumBackend> Scratch<'a, B> {
 		site: &Site<'a>,
 		child: Child,
 		start: usize,
+		parent: Option<PreparedCall<'a>>,
 	) -> Result<(), E> {
 		let ordinal = child.ordinal();
 		if !replay
@@ -301,8 +334,19 @@ impl<'a, B: QuantumBackend> Scratch<'a, B> {
 			let wire = self.wire(slot)?;
 			*self.wires.get_mut(formal).ok_or(invalid("formal wire"))? = wire;
 		}
+		let prepared = parent
+			.map(|p| p.child(site.index, ordinal))
+			.transpose()
+			.map_err(invalid)?;
 		self.stack.push(
-			Frame::new(replay, slots, start..self.controls.len(), site.adjoint).map_err(invalid)?,
+			Frame::new(
+				replay,
+				slots,
+				start..self.controls.len(),
+				prepared,
+				site.adjoint,
+			)
+			.map_err(invalid)?,
 		);
 		Ok(())
 	}
@@ -312,6 +356,7 @@ impl<'a, B: QuantumBackend> Scratch<'a, B> {
 		replay: &Replay<'_, 'a>,
 		site: &Site<'a>,
 		start: usize,
+		lane: Option<super::DispatchId>,
 		backend: &mut B,
 	) -> Result<(), B::Error> {
 		let prefix = self.explicit(site)?;
@@ -367,7 +412,7 @@ impl<'a, B: QuantumBackend> Scratch<'a, B> {
 					inverse: site.adjoint,
 				};
 				for _ in 0..repeat {
-					backend.apply_gate(request).map_err(RuntimeCause::Backend)?;
+					dispatch(backend, lane, request)?;
 				}
 			}
 			_ => return Err(invalid("expected a coherent leaf")),
