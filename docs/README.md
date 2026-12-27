@@ -21,6 +21,7 @@ tests supply the guide's code snippets.
 | Phase conventions | [Phase semantics](phase-semantics.md) |
 | OpenQASM sources and licensing | [OpenQASM provenance](openqasm-provenance.md) |
 | Development and validation commands | [Contributing](../CONTRIBUTING.md) |
+| Property tests and bounded Kani proofs | [Testing decision](adr/0040-prefer-property-tests-and-bounded-kani-proofs.md) and [workspace plan](testing-plan.md) |
 | Platform checks, migrations and measurements | [Verification index](verification/README.md) |
 | Independent C++ numerical comparisons | [Reference benchmarks](../benchmarks/reference/README.md) |
 
