@@ -5,11 +5,33 @@ A call to a `gate` today copies every gate of its body, with modifiers applied, 
 ## Decision
 
 - **The interpreter walks the program.** At a call it goes into the routine with the call's adjoint flag, repeat count and controls. An adjoint walks the body backwards. A **conjugation** passes controls only to its middle ([ADR 0030](0030-reusable-circuits-are-routines-of-three-kinds.md)). Memory depends on how deeply calls are nested, not on how many gates run.
-- **No copy is needed first.** The copy lets a classical failure stop a call before its first gate. Unitary and numerical routines have no run-time branches, and any arithmetic that can fail runs in the caller. So nothing inside them can fail for a classical reason.
+- **The caller checks bindings before effects.** Use the captures in the [verified program](0039-carry-checked-facts-to-their-consumers.md). Before the first quantum effect of a coherent invocation, evaluate the fallible work for each nested call path in source order. Preserve the first cause, source position, call context and completed measurements and resets. Leave unchosen effectful paths alone. An adjoint reverses quantum operations while the caller still checks in source order.
+- **A fixed repeat shares its checks.** Check even a zero power where the source requires it. Check a positive fixed repeat once for its binding. During execution, recompute already checked values in bounded space from the same inputs with the same arithmetic. Recalculation must introduce no new fallible work. Changes to arguments in an effectful loop require their own checks.
 - **One walk for every backend,** including programs optimised for a target. Native kernels are taken at the calls they are registered for ([ADR 0037](0037-qsvt-is-built-from-ordinary-routines.md)).
-- **Each routine is prepared once per control profile.** The profile is the ordered list of control signs, which can change what QuEST stores. Every call with that profile shares the result. Preparation still walks the plan once and allocates nothing until it is admitted ([ADR 0014](0014-prepared-owners-walk-their-plan-once-into-ledger-requests.md)).
-- **MPI runs the same way.** Every rank walks the same program, and the flattened copy goes.
+- **Prepare native resources once per routine and ordered control profile.** The signs can change what QuEST stores. Bind actual wires, angles and direction at each use. A statically zero call needs no unused native handles. Charge each request before allocation and reserve native resources through the [preparation ledger](0014-prepared-owners-walk-their-plan-once-into-ledger-requests.md).
+- **Count lanes separately from executions.** Within a dispatch publication, `PreparedDispatch::gates()` lists each prepared lane once. A two-lane broadcast repeated twice reuses two IDs for four executions. A `DispatchId` alone cannot supply varying arguments. Keep IDs local to their publication.
+- **MPI runs the same way.** Use `prepare_coherent` and a separate `PreparedCoherentProgram`. Keep the compact plan private and remove `try_coherent_region` and the other flattening methods. Complete fallible classical work, freeze outputs and admit resources before collective commitment.
 - **Ranks compare one digest of the program,** when it is prepared. It covers every routine by content, a **streamed body** by its admitted digest and a **native-only body** by its record digest, which all ranks share. Later runs compare only which prepared program and register are used, as today.
+
+### What scales with the program
+
+Count stored definitions, call paths, prepared profiles and executed operations
+separately. For example, suppose each of ten definitions calls the next twice
+with different arguments. Eleven stored definitions can give 1,024 paths to
+the leaf. Its routine ID alone cannot tell whether a division in its argument
+will succeed. A failure on the last path must precede the outer call's first gate.
+
+Walk paths under the existing step limit. Keep only the active frames and
+admitted scratch, without collecting every path or expanded gate. Binding
+work may grow with the paths visited. Increasing a positive fixed repeat
+count alone adds no binding checks, plan entries or prepared lanes. Execution
+still pays for the body each time. Preserve OpenQASM step accounting and
+charge new Rust calls for the work executed. Preparation must account for
+distinct control profiles even when the definitions are shared.
+
+This leaves room to share more work if the implementation can establish
+equivalent inputs and preserve error order, source locations and step charges.
+No cache is required for correctness.
 
 ## Considered Options
 
@@ -25,3 +47,4 @@ A call to a `gate` today copies every gate of its body, with modifiers applied, 
 - Programs that measure still cannot run under MPI. This decision does not change that.
 
 Decided in [How do programs run and get prepared without expanding routines?](https://github.com/eessmann/quest-rs/issues/134).
+See the decisions on [binding order](https://github.com/eessmann/quest-rs/issues/139#issuecomment-8113218884) and [prepared lanes](https://github.com/eessmann/quest-rs/issues/139#issuecomment-8112817772).

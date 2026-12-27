@@ -285,7 +285,7 @@ _Avoid_: block (an SSA basic block), region, fragment, subcircuit
 A **routine** built only from exact gates and other unitary routines. Running it and then its adjoint does exactly nothing.
 
 **Numerical routine**:
-A **routine** containing a matrix that is unitary only within a checked tolerance. It can be inverted, controlled and repeated, but never assumed to cancel with its adjoint.
+A **routine** whose matrices need only pass a unitarity check within a tolerance. It supports the adjoint, controls and nonnegative repetitions. The check gives no exact inverse or cancellation law.
 _Avoid_: approximate routine (that says how far it is from an intended operator)
 
 **Effectful routine**:
@@ -304,7 +304,7 @@ A **unitary routine**, then another routine, then the first one's adjoint. Contr
 _Avoid_: compute–uncompute, sandwich
 
 **Select**:
-Running one **routine** when a qubit is 0 and another when it is 1. If they are the same routine, the qubit is not needed.
+Running one **routine** when a qubit is 0 and another when it is 1. The selector can be dropped when both arms call the same entry with equivalent bindings and modifiers.
 _Avoid_: multiplexer, branch (that is run-time control flow)
 
 **Projector rotation**:
