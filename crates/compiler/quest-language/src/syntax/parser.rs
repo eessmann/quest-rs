@@ -56,6 +56,22 @@ pub fn parse_tokens(tokens: &[Token], limits: ParseLimits) -> Result<Module, Par
 	while parser.peek().is_some() {
 		statements.push(parser.statement()?);
 	}
+	// Routine imports and scalar expressions share positions in Rust
+	// evaluation order. Reject an adapter that reordered or reused them.
+	if statements
+		.iter()
+		.any(|s| matches!(s.kind, StatementKind::Routine { .. }))
+	{
+		let captures = tokens.iter().filter_map(|token| match token.kind {
+			TokenKind::Capture(index) => Some((index, token.span)),
+			_ => None,
+		});
+		for (position, (index, span)) in captures.enumerate() {
+			if position != index {
+				return Err(ParseError::syntax(span, "unexpected Rust capture position"));
+			}
+		}
+	}
 	Ok(Module { statements })
 }
 struct Parser<'a> {
@@ -145,9 +161,27 @@ impl Parser<'_> {
 		self.require(")")?;
 		Ok(result)
 	}
-	fn oracle_declaration(&mut self) -> Result<StatementKind, ParseError> {
+	// Keep assignments and gate calls whose identifier happens to be
+	// "routine". Only a declaration starts with a name and contains "=".
+	fn routine_declaration(&self) -> bool {
+		let Some([_, name, rest @ ..]) = self.tokens.get(self.position..) else {
+			return false;
+		};
+		matches!(name.kind, TokenKind::Identifier(_))
+			&& rest
+				.iter()
+				.take_while(|token| token.kind.spelling() != ";")
+				.any(|token| token.kind.spelling() == "=")
+	}
+
+	fn captured_declaration(&mut self, routine: bool) -> Result<StatementKind, ParseError> {
 		self.next()?;
 		let name = self.name()?;
+		let parameters = if routine {
+			self.angle_names()?
+		} else {
+			Vec::new()
+		};
 		self.require("[")?;
 		let arity = self.expression(0)?;
 		self.require("]")?;
@@ -156,10 +190,23 @@ impl Parser<'_> {
 		let TokenKind::Capture(capture) = token.kind else {
 			return Err(ParseError::syntax(
 				token.span,
-				"oracle requires a Rust fragment capture",
+				if routine {
+					"routine requires a Rust handle capture"
+				} else {
+					"oracle requires a Rust fragment capture"
+				},
 			));
 		};
 		self.require(";")?;
+		if routine {
+			return Ok(StatementKind::Routine {
+				name,
+				parameters,
+				arity,
+				capture,
+				capture_span: token.span,
+			});
+		}
 		Ok(StatementKind::Oracle {
 			name,
 			arity,
@@ -199,7 +246,8 @@ impl Parser<'_> {
 				self.require(";")?;
 				StatementKind::Alias { name, value }
 			}
-			"oracle" => self.oracle_declaration()?,
+			"oracle" => self.captured_declaration(false)?,
+			"routine" if self.routine_declaration() => self.captured_declaration(true)?,
 			"gate" => self.gate_declaration()?,
 			"def" => self.subroutine()?,
 			"qubit" => {
@@ -342,9 +390,7 @@ impl Parser<'_> {
 			.ok_or_else(|| self.error(format!("unsupported classical type {name}")))?;
 		Ok(Type::Scalar(kind, self.optional_width()?.map(Box::new)))
 	}
-	fn gate_declaration(&mut self) -> Result<StatementKind, ParseError> {
-		self.require("gate")?;
-		let name = self.name()?;
+	fn angle_names(&mut self) -> Result<Vec<String>, ParseError> {
 		let mut parameters = Vec::new();
 		if self.eat("(") {
 			while !self.eat(")") {
@@ -354,6 +400,12 @@ impl Parser<'_> {
 				}
 			}
 		}
+		Ok(parameters)
+	}
+	fn gate_declaration(&mut self) -> Result<StatementKind, ParseError> {
+		self.require("gate")?;
+		let name = self.name()?;
+		let parameters = self.angle_names()?;
 		let mut qubits = Vec::new();
 		while !self.is("{") {
 			qubits.push(self.name()?);

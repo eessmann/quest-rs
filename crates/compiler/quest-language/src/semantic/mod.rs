@@ -4,6 +4,14 @@ mod allocation;
 pub mod builder;
 mod cfg;
 mod compile;
+#[cfg_attr(
+	not(test),
+	expect(
+		dead_code,
+		reason = "source imports await linkage into caller programs"
+	)
+)]
+mod declarations;
 pub(crate) mod draft;
 mod error;
 mod expressions;

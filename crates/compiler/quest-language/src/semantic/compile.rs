@@ -44,6 +44,61 @@ pub(super) fn compile(
 	module: &syntax::Module,
 	limits: CompileLimits,
 ) -> Result<CheckedDraft, SemanticError> {
+	let (source, imports) = source(module, limits)?;
+	if let Some(import) = imports.first() {
+		return Err(SemanticError::new(
+			ErrorKind::Capability,
+			"routine declarations require a bound template",
+		)
+		.at(import.span));
+	}
+	source.promote(limits)
+}
+
+impl CheckedDraft {
+	pub(super) fn promote(self, limits: CompileLimits) -> Result<Self, SemanticError> {
+		let program = super::promote::promote(super::cfg::prune(self.program)?, limits)?;
+		super::validate::indices(&program)?;
+		Ok(Self {
+			program,
+			gates: self.gates,
+		})
+	}
+}
+
+/// A source declaration has a local signature for checking calls. Only
+/// linkage can supply the corresponding body.
+pub(super) struct Import {
+	pub region: RegionId,
+	pub capture: usize,
+	pub width: usize,
+	pub angles: usize,
+	pub span: Option<crate::SourceSpan>,
+}
+
+impl Import {
+	fn table(
+		statements: &[syntax::Statement],
+		limits: CompileLimits,
+	) -> Result<Vec<Self>, SemanticError> {
+		let count = statements
+			.iter()
+			.filter(|s| matches!(s.kind, StatementKind::Routine { .. }))
+			.count();
+		if count
+			.checked_mul(size_of::<Self>())
+			.is_none_or(|n| n > limits.storage_bytes)
+		{
+			return Err(SemanticError::budget("routine declarations"));
+		}
+		Ok(Vec::with_capacity(count))
+	}
+}
+
+pub(super) fn source(
+	module: &syntax::Module,
+	limits: CompileLimits,
+) -> Result<(CheckedDraft, Vec<Import>), SemanticError> {
 	let owner = ssa::ProgramId::fresh()?;
 	let region = RegionId::new(owner, 0);
 	let entry = BlockId::new(owner, 0);
@@ -92,7 +147,7 @@ pub(super) fn compile(
 		next_value: 1,
 	};
 	compiler.register_constants(&module.statements)?;
-	compiler.declarations(&module.statements)?;
+	let imports = compiler.declarations(&module.statements)?;
 	compiler.body(&module.statements, false)?;
 	if !compiler.terminated()? {
 		compiler.terminate(ssa::Terminator::End {
@@ -121,13 +176,19 @@ pub(super) fn compile(
 	}
 	// Validate memory IR before scalar promotion, then independently verify the promoted result.
 	super::allocation::hoist(&mut compiler.program)?;
-	let gates = super::validate::verify(&compiler.program, limits, &compiler.gate_conditions)?;
-	let source = super::promote::promote(super::cfg::prune(compiler.program)?, limits)?;
-	super::validate::indices(&source)?;
-	Ok(CheckedDraft {
-		program: source,
-		gates,
-	})
+	let gates = super::validate::verify(
+		&compiler.program,
+		limits,
+		&compiler.gate_conditions,
+		&imports,
+	)?;
+	Ok((
+		CheckedDraft {
+			program: compiler.program,
+			gates,
+		},
+		imports,
+	))
 }
 impl Compiler {
 	pub fn budget(&mut self) -> Result<(), SemanticError> {
@@ -427,9 +488,32 @@ impl Compiler {
 		}
 		Ok(())
 	}
-	fn declarations(&mut self, statements: &[syntax::Statement]) -> Result<(), SemanticError> {
+	fn declarations(
+		&mut self,
+		statements: &[syntax::Statement],
+	) -> Result<Vec<Import>, SemanticError> {
+		let mut imports = Import::table(statements, self.limits)?;
 		for statement in statements {
 			match &statement.kind {
+				StatementKind::Routine {
+					name,
+					parameters,
+					arity,
+					capture,
+					capture_span,
+				} => {
+					let width = self.positive_size(arity).map_err(|e| e.at(arity.span))?;
+					let region = self
+						.declare_import(name, parameters, width)
+						.map_err(|e| e.at(statement.span))?;
+					imports.push(Import {
+						region,
+						capture: *capture,
+						width,
+						angles: parameters.len(),
+						span: capture_span.or(statement.span),
+					});
+				}
 				StatementKind::Oracle {
 					name,
 					arity,
@@ -506,7 +590,38 @@ impl Compiler {
 				_ => {}
 			}
 		}
-		Ok(())
+		Ok(imports)
+	}
+	fn declare_import(
+		&mut self,
+		name: &str,
+		angles: &[String],
+		width: usize,
+	) -> Result<RegionId, SemanticError> {
+		let count = super::retained::sum([angles.len(), width])?;
+		if width > self.limits.qubits
+			|| count > self.limits.slots.saturating_sub(self.program.slots.len())
+		{
+			return Err(SemanticError::budget(
+				"routine interface exceeds qubit or slot limit",
+			));
+		}
+		// A width is one source expression, but expands into a parameter,
+		// name and slot per wire. Check the expansion before collecting it.
+		let slots = super::retained::sum([self.program.slots.len(), count])?;
+		// Include slot and parameter vectors, names, and the duplicate
+		// parameter index while the declaration is being built.
+		if slots > self.limits.storage_bytes / 512 {
+			return Err(SemanticError::budget("routine interface storage"));
+		}
+		let float = Type::Scalar(ScalarType::Float(FloatWidth::F64));
+		let params = angles
+			.iter()
+			.map(|name| (name.clone(), float.clone(), false, false))
+			// The synthetic names cannot occur in a source identifier.
+			.chain((0..width).map(|index| (format!("<wire {index}>"), Type::Qubit(1), true, true)))
+			.collect();
+		self.declare_function(name, params, Type::Void, true, &[])
 	}
 	pub(super) fn declare_function(
 		&mut self,
@@ -515,7 +630,7 @@ impl Compiler {
 		result: Type,
 		gate: bool,
 		body: &[syntax::Statement],
-	) -> Result<(), SemanticError> {
+	) -> Result<RegionId, SemanticError> {
 		if self.functions.contains_key(name) || crate::GateKind::lookup(name).is_some() {
 			return Err(SemanticError::new(
 				ErrorKind::DuplicateSymbol,
@@ -559,7 +674,7 @@ impl Compiler {
 			},
 		);
 		self.region = main;
-		Ok(())
+		Ok(region)
 	}
 	fn function_body(
 		&mut self,

@@ -1,5 +1,6 @@
 //! Check finite invocations before and after independently verified linking.
-use super::call::{Callee, Invocation};
+use super::call::Invocation;
+use crate::routine::Callee;
 use crate::{
 	Angle, Routine, Unitary,
 	quantum::{

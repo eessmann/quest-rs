@@ -65,6 +65,7 @@ impl CallGraph {
 		self,
 		program: &Program,
 		mut required: BTreeMap<usize, RequiresUnitary>,
+		imports: &[crate::semantic::compile::Import],
 	) -> BTreeMap<usize, RequiresUnitary> {
 		let mut captures = BTreeMap::new();
 		for caller in self.order {
@@ -80,6 +81,11 @@ impl CallGraph {
 			}
 			for child in self.graph.neighbors(caller) {
 				required.entry(child.index()).or_insert(requirement);
+			}
+		}
+		for import in imports {
+			if let Some(&requirement) = required.get(&import.region.index()) {
+				captures.insert(import.capture, requirement);
 			}
 		}
 		captures

@@ -70,3 +70,6 @@ gate forever q { while (true) { x q; } }
 gate spin q { while (1 < 2) { continue; } }
 gate turn(a) q { pow(0) @ pow(int(a)) @ x q; }
 gate inner q { h q; } gate outer(a) q { if (false) { pow(uint(a)) @ inner q; } }
+gate unused q { inv @ inv @ outer q; }
+if (false) { pow(0) @ inv @ outer q; }
+input int count; pow(count) @ outer q;
