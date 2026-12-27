@@ -16,7 +16,8 @@ pub(super) struct Binding {
 }
 pub(super) struct Function {
 	pub region: RegionId,
-	pub body: Vec<syntax::Statement>,
+	// An external procedure has a signature but no local return paths.
+	pub body: Option<Vec<syntax::Statement>>,
 }
 pub(super) struct Compiler {
 	pub program: draft::Program,
@@ -71,9 +72,13 @@ impl CheckedDraft {
 pub(super) struct Import {
 	pub region: RegionId,
 	pub capture: usize,
-	pub width: usize,
-	pub angles: usize,
+	pub interface: ImportInterface,
 	pub span: Option<crate::SourceSpan>,
+}
+
+pub(super) enum ImportInterface {
+	Gate { width: usize, angles: usize },
+	Procedure,
 }
 
 impl Import {
@@ -83,7 +88,12 @@ impl Import {
 	) -> Result<Vec<Self>, SemanticError> {
 		let count = statements
 			.iter()
-			.filter(|s| matches!(s.kind, StatementKind::Routine { .. }))
+			.filter(|s| {
+				matches!(
+					s.kind,
+					StatementKind::Routine { .. } | StatementKind::ProcedureImport { .. }
+				)
+			})
 			.count();
 		if count
 			.checked_mul(size_of::<Self>())
@@ -156,10 +166,10 @@ pub(super) fn source(
 	}
 	let definitions = compiler
 		.functions
-		.iter()
-		.map(|(name, function)| (name.clone(), function.region, function.body.clone()))
+		.values_mut()
+		.filter_map(|function| function.body.take().map(|body| (function.region, body)))
 		.collect::<Vec<_>>();
-	for (_, id, body) in definitions {
+	for (id, body) in definitions {
 		compiler.function_body(id, &body)?;
 	}
 	for block in &mut compiler.program.blocks {
@@ -509,8 +519,10 @@ impl Compiler {
 					imports.push(Import {
 						region,
 						capture: *capture,
-						width,
-						angles: parameters.len(),
+						interface: ImportInterface::Gate {
+							width,
+							angles: parameters.len(),
+						},
 						span: capture_span.or(statement.span),
 					});
 				}
@@ -526,7 +538,7 @@ impl Compiler {
 					let params = (0..count)
 						.map(|index| (format!("q{index}"), Type::Qubit(1), true, true))
 						.collect();
-					self.declare_function(name, params, Type::Void, true, &[])?;
+					self.declare_function(name, params, Type::Void, true, Some(&[]))?;
 					self.program
 						.regions
 						.last_mut()
@@ -549,7 +561,7 @@ impl Compiler {
 								.map(|name| (name.clone(), Type::Qubit(1), true, true)),
 						)
 						.collect();
-					self.declare_function(name, params, Type::Void, true, body)?;
+					self.declare_function(name, params, Type::Void, true, Some(body))?;
 				}
 				StatementKind::Subroutine {
 					name,
@@ -557,40 +569,89 @@ impl Compiler {
 					result,
 					body,
 				} => {
-					let params = parameters
-						.iter()
-						.map(|parameter| {
-							Ok((
-								parameter.name.clone(),
-								self.resolve_type(&parameter.ty)?,
-								parameter.mutable
-									|| !matches!(
-										&parameter.ty,
-										syntax::Type::Array {
-											reference: true,
-											..
-										}
-									),
-								matches!(
-									&parameter.ty,
-									syntax::Type::Qubit(_)
-										| syntax::Type::Array {
-											reference: true,
-											..
-										}
-								),
-							))
-						})
-						.collect::<Result<Vec<_>, SemanticError>>()?;
-					let result = result
-						.as_ref()
-						.map_or(Ok(Type::Void), |ty| self.resolve_type(ty))?;
-					self.declare_function(name, params, result, false, body)?;
+					self.declare_procedure(name, parameters, result.as_ref(), Some(body))?;
+				}
+				StatementKind::ProcedureImport {
+					name,
+					parameters,
+					result,
+					capture,
+				} => {
+					let region = self
+						.declare_procedure(name, parameters, result.as_ref(), None)
+						.map_err(|error| error.at(statement.span))?;
+					imports.push(Import {
+						region,
+						capture: *capture,
+						interface: ImportInterface::Procedure,
+						span: statement.span,
+					});
 				}
 				_ => {}
 			}
 		}
 		Ok(imports)
+	}
+	fn declare_procedure(
+		&mut self,
+		name: &str,
+		parameters: &[syntax::Parameter],
+		result: Option<&syntax::Type>,
+		body: Option<&[syntax::Statement]>,
+	) -> Result<RegionId, SemanticError> {
+		if body.is_none() {
+			if matches!(
+				result,
+				Some(syntax::Type::Array {
+					reference: true,
+					..
+				})
+			) {
+				return Err(SemanticError::new(
+					ErrorKind::Type,
+					"a procedure returns its array by value",
+				));
+			}
+			if parameters
+				.iter()
+				.any(|p| !p.mutable && matches!(p.ty, syntax::Type::Qubit(_)))
+			{
+				return Err(SemanticError::new(
+					ErrorKind::Type,
+					"a procedure requires exclusive qubit parameters",
+				));
+			}
+			if parameters.len() > self.limits.slots.saturating_sub(self.program.slots.len()) {
+				return Err(SemanticError::budget("procedure parameters"));
+			}
+		}
+		let params = parameters
+			.iter()
+			.map(|parameter| {
+				Ok((
+					parameter.name.clone(),
+					self.resolve_type(&parameter.ty)?,
+					parameter.mutable
+						|| !matches!(
+							&parameter.ty,
+							syntax::Type::Array {
+								reference: true,
+								..
+							}
+						),
+					matches!(
+						&parameter.ty,
+						syntax::Type::Qubit(_)
+							| syntax::Type::Array {
+								reference: true,
+								..
+							}
+					),
+				))
+			})
+			.collect::<Result<Vec<_>, SemanticError>>()?;
+		let result = result.map_or(Ok(Type::Void), |ty| self.resolve_type(ty))?;
+		self.declare_function(name, params, result, false, body)
 	}
 	fn declare_import(
 		&mut self,
@@ -621,7 +682,7 @@ impl Compiler {
 			// The synthetic names cannot occur in a source identifier.
 			.chain((0..width).map(|index| (format!("<wire {index}>"), Type::Qubit(1), true, true)))
 			.collect();
-		self.declare_function(name, params, Type::Void, true, &[])
+		self.declare_function(name, params, Type::Void, true, Some(&[]))
 	}
 	pub(super) fn declare_function(
 		&mut self,
@@ -629,7 +690,7 @@ impl Compiler {
 		parameters: Vec<(String, Type, bool, bool)>,
 		result: Type,
 		gate: bool,
-		body: &[syntax::Statement],
+		body: Option<&[syntax::Statement]>,
 	) -> Result<RegionId, SemanticError> {
 		if self.functions.contains_key(name) || crate::GateKind::lookup(name).is_some() {
 			return Err(SemanticError::new(
@@ -670,7 +731,7 @@ impl Compiler {
 			name.into(),
 			Function {
 				region,
-				body: body.to_vec(),
+				body: body.map(<[_]>::to_vec),
 			},
 		);
 		self.region = main;

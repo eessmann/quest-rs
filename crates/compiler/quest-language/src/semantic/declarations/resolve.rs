@@ -33,11 +33,34 @@ impl Binding<'_> {
 	}
 }
 
-pub(super) fn publish<'a>(
+pub(super) trait Target {
+	fn import(&self, id: RoutineId) -> Import<'_>;
+}
+
+impl Target for Callee {
+	fn import(&self, id: RoutineId) -> Import<'_> {
+		match self {
+			Self::Unitary(handle) => Import::new(id, handle),
+			Self::Numerical(handle) => Import::new(id, handle),
+		}
+		.angles_first()
+	}
+}
+
+impl Target for super::Declaration {
+	fn import(&self, id: RoutineId) -> Import<'_> {
+		match self {
+			Self::Gate(gate) => gate.import(id),
+			Self::Procedure(handle) => Import::new(id, handle),
+		}
+	}
+}
+
+pub(super) fn publish<'a, T: Target + 'a>(
 	program: draft::Program,
 	gates: &GateDecisions,
 	captures: &Captures,
-	declarations: impl ExactSizeIterator<Item = (RegionId, &'a Callee)>,
+	declarations: impl ExactSizeIterator<Item = (RegionId, &'a T)>,
 	sources: impl Iterator<Item = SourceId>,
 	mut remaining: CompileLimits,
 	mut limits: CompileLimits,
@@ -68,9 +91,9 @@ fn bytes<T>(count: usize) -> Result<usize> {
 		.ok_or_else(|| SemanticError::budget("source import storage"))
 }
 
-fn project<'a>(
+fn project<'a, T: Target + 'a>(
 	mut program: draft::Program,
-	declarations: impl ExactSizeIterator<Item = (RegionId, &'a Callee)>,
+	declarations: impl ExactSizeIterator<Item = (RegionId, &'a T)>,
 	mut limits: CompileLimits,
 ) -> Result<(draft::Program, Vec<Import<'a>>)> {
 	reserve(
@@ -96,11 +119,7 @@ fn project<'a>(
 		let index = if let Some((_, handle)) = declarations.next_if(|(id, _)| *id == row.id) {
 			let index = sum([locals, imports.len()])?;
 			let id = RoutineId::new(owner, index);
-			let import = match handle {
-				Callee::Unitary(handle) => Import::new(id, handle),
-				Callee::Numerical(handle) => Import::new(id, handle),
-			};
-			imports.push(import.angles_first());
+			imports.push(handle.import(id));
 			index
 		} else {
 			let index = local;

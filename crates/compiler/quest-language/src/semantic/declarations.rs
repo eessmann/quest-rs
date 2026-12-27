@@ -73,6 +73,16 @@ impl Unresolved {
 		let syntax_bytes = admit_syntax(&syntax, limits)?;
 		reserve(&mut limits, syntax_bytes)?;
 		let (mut source, imports) = compile::source(&syntax, limits)?;
+		if let Some(item) = imports
+			.iter()
+			.find(|item| matches!(item.interface, compile::ImportInterface::Procedure))
+		{
+			return Err(SemanticError::new(
+				ErrorKind::Capability,
+				"procedure imports require a structured builder",
+			)
+			.at(item.span));
+		}
 		reserve(&mut limits, decision_bytes(&source, &imports)?)?;
 		let scalars = compact(&mut source.program, &imports, limits)?;
 		reserve(&mut limits, size_of_val(scalars.as_slice()))?;
@@ -301,12 +311,20 @@ impl compile::Import {
 			Callee::Unitary(handle) => (handle.num_qubits(), handle.num_angles()),
 			Callee::Numerical(handle) => (handle.num_qubits(), handle.num_angles()),
 		};
-		if width != self.width || angles != self.angles {
+		let compile::ImportInterface::Gate {
+			width: expected_width,
+			angles: expected_angles,
+		} = self.interface
+		else {
+			return Err(
+				SemanticError::new(ErrorKind::Type, "expected a procedure handle").at(self.span),
+			);
+		};
+		if width != expected_width || angles != expected_angles {
 			return Err(SemanticError::new(
 				ErrorKind::Type,
 				format!(
-					"routine capture expects {} wires and {} angles, got {width} wires and {angles} angles",
-					self.width, self.angles,
+					"routine capture expects {expected_width} wires and {expected_angles} angles, got {width} wires and {angles} angles",
 				),
 			)
 			.at(self.span));
@@ -334,12 +352,20 @@ fn decision_bytes(
 	])
 }
 
+/// One entry per external declaration, in source order. Only structured
+/// calls can bind an effectful procedure.
+#[derive(Debug)]
+pub(super) enum Declaration {
+	Gate(Callee),
+	Procedure(crate::Routine<crate::Effectful>),
+}
+
 /// Structured builders supply separate scalar, payload and routine banks.
 /// One scalar may be used at several sites. Do not compact source positions.
 pub(super) fn structured(
 	syntax: &syntax::Module,
 	captures: &Captures,
-	handles: &[Callee],
+	handles: &[Declaration],
 	sources: &[SourceId],
 	mut limits: CompileLimits,
 ) -> Result<crate::routine::link::Linked, SemanticError> {
@@ -367,7 +393,10 @@ pub(super) fn structured(
 			.map_err(|_| SemanticError::budget("payload storage"))?;
 	}
 	for handle in handles {
-		remaining = handle.reserve(&mut storage, remaining)?;
+		remaining = match handle {
+			Declaration::Gate(gate) => gate.reserve(&mut storage, remaining)?,
+			Declaration::Procedure(handle) => handle.reserve_import(&mut storage, remaining)?,
+		};
 	}
 	drop(storage);
 	let (source, declarations) = compile::source(syntax, remaining)?;
@@ -383,12 +412,42 @@ pub(super) fn structured(
 				SemanticError::invalid("wrong routine capture position").at(declaration.span)
 			);
 		}
-		if let Some(required) = source.gates.exact_captures.get(&position)
-			&& matches!(handle, Callee::Numerical(_))
-		{
-			return Err(required.error_for("routine").at(declaration.span));
+		match handle {
+			Declaration::Gate(gate) => {
+				if let Some(required) = source.gates.exact_captures.get(&position)
+					&& matches!(gate, Callee::Numerical(_))
+				{
+					return Err(required.error_for("routine").at(declaration.span));
+				}
+				declaration.check(gate)?;
+			}
+			Declaration::Procedure(_)
+				if !matches!(declaration.interface, compile::ImportInterface::Procedure) =>
+			{
+				return Err(
+					SemanticError::new(ErrorKind::Type, "expected a gate handle")
+						.at(declaration.span),
+				);
+			}
+			Declaration::Procedure(handle) => {
+				let row = source
+					.program
+					.regions
+					.get(declaration.region.index())
+					.ok_or_else(|| SemanticError::invalid("missing procedure declaration"))?;
+				let params = row.parameters.iter().map(|id| {
+					let slot = source
+						.program
+						.slots
+						.get(id.index())
+						.ok_or_else(|| SemanticError::invalid("missing declared parameter"))?;
+					Ok((&slot.ty, slot.reference, slot.mutable))
+				});
+				handle
+					.check_signature(params, &row.result)
+					.map_err(|error| error.at(declaration.span))?;
+			}
 		}
-		declaration.check(handle)?;
 	}
 	let source = source.promote(remaining)?;
 	let imports = declarations.iter().map(|d| d.region).zip(handles);

@@ -60,6 +60,12 @@ impl Heap for S {
 				qubits.heap()?,
 				body.heap()?,
 			]),
+			Self::ProcedureImport {
+				name,
+				parameters,
+				result,
+				..
+			} => sum([name.heap()?, parameters.heap()?, result.heap()?]),
 			Self::Subroutine {
 				name,
 				parameters,

@@ -181,12 +181,22 @@ impl Callee {
 	pub(crate) fn reserve(
 		&self,
 		storage: &mut crate::quantum::RetainedStorage,
+		limits: CompileLimits,
+	) -> Result<CompileLimits, SemanticError> {
+		match self {
+			Self::Unitary(handle) => handle.reserve_import(storage, limits),
+			Self::Numerical(handle) => handle.reserve_import(storage, limits),
+		}
+	}
+}
+
+impl<K: Kind> Routine<K> {
+	pub(crate) fn reserve_import(
+		&self,
+		storage: &mut crate::quantum::RetainedStorage,
 		mut limits: CompileLimits,
 	) -> Result<CompileLimits, SemanticError> {
-		let entry = match self {
-			Self::Unitary(handle) => &handle.entry,
-			Self::Numerical(handle) => &handle.entry,
-		};
+		let entry = &self.entry;
 		if let Some(signs) = &entry.controls {
 			let bytes = sum([size_of_val(signs.as_ref()), size_of::<[usize; 2]>()])?;
 			limits.storage_bytes = limits
@@ -292,6 +302,57 @@ impl<K: Kind> Routine<K> {
 	pub fn same_entry<T: Kind>(&self, other: &Routine<T>) -> bool {
 		self.entry.id == other.entry.id
 			&& self.entry.owner.snapshot() == other.entry.owner.snapshot()
+	}
+}
+
+#[cfg_attr(not(test), expect(dead_code, reason = "awaits structured imports"))]
+impl Routine<Effectful> {
+	/// The signature follows the original parameter order. A weakened
+	/// coherent view adds its control wires after those parameters.
+	pub(crate) fn check_signature<T: std::borrow::Borrow<Type>>(
+		&self,
+		parameters: impl ExactSizeIterator<Item = Result<(T, bool, bool), SemanticError>>,
+		result: &Type,
+	) -> Result<(), SemanticError> {
+		let program = self.entry.owner.program();
+		let row = program
+			.routine(self.entry.id)
+			.ok_or_else(|| SemanticError::invalid("missing imported procedure"))?;
+		let controls = self.entry.controls.as_deref().unwrap_or_default();
+		if parameters.len() != sum([row.parameters.len(), controls.len()])? {
+			return Err(SemanticError::new(
+				ErrorKind::Type,
+				"procedure parameter count mismatch",
+			));
+		}
+		if result != &row.result {
+			return Err(SemanticError::new(
+				ErrorKind::Type,
+				"procedure result type or shape mismatch",
+			));
+		}
+		for (index, param) in parameters.enumerate() {
+			let (ty, reference, mutable) = param?;
+			let (expected, by_ref, writable) = if let Some(id) = row.parameters.get(index) {
+				let slot = program
+					.slots
+					.get(id.index())
+					.ok_or_else(|| SemanticError::invalid("missing procedure parameter"))?;
+				(&slot.ty, slot.reference, slot.mutable)
+			} else {
+				(&Type::Qubit(1), true, true)
+			};
+			// A local copy of a value may be writable without requiring
+			// write access to the argument in the caller.
+			if ty.borrow() != expected || by_ref != reference || (reference && mutable != writable)
+			{
+				return Err(SemanticError::new(
+					ErrorKind::Type,
+					format!("procedure parameter {index} has the wrong type or passing mode"),
+				));
+			}
+		}
+		Ok(())
 	}
 }
 

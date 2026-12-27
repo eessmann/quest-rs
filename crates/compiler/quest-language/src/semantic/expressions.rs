@@ -682,9 +682,18 @@ impl Compiler {
 		}
 	}
 	pub fn resolve_type(&self, ty: &syntax::Type) -> Result<Type, SemanticError> {
+		Self::resolve_type_with(ty, &|expr| self.positive_size(expr))
+	}
+
+	/// Builder signatures carry literal dimensions. Source declarations can
+	/// also use constants from the surrounding module.
+	pub(super) fn resolve_type_with(
+		ty: &syntax::Type,
+		size: &impl Fn(&Expression) -> Result<usize, SemanticError>,
+	) -> Result<Type, SemanticError> {
 		match ty {
 			syntax::Type::Scalar(kind, width) => {
-				let size = width.as_ref().map_or_else(
+				let size = width.as_deref().map_or_else(
 					|| {
 						Ok(if *kind == syntax::ScalarKind::Bit {
 							1
@@ -692,7 +701,7 @@ impl Compiler {
 							64
 						})
 					},
-					|expression| self.positive_size(expression),
+					size,
 				)?;
 				if *kind == syntax::ScalarKind::Bool {
 					if width.is_some() {
@@ -726,26 +735,19 @@ impl Compiler {
 				};
 				Ok(Type::Scalar(scalar))
 			}
-			syntax::Type::Qubit(size) => {
-				Ok(Type::Qubit(size.as_ref().map_or(Ok(1), |expression| {
-					self.positive_size(expression)
-				})?))
-			}
+			syntax::Type::Qubit(count) => Ok(Type::Qubit(count.as_deref().map_or(Ok(1), size)?)),
 			syntax::Type::Array {
 				element,
 				dimensions,
 				..
 			} => {
-				let Type::Scalar(element) = self.resolve_type(element)? else {
+				let Type::Scalar(element) = Self::resolve_type_with(element, size)? else {
 					return Err(SemanticError::new(
 						ErrorKind::Type,
 						"array element type must be scalar",
 					));
 				};
-				let dimensions = dimensions
-					.iter()
-					.map(|dimension| self.positive_size(dimension))
-					.collect::<Result<Vec<_>, _>>()?;
+				let dimensions = dimensions.iter().map(size).collect::<Result<Vec<_>, _>>()?;
 				if dimensions.is_empty() {
 					return Err(SemanticError::new(
 						ErrorKind::Type,
