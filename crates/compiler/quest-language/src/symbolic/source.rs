@@ -423,3 +423,33 @@ fn checked_mul(left: &RBig, right: &RBig) -> Result<RBig> {
 	)?;
 	Ok(value)
 }
+
+// Untrusted input can reach the full logical node limit in a unary
+// chain. Release the larger child iteratively without allocating a
+// teardown stack. At a sum the smaller child's own drop can nest,
+// but each such descent at least halves the remaining node count.
+impl Source {
+	fn detach_larger_child(&mut self) -> Option<Arc<Self>> {
+		if self.nodes == 1 {
+			return None;
+		}
+		self.nodes = 1;
+		match std::mem::replace(&mut self.kind, Kind::Pi(RBig::ZERO)) {
+			Kind::Negative(child) | Kind::Scale(child, _) => Some(child),
+			Kind::Sum(left, right) => Some(if left.nodes >= right.nodes {
+				left
+			} else {
+				right
+			}),
+			Kind::Radians(_) | Kind::Pi(_) | Kind::Affine(_, _) | Kind::Parameter(_) => None,
+		}
+	}
+}
+impl Drop for Source {
+	fn drop(&mut self) {
+		let mut child = self.detach_larger_child();
+		while let Some(mut owned) = child.and_then(Arc::into_inner) {
+			child = owned.detach_larger_child();
+		}
+	}
+}
