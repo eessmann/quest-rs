@@ -35,6 +35,7 @@ fn cases(id: &str) -> Result<Vec<Row>> {
 		}
 		"rz-division" | "rx-division" | "count-division" => vec![(&[], division)],
 		"buffered-barrier" => vec![(&[], BufferedBarrier)],
+		"missing-result" | "nested-end" => vec![(&[], MissingResult)],
 		"buffered-bound" => vec![(&[], index(1, 1))],
 		"overflow" | "loop conversion" => vec![(&[], Value(Overflow))],
 		"nonfinite" => vec![(&[], Value(NonFinite))],

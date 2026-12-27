@@ -22,9 +22,11 @@ failure-order 5 deftrial(qubita,qubitb,intstop){xa;intbefore=1/(stop-1);bitobser
 held 3 deftoggle(qubitw){xw;}inputinti;qubit[3]q;letheld=q[i];forintjin[0:2]{if(j==0){continue;}if(j==2){break;}toggle(held);}outputbit[3]result=measureq;
 keep 3 gateflipa{xa;}defclear(qubit[3]data,inti){resetdata[i];}defmark(qubitc,qubit[3]data,intkeep){negctrl@flipc,data;forintiin[0:2]{if(i==keep){continue;}clear(data,i);}}inputintkeep;qubitc;qubit[3]q;if(keep==1){xc;}mark(c,q,keep);outputbit[3]before=measureq;resetq;outputbit[3]after=measureq;
 measured-divisor 2 qubitq;inputintdivisor;xq;bitb=measureq;intunused=1/divisor;resetq;zq;
+missing-result 1 deff(boolflag)->int{if(flag){return7;}end;}outputintanswer=f(false);
 mixed 3 defcheck(qubita,qubitb,mutablearray[int,2]row,qubitc){resetc;row[0]=1;}inputinti;inputintj;inputintk;qubit[3]q;array[int,2,2]values={{0,1},{2,3}};check(q[0],q[i],values[j],q[k]);
 mixed-control 3 defcheck(qubita,qubitb,mutablearray[int,2]row,qubitc){resetc;row[0]=1;}gatepaira,b{cxa,b;}inputinti;inputintj;inputintk;qubit[3]q;qubit[4]r;array[int,2,2]values={{0,1},{2,3}};check(q[0],q[i],values[j],q[k]);negctrl@pow(0)@pairr[i],q[0],q[j];
 nested 3 definner(qubit[2]q,inti){bitb=measureq[1];resetq[0];cxq[0],q[i];resetq;}defouter(qubit[2]q,inti){inner(q,i);}inputintindex;qubit[2]q;outer(q,index);outputintbad=1/(index-index);
+nested-end 1 defstop()->int{end;}defvia()->int{returnstop();}qubitq;bitb=measureq;intx=via();resetq;outputintanswer=x+(1+2);
 nonfinite 1 qubitq;xq;bitb=measureq;floatunused=sqrt(-1.0);resetq;zq;
 overflow 1 qubitq;xq;bitb=measureq;intunused=9223372036854775807+1;resetq;zq;
 pair-index 2 defpair(qubita,qubitb){xa;xb;}qubit[2]q;inputintindex;xq[index];xq[index];pair(q[0],q[1]);barrierq;bitb=measureq[0];resetq[1];

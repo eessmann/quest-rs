@@ -1,7 +1,9 @@
 //! Reconnect the surviving order tokens after eliminating classical work.
 use quest_language::{
 	semantic::SemanticError,
-	ssa::{Block, GateModifier, Instruction, InstructionKind as K, Program, RegionId},
+	ssa::{
+		Block, GateModifier, Instruction, InstructionKind as K, Program, RegionId, Terminator, Type,
+	},
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -89,6 +91,10 @@ pub(super) fn repair(program: &mut Program) -> Result<(), SemanticError> {
 					.instructions
 					.iter()
 					.any(|item| local(item, &numerical))
+					// Folding the last instruction cannot remove the failure
+					// of ending a function without its declared result.
+					|| (matches!(block.terminator, Some(Terminator::End { .. }))
+						&& program.regions.get(block.region.index()).is_some_and(|r| r.result != Type::Void))
 			})
 			.map(|block| block.region),
 	);

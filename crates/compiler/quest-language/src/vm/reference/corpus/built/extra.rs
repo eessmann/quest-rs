@@ -210,13 +210,21 @@ fn finite_conditionals() -> Result<Vec<&'static str>> {
 }
 
 pub(super) fn compare() -> Result<Vec<&'static str>> {
+	type Exercise = fn() -> Result<()>;
 	let mut cases = finite_conditionals()?;
-	captured_pair()?;
-	dynamic()?;
-	sparse_ids()?;
-	captured_rotations()?;
+	let singles: &[(&str, Exercise)] = &[
+		("captured-pair", captured_pair),
+		("dynamic", dynamic),
+		("sparse-ids", sparse_ids),
+		("rotations", captured_rotations),
+	];
+	for &(id, compare) in singles {
+		compare()?;
+		cases.push(id);
+	}
 	let deep = crate::vm::reference::comparison(deep_array()?.finish(CompileLimits::default())?)?;
 	inputs::exercise("default", &deep)?;
+	cases.push("deep-array");
 	for power in [0, 2] {
 		let mut b = Builder::new()?;
 		let q = [b.qubit("q", 1)?];
@@ -224,15 +232,7 @@ pub(super) fn compare() -> Result<Vec<&'static str>> {
 		b.gate(GateKind::H, &[], &q)?;
 		let program = crate::vm::reference::comparison(b.finish(CompileLimits::default())?)?;
 		inputs::exercise("default", &program)?;
+		cases.push("power");
 	}
-	cases.extend([
-		"captured-pair",
-		"dynamic",
-		"sparse-ids",
-		"rotations",
-		"deep-array",
-		"power",
-		"power",
-	]);
 	Ok(cases)
 }

@@ -43,13 +43,27 @@ fn single(gate: Gate) -> Result<OracleFragment> {
 	freeze(body)
 }
 
-fn exercise(id: &str, built: Built) -> Result<()> {
+#[derive(Clone, Copy)]
+enum Check {
+	Standard,
+	SparseRegister,
+	StateVector,
+	InvalidProjection,
+	SwapProfiles,
+}
+
+fn exercise(check: Check, built: Built) -> Result<()> {
 	let plan = built.compile()?;
 	let width = plan.num_qubits();
 	let fixture = Fixture::new(&plan)?;
 	let inputs = RunInputs::default();
-	if plan.quantum_payloads().is_empty() && plan.oracle_captures().is_empty() {
-		let starts = if id == "sparse-register" {
+	let sparse = match check {
+		Check::Standard => plan.quantum_payloads().is_empty() && plan.oracle_captures().is_empty(),
+		Check::SparseRegister => true,
+		Check::StateVector | Check::InvalidProjection | Check::SwapProfiles => false,
+	};
+	if sparse {
+		let starts = if matches!(check, Check::SparseRegister) {
 			verify_eq!(width, 1_000_000)?;
 			runner::starts(2)?
 				.into_iter()
@@ -69,6 +83,20 @@ fn exercise(id: &str, built: Built) -> Result<()> {
 		return Ok(());
 	}
 	verify_that!(width, le(8))?;
+	if matches!(check, Check::SwapProfiles) {
+		verify_eq!(width, 6)?;
+		fixture.check_pure(&[(0, C::ONE)], &[(1, C::ONE)])?;
+		// The negative control swaps 0 and 1. The positive control
+		// swaps 32 and 33. The other two components stay untouched.
+		let a = C::from(0.5);
+		let neg_a = C::from(-0.5);
+		let b = C::new(0., 0.5);
+		let neg_b = C::new(0., -0.5);
+		fixture.check_pure(
+			&[(1, a), (2, neg_a), (32, b), (34, neg_b)],
+			&[(0, a), (2, neg_a), (33, b), (34, neg_b)],
+		)?;
+	}
 	let channel = plan
 		.quantum_payloads()
 		.values()
@@ -81,7 +109,8 @@ fn exercise(id: &str, built: Built) -> Result<()> {
 		.collect::<Result<Vec<_>>>()?;
 	for density in [false, true] {
 		if (!density && channel)
-			|| (density && (width > 6 || id == "zero-projection" || id == "qsvt"))
+			|| (density
+				&& (width > 6 || matches!(check, Check::InvalidProjection | Check::StateVector)))
 		{
 			continue;
 		}
@@ -89,11 +118,22 @@ fn exercise(id: &str, built: Built) -> Result<()> {
 			for column in 0..dim {
 				starts.push(Dense::new(&plan, &[(column, C::ONE)], density, 0));
 			}
+		} else if matches!(check, Check::Standard) {
+			// Distinct phases make a permutation visible even on a
+			// wide input whose control sectors all have equal weight.
+			let phased = uniform
+				.iter()
+				.map(|&(i, amplitude)| {
+					let phase = f64::from(u32::try_from(i)?) * 0.125;
+					Ok((i, C::from_polar(amplitude.re, phase)))
+				})
+				.collect::<Result<Vec<_>>>()?;
+			starts.push(Dense::new(&plan, &phased, density, 0));
 		}
 		starts.push(Dense::new(&plan, &uniform, density, 3));
 	}
 	verify_false!(starts.is_empty())?;
-	let expected = if id == "zero-projection" {
+	let expected = if matches!(check, Check::InvalidProjection) {
 		Expected::InvalidProjection
 	} else {
 		Expected::Complete
@@ -103,18 +143,23 @@ fn exercise(id: &str, built: Built) -> Result<()> {
 }
 
 pub(in super::super) fn compare() -> Result<BTreeMap<&'static str, usize>> {
+	type Family = fn() -> Result<Cases>;
 	let mut counts = BTreeMap::<_, usize>::new();
-	for family in [
-		compiler::programs,
-		examples::programs,
-		native::programs,
-		oracles::programs,
-		collective::programs,
-		transform::programs,
-	] {
+	let families: &[(Family, Check)] = &[
+		(compiler::programs, Check::Standard),
+		(compiler::sparse_register, Check::SparseRegister),
+		(examples::programs, Check::Standard),
+		(native::programs, Check::Standard),
+		(native::zero_projections, Check::InvalidProjection),
+		(native::swap_profiles, Check::SwapProfiles),
+		(oracles::programs, Check::Standard),
+		(collective::programs, Check::Standard),
+		(transform::programs, Check::StateVector),
+	];
+	for &(family, check) in families {
 		for (id, program) in family()? {
 			let count = counts.entry(id).or_default();
-			exercise(id, program)
+			exercise(check, program)
 				.with_failure_message(|| format!("fixture {id} binding {count}"))?;
 			*count = count.saturating_add(1);
 		}

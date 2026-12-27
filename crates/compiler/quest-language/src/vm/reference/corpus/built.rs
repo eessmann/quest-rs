@@ -35,8 +35,8 @@ fn every_construction_site_has_a_disposition() -> Result<()> {
 		verify_false!(disposition.is_empty())?;
 		for fixture in disposition.split_whitespace() {
 			match fixture {
-				"!thread" | "!invalid-payload" | "!invalid-fragment" | "!foreign" | "!loaded"
-				| "!staged-source" | "!readonly" | "!alias" | "!invalid-procedure"
+				"!tempdir" | "!thread" | "!invalid-payload" | "!invalid-fragment" | "!foreign"
+				| "!loaded" | "!staged-source" | "!readonly" | "!alias" | "!invalid-procedure"
 				| "!over-budget" | "!unfinished" | "!invalid-cast" | "!unresolved" | "!pattern" => continue,
 				"@missing-handlers" => {
 					verify_true!(site.contains("#handlers_are_required_before_reset"))?;

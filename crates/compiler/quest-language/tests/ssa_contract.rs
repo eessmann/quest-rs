@@ -462,6 +462,38 @@ fn rejects_nonunitary_gate_effects_even_in_constant_dead_branches() -> Result<()
 }
 
 #[gtest]
+fn an_edited_gate_cannot_end_and_a_typed_return_cannot_omit_its_value() -> Result<()> {
+	use quest_language::ssa::Terminator;
+	for (source, gate) in [
+		("gate flip q { x q; } qubit q; flip q;", true),
+		(
+			"def seven() -> int { return 7; } output int answer = seven();",
+			false,
+		),
+	] {
+		let mut program = compile(source).or_fail()?.into_unverified();
+		let block = program
+			.blocks
+			.iter_mut()
+			.find(|b| b.region != program.entry)
+			.or_fail()?;
+		let Some(Terminator::Return { memory, .. }) = block.terminator else {
+			return fail!("expected a return");
+		};
+		block.terminator = Some(if gate {
+			Terminator::End { memory }
+		} else {
+			Terminator::Return {
+				value: None,
+				memory,
+			}
+		});
+		verify_that!(program.verify(CompileLimits::default()), err(anything()))?;
+	}
+	Ok(())
+}
+
+#[gtest]
 fn local_nonconstant_shadow_cannot_supply_global_constant_array_extent() -> Result<()> {
 	verify_that!(
 		compile("const int n=2; def f(int n) {array[int,n] values;} f(3);"),
