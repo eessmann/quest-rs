@@ -11,7 +11,7 @@ text in different tests counts each time. The four columns have separate meaning
 
 | Column | What the test does |
 | --- | --- |
-| Run | Admit 388 standalone sources and execute each one, including the expected failed runs. |
+| Run | Admit 390 standalone sources and execute each one, including the expected failed runs. |
 | Rej | Require 88 invalid inputs or incomplete snippets to fail at the declared stage. |
 | Gen | Identify 21 literals from programs assembled by Rust. Exercise the resulting programs in [generated.rs](generated.rs). |
 | Cap | Check 42 [captured templates](numerical.md). Execute 36, reject two nonfinite scalar captures and one mismatched oracle width, and match three compile-fail UI cases. |
@@ -121,7 +121,7 @@ execution counts.
 
 [Inputs](inputs.rs) supplies typed scalars and arrays, both Boolean choices,
 range and branch alternatives, normalized negative indices, aliases and
-out-of-bounds cases. [Required scenarios](scenarios.txt) pin 49 IDs to
+out-of-bounds cases. [Required scenarios](scenarios.txt) pin 51 IDs to
 complete sources with whitespace removed. Each occurrence must exercise
 the required number of rows before Boolean expansion. A missing ID, a
 changed source or a dropped failure row fails the test. The three unbounded
@@ -132,6 +132,15 @@ requires the exact barrier diagnostic on all three paths. An invalid
 operand must still report a bound or alias failure first. An explicit
 `end` in a value-returning function must fail at its call site if reached.
 The nested case checks a measurement before that call and a reset after it.
+
+[Call tests](runner/calls.rs) also compare physical requests on the three
+original execution paths. The [nested broadcast](runner/nested_call.qasm)
+checks the first arithmetic failure before any request from the call, even
+at zero power and with the negative control inactive. Two seeds exercise
+successful calls with different samples. The [repeated adjoint](runner/repeated_adjoint.qasm)
+checks all 16 basis columns against hand-derived amplitudes. At 48 steps
+the VM refuses the call before dispatch. At 49 it dispatches all 18 requests
+and stops at the caller's terminator. At 50 it finishes.
 
 [The runner](runner.rs) starts the reference, direct and prepared paths
 from identical states. It lowers the admitted syntax again for the reference

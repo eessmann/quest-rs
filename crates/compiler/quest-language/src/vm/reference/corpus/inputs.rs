@@ -56,6 +56,13 @@ fn cases(id: &str) -> Result<Vec<Row>> {
 			vec![ok, (&[("i", -1)], Complete), (&[("i", 2)], index(2, 2))]
 		}
 		"measured-divisor" | "divisor" => vec![ok, (&[("divisor", 0)], division)],
+		"nested-call" => vec![
+			(&[("theta", 0), ("count", 1)], Value(DivisionByZero)),
+			(&[("theta", 0), ("count", 0)], division),
+			(&[("theta", 1), ("count", 1)], Value(NonFinite)),
+			(&[("theta", 4), ("count", 1)], Complete),
+			(&[("theta", 4), ("count", 0)], Complete),
+		],
 		"nested" => vec![
 			(&[("index", 1)], division),
 			(&[("index", -2)], Alias),
@@ -104,7 +111,7 @@ fn cases(id: &str) -> Result<Vec<Row>> {
 		}
 		"switch" => vec![ok, (&[("x", 0)], Complete), (&[("x", 4)], Complete)],
 		"branch" => vec![ok, (&[("value", 0)], Complete)],
-		"default" => vec![ok],
+		"repeated-adjoint" | "default" => vec![ok],
 		_ => return Err(std::io::Error::other(format!("unknown scenario {id}")).into()),
 	})
 }
