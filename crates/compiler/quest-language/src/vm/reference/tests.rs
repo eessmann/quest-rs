@@ -107,6 +107,51 @@ fn execute(
 }
 
 #[gtest]
+fn an_explicit_end_in_a_typed_function_fails_only_at_the_call_that_takes_it() -> Result<()> {
+	for (text, returns) in [
+		(
+			"def f(bool flag) -> int { if (flag) { return 7; } end; } output int answer = f(true);",
+			true,
+		),
+		(
+			"def f(bool flag) -> int { if (flag) { return 7; } end; } output int answer = f(false);",
+			false,
+		),
+	] {
+		for result in runs(text, &[])? {
+			if returns {
+				let (output, _) = result?;
+				verify_eq!(
+					output.outputs.get("answer"),
+					Some(&ClassicalValue::Scalar(ScalarValue::signed(
+						Width::new(64)?,
+						7
+					)?))
+				)?;
+			} else {
+				let error = result.err().or_fail()?;
+				verify_true!(matches!(
+					error.cause,
+					RuntimeCause::InvalidVerifiedProgram(
+						"instruction result count changed after verification"
+					)
+				))?;
+				let call = text.rfind("f(").or_fail()?;
+				verify_eq!(
+					*error.span.or_fail()?,
+					SourceSpan::location(SOURCE, call..call.saturating_add(1))?
+				)?;
+				verify_eq!(error.context.len(), 1)?;
+				verify_eq!(error.block, error.context.last().map(|frame| frame.block))?;
+				verify_eq!(error.completed_measurements, 0)?;
+				verify_eq!(error.completed_resets, 0)?;
+			}
+		}
+	}
+	Ok(())
+}
+
+#[gtest]
 fn buffered_barriers_charge_the_effect_before_reporting_the_failure() -> Result<()> {
 	let text = "gate fenced a { barrier a; } qubit q; fenced q;";
 	let source = SourceSnapshot::new(SOURCE, "reference", text);

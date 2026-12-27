@@ -195,6 +195,58 @@ fn optimization_preserves_classical_failures_relative_to_measurements_and_resets
 	Ok(())
 }
 #[gtest]
+fn a_typed_function_that_can_end_stays_between_measurement_and_reset() -> Result<()> {
+	use quest_language::vm::{Interpreter, RunInputs, RuntimeCause};
+
+	let original = compile(
+		"def stop() -> int { end; } def via() -> int { return stop(); }
+		 qubit q; bit b = measure q; int x = via(); reset q; output int answer = x + (1 + 2);",
+	)?;
+	let (optimized, report) = optimize(original.clone(), OptimizationLimits::default())?;
+	verify_that!(report.constants_folded, gt(0))?;
+	for program in [original, optimized] {
+		let error = Interpreter::default()
+			.run(
+				&program,
+				&mut Backend::default(),
+				&RunInputs::default(),
+				&[],
+			)
+			.err()
+			.or_fail()?;
+		verify_true!(matches!(
+			error.cause,
+			RuntimeCause::InvalidVerifiedProgram(
+				"instruction result count changed after verification"
+			)
+		))?;
+		verify_eq!(error.completed_measurements, 1)?;
+		verify_eq!(error.completed_resets, 0)?;
+		verify_eq!(error.context.len(), 2)?;
+
+		// Bypass the call while keeping an otherwise connected order chain.
+		// The independent verifier must recognize the failure in its callee.
+		let mut candidate = program.into_unverified();
+		let entry = candidate
+			.blocks
+			.iter_mut()
+			.find(|b| b.region == candidate.entry)
+			.or_fail()?;
+		let mut steps = entry.instructions.iter_mut();
+		let call = steps
+			.find(|item| matches!(item.kind, K::Call { .. }))
+			.or_fail()?;
+		let order = call.order.take().or_fail()?;
+		let reset = steps.find(|item| matches!(item.kind, K::Reset)).or_fail()?;
+		let after = reset.order.as_mut().or_fail()?;
+		verify_eq!(after.input, order.output)?;
+		after.input = order.input;
+		verify_that!(candidate.verify(CompileLimits::default()), err(anything()))?;
+	}
+	Ok(())
+}
+
+#[gtest]
 fn signed_zero_is_not_merged_across_constants_or_phi_inputs() -> Result<()> {
 	use quest_language::{
 		classical::ScalarValue,

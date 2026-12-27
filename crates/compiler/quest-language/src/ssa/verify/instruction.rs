@@ -292,10 +292,8 @@ pub(super) fn terminator(
 				.regions
 				.get(block.region.index())
 				.ok_or_else(|| SemanticError::invalid("missing end region"))?;
-			if region.id != context.program.entry {
-				return Err(SemanticError::invalid(
-					"only the program entry can end execution",
-				));
+			if region.gate {
+				return Err(SemanticError::invalid("end is not a unitary gate effect"));
 			}
 			if *input != memory {
 				return Err(SemanticError::invalid("end uses stale memory"));

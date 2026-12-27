@@ -1,6 +1,6 @@
 //! Sequence sampling and possible classical failures, including in callees.
 use super::{K, LinearType, SemanticError, Values};
-use crate::ssa::{GateModifier, Order, Program, RegionId};
+use crate::ssa::{GateModifier, Order, Program, RegionId, Terminator, Type};
 use std::collections::{BTreeMap, BTreeSet};
 
 type Callers = BTreeMap<RegionId, Vec<RegionId>>;
@@ -90,6 +90,10 @@ impl Values {
 						.instructions
 						.iter()
 						.any(|op| ordered(&op.kind, &numerical))
+						// An explicit end supplies no value. A typed caller
+						// fails when it tries to bind the missing result.
+						|| (matches!(block.terminator, Some(Terminator::End { .. }))
+							&& program.regions.get(block.region.index()).is_some_and(|r| r.result != Type::Void))
 				})
 				.map(|block| block.region)
 				.collect(),

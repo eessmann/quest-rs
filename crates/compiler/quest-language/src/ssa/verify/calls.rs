@@ -4,7 +4,10 @@ use super::{BlockId, Program, SemanticError, Summary, instruction};
 use crate::{
 	diagnostic::ResourceKind,
 	semantic::ErrorKind,
-	ssa::{BackendRequirements, CallArgument, GateModifier, Instruction, InstructionKind as K},
+	ssa::{
+		BackendRequirements, CallArgument, GateModifier, Instruction, InstructionKind as K,
+		Terminator, Type,
+	},
 };
 use petgraph::{
 	algo::toposort,
@@ -40,7 +43,15 @@ pub(super) fn verify(
 	for block in &program.blocks {
 		let caller = NodeIndex::new(block.region.index());
 		let live = reachable.contains(&block.id);
-		let mut ordered = false;
+		// End returns no value. In a non-void region this makes the
+		// call itself fallible even if the block has no instructions.
+		let mut ordered = matches!(block.terminator, Some(Terminator::End { .. }))
+			&& program
+				.regions
+				.get(block.region.index())
+				.ok_or_else(|| SemanticError::invalid("missing caller"))?
+				.result
+				!= Type::Void;
 		for item in &block.instructions {
 			if let K::Call { region, .. } = item.kind {
 				graph
