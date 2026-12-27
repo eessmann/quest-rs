@@ -46,7 +46,7 @@ fn cases(id: &str) -> Result<Vec<Row>> {
 			vec![ok, (&[("i", -1)], Alias), (&[("i", -3)], index(-3, 2))]
 		}
 		"shared" | "rz-division" | "rx-division" | "count-division" => vec![(&[], division)],
-		"buffered-barrier" => vec![(&[], BufferedBarrier)],
+		"buffered-barrier" | "edited-barrier" => vec![(&[], BufferedBarrier)],
 		"missing-result" | "nested-end" => vec![(&[], MissingResult)],
 		"buffered-bound" => vec![(&[], index(1, 1))],
 		"overflow" | "loop conversion" => vec![(&[], Value(Overflow))],

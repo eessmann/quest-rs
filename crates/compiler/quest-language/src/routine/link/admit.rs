@@ -13,7 +13,7 @@ use crate::{
 	semantic::retained::Heap,
 	ssa::{
 		CoherentBody,
-		bindings::{Action, BlockSource},
+		bindings::{Action, BlockSource, Site},
 	},
 };
 use std::{collections::BTreeSet, sync::Arc};
@@ -277,8 +277,19 @@ impl Admission {
 					Action::Quantum {
 						arguments,
 						operands,
+						site,
 						..
 					} => {
+						if let Site::Edited(edit) = site {
+							self.work(edit.radians.len())?;
+							self.work(edit.original.controls.len())?;
+							self.work(edit.emissions.len())?;
+							for emission in &edit.emissions {
+								self.work(emission.arguments.len())?;
+								self.work(emission.operands.len())?;
+								self.work(emission.modifiers.controls.len())?;
+							}
+						}
 						self.work(arguments.len())?;
 						operands
 					}
