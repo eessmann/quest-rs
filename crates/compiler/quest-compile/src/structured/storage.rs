@@ -283,6 +283,47 @@ impl super::source::Invocation {
 
 #[cfg_attr(not(test), expect(dead_code, reason = "awaits consuming stage switch"))]
 impl<'a> Publication<'a> {
+	#[cfg(any(feature = "workers", feature = "synthesis"))]
+	pub(super) const fn input(&self) -> &super::source::Invocation {
+		self.input
+	}
+	#[cfg(any(feature = "workers", feature = "synthesis"))]
+	pub(super) const fn provenance(&self) -> &crate::PortableProvenance {
+		self.provenance
+	}
+
+	// The source and all older historical records stay live. Charge
+	// only the appended evidence here. The enclosing state can move its
+	// previous records into the published result without cloning them.
+	#[cfg(any(feature = "workers", feature = "synthesis"))]
+	pub(super) fn edited<'b>(
+		&'b self,
+		output: &'b super::source::Invocation,
+		path: &'b crate::PortableProvenance,
+		evidence: &'b [CompilationEvidence],
+	) -> crate::Result<Publication<'b>> {
+		if !std::ptr::eq(output.original(), self.input.original()) {
+			return Err(Error::InvalidId);
+		}
+		let mut candidate = output.publication(path)?;
+		candidate.loaded = self.loaded;
+		candidate.whole = self.whole;
+		candidate.embedded = self.embedded;
+		if self.walk.evidence_bytes == 0 && !evidence.is_empty() {
+			return candidate.records(&[], &[], evidence, &[]);
+		}
+		let added = if evidence.is_empty() {
+			0
+		} else {
+			artifact::evidence_storage(&evidence).map_err(|_| Error::StorageLimit)?
+		};
+		candidate.walk.evidence_bytes = self
+			.walk
+			.evidence_bytes
+			.checked_add(added)
+			.ok_or(Error::StorageLimit)?;
+		Ok(candidate)
+	}
 	pub(crate) fn cfg(&self) -> (&ssa::RoutineProgram, ssa::BlockId) {
 		(self.input.verified().program(), self.entry)
 	}

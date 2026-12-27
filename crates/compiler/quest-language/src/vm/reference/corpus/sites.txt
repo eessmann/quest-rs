@@ -15,6 +15,7 @@ crates/compiler/quest-compile/src/structured/source/passes/calls.rs#a_definition
 crates/compiler/quest-compile/src/structured/terminal/tests.rs#a_bound_rotation_can_fuse_without_replacing_an_existing_oracle Builder => prior-oracle
 crates/compiler/quest-compile/src/structured/workers/linear/tests.rs#native_synthesis_preserves_the_exact_capture_and_propagates_cancellation from_bound_region => zero-rotation
 crates/compiler/quest-compile/src/structured/workers/linear/tests.rs#zx_reports_declines_failed_phase_checks_and_exhaustion_without_changing_the_snapshot ProgramBuilder => worker-storage
+crates/compiler/quest-compile/src/structured/workers/linear/tests/routines.rs#certified_uses_under_select_and_conjugation_exclude_an_opaque_rotation Builder => worker-rotations
 crates/compiler/quest-compile/tests/artifact_contract.rs#a_later_unrelated_rewrite_cannot_take_a_certified_output_id from_region => synth-leaf
 crates/compiler/quest-compile/tests/artifact_contract.rs#artifact_admission_bounds_deserialization_and_aggregate_matrix_reconstruction ProgramBuilder => matrix-pair
 crates/compiler/quest-compile/tests/artifact_contract.rs#certificate_identities_must_belong_to_the_finite_history from_region => synth-control
