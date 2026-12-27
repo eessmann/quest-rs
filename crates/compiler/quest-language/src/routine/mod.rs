@@ -3,6 +3,13 @@
 
 mod definition;
 mod finite;
+#[cfg_attr(
+	not(test),
+	expect(dead_code, reason = "awaits typed composition and structured import")
+)]
+pub(crate) mod link;
+#[cfg(test)]
+mod link_tests;
 
 pub use finite::FiniteHistory;
 
@@ -104,6 +111,7 @@ struct Entry {
 	width: usize,
 	angles: usize,
 	history: Option<Arc<FiniteHistory>>,
+	lineage: Option<Arc<link::Lineage>>,
 	returns_value: bool,
 	controls: Option<Arc<[ControlState]>>,
 	adjoint: bool,
@@ -155,6 +163,7 @@ impl<K: Kind> Routine<K> {
 				width,
 				angles,
 				history: None,
+				lineage: None,
 				returns_value: row.result != Type::Void,
 				controls: None,
 				adjoint: false,
