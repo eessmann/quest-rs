@@ -2,8 +2,8 @@
 //! before draining its queue so a later root may share an earlier child.
 use super::super::GateBinding;
 use super::{
-	Budget, DispatchId, GateSite, ProfileId, Profiles, PublicationId, Result, Walk, allocation,
-	growth, invalid, storage,
+	Budget, DispatchId, GateSite, ProfileId, Profiles, PublicationId, Result, Signs, Walk,
+	allocation, growth, invalid, storage,
 };
 use crate::{
 	NumericalOperator,
@@ -13,6 +13,14 @@ use crate::{
 	vm::{InterpreterLimits, QuantumBackend, RuntimeCause, RuntimeError, caller, coherent::finite},
 };
 use std::{collections::BTreeMap, sync::Arc};
+
+/// The physical shape at a coherent position before the ordered signs
+/// leave the discovery queue. Wires and angle values belong to each use.
+#[derive(Clone, Copy)]
+pub enum ProfileOperation<'a> {
+	Gate(crate::GateKind, Signs<'a>),
+	Matrix(&'a NumericalOperator, Signs<'a>),
+}
 
 /// A prepared site selects its immutable actuals and only their own publication.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,6 +113,20 @@ impl PreparedInvocations {
 		calls: impl ExactSizeIterator<Item = &'a BoundInvocation>,
 		storage_bytes: usize,
 	) -> Result<Self> {
+		Self::observe(calls, storage_bytes, |_, _| {})
+	}
+
+	/// Visit each active position once per profile. The second argument
+	/// counts executions across the supplied sites, assuming each is taken
+	/// once. None means that this count exceeds usize. An open caller can
+	/// still admit the storage and apply its own step limit at run time.
+	/// # Errors
+	/// As for [Self::new]. Discard observations if preparation fails.
+	pub fn observe<'a>(
+		calls: impl ExactSizeIterator<Item = &'a BoundInvocation>,
+		storage_bytes: usize,
+		mut observe: impl FnMut(ProfileOperation<'_>, Option<usize>),
+	) -> Result<Self> {
 		let mut budget = Budget::new(storage_bytes, storage_bytes);
 		budget.retain(size_of::<Self>())?;
 		let count = calls.len();
@@ -153,7 +175,7 @@ impl PreparedInvocations {
 		let mut layout = finite::Layout::default();
 		let mut matrix = false;
 		for group in order.chunk_by(|a, b| a.0 == b.0) {
-			let (group, part, remaining) = discover(&mut roots, group, budget)?;
+			let (group, part, remaining) = discover(&mut roots, group, budget, &mut observe)?;
 			matrix |= !group.dispatch.profiles.matrices.is_empty();
 			layout.include(&part);
 			budget = remaining;
@@ -312,6 +334,7 @@ fn discover(
 	roots: &mut [Root],
 	order: &[Position],
 	mut budget: Budget,
+	observe: impl FnMut(ProfileOperation<'_>, Option<usize>),
 ) -> Result<(Group, finite::Layout, Budget)> {
 	let (owner, id) = {
 		let first = roots
@@ -350,10 +373,11 @@ fn discover(
 					.iter()
 					.map(|c| c.state() == ControlState::One),
 			);
-			site.profile = Some(walk.include(call.identity().1, signs, 1)?);
+			site.profile =
+				Some(walk.include(call.identity().1, signs, 1, Some(call.repeat().get()))?);
 		}
 	}
-	walk.drain()?;
+	walk.drain(observe)?;
 	drop(walk.pending);
 	walk.budget.pending = 0;
 	let dispatch = FiniteDispatch {

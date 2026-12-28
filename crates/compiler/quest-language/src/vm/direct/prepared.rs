@@ -17,7 +17,9 @@ use crate::{
 	},
 };
 #[doc(hidden)]
-pub use profiles::finite::{CheckedSite, FiniteDispatch, FiniteSite, PreparedInvocations};
+pub use profiles::finite::{
+	CheckedSite, FiniteDispatch, FiniteSite, PreparedInvocations, ProfileOperation,
+};
 use std::{convert::Infallible, sync::Arc};
 
 /// Fixed lanes borrow their complete request. Late-bound lanes receive their
