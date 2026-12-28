@@ -8,11 +8,46 @@ A three-target dense call needs eight, even if its matrix fits in memory.
 
 ## Decision
 
-Every quantum operation remains part of a portable circuit. The QuEST
-executor uses public simulator operations. QuEST owns state updates and
-amplitude exchange during gates. Explicit input, readout and independent
-tests may access amplitudes. Matching, coherent state preparation and
-projector rotations follow the same rule as every other circuit.
+### The backend owns the quantum state
+
+quest-rs constructs, verifies and compiles portable circuits. It selects
+an admitted plan and orchestrates backend calls. The backend owns the live
+state, its representation, updates and any amplitude exchange. A caller
+can hold a register handle without knowing how the backend stores it.
+
+All access to live amplitudes goes through the backend's public API.
+Reserve it for explicit initialisation, requested readout, diagnostics
+and independent tests. Tests may compute their own reference states.
+Never implement a circuit operation by reading or writing amplitudes,
+even through public getters and setters. This applies equally to a single
+entry, a rank's partition and a whole state vector or density matrix.
+Classical input data and gate descriptions may be computed and exchanged
+without access to the live state.
+
+### Initial state loading and coherent state preparation
+
+**Initial state loading** supplies the state from which a run starts.
+Check the input first. Use a public backend initialiser when it supports
+the requested state. For example, the QuEST adapter's
+[`init_pure`](../../crates/runtime/quest/src/register/mod.rs) passes the
+supplied amplitudes to QuEST.
+
+If the backend lacks a suitable initialiser, compile and admit a state
+preparation circuit from a known starting state the backend can establish,
+such as |0…0⟩. Check the plan against the requested input before execution,
+including phase, wire order and norm. This requires no readback from a
+live register. Account for establishing the starting state, the gates,
+scratch and execution work. Agree on the route before collective commitment.
+If neither route can honour the input and budgets, reject before seeding
+or changing the register. Never silently normalise an input, assume a
+reused register is zero, or retry after a backend operation has failed.
+
+**Coherent state preparation** inside an algorithm specifies an operation
+on the incoming state. Keep it as a circuit even when direct loading is
+available. Preserve its action on arbitrary inputs, signed controls,
+adjoint and phase. For example, H and H followed by X both prepare |+⟩
+from |0⟩. On |1⟩ they give |−⟩ and −|−⟩. A loader for |+⟩ therefore
+cannot stand in for either controlled operation.
 
 ### Portable operations
 
@@ -97,6 +132,9 @@ only an amplitude kernel or a record digest.
   partition and the memory already in use.
 - Keeping custom amplitude loops would duplicate state-vector operations
   and communication inside the executor.
+- Treating a loader as a gate would let an implementation overwrite an
+  entangled input. Reconstructing a gate from its first column would
+  leave the remaining columns unspecified.
 - Synthesising every operator from a dense matrix would discard useful
   [sparse structure](https://doi.org/10.48550/arXiv.2203.10236).
   [General synthesis](https://doi.org/10.1103/PhysRevLett.93.130502)
@@ -108,7 +146,7 @@ The [map](https://github.com/eessmann/quest-rs/issues/108) keeps its seven
 steps. [Routines](https://github.com/eessmann/quest-rs/issues/139) keep
 their current migration scope. [Pauli gates and rotations](https://github.com/eessmann/quest-rs/issues/144)
 extend the portable gate set. After cost summaries,
-[patch preparation](https://github.com/eessmann/quest-rs/issues/265) and
+[patch preparation and initial state loading](https://github.com/eessmann/quest-rs/issues/265) and
 [projection operations](https://github.com/eessmann/quest-rs/issues/266)
 can proceed independently. [QSVT](https://github.com/eessmann/quest-rs/issues/146)
 uses those operations and removes the custom execution paths. A new
