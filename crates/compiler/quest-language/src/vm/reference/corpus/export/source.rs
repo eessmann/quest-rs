@@ -186,32 +186,37 @@ fn source_bounds_precede_alias_at_zero_and_source_barriers_still_fail() -> Resul
 			})?;
 		}
 	}
-	let gate = import_gate("gate stop a { barrier a; }", "stop", &Captures::default())?;
-	let (input, files) = template("routine blocked[1] = capture_0; qubit q; blocked q;")?;
-	let caller = input.invoke(&Captures::default(), &[Argument::routine(0, gate)], &files)?;
-	let fresh = reimport(&caller.export_source(ExportLimits::default())?)?;
-	for owner in [&caller, &fresh] {
-		first_failure(
-			owner,
-			InterpreterLimits {
-				steps: 7,
-				..InterpreterLimits::default()
-			},
-			|cause| matches!(cause, RuntimeCause::StepLimit),
-		)?;
-		first_failure(
-			owner,
-			InterpreterLimits {
-				steps: 8,
-				..InterpreterLimits::default()
-			},
-			|cause| {
-				matches!(
-					cause,
-					RuntimeCause::InvalidVerifiedProgram("barrier inside unitary gate")
-				)
-			},
-		)?;
+	for (library, before, at) in [
+		("gate stop a { barrier a; }", 7, 8),
+		("gate stop a { pow(1) @ x a; barrier a; }", 10, 11),
+	] {
+		let gate = import_gate(library, "stop", &Captures::default())?;
+		let (input, files) = template("routine blocked[1] = capture_0; qubit q; blocked q;")?;
+		let caller = input.invoke(&Captures::default(), &[Argument::routine(0, gate)], &files)?;
+		let fresh = reimport(&caller.export_source(ExportLimits::default())?)?;
+		for owner in [&caller, &fresh] {
+			first_failure(
+				owner,
+				InterpreterLimits {
+					steps: before,
+					..InterpreterLimits::default()
+				},
+				|cause| matches!(cause, RuntimeCause::StepLimit),
+			)?;
+			first_failure(
+				owner,
+				InterpreterLimits {
+					steps: at,
+					..InterpreterLimits::default()
+				},
+				|cause| {
+					matches!(
+						cause,
+						RuntimeCause::InvalidVerifiedProgram("barrier inside unitary gate")
+					)
+				},
+			)?;
+		}
 	}
 	Ok(())
 }
@@ -266,4 +271,56 @@ fn a_new_import_of_an_edited_source_gate_keeps_its_detached_checks() -> Result<(
 		}
 	}
 	Ok(())
+}
+
+#[gtest]
+fn an_angle_argument_uses_the_gate_conversion_in_a_nested_import() -> Result<()> {
+	let gate = import_gate(
+		r#"gate rotate(t) a { rz(t) a; }
+ gate half a { rotate(angle[8]("10000000")) a; }"#,
+		"half",
+		&Captures::default(),
+	)?;
+	let (input, files) = template("routine pulse[1] = capture_0; qubit q; pulse q;")?;
+	let caller = input.invoke(&Captures::default(), &[Argument::routine(0, gate)], &files)?;
+	let fresh = reimport(&caller.export_source(ExportLimits::default())?)?;
+	for source in [&caller, &fresh] {
+		columns(source, 1, |i| {
+			vec![(
+				i,
+				C::cis(if i == 0 {
+					-std::f64::consts::FRAC_PI_2
+				} else {
+					std::f64::consts::FRAC_PI_2
+				}),
+			)]
+		})?;
+	}
+	Ok(())
+}
+
+#[gtest]
+fn an_imported_builtin_keeps_its_meaning_across_a_name_collision() -> Result<()> {
+	let gate = import_gate(
+		"gate pulse(t) a { rz(sqrt(t)) a; }",
+		"pulse",
+		&Captures::default(),
+	)?;
+	let (input, files) = template("routine sqrt(t)[1] = capture_0; qubit q; sqrt(0.25) q;")?;
+	let args = [Argument::routine(0, gate)];
+	let owner = input.invoke(&Captures::default(), &args, &files)?;
+	let text = owner.export_source(ExportLimits::default())?;
+	let fresh = reimport(&text)?;
+	columns(&fresh, 1, |i| {
+		vec![(i, C::cis(if i == 0 { -0.25 } else { 0.25 }))]
+	})?;
+	let (input, files) = template(
+		"gate sqrt a { x a; } routine imported(t)[1] = capture_0; qubit q; imported(0.25) q;",
+	)?;
+	let owner = input.invoke(&Captures::default(), &args, &files)?;
+	let error = owner
+		.export_source(ExportLimits::default())
+		.err()
+		.or_fail()?;
+	verify_true!(error.message.contains("imported") && error.message.contains("sqrt"))
 }

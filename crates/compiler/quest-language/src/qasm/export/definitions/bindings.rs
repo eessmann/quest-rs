@@ -131,6 +131,9 @@ impl<'a> Bindings<'a> {
 					} else {
 						modifiers.repeat.get()
 					};
+					if repeat == 1 {
+						self.unit_powers(w, step.scalars.start, arguments, operands)?;
+					}
 					w.power(repeat, modifiers.adjoint)?;
 					for &sign in &modifiers.controls {
 						w.push(if sign == ControlState::One {
@@ -139,28 +142,7 @@ impl<'a> Bindings<'a> {
 							"negctrl @ "
 						})?;
 					}
-					let (signs, wires) = match target {
-						Target::Gate(gate) => {
-							w.push(gate.definition().name)?;
-							(&[][..], operands.as_slice())
-						}
-						Target::Call(id) => {
-							w.name(self.defs.name(*id)?)?;
-							let n = operands
-								.len()
-								.checked_sub(modifiers.controls.len())
-								.ok_or_else(missing)?;
-							let (wires, signs) =
-								operands.split_at_checked(n).ok_or_else(missing)?;
-							(signs, wires)
-						}
-					};
-					w.push("(")?;
-					self.list(w, arguments)?;
-					w.push(")")?;
-					// For a child, index expressions on external controls are evaluated
-					// before the arguments. Refuse to move a fallible check across them.
-					self.places(w, signs, wires)?;
+					self.target(w, *target, modifiers.controls.len(), arguments, operands)?;
 				}
 			}
 			self.checkpoint(step.scalars.start)?;
@@ -189,6 +171,77 @@ impl<'a> Bindings<'a> {
 		}
 		self.finish()
 	}
+	// A source power of one has an evaluation step even though its
+	// normalized repeat matches an unmodified operation. Keep detached
+	// unit factors in the prefix, including before a failing barrier.
+	fn unit_powers(
+		&self,
+		w: &mut Writer<'_>,
+		end: usize,
+		arguments: &[ValueId],
+		operands: &[Place],
+	) -> Result<()> {
+		let inputs = self
+			.instructions
+			.get(self.cursor..end)
+			.ok_or_else(missing)?;
+		let mut units = std::collections::HashSet::new();
+		for item in inputs {
+			if matches!(item.kind,K::Constant(value) if value.to_i128()==Ok(1)) {
+				units.try_reserve(1).map_err(super::super::allocation)?;
+				units.insert(item.results.first().ok_or_else(missing)?.id);
+			} else if !units.is_empty() {
+				for used in item.kind.classical_operands() {
+					units.remove(&used);
+				}
+			}
+		}
+		for used in arguments
+			.iter()
+			.chain(operands.iter().flat_map(|p| &p.indices))
+		{
+			units.remove(used);
+		}
+		for _ in units {
+			w.enter()?;
+			w.push("pow(1) @ ")?;
+			w.leave();
+		}
+		Ok(())
+	}
+	fn target(
+		&mut self,
+		w: &mut Writer<'_>,
+		target: Target,
+		controls: usize,
+		arguments: &[ValueId],
+		operands: &[Place],
+	) -> Result<()> {
+		let (signs, wires) = match target {
+			Target::Gate(gate) => {
+				w.push(gate.definition().name)?;
+				(&[][..], operands)
+			}
+			Target::Call(id) => {
+				w.name(self.defs.name(id)?)?;
+				let n = operands.len().checked_sub(controls).ok_or_else(missing)?;
+				let (wires, signs) = operands.split_at_checked(n).ok_or_else(missing)?;
+				(signs, wires)
+			}
+		};
+		w.push("(")?;
+		for (i, &id) in arguments.iter().enumerate() {
+			if i != 0 {
+				w.push(", ")?;
+			}
+			self.argument(w, id)?;
+		}
+		w.push(")")?;
+		// A child stores explicit controls at the end. Reconstruct
+		// source order and retain all index checks.
+		self.places(w, signs, wires)?;
+		Ok(())
+	}
 	fn places(&mut self, w: &mut Writer<'_>, first: &[Place], rest: &[Place]) -> Result<()> {
 		for (i, p) in first.iter().chain(rest).enumerate() {
 			w.push(if i == 0 { " " } else { ", " })?;
@@ -214,7 +267,25 @@ impl<'a> Bindings<'a> {
 		}
 		Ok(())
 	}
-	pub fn value(&mut self, w: &mut Writer<'_>, id: ValueId) -> Result<()> {
+	// Gate operands use the language's implicit radians conversion. An
+	// explicit float cast would reject angle and bit values on reimport.
+	pub fn argument(&mut self, w: &mut Writer<'_>, id: ValueId) -> Result<()> {
+		let pos = *self.positions.get(&id).ok_or_else(missing)?;
+		let item = self.instructions.get(pos).ok_or_else(missing)?;
+		if let K::GateParameter { value } = item.kind {
+			self.value(w, value)?;
+			return self.checked(pos);
+		}
+		self.value(w, id)
+	}
+	fn checked(&mut self, pos: usize) -> Result<()> {
+		if pos >= self.cursor {
+			self.checkpoint(pos)?;
+			self.cursor = pos.saturating_add(1);
+		}
+		Ok(())
+	}
+	fn value(&mut self, w: &mut Writer<'_>, id: ValueId) -> Result<()> {
 		w.enter()?;
 		let pos = *self.positions.get(&id).ok_or_else(missing)?;
 		let item = self.instructions.get(pos).ok_or_else(missing)?;
@@ -262,6 +333,12 @@ impl<'a> Bindings<'a> {
 				w.push(")")?;
 			}
 			K::Builtin { name, arguments } => {
+				if self.defs.caller_functions.contains(name.as_str()) {
+					return Err(unsupported(&format!(
+						"routine {} uses builtin {name} shadowed by a caller declaration",
+						self.name
+					)));
+				}
 				w.name(name)?;
 				w.push("(")?;
 				self.list(w, arguments)?;
@@ -273,11 +350,7 @@ impl<'a> Bindings<'a> {
 				self.value(w, *value)?;
 				w.push(")")?;
 			}
-			K::GateParameter { value } => {
-				w.push("float[64](")?;
-				self.value(w, *value)?;
-				w.push(")")?;
-			}
+
 			K::Array { values } => {
 				w.push("{")?;
 				self.list(w, values)?;
@@ -291,13 +364,11 @@ impl<'a> Bindings<'a> {
 			}
 			_ => return Err(self.refused()),
 		}
-		if pos >= self.cursor
-			&& !matches!(
-				item.kind,
-				K::Constant(_) | K::Capture { .. } | K::Load { .. } | K::Array { .. }
-			) {
-			self.checkpoint(pos)?;
-			self.cursor = pos.saturating_add(1);
+		if !matches!(
+			item.kind,
+			K::Constant(_) | K::Capture { .. } | K::Load { .. } | K::Array { .. }
+		) {
+			self.checked(pos)?;
 		}
 		w.leave();
 		Ok(())

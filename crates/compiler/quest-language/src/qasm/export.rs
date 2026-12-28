@@ -236,18 +236,56 @@ impl Writer<'_> {
 		}
 		self.push(name)
 	}
+	// Finite insertion evaluates *all* indexed places before the fragment.
+	// A let binding uses that same place evaluation and retains the resulting
+	// index across measurements, conditional arms and subsequent writes.
+	fn finite_bindings(&mut self, qubits: &[Expression]) -> Result<Option<String>> {
+		#[cfg(feature = "templates")]
+		if let Some(defs) = self.checked
+			&& qubits
+				.iter()
+				.any(|q| matches!(q.kind, ExpressionKind::Index(..)))
+		{
+			let prefix = format!("quest_{}_fragment{}_", defs.namespace, self.text.len());
+			for (index, place) in qubits.iter().enumerate() {
+				if matches!(place.kind, ExpressionKind::Index(..)) {
+					self.push(&format!("let {prefix}{index} = "))?;
+					self.expression(place)?;
+					self.push(";\n")?;
+				}
+			}
+			return Ok(Some(prefix));
+		}
+		let _ = qubits;
+		Ok(None)
+	}
+	fn finite_qubit(
+		&mut self,
+		qubits: &[Expression],
+		index: usize,
+		bindings: Option<&str>,
+	) -> Result<()> {
+		let place = qubits
+			.get(index)
+			.ok_or_else(|| unsupported("finite qubit index"))?;
+		if let Some(prefix) = bindings
+			&& matches!(place.kind, ExpressionKind::Index(..))
+		{
+			self.enter()?;
+			self.push(&format!("{prefix}{index}"))?;
+			self.leave();
+			return Ok(());
+		}
+		self.expression(place)
+	}
 	fn finite_operation(
 		&mut self,
 		operation: &crate::semantic::finite::FiniteOperation,
 		qubits: &[Expression],
 		bits: &[Expression],
+		bindings: Option<&str>,
 	) -> Result<()> {
 		use crate::semantic::finite::FiniteOperation as F;
-		let qubit = |index: usize| {
-			qubits
-				.get(index)
-				.ok_or_else(|| unsupported("finite qubit index"))
-		};
 		let bit = |index: usize| {
 			bits.get(index)
 				.ok_or_else(|| unsupported("finite bit index"))
@@ -306,19 +344,19 @@ impl Writer<'_> {
 					if i != 0 {
 						self.push(", ")?;
 					}
-					self.expression(qubit(*target)?)?;
+					self.finite_qubit(qubits, *target, bindings)?;
 				}
 				self.push(";")?;
 			}
 			F::Measure { qubit: q, bit: b } => {
 				self.expression(bit(*b)?)?;
 				self.push(" = measure ")?;
-				self.expression(qubit(*q)?)?;
+				self.finite_qubit(qubits, *q, bindings)?;
 				self.push(";")?;
 			}
 			F::Reset(q) => {
 				self.push("reset ")?;
-				self.expression(qubit(*q)?)?;
+				self.finite_qubit(qubits, *q, bindings)?;
 				self.push(";")?;
 			}
 			F::Barrier(targets) => {
@@ -327,7 +365,7 @@ impl Writer<'_> {
 					if i != 0 {
 						self.push(", ")?;
 					}
-					self.expression(qubit(*q)?)?;
+					self.finite_qubit(qubits, *q, bindings)?;
 				}
 				self.push(";")?;
 			}
@@ -339,7 +377,7 @@ impl Writer<'_> {
 				self.push(if *expected { "if (bool(" } else { "if (!bool(" })?;
 				self.expression(bit(*b)?)?;
 				self.push(")) { ")?;
-				self.finite_operation(operation, qubits, bits)?;
+				self.finite_operation(operation, qubits, bits, bindings)?;
 				self.push(" }")?;
 			}
 			F::Oracle { .. } | F::Payload { .. } => {
@@ -403,8 +441,9 @@ impl Writer<'_> {
 				qubits,
 				bits,
 			} => {
+				let bindings = self.finite_bindings(qubits)?;
 				for operation in operations {
-					self.finite_operation(operation, qubits, bits)?;
+					self.finite_operation(operation, qubits, bits, bindings.as_deref())?;
 					self.push("\n")?;
 				}
 				Ok(())

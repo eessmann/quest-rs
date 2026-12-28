@@ -406,3 +406,106 @@ fn bound_and_symbolic_imports_keep_scheduled_order_and_controlled_phase() -> Res
 	}
 	Ok(())
 }
+
+#[gtest]
+fn aliases_never_turn_a_gate_call_into_a_modifier() -> Result<()> {
+	let mut builder = QuantumRegionBuilder::new(1, 0)?;
+	builder.gate(Gate::X, &[builder.qubit(0)?], &[])?;
+	let gate = Routine::<Unitary>::from_region(&builder.finish()?, CompileLimits::default())?;
+	for first in [
+		"adjoint", "routine", "oracle", "negctrl", "pow", "inv", "ctrl",
+	] {
+		let (input, files) = template(&format!(
+			"routine {first}[1] = capture_0; routine flip[1] = capture_1; qubit q; flip q;"
+		))?;
+		let caller = input.invoke(
+			&Captures::default(),
+			&[
+				Argument::routine(0, gate.clone()),
+				Argument::routine(1, gate.clone()),
+			],
+			&files,
+		)?;
+		let text = caller.export_source(ExportLimits::default())?;
+		verify_eq!(text.matches("gate ").count(), 1)?;
+		let fresh = reimport(&text).with_failure_message(|| format!("alias {first}: {text}"))?;
+		columns(&fresh, 1, |i| vec![(i ^ 1, C::ONE)])?;
+	}
+	Ok(())
+}
+
+#[gtest]
+fn finite_indices_bind_before_measurements_and_retain_earlier_errors() -> Result<()> {
+	use crate::{
+		SourceMap,
+		classical::ValueError,
+		semantic::{
+			builder::{Bool, Builder, Int, imports::GateImports as _},
+			finite::FiniteOperation as F,
+		},
+		ssa::RepeatCount,
+		vm::RuntimeCause,
+	};
+	let mut builder = QuantumRegionBuilder::new(1, 0)?;
+	builder.gate(Gate::X, &[builder.qubit(0)?], &[])?;
+	let flip = Routine::<Unitary>::from_region(&builder.finish()?, CompileLimits::default())?;
+	for divide in [false, true] {
+		let mut b = Builder::new()?;
+		let _handle = b.import_gate("flip", flip.clone())?;
+		let m = b.qubit("m", 1)?;
+		let q = b.qubit("q", 2)?;
+		let bit = b.output("b", &b.bitstring::<1>("0")?)?;
+		let index = b.read(&bit)?.cast::<Bool>()?.cast::<Int<64>>()?;
+		let index = if divide {
+			b.integer::<64>(1)?.divide(&index)?
+		} else {
+			index
+		};
+		let wires = [m, b.index(&q, &index)?];
+		b.append_finite_fragment(
+			vec![
+				F::Measure { qubit: 0, bit: 0 },
+				F::Call {
+					declaration: 0,
+					arguments: vec![],
+					targets: vec![1],
+					controls: vec![],
+					adjoint: false,
+					repeat: RepeatCount::ONE,
+				},
+			],
+			&wires,
+			&[bit],
+		)?;
+		let (files, limits) = Files::new(SourceMap::default(), vec![], CompileLimits::default())?;
+		let caller = Invocation::structured(b, &Captures::default(), &files, limits)?;
+		let text = caller.export_source(ExportLimits::default())?;
+		let fresh = reimport(&text)?;
+		for source in [&caller, &fresh] {
+			let entry = source.verified().runnable().or_fail()?;
+			let limits = InterpreterLimits::default();
+			let dispatch = prepare_dispatch(entry, limits)?;
+			let inputs = RunInputs::default();
+			for prepared in [false, true] {
+				let mut state = Vector::new(3, 1, 73);
+				let result = if prepared {
+					direct::run_prepared(entry, &dispatch, &mut state, &inputs, limits)
+				} else {
+					direct::run(entry, &mut state, &inputs, limits)
+				};
+				if divide {
+					let error = result.err().or_fail()?;
+					verify_true!(matches!(
+						error.cause,
+						RuntimeCause::Value(ValueError::DivisionByZero)
+					))?;
+					verify_eq!(error.completed_measurements, 0)?;
+				} else {
+					verify_eq!(result?.completed_measurements, 1)?;
+					state.check(&[(3, C::ONE)])?;
+				}
+			}
+		}
+	}
+	Ok(())
+}

@@ -21,8 +21,9 @@ use std::{
 pub(super) struct Definitions<'a> {
 	pub source: &'a Invocation,
 	aliases: HashMap<&'a str, RoutineId>,
+	caller_functions: HashSet<&'a str>,
 	names: HashMap<RoutineId, Cow<'a, str>>,
-	namespace: usize,
+	pub(super) namespace: usize,
 }
 
 fn imports(
@@ -59,6 +60,26 @@ impl<'a> Definitions<'a> {
 		names.try_reserve(count).map_err(super::allocation)?;
 		let table = source.verified().program();
 		let namespace = namespace(source)?;
+		// Calls are resolved in a single function namespace on reimport. Avoid
+		// giving an imported gate the spelling of a retained classical builtin.
+		let mut builtins = HashSet::new();
+		let mut caller_functions = HashSet::new();
+		if count != 0 {
+			for item in table.blocks.iter().flat_map(|block| &block.instructions) {
+				if let ssa::InstructionKind::Builtin { name, .. } = &item.kind {
+					builtins.try_reserve(1).map_err(super::allocation)?;
+					builtins.insert(name.as_str());
+				}
+			}
+			for statement in &source.syntax().statements {
+				if let S::GateDeclaration { name, .. } | S::Subroutine { name, .. } =
+					&statement.kind
+				{
+					caller_functions.try_reserve(1).map_err(super::allocation)?;
+					caller_functions.insert(name.as_str());
+				}
+			}
+		}
 		for ((name, span, effectful), &id) in imports(source) {
 			let kind = table.routine(id).ok_or_else(missing)?.kind;
 			if effectful || kind != RoutineKind::Unitary {
@@ -74,13 +95,21 @@ impl<'a> Definitions<'a> {
 				));
 			}
 			aliases.insert(name, id);
-			if Writer::identifier(name) && crate::GateKind::lookup(name).is_none() {
+			// "adjoint" is legal as a variable, but the operation parser
+			// always reads it as a modifier. "routine" and "oracle" remain
+			// ordinary operation names unless a capture declaration follows.
+			if !builtins.contains(name)
+				&& name != "adjoint"
+				&& Writer::identifier(name)
+				&& crate::GateKind::lookup(name).is_none()
+			{
 				names.entry(id).or_insert(Cow::Borrowed(name));
 			}
 		}
 		Ok(Self {
 			source,
 			aliases,
+			caller_functions,
 			names,
 			namespace,
 		})
@@ -452,7 +481,7 @@ impl<'a> Definitions<'a> {
 						w.radians(value)?;
 					}
 				}
-				RoutineAngle::Value(id) => bindings.value(w, *id)?,
+				RoutineAngle::Value(id) => bindings.argument(w, *id)?,
 			}
 			w.leave();
 		}
@@ -521,9 +550,6 @@ impl Writer<'_> {
 // Keep generated formals and private children separate from the source
 // names even when a user deliberately chose our usual prefix.
 fn namespace(source: &Invocation) -> Result<usize> {
-	if source.declarations().is_empty() {
-		return Ok(0);
-	}
 	let table = source.verified().program();
 	let mut taken = HashSet::new();
 	let names =
