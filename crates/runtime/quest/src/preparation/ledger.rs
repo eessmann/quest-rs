@@ -288,7 +288,6 @@ impl<'library> Requests<'library> {
 	/// An oracle body reached under this control profile. Discovery records the body
 	/// and every profile it reaches through nested calls; its matrix variants are
 	/// requested at `admit`, once every profile is known.
-	#[cfg(any(test, feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
 	pub(crate) fn oracle(
 		&mut self,
 		fragment: &OracleFragment,
@@ -332,23 +331,24 @@ impl<'library> Requests<'library> {
 		self.fixed(bytes)
 	}
 
-	#[cfg_attr(
-		not(test),
-		expect(dead_code, reason = "used by the finite owner at cutover")
-	)]
 	pub(crate) fn finite_matrix(
 		&mut self,
 		matrix: &NumericalOperator,
 		signs: &[bool],
 	) -> Result<MatrixId> {
-		self.source(|sources, available| Ok(sources.retain_matrix(matrix, available)?))?;
-		self.matrices.request(
-			Source::Capture(matrix),
-			signs,
-			self.width,
-			&self.inputs,
-			&mut self.budget,
-		)
+		self.sources.retain_matrix(matrix, |retained, lookup| {
+			self.matrices.request(
+				Source::Finite {
+					matrix,
+					retained,
+					lookup,
+				},
+				signs,
+				self.width,
+				&self.inputs,
+				&mut self.budget,
+			)
+		})
 	}
 
 	#[cfg_attr(

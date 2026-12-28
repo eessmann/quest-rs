@@ -215,6 +215,35 @@ fn repeated_gates_rebind_angles_wires_and_direction_but_reject_another_publicati
 			verify_that!(register.amplitude(i)?.im, near(expected.im, 1e-13))?;
 		}
 	}
+	// Neither the input proof of a different verified snapshot nor a
+	// projected lane table may enter portable execution, even if the
+	// unfiltered dispatch of the latter is valid for these inputs.
+	register.init_zero()?;
+	let inputs = RunInputs::default();
+	let stale = select_program(complex_flip()?, 1)?;
+	let other_proof = stale.runnable().or_fail()?.admit::<Error>(&inputs)?;
+	let projected = direct::prepared::prepare_projected(entry, limits, &|_, _| false)?;
+	let valid_proof = dispatch.admit_inputs::<Error>(&inputs)?;
+	for (candidate, proof) in [(&dispatch, &other_proof), (&projected, &valid_proof)] {
+		let failure = candidate
+			.run_admitted(
+				&mut Apply {
+					register: &mut register,
+					operations: &mut operations,
+					pools: &pools,
+					matrices: vec![],
+				},
+				proof,
+				limits,
+			)
+			.err()
+			.or_fail()?;
+		verify_true!(matches!(
+			failure.cause,
+			RuntimeCause::InvalidVerifiedProgram(_)
+		))?;
+		verify_eq!(register.amplitude(0)?, Complex64::ONE)?;
+	}
 	// The second publication is valid for the same snapshot. Its late-bound
 	// IDs cannot address the first publication's native operations.
 	let outcome = direct::run_prepared(
@@ -259,7 +288,9 @@ fn select_program(matrix: NumericalOperator, repeat: usize) -> Result<VerifiedRo
 	Ok(invocation.verified().clone())
 }
 
-pub(super) fn matrix_routine(matrix: NumericalOperator) -> Result<Routine<Numerical>> {
+pub(in crate::execution) fn matrix_routine(
+	matrix: NumericalOperator,
+) -> Result<Routine<Numerical>> {
 	let mut builder = QuantumRegionBuilder::new(1, 0)?;
 	builder.numerical(matrix, &[builder.qubit(0)?], &[])?;
 	Ok(Routine::<Numerical>::from_region(
@@ -270,7 +301,7 @@ pub(super) fn matrix_routine(matrix: NumericalOperator) -> Result<Routine<Numeri
 	)?)
 }
 
-pub(super) fn complex_flip() -> Result<NumericalOperator> {
+pub(in crate::execution) fn complex_flip() -> Result<NumericalOperator> {
 	Ok(NumericalOperator::from_fn(
 		2,
 		MatrixPolicy::default(),
@@ -503,7 +534,32 @@ fn channels_and_resets_are_admitted_together_before_a_density_run() -> Result<()
 		&RunInputs::default(),
 		limits,
 	)?;
-	verify_eq!(register.entry(2, 2)?, Complex64::ONE)
+	verify_eq!(register.entry(2, 2)?, Complex64::ONE)?;
+	// The same admission also drives the native prepared-program backend.
+	// The observer above independently checks each allocation.
+	let args = RunInputs::default();
+	let inputs_fingerprint = inputs.fingerprint;
+	let inputs = dispatch.admit_inputs::<Error>(&args)?;
+	for _ in 0..2 {
+		register.init_zero()?;
+		register.x(2)?;
+		let token = stamp.admit_run(RegisterShape::of(&register), &inputs_fingerprint)?;
+		stamp.verify_token(&token, RegisterShape::of(&register))?;
+		let output = register.run_admitted(|register| -> Result<_> {
+			Ok(operations.run_admitted(&pools, register, &inputs, limits)?)
+		})?;
+		verify_eq!(output.completed_resets, 2)?;
+		verify_eq!(output.completed_measurements, 0)?;
+		for row in 0..8 {
+			for col in 0..8 {
+				verify_eq!(
+					register.entry(row, col)?,
+					Complex64::from(f64::from(row == 2 && col == 2))
+				)?;
+			}
+		}
+	}
+	Ok(())
 }
 
 /// Edit only the two caller modifiers, then check the edited graph with

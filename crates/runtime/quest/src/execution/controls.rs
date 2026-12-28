@@ -28,7 +28,6 @@ pub struct NativeControls {
 	pub(crate) phase_targets: Vec<i32>,
 }
 impl NativeControls {
-	#[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
 	pub(super) fn new(controls: &[Control], target: Option<i32>) -> Result<Self> {
 		let mut result = Self::with_capacity(controls.len(), target.is_some())?;
 		result.load(

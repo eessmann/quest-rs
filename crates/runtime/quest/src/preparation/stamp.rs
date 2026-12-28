@@ -88,7 +88,7 @@ impl<'env> Stamp<'env> {
 		}
 	}
 	/// State vectors of exactly this width, for an owner with no numerical admission.
-	#[cfg(feature = "qsvt")]
+	#[cfg(any(test, feature = "qsvt"))]
 	pub(crate) const fn state_vector(environment: &'env RuntimeResources, width: usize) -> Self {
 		Self::new(environment, Width::Exact(width), false, None)
 	}

@@ -92,6 +92,7 @@ pub(in crate::vm) use profiles::{PreparedCall, ProfileId};
 
 #[derive(Debug)]
 struct Publication {
+	entry: crate::ssa::BlockId,
 	program: VerifiedRoutineProgram,
 	projected: bool,
 	profiles: profiles::Profiles,
@@ -114,6 +115,55 @@ pub enum GateBinding {
 pub struct PreparedDispatch(Arc<Publication>);
 
 impl PreparedDispatch {
+	// Keep the runnable private. A projected dispatch must never make its
+	// original program available for unfiltered execution.
+	fn runnable(&self) -> Runnable<'_> {
+		Runnable {
+			verified: &self.0.program,
+			entry: self.0.entry,
+		}
+	}
+
+	/// Number of allocated wires, excluding the procedures' reference slots.
+	#[doc(hidden)]
+	#[must_use]
+	pub fn num_qubits(&self) -> Option<usize> {
+		self.0
+			.program
+			.program()
+			.slots
+			.iter()
+			.try_fold(0usize, |n, slot| n.checked_add(super::slot_width(slot)))
+	}
+
+	/// Bytes of owned results for one shot of this publication.
+	#[doc(hidden)]
+	#[must_use]
+	pub fn output_storage(&self) -> Option<usize> {
+		crate::vm::storage::output_storage_inner(&self.0.program.program().slots)
+	}
+
+	/// Check an immutable input set once before running a batch.
+	#[doc(hidden)]
+	pub fn admit_inputs<'a, E>(
+		&self,
+		inputs: &'a RunInputs,
+	) -> Result<super::AdmittedInputs<'a>, RuntimeError<E>> {
+		self.runnable().admit(inputs)
+	}
+
+	/// Execute a portable dispatch with the checked inputs of this snapshot.
+	/// Projected dispatches still require their owning terminal publication.
+	#[doc(hidden)]
+	pub fn run_admitted<B: super::QuantumBackend>(
+		&self,
+		backend: &mut B,
+		inputs: &super::AdmittedInputs<'_>,
+		limits: InterpreterLimits,
+	) -> Result<super::RunOutput, RuntimeError<B::Error>> {
+		super::run_admitted(self.runnable(), self, backend, inputs, limits)
+	}
+
 	/// Resolve a lane only within the publication that issued it.
 	#[doc(hidden)]
 	#[must_use]
@@ -238,7 +288,7 @@ impl PreparedDispatch {
 
 impl Publication {
 	fn reserve(
-		program: &VerifiedRoutineProgram,
+		runnable: Runnable<'_>,
 		limit: usize,
 		peak: usize,
 		projection: Option<&Projection<'_>>,
@@ -248,6 +298,7 @@ impl Publication {
 		const BASE: usize =
 			size_of::<PreparedDispatch>() + size_of::<[usize; 2]>() + size_of::<Publication>();
 		let storage_limit = || Fault::bare(RuntimeCause::StorageLimit).finish();
+		let program = runnable.verified;
 		let (profiles, base, candidates) =
 			profiles::discover(program, BASE, limit, peak, projection)?;
 		let capacity = limit
@@ -266,6 +317,7 @@ impl Publication {
 			.filter(|&n| n <= limit)
 			.ok_or_else(storage_limit)?;
 		Ok(Self {
+			entry: runnable.entry,
 			program: program.clone(),
 			projected: projection.is_some(),
 			profiles,
@@ -320,7 +372,7 @@ fn prepare(
 	let blocks = program
 		.reachable_blocks()
 		.filter(|block| block.region == table.entry);
-	let mut publication = Publication::reserve(program, limit, limits.storage_bytes, projection)?;
+	let mut publication = Publication::reserve(runnable, limit, limits.storage_bytes, projection)?;
 	if publication.entries.capacity() == 0 {
 		return Ok(PreparedDispatch(Arc::new(publication)));
 	}
