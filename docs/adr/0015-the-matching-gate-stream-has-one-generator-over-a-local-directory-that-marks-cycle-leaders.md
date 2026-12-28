@@ -6,7 +6,7 @@ A matching encoding's gate stream is generated in exactly one place, from a **ma
 - each colour's walks visit exactly its records;
 - every record lies in the header's domain, and the records' count and digest match the header.
 
-The stream is verified against the direct matching kernel, never against a second copy of itself (ADR-0002). [ADR 0037](0037-qsvt-is-built-from-ordinary-routines.md) replaces that kernel with a comparison against the source matrix and the native kernel.
+The gate stream is checked against independently constructed small matrices ([ADR 0002](0002-independent-verifiers-are-deliberate-duplication.md)). Check the selected block against its source and the full matching operation in both directions. [ADR 0041](0041-prepare-gate-circuits-for-the-actual-deployment.md) retires the dedicated matching executors.
 
 ## Considered Options
 
@@ -14,11 +14,11 @@ The stream is verified against the direct matching kernel, never against a secon
 - **A directory that hides leader status**, so the generator walks the whole cycle from every member to find its minimum: O(ΣL²) lookups. A shift-like colour is one cycle as long as the system, so N = 65,536 costs about 8.6·10⁹ lookups per pass. At the time, a degree-d QSVT transform replayed its source 2d times. The standard schedule now shares d queries across both response states.
 - **Stopping each walk at the first smaller member.** It is still quadratic for ascending cycles, which is exactly the shift-like case.
 - **A visited set inside the generator.** It breaks the generator's constant workspace, and on MPI each rank would need state the size of the whole encoding.
-- **An MPI directory for loaded matchings**, so a persisted matching could be replayed gate by gate across ranks. Every lookup was a broadcast, and only tests used it. Fused native preparation is the production path.
+- **An MPI directory for loaded matchings**, so a persisted matching could be replayed gate by gate across ranks. Every lookup was a broadcast, and only tests used it. Keep that cost visible when planning distributed generation.
 
 ## Consequences
 
-- Every directory is local. Nothing in the stream accounts communication, and a loaded matching reaches native execution only through fused preparation.
+- Keep local traversal and cycle leaders. For distributed inputs, [ADR 0041](0041-prepare-gate-circuits-for-the-actual-deployment.md) permits bounded coordination of gate descriptions across shards, including persisted matchings. All ranks agree on one stream without gathering the matrix. Charge the coordination separately. Only QuEST moves register amplitudes during gates.
 - A directory that computes its records on demand marks its leaders the same way. For one whose cycles are all fixed points or transpositions, a record leads iff its source is at most its destination.
 - Leader status belongs to the traversal, not to the frozen matching record, so the record's ten-word encoding is unchanged (ADR-0007).
 

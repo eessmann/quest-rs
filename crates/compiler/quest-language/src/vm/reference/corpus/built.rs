@@ -66,6 +66,7 @@ fn every_construction_site_has_a_disposition() -> Result<()> {
 		("adjoint", adjoint()?),
 		("select-conjugation", select_conjugation()?),
 		("opaque-pair", opaque_pair()?),
+		("worker-rotations", worker_rotations()?),
 		("increment", increment()?),
 		("update", update()?),
 		("observe", observe()?),
@@ -79,6 +80,40 @@ fn every_construction_site_has_a_disposition() -> Result<()> {
 		verify_true!(counts.insert(name, rows).is_none())?;
 	}
 	verify_eq!(counts, required)
+}
+
+// The compiler worker exercises an opaque pi rotation next to a
+// repeated select. Write out one complete use, including both outside
+// directions and both selector polarities, for the independent interpreter.
+fn worker_rotations() -> Result<Builder> {
+	let mut b = Builder::new()?;
+	let q = b.qubit("q", 1)?;
+	let selector = b.qubit("selector", 1)?;
+	let theta = [b.floating(0.15)?];
+	let target = std::slice::from_ref(&q);
+	b.gate(GateKind::Rz, &theta, target)?;
+	let wires = [selector, q.clone()];
+	b.gate_with_modifiers(
+		GateKind::Rz,
+		&theta,
+		&wires,
+		&[Modifier::Control {
+			positive: false,
+			count: 1,
+		}],
+	)?;
+	b.gate_with_modifiers(GateKind::Rz, &theta, target, &[Modifier::Adjoint])?;
+	b.gate_with_modifiers(
+		GateKind::Rz,
+		&theta,
+		&wires,
+		&[Modifier::Control {
+			positive: true,
+			count: 1,
+		}],
+	)?;
+	b.gate(GateKind::Rz, &[b.floating(std::f64::consts::PI)?], target)?;
+	Ok(b)
 }
 
 fn opaque_pair() -> Result<Builder> {

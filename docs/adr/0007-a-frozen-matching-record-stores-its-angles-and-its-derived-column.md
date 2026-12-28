@@ -1,6 +1,6 @@
 # A frozen matching record stores its angles and its derived column
 
-A frozen matching record keeps both its gate angles (θ and φ) and its column (cosine, sine and phase). The angles are the source of truth. The column is derived from them once, when the record is made, and is never recomputed: not on load, not on another rank, not on another machine. Gate replay reads the angles; native fused execution and the record digest read the column. So each consumer sees exactly the bits the record was frozen with.
+A frozen matching record keeps both its gate angles (θ and φ) and its column (cosine, sine and phase). The angles are the source of truth. The column is derived from them once, when the record is made, and is never recomputed: not on load, not on another rank, not on another machine. Gate replay reads the angles and the record digest reads the column. So each consumer sees exactly the bits the record was frozen with.
 
 The record digest in the matching header covers only the column's seven words. The angles are bound to the column in two ways: when records are decoded, they must agree with it within 1e-12; on disk, each bucket's semantic SHA-256 covers them bit for bit.
 
@@ -12,8 +12,8 @@ The record digest in the matching header covers only the column's seven words. T
 
 ## Consequences
 
-- A record is 24 bytes larger than a bare column. Every shard carries the angles, including the shards that native execution owns and never replays.
+- A record is 24 bytes larger than a bare column. Every shard carries the angles used to generate gates.
 - The 1e-12 agreement check runs only where records are decoded. A record built in memory is consistent by construction.
-- Every path's encoding descriptor is derived from the matching header alone, so the angles never enter an identity. Decided in [Matching gate stream: one generator behind MatchingResource](https://github.com/eessmann/quest-rs/issues/13).
+- The encoding descriptor is derived from the matching header. [ADR 0041](0041-prepare-gate-circuits-for-the-actual-deployment.md) also requires agreement on the admitted gate stream, which includes the actual angles. Decided in [Matching gate stream: one generator behind MatchingResource](https://github.com/eessmann/quest-rs/issues/13).
 
 Decided in [Frozen matching record: one record and manifest in quest-qsvt](https://github.com/eessmann/quest-rs/issues/8).

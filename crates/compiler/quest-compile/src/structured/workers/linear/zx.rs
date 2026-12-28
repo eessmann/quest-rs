@@ -9,7 +9,7 @@ use super::{
 use crate::{
 	optimizer::Client,
 	structured::{
-		edit::{Item, ResolvedGate, View},
+		edit::{Editor, Graph, Item, ResolvedGate, View},
 		exact::Wire,
 	},
 };
@@ -148,62 +148,97 @@ pub fn optimize_zx(
 	seed: u64,
 	limits: Limits,
 ) -> Result<(VerifiedProgram, StructuredZxReport)> {
-	let mut report = StructuredZxReport {
-		claim: ScopedClaim::unchanged(OptimizerSnapshot::Structured(source.snapshot())),
-		accepted: Vec::new(),
-		skipped: Vec::new(),
-	};
 	let admission = match super::admit(&source) {
 		Ok(admission) => admission,
 		Err(error) => {
-			report.skipped.push(StructuredSkippedCandidate {
-				occurrences: vec![],
-				reason: error.to_string(),
-			});
+			let report = StructuredZxReport::skipped(&source, &error);
 			return Ok((source, report));
 		}
 	};
-	let mut editor = editor(&source, captures, admission)?;
-	let mut edit = ZxEdit {
+	let editor = editor(&source, captures, admission)?;
+	let pass = crate::StructuredZxPass {
 		client,
 		seed,
 		limits,
-		requests: 0,
-		windows: Vec::new(),
-		proofs: Vec::new(),
-		report,
 	};
-	for block in source.blocks() {
-		let handle = source.block_handle(block.id).ok_or(Error::InvalidId)?;
-		let view = editor.block(handle)?;
-		editor.work().charge(block.instructions.len())?;
-		edit.block(handle, &view)?;
+	let (result, (report, _)) = pass.apply(&source, editor)?;
+	Ok((result, report))
+}
+impl StructuredZxReport {
+	fn new(source: &impl Graph) -> Self {
+		Self {
+			claim: ScopedClaim::unchanged(OptimizerSnapshot::Structured(source.snapshot())),
+			accepted: Vec::new(),
+			skipped: Vec::new(),
+		}
 	}
-	let ZxEdit {
-		windows,
-		proofs,
-		mut report,
-		..
-	} = edit;
-	if windows.is_empty() {
-		return Ok((source, report));
-	}
-	let edited = editor.apply(windows)?;
-	if proofs.len() != edited.rewrites.len() {
-		return Err(Error::InvalidId.into());
-	}
-	for ((interface, seed, certificate), rewrite) in proofs.into_iter().zip(edited.rewrites) {
-		report.accepted.push(StructuredExactCertificate {
-			occurrences: rewrite.inputs,
-			interface: interface.into_iter().map(|w| (w.slot, w.index)).collect(),
-			seed,
-			certificate,
-			outputs: rewrite.outputs,
+
+	pub(in crate::structured::workers) fn skipped(
+		source: &impl Graph,
+		error: &StructuredWorkerError,
+	) -> Self {
+		let mut report = Self::new(source);
+		report.skipped.push(StructuredSkippedCandidate {
+			occurrences: vec![],
+			reason: error.to_string(),
 		});
+		report
 	}
-	report.claim = report.claim.changed(
-		OptimizerSnapshot::Structured(edited.program.snapshot()),
-		PassClaim::ExactReplayed,
-	);
-	Ok((edited.program, report))
+}
+
+impl crate::StructuredZxPass<'_> {
+	pub(in crate::structured::workers) fn apply<P: Graph + Clone>(
+		self,
+		source: &P,
+		mut editor: Editor<'_, P>,
+	) -> Result<(P, (StructuredZxReport, usize))> {
+		let Self {
+			client,
+			seed,
+			limits,
+		} = self;
+		let report = StructuredZxReport::new(source);
+		let mut edit = ZxEdit {
+			client,
+			seed,
+			limits,
+			requests: 0,
+			windows: Vec::new(),
+			proofs: Vec::new(),
+			report,
+		};
+		for block in source.blocks() {
+			let handle = source.handle(block.id).ok_or(Error::InvalidId)?;
+			let view = editor.block(handle)?;
+			editor.work().charge(block.instructions.len())?;
+			edit.block(handle, &view)?;
+		}
+		let ZxEdit {
+			windows,
+			proofs,
+			mut report,
+			..
+		} = edit;
+		if windows.is_empty() {
+			return Ok((source.clone(), (report, editor.work().used)));
+		}
+		let edited = editor.apply(windows)?;
+		if proofs.len() != edited.rewrites.len() {
+			return Err(Error::InvalidId.into());
+		}
+		for ((interface, seed, certificate), rewrite) in proofs.into_iter().zip(edited.rewrites) {
+			report.accepted.push(StructuredExactCertificate {
+				occurrences: rewrite.inputs,
+				interface: interface.into_iter().map(|w| (w.slot, w.index)).collect(),
+				seed,
+				certificate,
+				outputs: rewrite.outputs,
+			});
+		}
+		report.claim = report.claim.changed(
+			OptimizerSnapshot::Structured(edited.program.snapshot()),
+			PassClaim::ExactReplayed,
+		);
+		Ok((edited.program, (report, edited.work)))
+	}
 }

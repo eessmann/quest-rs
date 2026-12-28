@@ -42,9 +42,9 @@ pub struct StructuredRotationCertificate {
 pub struct StructuredSynthesisReport {
 	pub(super) claim: crate::ScopedClaim,
 	pub rotations: Vec<StructuredRotationCertificate>,
-	/// An exact classical trace count, or maximum-path count through an acyclic CFG.
-	/// A trace must complete without inputs or quantum observations within fixed budgets.
-	/// Unproved cycles or observations retain local certificates without a global claim.
+	/// Counts certified replacements through a bounded deterministic trace
+	/// or the longest acyclic path, including fixed repeats and broadcast
+	/// lanes. Unknown multiplicities or unsupported effects stay local.
 	pub(super) operator_error_bound: Option<RBig>,
 }
 impl StructuredSynthesisReport {
