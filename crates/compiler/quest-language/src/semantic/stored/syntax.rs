@@ -9,7 +9,6 @@ use crate::{
 		ScalarKind, Statement, StatementKind as S, Type,
 	},
 };
-use std::cell::Cell;
 
 // Store a block's statement fields before its nested blocks. This keeps the
 // large statement match and vector allocation frames off the recursive path.
@@ -389,14 +388,12 @@ pub enum Form {
 #[derive(Clone, Copy)]
 struct Context<'a> {
 	files: &'a Files,
-	nodes: &'a Cell<usize>,
 	level: Level,
 	form: Form,
 }
 
 impl Context<'_> {
 	fn child(self, r: &Reader<'_>) -> Result<Self> {
-		self.nodes.set(self.nodes.get().saturating_add(1));
 		Ok(Self {
 			level: self.level.child(r.budget.0)?,
 			..self
@@ -650,27 +647,12 @@ impl Context<'_> {
 pub fn read_syntax(r: &mut Reader<'_>, files: &Files, form: Form) -> Result<(Module, usize)> {
 	let before = r.budget.0.storage_bytes;
 	r.budget.reserve(size_of::<Module>())?;
-	let nodes = Cell::new(0);
 	let statements = Context {
 		files,
-		nodes: &nodes,
 		form,
 		level: Level(0),
 	}
 	.body(r)?;
-	// Until semantic preflight admits its own pending vector, cover the scan
-	// before handing over the decoded tree. Each node or body visit allows
-	// one tagged reference and a depth. Account for old and new capacities
-	// during doubling, with a four-element minimum only for nonempty input.
-	if nodes.get() != 0 {
-		let scratch = nodes
-			.get()
-			.saturating_mul(3)
-			.max(4)
-			.checked_mul(size_of::<[usize; 3]>())
-			.ok_or_else(|| Error::budget("syntax scan storage"))?;
-		r.budget.check(scratch)?;
-	}
 	Ok((
 		Module { statements },
 		before.saturating_sub(r.budget.0.storage_bytes),

@@ -15,6 +15,28 @@ impl Heap for syntax::Statement {
 }
 impl Heap for S {
 	fn heap(&self) -> Result<usize, SemanticError> {
+		// Finish the non-recursive fields before descending into another body.
+		// Keep the large match and its error temporaries off the recursive path.
+		let own = self.fields_heap()?;
+		let nested = match self {
+			Self::GateDeclaration { body, .. }
+			| Self::Subroutine { body, .. }
+			| Self::While { body, .. }
+			| Self::For { body, .. } => body.heap()?,
+			Self::If {
+				then_body,
+				else_body,
+				..
+			} => sum([then_body.heap()?, else_body.heap()?])?,
+			Self::Switch { cases, default, .. } => sum([cases.heap()?, default.heap()?])?,
+			_ => 0,
+		};
+		sum([own, nested])
+	}
+}
+
+impl S {
+	fn fields_heap(&self) -> Result<usize, SemanticError> {
 		match self {
 			Self::Finite {
 				operations,
@@ -53,47 +75,25 @@ impl Heap for S {
 				name,
 				parameters,
 				qubits,
-				body,
-			} => sum([
-				name.heap()?,
-				parameters.heap()?,
-				qubits.heap()?,
-				body.heap()?,
-			]),
+				..
+			} => sum([name.heap()?, parameters.heap()?, qubits.heap()?]),
 			Self::ProcedureImport {
 				name,
 				parameters,
 				result,
 				..
-			} => sum([name.heap()?, parameters.heap()?, result.heap()?]),
-			Self::Subroutine {
+			}
+			| Self::Subroutine {
 				name,
 				parameters,
 				result,
-				body,
-			} => sum([
-				name.heap()?,
-				parameters.heap()?,
-				result.heap()?,
-				body.heap()?,
-			]),
-			Self::If {
-				condition,
-				then_body,
-				else_body,
-			} => sum([condition.heap()?, then_body.heap()?, else_body.heap()?]),
-			Self::Switch {
-				selector,
-				cases,
-				default,
-			} => sum([selector.heap()?, cases.heap()?, default.heap()?]),
+				..
+			} => sum([name.heap()?, parameters.heap()?, result.heap()?]),
+			Self::If { condition, .. } | Self::While { condition, .. } => condition.heap(),
+			Self::Switch { selector, .. } => selector.heap(),
 			Self::For {
-				name,
-				ty,
-				iterable,
-				body,
-			} => sum([name.heap()?, ty.heap()?, iterable.heap()?, body.heap()?]),
-			Self::While { condition, body } => sum([condition.heap()?, body.heap()?]),
+				name, ty, iterable, ..
+			} => sum([name.heap()?, ty.heap()?, iterable.heap()?]),
 			Self::Reset(value) | Self::Expression(value) => value.heap(),
 			Self::Barrier(values)
 			| Self::Payload {
