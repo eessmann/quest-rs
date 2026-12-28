@@ -16,7 +16,7 @@ fn compile(text: &str, ledger: &BudgetLedger) -> Result<(Program<Verified>, Budg
 	let lease = ledger.admit_structured(&source, 0)?;
 	Ok((source, lease))
 }
-fn options(width: usize) -> Result<TargetOptions> {
+pub(in crate::structured) fn options(width: usize) -> Result<TargetOptions> {
 	let deployment = DeploymentSnapshot::new(
 		DeploymentKind::StateVector,
 		width,

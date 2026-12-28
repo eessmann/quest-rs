@@ -22,8 +22,10 @@ enum Operand {
 }
 
 #[derive(Debug, PartialEq)]
-struct Effect<'a> {
-	kind: &'a K,
+struct Effect<'a, R = quest_language::ssa::RegionId, M = Vec<quest_language::ssa::GateModifier>> {
+	kind: &'a K<R, M>,
+	results: &'a [quest_language::ssa::Value],
+	scalar_bits: Option<u64>,
 	operands: Vec<Operand>,
 }
 
@@ -35,27 +37,29 @@ fn effects<'a>(
 	block: &'a Block,
 	view: &View<'_>,
 ) -> Result<Vec<Effect<'a>>> {
+	ordered_effects(block, view, |kind| match kind {
+		K::Allocate { .. } | K::Constant(_) | K::Capture { .. } | K::Input { .. } => true,
+		K::Call { region, .. } => graph
+			.ssa()
+			.regions()
+			.get(region.index())
+			.is_some_and(|r| r.oracle.is_some()),
+		_ => false,
+	})
+}
+
+fn ordered_effects<'a, R, M>(
+	block: &'a Block<R, M>,
+	view: &View<'_, R>,
+	ignore: impl Fn(&K<R, M>) -> bool,
+) -> Result<Vec<Effect<'a, R, M>>> {
 	let mut checked = BTreeMap::new();
 	let mut events = Vec::new();
 	for (index, op) in block.instructions.iter().enumerate() {
 		match &op.kind {
-			K::Take { .. }
-			| K::Put
-			| K::PutHeld
-			| K::Allocate { .. }
-			| K::Constant(_)
-			| K::Capture { .. }
-			| K::Input { .. } => continue,
+			K::Take { .. } | K::Put | K::PutHeld => continue,
 			K::Gate { .. } if view.gate(index).is_some() => continue,
-			K::Call { region, .. }
-				if graph
-					.ssa()
-					.regions()
-					.get(region.index())
-					.is_some_and(|r| r.oracle.is_some()) =>
-			{
-				continue;
-			}
+			kind if ignore(kind) => continue,
 			K::CheckedTake { .. } => {
 				let group = events.len();
 				checked.extend(
@@ -81,6 +85,11 @@ fn effects<'a>(
 			.collect::<crate::Result<Vec<_>>>()?;
 		events.push(Effect {
 			kind: &op.kind,
+			results: &op.results,
+			scalar_bits: match &op.kind {
+				K::Constant(v) => v.to_f64().ok().map(f64::to_bits),
+				_ => None,
+			},
 			operands,
 		});
 	}
@@ -302,6 +311,13 @@ pub(super) enum BlockCompare {
 	Cost(CostComparison),
 	EffectSequenceChanged,
 }
+
+#[cfg_attr(
+	not(test),
+	expect(dead_code, reason = "checked selections await target dispatch")
+)]
+mod physical;
+pub(super) use physical::{compare_selected, forecast_selected};
 
 #[cfg(test)]
 mod tests {
