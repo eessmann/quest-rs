@@ -705,5 +705,23 @@ fn observed_gate_uses_combine_shared_roots_and_preserve_ordered_controls() -> Re
 		}
 	})?;
 	verify_eq!(plan.prepared_routine_profiles(), 2)?;
-	verify_eq!(observed, [(GateKind::X, Some(5)), (GateKind::Rz, Some(5))])
+	verify_eq!(observed, [(GateKind::X, Some(5)), (GateKind::Rz, Some(5))])?;
+
+	// A closed caller may need to reject overflow, while an open caller
+	// can still select just the short site with its own step limit.
+	let mut body = QuantumRegionBuilder::new(1, 0)?;
+	body.gate(Gate::X, &[body.qubit(0)?], &[])?;
+	let x = Routine::<Unitary>::from_region(&body.finish()?, CompileLimits::default())?;
+	let calls = [single(x.clone())?, single(x.repeat(usize::MAX)?)?];
+	observed.clear();
+	let mut plan = PreparedInvocations::observe(calls.iter(), usize::MAX, |operation, visits| {
+		if let ProfileOperation::Gate(kind, _) = operation {
+			observed.push((kind, visits));
+		}
+	})?;
+	verify_eq!(observed, [(GateKind::X, None)])?;
+	let first = plan.sites().next().or_fail()?;
+	let mut count = super::Counter::default();
+	plan.run(first, progress(), InterpreterLimits::default(), &mut count)?;
+	verify_eq!(count.0, 1)
 }

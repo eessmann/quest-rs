@@ -121,7 +121,7 @@ impl PreparedInvocations {
 	/// once. None means that this count exceeds usize. An open caller can
 	/// still admit the storage and apply its own step limit at run time.
 	/// # Errors
-	/// As for [Self::new]. Discard observations if preparation fails.
+	/// As for [`Self::new`]. Discard observations if preparation fails.
 	pub fn observe<'a>(
 		calls: impl ExactSizeIterator<Item = &'a BoundInvocation>,
 		storage_bytes: usize,
