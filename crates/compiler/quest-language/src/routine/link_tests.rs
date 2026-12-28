@@ -387,7 +387,7 @@ fn procedure_publications_keep_their_values_sources_and_last_invocations() -> Re
 	Ok(())
 }
 
-fn single_wire(children: &[usize]) -> Result<RoutineProgram> {
+pub(super) fn single_wire(children: &[usize]) -> Result<RoutineProgram> {
 	let mut caller = calls(&[children])?;
 	scalar_and_wires(&mut caller, false, 1)?;
 	let mut values = caller.value_allocator(CompileLimits::default())?;

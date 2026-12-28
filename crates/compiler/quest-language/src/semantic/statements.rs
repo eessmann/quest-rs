@@ -25,9 +25,13 @@ impl Compiler {
 		if scoped {
 			self.scopes.push(BTreeMap::new());
 		}
-		let result = statements
-			.iter()
-			.try_for_each(|statement| self.statement(statement));
+		let mut result = Ok(());
+		for statement in statements {
+			result = self.statement(statement);
+			if result.is_err() {
+				break;
+			}
+		}
 		if scoped {
 			self.scopes.pop();
 		}
@@ -42,12 +46,8 @@ impl Compiler {
 				"unreachable statement after control transfer",
 			));
 		}
-		self.statement_inner(statement).map_err(|mut error| {
-			if error.span.is_none() {
-				error.span = statement.span;
-			}
-			error
-		})
+		self.statement_inner(statement)
+			.map_err(|error| error.at(statement.span))
 	}
 	fn declare_qubit(
 		&mut self,
@@ -78,7 +78,7 @@ impl Compiler {
 		)?;
 		self.bind(name.into(), binding)
 	}
-	fn statement_inner(&mut self, statement: &Statement) -> Result<(), SemanticError> {
+	fn simple_statement(&mut self, statement: &Statement) -> Result<(), SemanticError> {
 		let span = statement.span;
 		match &statement.kind {
 			S::Include(_) => Err(SemanticError::new(
@@ -170,7 +170,7 @@ impl Compiler {
 				)
 			}
 			S::Expression(expression) => self.expression_statement(expression, span),
-			_ => self.control_statement(statement),
+			_ => Err(SemanticError::invalid("unexpected control statement")),
 		}
 	}
 	fn expression_statement(
@@ -195,7 +195,8 @@ impl Compiler {
 		}
 		Ok(())
 	}
-	fn control_statement(&mut self, statement: &Statement) -> Result<(), SemanticError> {
+	// Handle nested bodies before allocating the larger simple-statement frame.
+	fn statement_inner(&mut self, statement: &Statement) -> Result<(), SemanticError> {
 		match &statement.kind {
 			S::If {
 				condition,
@@ -251,7 +252,7 @@ impl Compiler {
 					memory: self.memory,
 				})
 			}
-			_ => Err(SemanticError::invalid("unexpected control statement")),
+			_ => self.simple_statement(statement),
 		}
 	}
 	fn declare(
@@ -521,22 +522,35 @@ impl Compiler {
 		then_body: &[Statement],
 		else_body: &[Statement],
 	) -> Result<(), SemanticError> {
+		let (no, merge) = self.begin_if(condition)?;
+		self.body(then_body, true)?;
+		self.finish_arm(merge, no)?;
+		self.body(else_body, true)?;
+		self.finish_merge(merge)
+	}
+
+	fn begin_if(
+		&mut self,
+		condition: &Expression,
+	) -> Result<(ssa::BlockId, ssa::BlockId), SemanticError> {
 		let test = self.expr(condition)?;
 		let yes = self.new_block()?;
 		let no = self.new_block()?;
 		let merge = self.new_block()?;
 		self.branch(test, yes, no, condition.span)?;
 		self.switch_block(yes)?;
-		self.body(then_body, true)?;
+		Ok((no, merge))
+	}
+
+	fn finish_arm(&mut self, merge: ssa::BlockId, next: ssa::BlockId) -> Result<(), SemanticError> {
 		if !self.terminated()? {
 			self.jump(merge)?;
 		}
-		self.switch_block(no)?;
-		self.body(else_body, true)?;
-		if !self.terminated()? {
-			self.jump(merge)?;
-		}
-		self.switch_block(merge)?;
+		self.switch_block(next)
+	}
+
+	fn finish_merge(&mut self, merge: ssa::BlockId) -> Result<(), SemanticError> {
+		self.finish_arm(merge, merge)?;
 		if self
 			.program
 			.blocks
@@ -602,78 +616,72 @@ impl Compiler {
 		let merge = self.new_block()?;
 		let mut seen = Vec::new();
 		for (labels, body) in cases {
-			if labels.is_empty() {
-				return Err(SemanticError::new(ErrorKind::Type, "empty switch case"));
+			let next = self.begin_case(selector, &ty, labels, &mut seen, expression.span)?;
+			self.body(body, true)?;
+			self.finish_arm(merge, next)?;
+		}
+		self.body(default, true)?;
+		self.finish_merge(merge)
+	}
+
+	fn begin_case(
+		&mut self,
+		selector: ssa::ValueId,
+		ty: &Type,
+		labels: &[Expression],
+		seen: &mut Vec<crate::classical::ScalarValue>,
+		span: Option<crate::SourceSpan>,
+	) -> Result<ssa::BlockId, SemanticError> {
+		if labels.is_empty() {
+			return Err(SemanticError::new(ErrorKind::Type, "empty switch case"));
+		}
+		let mut condition = None;
+		for label in labels {
+			let Type::Scalar(selector_type) = *ty else {
+				return Err(SemanticError::invalid("switch scalar type missing"));
+			};
+			let value = self.const_eval(label)?.cast(selector_type)?;
+			if seen.contains(&value) {
+				return Err(SemanticError::new(
+					ErrorKind::DuplicateSymbol,
+					"duplicate switch case",
+				));
 			}
-			let mut condition = None;
-			for label in labels {
-				let Type::Scalar(selector_type) = ty else {
-					return Err(SemanticError::invalid("switch scalar type missing"));
-				};
-				let value = self.const_eval(label)?.cast(selector_type)?;
-				if seen.contains(&value) {
-					return Err(SemanticError::new(
-						ErrorKind::DuplicateSymbol,
-						"duplicate switch case",
-					));
-				}
-				seen.push(value);
-				let value =
-					self.emit_one(K::Constant(value), Type::Scalar(value.ty()), label.span)?;
-				let value = self.coerce(value, &ty, label.span)?;
-				let equal = self.emit_one(
+			seen.push(value);
+			let value = self.emit_one(K::Constant(value), Type::Scalar(value.ty()), label.span)?;
+			let value = self.coerce(value, ty, label.span)?;
+			let equal = self.emit_one(
+				K::Binary {
+					operator: B::Equal,
+					left: selector,
+					right: value,
+				},
+				Type::Scalar(ScalarType::Bool),
+				label.span,
+			)?;
+			condition = Some(if let Some(left) = condition {
+				self.emit_one(
 					K::Binary {
-						operator: B::Equal,
-						left: selector,
-						right: value,
+						operator: B::Or,
+						left,
+						right: equal,
 					},
 					Type::Scalar(ScalarType::Bool),
 					label.span,
-				)?;
-				condition = Some(if let Some(left) = condition {
-					self.emit_one(
-						K::Binary {
-							operator: B::Or,
-							left,
-							right: equal,
-						},
-						Type::Scalar(ScalarType::Bool),
-						label.span,
-					)?
-				} else {
-					equal
-				});
-			}
-			let matched = self.new_block()?;
-			let next = self.new_block()?;
-			self.branch(
-				condition.ok_or_else(|| SemanticError::invalid("missing case condition"))?,
-				matched,
-				next,
-				expression.span,
-			)?;
-			self.switch_block(matched)?;
-			self.body(body, true)?;
-			if !self.terminated()? {
-				self.jump(merge)?;
-			}
-			self.switch_block(next)?;
+				)?
+			} else {
+				equal
+			});
 		}
-		self.body(default, true)?;
-		if !self.terminated()? {
-			self.jump(merge)?;
-		}
-		self.switch_block(merge)?;
-		if self
-			.program
-			.blocks
-			.get(merge.index())
-			.is_some_and(|block| block.predecessors.is_empty())
-		{
-			self.terminate(ssa::Terminator::End {
-				memory: self.memory,
-			})?;
-		}
-		Ok(())
+		let matched = self.new_block()?;
+		let next = self.new_block()?;
+		self.branch(
+			condition.ok_or_else(|| SemanticError::invalid("missing case condition"))?,
+			matched,
+			next,
+			span,
+		)?;
+		self.switch_block(matched)?;
+		Ok(next)
 	}
 }
