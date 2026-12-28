@@ -15,14 +15,14 @@ use crate::{
 
 // The byte values are explicit so reordering a Rust enum cannot change the format.
 macro_rules! tags {
-    ($name:ident, $ty:ident, $($variant:ident=$value:literal),+ $(,)?) => {
+    ($vis:vis $name:ident, $ty:ident, $($variant:ident=$value:literal),+ $(,)?) => {
         impl<W:Output> Writer<'_,W> {
-            pub(super) fn $name(&mut self,value:$ty)->Result<()> {
+            $vis fn $name(&mut self,value:$ty)->Result<()> {
                 self.tag(match value {$($ty::$variant=>$value,)+})
             }
         }
         impl Reader<'_> {
-            pub(super) fn $name(&mut self)->Result<$ty> {
+            $vis fn $name(&mut self)->Result<$ty> {
                 match self.tag()? {
                     $($value=>Ok($ty::$variant),)+
                     _=>Err(Error::invalid(concat!("invalid stored ",stringify!($ty))))
@@ -31,18 +31,18 @@ macro_rules! tags {
         }
     };
 }
-tags!(kind, RoutineKind, Unitary = 0, Numerical = 1, Effectful = 2);
+tags!(pub(super) kind, RoutineKind, Unitary = 0, Numerical = 1, Effectful = 2);
 tags!(
-	interface,
+	pub(super) interface,
 	Interface,
 	Local = 0,
 	Input = 1,
 	Output = 2,
 	Parameter = 3
 );
-tags!(sign, ControlState, Zero = 0, One = 1);
+tags!(pub(super) sign, ControlState, Zero = 0, One = 1);
 tags!(
-	unary,
+	pub(crate) unary,
 	UnaryOperator,
 	Negate = 0,
 	Not = 1,
@@ -50,7 +50,7 @@ tags!(
 	Positive = 3
 );
 tags!(
-	binary,
+	pub(crate) binary,
 	BinaryOperator,
 	Add = 0,
 	Subtract = 1,
@@ -74,7 +74,7 @@ tags!(
 );
 
 impl<W: Output> Writer<'_, W> {
-	pub(super) fn list<'a, T>(
+	pub(crate) fn list<'a, T>(
 		&mut self,
 		values: &'a [T],
 		mut write: impl FnMut(&mut Self, &'a T) -> Result<()>,
@@ -85,10 +85,10 @@ impl<W: Output> Writer<'_, W> {
 		}
 		Ok(())
 	}
-	pub(super) fn flag(&mut self, value: bool) -> Result<()> {
+	pub(crate) fn flag(&mut self, value: bool) -> Result<()> {
 		self.tag(u8::from(value))
 	}
-	pub(super) fn optional<T>(
+	pub(crate) fn optional<T>(
 		&mut self,
 		value: Option<T>,
 		write: impl FnOnce(&mut Self, T) -> Result<()>,
@@ -99,21 +99,21 @@ impl<W: Output> Writer<'_, W> {
 		}
 		Ok(())
 	}
-	pub(super) fn string(&mut self, value: &str) -> Result<()> {
+	pub(crate) fn string(&mut self, value: &str) -> Result<()> {
 		self.count(value.len())?;
 		self.bytes(value.as_bytes())
 	}
-	pub(super) fn gate(&mut self, gate: GateKind) -> Result<()> {
+	pub(crate) fn gate(&mut self, gate: GateKind) -> Result<()> {
 		self.string(gate.definition().name)
 	}
-	pub(super) fn span(&mut self, span: Option<SourceSpan>) -> Result<()> {
+	pub(crate) fn span(&mut self, span: Option<SourceSpan>) -> Result<()> {
 		self.optional(span, |w, s| {
 			w.word(s.source().value())?;
 			w.index(s.range().start)?;
 			w.index(s.range().end)
 		})
 	}
-	pub(super) fn indices(&mut self, values: &[usize]) -> Result<()> {
+	pub(crate) fn indices(&mut self, values: &[usize]) -> Result<()> {
 		self.list(values, |w, &n| w.index(n))
 	}
 	pub(super) fn ty(&mut self, ty: &Type) -> Result<()> {
@@ -186,7 +186,7 @@ impl<W: Output> Writer<'_, W> {
 }
 
 impl<'a> Reader<'a> {
-	pub(super) fn list<T>(
+	pub(crate) fn list<T>(
 		&mut self,
 		minimum: usize,
 		mut read: impl FnMut(&mut Self) -> Result<T>,
@@ -202,14 +202,14 @@ impl<'a> Reader<'a> {
 		}
 		Ok(result)
 	}
-	pub(super) fn flag(&mut self) -> Result<bool> {
+	pub(crate) fn flag(&mut self) -> Result<bool> {
 		match self.tag()? {
 			0 => Ok(false),
 			1 => Ok(true),
 			_ => Err(Error::invalid("invalid stored flag")),
 		}
 	}
-	pub(super) fn optional<T>(
+	pub(crate) fn optional<T>(
 		&mut self,
 		read: impl FnOnce(&mut Self) -> Result<T>,
 	) -> Result<Option<T>> {
@@ -223,7 +223,7 @@ impl<'a> Reader<'a> {
 		let n = self.count(1)?;
 		std::str::from_utf8(self.bytes(n)?).map_err(|_| Error::invalid("invalid stored text"))
 	}
-	pub(super) fn string(&mut self) -> Result<String> {
+	pub(crate) fn string(&mut self) -> Result<String> {
 		let text = self.text()?;
 		let len = text.len();
 		self.budget.reserve(len)?;
@@ -233,20 +233,20 @@ impl<'a> Reader<'a> {
 		s.push_str(text);
 		Ok(s)
 	}
-	pub(super) fn gate(&mut self) -> Result<GateKind> {
+	pub(crate) fn gate(&mut self) -> Result<GateKind> {
 		let name = self.text()?;
 		GateKind::lookup(name)
 			.filter(|g| g.definition().name == name)
 			.ok_or_else(|| Error::invalid("unknown stored gate"))
 	}
-	pub(super) fn span(&mut self) -> Result<Option<SourceSpan>> {
+	pub(crate) fn span(&mut self) -> Result<Option<SourceSpan>> {
 		self.optional(|r| {
 			let id = SourceId::new(r.word()?);
 			SourceSpan::location(id, r.index()?..r.index()?)
 				.map_err(|_| Error::invalid("reversed stored span"))
 		})
 	}
-	pub(super) fn indices(&mut self) -> Result<Vec<usize>> {
+	pub(crate) fn indices(&mut self) -> Result<Vec<usize>> {
 		self.list(8, Self::index)
 	}
 	pub(super) fn ty(&mut self) -> Result<Type> {
@@ -305,7 +305,7 @@ impl<'a> Reader<'a> {
 			Ok(LinearValue { id, ty })
 		})
 	}
-	pub(super) fn repeat(&mut self) -> Result<RepeatCount> {
+	pub(crate) fn repeat(&mut self) -> Result<RepeatCount> {
 		RepeatCount::ONE.checked_mul(self.index()?)
 	}
 	pub(super) fn modifiers<T>(

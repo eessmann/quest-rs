@@ -23,6 +23,15 @@ mod promote;
 pub(crate) mod retained;
 mod statements;
 #[cfg(feature = "templates")]
+#[cfg_attr(
+	not(test),
+	expect(
+		dead_code,
+		reason = "private records until the template and artifact switch"
+	)
+)]
+pub(crate) mod stored;
+#[cfg(feature = "templates")]
 pub mod template;
 mod types;
 mod validate;
