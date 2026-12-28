@@ -7,3 +7,18 @@ impl super::FiniteSourceEvidence {
 		Self::encode(region, super::AngleData::target)
 	}
 }
+use super::{ArtifactError, ArtifactLimits, CompileLimits, Result, invalid};
+
+mod proof;
+struct Budget(CompileLimits);
+
+impl Budget {
+	fn work(&mut self, count: usize) -> Result<()> {
+		self.0.nodes = self
+			.0
+			.nodes
+			.checked_sub(count)
+			.ok_or(ArtifactError::Budget)?;
+		Ok(())
+	}
+}

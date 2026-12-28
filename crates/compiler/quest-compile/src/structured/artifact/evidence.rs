@@ -118,7 +118,11 @@ impl FiniteSourceEvidence {
 		owner == self.owner && index < self.next_occurrence
 	}
 
-	pub(super) fn validate(&self, limits: crate::CompileLimits) -> Result<()> {
+	pub(super) fn validate(
+		&self,
+		limits: crate::CompileLimits,
+		mut visits: usize,
+	) -> Result<usize> {
 		if self.num_qubits > limits.qubits
 			|| self.history.len() > limits.nodes
 			|| self.occurrences.len() > limits.nodes
@@ -178,7 +182,7 @@ impl FiniteSourceEvidence {
 				referenced.insert(input.index());
 			}
 		}
-		let certified = self.validate_certificates(&nodes)?;
+		let certified = self.validate_certificates(&nodes, &mut visits)?;
 		referenced.extend(certified.roots.iter().map(|root| root.index()));
 		let mut occurrences = BTreeSet::new();
 		for item in &self.occurrences {
@@ -192,7 +196,7 @@ impl FiniteSourceEvidence {
 			{
 				return Err(invalid("invalid occurrence provenance"));
 			}
-			certified.check_occurrence(item.index, item.provenance, &nodes)?;
+			certified.check_occurrence(item.index, item.provenance, &nodes, &mut visits)?;
 			referenced.insert(item.provenance.index());
 			for angle in item.targets.iter().flatten() {
 				angle.angle()?;
@@ -203,10 +207,14 @@ impl FiniteSourceEvidence {
 		if referenced.len() != nodes.len() {
 			return Err(invalid("unreferenced provenance node"));
 		}
-		Ok(())
+		Ok(visits)
 	}
 
-	fn validate_certificates(&self, nodes: &HistoryNodes<'_>) -> Result<CertifiedOutputs> {
+	fn validate_certificates(
+		&self,
+		nodes: &HistoryNodes<'_>,
+		visits: &mut usize,
+	) -> Result<CertifiedOutputs> {
 		let mut certified = CertifiedOutputs::default();
 		let mut snapshot = None;
 		let mut first_rewrite = 0;
@@ -250,7 +258,7 @@ impl FiniteSourceEvidence {
 			{
 				return Err(invalid("invalid certified input"));
 			}
-			certified.check_occurrence(occurrence.index, *parent, nodes)?;
+			certified.check_occurrence(occurrence.index, *parent, nodes, visits)?;
 			let mut wires = BTreeSet::new();
 			if targets.len() != 1
 				|| targets
@@ -323,6 +331,7 @@ impl CertifiedOutputs {
 		index: usize,
 		provenance: ProvenanceId,
 		nodes: &HistoryNodes<'_>,
+		visits: &mut usize,
 	) -> Result<()> {
 		let root = match self.by_id.get(&index) {
 			Some(None) => return Err(invalid("deleted certified input")),
@@ -340,6 +349,9 @@ impl CertifiedOutputs {
 			let node = nodes
 				.get(&id.index())
 				.ok_or_else(|| invalid("missing provenance"))?;
+			*visits = visits
+				.checked_sub(node.inputs.len().saturating_add(1))
+				.ok_or(ArtifactError::Budget)?;
 			for input in &node.inputs {
 				if input == root {
 					return Ok(());
@@ -358,6 +370,12 @@ pub(super) fn validate_evidence(
 	evidence: &CompilationEvidence,
 	limits: ArtifactLimits,
 ) -> Result<()> {
+	replay(evidence, limits).map_err(invalid)
+}
+pub(super) fn replay(
+	evidence: &CompilationEvidence,
+	limits: ArtifactLimits,
+) -> quest_math::Result<()> {
 	let mut policy = evidence.limits;
 	policy.bytes = policy.bytes.min(limits.bytes);
 	policy.gates = policy.gates.min(limits.compile.nodes);
@@ -370,7 +388,6 @@ pub(super) fn validate_evidence(
 		&evidence.target,
 		evidence.epsilon_bits,
 		policy,
-	)
-	.map_err(invalid)?;
+	)?;
 	Ok(())
 }

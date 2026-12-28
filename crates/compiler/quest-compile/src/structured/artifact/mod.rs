@@ -234,7 +234,7 @@ impl Program<Executable> {
 			..limits
 		};
 		for source in &publication.finite_sources {
-			source.validate(limits.compile)?;
+			source.validate(limits.compile, limits.compile.nodes)?;
 			for certificate in &source.certificates {
 				validate_evidence(certificate, proof_limits)?;
 			}
@@ -274,18 +274,7 @@ impl Program<Executable> {
 		}
 		let envelope = Envelope::decode(encoded)?;
 		let p: Publication = serde_json::from_str(&envelope.payload).map_err(invalid)?;
-		if p.exact
-			.values()
-			.chain(p.finite_sources.iter().flat_map(|report| {
-				report
-					.occurrences
-					.iter()
-					.flat_map(|item| item.targets.iter().flatten())
-			}))
-			.any(|value| matches!(value, AngleData::RationalPi { .. }))
-		{
-			return Err(invalid("unsupported angle in compiled program"));
-		}
+		p.validate_angles()?;
 		let compile = CompileLimits {
 			nodes: p.limits.nodes.min(limits.compile.nodes),
 			blocks: p.limits.blocks.min(limits.compile.blocks),
@@ -320,7 +309,7 @@ impl Program<Executable> {
 			validate_evidence(evidence, proof_limits)?;
 		}
 		for evidence in &p.finite_sources {
-			evidence.validate(compile)?;
+			evidence.validate(compile, compile.nodes)?;
 			for certificate in &evidence.certificates {
 				validate_evidence(certificate, proof_limits)?;
 			}
@@ -441,6 +430,23 @@ fn bounded_json(value: &impl Serialize, limit: usize) -> Result<String> {
 }
 
 impl Publication {
+	fn validate_angles(&self) -> Result<()> {
+		if self
+			.exact
+			.values()
+			.chain(self.finite_sources.iter().flat_map(|report| {
+				report
+					.occurrences
+					.iter()
+					.flat_map(|item| item.targets.iter().flatten())
+			}))
+			.any(|value| matches!(value, AngleData::RationalPi { .. }))
+		{
+			return Err(invalid("unsupported angle in compiled program"));
+		}
+		Ok(())
+	}
+
 	fn reconstruction_bytes(&self) -> Result<usize> {
 		fn matrix(m: &MatrixData) -> Result<usize> {
 			m.dimension

@@ -41,3 +41,56 @@ fn finite_reports_distinguish_pi_leaves_affine_zero_and_signed_radians() -> Resu
 	verify_eq!(*bits, (-0.0_f64).to_bits())?;
 	verify_true!(targets.next().is_none())
 }
+
+#[cfg(feature = "synthesis")]
+#[gtest]
+fn sparse_certificates_are_rechecked_after_a_replacement_disappears() -> Result<()> {
+	use crate::{ArtifactError, NativeSynthesis, prelude::*};
+	let mut b = QuantumRegionBuilder::new(1, 0)?;
+	b.gate(Gate::Rz(Angle::pi(0, 1)?), &[b.qubit(0)?], &[])?;
+	let (synthesized, report) = b.finish()?.synthesize_rotations(
+		&NativeSynthesis::default(),
+		0.1,
+		23,
+		quest_math::Limits::default(),
+	)?;
+	verify_eq!(report.rotations.len(), 1)?;
+	verify_true!(synthesized.occurrences().is_empty())?;
+	let mut records = FiniteSourceEvidence::capture(&synthesized.bind(&[])?)?;
+	verify_true!(records.occurrences.is_empty())?;
+	verify_eq!(records.certificates.len(), 1)?;
+	let verify = |records: &FiniteSourceEvidence, bytes| {
+		records.admit(&mut super::Budget(
+			quest_language::semantic::CompileLimits {
+				storage_bytes: bytes,
+				..Default::default()
+			},
+		))
+	};
+	let ceiling = quest_language::semantic::CompileLimits::default().storage_bytes;
+	verify(&records, ceiling)?;
+	let mut low = 0;
+	let mut high = ceiling;
+	while low < high {
+		let mid = low.midpoint(high);
+		match verify(&records, mid) {
+			Ok(()) => high = mid,
+			Err(ArtifactError::Budget) => low = mid.saturating_add(1),
+			Err(error) => return fail!("{error:?}"),
+		}
+	}
+	verify(&records, high)?;
+	verify_true!(matches!(
+		verify(&records, high.checked_sub(1).or_fail()?),
+		Err(ArtifactError::Budget)
+	))?;
+	let certificate = records.certificates.first_mut().or_fail()?;
+	certificate.target.angle = quest_math::AngleTarget::RationalPi {
+		numerator: 1.into(),
+		denominator: 1.into(),
+	};
+	verify_true!(matches!(
+		verify(&records, ceiling),
+		Err(ArtifactError::Invalid(_))
+	))
+}
