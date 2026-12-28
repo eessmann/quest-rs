@@ -2,12 +2,15 @@
 //! Keep every address-based key pinned and the verified owner inaccessible.
 mod origin;
 use super::{Arc, FiniteHistory, RetainedStorage, SnapshotId, VerifiedRoutineProgram};
+use crate::routine::finite::call::BoundArgument;
 use crate::{Angle, QuantumPayload, classical::ScalarValue, routine::link::Files, ssa::Captures};
 use std::collections::BTreeMap;
 use std::{cmp::Ordering, fmt};
 
 #[derive(Clone)]
 enum Allocation {
+	Expressions(Arc<[Angle]>),
+	Arguments(Arc<[BoundArgument]>),
 	Targets(Arc<[crate::quantum::QubitId]>),
 	Controls(Arc<[crate::quantum::Control]>),
 	Angles(Arc<[Option<crate::BoundAngleTarget>]>),
@@ -34,6 +37,8 @@ enum Allocation {
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum Identity {
+	Expressions(usize),
+	Arguments(usize),
 	Targets(usize),
 	Controls(usize),
 	Angles(usize),
@@ -62,6 +67,31 @@ enum Identity {
 pub struct DefinitionStorage(Allocation, usize);
 
 impl DefinitionStorage {
+	pub(crate) fn actuals(
+		targets: &Arc<[crate::quantum::QubitId]>,
+		controls: &Arc<[crate::quantum::Control]>,
+		angles: &Arc<[Angle]>,
+		arguments: &Arc<[BoundArgument]>,
+		coefficients: usize,
+	) -> super::Result<[Self; 4]> {
+		fn size<T>(slice: &[T]) -> super::Result<usize> {
+			size_of_val(slice)
+				.checked_add(size_of::<[usize; 2]>())
+				.ok_or(super::Error::StorageLimit)
+		}
+		Ok([
+			Self(Allocation::Targets(targets.clone()), size(targets)?),
+			Self(Allocation::Controls(controls.clone()), size(controls)?),
+			Self(Allocation::Expressions(angles.clone()), size(angles)?),
+			Self(
+				Allocation::Arguments(arguments.clone()),
+				size(arguments)?
+					.checked_add(coefficients)
+					.ok_or(super::Error::StorageLimit)?,
+			),
+		])
+	}
+
 	pub(super) fn angle(angle: &Angle) -> super::Result<Option<Self>> {
 		use crate::angle::AngleExpr;
 		let allocation = match angle.expression() {
@@ -120,6 +150,8 @@ impl DefinitionStorage {
 
 	fn identity(&self) -> Identity {
 		match &self.0 {
+			Allocation::Expressions(values) => Identity::Expressions(Arc::as_ptr(values).addr()),
+			Allocation::Arguments(values) => Identity::Arguments(Arc::as_ptr(values).addr()),
 			Allocation::Targets(values) => Identity::Targets(Arc::as_ptr(values).addr()),
 			Allocation::Controls(values) => Identity::Controls(Arc::as_ptr(values).addr()),
 			Allocation::Angles(values) => Identity::Angles(Arc::as_ptr(values).addr()),

@@ -9,7 +9,7 @@ use crate::{
 use quest_compile::{
 	NumericalOperator,
 	dispatch_recipe::{MatrixRecipe, MatrixTable},
-	language::vm::{MatrixRequest, direct::prepared::PreparedDispatch},
+	language::vm::MatrixRequest,
 };
 
 /// One signed descriptor, independent of the physical pair it selects.
@@ -35,11 +35,10 @@ pub struct ProfileMatrices(Vec<(ProfileKey, MatrixId)>);
 )]
 impl ProfileMatrices {
 	/// Assign native variants after the owner admits its snapshot and bank.
-	pub(crate) fn request(
+	pub(crate) fn request<'a>(
 		requests: &mut Requests<'_>,
-		dispatch: &PreparedDispatch,
+		profiles: impl ExactSizeIterator<Item = (usize, &'a NumericalOperator, &'a [bool])>,
 	) -> Result<Self> {
-		let profiles = dispatch.matrices();
 		requests.fixed(
 			profiles
 				.len()

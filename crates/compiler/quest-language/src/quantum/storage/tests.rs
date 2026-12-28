@@ -71,19 +71,26 @@ fn one_live_bank_per_snapshot_includes_inactive_channels_and_shares_direct_alloc
 	let mut storage = RetainedStorage::default();
 	expect_eq!(
 		storage
-			.publication(&first, padded, limits, None, std::iter::empty())?
+			.publication(&first, padded, limits, None, std::iter::empty(), None)?
 			.0,
 		first.retained_bytes()
 	);
 	expect_eq!(
 		storage
-			.publication(&first.clone(), padded, limits, None, std::iter::empty())?
+			.publication(
+				&first.clone(),
+				padded,
+				limits,
+				None,
+				std::iter::empty(),
+				None
+			)?
 			.0,
 		0
 	);
 	expect_eq!(
 		storage
-			.publication(&second, padded, limits, None, std::iter::empty())?
+			.publication(&second, padded, limits, None, std::iter::empty(), None)?
 			.0,
 		second.retained_bytes().checked_sub(padded).or_fail()?
 	);
@@ -94,7 +101,7 @@ fn one_live_bank_per_snapshot_includes_inactive_channels_and_shares_direct_alloc
 	reverse.matrix(&shared)?;
 	expect_eq!(
 		reverse
-			.publication(&first, padded, limits, None, std::iter::empty())?
+			.publication(&first, padded, limits, None, std::iter::empty(), None)?
 			.0,
 		first.retained_bytes().checked_sub(padded).or_fail()?
 	);
@@ -127,6 +134,7 @@ fn rejected_work_matrix_or_storage_growth_rolls_back_before_retry() -> Result<()
 		limits,
 		None,
 		std::iter::empty(),
+		None,
 	)?;
 	let exact = CompileLimits {
 		nodes: limits.nodes.checked_sub(remaining.nodes).or_fail()?,
@@ -145,7 +153,8 @@ fn rejected_work_matrix_or_storage_growth_rolls_back_before_retry() -> Result<()
 				maximum.checked_sub(1).or_fail()?,
 				limits,
 				None,
-				std::iter::empty()
+				std::iter::empty(),
+				None
 			)
 			.is_err()
 	);
@@ -159,7 +168,8 @@ fn rejected_work_matrix_or_storage_growth_rolls_back_before_retry() -> Result<()
 					..limits
 				},
 				None,
-				std::iter::empty()
+				std::iter::empty(),
+				None
 			)
 			.is_err()
 	);
@@ -173,14 +183,15 @@ fn rejected_work_matrix_or_storage_growth_rolls_back_before_retry() -> Result<()
 					..limits
 				},
 				None,
-				std::iter::empty()
+				std::iter::empty(),
+				None
 			)
 			.is_err()
 	);
 	expect_eq!(storage.matrix_bytes(), existing.bytes());
 	expect_eq!(
 		storage
-			.publication(&owner, maximum, exact, None, std::iter::empty())?
+			.publication(&owner, maximum, exact, None, std::iter::empty(), None)?
 			.0,
 		owner.retained_bytes()
 	);

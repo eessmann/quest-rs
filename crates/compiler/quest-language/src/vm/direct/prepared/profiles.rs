@@ -13,6 +13,7 @@ use crate::{
 	routine::inspect::profile::{self, Signs},
 	ssa::{LinearType, PowerFactor, Repetition, RoutineAngle, RoutineBody, RoutineId},
 };
+use finite::ProfileOperation;
 use std::{cmp::Reverse, collections::BTreeMap, convert::Infallible};
 
 type Result<T> = std::result::Result<T, RuntimeError<Infallible>>;
@@ -280,9 +281,14 @@ impl Budget {
 	}
 }
 
+// Counts live only in the pending queue. They can overflow independently
+// of the storage required to prepare a profile. CFG sites have dynamic
+// multiplicity and use only the lane width.
+type Pending = (ProfileId, Option<usize>);
+
 struct Walk<'a> {
 	program: &'a VerifiedRoutineProgram,
-	pending: BTreeMap<Key, ProfileId>,
+	pending: BTreeMap<Key, Pending>,
 	profiles: Profiles,
 	budget: Budget,
 }
@@ -296,14 +302,17 @@ impl<'a> Walk<'a> {
 			budget,
 		}
 	}
-	fn drain(&mut self) -> Result<()> {
+	fn drain(
+		&mut self,
+		mut observe: impl FnMut(ProfileOperation<'_>, Option<usize>),
+	) -> Result<()> {
 		// The queue orders all profiles of a definition consecutively.
 		let mut previous = None;
-		while let Some(((_, routine, signs), id)) = self.pending.pop_first() {
+		while let Some(((_, routine, signs), (id, visits))) = self.pending.pop_first() {
 			let shared = previous
 				.filter(|&(last, _)| last == routine)
 				.map(|(_, id)| id);
-			self.visit(id, routine, &signs, shared)?;
+			self.visit(id, routine, &signs, shared, visits, &mut observe)?;
 			previous = Some((routine, id));
 			self.budget.live = self
 				.budget
@@ -315,17 +324,25 @@ impl<'a> Walk<'a> {
 		Ok(())
 	}
 
-	fn include(&mut self, routine: RoutineId, signs: Vec<bool>, width: usize) -> Result<ProfileId> {
+	fn include(
+		&mut self,
+		routine: RoutineId,
+		signs: Vec<bool>,
+		width: usize,
+		visits: Option<usize>,
+	) -> Result<ProfileId> {
 		let depth = self.program.call_frames(routine).ok_or_else(invalid)?;
 		let key = (Reverse(depth), routine, signs);
 		let rows = &mut self.profiles.rows;
-		if let Some(&id) = self.pending.get(&key) {
+		if let Some((id, total)) = self.pending.get_mut(&key) {
+			*total = total.zip(visits).and_then(|(a, b)| a.checked_add(b));
+			let id = *id;
 			let row = rows.get_mut(id.0).ok_or_else(invalid)?;
 			row.width = row.width.max(width);
 			return Ok(id);
 		}
 		let count = self.pending.len().checked_add(1).ok_or_else(storage)?;
-		self.budget.pending = self.budget.pending.max(tree::<(Key, ProfileId)>(count)?);
+		self.budget.pending = self.budget.pending.max(tree::<(Key, Pending)>(count)?);
 		let extra = key.2.capacity();
 		self.budget.admit(extra)?;
 		self.budget.live = self.budget.live.checked_add(extra).ok_or_else(storage)?;
@@ -338,27 +355,27 @@ impl<'a> Walk<'a> {
 			width,
 			steps: Vec::new(),
 		});
-		self.pending.insert(key, id);
+		self.pending.insert(key, (id, visits));
 		Ok(id)
 	}
 
-	fn matrix(&mut self, capture: usize, signs: Vec<bool>) -> Result<()> {
+	fn matrix(&mut self, capture: usize, signs: Vec<bool>) -> Result<&'a NumericalOperator> {
 		let key = (capture, signs);
 		let matrices = &mut self.profiles.matrices;
-		if matrices.contains_key(&key) {
-			return Ok(());
-		}
 		let Some(QuantumPayload::Matrix { matrix, .. }) =
 			self.program.captures().quantum.get(&capture)
 		else {
 			return Err(invalid());
 		};
+		if matrices.contains_key(&key) {
+			return Ok(matrix);
+		}
 		let extra = growth::<((usize, Vec<bool>), NumericalOperator)>(matrices.len())?
 			.checked_add(key.1.capacity())
 			.ok_or_else(storage)?;
 		self.budget.retain(extra)?;
 		matrices.insert(key, matrix.clone());
-		Ok(())
+		Ok(matrix)
 	}
 
 	// Locations and controls are always supplied at the call. A resolved
@@ -421,6 +438,8 @@ impl<'a> Walk<'a> {
 		routine: RoutineId,
 		inherited: &[bool],
 		previous: Option<ProfileId>,
+		visits: Option<usize>,
+		observe: &mut impl FnMut(ProfileOperation<'_>, Option<usize>),
 	) -> Result<()> {
 		let definition = self
 			.program
@@ -439,19 +458,25 @@ impl<'a> Walk<'a> {
 		let mut steps = self.budget.reserve(count)?;
 		for item in &body.instructions {
 			use profile::Step as Request;
+			let count = visits.and_then(|n| n.checked_mul(item.modifiers.repeat.get()));
+			let child = |walk: &mut Self, edge: profile::Child<'_>| {
+				let total = count.and_then(|n| n.checked_mul(edge.visits));
+				walk.include(edge.id, walk.budget.signs(edge.signs)?, width, total)
+			};
 			steps.push(match profile::step(item, inherited) {
 				Request::Matrix(capture, signs) => {
-					self.matrix(capture, self.budget.signs(signs)?)?;
+					let matrix = self.matrix(capture, self.budget.signs(signs)?)?;
+					observe(ProfileOperation::Matrix(matrix, signs), count);
 					Step::Other
 				}
-				Request::Call(child) => {
-					Step::Call(self.include(child.id, self.budget.signs(child.signs)?, width)?)
+				Request::Call(edge) => Step::Call(child(self, edge)?),
+				Request::Pair([first, second]) => {
+					Step::Pair([child(self, first)?, child(self, second)?])
 				}
-				Request::Pair([first, second]) => Step::Pair([
-					self.include(first.id, self.budget.signs(first.signs)?, width)?,
-					self.include(second.id, self.budget.signs(second.signs)?, width)?,
-				]),
-				Request::Gate(gate, angles, _) => self.gate(previous, steps.len(), gate, angles)?,
+				Request::Gate(gate, angles, signs) => {
+					observe(ProfileOperation::Gate(gate, signs), count);
+					self.gate(previous, steps.len(), gate, angles)?
+				}
 				Request::Skip => Step::Other,
 			});
 		}
@@ -459,6 +484,10 @@ impl<'a> Walk<'a> {
 			steps.push(if term.repeat.get() == 0 {
 				Step::Other
 			} else {
+				observe(
+					ProfileOperation::Gate(GateKind::GlobalPhase, Signs::new(inherited, &[])),
+					visits.and_then(|n| n.checked_mul(term.repeat.get())),
+				);
 				self.gate(
 					previous,
 					steps.len(),
@@ -525,6 +554,7 @@ pub(super) fn discover(
 						*region,
 						walk.budget.signs(Signs::new(&[], &modifiers.controls))?,
 						width(item),
+						None,
 					)?)
 				}
 				K::Payload { capture } => {
@@ -551,6 +581,6 @@ pub(super) fn discover(
 			sites.push(((block.id, index), site));
 		}
 	}
-	walk.drain()?;
+	walk.drain(|_, _| {})?;
 	Ok((walk.profiles, walk.budget.retained, candidates))
 }

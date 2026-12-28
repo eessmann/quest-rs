@@ -672,3 +672,56 @@ fn matrix_and_angle_sites_bind_the_actual_operands_without_new_replay_buffers() 
 	}
 	Ok(())
 }
+
+#[gtest]
+fn observed_gate_uses_combine_shared_roots_and_preserve_ordered_controls() -> Result<()> {
+	use crate::vm::direct::prepared::ProfileOperation;
+	let calls = rotations()?;
+	let mut gates = Vec::new();
+	let plan = PreparedInvocations::observe(calls.iter(), usize::MAX, |operation, visits| {
+		if let ProfileOperation::Gate(kind, signs) = operation {
+			gates.push((kind, signs.values().collect::<Vec<_>>(), visits));
+		}
+	})?;
+	verify_eq!(plan.dispatches().flat_map(FiniteDispatch::gates).count(), 3)?;
+	verify_eq!(gates.len(), 3)?;
+	verify_eq!(
+		gates
+			.iter()
+			.filter(|(kind, signs, count)| *kind == GateKind::Rz
+				&& signs == &[false, true]
+				&& *count == Some(1))
+			.count(),
+		2
+	)?;
+	verify_true!(gates.contains(&(GateKind::Rz, vec![true, false], Some(3))))?;
+
+	let mut observed = Vec::new();
+	// Each level1 caller has two calls to leaf, which also has a direct site.
+	let calls = source_calls()?;
+	let plan = PreparedInvocations::observe(calls.iter(), usize::MAX, |operation, visits| {
+		if let ProfileOperation::Gate(kind, _) = operation {
+			observed.push((kind, visits));
+		}
+	})?;
+	verify_eq!(plan.prepared_routine_profiles(), 2)?;
+	verify_eq!(observed, [(GateKind::X, Some(5)), (GateKind::Rz, Some(5))])?;
+
+	// A closed caller may need to reject overflow, while an open caller
+	// can still select just the short site with its own step limit.
+	let mut body = QuantumRegionBuilder::new(1, 0)?;
+	body.gate(Gate::X, &[body.qubit(0)?], &[])?;
+	let x = Routine::<Unitary>::from_region(&body.finish()?, CompileLimits::default())?;
+	let calls = [single(x.clone())?, single(x.repeat(usize::MAX)?)?];
+	observed.clear();
+	let mut plan = PreparedInvocations::observe(calls.iter(), usize::MAX, |operation, visits| {
+		if let ProfileOperation::Gate(kind, _) = operation {
+			observed.push((kind, visits));
+		}
+	})?;
+	verify_eq!(observed, [(GateKind::X, None)])?;
+	let first = plan.sites().next().or_fail()?;
+	let mut trace = Trace::default();
+	plan.run(first, progress(), InterpreterLimits::default(), &mut trace)?;
+	verify_eq!(trace.0, vec![(GateKind::X, vec![], vec![0], vec![], false)])
+}

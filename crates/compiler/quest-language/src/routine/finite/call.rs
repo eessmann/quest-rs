@@ -107,7 +107,7 @@ impl Invocation {
 }
 
 #[derive(Debug, Clone)]
-struct BoundArgument {
+pub struct BoundArgument {
 	radians: f64,
 	target: BoundAngleTarget,
 }
@@ -131,6 +131,36 @@ impl PartialEq for BoundInvocation {
 }
 
 impl BoundInvocation {
+	/// Account for this site's shared operands, publication and entire
+	/// capture bank. The caller already owns the inline invocation slot.
+	/// # Errors
+	/// Rejects an exhausted storage or work allowance.
+	#[doc(hidden)]
+	pub fn retain(
+		&self,
+		storage: &mut RetainedStorage,
+		limits: CompileLimits,
+	) -> Result<(usize, CompileLimits)> {
+		self.symbolic
+			.callee
+			.entry()
+			.reserve(storage, usize::MAX, limits, Some(self))
+	}
+
+	pub(crate) fn actuals(&self) -> Result<[crate::quantum::DefinitionStorage; 4]> {
+		let coefficients = self.arguments().try_fold(0usize, |sum, (_, target)| {
+			sum.checked_add(target.coefficient_bytes()?)
+				.ok_or(Error::StorageLimit)
+		})?;
+		crate::quantum::DefinitionStorage::actuals(
+			&self.symbolic.targets,
+			&self.symbolic.controls,
+			&self.symbolic.angles,
+			&self.arguments,
+			coefficients,
+		)
+	}
+
 	#[must_use]
 	pub const fn symbolic(&self) -> &Invocation {
 		&self.symbolic
@@ -212,7 +242,7 @@ impl Definition {
 			reserve(&mut limits, size_of_val(signs.as_ref()))?;
 		}
 		let exact = opaque::required(entry, &mut limits)?;
-		let (_, limits) = entry.reserve(storage, max_matrix_bytes, limits)?;
+		let (_, limits) = entry.reserve(storage, max_matrix_bytes, limits, None)?;
 		Ok((
 			Self {
 				callee: child,

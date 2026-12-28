@@ -144,13 +144,21 @@ impl Entry {
 		storage: &mut crate::quantum::RetainedStorage,
 		max_matrix_bytes: usize,
 		limits: CompileLimits,
+		call: Option<&BoundInvocation>,
 	) -> crate::quantum::Result<(usize, CompileLimits)> {
 		let lineage = self.lineage.as_deref();
 		let histories = self
 			.history
 			.iter()
 			.chain(lineage.into_iter().flat_map(link::Lineage::histories));
-		storage.publication(&self.owner, max_matrix_bytes, limits, lineage, histories)
+		storage.publication(
+			&self.owner,
+			max_matrix_bytes,
+			limits,
+			lineage,
+			histories,
+			call,
+		)
 	}
 }
 
@@ -204,7 +212,7 @@ impl<K: Kind> Routine<K> {
 				.ok_or_else(|| SemanticError::budget("routine handle controls"))?;
 		}
 		entry
-			.reserve(storage, usize::MAX, limits)
+			.reserve(storage, usize::MAX, limits, None)
 			.map(|(_, remaining)| remaining)
 			.map_err(|_| SemanticError::budget("captured routine exceeds template limits"))
 	}

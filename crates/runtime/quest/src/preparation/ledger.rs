@@ -25,7 +25,10 @@ use cxx::UniquePtr;
 use quest_compile::{
 	GateAction, KrausChannel, NumericalOperator, OracleFragment,
 	dispatch_recipe::{GateDecomposition, GateRecipeLibrary},
-	language::vm::QuantumControl,
+	language::{
+		quantum::RetainedStorage, routine::BoundInvocation, semantic::CompileLimits,
+		vm::QuantumControl,
+	},
 };
 use std::collections::BTreeMap;
 
@@ -186,6 +189,7 @@ pub struct Requests<'library> {
 	budget: Budget,
 	gates: GateRequests<'library>,
 	matrices: MatrixVariants,
+	sources: RetainedStorage,
 	channels: Vec<ChannelUpload>,
 	channel_ids: BTreeMap<usize, (ChannelId, KrausChannel)>,
 	reset: bool,
@@ -201,6 +205,7 @@ impl<'library> Requests<'library> {
 			budget: Budget::new(inputs.available),
 			gates: GateRequests::default(),
 			matrices: MatrixVariants::default(),
+			sources: RetainedStorage::for_publication(),
 			channels: Vec::new(),
 			channel_ids: BTreeMap::new(),
 			reset: false,
@@ -312,6 +317,64 @@ impl<'library> Requests<'library> {
 		}
 		Ok(ids)
 	}
+	fn source(
+		&mut self,
+		retain: impl FnOnce(&mut RetainedStorage, usize) -> Result<usize>,
+	) -> Result<()> {
+		let before = self.sources.index_bytes();
+		let bytes = retain(&mut self.sources, self.budget.remaining()?)?;
+		let lookup = self
+			.sources
+			.index_bytes()
+			.checked_sub(before)
+			.ok_or(Error::Overflow)?;
+		self.budget.charge(Kind::NativeLookup, 0, lookup)?;
+		self.fixed(bytes)
+	}
+
+	#[cfg_attr(
+		not(test),
+		expect(dead_code, reason = "used by the finite owner at cutover")
+	)]
+	pub(crate) fn finite_matrix(
+		&mut self,
+		matrix: &NumericalOperator,
+		signs: &[bool],
+	) -> Result<MatrixId> {
+		self.source(|sources, available| Ok(sources.retain_matrix(matrix, available)?))?;
+		self.matrices.request(
+			Source::Capture(matrix),
+			signs,
+			self.width,
+			&self.inputs,
+			&mut self.budget,
+		)
+	}
+
+	#[cfg_attr(
+		not(test),
+		expect(dead_code, reason = "used by the finite owner at cutover")
+	)]
+	pub(crate) fn routine(&mut self, call: &BoundInvocation) -> Result<()> {
+		self.source(|sources, storage_bytes| {
+			let limits = CompileLimits {
+				nodes: usize::MAX,
+				storage_bytes,
+				..CompileLimits::default()
+			};
+			let (bytes, _) = call.retain(sources, limits)?;
+			Ok(bytes)
+		})
+	}
+
+	#[cfg_attr(
+		not(test),
+		expect(dead_code, reason = "used by the finite owner at cutover")
+	)]
+	pub(crate) fn remaining(&self) -> Result<usize> {
+		self.budget.remaining()
+	}
+
 	/// Every byte charged so far.
 	#[cfg(test)]
 	pub(crate) fn charged(&self) -> Result<usize> {
@@ -357,6 +420,7 @@ impl<'library> Requests<'library> {
 			mut budget,
 			mut gates,
 			mut matrices,
+			sources,
 			channels: channel_uploads,
 			reset,
 			oracles,
@@ -376,6 +440,7 @@ impl<'library> Requests<'library> {
 		let (matrices, pairs) = matrices.admit()?;
 		let channels = matrix_buffer(channel_uploads.len())?;
 		drop(channel_ids);
+		drop(sources);
 		// The indexes and requests are gone. The admitted uploads still
 		// need a separate reservation until materialization completes.
 		budget.estimate.release(Kind::NativeLookup);
