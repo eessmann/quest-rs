@@ -182,7 +182,7 @@ impl Lane {
 	}
 }
 
-impl<B: QuantumBackend> Engine<'_, '_, B> {
+impl<'a, B: super::Mode<'a>> Engine<'a, '_, B> {
 	fn radians(&self, id: ssa::ValueId) -> Result<f64, RuntimeError<B::Error>> {
 		scalar_value(self.frame, id)
 			.and_then(|value| value.to_f64().map_err(RuntimeCause::Value))
@@ -198,9 +198,16 @@ impl<B: QuantumBackend> Engine<'_, '_, B> {
 	) -> Result<(), RuntimeError<B::Error>> {
 		if let Some((steps, requests)) = self.prepared.and_then(|dispatch| dispatch.fixed(position))
 		{
-			self.state.charge(steps)?;
+			self.charge(steps)?;
+			if steps != 0 {
+				self.mode.activate(position)?;
+			}
+			let Some(effects) = self.mode.effects() else {
+				return Ok(());
+			};
 			for (id, request) in requests {
-				self.backend
+				effects
+					.backend
 					.apply_prepared_gate(id, request)
 					.map_err(|e| self.state.error(RuntimeCause::Backend(e)))?;
 			}
@@ -208,29 +215,40 @@ impl<B: QuantumBackend> Engine<'_, '_, B> {
 		}
 		let builtin = Builtin::resolve(self.frame, registers, &mut self.scratch.wires, item, power)
 			.map_err(|c| self.state.error(c))?;
-		let broadcast = builtin
-			.power
-			.builtin(builtin.width(), self.state.remaining())
-			.map_err(|c| self.state.error(c))?;
-		self.state.charge(broadcast.steps())?;
+		let order = if B::REPLAY {
+			builtin.power.order(builtin.width(), true, false)
+		} else {
+			let broadcast = builtin
+				.power
+				.builtin(builtin.width(), self.state.remaining())
+				.map_err(|c| self.state.error(c))?;
+			self.state.charge(broadcast.steps())?;
+			if broadcast.steps() != 0 {
+				self.mode.activate(position)?;
+			}
+			broadcast.order
+		};
+		let Some(effects) = self.mode.effects() else {
+			return Ok(());
+		};
 		let request = &mut self.scratch.lane;
 		let prepared = self.prepared.and_then(|d| d.builtin(position));
-		for (lane, inverse) in broadcast.lanes() {
+		for (lane, inverse) in order.lanes() {
 			request.bind(&builtin, lane, inverse);
 			// A displaced gate never has a fixed or late lane. Keep
 			// resolution, validation and source debits above this call.
 			if prepared.is_none()
-				&& let Some(visit) = &mut self.visit
+				&& let Some(visit) = &mut effects.visit
 			{
-				visit(self.backend, position.0, position.1, request.request())
+				visit(effects.backend, position.0, position.1, request.request())
 					.map_err(|cause| self.state.error(cause))?;
 				continue;
 			}
 			match &prepared {
-				Some(id) => self
+				Some(id) => effects
 					.backend
 					.apply_prepared_gate(id(lane), request.request()),
-				None => self.backend.apply_gate(request.request()),
+				None => effects.backend.apply_gate(request.request()),
 			}
 			.map_err(|e| self.state.error(RuntimeCause::Backend(e)))?;
 		}
@@ -282,13 +300,34 @@ impl<B: QuantumBackend> Engine<'_, '_, B> {
 			completed_measurements: self.state.completed_measurements,
 			completed_resets: self.state.completed_resets,
 		};
+		let Some(effects) = self.mode.effects() else {
+			self.state.steps = self.coherent.check(invocation, progress)?;
+			if power.count() != 0 {
+				self.mode.activate(position)?;
+			}
+			return Ok(());
+		};
+		let prepared = self.prepared.and_then(|d| d.call(position));
+		if B::REPLAY {
+			return self
+				.coherent
+				.replay(
+					invocation,
+					operands,
+					&modifiers.controls,
+					prepared,
+					effects.backend,
+					effects.handlers.matrix,
+				)
+				.map_err(|cause| self.state.error(cause));
+		}
 		self.state.steps = self.coherent.execute(
 			invocation,
 			progress,
 			operands,
 			&modifiers.controls,
-			self.prepared.and_then(|d| d.call(position)),
-			self.backend,
+			prepared,
+			effects.backend,
 		)?;
 		Ok(())
 	}
@@ -308,11 +347,14 @@ impl<B: QuantumBackend> Engine<'_, '_, B> {
 			.first()
 			.ok_or_else(|| self.invalid("missing operand"))?;
 		let range = registers.get(*operand).map_err(|c| self.state.error(c))?;
+		let Some(effects) = self.mode.effects() else {
+			return Err(self.invalid("closed sampling"));
+		};
 		if matches!(item.kind, K::Measure) {
 			let mut raw = 0u64;
 			for (i, wire) in range.range().enumerate() {
 				self.state.charge(1)?;
-				if self
+				if effects
 					.backend
 					.measure(wire)
 					.map_err(|e| self.state.error(RuntimeCause::Backend(e)))?
@@ -335,7 +377,8 @@ impl<B: QuantumBackend> Engine<'_, '_, B> {
 		} else {
 			for wire in range.range() {
 				self.state.charge(1)?;
-				self.backend
+				effects
+					.backend
 					.reset(wire)
 					.map_err(|e| self.state.error(RuntimeCause::Backend(e)))?;
 				self.state.completed_resets = self.state.completed_resets.saturating_add(1);
@@ -346,6 +389,7 @@ impl<B: QuantumBackend> Engine<'_, '_, B> {
 
 	pub(super) fn effect(
 		&mut self,
+		position: Position,
 		item: &Instruction,
 		registers: &Registers,
 	) -> Result<(), RuntimeError<B::Error>> {
@@ -361,9 +405,17 @@ impl<B: QuantumBackend> Engine<'_, '_, B> {
 				targets.extend(wires.range());
 			}
 		}
-		self.state.charge(1)?;
+		if !B::REPLAY {
+			self.state.charge(1)?;
+		}
+		if matches!(item.kind, K::Payload { .. }) {
+			self.mode.activate(position)?;
+		}
+		let Some(effects) = self.mode.effects() else {
+			return Ok(());
+		};
 		let result = if let K::Payload { capture } = item.kind {
-			let payload = self
+			let payload = effects
 				.handlers
 				.program
 				.captures()
@@ -378,7 +430,7 @@ impl<B: QuantumBackend> Engine<'_, '_, B> {
 					matrix,
 					control_states,
 				} => {
-					let apply = self.handlers.matrix.ok_or_else(|| {
+					let apply = effects.handlers.matrix.ok_or_else(|| {
 						self.state
 							.error(RuntimeCause::InvalidVerifiedProgram("matrix handler"))
 					})?;
@@ -399,7 +451,7 @@ impl<B: QuantumBackend> Engine<'_, '_, B> {
 							.map(|(&qubit, &positive)| QuantumControl { qubit, positive }),
 					);
 					apply(
-						self.backend,
+						effects.backend,
 						MatrixRequest {
 							capture,
 							matrix,
@@ -410,12 +462,12 @@ impl<B: QuantumBackend> Engine<'_, '_, B> {
 					)
 				}
 				QuantumPayload::Channel(channel) => {
-					let apply = self.handlers.channel.ok_or_else(|| {
+					let apply = effects.handlers.channel.ok_or_else(|| {
 						self.state
 							.error(RuntimeCause::InvalidVerifiedProgram("channel handler"))
 					})?;
 					apply(
-						self.backend,
+						effects.backend,
 						ChannelRequest {
 							capture,
 							channel,
@@ -425,7 +477,7 @@ impl<B: QuantumBackend> Engine<'_, '_, B> {
 				}
 			}
 		} else {
-			self.backend.barrier(targets)
+			effects.backend.barrier(targets)
 		};
 		result.map_err(|e| self.state.error(RuntimeCause::Backend(e)))
 	}

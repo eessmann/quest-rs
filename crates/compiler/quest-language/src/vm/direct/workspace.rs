@@ -121,6 +121,12 @@ impl Capacity {
 		Some(plan)
 	}
 
+	// Successful admission retains the output across replay. A backend
+	// failure can then require an owned context and source location too.
+	pub fn failure(&self) -> Option<usize> {
+		bytes::<RuntimeContext>(self.frames)?.checked_add(size_of::<crate::SourceSpan>())
+	}
+
 	// Capacities may peak in different blocks. They are nevertheless
 	// reserved together. In-place sorting needs no heap allocation.
 	// On failure the original context can coexist with the owned error.
@@ -134,8 +140,7 @@ impl Capacity {
 			bytes::<usize>(self.targets)?,
 			bytes::<QuantumControl>(self.controls)?,
 		])?;
-		let failure =
-			bytes::<RuntimeContext>(self.frames)?.checked_add(size_of::<crate::SourceSpan>())?;
+		let failure = self.failure()?;
 		// Assertion messages claim scratch only after Scratch::release.
 		let finish = scratch
 			.checked_add(output_storage_inner(slots)?.max(failure))?

@@ -274,39 +274,121 @@ fn execute<'a, B: QuantumBackend>(
 	validate(runnable, prepared, inputs, visit.is_some())?;
 	let program = runnable.verified;
 	let handlers = Handlers::<B>::admit(program)?;
-	if limits.steps == 0 {
-		return Err(RuntimeError::bare(RuntimeCause::StepLimit));
-	}
-	if limits.call_frames == 0 {
-		return Err(RuntimeError::bare(RuntimeCause::FrameLimit));
-	}
-	let Layout { cfg, capacity } = Layout::new(runnable, limits.call_frames)
-		.filter(|layout| layout.cfg <= limits.storage_bytes)
-		.ok_or_else(|| RuntimeError::bare(RuntimeCause::StorageLimit))?;
-	let coherent = Coherent::new(
-		&handlers,
-		InterpreterLimits {
-			storage_bytes: limits.storage_bytes.saturating_sub(cfg),
-			..limits
-		},
-		capacity.external,
-	)?;
-	let mut workspace = Workspace::new(runnable, limits, &capacity).map_err(RuntimeError::bare)?;
-	Engine {
-		prepared,
-		visit,
+	let layout = Layout::admit(runnable, limits)?;
+	let mut coherent = layout.coherent(runnable, limits)?;
+	let mut workspace =
+		Workspace::new(runnable, limits, &layout.capacity).map_err(RuntimeError::bare)?;
+	workspace.drive(
 		runnable,
-		coherent,
-		handlers,
-		backend,
-		inputs: inputs.inputs,
-		frame: &mut workspace.frame,
-		scratch: &mut workspace.scratch,
-		allocation: &workspace.allocation,
-		allocated_qubits: workspace.allocated_qubits,
-		state: &mut workspace.state,
+		prepared,
+		inputs.inputs,
+		&mut coherent,
+		Apply::<_, false, _>(Effects {
+			handlers,
+			backend,
+			visit,
+		}),
+		Engine::output,
+	)
+}
+
+impl Layout {
+	fn admit<E>(
+		runnable: Runnable<'_>,
+		limits: InterpreterLimits,
+	) -> Result<Self, RuntimeError<E>> {
+		if limits.steps == 0 {
+			return Err(RuntimeError::bare(RuntimeCause::StepLimit));
+		}
+		if limits.call_frames == 0 {
+			return Err(RuntimeError::bare(RuntimeCause::FrameLimit));
+		}
+		let layout = Self::new(runnable, limits.call_frames)
+			.filter(|layout| layout.cfg <= limits.storage_bytes)
+			.ok_or_else(|| RuntimeError::bare(RuntimeCause::StorageLimit))?;
+		Ok(layout)
 	}
-	.execute(&mut workspace.registers, &mut workspace.stack)
+	fn coherent<E>(
+		&self,
+		runnable: Runnable<'_>,
+		limits: InterpreterLimits,
+	) -> Result<Coherent, RuntimeError<E>> {
+		Coherent::new(
+			runnable.verified,
+			InterpreterLimits {
+				storage_bytes: limits.storage_bytes.saturating_sub(self.cfg),
+				..limits
+			},
+			self.capacity.external,
+		)
+	}
+}
+
+struct Effects<'a, B: QuantumBackend, M> {
+	handlers: Handlers<'a, B, M>,
+	backend: &'a mut B,
+	visit: Option<&'a mut Visit<'a, B>>,
+}
+
+// The open interpreter and checked replay have a real backend. Admission
+// borrows only storage and cannot issue a request.
+trait Mode<'a>: 'a {
+	type Error;
+	type Backend: QuantumBackend<Error = Self::Error>;
+	type Matrix: Copy + Fn(&mut Self::Backend, super::MatrixRequest<'_>) -> Result<(), Self::Error>;
+	const REPLAY: bool;
+	fn entered(&mut self, _start: usize) {}
+	fn returned(&mut self) -> Option<usize> {
+		None
+	}
+	fn activate(
+		&mut self,
+		_position: super::prepared::Position,
+	) -> Result<(), RuntimeError<Self::Error>> {
+		Ok(())
+	}
+	fn effects(&mut self) -> Option<&mut Effects<'a, Self::Backend, Self::Matrix>>;
+}
+
+struct Apply<'a, B: QuantumBackend, const REPLAY: bool, M>(Effects<'a, B, M>);
+impl<'a, B: QuantumBackend, const REPLAY: bool, M> Mode<'a> for Apply<'a, B, REPLAY, M>
+where
+	M: Copy + Fn(&mut B, super::MatrixRequest<'_>) -> Result<(), B::Error> + 'a,
+{
+	type Matrix = M;
+	type Error = B::Error;
+	type Backend = B;
+	const REPLAY: bool = REPLAY;
+	fn effects(&mut self) -> Option<&mut Effects<'a, B, M>> {
+		Some(&mut self.0)
+	}
+}
+
+impl Workspace {
+	fn drive<'a, 's, M: Mode<'a>, T>(
+		&'s mut self,
+		runnable: Runnable<'a>,
+		prepared: Option<&'a PreparedDispatch>,
+		inputs: &'s RunInputs,
+		coherent: &'s mut Coherent,
+		mode: M,
+		finish: impl FnOnce(&Engine<'a, 's, M>) -> Result<T, RuntimeError<M::Error>>,
+	) -> Result<T, RuntimeError<M::Error>> {
+		let mut engine = Engine {
+			prepared,
+			runnable,
+			mode,
+			inputs,
+			coherent,
+			frame: &mut self.frame,
+			scratch: &mut self.scratch,
+			allocation: &self.allocation,
+			allocated_qubits: self.allocated_qubits,
+			state: &mut self.state,
+		};
+		engine.execute(&mut self.registers, &mut self.stack)?;
+		finish(&engine)
+	}
 }
 
 struct State {
@@ -345,22 +427,26 @@ impl State {
 	}
 }
 
-struct Engine<'a, 's, B: QuantumBackend> {
+struct Engine<'a, 's, B: Mode<'a>> {
 	prepared: Option<&'a PreparedDispatch>,
-	visit: Option<&'a mut Visit<'a, B>>,
+	mode: B,
 	runnable: Runnable<'a>,
-	backend: &'a mut B,
-	inputs: &'a RunInputs,
+	inputs: &'s RunInputs,
 	frame: &'s mut Frame,
 	scratch: &'s mut Scratch,
-	handlers: Handlers<'a, B>,
-	coherent: Coherent<'a, B>,
+	coherent: &'s mut Coherent,
 	allocation: &'s [Wires],
 	allocated_qubits: usize,
 	state: &'s mut State,
 }
 
-impl<'a, B: QuantumBackend> Engine<'a, '_, B> {
+impl<'a, B: Mode<'a>> Engine<'a, '_, B> {
+	fn charge(&mut self, amount: usize) -> Result<(), RuntimeError<B::Error>> {
+		if !B::REPLAY {
+			self.state.charge(amount)?;
+		}
+		Ok(())
+	}
 	fn invalid(&self, message: &'static str) -> RuntimeError<B::Error> {
 		self.state
 			.error(RuntimeCause::InvalidVerifiedProgram(message))
@@ -392,11 +478,13 @@ impl<'a, B: QuantumBackend> Engine<'a, '_, B> {
 			.ok_or_else(|| self.invalid("operation"))?;
 		self.state.location = Some((location, operation.span));
 		if checked.is_none() && !matches!(item.kind, K::Take { .. } | K::Put | K::PutHeld) {
-			self.state.charge(1)?;
+			self.charge(1)?;
 		}
 		let power = checked.and_then(|group| group.power);
 		match &item.kind {
-			K::Payload { .. } | K::Barrier { .. } => self.effect(item, registers)?,
+			K::Payload { .. } | K::Barrier { .. } => {
+				self.effect((block.id, index), item, registers)?;
+			}
 			K::Measure | K::Reset => self.sample(item, registers)?,
 			K::Gate { .. } => self.gate((block.id, index), item, registers, power)?,
 			K::Call { region, .. } => {
@@ -421,7 +509,7 @@ impl<'a, B: QuantumBackend> Engine<'a, '_, B> {
 					.check(
 						self.frame,
 						table,
-						self.state.remaining(),
+						(!B::REPLAY).then(|| self.state.remaining()),
 						registers,
 						item,
 						operation,
@@ -460,7 +548,7 @@ impl<'a, B: QuantumBackend> Engine<'a, '_, B> {
 			.ok_or_else(|| self.invalid("block"))?;
 		self.state.location = None;
 		self.state.context.push(self.runnable.context(block));
-		self.state.charge(1)?;
+		self.charge(1)?;
 		self.frame
 			.arguments(&block.arguments)
 			.map_err(|c| self.state.error(c))?;
@@ -478,10 +566,10 @@ impl<'a, B: QuantumBackend> Engine<'a, '_, B> {
 	}
 
 	fn execute(
-		mut self,
+		&mut self,
 		registers: &mut Registers,
 		stack: &mut Vec<(Cursor, Procedure)>,
-	) -> Result<RunOutput, RuntimeError<B::Error>> {
+	) -> Result<(), RuntimeError<B::Error>> {
 		let blocks = &self.runnable.verified.program().blocks;
 		let mut current = self.enter(self.runnable.entry, registers)?;
 		loop {
@@ -496,14 +584,16 @@ impl<'a, B: QuantumBackend> Engine<'a, '_, B> {
 						.operands
 						.resolve(registers, &item.linear_operands)
 						.map_err(|c| self.state.error(c))?;
+					let start = self.state.steps;
 					let child = self.enter(call.entry, registers)?;
+					self.mode.entered(start);
 					stack.push((current, call));
 					current = child;
 				}
 				continue;
 			}
 			self.state.location = None;
-			self.state.charge(1)?;
+			self.charge(1)?;
 			let term = block
 				.terminator
 				.as_ref()
@@ -549,7 +639,9 @@ impl<'a, B: QuantumBackend> Engine<'a, '_, B> {
 							.operands
 							.resolve(registers, &item.linear_operands)
 							.map_err(|c| self.state.error(c))?;
+						let start = self.state.steps;
 						current = self.enter(call.entry, registers)?;
+						self.mode.entered(start);
 						stack.push((parent, call));
 					} else {
 						registers.forward(item).map_err(|c| self.state.error(c))?;
@@ -571,7 +663,7 @@ impl<'a, B: QuantumBackend> Engine<'a, '_, B> {
 			registers.pop(current.previous);
 			current = self.block(edge.target, registers)?;
 		}
-		self.output()
+		Ok(())
 	}
 
 	fn output(&self) -> Result<RunOutput, RuntimeError<B::Error>> {

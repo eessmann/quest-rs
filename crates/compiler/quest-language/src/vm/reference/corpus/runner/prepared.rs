@@ -109,6 +109,13 @@ fn two_fixed_lanes_supply_four_requests_with_the_same_operands() -> Result<()> {
 	verify_eq!(actual, expected)?;
 	verify_eq!(replay.gates, plain.gates)?;
 	verify_eq!(replay.prepared, lanes.repeat(2))?;
+	let mut closed = dispatch.close(limits, usize::MAX, Trace::MATRIX, |_| {})?;
+	verify_eq!(closed.output(), &expected)?;
+	verify_eq!(closed.fixed_gates().count(), 2)?;
+	let mut actual = Trace::default();
+	closed.replay(&mut actual)?;
+	verify_eq!(actual.prepared, lanes.repeat(2))?;
+	verify_eq!(actual.gates, plain.gates)?;
 	for steps in 0..expected.steps {
 		let mut backend = Trace::default();
 		let cut = InterpreterLimits { steps, ..limits };
@@ -210,6 +217,11 @@ fn stale_dispatch_cannot_replay_after_rebinding_even_between_signed_zeros() -> R
 		)?;
 		verify_eq!(trace.prepared.len(), 1)?;
 		verify_eq!(trace.gates.first().or_fail()?.parameters, [angle.to_bits()])?;
+		let mut closed = publication.close(limits, usize::MAX, Trace::MATRIX, |_| {})?;
+		let mut replay = Trace::default();
+		closed.replay(&mut replay)?;
+		verify_eq!(replay.gates, trace.gates)?;
+		verify_eq!(replay.prepared, trace.prepared)?;
 	}
 	Ok(())
 }
@@ -249,7 +261,29 @@ fn a_large_fixed_lane_leaves_the_allowance_for_a_later_small_one() -> Result<()>
 		replay.gates.iter().map(|g| g.kind).collect::<Vec<_>>(),
 		[GateKind::X, GateKind::X, GateKind::H]
 	)?;
-	verify_eq!(replay.prepared, [(id, addresses(gate))])
+	verify_eq!(replay.prepared, [(id, addresses(gate))])?;
+	// An optional specialization miss changes neither the operation
+	// inventory nor its deterministic order for collective agreement.
+	let complete = prepare_dispatch(runnable, defaults)?;
+	for publication in [&prepared, &complete] {
+		let mut shapes = vec![];
+		let mut closed = publication.close(limits, usize::MAX, Trace::MATRIX, |op| {
+			if let direct::prepared::ProfileOperation::Gate(gate, signs) = op {
+				shapes.push((gate, signs.values().collect::<Vec<_>>()));
+			}
+		})?;
+		verify_eq!(
+			shapes,
+			[
+				(GateKind::X, vec![false]),
+				(GateKind::H, Vec::<bool>::new())
+			]
+		)?;
+		let mut actual = Trace::default();
+		closed.replay(&mut actual)?;
+		verify_eq!(actual.gates, replay.gates)?;
+	}
+	Ok(())
 }
 
 fn varied_replay(width: usize, count: i32, numerator: i16) -> Result<()> {
@@ -625,3 +659,5 @@ fn the_publication_and_scratch_are_mandatory_even_without_any_lanes() -> Result<
 
 mod matrices;
 mod profiles;
+
+mod closed;

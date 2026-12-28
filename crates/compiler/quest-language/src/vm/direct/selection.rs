@@ -1,8 +1,7 @@
 //! Hold the power and references resolved at the checked take until its own operation.
 //! An unrelated instruction or another take may intervene.
 use super::{
-	Engine, Instruction, K, Modifiers, QuantumBackend, Registers, RuntimeCause, Scratch, Wires,
-	scalar_value,
+	Engine, Instruction, K, Modifiers, Registers, RuntimeCause, Scratch, Wires, scalar_value,
 };
 use crate::{
 	ssa::{Check, ValueId},
@@ -21,7 +20,7 @@ pub(super) fn width(operands: impl Iterator<Item = Wires>) -> NonZeroUsize {
 		.unwrap_or(NonZeroUsize::MIN)
 }
 
-impl<B: QuantumBackend> Engine<'_, '_, B> {
+impl<'a, B: super::Mode<'a>> Engine<'a, '_, B> {
 	pub(super) fn bind(&self, modifiers: &Modifiers) -> Result<BoundPower, B::Error> {
 		BoundPower::bind(modifiers, |id| scalar_value(self.frame, id))
 	}
@@ -42,7 +41,7 @@ impl Scratch {
 		&mut self,
 		frame: &super::Frame,
 		table: &crate::ssa::RoutineProgram,
-		remaining: usize,
+		remaining: Option<usize>,
 		registers: &mut Registers,
 		take: &Instruction,
 		operation: &Instruction,
@@ -102,8 +101,13 @@ impl Scratch {
 				None => BoundPower::bind(modifiers, |id| scalar_value(frame, id))?,
 			};
 			// Bounds precede expansion, and expansion precedes alias.
-			power.builtin(width(selected.intervals()), remaining)?;
+			if let Some(remaining) = remaining {
+				power.builtin(width(selected.intervals()), remaining)?;
+			}
 			bound = Some(power);
+		}
+		if remaining.is_none() {
+			return registers.hold(first, bound);
 		}
 		selected
 			.0

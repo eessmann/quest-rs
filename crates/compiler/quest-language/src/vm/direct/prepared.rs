@@ -2,8 +2,8 @@
 //! operations without executing a program or choosing a path.
 mod profiles;
 use super::{
-	Fault, InterpreterLimits, K, Layout, RunInputs, Runnable, RuntimeCause, RuntimeError,
-	Workspace, checks, classical,
+	InterpreterLimits, K, Layout, RunInputs, Runnable, RuntimeCause, RuntimeError, Workspace,
+	checks, classical,
 	dispatch::{Builtin, Lane},
 };
 #[doc(hidden)]
@@ -442,7 +442,7 @@ fn specialize(
 						let _ = scratch.check::<Infallible>(
 							frame,
 							table,
-							usize::MAX,
+							Some(usize::MAX),
 							registers,
 							item,
 							operation,

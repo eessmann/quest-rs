@@ -685,6 +685,31 @@ fn affine_calls_charge_the_temporary_peak_once_and_preserve_rounding() -> Result
 			.or_fail()?;
 		verify_true!(matches!(error.cause, crate::vm::RuntimeCause::StorageLimit))?;
 		verify_eq!(rotations.applied, 0)?;
+		verify_true!(matches!(
+			dispatch
+				.close(short, usize::MAX, Rotations::MATRIX, |_| {})
+				.err()
+				.or_fail()?
+				.cause,
+			crate::vm::RuntimeCause::StorageLimit
+		))?;
+		let limits = InterpreterLimits {
+			storage_bytes: bytes,
+			..defaults
+		};
+		let mut closed = dispatch.close(limits, usize::MAX, Rotations::MATRIX, |_| {})?;
+		for pass in 0..2 {
+			let mut backend = Rotations::default();
+			let mut result = None;
+			let allocation =
+				allocation_counter::measure(|| result = Some(closed.replay(&mut backend)));
+			result.or_fail()??;
+			verify_eq!(backend.applied, count)?;
+			verify_eq!(backend.radians.to_bits(), expected)?;
+			verify_le!(usize::try_from(allocation.bytes_max)?, bytes)?;
+			verify_eq!(allocation.bytes_current, 0)?;
+			eprintln!("closed affine {count} replay {pass}, interpreter {bytes}, {allocation:?}");
+		}
 		for prepared in [false, true, true] {
 			let mut backend = Rotations::default();
 			let mut result = None;
@@ -762,7 +787,11 @@ fn check_nested(child: &Routine<Unitary>, value: f64, adjoint: bool, count: usiz
 		expected.push(Event::Gate(GateKind::S, vec![], vec![1], vec![], true));
 	}
 	verify_eq!(plain.events, expected)?;
-	verify_eq!(prepared.events, expected)
+	verify_eq!(prepared.events, expected)?;
+	let mut replay = Observer::default();
+	let mut closed = dispatch.close(limits, usize::MAX, Observer::MATRIX, |_| {})?;
+	closed.replay(&mut replay)?;
+	verify_eq!(replay.events, expected)
 }
 
 #[gtest]

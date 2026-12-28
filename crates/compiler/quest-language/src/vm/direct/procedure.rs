@@ -1,8 +1,8 @@
 //! Acyclic calls have disjoint SSA values and local slots. Suspend just the
 //! caller's block and the current invocation, even for large repeat counts.
 use super::{
-	Binding, BlockId, Checked, Engine, Instruction, Interface, K, QuantumBackend, Registers,
-	RuntimeCause, RuntimeError, RuntimeValue, Type, classical,
+	Binding, BlockId, Checked, Engine, Instruction, Interface, K, Registers, RuntimeCause,
+	RuntimeError, RuntimeValue, Type, classical,
 };
 use crate::{
 	ssa::{CallArgument, Routine, SlotId},
@@ -21,7 +21,7 @@ pub(super) struct Procedure {
 	remaining: usize,
 }
 
-impl<B: QuantumBackend> Engine<'_, '_, B> {
+impl<'a, B: super::Mode<'a>> Engine<'a, '_, B> {
 	fn bind_values(
 		&mut self,
 		arguments: &[CallArgument],
@@ -118,7 +118,9 @@ impl<B: QuantumBackend> Engine<'_, '_, B> {
 				.ok_or_else(|| self.invalid("missing procedure count"))?;
 			Some(count)
 		};
-		self.distinct(arguments, formals)?;
+		if !B::REPLAY {
+			self.distinct(arguments, formals)?;
+		}
 		let Some(count) = count else {
 			self.finish(item, None)?;
 			return Ok(None);
@@ -150,6 +152,31 @@ impl<B: QuantumBackend> Engine<'_, '_, B> {
 		// further iterations. Never let a later return hide it.
 		let missing =
 			result.is_none() && item.results.first().is_some_and(|v| v.ty != Type::Memory);
+		// A verified procedure has no access to its caller's classical
+		// storage except through its reference parameters. With no writable
+		// reference or quantum feedback, every iteration starts with the
+		// same values and returns the same result. Skip full successes only.
+		if let Some(start) = self.mode.returned()
+			&& !missing
+			&& call.remaining != 0
+			&& let K::Call { arguments, .. } = &item.kind
+			&& !arguments
+				.iter()
+				.any(|arg| matches!(arg, CallArgument::Reference { mutable: true, .. }))
+		{
+			let debit = self
+				.state
+				.steps
+				.checked_sub(start)
+				.and_then(NonZeroUsize::new)
+				.ok_or_else(|| self.invalid("procedure debit"))?;
+			let complete = call.remaining.min(self.state.remaining() / debit);
+			let amount = complete
+				.checked_mul(debit.get())
+				.ok_or_else(|| self.invalid("procedure steps"))?;
+			self.state.charge(amount)?;
+			call.remaining = call.remaining.saturating_sub(complete);
+		}
 		if call.remaining == 0 || missing {
 			self.finish(item, result)?;
 			Ok(false)
@@ -177,10 +204,10 @@ impl<B: QuantumBackend> Engine<'_, '_, B> {
 		entry: BlockId,
 		registers: &mut Registers,
 	) -> Result<Cursor, RuntimeError<B::Error>> {
-		if self.state.context.len() >= self.state.limits.call_frames {
+		if !B::REPLAY && self.state.context.len() >= self.state.limits.call_frames {
 			return Err(self.state.error(RuntimeCause::FrameLimit));
 		}
-		self.state.charge(1)?;
+		self.charge(1)?;
 		let table = self.runnable.verified.program();
 		let region = table
 			.blocks
