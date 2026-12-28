@@ -36,6 +36,10 @@ nested-end 1 defstop()->int{end;}defvia()->int{returnstop();}qubitq;bitb=measure
 nonfinite 1 qubitq;xq;bitb=measureq;floatunused=sqrt(-1.0);resetq;zq;
 overflow 1 qubitq;xq;bitb=measureq;intunused=9223372036854775807+1;resetq;zq;
 pair-index 2 defpair(qubita,qubitb){xa;xb;}qubit[2]q;inputintindex;xq[index];xq[index];pair(q[0],q[1]);barrierq;bitb=measureq[0];resetq[1];
+qsvt-alias 1 gateroota{barriera,a;}qubitq;rootq;
+qsvt-barrier 1 gateroota{barriera;}qubitq;rootq;
+qsvt-bound 1 gatesub(t)a{barriera,a,a[int(t)];}gateroota{sub(1.0)a;}qubitq;rootq;
+qsvt-division 1 gatechild(t)a{ha;rz(1.0/t)a;}gateroota{child(1.0)a;child(0.0)a;barriera;}qubitq;rootq;
 quotient 3 defquotient(intd)->int{return7/d;}defouter(intn)->int{returnquotient(n);}inputintdivisor;outputintanswer=outer(divisor);qubitq;xq[1+divisor];
 range 2 inputintstart;inputintstep;inputintend;intcount=0;forintiin[start:step:end]{count+=1;}outputintanswer=count;
 read-index 2 defrotate(qubittarget,floatangle_value){ry(angle_value)target;}defread(qubittarget,floatangle_value)->bit{rotate(target,angle_value);returnmeasuretarget;}inputfloattheta;inputintindex;qubit[8]data;letchosen=data[index];outputbitresult=read(chosen,theta);

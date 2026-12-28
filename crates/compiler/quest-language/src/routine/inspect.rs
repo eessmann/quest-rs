@@ -2,6 +2,7 @@
 //! These views cannot issue handles, select a stronger kind or expose a
 //! verified owner. The lifetime ties every lookup to one publication.
 use super::{Callee, Coherent, Entry, Invocation, Routine};
+pub use crate::ssa::bindings::{Action, BindingBlock, Site, Step};
 use crate::{
 	NumericalOperator, QuantumPayload,
 	ssa::{
@@ -114,6 +115,37 @@ impl<'a> RoutineDefinition<'a> {
 
 pub mod profile;
 
+/// Caller arithmetic of the selected coherent definition. The source
+/// ranges place nested bindings between the original scalar instructions.
+pub type ScalarInstruction =
+	crate::ssa::Instruction<RoutineId, crate::ssa::CallModifiers<crate::ssa::Repetition>>;
+
+impl<'a> RoutineDefinition<'a> {
+	#[must_use]
+	pub fn bindings(self) -> &'a [ScalarInstruction] {
+		let table = self.owner.program();
+		self.body
+			.bindings
+			.and_then(|id| table.blocks.get(id.index()))
+			.map_or(&[], |block| block.instructions.as_slice())
+	}
+
+	#[must_use]
+	pub fn checkpoints(self) -> Option<&'a [BindingBlock]> {
+		self.owner
+			.program()
+			.source
+			.get(self.body.bindings?.index())?
+			.as_ref()
+			.map(|source| source.path.as_slice())
+	}
+
+	#[must_use]
+	pub fn scalar(self, index: usize) -> Option<crate::classical::ScalarValue> {
+		self.owner.captures().scalars.get(index).copied()
+	}
+}
+
 impl<'a> RoutineDefinition<'a> {
 	pub(crate) const fn owner(self) -> &'a VerifiedRoutineProgram {
 		self.owner
@@ -175,4 +207,16 @@ pub fn retain(
 		Callee::Numerical(handle) => &handle.entry,
 	};
 	entry.reserve(storage, usize::MAX, limits, None)
+}
+
+/// Charge a retained source handle, including control signs and its linked
+/// publication. Reuse the walk to account for shared storage only once.
+/// # Errors
+/// Rejects exhausted walk, storage or matrix limits.
+pub fn retain_handle<K: Coherent>(
+	handle: &Routine<K>,
+	storage: &mut crate::quantum::RetainedStorage,
+	limits: crate::semantic::CompileLimits,
+) -> Result<crate::semantic::CompileLimits, crate::semantic::SemanticError> {
+	handle.reserve_import(storage, limits)
 }

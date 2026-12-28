@@ -211,23 +211,14 @@ impl CompleteEncoding<CheckUnitarity> {
 	pub fn build(self) -> Result<ProjectedEncoding> {
 		let (oracle, left, right, normalization, policy) = self.parts()?;
 		let matrix = crate::materialize::materialize_oracle(&oracle, policy)?;
-		let numerical =
-			quest_compile::NumericalOperator::from_view(matrix.as_ref(), policy.matrix_policy())?;
-		let residual = numerical.unitarity_residual(policy.matrix_policy())?;
-		if !residual.is_finite() || residual > 1e-12 {
-			return Err(Error::Residual {
-				operation: "whole oracle unitarity",
-				residual,
-				tolerance: 1e-12,
-			});
-		}
+		let unitarity = measure(matrix.as_ref(), policy)?;
 		Ok(ProjectedEncoding {
 			oracle,
 			left,
 			right,
 			normalization,
+			unitarity,
 			policy,
-			unitarity: OracleUnitarityEvidence::Measured { residual },
 		})
 	}
 }
@@ -257,27 +248,11 @@ type EncodingParts = (
 );
 impl<U> CompleteEncoding<U> {
 	fn parts(self) -> Result<EncodingParts> {
-		let dimension = 1usize
-			.checked_shl(
-				u32::try_from(self.oracle.0.num_qubits())
-					.map_err(|_| Error::Budget("oracle qubits"))?,
+		let storage = space_bytes(self.oracle.0.num_qubits(), &self.left.0, &self.right.0)?
+			.checked_add(
+				OracleFragment::shared_storage_bytes([&self.oracle.0])
+					.map_err(|_| Error::Budget("encoding storage"))?,
 			)
-			.ok_or(Error::Budget("oracle dimension"))?;
-		if dimension != self.left.0.physical_dimension()
-			|| dimension != self.right.0.physical_dimension()
-		{
-			return Err(Error::Encoding(
-				"logical physical dimensions do not match oracle",
-			));
-		}
-		let storage = self
-			.left
-			.0
-			.storage_bytes()?
-			.checked_add(self.right.0.storage_bytes()?)
-			.and_then(|bytes| {
-				bytes.checked_add(OracleFragment::shared_storage_bytes([&self.oracle.0]).ok()?)
-			})
 			.ok_or(Error::Budget("encoding storage"))?;
 		if storage > self.policy.max_bytes {
 			return Err(Error::Budget("encoding retained storage"));
@@ -354,4 +329,37 @@ impl ProjectedEncoding {
 	pub fn num_qubits(&self) -> usize {
 		self.oracle.num_qubits()
 	}
+}
+
+pub(super) fn measure(
+	matrix: faer::MatRef<'_, crate::Complex64>,
+	policy: NumericalPolicy,
+) -> Result<OracleUnitarityEvidence> {
+	let numerical = quest_compile::NumericalOperator::from_view(matrix, policy.matrix_policy())?;
+	let residual = numerical.unitarity_residual(policy.matrix_policy())?;
+	if !residual.is_finite() || residual > 1e-12 {
+		return Err(Error::Residual {
+			operation: "whole oracle unitarity",
+			residual,
+			tolerance: 1e-12,
+		});
+	}
+	Ok(OracleUnitarityEvidence::Measured { residual })
+}
+pub(super) fn space_bytes(
+	width: usize,
+	left: &LogicalSpace<Left>,
+	right: &LogicalSpace<Right>,
+) -> Result<usize> {
+	let dimension = 1usize
+		.checked_shl(u32::try_from(width).map_err(|_| Error::Budget("oracle qubits"))?)
+		.ok_or(Error::Budget("oracle dimension"))?;
+	if dimension != left.physical_dimension() || dimension != right.physical_dimension() {
+		return Err(Error::Encoding(
+			"logical physical dimensions do not match oracle",
+		));
+	}
+	left.storage_bytes()?
+		.checked_add(right.storage_bytes()?)
+		.ok_or(Error::Budget("encoding storage"))
 }
