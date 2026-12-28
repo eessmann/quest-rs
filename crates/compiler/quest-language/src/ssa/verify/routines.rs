@@ -51,7 +51,7 @@ impl RoutineProgram {
 	/// # Errors
 	/// Rejects missing captures, malformed definitions and exhausted limits.
 	pub fn verify(self, limits: CompileLimits) -> Result<VerifiedRoutineProgram, SemanticError> {
-		self.publish(None, limits)
+		self.publish(None, limits).map(|(owner, _)| owner)
 	}
 
 	/// Check all definitions against the supplied scalar, angle and quantum values.
@@ -63,14 +63,14 @@ impl RoutineProgram {
 		captures: Captures,
 		limits: CompileLimits,
 	) -> Result<VerifiedRoutineProgram, SemanticError> {
-		self.publish(Some(captures), limits)
+		self.publish(Some(captures), limits).map(|(owner, _)| owner)
 	}
 
-	fn publish(
+	pub(in crate::ssa) fn publish(
 		self,
 		supplied: Option<Captures>,
 		limits: CompileLimits,
-	) -> Result<VerifiedRoutineProgram, SemanticError> {
+	) -> Result<(VerifiedRoutineProgram, usize), SemanticError> {
 		let mut admission = resources::admit(&RoutineId::tables(&self), limits)?;
 		// Table admission includes the candidate. Add the rest of the
 		// publication, the Arc header and the caller's shared handle.
@@ -117,6 +117,8 @@ impl RoutineProgram {
 		let base = sum([extra, admission.retained, bound.capture_bytes()])?;
 		let control_flow = control_flow::<RoutineId>(bound.program(), &admission)?;
 		let (local, wires) = coherent::verify(control_flow)?;
+		// Graph construction and traversal were charged in table admission.
+		let nodes = local.remaining.nodes;
 		let graph = graph::verify(local)?;
 		let retained_bytes = sum([base, graph.heap()?, wires.heap()?])?;
 		resources::charge(
@@ -132,14 +134,17 @@ impl RoutineProgram {
 				.channels()
 				.any(|(key, _)| graph.payloads.contains(&key)),
 		};
-		Ok(VerifiedRoutineProgram(Arc::new(Publication {
-			bound,
-			snapshot: SnapshotId(ProgramId::fresh()?),
-			retained_bytes,
-			graph,
-			wires,
-			requirements,
-		})))
+		Ok((
+			VerifiedRoutineProgram(Arc::new(Publication {
+				bound,
+				snapshot: SnapshotId(ProgramId::fresh()?),
+				retained_bytes,
+				graph,
+				wires,
+				requirements,
+			})),
+			nodes,
+		))
 	}
 }
 

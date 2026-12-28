@@ -12,8 +12,8 @@ text in different tests counts each time. The four columns have separate meaning
 | Column | What the test does |
 | --- | --- |
 | Run | Admit 493 standalone sources and execute each one, including the expected failed runs. |
-| Rej | Require 134 invalid inputs or incomplete snippets to fail at the declared stage. |
-| Gen | Identify 22 literals from programs assembled by Rust. Exercise them in [generated.rs](generated.rs) and the [template limit tests](../../../semantic/stored/tests/limits.rs). |
+| Rej | Require 143 invalid inputs or incomplete snippets to fail at the declared stage. |
+| Gen | Identify 23 literals from programs assembled by Rust. Exercise them in [generated.rs](generated.rs) and the [template limit tests](../../../semantic/stored/tests/limits.rs) and [stored declaration tests](../../../semantic/template/storage/tests.rs). |
 | Cap | Check 45 [captured templates](numerical.md). Execute 35, reject two nonfinite scalar captures and one mismatched oracle width, and match seven compile-fail UI cases. |
 
 [Discovery](discovery.rs) walks tests, examples and unit tests across the
@@ -49,6 +49,8 @@ that a scalar placeholder without a declaration fails semantic admission.
 The bound versions check lexical scalar order and transitive permissions.
 [Both control signs and the adjoint](templates.rs) are checked separately
 against the expected complex diagonal on every basis column.
+Stored executions also compare both select arms on all eight inputs and
+an entangled input, including the relative phase across the control.
 The other rejections are listed
 in [rejected.txt](rejected.txt), the compiler UI suite and `rejection` in
 [mod.rs](mod.rs). The source tests still check missing or cyclic resolvers,
@@ -75,15 +77,15 @@ the test.
 ### Accounting for Rust construction sites
 
 [The site inventory](sites.txt) records file, enclosing function, and the
-sequence of construction calls in source order. The 162 functions with
-builder or import calls contain 228 matches. The scanner also tracks
+sequence of construction calls in source order. The 166 functions with
+builder or import calls contain 235 matches. The scanner also tracks
 manually constructed captures and finite statements. These account for seven
 more matches across six additional functions and one already counted.
 Method calls require parentheses, so the scanner excludes `.region` field reads.
 
 | Match | Occurrences |
 | --- | ---: |
-| `Builder` construction, including five thread and two temporary directory builders | 77 |
+| `Builder` construction, including five thread and two temporary directory builders | 84 |
 | `ProgramBuilder` construction | 40 |
 | `Program::from_region` and `Program::from_bound_region` | 55 and 29 |
 | `.region()` and `.append_finite_fragment()` | 10 and 7 |
@@ -95,7 +97,7 @@ After `=>`, each fixture ID names a family in [built.rs](built.rs),
 A suffix such as `:2` requires the indicated number of fixtures across the
 family. Repeated IDs reuse identical inputs. For example, several collective
 tests prepare the same Bell program. The test checks the complete list of
-168 functions and the counts of all 110 families, totalling 312 fixtures. A fixture
+172 functions and the counts of all 110 families, totalling 312 fixtures. A fixture
 can execute multiple input rows. The captured Rx/Rz broadcast runs the
 deterministic property generator and both signs of every generated angle.
 [The export comparisons](export.rs) invoke the real checked writer, admit the
@@ -115,7 +117,7 @@ The following markers account for sites with no separate fixture.
 | --- | --- |
 | `@missing-handlers`, `@power-limits` | [Dedicated comparisons](../tests.rs) exercise failures with backend or resource constraints. The [finite caller test](../../coherent/tests/finite.rs) runs a selected H on a gate-only backend despite an unrelated channel in main. A selected call that reaches a matrix must require a matrix handler before its first gate. |
 | `!thread`, `!tempdir`, `!pattern` | Thread or temporary directory construction and syntax pattern matching. |
-| `!loaded`, `!staged-source` | Loading an existing artifact or advancing a source checked elsewhere. The [stored builder tests](../../../semantic/stored/tests/structured.rs) check the last procedure result and the mutated row, then finite feedback, signed control, adjoint and a million repeats against independent expectations. |
+| `!loaded`, `!staged-source` | Loading an existing artifact or advancing a source checked elsewhere. The [stored builder tests](../../../semantic/stored/tests/structured.rs) check the last procedure result and the mutated row, then finite feedback, signed control, adjoint and a million repeats against independent expectations. The [restoration cases](../../../semantic/template/storage/tests/structured.rs) check array signatures, scalar isolation, unused channels and weakened handles. |
 | `!foreign`, `!readonly`, `!alias`, `!invalid-procedure`, `!invalid-cast` | The builder tests require rejection of those handles, accesses, signatures or conversions. |
 | `!invalid-payload`, `!invalid-fragment`, `!unresolved` | Rejected numerical binding, failed import or unresolved capture in an export test. |
 | `!over-budget`, `!unfinished` | Rejected allocation or expression construction without finishing a program. |

@@ -141,3 +141,114 @@ fn relinked_turn_uses_the_new_angle_and_adjoint_without_replacing_an_existing_di
 	}
 	Ok(())
 }
+
+// The two arms send |0> to the same vector. A load-only implementation
+// would miss the sign on |1> and the relative phase across the control.
+#[gtest]
+#[expect(
+	clippy::arithmetic_side_effects,
+	reason = "small exact binary states and unit complex factors"
+)]
+fn restored_selection_preserves_every_column_and_an_entangled_control() -> Result<()> {
+	use crate::{
+		quantum::ControlState::{One, Zero},
+		semantic::template::storage,
+	};
+	use std::f64::consts::FRAC_1_SQRT_2 as scale;
+	let limits = CompileLimits::default();
+	let arm = |flip: bool| -> Result<_> {
+		let mut b = QuantumRegionBuilder::new(1, 0)?;
+		let target = [b.qubit(0)?];
+		b.global_phase(Angle::radians(0.125)?, &[])?;
+		b.gate(Gate::H, &target, &[])?;
+		if flip {
+			b.gate(Gate::X, &target, &[])?;
+		}
+		Ok(Routine::<Unitary>::from_region(&b.finish()?, limits)?)
+	};
+	let choice = arm(false)?.select(&arm(true)?, limits)?;
+	let (source, files) = template(
+		"routine select_gate[3] = capture_0; qubit c; qubit a; qubit s; select_gate a,s,c;",
+	)?;
+	for sign in [false, true] {
+		let root = choice.controlled(&[if sign { One } else { Zero }], limits)?;
+		for inverse in [false, true] {
+			let root = if inverse {
+				root.adjoint()
+			} else {
+				root.clone()
+			};
+			let save = |count| -> Result<Vec<u8>> {
+				let imports = [Argument::routine(0, root.clone().repeat(count)?)];
+				let input = source.invoke(&Captures::default(), &imports, &files)?;
+				Ok(storage::encode(&input, input.verified(), limits)?.0)
+			};
+			let data = save(1)?;
+			let many = save(1_000_000)?;
+			verify_eq!(data.len(), many.len())?;
+			let read =
+				|bytes: &[u8]| storage::load(bytes, limits, crate::MatrixPolicy::default(), 0);
+			read(&many)?;
+			let (_, owner, _) = read(&data)?.into_parts();
+			let entry = owner.runnable().or_fail()?;
+			let run = InterpreterLimits::default();
+			let inputs = RunInputs::default();
+			let prepared = prepare_dispatch(entry, run)?;
+			let mut foreign = Vector::new(3, 5, 51);
+			let (_, other, _) = read(&data)?.into_parts();
+			verify_true!(
+				direct::run_prepared(
+					other.runnable().or_fail()?,
+					&prepared,
+					&mut foreign,
+					&inputs,
+					run
+				)
+				.is_err()
+			)?;
+			verify_eq!(foreign.state, [(5, C::ONE)])?;
+			verify_eq!(foreign.stream, 51)?;
+			for state in (0..8)
+				.map(|i| vec![(i, C::ONE)])
+				.chain([vec![(0, C::ONE * scale), (7, C::I * scale)]])
+			{
+				let mut vector = Vector::new(3, 0, 51);
+				vector.state = state.clone();
+				let mut replay = vector.clone();
+				let expected = state
+					.into_iter()
+					.flat_map(|(i, input)| {
+						if (i & 1 != 0) != sign {
+							return vec![(i, input)];
+						}
+						let high = i & 2 != 0;
+						let select = i & 4 != 0;
+						let mut amp = input * C::cis(if inverse { -0.125 } else { 0.125 }) * scale;
+						let mut one = amp;
+						// H has the one negative entry (1,1). XH swaps rows
+						// and its adjoint HX swaps columns instead.
+						if high ^ (select && inverse) {
+							if select && !inverse {
+								amp = -amp;
+							} else {
+								one = -one;
+							}
+						}
+						vec![(i & !2, amp), (i | 2, one)]
+					})
+					.collect::<Vec<_>>();
+				let out = direct::run(entry, &mut vector, &inputs, run)?;
+				verify_eq!(
+					direct::run_prepared(entry, &prepared, &mut replay, &inputs, run)?,
+					out
+				)?;
+				for actual in [vector, replay] {
+					actual.check(&expected)?;
+					verify_eq!(actual.stream, 51)?;
+					verify_that!(actual.effects, is_empty())?;
+				}
+			}
+		}
+	}
+	Ok(())
+}

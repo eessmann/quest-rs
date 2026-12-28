@@ -73,6 +73,17 @@ fn rejecting_a_wide_source_needs_only_the_diagnostic_allocation() -> Result<()> 
 	Ok(())
 }
 
+fn restore_pair(
+	linked: &crate::semantic::template::Invocation,
+) -> Result<crate::ssa::VerifiedRoutineProgram> {
+	use crate::semantic::template::storage;
+	let limits = CompileLimits::default();
+	let (bytes, _) = storage::encode(linked, linked.verified(), limits)?;
+	let (_, current, _) =
+		storage::load(&bytes, limits, crate::MatrixPolicy::default(), 0)?.into_parts();
+	Ok(current)
+}
+
 fn run(
 	source: &Unresolved,
 	files: &std::sync::Arc<crate::semantic::template::Files>,
@@ -83,6 +94,7 @@ fn run(
 		vm::{InterpreterLimits, RunInputs, RuntimeCause, direct},
 	};
 	let linked = source.invoke(&Captures::default(), &[], files)?;
+	let restored = restore_pair(&linked)?;
 	let entry = linked.verified().runnable().or_fail()?;
 	let limits = InterpreterLimits {
 		steps,
@@ -92,6 +104,17 @@ fn run(
 	let inputs = RunInputs::default();
 	let output = direct::run(entry, &mut super::NoEffects, &inputs, limits)?;
 	verify_eq!(output.steps, steps)?;
+	let current = restored.runnable().or_fail()?;
+	verify_eq!(
+		direct::run_prepared(
+			current,
+			&direct::prepared::prepare_dispatch(current, limits)?,
+			&mut super::NoEffects,
+			&inputs,
+			limits
+		)?,
+		output
+	)?;
 	verify_eq!(
 		direct::run_prepared(entry, &dispatch, &mut super::NoEffects, &inputs, limits)?,
 		output
@@ -357,6 +380,15 @@ fn deepest_call_chain_binds_after_restore_and_a_failed_invocation() -> Result<()
 				&mut super::NoEffects,
 				&RunInputs::default(),
 				InterpreterLimits::default(),
+			)?;
+			verify_eq!(
+				direct::run(
+					restore_pair(&linked)?.runnable().or_fail()?,
+					&mut super::NoEffects,
+					&RunInputs::default(),
+					InterpreterLimits::default()
+				)?,
+				out
 			)?;
 			verify_eq!(
 				out.outputs.get("result"),

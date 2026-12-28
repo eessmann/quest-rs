@@ -14,6 +14,16 @@ mod forward;
 )]
 pub(super) mod history;
 mod prune;
+#[cfg(feature = "templates")]
+#[cfg_attr(
+	not(test),
+	expect(dead_code, reason = "consumed by stored invocations")
+)]
+#[expect(
+	clippy::redundant_pub_crate,
+	reason = "keep the stored authority crate-private even if the enclosing module is exported"
+)]
+pub(crate) mod storage;
 use super::{Entry, FiniteHistory, Kind, Routine, check};
 use crate::{
 	Angle, ParameterId, QuantumPayload, SourceId, SourceSpan,
@@ -97,6 +107,9 @@ pub struct Linked {
 /// unchanged import. A new external verification gets no such evidence.
 #[derive(Clone, Debug, Default)]
 pub struct Lineage {
+	// CFG procedure views fold into calls. Keep their nontrivial counts
+	// by original declaration position, even for an unused declaration.
+	procedures: BTreeMap<usize, RepeatCount>,
 	origins: BTreeMap<RoutineId, (SnapshotId, RoutineId)>,
 	histories: BTreeMap<RoutineId, Arc<FiniteHistory>>,
 	sources: BTreeMap<SourceId, (Option<SnapshotId>, SourceId)>,
@@ -116,6 +129,7 @@ impl Lineage {
 	pub fn index_entries(&self) -> Result<usize> {
 		sum([
 			self.origins.len(),
+			self.procedures.len(),
 			self.histories.len(),
 			self.sources.len(),
 			self.files.len(),
@@ -247,7 +261,7 @@ struct Plan<'a> {
 	rows: Vec<(Source<'a>, &'a ssa::Routine)>,
 	ids: BTreeMap<Origin, usize>,
 	blocks: Vec<(Source<'a>, &'a cfg::Block)>,
-	procedures: BTreeMap<RoutineId, RepeatCount>,
+	procedures: BTreeMap<usize, RepeatCount>,
 	forwards: Vec<(Forward<'a>, usize)>,
 	histories: BTreeMap<usize, Arc<FiniteHistory>>,
 }
@@ -404,12 +418,13 @@ impl<'a> Plan<'a> {
 			if let Some(history) = &entry.history {
 				plan.histories.insert(index, Arc::clone(history));
 			}
-			if source
-				.program
-				.routine(entry.id)
-				.is_some_and(|r| matches!(r.body, RoutineBody::ControlFlow { .. }))
+			if entry.repeat != RepeatCount::ONE
+				&& source
+					.program
+					.routine(entry.id)
+					.is_some_and(|r| matches!(r.body, RoutineBody::ControlFlow { .. }))
 			{
-				plan.procedures.insert(import.local, entry.repeat);
+				plan.procedures.insert(import.local.index(), entry.repeat);
 			}
 			if import.local.owner() != caller.id
 				|| plan.ids.insert((None, import.local), index).is_some()
@@ -811,6 +826,7 @@ pub fn with_sources(
 		exact: rebase.bank.exact.into(),
 		quantum: rebase.bank.quantum.into(),
 	};
+	lineage.procedures = plan.procedures;
 	let limits = admission.verification(&captures)?;
 	Ok(Linked {
 		verified: program.verify_with_captures(captures, limits)?,

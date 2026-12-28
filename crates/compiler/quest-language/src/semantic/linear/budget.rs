@@ -10,7 +10,7 @@ pub(super) struct Values {
 	owner: ssa::ProgramId,
 	next: usize,
 	limits: CompileLimits,
-	nodes: usize,
+	pub(super) nodes: usize,
 	bytes: usize,
 }
 

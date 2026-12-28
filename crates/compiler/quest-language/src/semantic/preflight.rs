@@ -39,8 +39,13 @@ struct Scan {
 	limits: CompileLimits,
 }
 
-pub(super) fn check(module: &syntax::Module, limits: CompileLimits) -> Result<(), SemanticError> {
-	Scan { nodes: 0, limits }.visit(&[Body(&module.statements)], 0)
+pub(super) fn check(
+	module: &syntax::Module,
+	limits: CompileLimits,
+) -> Result<usize, SemanticError> {
+	let mut scan = Scan { nodes: 0, limits };
+	scan.visit(&[Body(&module.statements)], 0)?;
+	Ok(scan.nodes)
 }
 
 impl Scan {

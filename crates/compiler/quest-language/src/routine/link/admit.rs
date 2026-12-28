@@ -19,7 +19,7 @@ use crate::{
 use std::{collections::BTreeSet, sync::Arc};
 
 pub(super) struct Admission {
-	remaining: CompileLimits,
+	pub(super) remaining: CompileLimits,
 	matrices: BTreeSet<MatrixStorage>,
 	histories: BTreeSet<*const super::FiniteHistory>,
 	angle_peak: usize,
@@ -189,7 +189,7 @@ impl Admission {
 		])?)
 	}
 
-	fn start(program: &RoutineProgram, limits: CompileLimits) -> Result<Self> {
+	pub(super) fn start(program: &RoutineProgram, limits: CompileLimits) -> Result<Self> {
 		let mut admission = Self {
 			remaining: limits,
 			matrices: BTreeSet::new(),
@@ -243,6 +243,7 @@ impl Admission {
 			{
 				admission.index(sum([
 					info.origins.len(),
+					info.procedures.len(),
 					info.sources.len(),
 					info.histories.len(),
 					// Live origin metadata, deduplication and destination maps.
@@ -365,8 +366,8 @@ impl Admission {
 			self.index(count)?;
 			copied = sum([copied, 2048, bytes::<[u8; 2048]>(count)?])?;
 		}
-		// An unresolved template stays live. A verified pruning input
-		// was charged in full when we started, including its entire bank.
+		// Charge an unresolved template unless already reserved by the
+		// stored caller projection. Pruning reserves its entire input at entry.
 		if let Some(caller) = template {
 			self.storage(caller.retained_bytes()?)?;
 		}

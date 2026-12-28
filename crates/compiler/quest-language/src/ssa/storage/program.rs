@@ -5,7 +5,7 @@ use super::{
 	io::{Output, bytes},
 };
 use crate::{
-	semantic::{CompileLimits, retained::sum},
+	semantic::retained::sum,
 	ssa::{
 		Block, CallModifiers, Captures, Repetition, Routine, RoutineBody, RoutineId,
 		RoutineProgram, Slot, VerifiedRoutineProgram,
@@ -22,7 +22,8 @@ pub struct Candidate {
 impl Candidate {
 	/// Run after releasing the reader indices and reserving any other
 	/// owners that survive the transition to independent verification.
-	pub fn verify(self, limits: CompileLimits) -> Result<VerifiedRoutineProgram> {
+	#[cfg(test)]
+	pub fn verify(self, limits: crate::semantic::CompileLimits) -> Result<VerifiedRoutineProgram> {
 		self.table.verify_with_captures(self.captures, limits)
 	}
 }
@@ -36,12 +37,23 @@ impl<'p, W: Output> Writer<'p, W> {
 			.checked_add(1)
 			.ok_or_else(|| Error::budget("stored program count"))?;
 		self.captures(verified)?;
-		let p = verified.program();
+		self.table(verified.program(), verified.program())
+	}
+
+	// Compare the independently verified caller's local records, including
+	// exact bits and checkpoints. The source projection has no captures,
+	// imported bodies or execution privilege.
+	fn table(&mut self, p: &'p RoutineProgram, shape: &RoutineProgram) -> Result<()> {
+		let wrong = || Error::invalid("missing caller records");
+		let slots = p.slots.get(..shape.slots.len()).ok_or_else(wrong)?;
+		let rows = p.routines.get(..shape.routines.len()).ok_or_else(wrong)?;
+		let blocks = p.blocks.get(..shape.blocks.len()).ok_or_else(wrong)?;
+		let sources = p.source.get(..shape.source.len()).ok_or_else(wrong)?;
 		self.index(p.entry.index())?;
-		self.count(p.slots.len())?;
-		self.count(p.routines.len())?;
-		self.count(p.blocks.len())?;
-		for slot in &p.slots {
+		self.count(slots.len())?;
+		self.count(rows.len())?;
+		self.count(blocks.len())?;
+		for slot in slots {
 			self.index(slot.region.index())?;
 			self.string(&slot.name)?;
 			self.ty(&slot.ty)?;
@@ -49,7 +61,7 @@ impl<'p, W: Output> Writer<'p, W> {
 			self.interface(slot.interface)?;
 			self.flag(slot.reference)?;
 		}
-		for row in &p.routines {
+		for row in rows {
 			self.string(&row.name)?;
 			self.list(&row.parameters, |w, id| w.index(id.index()))?;
 			self.ty(&row.result)?;
@@ -65,10 +77,10 @@ impl<'p, W: Output> Writer<'p, W> {
 				}
 			}
 		}
-		for block in &p.blocks {
+		for block in blocks {
 			self.block(block)?;
 		}
-		self.list(&p.source, |w, record| {
+		self.list(sources, |w, record| {
 			w.optional(record.as_ref(), Self::source_block)
 		})
 	}
@@ -133,5 +145,154 @@ impl Reader<'_> {
 		}
 		table.source = self.list(1, |r| r.optional(|r| r.source_block(&table)))?;
 		Ok(Candidate { table, captures })
+	}
+}
+
+/// Each distinct edition receives a fresh verification. The only shareable
+/// executable is a clone of the very same immutable publication.
+pub struct Editions {
+	original: Candidate,
+	edited: Option<Candidate>,
+	pending: usize,
+}
+fn shared(a: &Captures, b: &Captures) -> Result<()> {
+	use std::sync::Arc;
+	if !Arc::ptr_eq(&a.scalars, &b.scalars)
+		|| !Arc::ptr_eq(&a.exact, &b.exact)
+		|| !Arc::ptr_eq(&a.quantum, &b.quantum)
+	{
+		return Err(Error::invalid(
+			"different capture bank for edited execution",
+		));
+	}
+	Ok(())
+}
+impl<'p, W: Output> Writer<'p, W> {
+	pub(crate) fn editions(
+		&mut self,
+		original: &'p VerifiedRoutineProgram,
+		execution: &'p VerifiedRoutineProgram,
+	) -> Result<()> {
+		shared(original.captures(), execution.captures())?;
+		self.program(original)?;
+		self.optional(
+			(original.snapshot() != execution.snapshot()).then_some(execution),
+			Self::program,
+		)
+	}
+}
+impl Reader<'_> {
+	pub(crate) fn editions(&mut self) -> Result<Editions> {
+		let original = self.program()?;
+		let before = self.budget.0.storage_bytes;
+		let edited = self.optional(Self::program)?;
+		if let Some(other) = &edited {
+			shared(&original.captures, &other.captures)?;
+		}
+		// The second table has only a backward reference to the first bank.
+		// Retain all its decoding charges until we can transfer ownership.
+		let pending = before.saturating_sub(self.budget.0.storage_bytes);
+		Ok(Editions {
+			original,
+			edited,
+			pending,
+		})
+	}
+}
+
+impl Editions {
+	pub(crate) fn original_row(
+		&self,
+		index: usize,
+	) -> Result<(RoutineId, crate::ssa::RoutineKind)> {
+		self.original
+			.table
+			.routines
+			.get(index)
+			.map(|r| (r.id, r.kind))
+			.ok_or_else(|| Error::invalid("missing stored definition"))
+	}
+	pub(crate) fn verify(
+		self,
+		budget: &mut super::Budget,
+	) -> Result<(VerifiedRoutineProgram, VerifiedRoutineProgram)> {
+		budget.reserve(self.pending)?;
+		let (original, nodes) = self
+			.original
+			.table
+			.publish(Some(self.original.captures), budget.0)?;
+		budget.0.nodes = nodes;
+		if original.runnable().is_none() {
+			return Err(Error::invalid("missing original program entry"));
+		}
+		budget.release(self.pending);
+		let current = if let Some(edited) = self.edited {
+			// The second verification will charge its own candidate and
+			// the shared bank. Keep only the first table and its proofs extra.
+			budget.reserve(
+				original
+					.retained_bytes()
+					.checked_sub(original.capture_bytes())
+					.ok_or_else(|| Error::budget("original storage"))?,
+			)?;
+			let (current, nodes) = edited.table.publish(Some(edited.captures), budget.0)?;
+			budget.0.nodes = nodes;
+			budget.reserve(current.retained_bytes())?;
+			compatible(&original, &current, budget)?;
+			current
+		} else {
+			budget.reserve(original.retained_bytes())?;
+			original.clone()
+		};
+		Ok((original, current))
+	}
+}
+
+// Partial specialisation may remove inputs. The compiler checks each
+// recorded binding against the missing inputs before publishing its stage.
+fn compatible(
+	original: &VerifiedRoutineProgram,
+	current: &VerifiedRoutineProgram,
+	budget: &mut super::Budget,
+) -> Result<()> {
+	use crate::ssa::{Interface, Type};
+	fn exposed(table: &RoutineProgram) -> impl Iterator<Item = (Interface, &str, &Type)> {
+		table
+			.slots
+			.iter()
+			.filter(|s| {
+				s.region == table.entry
+					&& (matches!(s.interface, Interface::Input | Interface::Output)
+						|| matches!(s.ty, Type::Qubit(_)))
+			})
+			.map(|s| (s.interface, s.name.as_str(), &s.ty))
+	}
+	budget.work(sum([
+		original.program().slots.len(),
+		current.program().slots.len(),
+	])?)?;
+	let mut actual = exposed(current.program()).peekable();
+	for expected in exposed(original.program()) {
+		if actual.next_if_eq(&expected).is_none() && expected.0 != Interface::Input {
+			return Err(Error::invalid("edited result or qubit interface"));
+		}
+	}
+	if actual.next().is_some() || current.runnable().is_none() {
+		return Err(Error::invalid("edited program interface"));
+	}
+	Ok(())
+}
+
+impl RoutineProgram {
+	pub(crate) fn check_caller(&self, original: &Self, budget: &mut super::Budget) -> Result<()> {
+		let mut expected = Writer::buffer(budget.0, 0)?;
+		expected.table(self, self)?;
+		let mut actual = Writer::buffer(expected.budget.0, 0)?;
+		actual.table(original, self)?;
+		budget.0.nodes = actual.budget.0.nodes;
+		if expected.finish() != actual.finish() {
+			return Err(Error::invalid("checked caller differs from source"));
+		}
+		Ok(())
 	}
 }
