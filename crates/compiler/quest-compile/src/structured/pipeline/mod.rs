@@ -5,10 +5,6 @@ mod forecast;
 	expect(dead_code, reason = "checked selections await target dispatch")
 )]
 mod selection;
-#[cfg_attr(
-	not(test),
-	expect(unused_imports, reason = "checked selection awaits target dispatch")
-)]
 #[expect(
 	clippy::redundant_pub_crate,
 	reason = "Keep the internal target owner out of the public glob"

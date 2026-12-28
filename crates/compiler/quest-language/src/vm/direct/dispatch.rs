@@ -192,6 +192,15 @@ impl<B: QuantumBackend> Engine<'_, B> {
 		let prepared = self.prepared.and_then(|d| d.builtin(position));
 		for (lane, inverse) in broadcast.lanes() {
 			request.bind(&builtin, lane, inverse);
+			// A displaced gate never has a fixed or late lane. Keep
+			// resolution, validation and source debits above this call.
+			if prepared.is_none()
+				&& let Some(visit) = &mut self.visit
+			{
+				visit(self.backend, position.0, position.1, request.request())
+					.map_err(|cause| self.state.error(cause))?;
+				continue;
+			}
 			match &prepared {
 				Some(id) => self
 					.backend

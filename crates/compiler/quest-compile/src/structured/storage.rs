@@ -283,10 +283,10 @@ impl super::source::Invocation {
 
 #[cfg_attr(not(test), expect(dead_code, reason = "awaits consuming stage switch"))]
 impl<'a> Publication<'a> {
-	pub(super) const fn input(&self) -> &super::source::Invocation {
+	pub(crate) const fn input(&self) -> &super::source::Invocation {
 		self.input
 	}
-	pub(super) const fn provenance(&self) -> &crate::PortableProvenance {
+	pub(crate) const fn provenance(&self) -> &crate::PortableProvenance {
 		self.provenance
 	}
 
