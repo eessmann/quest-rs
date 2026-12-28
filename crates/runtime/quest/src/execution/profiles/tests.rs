@@ -26,8 +26,10 @@ fn fixed_lanes_and_both_directions_of_a_shared_body_reuse_constant_actions() -> 
 	finite.global_phase(Angle::radians(0.375)?, &[])?;
 	let handle =
 		Routine::<Unitary>::from_bound(&finite.finish()?.bind(&[])?, CompileLimits::default())?;
+	let spare = matrix_routine(complex_flip()?)?;
 	let invocation = invoke! {
 		routine step[1] = ${handle};
+		routine spare[1] = ${spare};
 		qubit c; qubit[2] q;
 		h c;
 		pow(2) @ ctrl @ step c, q;
@@ -48,7 +50,45 @@ fn fixed_lanes_and_both_directions_of_a_shared_body_reuse_constant_actions() -> 
 	verify_eq!(report.static_gates, 3)?;
 	verify_eq!(report.private_decompositions, 0)?;
 	verify_eq!(report.shared_decompositions, 3)?;
-	verify_eq!(library.len(), 3)
+	verify_eq!(library.len(), 3)?;
+	verify_false!(invocation.verified().requirements().matrix())?;
+	let owner = invocation.verified();
+	let numerical = owner
+		.program()
+		.routines
+		.iter()
+		.find(|r| r.kind == quest_compile::language::ssa::RoutineKind::Numerical)
+		.or_fail()?;
+	let selected = Routine::<Numerical>::from_verified(owner, numerical.id)?;
+	let caller = QuantumRegionBuilder::new(3, 0)?.finish()?;
+	let call = quest_compile::language::routine::inspect::bind(
+		&caller,
+		selected,
+		&[caller.qubit(2)?],
+		&[],
+		&[],
+		&[],
+	)?;
+	let mut requests = Requests::new(&environment.resources.preparation_inputs()?, 3)?;
+	let mut finite =
+		super::finite::FiniteOperations::request(&mut requests, std::iter::once(&call), |_, _| {})?;
+	let active = requests.admit()?;
+	verify_eq!(active.preparation_report().matrix_variants, 1)?;
+	verify_eq!(active.preparation_report().static_gates, 0)?;
+	let (_held, uploads) = active.reserve(&environment.resources)?;
+	let pools = active.materialize()?;
+	drop(uploads);
+	let site = finite.sites().next().or_fail()?;
+	let mut vector = environment.state_vector(QubitCount::new(3)?)?;
+	vector.x(2)?;
+	finite.run(
+		site,
+		progress(),
+		InterpreterLimits::default(),
+		&mut vector,
+		&pools,
+	)?;
+	verify_eq!(vector.amplitude(0)?, Complex64::I)
 }
 
 // Measure the native callback alone, excluding the VM's own frames and
@@ -196,7 +236,7 @@ fn repeated_gates_rebind_angles_wires_and_direction_but_reject_another_publicati
 	))
 }
 
-fn select_program(matrix: NumericalOperator, repeat: usize) -> Result<VerifiedRoutineProgram> {
+pub(super) fn select_x(matrix: NumericalOperator) -> Result<Routine<Numerical>> {
 	let limits = CompileLimits::default();
 	let mut finite = QuantumRegionBuilder::new(1, 0)?;
 	finite.numerical(matrix, &[finite.qubit(0)?], &[])?;
@@ -206,7 +246,11 @@ fn select_program(matrix: NumericalOperator, repeat: usize) -> Result<VerifiedRo
 	finite.gate(Gate::X, &[finite.qubit(0)?], &[])?;
 	let outside = Routine::<Unitary>::from_region(&finite.finish()?, limits)?;
 	let arm = middle.conjugated_by(&outside, limits)?;
-	let choice = arm.select(&arm.adjoint(), limits)?.repeat(repeat)?;
+	Ok(arm.select(&arm.adjoint(), limits)?)
+}
+
+fn select_program(matrix: NumericalOperator, repeat: usize) -> Result<VerifiedRoutineProgram> {
+	let choice = select_x(matrix)?.repeat(repeat)?;
 	let invocation = invoke! {
 		routine choose[2] = ${choice};
 		qubit[4] q;
@@ -216,7 +260,18 @@ fn select_program(matrix: NumericalOperator, repeat: usize) -> Result<VerifiedRo
 	Ok(invocation.verified().clone())
 }
 
-fn complex_flip() -> Result<NumericalOperator> {
+pub(super) fn matrix_routine(matrix: NumericalOperator) -> Result<Routine<Numerical>> {
+	let mut builder = QuantumRegionBuilder::new(1, 0)?;
+	builder.numerical(matrix, &[builder.qubit(0)?], &[])?;
+	Ok(Routine::<Numerical>::from_region(
+		&builder.finish()?,
+		0.,
+		MatrixPolicy::default(),
+		CompileLimits::default(),
+	)?)
+}
+
+pub(super) fn complex_flip() -> Result<NumericalOperator> {
 	Ok(NumericalOperator::from_fn(
 		2,
 		MatrixPolicy::default(),
@@ -367,7 +422,7 @@ fn channels_and_resets_are_admitted_together_before_a_density_run() -> Result<()
 	use crate::preparation::{NumericalStamp, RegisterShape};
 	use quest_compile::language::{
 		semantic::{
-			builder::{Builder, CaptureBank},
+			builder::{Builder, CaptureBank, imports::GateImports},
 			template::{Files, Invocation},
 		},
 		ssa::Captures,
@@ -388,6 +443,12 @@ fn channels_and_resets_are_admitted_together_before_a_density_run() -> Result<()
 	finite.reset(finite.qubit(1)?)?;
 	let bound = finite.finish()?.bind(&[])?;
 	let mut caller = Builder::new()?;
+	let mut h = QuantumRegionBuilder::new(1, 0)?;
+	h.gate(Gate::H, &[h.qubit(0)?], &[])?;
+	caller.import_gate(
+		"only_h",
+		Routine::<Unitary>::from_region(&h.finish()?, CompileLimits::default())?,
+	)?;
 	let a = caller.qubit("a", 1)?;
 	let b = caller.qubit("b", 1)?;
 	let c = caller.qubit("c", 1)?;
@@ -417,11 +478,14 @@ fn channels_and_resets_are_admitted_together_before_a_density_run() -> Result<()
 	let (_held, _uploads) = admitted.reserve(&environment.resources)?;
 	verify_eq!(admitted.preparation_report().matrix_variants, 1)?;
 	let stamp = NumericalStamp::new(&environment.resources, 3, &admitted, &inputs, None);
-	let vector = environment.state_vector(QubitCount::new(3)?)?;
+	let mut vector = environment.state_vector(QubitCount::new(3)?)?;
 	verify_true!(matches!(
 		stamp.admit_run(RegisterShape::of(&vector), &inputs.fingerprint),
 		Err(Error::RegisterMismatch)
 	))?;
+	let selected = invocation.routine::<Unitary>(*invocation.declarations().first().or_fail()?)?;
+	detached_h(&environment, &mut vector, selected)?;
+
 	let pools = admitted.materialize()?;
 	let mut register = environment.density_matrix(QubitCount::new(3)?)?;
 	let _token = stamp.admit_run(RegisterShape::of(&register), &inputs.fingerprint)?;
@@ -595,4 +659,68 @@ fn exact_peak_admits_and_one_byte_short_never_commits() -> Result<()> {
 		},
 	)?;
 	check_allowance(&environment, 0, false, [[false, true]; 2])
+}
+
+pub(super) fn progress() -> quest_compile::language::vm::direct::prepared::Progress<'static> {
+	quest_compile::language::vm::direct::prepared::Progress {
+		steps: 7,
+		instruction: 13,
+		span: None,
+		context: &[],
+		completed_measurements: 2,
+		completed_resets: 1,
+	}
+}
+
+fn detached_h(
+	environment: &Environment,
+	vector: &mut Register<'_, crate::StateVector>,
+	selected: Routine<Unitary>,
+) -> Result<()> {
+	// A finite caller of the detached H does not reach the channel,
+	// reset or numerical operation of the publication's main entry.
+	use crate::preparation::{NumericalStamp, RegisterShape};
+	let inputs = environment.resources.preparation_inputs()?;
+	let limits = InterpreterLimits::default();
+	let caller = QuantumRegionBuilder::new(3, 0)?.finish()?;
+	let call = quest_compile::language::routine::inspect::bind(
+		&caller,
+		selected,
+		&[caller.qubit(1)?],
+		&[],
+		&[],
+		&[],
+	)?;
+	let mut selected_requests = Requests::new(&inputs, 3)?;
+	let mut prepared = super::finite::FiniteOperations::request(
+		&mut selected_requests,
+		[&call].into_iter(),
+		|_, _| {},
+	)?;
+	let active = selected_requests.admit()?;
+	verify_eq!(prepared.prepared_routine_profiles(), 1)?;
+	verify_eq!(active.preparation_report().static_gates, 1)?;
+	verify_eq!(active.preparation_report().matrix_variants, 0)?;
+	verify_false!(active.requires_density())?;
+	let (reserved, upload) = active.reserve(&environment.resources)?;
+	let selected_stamp = NumericalStamp::new(&environment.resources, 3, &active, &inputs, None);
+	let selected_pools = active.materialize()?;
+	drop(upload);
+	let _token = selected_stamp.admit_run(RegisterShape::of(vector), &inputs.fingerprint)?;
+	let site = prepared.sites().next().or_fail()?;
+	vector.init_zero()?;
+	prepared.run(site, progress(), limits, vector, &selected_pools)?;
+	for i in 0..8 {
+		// A single Hadamard needs only one binary64 rounding.
+		let amplitude = if matches!(i, 0 | 2) {
+			std::f64::consts::FRAC_1_SQRT_2
+		} else {
+			0.
+		};
+		verify_that!(vector.amplitude(i)?.re, near(amplitude, 2e-16))?;
+		verify_eq!(vector.amplitude(i)?.im.to_bits(), 0.0f64.to_bits())?;
+	}
+	drop((selected_pools, prepared, reserved));
+
+	Ok(())
 }

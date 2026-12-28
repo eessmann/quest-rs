@@ -11,9 +11,24 @@ impl RetainedStorage {
 		mut limits: CompileLimits,
 		lineage: Option<&crate::routine::link::Lineage>,
 		histories: impl Iterator<Item = &'a Arc<FiniteHistory>>,
+		call: Option<&crate::routine::BoundInvocation>,
 	) -> Result<(usize, CompileLimits)> {
 		let mut staged = self.stage();
-		let bytes = staged.definition(owner, &mut limits, lineage, histories)?;
+		let mut bytes = staged.definition(owner, &mut limits, lineage, histories)?;
+		if let Some(call) = call {
+			for key in call.actuals()? {
+				bytes = bytes
+					.checked_add(staged.shared(key, &mut limits)?)
+					.ok_or(Error::StorageLimit)?;
+			}
+			for angle in call.symbolic().angles() {
+				if let Some(key) = angle_key(angle, limits)? {
+					bytes = bytes
+						.checked_add(staged.shared(key, &mut limits)?)
+						.ok_or(Error::StorageLimit)?;
+				}
+			}
+		}
 		let pending = staged.finish(max_matrix_bytes)?;
 		self.commit(pending);
 		Ok((bytes, limits))
@@ -173,7 +188,7 @@ impl StagedStorage<'_> {
 		}
 		if self.prior.share_captures {
 			for angle in owner.captures().exact.values() {
-				let Some(key) = super::DefinitionStorage::angle(angle)? else {
+				let Some(key) = angle_key(angle, *remaining)? else {
 					continue;
 				};
 				metadata = metadata
@@ -212,6 +227,26 @@ fn reserve(remaining: &mut CompileLimits, bytes: usize) -> Result<()> {
 		.checked_sub(bytes)
 		.ok_or(Error::StorageLimit)?;
 	Ok(())
+}
+
+fn angle_key(
+	angle: &crate::Angle,
+	limits: CompileLimits,
+) -> Result<Option<super::DefinitionStorage>> {
+	// retained_bytes traverses exact sources with a doubling stack.
+	// This scratch is reusable as soon as the key has been measured.
+	if angle.is_exact() {
+		let nodes =
+			usize::try_from(angle.equivalence_work_estimate()?).map_err(|_| Error::StorageLimit)?;
+		let scratch = nodes
+			.max(2)
+			.checked_mul(size_of::<[usize; 2]>())
+			.ok_or(Error::StorageLimit)?;
+		if scratch > limits.storage_bytes {
+			return Err(Error::StorageLimit);
+		}
+	}
+	super::DefinitionStorage::angle(angle)
 }
 
 fn work(remaining: &mut CompileLimits) -> Result<()> {
@@ -328,7 +363,7 @@ impl RetainedStorage {
 			storage_bytes: usize::MAX,
 			..Default::default()
 		};
-		self.publication(owner, usize::MAX, limits, None, std::iter::empty())
+		self.publication(owner, usize::MAX, limits, None, std::iter::empty(), None)
 			.map(|(bytes, _)| bytes)
 	}
 }

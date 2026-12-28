@@ -14,6 +14,8 @@ use quest_compile::{
 	},
 };
 
+pub(super) mod finite;
+
 pub(super) struct FixedGates(Vec<(DispatchId, StaticGate)>);
 
 impl FixedGates {
@@ -91,6 +93,24 @@ impl Operands {
 		Ok(&self.targets)
 	}
 
+	fn matrix<K: RegisterKind>(
+		&mut self,
+		register: &mut Register<'_, K>,
+		pools: &Pools,
+		matrices: &ProfileMatrices,
+		request: MatrixRequest<'_>,
+	) -> Result<()> {
+		let controls = request.controls;
+		let id = matrices.get(&request)?;
+		let wires = request
+			.targets
+			.iter()
+			.copied()
+			.chain(controls.iter().map(|control| control.qubit));
+		let targets = self.wires(register, wires)?;
+		super::execute_matrix(pools.matrix(id)?, register, targets, request.adjoint)
+	}
+
 	pub(super) fn gate<K: RegisterKind>(
 		&mut self,
 		register: &mut Register<'_, K>,
@@ -152,7 +172,7 @@ pub(super) struct PreparedOperations {
 	reset: Option<ResetId>,
 	dispatch: PreparedDispatch,
 	fixed: FixedGates,
-	constants: Vec<[GateDecomposition; 2]>,
+	constants: Constants,
 	matrices: ProfileMatrices,
 	operands: Operands,
 }
@@ -166,19 +186,9 @@ impl PreparedOperations {
 		// every capture, even those used by multiple signed variants.
 		requests.fixed(dispatch.program_bytes())?;
 		requests.fixed(dispatch.retained_bytes())?;
-		let matrices = ProfileMatrices::request(requests, dispatch)?;
+		let matrices = ProfileMatrices::request(requests, dispatch.matrices())?;
 		let fixed = FixedGates::request(requests, dispatch.fixed_gates())?;
-		let actions = dispatch.constant_actions();
-		requests.fixed(
-			actions
-				.len()
-				.checked_mul(size_of::<[GateDecomposition; 2]>())
-				.ok_or(Error::Overflow)?,
-		)?;
-		let mut constants = matrix_buffer(actions.len())?;
-		for action in actions {
-			constants.push(requests.gate_pair(action)?);
-		}
+		let constants = Constants::request(requests, dispatch.constant_actions())?;
 		let mut channels = Vec::new();
 		for (capture, channel) in dispatch.channels() {
 			requests.grow(&mut channels)?;
@@ -233,15 +243,8 @@ impl PreparedOperations {
 		pools: &Pools,
 		request: MatrixRequest<'_>,
 	) -> Result<()> {
-		let controls = request.controls;
-		let id = self.matrices.get(&request)?;
-		let wires = request
-			.targets
-			.iter()
-			.copied()
-			.chain(controls.iter().map(|control| control.qubit));
-		let targets = self.operands.wires(register, wires)?;
-		super::execute_matrix(pools.matrix(id)?, register, targets, request.adjoint)
+		self.operands
+			.matrix(register, pools, &self.matrices, request)
 	}
 
 	pub(super) const fn fixed_lanes(&self) -> usize {
@@ -254,25 +257,58 @@ impl PreparedOperations {
 		id: Option<DispatchId>,
 		request: GateRequest<'_>,
 	) -> Result<()> {
-		let mut constant = None;
-		if let Some(id) = id {
-			match self
+		let binding = match id {
+			None => GateBinding::Dynamic,
+			Some(id) => match self
 				.dispatch
 				.binding(id)
 				.ok_or(Error::Value("foreign dispatch publication"))?
 			{
 				GateBinding::Fixed => return self.fixed.execute(register, id),
-				GateBinding::Constant(index) => {
-					let [forward, adjoint] = self
-						.constants
-						.get(index)
-						.ok_or(Error::Value("missing constant action"))?;
-					constant = Some(if request.inverse { adjoint } else { forward });
-				}
-				GateBinding::Dynamic => {}
-			}
+				binding => binding,
+			},
+		};
+		self.constants
+			.gate(&mut self.operands, register, &binding, request)
+	}
+}
+
+struct Constants(Vec<[GateDecomposition; 2]>);
+
+impl Constants {
+	fn request(requests: &mut Requests<'_>, actions: &[quest_compile::GateAction]) -> Result<Self> {
+		requests.fixed(
+			actions
+				.len()
+				.checked_mul(size_of::<[GateDecomposition; 2]>())
+				.ok_or(Error::Overflow)?,
+		)?;
+		let mut constants = matrix_buffer(actions.len())?;
+		for action in actions {
+			constants.push(requests.gate_pair(action)?);
 		}
-		self.operands.gate(register, request, constant)
+		Ok(Self(constants))
+	}
+
+	fn gate<K: RegisterKind>(
+		&self,
+		operands: &mut Operands,
+		register: &mut Register<'_, K>,
+		binding: &GateBinding,
+		request: GateRequest<'_>,
+	) -> Result<()> {
+		let constant = match binding {
+			GateBinding::Dynamic => None,
+			GateBinding::Constant(index) => {
+				let [forward, adjoint] = self
+					.0
+					.get(*index)
+					.ok_or(Error::Value("missing constant action"))?;
+				Some(if request.inverse { adjoint } else { forward })
+			}
+			GateBinding::Fixed => return Err(Error::Value("fixed gate in a routine")),
+		};
+		operands.gate(register, request, constant)
 	}
 }
 

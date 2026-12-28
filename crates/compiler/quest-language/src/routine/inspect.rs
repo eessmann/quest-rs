@@ -174,5 +174,5 @@ pub fn retain(
 		Callee::Unitary(handle) => &handle.entry,
 		Callee::Numerical(handle) => &handle.entry,
 	};
-	entry.reserve(storage, usize::MAX, limits)
+	entry.reserve(storage, usize::MAX, limits, None)
 }

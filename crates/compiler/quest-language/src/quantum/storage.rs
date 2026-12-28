@@ -56,6 +56,35 @@ impl RetainedStorage {
 		self.matrices.iter()
 	}
 
+	/// Live identity indexes, including staged growth during a walk.
+	#[doc(hidden)]
+	#[must_use]
+	pub const fn index_bytes(&self) -> usize {
+		self.definition_count()
+			.saturating_add(self.matrices.len())
+			.saturating_add(self.oracles.len())
+			.saturating_mul(INDEX_BYTES)
+	}
+
+	/// Include a raw operand on the same bounded walk as routine calls.
+	/// # Errors
+	/// Rejects an exhausted allowance before indexing a new allocation.
+	#[doc(hidden)]
+	pub fn retain_matrix(&mut self, matrix: &NumericalOperator, available: usize) -> Result<usize> {
+		if self.matrices.contains(&matrix.storage()) {
+			return Ok(0);
+		}
+		if matrix
+			.bytes()
+			.checked_add(INDEX_BYTES)
+			.ok_or(Error::StorageLimit)?
+			> available
+		{
+			return Err(Error::StorageLimit);
+		}
+		self.matrix(matrix)
+	}
+
 	/// Count a numerical payload and return the increase in live bytes.
 	/// # Errors
 	/// Rejects storage arithmetic overflow.
