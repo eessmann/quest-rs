@@ -283,11 +283,9 @@ impl super::source::Invocation {
 
 #[cfg_attr(not(test), expect(dead_code, reason = "awaits consuming stage switch"))]
 impl<'a> Publication<'a> {
-	#[cfg(any(feature = "workers", feature = "synthesis"))]
 	pub(super) const fn input(&self) -> &super::source::Invocation {
 		self.input
 	}
-	#[cfg(any(feature = "workers", feature = "synthesis"))]
 	pub(super) const fn provenance(&self) -> &crate::PortableProvenance {
 		self.provenance
 	}
@@ -295,7 +293,6 @@ impl<'a> Publication<'a> {
 	// The source and all older historical records stay live. Charge
 	// only the appended evidence here. The enclosing state can move its
 	// previous records into the published result without cloning them.
-	#[cfg(any(feature = "workers", feature = "synthesis"))]
 	pub(super) fn edited<'b>(
 		&'b self,
 		output: &'b super::source::Invocation,
