@@ -432,7 +432,7 @@ fn partial_products_preserve_the_full_phase_and_price_each_emission_once() -> Re
 						..
 					} => modifiers.adjoint = adjoint,
 					K::Gate { modifiers, .. } if positive => {
-						modifiers.controls.fill(crate::ControlState::One)
+						modifiers.controls.fill(crate::ControlState::One);
 					}
 					_ => (),
 				}
