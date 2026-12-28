@@ -1,4 +1,6 @@
 //! Append-only rewrite history. Occurrences and history nodes have separate identities.
+#[cfg(feature = "templates")]
+pub(crate) mod storage;
 use super::{Error, OccurrenceId, Result};
 use std::sync::{
 	Arc,

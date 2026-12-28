@@ -35,7 +35,7 @@ fn invalid(_: impl std::fmt::Display) -> Error {
 }
 
 impl<W: Output> Writer<'_, W> {
-	fn integer(&mut self, value: &IBig) -> Result<()> {
+	pub(crate) fn integer(&mut self, value: &IBig) -> Result<()> {
 		let scratch = bytes::<[u8; 4]>(value.bit_len().div_ceil(8).saturating_add(32))?;
 		self.budget.reserve(scratch)?;
 		let data = value.to_le_bytes();
@@ -55,7 +55,7 @@ impl<W: Output> Writer<'_, W> {
 	}
 }
 impl Reader<'_> {
-	fn integer(&mut self) -> Result<IBig> {
+	pub(crate) fn integer(&mut self) -> Result<IBig> {
 		let len = self.index()?;
 		let cap = quest_mathcore::exact::Limits::default().max_coefficient_bits;
 		if u64::try_from(len).unwrap_or(u64::MAX) > cap.div_ceil(8).saturating_add(1) {

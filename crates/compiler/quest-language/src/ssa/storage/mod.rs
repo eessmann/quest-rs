@@ -13,5 +13,5 @@ mod scalar;
 mod tests;
 
 use crate::semantic::SemanticError as Error;
-pub use io::{Reader, Writer};
+pub use io::{Budget, Reader, Writer, bytes};
 type Result<T> = std::result::Result<T, Error>;

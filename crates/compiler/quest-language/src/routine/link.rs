@@ -7,6 +7,12 @@ pub use files::Files;
 #[cfg(feature = "templates")]
 pub use files::MacroLocation;
 mod forward;
+#[cfg(feature = "templates")]
+#[cfg_attr(
+	not(test),
+	expect(dead_code, reason = "consumed by stored invocations")
+)]
+pub(super) mod history;
 mod prune;
 use super::{Entry, FiniteHistory, Kind, Routine, check};
 use crate::{
