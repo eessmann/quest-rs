@@ -63,25 +63,60 @@ compiler_alias = {{ package = "quest-compile", path = {compile_crate:?}, default
 		"qubit[2] q;\nh q[0];\ncx q[0], q[1];\n",
 	)?;
 	fs::write(
+		dir.join("fixtures/rotations.inc"),
+		"include \"stdgates.inc\";\ngate oracle(t) a { rz(1.0 / t) a; }\n",
+	)?;
+	fs::write(
 		dir.join("src/main.rs"),
-		r#"fn main() -> Result<(), Box<dyn std::error::Error>> {
+		r#"use compiler_alias::language::{classical::ValueError, vm::{self, direct}};
+use std::io;
+
+struct NoEffects;
+impl vm::QuantumBackend for NoEffects {
+	type Error = io::Error;
+	fn apply_gate(&mut self, _: vm::GateRequest<'_>) -> io::Result<()> {
+		Err(io::Error::other("gate dispatched before binding failed"))
+	}
+	fn measure(&mut self, _: usize) -> io::Result<bool> { Err(io::Error::other("measure")) }
+	fn reset(&mut self, _: usize) -> io::Result<()> { Err(io::Error::other("reset")) }
+	fn barrier(&mut self, _: &[usize]) -> io::Result<()> { Err(io::Error::other("barrier")) }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
 	let mut oracle_builder = compiler_alias::QuantumRegionBuilder::new(1, 0)?;
 	oracle_builder.gate(compiler_alias::Gate::H, &[oracle_builder.qubit(0)?], &[])?;
 	let region = oracle_builder.finish()?;
 	let step = compiler_alias::Routine::<compiler_alias::Unitary>::from_region(
 		&region, Default::default(),
 	)?;
-	let __arguments = 0.25_f64;
+	let __arguments = 0.0_f64;
 	let bound = compiler_alias::__macro_support::invoke! {
-		include "stdgates.inc";
+		include "../fixtures/rotations.inc";
 		routine pulse[1] = ${step};
+		gate wrap(t) a { oracle(t) a; pulse a; }
 		qubit q;
-		rz(${__arguments}) q;
-		inv @ pulse q;
+		inv @ wrap(${__arguments}) q;
 	}?;
 	assert_eq!(bound.verified().captures().scalars.len(), 1);
 	assert!(bound.locations().iter().any(|loc| loc.file.ends_with("main.rs")));
 	assert!(bound.sources().iter().any(|src| src.name().ends_with("stdgates.inc")));
+	let entry = bound.verified().runnable().ok_or("missing entry")?;
+	let inputs = vm::RunInputs::default();
+	let limits = vm::InterpreterLimits::default();
+	let prepared = direct::prepared::prepare_dispatch(entry, limits)?;
+	// The adjoint would dispatch pulse first. Bind the whole call before any effect.
+	for result in [
+		direct::run(entry, &mut NoEffects, &inputs, limits),
+		direct::run_prepared(entry, &prepared, &mut NoEffects, &inputs, limits),
+	] {
+		let error = result.expect_err("zero denominator");
+		assert!(matches!(error.cause, vm::RuntimeCause::Value(ValueError::DivisionByZero)));
+		let diagnostic = bound.diagnostic(&error);
+		diagnostic.validate_sources()?;
+		let span = diagnostic.labels.first().ok_or("missing source")?.span;
+		assert_eq!(diagnostic.sources.slice(span)?, "1.0");
+		assert!(diagnostic.sources.get(span.source()).ok_or("missing file")?.name().ends_with("rotations.inc"));
+	}
 
 	let fragment = compiler_alias::OracleFragment::from_program(
 		region.bind(&[])?,

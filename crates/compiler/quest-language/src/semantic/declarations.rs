@@ -75,6 +75,17 @@ impl Unresolved {
 		mut limits: CompileLimits,
 	) -> Result<Self, SemanticError> {
 		let syntax_bytes = admit_syntax(&syntax, limits)?;
+		if let Some(declaration) = syntax
+			.statements
+			.iter()
+			.find(|item| matches!(item.kind, syntax::StatementKind::Oracle { .. }))
+		{
+			return Err(SemanticError::new(
+				ErrorKind::Capability,
+				"`oracle` declarations were removed. Use `routine name[width] = ${handle};` with a unitary or numerical routine",
+			)
+			.at(declaration.span));
+		}
 		reserve(&mut limits, syntax_bytes)?;
 		let (mut source, imports) = compile::source(&syntax, limits)?;
 		if let Some(item) = imports
@@ -339,7 +350,7 @@ impl compile::Import {
 			return Err(SemanticError::new(
 				ErrorKind::Type,
 				format!(
-					"routine capture expects {expected_width} wires and {expected_angles} angles, got {width} wires and {angles} angles",
+					"routine capture has width {width} and angle count {angles}, expected width {expected_width} and angle count {expected_angles}",
 				),
 			)
 			.at(self.span));
