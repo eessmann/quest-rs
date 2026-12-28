@@ -1,4 +1,10 @@
 //! Pure-Rust target optimization contracts and strictly terminal target publications.
+#[cfg_attr(
+	not(test),
+	expect(dead_code, reason = "terminal owner awaits the consuming stage switch")
+)]
+#[path = "target_execution/mod.rs"]
+mod execution;
 use super::{
 	ApproximationMode, BudgetLease, BudgetLedger, BudgetUsage, DeploymentKind, DeploymentSnapshot,
 	OptimizationTarget, OptimizerSnapshot, PassClaim, PortableProvenance, ScopedClaim,
@@ -351,34 +357,7 @@ impl TargetRegion {
 	/// Read-only borrowed view for runtime preparers; exposes no `BoundRegion`.
 	#[must_use]
 	pub fn as_region_ref(&self) -> TargetRegionRef<'_> {
-		let (num_qubits, num_bits, instructions, dependencies, provenance, requires_density) =
-			match &self.body.body {
-				RegionBody::Plan(plan) => (
-					plan.num_qubits(),
-					plan.num_bits(),
-					plan.instructions(),
-					plan.dependencies(),
-					plan.provenance(),
-					plan.requires_density_matrix(),
-				),
-				RegionBody::Fused(fused) => (
-					fused.num_qubits(),
-					fused.num_bits(),
-					fused.instructions(),
-					fused.dependencies(),
-					fused.provenance(),
-					fused.requires_density_matrix(),
-				),
-			};
-		TargetRegionRef {
-			deployment: self.deployment(),
-			num_qubits,
-			num_bits,
-			instructions,
-			dependencies,
-			provenance,
-			requires_density,
-		}
+		self.body.view(self.deployment())
 	}
 
 	/// Promote a finite `TargetRegion` into a structured `TargetProgram` while
@@ -967,44 +946,17 @@ impl TargetOptimizer<StructuredOptimizerInput> {
 			OptimizerSnapshot::Target(target_id),
 			pipe_report.claim().kind(),
 		);
-		let stop_reason = match terminal_status {
-			TerminalStatus::Complete => StopReason::Complete,
-			TerminalStatus::WorkLimit => StopReason::WorkLimit,
-			TerminalStatus::StorageLimit => StopReason::StorageLimit,
-			TerminalStatus::Unscorable => StopReason::Unscorable,
-		};
-		let report = TargetOptimizationReport {
+		let stop_reason = StopReason::from_status(terminal_status);
+		let report = TargetOptimizationReport::structured(
 			claim,
-			status: terminal_status,
+			terminal_status,
 			fusion_status,
 			fused_windows,
-			before_forecast: None,
-			after_forecast: None,
-			reordered: false,
-			rounds: 1,
-			generated: 1,
-			admitted: pipe_report
+			pipe_report
 				.exact_report()
 				.map_or(0, |exact| exact.rewrites.len()),
-			skipped: pipe_report.skipped_stages().to_vec(),
-			beam: None,
-			#[cfg(feature = "workers")]
-			worker_requests: 0,
-			#[cfg(feature = "workers")]
-			worker_trace: Vec::new(),
-			#[cfg(feature = "workers")]
-			worker_failures: Vec::new(),
-			#[cfg(feature = "workers")]
-			worker_declines: 0,
-			#[cfg(feature = "workers")]
-			exact_regions: Vec::new(),
-			#[cfg(feature = "workers")]
-			local_rotations: Vec::new(),
-			#[cfg(feature = "workers")]
-			approx_regions: Vec::new(),
-			#[cfg(feature = "workers")]
-			cumulative_error: None,
-		};
+			pipe_report.skipped_stages(),
+		);
 		let budget = ledger.usage();
 		Ok(TargetProgram {
 			snapshot_id: target_id,
@@ -1038,6 +990,59 @@ impl TargetOptimizer<StructuredOptimizerInput> {
 	/// As for [`Self::optimize`].
 	pub fn search(self, _beam: BeamOptions) -> std::result::Result<TargetProgram, CompilerError> {
 		self.optimize()
+	}
+}
+
+impl StopReason {
+	const fn from_status(status: TerminalStatus) -> Self {
+		match status {
+			TerminalStatus::Complete => Self::Complete,
+			TerminalStatus::WorkLimit => Self::WorkLimit,
+			TerminalStatus::StorageLimit => Self::StorageLimit,
+			TerminalStatus::Unscorable => Self::Unscorable,
+		}
+	}
+}
+
+impl TargetOptimizationReport {
+	fn structured(
+		claim: ScopedClaim,
+		status: TerminalStatus,
+		fusion_status: Option<FusionStatus>,
+		fused_windows: usize,
+		admitted: usize,
+		skipped: &[TargetSkippedStage],
+	) -> Self {
+		Self {
+			claim,
+			status,
+			fusion_status,
+			fused_windows,
+			before_forecast: None,
+			after_forecast: None,
+			reordered: false,
+			rounds: 1,
+			generated: 1,
+			admitted,
+			skipped: skipped.to_vec(),
+			beam: None,
+			#[cfg(feature = "workers")]
+			worker_requests: 0,
+			#[cfg(feature = "workers")]
+			worker_trace: Vec::new(),
+			#[cfg(feature = "workers")]
+			worker_failures: Vec::new(),
+			#[cfg(feature = "workers")]
+			worker_declines: 0,
+			#[cfg(feature = "workers")]
+			exact_regions: Vec::new(),
+			#[cfg(feature = "workers")]
+			local_rotations: Vec::new(),
+			#[cfg(feature = "workers")]
+			approx_regions: Vec::new(),
+			#[cfg(feature = "workers")]
+			cumulative_error: None,
+		}
 	}
 }
 
@@ -1200,4 +1205,37 @@ fn run_bound_terminal(
 		cumulative_error: None,
 	};
 	Ok((body, report, stop_reason, allowances))
+}
+
+impl RegionTarget {
+	fn view(&self, deployment: DeploymentSnapshot) -> TargetRegionRef<'_> {
+		let (num_qubits, num_bits, instructions, dependencies, provenance, requires_density) =
+			match &self.body {
+				RegionBody::Plan(plan) => (
+					plan.num_qubits(),
+					plan.num_bits(),
+					plan.instructions(),
+					plan.dependencies(),
+					plan.provenance(),
+					plan.requires_density_matrix(),
+				),
+				RegionBody::Fused(fused) => (
+					fused.num_qubits(),
+					fused.num_bits(),
+					fused.instructions(),
+					fused.dependencies(),
+					fused.provenance(),
+					fused.requires_density_matrix(),
+				),
+			};
+		TargetRegionRef {
+			deployment,
+			num_qubits,
+			num_bits,
+			instructions,
+			dependencies,
+			provenance,
+			requires_density,
+		}
+	}
 }

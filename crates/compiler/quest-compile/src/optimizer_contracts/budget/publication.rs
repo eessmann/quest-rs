@@ -201,6 +201,25 @@ struct Charges {
 	extra: usize,
 }
 
+impl BudgetLease {
+	/// What the owner retains by itself, including its own ledger entries
+	/// even when another live trial happened to pay for them first.
+	pub(crate) fn standalone_bytes(&self) -> Result<usize> {
+		fn total<K>(private: usize, keys: &[K], size: fn(&K) -> usize) -> Result<usize> {
+			keys.iter().try_fold(private, |bytes, key| {
+				bytes
+					.checked_add(size_of::<K>())
+					.and_then(|n| n.checked_add(index_bytes::<K>()))
+					.and_then(|n| n.checked_add(size(key)))
+					.ok_or(Error::StorageLimit)
+			})
+		}
+		let private = usize::try_from(self.bytes()).map_err(|_| Error::StorageLimit)?;
+		let matrices = total(private, &self.matrices, MatrixStorage::bytes)?;
+		total(matrices, &self.definitions, DefinitionStorage::bytes)
+	}
+}
+
 impl Charges {
 	fn measure<K: Ord>(
 		index: &BTreeMap<K, usize>,

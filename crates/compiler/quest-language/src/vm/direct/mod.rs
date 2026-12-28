@@ -57,11 +57,16 @@ impl VerifiedRoutineProgram {
 }
 
 impl Runnable<'_> {
+	/// A dispatch publication includes all captures of this exact snapshot.
+	#[doc(hidden)]
+	#[must_use]
+	pub fn owns(self, dispatch: &PreparedDispatch) -> bool {
+		!dispatch.projected() && dispatch.snapshot() == self.verified.snapshot()
+	}
+
 	/// Admit a batch's inputs for this verified entry before reserving run storage.
-	pub(crate) fn admit<E>(
-		self,
-		inputs: &RunInputs,
-	) -> Result<AdmittedInputs<'_>, RuntimeError<E>> {
+	#[doc(hidden)]
+	pub fn admit<E>(self, inputs: &RunInputs) -> Result<AdmittedInputs<'_>, RuntimeError<E>> {
 		let program = self.verified;
 		let table = program.program();
 		inputs.admit_slots(&table.slots, program.snapshot(), |slot| {
@@ -158,7 +163,14 @@ pub fn run<B: QuantumBackend>(
 	inputs: &RunInputs,
 	limits: InterpreterLimits,
 ) -> Result<RunOutput, RuntimeError<B::Error>> {
-	execute(runnable, None, backend, &runnable.admit(inputs)?, limits)
+	execute(
+		runnable,
+		None,
+		backend,
+		&runnable.admit(inputs)?,
+		limits,
+		None,
+	)
 }
 
 /// Replay a publication on its original snapshot with this run's inputs.
@@ -186,14 +198,60 @@ pub(crate) fn run_admitted<B: QuantumBackend>(
 	inputs: &AdmittedInputs<'_>,
 	limits: InterpreterLimits,
 ) -> Result<RunOutput, RuntimeError<B::Error>> {
+	execute(runnable, Some(dispatch), backend, inputs, limits, None)
+}
+
+type Visit<'a, B> = dyn FnMut(
+		&mut B,
+		BlockId,
+		usize,
+		super::GateRequest<'_>,
+	) -> Result<(), RuntimeCause<<B as QuantumBackend>::Error>>
+	+ 'a;
+
+/// A projected publication omits displaced gates from both lane tables.
+/// Deliver unspecialized CFG requests with their exact source position.
+#[doc(hidden)]
+pub fn run_projected<B: QuantumBackend>(
+	runnable: Runnable<'_>,
+	dispatch: &PreparedDispatch,
+	backend: &mut B,
+	inputs: &AdmittedInputs<'_>,
+	limits: InterpreterLimits,
+	mut visit: impl FnMut(
+		&mut B,
+		BlockId,
+		usize,
+		super::GateRequest<'_>,
+	) -> Result<(), RuntimeCause<B::Error>>,
+) -> Result<RunOutput, RuntimeError<B::Error>> {
+	execute(
+		runnable,
+		Some(dispatch),
+		backend,
+		inputs,
+		limits,
+		Some(&mut visit),
+	)
+}
+
+fn validate<E>(
+	runnable: Runnable<'_>,
+	dispatch: Option<&PreparedDispatch>,
+	inputs: &AdmittedInputs<'_>,
+	projected: bool,
+) -> Result<(), RuntimeError<E>> {
 	let snapshot = runnable.verified.snapshot();
-	if inputs.snapshot != snapshot || dispatch.snapshot() != snapshot {
+	if inputs.snapshot != snapshot
+		|| dispatch.is_some_and(|dispatch| {
+			dispatch.snapshot() != snapshot || dispatch.projected() != projected
+		}) {
 		return Err(Fault::bare(RuntimeCause::InvalidVerifiedProgram(
 			"prepared dispatch publication mismatch",
 		))
 		.finish());
 	}
-	execute(runnable, Some(dispatch), backend, inputs, limits)
+	Ok(())
 }
 
 fn allocate(slots: &[ssa::Slot<RoutineId>]) -> (Vec<Wires>, usize) {
@@ -213,13 +271,15 @@ fn allocate(slots: &[ssa::Slot<RoutineId>]) -> (Vec<Wires>, usize) {
 	(allocation, allocated_qubits)
 }
 
-fn execute<B: QuantumBackend>(
-	runnable: Runnable<'_>,
-	prepared: Option<&PreparedDispatch>,
-	backend: &mut B,
-	inputs: &AdmittedInputs<'_>,
+fn execute<'a, B: QuantumBackend>(
+	runnable: Runnable<'a>,
+	prepared: Option<&'a PreparedDispatch>,
+	backend: &'a mut B,
+	inputs: &AdmittedInputs<'a>,
 	limits: InterpreterLimits,
+	visit: Option<&'a mut Visit<'a, B>>,
 ) -> Result<RunOutput, RuntimeError<B::Error>> {
+	validate(runnable, prepared, inputs, visit.is_some())?;
 	let program = runnable.verified;
 	let table = program.program();
 	let handlers = Handlers::<B>::admit(program)?;
@@ -247,6 +307,7 @@ fn execute<B: QuantumBackend>(
 	let (allocation, allocated_qubits) = allocate(&table.slots);
 	Engine {
 		prepared,
+		visit,
 		runnable,
 		coherent,
 		handlers,
@@ -305,6 +366,7 @@ impl State {
 
 struct Engine<'a, B: QuantumBackend> {
 	prepared: Option<&'a PreparedDispatch>,
+	visit: Option<&'a mut Visit<'a, B>>,
 	runnable: Runnable<'a>,
 	backend: &'a mut B,
 	inputs: &'a RunInputs,

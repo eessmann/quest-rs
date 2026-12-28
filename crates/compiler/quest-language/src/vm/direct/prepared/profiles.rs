@@ -496,6 +496,7 @@ pub(super) fn discover(
 	base: usize,
 	retained_limit: usize,
 	limit: usize,
+	projection: Option<&super::Projection<'_>>,
 ) -> Result<(Profiles, usize, usize)> {
 	let table = program.program();
 	let mut walk = Walk::new(program, Budget::new(retained_limit, limit));
@@ -504,6 +505,7 @@ pub(super) fn discover(
 	for block in program.reachable_blocks() {
 		for (index, item) in block.instructions.iter().enumerate() {
 			let site = match &item.kind {
+				K::Gate { .. } if projection.is_some_and(|keep| !keep(block.id, index)) => continue,
 				K::Gate { .. } if block.region == table.entry => {
 					candidates = candidates.checked_add(1).ok_or_else(storage)?;
 					continue;
