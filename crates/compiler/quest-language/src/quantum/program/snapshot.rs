@@ -112,6 +112,15 @@ pub struct DependencyEdge {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct RegionSnapshotId(u64);
 impl RegionSnapshotId {
+	/// A label inside historical evidence only. No region is issued here.
+	#[cfg(feature = "templates")]
+	pub(in crate::quantum) const fn historical(value: u64) -> Option<Self> {
+		if value == 0 || value == u64::MAX {
+			None
+		} else {
+			Some(Self(value))
+		}
+	}
 	#[must_use]
 	pub const fn value(self) -> u64 {
 		self.0

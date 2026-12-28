@@ -5,6 +5,8 @@
 	expect(dead_code, reason = "awaits retained finite builder switch")
 )]
 pub mod call;
+#[cfg(feature = "templates")]
+pub(super) mod storage;
 #[cfg(test)]
 mod tests;
 use super::{Coherent, Numerical, Routine, Unitary, bytes, check, definition::Definition};
