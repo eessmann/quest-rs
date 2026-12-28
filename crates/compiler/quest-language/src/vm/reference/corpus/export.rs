@@ -295,7 +295,7 @@ fn edited_powers_apply_to_the_whole_conjugation_once_per_iteration() -> Result<(
 		.iter_mut()
 		.filter_map(|row| match &mut row.body {
 			RoutineBody::Coherent(body) => Some(body),
-			_ => None,
+			RoutineBody::ControlFlow { .. } => None,
 		})
 		.flat_map(|body| &mut body.instructions)
 		.find(|item| matches!(item.operation, CoherentOperation::Conjugation { .. }))
@@ -400,7 +400,14 @@ fn bound_and_symbolic_imports_keep_scheduled_order_and_controlled_phase() -> Res
 		for source in [&caller, &fresh] {
 			columns(source, 2, |i| {
 				let phase = C::cis(if i & 2 == 0 { 0.25 } else { -0.5 });
-				vec![(i ^ 2, if i & 1 == 0 { phase } else { phase * -1.0 })]
+				vec![(
+					i ^ 2,
+					if i & 1 == 0 {
+						phase
+					} else {
+						C::new(-phase.re, -phase.im)
+					},
+				)]
 			})?;
 		}
 	}

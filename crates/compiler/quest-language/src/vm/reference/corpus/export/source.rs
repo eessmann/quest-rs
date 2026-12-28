@@ -30,7 +30,7 @@ fn nested_source_preserves_rebased_arguments_and_first_arithmetic_failure() -> R
  negctrl @ adjoint @ step(capture_1) b,a;",
 	)?;
 	let args = [Argument::routine(0, outer)];
-	for t in [1.0, 3.0] {
+	for (t, fails) in [(1.0, true), (3.0, false)] {
 		let caller = input.invoke(&captures(t)?, &args, &files)?;
 		let text = caller.export_source(ExportLimits::default())?;
 		let fresh = reimport(&text)?;
@@ -46,7 +46,7 @@ fn nested_source_preserves_rebased_arguments_and_first_arithmetic_failure() -> R
 				} else {
 					direct::run(entry, &mut state, &inputs, limits)
 				};
-				if t == 1.0 {
+				if fails {
 					let error = result.err().or_fail()?;
 					verify_true!(matches!(
 						error.cause,

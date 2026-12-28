@@ -70,6 +70,9 @@ impl<'a> Writer<'a> {
 		Ok(self.text)
 	}
 }
+fn unresolved() -> Box<crate::Diagnostic> {
+	unsupported("unresolved Rust capture cannot be exported as OpenQASM text")
+}
 fn unsupported(message: &str) -> Box<crate::Diagnostic> {
 	failure(
 		Stage::Export,
@@ -128,19 +131,6 @@ impl Writer<'_> {
 		} else {
 			self.push(&format!("{value:?}"))
 		}
-	}
-	fn capture(&mut self, position: usize) -> Result<()> {
-		#[cfg(feature = "templates")]
-		if let Some(source) = self.checked.map(|d| d.source)
-			&& let Some(index) = source.scalar_index(position)
-			&& let Some(value) = source.verified().captures().scalars.get(index)
-		{
-			return self.literal(*value);
-		}
-		let _ = position;
-		Err(unsupported(
-			"unresolved Rust capture cannot be exported as OpenQASM text",
-		))
 	}
 	fn push(&mut self, text: &str) -> Result<()> {
 		let size = self
@@ -239,8 +229,8 @@ impl Writer<'_> {
 	// Finite insertion evaluates *all* indexed places before the fragment.
 	// A let binding uses that same place evaluation and retains the resulting
 	// index across measurements, conditional arms and subsequent writes.
+	#[cfg(feature = "templates")]
 	fn finite_bindings(&mut self, qubits: &[Expression]) -> Result<Option<String>> {
-		#[cfg(feature = "templates")]
 		if let Some(defs) = self.checked
 			&& qubits
 				.iter()
@@ -256,7 +246,6 @@ impl Writer<'_> {
 			}
 			return Ok(Some(prefix));
 		}
-		let _ = qubits;
 		Ok(None)
 	}
 	fn finite_qubit(
@@ -277,6 +266,20 @@ impl Writer<'_> {
 			return Ok(());
 		}
 		self.expression(place)
+	}
+	fn finite_arguments(&mut self, arguments: &[usize]) -> Result<()> {
+		self.push("(")?;
+		for (i, &key) in arguments.iter().enumerate() {
+			if i != 0 {
+				self.push(", ")?;
+			}
+			self.expression(&Expression {
+				kind: ExpressionKind::Capture(key),
+				span: None,
+			})?;
+		}
+		self.push(") ")?;
+		Ok(())
 	}
 	fn finite_operation(
 		&mut self,
@@ -330,16 +333,7 @@ impl Writer<'_> {
 					self.push(if *positive { "ctrl @ " } else { "negctrl @ " })?;
 				}
 				self.name(name)?;
-				self.push("(")?;
-				for (i, &key) in arguments.iter().enumerate() {
-					if i != 0 {
-						self.push(", ")?;
-					}
-					self.enter()?;
-					self.capture(key)?;
-					self.leave();
-				}
-				self.push(") ")?;
+				self.finite_arguments(arguments)?;
 				for (i, target) in controls.iter().map(|(q, _)| q).chain(targets).enumerate() {
 					if i != 0 {
 						self.push(", ")?;
@@ -441,7 +435,10 @@ impl Writer<'_> {
 				qubits,
 				bits,
 			} => {
+				#[cfg(feature = "templates")]
 				let bindings = self.finite_bindings(qubits)?;
+				#[cfg(not(feature = "templates"))]
+				let bindings: Option<String> = None;
 				for operation in operations {
 					self.finite_operation(operation, qubits, bits, bindings.as_deref())?;
 					self.push("\n")?;
@@ -873,7 +870,22 @@ impl Writer<'_> {
 			ExpressionKind::BitString(bits) => self.quoted(bits)?,
 			ExpressionKind::Bool(value) => self.push(if *value { "true" } else { "false" })?,
 			ExpressionKind::Name(name) => self.name(name)?,
-			ExpressionKind::Capture(position) => self.capture(*position)?,
+			ExpressionKind::Capture(position) => {
+				#[cfg(feature = "templates")]
+				if let Some(source) = self.checked.map(|d| d.source)
+					&& let Some(index) = source.scalar_index(*position)
+					&& let Some(value) = source.verified().captures().scalars.get(index)
+				{
+					self.literal(*value)?;
+				} else {
+					return Err(unresolved());
+				}
+				#[cfg(not(feature = "templates"))]
+				{
+					let _ = position;
+					return Err(unresolved());
+				}
+			}
 			ExpressionKind::Unary(operator, value) => {
 				self.push("(")?;
 				self.push(match operator {
