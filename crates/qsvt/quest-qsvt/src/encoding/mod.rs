@@ -1,4 +1,12 @@
 //! Projected unitary encodings, logical spaces, layouts, and dense references.
+#[cfg_attr(
+	not(test),
+	expect(
+		dead_code,
+		reason = "The public finite call and QSVT builders switch together in #255."
+	)
+)]
+mod admission;
 mod builder;
 mod dense;
 pub(crate) mod matrix;
