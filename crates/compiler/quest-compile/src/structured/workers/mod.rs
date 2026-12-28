@@ -1,6 +1,14 @@
 //! Optional certified candidate stages for verified structured SSA.
 mod common;
 mod linear;
+#[cfg_attr(
+	not(test),
+	expect(
+		dead_code,
+		reason = "checked publication awaits the public stage switch"
+	)
+)]
+mod publication;
 mod synthesis;
 #[cfg(feature = "workers")]
 mod zx;

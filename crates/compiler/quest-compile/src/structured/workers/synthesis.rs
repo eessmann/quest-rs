@@ -100,6 +100,47 @@ pub(super) fn synthesize_gate(
 	Ok(certificate)
 }
 
+impl StructuredSynthesisReport {
+	pub(super) fn evidence(
+		&self,
+		algorithm: &str,
+		limits: Limits,
+	) -> Result<Vec<crate::CompilationEvidence>> {
+		let (
+			crate::OptimizerSnapshot::Structured(input),
+			crate::OptimizerSnapshot::Structured(output),
+		) = (self.claim().input(), self.claim().output())
+		else {
+			return Err(crate::Error::InvalidId.into());
+		};
+		Ok(self
+			.rotations
+			.iter()
+			.map(|rotation| {
+				let certificate = rotation.certificate.base();
+				crate::CompilationEvidence {
+					scope: crate::EvidenceScope::HistoricalLocalCertificate,
+					location: crate::EvidenceLocation::Structured {
+						block: rotation.occurrence.block,
+						instruction: rotation.occurrence.instruction,
+						span: rotation.occurrence.span,
+						interface: rotation.interface.clone(),
+						outputs: rotation.outputs.clone(),
+						input,
+						output,
+					},
+					algorithm: algorithm.into(),
+					seed: rotation.seed,
+					target: certificate.target().clone(),
+					candidate: certificate.candidate().clone(),
+					epsilon_bits: certificate.epsilon_bits(),
+					limits,
+				}
+			})
+			.collect())
+	}
+}
+
 impl Program<Verified> {
 	/// Synthesize every bound Rx/Ry/Rz occurrence using a full-phase local certificate.
 	/// Static nonaliased operands and constant parameters are required; classical
@@ -113,7 +154,6 @@ impl Program<Verified> {
 		seed: u64,
 		limits: Limits,
 	) -> Result<(Self, StructuredSynthesisReport)> {
-		let input = self.ssa().snapshot();
 		let captures = self.state.captures.clone();
 		let exact = self.state.exact_captures.clone();
 		self.transform_ssa(|verified| {
@@ -122,31 +162,11 @@ impl Program<Verified> {
 			)
 		})
 		.and_then(|(mut program, report)| {
-			let evidence = report
-				.rotations
-				.iter()
-				.map(|rotation| {
-					let certificate = rotation.certificate.base();
-					Ok(crate::CompilationEvidence {
-						scope: crate::EvidenceScope::HistoricalLocalCertificate,
-						location: crate::EvidenceLocation::Structured {
-							block: rotation.occurrence.block,
-							instruction: rotation.occurrence.instruction,
-							span: rotation.occurrence.span,
-							interface: rotation.interface.clone(),
-							outputs: rotation.outputs.clone(),
-							input,
-							output: program.ssa().snapshot(),
-						},
-						algorithm: client.algorithm().into(),
-						seed: rotation.seed,
-						target: certificate.target().clone(),
-						candidate: certificate.candidate().clone(),
-						epsilon_bits: certificate.epsilon_bits(),
-						limits,
-					})
-				})
-				.collect::<Result<Vec<_>>>()?;
+			let evidence = if report.rotations.is_empty() {
+				vec![]
+			} else {
+				report.evidence(client.algorithm(), limits)?
+			};
 			if report.claim().kind() != crate::PassClaim::Unchanged
 				&& let Ok(step) = crate::PortableScopedClaim::from_scoped(*report.claim())
 			{

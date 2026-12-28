@@ -51,6 +51,7 @@ switch 3 inputintx;inty;switch(x){case0{y=1;}case1,2{y=2;}default{y=3;}}outputin
 unused-division 2 defleaf(qubitt){intn=1+2;if(n==3){xt;}else{resett;}}defouter(qubitt){leaf(t);}qubitq;inputintd;outer(q);bitb=measureq;intunused=1/d;resetq;intlater=2/d;
 variable-rotation 2 inputintindex;qubit[2]q;rz(0.0)q[index];
 window-index 2 defturn(qubita){xa;}qubit[2]q;inputintindex;hq[index];hq[index];xq;xq;pow(2)@hq[0];pow(2)@hq[0];hq[0];barrierq;hq[0];turn(q[1]);hq[0];bitb=measureq[0];hq[0];resetq[1];hq[0];intn=1/index;hq[0];
+worker-binding 1 gateleaf(t)a{ha;ha;rz(1.0/t)a;}gatepair(t)a,b{ctrl@leaf(t)a,b;negctrl@leaf(t-1.0)b,a;}qubita;qubitb;inv@pair(1.0)a,b;
 x-loop 1 qubitq;while(true){xq;}
 zero-builtin 3 inputinti;inputintj;qubit[2]q;pow(0)@cxq[i],q[j];
 zero-pair 2 gatepaira,b{cxa,b;}inputinti;inputintj;qubit[2]q;pow(0)@pairq[i],q[j];

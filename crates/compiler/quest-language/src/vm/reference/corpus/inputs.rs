@@ -37,6 +37,16 @@ fn unsigned_power() -> Vec<Row> {
 	]
 }
 
+fn nested_call() -> Vec<Row> {
+	vec![
+		(&[("theta", 0), ("count", 1)], Value(DivisionByZero)),
+		(&[("theta", 0), ("count", 0)], Value(DivisionByZero)),
+		(&[("theta", 1), ("count", 1)], Value(NonFinite)),
+		(&[("theta", 4), ("count", 1)], Complete),
+		(&[("theta", 4), ("count", 0)], Complete),
+	]
+}
+
 fn cases(id: &str) -> Result<Vec<Row>> {
 	let ok: Row = (&[], Complete);
 	let division = Value(DivisionByZero);
@@ -54,7 +64,9 @@ fn cases(id: &str) -> Result<Vec<Row>> {
 		"controlled-index" => {
 			vec![ok, (&[("i", -1)], Alias), (&[("i", -3)], index(-3, 2))]
 		}
-		"shared" | "rz-division" | "rx-division" | "count-division" => vec![(&[], division)],
+		"shared" | "worker-binding" | "rz-division" | "rx-division" | "count-division" => {
+			vec![(&[], division)]
+		}
 		"buffered-barrier" | "edited-barrier" | "pruned-barrier" | "exact-barrier" => {
 			vec![(&[], BufferedBarrier)]
 		}
@@ -80,13 +92,7 @@ fn cases(id: &str) -> Result<Vec<Row>> {
 			vec![ok, (&[("i", -1)], Complete), (&[("i", 2)], index(2, 2))]
 		}
 		"measured-divisor" | "divisor" => vec![ok, (&[("divisor", 0)], division)],
-		"nested-call" => vec![
-			(&[("theta", 0), ("count", 1)], Value(DivisionByZero)),
-			(&[("theta", 0), ("count", 0)], division),
-			(&[("theta", 1), ("count", 1)], Value(NonFinite)),
-			(&[("theta", 4), ("count", 1)], Complete),
-			(&[("theta", 4), ("count", 0)], Complete),
-		],
+		"nested-call" => nested_call(),
 		"nested" => vec![
 			(&[("index", 1)], division),
 			(&[("index", -2)], Alias),
