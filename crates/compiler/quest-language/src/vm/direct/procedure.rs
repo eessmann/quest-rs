@@ -152,17 +152,13 @@ impl<'a, B: super::Mode<'a>> Engine<'a, '_, B> {
 		// further iterations. Never let a later return hide it.
 		let missing =
 			result.is_none() && item.results.first().is_some_and(|v| v.ty != Type::Memory);
-		// A verified procedure has no access to its caller's classical
-		// storage except through its reference parameters. With no writable
-		// reference or quantum feedback, every iteration starts with the
-		// same values and returns the same result. Skip full successes only.
+		// A returned start proves that this invocation did not write to
+		// its caller's storage. With fixed arguments, reset locals and no
+		// quantum feedback the next invocation has the same result.
+		// Skip full successes only.
 		if let Some(start) = self.mode.returned()
 			&& !missing
 			&& call.remaining != 0
-			&& let K::Call { arguments, .. } = &item.kind
-			&& !arguments
-				.iter()
-				.any(|arg| matches!(arg, CallArgument::Reference { mutable: true, .. }))
 		{
 			let debit = self
 				.state

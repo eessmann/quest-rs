@@ -338,6 +338,7 @@ trait Mode<'a>: 'a {
 	type Matrix: Copy + Fn(&mut Self::Backend, super::MatrixRequest<'_>) -> Result<(), Self::Error>;
 	const REPLAY: bool;
 	fn entered(&mut self, _start: usize) {}
+	fn wrote(&mut self, _owner: RoutineId, _context: &[RuntimeContext]) {}
 	fn returned(&mut self) -> Option<usize> {
 		None
 	}
@@ -513,7 +514,7 @@ impl<'a, B: Mode<'a>> Engine<'a, '_, B> {
 					.map_err(|c| self.state.error(c));
 			}
 			_ => {
-				return classical::evaluate(
+				classical::evaluate(
 					self.frame,
 					item,
 					&table.slots,
@@ -521,8 +522,15 @@ impl<'a, B: Mode<'a>> Engine<'a, '_, B> {
 					&self.runnable.verified.captures().scalars,
 					|| self.scratch.release(),
 				)
-				.map(|()| None)
-				.map_err(|cause| self.state.error(cause));
+				.map_err(|cause| self.state.error(cause))?;
+				if let K::Store { place, .. } = &item.kind
+					&& let Some(Binding::Reference(address)) =
+						self.frame.slots.get(place.slot.index())
+					&& let Some(slot) = table.slots.get(address.root)
+				{
+					self.mode.wrote(slot.region, &self.state.context);
+				}
+				return Ok(None);
 			}
 		}
 		checks::transport(self.allocation, item, registers).map_err(|c| self.state.error(c))?;

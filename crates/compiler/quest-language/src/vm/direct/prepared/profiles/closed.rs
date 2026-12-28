@@ -6,7 +6,8 @@ use super::{
 };
 use crate::vm::direct::{
 	Apply, Coherent, Effects, Handlers, InterpreterLimits, Layout, Mode, PreparedDispatch,
-	QuantumBackend, RunInputs, RunOutput, Runnable, RuntimeCause, RuntimeError, Visit, Workspace,
+	QuantumBackend, RunInputs, RunOutput, Runnable, RuntimeCause, RuntimeContext, RuntimeError,
+	Visit, Workspace,
 };
 use crate::{
 	NumericalOperator, QuantumPayload,
@@ -17,12 +18,12 @@ use crate::{
 		direct::{Engine, prepared::PreparedGate},
 	},
 };
-use std::convert::Infallible;
+use std::{convert::Infallible, num::NonZeroUsize};
 
 // A position can be visited many times with varying counts. A positive
 // visit can activate the position, and no later zero can deactivate it.
 struct Admission {
-	starts: Vec<usize>,
+	starts: Vec<Option<NonZeroUsize>>,
 	sites: Vec<(Position, bool)>,
 }
 
@@ -33,10 +34,23 @@ impl<'a> Mode<'a> for &'a mut Admission {
 	type Backend = crate::vm::prepared::NoBackend;
 	const REPLAY: bool = false;
 	fn entered(&mut self, start: usize) {
-		self.starts.push(start);
+		// Entering the caller already consumed steps. A reference write
+		// invalidates this invocation's start without growing the stack.
+		self.starts.push(NonZeroUsize::new(start));
+	}
+	fn wrote(&mut self, owner: RoutineId, context: &[RuntimeContext]) {
+		// Pair each active invocation with its caller. Forwarded references
+		// keep the original slot even after indexing. A write changes inputs
+		// below its owner, whose own locals reset on the next invocation.
+		for (start, caller) in self.starts.iter_mut().zip(context).rev() {
+			*start = None;
+			if caller.region.index() == owner.index() {
+				break;
+			}
+		}
 	}
 	fn returned(&mut self) -> Option<usize> {
-		self.starts.pop()
+		self.starts.pop().flatten().map(NonZeroUsize::get)
 	}
 	fn activate(&mut self, position: Position) -> super::Result<()> {
 		let index = self
@@ -192,7 +206,7 @@ impl PreparedDispatch {
 		sites.extend(positions);
 		let suspended = layout.capacity.frames.saturating_sub(1);
 		budget.live = suspended
-			.checked_mul(size_of::<usize>())
+			.checked_mul(size_of::<Option<NonZeroUsize>>())
 			.ok_or_else(storage)?;
 		budget.admit(0)?;
 		let starts =
