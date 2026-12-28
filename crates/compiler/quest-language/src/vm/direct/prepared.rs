@@ -91,6 +91,7 @@ pub(in crate::vm) use profiles::{PreparedCall, ProfileId};
 #[derive(Debug)]
 struct Publication {
 	program: VerifiedRoutineProgram,
+	projected: bool,
 	profiles: profiles::Profiles,
 	id: PublicationId,
 	entries: Vec<Occurrence>,
@@ -142,6 +143,10 @@ impl PreparedDispatch {
 
 	pub(super) fn snapshot(&self) -> SnapshotId {
 		self.0.program.snapshot()
+	}
+
+	pub(super) fn projected(&self) -> bool {
+		self.0.projected
 	}
 
 	/// Distinct capture and ordered-sign pairs. Both directions use the
@@ -234,13 +239,15 @@ impl Publication {
 		program: &VerifiedRoutineProgram,
 		limit: usize,
 		peak: usize,
+		projection: Option<&Projection<'_>>,
 	) -> Result<Self, RuntimeError<Infallible>> {
 		// Include the caller handle and both reference counts. The verified
 		// program already owns and accounts for the capture bank.
 		const BASE: usize =
 			size_of::<PreparedDispatch>() + size_of::<[usize; 2]>() + size_of::<Publication>();
 		let storage_limit = || Fault::bare(RuntimeCause::StorageLimit).finish();
-		let (profiles, base, candidates) = profiles::discover(program, BASE, limit, peak)?;
+		let (profiles, base, candidates) =
+			profiles::discover(program, BASE, limit, peak, projection)?;
 		let capacity = limit
 			.checked_sub(base)
 			.and_then(|n| n.checked_div(size_of::<Occurrence>()))
@@ -258,6 +265,7 @@ impl Publication {
 			.ok_or_else(storage_limit)?;
 		Ok(Self {
 			program: program.clone(),
+			projected: projection.is_some(),
 			profiles,
 			id: PublicationId::fresh()?,
 			entries,
@@ -274,6 +282,27 @@ pub fn prepare_dispatch(
 	runnable: Runnable<'_>,
 	limits: InterpreterLimits,
 ) -> Result<PreparedDispatch, RuntimeError<Infallible>> {
+	prepare(runnable, limits, None)
+}
+
+type Projection<'a> = dyn Fn(crate::ssa::BlockId, usize) -> bool + 'a;
+
+/// Keep only surviving CFG gates. Displaced gates still execute their
+/// source checks and step debits at their original positions.
+#[doc(hidden)]
+pub fn prepare_projected(
+	runnable: Runnable<'_>,
+	limits: InterpreterLimits,
+	include: &Projection<'_>,
+) -> Result<PreparedDispatch, RuntimeError<Infallible>> {
+	prepare(runnable, limits, Some(include))
+}
+
+fn prepare(
+	runnable: Runnable<'_>,
+	limits: InterpreterLimits,
+	projection: Option<&Projection<'_>>,
+) -> Result<PreparedDispatch, RuntimeError<Infallible>> {
 	if limits.steps == 0 {
 		return Err(Fault::bare(RuntimeCause::StepLimit).finish());
 	}
@@ -289,7 +318,7 @@ pub fn prepare_dispatch(
 	let blocks = program
 		.reachable_blocks()
 		.filter(|block| block.region == table.entry);
-	let mut publication = Publication::reserve(program, limit, limits.storage_bytes)?;
+	let mut publication = Publication::reserve(program, limit, limits.storage_bytes, projection)?;
 	if publication.entries.capacity() == 0 {
 		return Ok(PreparedDispatch(Arc::new(publication)));
 	}
@@ -351,7 +380,7 @@ pub fn prepare_dispatch(
 					}
 					continue;
 				}
-				K::Gate { .. } => {
+				K::Gate { .. } if projection.is_none_or(|keep| keep(block.id, index)) => {
 					// The checked group records its power only after every
 					// bound and the distinctness check have succeeded.
 					let power = match item

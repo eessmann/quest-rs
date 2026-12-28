@@ -22,7 +22,7 @@ use quest_language::ssa;
 
 struct Admitted {
 	input: Invocation,
-	_lease: BudgetLease,
+	lease: BudgetLease,
 }
 
 pub(in crate::structured::pipeline) struct Choice {
@@ -52,6 +52,40 @@ pub struct CheckedTarget {
 }
 
 impl CheckedTarget {
+	/// Ordinals stay relative to the complete checked selection, even
+	/// when a detached procedure has no active physical requirements.
+	pub fn reachable_windows(&self) -> impl Iterator<Item = (usize, &Window)> {
+		let owner = self.chosen.owner();
+		self.windows()
+			.iter()
+			.enumerate()
+			.filter(move |(_, window)| {
+				window
+					.inputs()
+					.first()
+					.and_then(|entry| owner.block_handle(entry.block))
+					.is_some_and(|handle| owner.reachable(handle))
+			})
+	}
+
+	/// Each physical product owns fresh matrix storage. The checked
+	/// original and edited execution already share a single source lease.
+	pub fn retained_bytes(&self) -> crate::Result<usize> {
+		let source = self.chosen.source.lease.standalone_bytes()?;
+		self.windows().iter().try_fold(source, |n, window| {
+			n.checked_add(window.retained_bytes()?)
+				.ok_or(Error::StorageLimit)
+		})
+	}
+
+	/// The VM enumerates gates of this exact execution during publication.
+	pub fn displaces(&self, block: ssa::BlockId, index: usize) -> bool {
+		self.chosen
+			.owner()
+			.block_handle(block)
+			.is_some_and(|handle| self.chosen.windows.site(handle, index).is_some())
+	}
+
 	pub fn forecast(
 		&self,
 		handle: ssa::BlockHandle,
@@ -165,10 +199,7 @@ impl Publication<'_> {
 			settings.storage_bytes,
 		)?;
 		Ok(Some(Choice {
-			source: Admitted {
-				input,
-				_lease: lease,
-			},
+			source: Admitted { input, lease },
 			exact: Some(report),
 			windows: Selections::default(),
 		}))
@@ -215,7 +246,7 @@ impl Publication<'_> {
 		let mut chosen = Choice {
 			source: Admitted {
 				input: self.input().clone(),
-				_lease: lease,
+				lease,
 			},
 			exact: None,
 			windows: Selections::default(),

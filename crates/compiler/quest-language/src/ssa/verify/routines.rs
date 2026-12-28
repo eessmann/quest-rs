@@ -217,6 +217,14 @@ impl VerifiedRoutineProgram {
 			.filter(|block| block.id == handle.id())
 	}
 
+	/// Is this block live from the entry of this exact checked execution?
+	#[doc(hidden)]
+	#[must_use]
+	pub fn reachable(&self, handle: BlockHandle) -> bool {
+		self.block(handle).is_some()
+			&& self.0.graph.live_blocks.get(handle.id().index()) == Some(&true)
+	}
+
 	/// This whole bank can be shared when an edit preserves capture keys.
 	#[doc(hidden)]
 	#[must_use]

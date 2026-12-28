@@ -213,7 +213,7 @@ impl<'a> BlockCheck<'a> {
 			outputs,
 			bindings,
 			fused,
-			_lease: lease,
+			lease,
 		})
 	}
 }

@@ -16,10 +16,13 @@ pub struct Window {
 	outputs: Vec<LinearId>,
 	bindings: Vec<Vec<usize>>,
 	fused: FusedRegion,
-	_lease: BudgetLease,
+	lease: BudgetLease,
 }
 
 impl Window {
+	pub(in crate::structured) fn retained_bytes(&self) -> crate::Result<usize> {
+		self.lease.standalone_bytes()
+	}
 	pub fn inputs(&self) -> &[StructuredOccurrence] {
 		&self.inputs
 	}
