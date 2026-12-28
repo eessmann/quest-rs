@@ -61,7 +61,7 @@ fn rejection(name: &str, text: &str) -> Option<Stage> {
 	) || text.contains("include \"library.inc\";")
 		// A source identifier cannot stand in for a Rust capture token.
 		|| (name.ends_with("semantic/declarations/tests.rs") && text.contains(" = capture_"))
-        || (stored && text.contains("routine ") && text.contains(" = capture_"))
+		|| (stored && text.contains("routine ") && text.contains(" = capture_"))
 	{
 		Some(Stage::Parsing)
 	} else if name.contains("quest-compile/tests/ui/")

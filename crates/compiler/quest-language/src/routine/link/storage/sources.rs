@@ -44,6 +44,13 @@ fn spans(p: &RoutineProgram) -> impl Iterator<Item = (RoutineId, SourceSpan)> + 
 }
 
 impl Linked {
+	pub(crate) fn imported_owner(&self, row: RoutineId) -> Option<SnapshotId> {
+		self.lineage
+			.as_ref()?
+			.origins
+			.get(&row)
+			.map(|origin| origin.0)
+	}
 	pub(crate) fn check_sources(
 		&self,
 		files: &Files,
@@ -62,12 +69,11 @@ impl Linked {
 			}
 			insert(&mut expected, (None, id), id, &mut scratch)?;
 		}
-		let origins = self.lineage.as_ref().map(|l| &l.origins);
 		for (row, span) in spans(self.verified.program()) {
 			scratch.work(1)?;
 			let emitted = span.source();
 			let key = self.check_location(span, files)?;
-			let owner = origins.and_then(|map| map.get(&row)).map(|x| x.0);
+			let owner = self.imported_owner(row);
 			if owner != key.0 {
 				return Err(invalid());
 			}

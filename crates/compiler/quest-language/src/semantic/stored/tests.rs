@@ -106,7 +106,7 @@ fn switch_default_before_case_binds_rust_positions_before_control_flow_order() -
 	Ok(())
 }
 
-pub(crate) struct NoEffects;
+pub(in crate::semantic) struct NoEffects;
 
 impl crate::vm::QuantumBackend for NoEffects {
 	type Error = std::io::Error;
@@ -354,7 +354,7 @@ fn barrier_in_source_gate_keeps_its_original_failure_and_step_count() -> Result<
 	Ok(())
 }
 mod limits;
-pub(crate) use limits::minimum;
+pub(in crate::semantic) use limits::minimum;
 mod nesting;
 
 #[gtest]

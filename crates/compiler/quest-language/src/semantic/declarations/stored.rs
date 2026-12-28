@@ -66,7 +66,6 @@ pub(in crate::semantic) fn check(
 		.checked_sub(imports.len())
 		.ok_or_else(|| Error::invalid("caller region count"))?;
 	let mut scratch = Budget(temp.0);
-
 	captures(&source.program, local, linked, &scalars, &mut scratch)?;
 	temp.0.nodes = scratch.0.nodes;
 	let handles = declarations(&source, &imports, linked, width.is_some(), &mut temp)?;
@@ -100,11 +99,8 @@ fn captures(
 	slots: &ScalarSlots,
 	budget: &mut Budget,
 ) -> Result<()> {
-	use crate::{
-		semantic::draft::InstructionKind as D,
-		ssa::{CoherentOperation, InstructionKind as K, RoutineBody, Type},
-	};
-	use std::collections::BTreeSet;
+	use crate::ssa::{CoherentOperation, InstructionKind as K, RoutineBody, SnapshotId};
+	use std::collections::BTreeMap;
 	let p = linked.verified().program();
 	let bank = linked.verified().captures();
 	let prefix = match slots {
@@ -112,16 +108,23 @@ fn captures(
 		ScalarSlots::Template(sites) => sites.len(),
 	};
 	let invalid = || Error::invalid("invalid local or imported capture");
-	let mut next = prefix;
-	let mut payloads = BTreeSet::new();
-	let mut imported = |key, budget: &mut Budget| -> Result<()> {
-		if payloads.last().is_some_and(|&last| last >= key) {
-			if !payloads.contains(&key) {
+	// A later use can still cover the right index after an earlier
+	// operand was redirected. Retain the allocating owner's identity
+	// while checking all uses, including dormant definitions.
+	let mut scalars = Vec::new();
+	let mut payloads = BTreeMap::new();
+	let mut imported = |key, row, budget: &mut Budget| -> Result<()> {
+		let owner = linked.imported_owner(row).ok_or_else(invalid)?;
+		if payloads
+			.last_key_value()
+			.is_some_and(|(&last, _)| last >= key)
+		{
+			if payloads.get(&key) != Some(&owner) {
 				return Err(invalid());
 			}
 		} else {
-			budget.tree_entry::<usize, ()>(payloads.len())?;
-			payloads.insert(key);
+			budget.tree_entry::<usize, SnapshotId>(payloads.len())?;
+			payloads.insert(key, owner);
 		}
 		Ok(())
 	};
@@ -133,19 +136,22 @@ fn captures(
 		for item in &block.instructions {
 			match item.kind {
 				K::Capture { index, .. } => {
-					if index < prefix || index > next {
+					let owner = linked.imported_owner(block.region).ok_or_else(invalid)?;
+					let key = index.checked_sub(prefix).ok_or_else(invalid)?;
+					if key == scalars.len() {
+						budget.grow(&mut scalars, 1)?;
+						scalars.push(owner);
+					}
+					if scalars.get(key) != Some(&owner) {
 						return Err(invalid().at(item.span));
 					}
-					if index == next {
-						next = next.checked_add(1).ok_or_else(invalid)?;
-					}
 				}
-				K::Payload { capture } => imported(capture, budget)?,
+				K::Payload { capture } => imported(capture, block.region, budget)?,
 				_ => {}
 			}
 		}
 	}
-	if next != bank.scalars.len() {
+	if prefix.checked_add(scalars.len()) != Some(bank.scalars.len()) {
 		return Err(invalid());
 	}
 	for row in p.routines.iter().skip(local) {
@@ -153,14 +159,14 @@ fn captures(
 			budget.work(body.instructions.len())?;
 			for item in &body.instructions {
 				if let CoherentOperation::Matrix { capture, .. } = item.operation {
-					imported(capture, budget)?;
+					imported(capture, row.id, budget)?;
 				}
 			}
 		}
 	}
 	budget.work(bank.quantum.len())?;
 	for (index, &key) in bank.quantum.keys().enumerate() {
-		if payloads.contains(&key) {
+		if payloads.contains_key(&key) {
 			if key != index {
 				return Err(invalid());
 			}
@@ -168,6 +174,17 @@ fn captures(
 			return Err(invalid());
 		}
 	}
+	caller_captures(caller, bank, prefix, &payloads, budget)
+}
+
+fn caller_captures(
+	caller: &crate::semantic::draft::Program,
+	bank: &crate::ssa::Captures,
+	prefix: usize,
+	payloads: &std::collections::BTreeMap<usize, crate::ssa::SnapshotId>,
+	budget: &mut Budget,
+) -> Result<()> {
+	use crate::{semantic::draft::InstructionKind as D, ssa::Type};
 	for block in &caller.blocks {
 		budget.work(block.instructions.len())?;
 		for item in &block.instructions {
@@ -182,16 +199,16 @@ fn captures(
 				D::Payload {
 					capture, places, ..
 				} => {
-					!payloads.contains(capture)
+					!payloads.contains_key(capture)
 						&& bank
 							.quantum
 							.get(capture)
-							.is_some_and(|payload| payload.accepts_width(places.len()))
+							.is_some_and(|payload| payload.num_wires() == places.len())
 				}
 				_ => true,
 			};
 			if !ok {
-				return Err(invalid().at(item.span));
+				return Err(Error::invalid("invalid local capture").at(item.span));
 			}
 		}
 	}

@@ -167,9 +167,13 @@ fn each_import_gets_its_own_scalar_even_when_both_are_called_read() -> Result<()
 	let limits = CompileLimits::default();
 	let build = |local: usize| -> Result<_> {
 		let mut b = Builder::new()?;
-		for (name, value) in [("first", -0.0), ("second", 0.25)] {
+		for (name, value) in [("first", -0.0), ("second", 0.125)] {
 			let mut library = Builder::new()?;
-			library.define_subroutine("read", (), |body, ()| body.capture(0))?;
+			// Corrupt just one use. The later one still covers the original
+			// index, so first-use ordering alone won't detect the error.
+			library.define_subroutine("read", (), |body, ()| {
+				body.capture(0)?.add(&body.capture(0)?)
+			})?;
 			let bank = Captures {
 				scalars: vec![ScalarValue::floating(FloatWidth::F64, value)?].into(),
 				..Captures::default()

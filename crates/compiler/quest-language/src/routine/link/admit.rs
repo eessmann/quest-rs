@@ -366,8 +366,8 @@ impl Admission {
 			self.index(count)?;
 			copied = sum([copied, 2048, bytes::<[u8; 2048]>(count)?])?;
 		}
-		// An unresolved template stays live. A verified pruning input
-		// was charged in full when we started, including its entire bank.
+		// Charge an unresolved template unless already reserved by the
+		// stored caller projection. Pruning reserves its entire input at entry.
 		if let Some(caller) = template {
 			self.storage(caller.retained_bytes()?)?;
 		}

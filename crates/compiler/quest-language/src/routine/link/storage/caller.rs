@@ -32,7 +32,11 @@ impl Linked {
 		{
 			return Err(Error::invalid("extra local caller records"));
 		}
-		let mut admission = Admission::start(&caller, budget.0)?;
+		// The temporary projection remains live during planning. Reserve
+		// it before collecting any maps or work queues.
+		let mut live = Budget(budget.0);
+		live.reserve(caller.retained_bytes()?)?;
+		let mut admission = Admission::start(&caller, live.0)?;
 		let mut plan = Plan::collect(&caller, self.verified.captures(), &[], &mut admission)?;
 		admission.index(self.declarations.len())?;
 		let lineage = self.lineage.as_ref().ok_or_else(super::invalid)?;
@@ -61,7 +65,7 @@ impl Linked {
 			let local = caller.routine_id(sum([caller.routines.len(), i])?);
 			plan.ids.insert((None, local), target.index());
 		}
-		admission.copies(&plan, Some(&caller))?;
+		admission.copies(&plan, None)?;
 		let (mut projected, _, _) = rebuild(
 			&plan,
 			Bank::default(),

@@ -349,12 +349,18 @@ fn the_last_of_1024_bindings_keeps_its_imported_location_after_pruning() -> Resu
 		edited.program().routines.len(),
 		original.verified().program().routines.len()
 	)?;
-	let (mut bytes, _) = encode(&original, &edited, limits)?;
+	let (bytes, _) = encode(&original, &edited, limits)?;
 	let read = |bytes: &[u8]| load(bytes, limits, MatrixPolicy::default(), 0);
 	let (source, current, _) = read(&bytes)?.into_parts();
 	let inputs = RunInputs::default();
 	let mut blocks = None;
-	for owner in [source.verified(), &current] {
+	let (again, _) = encode(&source, &current, limits)?;
+	let (loaded, replayed, _) = read(&again)?.into_parts();
+	for (source, owner) in [
+		(&source, source.verified()),
+		(&source, &current),
+		(&loaded, &replayed),
+	] {
 		let entry = owner.runnable().or_fail()?;
 		let dispatch = direct::prepared::prepare_dispatch(entry, InterpreterLimits::default())?;
 		// Six caller steps, 1024*10 leaf steps, 1023*9 splitter steps,
@@ -402,6 +408,11 @@ fn the_last_of_1024_bindings_keeps_its_imported_location_after_pruning() -> Resu
 			}
 		}
 	}
+	reject_moved_location(bytes)
+}
+
+fn reject_moved_location(mut bytes: Vec<u8>) -> Result<()> {
+	let read = |bytes: &[u8]| load(bytes, CompileLimits::default(), MatrixPolicy::default(), 0);
 	let mut missing = bytes.clone();
 	let start = missing.windows(6).position(|s| s == b"(1.0 /").or_fail()?;
 	let word = missing
@@ -469,7 +480,7 @@ fn a_rust_location_without_text_stays_with_its_import_after_relinking() -> Resul
 	let text = include_str!("../../../vm/reference/corpus/runner/shared.qasm");
 	let (source, files) = template(text)?;
 	let call = |p: &crate::ssa::VerifiedRoutineProgram| -> Result<_> {
-		Ok(direct::run(
+		direct::run(
 			p.runnable().or_fail()?,
 			&mut NoEffects,
 			&RunInputs::default(),
@@ -478,7 +489,7 @@ fn a_rust_location_without_text_stays_with_its_import_after_relinking() -> Resul
 		.err()
 		.or_fail()?
 		.span
-		.or_fail()?)
+		.or_fail()
 	};
 	let library = source.invoke(&Captures::default(), &[], &files)?;
 	let span = *call(library.verified())?;
