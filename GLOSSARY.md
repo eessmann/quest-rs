@@ -241,6 +241,10 @@ _Avoid_: Pauli word, Pauli axis, signed Pauli
 A Hermitian operator written as distinct **Pauli strings** of one width, each with an exact real weight. Its terms have no order: listing them differently gives the same sum.
 _Avoid_: Hamiltonian (a role a sum can play), Hermitian Pauli sum, Pauli list
 
+**Pauli gate**
+
+Applies a **Pauli string** P to its ordered operands. A single non-identity letter gives X, Y or Z. Applying an all-identity string leaves the state unchanged.
+
 **Pauli rotation**:
 The operation exp(−iθP/2) for a **Pauli string** P with two or more letters, acting only on those qubits. With one letter it is the ordinary `rx`, `ry` or `rz`, and with none it is a global phase.
 _Avoid_: Pauli gadget (QuEST's name for its own call), Pauli exponential
@@ -296,9 +300,6 @@ _Avoid_: mixed subroutine
 A **routine**'s body whose gates are generated on demand and never stored. It is admitted by streaming it once in each direction, and passes do not open it.
 _Avoid_: replay encoding, lazy circuit
 
-**Native-only body**:
-A **routine**'s body with no gates to stream, supplied only by this project and run only by a native kernel. It covers a matrix spread over several ranks.
-
 **Conjugation**:
 A **unitary routine**, then another routine, then the first one's adjoint. Controlling the whole needs control only on the middle.
 _Avoid_: compute–uncompute, sandwich
@@ -307,8 +308,12 @@ _Avoid_: compute–uncompute, sandwich
 Running one **routine** when a qubit is 0 and another when it is 1. The selector can be dropped when both arms call the same entry with equivalent bindings and modifiers.
 _Avoid_: multiplexer, branch (that is run-time control flow)
 
+**Projection**
+
+An effectful operation that retains the component selected by an orthogonal projector Π, with its original weight. It maps ψ to Πψ and ρ to ΠρΠ without sampling or renormalising.
+
 **Projector rotation**:
-A rotation of a QSVT transform's response qubit whose direction depends on whether the encoding's qubits lie inside a projector. Each phase of the transform gives one.
+A coherent rotation of a response qubit with opposite angles inside and outside the selected subspace. Both components survive. Each phase of a QSVT transform gives one.
 _Avoid_: phase gadget, projector-controlled phase
 
 **Intended operator**:
@@ -414,6 +419,10 @@ The optional operations that a run may reach from the entry region. Both sides o
 The operation on the selected subspace after resolving parameters and any adjoint. It is a bound gate on ordered targets or a scalar phase. Signed controls select the subspace.
 
 A **gate decomposition** holds the immutable primitive steps for a resolved **gate action**. QuEST can reuse them across wires and signed controls. The kind and ordered parameter bits identify the action.
+
+**Patch circuit**
+
+A circuit of supported gates that the executor prepares for an operation it cannot apply directly on this deployment. Every gate and the full plan must fit. The portable program keeps the original operation.
 
 **Gate recipe**:
 The sequence of native operations a backend uses to realize one **gate action** under a particular control profile. QuEST binds the number of negative controls to a **gate decomposition** to determine any extra X operations.

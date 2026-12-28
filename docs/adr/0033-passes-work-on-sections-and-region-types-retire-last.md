@@ -25,7 +25,18 @@ Each step merges on its own, passes its tests and removes what it replaces.
 | 6 | Passes move to sections and one pipeline |
 | 7 | `RoutineBuilder` takes over. The region types and the old interpreter are deleted |
 
-Other work runs alongside. Pauli strings and sums can land at any time. Pauli rotations follow step 4, and their rewrites arrive in step 6. Trotter formulas and QSVT routines follow step 5.
+Other work runs alongside. Pauli strings and sums can land at any time. Pauli gates and rotations follow step 4, and rotation rewrites arrive in step 6. Trotter formulas follow step 5 and Pauli rotations. After step 5,
+[gate preparation](https://github.com/eessmann/quest-rs/issues/265) and
+[portable projection](https://github.com/eessmann/quest-rs/issues/266)
+can proceed in parallel. Both precede QSVT, which also uses the
+[Pauli gates](https://github.com/eessmann/quest-rs/issues/144), the Pauli
+types and the shared query schedule.
+
+[ADR 0041](0041-prepare-gate-circuits-for-the-actual-deployment.md) changes the destination for execution. Step 4 can keep existing
+paths during the routine migration. The QSVT change removes the custom
+amplitude kernels when the replacement circuits land. Preserve the
+logical query count and report preparation time, warm time, executed gates
+and peak storage. A measured slowdown for this transition is permitted.
 
 ### Carry the checks through the migration
 
@@ -44,8 +55,11 @@ exhaustive cases, independent verifiers and measurements.
 | [6 · Passes](https://github.com/eessmann/quest-rs/issues/141) | Generate sections that exercise an exact rewrite. Require the rewrite and compare every complex column without phase alignment. Verify the edited candidate against its captures before publishing the new snapshot. Reject stale claims and check that a failed edit leaves the admitted input available. |
 | [7 · Builder](https://github.com/eessmann/quest-rs/issues/142) | Move callers and generators onto checked construction. Remove the old representations and interpreter. Compare small generated programs with independent dense calculations. |
 | [Pauli strings and sums](https://github.com/eessmann/quest-rs/issues/143) | Generate short products and exact weighted sums. Compare the full matrix, including the power of i returned by multiplication, with independently constructed matrices. |
-| [Pauli rotations](https://github.com/eessmann/quest-rs/issues/144) and [Trotter formulas](https://github.com/eessmann/quest-rs/issues/145) | Keep the [exhaustive small rotations](0032-a-pauli-rotation-is-a-core-operation-beside-the-gate-registry.md), including empty support under control. Vary term order and angles at each formula order. Independently reconstruct the bound from the actual rotations. |
-| [QSVT](https://github.com/eessmann/quest-rs/issues/146) | Generate small encodings and both degree parities. Compare the native path with the independent dense two-branch definition. Exercise a changed replay after admission. Keep success-sector evidence separate from whole-program bounds. |
+| [Pauli gates and rotations](https://github.com/eessmann/quest-rs/issues/144) | Keep the [exhaustive small cases](0032-a-pauli-rotation-is-a-core-operation-beside-the-gate-registry.md). Distinguish P from −iP under control. Check direct calls and decompositions. |
+| [Trotter formulas](https://github.com/eessmann/quest-rs/issues/145) | Vary term order and angles at each formula order. Independently reconstruct the bound from the actual rotations. |
+| [Gate preparation](https://github.com/eessmann/quest-rs/issues/265) | Force direct execution, reuse of structure, general synthesis and refusal with the same public preparation interfaces. Check whole-program error and strict sampling. |
+| [Projection](https://github.com/eessmann/quest-rs/issues/266) | Compare the unnormalised component and the coherent two-sector rotation separately with independent matrices. |
+| [QSVT](https://github.com/eessmann/quest-rs/issues/146) | Generate small encodings and both degree parities. Compare gate execution with the independent dense two-branch definition. Exercise sharded inputs on one, two and four ranks. Exercise a changed replay after admission. Keep success-sector evidence separate from whole-program bounds. |
 
 Use the [Kani pilot](../testing-plan.md#2-pilot-kani-on-the-same-boundary)
 as a model for bounded checks such as overflow when multiplying a gate
@@ -62,7 +76,7 @@ The pilot adds no dependency between build issues.
 ## Consequences
 
 - Between steps 3 and 7 the finite and structured forms both exist. New operations such as Pauli rotations are added only to the new form.
-- A test that builds a `QuantumRegion` changes its builder in step 7, and little else.
+- A test that builds a `QuantumRegion` moves to the routine builder in step 7.
 - After step 7, comparison with dense amplitudes is the main independent check on execution.
 
 Decided in [How do the passes move onto one module and the region types retire?](https://github.com/eessmann/quest-rs/issues/123).

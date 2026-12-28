@@ -1,5 +1,9 @@
 # Only the QSVT composites and the gate executor collapse across contexts
 
+[ADR 0041](0041-prepare-gate-circuits-for-the-actual-deployment.md) preserves the separate CPU and coherent MPI preparation interfaces and one collective step per transform. It supersedes the assumption that all gate descriptions are locally available. Coordinate distributed inputs outside local admission. Only QuEST exchanges amplitudes for gates.
+
+## Original scope
+
 Two CPU/collective pairs become one body, generic over the execution context, through the single-process step (ADR-0008):
 - **The QSVT composites** (`PreparedTransform`, `PreparedOverlap`, their results and `condition`). The collective forms only wrapped the CPU ones. They added a common input, a per-rank capacity check, `log2(ranks)` idle padding and one agreement, and all of these are trivial when `ranks()` is 1.
 - **The replay gate executor.** The collective form opened one step per gate, but a gate stream is pure and local (ADR-0015), so per-gate equality proved nothing. The executor now offers ADR-0009's two halves: a local admission that dry-runs the stream, and an effect-only apply. A one-step `replay` wraps both halves.
