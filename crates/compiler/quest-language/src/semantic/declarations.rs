@@ -61,6 +61,8 @@ impl Argument {
 
 pub struct Unresolved {
 	#[cfg(feature = "templates")]
+	pub(super) retained_bytes: usize,
+	#[cfg(feature = "templates")]
 	pub(super) syntax_bytes: usize,
 	pub(super) syntax: Arc<syntax::Module>,
 	source: compile::CheckedDraft,
@@ -74,6 +76,8 @@ impl Unresolved {
 		syntax: syntax::Module,
 		mut limits: CompileLimits,
 	) -> Result<Self, SemanticError> {
+		#[cfg(feature = "templates")]
+		let available = limits.storage_bytes;
 		let syntax_bytes = admit_syntax(&syntax, limits)?;
 		if let Some(declaration) = syntax
 			.statements
@@ -104,6 +108,8 @@ impl Unresolved {
 		let source = source.promote(limits)?;
 		reserve(&mut limits, source.program.heap()?)?;
 		Ok(Self {
+			#[cfg(feature = "templates")]
+			retained_bytes: available.saturating_sub(limits.storage_bytes),
 			#[cfg(feature = "templates")]
 			syntax_bytes,
 			syntax: Arc::new(syntax),
