@@ -154,6 +154,21 @@ pub struct RuntimeError<E> {
 	pub completed_resets: usize,
 	pub context: Box<[RuntimeContext]>,
 }
+impl<E> RuntimeError<E> {
+	// Admission failures have no active frame or source location. In
+	// particular a zero-byte refusal must not allocate a temporary fault.
+	pub(super) fn bare(cause: RuntimeCause<E>) -> Self {
+		Self {
+			cause,
+			block: None,
+			instruction: None,
+			span: None,
+			completed_measurements: 0,
+			completed_resets: 0,
+			context: Box::default(),
+		}
+	}
+}
 impl<E: fmt::Display> fmt::Display for RuntimeError<E> {
 	fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
 		self.cause.fmt(formatter)

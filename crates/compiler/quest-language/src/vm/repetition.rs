@@ -16,6 +16,25 @@ pub struct BoundPower {
 }
 
 impl BoundPower {
+	// Two native words in a checked group. The direction distinguishes
+	// an unresolved group from either direction of a resolved zero.
+	pub(super) const fn record(self) -> (usize, usize) {
+		(if self.adjoint { 2 } else { 1 }, self.count)
+	}
+	pub(super) const fn from_record(direction: usize, count: usize) -> Option<Self> {
+		match direction {
+			1 => Some(Self {
+				adjoint: false,
+				count,
+			}),
+			2 => Some(Self {
+				adjoint: true,
+				count,
+			}),
+			_ => None,
+		}
+	}
+
 	pub(super) const fn fixed(count: crate::ssa::RepeatCount, adjoint: bool) -> Self {
 		Self {
 			adjoint,
@@ -111,7 +130,23 @@ impl Broadcast {
 	}
 
 	pub(crate) fn lanes(self) -> impl Iterator<Item = (usize, bool)> {
-		let mut lanes = std::iter::repeat_n(0..self.width.get(), self.count).flatten();
+		self.ordered_lanes(self.count)
+	}
+
+	/// A one-lane broadcast keeps the same actual wires on every visit.
+	/// Wider broadcasts must finish each full sequence before repeating.
+	pub(super) fn lane_runs(self) -> impl Iterator<Item = (usize, bool, usize)> {
+		let (passes, visits) = if self.width.get() == 1 {
+			(self.count.min(1), self.count)
+		} else {
+			(self.count, 1)
+		};
+		self.ordered_lanes(passes)
+			.map(move |(lane, adjoint)| (lane, adjoint, visits))
+	}
+
+	fn ordered_lanes(self, passes: usize) -> impl Iterator<Item = (usize, bool)> {
+		let mut lanes = std::iter::repeat_n(0..self.width.get(), passes).flatten();
 		std::iter::from_fn(move || {
 			let lane = if self.reverse_lanes {
 				lanes.next_back()

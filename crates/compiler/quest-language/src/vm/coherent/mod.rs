@@ -57,7 +57,7 @@ fn reserve<T, E>(count: usize) -> std::result::Result<Vec<T>, RuntimeError<E>> {
 	let mut items = Vec::new();
 	items
 		.try_reserve_exact(count)
-		.map_err(|_| Fault::bare(RuntimeCause::Allocation).finish())?;
+		.map_err(|_| RuntimeError::bare(RuntimeCause::Allocation))?;
 	Ok(items)
 }
 
@@ -121,7 +121,15 @@ pub(super) fn storage_bytes(
 	external: usize,
 ) -> Option<usize> {
 	let scratch = Layout::new(program, limits, external)?.bytes()?;
-	Bindings::storage_bytes(program, limits)?.checked_add(scratch)
+	let storage_bytes = limits.storage_bytes.checked_sub(scratch)?;
+	Bindings::storage_bytes(
+		program,
+		InterpreterLimits {
+			storage_bytes,
+			..limits
+		},
+	)?
+	.checked_add(scratch)
 }
 
 impl<'a, B: QuantumBackend> Coherent<'a, B> {
@@ -132,13 +140,13 @@ impl<'a, B: QuantumBackend> Coherent<'a, B> {
 	) -> std::result::Result<Self, RuntimeError<B::Error>> {
 		let program = handlers.program;
 		let layout = Layout::new(program, limits, external)
-			.ok_or_else(|| Fault::bare(RuntimeCause::StorageLimit).finish())?;
+			.ok_or_else(|| RuntimeError::bare(RuntimeCause::StorageLimit))?;
 		// Deduct every live replay buffer before caller admission. Its
 		// own scratch is still live during the whole quantum traversal.
 		let storage_bytes = layout
 			.bytes()
 			.and_then(|n| limits.storage_bytes.checked_sub(n))
-			.ok_or_else(|| Fault::bare(RuntimeCause::StorageLimit).finish())?;
+			.ok_or_else(|| RuntimeError::bare(RuntimeCause::StorageLimit))?;
 		let bindings = Bindings::new(
 			program,
 			InterpreterLimits {
@@ -207,7 +215,7 @@ impl<B: QuantumBackend> Walk<'_, B> {
 			return Err(invalid("control arity"));
 		}
 		self.scratch.stack.clear();
-		for (lane, adjoint) in broadcast.lanes() {
+		for (lane, adjoint, visits) in broadcast.lane_runs() {
 			for (&formal, wire) in formals.iter().zip(actuals) {
 				*self
 					.scratch
@@ -227,14 +235,19 @@ impl<B: QuantumBackend> Walk<'_, B> {
 							positive: *sign == ControlState::One,
 						}),
 				);
-			self.scratch.stack.push(Frame::new(
-				&replay,
-				slots,
-				0..signs.len(),
-				prepared,
-				adjoint,
-			));
-			self.walk(&mut replay, lane, prepared, backend)?;
+			// A child uses disjoint formal slots, and popping the root
+			// restores its original control prefix. Replay every visit with
+			// those same operands until the broadcast changes lanes.
+			for _ in 0..visits {
+				self.scratch.stack.push(Frame::new(
+					&replay,
+					slots,
+					0..signs.len(),
+					prepared,
+					adjoint,
+				));
+				self.walk(&mut replay, lane, prepared, backend)?;
+			}
 		}
 		Ok(())
 	}

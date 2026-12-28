@@ -1,7 +1,7 @@
 //! Hold the power and references resolved at the checked take until its own operation.
 //! An unrelated instruction or another take may intervene.
 use super::{
-	Engine, Instruction, K, Modifiers, QuantumBackend, Registers, Resolved, RuntimeCause, Wires,
+	Engine, Instruction, K, Modifiers, QuantumBackend, Registers, RuntimeCause, Scratch, Wires,
 	scalar_value,
 };
 use crate::{
@@ -13,18 +13,17 @@ use std::num::NonZeroUsize;
 type Result<T, E> = std::result::Result<T, RuntimeCause<E>>;
 use RuntimeCause::InvalidVerifiedProgram as invalid;
 
-pub(super) fn width(operands: &[Wires]) -> NonZeroUsize {
+pub(super) fn width(operands: impl Iterator<Item = Wires>) -> NonZeroUsize {
 	operands
-		.iter()
 		.map(|wire| wire.width)
 		.max()
 		.and_then(NonZeroUsize::new)
 		.unwrap_or(NonZeroUsize::MIN)
 }
 
-impl<B: QuantumBackend> Engine<'_, B> {
+impl<B: QuantumBackend> Engine<'_, '_, B> {
 	pub(super) fn bind(&self, modifiers: &Modifiers) -> Result<BoundPower, B::Error> {
-		BoundPower::bind(modifiers, |id| scalar_value(&self.frame, id))
+		BoundPower::bind(modifiers, |id| scalar_value(self.frame, id))
 	}
 }
 
@@ -38,79 +37,86 @@ fn select<E>(frame: &super::Frame, mut wires: Wires, indices: &[ValueId]) -> Res
 	Ok(wires)
 }
 
-pub(super) fn check<E>(
-	frame: &super::Frame,
-	table: &crate::ssa::RoutineProgram,
-	remaining: usize,
-	registers: &mut Registers,
-	take: &Instruction,
-	operation: &Instruction,
-	checks: &[Check],
-) -> Result<(), E> {
-	registers.forward(take)?;
-	let mut results = take.linear_results.iter().skip(take.linear_operands.len());
-	let first = results
-		.clone()
-		.next()
-		.ok_or(invalid("checked selection"))?
-		.id;
-	let mut selected = Vec::with_capacity(results.len());
-	let mut references = Vec::with_capacity(
-		checks
-			.iter()
-			.filter(|check| matches!(check, Check::Reference(_)))
-			.count(),
-	);
-	let mut bound = None;
-	for check in checks {
-		match check {
-			Check::Selection { register, indices } => {
-				let input = take
-					.linear_operands
-					.get(*register)
-					.ok_or(invalid("selection input"))?;
-				let wires = select(frame, registers.get(*input)?, indices)?;
-				let result = results.next().ok_or(invalid("selection output"))?;
-				registers.set(result.id, wires)?;
-				selected.push(wires);
-			}
-			Check::Reference(place) => {
-				references.push(classical::resolve_place(frame, place, &table.slots)?);
-			}
-			Check::Power(_) if bound.is_none() => {
-				// The verified power group includes each runtime use in
-				// order. Binding its modifiers also visits known factors.
-				let (K::Gate { modifiers, .. } | K::Call { modifiers, .. }) = &operation.kind
-				else {
-					return Err(invalid("power consumer"));
-				};
-				bound = Some(BoundPower::bind(modifiers, |id| scalar_value(frame, id))?);
-			}
-			Check::Power(_) => {}
-		}
-	}
-	if let K::Gate { modifiers, .. } = &operation.kind {
-		let power = match bound {
-			Some(power) => power,
-			None => BoundPower::bind(modifiers, |id| scalar_value(frame, id))?,
+impl Scratch {
+	pub(super) fn check<E>(
+		&mut self,
+		frame: &super::Frame,
+		table: &crate::ssa::RoutineProgram,
+		remaining: usize,
+		registers: &mut Registers,
+		take: &Instruction,
+		operation: &Instruction,
+	) -> Result<(), E> {
+		let K::CheckedTake { checks } = &take.kind else {
+			return Err(invalid("checked group"));
 		};
-		// Bounds precede expansion, and expansion precedes alias.
-		power.builtin(width(&selected), remaining)?;
-		bound = Some(power);
+		registers.forward(take)?;
+		let mut results = take.linear_results.iter().skip(take.linear_operands.len());
+		let first = results
+			.clone()
+			.next()
+			.ok_or(invalid("checked selection"))?
+			.id;
+		let selected = &mut self.wires;
+		selected.0.clear();
+		// Ownership requires every unrelated group to be restored before
+		// any call. Only one outstanding group can therefore hold references.
+		if checks
+			.iter()
+			.any(|check| matches!(check, Check::Reference(_)))
+		{
+			self.references.clear();
+		}
+		let mut bound = None;
+		for check in checks {
+			match check {
+				Check::Selection { register, indices } => {
+					let input = take
+						.linear_operands
+						.get(*register)
+						.ok_or(invalid("selection input"))?;
+					let wires = select(frame, registers.get(*input)?, indices)?;
+					let result = results.next().ok_or(invalid("selection output"))?;
+					registers.set(result.id, wires)?;
+					selected.push(wires);
+				}
+				Check::Reference(place) => {
+					self.references
+						.push(classical::resolve_place(frame, place, &table.slots)?);
+				}
+				Check::Power(_) if bound.is_none() => {
+					// The verified power group includes each runtime use in
+					// order. Binding its modifiers also visits known factors.
+					let (K::Gate { modifiers, .. } | K::Call { modifiers, .. }) = &operation.kind
+					else {
+						return Err(invalid("power consumer"));
+					};
+					bound = Some(BoundPower::bind(modifiers, |id| scalar_value(frame, id))?);
+				}
+				Check::Power(_) => {}
+			}
+		}
+		if let K::Gate { modifiers, .. } = &operation.kind {
+			let power = match bound {
+				Some(power) => power,
+				None => BoundPower::bind(modifiers, |id| scalar_value(frame, id))?,
+			};
+			// Bounds precede expansion, and expansion precedes alias.
+			power.builtin(width(selected.intervals()), remaining)?;
+			bound = Some(power);
+		}
+		selected
+			.0
+			.as_chunks_mut::<2>()
+			.0
+			.sort_unstable_by_key(|&[base, _]| base);
+		if selected
+			.intervals()
+			.zip(selected.intervals().skip(1))
+			.any(|(a, b)| a.range().end > b.base)
+		{
+			return Err(RuntimeCause::Alias);
+		}
+		registers.hold(first, bound)
 	}
-	selected.sort_unstable_by_key(|w| w.base);
-	if selected
-		.iter()
-		.zip(selected.iter().skip(1))
-		.any(|(a, b)| a.range().end > b.base)
-	{
-		return Err(RuntimeCause::Alias);
-	}
-	*registers
-		.selection(first)
-		.ok_or(invalid("checked operation"))? = Resolved {
-		power: bound,
-		references,
-	};
-	Ok(())
 }

@@ -5,7 +5,7 @@ use super::{
 	RuntimeError, Scalars, Session, VerifiedRoutineProgram,
 	scalars::{self, Value},
 };
-use crate::{SourceSpan, classical::ScalarValue, ssa::ValueId, vm::Fault};
+use crate::{SourceSpan, classical::ScalarValue, ssa::ValueId};
 
 #[derive(Default)]
 pub(in crate::vm) struct Layout {
@@ -63,7 +63,7 @@ impl Layout {
 fn reserve<T, E>(n: usize) -> Result<Vec<T>, RuntimeError<E>> {
 	let mut v = Vec::new();
 	v.try_reserve_exact(n)
-		.map_err(|_| Fault::bare(RuntimeCause::Allocation).finish())?;
+		.map_err(|_| RuntimeError::bare(RuntimeCause::Allocation))?;
 	Ok(v)
 }
 
@@ -178,7 +178,7 @@ impl<'a> Bindings<'a> {
 					.and_then(|n| n.checked_add(l.index_bytes()?))
 					.is_some_and(|n| n <= limits.storage_bytes)
 			})
-			.ok_or_else(|| Fault::bare(RuntimeCause::StorageLimit).finish())?;
+			.ok_or_else(|| RuntimeError::bare(RuntimeCause::StorageLimit))?;
 		Ok(Self {
 			program,
 			limits,
