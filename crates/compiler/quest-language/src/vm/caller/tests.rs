@@ -402,3 +402,46 @@ fn a_zero_outer_power_skips_an_unrepresentable_replay_but_checks_all_its_binding
 		.or_fail()?;
 	verify_true!(matches!(failed.cause, RuntimeCause::StepLimit))
 }
+
+#[gtest]
+fn exact_coefficient_refusal_preserves_the_nested_phase_span() -> Result<()> {
+	use crate::{SourceId, SourceMap, SourceSpan, angle, symbolic};
+	let mut table = components(1)?.program().clone();
+	let parameter = table.angle_parameter(table.slot_id(1))?;
+	let theta = Angle::parameter(parameter)?;
+	let span = SourceSpan::location(SourceId::new(4), 12..24)?;
+	// 2^-15500 is a valid coefficient. Multiplication by the smallest
+	// positive subnormal produces a denominator wider than 16,384 bits.
+	let fraction = theta.scaled_ratio(
+		1.into(),
+		std::ops::Shl::shl(dashu_int::IBig::ONE, 15_500usize),
+	)?;
+	let RoutineBody::Coherent(body) = &mut table.routines.get_mut(1).or_fail()?.body else {
+		return fail!("missing phase routine");
+	};
+	let phase = body.phase.first_mut().or_fail()?;
+	phase.angle = RoutineAngle::Expression(fraction);
+	phase.span = Some(span);
+	let checked = table.verify(CompileLimits::default())?;
+	let mut bindings = Bindings::new::<io::Error>(&checked, InterpreterLimits::default())?;
+	let failure = bindings
+		.admit::<io::Error>(invocation(&checked, 0, &[f64::from_bits(1)])?, start())
+		.err()
+		.or_fail()?;
+	verify_true!(matches!(
+		failure.cause,
+		RuntimeCause::Angle(angle::Error::Symbolic(symbolic::Error::Exact(
+			symbolic::ExactError::CoefficientLimit
+		)))
+	))?;
+	verify_eq!(failure.span.as_deref(), Some(&span))?;
+	let diagnostic = failure.diagnostic(&SourceMap::default());
+	verify_eq!(diagnostic.occurrence, Some(span))?;
+	verify_true!(matches!(
+		diagnostic.cause,
+		crate::DiagnosticCause::ResourceFailure { .. }
+	))?;
+	// Changing the actuals in the same workspace allows a fresh admission.
+	bindings.admit::<io::Error>(invocation(&checked, 1, &[0.])?, start())?;
+	Ok(())
+}
