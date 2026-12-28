@@ -26,6 +26,8 @@ use quest_compile::{
 };
 use std::collections::BTreeMap;
 
+mod checked;
+
 mod sealed {
 	pub trait Sealed {}
 }
@@ -172,22 +174,41 @@ const fn validate_local_deployment(
 pub struct PreparedProgram<'env> {
 	report: crate::PreparationReport,
 	pools: Pools,
+	execution: Execution,
+	stamp: NumericalStamp<'env>,
+	_reservation: Reservation<'env>,
+	qubits: usize,
+	claim: Option<ScopedClaim>,
+	portable_plan: Option<Program<Executable>>,
+}
+
+#[expect(
+	clippy::large_enum_variant,
+	reason = "Keep the outgoing owner inline without adding an uncharged allocation during the compiler switch"
+)]
+enum Execution {
+	Structured(Structured),
+	#[cfg_attr(
+		not(test),
+		expect(dead_code, reason = "awaits consuming compiler stage switch")
+	)]
+	Routines(checked::Routines),
+}
+
+// Removed with the outgoing compiler stages at the coordinated switch.
+struct Structured {
 	payloads: BTreeMap<usize, Payload>,
 	static_gates: FixedGates,
 	oracle_ids: BTreeMap<usize, (OracleId, bool)>,
 	reset: Option<ResetId>,
 	operands: Operands,
-	stamp: NumericalStamp<'env>,
-	_reservation: Reservation<'env>,
-	qubits: usize,
 	ssa: ssa::VerifiedProgram,
 	dispatch: vm::PreparedDispatch,
 	captures: Vec<ScalarValue>,
 	sources: SourceMap,
 	locations: Vec<MacroLocation>,
-	claim: Option<ScopedClaim>,
-	portable_plan: Option<Program<Executable>>,
 }
+
 /// A numerical payload with the id of its native resource.
 enum Payload {
 	Matrix {
@@ -305,19 +326,21 @@ impl Environment {
 		Ok(PreparedProgram {
 			report: admitted.preparation_report(),
 			pools: admitted.materialize()?,
-			payloads,
-			static_gates,
-			oracle_ids,
-			reset,
-			operands,
 			stamp,
 			_reservation: reservation,
 			qubits: width,
-			ssa: plan.ssa,
-			dispatch: plan.dispatch,
-			captures: plan.captures,
-			sources: plan.sources,
-			locations: plan.locations,
+			execution: Execution::Structured(Structured {
+				payloads,
+				static_gates,
+				oracle_ids,
+				reset,
+				operands,
+				ssa: plan.ssa,
+				dispatch: plan.dispatch,
+				captures: plan.captures,
+				sources: plan.sources,
+				locations: plan.locations,
+			}),
 			claim: plan.claim,
 			portable_plan: plan.portable_plan,
 		})
@@ -361,15 +384,22 @@ impl<'env> PreparedProgram<'env> {
 		// Once per batch, before any storage, seeding or register.
 		let token = self.stamp.admit_environment(&environment.fingerprint()?)?;
 		let inputs = self.admit_inputs(inputs)?;
-		let bytes = crate::output_storage::estimated_bytes(&self.ssa)?
-			.checked_mul(shots.get())
-			.and_then(|n| {
-				seeds
-					.len()
-					.checked_mul(size_of::<u32>())
-					.and_then(|seed_bytes| n.checked_add(seed_bytes))
-			})
-			.ok_or(Error::Overflow)?;
+		let bytes = match &self.execution {
+			Execution::Structured(plan) => crate::output_storage::estimated_bytes(&plan.ssa)?,
+			Execution::Routines(plan) => plan
+				.operations
+				.dispatch()
+				.output_storage()
+				.ok_or(Error::Overflow)?,
+		}
+		.checked_mul(shots.get())
+		.and_then(|n| {
+			seeds
+				.len()
+				.checked_mul(size_of::<u32>())
+				.and_then(|seed_bytes| n.checked_add(seed_bytes))
+		})
+		.ok_or(Error::Overflow)?;
 		let _storage = environment.reserve(bytes)?;
 		let mut runs = reserve_vec(shots.get())?;
 		let mut recorded_seeds = reserve_vec(seeds.len())?;
@@ -429,7 +459,19 @@ impl<'env> PreparedProgram<'env> {
 	/// Static built-in dispatch records resolved and lowered once during preparation.
 	#[must_use]
 	pub const fn prepared_static_gates(&self) -> usize {
-		self.static_gates.len()
+		match &self.execution {
+			Execution::Structured(plan) => plan.static_gates.len(),
+			Execution::Routines(plan) => plan.operations.fixed_lanes(),
+		}
+	}
+	/// Active coherent definitions, counted once per snapshot and ordered
+	/// control-sign profile. A static zero use contributes no profile.
+	#[must_use]
+	pub fn prepared_routine_profiles(&self) -> usize {
+		match &self.execution {
+			Execution::Structured(_) => 0,
+			Execution::Routines(plan) => plan.operations.dispatch().prepared_routine_profiles(),
+		}
 	}
 	/// Distinct shared canonical oracle bodies retained in native preparation.
 	#[must_use]
@@ -486,12 +528,19 @@ impl<'env> PreparedProgram<'env> {
 		self.run_admitted(register, &inputs, limits, &token)
 	}
 	fn admit_inputs<'a>(&self, inputs: &'a vm::RunInputs) -> Result<vm::AdmittedInputs<'a>> {
-		inputs
-			.admit(&self.ssa)
-			.map_err(|error| self.execution_error(error))
+		match &self.execution {
+			Execution::Structured(plan) => inputs.admit(&plan.ssa),
+			Execution::Routines(plan) => plan.operations.dispatch().admit_inputs(inputs),
+		}
+		.map_err(|error| self.execution_error(error))
 	}
 	fn execution_error(&self, error: vm::RuntimeError<Error>) -> Error {
-		let diagnostic = runtime_diagnostic(&error, &self.sources, &self.locations);
+		let diagnostic = match &self.execution {
+			Execution::Structured(plan) => {
+				runtime_diagnostic(&error, &plan.sources, &plan.locations)
+			}
+			Execution::Routines(plan) => plan.source.diagnostic(&error),
+		};
 		Error::StructuredExecution(Box::new(StructuredExecutionError::new(error, diagnostic)))
 	}
 	fn run_admitted<K: RegisterKind>(
@@ -505,15 +554,6 @@ impl<'env> PreparedProgram<'env> {
 			.verify_token(token, RegisterShape::of(register))?;
 		register.run_admitted(|register| {
 			let environment = self.stamp.environment();
-			if !self
-				.ssa
-				.blocks()
-				.iter()
-				.flat_map(|block| &block.instructions)
-				.any(|instruction| matches!(instruction.kind, InstructionKind::Call { .. }))
-			{
-				limits.call_frames = limits.call_frames.min(1);
-			}
 			limits.storage_bytes = limits.storage_bytes.min(
 				environment
 					.memory_budget()
@@ -521,25 +561,54 @@ impl<'env> PreparedProgram<'env> {
 					.saturating_sub(environment.allocated_bytes()),
 			);
 			let _run_storage = environment.reserve(limits.storage_bytes)?;
-			let mut backend = Backend {
-				register,
-				reset: self.reset,
-				pools: &mut self.pools,
-				payloads: &self.payloads,
-				static_gates: &self.static_gates,
-				oracle_ids: &self.oracle_ids,
-				operands: &mut self.operands,
-			};
-			vm::Interpreter::new(limits)
-				.run_admitted(
-					&self.ssa,
-					&self.dispatch,
-					&mut backend,
-					inputs,
-					&self.captures,
-				)
-				.map_err(|error| self.execution_error(error))
+			match &mut self.execution {
+				Execution::Structured(plan) => plan.run(&mut self.pools, register, inputs, limits),
+				Execution::Routines(plan) => {
+					plan.operations
+						.run_admitted(&self.pools, register, inputs, limits)
+				}
+			}
+			.map_err(|error| self.execution_error(error))
 		})
+	}
+}
+impl Structured {
+	#[expect(
+		clippy::result_large_err,
+		reason = "Carry the original runtime cause, location and progress by value until the owner attaches source diagnostics"
+	)]
+	fn run<K: RegisterKind>(
+		&mut self,
+		pools: &mut Pools,
+		register: &mut Register<'_, K>,
+		inputs: &vm::AdmittedInputs<'_>,
+		mut limits: vm::InterpreterLimits,
+	) -> std::result::Result<vm::RunOutput, vm::RuntimeError<Error>> {
+		if !self
+			.ssa
+			.blocks()
+			.iter()
+			.flat_map(|block| &block.instructions)
+			.any(|instruction| matches!(instruction.kind, InstructionKind::Call { .. }))
+		{
+			limits.call_frames = limits.call_frames.min(1);
+		}
+		let mut backend = Backend {
+			register,
+			reset: self.reset,
+			pools,
+			payloads: &self.payloads,
+			static_gates: &self.static_gates,
+			oracle_ids: &self.oracle_ids,
+			operands: &mut self.operands,
+		};
+		vm::Interpreter::new(limits).run_admitted(
+			&self.ssa,
+			&self.dispatch,
+			&mut backend,
+			inputs,
+			&self.captures,
+		)
 	}
 }
 fn runtime_diagnostic(
@@ -633,3 +702,6 @@ impl<K: RegisterKind> QuantumBackend for Backend<'_, '_, K> {
 		Ok(())
 	}
 }
+
+#[cfg(test)]
+mod tests;
