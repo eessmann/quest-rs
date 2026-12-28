@@ -249,7 +249,7 @@ fn closed_million_calls_keep_the_same_preparation_and_allocation_free_replay() -
 			let mut observations = 0usize;
 			let error = dispatch
 				.close(limit, usize::MAX, Observer::MATRIX, |_| {
-					observations = observations.saturating_add(1)
+					observations = observations.saturating_add(1);
 				})
 				.err()
 				.or_fail()?;
@@ -266,7 +266,7 @@ fn closed_million_calls_keep_the_same_preparation_and_allocation_free_replay() -
 		let start = std::time::Instant::now();
 		let allocation = allocation_counter::measure(|| {
 			result = Some(dispatch.close(limits, usize::MAX, Observer::MATRIX, |_| {
-				observations = observations.saturating_add(1)
+				observations = observations.saturating_add(1);
 			}));
 		});
 		let elapsed = start.elapsed();

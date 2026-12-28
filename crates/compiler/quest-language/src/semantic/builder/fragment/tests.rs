@@ -916,3 +916,62 @@ fn caller_edges_move_a_whole_call_with_its_source_and_bound_angles() -> Result<(
 		Err(crate::quantum::Error::Cycle)
 	))
 }
+
+#[gtest]
+fn closed_exact_failure_preserves_a_nested_phase_occurrence() -> Result<()> {
+	use crate::{SourceId, SourceSpan, angle, ssa::RoutineBody, symbolic, vm::RuntimeCause};
+	let mut region = QuantumRegionBuilder::new(1, 0)?;
+	let argument = Angle::parameter(region.parameter("theta")?)?;
+	region.global_phase(argument, &[])?;
+	let child = Routine::<Unitary>::from_region(&region.finish()?, CompileLimits::default())?;
+	let span = SourceSpan::location(SourceId::new(5), 11..23)?;
+	let limits = InterpreterLimits::default();
+	for value in [f64::from_bits(1), 0.] {
+		let linked = linked_rotation(&child, value, false, 1)?;
+		let mut table = linked.verified().program().clone();
+		let phase = table
+			.routines
+			.iter_mut()
+			.find_map(|routine| match &mut routine.body {
+				RoutineBody::Coherent(body) => body.phase.first_mut(),
+				RoutineBody::ControlFlow { .. } => None,
+			})
+			.or_fail()?;
+		// Reverify the edited angle against the original linked arguments.
+		// The smallest subnormal times 2^-15500 needs more than 16,384
+		// denominator bits, while each operand separately fits the limit.
+		let crate::ssa::RoutineAngle::Expression(expression) = &phase.angle else {
+			return fail!("expected a parameterized phase");
+		};
+		phase.angle = crate::ssa::RoutineAngle::Expression(expression.scaled_ratio(
+			1.into(),
+			std::ops::Shl::shl(dashu_int::IBig::ONE, 15_500usize),
+		)?);
+		phase.span = Some(span);
+		let checked = table.verify_with_captures(
+			linked.verified().captures().clone(),
+			CompileLimits::default(),
+		)?;
+		let dispatch = direct::prepared::prepare_dispatch(checked.runnable().or_fail()?, limits)?;
+		let mut observed = 0usize;
+		let result = dispatch.close(limits, usize::MAX, Observer::MATRIX, |_| {
+			observed = observed.saturating_add(1);
+		});
+		if value.to_bits() == 0 {
+			let mut replay = Observer::default();
+			result?.replay(&mut replay)?;
+			verify_eq!(replay.events.len(), 1)?;
+		} else {
+			let failure = result.err().or_fail()?;
+			verify_eq!(observed, 0)?;
+			verify_true!(matches!(
+				failure.cause,
+				RuntimeCause::Angle(angle::Error::Symbolic(symbolic::Error::Exact(
+					symbolic::ExactError::CoefficientLimit
+				)))
+			))?;
+			verify_eq!(failure.span.as_deref(), Some(&span))?;
+		}
+	}
+	Ok(())
+}

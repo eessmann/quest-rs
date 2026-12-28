@@ -577,7 +577,7 @@ fn closed_admission_keeps_the_first_source_failure_and_context() -> Result<()> {
 			let mut observations = 0usize;
 			let new = dispatch
 				.close(limits, usize::MAX, Trace::MATRIX, |_| {
-					observations = observations.saturating_add(1)
+					observations = observations.saturating_add(1);
 				})
 				.err()
 				.or_fail()?;
@@ -603,6 +603,10 @@ fn closed_admission_keeps_the_first_source_failure_and_context() -> Result<()> {
 // H and XH agree on |0> and differ on |1>. A superposed control
 // exposes that relative sign, even in the presence of a global phase.
 #[gtest]
+#[expect(
+	clippy::arithmetic_side_effects,
+	reason = "Negation of a finite coefficient with modulus one half"
+)]
 fn closed_preparations_keep_both_columns_under_control_and_adjoint() -> Result<()> {
 	use std::f64::consts::FRAC_1_SQRT_2;
 	let limits = InterpreterLimits::default();
