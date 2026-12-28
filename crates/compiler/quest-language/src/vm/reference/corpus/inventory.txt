@@ -30,7 +30,7 @@ Run Rej Gen Cap  Source
   1   0   0   0  crates/compiler/quest-compile/tests/fixtures/structured.qasm
   2   0   0   3  crates/compiler/quest-compile/tests/macro_contract.rs
   1   0   0   0  crates/compiler/quest-compile/tests/macro_invocation.rs
-  1   0   0   1  crates/compiler/quest-compile/tests/macro_renamed.rs
+  2   0   0   1  crates/compiler/quest-compile/tests/macro_renamed.rs
   2   0   1   0  crates/compiler/quest-compile/tests/optimizer_contract.rs
   0   0   0   4  crates/compiler/quest-compile/tests/oracle_contract.rs
   4   0   1   0  crates/compiler/quest-compile/tests/portable_admission.rs

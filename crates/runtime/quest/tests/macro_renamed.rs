@@ -79,8 +79,26 @@ quest-build = {{ path = {build_crate:?} }}
 		r#"fn main() -> Result<(), Box<dyn std::error::Error>> {
 	let mut oracle_builder = runtime_alias::QuantumRegionBuilder::new(1, 0)?;
 	oracle_builder.gate(runtime_alias::Gate::H, &[oracle_builder.qubit(0)?], &[])?;
+	let region = oracle_builder.finish()?;
+	let pulse = runtime_alias::Routine::<runtime_alias::Unitary>::from_region(
+		&region, Default::default(),
+	)?;
+	let __arguments = runtime_alias::Angle::pi(1, 4)?;
+	let mut visits = Vec::new();
+	let bound = runtime_alias::__macro_support::invoke! {
+		include "../fixtures/renamed.qasm";
+		routine step[1] = ${{ visits.push(1); pulse }};
+		gate oracle(t) a { rz(t) a; step a; }
+		inv @ oracle(${{ visits.push(2); __arguments.clone() }}) q[1];
+	}?;
+	assert_eq!(visits, [1, 2]);
+	assert!(bound.verified().runnable().is_some());
+	assert_eq!(bound.verified().captures().exact.get(&0), Some(&__arguments));
+	assert!(bound.sources().iter().any(|src| src.name().ends_with("renamed.qasm")));
+	assert!(bound.locations().iter().any(|loc| loc.file.ends_with("main.rs")));
+
 	let fragment = runtime_alias::OracleFragment::from_program(
-		oracle_builder.finish()?.bind(&[])?,
+		region.bind(&[])?,
 		0.0,
 		runtime_alias::MatrixPolicy::default(),
 	)?;

@@ -1,0 +1,5 @@
+error: `oracle` declarations were removed. Use `routine name[width] = ${handle};` with a unitary or numerical routine
+ --> tests/ui/removed_oracle.rs:5:9
+  |
+5 |         oracle step[1] = ${body};
+  |         ^^^^^^

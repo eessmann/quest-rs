@@ -12,8 +12,13 @@ use quest_compile::{
 
 #[gtest]
 fn a_unitary_accepts_adjoint_inverse_and_signed_powers() -> Result<()> {
+	use quest_compile::language::{
+		classical::{ScalarValue, Width},
+		vm::{ClassicalValue, InterpreterLimits, RunInputs, direct},
+	};
+
 	let mut builder = QuantumRegionBuilder::new(1, 0)?;
-	builder.gate(Gate::H, &[builder.qubit(0)?], &[])?;
+	builder.gate(Gate::Rz(Angle::pi(1, 4)?), &[builder.qubit(0)?], &[])?;
 	let handle = Routine::<Unitary>::from_region(&builder.finish()?, CompileLimits::default())?;
 	let invocation = invoke! {
 		routine step[1] = ${handle};
@@ -23,7 +28,211 @@ fn a_unitary_accepts_adjoint_inverse_and_signed_powers() -> Result<()> {
 		pow(n) @ inv @ step routine;
 	}?;
 	let owner = invocation.verified();
-	verify_eq!(owner.call_frames(owner.program().entry), Some(2))
+	verify_eq!(owner.call_frames(owner.program().entry), Some(2))?;
+	let entry = owner.runnable().or_fail()?;
+	let limits = InterpreterLimits::default();
+	let dispatch = direct::prepared::prepare_dispatch(entry, limits)?;
+	let angle = std::f64::consts::FRAC_PI_4;
+	for (n, expected) in [
+		(-2, vec![-angle, angle, angle]),
+		(0, vec![-angle]),
+		(1, vec![-angle, -angle]),
+	] {
+		let mut inputs = RunInputs::default();
+		inputs.insert(
+			"n",
+			ClassicalValue::Scalar(ScalarValue::signed(Width::new(64)?, n)?),
+		)?;
+		let mut plain = Rotations::default();
+		let mut replay = Rotations::default();
+		let output = direct::run(entry, &mut plain, &inputs, limits)?;
+		verify_eq!(
+			direct::run_prepared(entry, &dispatch, &mut replay, &inputs, limits)?,
+			output
+		)?;
+		let bits = expected.into_iter().map(f64::to_bits).collect::<Vec<_>>();
+		verify_eq!(plain.0, bits)?;
+		verify_eq!(replay.0, bits)?;
+	}
+	Ok(())
+}
+
+mod numerical {
+	use super::*;
+	use num_complex::Complex64 as C;
+	use quest_compile::language::{
+		GateKind,
+		classical::{ScalarValue, Width},
+		vm::{
+			ClassicalValue, GateRequest, InterpreterLimits, MatrixHandler, QuantumBackend,
+			QuantumControl, RunInputs, RuntimeCause, direct,
+		},
+	};
+	use std::io;
+
+	const CONTROL: [QuantumControl; 1] = [QuantumControl {
+		qubit: 0,
+		positive: false,
+	}];
+
+	struct Columns([[C; 4]; 4]);
+
+	impl Columns {
+		fn identity() -> Self {
+			Self(std::array::from_fn(|j| {
+				std::array::from_fn(|i| if i == j { C::ONE } else { C::ZERO })
+			}))
+		}
+	}
+
+	#[expect(
+		clippy::arithmetic_side_effects,
+		reason = "complex amplitudes have unit norm or less"
+	)]
+	impl QuantumBackend for Columns {
+		type Error = io::Error;
+		const MATRIX: Option<MatrixHandler<Self>> = Some(|columns, request| {
+			if request.targets != [1] || request.controls != CONTROL || !request.adjoint {
+				return Err(io::Error::other(
+					"expected a negative control on the matrix adjoint",
+				));
+			}
+			let matrix = request.matrix.view();
+			for [a, _, b, _] in &mut columns.0 {
+				(*a, *b) = (
+					matrix[(0, 0)].conj() * *a + matrix[(1, 0)].conj() * *b,
+					matrix[(0, 1)].conj() * *a + matrix[(1, 1)].conj() * *b,
+				);
+			}
+			Ok(())
+		});
+
+		fn apply_gate(&mut self, request: GateRequest<'_>) -> io::Result<()> {
+			let [theta] = request.parameters else {
+				return Err(io::Error::other("expected one angle"));
+			};
+			if request.gate != GateKind::GlobalPhase
+				|| !request.targets.is_empty()
+				|| request.controls != CONTROL
+				|| !request.inverse
+			{
+				return Err(io::Error::other(
+					"expected a negative control on the inverse phase",
+				));
+			}
+			let factor = C::cis(-*theta);
+			for [a, _, b, _] in &mut self.0 {
+				*a *= factor;
+				*b *= factor;
+			}
+			Ok(())
+		}
+		fn measure(&mut self, _: usize) -> io::Result<bool> {
+			Err(io::Error::other("unexpected measurement"))
+		}
+		fn reset(&mut self, _: usize) -> io::Result<()> {
+			Err(io::Error::other("unexpected reset"))
+		}
+		fn barrier(&mut self, _: &[usize]) -> io::Result<()> {
+			Err(io::Error::other("unexpected barrier"))
+		}
+	}
+
+	#[gtest]
+	#[expect(
+		clippy::arithmetic_side_effects,
+		reason = "unit phases and a maximum of three repetitions"
+	)]
+	fn unsigned_powers_preserve_the_controlled_adjoint_and_charge_each_leaf() -> Result<()> {
+		let policy = MatrixPolicy::default();
+		let matrix = NumericalOperator::from_fn(2, policy, |i, j| match (i, j) {
+			(0, 1) => C::I,
+			(1, 0) => C::ONE,
+			_ => C::ZERO,
+		})?;
+		let mut builder = QuantumRegionBuilder::new(1, 0)?;
+		let theta = builder.parameter("theta")?;
+		builder.global_phase(Angle::parameter(theta)?, &[])?;
+		builder.numerical(matrix, &[builder.qubit(0)?], &[])?;
+		let pulse = Routine::<Numerical>::from_region(
+			&builder.finish()?,
+			0.0,
+			policy,
+			CompileLimits::default(),
+		)?;
+		let angle = Angle::pi(1, 4)?;
+		let program = invoke! {
+			routine pulse(theta)[1] = ${pulse};
+			gate wrap(t) a { pulse(t) a; }
+			input uint[8] n;
+			qubit c;
+			qubit target;
+			pow(n) @ adjoint @ negctrl @ wrap(${angle}) c, target;
+		}?;
+		let entry = program.verified().runnable().or_fail()?;
+		let dispatch = direct::prepared::prepare_dispatch(entry, InterpreterLimits::default())?;
+		// On the active sector the adjoint swaps the target with phases
+		// -3π/4 and -π/4. Squaring therefore gives exactly -I.
+		let scale = std::f64::consts::FRAC_1_SQRT_2;
+		let left = C::new(-scale, -scale);
+		let right = C::new(scale, -scale);
+		let (zero, one) = (C::ZERO, C::ONE);
+		for (n, [m00, m10, m01, m11]) in [
+			(0_u8, [one, zero, zero, one]),
+			(1, [zero, left, right, zero]),
+			(2, [-one, zero, zero, -one]),
+			(3, [zero, -left, -right, zero]),
+		] {
+			let expected = [
+				[m00, zero, m10, zero],
+				[zero, one, zero, zero],
+				[m01, zero, m11, zero],
+				[zero, zero, zero, one],
+			];
+			let mut inputs = RunInputs::default();
+			inputs.insert(
+				"n",
+				ClassicalValue::Scalar(ScalarValue::unsigned(Width::new(8)?, n.into())?),
+			)?;
+			// The caller takes 9 steps. The source gate charges its frame,
+			// block, angle load, call, two dispatches and return. The Rust
+			// routine binds its frame, phase and matrix once before replay.
+			let steps = 9 + 7 + 3 + 2 * usize::from(n);
+			for prepared in [false, true] {
+				let run = |columns: &mut Columns, steps| {
+					let limits = InterpreterLimits {
+						steps,
+						..InterpreterLimits::default()
+					};
+					if prepared {
+						direct::run_prepared(entry, &dispatch, columns, &inputs, limits)
+					} else {
+						direct::run(entry, columns, &inputs, limits)
+					}
+				};
+				let mut action = Columns::identity();
+				let output = run(&mut action, steps)?;
+				verify_eq!(output.steps, steps)?;
+				verify_true!(output.outputs.is_empty())?;
+				for (input, (actual, wanted)) in action.0.into_iter().zip(expected).enumerate() {
+					for (i, (got, want)) in actual.into_iter().zip(wanted).enumerate() {
+						// At most three complex unit products and trig evaluations.
+						expect_true!(
+							(got - want).norm() <= 1e-14,
+							"n={n}, column {input}, row {i}, got {got} vs {want}"
+						);
+					}
+				}
+				let error = run(&mut Columns::identity(), steps - 1).unwrap_err();
+				verify_true!(matches!(error.cause, RuntimeCause::StepLimit))?;
+				verify_eq!(
+					(error.completed_measurements, error.completed_resets),
+					(0, 0)
+				)?;
+			}
+		}
+		Ok(())
+	}
 }
 
 #[gtest]
@@ -145,15 +354,133 @@ fn a_failed_binding_between_distinct_successes_keeps_the_original_sources_and_va
 }
 
 #[gtest]
-fn routine_as_a_gate_name_remains_a_call_inside_a_procedure() -> Result<()> {
+fn unused_handles_must_match_the_declared_interface_at_the_capture_site() -> Result<()> {
+	use quest_compile::language::{DiagnosticCause, Stage, diagnostic::LanguageFailureKind};
+
+	let bind = |unused| {
+		invoke! {
+			routine pulse(theta)[1] = ${unused};
+			qubit q;
+			rz(${0.5}) q;
+		}
+	};
+	let handle = |width, angles| -> Result<_> {
+		let mut builder = QuantumRegionBuilder::new(width, 0)?;
+		for i in 0..angles {
+			let id = builder.parameter(format!("theta{i}"))?;
+			builder.global_phase(Angle::parameter(id)?, &[])?;
+		}
+		Ok(Routine::<Unitary>::from_region(
+			&builder.finish()?,
+			CompileLimits::default(),
+		)?)
+	};
+	let valid = bind(handle(1, 1)?)?;
+	for (width, angles) in [(2, 1), (1, 0), (1, 2)] {
+		let error = bind(handle(width, angles)?).unwrap_err();
+		let diagnostic = error.diagnostic().or_fail()?;
+		verify_eq!(diagnostic.stage, Stage::Verification)?;
+		verify_true!(matches!(
+			diagnostic.cause,
+			DiagnosticCause::LanguageFailure {
+				kind: LanguageFailureKind::Type,
+				..
+			}
+		))?;
+		let span = diagnostic.occurrence.or_fail()?;
+		let source = include_str!("macro_invocation.rs");
+		verify_true!(
+			source
+				.get(span.range().start..)
+				.or_fail()?
+				.starts_with("${unused}")
+		)?;
+		let location = valid
+			.locations()
+			.iter()
+			.find(|loc| loc.span == span)
+			.or_fail()?;
+		let expected = format!("macro_invocation.rs:{}:{}", location.line, location.column);
+		verify_true!(diagnostic.notes.iter().any(|note| note.contains(&expected)))?;
+		verify_that!(
+			diagnostic.message,
+			contains_substring("expected width 1 and angle count 1")
+		)?;
+		verify_that!(
+			diagnostic.message,
+			contains_substring(format!("width {width} and angle count {angles}"))
+		)?;
+	}
+	let recovered = bind(handle(1, 1)?)?;
+	verify_ne!(valid.verified().snapshot(), recovered.verified().snapshot())
+}
+
+#[gtest]
+fn a_retired_declaration_cannot_enter_a_cached_template() -> Result<()> {
+	use quest_compile::{
+		__macro_support::Template,
+		language::{
+			SourceId, SourceMap, SourceSnapshot,
+			syntax::{self, TokenKind},
+		},
+	};
+
+	let source = SourceSnapshot::new(SourceId::new(3), "retired.qasm", "oracle step[1] = body;");
+	let mut tokens = syntax::lex(&source, syntax::ParseLimits::default())?;
+	let capture = tokens
+		.iter_mut()
+		.find(|token| matches!(&token.kind, TokenKind::Identifier(name) if name == "body"))
+		.or_fail()?;
+	capture.kind = TokenKind::Capture(0);
+	let error = Template::load(&tokens, SourceMap::try_from(vec![source])?, vec![])
+		.err()
+		.or_fail()?;
+	let diagnostic = error.diagnostic().or_fail()?;
+	diagnostic.validate_sources()?;
+	let span = diagnostic.labels.first().or_fail()?.span;
+	verify_eq!(diagnostic.sources.slice(span)?, "oracle")?;
+	verify_that!(
+		diagnostic.message,
+		contains_substring("routine name[width]")
+	)
+}
+
+#[gtest]
+fn routine_and_oracle_remain_ordinary_names_outside_declarations() -> Result<()> {
+	use quest_compile::language::vm::{InterpreterLimits, RunInputs, direct};
+
 	let invocation = invoke! {
-		gate routine a { x a; }
-		def apply(qubit a) { routine a; }
-		qubit q;
-		apply(q);
+		gate routine a { rz(0.25) a; }
+		gate oracle a { rz(0.5) a; }
+		def apply(qubit a) { routine a; oracle a; }
+		qubit[1] q;
+		apply(q[0]);
+		oracle q[0];
+		routine q[0];
 	}?;
 	let owner = invocation.verified();
-	verify_eq!(owner.call_frames(owner.program().entry), Some(3))
+	verify_eq!(owner.call_frames(owner.program().entry), Some(3))?;
+	let assigned = invoke! {
+		float oracle;
+		array[float, 1] routine;
+		oracle = 0.125;
+		routine[0] = oracle;
+		qubit q;
+		rz(routine[0]) q;
+	}?;
+	let mut angles = Rotations::default();
+	for program in [&invocation, &assigned] {
+		direct::run(
+			program.verified().runnable().or_fail()?,
+			&mut angles,
+			&RunInputs::default(),
+			InterpreterLimits::default(),
+		)?;
+	}
+	verify_eq!(
+		angles.0,
+		[0.25_f64, 0.5, 0.5, 0.25, 0.125].map(f64::to_bits)
+	)
 }
 
 #[derive(Default)]
@@ -171,12 +498,12 @@ impl quest_compile::language::vm::QuantumBackend for Rotations {
 		};
 		if request.gate != quest_compile::language::GateKind::Rz
 			|| request.targets != [0]
-			|| request.inverse
 			|| !request.controls.is_empty()
 		{
 			return Err(std::io::Error::other("expected rz on the first qubit"));
 		}
-		self.0.push(angle.to_bits());
+		let radians = if request.inverse { -*angle } else { *angle };
+		self.0.push(radians.to_bits());
 		Ok(())
 	}
 	fn measure(&mut self, _: usize) -> std::io::Result<bool> {
