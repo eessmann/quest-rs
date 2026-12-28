@@ -373,7 +373,7 @@ impl<'a> Publication<'a> {
 		(!self.loaded).then(|| self.regions().map(AsRef::as_ref))
 	}
 
-	fn bounds(&self) -> (usize, usize) {
+	pub(super) fn bounds(&self) -> (usize, usize) {
 		self.regions().fold(
 			(self.walk.total_work(), self.walk.bytes),
 			|(work, bytes), origin| {
@@ -383,7 +383,7 @@ impl<'a> Publication<'a> {
 		)
 	}
 
-	fn measure(&self, storage: &mut RetainedStorage) -> crate::Result<usize> {
+	pub(super) fn measure(&self, storage: &mut RetainedStorage) -> crate::Result<usize> {
 		let source = self
 			.input
 			.original()

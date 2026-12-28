@@ -7,6 +7,8 @@ crates/compiler/quest-compile/src/optimizer/process.rs#run Builder,Builder,Build
 crates/compiler/quest-compile/src/optimizer_contracts/portable/structured/tests.rs#explicit_dependencies_require_the_current_finite_snapshot from_bound_region,ProgramBuilder,region => serial-t:2
 crates/compiler/quest-compile/src/optimizer_contracts/portable/structured/tests.rs#matrices_and_channels_each_join_their_wires_once ProgramBuilder => signed-channel
 crates/compiler/quest-compile/src/optimizer_contracts/portable/structured/tests.rs#sparse_lanes_cross_a_block_edge_without_expanding_the_register ProgramBuilder => sparse-register
+crates/compiler/quest-compile/src/structured/artifact/checked/tests.rs#a_real_structured_rewrite_retains_its_claim_and_local_wires ProgramBuilder => exact-half
+crates/compiler/quest-compile/src/structured/artifact/checked/tests.rs#historical_input_bindings_must_match_the_current_interface ProgramBuilder => artifact-input
 crates/compiler/quest-compile/src/structured/constructed.rs#a_single_payload_must_match_its_bound_matrix_width Builder => !invalid-payload
 crates/compiler/quest-compile/src/structured/exact/pass/tests/routines.rs#source_less_imports_remain_opaque_between_editable_pairs Builder => opaque-pair
 crates/compiler/quest-compile/src/structured/source.rs#source_free_builders_report_alias_errors_directly Builder => !alias

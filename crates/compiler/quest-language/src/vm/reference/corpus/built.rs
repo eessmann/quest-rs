@@ -74,6 +74,7 @@ fn every_construction_site_has_a_disposition() -> Result<()> {
 		("opaque-pair", opaque_pair()?),
 		("worker-rotations", worker_rotations()?),
 		("increment", increment()?),
+		("artifact-input", artifact_input()?),
 		("update", update()?),
 		("observe", observe()?),
 		("ranked", ranked()?),
@@ -343,4 +344,11 @@ fn accepted_element() -> Result<Builder> {
 	}
 	b.local("accepted", &element)?;
 	Ok(b)
+}
+
+fn artifact_input() -> Result<Builder> {
+	let mut builder = Builder::new()?;
+	let flag = builder.input::<crate::semantic::builder::Bool>("flag")?;
+	builder.output("out", &builder.read(&flag)?)?;
+	Ok(builder)
 }

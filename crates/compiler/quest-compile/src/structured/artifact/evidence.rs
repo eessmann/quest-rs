@@ -165,12 +165,19 @@ impl FiniteSourceEvidence {
 		}
 		// Nodes are appended after their inputs, so checking each edge also rules out cycles.
 		let mut referenced = BTreeSet::new();
-		let mut previous = 0;
+		// Every omitted node also consumed a distinct increasing u64
+		// identity. Allocations outside this graph can only increase
+		// the difference between identity and local index.
+		let invalid_id = || invalid("invalid provenance identity");
+		let mut offset = 1;
 		for node in nodes.values() {
-			if node.id.identity() <= previous || node.id.identity() == u64::MAX {
-				return Err(invalid("invalid provenance identity"));
-			}
-			previous = node.id.identity();
+			let index = u64::try_from(node.id.index()).map_err(|_| invalid_id())?;
+			offset = node
+				.id
+				.identity()
+				.checked_sub(index)
+				.filter(|n| *n >= offset)
+				.ok_or_else(invalid_id)?;
 			for input in &node.inputs {
 				if input.index() >= node.id.index()
 					|| nodes
@@ -182,6 +189,9 @@ impl FiniteSourceEvidence {
 				referenced.insert(input.index());
 			}
 		}
+		// NEXT_NODE never issues u64::MAX, even for an omitted tail.
+		let count = u64::try_from(self.node_count).map_err(|_| invalid_id())?;
+		count.checked_add(offset).ok_or_else(invalid_id)?;
 		let certified = self.validate_certificates(&nodes, &mut visits)?;
 		referenced.extend(certified.roots.iter().map(|root| root.index()));
 		let mut occurrences = BTreeSet::new();
@@ -370,12 +380,12 @@ pub(super) fn validate_evidence(
 	evidence: &CompilationEvidence,
 	limits: ArtifactLimits,
 ) -> Result<()> {
-	replay(evidence, limits).map_err(invalid)
+	replay(evidence, limits).map(|_| ()).map_err(invalid)
 }
 pub(super) fn replay(
 	evidence: &CompilationEvidence,
 	limits: ArtifactLimits,
-) -> quest_math::Result<()> {
+) -> quest_math::Result<(quest_math::ApproxCertificate, quest_math::Limits)> {
 	let mut policy = evidence.limits;
 	policy.bytes = policy.bytes.min(limits.bytes);
 	policy.gates = policy.gates.min(limits.compile.nodes);
@@ -383,11 +393,12 @@ pub(super) fn replay(
 	policy.qubits = policy.qubits.min(1);
 	policy.coefficient_bits = policy.coefficient_bits.min(16384);
 	policy.precision_bits = policy.precision_bits.min(4096);
-	quest_math::certify_rotation(
+	let certificate = quest_math::certify_rotation(
 		&evidence.candidate,
 		&evidence.target,
 		evidence.epsilon_bits,
 		policy,
 	)?;
-	Ok(())
+	policy.qubits = evidence.limits.qubits.min(4);
+	Ok((certificate, policy))
 }

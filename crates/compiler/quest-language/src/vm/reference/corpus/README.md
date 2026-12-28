@@ -77,8 +77,8 @@ the test.
 ### Accounting for Rust construction sites
 
 [The site inventory](sites.txt) records file, enclosing function, and the
-sequence of construction calls in source order. The 166 functions with
-builder or import calls contain 235 matches. The scanner also tracks
+sequence of construction calls in source order. The 168 functions with
+builder or import calls contain 237 matches. The scanner also tracks
 manually constructed captures and finite statements. These account for seven
 more matches across six additional functions and one already counted.
 Method calls require parentheses, so the scanner excludes `.region` field reads.
@@ -86,7 +86,7 @@ Method calls require parentheses, so the scanner excludes `.region` field reads.
 | Match | Occurrences |
 | --- | ---: |
 | `Builder` construction, including five thread and two temporary directory builders | 84 |
-| `ProgramBuilder` construction | 40 |
+| `ProgramBuilder` construction | 42 |
 | `Program::from_region` and `Program::from_bound_region` | 55 and 29 |
 | `.region()` and `.append_finite_fragment()` | 10 and 7 |
 | `.into_executable()` and `.into_verified()` | 5 each |
@@ -97,7 +97,7 @@ After `=>`, each fixture ID names a family in [built.rs](built.rs),
 A suffix such as `:2` requires the indicated number of fixtures across the
 family. Repeated IDs reuse identical inputs. For example, several collective
 tests prepare the same Bell program. The test checks the complete list of
-172 functions and the counts of all 110 families, totalling 312 fixtures. A fixture
+174 functions and the counts of all 112 families, totalling 314 fixtures. A fixture
 can execute multiple input rows. The captured Rx/Rz broadcast runs the
 deterministic property generator and both signs of every generated angle.
 [The export comparisons](export.rs) invoke the real checked writer, admit the
@@ -108,6 +108,8 @@ columns. The nested source case checks an arithmetic failure after measurement
 and reset. The typed invocation is exercised directly because discovery finds
 the public macro spelling.
 The [builder export test](../../../../../quest-compile/src/builder/tests/export.rs) and typed macro invocation reuse the exact-quarter input.
+The [artifact checks](../../../../../quest-compile/src/structured/artifact/checked/tests.rs)
+use an exact Rz(π/2) rotation and both values of a Boolean input.
 The manually edited pair gate uses the 0.375 capture. The finite conditional
 test exercises both reset polarities before and after a QASM round trip.
 

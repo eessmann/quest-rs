@@ -1,17 +1,39 @@
 //! Verify the original certificates separately from their links to the graph.
 use super::super::{CompilationEvidence, FiniteSourceEvidence, evidence::replay};
 use super::{ArtifactError, ArtifactLimits, Budget, Result, invalid};
+use crate::EvidenceLocation;
 
 impl FiniteSourceEvidence {
 	pub(super) fn admit(&self, budget: &mut Budget) -> Result<()> {
 		// The caller has admitted the report and its index storage. Charge the
 		// sparse walk once, then each actual traversal to a certified ancestor.
-		let graph = self.history.iter().fold(self.history.len(), |n, node| {
-			n.saturating_add(node.inputs.len())
-		});
-		let sites = self.occurrences.len().saturating_add(self.bindings.len());
 		let limits = budget.0;
-		budget.work(graph.saturating_add(sites))?;
+		budget.work(self.history.len())?;
+		budget.work(self.occurrences.len())?;
+		budget.work(self.bindings.len())?;
+		budget.work(self.certificates.len())?;
+		for node in &self.history {
+			budget.work(node.inputs.len())?;
+		}
+		for item in &self.occurrences {
+			budget.work(item.targets.len())?;
+		}
+		for record in &self.certificates {
+			let EvidenceLocation::Finite {
+				targets,
+				controls,
+				outputs,
+				..
+			} = &record.location
+			else {
+				return Err(invalid("expected finite certificate"));
+			};
+			budget.work(targets.len())?;
+			budget.work(controls.len())?;
+			budget.work(outputs.len())?;
+			check_width(record, targets.len().saturating_add(controls.len()))?;
+		}
+
 		budget.0.nodes = self.validate(limits, budget.0.nodes)?;
 		for record in &self.certificates {
 			budget.replay(record)?;
@@ -37,7 +59,7 @@ impl Budget {
 			.storage_bytes
 			.checked_sub(retained)
 			.ok_or(ArtifactError::Budget)?;
-		replay(
+		let (proof, policy) = replay(
 			record,
 			ArtifactLimits {
 				compile,
@@ -45,11 +67,68 @@ impl Budget {
 				matrix_bytes: 0,
 			},
 		)
-		.map_err(|error| match error {
-			quest_math::Error::Resource(_) | quest_math::Error::Budget { .. } => {
-				ArtifactError::Budget
+		.map_err(proof_error)?;
+		if let EvidenceLocation::Finite { controls, .. } = &record.location {
+			let width = controls.len().saturating_add(1);
+			check_width(record, width)?;
+			let controls = controls
+				.iter()
+				.enumerate()
+				.map(|(index, c)| quest_math::Control {
+					qubit: index.saturating_add(1),
+					positive: c.state == crate::ControlState::One,
+				})
+				.collect::<Vec<_>>();
+			quest_math::lift_controlled_rotation(&proof, width, 0, &controls, policy)
+				.map_err(proof_error)?;
+		}
+		Ok(())
+	}
+
+	pub(super) fn structured(&mut self, record: &CompilationEvidence) -> Result<()> {
+		let crate::EvidenceLocation::Structured {
+			block,
+			interface,
+			outputs,
+			..
+		} = &record.location
+		else {
+			return Err(invalid("finite certificate without finite history"));
+		};
+		self.work(interface.len().saturating_add(outputs.len()))?;
+		let owner = block.owner();
+		check_width(record, interface.len())?;
+		if !(1..u64::MAX).contains(&owner.value()) {
+			return Err(invalid("invalid structured certificate site"));
+		}
+		// The original site may have been deleted. All outgoing linear values
+		// and ordered wires still belong to the same historical program.
+		let mut wires = std::collections::BTreeSet::new();
+		for &(slot, wire) in interface {
+			if slot.owner() != owner || !wires.insert((slot, wire)) {
+				return Err(invalid("invalid structured certificate wires"));
 			}
-			error => invalid(error),
-		})
+		}
+		let mut linear = std::collections::BTreeSet::new();
+		for &id in outputs {
+			if id.owner() != owner || !linear.insert(id) {
+				return Err(invalid("invalid structured certificate outputs"));
+			}
+		}
+		self.replay(record)
+	}
+}
+
+fn check_width(record: &CompilationEvidence, width: usize) -> Result<()> {
+	if width == 0 || width > record.limits.qubits.min(4) {
+		return Err(invalid("certificate exceeds its recorded lift width"));
+	}
+	Ok(())
+}
+
+fn proof_error(error: quest_math::Error) -> ArtifactError {
+	match error {
+		quest_math::Error::Budget { .. } | quest_math::Error::Resource(_) => ArtifactError::Budget,
+		error => invalid(error),
 	}
 }

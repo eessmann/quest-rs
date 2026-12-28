@@ -202,11 +202,13 @@ fn channel_artifacts() -> Result<Cases> {
 
 fn artifacts() -> Result<Cases> {
 	let mut cases = Vec::new();
-	let mut b = ProgramBuilder::new()?;
-	let q = [b.qubit("q", 1)?];
-	let angle = b.angle(Angle::pi(1, 4)?)?;
-	b.gate(G::Rz, &[angle], &q)?;
-	cases.push(("exact-quarter", b.finish()?));
+	for (name, denominator) in [("exact-quarter", 4), ("exact-half", 2)] {
+		let mut b = ProgramBuilder::new()?;
+		let q = [b.qubit("q", 1)?];
+		let angle = b.angle(Angle::pi(1, denominator)?)?;
+		b.gate(G::Rz, &[angle], &q)?;
+		cases.push((name, b.finish()?));
+	}
 	for channel in [false, true] {
 		let mut b = ProgramBuilder::new()?;
 		let q = [b.qubit("q", 1)?];
