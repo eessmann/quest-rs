@@ -215,7 +215,7 @@ impl<B: QuantumBackend> Walk<'_, B> {
 			return Err(invalid("control arity"));
 		}
 		self.scratch.stack.clear();
-		for (lane, adjoint) in broadcast.lanes() {
+		for (lane, adjoint, visits) in broadcast.lane_runs() {
 			for (&formal, wire) in formals.iter().zip(actuals) {
 				*self
 					.scratch
@@ -235,14 +235,19 @@ impl<B: QuantumBackend> Walk<'_, B> {
 							positive: *sign == ControlState::One,
 						}),
 				);
-			self.scratch.stack.push(Frame::new(
-				&replay,
-				slots,
-				0..signs.len(),
-				prepared,
-				adjoint,
-			));
-			self.walk(&mut replay, lane, prepared, backend)?;
+			// A child uses disjoint formal slots, and popping the root
+			// restores its original control prefix. Replay every visit with
+			// those same operands until the broadcast changes lanes.
+			for _ in 0..visits {
+				self.scratch.stack.push(Frame::new(
+					&replay,
+					slots,
+					0..signs.len(),
+					prepared,
+					adjoint,
+				));
+				self.walk(&mut replay, lane, prepared, backend)?;
+			}
 		}
 		Ok(())
 	}

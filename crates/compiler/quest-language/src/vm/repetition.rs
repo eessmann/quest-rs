@@ -130,7 +130,23 @@ impl Broadcast {
 	}
 
 	pub(crate) fn lanes(self) -> impl Iterator<Item = (usize, bool)> {
-		let mut lanes = std::iter::repeat_n(0..self.width.get(), self.count).flatten();
+		self.ordered_lanes(self.count)
+	}
+
+	/// A one-lane broadcast keeps the same actual wires on every visit.
+	/// Wider broadcasts must finish each full sequence before repeating.
+	pub(super) fn lane_runs(self) -> impl Iterator<Item = (usize, bool, usize)> {
+		let (passes, visits) = if self.width.get() == 1 {
+			(self.count.min(1), self.count)
+		} else {
+			(self.count, 1)
+		};
+		self.ordered_lanes(passes)
+			.map(move |(lane, adjoint)| (lane, adjoint, visits))
+	}
+
+	fn ordered_lanes(self, passes: usize) -> impl Iterator<Item = (usize, bool)> {
+		let mut lanes = std::iter::repeat_n(0..self.width.get(), passes).flatten();
 		std::iter::from_fn(move || {
 			let lane = if self.reverse_lanes {
 				lanes.next_back()

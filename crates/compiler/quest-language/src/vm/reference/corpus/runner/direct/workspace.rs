@@ -275,6 +275,39 @@ fn changed_inputs_match_seeded_execution_through_loop_branches_and_refusals() ->
 }
 
 #[gtest]
+fn a_single_lane_reuses_root_controls_across_signed_nested_calls() -> Result<()> {
+	use super::super::{Vector, compare};
+	use crate::vm::reference;
+	let text = "gate turn a,b { ctrl @ x a,b; s a; }
+        gate pair a,b { turn b,a; h b; }
+        input int n;
+        qubit[3] q;
+        negctrl @ pow(n) @ pair q[0],q[2],q[1];";
+	let module = super::super::super::import("controlled pair", text)?.into_typed();
+	let checked = semantic::linked(module.syntax(), CompileLimits::default())?;
+	let original = reference::comparison(module)?;
+	let run = checked.runnable().or_fail()?;
+	let limits = InterpreterLimits::default();
+	let dispatch = direct::prepared::prepare_dispatch(run, limits)?;
+	for n in [-3, 0, 2] {
+		let mut inputs = RunInputs::default();
+		inputs.insert("n", int(n)?)?;
+		for start in 0..8 {
+			let mut expected = Vector::new(3, start, 17);
+			let source = reference::run(&original.draft, &mut expected, &inputs, &[], limits);
+			verify_true!(source.is_ok())?;
+			let mut plain = Vector::new(3, start, 17);
+			let output = direct::run(run, &mut plain, &inputs, limits);
+			compare((&source, &expected), (&output, &plain))?;
+			let mut prepared = Vector::new(3, start, 17);
+			let output = direct::run_prepared(run, &dispatch, &mut prepared, &inputs, limits);
+			compare((&source, &expected), (&output, &prepared))?;
+		}
+	}
+	Ok(())
+}
+
+#[gtest]
 fn a_failed_assertion_can_use_the_entire_scratch_allowance() -> Result<()> {
 	// An explicit barrier and a diagnostic both fit, but the diagnostic
 	// must not be cloned while the barrier allocation is still live.
