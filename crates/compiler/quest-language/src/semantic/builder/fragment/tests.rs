@@ -622,6 +622,93 @@ fn exact_dispatch_refuses_before_traversing_an_unfunded_expression() -> Result<(
 	verify_eq!(observer.events.len(), 4)
 }
 
+#[derive(Default)]
+struct Rotations {
+	applied: usize,
+	radians: f64,
+}
+
+impl QuantumBackend for Rotations {
+	type Error = std::io::Error;
+
+	fn apply_gate(&mut self, gate: GateRequest<'_>) -> std::io::Result<()> {
+		let (GateKind::Rz, [angle]) = (gate.gate, gate.parameters) else {
+			return Err(std::io::Error::other("unexpected rotation"));
+		};
+		self.radians = *angle;
+		self.applied = self.applied.saturating_add(1);
+		Ok(())
+	}
+
+	fn measure(&mut self, _: usize) -> std::io::Result<bool> {
+		Err(std::io::Error::other("unexpected measurement"))
+	}
+	fn reset(&mut self, _: usize) -> std::io::Result<()> {
+		Err(std::io::Error::other("unexpected reset"))
+	}
+	fn barrier(&mut self, _: &[usize]) -> std::io::Result<()> {
+		Err(std::io::Error::other("unexpected barrier"))
+	}
+}
+
+#[gtest]
+fn affine_calls_charge_the_temporary_peak_once_and_preserve_rounding() -> Result<()> {
+	let mut child = QuantumRegionBuilder::new(1, 0)?;
+	let theta = Angle::parameter(child.parameter("theta")?)?;
+	let angle = theta
+		.scaled_ratio(2.into(), 3.into())?
+		.added(&Angle::pi(1, 7)?)?;
+	child.gate(Gate::Rz(angle), &[child.qubit(0)?], &[])?;
+	let routine = Routine::<Unitary>::from_region(&child.finish()?, CompileLimits::default())?;
+	let defaults = InterpreterLimits::default();
+	let inputs = RunInputs::default();
+	let mut budget = None;
+	for (count, value, expected) in [
+		(1, -0.0, 0x3fdc_b91f_3bbb_a140_u64),
+		(32, 3.0, 0x4003_9723_e777_7428_u64),
+	] {
+		let linked = linked_rotation(&routine, value, false, count)?;
+		let run = linked.verified().runnable().or_fail()?;
+		let bytes = direct::runtime_storage(run, defaults.call_frames).or_fail()?;
+		verify_eq!(*budget.get_or_insert(bytes), bytes)?;
+		let dispatch = direct::prepared::prepare_dispatch(run, defaults)?;
+		let mut rotations = Rotations::default();
+		let short = InterpreterLimits {
+			storage_bytes: bytes.checked_sub(1).or_fail()?,
+			..defaults
+		};
+		let error = direct::run_prepared(run, &dispatch, &mut rotations, &inputs, short)
+			.err()
+			.or_fail()?;
+		verify_true!(matches!(error.cause, crate::vm::RuntimeCause::StorageLimit))?;
+		verify_eq!(rotations.applied, 0)?;
+		for prepared in [false, true, true] {
+			let mut backend = Rotations::default();
+			let mut result = None;
+			let limits = InterpreterLimits {
+				storage_bytes: bytes,
+				..defaults
+			};
+			let allocation = allocation_counter::measure(|| {
+				result = Some(if prepared {
+					direct::run_prepared(run, &dispatch, &mut backend, &inputs, limits)
+				} else {
+					direct::run(run, &mut backend, &inputs, limits)
+				});
+			});
+			result.or_fail()??;
+			verify_eq!(backend.applied, count)?;
+			// Independent binary64 roundings of pi/7 and 2+pi/7,
+			// computed from 70 decimal digits before conversion.
+			verify_eq!(backend.radians.to_bits(), expected)?;
+			verify_le!(usize::try_from(allocation.bytes_max)?, bytes)?;
+			verify_eq!(allocation.bytes_current, 0)?;
+			eprintln!("affine {count}, prepared {prepared}, allowance {bytes}, {allocation:?}");
+		}
+	}
+	Ok(())
+}
+
 #[gtest]
 fn maximum_repeat_is_admitted_without_expansion_and_fails_before_effects() -> Result<()> {
 	let linked = linked_rotation(&rotation()?, 0.0, true, usize::MAX)?;

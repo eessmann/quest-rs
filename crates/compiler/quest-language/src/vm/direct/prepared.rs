@@ -2,10 +2,9 @@
 //! operations without executing a program or choosing a path.
 mod profiles;
 use super::{
-	Fault, InterpreterLimits, K, Registers, RunInputs, Runnable, RuntimeCause, RuntimeError,
-	allocate, checks, classical,
+	Fault, InterpreterLimits, K, Layout, RunInputs, Runnable, RuntimeCause, RuntimeError,
+	Workspace, checks, classical,
 	dispatch::{Builtin, Lane},
-	required_bytes, storage,
 };
 #[doc(hidden)]
 pub use crate::vm::caller::Progress;
@@ -364,30 +363,47 @@ fn prepare(
 		return Err(RuntimeError::bare(RuntimeCause::FrameLimit));
 	}
 	let storage_limit = || RuntimeError::bare(RuntimeCause::StorageLimit);
-	let limit = required_bytes(runnable, limits)
+	let layout = Layout::new(runnable, limits.call_frames).ok_or_else(storage_limit)?;
+	let limit = layout
+		.required_bytes(runnable, limits)
 		.and_then(|scratch| limits.storage_bytes.checked_sub(scratch))
 		.ok_or_else(storage_limit)?;
+	let publication = Publication::reserve(runnable, limit, limits.storage_bytes, projection)?;
+	if publication.entries.capacity() == 0 {
+		return Ok(PreparedDispatch(Arc::new(publication)));
+	}
+	specialize(runnable, limits, projection, limit, &layout, publication)
+}
+
+fn specialize(
+	runnable: Runnable<'_>,
+	limits: InterpreterLimits,
+	projection: Option<&Projection<'_>>,
+	limit: usize,
+	layout: &Layout,
+	mut publication: Publication,
+) -> Result<PreparedDispatch, RuntimeError<Infallible>> {
 	let program = runnable.verified;
 	let table = program.program();
 	let blocks = program
 		.reachable_blocks()
 		.filter(|block| block.region == table.entry);
-	let mut publication = Publication::reserve(runnable, limit, limits.storage_bytes, projection)?;
-	if publication.entries.capacity() == 0 {
-		return Ok(PreparedDispatch(Arc::new(publication)));
-	}
-	let (allocation, _) = allocate(&table.slots);
-	let mut frame = storage::cells(table.slots.len(), &table.blocks);
+	let mut workspace =
+		Workspace::new(runnable, limits, &layout.capacity).map_err(RuntimeError::bare)?;
 	let inputs = RunInputs::default();
+	let frame = &mut workspace.frame;
+	let scratch = &mut workspace.scratch;
+	let registers = &mut workspace.registers;
+	let allocation = &workspace.allocation;
 	for block in blocks {
-		let mut registers = Registers::new(block);
+		let previous = registers.push(block);
 		// Every predecessor returns the same whole slots in the order checked
 		// by ownership verification. No branch choice or loop trip is needed.
 		if block.id != runnable.entry {
 			let positions = table
 				.slots
 				.iter()
-				.zip(&allocation)
+				.zip(allocation)
 				.filter(|(slot, wire)| slot.region == table.entry && wire.width != 0);
 			for (argument, (_, &wires)) in block.linear_arguments.iter().zip(positions) {
 				let _ = registers.set::<Infallible>(argument.id, wires);
@@ -406,14 +422,15 @@ fn prepare(
 				| K::Capture { .. }
 				| K::Builtin { .. } => {
 					let _ = classical::evaluate::<_, _, Infallible>(
-						&mut frame,
+						frame,
 						item,
 						&table.slots,
 						&inputs,
 						&program.captures().scalars,
+						|| {},
 					);
 				}
-				K::CheckedTake { checks } => {
+				K::CheckedTake { .. } => {
 					// Even when a run input is unknown, the held prefix is
 					// forwarded before the first check. PutHeld restores it.
 					if let Some(operation) = item
@@ -422,14 +439,13 @@ fn prepare(
 						.and_then(|first| registers.consumer(first.id))
 						.and_then(|i| block.instructions.get(i))
 					{
-						let _ = super::selection::check::<Infallible>(
-							&frame,
+						let _ = scratch.check::<Infallible>(
+							frame,
 							table,
 							usize::MAX,
-							&mut registers,
+							registers,
 							item,
 							operation,
-							checks,
 						);
 					}
 					continue;
@@ -446,10 +462,14 @@ fn prepare(
 						Some(group) => group.power,
 						None => None,
 					};
-					if let Ok(builtin) =
-						Builtin::resolve::<Infallible>(&frame, &registers, item, power)
-						&& let Some((occurrence, bytes)) =
-							Occurrence::fixed((block.id, index), &builtin, publication.bytes, limit)
+					if let Ok(builtin) = Builtin::resolve::<Infallible>(
+						frame,
+						registers,
+						&mut scratch.wires,
+						item,
+						power,
+					) && let Some((occurrence, bytes)) =
+						Occurrence::fixed((block.id, index), &builtin, publication.bytes, limit)
 					{
 						publication.entries.push(occurrence);
 						publication.bytes = bytes;
@@ -457,8 +477,9 @@ fn prepare(
 				}
 				_ => {}
 			}
-			let _ = checks::transport::<_, _, Infallible>(&allocation, item, &mut registers);
+			let _ = checks::transport::<_, _, Infallible>(allocation, item, registers);
 		}
+		registers.pop(previous);
 	}
 	Ok(PreparedDispatch(Arc::new(publication)))
 }

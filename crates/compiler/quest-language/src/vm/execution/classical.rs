@@ -1,8 +1,7 @@
 //! Classical SSA and classical storage retain their own dependencies.
 use super::super::{
-	Address, ClassicalValue, Frame, QuantumBackend, RuntimeCause, RuntimeValue, VmResult,
-	binding_address, get_value, index_runtime_value, initialize_binding, read_address,
-	scalar_value, set_value, type_length, write_address, zero_runtime_value,
+	Address, Frame, QuantumBackend, RuntimeCause, RuntimeValue, VmResult, get_value, scalar_value,
+	set_value,
 };
 use super::Engine;
 use crate::{
@@ -30,6 +29,7 @@ impl<B: QuantumBackend> Engine<'_, B> {
 			&self.program.slots,
 			self.inputs,
 			self.captures,
+			|| {},
 		)
 		.map_err(|cause| self.fault(cause))
 	}
@@ -51,123 +51,97 @@ impl<B: QuantumBackend> Engine<'_, B> {
 	}
 }
 
-#[expect(
-	clippy::too_many_lines,
-	reason = "The result contracts are adjacent to their classical operations"
-)]
 pub(in crate::vm) fn evaluate<R, M, E>(
 	frame: &mut Frame,
 	instruction: &Instruction<R, M>,
 	slots: &[ssa::Slot<R>],
 	inputs: &crate::vm::RunInputs,
 	captures: &[ScalarValue],
+	release_scratch: impl FnOnce(),
 ) -> Result<(), RuntimeCause<E>> {
 	use InstructionKind as K;
-	let results = match &instruction.kind {
-		K::Constant(value) => vec![RuntimeValue::Classical(ClassicalValue::Scalar(*value))],
-		K::Unary { operator, value } => vec![RuntimeValue::Classical(ClassicalValue::Scalar(
-			scalar_value(frame, *value)
-				.and_then(|value| value.unary(*operator).map_err(RuntimeCause::Value))?,
-		))],
+	use RuntimeValue::{Memory, Scalar};
+	let destination = |frame: &Frame| {
+		let value = instruction
+			.results
+			.first()
+			.ok_or(RuntimeCause::InvalidVerifiedProgram("missing result"))?;
+		frame.span(value.id)
+	};
+	let result = match &instruction.kind {
+		K::Constant(value) => Scalar(*value),
+		K::Unary { operator, value } => Scalar(
+			scalar_value(frame, *value)?
+				.unary(*operator)
+				.map_err(RuntimeCause::Value)?,
+		),
 		K::Binary {
 			operator,
 			left,
 			right,
-		} => vec![RuntimeValue::Classical(ClassicalValue::Scalar(
-			scalar_value(frame, *left).and_then(|left| {
-				scalar_value(frame, *right)
-					.and_then(|right| left.binary(*operator, &right).map_err(RuntimeCause::Value))
-			})?,
-		))],
-		K::Cast { value, ty } => vec![RuntimeValue::Classical(ClassicalValue::Scalar(
-			scalar_value(frame, *value)
-				.and_then(|value| value.cast(*ty).map_err(RuntimeCause::Value))?,
-		))],
+		} => Scalar(
+			scalar_value(frame, *left)?
+				.binary(*operator, &scalar_value(frame, *right)?)
+				.map_err(RuntimeCause::Value)?,
+		),
+		K::Cast { value, ty } => Scalar(
+			scalar_value(frame, *value)?
+				.cast(*ty)
+				.map_err(RuntimeCause::Value)?,
+		),
 		K::GateParameter { value } => {
-			let value = scalar_value(frame, *value)
-				.and_then(|value| value.to_f64().map_err(RuntimeCause::Value))
-				.and_then(|value| {
-					ScalarValue::floating(FloatWidth::F64, value).map_err(RuntimeCause::Value)
-				})?;
-			vec![RuntimeValue::Classical(ClassicalValue::Scalar(value))]
+			let radians = scalar_value(frame, *value)?
+				.to_f64()
+				.map_err(RuntimeCause::Value)?;
+			Scalar(ScalarValue::floating(FloatWidth::F64, radians).map_err(RuntimeCause::Value)?)
 		}
-		K::Array { values } => {
-			let values = values
-				.iter()
-				.map(|value| {
-					let value = get_value(frame, *value)?;
-					let Some(value) = value.into_classical() else {
-						return Err(RuntimeCause::InvalidVerifiedProgram(
-							"array element is not classical",
-						));
-					};
-					Ok(value)
-				})
-				.collect::<Result<Vec<_>, _>>()?;
-			vec![RuntimeValue::Classical(ClassicalValue::Array(values))]
-		}
-		K::Builtin { name, arguments } => {
-			let arguments = arguments
-				.iter()
-				.map(|value| scalar_value(frame, *value))
-				.collect::<Result<Vec<_>, _>>()?;
-			vec![RuntimeValue::Classical(ClassicalValue::Scalar(
-				ScalarValue::function(name, &arguments).map_err(RuntimeCause::Value)?,
-			))]
-		}
-		K::Index { value, index } => {
-			let value = get_value(frame, *value)?;
-			let index = scalar_value(frame, *index)?;
-			vec![index_runtime_value(&value, &index)?]
-		}
-		K::Capture { index, .. } => {
-			let value = captures
+		K::Array { values } => frame.literal(destination(frame)?, values)?,
+		K::Builtin { name, arguments } => Scalar(builtin(frame, name, arguments)?),
+		K::Index { value, index } => frame.index(
+			get_value(frame, *value)?,
+			scalar_value(frame, *index)?,
+			destination(frame)?,
+		)?,
+		K::Capture { index, .. } => Scalar(
+			*captures
 				.get(*index)
-				.ok_or(RuntimeCause::InvalidVerifiedProgram("capture index"))?;
-			vec![RuntimeValue::Classical(ClassicalValue::Scalar(*value))]
-		}
+				.ok_or(RuntimeCause::InvalidVerifiedProgram("capture index"))?,
+		),
 		K::RangeAdvance { current, step, end } => {
-			let current = scalar_value(frame, *current)?;
-			let step = scalar_value(frame, *step)?;
-			let end = scalar_value(frame, *end)?;
-			let (successor, more) = super::super::runtime::advance(current, step, end)?;
-			vec![
-				RuntimeValue::Classical(ClassicalValue::Scalar(successor)),
-				RuntimeValue::Classical(ClassicalValue::Scalar(more)),
-			]
+			let (successor, more) = super::super::runtime::advance(
+				scalar_value(frame, *current)?,
+				scalar_value(frame, *step)?,
+				scalar_value(frame, *end)?,
+			)?;
+			return bind_results(frame, instruction, [Scalar(successor), Scalar(more)]);
 		}
 		K::Assert {
 			condition, message, ..
 		} => {
-			if !scalar_value(frame, *condition)
-				.and_then(|value| value.to_bool().map_err(RuntimeCause::Value))?
+			if !scalar_value(frame, *condition)?
+				.to_bool()
+				.map_err(RuntimeCause::Value)?
 			{
+				release_scratch();
 				return Err(RuntimeCause::Assertion(message.clone()));
 			}
-			vec![RuntimeValue::Memory]
+			Memory
 		}
 		K::Input { slot, .. } => {
-			let slot_data = slot_by_id(slots, *slot)?;
+			let data = slot_by_id(slots, *slot)?;
 			let input = inputs
-				.get(&slot_data.name)
-				.ok_or_else(|| RuntimeCause::InvalidVerifiedProgram("missing admitted input"))?;
-			initialize_binding(
-				frame,
-				*slot,
-				RuntimeValue::Classical(crate::vm::runtime::copy_classical(input)),
-			)?;
-			vec![RuntimeValue::Memory]
+				.get(&data.name)
+				.ok_or(RuntimeCause::InvalidVerifiedProgram(
+					"missing admitted input",
+				))?;
+			frame.initialize(*slot, &data.ty, Some(input))?;
+			Memory
 		}
 		K::AllocateArray { slot, .. } => {
-			let ty = &slot_by_id(slots, *slot)?.ty;
-			let value = zero_runtime_value(ty)?;
-			initialize_binding(frame, *slot, value)?;
-			vec![RuntimeValue::Memory]
+			frame.initialize(*slot, &slot_by_id(slots, *slot)?.ty, None)?;
+			Memory
 		}
-		K::Load { place, .. } => {
-			let address = resolve_place(frame, place, slots)?;
-			vec![read_address(&address)?]
-		}
+		K::Load { place, .. } => frame.read(resolve_place(frame, place, slots)?)?,
 		K::Store {
 			place,
 			value,
@@ -175,9 +149,8 @@ pub(in crate::vm) fn evaluate<R, M, E>(
 			..
 		} => {
 			let address = resolve_place(frame, place, slots)?;
-			let value = get_value(frame, *value)?;
-			write_address(&address, value, *initializing)?;
-			vec![RuntimeValue::Memory]
+			frame.write(address, get_value(frame, *value)?, *initializing)?;
+			Memory
 		}
 		_ => {
 			return Err(RuntimeCause::InvalidVerifiedProgram(
@@ -185,22 +158,39 @@ pub(in crate::vm) fn evaluate<R, M, E>(
 			));
 		}
 	};
-	bind_results(frame, instruction, results)
+	bind_results(frame, instruction, [result])
 }
+
 pub(in crate::vm) fn bind_results<R, M, E>(
 	frame: &mut Frame,
 	instruction: &Instruction<R, M>,
-	results: Vec<RuntimeValue>,
+	results: impl IntoIterator<Item = RuntimeValue>,
 ) -> Result<(), RuntimeCause<E>> {
-	if results.len() != instruction.results.len() {
-		return Err(RuntimeCause::InvalidVerifiedProgram(
-			"instruction result count changed after verification",
-		));
+	let mut results = results.into_iter();
+	let error = || {
+		RuntimeCause::InvalidVerifiedProgram("instruction result count changed after verification")
+	};
+	for result in &instruction.results {
+		set_value(frame, result.id, results.next().ok_or_else(error)?)?;
 	}
-	for (result, value) in instruction.results.iter().zip(results) {
-		set_value(frame, result.id, value)?;
+	if results.next().is_some() {
+		return Err(error());
 	}
 	Ok(())
+}
+
+fn builtin<E>(
+	frame: &Frame,
+	name: &str,
+	arguments: &[ssa::ValueId],
+) -> Result<ScalarValue, RuntimeCause<E>> {
+	let argument = |&id| scalar_value(frame, id);
+	let value = match arguments {
+		[a] => ScalarValue::function(name, &[argument(a)?]),
+		[a, b] => ScalarValue::function(name, &[argument(a)?, argument(b)?]),
+		_ => return Err(RuntimeCause::InvalidVerifiedProgram("builtin arity")),
+	};
+	value.map_err(RuntimeCause::Value)
 }
 
 fn slot_by_id<R, E>(slots: &[ssa::Slot<R>], id: SlotId) -> Result<&ssa::Slot<R>, RuntimeCause<E>> {
@@ -215,26 +205,5 @@ pub(in crate::vm) fn resolve_place<R, E>(
 	place: &Place,
 	slots: &[ssa::Slot<R>],
 ) -> Result<Address, RuntimeCause<E>> {
-	let binding = frame
-		.slots
-		.get(place.slot.index())
-		.and_then(Option::as_ref)
-		.ok_or_else(|| RuntimeCause::InvalidVerifiedProgram("missing place binding"))?;
-	let mut address = binding_address(binding);
-	address
-		.path
-		.try_reserve_exact(place.indices.len())
-		.map_err(|_| RuntimeCause::Allocation)?;
-	let mut current = slot_by_id(slots, place.slot)?.ty.clone();
-	for index in &place.indices {
-		let scalar = scalar_value(frame, *index)?;
-		let length = type_length(&current)
-			.ok_or_else(|| RuntimeCause::InvalidVerifiedProgram("indexed non-collection"))?;
-		let index = scalar.to_index(length).map_err(RuntimeCause::Value)?;
-		address.path.push(index);
-		current = current
-			.indexed()
-			.ok_or_else(|| RuntimeCause::InvalidVerifiedProgram("indexed non-collection"))?;
-	}
-	Ok(address)
+	frame.address(place, &slot_by_id(slots, place.slot)?.ty)
 }

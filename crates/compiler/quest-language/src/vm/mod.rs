@@ -39,8 +39,4 @@ use runtime::{
 	Address, Binding, Frame, GateBuffer, ModifierValues, OwnedGate, QuantumKind, RuntimeValue,
 	Sink, bit_value, gate_storage,
 };
-use storage::{
-	binding_address, classical_matches, edge_values, get_value, index_runtime_value,
-	initialize_binding, read_address, scalar_value, set_value, type_length, write_address,
-	zero_runtime_value,
-};
+use storage::{classical_matches, get_value, scalar_value, set_value};

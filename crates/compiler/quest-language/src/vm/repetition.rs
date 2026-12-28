@@ -16,6 +16,25 @@ pub struct BoundPower {
 }
 
 impl BoundPower {
+	// Two native words in a checked group. The direction distinguishes
+	// an unresolved group from either direction of a resolved zero.
+	pub(super) const fn record(self) -> (usize, usize) {
+		(if self.adjoint { 2 } else { 1 }, self.count)
+	}
+	pub(super) const fn from_record(direction: usize, count: usize) -> Option<Self> {
+		match direction {
+			1 => Some(Self {
+				adjoint: false,
+				count,
+			}),
+			2 => Some(Self {
+				adjoint: true,
+				count,
+			}),
+			_ => None,
+		}
+	}
+
 	pub(super) const fn fixed(count: crate::ssa::RepeatCount, adjoint: bool) -> Self {
 		Self {
 			adjoint,

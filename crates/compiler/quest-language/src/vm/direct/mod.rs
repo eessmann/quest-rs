@@ -4,18 +4,18 @@ mod dispatch;
 pub mod prepared;
 mod procedure;
 mod selection;
+mod workspace;
 use super::{
 	AdmittedInputs, Binding, Fault, Frame, InterpreterLimits, QuantumBackend, RunInputs, RunOutput,
-	RuntimeCause, RuntimeContext, RuntimeError, RuntimeValue, binding_address,
+	RuntimeCause, RuntimeContext, RuntimeError, RuntimeValue,
 	coherent::Coherent,
-	edge_values,
 	execution::{
 		Wires, checks, classical,
-		registers::{Registers, Resolved},
+		registers::{Checked, Registers},
 		storage,
 	},
 	interface::Handlers,
-	read_address, scalar_value, set_value,
+	scalar_value,
 };
 use crate::{
 	SourceSpan,
@@ -27,6 +27,7 @@ use crate::{
 use prepared::PreparedDispatch;
 use procedure::{Cursor, Procedure};
 use std::collections::BTreeMap;
+use workspace::{Capacity, Scratch, Workspace};
 
 type Modifiers = ssa::CallModifiers<ssa::Repetition>;
 type Block = ssa::Block<RoutineId, Modifiers>;
@@ -96,10 +97,15 @@ impl Runnable<'_> {
 }
 
 struct Layout {
-	frames: usize,
 	cfg: usize,
-	external: usize,
+	capacity: Capacity,
 }
+
+// Each suspended caller retains a cursor and the procedure's
+// remaining count. Keep the existing allowance for call bindings,
+// register tables and their offsets, now shared across frames.
+const SUSPENDED: usize = size_of::<[usize; 23]>();
+const _: () = assert!(size_of::<(Cursor, Procedure)>() <= SUSPENDED);
 
 impl Layout {
 	fn new(runnable: Runnable<'_>, call_frames: usize) -> Option<Self> {
@@ -111,36 +117,20 @@ impl Layout {
 				.filter(|row| matches!(row.body, RoutineBody::ControlFlow { .. }))
 				.count(),
 		);
-		// Every suspended caller stores one cursor and the repeated
-		// procedure's binding. The wire vectors are charged in cfg_bytes.
-		let suspended = frames
-			.saturating_sub(1)
-			.checked_mul(size_of::<(Cursor, Procedure)>())?;
+		let suspended = frames.saturating_sub(1).checked_mul(SUSPENDED)?;
 		let cfg =
 			storage::cfg_bytes(&table.slots, &table.blocks, frames)?.checked_add(suspended)?;
-		let external = table
-			.blocks
-			.iter()
-			.flat_map(|block| &block.instructions)
-			.filter_map(|item| match &item.kind {
-				K::Call { modifiers, .. } => Some(modifiers.controls.len()),
-				_ => None,
-			})
-			.max()
-			.unwrap_or(0);
-		Some(Self {
-			frames,
-			cfg,
-			external,
-		})
+		let capacity = Capacity::plan(runnable, frames)?;
+		let cfg = cfg.max(capacity.peak(runnable)?);
+		Some(Self { cfg, capacity })
 	}
 }
 
 /// All overlapping CFG, caller and coherent walk storage. A run admits
 /// these same parts in order, before constructing any frame.
 #[cfg(test)]
-pub(super) fn runtime_storage(runnable: Runnable<'_>, call_frames: usize) -> Option<usize> {
-	required_bytes(
+pub(crate) fn runtime_storage(runnable: Runnable<'_>, call_frames: usize) -> Option<usize> {
+	Layout::new(runnable, call_frames)?.required_bytes(
 		runnable,
 		InterpreterLimits {
 			call_frames,
@@ -150,17 +140,18 @@ pub(super) fn runtime_storage(runnable: Runnable<'_>, call_frames: usize) -> Opt
 	)
 }
 
-fn required_bytes(runnable: Runnable<'_>, limits: InterpreterLimits) -> Option<usize> {
-	let layout = Layout::new(runnable, limits.call_frames)?;
-	let storage_bytes = limits.storage_bytes.checked_sub(layout.cfg)?;
-	layout.cfg.checked_add(super::coherent::storage_bytes(
-		runnable.verified,
-		InterpreterLimits {
-			storage_bytes,
-			..limits
-		},
-		layout.external,
-	)?)
+impl Layout {
+	fn required_bytes(&self, runnable: Runnable<'_>, limits: InterpreterLimits) -> Option<usize> {
+		let storage_bytes = limits.storage_bytes.checked_sub(self.cfg)?;
+		self.cfg.checked_add(super::coherent::storage_bytes(
+			runnable.verified,
+			InterpreterLimits {
+				storage_bytes,
+				..limits
+			},
+			self.capacity.external,
+		)?)
+	}
 }
 
 /// Run one parameterless entry using the captures of its verified owner.
@@ -272,20 +263,6 @@ const fn slot_width(slot: &ssa::Slot<RoutineId>) -> usize {
 	}
 }
 
-fn allocate(slots: &[ssa::Slot<RoutineId>]) -> (Vec<Wires>, usize) {
-	let mut allocated_qubits = 0usize;
-	let mut allocation = Vec::with_capacity(slots.len());
-	for slot in slots {
-		let width = slot_width(slot);
-		allocation.push(Wires {
-			base: allocated_qubits,
-			width,
-		});
-		allocated_qubits = allocated_qubits.saturating_add(width);
-	}
-	(allocation, allocated_qubits)
-}
-
 fn execute<'a, B: QuantumBackend>(
 	runnable: Runnable<'a>,
 	prepared: Option<&'a PreparedDispatch>,
@@ -296,7 +273,6 @@ fn execute<'a, B: QuantumBackend>(
 ) -> Result<RunOutput, RuntimeError<B::Error>> {
 	validate(runnable, prepared, inputs, visit.is_some())?;
 	let program = runnable.verified;
-	let table = program.program();
 	let handlers = Handlers::<B>::admit(program)?;
 	if limits.steps == 0 {
 		return Err(RuntimeError::bare(RuntimeCause::StepLimit));
@@ -304,11 +280,7 @@ fn execute<'a, B: QuantumBackend>(
 	if limits.call_frames == 0 {
 		return Err(RuntimeError::bare(RuntimeCause::FrameLimit));
 	}
-	let Layout {
-		frames,
-		cfg,
-		external,
-	} = Layout::new(runnable, limits.call_frames)
+	let Layout { cfg, capacity } = Layout::new(runnable, limits.call_frames)
 		.filter(|layout| layout.cfg <= limits.storage_bytes)
 		.ok_or_else(|| RuntimeError::bare(RuntimeCause::StorageLimit))?;
 	let coherent = Coherent::new(
@@ -317,30 +289,24 @@ fn execute<'a, B: QuantumBackend>(
 			storage_bytes: limits.storage_bytes.saturating_sub(cfg),
 			..limits
 		},
-		external,
+		capacity.external,
 	)?;
-	let (allocation, allocated_qubits) = allocate(&table.slots);
+	let mut workspace = Workspace::new(runnable, limits, &capacity).map_err(RuntimeError::bare)?;
 	Engine {
 		prepared,
 		visit,
 		runnable,
 		coherent,
 		handlers,
-		allocation,
-		allocated_qubits,
-		inputs: inputs.inputs,
 		backend,
-		frame: storage::cells(table.slots.len(), &table.blocks),
-		state: State {
-			limits,
-			context: Vec::with_capacity(frames),
-			location: None,
-			steps: 0,
-			completed_measurements: 0,
-			completed_resets: 0,
-		},
+		inputs: inputs.inputs,
+		frame: &mut workspace.frame,
+		scratch: &mut workspace.scratch,
+		allocation: &workspace.allocation,
+		allocated_qubits: workspace.allocated_qubits,
+		state: &mut workspace.state,
 	}
-	.execute(frames)
+	.execute(&mut workspace.registers, &mut workspace.stack)
 }
 
 struct State {
@@ -379,21 +345,22 @@ impl State {
 	}
 }
 
-struct Engine<'a, B: QuantumBackend> {
+struct Engine<'a, 's, B: QuantumBackend> {
 	prepared: Option<&'a PreparedDispatch>,
 	visit: Option<&'a mut Visit<'a, B>>,
 	runnable: Runnable<'a>,
 	backend: &'a mut B,
 	inputs: &'a RunInputs,
-	frame: Frame,
+	frame: &'s mut Frame,
+	scratch: &'s mut Scratch,
 	handlers: Handlers<'a, B>,
 	coherent: Coherent<'a, B>,
-	allocation: Vec<Wires>,
+	allocation: &'s [Wires],
 	allocated_qubits: usize,
-	state: State,
+	state: &'s mut State,
 }
 
-impl<'a, B: QuantumBackend> Engine<'a, B> {
+impl<'a, B: QuantumBackend> Engine<'a, '_, B> {
 	fn invalid(&self, message: &'static str) -> RuntimeError<B::Error> {
 		self.state
 			.error(RuntimeCause::InvalidVerifiedProgram(message))
@@ -405,13 +372,12 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 		index: usize,
 		item: &'a Instruction,
 		registers: &mut Registers,
-	) -> Result<Option<Procedure<'a>>, RuntimeError<B::Error>> {
+	) -> Result<Option<Procedure>, RuntimeError<B::Error>> {
 		let table = self.runnable.verified.program();
 		let checked = item
 			.linear_operands
 			.first()
-			.and_then(|&id| registers.selection(id))
-			.map(std::mem::take);
+			.and_then(|&id| registers.selection(id));
 		let location = if matches!(item.kind, K::CheckedTake { .. }) {
 			item.linear_results
 				.get(item.linear_operands.len())
@@ -428,7 +394,7 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 		if checked.is_none() && !matches!(item.kind, K::Take { .. } | K::Put | K::PutHeld) {
 			self.state.charge(1)?;
 		}
-		let power = checked.as_ref().and_then(|selection| selection.power);
+		let power = checked.and_then(|group| group.power);
 		match &item.kind {
 			K::Payload { .. } | K::Barrier { .. } => self.effect(item, registers)?,
 			K::Measure | K::Reset => self.sample(item, registers)?,
@@ -439,9 +405,7 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 					.ok_or_else(|| self.invalid("callee"))?;
 				match callee.body {
 					RoutineBody::ControlFlow { entry } => {
-						if let Some(call) =
-							self.procedure(item, callee, entry, registers, checked)?
-						{
+						if let Some(call) = self.procedure(item, callee, entry, checked)? {
 							return Ok(Some(call));
 						}
 					}
@@ -451,41 +415,42 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 				}
 			}
 			K::Allocate { .. } | K::Take { .. } | K::Put | K::PutHeld => {}
-			K::CheckedTake { checks } => {
-				return selection::check(
-					&self.frame,
-					table,
-					self.state.remaining(),
-					registers,
-					item,
-					operation,
-					checks,
-				)
-				.map(|()| None)
-				.map_err(|c| self.state.error(c));
+			K::CheckedTake { .. } => {
+				return self
+					.scratch
+					.check(
+						self.frame,
+						table,
+						self.state.remaining(),
+						registers,
+						item,
+						operation,
+					)
+					.map(|()| None)
+					.map_err(|c| self.state.error(c));
 			}
 			_ => {
 				return classical::evaluate(
-					&mut self.frame,
+					self.frame,
 					item,
 					&table.slots,
 					self.inputs,
 					&self.runnable.verified.captures().scalars,
+					|| self.scratch.release(),
 				)
 				.map(|()| None)
 				.map_err(|cause| self.state.error(cause));
 			}
 		}
-		checks::transport(&self.allocation, item, registers).map_err(|c| self.state.error(c))?;
+		checks::transport(self.allocation, item, registers).map_err(|c| self.state.error(c))?;
 		Ok(None)
 	}
 
 	fn block(
 		&mut self,
 		id: BlockId,
-		incoming: &[Wires],
-		arguments: Vec<RuntimeValue>,
-	) -> Result<Cursor<'a>, RuntimeError<B::Error>> {
+		registers: &mut Registers,
+	) -> Result<Cursor, RuntimeError<B::Error>> {
 		let block = self
 			.runnable
 			.verified
@@ -496,32 +461,42 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 		self.state.location = None;
 		self.state.context.push(self.runnable.context(block));
 		self.state.charge(1)?;
-		for (value, argument) in block.arguments.iter().zip(arguments) {
-			set_value(&mut self.frame, value.id, argument).map_err(|c| self.state.error(c))?;
-		}
-		let mut registers = Registers::new(block);
-		for (argument, &wires) in block.linear_arguments.iter().zip(incoming) {
+		self.frame
+			.arguments(&block.arguments)
+			.map_err(|c| self.state.error(c))?;
+		let previous = registers.push(block);
+		for (argument, &wires) in block.linear_arguments.iter().zip(&self.scratch.operands.0) {
 			registers
 				.set(argument.id, wires)
 				.map_err(|c| self.state.error(c))?;
 		}
 		Ok(Cursor {
-			block,
-			registers,
+			block: id,
+			previous,
 			next: 0,
 		})
 	}
 
-	fn execute(mut self, frames: usize) -> Result<RunOutput, RuntimeError<B::Error>> {
-		let mut stack = Vec::with_capacity(frames.saturating_sub(1));
-		let mut current = self.enter(self.runnable.entry, &[])?;
+	fn execute(
+		mut self,
+		registers: &mut Registers,
+		stack: &mut Vec<(Cursor, Procedure)>,
+	) -> Result<RunOutput, RuntimeError<B::Error>> {
+		let blocks = &self.runnable.verified.program().blocks;
+		let mut current = self.enter(self.runnable.entry, registers)?;
 		loop {
-			let block = current.block;
+			let block = blocks
+				.get(current.block.index())
+				.ok_or_else(|| self.invalid("block"))?;
 			if let Some(item) = block.instructions.get(current.next) {
-				let call = self.instruction(block, current.next, item, &mut current.registers)?;
+				let call = self.instruction(block, current.next, item, registers)?;
 				current.next = current.next.saturating_add(1);
 				if let Some(call) = call {
-					let child = self.enter(call.entry, &call.wires)?;
+					self.scratch
+						.operands
+						.resolve(registers, &item.linear_operands)
+						.map_err(|c| self.state.error(c))?;
+					let child = self.enter(call.entry, registers)?;
 					stack.push((current, call));
 					current = child;
 				}
@@ -540,7 +515,7 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 					then_edge,
 					else_edge,
 				} => {
-					if scalar_value(&self.frame, *condition)
+					if scalar_value(self.frame, *condition)
 						.and_then(|v| v.to_bool().map_err(RuntimeCause::Value))
 						.map_err(|cause| self.state.error(cause))?
 					{
@@ -551,27 +526,33 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 				}
 				Terminator::Return { .. } | Terminator::End { .. } => {
 					self.state.context.pop();
-					let Some((mut parent, mut call)) = stack.pop() else {
+					registers.pop(current.previous);
+					let Some((parent, mut call)) = stack.pop() else {
 						break;
 					};
-					self.state.location = Some((parent.next.saturating_sub(1), call.item.span));
+					let index = parent.next.saturating_sub(1);
+					let item = blocks
+						.get(parent.block.index())
+						.and_then(|b| b.instructions.get(index))
+						.ok_or_else(|| self.invalid("caller"))?;
+					self.state.location = Some((index, item.span));
 					let value = match term {
 						Terminator::Return {
 							value: Some(id), ..
 						} => Some(
-							super::get_value(&self.frame, *id).map_err(|c| self.state.error(c))?,
+							super::get_value(self.frame, *id).map_err(|c| self.state.error(c))?,
 						),
 						_ => None,
 					};
-					drop(current);
-					if self.again(&mut call, value)? {
-						current = self.enter(call.entry, &call.wires)?;
+					if self.again(&mut call, item, value)? {
+						self.scratch
+							.operands
+							.resolve(registers, &item.linear_operands)
+							.map_err(|c| self.state.error(c))?;
+						current = self.enter(call.entry, registers)?;
 						stack.push((parent, call));
 					} else {
-						parent
-							.registers
-							.forward(call.item)
-							.map_err(|c| self.state.error(c))?;
+						registers.forward(item).map_err(|c| self.state.error(c))?;
 						current = parent;
 					}
 					continue;
@@ -581,14 +562,14 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 				.linear_outputs
 				.split_last()
 				.ok_or_else(|| self.invalid("order"))?;
-			let incoming = current
-				.registers
-				.resolve(outputs)
+			self.scratch
+				.operands
+				.resolve(registers, outputs)
 				.map_err(|c| self.state.error(c))?;
-			let arguments = edge_values(&self.frame, edge).map_err(|c| self.state.error(c))?;
+			self.frame.stage(edge).map_err(|c| self.state.error(c))?;
 			self.state.context.pop();
-			drop(current);
-			current = self.block(edge.target, &incoming, arguments)?;
+			registers.pop(current.previous);
+			current = self.block(edge.target, registers)?;
 		}
 		self.output()
 	}
@@ -596,18 +577,12 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 	fn output(&self) -> Result<RunOutput, RuntimeError<B::Error>> {
 		let table = self.runnable.verified.program();
 		let mut outputs = BTreeMap::new();
-		for (slot, binding) in table.slots.iter().zip(&self.frame.slots) {
+		for slot in &table.slots {
 			if slot.interface == Interface::Output {
-				let binding = binding
-					.as_ref()
-					.ok_or_else(|| self.state.error(RuntimeCause::Uninitialized))?;
-				let value = read_address(&binding_address(binding))
-					.map_err(|cause| self.state.error(cause))?
-					.into_classical()
-					.ok_or_else(|| {
-						self.state
-							.error(RuntimeCause::InvalidVerifiedProgram("output"))
-					})?;
+				let value = self
+					.frame
+					.output(slot.id, &slot.ty)
+					.map_err(|c| self.state.error(c))?;
 				outputs.insert(slot.name.clone(), value);
 			}
 		}
