@@ -162,15 +162,7 @@ impl Scalars<'_, '_> {
 							.ok_or(RuntimeCause::InvalidVerifiedProgram("array binding"))?;
 						return self.store(id, self.get(*source)?);
 					}
-					Value::Scalar(bits) => {
-						use super::super::{ClassicalValue, RuntimeValue, index_runtime_value};
-						let value = RuntimeValue::Classical(ClassicalValue::Scalar(bits));
-						let bit = index_runtime_value(&value, &index)?.into_classical();
-						bit.as_ref()
-							.and_then(ClassicalValue::as_scalar)
-							.copied()
-							.ok_or(RuntimeCause::InvalidVerifiedProgram("bit binding"))?
-					}
+					Value::Scalar(bits) => super::super::storage::index_bit(bits, index)?,
 				}
 			}
 			K::GateParameter { value } => {

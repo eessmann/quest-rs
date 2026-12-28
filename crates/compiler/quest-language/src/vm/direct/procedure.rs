@@ -1,31 +1,27 @@
 //! Acyclic calls have disjoint SSA values and local slots. Suspend just the
 //! caller's block and the current invocation, even for large repeat counts.
 use super::{
-	Binding, Block, BlockId, Engine, Instruction, Interface, K, QuantumBackend, Registers,
-	Resolved, RuntimeCause, RuntimeError, RuntimeValue, Type, Wires, classical,
+	Binding, BlockId, Checked, Engine, Instruction, Interface, K, QuantumBackend, Registers,
+	RuntimeCause, RuntimeError, RuntimeValue, Type, classical,
 };
 use crate::{
 	ssa::{CallArgument, Routine, SlotId},
-	vm::{get_value, storage::addresses_overlap},
+	vm::storage::addresses_overlap,
 };
-use std::{cell::RefCell, num::NonZeroUsize, rc::Rc};
+use std::num::NonZeroUsize;
 
-pub(super) struct Cursor<'a> {
-	pub block: &'a Block,
-	pub registers: Registers,
+pub(super) struct Cursor {
+	pub block: BlockId,
+	pub previous: crate::vm::execution::registers::Window,
 	pub next: usize,
 }
 
-pub(super) struct Procedure<'a> {
+pub(super) struct Procedure {
 	pub entry: BlockId,
-	pub wires: Vec<Wires>,
-	pub item: &'a Instruction,
-	arguments: &'a [CallArgument],
-	formals: &'a [SlotId],
 	remaining: usize,
 }
 
-impl<'a, B: QuantumBackend> Engine<'a, B> {
+impl<B: QuantumBackend> Engine<'_, '_, B> {
 	fn bind_values(
 		&mut self,
 		arguments: &[CallArgument],
@@ -35,14 +31,9 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 			let CallArgument::Value(value) = arg else {
 				continue;
 			};
-			let binding = Binding::Owned(Rc::new(RefCell::new(Some(
-				get_value(&self.frame, *value).map_err(|c| self.state.error(c))?,
-			))));
-			let target = self.frame.slots.get_mut(slot.index()).ok_or_else(|| {
-				self.state
-					.error(RuntimeCause::InvalidVerifiedProgram("parameter"))
-			})?;
-			*target = Some(binding);
+			self.frame
+				.bind(*slot, *value)
+				.map_err(|c| self.state.error(c))?;
 		}
 		Ok(())
 	}
@@ -56,7 +47,7 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 			let CallArgument::Reference { mutable, .. } = arg else {
 				return None;
 			};
-			let Binding::Reference(address) = self.frame.slots.get(slot.index())?.as_ref()? else {
+			let Binding::Reference(address) = self.frame.slots.get(slot.index())? else {
 				return None;
 			};
 			Some((address, *mutable))
@@ -73,12 +64,11 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 
 	pub(super) fn procedure(
 		&mut self,
-		item: &'a Instruction,
-		callee: &'a Routine,
+		item: &Instruction,
+		callee: &Routine,
 		entry: BlockId,
-		registers: &Registers,
-		checked: Option<Resolved>,
-	) -> Result<Option<Procedure<'a>>, RuntimeError<B::Error>> {
+		checked: Option<Checked>,
+	) -> Result<Option<Procedure>, RuntimeError<B::Error>> {
 		let K::Call {
 			arguments,
 			modifiers,
@@ -90,8 +80,8 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 		let formals = &callee.parameters;
 		// A checked take already resolved references in source order.
 		// Bind them once for this whole call, even for zero repetitions.
-		let power = checked.as_ref().and_then(|group| group.power);
-		let mut held = checked.map(|group| group.references.into_iter());
+		let power = checked.and_then(|group| group.power);
+		let mut held = checked.map(|_| self.scratch.references.iter().copied());
 		for (arg, slot) in arguments.iter().zip(formals) {
 			let CallArgument::Reference { place, .. } = arg else {
 				continue;
@@ -101,7 +91,7 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 					.next()
 					.ok_or_else(|| self.invalid("checked reference"))?,
 				None => classical::resolve_place(
-					&self.frame,
+					self.frame,
 					place,
 					&self.runnable.verified.program().slots,
 				)
@@ -111,7 +101,7 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 				self.state
 					.error(RuntimeCause::InvalidVerifiedProgram("parameter"))
 			})?;
-			*target = Some(Binding::Reference(address));
+			*target = Binding::Reference(address);
 		}
 		self.bind_values(arguments, formals)?;
 		let count = if callee.result == Type::Void {
@@ -130,18 +120,11 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 		};
 		self.distinct(arguments, formals)?;
 		let Some(count) = count else {
-			self.finish(item, formals, None)?;
+			self.finish(item, None)?;
 			return Ok(None);
 		};
-		let wires = registers
-			.resolve(&item.linear_operands)
-			.map_err(|c| self.state.error(c))?;
 		Ok(Some(Procedure {
 			entry,
-			wires,
-			item,
-			arguments,
-			formals,
 			remaining: count.get().saturating_sub(1),
 		}))
 	}
@@ -149,42 +132,42 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 	fn finish(
 		&mut self,
 		item: &Instruction,
-		formals: &[SlotId],
 		result: Option<RuntimeValue>,
 	) -> Result<(), RuntimeError<B::Error>> {
-		for slot in formals {
-			let cell = self.frame.slots.get_mut(slot.index()).ok_or_else(|| {
-				self.state
-					.error(RuntimeCause::InvalidVerifiedProgram("parameter"))
-			})?;
-			*cell = None;
-		}
 		let results = result
 			.into_iter()
-			.chain(item.kind.memory().map(|_| RuntimeValue::Memory))
-			.collect();
-		classical::bind_results(&mut self.frame, item, results).map_err(|c| self.state.error(c))
+			.chain(item.kind.memory().map(|_| RuntimeValue::Memory));
+		classical::bind_results(self.frame, item, results).map_err(|c| self.state.error(c))
 	}
 
 	pub(super) fn again(
 		&mut self,
-		call: &mut Procedure<'_>,
+		call: &mut Procedure,
+		item: &Instruction,
 		result: Option<RuntimeValue>,
 	) -> Result<bool, RuntimeError<B::Error>> {
 		// A premature end is a failure at this call even when there are
 		// further iterations. Never let a later return hide it.
-		let missing = result.is_none()
-			&& call
-				.item
-				.results
-				.first()
-				.is_some_and(|v| v.ty != Type::Memory);
+		let missing =
+			result.is_none() && item.results.first().is_some_and(|v| v.ty != Type::Memory);
 		if call.remaining == 0 || missing {
-			self.finish(call.item, call.formals, result)?;
+			self.finish(item, result)?;
 			Ok(false)
 		} else {
 			call.remaining = call.remaining.saturating_sub(1);
-			self.bind_values(call.arguments, call.formals)?;
+			let K::Call {
+				arguments, region, ..
+			} = &item.kind
+			else {
+				return Err(self.invalid("caller"));
+			};
+			let callee = self
+				.runnable
+				.verified
+				.program()
+				.routine(*region)
+				.ok_or_else(|| self.invalid("callee"))?;
+			self.bind_values(arguments, &callee.parameters)?;
 			Ok(true)
 		}
 	}
@@ -192,8 +175,8 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 	pub(super) fn enter(
 		&mut self,
 		entry: BlockId,
-		wires: &[Wires],
-	) -> Result<Cursor<'a>, RuntimeError<B::Error>> {
+		registers: &mut Registers,
+	) -> Result<Cursor, RuntimeError<B::Error>> {
 		if self.state.context.len() >= self.state.limits.call_frames {
 			return Err(self.state.error(RuntimeCause::FrameLimit));
 		}
@@ -209,9 +192,11 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 				&& slot.interface != Interface::Parameter
 				&& !matches!(slot.ty, Type::Qubit(_))
 			{
-				*cell = Some(Binding::Owned(Rc::new(RefCell::new(None))));
+				cell.reset();
 			}
 		}
-		self.block(entry, wires, vec![RuntimeValue::Memory])
+		self.frame.pending.clear();
+		self.frame.pending.push(RuntimeValue::Memory);
+		self.block(entry, registers)
 	}
 }

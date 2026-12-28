@@ -2,11 +2,11 @@
 //! passes only whole physical intervals, leaving any remainders in the caller.
 use super::super::{
 	Binding, Frame, GateBuffer, OwnedGate, QuantumBackend, QuantumControl, QuantumKind,
-	RuntimeCause, RuntimeValue, Sink, VmResult, get_value, storage::addresses_overlap,
+	RuntimeCause, RuntimeValue, Sink, VmResult, storage::addresses_overlap,
 };
 use super::{Engine, K, registers::Registers};
 use crate::ssa::{CallArgument, Instruction, Region};
-use std::{borrow::Cow, cell::RefCell, rc::Rc};
+use std::borrow::Cow;
 
 impl<B: QuantumBackend> Engine<'_, B> {
 	fn bind_parameters(
@@ -21,15 +21,16 @@ impl<B: QuantumBackend> Engine<'_, B> {
 				CallArgument::Reference { place, .. } => {
 					Binding::Reference(self.resolve_place(frame, place)?)
 				}
-				CallArgument::Value(id) => Binding::Owned(Rc::new(RefCell::new(Some(
-					get_value(frame, *id).map_err(|c| self.fault(c))?,
-				)))),
+				CallArgument::Value(id) => {
+					frame.bind(*slot, *id).map_err(|c| self.fault(c))?;
+					continue;
+				}
 			};
 			let target = frame
 				.slots
 				.get_mut(slot.index())
 				.ok_or_else(|| self.invalid("parameter"))?;
-			*target = Some(binding);
+			*target = binding;
 		}
 		let references = arguments
 			.iter()
@@ -38,7 +39,7 @@ impl<B: QuantumBackend> Engine<'_, B> {
 				let CallArgument::Reference { mutable, .. } = arg else {
 					return None;
 				};
-				let Binding::Reference(address) = frame.slots.get(slot.index())?.as_ref()? else {
+				let Binding::Reference(address) = frame.slots.get(slot.index())? else {
 					return None;
 				};
 				Some((address, *mutable))
@@ -81,15 +82,6 @@ impl<B: QuantumBackend> Engine<'_, B> {
 		let wires = registers.resolve(operands).map_err(|c| self.fault(c))?;
 		if !callee.gate {
 			let result = self.region(frame, *region, wires, sink)?;
-			// Retaining references beyond the call could keep a caller's
-			// previous array alive when that caller is entered again.
-			for slot in &callee.parameters {
-				let cell = frame
-					.slots
-					.get_mut(slot.index())
-					.ok_or_else(|| self.invalid("parameter"))?;
-				*cell = None;
-			}
 			return Ok(result);
 		}
 		let modifier = self.modifier_values(frame, modifiers)?;
