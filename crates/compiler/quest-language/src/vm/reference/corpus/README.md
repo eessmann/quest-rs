@@ -11,7 +11,7 @@ text in different tests counts each time. The four columns have separate meaning
 
 | Column | What the test does |
 | --- | --- |
-| Run | Admit 482 standalone sources and execute each one, including the expected failed runs. |
+| Run | Admit 489 standalone sources and execute each one, including the expected failed runs. |
 | Rej | Require 126 invalid inputs or incomplete snippets to fail at the declared stage. |
 | Gen | Identify 21 literals from programs assembled by Rust. Exercise the resulting programs in [generated.rs](generated.rs). |
 | Cap | Check 45 [captured templates](numerical.md). Execute 35, reject two nonfinite scalar captures and one mismatched oracle width, and match seven compile-fail UI cases. |
@@ -123,7 +123,7 @@ execution counts.
 
 [Inputs](inputs.rs) supplies typed scalars and arrays, both Boolean choices,
 range and branch alternatives, normalized negative indices, aliases and
-out-of-bounds cases. [Required scenarios](scenarios.txt) pin 53 IDs to
+out-of-bounds cases. [Required scenarios](scenarios.txt) pin 57 IDs to
 complete sources with whitespace removed. Each occurrence must exercise
 the required number of rows before Boolean expansion. A missing ID, a
 changed source or a dropped failure row fails the test. The three unbounded

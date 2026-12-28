@@ -94,6 +94,7 @@ Run Rej Gen Cap  Source
  31   0   1   0  crates/compiler/quest-language/tests/vm_contract.rs
   1   0   0   1  crates/compiler/quest-macros/src/adapter.rs
   8   0   0   0  crates/compiler/quest-optimizer-worker/tests/structured_contract.rs
+  7   0   0   0  crates/qsvt/quest-qsvt/src/materialize/routine/tests.rs
   0   0   1   0  crates/runtime/quest/examples/architecture_runtime.rs
   1   0   0   0  crates/runtime/quest/examples/bell_circuit.rs
   5   0   0   2  crates/runtime/quest/examples/tutorials.rs
