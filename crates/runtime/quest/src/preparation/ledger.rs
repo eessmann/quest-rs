@@ -336,14 +336,19 @@ impl<'library> Requests<'library> {
 		matrix: &NumericalOperator,
 		signs: &[bool],
 	) -> Result<MatrixId> {
-		self.source(|sources, available| Ok(sources.retain_matrix(matrix, available)?))?;
-		self.matrices.request(
-			Source::Capture(matrix),
-			signs,
-			self.width,
-			&self.inputs,
-			&mut self.budget,
-		)
+		self.sources.retain_matrix(matrix, |retained, lookup| {
+			self.matrices.request(
+				Source::Finite {
+					matrix,
+					retained,
+					lookup,
+				},
+				signs,
+				self.width,
+				&self.inputs,
+				&mut self.budget,
+			)
+		})
 	}
 
 	#[cfg_attr(

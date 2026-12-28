@@ -66,23 +66,22 @@ impl RetainedStorage {
 			.saturating_mul(INDEX_BYTES)
 	}
 
-	/// Include a raw operand on the same bounded walk as routine calls.
+	/// Admit the allocation and its identity index together with the
+	/// caller's full matrix request. Only then grow the shared index.
 	/// # Errors
-	/// Rejects an exhausted allowance before indexing a new allocation.
+	/// Propagates admission failures and storage arithmetic overflow.
 	#[doc(hidden)]
-	pub fn retain_matrix(&mut self, matrix: &NumericalOperator, available: usize) -> Result<usize> {
+	pub fn retain_matrix<T, E: From<Error>>(
+		&mut self,
+		matrix: &NumericalOperator,
+		admit: impl FnOnce(usize, usize) -> std::result::Result<T, E>,
+	) -> std::result::Result<T, E> {
 		if self.matrices.contains(&matrix.storage()) {
-			return Ok(0);
+			return admit(0, 0);
 		}
-		if matrix
-			.bytes()
-			.checked_add(INDEX_BYTES)
-			.ok_or(Error::StorageLimit)?
-			> available
-		{
-			return Err(Error::StorageLimit);
-		}
-		self.matrix(matrix)
+		let admitted = admit(matrix.bytes(), INDEX_BYTES)?;
+		self.matrix(matrix)?;
+		Ok(admitted)
 	}
 
 	/// Count a numerical payload and return the increase in live bytes.
