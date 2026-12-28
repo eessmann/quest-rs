@@ -31,15 +31,47 @@ impl Default for ExportLimits {
 /// # Errors
 /// Rejects unsupported representations, malformed leaves, or exhausted limits.
 pub fn export_syntax(module: &Module, limits: ExportLimits) -> Result<String> {
-	let mut writer = Writer {
-		text: String::new(),
-		limits,
-		depth: 0,
-		indent: 0,
-	};
-	writer.push("OPENQASM 3.1;\n")?;
-	writer.statements(&module.statements)?;
-	Ok(writer.text)
+	Writer::syntax(module, limits)?.render()
+}
+
+#[cfg(feature = "templates")]
+mod definitions;
+#[cfg(feature = "templates")]
+impl crate::semantic::template::Invocation {
+	/// Write the original checked source with the actual immutable bindings.
+	///
+	/// # Errors
+	/// Reports unrepresentable operations or exhausted export limits.
+	pub fn export_source(&self, limits: ExportLimits) -> Result<String> {
+		let mut writer = Writer::syntax(self.syntax(), limits)?;
+		let mut definitions = definitions::Definitions::new(self)?;
+		definitions.write(&mut writer)?;
+		writer.checked = Some(&definitions);
+		writer.render()
+	}
+}
+
+impl<'a> Writer<'a> {
+	fn syntax(module: &'a Module, limits: ExportLimits) -> Result<Self> {
+		let mut writer = Self {
+			module,
+			#[cfg(feature = "templates")]
+			checked: None,
+			text: String::new(),
+			limits,
+			depth: 0,
+			indent: 0,
+		};
+		writer.push("OPENQASM 3.1;\n")?;
+		Ok(writer)
+	}
+	fn render(mut self) -> Result<String> {
+		self.statements(&self.module.statements)?;
+		Ok(self.text)
+	}
+}
+fn unresolved() -> Box<crate::Diagnostic> {
+	unsupported("unresolved Rust capture cannot be exported as OpenQASM text")
 }
 fn unsupported(message: &str) -> Box<crate::Diagnostic> {
 	failure(
@@ -48,6 +80,15 @@ fn unsupported(message: &str) -> Box<crate::Diagnostic> {
 			capability: message.into(),
 		},
 		message,
+	)
+}
+fn allocation(_: std::collections::TryReserveError) -> Box<crate::Diagnostic> {
+	failure(
+		Stage::Export,
+		DiagnosticCause::ResourceFailure {
+			reason: "canonical export allocation failed".into(),
+		},
+		"canonical export allocation failed",
 	)
 }
 fn overflow(resource: ResourceKind) -> Box<crate::Diagnostic> {
@@ -71,13 +112,26 @@ fn budget(resource: ResourceKind, requested: usize, limit: usize) -> Box<crate::
 		_ => overflow(resource),
 	}
 }
-struct Writer {
+struct Writer<'a> {
+	module: &'a Module,
+	#[cfg(feature = "templates")]
+	checked: Option<&'a definitions::Definitions<'a>>,
 	text: String,
 	limits: ExportLimits,
 	depth: usize,
 	indent: usize,
 }
-impl Writer {
+impl Writer<'_> {
+	#[cfg(feature = "templates")]
+	fn radians(&mut self, value: f64) -> Result<()> {
+		// Debug emits the shortest round-tripping float, keeping a float
+		// token for whole numbers. Unary minus must bind to the literal.
+		if value.is_sign_negative() {
+			self.push(&format!("({value:?})"))
+		} else {
+			self.push(&format!("{value:?}"))
+		}
+	}
 	fn push(&mut self, text: &str) -> Result<()> {
 		let size = self
 			.text
@@ -87,17 +141,12 @@ impl Writer {
 		if size > self.limits.bytes {
 			return Err(budget(ResourceKind::ExportBytes, size, self.limits.bytes));
 		}
-		self.text.try_reserve(text.len()).map_err(|_| {
-			failure(
-				Stage::Export,
-				DiagnosticCause::ResourceFailure {
-					reason: "canonical export allocation failed".into(),
-				},
-				"canonical export allocation failed",
-			)
-		})?;
+		self.text.try_reserve(text.len()).map_err(allocation)?;
 		self.text.push_str(text);
 		Ok(())
+	}
+	const fn leave(&mut self) {
+		self.depth = self.depth.saturating_sub(1);
 	}
 	fn enter(&mut self) -> Result<()> {
 		let next = self
@@ -114,9 +163,9 @@ impl Writer {
 		self.depth = next;
 		Ok(())
 	}
-	fn name(&mut self, name: &str) -> Result<()> {
+	fn identifier(name: &str) -> bool {
 		let mut chars = name.chars();
-		if matches!(
+		!(matches!(
 			name,
 			"true"
 				| "false"
@@ -169,24 +218,77 @@ impl Writer {
 		) || !chars
 			.next()
 			.is_some_and(|ch| ch.is_alphabetic() || ch == '_')
-			|| !chars.all(|ch| ch.is_alphanumeric() || ch == '_')
-		{
+			|| !chars.all(|ch| ch.is_alphanumeric() || ch == '_'))
+	}
+	fn name(&mut self, name: &str) -> Result<()> {
+		if !Self::identifier(name) {
 			return Err(unsupported("identifier has no textual representation"));
 		}
 		self.push(name)
+	}
+	// Finite insertion evaluates *all* indexed places before the fragment.
+	// A let binding uses that same place evaluation and retains the resulting
+	// index across measurements, conditional arms and subsequent writes.
+	#[cfg(feature = "templates")]
+	fn finite_bindings(&mut self, qubits: &[Expression]) -> Result<Option<String>> {
+		if let Some(defs) = self.checked
+			&& qubits
+				.iter()
+				.any(|q| matches!(q.kind, ExpressionKind::Index(..)))
+		{
+			let prefix = format!("quest_{}_fragment{}_", defs.namespace, self.text.len());
+			for (index, place) in qubits.iter().enumerate() {
+				if matches!(place.kind, ExpressionKind::Index(..)) {
+					self.push(&format!("let {prefix}{index} = "))?;
+					self.expression(place)?;
+					self.push(";\n")?;
+				}
+			}
+			return Ok(Some(prefix));
+		}
+		Ok(None)
+	}
+	fn finite_qubit(
+		&mut self,
+		qubits: &[Expression],
+		index: usize,
+		bindings: Option<&str>,
+	) -> Result<()> {
+		let place = qubits
+			.get(index)
+			.ok_or_else(|| unsupported("finite qubit index"))?;
+		if let Some(prefix) = bindings
+			&& matches!(place.kind, ExpressionKind::Index(..))
+		{
+			self.enter()?;
+			self.push(&format!("{prefix}{index}"))?;
+			self.leave();
+			return Ok(());
+		}
+		self.expression(place)
+	}
+	fn finite_arguments(&mut self, arguments: &[usize]) -> Result<()> {
+		self.push("(")?;
+		for (i, &key) in arguments.iter().enumerate() {
+			if i != 0 {
+				self.push(", ")?;
+			}
+			self.expression(&Expression {
+				kind: ExpressionKind::Capture(key),
+				span: None,
+			})?;
+		}
+		self.push(") ")?;
+		Ok(())
 	}
 	fn finite_operation(
 		&mut self,
 		operation: &crate::semantic::finite::FiniteOperation,
 		qubits: &[Expression],
 		bits: &[Expression],
+		bindings: Option<&str>,
 	) -> Result<()> {
 		use crate::semantic::finite::FiniteOperation as F;
-		let qubit = |index: usize| {
-			qubits
-				.get(index)
-				.ok_or_else(|| unsupported("finite qubit index"))
-		};
 		let bit = |index: usize| {
 			bits.get(index)
 				.ok_or_else(|| unsupported("finite bit index"))
@@ -194,38 +296,61 @@ impl Writer {
 		self.enter()?;
 		match operation {
 			F::Gate {
-				gate,
 				arguments,
 				targets,
 				controls,
+				..
+			}
+			| F::Call {
+				arguments,
+				targets,
+				controls,
+				..
 			} => {
-				if !arguments.is_empty() {
-					return Err(unsupported(
-						"captured finite angle requires explicit portable binding",
-					));
-				}
+				let name = match operation {
+					F::Gate { gate, .. } => gate.definition().name,
+					#[cfg(feature = "templates")]
+					F::Call {
+						declaration,
+						adjoint,
+						repeat,
+						..
+					} => {
+						let definitions = self
+							.checked
+							.ok_or_else(|| unsupported("unresolved finite call"))?;
+						let id = definitions
+							.source
+							.declarations()
+							.get(*declaration)
+							.ok_or_else(|| unsupported("finite declaration"))?;
+						self.power(repeat.get(), *adjoint)?;
+						definitions.name(*id)?
+					}
+					_ => return Err(unsupported("unresolved finite routine call")),
+				};
 				for (_, positive) in controls {
 					self.push(if *positive { "ctrl @ " } else { "negctrl @ " })?;
 				}
-				self.push(gate.definition().name)?;
-				self.push("() ")?;
+				self.name(name)?;
+				self.finite_arguments(arguments)?;
 				for (i, target) in controls.iter().map(|(q, _)| q).chain(targets).enumerate() {
 					if i != 0 {
 						self.push(", ")?;
 					}
-					self.expression(qubit(*target)?)?;
+					self.finite_qubit(qubits, *target, bindings)?;
 				}
 				self.push(";")?;
 			}
 			F::Measure { qubit: q, bit: b } => {
 				self.expression(bit(*b)?)?;
 				self.push(" = measure ")?;
-				self.expression(qubit(*q)?)?;
+				self.finite_qubit(qubits, *q, bindings)?;
 				self.push(";")?;
 			}
 			F::Reset(q) => {
 				self.push("reset ")?;
-				self.expression(qubit(*q)?)?;
+				self.finite_qubit(qubits, *q, bindings)?;
 				self.push(";")?;
 			}
 			F::Barrier(targets) => {
@@ -234,7 +359,7 @@ impl Writer {
 					if i != 0 {
 						self.push(", ")?;
 					}
-					self.expression(qubit(*q)?)?;
+					self.finite_qubit(qubits, *q, bindings)?;
 				}
 				self.push(";")?;
 			}
@@ -246,16 +371,16 @@ impl Writer {
 				self.push(if *expected { "if (bool(" } else { "if (!bool(" })?;
 				self.expression(bit(*b)?)?;
 				self.push(")) { ")?;
-				self.finite_operation(operation, qubits, bits)?;
+				self.finite_operation(operation, qubits, bits, bindings)?;
 				self.push(" }")?;
 			}
-			F::Call { .. } | F::Oracle { .. } | F::Payload { .. } => {
+			F::Oracle { .. } | F::Payload { .. } => {
 				return Err(unsupported(
 					"finite oracle or payload requires an explicit portable decomposition",
 				));
 			}
 		}
-		self.depth = self.depth.saturating_sub(1);
+		self.leave();
 		Ok(())
 	}
 	fn quoted(&mut self, text: &str) -> Result<()> {
@@ -268,12 +393,20 @@ impl Writer {
 	}
 	fn statements(&mut self, statements: &[Statement]) -> Result<()> {
 		for statement in statements {
+			#[cfg(feature = "templates")]
+			if self.checked.is_some()
+				&& matches!(
+					&statement.kind,
+					StatementKind::Routine { .. } | StatementKind::ProcedureImport { .. }
+				) {
+				continue;
+			}
 			for _ in 0..self.indent {
 				self.push("    ")?;
 			}
 			self.enter()?;
 			self.statement(&statement.kind)?;
-			self.depth = self.depth.saturating_sub(1);
+			self.leave();
 			self.push("\n")?;
 		}
 		Ok(())
@@ -302,8 +435,12 @@ impl Writer {
 				qubits,
 				bits,
 			} => {
+				#[cfg(feature = "templates")]
+				let bindings = self.finite_bindings(qubits)?;
+				#[cfg(not(feature = "templates"))]
+				let bindings: Option<String> = None;
 				for operation in operations {
-					self.finite_operation(operation, qubits, bits)?;
+					self.finite_operation(operation, qubits, bits, bindings.as_deref())?;
 					self.push("\n")?;
 				}
 				Ok(())
@@ -400,6 +537,11 @@ impl Writer {
 					self.modifier(modifier)?;
 					self.push(" @ ")?;
 				}
+				#[cfg(feature = "templates")]
+				let name = self
+					.checked
+					.and_then(|defs| defs.call_name(name))
+					.unwrap_or(name.as_str());
 				self.name(name)?;
 				// Explicit empty parameter lists disambiguate operands beginning with `(`.
 				self.push("(")?;
@@ -620,7 +762,7 @@ impl Writer {
 				self.push("]")?;
 			}
 		}
-		self.depth = self.depth.saturating_sub(1);
+		self.leave();
 		Ok(())
 	}
 	fn parameter(&mut self, parameter: &Parameter) -> Result<()> {
@@ -689,10 +831,18 @@ impl Writer {
 				));
 			}
 		}
-		self.depth = self.depth.saturating_sub(1);
+		self.leave();
 		Ok(())
 	}
 	fn number(&mut self, number: &str) -> Result<()> {
+		#[cfg(feature = "templates")]
+		if self.checked.is_some() && number.starts_with('-') {
+			// Rust builders may create a signed numeric leaf, including i64::MIN,
+			// whose positive magnitude isn't a valid integer token.
+			let value = crate::classical::ScalarValue::parse_number(number)
+				.map_err(|_| unsupported("invalid signed numeric literal"))?;
+			return self.literal(value);
+		}
 		let source = crate::SourceSnapshot::new(crate::SourceId::new(0), "literal", number);
 		let tokens = crate::syntax::lex(
 			&source,
@@ -720,10 +870,21 @@ impl Writer {
 			ExpressionKind::BitString(bits) => self.quoted(bits)?,
 			ExpressionKind::Bool(value) => self.push(if *value { "true" } else { "false" })?,
 			ExpressionKind::Name(name) => self.name(name)?,
-			ExpressionKind::Capture(_) => {
-				return Err(unsupported(
-					"unresolved Rust capture cannot be exported as OpenQASM text",
-				));
+			ExpressionKind::Capture(position) => {
+				#[cfg(feature = "templates")]
+				if let Some(source) = self.checked.map(|d| d.source)
+					&& let Some(index) = source.scalar_index(*position)
+					&& let Some(value) = source.verified().captures().scalars.get(index)
+				{
+					self.literal(*value)?;
+				} else {
+					return Err(unresolved());
+				}
+				#[cfg(not(feature = "templates"))]
+				{
+					let _ = position;
+					return Err(unresolved());
+				}
 			}
 			ExpressionKind::Unary(operator, value) => {
 				self.push("(")?;
@@ -790,7 +951,7 @@ impl Writer {
 				self.push("}")?;
 			}
 		}
-		self.depth = self.depth.saturating_sub(1);
+		self.leave();
 		Ok(())
 	}
 }
