@@ -354,6 +354,7 @@ fn barrier_in_source_gate_keeps_its_original_failure_and_step_count() -> Result<
 	Ok(())
 }
 mod limits;
+mod nesting;
 
 #[gtest]
 fn a_stored_standard_gate_cannot_override_the_pinned_registry() -> Result<()> {

@@ -18,7 +18,7 @@ use crate::{
 use googletest::prelude::*;
 use std::sync::Arc;
 
-fn minimum<T>(
+pub(super) fn minimum<T>(
 	high: usize,
 	mut attempt: impl FnMut(usize) -> std::result::Result<T, SemanticError>,
 ) -> Result<usize> {
