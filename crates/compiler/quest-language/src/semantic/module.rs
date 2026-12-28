@@ -103,9 +103,9 @@ pub fn admit(module: syntax::Module, limits: CompileLimits) -> Result<TypedModul
 pub(super) fn admit_syntax(
 	module: &syntax::Module,
 	limits: CompileLimits,
-) -> Result<usize, SemanticError> {
+) -> Result<(usize, usize), SemanticError> {
 	use retained::Heap as _;
-	preflight::check(module, limits)?;
+	let nodes = preflight::check(module, limits)?;
 	let syntax_bytes = retained::sum([std::mem::size_of::<syntax::Module>(), module.heap()?])?;
 	if syntax_bytes > limits.storage_bytes {
 		return Err(SemanticError::limit(
@@ -115,5 +115,5 @@ pub(super) fn admit_syntax(
 			"retained syntax exceeds storage budget",
 		));
 	}
-	Ok(syntax_bytes)
+	Ok((syntax_bytes, nodes))
 }

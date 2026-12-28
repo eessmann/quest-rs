@@ -110,6 +110,14 @@ pub(super) fn source(
 	module: &syntax::Module,
 	limits: CompileLimits,
 ) -> Result<(CheckedDraft, Vec<Import>), SemanticError> {
+	let (draft, declarations, _) = source_work(module, limits)?;
+	Ok((draft, declarations))
+}
+
+pub(super) fn source_work(
+	module: &syntax::Module,
+	limits: CompileLimits,
+) -> Result<(CheckedDraft, Vec<Import>, usize), SemanticError> {
 	let owner = ssa::ProgramId::fresh()?;
 	let region = RegionId::new(owner, 0);
 	let entry = BlockId::new(owner, 0);
@@ -200,6 +208,7 @@ pub(super) fn source(
 			gates,
 		},
 		compiler.imports,
+		compiler.nodes,
 	))
 }
 impl Compiler {

@@ -305,7 +305,7 @@ impl Rebase<'_> {
 				} else {
 					self.plan
 						.procedures
-						.get(region)
+						.get(&region.index())
 						.copied()
 						.unwrap_or_default()
 				};

@@ -31,7 +31,7 @@ macro_rules! tags {
         }
     };
 }
-tags!(pub(super) kind, RoutineKind, Unitary = 0, Numerical = 1, Effectful = 2);
+tags!(pub(crate) kind, RoutineKind, Unitary = 0, Numerical = 1, Effectful = 2);
 tags!(
 	pub(super) interface,
 	Interface,

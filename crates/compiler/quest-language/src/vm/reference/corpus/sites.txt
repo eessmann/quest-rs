@@ -93,6 +93,10 @@ crates/compiler/quest-language/src/semantic/linear/tests.rs#finite_fragment_pres
 crates/compiler/quest-language/src/semantic/linear/tests.rs#power_through_a_nested_numerical_oracle_keeps_order_but_adjoint_does_not Builder => numerical-adjoint
 crates/compiler/quest-language/src/semantic/stored/tests/structured.rs#feedback Builder,append_finite_fragment => !staged-source
 crates/compiler/quest-language/src/semantic/stored/tests/structured.rs#imported_mutable_row_and_last_return_observe_all_three_iterations Builder,Builder => !staged-source
+crates/compiler/quest-language/src/semantic/template/storage/tests/structured.rs#each_import_gets_its_own_scalar_even_when_both_are_called_read Builder,Builder => !staged-source
+crates/compiler/quest-language/src/semantic/template/storage/tests/structured.rs#repeated_procedure_returns_the_last_result_and_reuses_a_sparse_scalar Builder,Builder => !staged-source
+crates/compiler/quest-language/src/semantic/template/storage/tests/structured.rs#the_shared_bank_keeps_unused_channels_and_the_full_caller_extent Builder => !staged-source
+crates/compiler/quest-language/src/semantic/template/storage/tests/structured.rs#unused_views_cannot_gain_strength_or_swap_angle_and_wire_parameters Builder,Builder => !staged-source
 crates/compiler/quest-language/src/vm/coherent/tests/finite.rs#detached Builder => @missing-handlers
 crates/compiler/quest-language/src/vm/execution/tests.rs#checked_payload_barriers_and_signed_adjoint_oracles_keep_physical_order Builder => payload-barrier
 crates/compiler/quest-language/src/vm/execution/tests.rs#exact_storage_covers_deep_single_element_writes_and_one_short_rejects Builder => deep-array
