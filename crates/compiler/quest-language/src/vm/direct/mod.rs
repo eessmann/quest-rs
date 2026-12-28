@@ -254,14 +254,18 @@ fn validate<E>(
 	Ok(())
 }
 
+const fn slot_width(slot: &ssa::Slot<RoutineId>) -> usize {
+	match slot.ty {
+		Type::Qubit(width) if !slot.reference => width,
+		_ => 0,
+	}
+}
+
 fn allocate(slots: &[ssa::Slot<RoutineId>]) -> (Vec<Wires>, usize) {
 	let mut allocated_qubits = 0usize;
 	let mut allocation = Vec::with_capacity(slots.len());
 	for slot in slots {
-		let width = match slot.ty {
-			Type::Qubit(width) if !slot.reference => width,
-			_ => 0,
-		};
+		let width = slot_width(slot);
 		allocation.push(Wires {
 			base: allocated_qubits,
 			width,

@@ -95,6 +95,12 @@ struct MatrixPairId(usize);
 pub(super) enum Source<'a> {
 	Standalone(&'a NumericalOperator),
 	Capture(&'a NumericalOperator),
+	/// A raw finite operand shares the allocation index of bound routines.
+	Finite {
+		matrix: &'a NumericalOperator,
+		retained: usize,
+		lookup: usize,
+	},
 }
 
 type PairRequest = (NumericalOperator, Vec<bool>);
@@ -126,9 +132,14 @@ impl MatrixVariants {
 		inputs: &PreparationInputs,
 		budget: &mut Budget,
 	) -> Result<MatrixId> {
-		let (matrix, source_bytes) = match source {
-			Source::Standalone(matrix) => (matrix, matrix.bytes()),
-			Source::Capture(matrix) => (matrix, 0),
+		let (matrix, source_bytes, lookup) = match source {
+			Source::Standalone(matrix) => (matrix, matrix.bytes(), 0),
+			Source::Capture(matrix) => (matrix, 0, 0),
+			Source::Finite {
+				matrix,
+				retained,
+				lookup,
+			} => (matrix, retained, lookup),
 		};
 		execution::admit_native_unitary(matrix, inputs.fingerprint.validation_epsilon)?;
 		let recipe = MatrixRecipe::new(matrix, profile)?;
@@ -137,10 +148,15 @@ impl MatrixVariants {
 		}
 		let entries = matrix_entries(recipe)?;
 		if let Some(&id) = self.ids.get_profile(recipe) {
+			// A descriptor can already exist before a raw finite source is indexed.
+			if lookup != 0 {
+				budget.charge(Kind::NativeLookup, 0, lookup)?;
+			}
 			return Ok(id);
 		}
 		let existing = self.pair_ids.get_pair(recipe).copied();
 		let mut charge = MatrixCharge::profile(recipe, self.ids.is_empty())?;
+		charge.lookup = charge.lookup.checked_add(lookup).ok_or(Error::Overflow)?;
 		if existing.is_none() {
 			charge.add_pair(source_bytes, recipe, entries, inputs.gpu)?;
 		}

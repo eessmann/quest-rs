@@ -15,6 +15,7 @@ use quest_compile::{
 };
 
 pub(super) mod finite;
+mod structured;
 
 pub(super) struct FixedGates(Vec<(DispatchId, StaticGate)>);
 
@@ -178,6 +179,10 @@ pub(super) struct PreparedOperations {
 }
 
 impl PreparedOperations {
+	pub(super) const fn dispatch(&self) -> &PreparedDispatch {
+		&self.dispatch
+	}
+
 	pub(super) fn request(
 		requests: &mut Requests<'_>,
 		dispatch: &PreparedDispatch,
@@ -313,4 +318,4 @@ impl Constants {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
