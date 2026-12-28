@@ -23,6 +23,7 @@ use std::{
 pub(super) struct Effects {
 	pub frames: usize,
 	pub ordered: bool,
+	pub matrix: bool,
 	live: bool,
 }
 
@@ -64,6 +65,12 @@ pub(super) fn verify(locals: LocalRoutines<'_>) -> Result<CheckedGraph, Semantic
 			frames: 0,
 			ordered: locals.binding_order.contains(&routine.id),
 			live: routine.id == program.entry,
+			matrix: matches!(&routine.body, RoutineBody::Coherent(body) if
+				body.instructions.iter().any(|item|
+					item.modifiers.repeat.get() != 0 &&
+					matches!(item.operation, CoherentOperation::Matrix { .. })
+				)
+			),
 		});
 	}
 	let node = |id: RoutineId| NodeIndex::new(id.index());
@@ -165,6 +172,7 @@ impl CheckedGraph {
 		for &caller in order.iter().rev() {
 			let mut depth = 0;
 			let mut ordered = false;
+			let mut matrix = false;
 			for edge in graph.edges(caller) {
 				let child = self
 					.effects
@@ -172,6 +180,9 @@ impl CheckedGraph {
 					.ok_or_else(|| SemanticError::invalid("missing callee"))?;
 				depth = depth.max(child.frames);
 				ordered |= child.ordered;
+				// A detached coherent entry may have no path from main.
+				// Only live coherent edges contribute matrix requirements.
+				matrix |= edge.weight().cfg.is_none() && edge.weight().active && child.matrix;
 				if let Some(item) = edge.weight().cfg {
 					// Memory on a call means it has classical references. Their
 					// dynamic alias and index checks need order in the caller.
@@ -200,6 +211,7 @@ impl CheckedGraph {
 				.ok_or_else(|| SemanticError::invalid("missing caller"))?;
 			local.frames = frames;
 			local.ordered |= ordered;
+			local.matrix |= matrix;
 		}
 		Ok(())
 	}

@@ -4,12 +4,11 @@ use super::{Op, PreparedCall, Replay};
 use crate::ssa::{CoherentBody, CoherentInstruction};
 use std::ops::Range;
 
-pub(super) struct Frame<'a> {
-	body: &'a CoherentBody,
-	pub prepared: Option<PreparedCall<'a>>,
+pub(super) struct Frame {
+	pub profile: Option<crate::vm::direct::prepared::ProfileId>,
 	instructions: Range<usize>,
 	phases: Range<usize>,
-	slots: &'a [usize],
+	slots: Range<usize>,
 	pub controls: Range<usize>,
 	adjoint: bool,
 	remaining: usize,
@@ -49,35 +48,37 @@ impl Child {
 	}
 }
 
-impl<'a> Frame<'a> {
-	pub fn new(
+impl Frame {
+	pub const fn new<'a>(
 		replay: &Replay<'_, 'a>,
 		slots: &'a [usize],
 		controls: Range<usize>,
 		prepared: Option<PreparedCall<'a>>,
 		adjoint: bool,
-	) -> Result<Self, &'static str> {
-		let body = replay.body()?;
-		Ok(Self {
-			body,
-			prepared,
+	) -> Self {
+		let body = replay.body();
+		Self {
+			profile: match prepared {
+				Some(edge) => Some(edge.profile()),
+				None => None,
+			},
 			instructions: 0..body.instructions.len(),
 			phases: 0..body.phase.len(),
-			slots,
+			slots: 0..slots.len(),
 			controls,
 			adjoint,
 			remaining: 0,
 			part: 0,
-		})
+		}
 	}
 
-	fn phase(&mut self) -> Option<Event<'a>> {
+	fn phase<'a>(&mut self, body: &'a CoherentBody) -> Option<Event<'a>> {
 		let (index, position) = if self.adjoint {
 			(self.phases.clone().next_back()?, self.instructions.end)
 		} else {
 			(self.phases.clone().next()?, self.instructions.start)
 		};
-		let term = self.body.phase.get(index)?;
+		let term = body.phase.get(index)?;
 		if term.before_instruction != position {
 			return None;
 		}
@@ -92,10 +93,11 @@ impl<'a> Frame<'a> {
 		})
 	}
 
-	pub fn next(&mut self, replay: &Replay<'_, 'a>) -> Result<Option<Event<'a>>, &'static str> {
+	pub fn next<'a>(&mut self, replay: &Replay<'_, 'a>) -> Result<Option<Event<'a>>, &'static str> {
 		loop {
+			let body = replay.body();
 			if self.remaining == 0
-				&& let Some(phase) = self.phase()
+				&& let Some(phase) = self.phase(body)
 			{
 				return Ok(Some(phase));
 			}
@@ -105,19 +107,18 @@ impl<'a> Frame<'a> {
 				self.instructions.clone().next()
 			};
 			let Some(index) = index else { return Ok(None) };
-			let item = self
-				.body
-				.instructions
-				.get(index)
-				.ok_or("instruction index")?;
+			let item = body.instructions.get(index).ok_or("instruction index")?;
 			let n = item.linear_operands.len();
-			let (operands, rest) = if self.adjoint {
-				let start = self.slots.len().checked_sub(n).ok_or("operand suffix")?;
-				let (rest, operands) =
-					self.slots.split_at_checked(start).ok_or("operand suffix")?;
-				(operands, rest)
+			let slots = replay
+				.wire_slots()
+				.1
+				.get(self.slots.clone())
+				.ok_or("slot range")?;
+			let operands = if self.adjoint {
+				let start = slots.len().checked_sub(n).ok_or("operand suffix")?;
+				slots.get(start..).ok_or("operand suffix")?
 			} else {
-				self.slots.split_at_checked(n).ok_or("operand prefix")?
+				slots.get(..n).ok_or("operand prefix")?
 			};
 			let event = if self.remaining != 0 || replay.has_work(index)? {
 				Some(self.visit(Site {
@@ -132,10 +133,11 @@ impl<'a> Frame<'a> {
 			if self.remaining == 0 {
 				if self.adjoint {
 					self.instructions.next_back();
+					self.slots.end = self.slots.end.saturating_sub(n);
 				} else {
 					self.instructions.next();
+					self.slots.start = self.slots.start.saturating_add(n);
 				}
-				self.slots = rest;
 			}
 			if event.is_some() {
 				return Ok(event);
@@ -145,7 +147,7 @@ impl<'a> Frame<'a> {
 
 	// A repeated instruction resumes here after each child. A leaf can
 	// dispatch all its repetitions while the same request is borrowed.
-	const fn visit(&mut self, mut site: Site<'a>) -> Result<Event<'a>, &'static str> {
+	const fn visit<'a>(&mut self, mut site: Site<'a>) -> Result<Event<'a>, &'static str> {
 		let (child, parts) = match site.item.operation {
 			Op::Gate { .. } | Op::Matrix { .. } => return Ok(Event::Leaf(site)),
 			Op::Fence => return Err("fence has no dispatch"),

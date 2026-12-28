@@ -69,28 +69,27 @@ the test.
 ### Accounting for Rust construction sites
 
 [The site inventory](sites.txt) records file, enclosing function, and the
-sequence of construction calls in source order. The 123 functions with
-builder or import calls contain 169 matches. The scanner also tracks
-manually constructed captures and finite statements. These account for six
-more matches across five additional functions and one already counted.
-The scanner requires parentheses on method calls. This excludes six
-`.region` field reads across four functions.
+sequence of construction calls in source order. The 159 functions with
+builder or import calls contain 223 matches. The scanner also tracks
+manually constructed captures and finite statements. These account for seven
+more matches across six additional functions and one already counted.
+Method calls require parentheses, so the scanner excludes `.region` field reads.
 
 | Match | Occurrences |
 | --- | ---: |
-| `Builder` construction, including five thread and two temporary directory builders | 35 |
-| `ProgramBuilder` construction | 30 |
+| `Builder` construction, including five thread and two temporary directory builders | 74 |
+| `ProgramBuilder` construction | 39 |
 | `Program::from_region` and `Program::from_bound_region` | 55 and 29 |
-| `.region()` and `.append_finite_fragment()` | 6 and 4 |
+| `.region()` and `.append_finite_fragment()` | 10 and 6 |
 | `.into_executable()` and `.into_verified()` | 5 each |
-| `ExpressionKind::Capture` and `StatementKind::Finite` | 3 each |
+| `ExpressionKind::Capture` and `StatementKind::Finite` | 4 and 3 |
 
 After `=>`, each fixture ID names a family in [built.rs](built.rs),
 [built/extra.rs](built/extra.rs) or [constructed](numerical/constructed).
 A suffix such as `:2` requires the indicated number of fixtures across the
 family. Repeated IDs reuse identical inputs. For example, several collective
 tests prepare the same Bell program. The test checks the complete list of
-128 functions and the counts of all 105 families, totalling 305 fixtures. A fixture
+165 functions and the counts of all 110 families, totalling 312 fixtures. A fixture
 can execute multiple input rows. The captured Rx/Rz broadcast runs the
 deterministic property generator and both signs of every generated angle.
 The manually edited pair gate uses the 0.375 capture. The finite conditional
@@ -100,7 +99,7 @@ The following markers account for sites with no separate fixture.
 
 | Marker | Disposition |
 | --- | --- |
-| `@missing-handlers`, `@power-limits` | [Dedicated comparisons](../tests.rs) exercise failures with backend or resource constraints. |
+| `@missing-handlers`, `@power-limits` | [Dedicated comparisons](../tests.rs) exercise failures with backend or resource constraints. The [finite caller test](../../coherent/tests/finite.rs) runs a selected H on a gate-only backend despite an unrelated channel in main. A selected call that reaches a matrix must require a matrix handler before its first gate. |
 | `!thread`, `!tempdir`, `!pattern` | Thread or temporary directory construction and syntax pattern matching. |
 | `!loaded`, `!staged-source` | Loading an existing artifact or advancing a source already counted in the literal inventory. |
 | `!foreign`, `!readonly`, `!alias`, `!invalid-procedure`, `!invalid-cast` | The builder tests require rejection of those handles, accesses, signatures or conversions. |

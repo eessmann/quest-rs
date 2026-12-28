@@ -96,6 +96,7 @@ impl BoundPower {
 
 /// Debit the admitted steps once before the first effect. The iterator
 /// then needs only the current repetition and lane, with no expansion.
+#[derive(Clone, Copy)]
 pub struct Broadcast {
 	steps: usize,
 	width: NonZeroUsize,

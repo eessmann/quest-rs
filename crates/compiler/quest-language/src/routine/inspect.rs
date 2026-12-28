@@ -18,6 +18,7 @@ pub struct RoutineDefinition<'a> {
 	body: &'a CoherentBody,
 	parameters: &'a [SlotId],
 	frames: usize,
+	pub(crate) matrix_required: bool,
 }
 
 #[must_use]
@@ -57,6 +58,7 @@ impl<'a> RoutineDefinition<'a> {
 			body,
 			parameters: &row.parameters,
 			frames: owner.call_frames(id)?,
+			matrix_required: owner.coherent_matrix(id)?,
 		})
 	}
 

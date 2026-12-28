@@ -18,7 +18,8 @@ use crate::{
 		bindings::{Action, Site},
 	},
 };
-use frame::{Event, Frame};
+use frame::{Definition, Event, Frame};
+pub(super) use replay::Checked;
 pub use replay::{Admitted, Replay};
 use scalars::{Evaluation, Scalars, formals};
 use std::num::NonZeroUsize;
@@ -36,6 +37,19 @@ pub struct Progress<'a> {
 	pub completed_resets: usize,
 }
 
+impl Progress<'_> {
+	pub(in crate::vm) fn error<E>(self, cause: RuntimeCause<E>) -> RuntimeError<E> {
+		RuntimeError {
+			cause,
+			block: self.context.last().map(|ctx| ctx.block),
+			instruction: Some(self.instruction),
+			span: self.span.map(Box::new),
+			context: self.context.into(),
+			completed_measurements: self.completed_measurements,
+			completed_resets: self.completed_resets,
+		}
+	}
+}
 #[derive(Clone, Copy)]
 pub struct Invocation<'a> {
 	pub routine: RoutineId,
@@ -44,92 +58,47 @@ pub struct Invocation<'a> {
 	pub angles: &'a [f64],
 }
 
-pub struct Bindings<'a> {
+mod storage;
+pub use storage::Bindings;
+pub(super) use storage::{Index, Layout, Storage};
+
+/// A short borrow of the immutable table and the shared work buffers. No
+/// reference into a program survives a change of publication.
+struct Session<'b, 'a> {
 	program: &'a VerifiedRoutineProgram,
 	limits: InterpreterLimits,
-	stack: Vec<Frame<'a>>,
-	scalars: Scalars<'a>,
-	seen: Vec<bool>,
-	nonempty: Vec<bool>,
+	stack: &'b mut Vec<Frame>,
+	scalars: Scalars<'b, 'a>,
+	seen: &'b mut [bool],
+	nonempty: &'b mut [bool],
 	steps: usize,
 }
 
 type Result<T, E> = std::result::Result<T, RuntimeCause<E>>;
 
-impl<'a> Bindings<'a> {
-	// This is the caller's contribution to peak live storage. The VM
-	// separately reserves its enclosing context and quantum walk.
-	pub fn storage_bytes(
-		program: &VerifiedRoutineProgram,
-		limits: InterpreterLimits,
-	) -> Option<usize> {
-		let table = program.program();
-		let depth = limits.call_frames.min(table.routines.len());
-		depth
-			.checked_mul(const { size_of::<Frame>() + size_of::<RuntimeContext>() })?
-			.checked_add(Scalars::bytes(table, limits.storage_bytes)?)?
-			.checked_add(table.slots.len())?
-			.checked_add(table.routines.len())?
-			.checked_add(size_of::<SourceSpan>())
-	}
-	pub fn new<E>(
-		program: &'a VerifiedRoutineProgram,
-		limits: InterpreterLimits,
-	) -> std::result::Result<Self, RuntimeError<E>> {
-		let depth = limits.call_frames.min(program.program().routines.len());
-		if Self::storage_bytes(program, limits).is_none_or(|n| n > limits.storage_bytes) {
-			return Err(super::Fault::bare(RuntimeCause::StorageLimit).finish());
-		}
-		let mut stack = Vec::new();
-		stack
-			.try_reserve_exact(depth)
-			.map_err(|_| super::Fault::bare(RuntimeCause::Allocation).finish())?;
-		let scalars = Scalars::new(program).map_err(|cause| super::Fault::bare(cause).finish())?;
-		let mut seen = Vec::new();
-		seen.try_reserve_exact(program.program().slots.len())
-			.map_err(|_| super::Fault::bare(RuntimeCause::Allocation).finish())?;
-		seen.resize(program.program().slots.len(), false);
-		let mut nonempty = Vec::new();
-		nonempty
-			.try_reserve_exact(program.program().routines.len())
-			.map_err(|_| super::Fault::bare(RuntimeCause::Allocation).finish())?;
-		nonempty.resize(program.program().routines.len(), false);
-		Ok(Self {
-			program,
-			limits,
-			stack,
-			scalars,
-			seen,
-			nonempty,
-			steps: 0,
-		})
-	}
-
-	pub fn admit<E>(
-		&mut self,
+impl<'b, 'a> Session<'b, 'a> {
+	fn admit<E>(
+		mut self,
 		call: Invocation<'_>,
 		progress: Progress<'_>,
-	) -> std::result::Result<Admitted<'_, 'a>, RuntimeError<E>> {
+	) -> std::result::Result<Admitted<'b, 'a>, RuntimeError<E>> {
 		self.steps = progress.steps;
-		self.stack.clear();
 		let broadcast = self
 			.walk(call, progress.context.len())
 			.map_err(|cause| self.error(&progress, cause))?;
-		Ok(Admitted {
-			bindings: self,
-			broadcast,
-		})
+		self.finish(broadcast)
+			.map_err(|why| progress.error(RuntimeCause::InvalidVerifiedProgram(why)))
 	}
 
 	fn error<E>(&self, progress: &Progress<'_>, cause: RuntimeCause<E>) -> RuntimeError<E> {
 		let mut context =
 			Vec::with_capacity(progress.context.len().saturating_add(self.stack.len()));
 		context.extend_from_slice(progress.context);
-		let mut instruction = progress.context.last().map(|_| progress.instruction);
+		let mut instruction = Some(progress.instruction);
 		let mut span = progress.span;
-		for frame in &self.stack {
+		for frame in self.stack.iter() {
 			let id = frame.id;
-			if let Some(index) = frame.block_index() {
+			if let Some(index) = frame.block_index(self.program.program()) {
 				context.push(RuntimeContext {
 					region: RegionId::new(id.owner(), id.index()),
 					block: BlockId::new(id.owner(), index),
@@ -171,9 +140,10 @@ impl<'a> Bindings<'a> {
 			return Err(RuntimeCause::FrameLimit);
 		}
 		self.charge(1)?;
-		let frame = Frame::new(self.program.program(), id, repeat, twice)?;
-		let source = frame.source.is_some();
-		self.stack.push(frame);
+		let source = Definition::new(self.program.program(), id)?
+			.source
+			.is_some();
+		self.stack.push(Frame::new(id, source, repeat, twice));
 		if source {
 			self.charge(1)?;
 		}
@@ -184,11 +154,7 @@ impl<'a> Bindings<'a> {
 	// Synthetic sites have one binding step and only charge actual leaves
 	// at replay. The enclosing source call still pays for its child.
 	fn dispatch<E>(&mut self, count: usize) -> Result<(), E> {
-		if self
-			.stack
-			.last()
-			.is_some_and(|frame| frame.source.is_some())
-		{
+		if self.stack.last().is_some_and(|frame| frame.source) {
 			self.charge(count)?;
 		}
 		self.replay_count(count)
@@ -322,14 +288,14 @@ impl<'a> Bindings<'a> {
 	fn lane<E>(&mut self, routine: RoutineId, depth: usize) -> Result<usize, E> {
 		self.push(routine, depth, 1, false)?;
 		while let Some(frame) = self.stack.last_mut() {
-			let body = frame.body;
-			match frame.next()? {
+			let def = Definition::new(self.program.program(), frame.id)?;
+			match frame.next(&def)? {
 				Event::Source(items, action) => {
 					self.charge(1)?;
 					for item in items {
-						self.scalars.evaluate(item)?;
+						self.scalars.evaluate(def.instructions, item)?;
 					}
-					self.checkpoint(body, action, depth)?;
+					self.checkpoint(def.body, action, depth)?;
 				}
 				Event::NextBlock => {
 					self.charge(1)?;
@@ -341,7 +307,7 @@ impl<'a> Bindings<'a> {
 				}
 				Event::Scalar(item) => {
 					self.charge(1)?;
-					self.scalars.evaluate(item)?;
+					self.scalars.evaluate(def.instructions, item)?;
 				}
 				Event::Phase(term) => {
 					self.charge(1)?;
@@ -354,7 +320,7 @@ impl<'a> Bindings<'a> {
 					self.operation(item, ordinal, depth)?;
 				}
 				Event::Return => {
-					if frame.source.is_some() {
+					if frame.source {
 						self.charge(1)?;
 					}
 					let done = self
@@ -384,7 +350,7 @@ impl<'a> Bindings<'a> {
 		Err(RuntimeCause::InvalidVerifiedProgram("missing root"))
 	}
 
-	fn walk<E>(&mut self, call: Invocation<'_>, depth: usize) -> Result<Broadcast, E> {
+	fn bind_root<E>(&mut self, call: Invocation<'_>) -> Result<(), E> {
 		let table = self.program.program();
 		let root = table
 			.routine(call.routine)
@@ -395,6 +361,11 @@ impl<'a> Bindings<'a> {
 		for (id, &value) in formals(table, &root.parameters).zip(call.angles) {
 			self.scalars.assign(id, value)?;
 		}
+		Ok(())
+	}
+
+	fn walk<E>(&mut self, call: Invocation<'_>, depth: usize) -> Result<Broadcast, E> {
+		self.bind_root(call)?;
 		let mut total = 0usize;
 		for _ in 0..call.width.get() {
 			total = total.saturating_add(self.lane(call.routine, depth)?);
@@ -405,7 +376,7 @@ impl<'a> Bindings<'a> {
 			self.limits.steps.saturating_sub(self.steps),
 		)?;
 		self.charge(broadcast.steps())?;
-		self.stack.push(Frame::new(table, call.routine, 1, false)?);
+		self.stack.push(Frame::new(call.routine, false, 1, false));
 		Ok(broadcast)
 	}
 }
