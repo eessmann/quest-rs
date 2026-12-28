@@ -18,6 +18,8 @@ use quest_compile::language::{
 	},
 };
 
+use std::borrow::Borrow;
+
 pub(in crate::execution) struct FiniteOperations {
 	calls: PreparedInvocations,
 	groups: Vec<Group>,
@@ -35,23 +37,26 @@ struct Group {
 	reason = "Preserve VM progress and the original backend error by value without allocating in committed replay"
 )]
 impl FiniteOperations {
-	pub(in crate::execution) fn request<'a>(
+	pub(in crate::execution) fn request(
 		requests: &mut Requests<'_>,
-		calls: impl ExactSizeIterator<Item = &'a BoundInvocation> + Clone,
+		calls: &[impl Borrow<BoundInvocation>],
 		observe: impl FnMut(ProfileOperation<'_>, Option<usize>),
 	) -> Result<Self> {
-		for call in calls.clone() {
-			requests.routine(call)?;
+		for call in calls {
+			requests.routine(call.borrow())?;
 		}
-		let calls = PreparedInvocations::observe(calls, requests.remaining()?, observe).map_err(
-			|error| match error.cause {
-				RuntimeCause::StorageLimit => Error::Circuit(quest_compile::Error::StorageLimit),
-				RuntimeCause::Allocation => Error::Allocation,
-				RuntimeCause::DispatchIdExhausted => Error::Overflow,
-				RuntimeCause::InvalidVerifiedProgram(message) => Error::Value(message),
-				_ => Error::Value("invalid finite dispatch"),
-			},
-		)?;
+		let calls = PreparedInvocations::observe(
+			calls.iter().map(Borrow::borrow),
+			requests.remaining()?,
+			observe,
+		)
+		.map_err(|error| match error.cause {
+			RuntimeCause::StorageLimit => Error::Circuit(quest_compile::Error::StorageLimit),
+			RuntimeCause::Allocation => Error::Allocation,
+			RuntimeCause::DispatchIdExhausted => Error::Overflow,
+			RuntimeCause::InvalidVerifiedProgram(message) => Error::Value(message),
+			_ => Error::Value("invalid finite dispatch"),
+		})?;
 		requests.scratch(calls.scratch_bytes())?;
 		requests.fixed(
 			calls

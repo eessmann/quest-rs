@@ -70,8 +70,7 @@ fn fixed_lanes_and_both_directions_of_a_shared_body_reuse_constant_actions() -> 
 		&[],
 	)?;
 	let mut requests = Requests::new(&environment.resources.preparation_inputs()?, 3)?;
-	let mut finite =
-		super::finite::FiniteOperations::request(&mut requests, std::iter::once(&call), |_, _| {})?;
+	let mut finite = super::finite::FiniteOperations::request(&mut requests, &[&call], |_, _| {})?;
 	let active = requests.admit()?;
 	verify_eq!(active.preparation_report().matrix_variants, 1)?;
 	verify_eq!(active.preparation_report().static_gates, 0)?;
@@ -692,11 +691,8 @@ fn detached_h(
 		&[],
 	)?;
 	let mut selected_requests = Requests::new(&inputs, 3)?;
-	let mut prepared = super::finite::FiniteOperations::request(
-		&mut selected_requests,
-		[&call].into_iter(),
-		|_, _| {},
-	)?;
+	let mut prepared =
+		super::finite::FiniteOperations::request(&mut selected_requests, &[&call], |_, _| {})?;
 	let active = selected_requests.admit()?;
 	verify_eq!(prepared.prepared_routine_profiles(), 1)?;
 	verify_eq!(active.preparation_report().static_gates, 1)?;

@@ -721,7 +721,7 @@ fn observed_gate_uses_combine_shared_roots_and_preserve_ordered_controls() -> Re
 	})?;
 	verify_eq!(observed, [(GateKind::X, None)])?;
 	let first = plan.sites().next().or_fail()?;
-	let mut count = super::Counter::default();
-	plan.run(first, progress(), InterpreterLimits::default(), &mut count)?;
-	verify_eq!(count.0, 1)
+	let mut trace = Trace::default();
+	plan.run(first, progress(), InterpreterLimits::default(), &mut trace)?;
+	verify_eq!(trace.0, vec![(GateKind::X, vec![], vec![0], vec![], false)])
 }

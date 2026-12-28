@@ -21,11 +21,26 @@ fn exact_peak_rejects_one_byte_less_and_retry_keeps_another_owner_live() -> Resu
 	let inputs = environment.resources.preparation_inputs()?;
 	let mut calls = select_calls(Matrix::Admitted, 2, [true, false])?.to_vec();
 	calls.extend(angle_calls()?);
+	// The caller already owns its site list. With no remaining budget
+	// even the first attempt must refuse before allocating anything.
+	let mut zero = inputs;
+	zero.available = 0;
+	let mut requests = Requests::new(&zero, 4)?;
+	let roots = calls.iter().collect::<Vec<_>>();
+	let mut failed = None;
+	let refusal = allocation_counter::measure(|| {
+		failed = Some(FiniteOperations::request(&mut requests, &roots, |_, _| {}));
+	});
+	verify_true!(matches!(
+		failed.or_fail()?,
+		Err(Error::Circuit(quest_compile::Error::StorageLimit))
+	))?;
+	verify_eq!(refusal.count_total, 0)?;
 	let prepare = |available| -> crate::Result<_> {
 		let mut inputs = inputs;
 		inputs.available = available;
 		let mut requests = Requests::new(&inputs, 4)?;
-		let operations = FiniteOperations::request(&mut requests, calls.iter(), |_, _| {})?;
+		let operations = FiniteOperations::request(&mut requests, &calls, |_, _| {})?;
 		Ok((operations, requests.admit()?))
 	};
 	// The bounded language walk can refuse a byte allowance before
@@ -106,7 +121,7 @@ fn one_and_a_million_matrix_uses_share_the_same_preparation_and_warm_storage() -
 		)?;
 		let prepare = || -> crate::Result<_> {
 			let mut requests = Requests::new(&inputs, 1)?;
-			let ops = FiniteOperations::request(&mut requests, std::iter::once(&call), |_, _| {})?;
+			let ops = FiniteOperations::request(&mut requests, &[&call], |_, _| {})?;
 			Ok((ops, requests.admit()?))
 		};
 		let mut result = None;
@@ -201,7 +216,7 @@ fn affine_replay_reuses_the_charged_scratch_across_repetitions() -> Result<()> {
 			&[(actual, 3.0)],
 		)?;
 		let mut requests = Requests::new(&environment.resources.preparation_inputs()?, 1)?;
-		let mut ops = FiniteOperations::request(&mut requests, std::iter::once(&call), |_, _| {})?;
+		let mut ops = FiniteOperations::request(&mut requests, &[&call], |_, _| {})?;
 		let admitted = requests.admit()?;
 		let (_held, uploads) = admitted.reserve(&environment.resources)?;
 		let pools = admitted.materialize()?;

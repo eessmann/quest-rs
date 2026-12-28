@@ -56,7 +56,7 @@ fn unrelated_local_capture_zero_uses_its_own_matrix_and_actual_wires() -> Result
 	let environment = Environment::builder().build()?;
 	let mut requests = Requests::new(&environment.resources.preparation_inputs()?, 3)?;
 	let mut observed = Vec::new();
-	let mut prepared = FiniteOperations::request(&mut requests, calls.iter(), |op, visits| {
+	let mut prepared = FiniteOperations::request(&mut requests, &calls, |op, visits| {
 		if let ProfileOperation::Matrix(_, signs) = op {
 			observed.push((signs.values().collect::<Vec<_>>(), visits));
 		}
@@ -121,7 +121,7 @@ fn raw_and_nested_profiles_pay_once_for_each_live_matrix_allocation() -> Result<
 		if first {
 			add_raw(&mut requests)?;
 		}
-		let _operations = FiniteOperations::request(&mut requests, calls.iter(), |_, _| {})?;
+		let _operations = FiniteOperations::request(&mut requests, &calls, |_, _| {})?;
 		if !first {
 			add_raw(&mut requests)?;
 		}
@@ -152,7 +152,7 @@ fn raw_and_nested_profiles_pay_once_for_each_live_matrix_allocation() -> Result<
 		if first {
 			requests.finite_matrix(&eligible, &[false, true])?;
 		}
-		let _operations = FiniteOperations::request(&mut requests, calls.iter(), |_, _| {})?;
+		let _operations = FiniteOperations::request(&mut requests, &calls, |_, _| {})?;
 		if !first {
 			requests.finite_matrix(&eligible, &[false, true])?;
 		}
@@ -204,7 +204,7 @@ fn checked_sites_restore_parameters_and_reject_foreign_proofs_before_effects() -
 	let mut library = GateRecipeLibrary::default();
 	let mut requests = Requests::new(&inputs, 3)?.with_library(Some(&mut library));
 	let mut observed = Vec::new();
-	let mut ops = FiniteOperations::request(&mut requests, calls.iter(), |op, visits| {
+	let mut ops = FiniteOperations::request(&mut requests, &calls, |op, visits| {
 		if let ProfileOperation::Gate(gate, signs) = op {
 			observed.push((gate, signs.values().collect::<Vec<_>>(), visits));
 		}
@@ -236,7 +236,7 @@ fn checked_sites_restore_parameters_and_reject_foreign_proofs_before_effects() -
 	verify_eq!(error.completed_measurements, 2)?;
 	verify_eq!(error.completed_resets, 1)?;
 	let mut other = Requests::new(&inputs, 3)?;
-	let mut foreign = FiniteOperations::request(&mut other, calls.iter(), |_, _| {})?;
+	let mut foreign = FiniteOperations::request(&mut other, &calls, |_, _| {})?;
 	let mut vector = environment.state_vector(QubitCount::new(3)?)?;
 	let error = foreign
 		.run_checked(first, &mut vector, &pools)
@@ -407,7 +407,7 @@ fn select_columns(
 	let calls = select_calls(kind, repeat, signs)?;
 	let mut requests = Requests::new(&environment.resources.preparation_inputs()?, 4)?;
 	let mut expected = BTreeMap::new();
-	let mut ops = FiniteOperations::request(&mut requests, calls.iter(), |op, visits| {
+	let mut ops = FiniteOperations::request(&mut requests, &calls, |op, visits| {
 		let (gate, signs) = match op {
 			ProfileOperation::Gate(g, s) => (Some(g), s),
 			ProfileOperation::Matrix(_, s) => (None, s),
