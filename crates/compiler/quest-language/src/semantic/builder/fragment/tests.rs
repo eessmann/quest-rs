@@ -664,10 +664,13 @@ fn affine_calls_charge_the_temporary_peak_once_and_preserve_rounding() -> Result
 	let inputs = RunInputs::default();
 	let mut budget = None;
 	for (count, value, expected) in [
-		(1, -0.0, 0x3fdc_b91f_3bbb_a140_u64),
-		(32, 3.0, 0x4003_9723_e777_7428_u64),
+		(1, 0_i32, 0x3fdc_b91f_3bbb_a140_u64),
+		(32, 3, 0x4003_9723_e777_7428_u64),
 	] {
-		let linked = linked_rotation(&routine, value, false, count)?;
+		let mut source = Records::with_limits(3, 0, ProgramLimits::default())?;
+		let argument = Angle::affine(value.into(), 0.into())?;
+		let call = bind_call(&mut source, &routine, argument, false, count)?;
+		let linked = linked_call(source.owner(), &[call])?;
 		let run = linked.verified().runnable().or_fail()?;
 		let bytes = direct::runtime_storage(run, defaults.call_frames).or_fail()?;
 		verify_eq!(*budget.get_or_insert(bytes), bytes)?;
