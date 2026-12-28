@@ -10,7 +10,7 @@ tests supply the guide's code snippets.
 | Grace Hopper with manual/Spack dependencies | [Grace Hopper setup](grace-hopper.md) |
 | Public interfaces and examples | [Interface matrix](book/src/interfaces.md) |
 | Compiler design and migration | [Checked programs and effects](adr/0039-carry-checked-facts-to-their-consumers.md) and [the SSA migration plan](adr/0033-passes-work-on-sections-and-region-types-retire-last.md#order) |
-| Portable gates and deployment limits | [Gate-based preparation](adr/0041-prepare-gate-circuits-for-the-actual-deployment.md) and [migration checks](adr/0033-passes-work-on-sections-and-region-types-retire-last.md#carry-the-checks-through-the-migration) |
+| Backend ownership, initial states and portable gates | [Who owns the state](adr/0041-prepare-gate-circuits-for-the-actual-deployment.md#the-backend-owns-the-quantum-state), [initialisation tests](testing-plan.md#test-state-ownership) and [migration checks](adr/0033-passes-work-on-sections-and-region-types-retire-last.md#carry-the-checks-through-the-migration) |
 | Domain import migration guide | [Domain import migration](domain-import-migration.md) |
 | Beam scheduling and crate domains | [ADR 0023](adr/0023-schedule-bounded-beam-search-and-organize-crate-domains.md) |
 | Workspace crate layout and thin-wrapper folds | [ADR 0024](adr/0024-group-workspace-crates-and-fold-thin-wrappers.md) |

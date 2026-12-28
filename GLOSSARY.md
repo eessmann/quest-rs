@@ -412,6 +412,12 @@ The typed outcome of one dispatched worker request, distinguishing an admitted i
 
 ## Preparation
 
+**Initial state loading**:
+Establishing the requested state before a run, through a backend initialiser or a circuit from a known starting state.
+
+**Coherent state preparation**:
+A circuit operation whose action is defined on every input. Its controls and adjoint must preserve that action, including phase. Agreement on the initial state alone is insufficient.
+
 **Backend requirements**:
 The optional operations that a run may reach from the entry region. Both sides of a branch count, even when an input selects only one.
 

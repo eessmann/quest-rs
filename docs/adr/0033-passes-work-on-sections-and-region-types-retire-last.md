@@ -32,10 +32,14 @@ can proceed in parallel. Both precede QSVT, which also uses the
 [Pauli gates](https://github.com/eessmann/quest-rs/issues/144), the Pauli
 types and the shared query schedule.
 
-[ADR 0041](0041-prepare-gate-circuits-for-the-actual-deployment.md) changes the destination for execution. Step 4 can keep existing
-paths during the routine migration. The QSVT change removes the custom
-amplitude kernels when the replacement circuits land. Preserve the
-logical query count and report preparation time, warm time, executed gates
+[ADR 0041](0041-prepare-gate-circuits-for-the-actual-deployment.md) assigns
+live state to the backend. Step 4 can keep existing paths during the
+routine migration. In #265 use the backend's initialiser when available
+and otherwise admit a circuit from a known starting state. In #266
+use a supported projection or its admitted equivalent. In #146 remove
+custom amplitude kernels and keep coherent state preparation inside the
+circuit. Preserve the logical query count and report preparation time,
+warm time, executed gates
 and peak storage. A measured slowdown for this transition is permitted.
 
 ### Carry the checks through the migration
@@ -57,9 +61,9 @@ exhaustive cases, independent verifiers and measurements.
 | [Pauli strings and sums](https://github.com/eessmann/quest-rs/issues/143) | Generate short products and exact weighted sums. Compare the full matrix, including the power of i returned by multiplication, with independently constructed matrices. |
 | [Pauli gates and rotations](https://github.com/eessmann/quest-rs/issues/144) | Keep the [exhaustive small cases](0032-a-pauli-rotation-is-a-core-operation-beside-the-gate-registry.md). Distinguish P from −iP under control. Check direct calls and decompositions. |
 | [Trotter formulas](https://github.com/eessmann/quest-rs/issues/145) | Vary term order and angles at each formula order. Independently reconstruct the bound from the actual rotations. |
-| [Gate preparation](https://github.com/eessmann/quest-rs/issues/265) | Force direct execution, reuse of structure, general synthesis and refusal with the same public preparation interfaces. Check whole-program error and strict sampling. |
-| [Projection](https://github.com/eessmann/quest-rs/issues/266) | Compare the unnormalised component and the coherent two-sector rotation separately with independent matrices. |
-| [QSVT](https://github.com/eessmann/quest-rs/issues/146) | Generate small encodings and both degree parities. Compare gate execution with the independent dense two-branch definition. Exercise sharded inputs on one, two and four ranks. Exercise a changed replay after admission. Keep success-sector evidence separate from whole-program bounds. |
+| [Gate preparation](https://github.com/eessmann/quest-rs/issues/265) | [Exercise initialisation](../testing-plan.md#test-state-ownership) with and without a loader. Force direct gates, reuse of structure, general synthesis and refusal. Check whole-program error and strict sampling. |
+| [Projection](https://github.com/eessmann/quest-rs/issues/266) | Compare the unnormalised component and the coherent two-sector rotation separately with independent matrices. Reject unsupported projection even with amplitude getters and setters. |
+| [QSVT](https://github.com/eessmann/quest-rs/issues/146) | Generate small encodings and both degree parities. Check coherent preparation on all basis columns with loading disabled during execution. Compare gate execution with the independent dense two-branch definition. Exercise sharded inputs on one, two and four ranks. Exercise a changed replay after admission. Keep success-sector evidence separate from whole-program bounds. |
 
 Use the [Kani pilot](../testing-plan.md#2-pilot-kani-on-the-same-boundary)
 as a model for bounded checks such as overflow when multiplying a gate
