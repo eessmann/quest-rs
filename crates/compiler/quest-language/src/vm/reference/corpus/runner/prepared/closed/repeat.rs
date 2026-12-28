@@ -124,7 +124,58 @@ fn closed_unused_mutable_argument_shares_a_fixed_repeat() -> Result<()> {
 		"gate pulse(theta) a { rz(1.0/theta) a; }
 		def step(qubit a, mutable array[int,2] row) { pulse(0.125) a; }
 		array[int,2] data={1,2}; qubit q; step(q,data);",
-	)?)
+	)?)?;
+	// Run the bounded allocation probe first so that loss of sharing
+	// fails immediately, before testing the extreme step ceiling.
+	let initial = source(
+		"gate pulse a { x a; }
+		def step(qubit a, mutable array[int,2] row) { pulse a; }
+		array[int,2] data={1,2}; qubit q; step(q,data);",
+	)?;
+	let limits = InterpreterLimits::default();
+	let one = run(&initial, limits)?.steps;
+	let two = run(&repeated(&initial, 2)?, limits)?.steps;
+	let period = two.checked_sub(one).or_fail()?;
+	// Project the limit into the same position in an early invocation.
+	// The direct run will need at most three bodies to reach this point.
+	let residual = usize::MAX
+		.checked_sub(one)
+		.and_then(|n| n.checked_rem(period))
+		.or_fail()?;
+	let early = InterpreterLimits {
+		steps: one.checked_add(residual).or_fail()?,
+		..limits
+	};
+	let program = repeated(&initial, usize::MAX)?;
+	let entry = program.runnable().or_fail()?;
+	let expected = direct::run(entry, &mut Trace::default(), &RunInputs::default(), early)
+		.err()
+		.or_fail()?;
+	let dispatch = prepare_dispatch(entry, limits)?;
+	let huge = InterpreterLimits {
+		steps: usize::MAX,
+		..limits
+	};
+	let actual = dispatch
+		.close(huge, usize::MAX, Trace::MATRIX, |_| {})
+		.err()
+		.or_fail()?;
+	verify_true!(matches!(expected.cause, RuntimeCause::StepLimit))?;
+	verify_true!(matches!(actual.cause, RuntimeCause::StepLimit))?;
+	verify_eq!(
+		(
+			actual.block,
+			actual.instruction,
+			actual.span,
+			actual.context
+		),
+		(
+			expected.block,
+			expected.instruction,
+			expected.span,
+			expected.context
+		)
+	)
 }
 
 #[gtest]
@@ -143,4 +194,119 @@ fn closed_forwarded_reads_and_local_writes_keep_the_outer_binding() -> Result<()
 		array[int,2,2] data={{9,8},{1,2}}; qubit q;
 		output int last=step(q,data[1]);",
 	)?)
+}
+
+#[gtest]
+fn closed_forwarded_writes_change_angle_bits_and_the_last_return() -> Result<()> {
+	use crate::vm::ClassicalValue;
+	for initial in [0.0_f64, -0.0, 0.125, -0.125] {
+		let program = source(&format!(
+			"gate pulse(theta) a {{ rz(theta) a; }}
+			def toggle(qubit a, mutable array[float[64],2] row) -> float[64] {{
+				pulse(row[0]) a;
+				row[0] = -row[0];
+				return row[0];
+			}}
+			def step(qubit a, mutable array[float[64],2,2] grid) -> float[64] {{
+				return toggle(a,grid[1]);
+			}}
+			array[float[64],2,2] data={{{{0.375,0.5}},{{{initial:?},0.25}}}};
+			qubit q; output float[64] last=step(q,data);"
+		))?;
+		let bits = |index: usize| {
+			if index.is_multiple_of(2) {
+				initial.to_bits()
+			} else {
+				(-initial).to_bits()
+			}
+		};
+		for count in [3, 4] {
+			let checked = repeated(&program, count)?;
+			let limits = InterpreterLimits::default();
+			let expected = run(&checked, limits)?;
+			let dispatch = prepare_dispatch(checked.runnable().or_fail()?, limits)?;
+			let exact = InterpreterLimits {
+				steps: expected.steps,
+				..limits
+			};
+			let mut closed = dispatch.close(exact, usize::MAX, Trace::MATRIX, |_| {})?;
+			verify_eq!(closed.output(), &expected)?;
+			let Some(ClassicalValue::Scalar(last)) = closed.output().outputs.get("last") else {
+				return fail!("missing final result");
+			};
+			verify_eq!(last.to_f64()?.to_bits(), bits(count))?;
+			let mut trace = Trace::default();
+			closed.replay(&mut trace)?;
+			verify_eq!(trace.gates.len(), count)?;
+			for (index, request) in trace.gates.iter().enumerate() {
+				verify_eq!(request.parameters, [bits(index)])?;
+			}
+		}
+	}
+	Ok(())
+}
+
+#[gtest]
+fn closed_forwarded_write_exposes_the_next_binding_failure() -> Result<()> {
+	use crate::classical::ValueError;
+	let program = repeated(
+		&source(
+			"gate pulse(theta) a { rz(1.0/theta) a; }
+		def update(qubit a, mutable array[float[64],2] row) {
+			pulse(row[0]) a;
+			row[0] -= 1.0;
+		}
+		def step(qubit a, mutable array[float[64],2,2] grid) { update(a,grid[1]); }
+		array[float[64],2,2] data={{0.5,0.25},{1.0,0.0}};
+		qubit q; step(q,data);",
+		)?,
+		3,
+	)?;
+	let entry = program.runnable().or_fail()?;
+	let dispatch = prepare_dispatch(entry, InterpreterLimits::default())?;
+	// The first update writes zero into the angle of the second call.
+	// Check every earlier interruption, including one step before failure.
+	for steps in 0..=128 {
+		let limits = InterpreterLimits {
+			steps,
+			..Default::default()
+		};
+		let mut trace = Trace::default();
+		let expected = direct::run(entry, &mut trace, &RunInputs::default(), limits)
+			.err()
+			.or_fail()?;
+		let mut observations = 0usize;
+		let actual = dispatch
+			.close(limits, usize::MAX, Trace::MATRIX, |_| {
+				observations = observations.saturating_add(1);
+			})
+			.err()
+			.or_fail()?;
+		verify_eq!(observations, 0)?;
+		verify_eq!(
+			(
+				actual.block,
+				actual.instruction,
+				actual.span,
+				actual.context
+			),
+			(
+				expected.block,
+				expected.instruction,
+				expected.span,
+				expected.context
+			)
+		)?;
+		match (expected.cause, actual.cause) {
+			(RuntimeCause::StepLimit, RuntimeCause::StepLimit) => {}
+			(
+				RuntimeCause::Value(ValueError::DivisionByZero),
+				RuntimeCause::Value(ValueError::DivisionByZero),
+			) => {
+				return verify_eq!(trace.gates.len(), 1);
+			}
+			causes => return fail!("unexpected causes at {steps}: {causes:?}"),
+		}
+	}
+	fail!("missing second binding failure")
 }
