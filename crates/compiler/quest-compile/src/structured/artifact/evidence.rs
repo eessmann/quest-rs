@@ -42,7 +42,10 @@ pub struct HistoryEvidence {
 }
 
 impl FiniteSourceEvidence {
-	pub(super) fn encode(region: &crate::BoundRegion) -> Result<Self> {
+	pub(super) fn encode(
+		region: &crate::BoundRegion,
+		describe: fn(&crate::BoundAngleTarget) -> AngleData,
+	) -> Result<Self> {
 		let graph = region.provenance();
 		let mut history = Vec::new();
 		let mut seen = BTreeSet::new();
@@ -98,7 +101,7 @@ impl FiniteSourceEvidence {
 					targets: i
 						.angle_targets()
 						.iter()
-						.map(|a| a.as_ref().map(AngleData::target))
+						.map(|a| a.as_ref().map(describe))
 						.collect(),
 				})
 				.collect(),

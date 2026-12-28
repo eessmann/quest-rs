@@ -9,6 +9,11 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum AngleData {
+	/// Exact multiple of pi, distinct from an affine source with zero radians.
+	RationalPi {
+		numerator: String,
+		denominator: String,
+	},
 	Opaque {
 		bits: u64,
 	},
@@ -20,17 +25,33 @@ pub enum AngleData {
 	},
 }
 impl AngleData {
+	// The original publication still stores an affine pair for every exact value.
+	pub(super) fn affine_target(target: &BoundAngleTarget) -> Self {
+		if let BoundAngleTarget::RationalPi {
+			numerator,
+			denominator,
+		} = target
+		{
+			Self::Affine {
+				radians_numerator: "0".into(),
+				radians_denominator: "1".into(),
+				pi_numerator: numerator.to_string(),
+				pi_denominator: denominator.to_string(),
+			}
+		} else {
+			Self::target(target)
+		}
+	}
+
 	pub(super) fn target(target: &BoundAngleTarget) -> Self {
 		match target {
 			BoundAngleTarget::DyadicRadians { bits } => Self::Opaque { bits: *bits },
 			BoundAngleTarget::RationalPi {
 				numerator,
 				denominator,
-			} => Self::Affine {
-				radians_numerator: "0".into(),
-				radians_denominator: "1".into(),
-				pi_numerator: numerator.to_string(),
-				pi_denominator: denominator.to_string(),
+			} => Self::RationalPi {
+				numerator: numerator.to_string(),
+				denominator: denominator.to_string(),
 			},
 			BoundAngleTarget::AffinePi {
 				radians_numerator,
@@ -53,6 +74,10 @@ impl AngleData {
 			quest_math::encoding::parse_rational(n, d).map_err(invalid)
 		}
 		Ok(match self {
+			Self::RationalPi {
+				numerator,
+				denominator,
+			} => Angle::rational_pi(ratio(numerator, denominator)?).map_err(invalid)?,
 			Self::Opaque { bits } => Angle::radians(f64::from_bits(*bits)).map_err(invalid)?,
 			Self::Affine {
 				radians_numerator,

@@ -165,10 +165,16 @@ impl Program<Executable> {
 		}
 		let mut finite_sources = self.state.verified.state.artifact_sources.clone();
 		if let Some(origin) = self.finite_origin() {
-			finite_sources.push(FiniteSourceEvidence::encode(origin)?);
+			finite_sources.push(FiniteSourceEvidence::encode(
+				origin,
+				AngleData::affine_target,
+			)?);
 		}
 		for origin in self.embedded_regions() {
-			finite_sources.push(FiniteSourceEvidence::encode(origin)?);
+			finite_sources.push(FiniteSourceEvidence::encode(
+				origin,
+				AngleData::affine_target,
+			)?);
 		}
 		let exact = self
 			.exact_captures()
@@ -176,7 +182,9 @@ impl Program<Executable> {
 			.map(|(id, angle)| {
 				Ok((
 					*id,
-					AngleData::target(&angle.evaluate_target(&BTreeMap::new()).map_err(invalid)?.1),
+					AngleData::affine_target(
+						&angle.evaluate_target(&BTreeMap::new()).map_err(invalid)?.1,
+					),
 				))
 			})
 			.collect::<Result<_>>()?;
@@ -266,6 +274,18 @@ impl Program<Executable> {
 		}
 		let envelope = Envelope::decode(encoded)?;
 		let p: Publication = serde_json::from_str(&envelope.payload).map_err(invalid)?;
+		if p.exact
+			.values()
+			.chain(p.finite_sources.iter().flat_map(|report| {
+				report
+					.occurrences
+					.iter()
+					.flat_map(|item| item.targets.iter().flatten())
+			}))
+			.any(|value| matches!(value, AngleData::RationalPi { .. }))
+		{
+			return Err(invalid("unsupported angle in compiled program"));
+		}
 		let compile = CompileLimits {
 			nodes: p.limits.nodes.min(limits.compile.nodes),
 			blocks: p.limits.blocks.min(limits.compile.blocks),
@@ -487,6 +507,12 @@ pub(in crate::structured) const EVIDENCE_BYTE_ALLOWANCE: usize = 128;
 
 /// Conservative retained evidence storage without allocating a serialized copy.
 pub(in crate::structured) fn evidence_storage(value: &impl Serialize) -> Result<usize> {
+	serialized_size(value)?
+		.checked_mul(EVIDENCE_BYTE_ALLOWANCE)
+		.ok_or(ArtifactError::Budget)
+}
+
+fn serialized_size(value: &impl Serialize) -> Result<usize> {
 	struct Counter(usize);
 	impl std::io::Write for Counter {
 		fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -502,10 +528,7 @@ pub(in crate::structured) fn evidence_storage(value: &impl Serialize) -> Result<
 	}
 	let mut counter = Counter(0);
 	serde_json::to_writer(&mut counter, value).map_err(invalid)?;
-	counter
-		.0
-		.checked_mul(EVIDENCE_BYTE_ALLOWANCE)
-		.ok_or(ArtifactError::Budget)
+	Ok(counter.0)
 }
 fn oracle_export_storage(fragment: &OracleFragment, depth: usize) -> Result<usize> {
 	if depth > 64 {
@@ -528,3 +551,9 @@ fn oracle_export_storage(fragment: &OracleFragment, depth: usize) -> Result<usiz
 	}
 	Ok(bytes)
 }
+
+#[cfg_attr(
+	not(test),
+	expect(dead_code, reason = "awaits the compiler stage switch")
+)]
+mod checked;
