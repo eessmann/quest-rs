@@ -11,7 +11,13 @@ mod matrix;
 	)
 )]
 mod profiles;
-#[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
+#[cfg_attr(
+	not(any(test, feature = "qsvt", all(feature = "mpi", quest_native_mpi))),
+	expect(
+		dead_code,
+		reason = "CPU schedule consumer joins at the coordinated compiler switch"
+	)
+)]
 mod region;
 mod structured;
 
