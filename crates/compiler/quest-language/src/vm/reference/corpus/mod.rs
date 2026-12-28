@@ -3,6 +3,8 @@
 
 mod built;
 mod discovery;
+#[cfg(feature = "templates")]
+mod export;
 mod generated;
 mod inputs;
 mod numerical;

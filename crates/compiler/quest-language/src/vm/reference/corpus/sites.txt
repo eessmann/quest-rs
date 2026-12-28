@@ -2,6 +2,7 @@ crates/compiler/quest-compile/src/builder/tests.rs#imported_procedures_share_wri
 crates/compiler/quest-compile/src/builder/tests.rs#mixed_captures_retain_their_authority_at_the_exact_storage_limit ProgramBuilder,region => !staged-source
 crates/compiler/quest-compile/src/builder/tests.rs#modified_turn ProgramBuilder => !staged-source
 crates/compiler/quest-compile/src/builder/tests.rs#numerical_wrapper_uses_the_current_count_and_each_sites_phase ProgramBuilder => !staged-source
+crates/compiler/quest-compile/src/builder/tests/export.rs#checked_quarter_turn_has_a_lossless_literal ProgramBuilder => exact-quarter
 crates/compiler/quest-compile/src/optimizer/process.rs#run Builder,Builder,Builder => !thread
 crates/compiler/quest-compile/src/optimizer_contracts/portable/structured/tests.rs#explicit_dependencies_require_the_current_finite_snapshot from_bound_region,ProgramBuilder,region => serial-t:2
 crates/compiler/quest-compile/src/optimizer_contracts/portable/structured/tests.rs#matrices_and_channels_each_join_their_wires_once ProgramBuilder => signed-channel
