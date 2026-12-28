@@ -23,34 +23,47 @@ pub fn agree_matrix_pairs<S: ?Sized>(
 	});
 }
 
-pub fn admit(plan: &RegionPlan, ranks: usize, limit: usize) -> Result<()> {
-	let local = 1usize
-		.checked_shl(u32::try_from(plan.num_qubits()).map_err(|_| Error::Overflow)?)
-		.and_then(|n| n.checked_div(ranks))
-		.ok_or(Error::Overflow)?;
-	let mut admission = Admission {
-		local,
-		limit,
-		seen: Vec::new(),
-	};
-	for instruction in plan.instructions() {
-		admission.operation(instruction.operation(), 0, false, 0)?;
-	}
-	Ok(())
-}
-struct Admission<'a> {
+/// Communication requirements of one physical operation. A dense matrix with
+/// explicit native control evidence acts only on the target subspace. Otherwise
+/// its controls are embedded as additional targets.
+#[derive(Clone, Copy)]
+pub struct Partition {
 	local: usize,
-	limit: usize,
-	seen: Vec<(&'a OracleFragment, usize, bool)>,
 }
-impl<'a> Admission<'a> {
-	fn targets(&self, count: usize) -> Result<()> {
-		crate::native_admission::admit_dense_partition(self.local, count)
+
+impl Partition {
+	pub(crate) fn new(width: usize, ranks: usize) -> Result<Self> {
+		let local = 1usize
+			.checked_shl(u32::try_from(width).map_err(|_| Error::Overflow)?)
+			.and_then(|n| n.checked_div(ranks))
+			.ok_or(Error::Overflow)?;
+		Ok(Self { local })
 	}
-	fn gate(&self, action: GateAction, controls: &[Control], negative: bool) -> Result<()> {
-		let negative = negative || controls.iter().any(|c| c.state() == ControlState::Zero);
-		// One toggle exercises the same partition requirement as any number.
-		for call in GateRecipe::lower(action, usize::from(negative))?.dispatches() {
+
+	pub(crate) fn matrix(
+		self,
+		matrix: &quest_compile::NumericalOperator,
+		controls: usize,
+	) -> Result<()> {
+		if matrix.is_diagonal() {
+			return Ok(());
+		}
+		let targets = if quest_compile::dispatch_recipe::MatrixRecipe::new(matrix, &[])?
+			.uses_native_controls()
+		{
+			matrix.num_qubits()
+		} else {
+			matrix
+				.num_qubits()
+				.checked_add(controls)
+				.ok_or(Error::Overflow)?
+		};
+		crate::native_admission::admit_dense_partition(self.local, targets.max(1))
+	}
+
+	pub(crate) fn gate(self, action: GateAction, zeros: usize) -> Result<usize> {
+		let recipe = GateRecipe::lower(action, zeros)?;
+		for call in recipe.dispatches() {
 			match call {
 				NativeDispatch::ToggleZero(_)
 				| NativeDispatch::Apply(DispatchStep::Native(
@@ -59,7 +72,7 @@ impl<'a> Admission<'a> {
 					| PrimitiveGate::Y
 					| PrimitiveGate::Rx(_)
 					| PrimitiveGate::Ry(_),
-				)) => self.targets(1)?,
+				)) => crate::native_admission::admit_dense_partition(self.local, 1)?,
 				NativeDispatch::Apply(
 					DispatchStep::Native(
 						PrimitiveGate::Z | PrimitiveGate::Rz(_) | PrimitiveGate::Swap,
@@ -69,6 +82,67 @@ impl<'a> Admission<'a> {
 				) => {}
 			}
 		}
+		Ok(recipe.native_calls())
+	}
+
+	/// One state-vector visit. Angles and direction affect values only.
+	#[cfg(feature = "qsvt")]
+	#[cfg_attr(
+		not(test),
+		expect(
+			dead_code,
+			reason = "used by closed calls at the coordinated runtime switch"
+		)
+	)]
+	pub(crate) fn profile(
+		self,
+		op: quest_compile::language::vm::direct::prepared::ProfileOperation<'_>,
+	) -> Result<usize> {
+		use quest_compile::{
+			BoundGate,
+			language::{GateKind, vm::direct::prepared::ProfileOperation},
+		};
+		match op {
+			ProfileOperation::Gate(kind, signs) => {
+				let zeros = signs.values().filter(|&one| !one).count();
+				let shape = if kind == GateKind::GlobalPhase {
+					GateAction::GlobalPhase(0.)
+				} else {
+					let angles = [0.; 3]
+						.get(..kind.definition().parameter_count)
+						.ok_or(Error::Value("gate arity"))?;
+					GateAction::Gate(BoundGate::from_kind(kind, angles)?)
+				};
+				self.gate(shape, zeros)
+			}
+			ProfileOperation::Matrix(matrix, signs) => {
+				self.matrix(matrix, signs.count())?;
+				Ok(1)
+			}
+		}
+	}
+}
+pub fn admit(plan: &RegionPlan, ranks: usize, limit: usize) -> Result<()> {
+	let mut admission = Admission {
+		partition: Partition::new(plan.num_qubits(), ranks)?,
+		limit,
+		seen: Vec::new(),
+	};
+	for instruction in plan.instructions() {
+		admission.operation(instruction.operation(), 0, false, 0)?;
+	}
+	Ok(())
+}
+struct Admission<'a> {
+	partition: Partition,
+	limit: usize,
+	seen: Vec<(&'a OracleFragment, usize, bool)>,
+}
+impl<'a> Admission<'a> {
+	fn gate(&self, action: GateAction, controls: &[Control], negative: bool) -> Result<()> {
+		let negative = negative || controls.iter().any(|c| c.state() == ControlState::Zero);
+		// The legacy walker only needs the capacity check.
+		self.partition.gate(action, usize::from(negative))?;
 		Ok(())
 	}
 	fn operation(
@@ -86,26 +160,15 @@ impl<'a> Admission<'a> {
 				self.gate(GateAction::GlobalPhase(*radians), controls, negative)?;
 			}
 			Operation::Numerical {
-				matrix,
-				targets,
-				controls,
+				matrix, controls, ..
 			} => {
-				if !matrix.is_diagonal() {
-					if quest_compile::dispatch_recipe::MatrixRecipe::new(matrix, &[])?
-						.uses_native_controls()
-					{
-						self.targets(targets.len().max(1))?;
-					} else {
-						self.targets(
-							targets
-								.len()
-								.checked_add(controls.len())
-								.and_then(|n| n.checked_add(inherited))
-								.ok_or(Error::Overflow)?
-								.max(1),
-						)?;
-					}
-				}
+				self.partition.matrix(
+					matrix,
+					controls
+						.len()
+						.checked_add(inherited)
+						.ok_or(Error::Overflow)?,
+				)?;
 			}
 			Operation::Oracle {
 				fragment, controls, ..

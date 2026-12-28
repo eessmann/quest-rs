@@ -18,6 +18,7 @@ fn bytes(value: usize) -> Result<u64> {
 fn failure(cause: RuntimeCause<Error>) -> Error {
 	match cause {
 		RuntimeCause::Backend(error) => error,
+		RuntimeCause::Angle(error) => error.into(),
 		RuntimeCause::StepLimit => Error::WorkLimit,
 		RuntimeCause::StorageLimit | RuntimeCause::Allocation => Error::StorageLimit,
 		_ => Error::Unsupported("communication trace call"),

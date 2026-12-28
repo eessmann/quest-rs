@@ -20,6 +20,9 @@ pub struct RuntimeContext {
 pub enum RuntimeCause<E> {
 	Backend(E),
 	Value(ValueError),
+	/// Exact angle arithmetic failed while binding a coherent call.
+	/// Nonfinite binary64 conversions retain their scalar value error.
+	Angle(crate::angle::Error),
 	MissingInput(String),
 	UnexpectedInput(String),
 	InputType(String),
@@ -44,6 +47,7 @@ impl<E: fmt::Display> fmt::Display for RuntimeCause<E> {
 			}
 			Self::Backend(error) => write!(formatter, "quantum backend failed: {error}"),
 			Self::Value(error) => error.fmt(formatter),
+			Self::Angle(error) => error.fmt(formatter),
 			Self::MissingInput(name) => write!(formatter, "missing runtime input {name}"),
 			Self::UnexpectedInput(name) => write!(formatter, "unexpected runtime input {name}"),
 			Self::InputType(name) => write!(formatter, "runtime input {name} has the wrong type"),
@@ -70,6 +74,10 @@ impl<E: fmt::Display> fmt::Display for RuntimeCause<E> {
 }
 impl<E> RuntimeCause<E> {
 	fn diagnostic_cause(&self, reason: &str) -> DiagnosticCause {
+		use crate::{
+			angle::Error as Angle,
+			symbolic::{Error as Symbolic, ExactError},
+		};
 		match self {
 			Self::MissingInput(name) | Self::UnexpectedInput(name) => {
 				DiagnosticCause::UnknownSymbol { name: name.clone() }
@@ -77,7 +85,19 @@ impl<E> RuntimeCause<E> {
 			Self::Assertion(message) => DiagnosticCause::InvalidControlFlow {
 				reason: message.clone(),
 			},
-			Self::StepLimit
+			Self::Angle(
+				Angle::Budget(_)
+				| Angle::Symbolic(
+					Symbolic::SourceLimit
+					| Symbolic::Exact(
+						ExactError::CoefficientLimit
+						| ExactError::TermLimit
+						| ExactError::StorageLimit
+						| ExactError::WorkLimit,
+					),
+				),
+			)
+			| Self::StepLimit
 			| Self::FrameLimit
 			| Self::StorageLimit
 			| Self::DispatchIdExhausted
@@ -90,14 +110,16 @@ impl<E> RuntimeCause<E> {
 			Self::Backend(_) => DiagnosticCause::Lifecycle {
 				reason: reason.to_owned(),
 			},
-			Self::Value(_) | Self::InputType(_) => DiagnosticCause::LanguageFailure {
-				kind: if matches!(self, Self::InputType(_)) {
-					LanguageFailureKind::RuntimeInput
-				} else {
-					LanguageFailureKind::RuntimeValue
-				},
-				reason: reason.to_owned(),
-			},
+			Self::Angle(_) | Self::Value(_) | Self::InputType(_) => {
+				DiagnosticCause::LanguageFailure {
+					kind: if matches!(self, Self::InputType(_)) {
+						LanguageFailureKind::RuntimeInput
+					} else {
+						LanguageFailureKind::RuntimeValue
+					},
+					reason: reason.to_owned(),
+				}
+			}
 			Self::MissingCapture(_) | Self::CaptureType(_) => DiagnosticCause::LanguageFailure {
 				kind: LanguageFailureKind::RuntimeCapture,
 				reason: reason.to_owned(),
@@ -142,6 +164,7 @@ impl<E: StdError + 'static> StdError for RuntimeError<E> {
 		match &self.cause {
 			RuntimeCause::Backend(error) => Some(error),
 			RuntimeCause::Value(error) => Some(error),
+			RuntimeCause::Angle(error) => Some(error),
 			_ => None,
 		}
 	}

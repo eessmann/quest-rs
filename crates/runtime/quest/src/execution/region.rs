@@ -556,3 +556,13 @@ mod walk_tests {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(feature = "qsvt")]
+#[cfg_attr(
+	not(test),
+	expect(
+		dead_code,
+		reason = "consumed by the coordinated prepared runtime switch"
+	)
+)]
+pub(super) mod closed;

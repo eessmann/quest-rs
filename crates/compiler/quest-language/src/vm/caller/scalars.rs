@@ -109,7 +109,7 @@ impl Scalars<'_, '_> {
 					Evaluation::Check => expression.bind_target(&read).map(|(value, _)| value),
 					Evaluation::Replay => expression.recompute(&read),
 				}
-				.map_err(|error| angle_failure(&error))
+				.map_err(angle_failure)
 			}
 		}
 	}
@@ -231,15 +231,11 @@ impl Scalars<'_, '_> {
 	}
 }
 
-const fn angle_failure<E>(error: &crate::angle::Error) -> RuntimeCause<E> {
-	use crate::{
-		angle::Error,
-		symbolic::{Error as Exact, ExactError},
-	};
+const fn angle_failure<E>(error: crate::angle::Error) -> RuntimeCause<E> {
+	use crate::angle::Error;
 	match error {
 		Error::NonFinite => RuntimeCause::Value(ValueError::NonFinite),
-		Error::Symbolic(Exact::Exact(ExactError::StorageLimit)) => RuntimeCause::StorageLimit,
-		Error::Budget(_) | Error::Symbolic(_) => RuntimeCause::StepLimit,
+		Error::Budget(_) | Error::Symbolic(_) => RuntimeCause::Angle(error),
 		_ => RuntimeCause::InvalidVerifiedProgram("invalid angle binding"),
 	}
 }
@@ -248,6 +244,15 @@ const fn angle_failure<E>(error: &crate::angle::Error) -> RuntimeCause<E> {
 // requesting its heap size. Allow the same four source copies and 256 KiB
 // of exact conversion scratch as capture verification, plus transient
 // symbol maps, dyadic rationals and substitution entries per source node.
+//
+// During replay Angle::recompute uses the admitted binary64 bits and
+// traverses terms in exactly the order checked by Affine::substitute_into.
+// Each canonical product and prefix therefore meets the same 16,384-bit
+// coefficient bound. Only the current sum and term stay live. Conversion
+// reuses the same sequence of at most six pi intervals through 4096 bits,
+// discarding one refinement before the next. Frames keep the rounded
+// results, so the live arithmetic scratch is a maximum across all paths
+// and iterations. This allowance cannot prevent allocator exhaustion.
 pub(in crate::vm) fn angle_storage(table: &RoutineProgram, limit: usize) -> Option<usize> {
 	let mut peak = 0usize;
 	for row in &table.routines {
