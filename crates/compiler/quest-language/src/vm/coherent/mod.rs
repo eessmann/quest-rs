@@ -374,6 +374,9 @@ impl<
 
 	fn explicit<'a, E>(&mut self, site: &Site<'a>) -> Result<&'a [usize], E> {
 		let signs = &site.item.modifiers.controls;
+		if signs.is_empty() {
+			return Ok(site.operands);
+		}
 		let n = site.operands.len().saturating_sub(signs.len());
 		let (targets, controls) = site
 			.operands

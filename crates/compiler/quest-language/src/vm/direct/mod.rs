@@ -417,12 +417,13 @@ impl State {
 		}
 	}
 
-	fn charge<E>(&mut self, amount: usize) -> Result<(), RuntimeError<E>> {
-		self.steps = self
-			.steps
-			.checked_add(amount)
-			.filter(|n| *n <= self.limits.steps)
-			.ok_or_else(|| self.error(RuntimeCause::StepLimit))?;
+	fn charge<'a, M: Mode<'a>>(&mut self, amount: usize) -> Result<(), RuntimeError<M::Error>> {
+		if !M::REPLAY {
+			if amount > self.remaining() {
+				return Err(self.error(RuntimeCause::StepLimit));
+			}
+			self.steps = self.steps.saturating_add(amount);
+		}
 		Ok(())
 	}
 }
@@ -441,12 +442,6 @@ struct Engine<'a, 's, B: Mode<'a>> {
 }
 
 impl<'a, B: Mode<'a>> Engine<'a, '_, B> {
-	fn charge(&mut self, amount: usize) -> Result<(), RuntimeError<B::Error>> {
-		if !B::REPLAY {
-			self.state.charge(amount)?;
-		}
-		Ok(())
-	}
 	fn invalid(&self, message: &'static str) -> RuntimeError<B::Error> {
 		self.state
 			.error(RuntimeCause::InvalidVerifiedProgram(message))
@@ -478,7 +473,7 @@ impl<'a, B: Mode<'a>> Engine<'a, '_, B> {
 			.ok_or_else(|| self.invalid("operation"))?;
 		self.state.location = Some((location, operation.span));
 		if checked.is_none() && !matches!(item.kind, K::Take { .. } | K::Put | K::PutHeld) {
-			self.charge(1)?;
+			self.state.charge::<B>(1)?;
 		}
 		let power = checked.and_then(|group| group.power);
 		match &item.kind {
@@ -548,7 +543,7 @@ impl<'a, B: Mode<'a>> Engine<'a, '_, B> {
 			.ok_or_else(|| self.invalid("block"))?;
 		self.state.location = None;
 		self.state.context.push(self.runnable.context(block));
-		self.charge(1)?;
+		self.state.charge::<B>(1)?;
 		self.frame
 			.arguments(&block.arguments)
 			.map_err(|c| self.state.error(c))?;
@@ -593,7 +588,7 @@ impl<'a, B: Mode<'a>> Engine<'a, '_, B> {
 				continue;
 			}
 			self.state.location = None;
-			self.charge(1)?;
+			self.state.charge::<B>(1)?;
 			let term = block
 				.terminator
 				.as_ref()

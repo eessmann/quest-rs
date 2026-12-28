@@ -196,6 +196,9 @@ impl Registers {
 	}
 
 	fn selection_record(&self, id: LinearId) -> Option<&Group> {
+		if self.current.groups == self.words.len() {
+			return None;
+		}
 		self.words
 			.get(self.current.groups..)?
 			.as_chunks::<4>()

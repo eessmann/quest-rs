@@ -11,7 +11,7 @@ text in different tests counts each time. The four columns have separate meaning
 
 | Column | What the test does |
 | --- | --- |
-| Run | Admit 493 standalone sources and execute each one, including the expected failed runs. |
+| Run | Admit 494 standalone sources and execute each one, including the expected failed runs. |
 | Rej | Require 134 invalid inputs or incomplete snippets to fail at the declared stage. |
 | Gen | Identify 22 literals from programs assembled by Rust. Exercise them in [generated.rs](generated.rs) and the [template limit tests](../../../semantic/stored/tests/limits.rs). |
 | Cap | Check 45 [captured templates](numerical.md). Execute 35, reject two nonfinite scalar captures and one mismatched oracle width, and match seven compile-fail UI cases. |

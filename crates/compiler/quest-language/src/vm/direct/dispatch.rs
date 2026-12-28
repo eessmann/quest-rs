@@ -147,24 +147,17 @@ impl Lane {
 		self.inverse = inverse;
 		self.controls.clear();
 		self.targets.clear();
-		self.controls.extend(
-			builtin
-				.wires
-				.intervals()
-				.take(builtin.controls)
-				.enumerate()
-				.map(|(i, w)| QuantumControl {
-					qubit: w.lane(lane).base,
+		for (i, wire) in builtin.wires.intervals().enumerate() {
+			let qubit = wire.lane(lane).base;
+			if i < builtin.controls {
+				self.controls.push(QuantumControl {
+					qubit,
 					positive: builtin.signs.get(i) != Some(&ControlState::Zero),
-				}),
-		);
-		self.targets.extend(
-			builtin
-				.wires
-				.intervals()
-				.skip(builtin.controls)
-				.map(|w| w.lane(lane).base),
-		);
+				});
+			} else {
+				self.targets.push(qubit);
+			}
+		}
 	}
 
 	pub fn request(&self) -> GateRequest<'_> {
@@ -198,11 +191,11 @@ impl<'a, B: super::Mode<'a>> Engine<'a, '_, B> {
 	) -> Result<(), RuntimeError<B::Error>> {
 		if let Some((steps, requests)) = self.prepared.and_then(|dispatch| dispatch.fixed(position))
 		{
-			self.charge(steps)?;
-			if steps != 0 {
-				self.mode.activate(position)?;
-			}
+			self.state.charge::<B>(steps)?;
 			let Some(effects) = self.mode.effects() else {
+				if steps != 0 {
+					self.mode.activate(position)?;
+				}
 				return Ok(());
 			};
 			for (id, request) in requests {
@@ -222,13 +215,13 @@ impl<'a, B: super::Mode<'a>> Engine<'a, '_, B> {
 				.power
 				.builtin(builtin.width(), self.state.remaining())
 				.map_err(|c| self.state.error(c))?;
-			self.state.charge(broadcast.steps())?;
-			if broadcast.steps() != 0 {
-				self.mode.activate(position)?;
-			}
+			self.state.charge::<B>(broadcast.steps())?;
 			broadcast.order
 		};
 		let Some(effects) = self.mode.effects() else {
+			if builtin.power.count() != 0 {
+				self.mode.activate(position)?;
+			}
 			return Ok(());
 		};
 		let request = &mut self.scratch.lane;
@@ -353,7 +346,7 @@ impl<'a, B: super::Mode<'a>> Engine<'a, '_, B> {
 		if matches!(item.kind, K::Measure) {
 			let mut raw = 0u64;
 			for (i, wire) in range.range().enumerate() {
-				self.state.charge(1)?;
+				self.state.charge::<B>(1)?;
 				if effects
 					.backend
 					.measure(wire)
@@ -376,7 +369,7 @@ impl<'a, B: super::Mode<'a>> Engine<'a, '_, B> {
 				.map_err(|c| self.state.error(c))
 		} else {
 			for wire in range.range() {
-				self.state.charge(1)?;
+				self.state.charge::<B>(1)?;
 				effects
 					.backend
 					.reset(wire)
@@ -405,13 +398,11 @@ impl<'a, B: super::Mode<'a>> Engine<'a, '_, B> {
 				targets.extend(wires.range());
 			}
 		}
-		if !B::REPLAY {
-			self.state.charge(1)?;
-		}
-		if matches!(item.kind, K::Payload { .. }) {
-			self.mode.activate(position)?;
-		}
+		self.state.charge::<B>(1)?;
 		let Some(effects) = self.mode.effects() else {
+			if matches!(item.kind, K::Payload { .. }) {
+				self.mode.activate(position)?;
+			}
 			return Ok(());
 		};
 		let result = if let K::Payload { capture } = item.kind {

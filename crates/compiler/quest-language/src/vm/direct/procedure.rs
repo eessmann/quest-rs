@@ -174,7 +174,7 @@ impl<'a, B: super::Mode<'a>> Engine<'a, '_, B> {
 			let amount = complete
 				.checked_mul(debit.get())
 				.ok_or_else(|| self.invalid("procedure steps"))?;
-			self.state.charge(amount)?;
+			self.state.charge::<B>(amount)?;
 			call.remaining = call.remaining.saturating_sub(complete);
 		}
 		if call.remaining == 0 || missing {
@@ -207,7 +207,7 @@ impl<'a, B: super::Mode<'a>> Engine<'a, '_, B> {
 		if !B::REPLAY && self.state.context.len() >= self.state.limits.call_frames {
 			return Err(self.state.error(RuntimeCause::FrameLimit));
 		}
-		self.charge(1)?;
+		self.state.charge::<B>(1)?;
 		let table = self.runnable.verified.program();
 		let region = table
 			.blocks
