@@ -10,11 +10,14 @@ use crate::{
 	},
 };
 
-pub(super) struct Frame<'a> {
-	pub id: RoutineId,
+pub(super) struct Definition<'a> {
 	pub source: Option<&'a BlockSource>,
 	pub body: &'a CoherentBody,
 	pub instructions: &'a [Instruction],
+}
+pub(super) struct Frame {
+	pub id: RoutineId,
+	pub source: bool,
 	pub dispatches: usize,
 	pub repeat: usize,
 	pub twice: bool,
@@ -28,21 +31,16 @@ pub(super) struct Frame<'a> {
 }
 
 pub(super) enum Event<'a> {
-	Source(&'a [Instruction], &'a Action),
+	Source(std::ops::Range<usize>, &'a Action),
 	NextBlock,
-	Scalar(&'a Instruction),
+	Scalar(usize),
 	Phase(&'a PhaseTerm),
 	Operation(&'a CoherentInstruction, usize),
 	Return,
 }
 
-impl<'a> Frame<'a> {
-	pub fn new<E>(
-		table: &'a RoutineProgram,
-		id: RoutineId,
-		repeat: usize,
-		twice: bool,
-	) -> Result<Self, E> {
+impl<'a> Definition<'a> {
+	pub fn new<E>(table: &'a RoutineProgram, id: RoutineId) -> Result<Self, E> {
 		let Some(RoutineBody::Coherent(body)) = table.routine(id).map(|r| &r.body) else {
 			return Err(RuntimeCause::InvalidVerifiedProgram(
 				"expected coherent routine",
@@ -57,10 +55,18 @@ impl<'a> Frame<'a> {
 			.and_then(|block| table.blocks.get(block.index()))
 			.map_or(&[][..], |block| block.instructions.as_slice());
 		Ok(Self {
-			id,
 			source,
 			body,
 			instructions,
+		})
+	}
+}
+
+impl Frame {
+	pub const fn new(id: RoutineId, source: bool, repeat: usize, twice: bool) -> Self {
+		Self {
+			id,
+			source,
 			block: 0,
 			next: 0,
 			current: None,
@@ -71,19 +77,20 @@ impl<'a> Frame<'a> {
 			scalar: 0,
 			phase: 0,
 			child: 0,
-		})
+		}
 	}
-	pub fn block_index(&self) -> Option<usize> {
-		self.source.map_or_else(
-			|| self.body.bindings.map(crate::ssa::BlockId::index),
+	pub fn block_index(&self, table: &RoutineProgram) -> Option<usize> {
+		let def = Definition::new::<std::convert::Infallible>(table, self.id).ok()?;
+		def.source.map_or_else(
+			|| def.body.bindings.map(crate::ssa::BlockId::index),
 			|source| source.path.get(self.block).map(|block| block.index),
 		)
 	}
 
-	pub fn next<E>(&mut self) -> Result<Event<'a>, E> {
+	pub fn next<'a, E>(&mut self, def: &Definition<'a>) -> Result<Event<'a>, E> {
 		self.current = None;
 		self.span = None;
-		if let Some(source) = self.source {
+		if let Some(source) = def.source {
 			let block = source
 				.path
 				.get(self.block)
@@ -98,19 +105,16 @@ impl<'a> Frame<'a> {
 			self.current = Some(step.instruction);
 			self.span = step.span;
 			self.next = self.next.saturating_add(1);
-			let items = self
-				.instructions
-				.get(step.scalars.clone())
-				.ok_or(RuntimeCause::InvalidVerifiedProgram("scalar range"))?;
-			return Ok(Event::Source(items, &step.action));
+			return Ok(Event::Source(step.scalars.clone(), &step.action));
 		}
-		if let Some(item) = self.instructions.get(self.scalar) {
-			self.current = Some(self.scalar);
+		if let Some(item) = def.instructions.get(self.scalar) {
+			let position = self.scalar;
+			self.current = Some(position);
 			self.span = item.span;
 			self.scalar = self.scalar.saturating_add(1);
-			return Ok(Event::Scalar(item));
+			return Ok(Event::Scalar(position));
 		}
-		if let Some(term) = self
+		if let Some(term) = def
 			.body
 			.phase
 			.get(self.phase)
@@ -120,7 +124,7 @@ impl<'a> Frame<'a> {
 			self.phase = self.phase.saturating_add(1);
 			return Ok(Event::Phase(term));
 		}
-		let Some(item) = self.body.instructions.get(self.next) else {
+		let Some(item) = def.body.instructions.get(self.next) else {
 			return Ok(Event::Return);
 		};
 		self.span = item.span;

@@ -7,6 +7,8 @@ use super::{
 	dispatch::{Builtin, Lane},
 	runtime_storage, storage,
 };
+#[doc(hidden)]
+pub use crate::vm::caller::Progress;
 use crate::{
 	ssa::{SnapshotId, VerifiedRoutineProgram},
 	vm::{
@@ -14,6 +16,8 @@ use crate::{
 		prepared::{Position, PublicationId},
 	},
 };
+#[doc(hidden)]
+pub use profiles::finite::{CheckedSite, FiniteDispatch, FiniteSite, PreparedInvocations};
 use std::{convert::Infallible, sync::Arc};
 
 /// Fixed lanes borrow their complete request. Late-bound lanes receive their
@@ -82,7 +86,7 @@ impl Occurrence {
 	}
 }
 
-pub(in crate::vm) use profiles::PreparedCall;
+pub(in crate::vm) use profiles::{PreparedCall, ProfileId};
 
 #[derive(Debug)]
 struct Publication {
@@ -115,11 +119,7 @@ impl PreparedDispatch {
 		Some(match id.site(self.0.id)? {
 			Site::Builtin(..) => GateBinding::Fixed,
 			Site::Procedure(..) => GateBinding::Dynamic,
-			Site::Coherent(profile, index) => self
-				.0
-				.profiles
-				.constant(profile, index)
-				.map_or(GateBinding::Dynamic, GateBinding::Constant),
+			Site::Coherent(profile, index) => self.0.profiles.binding(profile, index),
 		})
 	}
 
@@ -149,11 +149,7 @@ impl PreparedDispatch {
 	pub fn matrices(
 		&self,
 	) -> impl ExactSizeIterator<Item = (usize, &crate::NumericalOperator, &[bool])> {
-		self.0
-			.profiles
-			.matrices
-			.iter()
-			.map(|((capture, signs), matrix)| (*capture, matrix, signs.as_slice()))
+		self.0.profiles.matrices()
 	}
 
 	/// Each reachable channel is already checked against its own tolerance.
@@ -165,6 +161,13 @@ impl PreparedDispatch {
 	#[must_use]
 	pub fn requires_reset(&self) -> bool {
 		self.0.program.reachable_reset()
+	}
+
+	/// Active coherent definitions and ordered signs, excluding the CFG.
+	#[doc(hidden)]
+	#[must_use]
+	pub fn prepared_routine_profiles(&self) -> usize {
+		self.0.profiles.profile_count()
 	}
 
 	/// The number of prepared occurrences, including fixed zero powers.

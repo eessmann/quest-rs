@@ -1,6 +1,7 @@
 //! Discover coherent profiles in decreasing verified call depth. Every
 //! caller precedes its callees, so a pending key has all its uses by the
 //! time we visit it and can then be dropped. No recursion or path list.
+pub(super) mod finite;
 use super::{
 	DispatchId, Fault, K, Position, PublicationId, RuntimeCause, RuntimeError,
 	VerifiedRoutineProgram,
@@ -19,7 +20,7 @@ type Key = (Reverse<usize>, RoutineId, Vec<bool>);
 type Matrices = BTreeMap<(usize, Vec<bool>), NumericalOperator>;
 
 #[derive(Debug, Clone, Copy)]
-struct ProfileId(usize);
+pub(in crate::vm) struct ProfileId(usize);
 
 #[derive(Debug)]
 enum Site {
@@ -48,12 +49,29 @@ struct Profile {
 pub(super) struct Profiles {
 	sites: Vec<(Position, Site)>,
 	rows: Vec<Profile>,
-	pub matrices: Matrices,
+	matrices: Matrices,
 	pub actions: Vec<GateAction>,
 }
 
 impl Profiles {
-	pub(super) fn constant(&self, row: usize, index: usize) -> Option<usize> {
+	pub(super) const fn profile_count(&self) -> usize {
+		self.rows.len()
+	}
+
+	pub(super) fn matrices(
+		&self,
+	) -> impl ExactSizeIterator<Item = (usize, &NumericalOperator, &[bool])> {
+		self.matrices
+			.iter()
+			.map(|((capture, signs), matrix)| (*capture, matrix, signs.as_slice()))
+	}
+
+	pub(super) fn binding(&self, row: usize, index: usize) -> super::GateBinding {
+		self.constant(row, index)
+			.map_or(super::GateBinding::Dynamic, super::GateBinding::Constant)
+	}
+
+	fn constant(&self, row: usize, index: usize) -> Option<usize> {
 		match self.rows.get(row)?.steps.get(index)? {
 			Step::Constant(action) => Some(*action),
 			_ => None,
@@ -125,6 +143,13 @@ pub(in crate::vm) struct PreparedCall<'a> {
 }
 
 impl PreparedCall<'_> {
+	pub(in crate::vm) const fn profile(self) -> ProfileId {
+		self.id
+	}
+	pub(in crate::vm) const fn at(self, id: ProfileId) -> Self {
+		Self { id, ..self }
+	}
+
 	pub(in crate::vm) const fn lane(self, index: usize, lane: usize) -> DispatchId {
 		self.publication
 			.dispatch(GateSite::Coherent(self.id.0, index), lane)
@@ -189,16 +214,32 @@ struct Budget {
 	live: usize,
 	retained: usize,
 	limit: usize,
+	peak: std::cell::Cell<usize>,
+	// Structured entry specialization is optional. A finite ledger
+	// reserves each snapshot's own expression scratch at discovery.
+	expression: Option<usize>,
 }
 
 impl Budget {
+	const fn new(retained_limit: usize, limit: usize) -> Self {
+		Self {
+			retained_limit,
+			pending: 0,
+			live: 0,
+			retained: 0,
+			limit,
+			peak: std::cell::Cell::new(0),
+			expression: None,
+		}
+	}
+
 	fn admit(&self, extra: usize) -> Result<()> {
 		self.live
 			.checked_add(self.pending)
 			.and_then(|n| n.checked_add(self.retained))
 			.and_then(|n| n.checked_add(extra))
 			.filter(|&n| n <= self.limit)
-			.map(|_| ())
+			.map(|n| self.peak.set(self.peak.get().max(n)))
 			.ok_or_else(storage)
 	}
 
@@ -246,7 +287,34 @@ struct Walk<'a> {
 	budget: Budget,
 }
 
-impl Walk<'_> {
+impl<'a> Walk<'a> {
+	fn new(program: &'a VerifiedRoutineProgram, budget: Budget) -> Self {
+		Self {
+			program,
+			pending: BTreeMap::new(),
+			profiles: Profiles::default(),
+			budget,
+		}
+	}
+	fn drain(&mut self) -> Result<()> {
+		// The queue orders all profiles of a definition consecutively.
+		let mut previous = None;
+		while let Some(((_, routine, signs), id)) = self.pending.pop_first() {
+			let shared = previous
+				.filter(|&(last, _)| last == routine)
+				.map(|(_, id)| id);
+			self.visit(id, routine, &signs, shared)?;
+			previous = Some((routine, id));
+			self.budget.live = self
+				.budget
+				.live
+				.checked_sub(signs.capacity())
+				.ok_or_else(storage)?;
+		}
+
+		Ok(())
+	}
+
 	fn include(&mut self, routine: RoutineId, signs: Vec<bool>, width: usize) -> Result<ProfileId> {
 		let depth = self.program.call_frames(routine).ok_or_else(invalid)?;
 		let key = (Reverse(depth), routine, signs);
@@ -318,9 +386,16 @@ impl Walk<'_> {
 					// Exact binding needs the caller's expression scratch.
 					// Discovery may overlap it only with enough headroom.
 					// Any unresolved work stays at the normal caller check.
-					let scratch = self.budget.limit.saturating_sub(self.budget.retained_limit);
-					if expression.is_exact() && self.budget.admit(scratch).is_err() {
-						return Ok(Step::Gate);
+					if expression.is_exact() {
+						if let Some(scratch) = self.budget.expression {
+							self.budget.admit(scratch)?;
+						} else {
+							let scratch =
+								self.budget.limit.saturating_sub(self.budget.retained_limit);
+							if self.budget.admit(scratch).is_err() {
+								return Ok(Step::Gate);
+							}
+						}
 					}
 					let Ok((value, _)) = expression.bind_target(&|_| None) else {
 						return Ok(Step::Gate);
@@ -423,18 +498,7 @@ pub(super) fn discover(
 	limit: usize,
 ) -> Result<(Profiles, usize, usize)> {
 	let table = program.program();
-	let mut walk = Walk {
-		program,
-		pending: BTreeMap::new(),
-		profiles: Profiles::default(),
-		budget: Budget {
-			retained_limit,
-			pending: 0,
-			live: 0,
-			retained: 0,
-			limit,
-		},
-	};
+	let mut walk = Walk::new(program, Budget::new(retained_limit, limit));
 	walk.budget.retain(base)?;
 	let mut candidates = 0usize;
 	for block in program.reachable_blocks() {
@@ -485,19 +549,6 @@ pub(super) fn discover(
 			sites.push(((block.id, index), site));
 		}
 	}
-	// The queue orders all profiles of a definition consecutively.
-	let mut previous = None;
-	while let Some(((_, routine, signs), id)) = walk.pending.pop_first() {
-		let shared = previous
-			.filter(|&(last, _)| last == routine)
-			.map(|(_, id)| id);
-		walk.visit(id, routine, &signs, shared)?;
-		previous = Some((routine, id));
-		walk.budget.live = walk
-			.budget
-			.live
-			.checked_sub(signs.capacity())
-			.ok_or_else(storage)?;
-	}
+	walk.drain()?;
 	Ok((walk.profiles, walk.budget.retained, candidates))
 }

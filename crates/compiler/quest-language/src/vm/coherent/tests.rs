@@ -1,4 +1,5 @@
 //! Compare independently linked definitions at the backend request boundary.
+mod finite;
 use super::Coherent;
 use crate::{
 	Angle, GateKind, Routine, Unitary,

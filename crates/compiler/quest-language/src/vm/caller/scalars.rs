@@ -10,11 +10,13 @@ use crate::{
 };
 
 #[derive(Clone, Copy)]
-enum Value<'a> {
+pub(super) enum Value {
 	Scalar(ScalarValue),
 	// Array literals are immutable. Index the original constituent IDs
 	// instead of allocating or copying nested vectors per occurrence.
-	Array(&'a [ValueId]),
+	// An index selects an original literal in this scalar prologue.
+	// Nested indexing forwards the original position.
+	Array(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -23,13 +25,14 @@ pub(super) enum Evaluation {
 	Replay,
 }
 
-pub(super) struct Scalars<'a> {
-	program: &'a VerifiedRoutineProgram,
-	slots: Vec<Option<ScalarValue>>,
-	values: Vec<(ValueId, Option<Value<'a>>)>,
+pub(super) struct Scalars<'b, 'a> {
+	pub program: &'a VerifiedRoutineProgram,
+	pub ids: &'b [ValueId],
+	pub slots: &'b mut [Option<ScalarValue>],
+	pub values: &'b mut [Option<Value>],
 }
 
-fn definitions(table: &RoutineProgram) -> impl Iterator<Item = ValueId> + Clone {
+pub(super) fn definitions(table: &RoutineProgram) -> impl Iterator<Item = ValueId> + Clone {
 	table
 		.routines
 		.iter()
@@ -51,47 +54,17 @@ pub(super) fn formals(table: &RoutineProgram, slots: &[SlotId]) -> impl Iterator
 	})
 }
 
-impl<'a> Scalars<'a> {
-	pub(super) fn bytes(table: &RoutineProgram, limit: usize) -> Option<usize> {
-		table
-			.slots
-			.len()
-			.checked_mul(size_of::<Option<ScalarValue>>())?
-			.checked_add(
-				definitions(table)
-					.count()
-					.checked_mul(size_of::<(ValueId, Option<Value<'a>>)>())?,
-			)?
-			.checked_add(angle_storage(table, limit)?)
-	}
-	pub(super) fn new<E>(program: &'a VerifiedRoutineProgram) -> Result<Self, E> {
-		let table = program.program();
-		let mut slots = Vec::new();
-		slots
-			.try_reserve_exact(table.slots.len())
-			.map_err(|_| RuntimeCause::Allocation)?;
-		slots.resize(table.slots.len(), None);
-		let mut values = Vec::new();
-		values
-			.try_reserve_exact(definitions(table).count())
-			.map_err(|_| RuntimeCause::Allocation)?;
-		values.extend(definitions(table).map(|id| (id, None)));
-		values.sort_unstable_by_key(|(id, _)| *id);
-		Ok(Self {
-			program,
-			slots,
-			values,
-		})
-	}
+impl Scalars<'_, '_> {
 	fn position<E>(&self, id: ValueId) -> Result<usize, E> {
-		self.values
-			.binary_search_by_key(&id, |(id, _)| *id)
+		self.ids
+			.binary_search(&id)
 			.map_err(|_| RuntimeCause::InvalidVerifiedProgram("caller value"))
 	}
-	fn get<E>(&self, id: ValueId) -> Result<Value<'a>, E> {
+	fn get<E>(&self, id: ValueId) -> Result<Value, E> {
 		self.values
 			.get(self.position(id)?)
-			.and_then(|(_, value)| *value)
+			.copied()
+			.flatten()
 			.ok_or(RuntimeCause::InvalidVerifiedProgram(
 				"undefined caller value",
 			))
@@ -102,14 +75,14 @@ impl<'a> Scalars<'a> {
 			Value::Array(_) => Err(RuntimeCause::InvalidVerifiedProgram("expected scalar")),
 		}
 	}
-	fn store<E>(&mut self, id: ValueId, value: Value<'a>) -> Result<(), E> {
+	fn store<E>(&mut self, id: ValueId, value: Value) -> Result<(), E> {
 		let index = self.position(id)?;
-		self.values
+		*self
+			.values
 			.get_mut(index)
 			.ok_or(RuntimeCause::InvalidVerifiedProgram(
 				"scalar result position",
-			))?
-			.1 = Some(value);
+			))? = Some(value);
 		Ok(())
 	}
 	pub(super) fn assign<E>(&mut self, id: SlotId, radians: f64) -> Result<(), E> {
@@ -153,7 +126,14 @@ impl<'a> Scalars<'a> {
 		Ok(())
 	}
 
-	pub(super) fn evaluate<E>(&mut self, item: &'a Instruction) -> Result<(), E> {
+	pub(super) fn evaluate<E>(
+		&mut self,
+		instructions: &[Instruction],
+		position: usize,
+	) -> Result<(), E> {
+		let item = instructions
+			.get(position)
+			.ok_or(RuntimeCause::InvalidVerifiedProgram("scalar instruction"))?;
 		let id = item
 			.results
 			.first()
@@ -166,11 +146,16 @@ impl<'a> Scalars<'a> {
 				.scalar(*value)?
 				.unary(*operator)
 				.map_err(RuntimeCause::Value)?,
-			K::Array { values } => return self.store(id, Value::Array(values)),
+			K::Array { .. } => return self.store(id, Value::Array(position)),
 			K::Index { value, index } => {
 				let index = self.scalar(*index)?;
 				match self.get(*value)? {
-					Value::Array(values) => {
+					Value::Array(position) => {
+						let Some(K::Array { values }) =
+							instructions.get(position).map(|item| &item.kind)
+						else {
+							return Err(RuntimeCause::InvalidVerifiedProgram("array literal"));
+						};
 						let offset = index.to_index(values.len()).map_err(RuntimeCause::Value)?;
 						let source = values
 							.get(offset)
@@ -263,7 +248,7 @@ const fn angle_failure<E>(error: &crate::angle::Error) -> RuntimeCause<E> {
 // requesting its heap size. Allow the same four source copies and 256 KiB
 // of exact conversion scratch as capture verification, plus transient
 // symbol maps, dyadic rationals and substitution entries per source node.
-fn angle_storage(table: &RoutineProgram, limit: usize) -> Option<usize> {
+pub(in crate::vm) fn angle_storage(table: &RoutineProgram, limit: usize) -> Option<usize> {
 	let mut peak = 0usize;
 	for row in &table.routines {
 		let RoutineBody::Coherent(body) = &row.body else {

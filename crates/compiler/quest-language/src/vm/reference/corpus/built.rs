@@ -39,7 +39,13 @@ fn every_construction_site_has_a_disposition() -> Result<()> {
 				| "!loaded" | "!staged-source" | "!readonly" | "!alias" | "!invalid-procedure"
 				| "!over-budget" | "!unfinished" | "!invalid-cast" | "!unresolved" | "!pattern" => continue,
 				"@missing-handlers" => {
-					verify_true!(site.contains("#handlers_are_required_before_reset"))?;
+					// The finite test checks both selected calls directly.
+					// Neither unrelated main is the execution root.
+					verify_true!(
+						site.contains("#handlers_are_required_before_reset")
+							|| site
+								== "crates/compiler/quest-language/src/vm/coherent/tests/finite.rs#detached Builder"
+					)?;
 					continue;
 				}
 				"@power-limits" => {

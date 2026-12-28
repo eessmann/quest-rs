@@ -138,10 +138,30 @@ pub(super) struct Handlers<'a, B: QuantumBackend> {
 impl<'a, B: QuantumBackend> Handlers<'a, B> {
 	pub fn admit(program: &'a ssa::VerifiedRoutineProgram) -> Result<Self, RuntimeError<B::Error>> {
 		let required = program.requirements();
-		if required.matrix() && B::MATRIX.is_none() {
+		Self::required(program, required.matrix(), required.channel())
+	}
+
+	pub fn finite(
+		call: &'a crate::routine::BoundInvocation,
+	) -> Result<Self, RuntimeError<B::Error>> {
+		let symbolic = call.symbolic();
+		let definition = crate::routine::inspect::invocation(symbolic);
+		Self::required(
+			definition.owner(),
+			symbolic.repeat().get() != 0 && definition.matrix_required,
+			false,
+		)
+	}
+
+	fn required(
+		program: &'a ssa::VerifiedRoutineProgram,
+		matrix: bool,
+		channel: bool,
+	) -> Result<Self, RuntimeError<B::Error>> {
+		if matrix && B::MATRIX.is_none() {
 			return Err(Fault::bare(RuntimeCause::Unsupported("matrix")).finish());
 		}
-		if required.channel() && B::CHANNEL.is_none() {
+		if channel && B::CHANNEL.is_none() {
 			return Err(Fault::bare(RuntimeCause::Unsupported("channel")).finish());
 		}
 		Ok(Self {

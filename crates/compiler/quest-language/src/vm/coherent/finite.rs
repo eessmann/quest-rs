@@ -13,7 +13,7 @@ use crate::{
 	},
 	vm::{caller, interface::Handlers, repetition::BoundPower},
 };
-use std::num::NonZeroUsize;
+use std::{convert::Infallible, num::NonZeroUsize};
 
 /// Boundaries inside the stored call, in execution order. Borrowed
 /// operands belong to the current visit, including inherited controls.
@@ -126,38 +126,21 @@ impl<'a> FiniteReplay<'a> {
 		};
 		let symbolic = self.call.symbolic();
 		let mut walk = Coherent::new(
-			&Handlers::admit(self.definition.owner())?,
+			&Handlers::finite(self.call)?,
 			limits,
 			symbolic.controls().len(),
 		)?;
-		walk.scratch.boundary = boundary;
-		let mut angles = reserve(self.call.arguments().len())?;
-		angles.extend(self.call.arguments().map(|(value, _)| value));
-		let mut wires = reserve(
+
+		let mut operands = Operands::new(
 			symbolic
 				.targets()
 				.len()
 				.saturating_add(symbolic.controls().len()),
+			symbolic.controls().len(),
+			self.call.arguments().len(),
 		)?;
-		wires.extend(
-			symbolic
-				.targets()
-				.iter()
-				.copied()
-				.chain(symbolic.controls().iter().copied().map(Control::qubit))
-				.map(|wire| Wires {
-					base: wire.index(),
-					width: 1,
-				}),
-		);
-		let mut signs = reserve(symbolic.controls().len())?;
-		signs.extend(symbolic.controls().iter().copied().map(Control::state));
-		let invocation = Invocation {
-			routine: self.definition.identity().1,
-			width: NonZeroUsize::MIN,
-			power: BoundPower::fixed(symbolic.repeat(), symbolic.is_adjoint()),
-			angles: &angles,
-		};
+		operands.load(self.call);
+		let invocation = operands.invocation(self.call);
 		let progress = Progress {
 			context: &[],
 			steps: 0,
@@ -169,9 +152,211 @@ impl<'a> FiniteReplay<'a> {
 		let admitted = walk.bindings.admit(invocation, progress)?;
 		let work = self.work.saturating_add(admitted.steps());
 		charge(work).map_err(|error| Fault::bare(RuntimeCause::Backend(error)).finish())?;
-		walk.scratch
-			.run(admitted, &wires, &signs, None, backend)
-			.map_err(|cause| Fault::bare(cause).finish())?;
+		super::Walk {
+			scratch: &mut walk.scratch,
+			matrix: walk.matrix,
+			boundary,
+		}
+		.run(admitted, &operands.wires, &operands.signs, None, backend)
+		.map_err(|cause| Fault::bare(cause).finish())?;
 		Ok(work)
+	}
+}
+
+struct Operands {
+	angles: Vec<f64>,
+	wires: Vec<Wires>,
+	signs: Vec<ControlState>,
+}
+
+impl Operands {
+	fn new<E>(
+		width: usize,
+		controls: usize,
+		angles: usize,
+	) -> std::result::Result<Self, RuntimeError<E>> {
+		Ok(Self {
+			angles: reserve(angles)?,
+			wires: reserve(width)?,
+			signs: reserve(controls)?,
+		})
+	}
+
+	fn load(&mut self, call: &BoundInvocation) {
+		let symbolic = call.symbolic();
+		self.angles.clear();
+		self.wires.clear();
+		self.signs.clear();
+		self.angles.extend(call.arguments().map(|(value, _)| value));
+		self.wires.extend(
+			symbolic
+				.targets()
+				.iter()
+				.copied()
+				.chain(symbolic.controls().iter().copied().map(Control::qubit))
+				.map(|wire| Wires {
+					base: wire.index(),
+					width: 1,
+				}),
+		);
+		self.signs
+			.extend(symbolic.controls().iter().copied().map(Control::state));
+	}
+
+	fn invocation(&self, call: &BoundInvocation) -> Invocation<'_> {
+		let symbolic = call.symbolic();
+		Invocation {
+			routine: symbolic.identity().1,
+			width: NonZeroUsize::MIN,
+			power: BoundPower::fixed(symbolic.repeat(), symbolic.is_adjoint()),
+			angles: &self.angles,
+		}
+	}
+}
+
+/// The maxima of individually reusable buffers, never a sum over sites.
+#[derive(Default)]
+pub(in crate::vm) struct Layout {
+	caller: caller::Layout,
+	quantum: super::Layout,
+	width: usize,
+	controls: usize,
+	angles: usize,
+}
+
+impl Layout {
+	pub(in crate::vm) fn include(&mut self, other: &Self) {
+		self.caller.include(&other.caller);
+		self.quantum.include(&other.quantum);
+		self.width = self.width.max(other.width);
+		self.controls = self.controls.max(other.controls);
+		self.angles = self.angles.max(other.angles);
+	}
+	pub(in crate::vm) fn publication<'a>(
+		owner: &crate::ssa::VerifiedRoutineProgram,
+		roots: impl Iterator<Item = &'a BoundInvocation>,
+		limit: usize,
+	) -> Option<Self> {
+		let (mut frames, mut width, mut controls, mut angles) = (0, 0, 0, 0);
+		for call in roots {
+			let symbolic = call.symbolic();
+			frames = frames.max(inspect::invocation(symbolic).call_frames());
+			controls = controls.max(symbolic.controls().len());
+			width = width.max(
+				symbolic
+					.targets()
+					.len()
+					.checked_add(symbolic.controls().len())?,
+			);
+			angles = angles.max(call.arguments().len());
+		}
+		let quantum = super::Layout::new(
+			owner,
+			InterpreterLimits {
+				call_frames: frames,
+				..InterpreterLimits::default()
+			},
+			controls,
+		)?;
+		Some(Self {
+			caller: caller::Layout::new(owner, frames, limit)?,
+			quantum,
+			width,
+			controls,
+			angles,
+		})
+	}
+	pub(in crate::vm) const fn caller(&self) -> &caller::Layout {
+		&self.caller
+	}
+	pub(in crate::vm) fn bytes(&self) -> Option<usize> {
+		self.caller
+			.bytes()?
+			.checked_add(self.quantum.bytes()?)?
+			.checked_add(self.width.checked_mul(size_of::<Wires>())?)?
+			.checked_add(self.controls.checked_mul(size_of::<ControlState>())?)?
+			.checked_add(self.angles.checked_mul(size_of::<f64>())?)
+	}
+}
+
+pub(in crate::vm) struct Storage {
+	caller: caller::Storage,
+	scratch: super::Scratch,
+	operands: Operands,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::vm) enum Admission<'a> {
+	Open(InterpreterLimits),
+	Checked(&'a caller::Checked),
+}
+
+impl Storage {
+	pub(in crate::vm) fn new(
+		layout: &Layout,
+	) -> std::result::Result<Self, RuntimeError<Infallible>> {
+		Ok(Self {
+			caller: caller::Storage::new(&layout.caller)?,
+			scratch: super::Scratch::new(&layout.quantum, layout.controls)?,
+			operands: Operands::new(layout.width, layout.controls, layout.angles)?,
+		})
+	}
+
+	pub(in crate::vm) fn check(
+		&mut self,
+		index: &mut caller::Index,
+		call: &BoundInvocation,
+		progress: Progress<'_>,
+		limits: InterpreterLimits,
+	) -> std::result::Result<caller::Checked, RuntimeError<Infallible>> {
+		self.operands.load(call);
+		let program = inspect::invocation(call.symbolic()).owner();
+		self.caller
+			.admit(
+				program,
+				index,
+				limits,
+				self.operands.invocation(call),
+				progress,
+			)
+			.map(caller::Admitted::checked)
+	}
+
+	pub(in crate::vm) fn run<B: QuantumBackend>(
+		&mut self,
+		index: &mut caller::Index,
+		call: &BoundInvocation,
+		prepared: Option<super::PreparedCall<'_>>,
+		progress: Progress<'_>,
+		admission: Admission<'_>,
+		backend: &mut B,
+	) -> std::result::Result<usize, RuntimeError<B::Error>> {
+		self.operands.load(call);
+		let invocation = self.operands.invocation(call);
+		let program = inspect::invocation(call.symbolic()).owner();
+		let admitted = match admission {
+			Admission::Open(limits) => self
+				.caller
+				.admit(program, index, limits, invocation, progress)?,
+			Admission::Checked(checked) => self
+				.caller
+				.restore(program, index, invocation, checked)
+				.map_err(|error| progress.error(RuntimeCause::InvalidVerifiedProgram(error)))?,
+		};
+		let steps = admitted.steps();
+		super::Walk {
+			scratch: &mut self.scratch,
+			matrix: B::MATRIX,
+			boundary: None,
+		}
+		.run(
+			admitted,
+			&self.operands.wires,
+			&self.operands.signs,
+			prepared,
+			backend,
+		)
+		.map_err(|cause| progress.error(cause))?;
+		Ok(steps)
 	}
 }

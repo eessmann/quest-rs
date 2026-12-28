@@ -21,7 +21,8 @@ use frame::{Child, Event, Frame, Site};
 
 pub(super) struct Coherent<'a, B: QuantumBackend> {
 	bindings: Bindings<'a>,
-	scratch: Scratch<'a, B>,
+	scratch: Scratch,
+	matrix: Option<MatrixHandler<B>>,
 }
 
 fn dispatch<B: QuantumBackend>(
@@ -36,11 +37,14 @@ fn dispatch<B: QuantumBackend>(
 	.map_err(RuntimeCause::Backend)
 }
 
-struct Scratch<'a, B: QuantumBackend> {
+struct Walk<'s, B: QuantumBackend> {
+	scratch: &'s mut Scratch,
 	matrix: Option<MatrixHandler<B>>,
 	boundary: Option<finite::Boundary<B>>,
+}
+struct Scratch {
 	external: usize,
-	stack: Vec<Frame<'a>>,
+	stack: Vec<Frame>,
 	wires: Vec<usize>,
 	controls: Vec<QuantumControl>,
 	targets: Vec<usize>,
@@ -60,6 +64,7 @@ fn reserve<T, E>(count: usize) -> std::result::Result<Vec<T>, RuntimeError<E>> {
 // Along an active path every additional control comes from the root's
 // formal qubits. A child cannot reuse a control as one of its own inputs.
 // The acyclic call graph also keeps all live frames' slots disjoint.
+#[derive(Default)]
 struct Layout {
 	depth: usize,
 	slots: usize,
@@ -89,6 +94,13 @@ impl Layout {
 			width,
 			controls: width.checked_add(external)?,
 		})
+	}
+
+	fn include(&mut self, other: &Self) {
+		self.depth = self.depth.max(other.depth);
+		self.slots = self.slots.max(other.slots);
+		self.width = self.width.max(other.width);
+		self.controls = self.controls.max(other.controls);
 	}
 
 	fn bytes(&self) -> Option<usize> {
@@ -134,19 +146,10 @@ impl<'a, B: QuantumBackend> Coherent<'a, B> {
 				..limits
 			},
 		)?;
-		let mut wires = reserve(layout.slots)?;
-		wires.resize(layout.slots, 0);
 		Ok(Self {
 			bindings,
-			scratch: Scratch {
-				matrix: handlers.matrix,
-				boundary: None,
-				external,
-				stack: reserve(layout.depth)?,
-				wires,
-				controls: reserve(layout.controls)?,
-				targets: reserve(layout.width)?,
-			},
+			scratch: Scratch::new(&layout, external)?,
+			matrix: handlers.matrix,
 		})
 	}
 
@@ -161,23 +164,33 @@ impl<'a, B: QuantumBackend> Coherent<'a, B> {
 	) -> std::result::Result<usize, RuntimeError<B::Error>> {
 		let admitted = self.bindings.admit(invocation, progress)?;
 		let steps = admitted.steps();
-		self.scratch
-			.run(admitted, operands, signs, prepared, backend)
-			.map_err(|cause| RuntimeError {
-				cause,
-				block: progress.context.last().map(|ctx| ctx.block),
-				instruction: progress.context.last().map(|_| progress.instruction),
-				span: progress.span.map(Box::new),
-				context: progress.context.into(),
-				completed_measurements: progress.completed_measurements,
-				completed_resets: progress.completed_resets,
-			})?;
+		Walk {
+			scratch: &mut self.scratch,
+			matrix: self.matrix,
+			boundary: None,
+		}
+		.run(admitted, operands, signs, prepared, backend)
+		.map_err(|cause| progress.error(cause))?;
 		Ok(steps)
 	}
 }
 
-impl<'a, B: QuantumBackend> Scratch<'a, B> {
-	fn run(
+impl Scratch {
+	fn new<E>(layout: &Layout, external: usize) -> std::result::Result<Self, RuntimeError<E>> {
+		let mut wires = reserve(layout.slots)?;
+		wires.resize(layout.slots, 0);
+		Ok(Self {
+			external,
+			stack: reserve(layout.depth)?,
+			wires,
+			controls: reserve(layout.controls)?,
+			targets: reserve(layout.width)?,
+		})
+	}
+}
+
+impl<B: QuantumBackend> Walk<'_, B> {
+	fn run<'a>(
 		&mut self,
 		admitted: Admitted<'_, 'a>,
 		operands: &[Wires],
@@ -186,50 +199,61 @@ impl<'a, B: QuantumBackend> Scratch<'a, B> {
 		backend: &mut B,
 	) -> Result<(), B::Error> {
 		let (broadcast, mut replay) = admitted.into_replay();
-		let (formals, slots) = replay.wire_slots().map_err(invalid)?;
+		let (formals, slots) = replay.wire_slots();
 		let (actuals, controls) = operands
 			.split_at_checked(formals.len())
 			.ok_or(invalid("wire arity"))?;
-		if controls.len() != signs.len() || controls.len() > self.external {
+		if controls.len() != signs.len() || controls.len() > self.scratch.external {
 			return Err(invalid("control arity"));
 		}
-		self.stack.clear();
+		self.scratch.stack.clear();
 		for (lane, adjoint) in broadcast.lanes() {
 			for (&formal, wire) in formals.iter().zip(actuals) {
-				*self.wires.get_mut(formal).ok_or(invalid("wire slot"))? = wire.lane(lane).base;
+				*self
+					.scratch
+					.wires
+					.get_mut(formal)
+					.ok_or(invalid("wire slot"))? = wire.lane(lane).base;
 			}
-			self.controls.clear();
-			self.controls.extend(
-				controls
-					.iter()
-					.zip(signs)
-					.map(|(wire, sign)| QuantumControl {
-						qubit: wire.lane(lane).base,
-						positive: *sign == ControlState::One,
-					}),
-			);
-			self.stack.push(
-				Frame::new(&replay, slots, 0..signs.len(), prepared, adjoint).map_err(invalid)?,
-			);
-			self.walk(&mut replay, lane, backend)?;
+			self.scratch.controls.clear();
+			self.scratch
+				.controls
+				.extend(
+					controls
+						.iter()
+						.zip(signs)
+						.map(|(wire, sign)| QuantumControl {
+							qubit: wire.lane(lane).base,
+							positive: *sign == ControlState::One,
+						}),
+				);
+			self.scratch.stack.push(Frame::new(
+				&replay,
+				slots,
+				0..signs.len(),
+				prepared,
+				adjoint,
+			));
+			self.walk(&mut replay, lane, prepared, backend)?;
 		}
 		Ok(())
 	}
 
-	fn walk(
+	fn walk<'a>(
 		&mut self,
 		replay: &mut Replay<'_, 'a>,
 		lane: usize,
+		root: Option<PreparedCall<'a>>,
 		backend: &mut B,
 	) -> Result<(), B::Error> {
-		while let Some(frame) = self.stack.last_mut() {
-			self.controls.truncate(frame.controls.end);
+		while let Some(frame) = self.scratch.stack.last_mut() {
+			self.scratch.controls.truncate(frame.controls.end);
 			let start = frame.controls.start;
-			let prepared = frame.prepared;
+			let prepared = root.zip(frame.profile).map(|(call, id)| call.at(id));
 			match frame.next(replay).map_err(invalid)? {
 				None => {
-					self.stack.pop();
-					if !self.stack.is_empty() {
+					self.scratch.stack.pop();
+					if !self.scratch.stack.is_empty() {
 						replay.leave().map_err(invalid)?;
 						if let Some(observe) = self.boundary {
 							observe(backend, finite::NestedCall::Leave)
@@ -238,7 +262,7 @@ impl<'a, B: QuantumBackend> Scratch<'a, B> {
 					}
 				}
 				Some(Event::Phase { index, adjoint }) => {
-					let body = replay.body().map_err(invalid)?;
+					let body = replay.body();
 					let term = body.phase.get(index).ok_or(invalid("phase index"))?;
 					if term.repeat.get() == 0 {
 						continue;
@@ -249,6 +273,7 @@ impl<'a, B: QuantumBackend> Scratch<'a, B> {
 						parameters: &[angle],
 						targets: &[],
 						controls: self
+							.scratch
 							.controls
 							.get(start..)
 							.ok_or(invalid("phase controls"))?,
@@ -276,10 +301,14 @@ impl<'a, B: QuantumBackend> Scratch<'a, B> {
 	}
 
 	fn wire<E>(&self, slot: usize) -> Result<usize, E> {
-		self.wires.get(slot).copied().ok_or(invalid("wire slot"))
+		self.scratch
+			.wires
+			.get(slot)
+			.copied()
+			.ok_or(invalid("wire slot"))
 	}
 
-	fn explicit<E>(&mut self, site: &Site<'a>) -> Result<&'a [usize], E> {
+	fn explicit<'a, E>(&mut self, site: &Site<'a>) -> Result<&'a [usize], E> {
 		let signs = &site.item.modifiers.controls;
 		let n = site.operands.len().saturating_sub(signs.len());
 		let (targets, controls) = site
@@ -287,7 +316,7 @@ impl<'a, B: QuantumBackend> Scratch<'a, B> {
 			.split_at_checked(n)
 			.ok_or(invalid("control suffix"))?;
 		for (&slot, sign) in controls.iter().zip(signs) {
-			self.controls.push(QuantumControl {
+			self.scratch.controls.push(QuantumControl {
 				qubit: self.wire(slot)?,
 				positive: *sign == ControlState::One,
 			});
@@ -295,7 +324,7 @@ impl<'a, B: QuantumBackend> Scratch<'a, B> {
 		Ok(targets)
 	}
 
-	fn enter(
+	fn enter<'a>(
 		&mut self,
 		replay: &mut Replay<'_, 'a>,
 		site: &Site<'a>,
@@ -305,16 +334,13 @@ impl<'a, B: QuantumBackend> Scratch<'a, B> {
 		backend: &mut B,
 	) -> Result<(), B::Error> {
 		let ordinal = child.ordinal();
-		if !replay
-			.child_has_work(site.index, ordinal)
-			.map_err(invalid)?
-		{
+		let Some(wires) = replay.enter(site.index, ordinal).map_err(invalid)? else {
 			return Ok(());
-		}
+		};
 		// Retain the parent's controls while hiding them from the outside
 		// of a conjugation. The next sibling sees the original slice.
 		let start = if matches!(child, Child::Outside) {
-			self.controls.len()
+			self.scratch.controls.len()
 		} else {
 			self.explicit(site)?;
 			if let Child::Arm { selector, positive } = child {
@@ -322,36 +348,34 @@ impl<'a, B: QuantumBackend> Scratch<'a, B> {
 					.operands
 					.get(selector)
 					.ok_or(invalid("selector slot"))?;
-				self.controls.push(QuantumControl {
+				self.scratch.controls.push(QuantumControl {
 					qubit: self.wire(slot)?,
 					positive,
 				});
 			}
 			start
 		};
-		let binding = site
-			.item
-			.operation
-			.bindings()
-			.nth(ordinal)
-			.ok_or(invalid("child"))?;
-		replay.enter(site.index, ordinal).map_err(invalid)?;
-		let (formals, slots) = replay.wire_slots().map_err(invalid)?;
-		for (&formal, &position) in formals.iter().zip(&binding.wires) {
+		let (formals, slots) = replay.wire_slots();
+		for (&formal, &position) in formals.iter().zip(wires) {
 			let slot = *site.operands.get(position).ok_or(invalid("child wire"))?;
 			let wire = self.wire(slot)?;
-			*self.wires.get_mut(formal).ok_or(invalid("formal wire"))? = wire;
+			*self
+				.scratch
+				.wires
+				.get_mut(formal)
+				.ok_or(invalid("formal wire"))? = wire;
 		}
 		if let Some(observe) = self.boundary {
-			self.targets.clear();
+			self.scratch.targets.clear();
 			for &formal in formals {
-				self.targets.push(self.wire(formal)?);
+				self.scratch.targets.push(self.wire(formal)?);
 			}
 			observe(
 				backend,
 				finite::NestedCall::Enter {
-					targets: &self.targets,
+					targets: &self.scratch.targets,
 					controls: self
+						.scratch
 						.controls
 						.get(start..)
 						.ok_or(invalid("child controls"))?,
@@ -364,20 +388,17 @@ impl<'a, B: QuantumBackend> Scratch<'a, B> {
 			.map(|p| p.child(site.index, ordinal))
 			.transpose()
 			.map_err(invalid)?;
-		self.stack.push(
-			Frame::new(
-				replay,
-				slots,
-				start..self.controls.len(),
-				prepared,
-				site.adjoint,
-			)
-			.map_err(invalid)?,
-		);
+		self.scratch.stack.push(Frame::new(
+			replay,
+			slots,
+			start..self.scratch.controls.len(),
+			prepared,
+			site.adjoint,
+		));
 		Ok(())
 	}
 
-	fn leaf(
+	fn leaf<'a>(
 		&mut self,
 		replay: &Replay<'_, 'a>,
 		site: &Site<'a>,
@@ -394,17 +415,21 @@ impl<'a, B: QuantumBackend> Scratch<'a, B> {
 			.split_at_checked(intrinsic)
 			.ok_or(invalid("intrinsic controls"))?;
 		for &slot in intrinsic {
-			self.controls.push(QuantumControl {
+			self.scratch.controls.push(QuantumControl {
 				qubit: self.wire(slot)?,
 				positive: true,
 			});
 		}
-		self.targets.clear();
+		self.scratch.targets.clear();
 		for &slot in targets {
-			self.targets.push(self.wire(slot)?);
+			self.scratch.targets.push(self.wire(slot)?);
 		}
-		let targets = self.targets.as_slice();
-		let controls = self.controls.get(start..).ok_or(invalid("leaf controls"))?;
+		let targets = self.scratch.targets.as_slice();
+		let controls = self
+			.scratch
+			.controls
+			.get(start..)
+			.ok_or(invalid("leaf controls"))?;
 		let repeat = site.item.modifiers.repeat.get();
 		match &site.item.operation {
 			Op::Matrix { capture, .. } => {

@@ -272,6 +272,12 @@ impl VerifiedRoutineProgram {
 		self.0.graph.effects.get(routine.index()).map(|e| e.ordered)
 	}
 
+	/// Fixed zero invocations still check bindings, but never dispatch.
+	pub(crate) fn coherent_matrix(&self, routine: RoutineId) -> Option<bool> {
+		self.program().routine(routine)?;
+		self.0.graph.effects.get(routine.index()).map(|e| e.matrix)
+	}
+
 	/// Formal qubit slots followed by each instruction's operand slots.
 	pub(crate) fn coherent_slots(&self, routine: RoutineId) -> Option<&[usize]> {
 		self.program().routine(routine)?;
