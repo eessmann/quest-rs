@@ -57,7 +57,7 @@ fn reserve<T, E>(count: usize) -> std::result::Result<Vec<T>, RuntimeError<E>> {
 	let mut items = Vec::new();
 	items
 		.try_reserve_exact(count)
-		.map_err(|_| Fault::bare(RuntimeCause::Allocation).finish())?;
+		.map_err(|_| RuntimeError::bare(RuntimeCause::Allocation))?;
 	Ok(items)
 }
 
@@ -121,7 +121,15 @@ pub(super) fn storage_bytes(
 	external: usize,
 ) -> Option<usize> {
 	let scratch = Layout::new(program, limits, external)?.bytes()?;
-	Bindings::storage_bytes(program, limits)?.checked_add(scratch)
+	let storage_bytes = limits.storage_bytes.checked_sub(scratch)?;
+	Bindings::storage_bytes(
+		program,
+		InterpreterLimits {
+			storage_bytes,
+			..limits
+		},
+	)?
+	.checked_add(scratch)
 }
 
 impl<'a, B: QuantumBackend> Coherent<'a, B> {
@@ -132,13 +140,13 @@ impl<'a, B: QuantumBackend> Coherent<'a, B> {
 	) -> std::result::Result<Self, RuntimeError<B::Error>> {
 		let program = handlers.program;
 		let layout = Layout::new(program, limits, external)
-			.ok_or_else(|| Fault::bare(RuntimeCause::StorageLimit).finish())?;
+			.ok_or_else(|| RuntimeError::bare(RuntimeCause::StorageLimit))?;
 		// Deduct every live replay buffer before caller admission. Its
 		// own scratch is still live during the whole quantum traversal.
 		let storage_bytes = layout
 			.bytes()
 			.and_then(|n| limits.storage_bytes.checked_sub(n))
-			.ok_or_else(|| Fault::bare(RuntimeCause::StorageLimit).finish())?;
+			.ok_or_else(|| RuntimeError::bare(RuntimeCause::StorageLimit))?;
 		let bindings = Bindings::new(
 			program,
 			InterpreterLimits {

@@ -597,6 +597,32 @@ fn linked_call(owner: u64, calls: &[BoundInvocation]) -> Result<crate::routine::
 }
 
 #[gtest]
+fn exact_dispatch_refuses_before_traversing_an_unfunded_expression() -> Result<()> {
+	let linked = linked_rotation(&rotation()?, -0.0, false, 2)?;
+	let run = linked.verified().runnable().or_fail()?;
+	let limits = InterpreterLimits::default();
+	for storage_bytes in [0, 1, 8192] {
+		let mut result = None;
+		let allocation = allocation_counter::measure(|| {
+			result = Some(direct::prepared::prepare_dispatch(
+				run,
+				InterpreterLimits {
+					storage_bytes,
+					..limits
+				},
+			));
+		});
+		let error = result.or_fail()?.err().or_fail()?;
+		verify_true!(matches!(error.cause, crate::vm::RuntimeCause::StorageLimit))?;
+		verify_eq!(allocation.count_total, 0)?;
+	}
+	let dispatch = direct::prepared::prepare_dispatch(run, limits)?;
+	let mut observer = Observer::default();
+	direct::run_prepared(run, &dispatch, &mut observer, &RunInputs::default(), limits)?;
+	verify_eq!(observer.events.len(), 4)
+}
+
+#[gtest]
 fn maximum_repeat_is_admitted_without_expansion_and_fails_before_effects() -> Result<()> {
 	let linked = linked_rotation(&rotation()?, 0.0, true, usize::MAX)?;
 	let runnable = linked.verified().runnable().or_fail()?;

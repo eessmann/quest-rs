@@ -5,7 +5,7 @@ use super::{
 	Fault, InterpreterLimits, K, Registers, RunInputs, Runnable, RuntimeCause, RuntimeError,
 	allocate, checks, classical,
 	dispatch::{Builtin, Lane},
-	runtime_storage, storage,
+	required_bytes, storage,
 };
 #[doc(hidden)]
 pub use crate::vm::caller::Progress;
@@ -297,7 +297,7 @@ impl Publication {
 		// program already owns and accounts for the capture bank.
 		const BASE: usize =
 			size_of::<PreparedDispatch>() + size_of::<[usize; 2]>() + size_of::<Publication>();
-		let storage_limit = || Fault::bare(RuntimeCause::StorageLimit).finish();
+		let storage_limit = || RuntimeError::bare(RuntimeCause::StorageLimit);
 		let program = runnable.verified;
 		let (profiles, base, candidates) =
 			profiles::discover(program, BASE, limit, peak, projection)?;
@@ -309,7 +309,7 @@ impl Publication {
 		let mut entries = Vec::new();
 		entries
 			.try_reserve_exact(capacity)
-			.map_err(|_| Fault::bare(RuntimeCause::Allocation).finish())?;
+			.map_err(|_| RuntimeError::bare(RuntimeCause::Allocation))?;
 		let bytes = entries
 			.capacity()
 			.checked_mul(size_of::<Occurrence>())
@@ -358,13 +358,13 @@ fn prepare(
 	projection: Option<&Projection<'_>>,
 ) -> Result<PreparedDispatch, RuntimeError<Infallible>> {
 	if limits.steps == 0 {
-		return Err(Fault::bare(RuntimeCause::StepLimit).finish());
+		return Err(RuntimeError::bare(RuntimeCause::StepLimit));
 	}
 	if limits.call_frames == 0 {
-		return Err(Fault::bare(RuntimeCause::FrameLimit).finish());
+		return Err(RuntimeError::bare(RuntimeCause::FrameLimit));
 	}
-	let storage_limit = || Fault::bare(RuntimeCause::StorageLimit).finish();
-	let limit = runtime_storage(runnable, limits.call_frames)
+	let storage_limit = || RuntimeError::bare(RuntimeCause::StorageLimit);
+	let limit = required_bytes(runnable, limits)
 		.and_then(|scratch| limits.storage_bytes.checked_sub(scratch))
 		.ok_or_else(storage_limit)?;
 	let program = runnable.verified;

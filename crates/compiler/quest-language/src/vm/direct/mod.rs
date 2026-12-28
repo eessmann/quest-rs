@@ -138,16 +138,27 @@ impl Layout {
 
 /// All overlapping CFG, caller and coherent walk storage. A run admits
 /// these same parts in order, before constructing any frame.
+#[cfg(test)]
 pub(super) fn runtime_storage(runnable: Runnable<'_>, call_frames: usize) -> Option<usize> {
-	let layout = Layout::new(runnable, call_frames)?;
-	let limits = InterpreterLimits {
-		call_frames,
-		storage_bytes: usize::MAX,
-		..InterpreterLimits::default()
-	};
+	required_bytes(
+		runnable,
+		InterpreterLimits {
+			call_frames,
+			storage_bytes: usize::MAX,
+			..InterpreterLimits::default()
+		},
+	)
+}
+
+fn required_bytes(runnable: Runnable<'_>, limits: InterpreterLimits) -> Option<usize> {
+	let layout = Layout::new(runnable, limits.call_frames)?;
+	let storage_bytes = limits.storage_bytes.checked_sub(layout.cfg)?;
 	layout.cfg.checked_add(super::coherent::storage_bytes(
 		runnable.verified,
-		limits,
+		InterpreterLimits {
+			storage_bytes,
+			..limits
+		},
 		layout.external,
 	)?)
 }
@@ -288,10 +299,10 @@ fn execute<'a, B: QuantumBackend>(
 	let table = program.program();
 	let handlers = Handlers::<B>::admit(program)?;
 	if limits.steps == 0 {
-		return Err(Fault::bare(RuntimeCause::StepLimit).finish());
+		return Err(RuntimeError::bare(RuntimeCause::StepLimit));
 	}
 	if limits.call_frames == 0 {
-		return Err(Fault::bare(RuntimeCause::FrameLimit).finish());
+		return Err(RuntimeError::bare(RuntimeCause::FrameLimit));
 	}
 	let Layout {
 		frames,
@@ -299,7 +310,7 @@ fn execute<'a, B: QuantumBackend>(
 		external,
 	} = Layout::new(runnable, limits.call_frames)
 		.filter(|layout| layout.cfg <= limits.storage_bytes)
-		.ok_or_else(|| Fault::bare(RuntimeCause::StorageLimit).finish())?;
+		.ok_or_else(|| RuntimeError::bare(RuntimeCause::StorageLimit))?;
 	let coherent = Coherent::new(
 		&handlers,
 		InterpreterLimits {
