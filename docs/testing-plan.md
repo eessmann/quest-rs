@@ -58,6 +58,34 @@ which proofs to run in a separate CI job.
 | [Preparation ledger](../crates/runtime/quest/src/preparation/ledger/tests.rs) | Extend generated request sequences to vary sharing, rejection and release. Compare live charges with a separate accounting model. | Native resource lifetimes, subprocess isolation and real MPI runs. |
 | [Matching](../crates/qsvt/quest-qsvt/tests/matching.rs) and [cell forces](../crates/solvers/quest-cfd/tests/force_recipe.rs) | Vary small sparse matrices and physical states. Compare the encoded block with the source matrix at the declared scale, and forces with the independent dense calculation. | Known sign errors and [recorded solver trajectories](../crates/solvers/quest-cfd/tests/golden_rk4.rs). |
 
+## Test state ownership
+
+Exercise the [backend boundary](adr/0041-prepare-gate-circuits-for-the-actual-deployment.md#the-backend-owns-the-quantum-state)
+with a recording adapter. Vary the advertised capabilities without adding
+a second simulator. Record each initialisation, gate, readout and seed
+request. Keep independent result inspection outside the execution trace.
+
+- **Load a state.** Generate small states with known preparation circuits.
+  Include unequal amplitudes, a relative phase and permuted wires. With
+  direct loading available, require the backend initialiser. Disable it
+  and require a known start and actual gates. Compare both results to the
+  independent input vector without phase alignment. Start one case with a
+  previously used register.
+- **Reject before effects.** Try an invalid input, no way to establish
+  the starting state, and a circuit one unit over budget. Check that
+  rejection leaves the register and next seeded sample unchanged. Inject
+  a backend failure after initialisation starts and check that no fallback
+  is attempted.
+- **Use the operation inside a circuit.** Offer a loader and forbid its
+  use during coherent preparation. Compare every basis column, the adjoint
+  and both control signs. Distinguish H from H followed by X with the
+  target in |1⟩ and the control in superposition.
+- **Detect amplitude loops.** Fail a test on any amplitude read or write
+  used to implement a gate, matching, projection or coherent preparation.
+  Offer getters and setters without a projection operation or equivalent
+  nonunitary route. Require rejection before effects. Preserve explicit
+  input, readout and diagnostic tests.
+
 ## Test gate preparation through public interfaces
 
 Follow [ADR 0041](adr/0041-prepare-gate-circuits-for-the-actual-deployment.md). Use CPU `prepare` and MPI

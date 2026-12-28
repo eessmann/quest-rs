@@ -161,9 +161,9 @@ impl Parser<'_> {
 		self.require(")")?;
 		Ok(result)
 	}
-	// Keep assignments and gate calls whose identifier happens to be
-	// "routine". Only a declaration starts with a name and contains "=".
-	fn routine_declaration(&self) -> bool {
+	// A gate call can also start with two names and an indexed operand.
+	// Only a declaration has an equals sign after the second name.
+	fn is_capture_declaration(&self) -> bool {
 		let Some([_, name, rest @ ..]) = self.tokens.get(self.position..) else {
 			return false;
 		};
@@ -246,8 +246,8 @@ impl Parser<'_> {
 				self.require(";")?;
 				StatementKind::Alias { name, value }
 			}
-			"oracle" => self.captured_declaration(false)?,
-			"routine" if self.routine_declaration() => self.captured_declaration(true)?,
+			"oracle" if self.is_capture_declaration() => self.captured_declaration(false)?,
+			"routine" if self.is_capture_declaration() => self.captured_declaration(true)?,
 			"gate" => self.gate_declaration()?,
 			"def" => self.subroutine()?,
 			"qubit" => {

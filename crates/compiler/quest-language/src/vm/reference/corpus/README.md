@@ -11,7 +11,7 @@ text in different tests counts each time. The four columns have separate meaning
 
 | Column | What the test does |
 | --- | --- |
-| Run | Admit 489 standalone sources and execute each one, including the expected failed runs. |
+| Run | Admit 490 standalone sources and execute each one, including the expected failed runs. |
 | Rej | Require 126 invalid inputs or incomplete snippets to fail at the declared stage. |
 | Gen | Identify 21 literals from programs assembled by Rust. Exercise the resulting programs in [generated.rs](generated.rs). |
 | Cap | Check 45 [captured templates](numerical.md). Execute 35, reject two nonfinite scalar captures and one mismatched oracle width, and match seven compile-fail UI cases. |
@@ -33,9 +33,10 @@ programs needs its own fixture.
 The book's includes resolve relative to the chapters. Anchors are checked,
 and each enclosing file is visited once. In particular, the file macro tests
 use `tests/fixtures/structured.qasm`, `docs/book/src/examples/bell.qasm` and the
-Bell file emitted by each renamed-crate test. The interpreter receives the
-source text. The original macro tests retain responsibility for Rust expansion,
-file tracking and compiler diagnostics.
+Bell file emitted by each renamed-crate test. The interpreter also reads
+`rotations.inc` from the renamed compiler test as a standalone declaration.
+The macro test exercises its call, the nested standard library include and
+the source location of a division by zero.
 
 The resolver uses the pinned `stdgates.inc`, the nested `a.inc` and `b.inc`
 from `qasm_includes.rs`, and the malformed `bad.inc` from `qasm_admission.rs`.
