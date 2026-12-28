@@ -43,6 +43,9 @@ impl IncludeResolver for Includes {
 }
 
 fn rejection(name: &str, text: &str) -> Option<Stage> {
+	let stored = name.ends_with("semantic/stored/tests.rs")
+		|| name.ends_with("semantic/template/storage/tests.rs")
+		|| name.ends_with("semantic/template/storage/tests/limits.rs");
 	if matches!(
 		text,
 		"qubit[ q;"
@@ -56,12 +59,11 @@ fn rejection(name: &str, text: &str) -> Option<Stage> {
 	) || text.contains("include \"library.inc\";")
 		// A source identifier cannot stand in for a Rust capture token.
 		|| (name.ends_with("semantic/declarations/tests.rs") && text.contains(" = capture_"))
-        || (name.ends_with("semantic/stored/tests.rs") && text.contains("routine ") && text.contains(" = capture_"))
+        || (stored && text.contains("routine ") && text.contains(" = capture_"))
 	{
 		Some(Stage::Parsing)
 	} else if name.contains("quest-compile/tests/ui/")
-		|| (name.ends_with("semantic/stored/tests.rs")
-			&& (text.contains("capture_") || text.ends_with("@ outer q;")))
+		|| (stored && (text.contains("capture_") || text.ends_with("@ outer q;")))
 		|| text == "include \"bad.inc\";"
 		|| include_str!("rejected.txt").lines().any(|s| s == text)
 	{
@@ -83,6 +85,7 @@ fn generated_part(text: &str) -> bool {
 			| "x q; t q; x q; t q;"
 			| "qubit[16] q;"
 			| "output int answer = {}{value};"
+			| "routine unused[{width}] = capture_0; gate f q {{ }} qubit q; pow({repeat}) @ f q;"
 			| "const bool answer = {expression}; qubit q;"
 			| "input bool flag; qubit q;"
 			| "if (flag) { x q; } else { h q; }"

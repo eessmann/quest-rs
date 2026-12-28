@@ -106,7 +106,7 @@ pub(in crate::ssa) fn bind(
 			&& captures
 				.quantum
 				.get(&capture)
-				.is_none_or(|payload| !accepts_width(payload, item.linear_operands.len()))
+				.is_none_or(|payload| !payload.accepts_width(item.linear_operands.len()))
 		{
 			return Err(SemanticError::invalid(format!(
 				"missing or wrong-width payload {capture}"
@@ -176,16 +176,17 @@ impl Captures {
 }
 
 // A raw matrix has a control prefix. A channel consumes only targets.
-fn accepts_width(payload: &QuantumPayload, operands: usize) -> bool {
-	match payload {
-		QuantumPayload::Matrix {
-			matrix,
-			control_states,
-		} => operands.checked_sub(control_states.len()) == Some(matrix.num_qubits()),
-		QuantumPayload::Channel(channel) => channel.num_qubits() == operands,
+impl QuantumPayload {
+	pub(crate) fn accepts_width(&self, operands: usize) -> bool {
+		match self {
+			Self::Matrix {
+				matrix,
+				control_states,
+			} => operands.checked_sub(control_states.len()) == Some(matrix.num_qubits()),
+			Self::Channel(channel) => channel.num_qubits() == operands,
+		}
 	}
 }
-
 fn check_matrices(
 	program: &RoutineProgram,
 	captures: &Captures,

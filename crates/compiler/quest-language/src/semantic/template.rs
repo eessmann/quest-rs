@@ -1,4 +1,12 @@
 //! Portable checked frontend templates. Serialized witnesses are never trusted.
+#[cfg_attr(
+	not(test),
+	expect(
+		dead_code,
+		reason = "private admission until compiler artifact integration"
+	)
+)]
+pub(crate) mod storage;
 use super::retained::{Heap as _, sum};
 use super::{
 	CompileLimits, STORAGE_VERSION, SemanticError, TypedModule, incompatible_storage_version,
@@ -14,7 +22,7 @@ pub use crate::routine::link::{Files, MacroLocation};
 /// Structured keys already address the caller's scalar bank. Rust
 /// expressions also include routine handles, removed before verification.
 #[derive(Debug)]
-enum ScalarSlots {
+pub(super) enum ScalarSlots {
 	Structured(usize),
 	Template(Arc<Vec<super::declarations::ScalarSite>>),
 }

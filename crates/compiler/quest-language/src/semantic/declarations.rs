@@ -1,5 +1,11 @@
 //! Check declarations on the source draft before any imports are linked.
 mod resolve;
+#[cfg(feature = "templates")]
+#[cfg_attr(
+	not(test),
+	expect(dead_code, reason = "used by stored caller admission")
+)]
+pub(super) mod stored;
 #[cfg(test)]
 mod tests;
 
@@ -78,7 +84,7 @@ impl Unresolved {
 	) -> Result<Self, SemanticError> {
 		#[cfg(feature = "templates")]
 		let available = limits.storage_bytes;
-		let syntax_bytes = admit_syntax(&syntax, limits)?;
+		let (syntax_bytes, _) = admit_syntax(&syntax, limits)?;
 		if let Some(declaration) = syntax
 			.statements
 			.iter()
@@ -338,6 +344,49 @@ fn reserve(limits: &mut CompileLimits, bytes: usize) -> Result<(), SemanticError
 }
 
 impl compile::Import {
+	fn check_handle(
+		&self,
+		source: &compile::CheckedDraft,
+		handle: &Declaration,
+	) -> Result<(), SemanticError> {
+		match handle {
+			Declaration::Gate(gate) => {
+				if let Some(required) = source.gates.exact_captures.get(&self.capture)
+					&& matches!(gate, Callee::Numerical(_))
+				{
+					return Err(required.error_for("routine").at(self.span));
+				}
+				self.check(gate)?;
+			}
+			Declaration::Procedure(_)
+				if !matches!(self.interface, compile::ImportInterface::Procedure) =>
+			{
+				return Err(
+					SemanticError::new(ErrorKind::Type, "expected a gate handle").at(self.span),
+				);
+			}
+			Declaration::Procedure(handle) => {
+				let row = source
+					.program
+					.regions
+					.get(self.region.index())
+					.ok_or_else(|| SemanticError::invalid("missing procedure declaration"))?;
+				let params = row.parameters.iter().map(|id| {
+					let slot = source
+						.program
+						.slots
+						.get(id.index())
+						.ok_or_else(|| SemanticError::invalid("missing declared parameter"))?;
+					Ok((&slot.ty, slot.reference, slot.mutable))
+				});
+				handle
+					.check_signature(params, &row.result)
+					.map_err(|error| error.at(self.span))?;
+			}
+		}
+		Ok(())
+	}
+
 	fn check(&self, actual: &Callee) -> Result<(), SemanticError> {
 		let (width, angles) = match actual {
 			Callee::Unitary(handle) => (handle.num_qubits(), handle.num_angles()),
@@ -404,7 +453,7 @@ pub(super) fn structured(
 	sources: &[SourceId],
 	mut limits: CompileLimits,
 ) -> Result<crate::routine::link::Linked, SemanticError> {
-	let syntax_bytes = admit_syntax(syntax, limits)?;
+	let (syntax_bytes, _) = admit_syntax(syntax, limits)?;
 	reserve(
 		&mut limits,
 		sum([syntax_bytes, size_of_val(captures), size_of_val(handles)])?,
@@ -447,42 +496,7 @@ pub(super) fn structured(
 				SemanticError::invalid("wrong routine capture position").at(declaration.span)
 			);
 		}
-		match handle {
-			Declaration::Gate(gate) => {
-				if let Some(required) = source.gates.exact_captures.get(&position)
-					&& matches!(gate, Callee::Numerical(_))
-				{
-					return Err(required.error_for("routine").at(declaration.span));
-				}
-				declaration.check(gate)?;
-			}
-			Declaration::Procedure(_)
-				if !matches!(declaration.interface, compile::ImportInterface::Procedure) =>
-			{
-				return Err(
-					SemanticError::new(ErrorKind::Type, "expected a gate handle")
-						.at(declaration.span),
-				);
-			}
-			Declaration::Procedure(handle) => {
-				let row = source
-					.program
-					.regions
-					.get(declaration.region.index())
-					.ok_or_else(|| SemanticError::invalid("missing procedure declaration"))?;
-				let params = row.parameters.iter().map(|id| {
-					let slot = source
-						.program
-						.slots
-						.get(id.index())
-						.ok_or_else(|| SemanticError::invalid("missing declared parameter"))?;
-					Ok((&slot.ty, slot.reference, slot.mutable))
-				});
-				handle
-					.check_signature(params, &row.result)
-					.map_err(|error| error.at(declaration.span))?;
-			}
-		}
+		declaration.check_handle(&source, handle)?;
 	}
 	let source = source.promote(remaining)?;
 	let imports = declarations.iter().map(|d| d.region).zip(handles);
@@ -497,7 +511,7 @@ pub(super) fn structured(
 	)
 }
 
-fn source_ids<'a>(
+pub(super) fn source_ids<'a>(
 	syntax: &'a syntax::Module,
 	reserved: &'a [SourceId],
 ) -> impl Iterator<Item = SourceId> + 'a {

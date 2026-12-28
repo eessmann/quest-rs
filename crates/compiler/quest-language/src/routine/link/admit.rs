@@ -19,7 +19,7 @@ use crate::{
 use std::{collections::BTreeSet, sync::Arc};
 
 pub(super) struct Admission {
-	remaining: CompileLimits,
+	pub(super) remaining: CompileLimits,
 	matrices: BTreeSet<MatrixStorage>,
 	histories: BTreeSet<*const super::FiniteHistory>,
 	angle_peak: usize,
@@ -189,7 +189,7 @@ impl Admission {
 		])?)
 	}
 
-	fn start(program: &RoutineProgram, limits: CompileLimits) -> Result<Self> {
+	pub(super) fn start(program: &RoutineProgram, limits: CompileLimits) -> Result<Self> {
 		let mut admission = Self {
 			remaining: limits,
 			matrices: BTreeSet::new(),
@@ -243,6 +243,7 @@ impl Admission {
 			{
 				admission.index(sum([
 					info.origins.len(),
+					info.procedures.len(),
 					info.sources.len(),
 					info.histories.len(),
 					// Live origin metadata, deduplication and destination maps.

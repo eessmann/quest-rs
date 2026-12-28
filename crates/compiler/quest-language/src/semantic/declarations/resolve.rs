@@ -91,7 +91,7 @@ fn bytes<T>(count: usize) -> Result<usize> {
 		.ok_or_else(|| SemanticError::budget("source import storage"))
 }
 
-fn project<'a, T: Target + 'a>(
+pub(super) fn project<'a, T: Target + 'a>(
 	mut program: draft::Program,
 	declarations: impl ExactSizeIterator<Item = (RegionId, &'a T)>,
 	mut limits: CompileLimits,

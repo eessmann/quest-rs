@@ -128,23 +128,37 @@ fn coherent_modifiers(
 }
 
 pub(in crate::semantic) fn lower(
-	mut program: draft::Program,
+	program: draft::Program,
 	gates: &GateDecisions,
 	imports: &[Import<'_>],
 	limits: CompileLimits,
 ) -> Result<ssa::RoutineProgram, SemanticError> {
-	let mut values = admit(&program, gates, limits)?;
-	// The order and numerical sets include declared IDs outside the table.
-	values.charge(imports.len(), bytes(imports.len(), 1024)?)?;
-	let mut names = gate::Names::new(&program)?;
-	let mut bodies = BTreeMap::new();
-	let mut work = BTreeMap::new();
+	lower_work(program, gates, imports, limits).map(|(candidate, _)| candidate)
+}
+
+fn ordered_imports(imports: &[Import<'_>]) -> Result<BTreeSet<RoutineId>, SemanticError> {
 	let mut effects = BTreeSet::new();
 	for import in imports {
 		if import.requires_order()? {
 			effects.insert(import.local());
 		}
 	}
+	Ok(effects)
+}
+
+pub(in crate::semantic) fn lower_work(
+	mut program: draft::Program,
+	gates: &GateDecisions,
+	imports: &[Import<'_>],
+	limits: CompileLimits,
+) -> Result<(ssa::RoutineProgram, usize), SemanticError> {
+	let mut values = admit(&program, gates, limits)?;
+	// The order and numerical sets include declared IDs outside the table.
+	values.charge(imports.len(), bytes(imports.len(), 1024)?)?;
+	let mut names = gate::Names::new(&program)?;
+	let mut bodies = BTreeMap::new();
+	let mut work = BTreeMap::new();
+	let mut effects = ordered_imports(imports)?;
 	let mut callers = super::order::Callers::new();
 	for row in program.regions.iter().filter(|row| row.gate) {
 		if row.oracle.is_some() {
@@ -223,16 +237,19 @@ pub(in crate::semantic) fn lower(
 			.is_some_and(|row| row.result != Type::Void)
 	})?;
 	let slots = program.slots.into_iter().map(slot).collect();
-	Ok(ssa::RoutineProgram {
-		source,
-		id: program.id,
-		angle_owner: crate::quantum::program::fresh_program_owner()
-			.map_err(|_| SemanticError::budget("routine angle identity exhausted"))?,
-		entry: RoutineId::id(program.entry),
-		routines,
-		blocks,
-		slots,
-	})
+	Ok((
+		ssa::RoutineProgram {
+			source,
+			id: program.id,
+			angle_owner: crate::quantum::program::fresh_program_owner()
+				.map_err(|_| SemanticError::budget("routine angle identity exhausted"))?,
+			entry: RoutineId::id(program.entry),
+			routines,
+			blocks,
+			slots,
+		},
+		values.nodes,
+	))
 }
 
 // Gate entries become scalar blocks. Keep original coordinates for

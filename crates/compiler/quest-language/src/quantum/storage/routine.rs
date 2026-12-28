@@ -64,7 +64,7 @@ impl StagedStorage<'_> {
 		if !self.prior.lineages.contains_key(&owner.snapshot()) {
 			if let Some(lineage) = lineage {
 				let count = lineage.index_entries().map_err(|_| Error::StorageLimit)?;
-				// Include the lineage itself, its four maps and one full
+				// Include the lineage itself, its maps and one full
 				// B-tree node per retained source or entry.
 				let metadata = count
 					.checked_add(1)
