@@ -1,4 +1,5 @@
 //! Structured construction observed at the checked direct and prepared entry.
+mod export;
 use super::ProgramBuilder;
 use crate::{Angle, Gate, Modifier, Numerical, QuantumRegionBuilder, Routine, Uint, Unitary};
 use googletest::prelude::*;
