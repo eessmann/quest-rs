@@ -181,6 +181,7 @@ fn closed_projection_preserves_steps_and_requires_the_exact_publication() -> Res
 }
 
 fn signed_visits(counts: [i32; 3], fraction: i16) -> Result<()> {
+	use direct::prepared::AdmissionEvent;
 	let theta = f64::from(fraction) / 8.;
 	let [a, b, c] = counts;
 	let program = source(&format!(
@@ -190,7 +191,6 @@ fn signed_visits(counts: [i32; 3], fraction: i16) -> Result<()> {
 	))?;
 	let limits = InterpreterLimits::default();
 	let dispatch = prepare_dispatch(program.runnable().or_fail()?, limits)?;
-	use direct::prepared::AdmissionEvent;
 	let mut visits = vec![];
 	let mut angles = vec![];
 	let mut closed = dispatch.close_observed(limits, usize::MAX, Trace::MATRIX, |event| {

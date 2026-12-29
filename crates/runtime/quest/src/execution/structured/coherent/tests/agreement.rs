@@ -767,7 +767,10 @@ fn a_dormant_matrix_still_shares_the_active_operands_identity_scope() -> Result<
 #[gtest]
 fn one_evaluated_bit_changes_agreement_with_identical_checked_inputs() -> Result<()> {
 	use super::super::agreement::Common;
-	use quest_compile::language::vm::direct::prepared::AdmissionEvent;
+	use quest_compile::language::{
+		classical::{FloatWidth, ScalarValue},
+		vm::direct::prepared::AdmissionEvent,
+	};
 
 	let env = Environment::builder().build()?;
 	let state = env.state_vector(QubitCount::new(1)?)?;
@@ -776,8 +779,10 @@ fn one_evaluated_bit_changes_agreement_with_identical_checked_inputs() -> Result
 	let source = invoke! {
 		gate leaf(t) a { rz(tan(t)) a; }
 		gate outer(t) a { leaf(t) a; }
+		def unused(float[64] t, qubit a) { x a; }
 		qubit q;
 		float x = 0.25;
+		unused(tan(x),q);
 		outer(x) q;
 		output int value = 42;
 	}?;
@@ -787,9 +792,12 @@ fn one_evaluated_bit_changes_agreement_with_identical_checked_inputs() -> Result
 	)?;
 	// Model a different host math result at the observer boundary only.
 	// Both walks retain the same checked input and actual frozen output.
-	let digest = |bit: u64| -> Result<_> {
+	let digest = |bit: u64, procedure_bit: u64| -> Result<_> {
 		let mut common = Common::new(&inputs, deployment, limits().work)?;
 		let mut angles = vec![];
+		let mut actuals = vec![];
+		let bits = 0.25f64.tan().to_bits();
+		let changed = ScalarValue::floating(FloatWidth::F64, f64::from_bits(bits ^ procedure_bit))?;
 		let pending = env.resources.close_coherent(
 			source.clone(),
 			&dispatch,
@@ -802,12 +810,19 @@ fn one_evaluated_bit_changes_agreement_with_identical_checked_inputs() -> Result
 					common.observe(AdmissionEvent::GateAngle(f64::from_bits(
 						value.to_bits() ^ bit,
 					)))
+				} else if let AdmissionEvent::ProcedureValue([value]) = event {
+					actuals.push(*value);
+					common.observe(AdmissionEvent::ProcedureValue(&[changed]))
 				} else {
 					common.observe(event)
 				}
 			},
 		)?;
-		verify_eq!(angles, [0.25f64.tan().to_bits()])?;
+		verify_eq!(angles, [bits])?;
+		verify_eq!(
+			actuals,
+			[ScalarValue::floating(FloatWidth::F64, 0.25f64.tan())?]
+		)?;
 		verify_eq!(
 			pending.output().outputs["value"]
 				.as_scalar()
@@ -822,7 +837,8 @@ fn one_evaluated_bit_changes_agreement_with_identical_checked_inputs() -> Result
 		)?)
 	};
 	let original = compare(&env, source.clone(), deployment, None, limits())?;
-	verify_eq!(original, digest(0)?)?;
-	verify_ne!(original, digest(1)?)?;
-	verify_eq!(original, digest(0)?)
+	verify_eq!(original, digest(0, 0)?)?;
+	verify_ne!(original, digest(1, 0)?)?;
+	verify_ne!(original, digest(0, 1)?)?;
+	verify_eq!(original, digest(0, 0)?)
 }

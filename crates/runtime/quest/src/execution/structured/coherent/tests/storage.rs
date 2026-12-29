@@ -183,6 +183,7 @@ fn compare_repetitions(long_run: bool) -> Result<()> {
 	reason = "bounded analytic phase on a three-qubit state"
 )]
 fn precharged_affine_temporaries_return_to_zero_for_each_binding() -> Result<()> {
+	use super::super::AdmissionEvent;
 	use quest_compile::{
 		Angle, Gate, QuantumRegionBuilder, Routine, Unitary, language::semantic::CompileLimits,
 	};
@@ -211,7 +212,6 @@ fn precharged_affine_temporaries_return_to_zero_for_each_binding() -> Result<()>
 			source.verified().runnable().or_fail()?,
 			InterpreterLimits::default(),
 		)?;
-		use super::super::AdmissionEvent;
 		let mut angles = vec![];
 		let mut phases = vec![];
 		let plan = env.resources.close_coherent(

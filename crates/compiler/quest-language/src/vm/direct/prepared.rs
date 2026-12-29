@@ -28,6 +28,16 @@ use std::{convert::Infallible, sync::Arc};
 pub enum AdmissionEvent<'a> {
 	/// One visit to a procedure, including the resolved repeat count.
 	Procedure(usize),
+	/// One evaluated scalar or a row-major array. The checked signature
+	/// fixes the shape, including singleton axes.
+	ProcedureValue(&'a [crate::classical::ScalarValue]),
+	/// The original array slot and selected relative range in scalar
+	/// elements. Procedure references cannot bind individual bits.
+	ProcedureReference {
+		slot: usize,
+		start: usize,
+		len: usize,
+	},
 	/// A coherent invocation followed by its operands and actuals.
 	Call {
 		count: usize,

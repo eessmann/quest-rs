@@ -92,6 +92,22 @@ impl Common {
 				self.bytes(&[6])?;
 				self.index(count)
 			}
+			AdmissionEvent::ProcedureValue(values) => {
+				self.bytes(&[13])?;
+				self.index(values.len())?;
+				for &value in values {
+					for word in crate::output_storage::scalar_words(value)? {
+						self.bytes(&word.to_le_bytes())?;
+					}
+				}
+				Ok(())
+			}
+			AdmissionEvent::ProcedureReference { slot, start, len } => {
+				self.bytes(&[14])?;
+				self.index(slot)?;
+				self.index(start)?;
+				self.index(len)
+			}
 			AdmissionEvent::Call {
 				count,
 				adjoint,

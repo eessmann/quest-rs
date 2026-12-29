@@ -1,5 +1,6 @@
 //! Refusal before effects and repeatable closed execution.
 use super::*;
+use direct::prepared::AdmissionEvent;
 
 #[gtest]
 fn closed_eligibility_preserves_table_and_reachability_checks() -> Result<()> {
@@ -398,7 +399,6 @@ fn closed_matrix_support_is_checked_before_a_gate_or_barrier() -> Result<()> {
 	})?;
 	verify_eq!(shapes, [vec![false, true]])?;
 	verify_eq!(closed.matrices().len(), 1)?;
-	use direct::prepared::AdmissionEvent;
 	let mut wires = vec![];
 	let observed = dispatch.close_observed(
 		limits,
@@ -562,9 +562,24 @@ fn closed_forwarded_references_check_every_bound_before_overlap() -> Result<()> 
 		let run = verified.runnable().or_fail()?;
 		let limits = InterpreterLimits::default();
 		let dispatch = direct::prepared::prepare_dispatch(run, limits)?;
-		let result = dispatch.close(limits, usize::MAX, Observer::MATRIX, |_| {});
+		let mut selected = vec![];
+		let result = dispatch.close_observed(limits, usize::MAX, Observer::MATRIX, |event| {
+			if let AdmissionEvent::ProcedureReference { slot, start, len } = event {
+				selected.push((slot, start, len));
+			}
+			std::ops::ControlFlow::Continue(())
+		});
 		if j == 1 {
 			let mut closed = result?;
+			let data = verified
+				.program()
+				.slots
+				.iter()
+				.find(|s| s.name == "data")
+				.or_fail()?
+				.id
+				.index();
+			verify_eq!(selected, [(data, 0, 4), (data, 0, 2), (data, 2, 2)])?;
 			verify_eq!(closed.output().outputs.get("sum"), Some(&int(5)?))?;
 			closed.replay(&mut Observer::default())?;
 		} else {

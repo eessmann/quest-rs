@@ -247,3 +247,63 @@ fn a_fixed_broadcast_observes_each_lane_once_with_constant_storage() -> Result<(
 	verify_eq!(once, measure(65)?)?;
 	verify_eq!(once, measure(1_000_000)?)
 }
+
+#[gtest]
+fn a_zero_procedure_still_binds_its_ignored_row_major_array_by_value() -> Result<()> {
+	use crate::ssa::{CallArgument, InstructionKind, RepeatCount, Repetition, Type};
+	// QASM exposes array references. Exercise the verified low-level
+	// by-value convention with the same typed result as the initializer.
+	let original = source(
+		"def ignore(int p) {}
+        array[int,2,2] values={{-3,4},{2,-1}};
+        ignore(0);",
+	)?;
+	let mut table = original.program().clone();
+	let array = table
+		.blocks
+		.iter()
+		.flat_map(|b| &b.instructions)
+		.flat_map(|i| &i.results)
+		.find(|v| matches!(&v.ty, Type::Array { dimensions,.. } if dimensions == &[2,2]))
+		.or_fail()?
+		.clone();
+	table.slots.iter_mut().find(|s| s.name == "p").or_fail()?.ty = array.ty;
+	let (args, modifiers) = table
+		.blocks
+		.iter_mut()
+		.flat_map(|b| &mut b.instructions)
+		.find_map(|i| match &mut i.kind {
+			InstructionKind::Call {
+				arguments,
+				modifiers,
+				..
+			} => Some((arguments, modifiers)),
+			_ => None,
+		})
+		.or_fail()?;
+	*args.first_mut().or_fail()? = CallArgument::Value(array.id);
+	modifiers.repeat = Repetition::Fixed(RepeatCount::ONE.checked_mul(0)?);
+	let checked =
+		table.verify_with_captures(original.captures().clone(), CompileLimits::default())?;
+	let limits = InterpreterLimits::default();
+	let dispatch = prepare_dispatch(checked.runnable().or_fail()?, limits)?;
+	let mut arguments = vec![];
+	let mut counts = vec![];
+	dispatch.close_observed(limits, usize::MAX, Trace::MATRIX, |event| {
+		match event {
+			AdmissionEvent::Procedure(count) => counts.push(count),
+			AdmissionEvent::ProcedureValue(values) => arguments.push(values.to_vec()),
+			_ => {}
+		}
+		Continue(())
+	})?;
+	verify_eq!(counts, [0])?;
+	let [values] = arguments.as_slice() else {
+		return fail!("one array expected");
+	};
+	let actual = values
+		.iter()
+		.map(crate::classical::ScalarValue::to_i128)
+		.collect::<std::result::Result<Vec<_>, _>>()?;
+	verify_eq!(actual, [-3, 4, 2, -1])
+}
