@@ -32,6 +32,7 @@ pub(in crate::vm) struct ProfileId(usize);
 
 #[derive(Debug)]
 enum Site {
+	Displaced,
 	Builtin { width: usize },
 	Call(ProfileId),
 }
@@ -91,6 +92,10 @@ impl Profiles {
 		Some(&self.sites.get(index)?.1)
 	}
 
+	pub(super) fn displaced(&self, position: Position) -> bool {
+		matches!(self.site(position), Some(Site::Displaced))
+	}
+
 	pub fn call(&self, publication: PublicationId, position: Position) -> Option<PreparedCall<'_>> {
 		let &Site::Call(id) = self.site(position)? else {
 			return None;
@@ -117,7 +122,7 @@ impl Profiles {
 				Site::Builtin { width } => {
 					Some((GateSite::Procedure(position.0.index(), position.1), width))
 				}
-				Site::Call(_) => None,
+				Site::Call(_) | Site::Displaced => None,
 			});
 		builtins.chain(self.rows.iter().enumerate().flat_map(|(id, row)| {
 			row.steps
@@ -567,7 +572,10 @@ pub(super) fn discover(
 	for block in program.reachable_blocks() {
 		for (index, item) in block.instructions.iter().enumerate() {
 			let site = match &item.kind {
-				K::Gate { .. } if projection.is_some_and(|keep| !keep(block.id, index)) => continue,
+				K::Gate { .. } if projection.is_some_and(|keep| !keep(block.id, index)) => {
+					// Preserve this decision for specialization and closed admission.
+					Site::Displaced
+				}
 				K::Gate { .. } if block.region == table.entry => {
 					candidates = candidates.checked_add(1).ok_or_else(storage)?;
 					continue;

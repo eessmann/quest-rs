@@ -109,21 +109,23 @@ fn closed_projection_preserves_steps_and_requires_the_exact_publication() -> Res
 	let [x, z, h] = positions.as_slice() else {
 		return fail!("expected three gates");
 	};
-	let keep = |id, index| id != block.id || index == *h;
+	// Changing the original policy must not alter an existing publication.
+	let changed = std::cell::Cell::new(false);
+	let keep = |id, index| id != block.id || changed.get() || index == *h;
 	let selected = direct::prepared::prepare_projected(run, limits, &keep)?;
 	let other = direct::prepared::prepare_projected(run, limits, &keep)?;
+	changed.set(true);
 	verify_true!(
 		selected
 			.close(limits, usize::MAX, Trace::MATRIX, |_| {})
 			.is_err()
 	)?;
 	let mut actual = vec![];
-	let mut plan =
-		selected.close_projected(run, limits, usize::MAX, Trace::MATRIX, &keep, |op| {
-			if let direct::prepared::ProfileOperation::Gate(gate, _) = op {
-				actual.push(gate);
-			}
-		})?;
+	let mut plan = selected.close_projected(run, limits, usize::MAX, Trace::MATRIX, |op| {
+		if let direct::prepared::ProfileOperation::Gate(gate, _) = op {
+			actual.push(gate);
+		}
+	})?;
 	verify_eq!(actual, [GateKind::H])?;
 	verify_true!(plan.active(block.id, *x) && plan.active(block.id, *z))?;
 	verify_eq!(plan.fixed_gates().count(), 1)?;

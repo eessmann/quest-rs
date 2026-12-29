@@ -372,13 +372,12 @@ fn prepare(
 	if publication.entries.capacity() == 0 {
 		return Ok(PreparedDispatch(Arc::new(publication)));
 	}
-	specialize(runnable, limits, projection, limit, &layout, publication)
+	specialize(runnable, limits, limit, &layout, publication)
 }
 
 fn specialize(
 	runnable: Runnable<'_>,
 	limits: InterpreterLimits,
-	projection: Option<&Projection<'_>>,
 	limit: usize,
 	layout: &Layout,
 	mut publication: Publication,
@@ -450,7 +449,10 @@ fn specialize(
 					}
 					continue;
 				}
-				K::Gate { .. } if projection.is_none_or(|keep| keep(block.id, index)) => {
+				K::Gate { .. }
+					if !publication.projected
+						|| !publication.profiles.displaced((block.id, index)) =>
+				{
 					// The checked group records its power only after every
 					// bound and the distinctness check have succeeded.
 					let power = match item

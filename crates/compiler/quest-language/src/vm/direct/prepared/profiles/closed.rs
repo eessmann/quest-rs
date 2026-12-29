@@ -132,7 +132,7 @@ impl PreparedDispatch {
 		matrix: Option<M>,
 		observe: impl FnMut(ProfileOperation<'_>),
 	) -> super::Result<Closed<M>> {
-		self.admit_closed(limits, allowance, matrix, None, observe)
+		self.admit_closed(limits, allowance, matrix, false, observe)
 	}
 
 	/// The selected execution supplies its original displacement witness.
@@ -145,13 +145,12 @@ impl PreparedDispatch {
 		limits: InterpreterLimits,
 		allowance: usize,
 		matrix: Option<M>,
-		include: &super::super::Projection<'_>,
 		observe: impl FnMut(ProfileOperation<'_>),
 	) -> super::Result<Closed<M>> {
 		if self.snapshot() != run.verified.snapshot() {
 			return Err(invalid());
 		}
-		self.admit_closed(limits, allowance, matrix, Some(include), observe)
+		self.admit_closed(limits, allowance, matrix, true, observe)
 	}
 
 	fn admit_closed<M: Copy>(
@@ -159,10 +158,10 @@ impl PreparedDispatch {
 		limits: InterpreterLimits,
 		allowance: usize,
 		matrix: Option<M>,
-		projection: Option<&super::super::Projection<'_>>,
+		projected: bool,
 		observe: impl FnMut(ProfileOperation<'_>),
 	) -> super::Result<Closed<M>> {
-		if self.projected() != projection.is_some() {
+		if self.projected() != projected {
 			return Err(RuntimeError::bare(RuntimeCause::InvalidVerifiedProgram(
 				"projected dispatch",
 			)));
@@ -225,8 +224,7 @@ impl PreparedDispatch {
 		)?;
 		drop(admission.starts);
 		budget.live = 0;
-		let (active, budget) =
-			Active::discover(self, admission.sites, budget, projection, observe)?;
+		let (active, budget) = Active::discover(self, admission.sites, budget, observe)?;
 		if !active.matrices.is_empty() && matrix.is_none() {
 			return Err(RuntimeError::bare(RuntimeCause::Unsupported("matrix")));
 		}
@@ -255,7 +253,6 @@ impl Active {
 		dispatch: &PreparedDispatch,
 		sites: Vec<(Position, bool)>,
 		mut budget: Budget,
-		projection: Option<&super::super::Projection<'_>>,
 		mut observe: impl FnMut(ProfileOperation<'_>),
 	) -> super::Result<(Self, Budget)> {
 		let source = &dispatch.0.profiles;
@@ -276,7 +273,7 @@ impl Active {
 				.and_then(|b| b.instructions.get(index))
 				.ok_or_else(invalid)?;
 			match &item.kind {
-				K::Gate { .. } if projection.is_some_and(|include| !include(block, index)) => {}
+				K::Gate { .. } if source.displaced(position) => {}
 				K::Gate {
 					gate, modifiers, ..
 				} => observe(ProfileOperation::Gate(
