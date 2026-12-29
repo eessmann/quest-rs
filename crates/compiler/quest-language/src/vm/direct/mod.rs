@@ -338,7 +338,12 @@ trait Mode<'a>: 'a {
 	type Matrix: Copy + Fn(&mut Self::Backend, super::MatrixRequest<'_>) -> Result<(), Self::Error>;
 	const REPLAY: bool;
 	const OBSERVE: bool = false;
-	fn observe(&mut self, _event: prepared::AdmissionEvent<'_>) {}
+	fn observing(&self) -> bool {
+		false
+	}
+	fn observe(&mut self, _event: prepared::AdmissionEvent<'_>) -> bool {
+		false
+	}
 	fn entered(&mut self, _start: usize) {}
 	fn wrote(&mut self, _owner: RoutineId, _context: &[RuntimeContext]) {}
 	fn returned(&mut self) -> Option<usize> {
@@ -491,7 +496,9 @@ impl<'a, B: Mode<'a>> Engine<'a, '_, B> {
 					.ok_or_else(|| self.invalid("callee"))?;
 				match callee.body {
 					RoutineBody::ControlFlow { entry } => {
-						if let Some(call) = self.procedure(item, callee, entry, checked)? {
+						if let Some(call) =
+							self.procedure(item, callee, entry, checked, registers)?
+						{
 							return Ok(Some(call));
 						}
 					}

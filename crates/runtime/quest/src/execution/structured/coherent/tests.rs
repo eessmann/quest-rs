@@ -325,7 +325,7 @@ fn active_matrix_variants_agree_before_upload_and_preserve_every_complex_column(
 }
 
 #[gtest]
-fn later_failed_binding_retains_original_cause_and_context_before_observation() -> Result<()> {
+fn later_failed_binding_retains_original_cause_and_context_after_observer_refusal() -> Result<()> {
 	use quest_compile::language::{classical::ValueError, vm::RuntimeCause};
 	let env = Environment::builder().build()?;
 	let source = invoke! {
@@ -340,6 +340,7 @@ fn later_failed_binding_retains_original_cause_and_context_before_observation() 
 		source.verified().runnable().or_fail()?,
 		InterpreterLimits::default(),
 	)?;
+	let mut seen = 0usize;
 	let mut observed = false;
 	let result = env.resources.close_coherent(
 		source,
@@ -348,8 +349,9 @@ fn later_failed_binding_retains_original_cause_and_context_before_observation() 
 		Standalone(deployment(1, 0, 1)?),
 		None,
 		|event| {
+			seen = seen.saturating_add(1);
 			observed |= matches!(event, super::AdmissionEvent::Profile(_));
-			Ok(())
+			Err(crate::Error::Overflow)
 		},
 	);
 	let Some(crate::Error::StructuredExecution(error)) = result.err() else {
@@ -373,6 +375,7 @@ fn later_failed_binding_retains_original_cause_and_context_before_observation() 
 			.any(|n| n.starts_with(&location))
 	)?;
 	verify_false!(observed)?;
+	verify_eq!(seen, 1)?;
 	verify_eq!(env.allocated_bytes(), 0)
 }
 mod storage;

@@ -557,45 +557,59 @@ fn optional_entry_specialization_is_local() -> Result<()> {
 	let state = env.state_vector(QubitCount::new(2)?)?;
 	let deployment = state.deployment().compiler_snapshot()?;
 	let slot = env.resources.reserve(size_of::<Prepared>())?;
-	let source = invoke! {qubit[2] q; negctrl @ rz(0.25) q[1],q[0];}?;
-	let entry = source.verified().runnable().or_fail()?;
-	let open = |storage_bytes| {
-		prepare_dispatch(
-			entry,
-			InterpreterLimits {
-				storage_bytes,
-				..InterpreterLimits::default()
-			},
-		)
-	};
-	let allowance = InterpreterLimits::default().storage_bytes;
-	let specialized = open(allowance)?;
-	let high = minimum(allowance, |bytes| match open(bytes) {
-		Ok(_) => Ok(true),
-		Err(e) if matches!(e.cause, RuntimeCause::StorageLimit) => Ok(false),
-		Err(e) => Err(e.into()),
-	})?;
-	let mandatory = open(high)?;
-	verify_eq!(mandatory.fixed_gates().count(), 0)?;
-	verify_eq!(specialized.fixed_gates().count(), 1)?;
-	let digest = |dispatch| -> crate::Result<_> {
-		Ok(*env
-			.resources
-			.admit_coherent(
-				source.clone(),
-				dispatch,
-				Placement {
-					deployment,
-					rank: 0,
-					ranks: 1,
-					slot: &slot,
+	for (source, lanes) in [
+		(invoke! {qubit[2] q; negctrl @ rz(0.25) q[1],q[0];}?, 1),
+		(
+			invoke! {
+				gate leaf(t) a { gphase(t); rz(t) a; }
+				qubit[2] q;
+				pow(0) @ negctrl @ rz(-0.0) q[0],q[1];
+				pow(65) @ inv @ ry(-0.0) q;
+				ctrl @ leaf(0.25) q[1],q[0];
+			}?,
+			2,
+		),
+	] {
+		let entry = source.verified().runnable().or_fail()?;
+		let open = |storage_bytes| {
+			prepare_dispatch(
+				entry,
+				InterpreterLimits {
+					storage_bytes,
+					..InterpreterLimits::default()
 				},
-				None,
-				limits(),
-			)?
-			.digest())
-	};
-	verify_eq!(digest(&mandatory)?, digest(&specialized)?)
+			)
+		};
+		let allowance = InterpreterLimits::default().storage_bytes;
+		let specialized = open(allowance)?;
+		let high = minimum(allowance, |bytes| match open(bytes) {
+			Ok(_) => Ok(true),
+			Err(e) if matches!(e.cause, RuntimeCause::StorageLimit) => Ok(false),
+			Err(e) => Err(e.into()),
+		})?;
+		let mandatory = open(high)?;
+		verify_eq!(mandatory.fixed_gates().count(), 0)?;
+		verify_eq!(specialized.fixed_gates().count(), lanes)?;
+		let digest = |dispatch| -> crate::Result<_> {
+			Ok(*env
+				.resources
+				.admit_coherent(
+					source.clone(),
+					dispatch,
+					Placement {
+						deployment,
+						rank: 0,
+						ranks: 1,
+						slot: &slot,
+					},
+					None,
+					limits(),
+				)?
+				.digest())
+		};
+		verify_eq!(digest(&mandatory)?, digest(&specialized)?)?;
+	}
+	Ok(())
 }
 
 #[gtest]

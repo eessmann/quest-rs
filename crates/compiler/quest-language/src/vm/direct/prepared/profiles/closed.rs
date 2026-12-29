@@ -21,12 +21,29 @@ use crate::{
 		},
 	},
 };
-use std::{convert::Infallible, num::NonZeroUsize};
+use std::{convert::Infallible, num::NonZeroUsize, ops::ControlFlow};
+
+// Refusing an event ends observation only. The VM must still find its
+// first source error, with exactly the same limits and caller context.
+type Observer<'a> = dyn FnMut(AdmissionEvent<'_>) -> ControlFlow<()> + 'a;
+
+struct Observation<'a>(Option<&'a mut Observer<'a>>);
+
+impl Observation<'_> {
+	fn send(&mut self, event: AdmissionEvent<'_>) -> bool {
+		if let Some(observe) = &mut self.0
+			&& observe(event).is_break()
+		{
+			self.0 = None;
+		}
+		self.0.is_some()
+	}
+}
 
 // A position can be visited many times with varying counts. A positive
 // visit can activate the position, and no later zero can deactivate it.
 struct Admission<'a, const OBSERVE: bool> {
-	observe: &'a mut dyn FnMut(AdmissionEvent<'_>),
+	observe: Observation<'a>,
 	starts: Vec<Option<NonZeroUsize>>,
 	sites: Vec<(Position, bool)>,
 }
@@ -39,8 +56,11 @@ impl<'a, const OBSERVE: bool> Mode<'a> for &'a mut Admission<'_, OBSERVE> {
 	const REPLAY: bool = false;
 	const OBSERVE: bool = OBSERVE;
 
-	fn observe(&mut self, event: AdmissionEvent<'_>) {
-		(self.observe)(event);
+	fn observing(&self) -> bool {
+		OBSERVE && self.observe.0.is_some()
+	}
+	fn observe(&mut self, event: AdmissionEvent<'_>) -> bool {
+		self.observe.send(event)
 	}
 	fn entered(&mut self, start: usize) {
 		// Entering the caller already consumed steps. A reference write
@@ -130,11 +150,14 @@ fn eligible(owner: &crate::ssa::VerifiedRoutineProgram) -> Result<(), RuntimeErr
 	Ok(())
 }
 
-fn profiles(mut observe: impl FnMut(ProfileOperation<'_>)) -> impl FnMut(AdmissionEvent<'_>) {
+fn profiles(
+	mut observe: impl FnMut(ProfileOperation<'_>),
+) -> impl FnMut(AdmissionEvent<'_>) -> ControlFlow<()> {
 	move |event| {
 		if let AdmissionEvent::Profile(operation) = event {
 			observe(operation);
 		}
+		ControlFlow::Continue(())
 	}
 }
 
@@ -160,7 +183,9 @@ impl PreparedDispatch {
 	}
 
 	/// Stream evaluated bindings during the same checks that close the
-	/// dispatch. Observations confer no authority to replay the program.
+	/// dispatch. Break stops all observations, including active profiles,
+	/// while the VM still completes its checks. Observations confer no
+	/// authority to replay the program.
 	#[doc(hidden)]
 	pub fn close_observed<
 		B: QuantumBackend,
@@ -170,7 +195,7 @@ impl PreparedDispatch {
 		limits: InterpreterLimits,
 		allowance: usize,
 		matrix: Option<M>,
-		observe: impl FnMut(AdmissionEvent<'_>),
+		observe: impl FnMut(AdmissionEvent<'_>) -> ControlFlow<()>,
 	) -> super::Result<PreparedDispatch<Closed<M>>> {
 		self.admit_closed::<_, true>(limits, allowance, matrix, false, observe)
 	}
@@ -201,7 +226,7 @@ impl PreparedDispatch {
 		allowance: usize,
 		matrix: Option<M>,
 		projected: bool,
-		mut observe: impl FnMut(AdmissionEvent<'_>),
+		mut observe: impl FnMut(AdmissionEvent<'_>) -> ControlFlow<()>,
 	) -> super::Result<PreparedDispatch<Closed<M>>> {
 		if self.projected() != projected {
 			return Err(RuntimeError::bare(RuntimeCause::InvalidVerifiedProgram(
@@ -255,7 +280,7 @@ impl PreparedDispatch {
 		let mut admission = Admission::<OBSERVE> {
 			starts,
 			sites,
-			observe: &mut observe,
+			observe: Observation(Some(&mut observe)),
 		};
 		let mut coherent = layout.coherent(run, limits)?;
 		let mut workspace = Workspace::new(
@@ -278,7 +303,7 @@ impl PreparedDispatch {
 		drop(admission.starts);
 		budget.live = 0;
 		let (active, budget) = Active::discover(self, admission.sites, budget, |op| {
-			observe(AdmissionEvent::Profile(op))
+			admission.observe.send(AdmissionEvent::Profile(op));
 		})?;
 		if !active.matrices.is_empty() && matrix.is_none() {
 			return Err(RuntimeError::bare(RuntimeCause::Unsupported("matrix")));

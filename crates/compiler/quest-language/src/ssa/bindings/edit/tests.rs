@@ -601,6 +601,16 @@ fn projected_calls(owner: &VerifiedRoutineProgram, extra: &[bool]) -> Result<()>
 	let entry = compact.runnable().or_fail()?;
 	let limits = InterpreterLimits::default();
 	let prepared = prepare_dispatch(entry, limits)?;
+	// Each edited source argument is checked once, including when its
+	// projected uses form arbitrarily many cancelling inverse pairs.
+	let mut angles = vec![];
+	prepared.close_observed(limits, usize::MAX, Trace::MATRIX, |event| {
+		if let direct::prepared::AdmissionEvent::GateAngle(value) = event {
+			angles.push(value.to_bits());
+		}
+		std::ops::ControlFlow::Continue(())
+	})?;
+	verify_eq!(angles, [1.0_f64.to_bits(), (-0.0_f64).to_bits()])?;
 	verify_eq!(
 		prepared.gates().count(),
 		expected.len().checked_sub(1).or_fail()?

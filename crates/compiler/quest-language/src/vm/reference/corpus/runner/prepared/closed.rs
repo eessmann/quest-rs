@@ -121,6 +121,16 @@ fn closed_projection_preserves_steps_and_requires_the_exact_publication() -> Res
 			.close(limits, usize::MAX, Trace::MATRIX, |_| {})
 			.is_err()
 	)?;
+	let mut observed = false;
+	verify_true!(
+		selected
+			.close_observed(limits, usize::MAX, Trace::MATRIX, |_| {
+				observed = true;
+				std::ops::ControlFlow::Continue(())
+			})
+			.is_err()
+	)?;
+	verify_false!(observed)?;
 	let mut actual = vec![];
 	let mut plan = selected.close_projected(run, limits, usize::MAX, Trace::MATRIX, |op| {
 		if let direct::prepared::ProfileOperation::Gate(gate, _) = op {
@@ -180,7 +190,25 @@ fn signed_visits(counts: [i32; 3], fraction: i16) -> Result<()> {
 	))?;
 	let limits = InterpreterLimits::default();
 	let dispatch = prepare_dispatch(program.runnable().or_fail()?, limits)?;
-	let mut closed = dispatch.close(limits, usize::MAX, Trace::MATRIX, |_| {})?;
+	use direct::prepared::AdmissionEvent;
+	let mut visits = vec![];
+	let mut angles = vec![];
+	let mut closed = dispatch.close_observed(limits, usize::MAX, Trace::MATRIX, |event| {
+		match event {
+			AdmissionEvent::Call { count, adjoint, .. } => visits.push((count, adjoint)),
+			AdmissionEvent::GateAngle(angle) => angles.push(angle.to_bits()),
+			_ => {}
+		}
+		std::ops::ControlFlow::Continue(())
+	})?;
+	verify_eq!(
+		angles,
+		[theta, theta, 0.125, 0.125, -0.25, -0.25].map(f64::to_bits)
+	)?;
+	verify_eq!(visits.len(), counts.len())?;
+	for (visit, n) in visits.into_iter().zip(counts) {
+		verify_eq!(visit, (usize::try_from(n.unsigned_abs())?, n < 0))?;
+	}
 	let ids = closed.gates().map(|(id, _)| id).collect::<Vec<_>>();
 	verify_eq!(ids.len(), if counts == [0; 3] { 0 } else { 2 })?;
 	let mut expected = vec![];
@@ -230,6 +258,5 @@ fn closed_signed_visits_reuse_two_lanes_and_rebind_every_angle() -> Result<()> {
 	Ok(())
 }
 
-mod repeat;
-
 mod bindings;
+mod repeat;

@@ -78,8 +78,10 @@ impl Common {
 	}
 
 	// Delimit the variable-length discovery stream with a distinct end
-	// marker. The checked roots carry the wiring and scalar expressions.
-	// Optional specialization is local to the dispatch budget.
+	// marker. Given each call's physical intervals and direction, the
+	// checked roots fix all child remapping, select arms, inverse pairs,
+	// edit projections and static powers. The VM supplies the evaluated
+	// bits in check order, independent of local specialization.
 	pub(super) fn observe(&mut self, event: AdmissionEvent<'_>) -> Result<()> {
 		match event {
 			AdmissionEvent::Profile(operation) => self.profile(operation),

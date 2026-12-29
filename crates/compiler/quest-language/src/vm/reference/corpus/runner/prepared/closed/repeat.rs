@@ -6,6 +6,8 @@ use crate::{
 	ssa::{InstructionKind, RepeatCount, Repetition},
 	vm::{RunOutput, RuntimeCause},
 };
+use direct::prepared::AdmissionEvent;
+use std::ops::ControlFlow::Continue;
 
 fn repeated(program: &VerifiedRoutineProgram, count: usize) -> Result<VerifiedRoutineProgram> {
 	let mut table = program.program().clone();
@@ -87,9 +89,22 @@ fn check_invariant(program: &VerifiedRoutineProgram) -> Result<()> {
 			..limits
 		};
 		let mut result = None;
+		let mut repeats = None;
+		let mut angles = 0usize;
 		let heap = allocation_counter::measure(|| {
-			result = Some(dispatch.close(exact, usize::MAX, Trace::MATRIX, |_| {}));
+			result = Some(
+				dispatch.close_observed(exact, usize::MAX, Trace::MATRIX, |event| {
+					match event {
+						AdmissionEvent::Procedure(n) if repeats.is_none() => repeats = Some(n),
+						AdmissionEvent::GateAngle(_) => angles = angles.saturating_add(1),
+						_ => {}
+					}
+					Continue(())
+				}),
+			);
 		});
+		verify_eq!(repeats, Some(count))?;
+		verify_eq!(angles, 1)?;
 		let mut closed = result.or_fail()??;
 		verify_eq!(closed.output(), &expected)?;
 		let mut trace = Trace::default();
@@ -229,7 +244,15 @@ fn closed_forwarded_writes_change_angle_bits_and_the_last_return() -> Result<()>
 				steps: expected.steps,
 				..limits
 			};
-			let mut closed = dispatch.close(exact, usize::MAX, Trace::MATRIX, |_| {})?;
+			let mut observed = vec![];
+			let mut closed =
+				dispatch.close_observed(exact, usize::MAX, Trace::MATRIX, |event| {
+					if let AdmissionEvent::GateAngle(value) = event {
+						observed.push(value.to_bits());
+					}
+					Continue(())
+				})?;
+			verify_eq!(observed, (0..count).map(bits).collect::<Vec<_>>())?;
 			verify_eq!(closed.output(), &expected)?;
 			let Some(ClassicalValue::Scalar(last)) = closed.output().outputs.get("last") else {
 				return fail!("missing final result");

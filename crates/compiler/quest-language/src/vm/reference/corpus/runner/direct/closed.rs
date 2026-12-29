@@ -404,10 +404,13 @@ fn closed_matrix_support_is_checked_before_a_gate_or_barrier() -> Result<()> {
 		limits,
 		usize::MAX,
 		Effects::<true, false>::MATRIX,
-		|event| match event {
-			AdmissionEvent::Payload(operands) => wires.push(("matrix", operands.to_vec())),
-			AdmissionEvent::Barrier(operands) => wires.push(("barrier", operands.to_vec())),
-			_ => {}
+		|event| {
+			match event {
+				AdmissionEvent::Payload(operands) => wires.push(("matrix", operands.to_vec())),
+				AdmissionEvent::Barrier(operands) => wires.push(("barrier", operands.to_vec())),
+				_ => {}
+			}
+			std::ops::ControlFlow::Continue(())
 		},
 	)?;
 	verify_eq!(observed.output(), closed.output())?;

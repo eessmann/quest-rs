@@ -34,7 +34,8 @@ pub enum AdmissionEvent<'a> {
 		adjoint: bool,
 		controls: &'a [crate::quantum::ControlState],
 	},
-	/// Ordered physical wire interval before broadcast, explicit controls last.
+	/// Physical wire interval in instruction order, before broadcast.
+	/// Coherent calls put explicit controls last, builtins put them first.
 	Operand {
 		base: usize,
 		width: usize,
@@ -44,7 +45,8 @@ pub enum AdmissionEvent<'a> {
 		count: usize,
 		request: &'a GateRequest<'a>,
 	},
-	/// No lane exists when the resolved repeat count is zero.
+	/// Followed by evaluated angles and wire intervals. The checked gate
+	/// fixes the signs and direction, and no lane exists at zero.
 	ZeroBuiltin,
 	/// Ordered physical wires. The capture fixes the signed control prefix.
 	Payload(&'a [usize]),
@@ -76,15 +78,14 @@ pub(super) struct Occurrence {
 }
 
 impl Occurrence {
-	pub(super) fn observe(&self, mut observe: impl FnMut(AdmissionEvent<'_>)) {
-		if self.repeat == 0 {
-			observe(AdmissionEvent::ZeroBuiltin);
-		}
+	pub(super) fn observe(&self, mut observe: impl FnMut(AdmissionEvent<'_>) -> bool) {
 		for lane in &self.lanes {
-			observe(AdmissionEvent::Builtin {
+			if !observe(AdmissionEvent::Builtin {
 				count: self.repeat,
 				request: &lane.request(),
-			});
+			}) {
+				break;
+			}
 		}
 	}
 

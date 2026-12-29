@@ -68,6 +68,7 @@ impl<'a, B: super::Mode<'a>> Engine<'a, '_, B> {
 		callee: &Routine,
 		entry: BlockId,
 		checked: Option<Checked>,
+		registers: &Registers,
 	) -> Result<Option<Procedure>, RuntimeError<B::Error>> {
 		let K::Call {
 			arguments,
@@ -121,11 +122,21 @@ impl<'a, B: super::Mode<'a>> Engine<'a, '_, B> {
 		if !B::REPLAY {
 			self.distinct(arguments, formals)?;
 		}
-		if B::OBSERVE {
-			self.mode
-				.observe(super::prepared::AdmissionEvent::Procedure(
-					count.map_or(0, NonZeroUsize::get),
-				));
+		if B::OBSERVE && self.mode.observing() {
+			use super::prepared::AdmissionEvent;
+			self.mode.observe(AdmissionEvent::Procedure(
+				count.map_or(0, NonZeroUsize::get),
+			));
+			for &id in &item.linear_operands {
+				if !self.mode.observing() {
+					break;
+				}
+				let wire = registers.get(id).map_err(|c| self.state.error(c))?;
+				self.mode.observe(AdmissionEvent::Operand {
+					base: wire.base,
+					width: wire.width,
+				});
+			}
 		}
 		let Some(count) = count else {
 			self.finish(item, None)?;

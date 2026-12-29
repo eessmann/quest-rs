@@ -172,13 +172,16 @@ impl RuntimeResources {
 				allowance,
 				Some(handler),
 				|event| {
+					observed = match event {
+						AdmissionEvent::Profile(operation) => {
+							partition.profile(operation).and_then(|_| observe(event))
+						}
+						_ => observe(event),
+					};
 					if observed.is_ok() {
-						observed = match event {
-							AdmissionEvent::Profile(operation) => {
-								partition.profile(operation).and_then(|_| observe(event))
-							}
-							_ => observe(event),
-						};
+						std::ops::ControlFlow::Continue(())
+					} else {
+						std::ops::ControlFlow::Break(())
 					}
 				},
 			)
