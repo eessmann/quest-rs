@@ -7,7 +7,7 @@ use quest_compile::{
 	language::vm::direct::prepared::{PreparedDispatch, prepare_dispatch},
 };
 
-fn publication(source: Invocation) -> crate::Result<(Invocation, PreparedDispatch)> {
+pub(super) fn publication(source: Invocation) -> crate::Result<(Invocation, PreparedDispatch)> {
 	let entry = source
 		.verified()
 		.runnable()
