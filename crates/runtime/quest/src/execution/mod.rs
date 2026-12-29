@@ -23,6 +23,8 @@ mod structured;
 
 pub use channel::{ChannelUpload, reset_channel};
 pub use controls::{NativeControls, control_profile, quantum_controls};
+#[cfg(all(test, feature = "mpi", quest_native_mpi))]
+pub use gate::count_dispatches;
 pub use gate::{apply_action, execute_recipe};
 #[cfg(feature = "qsvt")]
 pub use matrix::native_matrix;

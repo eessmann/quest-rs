@@ -225,9 +225,10 @@ fn dense() -> crate::Result<(Invocation, PreparedDispatch)> {
 // Locate the actual peak by applying unrelated pressure on one rank. This
 // never inspects the owner layout. The exact and short jobs below start
 // with real node/rank limits and have no injected pressure.
-fn calibrate<'job>(
+pub(in crate::distributed::tests) fn calibrate<'job>(
 	job: &crate::distributed::Job<'job>,
 	state: &crate::distributed::StateVector<'_, 'job>,
+	build: impl Fn() -> crate::Result<(Invocation, PreparedDispatch)>,
 ) -> crate::Result<usize> {
 	let view = job.view();
 	let mut low = view.allocated_bytes();
@@ -243,7 +244,7 @@ fn calibrate<'job>(
 			0
 		};
 		let _other = view.resources.reserve(pressure)?;
-		if let Ok(plan) = job.prepare_coherent(state, dense) {
+		if let Ok(plan) = job.prepare_coherent(state, &build) {
 			plan.release()?;
 			high = mid;
 		} else {
@@ -308,7 +309,7 @@ fn the_live_register_uploads_and_other_plans_share_the_preparation_limit() -> Re
 			let peak = if let Some(bytes) = limit {
 				bytes
 			} else {
-				calibrate(job, &state)?
+				calibrate(job, &state, dense)?
 			};
 			let next = job.prepare_coherent(&state, dense);
 			let during = job.view().allocated_bytes();

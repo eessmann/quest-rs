@@ -182,6 +182,10 @@ operations! {
 	// Test-only operations follow all normal operation codes.
 	@tests
 	ReadAmplitude,
+	ReadColumn,
+	InitBasis,
+	InitSuperposition,
+	CheckExamples,
 }
 
 impl Operation {

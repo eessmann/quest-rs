@@ -307,4 +307,6 @@ fn a_one_byte_output_shortfall_rejects_every_rank_and_exact_storage_recovers() -
 	check_phase(after, C::I)
 }
 
+mod columns;
+mod repeats;
 mod storage;
