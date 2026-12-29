@@ -5,11 +5,12 @@ use crate::routine::{BoundInvocation, finite::storage::Ordinals, link::Lineage};
 use crate::{
 	semantic::{CompileLimits, SemanticError, template::Invocation},
 	ssa::{
-		VerifiedRoutineProgram,
+		SnapshotId, VerifiedRoutineProgram,
 		storage::{Output, Writer},
 	},
 };
 use sha2::{Digest as _, Sha256};
+use std::collections::BTreeMap;
 
 /// One borrowed contribution to a shared identity scope.
 pub struct Checked<'a>(Root<'a>);
@@ -82,6 +83,7 @@ impl Digest {
 			let mut scope = Scope {
 				writer: Writer::agreement(&mut sink, limits)?,
 				histories: Ordinals::default(),
+				owners: BTreeMap::new(),
 			};
 			scope.writer.bytes(b"quest.checked\0")?;
 			for Checked(root) in roots {
@@ -103,20 +105,64 @@ impl Digest {
 struct Scope<'p, W> {
 	writer: Writer<'p, W>,
 	histories: Ordinals,
+	owners: BTreeMap<SnapshotId, Owner>,
+}
+
+// A row may name its origin before the owner's checked table appears
+// as a root. Only a full visit can suppress a later table.
+struct Owner {
+	ordinal: usize,
+	emitted: bool,
 }
 
 impl<'p, W: Output> Scope<'p, W> {
-	fn lineage(&mut self, lineage: Option<&'p Lineage>) -> Result<(), SemanticError> {
-		self.writer.optional(lineage, |w, source| {
-			if w.first_allocation(source)? {
-				source.contribute(w, &mut self.histories)?;
+	fn owner(&mut self, snapshot: SnapshotId) -> Result<&mut Owner, SemanticError> {
+		use std::collections::btree_map::Entry;
+		let ordinal = self.owners.len();
+		match self.owners.entry(snapshot) {
+			Entry::Occupied(entry) => Ok(entry.into_mut()),
+			Entry::Vacant(entry) => {
+				self.writer
+					.budget
+					.tree_entry::<SnapshotId, Owner>(ordinal)?;
+				Ok(entry.insert(Owner {
+					ordinal,
+					emitted: false,
+				}))
 			}
-			Ok(())
-		})
+		}
+	}
+
+	fn program(&mut self, program: &'p VerifiedRoutineProgram) -> Result<(), SemanticError> {
+		let owner = self.owner(program.snapshot())?;
+		let ordinal = owner.ordinal;
+		let emitted = std::mem::replace(&mut owner.emitted, true);
+		self.writer.index(ordinal)?;
+		if !emitted {
+			self.writer.program(program)?;
+		}
+		Ok(())
+	}
+
+	fn lineage(&mut self, lineage: Option<&'p Lineage>) -> Result<(), SemanticError> {
+		self.writer.flag(lineage.is_some())?;
+		if let Some(source) = lineage
+			&& self.writer.first_allocation(source)?
+		{
+			source.contribute(&mut self.writer, &mut self.histories)?;
+			let origins = source.origins();
+			self.writer.count(origins.len())?;
+			for (row, snapshot) in origins {
+				self.writer.index(row)?;
+				let ordinal = self.owner(snapshot)?.ordinal;
+				self.writer.index(ordinal)?;
+			}
+		}
+		Ok(())
 	}
 
 	fn entry(&mut self, entry: &'p Entry, kind: RoutineKind) -> Result<(), SemanticError> {
-		self.writer.program(&entry.owner)?;
+		self.program(&entry.owner)?;
 		self.writer
 			.optional(entry.history.as_ref(), |w, h| self.histories.history(w, h))?;
 		self.lineage(entry.lineage.as_deref())?;
@@ -130,7 +176,7 @@ impl<'p, W: Output> Scope<'p, W> {
 		match root {
 			Root::Program(program) => {
 				self.writer.tag(1)?;
-				self.writer.program(program)
+				self.program(program)
 			}
 			Root::Routine(entry, kind) => {
 				self.writer.tag(2)?;
@@ -157,9 +203,7 @@ impl<'p, W: Output> Scope<'p, W> {
 			}
 			Root::Original(source) => {
 				self.writer.tag(4)?;
-				self.writer.program(source.verified())?;
-				self.writer
-					.list(source.declarations(), |w, id| w.index(id.index()))?;
+				self.program(source.verified())?;
 				self.lineage(source.lineage())
 			}
 			Root::Matrix(matrix) => {

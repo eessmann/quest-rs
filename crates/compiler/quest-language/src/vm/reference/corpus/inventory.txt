@@ -76,6 +76,7 @@ Run Rej Gen Cap  Source
   3   0   0   0  crates/compiler/quest-language/src/semantic/linear/routines/tests/caller.rs
   7   0   0   0  crates/compiler/quest-language/src/semantic/linear/tests.rs
   4   9   0   0  crates/compiler/quest-language/src/semantic/stored/tests.rs
+  2   0   0   0  crates/compiler/quest-language/src/semantic/stored/tests/agreement.rs
   0   0   1   0  crates/compiler/quest-language/src/semantic/stored/tests/limits.rs
   0   7   1   0  crates/compiler/quest-language/src/semantic/template/storage/tests.rs
   0   2   0   0  crates/compiler/quest-language/src/semantic/template/storage/tests/limits.rs

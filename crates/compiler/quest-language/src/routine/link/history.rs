@@ -23,11 +23,22 @@ impl Linked {
 }
 
 impl super::Lineage {
+	// Reload assigns fresh identities to the original rows. Preserve their
+	// sharing by owner and the position in this linked table.
+	pub(in crate::routine) fn origins(
+		&self,
+	) -> impl ExactSizeIterator<Item = (usize, super::SnapshotId)> {
+		self.origins
+			.iter()
+			.map(|(row, &(owner, _))| (row.index(), owner))
+	}
+
 	pub(in crate::routine) fn contribute(
 		&self,
 		w: &mut Writer<'_, impl Output>,
 		histories: &mut Ordinals,
 	) -> Result<()> {
+		w.list(&self.declarations, |w, id| w.index(id.index()))?;
 		w.count(self.procedures.len())?;
 		for (&index, &count) in &self.procedures {
 			w.index(index)?;

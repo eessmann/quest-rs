@@ -9,7 +9,10 @@ use super::{
 };
 use crate::{
 	semantic::stored::{FileOrdinals, FilePool},
-	ssa::storage::{Budget, Reader, Writer, fresh_origin},
+	ssa::{
+		ProgramId,
+		storage::{Budget, Reader, Writer, bytes, fresh_origin},
+	},
 };
 
 impl Linked {
@@ -18,7 +21,7 @@ impl Linked {
 		w: &mut Writer<'_, Vec<u8>>,
 		files: &mut FileOrdinals,
 	) -> Result<()> {
-		w.list(&self.declarations, |w, id| {
+		w.list(self.declarations(), |w, id| {
 			w.index(id.index())?;
 			w.kind(
 				self.verified
@@ -28,7 +31,7 @@ impl Linked {
 					.kind,
 			)
 		})?;
-		if self.declarations.is_empty() {
+		if self.declarations().is_empty() {
 			return self.write_histories(w);
 		}
 		let lineage = self.lineage.as_ref().ok_or_else(invalid)?;
@@ -95,7 +98,7 @@ impl Pending {
 		row: impl Fn(usize) -> Result<(RoutineId, super::RoutineKind)>,
 	) -> Result<Self> {
 		let before = r.budget.0.storage_bytes;
-		let prior = files.charge();
+		let prior = files.live_bytes()?;
 		let declarations = r.list(9, |r| {
 			let (id, kind) = row(r.index()?)?;
 			if kind != r.kind()? {
@@ -175,12 +178,18 @@ impl Pending {
 				lineage.sources.insert(emitted, (owner, source));
 			}
 		}
-		let scratch = size_of_val(owners.as_slice());
+		let scratch = bytes::<(SnapshotId, ProgramId)>(owners.capacity())?;
 		drop(owners);
 		r.budget.release(scratch);
+		// The pool retains the files separately and drops its index before
+		// verification. Neither allocation belongs to the pending lineage.
+		let pool_growth = files
+			.live_bytes()?
+			.checked_sub(prior)
+			.ok_or_else(|| Error::budget("file pool storage"))?;
 		let charge = before
 			.checked_sub(r.budget.0.storage_bytes)
-			.and_then(|total| total.checked_sub(files.charge().saturating_sub(prior)))
+			.and_then(|total| total.checked_sub(pool_growth))
 			.ok_or_else(|| Error::budget("source storage"))?;
 		let histories = history::Pending::read(r)?;
 		Ok(Self {
@@ -213,10 +222,10 @@ impl Pending {
 			return Ok(Linked::local(verified));
 		}
 		self.lineage.histories = bound;
+		self.lineage.declarations = self.declarations;
 		Ok(Linked {
 			verified,
 			lineage: Some(Arc::new(self.lineage)),
-			declarations: self.declarations,
 		})
 	}
 }

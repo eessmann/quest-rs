@@ -353,6 +353,13 @@ fn barrier_in_source_gate_keeps_its_original_failure_and_step_count() -> Result<
 	}
 	Ok(())
 }
+fn alias_template() -> Result<(Unresolved, std::sync::Arc<Files>)> {
+	template(
+		"routine first[1] = capture_0; routine second[1] = capture_1; routine unused[1] = capture_2;",
+	)
+}
+
+mod agreement;
 mod limits;
 pub(in crate::semantic) use limits::minimum;
 mod nesting;
@@ -388,48 +395,6 @@ fn a_stored_standard_gate_cannot_override_the_pinned_registry() -> Result<()> {
 		load(&writer.finish(), limits).err().or_fail()?.kind,
 		ErrorKind::DuplicateSymbol
 	)
-}
-
-#[gtest]
-fn agreement_preserves_aliases_even_when_the_verified_tables_match() -> Result<()> {
-	use crate::routine::inspect::{Checked, Digest};
-	let (source, files) = template(
-		"routine first[1] = capture_0; routine second[1] = capture_1; routine unused[1] = capture_2;",
-	)?;
-	let build = |same: bool, width| -> Result<_> {
-		let first = gate(1)?;
-		let second = gate(width)?;
-		let alias = if same { first.clone() } else { second.clone() };
-		let input = source.invoke(
-			&Captures::default(),
-			&[
-				Argument::routine(0, first),
-				Argument::routine(1, second),
-				Argument::routine(2, alias),
-			],
-			&files,
-		)?;
-		let mut table = Digest::default();
-		table.checked(
-			[Checked::program(input.verified())],
-			CompileLimits::default(),
-		)?;
-		let mut original = Digest::default();
-		original.checked(
-			[
-				Checked::original(&input),
-				Checked::program(input.verified()),
-			],
-			CompileLimits::default(),
-		)?;
-		Ok((table.finalize(), original.finalize()))
-	};
-	let left = build(true, 1)?;
-	verify_true!(build(true, 2).is_err())?;
-	verify_eq!(left, build(true, 1)?)?;
-	let right = build(false, 1)?;
-	verify_eq!(left.0, right.0)?;
-	verify_ne!(left.1, right.1)
 }
 
 #[gtest]

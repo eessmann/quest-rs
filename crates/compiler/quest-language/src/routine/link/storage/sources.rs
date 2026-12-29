@@ -59,7 +59,7 @@ impl Linked {
 		budget: &mut Budget,
 	) -> Result<()> {
 		let mut scratch = Budget(budget.0);
-		let imported = !self.declarations.is_empty();
+		let imported = !self.declarations().is_empty();
 		let mut expected = BTreeMap::new();
 		let mut next = 0u64;
 		for id in reserved {

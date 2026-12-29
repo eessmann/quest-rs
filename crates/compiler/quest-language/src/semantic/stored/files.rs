@@ -46,6 +46,14 @@ impl FilePool {
 		self.charge
 	}
 
+	/// While reading, the temporary index lives alongside the retained files.
+	pub fn live_bytes(&self) -> Result<usize> {
+		sum([
+			self.charge,
+			crate::ssa::storage::bytes::<Arc<Files>>(self.files.capacity())?,
+		])
+	}
+
 	pub fn read(&mut self, r: &mut Reader<'_>) -> Result<Arc<Files>> {
 		r.budget.work(1)?;
 		match r.tag()? {

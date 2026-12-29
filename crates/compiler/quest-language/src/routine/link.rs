@@ -88,17 +88,14 @@ impl<'a> Import<'a> {
 pub struct Linked {
 	verified: VerifiedRoutineProgram,
 	lineage: Option<Arc<Lineage>>,
-	#[cfg_attr(
-		all(not(test), not(feature = "templates")),
-		expect(dead_code, reason = "awaits structured source export")
-	)]
-	declarations: Vec<RoutineId>,
 }
 
 /// Only the handles extracted here inherit the original identity of an
 /// unchanged import. A new external verification gets no such evidence.
 #[derive(Clone, Debug, Default)]
 pub struct Lineage {
+	// Keep every position, including aliases, when a handle outlives its caller.
+	declarations: Vec<RoutineId>,
 	// CFG procedure views fold into calls. Keep their nontrivial counts
 	// by original declaration position, even for an unused declaration.
 	procedures: BTreeMap<usize, RepeatCount>,
@@ -116,6 +113,10 @@ impl Lineage {
 
 	pub fn source_storage(&self) -> impl Iterator<Item = &Arc<Files>> {
 		self.files.values()
+	}
+
+	pub(crate) fn declaration_bytes(&self) -> Result<usize> {
+		super::bytes::<RoutineId>(self.declarations.capacity())
 	}
 
 	pub fn index_entries(&self) -> Result<usize> {
@@ -140,16 +141,7 @@ impl Linked {
 		files: &Arc<Files>,
 	) -> Result<usize> {
 		use crate::{diagnostic::ResourceKind, semantic::template::Invocation};
-		let declarations = self
-			.declarations
-			.capacity()
-			.checked_mul(size_of::<RoutineId>())
-			.ok_or_else(|| SemanticError::budget("declaration storage"))?;
-		let source = sum([
-			size_of::<Invocation>(),
-			size_of::<[usize; 2]>(),
-			declarations,
-		])?;
+		let source = sum([size_of::<Invocation>(), size_of::<[usize; 2]>()])?;
 		storage
 			.source(
 				&self.verified,
@@ -178,17 +170,12 @@ impl Linked {
 		Self {
 			verified,
 			lineage: None,
-			declarations: Vec::new(),
 		}
 	}
 
 	/// In declaration order, including unused imports and aliases.
-	#[cfg_attr(
-		all(not(test), not(feature = "templates")),
-		expect(dead_code, reason = "awaits structured source export")
-	)]
 	pub(crate) fn declarations(&self) -> &[RoutineId] {
-		&self.declarations
+		self.lineage.as_ref().map_or(&[], |l| &l.declarations)
 	}
 
 	pub const fn verified(&self) -> &VerifiedRoutineProgram {
@@ -210,7 +197,7 @@ impl Linked {
 		expect(dead_code, reason = "awaits structured import")
 	)]
 	pub fn source_origin(&self, source: SourceId) -> Option<(Option<SnapshotId>, SourceId)> {
-		if self.declarations.is_empty() {
+		if self.declarations().is_empty() {
 			return Some((None, source));
 		}
 		self.lineage.as_ref()?.sources.get(&source).copied()
@@ -810,10 +797,15 @@ pub fn with_sources(
 		limits,
 	)?;
 	let source = Source::template(caller, captures);
-	let declarations = imports
-		.iter()
-		.map(|i| rebase.routine(source, i.local))
-		.collect::<Result<Vec<_>>>()?;
+	lineage
+		.declarations
+		.try_reserve_exact(imports.len())
+		.map_err(|_| SemanticError::budget("declaration storage"))?;
+	for import in imports {
+		lineage
+			.declarations
+			.push(rebase.routine(source, import.local)?);
+	}
 	lineage.retain_imported_files(&plan, &rebase.sources);
 	lineage.sources = rebase
 		.sources
@@ -830,7 +822,6 @@ pub fn with_sources(
 	Ok(Linked {
 		verified: program.verify_with_captures(captures, limits)?,
 		lineage: Some(Arc::new(lineage)),
-		declarations,
 	})
 }
 
