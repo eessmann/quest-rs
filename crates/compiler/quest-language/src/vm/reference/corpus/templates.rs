@@ -1,5 +1,7 @@
 //! The input positions come from Rust evaluation. Compare the checked calls
 //! with a diagonal specified independently of the generated gate requests.
+mod order;
+
 use super::{C, ClassicalValue, CompileLimits, InterpreterLimits, RunInputs, ScalarValue, Vector};
 use crate::{
 	Angle, Routine, Unitary,

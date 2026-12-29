@@ -541,9 +541,16 @@ impl Rebase<'_> {
 				self.values.insert((source.snapshot, value.id), value.id);
 			}
 		}
-		// Retain relative order for constant propagation, even for sparse IDs.
-		for (index, id) in self.values.values_mut().enumerate() {
-			*id = ValueId::new(program.id, index);
+		// Snapshots identify sources, but only declaration order determines
+		// their positions. Keep sparse IDs in order within each source for
+		// constant propagation, visiting each definition once.
+		let mut index = 0;
+		for source in &self.plan.sources {
+			let key = |i| (source.snapshot, ValueId::new(source.program.id, i));
+			for (_, id) in self.values.range_mut(key(0)..=key(usize::MAX)) {
+				*id = ValueId::new(program.id, index);
+				index = sum([index, 1])?;
+			}
 		}
 
 		Ok(())
