@@ -111,7 +111,12 @@ impl<'job> PreparedCoherentProgram<'_, 'job> {
 			let mut register = state.selected(step)?;
 			let mut owner = self.job.plans.borrow_mut(self.sequence)?;
 			let run = owner.admit_run(&mut register)?;
-			step.commit(run, |run, _| run.execute())
+			step.commit(run, |run, _| {
+				let execute = || run.execute();
+				#[cfg(test)]
+				let execute = || super::tests::observe_effect(execute);
+				execute()
+			})
 		})
 	}
 

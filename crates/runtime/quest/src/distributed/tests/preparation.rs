@@ -207,7 +207,7 @@ fn independent_publications_agree_despite_different_libraries_and_specialization
 	verify_eq!(empty, 0)
 }
 
-mod agreement;
+pub(super) mod agreement;
 
 #[gtest]
 fn rejected_factory_dispatch_deployment_and_effects_preserve_the_state() -> Result<()> {

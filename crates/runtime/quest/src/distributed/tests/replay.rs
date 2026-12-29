@@ -306,3 +306,5 @@ fn a_one_byte_output_shortfall_rejects_every_rank_and_exact_storage_recovers() -
 	verify_eq!(output, expected_output()?)?;
 	check_phase(after, C::I)
 }
+
+mod storage;
