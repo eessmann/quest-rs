@@ -5,7 +5,7 @@
 )]
 
 macro_rules! operations {
-	($($(#[$meta:meta])* $name:ident,)*) => {
+	($($(#[$meta:meta])* $name:ident,)* @tests $($test:ident,)*) => {
 		/// Every collective operation of `quest`, `quest-cfd` and `quest-qsvt-cli`.
 		///
 		/// The handshake compares the variant, so no two operations can share an
@@ -15,9 +15,13 @@ macro_rules! operations {
 		#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 		pub enum Operation {
 			$($(#[$meta])* $name,)*
+			$(#[cfg(test)] $test,)*
 		}
 		impl Operation {
-			const ALL: &[Self] = &[$(Self::$name,)*];
+			const ALL: &[Self] = &[
+				$(Self::$name,)*
+				$(#[cfg(test)] Self::$test,)*
+			];
 		}
 	};
 }
@@ -171,6 +175,11 @@ operations! {
 	CliEmbedding,
 	/// The `mpi_large_count` example's checked chunked-transport probe.
 	TransportProbe,
+	/// Collectively retire a job-owned register.
+	ReleaseRegister,
+	// Test-only operations follow all normal operation codes.
+	@tests
+	ReadAmplitude,
 }
 
 impl Operation {
