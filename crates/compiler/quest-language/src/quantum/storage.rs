@@ -121,6 +121,8 @@ impl RetainedStorage {
 				..Self::default()
 			},
 			visits: 0,
+			local_matrix_bytes: 0,
+			angle_stack_bytes: 0,
 		}
 	}
 	pub(super) fn commit(&mut self, pending: PendingStorage) {
@@ -141,22 +143,34 @@ impl RetainedStorage {
 		self.shared.extend(pending.added.shared);
 		self.lineages.extend(pending.added.lineages);
 	}
-	pub(super) fn measure(
+	pub(crate) fn measure(
 		&mut self,
+		count: impl FnOnce(&mut StagedStorage<'_>) -> Result<usize>,
+	) -> Result<usize> {
+		self.measure_with_limit(usize::MAX, count)
+	}
+
+	pub(crate) fn measure_with_limit(
+		&mut self,
+		max_matrix_bytes: usize,
 		count: impl FnOnce(&mut StagedStorage<'_>) -> Result<usize>,
 	) -> Result<usize> {
 		let mut staged = self.stage();
 		let bytes = count(&mut staged)?;
-		let pending = staged.finish(usize::MAX)?;
+		let pending = staged.finish(max_matrix_bytes)?;
 		self.commit(pending);
 		Ok(bytes)
 	}
 }
 
 /// Collect only new allocations. A failed push drops its entire proposal.
-pub(super) struct StagedStorage<'a> {
+pub struct StagedStorage<'a> {
 	prior: &'a RetainedStorage,
 	visits: usize,
+	// The compile allowance includes each publication's local matrix set.
+	// Source traversal reuses a single stack allowance across all actuals.
+	local_matrix_bytes: usize,
+	angle_stack_bytes: usize,
 	added: RetainedStorage,
 }
 pub(super) struct PendingStorage {
@@ -173,9 +187,12 @@ pub(super) struct StorageUsage {
 }
 impl StagedStorage<'_> {
 	fn visit(&mut self) -> Result<()> {
+		self.record_visits(1)
+	}
+	fn record_visits(&mut self, count: usize) -> Result<()> {
 		self.visits = self
 			.visits
-			.checked_add(1)
+			.checked_add(count)
 			.ok_or(Error::Budget("payload walk work"))?;
 		Ok(())
 	}
@@ -195,6 +212,8 @@ impl StagedStorage<'_> {
 			.and_then(|n| n.checked_add(self.added.files.len()))
 			.and_then(|n| n.checked_add(self.added.shared.len()))
 			.and_then(|entries| entries.checked_mul(INDEX_BYTES))
+			.and_then(|n| n.checked_add(self.local_matrix_bytes))
+			.and_then(|n| n.checked_add(self.angle_stack_bytes))
 			.ok_or(Error::Budget("payload walk storage"))?;
 		let walk_work = self.visits;
 		let matrix_bytes = self.finish(limit)?.total;
@@ -206,6 +225,9 @@ impl StagedStorage<'_> {
 	}
 	pub(super) fn matrix(&mut self, matrix: &NumericalOperator) -> Result<usize> {
 		self.visit()?;
+		self.insert_matrix(matrix)
+	}
+	fn insert_matrix(&mut self, matrix: &NumericalOperator) -> Result<usize> {
 		let key = matrix.storage();
 		if self.prior.matrices.contains(&key) || !self.added.matrices.insert(key) {
 			return Ok(0);

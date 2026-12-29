@@ -139,12 +139,24 @@ impl BoundInvocation {
 	pub fn retain(
 		&self,
 		storage: &mut RetainedStorage,
-		limits: CompileLimits,
+		mut limits: CompileLimits,
 	) -> Result<(usize, CompileLimits)> {
+		let bytes = storage.measure(|walk| self.measure(walk, &mut limits))?;
+		Ok((bytes, limits))
+	}
+
+	/// A schedule can admit several checked calls in a single transaction.
+	pub(crate) fn measure(
+		&self,
+		walk: &mut crate::quantum::StagedStorage<'_>,
+		limits: &mut CompileLimits,
+	) -> Result<usize> {
 		self.symbolic
 			.callee
 			.entry()
-			.reserve(storage, usize::MAX, limits, Some(self))
+			.measure(walk, limits)?
+			.checked_add(walk.actuals(self, limits)?)
+			.ok_or(Error::StorageLimit)
 	}
 
 	pub(crate) fn actuals(&self) -> Result<[crate::quantum::DefinitionStorage; 4]> {
@@ -242,7 +254,7 @@ impl Definition {
 			reserve(&mut limits, size_of_val(signs.as_ref()))?;
 		}
 		let exact = opaque::required(entry, &mut limits)?;
-		let (_, limits) = entry.reserve(storage, max_matrix_bytes, limits, None)?;
+		let (_, limits) = entry.reserve(storage, max_matrix_bytes, limits)?;
 		Ok((
 			Self {
 				callee: child,

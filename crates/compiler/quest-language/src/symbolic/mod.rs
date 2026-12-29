@@ -120,6 +120,15 @@ impl Expr {
 			.and_then(|work| work.checked_add(1))
 			.ok_or(Error::SourceLimit)
 	}
+	/// Both coefficient tables have the same checked keys. Their length is
+	/// available before walking either table or the source.
+	pub(crate) fn storage_visits(&self) -> Option<usize> {
+		self.summary
+			.terms
+			.len()
+			.checked_mul(2)?
+			.checked_add(self.source_node_count())
+	}
 	/// Conservative retained bytes, counting shared source uses separately.
 	pub fn retained_bytes(&self) -> Result<usize> {
 		let mut bytes = std::mem::size_of::<Self>()

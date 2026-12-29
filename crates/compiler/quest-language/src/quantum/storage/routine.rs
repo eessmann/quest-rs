@@ -4,38 +4,81 @@ use crate::{QuantumPayload, semantic::CompileLimits, ssa::VerifiedRoutineProgram
 use std::collections::BTreeSet;
 
 impl RetainedStorage {
-	pub(crate) fn publication<'a>(
+	pub(super) fn publication(
 		&mut self,
 		owner: &VerifiedRoutineProgram,
 		max_matrix_bytes: usize,
 		mut limits: CompileLimits,
-		lineage: Option<&crate::routine::link::Lineage>,
-		histories: impl Iterator<Item = &'a Arc<FiniteHistory>>,
-		call: Option<&crate::routine::BoundInvocation>,
 	) -> Result<(usize, CompileLimits)> {
-		let mut staged = self.stage();
-		let mut bytes = staged.definition(owner, &mut limits, lineage, histories)?;
-		if let Some(call) = call {
-			for key in call.actuals()? {
-				bytes = bytes
-					.checked_add(staged.shared(key, &mut limits)?)
-					.ok_or(Error::StorageLimit)?;
-			}
-			for angle in call.symbolic().angles() {
-				if let Some(key) = angle_key(angle, limits)? {
-					bytes = bytes
-						.checked_add(staged.shared(key, &mut limits)?)
-						.ok_or(Error::StorageLimit)?;
-				}
-			}
-		}
-		let pending = staged.finish(max_matrix_bytes)?;
-		self.commit(pending);
+		let bytes = self.measure_with_limit(max_matrix_bytes, |walk| {
+			walk.publication(owner, &mut limits)
+		})?;
 		Ok((bytes, limits))
 	}
 }
 
+// Charge every use of a shared source and both checked coefficient tables.
+// Only the source walk uses a doubling stack of references.
+fn angle_walk(angle: &crate::Angle) -> Result<(usize, usize)> {
+	let crate::angle::AngleExpr::Symbolic(expression) = angle.expression() else {
+		let visits =
+			usize::try_from(angle.equivalence_work_estimate()?).map_err(|_| Error::WorkLimit)?;
+		return Ok((visits, 0));
+	};
+	let visits = expression.storage_visits().ok_or(Error::WorkLimit)?;
+	let stack = expression
+		.source_node_count()
+		.max(2)
+		.checked_mul(size_of::<[usize; 2]>())
+		.ok_or(Error::StorageLimit)?;
+	Ok((visits, stack))
+}
+
 impl StagedStorage<'_> {
+	// Use the same charges for admission now and for the later compiler walk.
+	fn charge(&mut self, limits: &mut CompileLimits, count: usize) -> Result<()> {
+		limits.nodes = limits.nodes.checked_sub(count).ok_or(Error::WorkLimit)?;
+		self.record_visits(count)
+	}
+
+	fn angle_key(
+		&mut self,
+		angle: &crate::Angle,
+		limits: &mut CompileLimits,
+	) -> Result<Option<super::DefinitionStorage>> {
+		let (visits, scratch) = angle_walk(angle)?;
+		self.charge(limits, visits)?;
+		if scratch > limits.storage_bytes {
+			return Err(Error::StorageLimit);
+		}
+		self.angle_stack_bytes = self.angle_stack_bytes.max(scratch);
+		super::DefinitionStorage::angle(angle)
+	}
+
+	pub(crate) fn actuals(
+		&mut self,
+		call: &crate::routine::BoundInvocation,
+		limits: &mut CompileLimits,
+	) -> Result<usize> {
+		let mut bytes = 0usize;
+		// Visit every target, including dyadic radians, before inspecting
+		// any of its (at most four) coefficient lengths.
+		self.charge(limits, call.arguments().len())?;
+		for key in call.actuals()? {
+			bytes = bytes
+				.checked_add(self.shared(key, limits)?)
+				.ok_or(Error::StorageLimit)?;
+		}
+		for angle in call.symbolic().angles() {
+			if let Some(key) = self.angle_key(angle, limits)? {
+				bytes = bytes
+					.checked_add(self.shared(key, limits)?)
+					.ok_or(Error::StorageLimit)?;
+			}
+		}
+		Ok(bytes)
+	}
+
 	fn file(
 		&mut self,
 		files: &Arc<crate::routine::link::Files>,
@@ -53,7 +96,7 @@ impl StagedStorage<'_> {
 		Ok(cost)
 	}
 
-	fn definition<'a>(
+	pub(crate) fn definition<'a>(
 		&mut self,
 		owner: &VerifiedRoutineProgram,
 		limits: &mut CompileLimits,
@@ -61,7 +104,9 @@ impl StagedStorage<'_> {
 		histories: impl Iterator<Item = &'a Arc<FiniteHistory>>,
 	) -> Result<usize> {
 		let mut bytes = self.publication(owner, limits)?;
-		if !self.prior.lineages.contains_key(&owner.snapshot()) {
+		if !self.prior.lineages.contains_key(&owner.snapshot())
+			&& !self.added.lineages.contains_key(&owner.snapshot())
+		{
 			if let Some(lineage) = lineage {
 				let count = lineage.index_entries().map_err(|_| Error::StorageLimit)?;
 				// Include the lineage itself, its maps and one full
@@ -77,25 +122,21 @@ impl StagedStorage<'_> {
 				// The same source files can survive several independent links.
 				// Pin each allocation for as long as its address is indexed.
 				for files in lineage.source_storage() {
-					work(limits)?;
-					self.visit()?;
+					self.charge(limits, 1)?;
 					bytes = bytes
 						.checked_add(self.file(files, limits)?)
 						.ok_or(Error::StorageLimit)?;
 				}
 			}
 			for history in histories {
-				work(limits)?;
+				self.charge(limits, 1)?;
 				let key = Arc::as_ptr(history).addr();
 				if self.prior.histories.contains_key(&key)
 					|| self.added.histories.contains_key(&key)
 				{
 					continue;
 				}
-				limits.nodes = limits
-					.nodes
-					.checked_sub(history.storage_work())
-					.ok_or(Error::WorkLimit)?;
+				self.charge(limits, history.storage_work())?;
 				let cost = history.retained_bytes().map_err(|_| Error::StorageLimit)?;
 				reserve(limits, INDEX_BYTES)?;
 				reserve(limits, cost)?;
@@ -112,7 +153,7 @@ impl StagedStorage<'_> {
 		key: super::DefinitionStorage,
 		limits: &mut CompileLimits,
 	) -> Result<usize> {
-		work(limits)?;
+		self.charge(limits, 1)?;
 		if self.prior.shared.contains(&key) || self.added.shared.contains(&key) {
 			return Ok(0);
 		}
@@ -128,8 +169,7 @@ impl StagedStorage<'_> {
 		owner: &VerifiedRoutineProgram,
 		remaining: &mut CompileLimits,
 	) -> Result<usize> {
-		work(remaining)?;
-		self.visit()?;
+		self.charge(remaining, 1)?;
 		let id = owner.snapshot();
 		if self.prior.publications.contains_key(&id) || self.added.publications.contains_key(&id) {
 			return Ok(0);
@@ -140,8 +180,7 @@ impl StagedStorage<'_> {
 		let mut shared = 0usize;
 		let mut local = BTreeSet::new();
 		for payload in owner.captures().quantum.values() {
-			work(remaining)?;
-			self.visit()?;
+			self.charge(remaining, 1)?;
 			if self.prior.share_captures {
 				let key = super::DefinitionStorage::payload(payload)?;
 				metadata = metadata
@@ -159,15 +198,18 @@ impl StagedStorage<'_> {
 			// The publication already counts each padded allocation once.
 			// Discount it only on the first overlap with the previous walk.
 			for matrix in matrices {
-				work(remaining)?;
+				self.charge(remaining, 1)?;
 				let key = matrix.storage();
 				if local.contains(&key) {
-					self.visit()?;
 					continue;
 				}
 				// Reserve both the publication-local set and any growth of
 				// the staged and committed live indices before insertion.
 				reserve(remaining, INDEX_BYTES)?;
+				self.local_matrix_bytes = self
+					.local_matrix_bytes
+					.checked_add(INDEX_BYTES)
+					.ok_or(Error::StorageLimit)?;
 				let shared =
 					self.prior.matrices.contains(&key) || self.added.matrices.contains(&key);
 				if !shared {
@@ -179,7 +221,7 @@ impl StagedStorage<'_> {
 					.checked_sub(matrix.bytes())
 					.ok_or(Error::StorageLimit)?;
 				local.insert(key);
-				if self.matrix(matrix)? == 0 {
+				if self.insert_matrix(matrix)? == 0 {
 					bytes = bytes
 						.checked_sub(matrix.bytes())
 						.ok_or(Error::Budget("shared matrix storage"))?;
@@ -188,7 +230,7 @@ impl StagedStorage<'_> {
 		}
 		if self.prior.share_captures {
 			for angle in owner.captures().exact.values() {
-				let Some(key) = angle_key(angle, *remaining)? else {
+				let Some(key) = self.angle_key(angle, remaining)? else {
 					continue;
 				};
 				metadata = metadata
@@ -229,31 +271,6 @@ fn reserve(remaining: &mut CompileLimits, bytes: usize) -> Result<()> {
 	Ok(())
 }
 
-fn angle_key(
-	angle: &crate::Angle,
-	limits: CompileLimits,
-) -> Result<Option<super::DefinitionStorage>> {
-	// retained_bytes traverses exact sources with a doubling stack.
-	// This scratch is reusable as soon as the key has been measured.
-	if angle.is_exact() {
-		let nodes =
-			usize::try_from(angle.equivalence_work_estimate()?).map_err(|_| Error::StorageLimit)?;
-		let scratch = nodes
-			.max(2)
-			.checked_mul(size_of::<[usize; 2]>())
-			.ok_or(Error::StorageLimit)?;
-		if scratch > limits.storage_bytes {
-			return Err(Error::StorageLimit);
-		}
-	}
-	super::DefinitionStorage::angle(angle)
-}
-
-fn work(remaining: &mut CompileLimits) -> Result<()> {
-	remaining.nodes = remaining.nodes.checked_sub(1).ok_or(Error::WorkLimit)?;
-	Ok(())
-}
-
 #[cfg(feature = "templates")]
 impl RetainedStorage {
 	pub(crate) fn source(
@@ -276,7 +293,7 @@ impl RetainedStorage {
 				.flat_map(crate::routine::link::Lineage::histories),
 		)?;
 		// Even source-free builders own empty files outside their lineage.
-		work(&mut limits)?;
+		staged.charge(&mut limits, 1)?;
 		for amount in [
 			staged.file(files, &mut limits)?,
 			staged.shared(
@@ -332,20 +349,13 @@ impl RetainedStorage {
 				.saturating_add(1)
 				.saturating_add(matrices.saturating_mul(2));
 		}
-		// The symbolic source walk uses a doubling stack of references.
-		// Reuse that scratch for the next angle.
+		// Reuse the same scratch between source walks.
 		let mut stack = 0usize;
 		for angle in owner.captures().exact.values() {
-			let nodes = angle
-				.equivalence_work_estimate()
-				.ok()
-				.and_then(|n| usize::try_from(n).ok())
-				.unwrap_or(usize::MAX);
-			if angle.is_exact() {
-				stack = stack.max(nodes.max(2).saturating_mul(size_of::<[usize; 2]>()));
-			}
+			let (visits, scratch) = angle_walk(angle).unwrap_or((usize::MAX, usize::MAX));
+			stack = stack.max(scratch);
 			entries = entries.saturating_add(1);
-			work = work.saturating_add(2).saturating_add(nodes);
+			work = work.saturating_add(2).saturating_add(visits);
 		}
 		(
 			work,
@@ -363,7 +373,7 @@ impl RetainedStorage {
 			storage_bytes: usize::MAX,
 			..Default::default()
 		};
-		self.publication(owner, usize::MAX, limits, None, std::iter::empty(), None)
+		self.publication(owner, usize::MAX, limits)
 			.map(|(bytes, _)| bytes)
 	}
 }
