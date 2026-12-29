@@ -43,11 +43,15 @@ fn supervise(name: &str, ranks: &[usize]) -> googletest::Result<bool> {
 }
 
 fn launch(name: &str, count: usize, options: &[(&str, &str)]) -> googletest::Result<String> {
-	let path = format!("distributed::tests::{name}");
 	let mut child = MpiTest::new(count, Duration::from_secs(60))?;
 	for &(key, value) in options {
 		child.env(key, value);
 	}
+	run_child(name, count, child)
+}
+
+fn run_child(name: &str, count: usize, mut child: MpiTest) -> googletest::Result<String> {
+	let path = format!("distributed::tests::{name}");
 	let output = child
 		.args(["--exact", &path, "--nocapture", "--test-threads=1"])
 		.env(CHILD, name)

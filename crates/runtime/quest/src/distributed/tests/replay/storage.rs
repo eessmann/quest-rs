@@ -12,7 +12,7 @@ use crate::{
 use allocation_counter::AllocationInfo;
 use googletest::prelude::*;
 
-fn measured<'job>(
+pub(super) fn measured<'job>(
 	plan: &PreparedCoherentProgram<'_, 'job>,
 	state: &mut StateVector<'_, 'job>,
 ) -> crate::Result<(RunOutput, AllocationInfo, AllocationInfo)> {

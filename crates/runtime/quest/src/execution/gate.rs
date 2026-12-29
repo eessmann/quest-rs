@@ -11,6 +11,20 @@ use quest_compile::{
 	language::vm::GateRequest,
 };
 
+#[cfg(all(test, feature = "mpi", quest_native_mpi))]
+thread_local! {
+	static DISPATCHES: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// Observe completed native gate calls on this test's driver thread.
+#[cfg(all(test, feature = "mpi", quest_native_mpi))]
+pub(crate) fn count_dispatches<T>(run: impl FnOnce() -> T) -> (T, usize) {
+	let previous = DISPATCHES.replace(Some(0));
+	let result = run();
+	let count = DISPATCHES.replace(previous).unwrap_or_default();
+	(result, count)
+}
+
 pub(super) struct StaticGate {
 	decomposition: GateDecomposition,
 	targets: Vec<i32>,
@@ -129,6 +143,10 @@ pub fn execute_recipe<K: RegisterKind>(
 				quest_sys::apply_multi_qubit_phase_shift(register.pin(), &controls.wires, angle)
 					.context("applying controlled phase")?;
 			}
+		}
+		#[cfg(all(test, feature = "mpi", quest_native_mpi))]
+		if let Some(count) = DISPATCHES.get() {
+			DISPATCHES.set(Some(count.saturating_add(1)));
 		}
 	}
 	Ok(())

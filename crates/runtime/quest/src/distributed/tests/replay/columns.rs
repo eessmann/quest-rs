@@ -12,7 +12,10 @@ use crate::{
 use googletest::prelude::*;
 
 // A failed local comparison must not leave peers entering another run.
-fn on_each_rank<T>(job: &Job<'_>, check: impl FnOnce() -> Result<T>) -> crate::Result<T> {
+pub(super) fn on_each_rank<T>(
+	job: &Job<'_>,
+	check: impl FnOnce() -> Result<T>,
+) -> crate::Result<T> {
 	job.environment.step(Operation::CheckExamples, &[], |step| {
 		let value = check().map_err(|error| {
 			eprintln!("rank {}: {error}", job.rank());
@@ -52,7 +55,7 @@ impl StateVector<'_, '_> {
 		clippy::needless_pass_by_ref_mut,
 		reason = "Requires an exclusive register handle"
 	)]
-	fn superposition(&mut self, input: &[C]) -> crate::Result<()> {
+	pub(super) fn superposition(&mut self, input: &[C]) -> crate::Result<()> {
 		self.job
 			.environment
 			.step(Operation::InitSuperposition, &[], |step| {
@@ -80,7 +83,7 @@ impl StateVector<'_, '_> {
 	}
 
 	// Every rank requests the entire small result in the same global order.
-	fn column(&self) -> crate::Result<Vec<C>> {
+	pub(super) fn column(&self) -> crate::Result<Vec<C>> {
 		self.job
 			.environment
 			.step(Operation::ReadColumn, &[], |step| {
