@@ -68,6 +68,7 @@ Run Rej Gen Cap  Source
   7   0   0   5  crates/compiler/quest-compile/tests/unified_program.rs
   1   0   0   4  crates/compiler/quest-compile/tests/worker_contract.rs
   3   0   1   0  crates/compiler/quest-language/examples/verify_ssa.rs
+  1   0   0   0  crates/compiler/quest-language/src/quantum/storage/tests.rs
   3   0   0   0  crates/compiler/quest-language/src/routine/link_tests/prune.rs
   1   0   0   0  crates/compiler/quest-language/src/semantic/builder/procedure_imports.rs
   5  30   0   0  crates/compiler/quest-language/src/semantic/declarations/tests.rs

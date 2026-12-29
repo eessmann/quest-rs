@@ -348,3 +348,5 @@ fn nested_frame_distinguishes_a_child_from_the_same_parent_gate() -> Result<()> 
 	expect_ne!(trace(gate)?, trace(wrapped)?);
 	Ok(())
 }
+
+mod storage;
