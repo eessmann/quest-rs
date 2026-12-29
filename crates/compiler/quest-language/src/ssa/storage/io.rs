@@ -116,7 +116,9 @@ impl<W: std::io::Write + ?Sized> Output for &mut W {
 pub enum Identity {
 	Owner(u64),
 	Node(u64),
-	Input(u64),
+	// Historical snapshot labels survive loading. A label can also
+	// name an unrelated live input with an independently assigned owner.
+	Input { owner: u64, label: u64 },
 }
 
 #[derive(Default)]
@@ -189,7 +191,8 @@ impl<'p, W: Output> Writer<'p, W> {
 			let (index, _) = self.budget.ordinal(&mut comparison.local, identity)?;
 			self.index(index)
 		} else {
-			let (Identity::Owner(raw) | Identity::Node(raw) | Identity::Input(raw)) = identity;
+			let (Identity::Owner(raw) | Identity::Node(raw) | Identity::Input { label: raw, .. }) =
+				identity;
 			self.word(raw)
 		}
 	}

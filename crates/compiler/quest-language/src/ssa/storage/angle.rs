@@ -201,6 +201,13 @@ impl<'p, W: Output> Writer<'p, W> {
 				}
 				continue;
 			}
+			// Formal references are local to each checked edition. Preserve
+			// sharing of the underlying immutable nodes across those editions
+			// separately, including leaves below distinct angle wrappers.
+			if self.comparing() && source.has_parameters() {
+				self.tag(OPEN)?;
+				self.first_allocation(source)?;
+			}
 			self.node(source, scope)?;
 			self.budget
 				.tree_entry::<Key<'p>, usize>(self.ordinals.len())?;

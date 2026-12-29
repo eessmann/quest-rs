@@ -30,7 +30,10 @@ pub(super) fn write(w: &mut Writer<'_, impl Output>, record: &CompilationEvidenc
 		w.flag(c.state == ControlState::One)
 	})?;
 	w.list(outputs, recorded)?;
-	w.identity(super::Identity::Input(input.value()))?;
+	w.identity(super::Identity::Input {
+		owner: occurrence.owner,
+		label: input.value(),
+	})?;
 	root(w, *output)?;
 	w.string(&record.algorithm)?;
 	w.word(record.seed)?;

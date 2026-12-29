@@ -341,3 +341,38 @@ fn agreement_compares_checked_angles_with_only_traversal_scratch() -> Result<()>
 		compare(Angle::radians(0.0)?)?
 	)
 }
+
+#[gtest]
+fn agreement_preserves_shared_parameter_leaves_across_separate_formal_tables() -> Result<()> {
+	use crate::ssa::RoutineBody;
+	let original = caller(Some(0.5), |table| {
+		Ok(vec![RoutineAngle::Expression(Angle::parameter(formal(
+			table,
+		)?)?)])
+	})?;
+	let RoutineAngle::Expression(argument) = &super::terms(&original)?.first().or_fail()?.angle
+	else {
+		return fail!("expected an open angle");
+	};
+	let compare = |replacement| -> Result<_> {
+		let mut table = original.program().clone();
+		let RoutineBody::Coherent(body) = &mut table.routines.last_mut().or_fail()?.body else {
+			return Err(std::io::Error::other("expected a coherent definition").into());
+		};
+		body.phase.first_mut().or_fail()?.angle = RoutineAngle::Expression(replacement);
+		let limits = CompileLimits::default();
+		let edited = table.verify_with_captures(original.captures().clone(), limits)?;
+		check_runs(&edited, &[0.5_f64.to_bits()])?;
+		let mut digest = Digest::default();
+		digest.checked(
+			[Checked::program(&original), Checked::program(&edited)],
+			limits,
+		)?;
+		Ok((saved(&edited)?, digest.finalize()))
+	};
+	// Double negation makes a new wrapper over the original parameter leaf.
+	let shared = compare(argument.negated()?.negated()?)?;
+	let rebuilt = compare(Angle::parameter(formal(original.program())?)?)?;
+	verify_eq!(shared.0, rebuilt.0)?;
+	verify_ne!(shared.1, rebuilt.1)
+}
