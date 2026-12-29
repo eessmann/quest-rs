@@ -115,6 +115,7 @@ fn closed_projection_preserves_steps_and_requires_the_exact_publication() -> Res
 	let selected = direct::prepared::prepare_projected(run, limits, &keep)?;
 	let other = direct::prepared::prepare_projected(run, limits, &keep)?;
 	changed.set(true);
+	let replaced = direct::prepared::prepare_projected(run, limits, &keep)?;
 	verify_true!(
 		selected
 			.close(limits, usize::MAX, Trace::MATRIX, |_| {})
@@ -131,8 +132,24 @@ fn closed_projection_preserves_steps_and_requires_the_exact_publication() -> Res
 	verify_eq!(plan.fixed_gates().count(), 1)?;
 	let mut trace = Trace::default();
 	verify_true!(plan.replay(&mut trace).is_err())?;
+	for wrong in [&other, &replaced, &other] {
+		verify_true!(
+			plan.replay_projected(wrong, &mut trace, |_, _, _, _| Ok(()))
+				.is_err()
+		)?;
+	}
 	verify_true!(
-		plan.replay_projected(&other, &mut trace, |_, _, _, _| Ok(()))
+		direct::run_prepared(run, &selected, &mut trace, &RunInputs::default(), limits).is_err()
+	)?;
+	verify_true!(trace.gates.is_empty())?;
+	let plain = direct::prepared::prepare_dispatch(run, limits)?;
+	verify_true!(
+		plain
+			.close_projected(run, limits, usize::MAX, Trace::MATRIX, |_| {})
+			.is_err()
+	)?;
+	verify_true!(
+		plan.replay_projected(&plain, &mut trace, |_, _, _, _| Ok(()))
 			.is_err()
 	)?;
 	verify_true!(trace.gates.is_empty())?;
