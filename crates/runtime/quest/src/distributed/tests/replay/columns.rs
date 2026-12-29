@@ -221,3 +221,117 @@ fn all_ranks_match_every_complex_column_and_superposition() -> Result<()> {
 	println!("common callers {rank}/{ranks} {totals:?}");
 	verify_eq!((totals.columns, totals.superpositions), (2064, 67))
 }
+
+fn refuse_and_recover(
+	job: &Job<'_>,
+	case: &routines::Case,
+	size: usize,
+	low: usize,
+	local: usize,
+) -> crate::Result<()> {
+	use super::invoke;
+	let mut state = job.state_vector(size)?;
+	state.basis(1)?;
+	let before = state.column()?;
+	let live = job.view().allocated_bytes();
+	let refusal = job
+		.prepare_coherent(&state, || publication(caller(&case.routines, low)?))
+		.err();
+	let after = state.column()?;
+	on_each_rank(job, || {
+		verify_eq!(state.deployment().local_amplitudes(), u64::try_from(local)?)?;
+		verify_true!(matches!(
+			&refusal,
+			Some(Error::Unsupported(
+				"distributed communication buffer cannot hold the gate's mixed amplitudes"
+			))
+		))
+		.with_failure_message(|| format!("width {size}, {local} amplitudes: {refusal:?}"))?;
+		verify_eq!(job.view().allocated_bytes(), live)?;
+		verify_eq!(after, before)
+	})?;
+	// The same register can immediately run a diagonal gate, even with a
+	// single local amplitude. Its global minus sign is observable here.
+	let recovery = job.prepare_coherent(&state, || {
+		publication(match size {
+			2 => invoke! { qubit[2] q; z q[0]; }?,
+			4 => invoke! { qubit[4] q; z q[0]; }?,
+			5 => invoke! { qubit[5] q; z q[0]; }?,
+			_ => return Err(Error::Value("unexpected fixture width")),
+		})
+	})?;
+	recovery.run(&mut state)?;
+	let result = state.column()?;
+	recovery.release()?;
+	on_each_rank(job, || {
+		verify_eq!(job.view().allocated_bytes(), live)?;
+		for (row, amplitude) in result.into_iter().enumerate() {
+			verify_eq!(amplitude, if row == 1 { -C::ONE } else { C::ZERO })?;
+		}
+		Ok(())
+	})?;
+	state.release()
+}
+
+#[gtest]
+#[expect(
+	clippy::arithmetic_side_effects,
+	reason = "Nonzero groups and 65 fixtures with at most five wires"
+)]
+fn smaller_callers_stop_at_the_exact_mixed_amplitude_limit_and_recover() -> Result<()> {
+	if !supervise(
+		"replay::columns::smaller_callers_stop_at_the_exact_mixed_amplitude_limit_and_recover",
+		&[1, 2, 4],
+	)? {
+		return Ok(());
+	}
+	let (rank, ranks, original, intermediate, refused) =
+		run(Placement::World, Limits::default(), |job| {
+			let mut original = Comparisons::default();
+			let mut intermediate = Comparisons::default();
+			let mut refused = 0_usize;
+			for (index, case) in routines::cases().enumerate() {
+				let width = case
+					.routines
+					.last()
+					.ok_or(Error::Value("missing entry"))?
+					.width;
+				if width == 3 {
+					// The phase caller already ran at its original width above.
+					continue;
+				}
+				// The one-target X needs two amplitudes. The general dense
+				// child has three embedded controls and therefore needs 16.
+				let required = if width == 2 { 2 } else { 16 };
+				for low in 0..=usize::from(width == 4) {
+					let local = (1_usize << (width + low)) / job.ranks();
+					if local < required {
+						refuse_and_recover(job, &case, width + low, low, local)?;
+						refused += 1;
+					} else if low == 0 {
+						original.compare(job, index, &case, width, low)?;
+					} else {
+						intermediate.compare(job, index, &case, width, low)?;
+					}
+				}
+			}
+			Ok((job.rank(), job.ranks(), original, intermediate, refused))
+		})?
+		.or_fail()?;
+	assert_rank_count(i32::try_from(ranks)?)?;
+	let expected = match ranks {
+		1 => ((516, 33), (1024, 64), 0),
+		2 => ((4, 1), (1024, 64), 32),
+		4 => ((0, 0), (0, 0), 65),
+		_ => return fail!("unexpected rank count {ranks}"),
+	};
+	println!("smaller callers {rank}/{ranks} {original:?} {intermediate:?} {refused} refusals");
+	verify_eq!(
+		(
+			(original.columns, original.superpositions),
+			(intermediate.columns, intermediate.superpositions),
+			refused
+		),
+		expected
+	)
+}
