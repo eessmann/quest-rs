@@ -27,6 +27,15 @@ use quest_compile::{
 use std::collections::BTreeMap;
 
 mod checked;
+#[cfg(all(feature = "mpi", quest_native_mpi))]
+#[cfg_attr(
+	not(test),
+	expect(
+		dead_code,
+		reason = "collective callers join at the coordinated compiler switch"
+	)
+)]
+mod coherent;
 
 mod sealed {
 	pub trait Sealed {}

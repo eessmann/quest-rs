@@ -29,32 +29,11 @@ impl Environment {
 		dispatch: &PreparedDispatch,
 		library: Option<&mut GateRecipeLibrary>,
 	) -> Result<PreparedProgram<'_>> {
-		if !source
-			.verified()
-			.runnable()
-			.is_some_and(|entry| entry.owns(dispatch))
-		{
-			return Err(Error::Value("prepared dispatch publication mismatch"));
-		}
-		let width = dispatch.num_qubits().ok_or(Error::Overflow)?;
-		QubitCount::new(width)?;
+		let width = width(&source, dispatch)?;
 		let inputs = self.resources.preparation_inputs()?;
 		let mut requests = Requests::new(&inputs, width)?.with_library(library);
-		// The native request includes the active table and its bank.
-		// Retain the original syntax and source coordinates once as well.
-		let requested = dispatch
-			.retained_bytes()
-			.checked_add(size_of::<Invocation>())
-			.ok_or(Error::Overflow)?;
-		let available = inputs
-			.available
-			.checked_sub(requested)
-			.ok_or(Error::Budget {
-				requested,
-				available: inputs.available,
-			})?;
-		requests.fixed(source_storage(&source, available)?)?;
-		let operations = PreparedOperations::request(&mut requests, dispatch)?;
+		charge_source(&mut requests, &source, dispatch)?;
+		let operations = PreparedOperations::open(&mut requests, dispatch)?;
 		let admitted = requests.admit()?;
 		let (reservation, _uploads) = admitted.reserve(&self.resources)?;
 		let stamp = NumericalStamp::new(&self.resources, width, &admitted, &inputs, None);
@@ -71,24 +50,51 @@ impl Environment {
 	}
 }
 
+pub(super) fn width(source: &Invocation, dispatch: &PreparedDispatch) -> Result<usize> {
+	if !source
+		.verified()
+		.runnable()
+		.is_some_and(|entry| entry.owns(dispatch))
+	{
+		return Err(Error::Value("prepared dispatch publication mismatch"));
+	}
+	let width = dispatch.num_qubits().ok_or(Error::Overflow)?;
+	QubitCount::new(width)?;
+	Ok(width)
+}
+
+pub(super) fn charge_source(
+	requests: &mut Requests<'_>,
+	source: &Invocation,
+	dispatch: &PreparedDispatch,
+) -> Result<()> {
+	// The source and any edited execution share allocations, including
+	// symbolic angles referenced by more than one capture index. Measure
+	// both with the same index instead of subtracting a per-slot estimate.
+	requests.fixed(dispatch.retained_bytes())?;
+	requests.fixed(size_of::<Invocation>())?;
+	requests.fixed(source_storage(source, requests.remaining()?)?)
+}
+
 fn source_storage(source: &Invocation, available: usize) -> Result<usize> {
 	let mut storage = RetainedStorage::for_publication();
 	let verified = source.verified();
-	let mut remaining = available;
-	let same = source.original().verified().snapshot() == verified.snapshot();
-	if !same {
+	let execution = if source.original().verified().snapshot() == verified.snapshot() {
+		0
+	} else {
+		// The execution walk needs its own scratch before it can measure
+		// the live snapshot. Its index survives until the source walk ends.
 		let (_, scratch) = RetainedStorage::execution_walk(verified);
-		if scratch > remaining.saturating_sub(verified.retained_bytes()) {
+		if scratch > available.saturating_sub(verified.retained_bytes()) {
 			return Err(Error::Circuit(quest_compile::Error::StorageLimit));
 		}
-		let bytes = storage.execution(verified)?;
-		remaining = remaining
-			.checked_sub(bytes)
-			.and_then(|n| n.checked_sub(storage.index_bytes()))
-			.ok_or(Error::Circuit(quest_compile::Error::StorageLimit))?;
-	}
+		storage.execution(verified)?
+	};
 	let limits = CompileLimits {
-		storage_bytes: remaining,
+		storage_bytes: available
+			.checked_sub(execution)
+			.and_then(|n| n.checked_sub(storage.index_bytes()))
+			.ok_or(Error::Circuit(quest_compile::Error::StorageLimit))?,
 		nodes: usize::MAX,
 		..CompileLimits::default()
 	};
@@ -96,8 +102,5 @@ fn source_storage(source: &Invocation, available: usize) -> Result<usize> {
 		.original()
 		.retained_bytes_with(&mut storage, limits)
 		.map_err(|_| Error::Circuit(quest_compile::Error::StorageLimit))?;
-	original
-		.checked_add(size_of::<Invocation>())
-		.and_then(|bytes| bytes.checked_sub(if same { verified.retained_bytes() } else { 0 }))
-		.ok_or(Error::Overflow)
+	original.checked_add(execution).ok_or(Error::Overflow)
 }
