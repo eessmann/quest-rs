@@ -1,5 +1,10 @@
 # The collective step is closure-scoped
 
+[ADR 0042](0042-scope-each-distributed-job-to-one-rank-group.md) makes
+the step private. The call site below belongs to the runtime. A user
+callback cannot open a nested step or choose a native effect. Reentry
+aborts the job. Only the runtime can compose effects internally.
+
 A call site opens a collective step with one closure that holds its whole local admission, and ends that closure with `commit(admitted, effect)`. The step runs every agreement, owns the epilogue, and joins the last agreement to the native effect. So an early `?` anywhere in admission becomes that rank's "no" vote, and no caller code runs between the commit point and the native effect. Only `commit` makes the token the closure must return, so admission cannot end without committing or failing. Further agreements are calls inside the closure (`agree`, `agree_max`), and a step adds a phase only when its admission needs a value from other ranks. We chose the closure because the protocol has to hold on every path out, and a library-owned epilogue is the only one a caller cannot skip.
 
 ## Considered Options

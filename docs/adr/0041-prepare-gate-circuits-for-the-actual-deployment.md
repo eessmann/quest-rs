@@ -24,6 +24,11 @@ entry, a rank's partition and a whole state vector or density matrix.
 Classical input data and gate descriptions may be computed and exchanged
 without access to the live state.
 
+For [distributed jobs](0042-scope-each-distributed-job-to-one-rank-group.md#classical-data-and-readout),
+the backend also controls local readout. The runtime can route bounded
+copies of requested results after export. It may never expose a live
+register through MPI.
+
 ### Initial state loading and coherent state preparation
 
 **Initial state loading** supplies the state from which a run starts.
