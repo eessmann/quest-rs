@@ -6,8 +6,10 @@
 )]
 
 mod owners;
+mod preparation;
 mod register;
 
+use crate::execution::coherent::Prepared;
 use crate::{
 	DeploymentSnapshot, EnvironmentView, Error, MemoryBudget, Result,
 	collective::{
@@ -52,6 +54,7 @@ impl Default for Limits {
 pub struct Job<'job> {
 	environment: &'job CollectiveEnvironment<'job, 'job>,
 	registers: Owners<'job, crate::Register<'job, crate::StateVector>>,
+	plans: Owners<'job, Prepared<'job>>,
 	world_rank: usize,
 	world_ranks: usize,
 	ranks_on_node: usize,
@@ -63,6 +66,15 @@ pub struct StateVector<'driver, 'job> {
 	job: &'driver Job<'job>,
 	sequence: Sequence,
 	deployment: DeploymentSnapshot,
+}
+
+/// A scoped handle to a closed plan. The job retains the owner until
+/// collective release or shutdown, even if this handle is forgotten.
+pub struct PreparedCoherentProgram<'driver, 'job> {
+	job: &'driver Job<'job>,
+	sequence: Sequence,
+	report: crate::PreparationReport,
+	profiles: usize,
 }
 
 impl Job<'_> {
@@ -176,6 +188,7 @@ pub fn run<T>(
 	let job = Job {
 		environment: &environment,
 		registers: Owners::new(),
+		plans: Owners::new(),
 		world_rank,
 		world_ranks,
 		ranks_on_node,
@@ -186,8 +199,15 @@ pub fn run<T>(
 		step.commit(result?, |value, _| Ok(Some(value)))
 	});
 	// Every rank drains the same resources, even after a rejected driver result.
-	while let Some(sequence) = job.registers.newest() {
-		job.release_register(sequence)?;
+	loop {
+		let register = job.registers.newest();
+		let plan = job.plans.newest();
+		match (register, plan) {
+			(None, None) => break,
+			(Some(seq), Some(other)) if seq > other => job.release_register(seq)?,
+			(_, Some(seq)) => job.release_plan(seq)?,
+			(Some(seq), None) => job.release_register(seq)?,
+		}
 	}
 	outcome
 }

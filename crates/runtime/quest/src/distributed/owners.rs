@@ -73,6 +73,12 @@ impl<'job, T> Owners<'job, T> {
 	}
 }
 
+impl<'job, T> AsRef<Reservation<'job>> for Slot<'_, 'job, T> {
+	fn as_ref(&self) -> &Reservation<'job> {
+		&self.storage
+	}
+}
+
 impl<T> Slot<'_, '_, T> {
 	/// Publish only from the creation step's native effect. The buffer was
 	/// allocated and charged before commitment.

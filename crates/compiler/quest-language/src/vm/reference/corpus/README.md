@@ -13,7 +13,7 @@ text in different tests counts each time. The four columns have separate meaning
 | --- | --- |
 | Run | Admit 499 standalone sources and execute each one, including the expected failed runs. |
 | Rej | Require 144 invalid inputs or incomplete snippets to fail at the declared stage. |
-| Gen | Identify 24 literals from programs assembled by Rust. Exercise them in [generated.rs](generated.rs) and the [template limit tests](../../../semantic/stored/tests/limits.rs) and [stored declaration tests](../../../semantic/template/storage/tests.rs). |
+| Gen | Identify 25 literals from programs assembled by Rust. Exercise them in [generated.rs](generated.rs) and the [template limit tests](../../../semantic/stored/tests/limits.rs) and [stored declaration tests](../../../semantic/template/storage/tests.rs). |
 | Cap | Check 45 [captured templates](numerical.md). Execute 35, reject two nonfinite scalar captures and one mismatched oracle width, and match seven compile-fail UI cases. |
 
 [Discovery](discovery.rs) walks tests, examples and unit tests across the
@@ -68,7 +68,7 @@ the test.
 | Family | Coverage |
 | --- | --- |
 | Language tests | Short-circuit expressions, invalid powers, the four typed power fixtures before corruption, 150 branches and the long output name. |
-| Compiler and runtime tests | An OpenQASM array with 257 singleton dimensions, forecast barriers and reset, repeated optimization sequences, retained source padding, 16 individual T gates, the 100-iteration loops including 100,000 Hadamards, and four failing loop conversions. |
+| Compiler and runtime tests | An output name of 1 MiB, an OpenQASM array with 257 singleton dimensions, forecast barriers and reset, repeated optimization sequences, retained source padding, 16 individual T gates, the 100-iteration loops including 100,000 Hadamards, and four failing loop conversions. |
 | Runtime architecture example | Every layer of the 4-, 8- and 12-qubit rings. |
 | Verification example | Both 64-qubit declaration styles and indexed loops run using the same [generators](../../../../examples/verify_ssa/sources.rs) as the example. [Signed stabilizer columns](generated/wide.md) check the full state of the 5,000-gate H/CX circuit and the adjacent loops. |
 | [Typed builders](built.rs) | Tutorial control flow, scoped locals, shared expressions, gates and adjoints, mixed procedures, mutable and ranked arrays, capture bindings and values retained after resource rejection. |

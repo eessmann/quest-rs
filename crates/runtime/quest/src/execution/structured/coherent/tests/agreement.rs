@@ -830,15 +830,93 @@ fn one_evaluated_bit_changes_agreement_with_identical_checked_inputs() -> Result
 				.to_i128()?,
 			42
 		)?;
-		Ok(common.finish(
-			&pending,
-			limits().output_bytes,
-			inputs.remaining_in(&env.resources).available,
-		)?)
+		Ok(common
+			.finish(
+				&pending,
+				limits().output_bytes,
+				inputs.remaining_in(&env.resources).available,
+			)?
+			.0)
 	};
 	let original = compare(&env, source.clone(), deployment, None, limits())?;
 	verify_eq!(original, digest(0, 0)?)?;
 	verify_ne!(original, digest(1, 0)?)?;
 	verify_ne!(original, digest(0, 1)?)?;
 	verify_eq!(original, digest(0, 0)?)
+}
+
+#[gtest]
+fn encoded_limit_uses_the_source_balance_before_plan_resources() -> Result<()> {
+	use quest_compile::language::quantum::RetainedStorage;
+	use quest_compile::{
+		__macro_support::{Arguments, Template},
+		language::{SourceId, SourceMap, SourceSnapshot, syntax},
+	};
+	// Six header words, one length and name, three scalar words.
+	const NAME: usize = 1 << 20;
+	const ENCODED: usize = 6 * 8 + 8 + NAME + 3 * 8;
+	let env = Environment::builder()
+		.memory_budget(crate::MemoryBudget::new(32 << 20))
+		.build()?;
+	let resources = &env.resources;
+	let state = env.state_vector(QubitCount::new(1)?)?;
+	let deployment = state.deployment().compiler_snapshot()?;
+	let slot = resources.reserve(size_of::<Prepared>())?;
+	let before = env.allocated_bytes();
+	let name = "a".repeat(NAME);
+	let text = format!("qubit q; h q; output bool {name}=true;");
+	let file = SourceSnapshot::new(SourceId::new(1), "long.qasm", text);
+	let tokens = syntax::lex(&file, syntax::ParseLimits::default())?;
+	let template = Template::load(&tokens, SourceMap::try_from(vec![file])?, vec![])?;
+	let source = template.invoke(Arguments::new(0, 0)?)?;
+	let dispatch = prepare_dispatch(
+		source.verified().runnable().or_fail()?,
+		InterpreterLimits::default(),
+	)?;
+	let original = source.original().retained_bytes_with(
+		&mut RetainedStorage::for_publication(),
+		CompileLimits::default(),
+	)?;
+	let heap = dispatch
+		.retained_bytes()
+		.checked_sub(size_of_val(&dispatch))
+		.or_fail()?;
+	let exact = original
+		.checked_add(heap)
+		.or_fail()?
+		.checked_add(dispatch.output_storage().or_fail()?)
+		.or_fail()?
+		.checked_add(4 * ENCODED)
+		.or_fail()?;
+	let spare = resources
+		.preparation_inputs()?
+		.available
+		.checked_sub(exact)
+		.or_fail()?;
+	let attempt = |pressure| -> crate::Result<_> {
+		let _other = resources.reserve(pressure)?;
+		let admitted = resources.admit_coherent(
+			source.clone(),
+			&dispatch,
+			Placement {
+				deployment,
+				rank: 0,
+				ranks: 1,
+				slot: &slot,
+			},
+			None,
+			Limits {
+				work: usize::MAX,
+				output_bytes: usize::MAX,
+			},
+		)?;
+		Ok(*admitted.digest())
+	};
+	let expected = attempt(spare)?;
+	verify_true!(
+		matches!(attempt(spare.checked_add(1).or_fail()?), Err(crate::Error::Budget { requested: ENCODED, available }) if available == ENCODED - 1)
+	)?;
+	verify_eq!(env.allocated_bytes(), before)?;
+	verify_eq!(attempt(spare)?, expected)?;
+	verify_eq!(env.allocated_bytes(), before)
 }
