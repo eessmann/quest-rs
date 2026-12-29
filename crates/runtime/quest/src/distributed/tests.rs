@@ -5,6 +5,19 @@ use std::time::Duration;
 
 const CHILD: &str = "QUEST_SCOPED_JOB_TEST";
 
+thread_local! {
+	static EFFECT: std::cell::Cell<Option<allocation_counter::AllocationInfo>> =
+		const { std::cell::Cell::new(None) };
+}
+
+// Count the entire committed walk separately from output admission.
+pub(super) fn observe_effect<T>(execute: impl FnOnce() -> T) -> T {
+	let mut outcome = None;
+	let usage = allocation_counter::measure(|| outcome = Some(execute()));
+	EFFECT.set(Some(usage));
+	outcome.expect("allocation counter runs its closure")
+}
+
 // These fixtures deliberately disagree before the driver can read its rank.
 fn is_world_root() -> googletest::Result<bool> {
 	let rank = [
@@ -462,3 +475,4 @@ fn jobs_and_borrowed_jobs_cannot_cross_threads() {
 
 mod preparation;
 mod registers;
+mod replay;
