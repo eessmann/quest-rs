@@ -39,7 +39,7 @@ fn numerical(matrix: NumericalOperator) -> crate::Result<Routine<Numerical>> {
 	.map_err(LanguageError::from)?)
 }
 
-fn matrices(phase: Complex64, shared: bool) -> crate::Result<Invocation> {
+pub(super) fn matrices(phase: Complex64, shared: bool) -> crate::Result<Invocation> {
 	let matrix = flip(phase)?;
 	let inactive = numerical(if shared {
 		matrix.clone()

@@ -306,26 +306,31 @@ fn shutdown_drains_interleaved_plans_and_registers_on_both_driver_outcomes() -> 
 	let mut observed = None;
 	let result = run(Placement::Groups { size: 2 }, Limits::default(), |job| {
 		let a = job.state_vector(4)?;
-		let live = {
-			let p = job.prepare_coherent(&a, || pulse(1.))?;
-			let charge = job.view().allocated_bytes();
+		let (live, pairs) = {
+			let p =
+				job.prepare_coherent(&a, || publication(agreement::matrices(Complex64::I, true)?))?;
+			let facts = (
+				job.view().allocated_bytes(),
+				p.preparation_report().matrix_pairs,
+			);
 			if job.rank() == 0 {
 				#[expect(clippy::forget_non_drop, reason = "exercise a forgotten job handle")]
 				std::mem::forget(p);
 			}
-			charge
+			facts
 		};
 		let unchanged = job.view().allocated_bytes();
 		let b = job.state_vector(4)?;
 		let _q = job.prepare_coherent(&b, || pulse(2.))?;
 		let _c = job.state_vector(4)?;
-		observed = Some((job.world_rank(), job.world_ranks(), live, unchanged));
+		observed = Some((job.world_rank(), job.world_ranks(), live, unchanged, pairs));
 		if job.world_rank() == 0 {
 			return Err(Error::Value("early exit"));
 		}
 		Ok(())
 	});
-	let (rank, ranks, live, unchanged) = observed.or_fail()?;
+	let (rank, ranks, live, unchanged, pairs) = observed.or_fail()?;
+	verify_eq!(pairs, 1)?;
 	assert_rank_count(i32::try_from(ranks)?)?;
 	verify_eq!(unchanged, live)?;
 	verify_true!(MpiRuntime::is_finalized())?;
