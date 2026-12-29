@@ -206,7 +206,7 @@ pub fn retain(
 		Callee::Unitary(handle) => &handle.entry,
 		Callee::Numerical(handle) => &handle.entry,
 	};
-	entry.reserve(storage, usize::MAX, limits, None)
+	entry.reserve(storage, usize::MAX, limits)
 }
 
 /// Charge a retained source handle, including control signs and its linked
