@@ -350,6 +350,21 @@ fn divergent_exit_reentry_and_panics_abort_the_job() -> googletest::Result<()> {
 			return fail!("expected an abort inside the assignment callback");
 		}
 		run(Placement::World, Limits::default(), |job| {
+			if case == "prepare" || case == "plan-release" {
+				let state = job.state_vector(4)?;
+				let first = job.prepare_coherent(&state, || {
+					if case == "prepare" && job.rank() == 0 {
+						job.report_on_root(|| Ok(()))?;
+					}
+					preparation::pulse(1.)
+				})?;
+				let second = job.prepare_coherent(&state, || preparation::pulse(2.))?;
+				return if job.rank() == 0 {
+					first.release()
+				} else {
+					second.release()
+				};
+			}
 			if case == "release" || case == "finish" {
 				let first = job.state_vector(4)?;
 				let second = job.state_vector(4)?;
@@ -390,6 +405,8 @@ fn divergent_exit_reentry_and_panics_abort_the_job() -> googletest::Result<()> {
 		return fail!("expected an abort");
 	}
 	for (case, stage, cause) in [
+		("prepare", "Prepare", "opened during the admission"),
+		("plan-release", "ReleasePlan", "handshake mismatch"),
 		("release", "ReleaseRegister", "handshake mismatch"),
 		("finish", "ReleaseRegister", "handshake mismatch"),
 		("drop", "ReportOnRoot", "opened during the admission"),
@@ -430,10 +447,13 @@ fn jobs_and_borrowed_jobs_cannot_cross_threads() {
 	trait AmbiguousIfSend<M> {
 		fn check() {}
 	}
+	type Plan = super::PreparedCoherentProgram<'static, 'static>;
 	type Register = super::StateVector<'static, 'static>;
 	impl<T: ?Sized> AmbiguousIfSend<()> for T {}
 	struct ImplementsSend;
 	impl<T: ?Sized + Send> AmbiguousIfSend<ImplementsSend> for T {}
+	let _ = <Plan as AmbiguousIfSend<_>>::check;
+	let _ = <&'static Plan as AmbiguousIfSend<_>>::check;
 	let _ = <Register as AmbiguousIfSend<_>>::check;
 	let _ = <&'static Register as AmbiguousIfSend<_>>::check;
 	let _ = <super::Job<'static> as AmbiguousIfSend<_>>::check;

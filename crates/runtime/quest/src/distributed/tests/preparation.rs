@@ -17,7 +17,7 @@ fn publication(source: Invocation) -> crate::Result<(Invocation, PreparedDispatc
 	Ok((source, dispatch))
 }
 
-fn pulse(theta: f64) -> crate::Result<(Invocation, PreparedDispatch)> {
+pub(super) fn pulse(theta: f64) -> crate::Result<(Invocation, PreparedDispatch)> {
 	publication(invoke! {
 		gate inner(t) a { rz(pi / t) a; }
 		gate outer(t) a { x a; inner(1.0) a; inner(t) a; }
@@ -205,4 +205,135 @@ fn independent_publications_agree_despite_different_libraries_and_specialization
 	verify_gt!(shared, 0)?;
 	verify_true!(after)?;
 	verify_eq!(empty, 0)
+}
+
+mod agreement;
+
+#[gtest]
+fn rejected_factory_dispatch_deployment_and_effects_preserve_the_state() -> Result<()> {
+	if !supervise(
+		"preparation::rejected_factory_dispatch_deployment_and_effects_preserve_the_state",
+		&[2],
+	)? {
+		return Ok(());
+	}
+	let (rank, ranks, before, refusals, after, empty) =
+		run(Placement::World, Limits::default(), |job| {
+			let mut state = job.state_vector(1)?;
+			state.init_zero()?;
+			let valid = || publication(invoke! { qubit q; z q; }?);
+			let prior = job.prepare_coherent(&state, valid)?;
+			let before = job.view().allocated_bytes();
+			let mut refusals = Vec::new();
+			for i in 0..7 {
+				let result = job.prepare_coherent(&state, || {
+					if job.rank() != 0 {
+						return valid();
+					}
+					match i {
+						0 => Err(Error::Value("construction stopped")),
+						1 => Ok((valid()?.0, valid()?.1)),
+						2 => publication(invoke! { qubit[2] q; z q[0]; }?),
+						// Only one amplitude per rank, too few for a dense H.
+						3 => publication(invoke! { qubit q; h q; }?),
+						4 => publication(invoke! { qubit q; output bit m = measure q; }?),
+						5 => publication(invoke! { input bool unused; qubit q; }?),
+						_ => publication(invoke! { qubit q; reset q; }?),
+					}
+				});
+				refusals.push((
+					result.err(),
+					job.view().allocated_bytes(),
+					state.amplitude(0)?,
+				));
+				job.prepare_coherent(&state, valid)?.release()?;
+			}
+			let after = job.view().allocated_bytes();
+			prior.release()?;
+			state.release()?;
+			Ok((
+				job.rank(),
+				job.ranks(),
+				before,
+				refusals,
+				after,
+				job.view().allocated_bytes(),
+			))
+		})?
+		.or_fail()?;
+	assert_rank_count(i32::try_from(ranks)?)?;
+	verify_eq!(before, after)?;
+	verify_eq!(empty, 0)?;
+	for (i, (error, live, amplitude)) in refusals.into_iter().enumerate() {
+		verify_eq!(live, before)?;
+		verify_eq!(amplitude, Complex64::ONE)?;
+		let error = error.or_fail()?;
+		if rank == 0 {
+			verify_true!(matches!(
+				(i, &error),
+				(0, Error::Value("construction stopped"))
+					| (1, Error::Value("prepared dispatch publication mismatch"))
+					| (2, Error::RegisterMismatch)
+					| (
+						3,
+						Error::Unsupported(
+							"distributed communication buffer cannot hold the gate's mixed amplitudes"
+						)
+					)
+					| (4, Error::Unsupported("measurement"))
+					| (5, Error::Unsupported("collective runtime inputs"))
+					| (6, Error::Unsupported("reset"))
+			))
+			.with_failure_message(|| format!("case {i} reported {error}"))?;
+		} else {
+			verify_true!(
+				matches!(error, Error::Rejected(e) if e.cause() == RejectionCause::AnotherRank)
+			)?;
+		}
+	}
+	Ok(())
+}
+
+#[gtest]
+fn shutdown_drains_interleaved_plans_and_registers_on_both_driver_outcomes() -> Result<()> {
+	use crate::collective::MpiRuntime;
+	if !supervise(
+		"preparation::shutdown_drains_interleaved_plans_and_registers_on_both_driver_outcomes",
+		&[4],
+	)? {
+		return Ok(());
+	}
+	let mut observed = None;
+	let result = run(Placement::Groups { size: 2 }, Limits::default(), |job| {
+		let a = job.state_vector(4)?;
+		let live = {
+			let p = job.prepare_coherent(&a, || pulse(1.))?;
+			let charge = job.view().allocated_bytes();
+			if job.rank() == 0 {
+				#[expect(clippy::forget_non_drop, reason = "exercise a forgotten job handle")]
+				std::mem::forget(p);
+			}
+			charge
+		};
+		let unchanged = job.view().allocated_bytes();
+		let b = job.state_vector(4)?;
+		let _q = job.prepare_coherent(&b, || pulse(2.))?;
+		let _c = job.state_vector(4)?;
+		observed = Some((job.world_rank(), job.world_ranks(), live, unchanged));
+		if job.world_rank() == 0 {
+			return Err(Error::Value("early exit"));
+		}
+		Ok(())
+	});
+	let (rank, ranks, live, unchanged) = observed.or_fail()?;
+	assert_rank_count(i32::try_from(ranks)?)?;
+	verify_eq!(unchanged, live)?;
+	verify_true!(MpiRuntime::is_finalized())?;
+	match rank {
+		0 => verify_true!(matches!(result, Err(Error::Value("early exit")))),
+		1 => verify_true!(
+			matches!(result, Err(Error::Rejected(e)) if e.cause() == RejectionCause::AnotherRank)
+		),
+		_ => verify_eq!(result?, Some(())),
+	}
 }
