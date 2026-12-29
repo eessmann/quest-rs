@@ -95,7 +95,7 @@ impl Invocation {
 			Item = (
 				&'a str,
 				&'a ssa::Type,
-				&'a quest_language::vm::ClassicalValue,
+				&'a [quest_language::classical::ScalarValue],
 			),
 		>,
 		limits: CompileLimits,

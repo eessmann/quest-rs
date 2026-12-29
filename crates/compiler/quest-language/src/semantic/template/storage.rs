@@ -155,7 +155,11 @@ impl Invocation {
 		&self,
 		execution: &VerifiedRoutineProgram,
 		bindings: impl IntoIterator<
-			Item = (&'a str, &'a crate::ssa::Type, &'a crate::vm::ClassicalValue),
+			Item = (
+				&'a str,
+				&'a crate::ssa::Type,
+				&'a [crate::classical::ScalarValue],
+			),
 		>,
 		limits: CompileLimits,
 	) -> std::result::Result<(Vec<u8>, CompileLimits), Error> {
@@ -180,7 +184,11 @@ impl Invocation {
 	pub fn load_program<'a>(
 		bytes: &[u8],
 		bindings: impl IntoIterator<
-			Item = (&'a str, &'a crate::ssa::Type, &'a crate::vm::ClassicalValue),
+			Item = (
+				&'a str,
+				&'a crate::ssa::Type,
+				&'a [crate::classical::ScalarValue],
+			),
 		>,
 		limits: CompileLimits,
 		matrices: MatrixPolicy,
@@ -195,7 +203,11 @@ impl Invocation {
 		&self,
 		execution: &VerifiedRoutineProgram,
 		bindings: impl IntoIterator<
-			Item = (&'a str, &'a crate::ssa::Type, &'a crate::vm::ClassicalValue),
+			Item = (
+				&'a str,
+				&'a crate::ssa::Type,
+				&'a [crate::classical::ScalarValue],
+			),
 		>,
 		limits: CompileLimits,
 	) -> Result<CompileLimits> {
@@ -209,10 +221,31 @@ impl Invocation {
 		}
 		let mut scratch = Budget(limits);
 		let mut fixed = std::collections::BTreeMap::new();
-		for (name, ty, value) in bindings {
+		for (name, ty, values) in bindings {
 			scratch.work(1)?;
+			scratch.work(values.len())?;
+			let (element, count) = match ty {
+				Type::Scalar(leaf) => (*leaf, 1),
+				Type::Array {
+					element,
+					dimensions,
+				} if !dimensions.is_empty() => {
+					scratch.work(dimensions.len())?;
+					// Count only. Never allocate from an untrusted shape.
+					let count = dimensions
+						.iter()
+						.try_fold(1usize, |n, &length| n.checked_mul(length))
+						.filter(|&n| n != 0)
+						.ok_or_else(|| Error::invalid("invalid input shape"))?;
+					(*element, count)
+				}
+				_ => return Err(Error::invalid("invalid specialized input type")),
+			};
 			scratch.tree_entry::<&str, &Type>(fixed.len())?;
-			if !value.matches_type(ty) || fixed.insert(name, ty).is_some() {
+			if count != values.len()
+				|| values.iter().any(|v| v.ty() != element)
+				|| fixed.insert(name, ty).is_some()
+			{
 				return Err(Error::invalid("invalid input binding"));
 			}
 		}

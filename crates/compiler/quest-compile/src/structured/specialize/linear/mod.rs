@@ -15,35 +15,48 @@ fn emit<R, M>(
 	allocator: &mut ssa::ValueAllocator,
 	span: Option<quest_language::SourceSpan>,
 ) -> Result<(ssa::ValueId, Vec<Instruction<R, M>>), LanguageError> {
+	// Postorder keeps allocation order and handles long singleton axes
+	// without recursive calls or copying each emitted subtree.
+	let mut pending = vec![(value, ty.clone(), false)];
 	let mut emitted = Vec::new();
-	let kind = match value {
-		ClassicalValue::Scalar(v) => K::Constant(*v),
-		ClassicalValue::Array(values) => {
-			let element = ty
-				.indexed()
-				.ok_or(LanguageError::Unsupported("immutable input shape"))?;
-			let mut items = Vec::with_capacity(values.len());
-			for v in values {
-				let (id, nested) = emit(v, &element, allocator, span)?;
-				emitted.extend(nested);
-				items.push(id);
+	let mut ids = Vec::new();
+	while let Some((value, ty, visited)) = pending.pop() {
+		let kind = match value {
+			ClassicalValue::Scalar(v) => K::Constant(*v),
+			ClassicalValue::Array(items) if visited => {
+				let first = ids
+					.len()
+					.checked_sub(items.len())
+					.ok_or(LanguageError::Unsupported("immutable input shape"))?;
+				K::Array {
+					values: ids.split_off(first),
+				}
 			}
-			K::Array { values: items }
-		}
-	};
-	let result = allocator.allocate(ty.clone())?;
-	let id = result.id;
-	emitted.push(Instruction {
-		kind,
-		results: vec![result],
-		span,
-		linear_operands: vec![],
-		linear_results: vec![],
-		order: None,
-	});
+			ClassicalValue::Array(items) => {
+				let element = ty
+					.indexed()
+					.ok_or(LanguageError::Unsupported("immutable input shape"))?;
+				pending.push((value, ty, true));
+				pending.extend(items.iter().rev().map(|v| (v, element.clone(), false)));
+				continue;
+			}
+		};
+		let result = allocator.allocate(ty)?;
+		ids.push(result.id);
+		emitted.push(Instruction {
+			kind,
+			results: vec![result],
+			span,
+			linear_operands: vec![],
+			linear_results: vec![],
+			order: None,
+		});
+	}
+	let id = ids
+		.pop()
+		.ok_or(LanguageError::Unsupported("immutable input shape"))?;
 	Ok((id, emitted))
 }
-
 // Keep index loads dynamic. Check::Reference also appears in the matching
 // call's storage accesses, while Check::Power is not a selection.
 fn deferred_indices<R, M>(blocks: &[ssa::Block<R, M>]) -> BTreeSet<ssa::ValueId> {
@@ -87,6 +100,11 @@ pub(super) fn specialize_graph(
 		complete,
 		working,
 		limits,
+		|name, ty, value| super::InputBinding {
+			name: name.into(),
+			ty: ty.clone(),
+			value: value.clone(),
+		},
 	)?;
 	let mut raw = program.into_unverified();
 	let allocator = raw.value_allocator(limits)?;
@@ -116,7 +134,7 @@ impl crate::structured::source::Invocation {
 		inputs: &RunInputs,
 		complete: bool,
 		limits: CompileLimits,
-	) -> Result<(Self, InputSpecialization), LanguageError> {
+	) -> Result<(Self, super::flat::InputSpecialization), LanguageError> {
 		use crate::classical::{reserve, table_bytes, working_bytes};
 		let limits = self.edit_limits(limits)?;
 		self.transform(|owner| {
@@ -124,8 +142,15 @@ impl crate::structured::source::Invocation {
 			let table = owner.program();
 			let working = working_bytes(owner)?;
 			reserve(limits, working)?;
-			let (bound, bindings, extra) =
-				bindings(table.entry, &table.slots, inputs, complete, working, limits)?;
+			let (bound, bindings, extra) = bindings(
+				table.entry,
+				&table.slots,
+				inputs,
+				complete,
+				working,
+				limits,
+				super::flat::InputBinding::capture,
+			)?;
 			let remaining = reserve(reserve(limits, table_bytes(owner)?)?, extra)?;
 			let allocator = table.value_allocator(remaining)?;
 			let mut raw = table.clone();
@@ -141,7 +166,7 @@ impl crate::structured::source::Invocation {
 			let output = checked.snapshot();
 			Ok((
 				checked,
-				InputSpecialization {
+				super::flat::InputSpecialization {
 					input,
 					output,
 					bindings,
@@ -156,7 +181,7 @@ fn apply<R: Copy + Eq, M>(
 	entry: R,
 	slots: &mut [ssa::Slot<R>],
 	blocks: &mut [ssa::Block<R, M>],
-	bound: &super::BoundInputs,
+	bound: &super::BoundInputs<'_>,
 	mut allocator: ssa::ValueAllocator,
 ) -> Result<(), LanguageError> {
 	let deferred = deferred_indices(blocks);

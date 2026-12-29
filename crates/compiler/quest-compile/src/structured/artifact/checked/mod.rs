@@ -1,5 +1,4 @@
 //! Portable artifacts for checked routine publications.
-mod inputs;
 mod proof;
 mod records;
 #[cfg(test)]
@@ -10,7 +9,7 @@ use super::{ArtifactError, ArtifactLimits, CompileLimits, Result, invalid, ssa};
 use crate::{
 	BoundRegion, CompilationEvidence, FiniteSourceEvidence, PortableProvenance,
 	builder::WholeOrigin,
-	structured::{InputSpecialization, source::Invocation},
+	structured::{source::Invocation, specialize::flat::InputSpecialization},
 };
 use quest_language::vm::direct::prepared::PreparedDispatch;
 use records::Records;

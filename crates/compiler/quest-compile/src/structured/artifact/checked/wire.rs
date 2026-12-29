@@ -16,6 +16,33 @@ impl Budget {
 	pub(super) const fn release(&mut self, count: usize) {
 		self.0.storage_bytes = self.0.storage_bytes.saturating_add(count);
 	}
+
+	fn envelope(&mut self, encoded: usize) -> Result<usize> {
+		// Outer input remains borrowed. Reserve simultaneous envelope strings,
+		// escape scratch including growth, its digest, and parser bookkeeping.
+		self.reserve(encoded)?;
+		let temporary = encoded
+			.checked_mul(5)
+			.and_then(|n| n.checked_add(1024))
+			.ok_or(ArtifactError::Budget)?;
+		self.reserve(temporary)?;
+		self.text(encoded)?;
+		self.text(encoded)?;
+		Ok(temporary)
+	}
+
+	fn metadata(&mut self, payload: usize, program: usize) -> Result<()> {
+		let metadata = payload.checked_sub(program).ok_or(ArtifactError::Budget)?;
+		self.reserve(
+			metadata
+				.checked_mul(EVIDENCE_BYTE_ALLOWANCE)
+				.ok_or(ArtifactError::Budget)?,
+		)?;
+		self.work(metadata)?;
+		self.text(payload)?;
+		self.text(program)?;
+		self.check(program / 2)
+	}
 }
 
 fn intersect(left: CompileLimits, right: CompileLimits) -> CompileLimits {
@@ -69,16 +96,7 @@ pub(super) fn decode<M: DeserializeOwned>(
 		return Err(ArtifactError::Budget);
 	}
 	let mut budget = Budget(cap.bounded());
-	// Outer input remains borrowed. Reserve simultaneous envelope strings,
-	// escape scratch including growth, its digest, and parser bookkeeping.
-	budget.reserve(encoded.len())?;
-	let temporary = encoded
-		.len()
-		.checked_mul(5)
-		.and_then(|n| n.checked_add(1024))
-		.ok_or(ArtifactError::Budget)?;
-	budget.reserve(temporary)?;
-	budget.text(encoded.len())?;
+	let temporary = budget.envelope(encoded.len())?;
 	let version = serde_json::from_str::<Header>(encoded)
 		.map_err(invalid)?
 		.version;
@@ -88,7 +106,7 @@ pub(super) fn decode<M: DeserializeOwned>(
 			needed,
 		});
 	}
-	budget.text(encoded.len())?;
+
 	let envelope: Envelope = serde_json::from_str(encoded).map_err(invalid)?;
 	if envelope.conventions != CONVENTIONS {
 		return Err(ArtifactError::IncompatibleConventions);
@@ -100,7 +118,10 @@ pub(super) fn decode<M: DeserializeOwned>(
 	}
 	budget.text(payload.len())?;
 	let preview: Payload<'_, IgnoredAny> = serde_json::from_str(payload).map_err(invalid)?;
-	let limits = intersect(cap.bounded(), preview.limits);
+	// Transfer storage constrains this load only. Future operations retain
+	// the intersection of compilation ceilings independently of it.
+	let retained = intersect(cap.compile, preview.limits);
+	let limits = intersect(cap.bounded(), retained);
 	// Tighter stored limits apply to the work and memory already incurred.
 	budget.reserve(
 		cap.bounded()
@@ -109,21 +130,8 @@ pub(super) fn decode<M: DeserializeOwned>(
 	)?;
 	budget.work(cap.compile.nodes.saturating_sub(limits.nodes))?;
 	budget.0 = intersect(budget.0, limits);
-	let metadata = payload
-		.len()
-		.checked_sub(preview.program.len())
-		.ok_or(ArtifactError::Budget)?;
-	budget.reserve(
-		metadata
-			.checked_mul(EVIDENCE_BYTE_ALLOWANCE)
-			.ok_or(ArtifactError::Budget)?,
-	)?;
-	budget.work(metadata)?;
-	budget.text(payload.len())?;
+	budget.metadata(payload.len(), preview.program.len())?;
 	let parsed: Payload<'_, M> = serde_json::from_str(payload).map_err(invalid)?;
-	budget.text(parsed.program.len())?;
-	let count = parsed.program.len() / 2;
-	budget.check(count)?;
 	let bytes = unhex(parsed.program)?;
 	// Charge the spare capacity only. The reader owns the length charge.
 	budget.reserve(bytes.capacity().saturating_sub(bytes.len()))?;
@@ -134,7 +142,7 @@ pub(super) fn decode<M: DeserializeOwned>(
 		bytes,
 		records,
 		budget,
-		limits,
+		limits: retained,
 	})
 }
 
@@ -159,7 +167,7 @@ pub(super) fn encode<M: Serialize>(
 		&Payload {
 			program: &program,
 			records,
-			limits: limits.bounded(),
+			limits: limits.compile,
 		},
 		limits.bytes,
 		&mut budget,
@@ -174,7 +182,15 @@ pub(super) fn encode<M: Serialize>(
 		digest: digest(&payload),
 		payload,
 	};
-	write_json(&envelope, limits.bytes, &mut budget)
+	let encoded = write_json(&envelope, limits.bytes, &mut budget)?;
+	// The persistent compiler ceiling must at least permit the reader's
+	// framing and metadata allocation. Use only measured lengths here.
+	let mut read = Budget(limits.compile);
+	read.envelope(encoded.len())?;
+	read.text(envelope.payload.len())?;
+	read.text(envelope.payload.len())?;
+	read.metadata(envelope.payload.len(), length)?;
+	Ok(encoded)
 }
 
 fn write_json(value: &impl Serialize, limit: usize, budget: &mut Budget) -> Result<String> {

@@ -10,8 +10,9 @@ crates/compiler/quest-compile/src/optimizer_contracts/portable/structured/tests.
 crates/compiler/quest-compile/src/structured/artifact/checked/roundtrip.rs#a_foreign_bank_or_replaced_output_cannot_be_saved_as_an_edit ProgramBuilder => artifact-input
 crates/compiler/quest-compile/src/structured/artifact/checked/roundtrip.rs#a_rank_eighty_input_retains_its_singleton_dimensions ProgramBuilder => artifact-rank
 crates/compiler/quest-compile/src/structured/artifact/checked/roundtrip.rs#artifact_limits_cover_live_storage_and_both_checked_editions ProgramBuilder => artifact-h
-crates/compiler/quest-compile/src/structured/artifact/checked/roundtrip.rs#load_admits_new_dispatch_and_keeps_original_source ProgramBuilder => artifact-h
+crates/compiler/quest-compile/src/structured/artifact/checked/roundtrip.rs#hadamard ProgramBuilder => artifact-h
 crates/compiler/quest-compile/src/structured/artifact/checked/roundtrip.rs#specialized_floats_roundtrip_every_bit_in_the_record_and_execution ProgramBuilder => artifact-float
+crates/compiler/quest-compile/src/structured/artifact/checked/roundtrip/arrays.rs#deep_history_load_clone_and_drop_use_a_small_stack Builder => !thread
 crates/compiler/quest-compile/src/structured/artifact/checked/roundtrip/compact.rs#fixed ProgramBuilder => !staged-source
 crates/compiler/quest-compile/src/structured/artifact/checked/roundtrip/imported.rs#nested_imports_replay_the_surviving_and_deleted_certificates_on_each_load ProgramBuilder => !staged-source
 crates/compiler/quest-compile/src/structured/artifact/checked/roundtrip/imported.rs#sparse_roots_survive_a_whole_and_an_embedded_roundtrip_once ProgramBuilder,region,region => embedded-rotation

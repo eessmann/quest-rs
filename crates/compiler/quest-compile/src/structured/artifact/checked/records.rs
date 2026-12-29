@@ -2,7 +2,8 @@
 //! its independently verified editions does not establish equivalence.
 use super::{ArtifactError, Budget, Export, Result, ssa};
 use crate::{
-	CompilationEvidence, FiniteSourceEvidence, PortableClaimEntry, structured::InputSpecialization,
+	CompilationEvidence, FiniteSourceEvidence, PortableClaimEntry,
+	structured::specialize::flat::InputSpecialization,
 };
 use serde::{Deserialize, Serialize};
 
@@ -14,7 +15,6 @@ pub(super) struct Records {
 	pub(super) claims: Vec<PortableClaimEntry>,
 	pub(super) finite_sources: Vec<FiniteSourceEvidence>,
 	pub(super) evidence: Vec<CompilationEvidence>,
-	#[serde(with = "super::inputs")]
 	pub(super) specializations: Vec<InputSpecialization>,
 }
 
@@ -114,11 +114,11 @@ impl Records {
 
 	pub(super) fn bindings(
 		&self,
-	) -> impl Iterator<Item = (&str, &ssa::Type, &quest_language::vm::ClassicalValue)> {
+	) -> impl Iterator<Item = (&str, &ssa::Type, &[quest_language::classical::ScalarValue])> {
 		self.specializations
 			.iter()
 			.flat_map(|record| record.bindings.iter())
-			.map(|binding| (binding.name.as_str(), &binding.ty, &binding.value))
+			.map(|binding| (binding.name.as_str(), &binding.ty, binding.values()))
 	}
 }
 

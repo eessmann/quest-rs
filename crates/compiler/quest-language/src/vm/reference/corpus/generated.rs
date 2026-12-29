@@ -123,6 +123,10 @@ fn generated_optimization_inputs_are_executed_at_their_original_sizes() -> Resul
 
 #[gtest]
 fn generated_language_inputs_obey_admission_and_runtime_limits() -> Result<()> {
+	check(
+		"source array",
+		&format!("input array[int{}] a;", ",1".repeat(257)),
+	)?;
 	for expression in ["false && (1 / 0 == 0)", "true || (1 / 0 == 0)"] {
 		check(
 			"short circuit",
