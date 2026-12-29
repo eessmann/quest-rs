@@ -172,3 +172,137 @@ fn different_selections_reject_before_effects_even_with_equivalent_plans() -> Re
 	check_phase(first, C::I)?;
 	check_phase(second, C::I)
 }
+
+#[gtest]
+fn a_wrong_width_or_changed_numerical_policy_preserves_the_register() -> Result<()> {
+	use crate::error::BackendResult as _;
+	if !supervise(
+		"replay::a_wrong_width_or_changed_numerical_policy_preserves_the_register",
+		&[1, 2, 4],
+	)? {
+		return Ok(());
+	}
+	let (ranks, width, policy, charges, wider, before, unchanged, twice, outputs) =
+		run(Placement::World, Limits::default(), |job| {
+			let mut state = job.state_vector(3)?;
+			let mut wider = job.state_vector(4)?;
+			state.init_plus()?;
+			wider.init_plus()?;
+			let plan = job.prepare_coherent(&state, controlled_phase)?;
+			let live = job.view().allocated_bytes();
+			let width = plan.run(&mut wider);
+			let after_width = job.view().allocated_bytes();
+			let first = plan.run(&mut state)?;
+			let before = read(&state)?;
+			// Change the actual backend configuration equally on every rank.
+			let epsilon = quest_sys::get_qu_est_validation_epsilon().context("reading epsilon")?;
+			quest_sys::set_qu_est_validation_epsilon(epsilon.next_up())
+				.context("changing epsilon")?;
+			let policy = plan.run(&mut state);
+			quest_sys::set_qu_est_validation_epsilon(epsilon).context("restoring epsilon")?;
+			let unchanged = read(&state)?;
+			let after_policy = job.view().allocated_bytes();
+			let second = plan.run(&mut state)?;
+			Ok((
+				job.ranks(),
+				width,
+				policy,
+				[live, after_width, after_policy],
+				read(&wider)?,
+				before,
+				unchanged,
+				read(&state)?,
+				[first, second],
+			))
+		})?
+		.or_fail()?;
+	assert_rank_count(i32::try_from(ranks)?)?;
+	verify_true!(matches!(width, Err(Error::RegisterMismatch)))?;
+	verify_true!(matches!(policy, Err(Error::ConfigurationChanged)))?;
+	verify_eq!(charges, [charges[0]; 3])?;
+	verify_eq!(wider, [C::new(0.25, 0.); 16])?;
+	verify_eq!(before, unchanged)?;
+	for output in outputs {
+		verify_eq!(output, expected_output()?)?;
+	}
+	check_phase(before, C::I)?;
+	check_phase(twice, -C::ONE)
+}
+
+#[gtest]
+fn a_one_byte_output_shortfall_rejects_every_rank_and_exact_storage_recovers() -> Result<()> {
+	if !supervise(
+		"replay::a_one_byte_output_shortfall_rejects_every_rank_and_exact_storage_recovers",
+		&[1, 2, 4],
+	)? {
+		return Ok(());
+	}
+	let limits = Limits {
+		rank: crate::MemoryBudget::new(1 << 20),
+		..Limits::default()
+	};
+	let (rank, ranks, bytes, refusal, charges, before, unchanged, output, after) =
+		run(Placement::World, limits, |job| {
+			let mut state = job.state_vector(3)?;
+			state.init_plus()?;
+			let before = read::<8>(&state)?;
+			let mut bytes = 0;
+			let plan = job.prepare_coherent(&state, || {
+				let pair = controlled_phase()?;
+				bytes = pair.1.output_storage().ok_or(Error::Overflow)?;
+				Ok(pair)
+			})?;
+			let view = job.view();
+			let live = view.allocated_bytes();
+			let exact = view
+				.memory_budget()
+				.bytes()
+				.checked_sub(live)
+				.and_then(|free| free.checked_sub(bytes))
+				.ok_or(Error::Overflow)?;
+			// Peers admit their entire copy before the vote. Only rank zero is short.
+			let pressure = exact
+				.checked_add(usize::from(job.rank() == 0))
+				.ok_or(Error::Overflow)?;
+			let hold = job.environment.reserve_external_bytes(pressure)?;
+			let refusal = plan.run(&mut state);
+			drop(hold);
+			let rejected = view.allocated_bytes();
+			let unchanged = read::<8>(&state)?;
+			let hold = job.environment.reserve_external_bytes(exact)?;
+			let output = plan.run(&mut state)?;
+			drop(hold);
+			Ok((
+				job.rank(),
+				job.ranks(),
+				bytes,
+				refusal,
+				[live, rejected, view.allocated_bytes()],
+				before,
+				unchanged,
+				output,
+				read(&state)?,
+			))
+		})?
+		.or_fail()?;
+	assert_rank_count(i32::try_from(ranks)?)?;
+	if rank == 0 {
+		let Err(Error::Budget {
+			requested,
+			available,
+		}) = refusal
+		else {
+			return fail!("expected an output refusal, got {refusal:?}");
+		};
+		verify_eq!(requested, bytes)?;
+		verify_eq!(available.checked_add(1), Some(requested))?;
+	} else {
+		verify_true!(matches!(refusal, Err(Error::Rejected(e)) if
+			e.operation() == Operation::Run && e.cause() == RejectionCause::AnotherRank
+		))?;
+	}
+	verify_eq!(charges, [charges[0]; 3])?;
+	verify_eq!(unchanged, before)?;
+	verify_eq!(output, expected_output()?)?;
+	check_phase(after, C::I)
+}
