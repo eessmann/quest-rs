@@ -1,4 +1,5 @@
 //! Reconstructed operands at the verification, binding and execution boundaries.
+mod agreement;
 mod stored_captures;
 mod stored_program;
 use super::{Reader, Writer};

@@ -7,12 +7,11 @@ use super::{NodeKind, OccurrenceId, ProvenanceGraph, ProvenanceId};
 use crate::{
 	quantum::{evidence::CompilationEvidence, fresh_program_owner},
 	semantic::{SemanticError as Error, retained::sum},
-	ssa::storage::{Budget, Reader, Writer, bytes},
+	ssa::storage::{Budget, Identity, Output, Reader, Writer, bytes},
 };
 use std::{collections::BTreeMap, sync::Arc};
 
 type Result<T> = std::result::Result<T, Error>;
-type Sink<'a> = Writer<'a, Vec<u8>>;
 
 fn invalid() -> Error {
 	Error::invalid("invalid stored provenance")
@@ -20,16 +19,14 @@ fn invalid() -> Error {
 
 /// Addresses are pinned by the borrowed publication during this write.
 /// The stream contains only the first-use ordinal.
-pub fn first<K: Ord>(w: &mut Sink<'_>, map: &mut BTreeMap<K, usize>, key: K) -> Result<bool> {
-	if let Some(&index) = map.get(&key) {
-		w.index(index)?;
-		return Ok(false);
-	}
-	let index = map.len();
-	w.budget.tree_entry::<K, usize>(index)?;
+pub fn first<K: Ord>(
+	w: &mut Writer<'_, impl Output>,
+	map: &mut BTreeMap<K, usize>,
+	key: K,
+) -> Result<bool> {
+	let (index, fresh) = w.budget.ordinal(map, key)?;
 	w.index(index)?;
-	map.insert(key, index);
-	Ok(true)
+	Ok(fresh)
 }
 
 pub fn reference<T>(r: &mut Reader<'_>, table: &mut Vec<T>) -> Result<Option<usize>> {
@@ -44,13 +41,13 @@ pub fn reference<T>(r: &mut Reader<'_>, table: &mut Vec<T>) -> Result<Option<usi
 	Ok(None)
 }
 
-pub fn occurrence(w: &mut Sink<'_>, id: OccurrenceId) -> Result<()> {
-	w.word(id.owner())?;
+pub fn occurrence(w: &mut Writer<'_, impl Output>, id: OccurrenceId) -> Result<()> {
+	w.identity(Identity::Owner(id.owner()))?;
 	w.index(id.index())
 }
-pub fn root(w: &mut Sink<'_>, id: ProvenanceId) -> Result<()> {
+pub fn root(w: &mut Writer<'_, impl Output>, id: ProvenanceId) -> Result<()> {
 	w.index(id.index())?;
-	w.word(id.identity())
+	w.identity(Identity::Node(id.identity()))
 }
 
 #[derive(Default)]
@@ -59,11 +56,15 @@ pub struct Ordinals {
 	certificates: BTreeMap<*const CompilationEvidence, usize>,
 }
 impl Ordinals {
-	pub(crate) fn write(&mut self, w: &mut Sink<'_>, graph: &Arc<ProvenanceGraph>) -> Result<()> {
+	pub(crate) fn write(
+		&mut self,
+		w: &mut Writer<'_, impl Output>,
+		graph: &Arc<ProvenanceGraph>,
+	) -> Result<()> {
 		if !first(w, &mut self.graphs, Arc::as_ptr(graph))? {
 			return Ok(());
 		}
-		w.word(graph.owner)?;
+		w.identity(Identity::Owner(graph.owner))?;
 		w.index(graph.num_qubits)?;
 		w.index(graph.num_bits)?;
 		w.index(graph.parameter_count)?;
@@ -71,7 +72,7 @@ impl Ordinals {
 		w.index(graph.next_occurrence)?;
 		w.count(graph.inputs.len())?;
 		w.list(&graph.nodes, |w, node| {
-			w.word(node.identity)?;
+			w.identity(Identity::Node(node.identity))?;
 			match &node.kind {
 				NodeKind::Source(id) => {
 					w.tag(0)?;

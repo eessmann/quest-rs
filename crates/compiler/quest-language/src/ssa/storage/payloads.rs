@@ -30,9 +30,11 @@ impl<'p, W: Output> Writer<'p, W> {
 			} => {
 				self.tag(0)?;
 				self.operator(matrix)?;
-				self.count(control_states.len())?;
-				for &sign in control_states.iter() {
-					self.tag(u8::from(sign))?;
+				if self.first_allocation(control_states.as_ref())? {
+					self.count(control_states.len())?;
+					for &sign in control_states.iter() {
+						self.tag(u8::from(sign))?;
+					}
 				}
 			}
 			QuantumPayload::Channel(channel) => {
@@ -56,7 +58,7 @@ impl<'p, W: Output> Writer<'p, W> {
 		Ok(())
 	}
 
-	fn operator(&mut self, op: &NumericalOperator) -> Result<()> {
+	pub(crate) fn operator(&mut self, op: &NumericalOperator) -> Result<()> {
 		let key = op.storage();
 		if let Some(&index) = self.payloads.matrices.get(&key) {
 			self.tag(0)?;

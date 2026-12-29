@@ -113,6 +113,11 @@ impl<'a> RoutineDefinition<'a> {
 	}
 }
 
+#[cfg(feature = "templates")]
+mod digest;
+#[cfg(feature = "templates")]
+pub use digest::{Checked, Digest};
+
 pub mod profile;
 
 /// Caller arithmetic of the selected coherent definition. The source

@@ -2,6 +2,7 @@
 //! little-endian u64s on every host. Lengths count elements, never offsets.
 use super::{Error, Result};
 use crate::{diagnostic::ResourceKind, semantic::CompileLimits};
+use std::collections::BTreeMap;
 
 pub struct Budget(pub CompileLimits);
 
@@ -12,6 +13,21 @@ pub fn bytes<T>(count: usize) -> Result<usize> {
 }
 
 impl Budget {
+	/// Assign a first-use number without ordering the stream by local IDs.
+	pub(crate) fn ordinal<K: Ord>(
+		&mut self,
+		table: &mut BTreeMap<K, usize>,
+		key: K,
+	) -> Result<(usize, bool)> {
+		if let Some(&index) = table.get(&key) {
+			return Ok((index, false));
+		}
+		let index = table.len();
+		self.tree_entry::<K, usize>(index)?;
+		table.insert(key, index);
+		Ok((index, true))
+	}
+
 	// A root and at most one additional node per five entries. Allow
 	// eleven key-value pairs, twelve edges and the node header.
 	pub fn tree_entry<K, V>(&mut self, current: usize) -> Result<()> {
@@ -94,7 +110,27 @@ impl<W: std::io::Write + ?Sized> Output for &mut W {
 			.map_err(|_| Error::invalid("stored program write failed"))
 	}
 }
+/// The persisted history needs the raw identities for independent validation.
+/// Agreement preserves their relationships within distinct namespaces.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub enum Identity {
+	Owner(u64),
+	Node(u64),
+	// Historical snapshot labels survive loading. A label can also
+	// name an unrelated live input with an independently assigned owner.
+	Input { owner: u64, label: u64 },
+}
+
+#[derive(Default)]
+pub(super) struct Agreement {
+	local: BTreeMap<Identity, usize>,
+	allocations: BTreeMap<(std::any::TypeId, *const ()), usize>,
+	pub(super) publications: BTreeMap<crate::ssa::SnapshotId, usize>,
+	pub(super) files: BTreeMap<(usize, crate::SourceId), usize>,
+}
+
 pub struct Writer<'p, W> {
+	pub(super) agreement: Option<Agreement>,
 	pub(super) formal_scope: usize,
 	pub(super) banks: std::collections::BTreeMap<super::captures::Key, usize>,
 	pub(super) payloads: super::payloads::Ordinals,
@@ -108,16 +144,41 @@ impl Writer<'_, Vec<u8>> {
 	}
 }
 impl<'a, W: std::io::Write + ?Sized> Writer<'_, &'a mut W> {
+	/// The caller already holds the checked publication. Charge only the
+	/// work and temporary data used to compare it with another publication.
+	pub(crate) fn agreement(sink: &'a mut W, limits: CompileLimits) -> Result<Self> {
+		let mut writer = Self::stream(sink, limits, 0)?;
+		writer.agreement = Some(Agreement::default());
+		Ok(writer)
+	}
+
 	pub fn stream(sink: &'a mut W, limits: CompileLimits, live: usize) -> Result<Self> {
 		Self::new(sink, limits, live)
 	}
 }
-impl<W: Output> Writer<'_, W> {
+impl<'p, W: Output> Writer<'p, W> {
+	/// First-use records for separately charged, immutable allocations.
+	/// Borrow for the whole group so the address cannot be recycled. The
+	/// type distinguishes namespaces even for shared empty slices.
+	pub(crate) fn first_allocation<T: ?Sized + 'static>(&mut self, value: &'p T) -> Result<bool> {
+		let Some(comparison) = &mut self.agreement else {
+			return Ok(true);
+		};
+		let key = (
+			std::any::TypeId::of::<T>(),
+			std::ptr::from_ref(value).cast::<()>(),
+		);
+		let (index, first) = self.budget.ordinal(&mut comparison.allocations, key)?;
+		self.index(index)?;
+		Ok(first)
+	}
+
 	fn new(sink: W, limits: CompileLimits, live: usize) -> Result<Self> {
 		let mut budget = Budget(limits);
 		budget.reserve(live)?;
 		Ok(Self {
 			formal_scope: 0,
+			agreement: None,
 			budget,
 			sink,
 			ordinals: std::collections::BTreeMap::new(),
@@ -125,10 +186,30 @@ impl<W: Output> Writer<'_, W> {
 			payloads: super::payloads::Ordinals::default(),
 		})
 	}
+	pub fn identity(&mut self, identity: Identity) -> Result<()> {
+		if let Some(comparison) = &mut self.agreement {
+			let (index, _) = self.budget.ordinal(&mut comparison.local, identity)?;
+			self.index(index)
+		} else {
+			let (Identity::Owner(raw) | Identity::Node(raw) | Identity::Input { label: raw, .. }) =
+				identity;
+			self.word(raw)
+		}
+	}
+
+	pub const fn comparing(&self) -> bool {
+		self.agreement.is_some()
+	}
+
 	pub fn finish(self) -> W {
 		self.sink
 	}
 	pub fn bytes(&mut self, data: &[u8]) -> Result<()> {
+		// In addition to structural visits, charge the hash input in
+		// machine-independent words, including tags and coefficients.
+		if self.agreement.is_some() {
+			self.budget.work(data.len().div_ceil(8))?;
+		}
 		self.sink.append(data, &mut self.budget)
 	}
 	pub fn tag(&mut self, value: u8) -> Result<()> {

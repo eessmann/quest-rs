@@ -101,6 +101,10 @@ impl Invocation {
 		}
 		Ok(&self.callee)
 	}
+	#[cfg(feature = "templates")]
+	pub(in crate::routine) const fn caller(&self) -> u64 {
+		self.owner
+	}
 	pub(in crate::routine) const fn handle(&self) -> &Callee {
 		&self.callee
 	}
@@ -177,6 +181,11 @@ impl BoundInvocation {
 	pub const fn symbolic(&self) -> &Invocation {
 		&self.symbolic
 	}
+	#[cfg(feature = "templates")]
+	pub(in crate::routine) fn resolved(&self) -> &[BoundArgument] {
+		&self.arguments
+	}
+
 	/// Radian values and exact evidence in caller order.
 	pub fn arguments(&self) -> impl ExactSizeIterator<Item = (f64, &BoundAngleTarget)> {
 		self.arguments.iter().map(|arg| (arg.radians, &arg.target))

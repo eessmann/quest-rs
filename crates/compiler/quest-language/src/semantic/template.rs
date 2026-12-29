@@ -149,6 +149,10 @@ impl Invocation {
 		}
 	}
 
+	pub(crate) fn lineage(&self) -> Option<&crate::routine::link::Lineage> {
+		self.linked.lineage()
+	}
+
 	/// Imported declarations in source order, including unused entries and aliases.
 	#[must_use]
 	pub fn declarations(&self) -> &[ssa::RoutineId] {

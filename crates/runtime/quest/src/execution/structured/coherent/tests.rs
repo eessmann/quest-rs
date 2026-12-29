@@ -572,3 +572,107 @@ fn stale_or_ineligible_programs_never_reach_the_one_rank_observer() -> Result<()
 	drop(retry.materialize()?);
 	verify_eq!(env.allocated_bytes(), 0)
 }
+
+#[gtest]
+fn frozen_array_agreement_preserves_each_singleton_axis_on_a_small_stack() -> Result<()> {
+	std::thread::Builder::new()
+		.stack_size(512 * 1024)
+		.spawn(|| deep_agreement().map_err(|error| error.to_string()))?
+		.join()
+		.map_err(|_| std::io::Error::other("agreement thread failed"))?
+		.map_err(std::io::Error::other)?;
+	Ok(())
+}
+
+fn deep_agreement() -> Result<()> {
+	use quest_compile::language::{
+		semantic::CompileLimits,
+		ssa::{InstructionKind, Type},
+	};
+	const RANK: usize = 16_384;
+	let initial = invoke! { qubit q; output array[int[64],1] a; a[0]=7; }?;
+	let mut previous = None;
+	for rank in [1, RANK] {
+		let mut table = initial.verified().program().clone();
+		for slot in &mut table.slots {
+			if let Type::Array { dimensions, .. } = &mut slot.ty {
+				dimensions.resize(rank, 1);
+			}
+		}
+		for item in table.blocks.iter_mut().flat_map(|b| &mut b.instructions) {
+			if let InstructionKind::Store { place, .. } = &mut item.kind {
+				place
+					.indices
+					.resize(rank, *place.indices.first().or_fail()?);
+			}
+		}
+		let verified = table.verify_with_captures(
+			initial.verified().captures().clone(),
+			CompileLimits::default(),
+		)?;
+		let limits = InterpreterLimits::default();
+		let dispatch = prepare_dispatch(verified.runnable().or_fail()?, limits)?;
+		let handler: super::Matrix = super::matrix;
+		let frozen = dispatch.close(limits, usize::MAX, Some(handler), |_| {})?;
+		verify_eq!(frozen.output().steps, 8)?;
+		// Version, progress, qubits, steps, one single-letter name, one
+		// [array, length] per axis, and the signed 64-bit leaf.
+		let length = rank
+			.checked_mul(16)
+			.and_then(|axes| axes.checked_add(81))
+			.or_fail()?;
+		let short = length.checked_sub(1).or_fail()?;
+		if rank == RANK {
+			let mut accepted = 0usize;
+			let refused = crate::output_storage::stream(frozen.output(), short, |chunk| {
+				accepted = accepted
+					.checked_add(chunk.len())
+					.ok_or(crate::Error::Overflow)?;
+				Ok(())
+			});
+			verify_true!(matches!(refused,
+				Err(crate::Error::Budget { requested, available }) if (requested, available) == (length, short)
+			))?;
+			verify_eq!(accepted, length.checked_sub(8).or_fail()?)?;
+			let failed = crate::output_storage::stream(frozen.output(), length, |chunk| {
+				if chunk == 7u64.to_le_bytes() {
+					return Err(crate::Error::Value("refused leaf"));
+				}
+				Ok(())
+			});
+			verify_true!(matches!(failed, Err(crate::Error::Value("refused leaf"))))?;
+		}
+		let mut expected = [2u64, 0, 0, 1, 8, 1, 1]
+			.into_iter()
+			.flat_map(u64::to_le_bytes)
+			.chain(*b"a")
+			.chain(
+				std::iter::repeat_n([0u64, 1], rank)
+					.flatten()
+					.flat_map(u64::to_le_bytes),
+			)
+			.chain([3u64, 64, 7].into_iter().flat_map(u64::to_le_bytes));
+		let mut streamed = None;
+		let heap = allocation_counter::measure(|| {
+			streamed = Some(crate::output_storage::stream(
+				frozen.output(),
+				length,
+				|chunk| {
+					if !chunk.iter().all(|byte| Some(*byte) == expected.next()) {
+						return Err(crate::Error::Value("unexpected frozen output"));
+					}
+					Ok(())
+				},
+			));
+		});
+		let written = streamed.or_fail()??;
+		verify_eq!(written, length)?;
+		if let Some(shallow) = previous {
+			verify_eq!(written.checked_sub(shallow), Some((RANK - 1) * 16))?;
+		}
+		verify_eq!(expected.next(), None)?;
+		verify_eq!(heap.bytes_total, 0)?;
+		previous = Some(written);
+	}
+	Ok(())
+}

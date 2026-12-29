@@ -24,31 +24,41 @@ impl<'p, W: Output> Writer<'p, W> {
 	pub fn captures(&mut self, program: &'p VerifiedRoutineProgram) -> Result<()> {
 		self.budget.work(1)?;
 		let bank = program.captures();
-		let key = Key {
-			scalars: bank.scalars.as_ptr(),
-			exact: Arc::as_ptr(&bank.exact),
-			quantum: Arc::as_ptr(&bank.quantum),
-		};
-		if let Some(&ordinal) = self.banks.get(&key) {
-			return self.index(ordinal);
+		// Persistence shares a bank as a unit. Admission accounts for
+		// all three allocations independently, even between fresh banks.
+		if !self.comparing() {
+			let key = Key {
+				scalars: bank.scalars.as_ptr(),
+				exact: Arc::as_ptr(&bank.exact),
+				quantum: Arc::as_ptr(&bank.quantum),
+			};
+			if let Some(&ordinal) = self.banks.get(&key) {
+				return self.index(ordinal);
+			}
+			let ordinal = self.banks.len();
+			self.budget.tree_entry::<Key, usize>(ordinal)?;
+			self.banks.insert(key, ordinal);
+			self.index(ordinal)?;
 		}
-		let ordinal = self.banks.len();
-		self.budget.tree_entry::<Key, usize>(ordinal)?;
-		self.banks.insert(key, ordinal);
-		self.index(ordinal)?;
-		self.count(bank.scalars.len())?;
-		for &value in bank.scalars.iter() {
-			self.scalar(value)?;
+		if self.first_allocation(bank.scalars.as_ref())? {
+			self.count(bank.scalars.len())?;
+			for &value in bank.scalars.iter() {
+				self.scalar(value)?;
+			}
 		}
-		self.count(bank.exact.len())?;
-		for (&index, value) in bank.exact.iter() {
-			self.index(index)?;
-			self.closed(value)?;
+		if self.first_allocation(bank.exact.as_ref())? {
+			self.count(bank.exact.len())?;
+			for (&index, value) in bank.exact.iter() {
+				self.index(index)?;
+				self.closed(value)?;
+			}
 		}
-		self.count(bank.quantum.len())?;
-		for (&index, value) in bank.quantum.iter() {
-			self.index(index)?;
-			self.payload(value)?;
+		if self.first_allocation(bank.quantum.as_ref())? {
+			self.count(bank.quantum.len())?;
+			for (&index, value) in bank.quantum.iter() {
+				self.index(index)?;
+				self.payload(value)?;
+			}
 		}
 		Ok(())
 	}

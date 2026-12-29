@@ -259,6 +259,20 @@ fn deleted_rotations_keep_their_certificates_even_on_an_empty_schedule() -> Resu
 			Arc::new(graph),
 		)?;
 		let child = Routine::<Unitary>::from_region(&edited, limits)?;
+		// Both a deleted replacement and a surviving one retain evidence
+		// when the same operations have fresh independent history owners.
+		let compare = |handle| -> Result<_> {
+			use crate::routine::inspect::{Checked, Digest};
+			let mut digest = Digest::default();
+			digest.checked([Checked::routine(handle)], limits)?;
+			Ok(digest.finalize())
+		};
+		verify_eq!(compare(&child)?, compare(&other)?)?;
+		if numerator == 0 {
+			let empty = QuantumRegionBuilder::new(1, 0)?.finish()?;
+			let blank = Routine::<Unitary>::from_region(&empty, limits)?;
+			verify_ne!(compare(&child)?, compare(&blank)?)?;
+		}
 		let caller = single_wire(&[1, 2])?;
 		let linked = link(
 			&caller,
@@ -286,6 +300,26 @@ fn deleted_rotations_keep_their_certificates_even_on_an_empty_schedule() -> Resu
 		];
 		expect_true!(load(&replace_reference(&bytes, &reference, &bad)?).is_err());
 		let [_, at, identity, len] = reference;
+		// A loaded historical input keeps its old numeric label. Matching a
+		// live publication's label does not make these separate owners share.
+		let forwarded = |data: &[u8]| -> Result<_> {
+			use crate::routine::inspect::{Checked, Digest};
+			let decoded = load(data)?;
+			let (entry, _) = decoded.finite_certificates().next().or_fail()?;
+			let restored = decoded.routine::<Unitary>(entry)?;
+			let mut digest = Digest::default();
+			digest.checked(
+				[Checked::routine(&child), Checked::routine(&restored)],
+				limits,
+			)?;
+			Ok(digest.finalize())
+		};
+		let unrelated = [edited.snapshot_id().value(), at, identity, len];
+		verify_ne!(source.snapshot_id(), edited.snapshot_id())?;
+		verify_eq!(
+			forwarded(&bytes)?,
+			forwarded(&replace_reference(&bytes, &reference, &unrelated)?)?
+		)?;
 		let never_allocated = [u64::MAX, at, identity, len];
 		expect_true!(load(&replace_reference(&bytes, &reference, &never_allocated)?).is_err());
 		let copy = load(&bytes)?;

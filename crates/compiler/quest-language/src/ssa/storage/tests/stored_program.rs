@@ -1,5 +1,6 @@
 //! Whole streams exercised through independently checked, runnable entries.
 use super::{Reader, Writer, caller, check_runs, formal};
+use crate::routine::inspect::{Checked, Digest};
 use crate::{
 	Angle,
 	classical::{FloatWidth, ScalarValue},
@@ -26,6 +27,21 @@ fn edited_actuals_share_source_expressions_but_bind_to_fresh_local_formals() -> 
 		.or_fail()?;
 	constant.kind = InstructionKind::Constant(ScalarValue::floating(FloatWidth::F64, 0.625)?);
 	let changed = changed.verify_with_captures(original.captures().clone(), limits)?;
+	let together = |right| -> Result<_> {
+		let mut digest = Digest::default();
+		digest.checked(
+			[Checked::program(&original), Checked::program(right)],
+			limits,
+		)?;
+		Ok(digest.finalize())
+	};
+	// Re-publication and an edit each change the source/execution pair.
+	let copy = original
+		.program()
+		.clone()
+		.verify_with_captures(original.captures().clone(), limits)?;
+	verify_ne!(together(&original)?, together(&copy)?)?;
+	verify_ne!(together(&copy)?, together(&changed)?)?;
 	let mut writer = Writer::buffer(
 		limits,
 		original
@@ -270,4 +286,93 @@ fn table_lengths_are_bounded_before_reservation_and_verification() -> Result<()>
 		)?;
 	}
 	Ok(())
+}
+
+#[gtest]
+fn agreement_uses_local_source_ordinals_and_preserves_ranges() -> Result<()> {
+	use crate::{SourceId, SourceSnapshot};
+	let compiled = |number, offset| -> Result<_> {
+		let source = SourceSnapshot::new(SourceId::new(number), format!("source-{number}"), "abc");
+		let mut table = caller(None, |_| Ok(Vec::new()))?.program().clone();
+		table
+			.blocks
+			.first_mut()
+			.or_fail()?
+			.instructions
+			.first_mut()
+			.or_fail()?
+			.span = Some(source.span(offset..offset.checked_add(1).or_fail()?)?);
+		Ok(table.verify(CompileLimits::default())?)
+	};
+	let compare = |program: &VerifiedRoutineProgram| -> Result<_> {
+		let mut digest = Digest::default();
+		digest.checked([Checked::program(program)], CompileLimits::default())?;
+		Ok(digest.finalize())
+	};
+	let first = compiled(5, 0)?;
+	let independent = compiled(97, 0)?;
+	verify_ne!(saved(&first)?, saved(&independent)?)?;
+	verify_eq!(compare(&first)?, compare(&independent)?)?;
+	verify_ne!(compare(&first)?, compare(&compiled(5, 1)?)?)?;
+	Ok(())
+}
+
+#[gtest]
+fn agreement_compares_checked_angles_with_only_traversal_scratch() -> Result<()> {
+	let compare = |angle| -> Result<_> {
+		let program = caller(None, |_| Ok(vec![RoutineAngle::Expression(angle)]))?;
+		let limits = CompileLimits {
+			storage_bytes: 16 * 1024,
+			..CompileLimits::default()
+		};
+		let mut digest = Digest::default();
+		digest.checked([Checked::program(&program)], limits)?;
+		Ok(digest.finalize())
+	};
+	let exact = compare(Angle::pi(1, 4)?)?;
+	verify_eq!(exact, compare(Angle::pi(1, 4)?)?)?;
+	verify_ne!(
+		exact,
+		compare(Angle::radians(std::f64::consts::FRAC_PI_4)?)?
+	)?;
+	verify_ne!(exact, compare(Angle::pi(1, 8)?)?)?;
+	verify_ne!(
+		compare(Angle::radians(-0.0)?)?,
+		compare(Angle::radians(0.0)?)?
+	)
+}
+
+#[gtest]
+fn agreement_preserves_shared_parameter_leaves_across_separate_formal_tables() -> Result<()> {
+	use crate::ssa::RoutineBody;
+	let original = caller(Some(0.5), |table| {
+		Ok(vec![RoutineAngle::Expression(Angle::parameter(formal(
+			table,
+		)?)?)])
+	})?;
+	let RoutineAngle::Expression(argument) = &super::terms(&original)?.first().or_fail()?.angle
+	else {
+		return fail!("expected an open angle");
+	};
+	let compare = |replacement| -> Result<_> {
+		let mut table = original.program().clone();
+		let RoutineBody::Coherent(body) = &mut table.routines.last_mut().or_fail()?.body else {
+			return Err(std::io::Error::other("expected a coherent definition").into());
+		};
+		body.phase.first_mut().or_fail()?.angle = RoutineAngle::Expression(replacement);
+		let limits = CompileLimits::default();
+		let edited = table.verify_with_captures(original.captures().clone(), limits)?;
+		check_runs(&edited, &[0.5_f64.to_bits()])?;
+		let mut digest = Digest::default();
+		digest.checked(
+			[Checked::program(&original), Checked::program(&edited)],
+			limits,
+		)?;
+		Ok((saved(&edited)?, digest.finalize()))
+	};
+	// Double negation makes a new wrapper over the original parameter leaf.
+	let shared = compare(argument.negated()?.negated()?)?;
+	let rebuilt = compare(Angle::parameter(formal(original.program())?)?)?;
+	verify_eq!(shared.0, rebuilt.0)?;
+	verify_ne!(shared.1, rebuilt.1)
 }
