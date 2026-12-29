@@ -145,8 +145,10 @@ impl PreparedDispatch {
 		self.admit_closed(limits, allowance, matrix, false, observe)
 	}
 
-	/// The selected execution supplies its original displacement witness.
-	pub(crate) fn close_projected<
+	/// Retain only the displacement recorded in this publication. The
+	/// compiler supplies its actual executable snapshot.
+	#[doc(hidden)]
+	pub fn close_projected<
 		B: QuantumBackend,
 		M: Copy + Fn(&mut B, crate::vm::MatrixRequest<'_>) -> Result<(), B::Error>,
 	>(
@@ -222,8 +224,15 @@ impl PreparedDispatch {
 			super::super::super::storage::reserve(suspended).map_err(RuntimeError::bare)?;
 		let mut admission = Admission { starts, sites };
 		let mut coherent = layout.coherent(run, limits)?;
-		let mut workspace =
-			Workspace::new(run, limits, &layout.capacity).map_err(RuntimeError::bare)?;
+		let mut workspace = Workspace::new(
+			run,
+			InterpreterLimits {
+				storage_bytes: bytes,
+				..limits
+			},
+			&layout.capacity,
+		)
+		.map_err(RuntimeError::bare)?;
 		let output = workspace.drive(
 			run,
 			Some(self.publication()),
@@ -406,6 +415,12 @@ impl<M: Copy> PreparedDispatch<Closed<M>> {
 	pub fn active(&self, block: BlockId, index: usize) -> bool {
 		self.storage.active.contains((block, index))
 	}
+	/// Interpreter charge within the retained total, including output.
+	#[must_use]
+	pub const fn interpreter_bytes(&self) -> usize {
+		self.storage.workspace.state.limits.storage_bytes
+	}
+
 	/// Beyond the already charged publication and snapshot.
 	#[must_use]
 	pub const fn retained_bytes(&self) -> usize {
@@ -498,7 +513,8 @@ impl<M: Copy> PreparedDispatch<Closed<M>> {
 		self.execute(backend, None)
 	}
 
-	pub(crate) fn replay_projected<B: QuantumBackend>(
+	/// Only the original projected dispatch may receive displaced requests.
+	pub fn replay_projected<B: QuantumBackend>(
 		&mut self,
 		dispatch: &PreparedDispatch,
 		backend: &mut B,

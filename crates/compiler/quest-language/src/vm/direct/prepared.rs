@@ -109,8 +109,13 @@ pub enum GateBinding {
 }
 
 /// Type label for a publication awaiting run inputs.
+///
+/// ```compile_fail,E0423
+/// use quest_language::vm::direct::prepared::Prepared;
+/// let forged = Prepared(());
+/// ```
 #[doc(hidden)]
-pub enum Prepared {}
+pub struct Prepared(());
 
 /// Type label for a publication admitted for repeated execution.
 /// No state or proof is available through the label.
@@ -123,6 +128,7 @@ pub enum Prepared {}
 pub struct Closed<M>(std::marker::PhantomData<fn() -> M>);
 
 /// One immutable publication and the private storage appropriate to its state.
+///
 /// Prepared handles share lanes and IDs. Successful admission grants exclusive
 /// access to replay with the original publication and frozen output.
 ///
@@ -145,6 +151,17 @@ pub struct Closed<M>(std::marker::PhantomData<fn() -> M>);
 /// fn extract<M>(d: &PreparedDispatch<Closed<M>>) {
 ///     let _ = &d.storage;
 /// }
+/// ```
+///
+/// ```compile_fail,E0277
+/// use quest_language::vm::direct::prepared::PreparedDispatch;
+/// struct Unchecked;
+/// fn substitute(_: &PreparedDispatch<Unchecked>) {}
+/// ```
+///
+/// ```compile_fail,E0308
+/// use quest_language::vm::direct::prepared::{Closed, PreparedDispatch};
+/// fn as_open<M>(d: &PreparedDispatch<Closed<M>>) -> &PreparedDispatch { d }
 /// ```
 pub struct PreparedDispatch<S: profiles::closed::State = Prepared> {
 	publication: Arc<Publication>,
@@ -328,7 +345,7 @@ impl PreparedDispatch {
 impl Publication {
 	// Keep the runnable private. A projected dispatch must never make its
 	// original program available for unfiltered execution.
-	fn runnable(&self) -> Runnable<'_> {
+	const fn runnable(&self) -> Runnable<'_> {
 		Runnable {
 			verified: &self.program,
 			entry: self.entry,

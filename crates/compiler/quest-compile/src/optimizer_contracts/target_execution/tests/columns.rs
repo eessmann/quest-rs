@@ -7,7 +7,7 @@ use googletest::prelude::*;
 use num_complex::Complex64 as C;
 use quest_language::{
 	classical::ScalarValue,
-	vm::{ClassicalValue, InterpreterLimits, RunInputs},
+	vm::{ClassicalValue, InterpreterLimits, QuantumBackend, RunInputs},
 };
 use std::io;
 
@@ -188,6 +188,36 @@ fn closed_source_keeps_each_projected_column_and_rebinds_a_shared_window() -> Re
 	let (first, second) = recorder.requests.split_at_checked(4).or_fail()?;
 	columns(first, [4, 1, 2])?;
 	columns(second, [1, 2, 4])?;
+	let exact = InterpreterLimits {
+		steps: total.steps,
+		..limits
+	};
+	let mut logical = 0usize;
+	let mut frozen = selected.close(exact, usize::MAX, Recorder::MATRIX, Some(observe), |_| {
+		logical = logical.saturating_add(1);
+	})?;
+	verify_eq!(logical, 0)?;
+	verify_eq!(frozen.dispatch().output(), &expected)?;
+	verify_eq!(frozen.dispatch().gates().count(), 0)?;
+	verify_eq!(
+		selected
+			.closed_physical(&frozen)?
+			.map(|op| op.id)
+			.collect::<Vec<_>>(),
+		positions
+	)?;
+	for _ in 0..2 {
+		let mut backend = Recorder::default();
+		selected.replay(&mut frozen, &mut backend)?;
+		verify_true!(backend.events.is_empty())?;
+		verify_eq!(
+			backend.requests.iter().map(|r| r.0).collect::<Vec<_>>(),
+			positions.repeat(2)
+		)?;
+		let (first, second) = backend.requests.split_at_checked(4).or_fail()?;
+		columns(first, [4, 1, 2])?;
+		columns(second, [1, 2, 4])?;
+	}
 	let short = InterpreterLimits {
 		steps: total.steps.checked_sub(1).or_fail()?,
 		..limits
@@ -199,5 +229,27 @@ fn closed_source_keeps_each_projected_column_and_rebinds_a_shared_window() -> Re
 	verify_true!(matches!(
 		failure.cause,
 		quest_language::vm::RuntimeCause::StepLimit
-	))
+	))?;
+	let denied = selected
+		.close(short, usize::MAX, Recorder::MATRIX, Some(observe), |_| {})
+		.err()
+		.or_fail()?;
+	verify_true!(matches!(
+		denied.cause,
+		quest_language::vm::RuntimeCause::StepLimit
+	))?;
+	verify_eq!(
+		(
+			denied.block,
+			denied.instruction,
+			denied.span,
+			denied.context
+		),
+		(
+			failure.block,
+			failure.instruction,
+			failure.span,
+			failure.context
+		)
+	)
 }
