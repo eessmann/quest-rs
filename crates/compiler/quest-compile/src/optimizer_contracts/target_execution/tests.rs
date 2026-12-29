@@ -254,14 +254,17 @@ use crate::{
 	structured::source::{Invocation, Template},
 };
 use quest_language::{
-	SourceId, SourceMap, SourceSnapshot,
+	GateKind, SourceId, SourceMap, SourceSnapshot,
 	ssa::Captures,
 	syntax,
 	vm::direct::{
 		self,
-		prepared::{Closed, Prepared, PreparedDispatch, prepare_dispatch},
+		prepared::{
+			AdmissionEvent, Closed, Prepared, PreparedDispatch, ProfileOperation, prepare_dispatch,
+		},
 	},
 };
+use std::ops::ControlFlow::{Break, Continue};
 
 fn compile(text: &str) -> Result<Invocation> {
 	let source = SourceSnapshot::new(SourceId::new(1), "target.qasm", text);
@@ -349,13 +352,22 @@ fn a_stale_dispatch_cannot_enter_the_target_even_when_no_gate_changes() -> Resul
 	let other = second.structured().or_fail()?;
 	verify_ne!(target.snapshot_id(), second.snapshot_id())?;
 	verify_eq!(other.dispatch().gates().next().or_fail()?.0, id)?;
+	let mut bindings = vec![];
 	let mut admitted = selected.close(
 		InterpreterLimits::default(),
 		usize::MAX,
 		Recorder::MATRIX,
 		None::<fn(&mut Recorder, super::replay::Visit<'_>) -> io::Result<()>>,
-		|_| {},
+		|event| {
+			if let AdmissionEvent::Builtin { count, request } = event {
+				bindings.push((count, request.gate, request.targets.to_vec()));
+			}
+			Continue(())
+		},
 	)?;
+	verify_eq!(bindings, [(1, GateKind::H, vec![0])])?;
+	verify_eq!(admitted.dispatch().output(), closed.output())?;
+	verify_eq!(admitted.dispatch().gates().next().or_fail()?.0, id)?;
 	let mut backend = Recorder::default();
 	verify_true!(other.closed_physical(&admitted).is_err())?;
 	verify_true!(other.replay(&mut admitted, &mut backend).is_err())?;
@@ -485,19 +497,20 @@ fn procedures_bind_each_visit_and_keep_source_step_failures_before_emission() ->
 			allowance,
 			Recorder::MATRIX,
 			Some(observe_pair),
-			|_| {},
+			|_| Continue(()),
 		)
 	};
 	let mut result = None;
 	let setup = allocation_counter::measure(|| {
 		result = Some(admit(exact, usize::MAX));
 	});
-	let mut closed = result.or_fail()??;
+	let closed = result.or_fail()??;
 	verify_eq!(closed.dispatch().output(), &total)?;
 	verify_eq!(closed.dispatch().gates().count(), 1)?;
 	verify_eq!(selected.closed_physical(&closed)?.count(), 1)?;
 	let peak = closed.peak_bytes();
 	let retained = closed.retained_bytes();
+	drop(closed);
 	verify_le!(usize::try_from(setup.bytes_max)?, peak)?;
 	verify_le!(usize::try_from(setup.bytes_current)?, retained)?;
 	eprintln!("selected pair, retained {retained}, peak {peak}, {setup:?}");
@@ -527,7 +540,58 @@ fn procedures_bind_each_visit_and_keep_source_step_failures_before_emission() ->
 		storage_bytes: hi,
 		..exact
 	};
-	verify_eq!(admit(at_limit, peak)?.dispatch().output(), &total)?;
+	// Admission observes source gates on every visit. Only H needs an
+	// active gate profile, and the signed product is bound again at replay.
+	let mut gates = vec![];
+	let mut profiles = vec![];
+	let mut wires = vec![];
+	let mut closed = selected.close(
+		at_limit,
+		peak,
+		Recorder::MATRIX,
+		Some(observe_pair),
+		|event| {
+			match event {
+				AdmissionEvent::Builtin { count, request } => gates.push((
+					request.gate,
+					count,
+					request.controls.to_vec(),
+					request.targets.to_vec(),
+				)),
+				AdmissionEvent::Operand { base, width } => wires.push((base, width)),
+				AdmissionEvent::Profile(ProfileOperation::Gate(gate, signs)) => {
+					profiles.push((gate, signs.count()));
+				}
+				_ => {}
+			}
+			Continue(())
+		},
+	)?;
+	let negative = |qubit| {
+		vec![vm::QuantumControl {
+			qubit,
+			positive: false,
+		}]
+	};
+	verify_eq!(
+		gates,
+		[
+			(GateKind::H, 1, vec![], vec![0]),
+			(GateKind::X, 1, negative(1), vec![0]),
+			(GateKind::Z, 1, negative(1), vec![0]),
+			(GateKind::X, 1, negative(0), vec![1]),
+			(GateKind::Z, 1, negative(0), vec![1]),
+		]
+	)?;
+	verify_eq!(wires, [(1, 1), (0, 1), (0, 1), (1, 1)])?;
+	verify_eq!(profiles, [(GateKind::H, 0)])?;
+	verify_eq!(closed.dispatch().matrices().len(), 0)?;
+	verify_eq!(closed.dispatch().output(), &total)?;
+	verify_eq!(
+		(closed.retained_bytes(), closed.peak_bytes()),
+		(retained, peak)
+	)?;
+	verify_eq!(selected.closed_physical(&closed)?.count(), 1)?;
 	let one_short = InterpreterLimits {
 		storage_bytes: hi.checked_sub(1).or_fail()?,
 		..exact
@@ -594,6 +658,123 @@ fn procedures_bind_each_visit_and_keep_source_step_failures_before_emission() ->
 mod columns;
 
 #[gtest]
+fn a_shared_procedure_binds_controlled_phases_once_per_visit_even_at_zero() -> Result<()> {
+	use quest_language::{classical::ScalarValue, quantum::ControlState::Zero};
+	let input = compile(
+		"gate turn(t) a { gphase(t); rz(t) a; }
+		def pulse(qubit a, qubit b, int n, float[64] t) {
+			negctrl @ x a,b; negctrl @ z a,b; pow(n) @ negctrl @ turn(t) a,b;
+		}
+		qubit[2] q; pulse(q[1],q[0],0,-0.0); pulse(q[0],q[1],-65,0.375);
+		output bool ready = true;",
+	)?;
+	let source = dispatch(&input)?;
+	let options = options(2)?;
+	let target = input.publication(&path(&input))?.publish_target(
+		&options,
+		&source,
+		&BudgetLedger::new(options.limits()),
+	)?;
+	verify_eq!(target.fused_window_count(), 1)?;
+	let selected = target.structured().or_fail()?;
+	let limits = InterpreterLimits::default();
+	let mut calls = vec![];
+	let mut values = vec![];
+	let mut closed = selected.close(
+		limits,
+		usize::MAX,
+		Recorder::MATRIX,
+		Some(observe_pair),
+		|event| {
+			match event {
+				AdmissionEvent::Call {
+					count,
+					adjoint,
+					controls,
+				} => {
+					calls.push((count, adjoint, controls.to_vec()));
+				}
+				AdmissionEvent::Actual(t) => values.push(("actual", t.to_bits())),
+				AdmissionEvent::Phase(t) => values.push(("phase", t.to_bits())),
+				AdmissionEvent::GateAngle(t) => values.push(("rz", t.to_bits())),
+				_ => {}
+			}
+			Continue(())
+		},
+	)?;
+	verify_eq!(calls, [(0, false, vec![Zero]), (65, true, vec![Zero])])?;
+	verify_eq!(
+		values,
+		[-0.0_f64, 0.375]
+			.into_iter()
+			.flat_map(|t| ["actual", "phase", "rz"].map(|name| (name, t.to_bits())))
+			.collect::<Vec<_>>()
+	)?;
+	verify_eq!(
+		closed.dispatch().output().outputs.get("ready"),
+		Some(&vm::ClassicalValue::Scalar(ScalarValue::boolean(true)))
+	)?;
+	let mut recorder = Recorder::default();
+	selected.replay(&mut closed, &mut recorder)?;
+	let (products, gates) = recorder.events.split_at_checked(2).or_fail()?;
+	verify_eq!(products, &["1→0", "0→1"])?;
+	verify_eq!(gates, &["gate"; 130])
+}
+
+#[gtest]
+fn stopping_observation_before_a_product_preserves_the_first_source_failure() -> Result<()> {
+	let text = "def pair(qubit a, qubit b) { negctrl @ x a,b; negctrl @ z a,b; }
+		def pick(qubit[2] a, int i, int j) { pow(0) @ cx a[i],a[j]; }
+		qubit[2] q; pair(q[1],q[0]); pick(q,1,2); pick(q,0,0);";
+	let input = compile(text)?;
+	let source = dispatch(&input)?;
+	let options = options(2)?;
+	let target = input.publication(&path(&input))?.publish_target(
+		&options,
+		&source,
+		&BudgetLedger::new(options.limits()),
+	)?;
+	verify_eq!(target.fused_window_count(), 1)?;
+	let selected = target.structured().or_fail()?;
+	let limits = InterpreterLimits::default();
+	let expected = source
+		.close(limits, usize::MAX, Recorder::MATRIX, |_| {})
+		.err()
+		.or_fail()?;
+	let mut seen = 0usize;
+	let denied = selected
+		.close(
+			limits,
+			usize::MAX,
+			Recorder::MATRIX,
+			Some(observe_pair),
+			|_| {
+				seen = seen.saturating_add(1);
+				Break(())
+			},
+		)
+		.err()
+		.or_fail()?;
+	verify_eq!(seen, 1)?;
+	verify_true!(matches!(
+		denied.cause,
+		vm::RuntimeCause::Value(quest_language::classical::ValueError::Index {
+			index: 2,
+			length: 2
+		})
+	))?;
+	verify_eq!(
+		denied.span.or_fail()?.range().start,
+		text.find("pow(0)").or_fail()?
+	)?;
+	verify_eq!(denied.context.len(), 2)?;
+	verify_eq!(
+		(denied.block, denied.instruction, denied.context),
+		(expected.block, expected.instruction, expected.context)
+	)
+}
+
+#[gtest]
 fn unreachable_products_need_no_handler_and_a_dynamic_entry_still_dispatches() -> Result<()> {
 	use quest_language::classical::{FloatWidth, ScalarValue};
 	let input =
@@ -619,7 +800,9 @@ fn unreachable_products_need_no_handler_and_a_dynamic_entry_still_dispatches() -
 	let absent = None::<fn(&mut Recorder, super::replay::Visit<'_>) -> io::Result<()>>;
 	let limits = InterpreterLimits::default();
 	let denied = selected
-		.close(limits, usize::MAX, Recorder::MATRIX, absent, |_| {})
+		.close(limits, usize::MAX, Recorder::MATRIX, absent, |_| {
+			Continue(())
+		})
 		.err()
 		.or_fail()?;
 	verify_true!(matches!(
@@ -638,7 +821,9 @@ fn unreachable_products_need_no_handler_and_a_dynamic_entry_still_dispatches() -
 	)?;
 	verify_eq!(sealed.fused_window_count(), 1)?;
 	let ready = sealed.structured().or_fail()?;
-	let mut proof = ready.close(limits, usize::MAX, Recorder::MATRIX, absent, |_| {})?;
+	let mut proof = ready.close(limits, usize::MAX, Recorder::MATRIX, absent, |_| {
+		Continue(())
+	})?;
 	verify_eq!(ready.closed_physical(&proof)?.count(), 0)?;
 	let mut replayed = Recorder::default();
 	ready.replay(&mut proof, &mut replayed)?;
@@ -691,7 +876,7 @@ fn native_charge_and_product_identity_are_local_to_each_publication() -> Result<
 				usize::MAX,
 				None::<vm::MatrixHandler<Recorder>>,
 				Some(handler),
-				|_| {},
+				|_| Continue(()),
 			)
 			.err()
 			.or_fail()?;
@@ -705,7 +890,7 @@ fn native_charge_and_product_identity_are_local_to_each_publication() -> Result<
 				usize::MAX,
 				Recorder::MATRIX,
 				None::<fn(&mut Recorder, super::replay::Visit<'_>) -> io::Result<()>>,
-				|_| {},
+				|_| Continue(()),
 			)
 			.err()
 			.or_fail()?;
@@ -713,7 +898,9 @@ fn native_charge_and_product_identity_are_local_to_each_publication() -> Result<
 			no_product.cause,
 			vm::RuntimeCause::Unsupported("target operation handler")
 		))?;
-		let mut proof = plan.close(limits, usize::MAX, Recorder::MATRIX, Some(handler), |_| {})?;
+		let mut proof = plan.close(limits, usize::MAX, Recorder::MATRIX, Some(handler), |_| {
+			Continue(())
+		})?;
 		verify_eq!(proof.dispatch().matrices().len(), 1)?;
 		verify_eq!(plan.closed_physical(&proof)?.count(), 1)?;
 		let mut backend = Recorder::default();

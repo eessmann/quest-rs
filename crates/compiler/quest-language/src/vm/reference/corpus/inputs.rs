@@ -86,6 +86,7 @@ fn cases(id: &str) -> Result<Vec<Row>> {
 			(&[("divisor", 1)], index(2, 1)),
 		],
 		"array-overflow" => vec![(&[], index(3, 2))],
+		"projected-bound" => vec![(&[], index(2, 2))],
 		"unused-division" => vec![ok, (&[("d", 0)], division)],
 		"array-control" => vec![ok, (&[("i", -1)], Alias)],
 		"array-bound" => vec![ok, (&[("i", 1)], index(2, 2))],
