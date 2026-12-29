@@ -338,3 +338,101 @@ fn smaller_callers_stop_at_the_exact_mixed_amplitude_limit_and_recover() -> Resu
 		expected
 	)
 }
+
+// One signed profile serves two visits with different arguments, direction
+// and wire order. On the opposite control the inverse cancels exactly in
+// the ideal circuit. Neither profile may initialise the incoming state.
+fn bound_pairs() -> crate::Result<(super::Invocation, super::PreparedDispatch)> {
+	use super::invoke;
+	use crate::{Angle, Gate, LanguageError, QuantumRegionBuilder, Routine, Unitary};
+	use quest_compile::language::semantic::CompileLimits;
+
+	let mut region = QuantumRegionBuilder::new(2, 0)?;
+	let phase = Angle::parameter(region.parameter("theta")?)?;
+	region.global_phase(phase, &[])?;
+	let a = region.qubit(0)?;
+	let b = region.qubit(1)?;
+	region.gate(Gate::H, &[a], &[])?;
+	region.gate(Gate::X, &[a], &[])?;
+	region.gate(Gate::Z, &[b], &[])?;
+	let pair = Routine::<Unitary>::from_region(&region.finish()?, CompileLimits::default())
+		.map_err(LanguageError::from)?;
+	publication(invoke! {
+		routine pair(theta)[2] = ${pair};
+		qubit[3] q;
+		ctrl @ pair(1.0) q[2], q[0], q[1];
+		ctrl @ inv @ pair(0.25) q[2], q[1], q[0];
+		negctrl @ pair(0.5) q[2], q[0], q[1];
+		negctrl @ inv @ pair(0.5) q[2], q[0], q[1];
+	}?)
+}
+
+#[gtest]
+#[expect(
+	clippy::arithmetic_side_effects,
+	reason = "Small normalized amplitudes"
+)]
+fn shared_pairs_rebind_angles_and_wires_and_cancel_on_the_other_control() -> Result<()> {
+	if !supervise(
+		"replay::columns::shared_pairs_rebind_angles_and_wires_and_cancel_on_the_other_control",
+		&[1, 2, 4],
+	)? {
+		return Ok(());
+	}
+	// For a set control the two factors are ZXH and HXZ, both
+	// [[1,-1],[-1,-1]] / sqrt(2). The remaining phase is exp(0.75 i).
+	let mut expected: Vec<Vec<C>> = (0_usize..8)
+		.map(|col| {
+			(0_usize..8)
+				.map(|row| {
+					if col < 4 || row < 4 {
+						return if col == row { C::ONE } else { C::ZERO };
+					}
+					let factor = C::from_polar(0.5, 0.75);
+					if matches!((row | col) & 3, 1 | 2) {
+						-factor
+					} else {
+						factor
+					}
+				})
+				.collect()
+		})
+		.collect();
+	let mut input = [C::ZERO; 8];
+	input[1] = C::new(0.5, 0.);
+	input[2] = C::new(0., 0.5);
+	input[5] = C::new(0.5, 0.);
+	input[7] = C::new(0., -0.5);
+	expected.push(routines::apply(&expected, &input));
+	let (ranks, profiles, samples) = run(Placement::World, Limits::default(), |job| {
+		let mut state = job.state_vector(3)?;
+		let plan = job.prepare_coherent(&state, bound_pairs)?;
+		let mut samples = Vec::new();
+		for index in 0..8 {
+			state.basis(index)?;
+			samples.push((plan.run(&mut state)?, state.column()?));
+		}
+		state.superposition(&input)?;
+		samples.push((plan.run(&mut state)?, state.column()?));
+		Ok((job.ranks(), plan.prepared_routine_profiles(), samples))
+	})?
+	.or_fail()?;
+	assert_rank_count(i32::try_from(ranks)?)?;
+	verify_eq!(profiles, 2)?;
+	let (outputs, actual): (Vec<_>, Vec<_>) = samples.into_iter().unzip();
+	// Each invocation has three indices, a literal, a call, a routine
+	// entry, four checks and four gates, including the controlled phase.
+	for output in outputs {
+		verify_eq!(
+			output,
+			super::RunOutput {
+				outputs: std::collections::BTreeMap::new(),
+				allocated_qubits: 3,
+				completed_measurements: 0,
+				completed_resets: 0,
+				steps: 4 + 4 * 14,
+			}
+		)?;
+	}
+	routines::compare(&expected, &actual, TOLERANCE)
+}

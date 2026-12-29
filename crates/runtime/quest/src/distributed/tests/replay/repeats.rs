@@ -41,6 +41,7 @@ fn column(pattern: usize) -> [C; 16] {
 	}
 	result
 }
+
 #[expect(
 	clippy::arithmetic_side_effects,
 	reason = "Two gates per call with at most a million repeats"
@@ -52,22 +53,21 @@ fn run_cycle<'job>(
 	count: usize,
 ) -> crate::Result<()> {
 	use super::{columns::on_each_rank, storage::measured};
-	state.superposition(&column(1))?;
 	// Caller entry, block, allocation, two indices, call and return.
 	// The forwarding definition checks its call and the child checks two gates.
 	let output = RunOutput {
-		outputs: Default::default(),
+		outputs: std::collections::BTreeMap::new(),
 		completed_measurements: 0,
 		completed_resets: 0,
 		allocated_qubits: 4,
 		steps: 7 + 2 + 3 + count * 2,
 	};
-	let mut times = Vec::new();
-	for round in 1..=2 {
+	let mut times = [std::time::Duration::ZERO; 2];
+	for (round, time) in [1, 2].into_iter().zip(&mut times) {
 		let before = sequence(job)?;
 		let start = Instant::now();
 		let (result, usage, effect) = measured(plan, state)?;
-		let elapsed = start.elapsed();
+		*time = start.elapsed();
 		let after = sequence(job)?;
 		let actual = state.column()?;
 		on_each_rank(job, || {
@@ -77,7 +77,6 @@ fn run_cycle<'job>(
 			verify_eq!(effect, allocation_counter::AllocationInfo::default())?;
 			verify_eq!(actual, column(1 + (round * count) % 3))
 		})?;
-		times.push(elapsed);
 	}
 	// Count native dispatches on a separate replay outside both timers.
 	let (output_result, gates) = crate::execution::count_dispatches(|| plan.run(state));
@@ -106,55 +105,79 @@ fn compare_counts(long: bool) -> Result<()> {
 		..Limits::default()
 	};
 	let (ranks, remaining) = run(Placement::World, limits, |job| {
-        let mut state = job.state_vector(4)?;
-        let view = job.view();
-        let register = view.allocated_bytes();
-        let mut first = None;
-        for count in [1, 65, 1_000_000] {
-            let pair = on_each_rank(job, || Ok(cycle(count)?))?;
-            let build = || Ok(pair.clone());
-            let peak = calibrate(job, &state, build)?;
-            let pressure = view.memory_budget().bytes().checked_sub(peak).ok_or(Error::Overflow)?;
-            let short = job.environment.reserve_external_bytes(pressure.checked_add(1).ok_or(Error::Overflow)?)?;
-            let refused = job.prepare_coherent(&state, build).err();
-            drop(short);
-            on_each_rank(job, || {
-                verify_eq!(view.allocated_bytes(), register)?;
-                verify_true!(matches!(&refused, Some(Error::Circuit(quest_compile::Error::StorageLimit))))
-                    .with_failure_message(|| format!("count {count} peak {peak} refusal {refused:?}"))?;
-                Ok(())
-            })?;
-            // Measure only the checked job preparation, excluding construction,
-            // calibration, the pressure guard and the sequence probes.
-            let exact = job.environment.reserve_external_bytes(pressure)?;
-            let before = sequence(job)?;
-            let mut result = None;
-            let start = Instant::now();
-            let setup = allocation_counter::measure(|| result = Some(job.prepare_coherent(&state, build)));
-            let elapsed = start.elapsed();
-            let after = sequence(job)?;
-            drop(exact);
-            let plan = result.ok_or(Error::Value("missing preparation"))??;
-            let report = plan.preparation_report();
-            let rank = job.rank();
-            println!("rank {rank}/{} count {count} preparation {elapsed:?} peak {peak} register {register} {report:?} {setup:?}", job.ranks());
-            on_each_rank(job, || {
-                verify_eq!(after.checked_sub(before), Some(2))?;
-                verify_eq!(plan.prepared_routine_profiles(), 2)?;
-                verify_eq!(report.static_gates, 2)?;
-                verify_eq!(view.allocated_bytes().checked_sub(register), Some(report.retained_bytes))?;
-                let current = (peak, report, setup);
-                verify_eq!(*first.get_or_insert(current), current)
-            })?;
-            if count < 1_000_000 || long {
-                run_cycle(job, &mut state, &plan, count)?;
-            }
-            plan.release()?;
-            on_each_rank(job, || verify_eq!(view.allocated_bytes(), register))?;
-        }
-        state.release()?;
-        Ok((job.ranks(), view.allocated_bytes()))
-    })?.or_fail()?;
+		let mut state = job.state_vector(4)?;
+		let view = job.view();
+		let register = view.allocated_bytes();
+		let mut first = None;
+		for count in [1, 65, 1_000_000] {
+			let pair = on_each_rank(job, || Ok(cycle(count)?))?;
+			let build = || Ok(pair.clone());
+			let peak = calibrate(job, &state, build)?;
+			let pressure = view
+				.memory_budget()
+				.bytes()
+				.checked_sub(peak)
+				.ok_or(Error::Overflow)?;
+			state.superposition(&column(1))?;
+			let short = job
+				.environment
+				.reserve_external_bytes(pressure.checked_add(1).ok_or(Error::Overflow)?)?;
+			let refused = job.prepare_coherent(&state, build).err();
+			drop(short);
+			let unchanged = state.column()?;
+			on_each_rank(job, || {
+				verify_eq!(unchanged, column(1))?;
+				verify_eq!(view.allocated_bytes(), register)?;
+				verify_true!(matches!(
+					&refused,
+					Some(Error::Circuit(quest_compile::Error::StorageLimit))
+				))
+				.with_failure_message(|| {
+					format!("count {count} peak {peak} refusal {refused:?}")
+				})?;
+				Ok(())
+			})?;
+			// Measure only the checked job preparation, excluding construction,
+			// calibration, the pressure guard and the sequence probes.
+			let exact = job.environment.reserve_external_bytes(pressure)?;
+			let before = sequence(job)?;
+			let mut result = None;
+			let start = Instant::now();
+			let setup = allocation_counter::measure(|| {
+				result = Some(job.prepare_coherent(&state, build));
+			});
+			let elapsed = start.elapsed();
+			let after = sequence(job)?;
+			drop(exact);
+			let plan = result.ok_or(Error::Value("missing preparation"))??;
+			let report = plan.preparation_report();
+			println!(
+				"rank {}/{} count {count} preparation {elapsed:?} peak {peak} \
+                 register {register} {report:?} {setup:?}",
+				job.rank(),
+				job.ranks()
+			);
+			on_each_rank(job, || {
+				verify_eq!(after.checked_sub(before), Some(2))?;
+				verify_eq!(plan.prepared_routine_profiles(), 2)?;
+				verify_eq!(report.static_gates, 2)?;
+				verify_eq!(
+					view.allocated_bytes().checked_sub(register),
+					Some(report.retained_bytes)
+				)?;
+				let current = (peak, report, setup);
+				verify_eq!(*first.get_or_insert(current), current)
+			})?;
+			if count < 1_000_000 || long {
+				run_cycle(job, &mut state, &plan, count)?;
+			}
+			plan.release()?;
+			on_each_rank(job, || verify_eq!(view.allocated_bytes(), register))?;
+		}
+		state.release()?;
+		Ok((job.ranks(), view.allocated_bytes()))
+	})?
+	.or_fail()?;
 	assert_rank_count(i32::try_from(ranks)?)?;
 	verify_eq!(remaining, 0)
 }

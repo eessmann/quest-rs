@@ -18,7 +18,7 @@ thread_local! {
 
 /// Observe completed native gate calls on this test's driver thread.
 #[cfg(all(test, feature = "mpi", quest_native_mpi))]
-pub(crate) fn count_dispatches<T>(run: impl FnOnce() -> T) -> (T, usize) {
+pub fn count_dispatches<T>(run: impl FnOnce() -> T) -> (T, usize) {
 	let previous = DISPATCHES.replace(Some(0));
 	let result = run();
 	let count = DISPATCHES.replace(previous).unwrap_or_default();
