@@ -46,7 +46,7 @@ impl PreparationInputs {
 	/// The same fingerprint, with what the environment has left now. A composite
 	/// admits each part over this, after reserving the parts before it, so no part's
 	/// walk can allocate the bytes an earlier part already holds.
-	#[cfg(feature = "qsvt")]
+	#[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
 	pub(crate) const fn remaining_in(&self, resources: &RuntimeResources) -> Self {
 		Self {
 			available: available_bytes(resources),
@@ -55,14 +55,17 @@ impl PreparationInputs {
 	}
 	/// The fingerprint as a common input, so collective ranks admit one snapshot.
 	#[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
-	pub(crate) fn fingerprint_bytes(&self) -> Vec<u8> {
+	pub(crate) fn fingerprint_bytes(&self) -> [u8; 24] {
 		let fingerprint = &self.fingerprint;
-		let mut bytes = Vec::with_capacity(28);
-		bytes.extend_from_slice(&fingerprint.rounding_mode.to_le_bytes());
-		bytes.extend_from_slice(&fingerprint.simd_control.to_le_bytes());
-		bytes.extend_from_slice(&fingerprint.validation_epsilon.to_bits().to_le_bytes());
-		bytes.extend(
-			[
+		let mut bytes = [0; 24];
+		let (rounding, tail) = bytes.split_at_mut(4);
+		let (simd, tail) = tail.split_at_mut(8);
+		let (epsilon, flags) = tail.split_at_mut(8);
+		rounding.copy_from_slice(&fingerprint.rounding_mode.to_le_bytes());
+		simd.copy_from_slice(&fingerprint.simd_control.to_le_bytes());
+		epsilon.copy_from_slice(&fingerprint.validation_epsilon.to_bits().to_le_bytes());
+		flags.copy_from_slice(
+			&[
 				fingerprint.round_to_nearest,
 				fingerprint.flush_to_zero,
 				fingerprint.denormals_are_zero,

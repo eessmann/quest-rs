@@ -1,3 +1,4 @@
+use super::Storage::Standalone;
 use crate::{Complex64, Environment, QubitCount};
 use googletest::prelude::*;
 use quest_compile::{
@@ -19,8 +20,16 @@ fn frozen_results_and_signed_gates_survive_reuse() -> Result<()> {
 	)?;
 	let env = Environment::builder().build()?;
 	let resources = &env.resources;
+	let mut state = env.state_vector(QubitCount::new(2)?)?;
 	let inputs = resources.preparation_inputs()?;
-	let admitted = resources.admit_coherent(source, &dispatch, &inputs, 1, None, |_| Ok(()))?;
+	let admitted = resources.close_coherent(
+		source,
+		&dispatch,
+		&inputs,
+		Standalone(state.deployment().compiler_snapshot()?),
+		None,
+		|_| Ok(()),
+	)?;
 	verify_eq!(
 		admitted.output().outputs["answer"]
 			.as_scalar()
@@ -30,7 +39,6 @@ fn frozen_results_and_signed_gates_survive_reuse() -> Result<()> {
 	)?;
 	let frozen = admitted.output().clone();
 	let mut owner = admitted.materialize()?;
-	let mut state = env.state_vector(QubitCount::new(2)?)?;
 	let live = env.allocated_bytes();
 	let output = dispatch.output_storage().or_fail()?;
 	let seed = [43, 71];
@@ -120,12 +128,25 @@ fn resolved_zero_omits_native_actions_but_later_positive_visits_keep_their_ids()
 	)?;
 	let env = Environment::builder().build()?;
 	let mut library = crate::preparation::GateRecipeLibrary::default();
+	// At the narrowest partition the dormant dense matrix and H
+	// would both fail. Only the active Z reaches partition checks.
+	let partitioned = env.resources.close_coherent(
+		source.clone(),
+		&dispatch,
+		&env.resources.preparation_inputs()?,
+		Standalone(deployment(2, 0, 4)?),
+		None,
+		|_| Ok(()),
+	)?;
+	verify_eq!(partitioned.preparation_report().matrix_pairs, 0)?;
+	drop(partitioned);
 	let mut shapes = Vec::new();
-	let admitted = env.resources.admit_coherent(
+	let mut state = env.state_vector(QubitCount::new(2)?)?;
+	let admitted = env.resources.close_coherent(
 		source,
 		&dispatch,
 		&env.resources.preparation_inputs()?,
-		4,
+		Standalone(state.deployment().compiler_snapshot()?),
 		Some(&mut library),
 		|op| {
 			if let super::ProfileOperation::Gate(kind, _) = op {
@@ -137,10 +158,24 @@ fn resolved_zero_omits_native_actions_but_later_positive_visits_keep_their_ids()
 	verify_eq!(shapes, [quest_compile::language::GateKind::Z])?;
 	verify_eq!(library.len(), 1)?;
 	let mut owner = admitted.materialize()?;
-	let mut state = env.state_vector(QubitCount::new(2)?)?;
 	state.x(1)?;
 	owner.admit_run(&mut state)?.execute()?;
 	verify_eq!(state.amplitude(2)?, -Complex64::ONE)
+}
+
+fn deployment(width: usize, rank: usize, ranks: usize) -> crate::Result<crate::DeploymentSnapshot> {
+	Ok(crate::DeploymentSnapshot::new(
+		quest_compile::DeploymentKind::StateVector,
+		width,
+		false,
+		ranks > 1,
+		false,
+		rank,
+		ranks,
+		1u64.checked_shl(u32::try_from(width).map_err(|_| crate::Error::Overflow)?)
+			.and_then(|n| n.checked_div(u64::try_from(ranks).ok()?))
+			.ok_or(crate::Error::Overflow)?,
+	)?)
 }
 
 #[gtest]
@@ -187,9 +222,14 @@ fn active_shapes_enforce_each_partition_before_any_native_upload() -> Result<()>
 			InterpreterLimits::default(),
 		)?;
 		for ranks in [4, 2, 1] {
-			let result =
-				resources
-					.admit_coherent(source.clone(), &dispatch, &inputs, ranks, None, |_| Ok(()));
+			let result = resources.close_coherent(
+				source.clone(),
+				&dispatch,
+				&inputs,
+				Standalone(deployment(2, 0, ranks)?),
+				None,
+				|_| Ok(()),
+			);
 			if ranks > max_ranks {
 				verify_true!(matches!(result, Err(crate::Error::Unsupported(_))))?;
 			} else {
@@ -224,11 +264,13 @@ fn active_matrix_variants_agree_before_upload_and_preserve_every_complex_column(
 			source.verified().runnable().or_fail()?,
 			InterpreterLimits::default(),
 		)?;
-		let admitted = env.resources.admit_coherent(
+		let mut state = env.state_vector(QubitCount::new(3)?)?;
+		let before = env.allocated_bytes();
+		let admitted = env.resources.close_coherent(
 			source,
 			&dispatch,
 			&env.resources.preparation_inputs()?,
-			1,
+			Standalone(state.deployment().compiler_snapshot()?),
 			None,
 			|_| Ok(()),
 		)?;
@@ -247,12 +289,17 @@ fn active_matrix_variants_agree_before_upload_and_preserve_every_complex_column(
 		let report = admitted.preparation_report();
 		verify_eq!(report.matrix_variants, 2)?;
 		verify_eq!(report.matrix_pairs, if native { 1 } else { 2 })?;
-		verify_gt!(env.allocated_bytes(), report.retained_bytes)?;
+		verify_gt!(
+			env.allocated_bytes().checked_sub(before).or_fail()?,
+			report.retained_bytes
+		)?;
 		let mut owner = admitted.materialize()?;
 		verify_eq!(owner.preparation_report(), report)?;
 		verify_eq!(owner.prepared_routine_profiles(), 2)?;
-		verify_eq!(env.allocated_bytes(), report.retained_bytes)?;
-		let mut state = env.state_vector(QubitCount::new(3)?)?;
+		verify_eq!(
+			env.allocated_bytes().checked_sub(before),
+			Some(report.retained_bytes)
+		)?;
 		for column in 0..8 {
 			let mut input = [C::ZERO; 8];
 			input[column] = C::ONE;
@@ -294,11 +341,11 @@ fn later_failed_binding_retains_original_cause_and_context_before_observation() 
 		InterpreterLimits::default(),
 	)?;
 	let mut observed = false;
-	let result = env.resources.admit_coherent(
+	let result = env.resources.close_coherent(
 		source,
 		&dispatch,
 		&env.resources.preparation_inputs()?,
-		1,
+		Standalone(deployment(1, 0, 1)?),
 		None,
 		|_| {
 			observed = true;
@@ -371,11 +418,11 @@ fn checked_exact_failure_keeps_its_bit_limit_and_a_new_binding_can_retry() -> Re
 					})
 			})
 			.or_fail()?;
-		let admitted = resources.admit_coherent(
+		let admitted = resources.close_coherent(
 			source,
 			&dispatch,
 			&resources.preparation_inputs()?,
-			1,
+			Standalone(deployment(1, 0, 1)?),
 			None,
 			|_| Ok(()),
 		);
@@ -447,11 +494,11 @@ fn controlled_preparation_acts_on_both_input_columns_and_superposed_controls() -
 			InterpreterLimits::default(),
 		)?;
 		let mut owner = resources
-			.admit_coherent(
+			.close_coherent(
 				source,
 				&dispatch,
 				&resources.preparation_inputs()?,
-				1,
+				Standalone(deployment(2, 0, 1)?),
 				None,
 				|_| Ok(()),
 			)?
@@ -538,7 +585,14 @@ fn stale_or_ineligible_programs_never_reach_the_one_rank_observer() -> Result<()
 	})?;
 	for foreign in [stale, projected] {
 		verify_true!(matches!(
-			resources.admit_coherent(source.clone(), &foreign, &inputs, 1, None, &mut observe),
+			resources.close_coherent(
+				source.clone(),
+				&foreign,
+				&inputs,
+				Standalone(deployment(1, 0, 1)?),
+				None,
+				&mut observe
+			),
 			Err(Error::Value("prepared dispatch publication mismatch"))
 		))?;
 	}
@@ -550,24 +604,45 @@ fn stale_or_ineligible_programs_never_reach_the_one_rank_observer() -> Result<()
 	] {
 		let dispatch = prepare_dispatch(excluded.verified().runnable().or_fail()?, limits)?;
 		verify_true!(matches!(
-			resources.admit_coherent(excluded, &dispatch, &inputs, 1, None, &mut observe),
+			resources.close_coherent(
+				excluded,
+				&dispatch,
+				&inputs,
+				Standalone(deployment(1, 0, 1)?),
+				None,
+				&mut observe
+			),
 			Err(Error::Unsupported(_))
 		))?;
 	}
 	verify_false!(observed)?;
 	let dispatch = prepare_dispatch(source.verified().runnable().or_fail()?, limits)?;
 	let mut seen = 0usize;
-	let refused = resources.admit_coherent(source.clone(), &dispatch, &inputs, 1, None, |_| {
-		seen = seen.saturating_add(1);
-		Err(Error::Overflow)
-	});
+	let refused = resources.close_coherent(
+		source.clone(),
+		&dispatch,
+		&inputs,
+		Standalone(deployment(1, 0, 1)?),
+		None,
+		|_| {
+			seen = seen.saturating_add(1);
+			Err(Error::Overflow)
+		},
+	);
 	verify_true!(matches!(refused, Err(Error::Overflow)))?;
 	verify_eq!(seen, 1)?;
 	verify_eq!(env.allocated_bytes(), 0)?;
-	let retry = resources.admit_coherent(source, &dispatch, &inputs, 1, None, |_| {
-		seen = seen.saturating_add(1);
-		Ok(())
-	})?;
+	let retry = resources.close_coherent(
+		source,
+		&dispatch,
+		&inputs,
+		Standalone(deployment(1, 0, 1)?),
+		None,
+		|_| {
+			seen = seen.saturating_add(1);
+			Ok(())
+		},
+	)?;
 	verify_eq!(seen, 3)?;
 	drop(retry.materialize()?);
 	verify_eq!(env.allocated_bytes(), 0)
@@ -676,3 +751,51 @@ fn deep_agreement() -> Result<()> {
 	}
 	Ok(())
 }
+
+#[gtest]
+fn preparation_requires_the_observed_state_vector_before_any_upload() -> Result<()> {
+	use crate::execution::profiles::tests::{complex_flip, matrix_routine};
+	let env = Environment::builder().build()?;
+	let flip = matrix_routine(complex_flip()?)?;
+	let source = invoke! {routine flip[1] = ${flip}; qubit q; flip q;}?;
+	let dispatch = prepare_dispatch(
+		source.verified().runnable().or_fail()?,
+		InterpreterLimits::default(),
+	)?;
+	let wider = env.state_vector(QubitCount::new(2)?)?;
+	let density = env.density_matrix(QubitCount::new(1)?)?;
+	let mut state = env.state_vector(QubitCount::new(1)?)?;
+	state.init_zero()?;
+	let before = env.allocated_bytes();
+	let prepare = |deployment: crate::DeploymentSnapshot| {
+		env.resources.close_coherent(
+			source.clone(),
+			&dispatch,
+			&env.resources.preparation_inputs()?,
+			Standalone(deployment),
+			None,
+			|_| Ok(()),
+		)
+	};
+	for other in [
+		wider.deployment().compiler_snapshot()?,
+		density.deployment().compiler_snapshot()?,
+	] {
+		verify_true!(matches!(
+			prepare(other),
+			Err(crate::Error::RegisterMismatch)
+		))?;
+		verify_eq!(env.allocated_bytes(), before)?;
+		verify_eq!(state.amplitude(0)?, Complex64::ONE)?;
+	}
+	let admitted = prepare(state.deployment().compiler_snapshot()?)?;
+	verify_gt!(
+		env.allocated_bytes().checked_sub(before).or_fail()?,
+		admitted.preparation_report().retained_bytes
+	)?;
+	drop(admitted);
+	verify_eq!(env.allocated_bytes(), before)?;
+	verify_eq!(state.amplitude(0)?, Complex64::ONE)
+}
+
+mod agreement;

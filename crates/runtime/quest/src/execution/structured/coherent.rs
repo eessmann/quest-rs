@@ -15,6 +15,7 @@ use crate::{
 };
 use quest_compile::{
 	__macro_support::Invocation,
+	DeploymentKind, DeploymentSnapshot,
 	language::vm::{
 		InterpreterLimits, MatrixRequest, RunOutput, RuntimeCause, RuntimeError,
 		direct::prepared::{Closed, PreparedDispatch, ProfileOperation},
@@ -35,32 +36,140 @@ struct Plan<'env> {
 }
 
 /// Everything needed for agreement, before the first native upload.
-pub struct Admission<'env> {
+struct Pending<'env> {
 	native: Admitted,
 	plan: Plan<'env>,
 	_uploads: Reservation<'env>,
 }
 
+mod agreement;
+pub(crate) use agreement::Limits;
+
+/// Only the enclosing job can commit this admitted plan. A matching
+/// digest by itself gives no access to the plan or its reservations.
+pub(crate) struct Admission<'env, S> {
+	pending: Pending<'env>,
+	digest: [u8; 32],
+	slot: S,
+}
+
+impl<'env, S> Admission<'env, S> {
+	pub(crate) const fn digest(&self) -> &[u8; 32] {
+		&self.digest
+	}
+	pub(crate) fn materialize(self) -> Result<(Prepared<'env>, S)> {
+		Ok((self.pending.materialize()?, self.slot))
+	}
+}
+
+/// The job reserves a slot before admission. Its owner travels with the
+/// admission until the effect installs the prepared plan in that slot.
+pub(crate) struct Placement<S> {
+	pub(crate) deployment: DeploymentSnapshot,
+	pub(crate) rank: usize,
+	pub(crate) ranks: usize,
+	pub(crate) slot: S,
+}
+
+#[derive(Clone, Copy)]
+enum Storage {
+	#[cfg(test)]
+	Standalone(DeploymentSnapshot),
+	InSlot(DeploymentSnapshot),
+}
+
 impl RuntimeResources {
-	pub(crate) fn admit_coherent(
+	pub(crate) fn admit_coherent<'env, S: AsRef<Reservation<'env>>>(
+		&'env self,
+		source: Invocation,
+		dispatch: &PreparedDispatch,
+		placement: Placement<S>,
+		library: Option<&mut GateRecipeLibrary>,
+		limits: Limits,
+	) -> Result<Admission<'env, S>> {
+		let Placement {
+			deployment,
+			rank,
+			ranks,
+			slot,
+		} = placement;
+		let storage = slot.as_ref();
+		if !std::ptr::eq(storage.environment, self) || storage.bytes() < size_of::<Prepared>() {
+			return Err(Error::Value("missing coherent plan slot"));
+		}
+		let caps = self.capabilities();
+		// A one-rank job can have a local register even when MPI is enabled.
+		if (rank, ranks) != (deployment.rank(), deployment.nodes())
+			|| (deployment.distributed() && !caps.distributed)
+			|| deployment.gpu() != caps.gpu
+			|| deployment.multithreaded() != caps.multithreaded
+		{
+			return Err(Error::DeploymentMismatch {
+				reason: "register differs from the preparing rank group or native configuration",
+			});
+		}
+		let inputs = self.preparation_inputs()?;
+		let mut common = agreement::Common::new(&inputs, deployment, limits.work)?;
+		let pending = self.close_coherent(
+			source,
+			dispatch,
+			&inputs,
+			Storage::InSlot(deployment),
+			library,
+			|op| common.profile(op),
+		)?;
+		let digest = common.finish(
+			&pending,
+			limits.output_bytes,
+			inputs.remaining_in(self).available,
+		)?;
+		Ok(Admission {
+			pending,
+			digest,
+			slot,
+		})
+	}
+
+	fn close_coherent(
 		&self,
 		source: Invocation,
 		dispatch: &PreparedDispatch,
 		inputs: &PreparationInputs,
-		ranks: usize,
+		storage: Storage,
 		library: Option<&mut GateRecipeLibrary>,
 		mut observe: impl FnMut(ProfileOperation<'_>) -> Result<()>,
-	) -> Result<Admission<'_>> {
+	) -> Result<Pending<'_>> {
 		let width = checked::width(&source, dispatch)?;
 		let mut requests = Requests::new(inputs, width)?.with_library(library);
+		// An in-slot source has already paid for its inline handles. The
+		// remainder of the slot stays unavailable during the source walk.
+		let (deployment, closed_handle) = match storage {
+			#[cfg(test)]
+			Storage::Standalone(deployment) => {
+				requests.fixed(checked::INLINE_SOURCE)?;
+				(deployment, 0)
+			}
+			Storage::InSlot(deployment) => {
+				(deployment, size_of::<PreparedDispatch<Closed<Matrix>>>())
+			}
+		};
+		if deployment.kind() != DeploymentKind::StateVector || deployment.width() != width {
+			return Err(Error::RegisterMismatch);
+		}
 		checked::charge_source(&mut requests, &source, dispatch)?;
-		let partition = Partition::new(width, ranks)?;
+		let partition = Partition::observed(deployment)?;
 		let mut observed = Ok(());
 		let handler: Matrix = matrix;
+		// close charges its own inline size before the first allocation.
+		// Only that operation gets to credit the prepaid size.
+		let allowance = requests
+			.remaining()?
+			.checked_add(closed_handle)
+			.ok_or(Error::Overflow)?;
 		let closed = dispatch
 			.close(
 				InterpreterLimits::default(),
-				requests.remaining()?,
+				allowance,
 				Some(handler),
 				|operation| {
 					if observed.is_ok() {
@@ -77,15 +186,16 @@ impl RuntimeResources {
 			closed
 				.retained_bytes()
 				.checked_sub(closed.interpreter_bytes())
+				.and_then(|n| n.checked_sub(closed_handle))
 				.ok_or(Error::Overflow)?,
 		)?;
 		let output_bytes = closed.output_storage().ok_or(Error::Overflow)?;
 		let operations = PreparedOperations::active(&mut requests, dispatch, &closed)?;
 		let native = requests.admit()?;
 		let (reservation, uploads) = native.reserve(self)?;
-		let stamp = NumericalStamp::new(self, width, &native, inputs, None);
+		let stamp = NumericalStamp::new(self, width, &native, inputs, Some(deployment));
 		let report = native.preparation_report();
-		Ok(Admission {
+		Ok(Pending {
 			native,
 			plan: Plan {
 				source,
@@ -140,24 +250,24 @@ fn admission_error(source: &Invocation, error: RuntimeError<std::convert::Infall
 	)))
 }
 
-impl<'env> Admission<'env> {
-	pub(crate) const fn source(&self) -> &Invocation {
+impl<'env> Pending<'env> {
+	const fn source(&self) -> &Invocation {
 		&self.plan.source
 	}
 
-	pub(crate) const fn preparation_report(&self) -> crate::PreparationReport {
+	const fn preparation_report(&self) -> crate::PreparationReport {
 		self.plan.report
 	}
 
-	pub(crate) fn matrix_pair_ids(&self) -> impl ExactSizeIterator<Item = usize> {
+	fn matrix_pair_ids(&self) -> impl ExactSizeIterator<Item = usize> {
 		self.native.matrix_pair_ids()
 	}
 
-	pub(crate) const fn output(&self) -> &RunOutput {
+	const fn output(&self) -> &RunOutput {
 		self.plan.dispatch.output()
 	}
 
-	pub(crate) fn materialize(self) -> Result<Prepared<'env>> {
+	fn materialize(self) -> Result<Prepared<'env>> {
 		Ok(Prepared {
 			pools: self.native.materialize()?,
 			plan: self.plan,
@@ -165,12 +275,15 @@ impl<'env> Admission<'env> {
 	}
 }
 
-pub struct Prepared<'env> {
+pub(crate) struct Prepared<'env> {
 	pools: Pools,
 	plan: Plan<'env>,
 }
 
 impl<'env> Prepared<'env> {
+	#[cfg(test)]
+	const INLINE_CHARGED: usize =
+		checked::INLINE_SOURCE + size_of::<PreparedDispatch<Closed<Matrix>>>();
 	pub(crate) const fn preparation_report(&self) -> crate::PreparationReport {
 		self.plan.report
 	}
@@ -201,7 +314,7 @@ impl<'env> Prepared<'env> {
 	}
 }
 
-pub struct Run<'a, 'env, 'r> {
+pub(crate) struct Run<'a, 'env, 'r> {
 	owner: &'a mut Prepared<'env>,
 	register: &'a mut Register<'r, StateVector>,
 	token: NumericalRunToken<'env>,

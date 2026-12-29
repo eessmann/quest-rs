@@ -1,3 +1,4 @@
+use super::Standalone;
 use super::{Complex64 as C, Environment, InterpreterLimits, QubitCount, invoke, prepare_dispatch};
 use crate::{
 	Error, MemoryBudget,
@@ -21,7 +22,7 @@ fn measure_cold_and_warm_million_call_effects() -> Result<()> {
 fn exact_budget<'env>(
 	env: &'env Environment,
 	report: crate::PreparationReport,
-	prepare: impl Fn() -> crate::Result<super::super::Admission<'env>>,
+	prepare: impl Fn() -> crate::Result<super::super::Pending<'env>>,
 ) -> Result<usize> {
 	let resources = &env.resources;
 	let live = env.allocated_bytes();
@@ -60,6 +61,21 @@ fn exact_budget<'env>(
 	Ok(high)
 }
 
+fn repeated_matrix(
+	base: &quest_compile::Routine<quest_compile::Numerical>,
+	count: usize,
+) -> Result<quest_compile::__macro_support::Invocation> {
+	let child = base.repeat(count)?;
+	Ok(invoke! {
+		routine child[1] = ${child};
+		array[int,2] data = {6,7};
+		data[1] *= data[0];
+		qubit[2] q;
+		adjoint @ negctrl @ child q[0], q[1];
+		output array[int,2] answer = data;
+	}?)
+}
+
 fn compare_repetitions(long_run: bool) -> Result<()> {
 	let env = Environment::builder()
 		.memory_budget(MemoryBudget::new(4 << 20))
@@ -67,24 +83,24 @@ fn compare_repetitions(long_run: bool) -> Result<()> {
 	let resources = &env.resources;
 	let mut vector = env.state_vector(QubitCount::new(2)?)?;
 	let before = env.allocated_bytes();
+	let deployment = vector.deployment().compiler_snapshot()?;
 	let base = matrix_routine(complex_flip()?)?.adjoint();
 	let mut measure = |count: usize| -> Result<_> {
-		let child = base.repeat(count)?;
-		let source = invoke! {
-			routine child[1] = ${child};
-			array[int,2] data = {6,7};
-			data[1] *= data[0];
-			qubit[2] q;
-			adjoint @ negctrl @ child q[0], q[1];
-			output array[int,2] answer = data;
-		}?;
+		let source = repeated_matrix(&base, count)?;
 		let dispatch = prepare_dispatch(
 			source.verified().runnable().or_fail()?,
 			InterpreterLimits::default(),
 		)?;
 		let prepare = || {
 			let inputs = resources.preparation_inputs()?;
-			resources.admit_coherent(source.clone(), &dispatch, &inputs, 1, None, |_| Ok(()))
+			resources.close_coherent(
+				source.clone(),
+				&dispatch,
+				&inputs,
+				Standalone(deployment),
+				None,
+				|_| Ok(()),
+			)
 		};
 		let mut result = None;
 		let start = Instant::now();
@@ -195,11 +211,11 @@ fn precharged_affine_temporaries_return_to_zero_for_each_binding() -> Result<()>
 			source.verified().runnable().or_fail()?,
 			InterpreterLimits::default(),
 		)?;
-		let plan = env.resources.admit_coherent(
+		let plan = env.resources.close_coherent(
 			source,
 			&dispatch,
 			&env.resources.preparation_inputs()?,
-			1,
+			Standalone(vector.deployment().compiler_snapshot()?),
 			None,
 			|_| Ok(()),
 		)?;
@@ -267,6 +283,7 @@ fn shared_exact_captures_charge_one_allocation_and_preserve_both_rotations() -> 
 	let resources = &env.resources;
 	let mut state = env.state_vector(QubitCount::new(1)?)?;
 	let before = env.allocated_bytes();
+	let deployment = state.deployment().compiler_snapshot()?;
 	let first = make_angle()?;
 	let bytes = first.retained_bytes()?;
 	let mut measure = |second: Angle| -> Result<_> {
@@ -282,7 +299,14 @@ fn shared_exact_captures_charge_one_allocation_and_preserve_both_rotations() -> 
 		)?;
 		let prepare = || {
 			let inputs = resources.preparation_inputs()?;
-			resources.admit_coherent(source.clone(), &dispatch, &inputs, 1, None, |_| Ok(()))
+			resources.close_coherent(
+				source.clone(),
+				&dispatch,
+				&inputs,
+				Standalone(deployment),
+				None,
+				|_| Ok(()),
+			)
 		};
 		let mut owner = prepare()?.materialize()?;
 		let report = owner.preparation_report();

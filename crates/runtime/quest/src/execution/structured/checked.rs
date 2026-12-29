@@ -32,6 +32,7 @@ impl Environment {
 		let width = width(&source, dispatch)?;
 		let inputs = self.resources.preparation_inputs()?;
 		let mut requests = Requests::new(&inputs, width)?.with_library(library);
+		requests.fixed(INLINE_SOURCE)?;
 		charge_source(&mut requests, &source, dispatch)?;
 		let operations = PreparedOperations::open(&mut requests, dispatch)?;
 		let admitted = requests.admit()?;
@@ -63,6 +64,10 @@ pub(super) fn width(source: &Invocation, dispatch: &PreparedDispatch) -> Result<
 	Ok(width)
 }
 
+// The caller either charges these two handles here or has prepaid the
+// complete job slot which will contain both of them.
+pub(super) const INLINE_SOURCE: usize = size_of::<Invocation>() + size_of::<PreparedDispatch>();
+
 pub(super) fn charge_source(
 	requests: &mut Requests<'_>,
 	source: &Invocation,
@@ -71,8 +76,12 @@ pub(super) fn charge_source(
 	// The source and any edited execution share allocations, including
 	// symbolic angles referenced by more than one capture index. Measure
 	// both with the same index instead of subtracting a per-slot estimate.
-	requests.fixed(dispatch.retained_bytes())?;
-	requests.fixed(size_of::<Invocation>())?;
+	requests.fixed(
+		dispatch
+			.retained_bytes()
+			.checked_sub(size_of::<PreparedDispatch>())
+			.ok_or(Error::Overflow)?,
+	)?;
 	requests.fixed(source_storage(source, requests.remaining()?)?)
 }
 
