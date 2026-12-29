@@ -32,6 +32,15 @@ pub struct Partition {
 }
 
 impl Partition {
+	/// A job has already established its actual rank placement and validated
+	/// the local amplitude count against the register width.
+	#[cfg(all(feature = "mpi", quest_native_mpi))]
+	pub(crate) fn observed(deployment: quest_compile::DeploymentSnapshot) -> Result<Self> {
+		Ok(Self {
+			local: usize::try_from(deployment.local_amplitudes()).map_err(|_| Error::Overflow)?,
+		})
+	}
+
 	pub(crate) fn new(width: usize, ranks: usize) -> Result<Self> {
 		let local = 1usize
 			.checked_shl(u32::try_from(width).map_err(|_| Error::Overflow)?)

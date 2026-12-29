@@ -226,13 +226,14 @@ pub struct Reservation<'a> {
 	pub(crate) environment: &'a RuntimeResources,
 	bytes: usize,
 }
-#[cfg(any(test, feature = "qsvt"))]
 impl Reservation<'_> {
+	#[cfg(any(test, feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
 	pub(crate) const fn bytes(&self) -> usize {
 		self.bytes
 	}
 	/// Release what a retained value did not use. A charge never grows after its
 	/// allocation: growth is an error and leaves the charge unchanged.
+	#[cfg(any(test, feature = "qsvt"))]
 	pub(crate) fn shrink_to(&mut self, bytes: usize) -> Result<()> {
 		let released = self
 			.bytes

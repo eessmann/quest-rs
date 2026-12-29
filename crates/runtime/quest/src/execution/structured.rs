@@ -35,7 +35,11 @@ mod checked;
 		reason = "collective callers join at the coordinated compiler switch"
 	)
 )]
-mod coherent;
+#[expect(
+	clippy::redundant_pub_crate,
+	reason = "keep coherent admission private across the upcoming job switch"
+)]
+pub(crate) mod coherent;
 
 mod sealed {
 	pub trait Sealed {}
