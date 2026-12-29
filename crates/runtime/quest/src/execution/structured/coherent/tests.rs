@@ -1,3 +1,5 @@
+mod routines;
+
 use super::Storage::Standalone;
 use crate::{Complex64, Environment, QubitCount};
 use googletest::prelude::*;

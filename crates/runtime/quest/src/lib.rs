@@ -29,6 +29,9 @@ pub mod preparation;
 #[cfg(feature = "qsvt")]
 pub mod qsvt;
 mod register;
+#[cfg(all(test, feature = "mpi", quest_native_mpi))]
+#[path = "../tests/support/routine_calls/mod.rs"]
+mod routine_calls;
 mod values;
 
 pub use environment::{
