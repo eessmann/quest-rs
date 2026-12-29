@@ -1,6 +1,10 @@
 # CPU and collective owners share one body through a single-process step
 
-The collective step has two adapters. `CollectiveEnvironment` runs it over MPI. A plain `Environment` runs it as the identity:
+The collective step has two adapters. The
+[distributed job](0042-scope-each-distributed-job-to-one-rank-group.md)
+owns the private MPI adapter. Even a one-rank MPI job runs bootstrap,
+mandatory admission and teardown. A plain `Environment` runs the step
+as the identity.
 - an agreement returns the rank's own verdict;
 - `agree_max` returns its input;
 - `ranks()` is 1;
@@ -15,9 +19,11 @@ So an owner that exists in both a CPU and a collective form is written once, gen
 
 ## Consequences
 
-- Protocol misuse aborts on both adapters, so CPU tests catch protocol bugs without MPI. Misuse means opening a step during another step's admission, including dropping an owner that admission consumed.
+- Opening a step during another step's admission aborts on both adapters.
+  A job retains ownership even when a caller drops a handle.
 - A failure inside the native effect differs by adapter. Under MPI it is a job abort. On a single process it is a returned `Err`, and the register is unspecified, because there are no peers to diverge.
-- Code that is identical on both adapters is tested once, on CPU. MPI tests cover only what the MPI adapter adds.
+- CPU tests cover shared logic. Real MPI jobs exercise admission,
+  execution and teardown together on the actual deployment.
 - The first owners to collapse are the QSVT transform executor and the weighted matching sum. The QSVT composites and the replay gate executor follow. Every other CPU/collective pair stays two adapters (ADR-0017).
 
 Decided in [Prepared source: one native transform executor](https://github.com/eessmann/quest-rs/issues/12).

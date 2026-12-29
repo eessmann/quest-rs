@@ -2,10 +2,28 @@
 
 A Rust workspace that drives the QuEST quantum simulator, single-process or across MPI ranks. It also builds QSP/QSVT matching and CFD on top of it.
 
+## Distributed jobs
+
+These terms describe the [distributed job design](docs/adr/0042-scope-each-distributed-job-to-one-rank-group.md).
+The [migration plan](docs/distributed-job-migration.md) lists the interfaces being replaced.
+
+**Rank group**:
+The ranks assigned to one simulation, either the whole MPI world or a subgroup chosen before QuEST starts. Each group has its own order of **collective steps**.
+
+**Distributed job**:
+One scoped invocation of the same **driver** on every rank of a **rank group**. The runtime owns the group's environment, collective resources and teardown for the duration of the invocation.
+_Avoid_: session, worker pool
+
+**Driver**:
+The caller's function that requests the group's work. Each rank runs its own copy and chooses the next call from outcomes shared by the group.
+
+**Local readout**:
+A requested, bounded copy of this rank's part of a backend result, with its global offset. The backend supplies the mapping. Other ranks need no copy.
+
 ## Collective steps
 
 **Collective step**:
-One operation that every rank of a communicator performs together. It ends either as a **rejection** on every rank or past its **commit point** on every rank.
+One operation the runtime coordinates for all participating ranks. It ends in a **rejection** on every rank or crosses its **commit point** on every rank. Divergence causes a **job abort**.
 _Avoid_: collective operation (clashes with MPI's own collectives), protocol
 
 **Handshake**:
@@ -13,7 +31,7 @@ The check at the start of a **collective step** that every rank presents the sam
 _Avoid_: begin, preflight
 
 **Operation identity**:
-What a **handshake** compares: which operation the step performs, its **sequence number**, and the identities of the collective resources it touches.
+What a **handshake** compares, including the operation, its **sequence number** and any resources that fix its place in the schedule. A run's prepared owner and register selections are **common inputs**.
 _Avoid_: tag
 
 **Sequence number**:
@@ -21,7 +39,7 @@ A **collective step**'s position in its communicator's order of steps, the same 
 _Avoid_: operation id
 
 **Local admission**:
-One rank's decision whether it can take part in a **collective step** (budgets, valid inputs), made without changing shared state.
+One rank's decision whether it can take part in a **collective step**, made without communication or changes to shared state.
 _Avoid_: preflight, check
 
 **Agreement**:
@@ -36,11 +54,11 @@ A value every rank must pass equal to a **collective step**, such as an argument
 _Avoid_: common argument, payload equality
 
 **Exchange**:
-Communication that a **phase** performs besides its **agreement**, written by the operation itself, such as routing records between ranks. A failure inside an exchange is a **job abort**.
+Communication the runtime performs for a step besides its **agreements**, such as routing classical records between ranks. A failure inside an exchange is a **job abort**.
 _Avoid_: transfer, communicating phase
 
 **Rejection**:
-The outcome of a **collective step** when any rank's **local admission** fails. Every rank returns an error and the job continues. Only the fact of rejection is common to all ranks; the cause stays with the rank that failed.
+The recoverable outcome when **local admission** fails or **common inputs** differ. Every rank returns an error and the group may continue. A local cause stays with the rank that failed. All ranks learn of an input mismatch when local admission succeeded everywhere.
 
 **Commit point**:
 The instant after a **collective step**'s last **agreement**. From here the step can no longer end in a **rejection**.
@@ -51,7 +69,7 @@ Everything a **collective step** does after its **commit point**, typically chan
 _Avoid_: native entry
 
 **Job abort**:
-Ending every rank of the job because a **collective step** failed where a **rejection** is no longer possible.
+Ending the entire MPI world, including other **rank groups**, on divergence, failure during an exchange or after commitment, or panic on any thread while MPI is live.
 _Avoid_: fatal
 
 ## QSVT transforms

@@ -16,6 +16,7 @@ tests supply the guide's code snippets.
 | Workspace crate layout and thin-wrapper folds | [ADR 0024](adr/0024-group-workspace-crates-and-fold-thin-wrappers.md) |
 | Bounded library substitutions and `quest-mathcore` graduation | [ADR 0025](adr/0025-adopt-bounded-workspace-libraries-and-graduate-quest-mathcore.md) |
 | Register ownership and execution | [Runtime guide](book/src/runtime.md) |
+| Distributed jobs | [Decision](adr/0042-scope-each-distributed-job-to-one-rank-group.md), [caller migration](distributed-job-migration.md) and [checks](testing-plan.md#test-distributed-jobs) |
 | Structured OpenQASM programs | [Language guide](book/src/language.md) |
 | Circuit transformations and certificates | [Optimization guide](book/src/optimization.md) |
 | Polynomial preparation, QSP and QSVT | [Numerical guide](book/src/numerical-polynomials.md) |

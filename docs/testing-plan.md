@@ -108,6 +108,110 @@ logical query counts. Record actual gates, peak bytes, preparation time
 and warm timings under comparable deployments. Report measured slowdowns
 even when the gate-only transition permits them.
 
+## Test distributed jobs
+
+Follow the [job decision](adr/0042-scope-each-distributed-job-to-one-rank-group.md)
+and [caller migration](distributed-job-migration.md). Use supervised
+MPI jobs and check actual rank counts. Repeat the checks through public
+callers when they switch. A private test or skipped launch leaves public
+acceptance open.
+
+### Lifetime and recovery
+
+- Run real jobs on one, two and four ranks. Cover the world, equal
+  groups and explicit rank-to-group mappings. Check `Ok(Some(value))`
+  for participants and `Ok(None)` without driver entry for excluded ranks.
+  Exercise different subgroup schedules, groups sharing a node and
+  early exits. Reject reinitialisation. Require compile
+  failures for escaping, cross-group and cross-thread handles.
+- Exercise simultaneous registers and plans, early collective release,
+  forgotten handles and cleanup after an error. Check initialisation,
+  scalar diagnostics and finalisation. Fail a root report after a
+  completed run. Check the dedicated error and original I/O cause at
+  the root and `AnotherRank` on peers, then run another step successfully.
+- In supervised children, require a logged abort without timeout for
+  mismatched order, resources or teardown, callback reentry, failure
+  inside an exchange or after commitment and panic on any thread.
+  Retain stalled log reader and post-projection cases. A decode error
+  after a completed exchange must allow rejection and successful retry.
+
+### Preparation and replay
+
+- Compare version 2 frozen output bytes independently for scalars,
+  branching arrays, signed zero and a 16,384-axis result on a small
+  stack. Test size, work and storage at the exact limit and one unit
+  short, including failed writes and retry. Keep artifact bytes unchanged.
+- On one rank require full admission. On two ranks build equivalent
+  programs independently with different cache histories. Then change
+  one nested angle, unused definition, inactive binding, zero-count
+  call, sign order, phase, matrix element, sharing relation, selected
+  entry, target operation, output or step count at a time. Include a
+  degree-zero QSVT source. Require `CommonInputsDiffer` for unequal
+  common inputs when local admission succeeds everywhere.
+- Fail one input factory, binding, deployment or budget on one rank.
+  Check its cause and location and `AnotherRank` for admitted peers.
+  Include a register and native handles that each fit alone and fail
+  together. Preserve partition refusals. After every rejection check
+  reservations, prior owners, state and successful reuse.
+- Run the same 2,064 complete complex basis columns per rank count
+  and superpositions at one, two and four ranks. Compare with independent
+  dense definitions without phase alignment. Use public initialisers
+  and small common global reads in the same order. Add spectator wires
+  only to extra callers needing capacity. Cover adjoints, both control
+  signs, inactive sectors, controlled phase, cancellation and targets.
+- Exercise matching replacement registers, width and placement mismatch
+  and different run selections. Check one preparation step, one run
+  step per use and exact frozen results on reuse. Vary distinct paths
+  in a shared call graph separately from one, 65 and a million fixed
+  repeats. A three-cycle permutation distinguishes a million from zero.
+  Compare promised seeded samples on the local path. MPI measurement
+  remains excluded.
+- On the CFD layout, include sharded and persisted inputs too large for
+  one rank's budget. Check coverage, reverse lookup, order, adjoint and
+  changed replay, including faults before incompatible calls. Preserve
+  one step per transform. Record logical queries, actual gates, peak
+  rank and node bytes, preparation, first run, warm reuse, traffic and
+  readout separately.
+
+### Classical transport and readout
+
+Use bounded exported classical data. Compare bounded collectives,
+same-node shared memory and one-sided reads on one host and on a
+multi-node HPC interconnect. Exercise local and remote peers, unequal
+and empty requests, invalid offsets, overflow, capacity shortfalls and
+large counts. Check every word against an independent owner, index and
+generation. Preserve the [large-count case](verification/2026-10-06-large-count-mpi.md)
+of `i32::MAX + 17` bytes in each direction. The
+[historical probe](https://github.com/eessmann/quest-rs/issues/212#issuecomment-8182170251)
+supplies a baseline only. Exclude paired blocking exchanges.
+
+- Reserve stable storage and destinations first. For shared memory,
+  verify placement, publish and synchronise visibility before readers
+  start and establish completion before reuse. Include any inter-node
+  leg. Never assume a device buffer can back a window.
+- For one-sided reads, compare collective fence epochs with a persistent
+  lock-all epoch. Include ranks with no reads. Check publication and
+  readiness, completion at the closing fence or target flush, and
+  completion by every reader before overwrite or collective window
+  release. Local window synchronisation alone cannot establish this.
+- Report fresh exports per batch separately from many reads of one
+  immutable export. Measure setup, export and packing, publication,
+  synchronisation, traffic, completion and teardown. Show both full
+  cost and reused read latency. Record placement, MPI build, fabric,
+  payloads, maximum-rank times, end-to-end results and missing runs.
+  Draw cluster conclusions only from actual multi-node runs.
+- Verify non-replicating readout separately through the supported
+  backend operation. Check global offsets, bounded copies, empty and
+  unequal chunks, unchanged state on refusal and device synchronisation
+  where supported. For sparse requests copy only selected values.
+  Preserve all local terms in the norm and the packed partner residual.
+- Check arithmetic with order-sensitive inputs. In binary64, four
+  partials `[2⁵⁴, 1, −2⁵⁴, 1]` give 0 in the constraint addition tree
+  and 1 in a left fold by rank. Preserve both orders. Fold the five history
+  partials, obtain the global mean before the second probability scan,
+  check observable replay and keep temporal interference in the circuit.
+  Compare with independent solver calculations.
+
 ## When a replacement is ready
 
 Map the old assertions to the new property or a retained example. Replay
