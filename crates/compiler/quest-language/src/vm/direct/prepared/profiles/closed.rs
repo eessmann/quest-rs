@@ -23,13 +23,35 @@ use crate::{
 };
 use std::{convert::Infallible, num::NonZeroUsize, ops::ControlFlow};
 
+// Keep two interpreter modes regardless of the caller's profile closure.
+// Ordinary discovery owns no callback in the VM and passes profiles
+// directly to its generic observer after the source checks.
+trait BindingObserver {
+	const ENABLED: bool;
+	fn active(&self) -> bool {
+		false
+	}
+	fn send(&mut self, _event: AdmissionEvent<'_>) -> bool {
+		false
+	}
+}
+
+impl BindingObserver for () {
+	const ENABLED: bool = false;
+}
+
 // Refusing an event ends observation only. The VM must still find its
 // first source error, with exactly the same limits and caller context.
 type Observer<'a> = dyn FnMut(AdmissionEvent<'_>) -> ControlFlow<()> + 'a;
 
 struct Observation<'a>(Option<&'a mut Observer<'a>>);
 
-impl Observation<'_> {
+impl BindingObserver for Observation<'_> {
+	const ENABLED: bool = true;
+
+	fn active(&self) -> bool {
+		self.0.is_some()
+	}
 	fn send(&mut self, event: AdmissionEvent<'_>) -> bool {
 		if let Some(observe) = &mut self.0
 			&& observe(event).is_break()
@@ -42,25 +64,25 @@ impl Observation<'_> {
 
 // A position can be visited many times with varying counts. A positive
 // visit can activate the position, and no later zero can deactivate it.
-struct Admission<'a, const OBSERVE: bool> {
-	observe: Observation<'a>,
+struct Admission<B> {
+	bindings: B,
 	starts: Vec<Option<NonZeroUsize>>,
 	sites: Vec<(Position, bool)>,
 }
 
-impl<'a, const OBSERVE: bool> Mode<'a> for &'a mut Admission<'_, OBSERVE> {
+impl<'a, B: BindingObserver> Mode<'a> for &'a mut Admission<B> {
 	type Error = Infallible;
 	type Matrix = crate::vm::MatrixHandler<Self::Backend>;
 	// A type parameter only. No backend is constructed or called.
 	type Backend = crate::vm::prepared::NoBackend;
 	const REPLAY: bool = false;
-	const OBSERVE: bool = OBSERVE;
+	const OBSERVE: bool = B::ENABLED;
 
 	fn observing(&self) -> bool {
-		OBSERVE && self.observe.0.is_some()
+		self.bindings.active()
 	}
 	fn observe(&mut self, event: AdmissionEvent<'_>) -> bool {
-		self.observe.send(event)
+		self.bindings.send(event)
 	}
 	fn entered(&mut self, start: usize) {
 		// Entering the caller already consumed steps. A reference write
@@ -150,17 +172,6 @@ fn eligible(owner: &crate::ssa::VerifiedRoutineProgram) -> Result<(), RuntimeErr
 	Ok(())
 }
 
-fn profiles(
-	mut observe: impl FnMut(ProfileOperation<'_>),
-) -> impl FnMut(AdmissionEvent<'_>) -> ControlFlow<()> {
-	move |event| {
-		if let AdmissionEvent::Profile(operation) = event {
-			observe(operation);
-		}
-		ControlFlow::Continue(())
-	}
-}
-
 impl PreparedDispatch {
 	/// Charge only storage beyond the existing dispatch and verified owner.
 	/// The run's interpreter limits remain independent of the enclosing
@@ -177,9 +188,9 @@ impl PreparedDispatch {
 		limits: InterpreterLimits,
 		allowance: usize,
 		matrix: Option<M>,
-		observe: impl FnMut(ProfileOperation<'_>),
+		mut observe: impl FnMut(ProfileOperation<'_>),
 	) -> super::Result<PreparedDispatch<Closed<M>>> {
-		self.admit_closed::<_, false>(limits, allowance, matrix, false, profiles(observe))
+		self.admit_closed(limits, allowance, matrix, false, (), |(), op| observe(op))
 	}
 
 	/// Stream evaluated bindings during the same checks that close the
@@ -195,9 +206,18 @@ impl PreparedDispatch {
 		limits: InterpreterLimits,
 		allowance: usize,
 		matrix: Option<M>,
-		observe: impl FnMut(AdmissionEvent<'_>) -> ControlFlow<()>,
+		mut observe: impl FnMut(AdmissionEvent<'_>) -> ControlFlow<()>,
 	) -> super::Result<PreparedDispatch<Closed<M>>> {
-		self.admit_closed::<_, true>(limits, allowance, matrix, false, observe)
+		self.admit_closed(
+			limits,
+			allowance,
+			matrix,
+			false,
+			Observation(Some(&mut observe)),
+			|bindings, op| {
+				bindings.send(AdmissionEvent::Profile(op));
+			},
+		)
 	}
 
 	/// Retain only the displacement recorded in this publication. The
@@ -212,21 +232,22 @@ impl PreparedDispatch {
 		limits: InterpreterLimits,
 		allowance: usize,
 		matrix: Option<M>,
-		observe: impl FnMut(ProfileOperation<'_>),
+		mut observe: impl FnMut(ProfileOperation<'_>),
 	) -> super::Result<PreparedDispatch<Closed<M>>> {
 		if self.snapshot() != run.verified.snapshot() {
 			return Err(invalid());
 		}
-		self.admit_closed::<_, false>(limits, allowance, matrix, true, profiles(observe))
+		self.admit_closed(limits, allowance, matrix, true, (), |(), op| observe(op))
 	}
 
-	fn admit_closed<M: Copy, const OBSERVE: bool>(
+	fn admit_closed<M: Copy, B: BindingObserver>(
 		&self,
 		limits: InterpreterLimits,
 		allowance: usize,
 		matrix: Option<M>,
 		projected: bool,
-		mut observe: impl FnMut(AdmissionEvent<'_>) -> ControlFlow<()>,
+		bindings: B,
+		mut profile: impl FnMut(&mut B, ProfileOperation<'_>),
 	) -> super::Result<PreparedDispatch<Closed<M>>> {
 		if self.projected() != projected {
 			return Err(RuntimeError::bare(RuntimeCause::InvalidVerifiedProgram(
@@ -277,10 +298,10 @@ impl PreparedDispatch {
 		budget.admit(0)?;
 		let starts =
 			super::super::super::storage::reserve(suspended).map_err(RuntimeError::bare)?;
-		let mut admission = Admission::<OBSERVE> {
+		let mut admission = Admission {
 			starts,
 			sites,
-			observe: Observation(Some(&mut observe)),
+			bindings,
 		};
 		let mut coherent = layout.coherent(run, limits)?;
 		let mut workspace = Workspace::new(
@@ -303,7 +324,7 @@ impl PreparedDispatch {
 		drop(admission.starts);
 		budget.live = 0;
 		let (active, budget) = Active::discover(self, admission.sites, budget, |op| {
-			admission.observe.send(AdmissionEvent::Profile(op));
+			profile(&mut admission.bindings, op);
 		})?;
 		if !active.matrices.is_empty() && matrix.is_none() {
 			return Err(RuntimeError::bare(RuntimeCause::Unsupported("matrix")));
