@@ -198,7 +198,7 @@ impl Common {
 		pending: &Pending<'_>,
 		output_bytes: usize,
 		storage_bytes: usize,
-	) -> Result<[u8; 32]> {
+	) -> Result<([u8; 32], usize)> {
 		self.bytes(&[0])?;
 		let closed = &pending.plan.dispatch;
 		// Counting the active subset visits all the publication's rows.
@@ -209,7 +209,8 @@ impl Common {
 				.dispatch()
 				.prepared_routine_profiles(),
 		)?;
-		self.index(closed.prepared_routine_profiles())?;
+		let profiles = closed.prepared_routine_profiles();
+		self.index(profiles)?;
 		let source = pending.source();
 		// The live owner and all uploads have reservations at this point.
 		// Give every physical operand the same allocation namespace as
@@ -251,6 +252,6 @@ impl Common {
 			self.index(pair)?;
 		}
 		crate::output_storage::stream(pending.output(), output_bytes, |bytes| self.bytes(bytes))?;
-		Ok(self.digest.finalize())
+		Ok((self.digest.finalize(), profiles))
 	}
 }

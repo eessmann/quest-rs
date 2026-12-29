@@ -440,4 +440,5 @@ fn jobs_and_borrowed_jobs_cannot_cross_threads() {
 	let _ = <&'static super::Job<'static> as AmbiguousIfSend<_>>::check;
 }
 
+mod preparation;
 mod registers;

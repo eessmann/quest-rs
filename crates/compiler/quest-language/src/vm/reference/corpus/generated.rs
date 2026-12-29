@@ -172,8 +172,11 @@ fn generated_language_inputs_obey_admission_and_runtime_limits() -> Result<()> {
 			"if (flag) { x q; } else { h q; }".repeat(150)
 		),
 	)?;
-	check(
-		"output storage",
-		&format!("qubit q; h q; output bool {}=true;", "a".repeat(1024)),
-	)
+	for len in [1024, 1 << 20] {
+		check(
+			"output storage",
+			&format!("qubit q; h q; output bool {}=true;", "a".repeat(len)),
+		)?;
+	}
+	Ok(())
 }

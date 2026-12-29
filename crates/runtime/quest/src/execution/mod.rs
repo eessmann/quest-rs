@@ -32,13 +32,6 @@ pub use matrix::{
 #[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
 pub use region::{AdmittedPlan, PreparedRegion};
 #[cfg(all(feature = "mpi", quest_native_mpi))]
-#[cfg_attr(
-	not(test),
-	expect(
-		unused_imports,
-		reason = "the private job connects preparation in #212"
-	)
-)]
 #[expect(
 	clippy::redundant_pub_crate,
 	reason = "keep coherent admission private across the upcoming job switch"

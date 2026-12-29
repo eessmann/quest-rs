@@ -177,6 +177,8 @@ operations! {
 	TransportProbe,
 	/// Collectively retire a job-owned register.
 	ReleaseRegister,
+	/// Collectively retire a job-owned coherent plan.
+	ReleasePlan,
 	// Test-only operations follow all normal operation codes.
 	@tests
 	ReadAmplitude,

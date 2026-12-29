@@ -39,6 +39,7 @@ struct Plan<'env> {
 struct Pending<'env> {
 	native: Admitted,
 	plan: Plan<'env>,
+	encoded_limit: usize,
 	_uploads: Reservation<'env>,
 }
 
@@ -50,6 +51,7 @@ pub(crate) use agreement::Limits;
 pub(crate) struct Admission<'env, S> {
 	pending: Pending<'env>,
 	digest: [u8; 32],
+	profiles: usize,
 	slot: S,
 }
 
@@ -57,6 +59,14 @@ impl<'env, S> Admission<'env, S> {
 	pub(crate) const fn digest(&self) -> &[u8; 32] {
 		&self.digest
 	}
+	pub(crate) const fn preparation_report(&self) -> crate::PreparationReport {
+		self.pending.preparation_report()
+	}
+
+	pub(crate) const fn prepared_routine_profiles(&self) -> usize {
+		self.profiles
+	}
+
 	pub(crate) fn materialize(self) -> Result<(Prepared<'env>, S)> {
 		Ok((self.pending.materialize()?, self.slot))
 	}
@@ -118,14 +128,15 @@ impl RuntimeResources {
 			library,
 			|event| common.observe(event),
 		)?;
-		let digest = common.finish(
+		let (digest, profiles) = common.finish(
 			&pending,
-			limits.output_bytes,
+			pending.encoded_limit.min(limits.output_bytes),
 			inputs.remaining_in(self).available,
 		)?;
 		Ok(Admission {
 			pending,
 			digest,
+			profiles,
 			slot,
 		})
 	}
@@ -157,13 +168,13 @@ impl RuntimeResources {
 			return Err(Error::RegisterMismatch);
 		}
 		checked::charge_source(&mut requests, &source, dispatch)?;
+		let remaining = requests.remaining()?;
 		let partition = Partition::observed(deployment)?;
 		let mut observed = Ok(());
 		let handler: Matrix = matrix;
 		// close charges its own inline size before the first allocation.
 		// Only that operation gets to credit the prepaid size.
-		let allowance = requests
-			.remaining()?
+		let allowance = remaining
 			.checked_add(closed_handle)
 			.ok_or(Error::Overflow)?;
 		let closed = dispatch
@@ -196,6 +207,13 @@ impl RuntimeResources {
 				.ok_or(Error::Overflow)?,
 		)?;
 		let output_bytes = closed.output_storage().ok_or(Error::Overflow)?;
+		// Preserve the v2 encoded-size cutoff after source and output.
+		// The encoder streams directly. Only the actual remaining balance
+		// after native reservations and pending uploads funds digest scratch.
+		let encoded_limit = remaining.checked_sub(output_bytes).ok_or(Error::Budget {
+			requested: output_bytes,
+			available: remaining,
+		})? / 4;
 		let operations = PreparedOperations::active(&mut requests, dispatch, &closed)?;
 		let native = requests.admit()?;
 		let (reservation, uploads) = native.reserve(self)?;
@@ -203,6 +221,7 @@ impl RuntimeResources {
 		let report = native.preparation_report();
 		Ok(Pending {
 			native,
+			encoded_limit,
 			plan: Plan {
 				source,
 				dispatch: closed,
