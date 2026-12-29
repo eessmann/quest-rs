@@ -1,13 +1,18 @@
 # Divergence and panics abort the job while MPI is live
 
-Once ranks may have diverged, quest-rs aborts the whole MPI job instead of returning an error. Only a failed local admission before a collective step's commit point is recoverable: it becomes a rejection that every rank agrees on, and the job continues. Everything else aborts:
+Once ranks may have diverged, quest-rs aborts the whole MPI world, including
+independent groups. Before commitment, local refusal and unequal common
+inputs are recoverable rejections. In particular the
+[distributed job](0042-scope-each-distributed-job-to-one-rank-group.md)
+compares the selected prepared owner and register as run inputs. The
+following failures require a job abort.
 - a handshake mismatch (different operation, sequence number or resource on different ranks), because the ranks' program order has diverged, and whatever they do next, including collective teardown, can hang;
 - any failure after a step's commit point, including the rejection of a step nested inside a native effect;
 - a failure inside an exchange, because peers may be blocked mid-exchange. Once an exchange has returned on a rank, no peer waits on that rank, so its later failures in the same phase are rejections like any other;
 - one rank tearing down a collective owner while its peers are elsewhere (teardown is itself a step, so its handshake mismatches);
-- any panic on any thread while the MPI runtime is live. `MpiRuntime::initialize` installs a panic hook that calls `MPI_Abort` on `MPI_COMM_WORLD`. The hook runs before unwinding starts, so it covers `panic = "abort"` builds too.
+- any panic on any thread while the MPI runtime is live. The runtime installs a panic hook that calls `MPI_Abort` on `MPI_COMM_WORLD`. The hook runs before unwinding starts, so it covers `panic = "abort"` builds too.
 
-Every abort first logs one line with the rank, the step's operation and the cause. When several threads of one rank abort together, the first one's line stands for all of them.
+Every abort first logs one line with the rank, the step's operation and sequence where available, and the cause. When several threads of one rank abort together, the first one's line stands for all of them.
 
 ## Considered Options
 

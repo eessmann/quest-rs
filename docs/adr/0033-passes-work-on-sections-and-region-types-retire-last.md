@@ -13,7 +13,8 @@ The optimiser is split between finite regions and structured programs. Exact rew
 
 ### Order
 
-Each step merges on its own, passes its tests and removes what it replaces.
+Each step runs its acceptance checks and removes what it replaces.
+The map keeps its blocking order even when a capability spans merges.
 
 | Step | What lands |
 |---|---|
@@ -41,6 +42,28 @@ custom amplitude kernels and keep coherent state preparation inside the
 circuit. Preserve the logical query count and report preparation time,
 warm time, executed gates
 and peak storage. A measured slowdown for this transition is permitted.
+
+### Temporary breaks
+
+The [migration rule](https://github.com/eessmann/quest-rs/issues/108#issuecomment-8182051770)
+applies throughout the map. A direct replacement may leave a capability
+unavailable across issues and pull requests. Public signatures may change.
+Retire obsolete callers with the path. Keep independent checks and fixtures.
+Add no [compatibility layer](0001-no-compatibility-shims.md), temporary
+flag, fabricated result or silent fallback.
+
+Before removing a path, record the affected workflow, last working
+revision or fixture, why direct replacement is preferable, the restoring
+issue and checks to rerun. Carry this record into the pull request.
+Continue acceptance runs and distinguish passes, failures and unavailable
+workflows. Record missing baselines. Close each gap only after its public
+replacement passes those checks. Recheck all deferred capabilities by
+the end of the map, including final builder callers.
+
+The [distributed job migration](../distributed-job-migration.md)
+applies this rule to step 4 and QSVT. Preserve backend state ownership,
+independent verification, every complex amplitude including global
+phase, exact outputs and seeded samples throughout.
 
 ### Carry the checks through the migration
 
