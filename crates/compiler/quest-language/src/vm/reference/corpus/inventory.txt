@@ -2,7 +2,7 @@ Run Rej Gen Cap  Source
   8   0   0   0  crates/compiler/quest-compile/src/classical/linear/tests.rs
  13   0   0   0  crates/compiler/quest-compile/src/optimizer_contracts/portable/structured/tests.rs
   7   0   0   0  crates/compiler/quest-compile/src/optimizer_contracts/target_execution/tests.rs
-  1   0   0   0  crates/compiler/quest-compile/src/optimizer_contracts/target_execution/tests/columns.rs
+  2   0   0   0  crates/compiler/quest-compile/src/optimizer_contracts/target_execution/tests/columns.rs
   2   0   0   0  crates/compiler/quest-compile/src/structured/coherent.rs
   9   0   0   0  crates/compiler/quest-compile/src/structured/edit/tests.rs
  11   0   0   0  crates/compiler/quest-compile/src/structured/exact/pass/tests.rs

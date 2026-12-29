@@ -89,7 +89,7 @@ impl BoundPower {
 		dispatches_per_broadcast: usize,
 		remaining: usize,
 	) -> Result<Broadcast, RuntimeCause<E>> {
-		self.admit(width, dispatches_per_broadcast, remaining, self.adjoint)
+		self.admit(width, dispatches_per_broadcast, remaining, true)
 	}
 
 	fn admit<E>(
@@ -105,11 +105,24 @@ impl BoundPower {
 			.ok_or(RuntimeCause::StepLimit)?;
 		Ok(Broadcast {
 			steps,
-			width,
-			count: if steps == 0 { 0 } else { self.count },
-			adjoint: self.adjoint,
-			reverse_lanes,
+			order: self.order(width, work != 0, reverse_lanes),
 		})
+	}
+
+	// A checked closed invocation already paid for its dispatches. Recreate
+	// only the lane order for these actual operands and this visit's power.
+	pub(super) const fn order(
+		self,
+		width: NonZeroUsize,
+		nonempty: bool,
+		reverse: bool,
+	) -> LaneOrder {
+		LaneOrder {
+			width,
+			count: if nonempty { self.count } else { 0 },
+			adjoint: self.adjoint,
+			reverse_lanes: reverse && self.adjoint,
+		}
 	}
 }
 
@@ -118,6 +131,11 @@ impl BoundPower {
 #[derive(Clone, Copy)]
 pub struct Broadcast {
 	steps: usize,
+	pub(super) order: LaneOrder,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct LaneOrder {
 	width: NonZeroUsize,
 	count: usize,
 	adjoint: bool,
@@ -130,9 +148,14 @@ impl Broadcast {
 	}
 
 	pub(crate) fn lanes(self) -> impl Iterator<Item = (usize, bool)> {
+		self.order.lanes()
+	}
+}
+
+impl LaneOrder {
+	pub(super) fn lanes(self) -> impl Iterator<Item = (usize, bool)> {
 		self.ordered_lanes(self.count)
 	}
-
 	/// A one-lane broadcast keeps the same actual wires on every visit.
 	/// Wider broadcasts must finish each full sequence before repeating.
 	pub(super) fn lane_runs(self) -> impl Iterator<Item = (usize, bool, usize)> {

@@ -31,6 +31,7 @@ rustix = { workspace = true, features = ["std", "process"], optional = true }
 workspace = true
 
 [dev-dependencies]
+allocation-counter.workspace = true
 criterion.workspace = true
 googletest = { workspace = true }
 proptest = { workspace = true }

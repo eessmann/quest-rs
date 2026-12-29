@@ -44,7 +44,7 @@ struct Dispatch {
 }
 
 impl Selected {
-	pub const fn dispatch(&self) -> &PreparedDispatch {
+	const fn dispatch(&self) -> &PreparedDispatch {
 		&self.dispatch.prepared
 	}
 

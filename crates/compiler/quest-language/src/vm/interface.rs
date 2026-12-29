@@ -129,9 +129,9 @@ pub trait QuantumBackend {
 
 /// Optional operations admitted for this particular checked owner.
 /// Both successors count, even when one is never taken on this run.
-pub(super) struct Handlers<'a, B: QuantumBackend> {
+pub(super) struct Handlers<'a, B: QuantumBackend, M = MatrixHandler<B>> {
 	pub program: &'a ssa::VerifiedRoutineProgram,
-	pub matrix: Option<MatrixHandler<B>>,
+	pub matrix: Option<M>,
 	pub channel: Option<ChannelHandler<B>>,
 }
 

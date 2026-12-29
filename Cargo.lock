@@ -2523,6 +2523,7 @@ dependencies = [
 name = "quest-compile"
 version = "0.1.0"
 dependencies = [
+ "allocation-counter",
  "codespan-reporting",
  "criterion",
  "dashu-base",

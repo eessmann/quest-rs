@@ -74,6 +74,14 @@ impl<'a> Replay<'_, 'a> {
 	pub const fn wire_slots(&self) -> (&'a [usize], &'a [usize]) {
 		(self.active.formals, self.active.slots)
 	}
+	pub(in crate::vm) fn nonempty(&self) -> Result<bool> {
+		let root = self.bindings.stack.first().ok_or("missing root")?;
+		self.bindings
+			.nonempty
+			.get(root.id.index())
+			.copied()
+			.ok_or("root activity")
+	}
 	pub const fn body(&self) -> &'a CoherentBody {
 		self.active.body
 	}
@@ -216,16 +224,20 @@ impl<'b, 'a> Session<'b, 'a> {
 		call: super::Invocation<'_>,
 		checked: &Checked,
 	) -> Result<Admitted<'b, 'a>> {
+		self.steps = checked.steps;
+		Ok(Admitted {
+			replay: self.resume(call)?,
+			broadcast: checked.broadcast,
+		})
+	}
+
+	pub(super) fn resume(mut self, call: super::Invocation<'_>) -> Result<Replay<'b, 'a>> {
 		self.bind_root::<Infallible>(call)
 			.map_err(|_| "admitted root arguments changed")?;
 		let active = self.recompute(call.routine)?;
-		self.steps = checked.steps;
-		Ok(Admitted {
-			replay: Replay {
-				bindings: self,
-				active,
-			},
-			broadcast: checked.broadcast,
+		Ok(Replay {
+			bindings: self,
+			active,
 		})
 	}
 }

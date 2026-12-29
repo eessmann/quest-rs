@@ -1,10 +1,10 @@
 //! Discover coherent profiles in decreasing verified call depth. Every
 //! caller precedes its callees, so a pending key has all its uses by the
 //! time we visit it and can then be dropped. No recursion or path list.
+pub(super) mod closed;
 pub(super) mod finite;
 use super::{
-	DispatchId, Fault, K, Position, PublicationId, RuntimeCause, RuntimeError,
-	VerifiedRoutineProgram,
+	DispatchId, K, Position, PublicationId, RuntimeCause, RuntimeError, VerifiedRoutineProgram,
 };
 use crate::vm::prepared::Site as GateSite;
 use crate::{
@@ -25,6 +25,7 @@ pub(in crate::vm) struct ProfileId(usize);
 
 #[derive(Debug)]
 enum Site {
+	Displaced,
 	Builtin { width: usize },
 	Call(ProfileId),
 }
@@ -84,6 +85,10 @@ impl Profiles {
 		Some(&self.sites.get(index)?.1)
 	}
 
+	pub(super) fn displaced(&self, position: Position) -> bool {
+		matches!(self.site(position), Some(Site::Displaced))
+	}
+
 	pub fn call(&self, publication: PublicationId, position: Position) -> Option<PreparedCall<'_>> {
 		let &Site::Call(id) = self.site(position)? else {
 			return None;
@@ -110,7 +115,7 @@ impl Profiles {
 				Site::Builtin { width } => {
 					Some((GateSite::Procedure(position.0.index(), position.1), width))
 				}
-				Site::Call(_) => None,
+				Site::Call(_) | Site::Displaced => None,
 			});
 		builtins.chain(self.rows.iter().enumerate().flat_map(|(id, row)| {
 			row.steps
@@ -175,15 +180,15 @@ impl PreparedCall<'_> {
 }
 
 fn storage() -> RuntimeError<Infallible> {
-	Fault::bare(RuntimeCause::StorageLimit).finish()
+	RuntimeError::bare(RuntimeCause::StorageLimit)
 }
 
 fn invalid() -> RuntimeError<Infallible> {
-	Fault::bare(RuntimeCause::InvalidVerifiedProgram("profile reference")).finish()
+	RuntimeError::bare(RuntimeCause::InvalidVerifiedProgram("profile reference"))
 }
 
 fn allocation(_: std::collections::TryReserveError) -> RuntimeError<Infallible> {
-	Fault::bare(RuntimeCause::Allocation).finish()
+	RuntimeError::bare(RuntimeCause::Allocation)
 }
 
 // As in the verification storage model, reserve a full root, then one
@@ -308,12 +313,24 @@ impl<'a> Walk<'a> {
 	) -> Result<()> {
 		// The queue orders all profiles of a definition consecutively.
 		let mut previous = None;
-		while let Some(((_, routine, signs), (id, visits))) = self.pending.pop_first() {
+		self.drain_with(|walk, id, routine, signs, visits| {
 			let shared = previous
 				.filter(|&(last, _)| last == routine)
 				.map(|(_, id)| id);
-			self.visit(id, routine, &signs, shared, visits, &mut observe)?;
+			walk.visit(id, routine, signs, shared, visits, &mut observe)?;
 			previous = Some((routine, id));
+			Ok(())
+		})
+	}
+
+	// Callers have strictly greater verified depth than their children.
+	// Pop only after all incoming active widths have been combined.
+	fn drain_with(
+		&mut self,
+		mut visit: impl FnMut(&mut Self, ProfileId, RoutineId, &[bool], Option<usize>) -> Result<()>,
+	) -> Result<()> {
+		while let Some(((_, routine, signs), (id, visits))) = self.pending.pop_first() {
+			visit(self, id, routine, &signs, visits)?;
 			self.budget.live = self
 				.budget
 				.live
@@ -341,11 +358,8 @@ impl<'a> Walk<'a> {
 			row.width = row.width.max(width);
 			return Ok(id);
 		}
-		let count = self.pending.len().checked_add(1).ok_or_else(storage)?;
-		self.budget.pending = self.budget.pending.max(tree::<(Key, Pending)>(count)?);
-		let extra = key.2.capacity();
-		self.budget.admit(extra)?;
-		self.budget.live = self.budget.live.checked_add(extra).ok_or_else(storage)?;
+		self.reserve_key(&key)?;
+		let rows = &mut self.profiles.rows;
 		if rows.len() == rows.capacity() {
 			let more = self.budget.grow(rows)?;
 			rows.try_reserve_exact(more).map_err(allocation)?;
@@ -357,6 +371,15 @@ impl<'a> Walk<'a> {
 		});
 		self.pending.insert(key, (id, visits));
 		Ok(id)
+	}
+
+	fn reserve_key(&mut self, key: &Key) -> Result<()> {
+		let count = self.pending.len().checked_add(1).ok_or_else(storage)?;
+		self.budget.pending = self.budget.pending.max(tree::<(Key, Pending)>(count)?);
+		let extra = key.2.capacity();
+		self.budget.admit(extra)?;
+		self.budget.live = self.budget.live.checked_add(extra).ok_or_else(storage)?;
+		Ok(())
 	}
 
 	fn matrix(&mut self, capture: usize, signs: Vec<bool>) -> Result<&'a NumericalOperator> {
@@ -456,14 +479,14 @@ impl<'a> Walk<'a> {
 			.checked_add(body.phase.len())
 			.ok_or_else(storage)?;
 		let mut steps = self.budget.reserve(count)?;
-		for item in &body.instructions {
+		for (request, repeat) in operations(body, inherited) {
 			use profile::Step as Request;
-			let count = visits.and_then(|n| n.checked_mul(item.modifiers.repeat.get()));
+			let count = visits.and_then(|n| n.checked_mul(repeat));
 			let child = |walk: &mut Self, edge: profile::Child<'_>| {
 				let total = count.and_then(|n| n.checked_mul(edge.visits));
 				walk.include(edge.id, walk.budget.signs(edge.signs)?, width, total)
 			};
-			steps.push(match profile::step(item, inherited) {
+			steps.push(match request {
 				Request::Matrix(capture, signs) => {
 					let matrix = self.matrix(capture, self.budget.signs(signs)?)?;
 					observe(ProfileOperation::Matrix(matrix, signs), count);
@@ -480,25 +503,33 @@ impl<'a> Walk<'a> {
 				Request::Skip => Step::Other,
 			});
 		}
-		for term in &body.phase {
-			steps.push(if term.repeat.get() == 0 {
-				Step::Other
-			} else {
-				observe(
-					ProfileOperation::Gate(GateKind::GlobalPhase, Signs::new(inherited, &[])),
-					visits.and_then(|n| n.checked_mul(term.repeat.get())),
-				);
-				self.gate(
-					previous,
-					steps.len(),
-					GateKind::GlobalPhase,
-					std::slice::from_ref(&term.angle),
-				)?
-			});
-		}
 		self.profiles.rows.get_mut(id.0).ok_or_else(invalid)?.steps = steps;
 		Ok(())
 	}
+}
+
+// The dispatch ID addresses this exact order. Even a skipped phase
+// keeps its place, so the next phase never acquires the wrong lane.
+fn operations<'a>(
+	body: &'a crate::ssa::CoherentBody,
+	inherited: &'a [bool],
+) -> impl Iterator<Item = (profile::Step<'a>, usize)> {
+	body.instructions
+		.iter()
+		.map(move |item| (profile::step(item, inherited), item.modifiers.repeat.get()))
+		.chain(body.phase.iter().map(move |term| {
+			let repeat = term.repeat.get();
+			let step = if repeat == 0 {
+				profile::Step::Skip
+			} else {
+				profile::Step::Gate(
+					GateKind::GlobalPhase,
+					std::slice::from_ref(&term.angle),
+					Signs::new(inherited, &[]),
+				)
+			};
+			(step, repeat)
+		}))
 }
 
 fn active(count: &Repetition) -> bool {
@@ -534,7 +565,10 @@ pub(super) fn discover(
 	for block in program.reachable_blocks() {
 		for (index, item) in block.instructions.iter().enumerate() {
 			let site = match &item.kind {
-				K::Gate { .. } if projection.is_some_and(|keep| !keep(block.id, index)) => continue,
+				K::Gate { .. } if projection.is_some_and(|keep| !keep(block.id, index)) => {
+					// Preserve this decision for specialization and closed admission.
+					Site::Displaced
+				}
 				K::Gate { .. } if block.region == table.entry => {
 					candidates = candidates.checked_add(1).ok_or_else(storage)?;
 					continue;

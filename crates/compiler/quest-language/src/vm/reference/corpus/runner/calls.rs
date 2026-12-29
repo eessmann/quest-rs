@@ -505,3 +505,161 @@ fn gate_barrier_keeps_the_original_dispatch_charge_and_diagnostic() -> Result<()
 	}
 	Ok(())
 }
+
+#[gtest]
+fn closed_adjoint_preserves_each_column_and_source_steps() -> Result<()> {
+	let program = program("closed adjoint", REPEATED)?;
+	let limits = InterpreterLimits {
+		steps: 50,
+		..InterpreterLimits::default()
+	};
+	let dispatch = crate::vm::direct::prepared::prepare_dispatch(
+		program.checked.runnable().or_fail()?,
+		limits,
+	)?;
+	let mut closed = dispatch.close(limits, usize::MAX, Trace::MATRIX, |_| {})?;
+	verify_eq!(closed.output().steps, 50)?;
+	for basis in 0..16 {
+		let mut actual = Trace {
+			vector: Vector::new(4, basis, 0),
+			gates: Vec::new(),
+		};
+		let mut expected = actual.clone();
+		let answer = reference::run(
+			&program.original.draft,
+			&mut expected,
+			&RunInputs::default(),
+			&[],
+			limits,
+		);
+		closed.replay(&mut actual)?;
+		verify_eq!(actual.gates.len(), 18)?;
+		verify_eq!(actual.gates, expected.gates)?;
+		compare(
+			(&answer, &expected.vector),
+			(&Ok(closed.output().clone()), &actual.vector),
+		)?;
+	}
+	Ok(())
+}
+
+#[gtest]
+fn closed_admission_keeps_the_first_source_failure_and_context() -> Result<()> {
+	for (text, cutoffs) in [
+		(REPEATED, &[48, 49][..]),
+		("gate fenced a { barrier a; } qubit q; fenced q;", &[7, 8]),
+		(include_str!("shared.qasm"), &[37_873, 37_874]),
+		(
+			"gate late(t) a { rz(1.0/t) a; } qubit q; x q; pow(0) @ late(0.0) q;",
+			&[1_000],
+		),
+	] {
+		let program = program("closed source", text)?;
+		let dispatch = crate::vm::direct::prepared::prepare_dispatch(
+			program.checked.runnable().or_fail()?,
+			InterpreterLimits::default(),
+		)?;
+		for &steps in cutoffs {
+			let limits = InterpreterLimits {
+				steps,
+				..Default::default()
+			};
+			let mut vector = Vector::new(4, 0, 0);
+			let old = reference::run(
+				&program.original.draft,
+				&mut vector,
+				&RunInputs::default(),
+				&[],
+				limits,
+			)
+			.err()
+			.or_fail()?;
+			let mut observations = 0usize;
+			let new = dispatch
+				.close(limits, usize::MAX, Trace::MATRIX, |_| {
+					observations = observations.saturating_add(1);
+				})
+				.err()
+				.or_fail()?;
+			verify_eq!(observations, 0)?;
+			verify_eq!(new.cause.to_string(), old.cause.to_string())?;
+			verify_eq!(
+				(new.span, new.completed_measurements, new.completed_resets),
+				(old.span, 0, 0)
+			)?;
+			verify_eq!(new.instruction.is_some(), old.instruction.is_some())?;
+			let context = |items: &[crate::vm::RuntimeContext]| {
+				items
+					.iter()
+					.map(|x| (x.region.index(), x.block.index()))
+					.collect::<Vec<_>>()
+			};
+			verify_eq!(context(&new.context), context(&old.context))?;
+		}
+	}
+	Ok(())
+}
+
+// H and XH agree on |0> and differ on |1>. A superposed control
+// exposes that relative sign, even in the presence of a global phase.
+#[gtest]
+#[expect(
+	clippy::arithmetic_side_effects,
+	reason = "Negation of a finite coefficient with modulus one half"
+)]
+fn closed_preparations_keep_both_columns_under_control_and_adjoint() -> Result<()> {
+	use std::f64::consts::FRAC_1_SQRT_2;
+	let limits = InterpreterLimits::default();
+	for append_x in [false, true] {
+		for inverse in [false, true] {
+			for positive in [false, true] {
+				let x = if append_x { "x a;" } else { "" };
+				let adj = if inverse { "inv @" } else { "" };
+				let ctrl = if positive { "ctrl" } else { "negctrl" };
+				let text = format!(
+					"gate pulse a {{ gphase(0.375); h a; {x} }} qubit[2] q; {adj} {ctrl} @ pulse q[1], q[0];"
+				);
+				let example = program("coherent preparation", &text)?;
+				let dispatch = crate::vm::direct::prepared::prepare_dispatch(
+					example.checked.runnable().or_fail()?,
+					limits,
+				)?;
+				let mut closed = dispatch.close(limits, usize::MAX, Vector::MATRIX, |_| {})?;
+				let phase = C::from_polar(0.5, if inverse { -0.375 } else { 0.375 });
+				let on = u64::from(positive) << 1;
+				for target in 0..2 {
+					let mut initial = Vector::new(2, target, 0);
+					initial.state = vec![
+						(target, FRAC_1_SQRT_2.into()),
+						(target | 2, FRAC_1_SQRT_2.into()),
+					];
+					closed.replay(&mut initial)?;
+					let column = target ^ u64::from(append_x && inverse);
+					let first = on | u64::from(append_x && !inverse);
+					initial.check(&[
+						((on ^ 2) | target, FRAC_1_SQRT_2.into()),
+						(first, phase),
+						(first ^ 1, if column == 1 { -phase } else { phase }),
+					])?;
+				}
+				for basis in 0..4 {
+					let mut actual = Vector::new(2, basis, 0);
+					let mut expected = actual.clone();
+					let answer = reference::run(
+						&example.original.draft,
+						&mut expected,
+						&RunInputs::default(),
+						&[],
+						limits,
+					);
+					closed.replay(&mut actual)?;
+					compare(
+						(&answer, &expected),
+						(&Ok(closed.output().clone()), &actual),
+					)?;
+				}
+			}
+		}
+	}
+	Ok(())
+}

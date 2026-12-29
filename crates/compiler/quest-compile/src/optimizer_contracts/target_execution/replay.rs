@@ -1,5 +1,6 @@
 //! Bind selected operations to actual wires at the point of execution.
 //! A window is local to one basic block and cannot span a call or edge.
+mod closed;
 use super::Selected;
 use crate::{ControlState, Operation, TargetSnapshotId};
 use quest_language::vm::{
@@ -45,8 +46,12 @@ const fn invalid<E>() -> RuntimeCause<E> {
 	RuntimeCause::InvalidVerifiedProgram("target selection")
 }
 
+const fn wire_bytes(width: usize) -> Option<usize> {
+	width.checked_mul(size_of::<(usize, usize, QuantumControl)>())
+}
+
 pub(super) fn remaining(bytes: usize, width: usize) -> Option<usize> {
-	bytes.checked_sub(width.checked_mul(size_of::<(usize, usize, QuantumControl)>())?)
+	bytes.checked_sub(wire_bytes(width)?)
 }
 
 impl Selected {
@@ -68,8 +73,16 @@ impl Selected {
 
 	/// Native preparation and replay share these exact operations and IDs.
 	pub fn physical(&self) -> impl Iterator<Item = Physical<'_>> {
+		self.physical_if(|_| true)
+	}
+
+	fn physical_if(
+		&self,
+		include: impl Fn(&[crate::StructuredOccurrence]) -> bool,
+	) -> impl Iterator<Item = Physical<'_>> {
 		self.checked
 			.reachable_windows()
+			.filter(move |(_, window)| include(window.inputs()))
 			.flat_map(move |(ordinal, window)| {
 				window
 					.operations()
@@ -95,7 +108,10 @@ impl Selected {
 			.ok_or_else(|| refusal(RuntimeCause::Unsupported("target operation handler")))?;
 		let storage_bytes = remaining(limits.storage_bytes, width)
 			.ok_or_else(|| refusal(RuntimeCause::StorageLimit))?;
-		let mut scratch = Wires::reserve(width)?;
+		let mut products = Products {
+			apply,
+			scratch: Wires::reserve(width)?,
+		};
 		direct::run_projected(
 			runnable,
 			self.dispatch(),
@@ -105,21 +121,46 @@ impl Selected {
 				storage_bytes,
 				..limits
 			},
-			|backend, block, index, request| {
-				let handle = owner.block_handle(block).ok_or_else(invalid)?;
-				let Some(site) = self.checked.site(handle, index).map_err(|_| invalid())? else {
-					return backend.apply_gate(request).map_err(RuntimeCause::Backend);
-				};
-				scratch.bind(site.operands, request)?;
-				if let Some(window) = site.emission {
-					for (index, op) in window.operations().enumerate() {
-						let physical = self.operation(site.ordinal, index, op);
-						apply(backend, scratch.visit(physical)?).map_err(RuntimeCause::Backend)?;
-					}
-				}
-				Ok(())
-			},
+			|backend, block, index, request| products.deliver(self, backend, block, index, request),
 		)
+	}
+}
+
+struct Products<H> {
+	apply: H,
+	scratch: Wires,
+}
+
+impl<H> Products<H> {
+	fn deliver<B: QuantumBackend>(
+		&mut self,
+		selected: &Selected,
+		backend: &mut B,
+		block: quest_language::ssa::BlockId,
+		index: usize,
+		request: GateRequest<'_>,
+	) -> Result<(), RuntimeCause<B::Error>>
+	where
+		H: Fn(&mut B, Visit<'_>) -> Result<(), B::Error>,
+	{
+		let owner = selected.checked.execution().verified();
+		let handle = owner.block_handle(block).ok_or_else(invalid)?;
+		let Some(site) = selected
+			.checked
+			.site(handle, index)
+			.map_err(|_| invalid())?
+		else {
+			return backend.apply_gate(request).map_err(RuntimeCause::Backend);
+		};
+		self.scratch.bind(site.operands, request)?;
+		if let Some(window) = site.emission {
+			for (index, op) in window.operations().enumerate() {
+				let physical = selected.operation(site.ordinal, index, op);
+				(self.apply)(backend, self.scratch.visit(physical)?)
+					.map_err(RuntimeCause::Backend)?;
+			}
+		}
+		Ok(())
 	}
 }
 

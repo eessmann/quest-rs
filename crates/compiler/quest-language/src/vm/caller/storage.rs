@@ -154,13 +154,13 @@ impl Storage {
 	}
 }
 
-pub struct Bindings<'a> {
-	program: &'a VerifiedRoutineProgram,
+pub struct Bindings {
+	program: VerifiedRoutineProgram,
 	limits: InterpreterLimits,
 	storage: Storage,
 	index: Index,
 }
-impl<'a> Bindings<'a> {
+impl Bindings {
 	pub fn storage_bytes(
 		program: &VerifiedRoutineProgram,
 		limits: InterpreterLimits,
@@ -169,7 +169,7 @@ impl<'a> Bindings<'a> {
 		layout.bytes()?.checked_add(layout.index_bytes()?)
 	}
 	pub fn new<E>(
-		program: &'a VerifiedRoutineProgram,
+		program: &VerifiedRoutineProgram,
 		limits: InterpreterLimits,
 	) -> Result<Self, RuntimeError<E>> {
 		let layout = Layout::new(program, limits.call_frames, limits.storage_bytes)
@@ -180,7 +180,7 @@ impl<'a> Bindings<'a> {
 			})
 			.ok_or_else(|| RuntimeError::bare(RuntimeCause::StorageLimit))?;
 		Ok(Self {
-			program,
+			program: program.clone(),
 			limits,
 			storage: Storage::new(&layout)?,
 			index: Index::new(program, &layout)?,
@@ -190,8 +190,17 @@ impl<'a> Bindings<'a> {
 		&mut self,
 		call: Invocation<'_>,
 		progress: Progress<'_>,
-	) -> Result<Admitted<'_, 'a>, RuntimeError<E>> {
+	) -> Result<Admitted<'_, '_>, RuntimeError<E>> {
 		self.storage
-			.admit(self.program, &mut self.index, self.limits, call, progress)
+			.admit(&self.program, &mut self.index, self.limits, call, progress)
+	}
+
+	pub(in crate::vm) fn resume(
+		&mut self,
+		call: Invocation<'_>,
+	) -> Result<super::Replay<'_, '_>, &'static str> {
+		self.storage
+			.session(&self.program, &mut self.index, self.limits)
+			.resume(call)
 	}
 }

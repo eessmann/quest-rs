@@ -6,8 +6,8 @@ mod frame;
 pub(super) mod tests;
 
 use super::{
-	Fault, GateRequest, InterpreterLimits, MatrixHandler, MatrixRequest, QuantumBackend,
-	QuantumControl, RuntimeCause, RuntimeError,
+	Fault, GateRequest, InterpreterLimits, MatrixRequest, QuantumBackend, QuantumControl,
+	RuntimeCause, RuntimeError,
 	caller::{Admitted, Bindings, Invocation, Progress, Replay},
 	direct::prepared::PreparedCall,
 	execution::Wires,
@@ -19,10 +19,9 @@ use crate::{
 };
 use frame::{Child, Event, Frame, Site};
 
-pub(super) struct Coherent<'a, B: QuantumBackend> {
-	bindings: Bindings<'a>,
+pub(super) struct Coherent {
+	bindings: Bindings,
 	scratch: Scratch,
-	matrix: Option<MatrixHandler<B>>,
 }
 
 fn dispatch<B: QuantumBackend>(
@@ -37,9 +36,9 @@ fn dispatch<B: QuantumBackend>(
 	.map_err(RuntimeCause::Backend)
 }
 
-struct Walk<'s, B: QuantumBackend> {
+struct Walk<'s, B: QuantumBackend, M> {
 	scratch: &'s mut Scratch,
-	matrix: Option<MatrixHandler<B>>,
+	matrix: Option<M>,
 	boundary: Option<finite::Boundary<B>>,
 }
 struct Scratch {
@@ -132,13 +131,12 @@ pub(super) fn storage_bytes(
 	.checked_add(scratch)
 }
 
-impl<'a, B: QuantumBackend> Coherent<'a, B> {
-	pub fn new(
-		handlers: &super::interface::Handlers<'a, B>,
+impl Coherent {
+	pub fn new<E>(
+		program: &VerifiedRoutineProgram,
 		limits: InterpreterLimits,
 		external: usize,
-	) -> std::result::Result<Self, RuntimeError<B::Error>> {
-		let program = handlers.program;
+	) -> std::result::Result<Self, RuntimeError<E>> {
 		let layout = Layout::new(program, limits, external)
 			.ok_or_else(|| RuntimeError::bare(RuntimeCause::StorageLimit))?;
 		// Deduct every live replay buffer before caller admission. Its
@@ -157,24 +155,56 @@ impl<'a, B: QuantumBackend> Coherent<'a, B> {
 		Ok(Self {
 			bindings,
 			scratch: Scratch::new(&layout, external)?,
-			matrix: handlers.matrix,
 		})
 	}
 
-	pub fn execute(
+	pub fn check<E>(
+		&mut self,
+		invocation: Invocation<'_>,
+		progress: Progress<'_>,
+	) -> std::result::Result<usize, RuntimeError<E>> {
+		Ok(self.bindings.admit(invocation, progress)?.steps())
+	}
+
+	pub fn replay<
+		B: QuantumBackend,
+		M: Copy + Fn(&mut B, MatrixRequest<'_>) -> std::result::Result<(), B::Error>,
+	>(
+		&mut self,
+		invocation: Invocation<'_>,
+		operands: &[Wires],
+		signs: &[ControlState],
+		prepared: Option<PreparedCall<'_>>,
+		backend: &mut B,
+		matrix: Option<M>,
+	) -> Result<(), B::Error> {
+		let replay = self.bindings.resume(invocation).map_err(invalid)?;
+		let order =
+			invocation
+				.power
+				.order(invocation.width, replay.nonempty().map_err(invalid)?, true);
+		Walk {
+			scratch: &mut self.scratch,
+			matrix,
+			boundary: None,
+		}
+		.emit((order, replay), operands, signs, prepared, backend)
+	}
+
+	pub fn execute<B: QuantumBackend>(
 		&mut self,
 		invocation: Invocation<'_>,
 		progress: Progress<'_>,
 		operands: &[Wires],
 		signs: &[ControlState],
-		prepared: Option<PreparedCall<'a>>,
+		prepared: Option<PreparedCall<'_>>,
 		backend: &mut B,
 	) -> std::result::Result<usize, RuntimeError<B::Error>> {
 		let admitted = self.bindings.admit(invocation, progress)?;
 		let steps = admitted.steps();
 		Walk {
 			scratch: &mut self.scratch,
-			matrix: self.matrix,
+			matrix: B::MATRIX,
 			boundary: None,
 		}
 		.run(admitted, operands, signs, prepared, backend)
@@ -197,7 +227,11 @@ impl Scratch {
 	}
 }
 
-impl<B: QuantumBackend> Walk<'_, B> {
+impl<
+	B: QuantumBackend,
+	M: Copy + Fn(&mut B, MatrixRequest<'_>) -> std::result::Result<(), B::Error>,
+> Walk<'_, B, M>
+{
 	fn run<'a>(
 		&mut self,
 		admitted: Admitted<'_, 'a>,
@@ -206,7 +240,24 @@ impl<B: QuantumBackend> Walk<'_, B> {
 		prepared: Option<PreparedCall<'a>>,
 		backend: &mut B,
 	) -> Result<(), B::Error> {
-		let (broadcast, mut replay) = admitted.into_replay();
+		let (broadcast, replay) = admitted.into_replay();
+		self.emit(
+			(broadcast.order, replay),
+			operands,
+			signs,
+			prepared,
+			backend,
+		)
+	}
+
+	fn emit<'a>(
+		&mut self,
+		(order, mut replay): (super::repetition::LaneOrder, Replay<'_, 'a>),
+		operands: &[Wires],
+		signs: &[ControlState],
+		prepared: Option<PreparedCall<'a>>,
+		backend: &mut B,
+	) -> Result<(), B::Error> {
 		let (formals, slots) = replay.wire_slots();
 		let (actuals, controls) = operands
 			.split_at_checked(formals.len())
@@ -215,7 +266,7 @@ impl<B: QuantumBackend> Walk<'_, B> {
 			return Err(invalid("control arity"));
 		}
 		self.scratch.stack.clear();
-		for (lane, adjoint, visits) in broadcast.lane_runs() {
+		for (lane, adjoint, visits) in order.lane_runs() {
 			for (&formal, wire) in formals.iter().zip(actuals) {
 				*self
 					.scratch
@@ -323,6 +374,9 @@ impl<B: QuantumBackend> Walk<'_, B> {
 
 	fn explicit<'a, E>(&mut self, site: &Site<'a>) -> Result<&'a [usize], E> {
 		let signs = &site.item.modifiers.controls;
+		if signs.is_empty() {
+			return Ok(site.operands);
+		}
 		let n = site.operands.len().saturating_sub(signs.len());
 		let (targets, controls) = site
 			.operands

@@ -150,7 +150,7 @@ impl Call<'_> {
 			completed_resets: 0,
 		};
 		Coherent::new(
-			&crate::vm::interface::Handlers::admit(program)?,
+			crate::vm::interface::Handlers::<B>::admit(program)?.program,
 			self.limits,
 			self.controls.len(),
 		)?

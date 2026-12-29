@@ -2,8 +2,8 @@
 //! operations without executing a program or choosing a path.
 mod profiles;
 use super::{
-	Fault, InterpreterLimits, K, Layout, RunInputs, Runnable, RuntimeCause, RuntimeError,
-	Workspace, checks, classical,
+	InterpreterLimits, K, Layout, RunInputs, Runnable, RuntimeCause, RuntimeError, Workspace,
+	checks, classical,
 	dispatch::{Builtin, Lane},
 };
 #[doc(hidden)]
@@ -90,7 +90,7 @@ impl Occurrence {
 pub(in crate::vm) use profiles::{PreparedCall, ProfileId};
 
 #[derive(Debug)]
-struct Publication {
+pub(super) struct Publication {
 	entry: crate::ssa::BlockId,
 	program: VerifiedRoutineProgram,
 	projected: bool,
@@ -108,26 +108,94 @@ pub enum GateBinding {
 	Dynamic,
 }
 
-/// A publication for a single verified snapshot, including its immutable captures.
-/// Clones share the original lanes and their IDs.
-#[derive(Debug, Clone)]
-pub struct PreparedDispatch(Arc<Publication>);
+/// Type label for a publication awaiting run inputs.
+///
+/// ```compile_fail,E0423
+/// use quest_language::vm::direct::prepared::Prepared;
+/// let forged = Prepared(());
+/// ```
+#[doc(hidden)]
+pub struct Prepared(());
 
-impl PreparedDispatch {
-	// Keep the runnable private. A projected dispatch must never make its
-	// original program available for unfiltered execution.
-	fn runnable(&self) -> Runnable<'_> {
-		Runnable {
-			verified: &self.0.program,
-			entry: self.0.entry,
+/// Type label for a publication admitted for repeated execution.
+/// No state or proof is available through the label.
+///
+/// ```compile_fail,E0423
+/// use quest_language::vm::direct::prepared::Closed;
+/// let forged = Closed::<fn()>(std::marker::PhantomData);
+/// ```
+#[doc(hidden)]
+pub struct Closed<M>(std::marker::PhantomData<fn() -> M>);
+
+/// One immutable publication and the private storage appropriate to its state.
+///
+/// Prepared handles share lanes and IDs. Successful admission grants exclusive
+/// access to replay with the original publication and frozen output.
+///
+/// ```compile_fail,E0599
+/// use quest_language::vm::direct::prepared::PreparedDispatch;
+/// fn unadmitted(d: &PreparedDispatch) {
+///     let _ = d.output();
+/// }
+/// ```
+///
+/// ```compile_fail,E0599
+/// use quest_language::vm::{QuantumBackend, direct::prepared::PreparedDispatch};
+/// fn unadmitted<B: QuantumBackend>(d: &mut PreparedDispatch, b: &mut B) {
+///     let _ = d.replay(b);
+/// }
+/// ```
+///
+/// ```compile_fail,E0616
+/// use quest_language::vm::direct::prepared::{Closed, PreparedDispatch};
+/// fn extract<M>(d: &PreparedDispatch<Closed<M>>) {
+///     let _ = &d.storage;
+/// }
+/// ```
+///
+/// ```compile_fail,E0277
+/// use quest_language::vm::direct::prepared::PreparedDispatch;
+/// struct Unchecked;
+/// fn substitute(_: &PreparedDispatch<Unchecked>) {}
+/// ```
+///
+/// ```compile_fail,E0308
+/// use quest_language::vm::direct::prepared::{Closed, PreparedDispatch};
+/// fn as_open<M>(d: &PreparedDispatch<Closed<M>>) -> &PreparedDispatch { d }
+/// ```
+pub struct PreparedDispatch<S: profiles::closed::State = Prepared> {
+	publication: Arc<Publication>,
+	storage: S::Storage,
+}
+
+impl Clone for PreparedDispatch {
+	fn clone(&self) -> Self {
+		Self {
+			publication: self.publication.clone(),
+			storage: (),
 		}
+	}
+}
+
+impl std::fmt::Debug for PreparedDispatch {
+	fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		formatter
+			.debug_tuple("PreparedDispatch")
+			.field(&self.publication)
+			.finish()
+	}
+}
+
+impl<S: profiles::closed::State> PreparedDispatch<S> {
+	pub(super) fn publication(&self) -> &Publication {
+		&self.publication
 	}
 
 	/// Number of allocated wires, excluding the procedures' reference slots.
 	#[doc(hidden)]
 	#[must_use]
 	pub fn num_qubits(&self) -> Option<usize> {
-		self.0
+		self.publication
 			.program
 			.program()
 			.slots
@@ -139,7 +207,44 @@ impl PreparedDispatch {
 	#[doc(hidden)]
 	#[must_use]
 	pub fn output_storage(&self) -> Option<usize> {
-		crate::vm::storage::output_storage_inner(&self.0.program.program().slots)
+		crate::vm::storage::output_storage_inner(&self.publication.program.program().slots)
+	}
+
+	/// Resolve a lane only within the publication that issued it.
+	#[doc(hidden)]
+	#[must_use]
+	pub fn binding(&self, id: DispatchId) -> Option<GateBinding> {
+		use crate::vm::prepared::Site;
+		Some(match id.site(self.publication.id)? {
+			Site::Builtin(..) => GateBinding::Fixed,
+			Site::Procedure(..) => GateBinding::Dynamic,
+			Site::Coherent(profile, index) => self.publication.profiles.binding(profile, index),
+		})
+	}
+
+	pub(super) fn snapshot(&self) -> SnapshotId {
+		self.publication.program.snapshot()
+	}
+
+	pub(super) fn projected(&self) -> bool {
+		self.publication.projected
+	}
+
+	/// Snapshot storage includes the immutable capture bank. Backends
+	/// retaining this publication charge it once across all signed profiles.
+	#[doc(hidden)]
+	#[must_use]
+	pub fn program_bytes(&self) -> usize {
+		self.publication.program.retained_bytes()
+	}
+}
+
+impl PreparedDispatch {
+	fn new(publication: Publication) -> Self {
+		Self {
+			publication: Arc::new(publication),
+			storage: (),
+		}
 	}
 
 	/// Check an immutable input set once before running a batch.
@@ -148,7 +253,7 @@ impl PreparedDispatch {
 		&self,
 		inputs: &'a RunInputs,
 	) -> Result<super::AdmittedInputs<'a>, RuntimeError<E>> {
-		self.runnable().admit(inputs)
+		self.publication.runnable().admit(inputs)
 	}
 
 	/// Execute a portable dispatch with the checked inputs of this snapshot.
@@ -160,19 +265,7 @@ impl PreparedDispatch {
 		inputs: &super::AdmittedInputs<'_>,
 		limits: InterpreterLimits,
 	) -> Result<super::RunOutput, RuntimeError<B::Error>> {
-		super::run_admitted(self.runnable(), self, backend, inputs, limits)
-	}
-
-	/// Resolve a lane only within the publication that issued it.
-	#[doc(hidden)]
-	#[must_use]
-	pub fn binding(&self, id: DispatchId) -> Option<GateBinding> {
-		use crate::vm::prepared::Site;
-		Some(match id.site(self.0.id)? {
-			Site::Builtin(..) => GateBinding::Fixed,
-			Site::Procedure(..) => GateBinding::Dynamic,
-			Site::Coherent(profile, index) => self.0.profiles.binding(profile, index),
-		})
+		super::run_admitted(self.publication.runnable(), self, backend, inputs, limits)
 	}
 
 	/// Resolved actions of coherent gates, one per definition site.
@@ -180,24 +273,16 @@ impl PreparedDispatch {
 	#[doc(hidden)]
 	#[must_use]
 	pub fn constant_actions(&self) -> &[crate::quantum::GateAction] {
-		&self.0.profiles.actions
+		&self.publication.profiles.actions
 	}
 
 	/// Only these lanes have operands which can be retained by a backend.
 	#[doc(hidden)]
 	pub fn fixed_gates(&self) -> impl Iterator<Item = (DispatchId, GateRequest<'_>)> {
-		self.0
+		self.publication
 			.entries
 			.iter()
-			.flat_map(|entry| entry.requests(self.0.id))
-	}
-
-	pub(super) fn snapshot(&self) -> SnapshotId {
-		self.0.program.snapshot()
-	}
-
-	pub(super) fn projected(&self) -> bool {
-		self.0.projected
+			.flat_map(|entry| entry.requests(self.publication.id))
 	}
 
 	/// Distinct capture and ordered-sign pairs. Both directions use the
@@ -205,45 +290,40 @@ impl PreparedDispatch {
 	pub fn matrices(
 		&self,
 	) -> impl ExactSizeIterator<Item = (usize, &crate::NumericalOperator, &[bool])> {
-		self.0.profiles.matrices()
+		self.publication.profiles.matrices()
 	}
 
 	/// Each reachable channel is already checked against its own tolerance.
 	pub fn channels(&self) -> impl Iterator<Item = (usize, &crate::KrausChannel)> {
-		self.0.program.reachable_channels()
+		self.publication.program.reachable_channels()
 	}
 
 	/// Includes a reset in either successor of a reachable conditional.
 	#[must_use]
 	pub fn requires_reset(&self) -> bool {
-		self.0.program.reachable_reset()
+		self.publication.program.reachable_reset()
 	}
 
 	/// Active coherent definitions and ordered signs, excluding the CFG.
 	#[doc(hidden)]
 	#[must_use]
 	pub fn prepared_routine_profiles(&self) -> usize {
-		self.0.profiles.profile_count()
+		self.publication.profiles.profile_count()
 	}
 
 	/// The number of prepared occurrences, including fixed zero powers.
 	#[must_use]
 	pub fn occurrences(&self) -> usize {
-		self.0.entries.len().saturating_add(self.0.profiles.count())
-	}
-
-	/// Snapshot storage includes the immutable capture bank. Backends
-	/// retaining this publication charge it once across all signed profiles.
-	#[doc(hidden)]
-	#[must_use]
-	pub fn program_bytes(&self) -> usize {
-		self.0.program.retained_bytes()
+		self.publication
+			.entries
+			.len()
+			.saturating_add(self.publication.profiles.count())
 	}
 
 	/// The publication and its retained lanes, excluding the program and run scratch.
 	#[must_use]
 	pub fn retained_bytes(&self) -> usize {
-		self.0.bytes
+		self.publication.bytes
 	}
 
 	/// Report each lane once in ascending ID order. Repeats, adjoints and
@@ -254,20 +334,31 @@ impl PreparedDispatch {
 		self.fixed_gates()
 			.map(|(id, request)| (id, PreparedGate::Fixed(request)))
 			.chain(
-				self.0
+				self.publication
 					.profiles
-					.gates(self.0.id)
+					.gates(self.publication.id)
 					.map(|id| (id, PreparedGate::LateBound)),
 			)
 	}
+}
+
+impl Publication {
+	// Keep the runnable private. A projected dispatch must never make its
+	// original program available for unfiltered execution.
+	const fn runnable(&self) -> Runnable<'_> {
+		Runnable {
+			verified: &self.program,
+			entry: self.entry,
+		}
+	}
 
 	pub(super) fn call(&self, position: Position) -> Option<PreparedCall<'_>> {
-		self.0.profiles.call(self.0.id, position)
+		self.profiles.call(self.id, position)
 	}
 
 	pub(super) fn builtin(&self, position: Position) -> Option<impl Fn(usize) -> DispatchId> {
-		let site = self.0.profiles.builtin(position)?;
-		Some(move |lane| self.0.id.dispatch(site, lane))
+		let site = self.profiles.builtin(position)?;
+		Some(move |lane| self.id.dispatch(site, lane))
 	}
 
 	pub(super) fn fixed(
@@ -275,17 +366,13 @@ impl PreparedDispatch {
 		position: Position,
 	) -> Option<(usize, impl Iterator<Item = (DispatchId, GateRequest<'_>)>)> {
 		let index = self
-			.0
 			.entries
 			.binary_search_by_key(&position, |entry| entry.position)
 			.ok()?;
-		let entry = self.0.entries.get(index)?;
-		let requests = (0..entry.repeat).flat_map(move |_| entry.requests(self.0.id));
+		let entry = self.entries.get(index)?;
+		let requests = (0..entry.repeat).flat_map(move |_| entry.requests(self.id));
 		Some((entry.steps, requests))
 	}
-}
-
-impl Publication {
 	fn reserve(
 		runnable: Runnable<'_>,
 		limit: usize,
@@ -370,15 +457,14 @@ fn prepare(
 		.ok_or_else(storage_limit)?;
 	let publication = Publication::reserve(runnable, limit, limits.storage_bytes, projection)?;
 	if publication.entries.capacity() == 0 {
-		return Ok(PreparedDispatch(Arc::new(publication)));
+		return Ok(PreparedDispatch::new(publication));
 	}
-	specialize(runnable, limits, projection, limit, &layout, publication)
+	specialize(runnable, limits, limit, &layout, publication)
 }
 
 fn specialize(
 	runnable: Runnable<'_>,
 	limits: InterpreterLimits,
-	projection: Option<&Projection<'_>>,
 	limit: usize,
 	layout: &Layout,
 	mut publication: Publication,
@@ -411,7 +497,7 @@ fn specialize(
 		}
 		for (index, item) in block.instructions.iter().enumerate() {
 			if publication.entries.len() == publication.entries.capacity() {
-				return Ok(PreparedDispatch(Arc::new(publication)));
+				return Ok(PreparedDispatch::new(publication));
 			}
 			match &item.kind {
 				K::Constant(_)
@@ -442,7 +528,7 @@ fn specialize(
 						let _ = scratch.check::<Infallible>(
 							frame,
 							table,
-							usize::MAX,
+							Some(usize::MAX),
 							registers,
 							item,
 							operation,
@@ -450,7 +536,10 @@ fn specialize(
 					}
 					continue;
 				}
-				K::Gate { .. } if projection.is_none_or(|keep| keep(block.id, index)) => {
+				K::Gate { .. }
+					if !publication.projected
+						|| !publication.profiles.displaced((block.id, index)) =>
+				{
 					// The checked group records its power only after every
 					// bound and the distinctness check have succeeded.
 					let power = match item
@@ -481,5 +570,5 @@ fn specialize(
 		}
 		registers.pop(previous);
 	}
-	Ok(PreparedDispatch(Arc::new(publication)))
+	Ok(PreparedDispatch::new(publication))
 }

@@ -259,7 +259,7 @@ use quest_language::{
 	syntax,
 	vm::direct::{
 		self,
-		prepared::{PreparedDispatch, prepare_dispatch},
+		prepared::{Closed, Prepared, PreparedDispatch, prepare_dispatch},
 	},
 };
 
@@ -324,7 +324,45 @@ fn a_stale_dispatch_cannot_enter_the_target_even_when_no_gate_changes() -> Resul
 	verify_eq!(plan.rewrites().len(), 0)?;
 	verify_eq!(plan.num_qubits, 1)?;
 	verify_eq!(plan.deployment, options.target().deployment())?;
-	let published = target.structured().or_fail()?.dispatch();
+	let published: &PreparedDispatch<Prepared> = target.structured().or_fail()?.dispatch();
+	let mut closed: PreparedDispatch<Closed<vm::MatrixHandler<Recorder>>> = published.close(
+		InterpreterLimits::default(),
+		usize::MAX,
+		Recorder::MATRIX,
+		|_| {},
+	)?;
+	let id = prepared.gates().next().or_fail()?.0;
+	verify_eq!(closed.gates().next().or_fail()?.0, id)?;
+	verify_true!(closed.binding(id).is_some())?;
+	verify_eq!(closed.num_qubits(), published.num_qubits())?;
+	verify_eq!(closed.program_bytes(), published.program_bytes())?;
+	verify_eq!(closed.output_storage(), published.output_storage())?;
+	let mut backend = Recorder::default();
+	closed.replay(&mut backend)?;
+	verify_eq!(backend.events, ["gate"])?;
+	// A second selection can keep exactly the same lane table. Its
+	// deployment and claim nevertheless belong to another target.
+	let second = first
+		.publication(&path(&first))?
+		.publish_target(&options, &prepared, &ledger)?;
+	let selected = target.structured().or_fail()?;
+	let other = second.structured().or_fail()?;
+	verify_ne!(target.snapshot_id(), second.snapshot_id())?;
+	verify_eq!(other.dispatch().gates().next().or_fail()?.0, id)?;
+	let mut admitted = selected.close(
+		InterpreterLimits::default(),
+		usize::MAX,
+		Recorder::MATRIX,
+		None::<fn(&mut Recorder, super::replay::Visit<'_>) -> io::Result<()>>,
+		|_| {},
+	)?;
+	let mut backend = Recorder::default();
+	verify_true!(other.closed_physical(&admitted).is_err())?;
+	verify_true!(other.replay(&mut admitted, &mut backend).is_err())?;
+	verify_true!(backend.events.is_empty())?;
+	selected.replay(&mut admitted, &mut backend)?;
+	verify_eq!(backend.events, ["gate"])?;
+	drop(second);
 	verify_eq!(
 		published.gates().next().or_fail()?.0,
 		prepared.gates().next().or_fail()?.0
@@ -437,6 +475,78 @@ fn procedures_bind_each_visit_and_keep_source_step_failures_before_emission() ->
 		InterpreterLimits::default(),
 	)?;
 	verify_eq!(recorder.events, ["gate"; 5])?;
+	let exact = InterpreterLimits {
+		steps: total.steps,
+		..Default::default()
+	};
+	let admit = |limits, allowance| {
+		selected.close(
+			limits,
+			allowance,
+			Recorder::MATRIX,
+			Some(observe_pair),
+			|_| {},
+		)
+	};
+	let mut result = None;
+	let setup = allocation_counter::measure(|| {
+		result = Some(admit(exact, usize::MAX));
+	});
+	let mut closed = result.or_fail()??;
+	verify_eq!(closed.dispatch().output(), &total)?;
+	verify_eq!(closed.dispatch().gates().count(), 1)?;
+	verify_eq!(selected.closed_physical(&closed)?.count(), 1)?;
+	let peak = closed.peak_bytes();
+	let retained = closed.retained_bytes();
+	verify_le!(usize::try_from(setup.bytes_max)?, peak)?;
+	verify_le!(usize::try_from(setup.bytes_current)?, retained)?;
+	eprintln!("selected pair, retained {retained}, peak {peak}, {setup:?}");
+	let short = admit(exact, peak.checked_sub(1).or_fail()?)
+		.err()
+		.or_fail()?;
+	verify_true!(matches!(short.cause, vm::RuntimeCause::StorageLimit))?;
+	verify_eq!(admit(exact, peak)?.dispatch().output(), &total)?;
+	// Independently locate the ordinary interpreter's first successful
+	// storage allowance with the same active physical interface.
+	let (mut lo, mut hi) = (0, exact.storage_bytes);
+	while lo < hi {
+		let mid = usize::midpoint(lo, hi);
+		let probe = InterpreterLimits {
+			storage_bytes: mid,
+			..exact
+		};
+		match selected.run(&mut Recorder::default(), &inputs, probe, Some(observe_pair)) {
+			Ok(_) => hi = mid,
+			Err(error) => {
+				verify_true!(matches!(error.cause, vm::RuntimeCause::StorageLimit))?;
+				lo = mid.checked_add(1).or_fail()?;
+			}
+		}
+	}
+	let at_limit = InterpreterLimits {
+		storage_bytes: hi,
+		..exact
+	};
+	verify_eq!(admit(at_limit, peak)?.dispatch().output(), &total)?;
+	let one_short = InterpreterLimits {
+		storage_bytes: hi.checked_sub(1).or_fail()?,
+		..exact
+	};
+	let denied = admit(one_short, peak).err().or_fail()?;
+	verify_true!(matches!(denied.cause, vm::RuntimeCause::StorageLimit))?;
+	for _ in 0..2 {
+		let mut backend = Recorder {
+			events: Vec::with_capacity(3),
+			..Default::default()
+		};
+		let mut result = None;
+		let replay = allocation_counter::measure(|| {
+			result = Some(selected.replay(&mut closed, &mut backend));
+		});
+		result.or_fail()??;
+		verify_eq!(backend.events, ["gate", "1→0", "0→1"])?;
+		verify_eq!(replay.count_total, 0)?;
+	}
 	for steps in 0..=total.steps {
 		let limits = InterpreterLimits {
 			steps,
@@ -445,6 +555,7 @@ fn procedures_bind_each_visit_and_keep_source_step_failures_before_emission() ->
 		let (mut before, mut after) = (Recorder::default(), Recorder::default());
 		let old = direct::run_prepared(runnable, &source, &mut before, &inputs, limits);
 		let new = selected.run(&mut after, &inputs, limits, Some(observe_pair));
+		let admission = admit(limits, peak);
 		let expected = match before.events.len() {
 			0 => vec![],
 			1 | 2 => vec!["gate"],
@@ -455,8 +566,20 @@ fn procedures_bind_each_visit_and_keep_source_step_failures_before_emission() ->
 		verify_eq!(after.events, expected)?;
 		if steps == total.steps {
 			verify_eq!(old?, new?)?;
+			verify_eq!(admission?.dispatch().output(), &total)?;
 		} else {
 			let old = old.err().or_fail()?;
+			let denied = admission.err().or_fail()?;
+			verify_true!(matches!(denied.cause, vm::RuntimeCause::StepLimit))?;
+			verify_eq!(
+				(
+					denied.block,
+					denied.instruction,
+					&denied.span,
+					&denied.context
+				),
+				(old.block, old.instruction, &old.span, &old.context)
+			)?;
 			let new = new.err().or_fail()?;
 			verify_true!(matches!(new.cause, vm::RuntimeCause::StepLimit))?;
 			verify_eq!(
@@ -493,6 +616,33 @@ fn unreachable_products_need_no_handler_and_a_dynamic_entry_still_dispatches() -
 	)?;
 	let mut backend = Recorder::default();
 	selected.run(&mut backend, &args, InterpreterLimits::default(), None)?;
+	let absent = None::<fn(&mut Recorder, super::replay::Visit<'_>) -> io::Result<()>>;
+	let limits = InterpreterLimits::default();
+	let denied = selected
+		.close(limits, usize::MAX, Recorder::MATRIX, absent, |_| {})
+		.err()
+		.or_fail()?;
+	verify_true!(matches!(
+		denied.cause,
+		vm::RuntimeCause::Unsupported("collective runtime inputs")
+	))?;
+	let (bound, _) = input.specialize(
+		&args,
+		true,
+		quest_language::semantic::CompileLimits::default(),
+	)?;
+	let sealed = bound.publication(&path(&bound))?.publish_target(
+		&opts,
+		&dispatch(&bound)?,
+		&BudgetLedger::new(opts.limits()),
+	)?;
+	verify_eq!(sealed.fused_window_count(), 1)?;
+	let ready = sealed.structured().or_fail()?;
+	let mut proof = ready.close(limits, usize::MAX, Recorder::MATRIX, absent, |_| {})?;
+	verify_eq!(ready.closed_physical(&proof)?.count(), 0)?;
+	let mut replayed = Recorder::default();
+	ready.replay(&mut proof, &mut replayed)?;
+	verify_eq!(replayed.events, ["gate"])?;
 	verify_eq!(backend.events, ["gate"])
 }
 
@@ -521,7 +671,7 @@ fn native_charge_and_product_identity_are_local_to_each_publication() -> Result<
 		b.physical().next().or_fail()?.id
 	)?;
 	verify_eq!(a.additional_bytes(), b.additional_bytes())?;
-	for plan in [a, b] {
+	for (plan, wrong) in [(a, b), (b, a)] {
 		let mut observed = Recorder::default();
 		let handler = |backend: &mut Recorder, _: super::replay::Visit<'_>| {
 			backend.events.push("product");
@@ -534,6 +684,43 @@ fn native_charge_and_product_identity_are_local_to_each_publication() -> Result<
 			Some(handler),
 		)?;
 		verify_eq!(observed.events, ["capture zero", "product"])?;
+		let limits = InterpreterLimits::default();
+		let no_matrix = plan
+			.close(
+				limits,
+				usize::MAX,
+				None::<vm::MatrixHandler<Recorder>>,
+				Some(handler),
+				|_| {},
+			)
+			.err()
+			.or_fail()?;
+		verify_true!(matches!(
+			no_matrix.cause,
+			vm::RuntimeCause::Unsupported("matrix")
+		))?;
+		let no_product = plan
+			.close(
+				limits,
+				usize::MAX,
+				Recorder::MATRIX,
+				None::<fn(&mut Recorder, super::replay::Visit<'_>) -> io::Result<()>>,
+				|_| {},
+			)
+			.err()
+			.or_fail()?;
+		verify_true!(matches!(
+			no_product.cause,
+			vm::RuntimeCause::Unsupported("target operation handler")
+		))?;
+		let mut proof = plan.close(limits, usize::MAX, Recorder::MATRIX, Some(handler), |_| {})?;
+		verify_eq!(proof.dispatch().matrices().len(), 1)?;
+		verify_eq!(plan.closed_physical(&proof)?.count(), 1)?;
+		let mut backend = Recorder::default();
+		verify_true!(wrong.replay(&mut proof, &mut backend).is_err())?;
+		verify_true!(backend.events.is_empty())?;
+		plan.replay(&mut proof, &mut backend)?;
+		verify_eq!(backend.events, observed.events)?;
 	}
 	drop(first);
 	verify_eq!(ledger.usage().retained_bytes, initial)?;
