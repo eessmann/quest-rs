@@ -398,6 +398,27 @@ fn closed_matrix_support_is_checked_before_a_gate_or_barrier() -> Result<()> {
 	})?;
 	verify_eq!(shapes, [vec![false, true]])?;
 	verify_eq!(closed.matrices().len(), 1)?;
+	use direct::prepared::AdmissionEvent;
+	let mut wires = vec![];
+	let observed = dispatch.close_observed(
+		limits,
+		usize::MAX,
+		Effects::<true, false>::MATRIX,
+		|event| match event {
+			AdmissionEvent::Payload(operands) => wires.push(("matrix", operands.to_vec())),
+			AdmissionEvent::Barrier(operands) => wires.push(("barrier", operands.to_vec())),
+			_ => {}
+		},
+	)?;
+	verify_eq!(observed.output(), closed.output())?;
+	verify_eq!(
+		wires,
+		[
+			("barrier", Vec::<usize>::new()),
+			("matrix", vec![2, 0, 1]),
+			("barrier", vec![1, 0])
+		]
+	)?;
 	let mut backend = Effects::default();
 	closed.replay(&mut backend)?;
 	verify_eq!(backend.seen, ["gate", "all", "matrix", "pair"])

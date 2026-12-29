@@ -231,3 +231,5 @@ fn closed_signed_visits_reuse_two_lanes_and_rebind_every_angle() -> Result<()> {
 }
 
 mod repeat;
+
+mod bindings;

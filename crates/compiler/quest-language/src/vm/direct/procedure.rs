@@ -121,6 +121,12 @@ impl<'a, B: super::Mode<'a>> Engine<'a, '_, B> {
 		if !B::REPLAY {
 			self.distinct(arguments, formals)?;
 		}
+		if B::OBSERVE {
+			self.mode
+				.observe(super::prepared::AdmissionEvent::Procedure(
+					count.map_or(0, NonZeroUsize::get),
+				));
+		}
 		let Some(count) = count else {
 			self.finish(item, None)?;
 			return Ok(None);

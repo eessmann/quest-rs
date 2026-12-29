@@ -749,3 +749,66 @@ fn a_dormant_matrix_still_shares_the_active_operands_identity_scope() -> Result<
 	verify_ne!(distinct, digest(complex_flip()?, modified)?)?;
 	verify_eq!(env.allocated_bytes(), before)
 }
+
+#[gtest]
+fn one_evaluated_bit_changes_agreement_with_identical_checked_inputs() -> Result<()> {
+	use super::super::agreement::Common;
+	use quest_compile::language::vm::direct::prepared::AdmissionEvent;
+
+	let env = Environment::builder().build()?;
+	let state = env.state_vector(QubitCount::new(1)?)?;
+	let deployment = state.deployment().compiler_snapshot()?;
+	let inputs = env.resources.preparation_inputs()?;
+	let source = invoke! {
+		gate leaf(t) a { rz(tan(t)) a; }
+		gate outer(t) a { leaf(t) a; }
+		qubit q;
+		float x = 0.25;
+		outer(x) q;
+		output int value = 42;
+	}?;
+	let dispatch = prepare_dispatch(
+		source.verified().runnable().or_fail()?,
+		InterpreterLimits::default(),
+	)?;
+	// Model a different host math result at the observer boundary only.
+	// Both walks retain the same checked input and actual frozen output.
+	let digest = |bit: u64| -> Result<_> {
+		let mut common = Common::new(&inputs, deployment, limits().work)?;
+		let mut angles = vec![];
+		let pending = env.resources.close_coherent(
+			source.clone(),
+			&dispatch,
+			&inputs,
+			Standalone(deployment),
+			None,
+			|event| {
+				if let AdmissionEvent::GateAngle(value) = event {
+					angles.push(value.to_bits());
+					common.observe(AdmissionEvent::GateAngle(f64::from_bits(
+						value.to_bits() ^ bit,
+					)))
+				} else {
+					common.observe(event)
+				}
+			},
+		)?;
+		verify_eq!(angles, [0.25f64.tan().to_bits()])?;
+		verify_eq!(
+			pending.output().outputs["value"]
+				.as_scalar()
+				.or_fail()?
+				.to_i128()?,
+			42
+		)?;
+		Ok(common.finish(
+			&pending,
+			limits().output_bytes,
+			inputs.remaining_in(&env.resources).available,
+		)?)
+	};
+	let original = compare(&env, source.clone(), deployment, None, limits())?;
+	verify_eq!(original, digest(0)?)?;
+	verify_ne!(original, digest(1)?)?;
+	verify_eq!(original, digest(0)?)
+}

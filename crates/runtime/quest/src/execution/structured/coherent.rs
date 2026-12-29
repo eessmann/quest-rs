@@ -18,7 +18,7 @@ use quest_compile::{
 	DeploymentKind, DeploymentSnapshot,
 	language::vm::{
 		InterpreterLimits, MatrixRequest, RunOutput, RuntimeCause, RuntimeError,
-		direct::prepared::{Closed, PreparedDispatch, ProfileOperation},
+		direct::prepared::{AdmissionEvent, Closed, PreparedDispatch, ProfileOperation},
 	},
 };
 
@@ -116,7 +116,7 @@ impl RuntimeResources {
 			&inputs,
 			Storage::InSlot(deployment),
 			library,
-			|op| common.profile(op),
+			|event| common.observe(event),
 		)?;
 		let digest = common.finish(
 			&pending,
@@ -137,7 +137,7 @@ impl RuntimeResources {
 		inputs: &PreparationInputs,
 		storage: Storage,
 		library: Option<&mut GateRecipeLibrary>,
-		mut observe: impl FnMut(ProfileOperation<'_>) -> Result<()>,
+		mut observe: impl FnMut(AdmissionEvent<'_>) -> Result<()>,
 	) -> Result<Pending<'_>> {
 		let width = checked::width(&source, dispatch)?;
 		let mut requests = Requests::new(inputs, width)?.with_library(library);
@@ -167,15 +167,18 @@ impl RuntimeResources {
 			.checked_add(closed_handle)
 			.ok_or(Error::Overflow)?;
 		let closed = dispatch
-			.close(
+			.close_observed(
 				InterpreterLimits::default(),
 				allowance,
 				Some(handler),
-				|operation| {
+				|event| {
 					if observed.is_ok() {
-						observed = partition
-							.profile(operation)
-							.and_then(|_| observe(operation));
+						observed = match event {
+							AdmissionEvent::Profile(operation) => {
+								partition.profile(operation).and_then(|_| observe(event))
+							}
+							_ => observe(event),
+						};
 					}
 				},
 			)

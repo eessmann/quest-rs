@@ -337,6 +337,8 @@ trait Mode<'a>: 'a {
 	type Backend: QuantumBackend<Error = Self::Error>;
 	type Matrix: Copy + Fn(&mut Self::Backend, super::MatrixRequest<'_>) -> Result<(), Self::Error>;
 	const REPLAY: bool;
+	const OBSERVE: bool = false;
+	fn observe(&mut self, _event: prepared::AdmissionEvent<'_>) {}
 	fn entered(&mut self, _start: usize) {}
 	fn wrote(&mut self, _owner: RoutineId, _context: &[RuntimeContext]) {}
 	fn returned(&mut self) -> Option<usize> {

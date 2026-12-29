@@ -8,6 +8,7 @@ mod tests;
 
 use super::{
 	InterpreterLimits, RuntimeCause, RuntimeContext, RuntimeError,
+	direct::prepared::AdmissionEvent,
 	repetition::{BoundPower, Broadcast},
 };
 use crate::{
@@ -81,10 +82,11 @@ impl<'b, 'a> Session<'b, 'a> {
 		mut self,
 		call: Invocation<'_>,
 		progress: Progress<'_>,
+		mut observe: impl FnMut(AdmissionEvent<'_>),
 	) -> std::result::Result<Admitted<'b, 'a>, RuntimeError<E>> {
 		self.steps = progress.steps;
 		let broadcast = self
-			.walk(call, progress.context.len())
+			.walk(call, progress.context.len(), &mut observe)
 			.map_err(|cause| self.error(&progress, cause))?;
 		self.finish(broadcast)
 			.map_err(|why| progress.error(RuntimeCause::InvalidVerifiedProgram(why)))
@@ -172,19 +174,32 @@ impl<'b, 'a> Session<'b, 'a> {
 		Ok(())
 	}
 
-	fn bind_child<E>(&mut self, binding: &ssa::RoutineBinding, mode: Evaluation) -> Result<(), E> {
+	fn bind_child<E>(
+		&mut self,
+		binding: &ssa::RoutineBinding,
+		mode: Evaluation,
+		observe: &mut impl FnMut(AdmissionEvent<'_>),
+	) -> Result<(), E> {
 		let table = self.program.program();
 		let child = table
 			.routine(binding.routine)
 			.ok_or(RuntimeCause::InvalidVerifiedProgram("missing child"))?;
 		for (id, angle) in formals(table, &child.parameters).zip(&binding.angles) {
-			self.scalars.assign(id, self.scalars.angle(angle, mode)?)?;
+			let value = self.scalars.angle(angle, mode)?;
+			self.scalars.assign(id, value)?;
+			observe(AdmissionEvent::Actual(value));
 		}
 		Ok(())
 	}
 
-	fn phase<E>(&mut self, term: &ssa::PhaseTerm) -> Result<(), E> {
-		self.scalars.angle(&term.angle, Evaluation::Check)?;
+	fn phase<E>(
+		&mut self,
+		term: &ssa::PhaseTerm,
+		observe: &mut impl FnMut(AdmissionEvent<'_>),
+	) -> Result<(), E> {
+		observe(AdmissionEvent::Phase(
+			self.scalars.angle(&term.angle, Evaluation::Check)?,
+		));
 		self.dispatch(term.repeat.get())
 	}
 
@@ -193,12 +208,15 @@ impl<'b, 'a> Session<'b, 'a> {
 		item: &CoherentInstruction,
 		ordinal: usize,
 		depth: usize,
+		observe: &mut impl FnMut(AdmissionEvent<'_>),
 	) -> Result<(), E> {
 		let repeat = item.modifiers.repeat.get();
 		match &item.operation {
 			Op::Gate { angles, .. } => {
 				for angle in angles {
-					self.scalars.angle(angle, Evaluation::Check)?;
+					observe(AdmissionEvent::GateAngle(
+						self.scalars.angle(angle, Evaluation::Check)?,
+					));
 				}
 				self.dispatch(repeat)
 			}
@@ -211,7 +229,7 @@ impl<'b, 'a> Session<'b, 'a> {
 					.bindings()
 					.nth(ordinal)
 					.ok_or(RuntimeCause::InvalidVerifiedProgram("missing binding"))?;
-				self.bind_child(binding, Evaluation::Check)?;
+				self.bind_child(binding, Evaluation::Check, observe)?;
 				self.push(binding.routine, depth, repeat, twice)
 			}
 		}
@@ -222,6 +240,7 @@ impl<'b, 'a> Session<'b, 'a> {
 		body: &CoherentBody,
 		action: &Action,
 		depth: usize,
+		observe: &mut impl FnMut(AdmissionEvent<'_>),
 	) -> Result<(), E> {
 		match action {
 			Action::Scalar(_) => Ok(()),
@@ -260,8 +279,10 @@ impl<'b, 'a> Session<'b, 'a> {
 					}
 					Site::Edited(edit) => {
 						for &id in &edit.radians {
-							self.scalars
+							let value = self
+								.scalars
 								.angle(&ssa::RoutineAngle::Value(id), Evaluation::Check)?;
+							observe(AdmissionEvent::GateAngle(value));
 						}
 						// The original dispatch is caller work. Each emitted gate
 						// projects already checked arguments and replays once.
@@ -272,6 +293,7 @@ impl<'b, 'a> Session<'b, 'a> {
 						body.phase
 							.get(*index)
 							.ok_or(RuntimeCause::InvalidVerifiedProgram("missing phase"))?,
+						observe,
 					),
 					Site::Operation(index) => self.operation(
 						body.instructions.get(*index).ok_or(
@@ -279,13 +301,19 @@ impl<'b, 'a> Session<'b, 'a> {
 						)?,
 						0,
 						depth,
+						observe,
 					),
 				}
 			}
 		}
 	}
 
-	fn lane<E>(&mut self, routine: RoutineId, depth: usize) -> Result<usize, E> {
+	fn lane<E>(
+		&mut self,
+		routine: RoutineId,
+		depth: usize,
+		observe: &mut impl FnMut(AdmissionEvent<'_>),
+	) -> Result<usize, E> {
 		self.push(routine, depth, 1, false)?;
 		while let Some(frame) = self.stack.last_mut() {
 			let def = Definition::new(self.program.program(), frame.id)?;
@@ -295,7 +323,7 @@ impl<'b, 'a> Session<'b, 'a> {
 					for item in items {
 						self.scalars.evaluate(def.instructions, item)?;
 					}
-					self.checkpoint(def.body, action, depth)?;
+					self.checkpoint(def.body, action, depth, observe)?;
 				}
 				Event::NextBlock => {
 					self.charge(1)?;
@@ -311,13 +339,13 @@ impl<'b, 'a> Session<'b, 'a> {
 				}
 				Event::Phase(term) => {
 					self.charge(1)?;
-					self.phase(term)?;
+					self.phase(term, observe)?;
 				}
 				Event::Operation(item, ordinal) => {
 					if ordinal == 0 {
 						self.charge(1)?;
 					}
-					self.operation(item, ordinal, depth)?;
+					self.operation(item, ordinal, depth, observe)?;
 				}
 				Event::Return => {
 					if frame.source {
@@ -364,11 +392,16 @@ impl<'b, 'a> Session<'b, 'a> {
 		Ok(())
 	}
 
-	fn walk<E>(&mut self, call: Invocation<'_>, depth: usize) -> Result<Broadcast, E> {
+	fn walk<E>(
+		&mut self,
+		call: Invocation<'_>,
+		depth: usize,
+		observe: &mut impl FnMut(AdmissionEvent<'_>),
+	) -> Result<Broadcast, E> {
 		self.bind_root(call)?;
 		let mut total = 0usize;
 		for _ in 0..call.width.get() {
-			total = total.saturating_add(self.lane(call.routine, depth)?);
+			total = total.saturating_add(self.lane(call.routine, depth, observe)?);
 		}
 		let broadcast = call.power.call(
 			call.width,

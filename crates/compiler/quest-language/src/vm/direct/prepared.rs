@@ -21,6 +21,44 @@ pub use profiles::finite::{
 };
 use std::{convert::Infallible, sync::Arc};
 
+/// Observations from one closed admission in caller check order, followed
+/// by the active profiles. Discard the entire stream if admission fails.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub enum AdmissionEvent<'a> {
+	/// One visit to a procedure, including the resolved repeat count.
+	Procedure(usize),
+	/// A coherent invocation followed by its operands and actuals.
+	Call {
+		count: usize,
+		adjoint: bool,
+		controls: &'a [crate::quantum::ControlState],
+	},
+	/// Ordered physical wire interval before broadcast, explicit controls last.
+	Operand {
+		base: usize,
+		width: usize,
+	},
+	/// Each builtin lane once, regardless of optional specialization.
+	Builtin {
+		count: usize,
+		request: &'a GateRequest<'a>,
+	},
+	/// No lane exists when the resolved repeat count is zero.
+	ZeroBuiltin,
+	/// Ordered physical wires. The capture fixes the signed control prefix.
+	Payload(&'a [usize]),
+	/// An empty slice denotes the global barrier.
+	Barrier(&'a [usize]),
+	/// One root or child argument in formal order.
+	Actual(f64),
+	/// A routine's scalar phase before the inherited direction is applied.
+	Phase(f64),
+	/// Includes source angles required by a checked edit.
+	GateAngle(f64),
+	Profile(ProfileOperation<'a>),
+}
+
 /// Fixed lanes borrow their complete request. Late-bound lanes receive their
 /// actual wires, arguments and direction at the backend on every use.
 #[derive(Debug, Clone, Copy)]
@@ -30,14 +68,26 @@ pub enum PreparedGate<'a> {
 }
 
 #[derive(Debug)]
-struct Occurrence {
+pub(super) struct Occurrence {
 	position: Position,
 	repeat: usize,
-	steps: usize,
+	pub(super) steps: usize,
 	lanes: Vec<Lane>,
 }
 
 impl Occurrence {
+	pub(super) fn observe(&self, mut observe: impl FnMut(AdmissionEvent<'_>)) {
+		if self.repeat == 0 {
+			observe(AdmissionEvent::ZeroBuiltin);
+		}
+		for lane in &self.lanes {
+			observe(AdmissionEvent::Builtin {
+				count: self.repeat,
+				request: &lane.request(),
+			});
+		}
+	}
+
 	// Check the entire occurrence before allocating any of its lanes.
 	// An optional miss leaves the allowance for a smaller later occurrence.
 	fn fixed(
@@ -364,14 +414,17 @@ impl Publication {
 	pub(super) fn fixed(
 		&self,
 		position: Position,
-	) -> Option<(usize, impl Iterator<Item = (DispatchId, GateRequest<'_>)>)> {
+	) -> Option<(
+		&Occurrence,
+		impl Iterator<Item = (DispatchId, GateRequest<'_>)>,
+	)> {
 		let index = self
 			.entries
 			.binary_search_by_key(&position, |entry| entry.position)
 			.ok()?;
 		let entry = self.entries.get(index)?;
 		let requests = (0..entry.repeat).flat_map(move |_| entry.requests(self.id));
-		Some((entry.steps, requests))
+		Some((entry, requests))
 	}
 	fn reserve(
 		runnable: Runnable<'_>,

@@ -139,7 +139,8 @@ impl Storage {
 		call: Invocation<'_>,
 		progress: Progress<'_>,
 	) -> Result<Admitted<'b, 'a>, RuntimeError<E>> {
-		self.session(program, index, limits).admit(call, progress)
+		self.session(program, index, limits)
+			.admit(call, progress, |_| {})
 	}
 
 	pub(in crate::vm) fn restore<'b, 'a>(
@@ -193,6 +194,17 @@ impl Bindings {
 	) -> Result<Admitted<'_, '_>, RuntimeError<E>> {
 		self.storage
 			.admit(&self.program, &mut self.index, self.limits, call, progress)
+	}
+
+	pub(in crate::vm) fn admit_observed<E>(
+		&mut self,
+		call: Invocation<'_>,
+		progress: Progress<'_>,
+		observe: impl FnMut(super::AdmissionEvent<'_>),
+	) -> Result<Admitted<'_, '_>, RuntimeError<E>> {
+		self.storage
+			.session(&self.program, &mut self.index, self.limits)
+			.admit(call, progress, observe)
 	}
 
 	pub(in crate::vm) fn resume(

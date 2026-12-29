@@ -11,6 +11,7 @@ use crate::{
 	vm::{
 		GateRequest, QuantumControl,
 		caller::{Invocation, Progress},
+		direct::prepared::AdmissionEvent,
 		prepared::Position,
 		repetition::BoundPower,
 	},
@@ -189,11 +190,14 @@ impl<'a, B: super::Mode<'a>> Engine<'a, '_, B> {
 		registers: &Registers,
 		power: Option<BoundPower>,
 	) -> Result<(), RuntimeError<B::Error>> {
-		if let Some((steps, requests)) = self.prepared.and_then(|dispatch| dispatch.fixed(position))
+		if let Some((entry, requests)) = self.prepared.and_then(|dispatch| dispatch.fixed(position))
 		{
-			self.state.charge::<B>(steps)?;
+			self.state.charge::<B>(entry.steps)?;
 			let Some(effects) = self.mode.effects() else {
-				if steps != 0 {
+				if B::OBSERVE {
+					entry.observe(|event| self.mode.observe(event));
+				}
+				if entry.steps != 0 {
 					self.mode.activate(position)?;
 				}
 				return Ok(());
@@ -219,6 +223,21 @@ impl<'a, B: super::Mode<'a>> Engine<'a, '_, B> {
 			broadcast.order
 		};
 		let Some(effects) = self.mode.effects() else {
+			if B::OBSERVE {
+				let count = builtin.power.count();
+				if count == 0 {
+					self.mode.observe(AdmissionEvent::ZeroBuiltin);
+				} else {
+					let lane = &mut self.scratch.lane;
+					for (index, inverse) in order.lanes().take(builtin.width().get()) {
+						lane.bind(&builtin, index, inverse);
+						self.mode.observe(AdmissionEvent::Builtin {
+							count,
+							request: &lane.request(),
+						});
+					}
+				}
+			}
 			if builtin.power.count() != 0 {
 				self.mode.activate(position)?;
 			}
@@ -294,7 +313,26 @@ impl<'a, B: super::Mode<'a>> Engine<'a, '_, B> {
 			completed_resets: self.state.completed_resets,
 		};
 		let Some(effects) = self.mode.effects() else {
-			self.state.steps = self.coherent.check(invocation, progress)?;
+			self.state.steps = if B::OBSERVE {
+				self.mode.observe(AdmissionEvent::Call {
+					count: power.count(),
+					adjoint: power.adjoint(),
+					controls: &modifiers.controls,
+				});
+				for wire in operands {
+					self.mode.observe(AdmissionEvent::Operand {
+						base: wire.base,
+						width: wire.width,
+					});
+				}
+				for &angle in invocation.angles {
+					self.mode.observe(AdmissionEvent::Actual(angle));
+				}
+				self.coherent
+					.check(invocation, progress, |event| self.mode.observe(event))?
+			} else {
+				self.coherent.check(invocation, progress, |_| {})?
+			};
 			if power.count() != 0 {
 				self.mode.activate(position)?;
 			}
@@ -401,7 +439,12 @@ impl<'a, B: super::Mode<'a>> Engine<'a, '_, B> {
 		self.state.charge::<B>(1)?;
 		let Some(effects) = self.mode.effects() else {
 			if matches!(item.kind, K::Payload { .. }) {
+				if B::OBSERVE {
+					self.mode.observe(AdmissionEvent::Payload(targets));
+				}
 				self.mode.activate(position)?;
+			} else if B::OBSERVE {
+				self.mode.observe(AdmissionEvent::Barrier(targets));
 			}
 			return Ok(());
 		};

@@ -149,7 +149,7 @@ fn resolved_zero_omits_native_actions_but_later_positive_visits_keep_their_ids()
 		Standalone(state.deployment().compiler_snapshot()?),
 		Some(&mut library),
 		|op| {
-			if let super::ProfileOperation::Gate(kind, _) = op {
+			if let super::AdmissionEvent::Profile(super::ProfileOperation::Gate(kind, _)) = op {
 				shapes.push(kind);
 			}
 			Ok(())
@@ -347,8 +347,8 @@ fn later_failed_binding_retains_original_cause_and_context_before_observation() 
 		&env.resources.preparation_inputs()?,
 		Standalone(deployment(1, 0, 1)?),
 		None,
-		|_| {
-			observed = true;
+		|event| {
+			observed |= matches!(event, super::AdmissionEvent::Profile(_));
 			Ok(())
 		},
 	);
@@ -573,7 +573,7 @@ fn stale_or_ineligible_programs_never_reach_the_one_rank_observer() -> Result<()
 	let inputs = resources.preparation_inputs()?;
 	let limits = InterpreterLimits::default();
 	let mut observed = false;
-	let mut observe = |_: super::ProfileOperation<'_>| {
+	let mut observe = |_: super::AdmissionEvent<'_>| {
 		observed = true;
 		Ok(())
 	};
@@ -624,7 +624,10 @@ fn stale_or_ineligible_programs_never_reach_the_one_rank_observer() -> Result<()
 		&inputs,
 		Standalone(deployment(1, 0, 1)?),
 		None,
-		|_| {
+		|event| {
+			if !matches!(event, super::AdmissionEvent::Profile(_)) {
+				return Ok(());
+			}
 			seen = seen.saturating_add(1);
 			Err(Error::Overflow)
 		},
@@ -638,7 +641,10 @@ fn stale_or_ineligible_programs_never_reach_the_one_rank_observer() -> Result<()
 		&inputs,
 		Standalone(deployment(1, 0, 1)?),
 		None,
-		|_| {
+		|event| {
+			if !matches!(event, super::AdmissionEvent::Profile(_)) {
+				return Ok(());
+			}
 			seen = seen.saturating_add(1);
 			Ok(())
 		},

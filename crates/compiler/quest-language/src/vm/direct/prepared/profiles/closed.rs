@@ -17,7 +17,7 @@ use crate::{
 		GateRequest,
 		direct::{
 			Engine,
-			prepared::{Closed, PreparedGate},
+			prepared::{AdmissionEvent, Closed, PreparedGate},
 		},
 	},
 };
@@ -25,17 +25,23 @@ use std::{convert::Infallible, num::NonZeroUsize};
 
 // A position can be visited many times with varying counts. A positive
 // visit can activate the position, and no later zero can deactivate it.
-struct Admission {
+struct Admission<'a, const OBSERVE: bool> {
+	observe: &'a mut dyn FnMut(AdmissionEvent<'_>),
 	starts: Vec<Option<NonZeroUsize>>,
 	sites: Vec<(Position, bool)>,
 }
 
-impl<'a> Mode<'a> for &'a mut Admission {
+impl<'a, const OBSERVE: bool> Mode<'a> for &'a mut Admission<'_, OBSERVE> {
 	type Error = Infallible;
 	type Matrix = crate::vm::MatrixHandler<Self::Backend>;
 	// A type parameter only. No backend is constructed or called.
 	type Backend = crate::vm::prepared::NoBackend;
 	const REPLAY: bool = false;
+	const OBSERVE: bool = OBSERVE;
+
+	fn observe(&mut self, event: AdmissionEvent<'_>) {
+		(self.observe)(event);
+	}
 	fn entered(&mut self, start: usize) {
 		// Entering the caller already consumed steps. A reference write
 		// invalidates this invocation's start without growing the stack.
@@ -124,6 +130,14 @@ fn eligible(owner: &crate::ssa::VerifiedRoutineProgram) -> Result<(), RuntimeErr
 	Ok(())
 }
 
+fn profiles(mut observe: impl FnMut(ProfileOperation<'_>)) -> impl FnMut(AdmissionEvent<'_>) {
+	move |event| {
+		if let AdmissionEvent::Profile(operation) = event {
+			observe(operation);
+		}
+	}
+}
+
 impl PreparedDispatch {
 	/// Charge only storage beyond the existing dispatch and verified owner.
 	/// The run's interpreter limits remain independent of the enclosing
@@ -142,7 +156,23 @@ impl PreparedDispatch {
 		matrix: Option<M>,
 		observe: impl FnMut(ProfileOperation<'_>),
 	) -> super::Result<PreparedDispatch<Closed<M>>> {
-		self.admit_closed(limits, allowance, matrix, false, observe)
+		self.admit_closed::<_, false>(limits, allowance, matrix, false, profiles(observe))
+	}
+
+	/// Stream evaluated bindings during the same checks that close the
+	/// dispatch. Observations confer no authority to replay the program.
+	#[doc(hidden)]
+	pub fn close_observed<
+		B: QuantumBackend,
+		M: Copy + Fn(&mut B, crate::vm::MatrixRequest<'_>) -> Result<(), B::Error>,
+	>(
+		&self,
+		limits: InterpreterLimits,
+		allowance: usize,
+		matrix: Option<M>,
+		observe: impl FnMut(AdmissionEvent<'_>),
+	) -> super::Result<PreparedDispatch<Closed<M>>> {
+		self.admit_closed::<_, true>(limits, allowance, matrix, false, observe)
 	}
 
 	/// Retain only the displacement recorded in this publication. The
@@ -162,16 +192,16 @@ impl PreparedDispatch {
 		if self.snapshot() != run.verified.snapshot() {
 			return Err(invalid());
 		}
-		self.admit_closed(limits, allowance, matrix, true, observe)
+		self.admit_closed::<_, false>(limits, allowance, matrix, true, profiles(observe))
 	}
 
-	fn admit_closed<M: Copy>(
+	fn admit_closed<M: Copy, const OBSERVE: bool>(
 		&self,
 		limits: InterpreterLimits,
 		allowance: usize,
 		matrix: Option<M>,
 		projected: bool,
-		observe: impl FnMut(ProfileOperation<'_>),
+		mut observe: impl FnMut(AdmissionEvent<'_>),
 	) -> super::Result<PreparedDispatch<Closed<M>>> {
 		if self.projected() != projected {
 			return Err(RuntimeError::bare(RuntimeCause::InvalidVerifiedProgram(
@@ -222,7 +252,11 @@ impl PreparedDispatch {
 		budget.admit(0)?;
 		let starts =
 			super::super::super::storage::reserve(suspended).map_err(RuntimeError::bare)?;
-		let mut admission = Admission { starts, sites };
+		let mut admission = Admission::<OBSERVE> {
+			starts,
+			sites,
+			observe: &mut observe,
+		};
 		let mut coherent = layout.coherent(run, limits)?;
 		let mut workspace = Workspace::new(
 			run,
@@ -243,7 +277,9 @@ impl PreparedDispatch {
 		)?;
 		drop(admission.starts);
 		budget.live = 0;
-		let (active, budget) = Active::discover(self, admission.sites, budget, observe)?;
+		let (active, budget) = Active::discover(self, admission.sites, budget, |op| {
+			observe(AdmissionEvent::Profile(op))
+		})?;
 		if !active.matrices.is_empty() && matrix.is_none() {
 			return Err(RuntimeError::bare(RuntimeCause::Unsupported("matrix")));
 		}

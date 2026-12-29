@@ -1,9 +1,12 @@
 //! Address-independent common input of one closed coherent preparation.
-use super::{DeploymentSnapshot, Error, Pending, PreparationInputs, ProfileOperation, Result};
+use super::{
+	AdmissionEvent, DeploymentSnapshot, Error, Pending, PreparationInputs, ProfileOperation, Result,
+};
 use quest_compile::{
 	LanguageError,
 	language::{
 		diagnostic::ResourceKind,
+		quantum::ControlState,
 		routine::inspect::{Checked, Digest},
 		semantic::{CompileLimits, SemanticError},
 	},
@@ -77,7 +80,76 @@ impl Common {
 	// Delimit the variable-length discovery stream with a distinct end
 	// marker. The checked roots carry the wiring and scalar expressions.
 	// Optional specialization is local to the dispatch budget.
-	pub(super) fn profile(&mut self, operation: ProfileOperation<'_>) -> Result<()> {
+	pub(super) fn observe(&mut self, event: AdmissionEvent<'_>) -> Result<()> {
+		match event {
+			AdmissionEvent::Profile(operation) => self.profile(operation),
+			AdmissionEvent::GateAngle(value) => self.angle(3, value),
+			AdmissionEvent::Phase(value) => self.angle(4, value),
+			AdmissionEvent::Actual(value) => self.angle(5, value),
+			AdmissionEvent::Procedure(count) => {
+				self.bytes(&[6])?;
+				self.index(count)
+			}
+			AdmissionEvent::Call {
+				count,
+				adjoint,
+				controls,
+			} => {
+				self.bytes(&[7, u8::from(adjoint)])?;
+				self.index(count)?;
+				self.signs(
+					controls.len(),
+					controls.iter().map(|&s| s == ControlState::One),
+				)
+			}
+			AdmissionEvent::Operand { base, width } => {
+				self.bytes(&[8])?;
+				self.index(base)?;
+				self.index(width)
+			}
+			AdmissionEvent::Builtin { count, request } => {
+				self.bytes(&[9, u8::from(request.inverse)])?;
+				self.index(count)?;
+				let name = request.gate.definition().name.as_bytes();
+				self.index(name.len())?;
+				self.bytes(name)?;
+				self.index(request.parameters.len())?;
+				for &value in request.parameters {
+					self.bytes(&value.to_bits().to_le_bytes())?;
+				}
+				self.index(request.controls.len())?;
+				for control in request.controls {
+					self.index(control.qubit)?;
+					self.bytes(&[u8::from(control.positive)])?;
+				}
+				self.operands(request.targets)
+			}
+			AdmissionEvent::ZeroBuiltin => self.bytes(&[10]),
+			AdmissionEvent::Payload(wires) => {
+				self.bytes(&[11])?;
+				self.operands(wires)
+			}
+			AdmissionEvent::Barrier(wires) => {
+				self.bytes(&[12])?;
+				self.operands(wires)
+			}
+		}
+	}
+
+	fn operands(&mut self, wires: &[usize]) -> Result<()> {
+		self.index(wires.len())?;
+		for &wire in wires {
+			self.index(wire)?;
+		}
+		Ok(())
+	}
+
+	fn angle(&mut self, kind: u8, value: f64) -> Result<()> {
+		self.bytes(&[kind])?;
+		self.bytes(&value.to_bits().to_le_bytes())
+	}
+
+	fn profile(&mut self, operation: ProfileOperation<'_>) -> Result<()> {
 		let signs = match operation {
 			ProfileOperation::Gate(kind, signs) => {
 				self.bytes(&[1])?;

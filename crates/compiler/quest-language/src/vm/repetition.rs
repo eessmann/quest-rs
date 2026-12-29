@@ -42,6 +42,10 @@ impl BoundPower {
 		}
 	}
 
+	pub(super) const fn adjoint(self) -> bool {
+		self.adjoint
+	}
+
 	pub(super) const fn count(self) -> usize {
 		self.count
 	}
