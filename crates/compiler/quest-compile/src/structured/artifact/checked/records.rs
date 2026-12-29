@@ -1,11 +1,10 @@
 //! A publication carries historical claims only. Matching records against
 //! its independently verified editions does not establish equivalence.
-use super::{ArtifactError, Budget, Export, Invocation, Result, invalid, ssa};
+use super::{ArtifactError, Budget, Export, Result, ssa};
 use crate::{
 	CompilationEvidence, FiniteSourceEvidence, PortableClaimEntry, structured::InputSpecialization,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -15,14 +14,8 @@ pub(super) struct Records {
 	pub(super) claims: Vec<PortableClaimEntry>,
 	pub(super) finite_sources: Vec<FiniteSourceEvidence>,
 	pub(super) evidence: Vec<CompilationEvidence>,
+	#[serde(with = "super::inputs")]
 	pub(super) specializations: Vec<InputSpecialization>,
-}
-
-fn inputs(p: &ssa::RoutineProgram) -> impl Iterator<Item = (&str, &ssa::Type)> {
-	p.slots
-		.iter()
-		.filter(|slot| slot.region == p.entry && slot.interface == ssa::Interface::Input)
-		.map(|slot| (slot.name.as_str(), &slot.ty))
 }
 
 impl Records {
@@ -99,15 +92,17 @@ impl Records {
 			evidence: export.evidence.to_vec(),
 			specializations: export.specializations.to_vec(),
 		};
-		records.admit(export.source, budget)?;
+		records.admit(budget)?;
 		Ok(records)
 	}
 
-	pub(super) fn admit(&self, source: &Invocation, budget: &mut Budget) -> Result<()> {
+	pub(super) fn admit(&self, budget: &mut Budget) -> Result<()> {
 		budget.work(self.finite_sources.len())?;
 		budget.work(self.evidence.len())?;
 		budget.work(self.specializations.len())?;
-		self.bindings(source, budget)?;
+		for record in &self.specializations {
+			budget.work(record.bindings.len())?;
+		}
 		for report in &self.finite_sources {
 			report.admit(budget)?;
 		}
@@ -117,34 +112,13 @@ impl Records {
 		Ok(())
 	}
 
-	fn bindings(&self, source: &Invocation, budget: &mut Budget) -> Result<()> {
-		let mut fixed = BTreeMap::new();
-		for record in &self.specializations {
-			budget.work(record.bindings.len())?;
-			record.validate()?;
-			for binding in &record.bindings {
-				if fixed.insert(binding.name.as_str(), &binding.ty).is_some() {
-					return Err(invalid("input bound twice"));
-				}
-			}
-		}
-		let original = source.original().verified().program();
-		let execution = source.verified().program();
-		budget.work(original.slots.len().saturating_add(execution.slots.len()))?;
-		let mut remaining = inputs(execution);
-		for (name, ty) in inputs(original) {
-			if let Some(bound) = fixed.remove(name) {
-				if bound != ty {
-					return Err(invalid("specialized input type"));
-				}
-			} else if remaining.next() != Some((name, ty)) {
-				return Err(invalid("missing input binding"));
-			}
-		}
-		if remaining.next().is_some() || !fixed.is_empty() {
-			return Err(invalid("unmatched input binding"));
-		}
-		Ok(())
+	pub(super) fn bindings(
+		&self,
+	) -> impl Iterator<Item = (&str, &ssa::Type, &quest_language::vm::ClassicalValue)> {
+		self.specializations
+			.iter()
+			.flat_map(|record| record.bindings.iter())
+			.map(|binding| (binding.name.as_str(), &binding.ty, &binding.value))
 	}
 }
 

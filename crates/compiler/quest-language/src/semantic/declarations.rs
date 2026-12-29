@@ -1,10 +1,6 @@
 //! Check declarations on the source draft before any imports are linked.
 mod resolve;
 #[cfg(feature = "templates")]
-#[cfg_attr(
-	not(test),
-	expect(dead_code, reason = "used by stored caller admission")
-)]
 pub(super) mod stored;
 #[cfg(test)]
 mod tests;

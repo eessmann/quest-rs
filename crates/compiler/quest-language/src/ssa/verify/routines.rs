@@ -155,6 +155,15 @@ impl VerifiedRoutineProgram {
 	/// Rejects a publication exceeding the requested compile limits.
 	#[doc(hidden)]
 	pub fn admit_unchanged(&self, limits: CompileLimits) -> Result<(), SemanticError> {
+		self.remaining_after_admission(limits).map(drop)
+	}
+
+	/// Preserve cumulative work when the same request goes on to save
+	/// the checked table. Scratch expires at the end of this admission.
+	pub(crate) fn remaining_after_admission(
+		&self,
+		limits: CompileLimits,
+	) -> Result<usize, SemanticError> {
 		let admission = resources::admit(&RoutineId::tables(self.program()), limits)?;
 		resources::charge(
 			ResourceKind::StorageBytes,
@@ -170,7 +179,7 @@ impl VerifiedRoutineProgram {
 			.max()
 			.unwrap_or_default();
 		resources::charge(ResourceKind::CallFrames, depth, limits.call_depth)?;
-		Ok(())
+		Ok(admission.remaining.nodes)
 	}
 
 	/// Storage for one publication, including the capture bank and retained proofs.

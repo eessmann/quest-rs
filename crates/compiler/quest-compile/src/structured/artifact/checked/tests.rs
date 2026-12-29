@@ -137,12 +137,14 @@ fn historical_input_bindings_must_match_the_current_interface() -> Result<()> {
 	let (path, dispatch) = prepare(&bound)?;
 	let mut export = Export::new(&bound, &path, &dispatch);
 	let limits = ArtifactLimits::default();
-	verify_true!(export.admit(limits).is_err())?;
+	verify_true!(export.save(limits, 8).is_err())?;
 	export.specializations = std::slice::from_ref(&record);
-	export.admit(limits)?;
+	let encoded = export.save(limits, 8)?;
+	let loaded = super::load(&encoded, limits, 8)?;
+	verify_eq!(loaded.specializations.len(), 1)?;
 	let duplicate = [record.clone(), record.clone()];
 	export.specializations = &duplicate;
-	verify_true!(export.admit(limits).is_err())
+	verify_true!(export.save(limits, 8).is_err())
 }
 
 #[cfg(feature = "synthesis")]
@@ -334,6 +336,24 @@ fn a_real_structured_rewrite_retains_its_claim_and_local_wires() -> Result<()> {
 	let (records, _) = export.admit(limits)?;
 	verify_eq!(records.claims.len(), 1)?;
 	verify_eq!(records.evidence.len(), 1)?;
+	let loaded = super::load(&export.save(limits, 8)?, limits, 8)?;
+	verify_eq!(loaded.evidence.len(), 1)?;
+	verify_eq!(loaded.path.historical_claims(), records.claims.as_slice())?;
+	verify_eq!(
+		loaded.path.claim().kind(),
+		crate::PortableClaimKind::Unchanged
+	)?;
+	verify_true!(loaded.path.operator_error_bound().is_none())?;
+	let mut missing = edit.evidence.clone();
+	let crate::EvidenceLocation::Structured { outputs, .. } =
+		&mut missing.first_mut().or_fail()?.location
+	else {
+		return fail!("expected structured certificate");
+	};
+	verify_false!(outputs.is_empty())?;
+	outputs.clear();
+	export.evidence = &missing;
+	expect_true!(export.save(limits, 8).is_err());
 	let mut damaged = edit.evidence.clone();
 	let crate::EvidenceLocation::Structured { interface, .. } =
 		&mut damaged.first_mut().or_fail()?.location

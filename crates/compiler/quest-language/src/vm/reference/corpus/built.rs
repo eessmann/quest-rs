@@ -75,6 +75,9 @@ fn every_construction_site_has_a_disposition() -> Result<()> {
 		("worker-rotations", worker_rotations()?),
 		("increment", increment()?),
 		("artifact-input", artifact_input()?),
+		("artifact-h", artifact_h()?),
+		("artifact-float", artifact_float()?),
+		("artifact-rank", artifact_rank()?),
 		("update", update()?),
 		("observe", observe()?),
 		("ranked", ranked()?),
@@ -350,5 +353,28 @@ fn artifact_input() -> Result<Builder> {
 	let mut builder = Builder::new()?;
 	let flag = builder.input::<crate::semantic::builder::Bool>("flag")?;
 	builder.output("out", &builder.read(&flag)?)?;
+	Ok(builder)
+}
+
+fn artifact_h() -> Result<Builder> {
+	let mut builder = Builder::new()?;
+	let q = [builder.qubit("q", 1)?];
+	builder.gate(GateKind::H, &[], &q)?;
+	Ok(builder)
+}
+
+fn artifact_float() -> Result<Builder> {
+	let mut builder = Builder::new()?;
+	let input = builder.input::<crate::semantic::builder::Float<64>>("x")?;
+	builder.output("y", &builder.read(&input)?)?;
+	Ok(builder)
+}
+
+fn artifact_rank() -> Result<Builder> {
+	let mut builder = Builder::new()?;
+	let input = builder.input_array::<Int<64>, 80>("a", [1; 80])?;
+	let zero = builder.integer::<64>(0)?;
+	let indices = std::array::from_fn(|_| zero.clone());
+	builder.output("answer", &builder.ranked_read(&input, &indices)?)?;
 	Ok(builder)
 }

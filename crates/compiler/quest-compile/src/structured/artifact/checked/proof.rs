@@ -19,19 +19,7 @@ impl FiniteSourceEvidence {
 			budget.work(item.targets.len())?;
 		}
 		for record in &self.certificates {
-			let EvidenceLocation::Finite {
-				targets,
-				controls,
-				outputs,
-				..
-			} = &record.location
-			else {
-				return Err(invalid("expected finite certificate"));
-			};
-			budget.work(targets.len())?;
-			budget.work(controls.len())?;
-			budget.work(outputs.len())?;
-			check_width(record, targets.len().saturating_add(controls.len()))?;
+			budget.finite_site(record)?;
 		}
 
 		budget.0.nodes = self.validate(limits, budget.0.nodes)?;
@@ -43,6 +31,37 @@ impl FiniteSourceEvidence {
 }
 
 impl Budget {
+	/// Retained imports are anchored in the original edition, including
+	/// those with a deleted schedule or no surviving call after an edit.
+	pub(super) fn imported(&mut self, source: &super::Invocation) -> Result<()> {
+		self.work(source.original().verified().program().routines.len())?;
+		for (_, records) in source.original().finite_certificates() {
+			self.work(records.len())?;
+			for record in records {
+				self.finite_site(record)?;
+				self.replay(record)?;
+			}
+		}
+		Ok(())
+	}
+
+	fn finite_site(&mut self, record: &CompilationEvidence) -> Result<()> {
+		let EvidenceLocation::Finite {
+			targets,
+			controls,
+			outputs,
+			..
+		} = &record.location
+		else {
+			return Err(invalid("expected finite certificate"));
+		};
+		self.work(targets.len())?;
+		self.work(controls.len())?;
+		self.work(outputs.len())?;
+		check_width(record, targets.len().saturating_add(controls.len()))?;
+		Ok(())
+	}
+
 	pub(super) fn replay(&mut self, record: &CompilationEvidence) -> Result<()> {
 		let epsilon = f64::from_bits(record.epsilon_bits);
 		if !(epsilon > 0.0 && epsilon < 1.0) {
@@ -115,7 +134,22 @@ impl Budget {
 				return Err(invalid("invalid structured certificate outputs"));
 			}
 		}
-		self.replay(record)
+		self.replay(record)?;
+		// Each one-wire operation, including its inherited controls,
+		// leaves one linear value per interface wire. A scalar omega
+		// occupies six one-wire gates. A deletion leaves no values.
+		let gates = record
+			.candidate
+			.operations
+			.iter()
+			.try_fold(0usize, |n, op| {
+				n.checked_add(if op.gate == quest_math::Gate::W { 6 } else { 1 })
+					.ok_or(ArtifactError::Budget)
+			})?;
+		if gates.checked_mul(interface.len()) != Some(outputs.len()) {
+			return Err(invalid("unexpected structured certificate output count"));
+		}
+		Ok(())
 	}
 }
 

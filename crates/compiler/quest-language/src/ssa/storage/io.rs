@@ -155,14 +155,17 @@ pub struct Reader<'a> {
 	input: &'a [u8],
 }
 impl<'a> Reader<'a> {
-	pub fn new(input: &'a [u8], limits: CompileLimits) -> Result<Self> {
+	pub const fn product_work(limits: CompileLimits) -> usize {
 		// As in routine verification, one product needs an input and
 		// its padded Gram buffer, and each use costs at least one node.
-		let work = (limits.storage_bytes / 32)
+		(limits.storage_bytes / 32)
 			.isqrt()
 			.saturating_pow(3)
 			.saturating_mul(16)
-			.saturating_mul(limits.nodes);
+			.saturating_mul(limits.nodes)
+	}
+	pub fn new(input: &'a [u8], limits: CompileLimits) -> Result<Self> {
+		let work = Self::product_work(limits);
 		Self::with_matrices(
 			input,
 			limits,

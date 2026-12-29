@@ -87,6 +87,31 @@ pub struct Invocation {
 }
 
 impl Invocation {
+	/// Keep the checked editions together. There is no constructor from
+	/// arbitrary verified programs or from a replacement capture bank.
+	pub(super) fn load_program<'a>(
+		bytes: &[u8],
+		bindings: impl IntoIterator<
+			Item = (
+				&'a str,
+				&'a ssa::Type,
+				&'a quest_language::vm::ClassicalValue,
+			),
+		>,
+		limits: CompileLimits,
+		matrices: crate::MatrixPolicy,
+	) -> Result<(Self, CompileLimits), SemanticError> {
+		let (original, execution, remaining) =
+			template::Invocation::load_program(bytes, bindings, limits, matrices)?;
+		Ok((
+			Self {
+				original,
+				execution,
+			},
+			remaining,
+		))
+	}
+
 	#[cfg_attr(not(test), expect(dead_code, reason = "awaits consuming stage switch"))]
 	pub(crate) fn optimize_classical(
 		&self,
