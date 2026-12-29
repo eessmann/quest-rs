@@ -8,7 +8,7 @@ pub mod call;
 #[cfg(feature = "templates")]
 pub(super) mod storage;
 #[cfg(test)]
-mod tests;
+pub mod tests;
 use super::{Coherent, Numerical, Routine, Unitary, bytes, check, definition::Definition};
 use crate::{
 	Angle, GateKind, MatrixPolicy, NumericalOperator, ParameterId, QuantumPayload,

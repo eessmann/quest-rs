@@ -90,6 +90,33 @@ fn caller_checks_foreign_leaves_and_all_wires_before_aliases_even_at_zero() -> R
 	Ok(())
 }
 
+// Use the retained builder records until the public finite call switch.
+// Keep each occurrence with its actual provenance so it can be reloaded.
+#[cfg(feature = "templates")]
+pub fn sequence<const N: usize>(gates: [Routine<Unitary>; N]) -> Result<Routine<Unitary>> {
+	use crate::quantum::{ProgramLimits, program::Records};
+	let limits = ProgramLimits::default();
+	let mut caller = Records::with_limits(1, 0, limits)?;
+	for (index, gate) in gates.into_iter().enumerate() {
+		let id = caller.define(index.to_string(), gate)?;
+		caller.call(id, &[caller.qubit(0)?], &[], &[])?;
+	}
+	let schedule = caller.scheduled()?;
+	let (history, limits) = super::FiniteHistory::reserve(
+		schedule.len(),
+		0,
+		&caller.provenance().clone().into(),
+		limits.compile,
+	)?;
+	let mut import = super::Import::new(1, 0, schedule.len(), 0, history, 0, limits)?;
+	let formals = std::collections::BTreeMap::new();
+	for site in schedule {
+		import.site(site.id, site.provenance, site.source.as_ref())?;
+		import.call(&site.operation, &formals)?;
+	}
+	Ok(import.finish()?)
+}
+
 fn link<K: crate::routine::Coherent>(
 	caller: &crate::quantum::QuantumRegion,
 	calls: &[Invocation],

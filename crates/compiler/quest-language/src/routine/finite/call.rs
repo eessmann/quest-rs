@@ -429,12 +429,13 @@ fn reserve(remaining: &mut CompileLimits, cost: usize) -> Result<()> {
 // arguments and invocation modifiers always belong to the individual site.
 #[derive(Default)]
 pub(super) struct Imports<'a> {
-	views: BTreeMap<(SnapshotId, RoutineId, bool), (RoutineId, &'a Callee)>,
+	ids: BTreeMap<(SnapshotId, RoutineId, bool), RoutineId>,
+	declarations: Vec<link::Import<'a>>,
 }
 
 impl Imports<'_> {
 	pub(super) const fn is_empty(&self) -> bool {
-		self.views.is_empty()
+		self.declarations.is_empty()
 	}
 
 	pub(super) fn link<K: Coherent>(
@@ -443,15 +444,10 @@ impl Imports<'_> {
 		captures: &Captures,
 		limits: CompileLimits,
 	) -> super::Result<Routine<K>> {
-		let imports = self
-			.views
-			.into_values()
-			.map(|(local, child)| match child {
-				Callee::Unitary(handle) => link::Import::new(local, handle),
-				Callee::Numerical(handle) => link::Import::new(local, handle),
-			})
-			.collect::<Vec<_>>();
-		let linked = link::link(program, captures, &imports, limits)?;
+		// The index only resolves repeated references. Keep declaration order
+		// independent of the snapshots used for lookup.
+		drop(self.ids);
+		let linked = link::link(program, captures, &self.declarations, limits)?;
 		linked.routine(linked.verified().program().entry)
 	}
 }
@@ -496,16 +492,29 @@ impl<'a> super::Import<'a> {
 			.remaining_nodes
 			.checked_sub(work)
 			.ok_or_else(|| SemanticError::budget("finite call work"))?;
-		let routine = if let Some(&(id, _)) = self.calls.views.get(&key) {
+		let routine = if let Some(&id) = self.calls.ids.get(&key) {
 			id
 		} else {
-			// One B-tree node and the overlapping array of import declarations.
-			let index = sum([1, self.calls.views.len()])?;
+			let count = self.calls.declarations.len();
+			let index = sum([1, count])?;
+			// Reserve the declaration plus 2 KiB per key. This covers a B-tree
+			// node (11 key/ID pairs and 12 links) and two spare declaration
+			// slots per key. Growing from n to 2n can hold 3n slots at once.
 			let charge = sum([2048, size_of::<link::Import<'_>>()])?;
 			self.charge(charge)?;
 			self.limits.storage_bytes = super::subtract(self.limits.storage_bytes, charge)?;
 			let id = self.program.routine_id(index);
-			self.calls.views.insert(key, (id, &call.callee));
+			let declarations = &mut self.calls.declarations;
+			if count == declarations.capacity() {
+				declarations
+					.try_reserve_exact(count.max(1))
+					.map_err(|_| SemanticError::budget("finite import allocation"))?;
+			}
+			declarations.push(match &call.callee {
+				Callee::Unitary(handle) => link::Import::new(id, handle),
+				Callee::Numerical(handle) => link::Import::new(id, handle),
+			});
+			self.calls.ids.insert(key, id);
 			id
 		};
 		self.charge(sum([
