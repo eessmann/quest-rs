@@ -1,11 +1,4 @@
 //! Portable checked frontend templates. Serialized witnesses are never trusted.
-#[cfg_attr(
-	not(test),
-	expect(
-		dead_code,
-		reason = "private admission until compiler artifact integration"
-	)
-)]
 pub(crate) mod storage;
 use super::retained::{Heap as _, sum};
 use super::{

@@ -174,6 +174,9 @@ impl<'p, W: Output> Writer<'p, W> {
 		execution: &'p VerifiedRoutineProgram,
 	) -> Result<()> {
 		shared(original.captures(), execution.captures())?;
+		if original.snapshot() != execution.snapshot() {
+			compatible(original, execution, &mut self.budget)?;
+		}
 		self.program(original)?;
 		self.optional(
 			(original.snapshot() != execution.snapshot()).then_some(execution),

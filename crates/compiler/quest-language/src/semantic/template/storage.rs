@@ -144,7 +144,136 @@ pub(crate) fn load(
 }
 
 impl Invocation {
-	pub(crate) fn finite_certificates(
+	/// Save a verified execution with this original caller. The compiler
+	/// reserves both live editions before handing over the remaining limits.
+	/// The returned balance includes the retained output capacity.
+	///
+	/// # Errors
+	/// Refuses a different capture bank, an incompatible interface, incorrect
+	/// input bindings or an exhausted allowance. No edit proves equivalence.
+	pub fn save_program<'a>(
+		&self,
+		execution: &VerifiedRoutineProgram,
+		bindings: impl IntoIterator<
+			Item = (
+				&'a str,
+				&'a crate::ssa::Type,
+				&'a [crate::classical::ScalarValue],
+			),
+		>,
+		limits: CompileLimits,
+	) -> std::result::Result<(Vec<u8>, CompileLimits), Error> {
+		let mut limits = self.check_bindings(execution, bindings, limits)?;
+		// The compiler has already reserved both owners. Admission counts
+		// the owner under inspection, while its extra scratch must still fit.
+		let edited = (execution.snapshot() != self.verified().snapshot()).then_some(execution);
+		for owner in std::iter::once(self.verified()).chain(edited) {
+			limits.nodes = owner.remaining_after_admission(CompileLimits {
+				storage_bytes: limits.storage_bytes.saturating_add(owner.retained_bytes()),
+				..limits
+			})?;
+		}
+		encode(self, execution, limits)
+	}
+
+	/// Restore both checked editions together. The balance accounts for
+	/// input bytes, retained owners and work spent verifying the program.
+	///
+	/// # Errors
+	/// Refuses malformed records, incompatible bindings and exhausted limits.
+	pub fn load_program<'a>(
+		bytes: &[u8],
+		bindings: impl IntoIterator<
+			Item = (
+				&'a str,
+				&'a crate::ssa::Type,
+				&'a [crate::classical::ScalarValue],
+			),
+		>,
+		limits: CompileLimits,
+		matrices: MatrixPolicy,
+	) -> std::result::Result<(Arc<Self>, VerifiedRoutineProgram, CompileLimits), Error> {
+		let (original, execution, left) =
+			load(bytes, limits, matrices, Reader::product_work(limits))?.into_parts();
+		let left = original.check_bindings(&execution, bindings, left)?;
+		Ok((original, execution, left))
+	}
+
+	fn check_bindings<'a>(
+		&self,
+		execution: &VerifiedRoutineProgram,
+		bindings: impl IntoIterator<
+			Item = (
+				&'a str,
+				&'a crate::ssa::Type,
+				&'a [crate::classical::ScalarValue],
+			),
+		>,
+		limits: CompileLimits,
+	) -> Result<CompileLimits> {
+		use crate::ssa::{Interface, RoutineProgram, Type};
+		fn inputs(table: &RoutineProgram) -> impl Iterator<Item = (&str, &Type)> {
+			table
+				.slots
+				.iter()
+				.filter(|slot| slot.region == table.entry && slot.interface == Interface::Input)
+				.map(|slot| (slot.name.as_str(), &slot.ty))
+		}
+		let mut scratch = Budget(limits);
+		let mut fixed = std::collections::BTreeMap::new();
+		for (name, ty, values) in bindings {
+			scratch.work(1)?;
+			scratch.work(values.len())?;
+			let (element, count) = match ty {
+				Type::Scalar(leaf) => (*leaf, 1),
+				Type::Array {
+					element,
+					dimensions,
+				} if !dimensions.is_empty() => {
+					scratch.work(dimensions.len())?;
+					// Count only. Never allocate from an untrusted shape.
+					let count = dimensions
+						.iter()
+						.try_fold(1usize, |n, &length| n.checked_mul(length))
+						.filter(|&n| n != 0)
+						.ok_or_else(|| Error::invalid("invalid input shape"))?;
+					(*element, count)
+				}
+				_ => return Err(Error::invalid("invalid specialized input type")),
+			};
+			scratch.tree_entry::<&str, &Type>(fixed.len())?;
+			if count != values.len()
+				|| values.iter().any(|v| v.ty() != element)
+				|| fixed.insert(name, ty).is_some()
+			{
+				return Err(Error::invalid("invalid input binding"));
+			}
+		}
+		let before = self.verified().program();
+		let after = execution.program();
+		scratch.work(sum([before.slots.len(), after.slots.len()])?)?;
+		let mut remaining = inputs(after);
+		for (name, ty) in inputs(before) {
+			if let Some(bound) = fixed.remove(name) {
+				if bound != ty {
+					return Err(Error::invalid("specialized input type"));
+				}
+			} else if remaining.next() != Some((name, ty)) {
+				return Err(Error::invalid("missing input binding"));
+			}
+		}
+		if remaining.next().is_some() || !fixed.is_empty() {
+			return Err(Error::invalid("unmatched input binding"));
+		}
+		Ok(CompileLimits {
+			nodes: scratch.0.nodes,
+			..limits
+		})
+	}
+
+	/// Historical data for independent compiler checks, including deleted
+	/// replacements. No proof or executable handle is returned.
+	pub fn finite_certificates(
 		&self,
 	) -> impl Iterator<
 		Item = (

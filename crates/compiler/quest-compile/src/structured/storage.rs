@@ -1,5 +1,7 @@
 //! Preflight structured payload walks without expanding repeated oracle calls.
-use super::{CompilationEvidence, FiniteSourceEvidence, InputSpecialization, ssa};
+use super::{
+	CompilationEvidence, FiniteSourceEvidence, specialize::flat::InputSpecialization, ssa,
+};
 use super::{Program, Verified, artifact, source_storage};
 use crate::{BudgetLease, BudgetLedger, Error, LanguageError};
 use quest_language::quantum::RetainedStorage;
@@ -27,7 +29,7 @@ impl StorageWalk {
 		sources: &[FiniteSourceEvidence],
 		publishers: &[ssa::SnapshotId],
 		evidence: &[CompilationEvidence],
-		inputs: &[InputSpecialization],
+		inputs: &[impl serde::Serialize],
 	) -> Result<(), LanguageError> {
 		// One work unit per encoded byte bounds nested records and immutable arrays.
 		self.evidence_bytes = artifact::evidence_storage(&(sources, publishers, evidence, inputs))
@@ -373,7 +375,7 @@ impl<'a> Publication<'a> {
 		(!self.loaded).then(|| self.regions().map(AsRef::as_ref))
 	}
 
-	fn bounds(&self) -> (usize, usize) {
+	pub(super) fn bounds(&self) -> (usize, usize) {
 		self.regions().fold(
 			(self.walk.total_work(), self.walk.bytes),
 			|(work, bytes), origin| {
@@ -383,7 +385,7 @@ impl<'a> Publication<'a> {
 		)
 	}
 
-	fn measure(&self, storage: &mut RetainedStorage) -> crate::Result<usize> {
+	pub(super) fn measure(&self, storage: &mut RetainedStorage) -> crate::Result<usize> {
 		let source = self
 			.input
 			.original()

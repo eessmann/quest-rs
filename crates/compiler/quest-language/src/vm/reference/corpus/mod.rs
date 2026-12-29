@@ -89,6 +89,7 @@ fn generated_part(text: &str) -> bool {
 			| "output int answer = {}{value};"
 			| "routine unused[{width}] = capture_0; gate f q {{ }} qubit q; pow({repeat}) @ f q;"
 			| "const bool answer = {expression}; qubit q;"
+			| "input array[int{}] a;"
 			| "input bool flag; qubit q;"
 			| "if (flag) { x q; } else { h q; }"
 			| "gate turn q {{ s q; }} qubit q; pow({count}) @ {operation} q;"
