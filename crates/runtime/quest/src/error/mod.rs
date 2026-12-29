@@ -62,6 +62,9 @@ pub enum Error {
 	Language(Box<quest_compile::LanguageError>),
 	#[error(transparent)]
 	StructuredExecution(Box<StructuredExecutionError>),
+	/// A report on the group root failed. Its destination may contain partial output.
+	#[error("root report failed: {0}")]
+	RootIo(#[source] std::io::Error),
 	/// A collective step was rejected by another rank, or its common inputs differed.
 	#[error(transparent)]
 	Rejected(#[from] crate::collective::Rejection),

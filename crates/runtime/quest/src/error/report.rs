@@ -69,6 +69,7 @@ impl Error {
 			| Self::DeploymentMismatch { .. }
 			| Self::Backend { .. }
 			| Self::Execution { .. }
+			| Self::RootIo(_)
 			| Self::Rejected(_) => (
 				Stage::Execution,
 				DiagnosticCause::Lifecycle {
