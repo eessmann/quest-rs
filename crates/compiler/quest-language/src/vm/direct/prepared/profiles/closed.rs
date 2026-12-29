@@ -208,20 +208,12 @@ impl PreparedDispatch {
 		matrix: Option<M>,
 		mut observe: impl FnMut(AdmissionEvent<'_>) -> ControlFlow<()>,
 	) -> super::Result<PreparedDispatch<Closed<M>>> {
-		self.admit_closed(
-			limits,
-			allowance,
-			matrix,
-			false,
-			Observation(Some(&mut observe)),
-			|bindings, op| {
-				bindings.send(AdmissionEvent::Profile(op));
-			},
-		)
+		self.admit_observed(limits, allowance, matrix, false, &mut observe)
 	}
 
 	/// Retain only the displacement recorded in this publication. The
-	/// compiler supplies its actual executable snapshot.
+	/// compiler supplies its actual executable snapshot. Observe displaced
+	/// source bindings in order, but omit them from active profiles.
 	#[doc(hidden)]
 	pub fn close_projected<
 		B: QuantumBackend,
@@ -232,12 +224,32 @@ impl PreparedDispatch {
 		limits: InterpreterLimits,
 		allowance: usize,
 		matrix: Option<M>,
-		mut observe: impl FnMut(ProfileOperation<'_>),
+		mut observe: impl FnMut(AdmissionEvent<'_>) -> ControlFlow<()>,
 	) -> super::Result<PreparedDispatch<Closed<M>>> {
 		if self.snapshot() != run.verified.snapshot() {
 			return Err(invalid());
 		}
-		self.admit_closed(limits, allowance, matrix, true, (), |(), op| observe(op))
+		self.admit_observed(limits, allowance, matrix, true, &mut observe)
+	}
+
+	fn admit_observed<M: Copy>(
+		&self,
+		limits: InterpreterLimits,
+		allowance: usize,
+		matrix: Option<M>,
+		projected: bool,
+		observe: &mut Observer<'_>,
+	) -> super::Result<PreparedDispatch<Closed<M>>> {
+		self.admit_closed(
+			limits,
+			allowance,
+			matrix,
+			projected,
+			Observation(Some(observe)),
+			|bindings, op| {
+				bindings.send(AdmissionEvent::Profile(op));
+			},
+		)
 	}
 
 	fn admit_closed<M: Copy, B: BindingObserver>(

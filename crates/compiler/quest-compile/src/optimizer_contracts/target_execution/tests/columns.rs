@@ -1,4 +1,4 @@
-use super::{Recorder, compile, dispatch, options};
+use super::{AdmissionEvent, GateKind, Recorder, compile, dispatch, options};
 use crate::{
 	BoundGate, CostProfile, NativeWeights, Operation, OptimizationTarget, TargetOptions,
 	TerminalOptions,
@@ -9,7 +9,7 @@ use quest_language::{
 	classical::ScalarValue,
 	vm::{ClassicalValue, InterpreterLimits, QuantumBackend, RunInputs},
 };
-use std::io;
+use std::{io, ops::ControlFlow::Continue};
 
 fn observe(recorder: &mut Recorder, visit: super::super::replay::Visit<'_>) -> io::Result<()> {
 	if visit.physical.id.operation != recorder.requests.len() % 4 {
@@ -192,11 +192,28 @@ fn closed_source_keeps_each_projected_column_and_rebinds_a_shared_window() -> Re
 		steps: total.steps,
 		..limits
 	};
-	let mut logical = 0usize;
-	let mut frozen = selected.close(exact, usize::MAX, Recorder::MATRIX, Some(observe), |_| {
-		logical = logical.saturating_add(1);
-	})?;
-	verify_eq!(logical, 0)?;
+	let mut profiles = 0usize;
+	let mut phases = vec![];
+	let mut frozen = selected.close(
+		exact,
+		usize::MAX,
+		Recorder::MATRIX,
+		Some(observe),
+		|event| {
+			match event {
+				AdmissionEvent::Profile(_) => profiles = profiles.saturating_add(1),
+				AdmissionEvent::Builtin { count: 1, request }
+					if request.gate == GateKind::GlobalPhase =>
+				{
+					phases.extend(request.parameters.iter().map(|angle| angle.to_bits()));
+				}
+				_ => {}
+			}
+			Continue(())
+		},
+	)?;
+	verify_eq!(profiles, 0)?;
+	verify_eq!(phases, [0.375_f64.to_bits(); 2])?;
 	verify_eq!(frozen.dispatch().output(), &expected)?;
 	verify_eq!(frozen.dispatch().gates().count(), 0)?;
 	verify_eq!(
@@ -231,7 +248,9 @@ fn closed_source_keeps_each_projected_column_and_rebinds_a_shared_window() -> Re
 		quest_language::vm::RuntimeCause::StepLimit
 	))?;
 	let denied = selected
-		.close(short, usize::MAX, Recorder::MATRIX, Some(observe), |_| {})
+		.close(short, usize::MAX, Recorder::MATRIX, Some(observe), |_| {
+			Continue(())
+		})
 		.err()
 		.or_fail()?;
 	verify_true!(matches!(
