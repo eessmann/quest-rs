@@ -1,6 +1,6 @@
 //! Public backend trait, request descriptors, classical IO values, and interpreter limits.
-use super::{DispatchId, Fault, RuntimeCause, RuntimeContext, RuntimeError, classical_matches};
-use crate::{GateKind, classical::ScalarValue, ssa};
+use super::{ClassicalValue, DispatchId, Fault, RuntimeCause, RuntimeContext, RuntimeError};
+use crate::{GateKind, ssa};
 use std::{
 	collections::{BTreeMap, btree_map::Entry},
 	error::Error as StdError,
@@ -169,38 +169,6 @@ impl<'a, B: QuantumBackend> Handlers<'a, B> {
 			matrix: B::MATRIX,
 			channel: B::CHANNEL,
 		})
-	}
-}
-
-/// Owned classical input or output, including nested fixed arrays.
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub enum ClassicalValue {
-	Scalar(ScalarValue),
-	Array(Vec<Self>),
-}
-impl ClassicalValue {
-	/// Check the complete scalar type or nested fixed array shape without allocation.
-	#[must_use]
-	pub fn matches_type(&self, ty: &ssa::Type) -> bool {
-		classical_matches(self, ty)
-	}
-
-	#[must_use]
-	pub const fn as_scalar(&self) -> Option<&ScalarValue> {
-		if let Self::Scalar(value) = self {
-			Some(value)
-		} else {
-			None
-		}
-	}
-	#[must_use]
-	pub fn as_array(&self) -> Option<&[Self]> {
-		if let Self::Array(values) = self {
-			Some(values)
-		} else {
-			None
-		}
 	}
 }
 
