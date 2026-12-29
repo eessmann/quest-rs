@@ -1,7 +1,7 @@
-//! One preparation step, including the caller's fallible local construction.
+//! One collective step for preparation and one for each use of the closed plan.
 use super::{Job, PreparedCoherentProgram, StateVector};
 use crate::{
-	Error, PreparationReport, Result,
+	Error, PreparationReport, Result, RunOutput,
 	collective::{ExecutionContext, Operation, Sequence},
 	execution::coherent::{Limits, Placement},
 	preparation::GateRecipeLibrary,
@@ -94,7 +94,32 @@ impl<'job> Job<'job> {
 	}
 }
 
-impl PreparedCoherentProgram<'_, '_> {
+impl<'job> PreparedCoherentProgram<'_, 'job> {
+	/// Apply the plan to the current state of any matching register in this job.
+	/// The output is frozen during preparation and copied before commitment.
+	///
+	/// # Errors
+	/// Rejects unequal selections, a mismatched or indeterminate register,
+	/// a changed numerical configuration or insufficient output storage.
+	#[expect(
+		clippy::needless_pass_by_ref_mut,
+		reason = "Mutating a job-owned register requires an exclusive handle"
+	)]
+	pub fn run(&self, state: &mut StateVector<'_, 'job>) -> Result<RunOutput> {
+		self.job.environment.step(Operation::Run, &[], |step| {
+			step.require_equal(&self.sequence.get().to_le_bytes());
+			let mut register = state.selected(step)?;
+			let mut owner = self.job.plans.borrow_mut(self.sequence)?;
+			let run = owner.admit_run(&mut register)?;
+			step.commit(run, |run, _| {
+				let execute = || run.execute();
+				#[cfg(test)]
+				let execute = || super::tests::observe_effect(execute);
+				execute()
+			})
+		})
+	}
+
 	/// This owner's charge includes its job storage and excludes the register.
 	pub const fn preparation_report(&self) -> PreparationReport {
 		self.report
