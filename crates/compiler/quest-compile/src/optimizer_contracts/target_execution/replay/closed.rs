@@ -4,9 +4,9 @@ use super::{Physical, Products, Selected, Visit, Wires, invalid, refusal};
 use crate::{StructuredOccurrence, TargetSnapshotId};
 use quest_language::vm::{
 	InterpreterLimits, MatrixRequest, QuantumBackend, RuntimeCause, RuntimeError,
-	direct::prepared::{Closed, PreparedDispatch, ProfileOperation},
+	direct::prepared::{AdmissionEvent, Closed, PreparedDispatch},
 };
-use std::convert::Infallible;
+use std::{convert::Infallible, ops::ControlFlow};
 
 pub(in super::super) struct ClosedSelection<M, H> {
 	target: TargetSnapshotId,
@@ -51,13 +51,15 @@ fn active<M: Copy>(
 impl Selected {
 	/// The caller has already charged the snapshot, dispatch and selected
 	/// target. The returned charges cover only this additional owner.
+	/// Observe source bindings before active profiles. A break ends the
+	/// stream while admission continues to the first source failure.
 	pub(in super::super) fn close<B, M, H>(
 		&self,
 		limits: InterpreterLimits,
 		allowance: usize,
 		matrix: Option<M>,
 		handler: Option<H>,
-		observe: impl FnMut(ProfileOperation<'_>),
+		observe: impl FnMut(AdmissionEvent<'_>) -> ControlFlow<()>,
 	) -> Result<ClosedSelection<M, H>, RuntimeError<Infallible>>
 	where
 		B: QuantumBackend,
@@ -75,7 +77,8 @@ impl Selected {
 			self.dispatch()
 				.close_projected(run, limits, available, matrix, observe)?
 		} else {
-			self.dispatch().close(limits, available, matrix, observe)?
+			self.dispatch()
+				.close_observed(limits, available, matrix, observe)?
 		};
 		let width = self
 			.checked

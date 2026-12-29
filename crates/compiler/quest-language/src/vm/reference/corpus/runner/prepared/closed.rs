@@ -93,7 +93,10 @@ fn closed_resources_follow_positive_visits_and_keep_publication_ids() -> Result<
 
 #[gtest]
 fn closed_projection_preserves_steps_and_requires_the_exact_publication() -> Result<()> {
-	let checked = source("qubit q; x q; z q; h q;")?;
+	use direct::prepared::{AdmissionEvent, ProfileOperation};
+	use std::ops::ControlFlow::Continue;
+	let text = "qubit q; x q; z q; h q;";
+	let checked = source(text)?;
 	let run = checked.runnable().or_fail()?;
 	let limits = InterpreterLimits::default();
 	let table = checked.program();
@@ -131,13 +134,39 @@ fn closed_projection_preserves_steps_and_requires_the_exact_publication() -> Res
 			.is_err()
 	)?;
 	verify_false!(observed)?;
-	let mut actual = vec![];
-	let mut plan = selected.close_projected(run, limits, usize::MAX, Trace::MATRIX, |op| {
-		if let direct::prepared::ProfileOperation::Gate(gate, _) = op {
-			actual.push(gate);
+	// The same instructions in a freshly verified snapshot cannot
+	// authorize observation or replay through this projection.
+	let foreign = source(text)?;
+	let mismatch = selected
+		.close_projected(
+			foreign.runnable().or_fail()?,
+			limits,
+			usize::MAX,
+			Trace::MATRIX,
+			|_| {
+				observed = true;
+				Continue(())
+			},
+		)
+		.err()
+		.or_fail()?;
+	verify_true!(matches!(
+		mismatch.cause,
+		crate::vm::RuntimeCause::InvalidVerifiedProgram(_)
+	))?;
+	verify_false!(observed)?;
+	let mut bindings = vec![];
+	let mut profiles = vec![];
+	let mut plan = selected.close_projected(run, limits, usize::MAX, Trace::MATRIX, |event| {
+		match event {
+			AdmissionEvent::Builtin { count: 1, request } => bindings.push(request.gate),
+			AdmissionEvent::Profile(ProfileOperation::Gate(gate, _)) => profiles.push(gate),
+			_ => {}
 		}
+		Continue(())
 	})?;
-	verify_eq!(actual, [GateKind::H])?;
+	verify_eq!(bindings, [GateKind::X, GateKind::Z, GateKind::H])?;
+	verify_eq!(profiles, [GateKind::H])?;
 	verify_true!(plan.active(block.id, *x) && plan.active(block.id, *z))?;
 	verify_eq!(plan.fixed_gates().count(), 1)?;
 	let mut trace = Trace::default();
@@ -155,7 +184,7 @@ fn closed_projection_preserves_steps_and_requires_the_exact_publication() -> Res
 	let plain = direct::prepared::prepare_dispatch(run, limits)?;
 	verify_true!(
 		plain
-			.close_projected(run, limits, usize::MAX, Trace::MATRIX, |_| {})
+			.close_projected(run, limits, usize::MAX, Trace::MATRIX, |_| Continue(()))
 			.is_err()
 	)?;
 	verify_true!(
