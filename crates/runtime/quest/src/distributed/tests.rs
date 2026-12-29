@@ -24,27 +24,31 @@ fn supervise(name: &str, ranks: &[usize]) -> googletest::Result<bool> {
 		return Ok(true);
 	}
 	for &count in ranks {
-		let path = format!("distributed::tests::{name}");
-		let output = MpiTest::new(count, Duration::from_secs(60))?
-			.args(["--exact", &path, "--nocapture", "--test-threads=1"])
-			.env(CHILD, name)
-			.output()?;
-		verify_that!(output.status.success(), eq(true)).with_failure_message(|| {
-			format!(
-				"{}\n{}\n{}",
-				output.status,
-				String::from_utf8_lossy(&output.stdout),
-				String::from_utf8_lossy(&output.stderr)
-			)
-		})?;
-		verify_that!(
-			String::from_utf8_lossy(&output.stdout)
-				.matches("1 passed")
-				.count(),
-			eq(count)
-		)?;
+		launch(name, count, &[])?;
 	}
 	Ok(false)
+}
+
+fn launch(name: &str, count: usize, options: &[(&str, &str)]) -> googletest::Result<String> {
+	let path = format!("distributed::tests::{name}");
+	let mut child = MpiTest::new(count, Duration::from_secs(60))?;
+	for &(key, value) in options {
+		child.env(key, value);
+	}
+	let output = child
+		.args(["--exact", &path, "--nocapture", "--test-threads=1"])
+		.env(CHILD, name)
+		.output()?;
+	let stdout = String::from_utf8(output.stdout)?;
+	verify_that!(output.status.success(), eq(true)).with_failure_message(|| {
+		format!(
+			"{}\n{stdout}\n{}",
+			output.status,
+			String::from_utf8_lossy(&output.stderr)
+		)
+	})?;
+	verify_that!(stdout.matches("1 passed").count(), eq(count))?;
+	Ok(stdout)
 }
 
 #[gtest]
@@ -346,6 +350,17 @@ fn divergent_exit_reentry_and_panics_abort_the_job() -> googletest::Result<()> {
 			return fail!("expected an abort inside the assignment callback");
 		}
 		run(Placement::World, Limits::default(), |job| {
+			if case == "release" || case == "finish" {
+				let first = job.state_vector(4)?;
+				let second = job.state_vector(4)?;
+				if job.rank() == 0 {
+					return first.release();
+				}
+				if case == "finish" {
+					return Ok(());
+				}
+				return second.release();
+			}
 			if case == "drop" {
 				let guard = ReenterOnDrop(job);
 				job.report_on_root(move || {
@@ -375,6 +390,8 @@ fn divergent_exit_reentry_and_panics_abort_the_job() -> googletest::Result<()> {
 		return fail!("expected an abort");
 	}
 	for (case, stage, cause) in [
+		("release", "ReleaseRegister", "handshake mismatch"),
+		("finish", "ReleaseRegister", "handshake mismatch"),
 		("drop", "ReportOnRoot", "opened during the admission"),
 		("map", "SelectGroup", "job reentry"),
 		("mixed", "OpenJob", "handshake mismatch"),
@@ -413,9 +430,14 @@ fn jobs_and_borrowed_jobs_cannot_cross_threads() {
 	trait AmbiguousIfSend<M> {
 		fn check() {}
 	}
+	type Register = super::StateVector<'static, 'static>;
 	impl<T: ?Sized> AmbiguousIfSend<()> for T {}
 	struct ImplementsSend;
 	impl<T: ?Sized + Send> AmbiguousIfSend<ImplementsSend> for T {}
+	let _ = <Register as AmbiguousIfSend<_>>::check;
+	let _ = <&'static Register as AmbiguousIfSend<_>>::check;
 	let _ = <super::Job<'static> as AmbiguousIfSend<_>>::check;
 	let _ = <&'static super::Job<'static> as AmbiguousIfSend<_>>::check;
 }
+
+mod registers;

@@ -1,14 +1,20 @@
 //! One driver on each rank of a distributed job. The runtime owns bootstrap,
-//! the group and teardown. No resource or step is returned to the driver.
+//! the group and teardown. The driver receives only scoped handles.
 #![cfg_attr(
 	not(test),
 	expect(dead_code, reason = "private until the coherent caller switch")
 )]
 
+mod owners;
+mod register;
+
 use crate::{
-	EnvironmentView, Error, MemoryBudget, Result,
-	collective::{CollectiveEnvironment, ExecutionContext, MpiRuntime, NodePlacement, Operation},
+	DeploymentSnapshot, EnvironmentView, Error, MemoryBudget, Result,
+	collective::{
+		CollectiveEnvironment, ExecutionContext, MpiRuntime, NodePlacement, Operation, Sequence,
+	},
 };
+use owners::Owners;
 use std::{cell::Cell, marker::PhantomData};
 
 /// Select the rank group before attaching `QuEST`.
@@ -45,10 +51,18 @@ impl Default for Limits {
 /// environment stays on the thread that initialized MPI.
 pub struct Job<'job> {
 	environment: &'job CollectiveEnvironment<'job, 'job>,
+	registers: Owners<'job, crate::Register<'job, crate::StateVector>>,
 	world_rank: usize,
 	world_ranks: usize,
 	ranks_on_node: usize,
 	_scope: PhantomData<Cell<&'job ()>>,
+}
+
+/// The job retains the native register. Dropping this handle is local.
+pub struct StateVector<'driver, 'job> {
+	job: &'driver Job<'job>,
+	sequence: Sequence,
+	deployment: DeploymentSnapshot,
 }
 
 impl Job<'_> {
@@ -161,15 +175,21 @@ pub fn run<T>(
 		.build()?;
 	let job = Job {
 		environment: &environment,
+		registers: Owners::new(),
 		world_rank,
 		world_ranks,
 		ranks_on_node,
 		_scope: PhantomData,
 	};
 	let result = driver(&job);
-	environment.step(Operation::FinishJob, &[], |step| {
+	let outcome = environment.step(Operation::FinishJob, &[], |step| {
 		step.commit(result?, |value, _| Ok(Some(value)))
-	})
+	});
+	// Every rank drains the same resources, even after a rejected driver result.
+	while let Some(sequence) = job.registers.newest() {
+		job.release_register(sequence)?;
+	}
+	outcome
 }
 
 #[cfg(test)]
