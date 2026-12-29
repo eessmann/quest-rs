@@ -11,13 +11,14 @@ use ::mpi::{
 };
 use std::{cell::Cell, fmt::Display};
 
-/// Four owned rsmpi contexts borrowing their admitted runtime.
+/// Owned rsmpi contexts borrowing their admitted runtime. A scoped job
+/// needs only the agreement, exchange and `QuEST` contexts.
 ///
 /// Every collective step on this communicator, including those of every
 /// `CollectiveEnvironment` over it, shares one sequence counter, so they share one
 /// order. Creating, splitting, duplicating and dropping a communicator are steps.
 pub struct MpiCommunicator<'runtime> {
-	application: SimpleCommunicator,
+	application: Option<SimpleCommunicator>,
 	coordination: SimpleCommunicator,
 	transport: SimpleCommunicator,
 	pub(crate) quest: SimpleCommunicator,
@@ -39,7 +40,7 @@ pub struct SharedMemoryTopology {
 	pub processor_name: String,
 }
 
-fn fatal_errors(communicator: SimpleCommunicator) -> Result<SimpleCommunicator> {
+pub(super) fn fatal_errors(communicator: SimpleCommunicator) -> Result<SimpleCommunicator> {
 	quest_sys::mpi::set_fatal_errors(&communicator).map_err(|source| Error::Backend {
 		operation: "installing MPI's fatal error handler",
 		source,
@@ -48,16 +49,19 @@ fn fatal_errors(communicator: SimpleCommunicator) -> Result<SimpleCommunicator> 
 }
 
 impl<'runtime> MpiCommunicator<'runtime> {
-	/// Duplicate `source` into four contexts. Runs inside a native effect.
+	/// Duplicate `source` into isolated contexts inside a native effect.
 	pub(super) fn from_source(
 		runtime: &'runtime MpiRuntime,
 		source: &SimpleCommunicator,
 		identity: Sequence,
+		application_messages: bool,
 	) -> Result<Self> {
 		let quest = fatal_errors(source.duplicate())?;
 		let coordination = fatal_errors(source.duplicate())?;
 		let transport = fatal_errors(source.duplicate())?;
-		let application = fatal_errors(source.duplicate())?;
+		let application = application_messages
+			.then(|| fatal_errors(source.duplicate()))
+			.transpose()?;
 		runtime.communicators.set(
 			runtime
 				.communicators
@@ -66,8 +70,8 @@ impl<'runtime> MpiCommunicator<'runtime> {
 				.ok_or(Error::Overflow)?,
 		);
 		Ok(Self {
-			rank: application.rank(),
-			size: application.size(),
+			rank: source.rank(),
+			size: source.size(),
 			application,
 			coordination,
 			transport,
@@ -167,7 +171,12 @@ impl<'runtime> MpiCommunicator<'runtime> {
 	pub fn duplicate(&self) -> Result<Self> {
 		self.step(Operation::Duplicate, &[], |step| {
 			step.commit((), |(), effect| {
-				Self::from_source(self.runtime, &self.quest, effect.sequence())
+				Self::from_source(
+					self.runtime,
+					&self.quest,
+					effect.sequence(),
+					self.application.is_some(),
+				)
 			})
 		})
 	}
@@ -199,7 +208,9 @@ impl<'runtime> MpiCommunicator<'runtime> {
 		let color = color.map_or_else(Color::undefined, Color::with_value);
 		self.quest
 			.split_by_color_with_key(color, key)
-			.map(|source| Self::from_source(self.runtime, &source, identity))
+			.map(|source| {
+				Self::from_source(self.runtime, &source, identity, self.application.is_some())
+			})
 			.transpose()
 	}
 
@@ -234,8 +245,10 @@ impl<'runtime> MpiCommunicator<'runtime> {
 	#[must_use]
 	pub fn threaded(&self) -> MpiThreadView<'_> {
 		MpiThreadView::new(
-			quest_sys::mpi::ThreadShared::new(&self.application)
-				.unwrap_or_else(|| abort_outside_step("MPI_THREAD_MULTIPLE is no longer provided")),
+			quest_sys::mpi::ThreadShared::new(self.application.as_ref().unwrap_or_else(|| {
+				abort_outside_step("application messages are unavailable inside a distributed job")
+			}))
+			.unwrap_or_else(|| abort_outside_step("MPI_THREAD_MULTIPLE is no longer provided")),
 		)
 	}
 }

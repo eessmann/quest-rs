@@ -26,6 +26,8 @@ operations! {
 	// Owners: bootstrap and teardown.
 	/// `MpiRuntime::world`, a step on the runtime's own coordination context.
 	World,
+	/// Opening the world without application messaging for a scoped job.
+	OpenJob,
 	/// Dropping the `MpiRuntime`, whose effect is `MPI_Finalize`.
 	DropRuntime,
 	/// `MpiCommunicator::duplicate`, a step on the parent.
@@ -43,6 +45,12 @@ operations! {
 	/// Dropping a `CollectiveEnvironment`, whose effect finalizes `QuEST`.
 	DropEnvironment,
 	// quest::collective
+	/// Select the placement and check common node limits on the world.
+	SelectGroup,
+	/// Run the job's root writer between entry and outcome agreements.
+	ReportOnRoot,
+	/// Agree on the driver's result before releasing job resources.
+	FinishJob,
 	ReserveExternalBytes,
 	StateVector,
 	StateVectorLocal,

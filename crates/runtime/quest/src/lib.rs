@@ -17,6 +17,8 @@ use quest::collective::CollectiveEnvironment;
 #![doc = include_str!("../README.md")]
 pub mod collective;
 #[cfg(all(feature = "mpi", quest_native_mpi))]
+mod distributed;
+#[cfg(all(feature = "mpi", quest_native_mpi))]
 pub mod distributed_constraints;
 mod environment;
 mod error;

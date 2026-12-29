@@ -51,6 +51,15 @@ impl<'c> MpiCollectiveLane<'c> {
 	pub const fn ranks(&self) -> usize {
 		self.coordination.ranks
 	}
+	/// Count participating ranks sharing this node before independent
+	/// groups split. Even excluded ranks take part in this exchange.
+	pub(crate) fn node_participants(&self, included: bool) -> Result<usize> {
+		let world = self.coordination.transport.communicator();
+		let node = super::communicator::fatal_errors(world.split_shared(world.rank()))?;
+		let mut count = 0_i32;
+		node.all_reduce_into(&i32::from(included), &mut count, SystemOperation::sum());
+		usize::try_from(count).map_err(|_| Error::Overflow)
+	}
 	/// Send bounded data on the step's private transport context.
 	///
 	/// # Errors
