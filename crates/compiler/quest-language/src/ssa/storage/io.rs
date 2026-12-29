@@ -125,7 +125,6 @@ pub enum Identity {
 pub(super) struct Agreement {
 	local: BTreeMap<Identity, usize>,
 	allocations: BTreeMap<(std::any::TypeId, *const ()), usize>,
-	pub(super) publications: BTreeMap<crate::ssa::SnapshotId, usize>,
 	pub(super) files: BTreeMap<(usize, crate::SourceId), usize>,
 }
 

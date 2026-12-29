@@ -56,7 +56,6 @@ fn load_at(mut r: Reader<'_>) -> super::Result<Linked> {
 			histories,
 			..Lineage::default()
 		})),
-		declarations: Vec::new(),
 	})
 }
 

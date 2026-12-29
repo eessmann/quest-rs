@@ -228,7 +228,7 @@ impl Admission {
 		admission.storage(bytes::<super::RoutineId>(imports.len())?)?;
 		admission.captures(captures, false)?;
 		let mut seen = BTreeSet::new();
-		let mut histories = BTreeSet::new();
+		let mut lineages = BTreeSet::new();
 		let mut files = BTreeSet::new();
 		for import in imports {
 			let entry = import.entry;
@@ -239,15 +239,14 @@ impl Admission {
 				admission.history(history)?;
 			}
 			if let Some(info) = &entry.lineage
-				&& histories.insert(entry.owner.snapshot())
+				&& lineages.insert(entry.owner.snapshot())
 			{
+				// Input declarations stay live alongside the new declaration
+				// list, even when several imports select the same owner.
+				admission.storage(info.declaration_bytes()?)?;
 				admission.index(sum([
-					info.origins.len(),
-					info.procedures.len(),
-					info.sources.len(),
-					info.histories.len(),
-					// Live origin metadata, deduplication and destination maps.
-					info.files.len(),
+					info.index_entries()?,
+					// Additional file deduplication and destination maps.
 					info.files.len(),
 					info.files.len(),
 				])?)?;

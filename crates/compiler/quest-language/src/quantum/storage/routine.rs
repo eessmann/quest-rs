@@ -109,11 +109,15 @@ impl StagedStorage<'_> {
 		{
 			if let Some(lineage) = lineage {
 				let count = lineage.index_entries().map_err(|_| Error::StorageLimit)?;
-				// Include the lineage itself, its maps and one full
-				// B-tree node per retained source or entry.
+				let declarations = lineage
+					.declaration_bytes()
+					.map_err(|_| Error::StorageLimit)?;
+				// The shared lineage owns the ordered declarations. Charge
+				// them as a flat array alongside the header and map nodes.
 				let metadata = count
 					.checked_add(1)
 					.and_then(|n| n.checked_mul(INDEX_BYTES))
+					.and_then(|n| n.checked_add(declarations))
 					.ok_or(Error::StorageLimit)?;
 				reserve(limits, INDEX_BYTES)?;
 				reserve(limits, metadata)?;

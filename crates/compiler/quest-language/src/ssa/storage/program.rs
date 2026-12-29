@@ -30,15 +30,6 @@ impl Candidate {
 
 impl<'p, W: Output> Writer<'p, W> {
 	pub fn program(&mut self, verified: &'p VerifiedRoutineProgram) -> Result<()> {
-		if let Some(comparison) = &mut self.agreement {
-			let (index, fresh) = self
-				.budget
-				.ordinal(&mut comparison.publications, verified.snapshot())?;
-			self.index(index)?;
-			if !fresh {
-				return Ok(());
-			}
-		}
 		// A table owns its formal symbols even if it was originally
 		// edited by cloning an existing definition and all its angles.
 		self.formal_scope = self

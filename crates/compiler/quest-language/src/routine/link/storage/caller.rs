@@ -9,7 +9,7 @@ use crate::ssa::LinearId;
 impl Linked {
 	pub(crate) fn check_caller(&self, caller: RoutineProgram, budget: &mut Budget) -> Result<()> {
 		let original = self.verified.program();
-		if self.declarations.is_empty() {
+		if self.declarations().is_empty() {
 			if caller.routines.len() != original.routines.len()
 				|| caller.slots.len() != original.slots.len()
 				|| caller.blocks.len() != original.blocks.len()
@@ -38,8 +38,8 @@ impl Linked {
 		live.reserve(caller.retained_bytes()?)?;
 		let mut admission = Admission::start(&caller, live.0)?;
 		let mut plan = Plan::collect(&caller, self.verified.captures(), &[], &mut admission)?;
-		admission.index(self.declarations.len())?;
 		let lineage = self.lineage.as_ref().ok_or_else(super::invalid)?;
+		admission.index(lineage.declarations.len())?;
 		if lineage
 			.origins
 			.first_key_value()
@@ -51,7 +51,7 @@ impl Linked {
 		for (&index, &count) in &lineage.procedures {
 			let id = index
 				.checked_sub(caller.routines.len())
-				.and_then(|i| self.declarations.get(i))
+				.and_then(|i| lineage.declarations.get(i))
 				.ok_or_else(super::invalid)?;
 			let row = original.routine(*id).ok_or_else(super::invalid)?;
 			if !matches!(row.body, RoutineBody::ControlFlow { .. })
@@ -61,7 +61,7 @@ impl Linked {
 			}
 			plan.procedures.insert(index, count);
 		}
-		for (i, &target) in self.declarations.iter().enumerate() {
+		for (i, &target) in lineage.declarations.iter().enumerate() {
 			let local = caller.routine_id(sum([caller.routines.len(), i])?);
 			plan.ids.insert((None, local), target.index());
 		}

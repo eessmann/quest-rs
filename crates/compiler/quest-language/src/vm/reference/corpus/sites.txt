@@ -104,6 +104,7 @@ crates/compiler/quest-language/src/semantic/builder/storage.rs#caller Builder =>
 crates/compiler/quest-language/src/semantic/declarations/tests.rs#structured_calls_preserve_shared_imports_and_independent_capture_namespaces Capture => !staged-source
 crates/compiler/quest-language/src/semantic/linear/tests.rs#finite_fragment_preserves_oracle_control_and_payload_order_and_zero_qubit_phase Builder,append_finite_fragment => fragment
 crates/compiler/quest-language/src/semantic/linear/tests.rs#power_through_a_nested_numerical_oracle_keeps_order_but_adjoint_does_not Builder => numerical-adjoint
+crates/compiler/quest-language/src/semantic/stored/tests/limits.rs#imported_gates Builder => !staged-source !over-budget
 crates/compiler/quest-language/src/semantic/stored/tests/structured.rs#feedback Builder,append_finite_fragment => !staged-source
 crates/compiler/quest-language/src/semantic/stored/tests/structured.rs#imported_mutable_row_and_last_return_observe_all_three_iterations Builder,Builder => !staged-source
 crates/compiler/quest-language/src/semantic/template/storage/tests/structured.rs#each_import_gets_its_own_scalar_even_when_both_are_called_read Builder,Builder => !staged-source

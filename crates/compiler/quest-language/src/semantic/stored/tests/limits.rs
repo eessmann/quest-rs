@@ -286,3 +286,181 @@ fn invalid_body_tags_and_duplicate_sources_fail_before_publication() -> Result<(
 		ErrorKind::InvalidIr
 	)
 }
+
+pub(super) fn imported_gates(
+	gates: impl IntoIterator<Item = crate::Routine<crate::Unitary>>,
+	limits: CompileLimits,
+) -> std::result::Result<crate::semantic::template::Invocation, SemanticError> {
+	use crate::semantic::{
+		builder::{Builder, imports::GateImports as _},
+		template::Invocation,
+	};
+	let mut caller = Builder::new()?;
+	for (i, gate) in gates.into_iter().enumerate() {
+		caller.import_gate(&format!("alias_{i}"), gate)?;
+	}
+	let (files, limits) = Files::new(SourceMap::default(), vec![], limits)?;
+	Invocation::structured(caller, &Captures::default(), &files, limits)
+}
+
+fn aliases(
+	gate: &crate::Routine<crate::Unitary>,
+	count: usize,
+	limits: CompileLimits,
+) -> std::result::Result<crate::semantic::template::Invocation, SemanticError> {
+	imported_gates(std::iter::repeat_n(gate.clone(), count), limits)
+}
+
+#[gtest]
+fn detached_calls_retain_each_declaration_once_even_after_the_caller_drops() -> Result<()> {
+	use crate::{
+		MatrixPolicy, Unitary,
+		quantum::{Error, QuantumRegionBuilder, RetainedStorage},
+		routine::inspect::{bind, retain_handle},
+		semantic::template::Invocation,
+	};
+	let limits = CompileLimits::default();
+	let caller = QuantumRegionBuilder::new(1, 0)?.finish()?;
+	let measure = |source: &Invocation| -> Result<_> {
+		let id = *source.declarations().first().or_fail()?;
+		let handle = source.routine::<Unitary>(id)?.repeat(0)?;
+		let bound = bind(&caller, handle.clone(), &[caller.qubit(0)?], &[], &[], &[])?;
+		let mut first = RetainedStorage::for_publication();
+		let (bytes, left) = bound.retain(&mut first, limits)?;
+		let exact = CompileLimits {
+			nodes: limits.nodes.checked_sub(left.nodes).or_fail()?,
+			storage_bytes: limits
+				.storage_bytes
+				.checked_sub(left.storage_bytes)
+				.or_fail()?,
+			..limits
+		};
+		verify_eq!(
+			exact.storage_bytes,
+			bytes.checked_add(first.index_bytes()).or_fail()?
+		)?;
+		let extra = source.retained_bytes_with(&mut first, limits)?;
+		let mut second = RetainedStorage::for_publication();
+		let original = source.retained_bytes_with(&mut second, limits)?;
+		let site = bound.retain(&mut second, limits)?.0;
+		verify_eq!(bytes.checked_add(extra), original.checked_add(site))?;
+		verify_eq!(
+			first.definitions().map(|key| key.bytes()).sum::<usize>(),
+			bytes.checked_add(extra).or_fail()?
+		)?;
+		verify_eq!(
+			retain_handle(&handle, &mut second, limits)?.storage_bytes,
+			limits.storage_bytes
+		)?;
+		verify_eq!(source.retained_bytes_with(&mut second, limits)?, 0)?;
+		Ok((bound, bytes, exact))
+	};
+	let gate = super::gate(1)?;
+	let (_, minimum, _) = measure(&aliases(&gate, 1, limits)?)?;
+	for count in [2, 3, 8] {
+		let input = aliases(&gate, count, limits)?;
+		let (bytes, _) = input.save_program(input.verified(), [], limits)?;
+		let (loaded, _, _) = Invocation::load_program(&bytes, [], limits, MatrixPolicy::default())?;
+		let additional = size_of_val(input.declarations().get(1..).or_fail()?);
+		for source in [Arc::new(input), loaded] {
+			let (call, retained, exact) = measure(&source)?;
+			drop(source);
+			expect_eq!(retained, minimum.checked_add(additional).or_fail()?);
+			let mut fresh = RetainedStorage::for_publication();
+			let short = CompileLimits {
+				storage_bytes: exact.storage_bytes.checked_sub(1).or_fail()?,
+				..exact
+			};
+			verify_true!(matches!(
+				call.retain(&mut fresh, short),
+				Err(Error::StorageLimit)
+			))?;
+			verify_eq!(fresh.index_bytes(), 0)?;
+			verify_eq!(call.retain(&mut fresh, exact)?.0, retained)?;
+			verify_eq!(call.retain(&mut fresh, limits)?.0, 0)?;
+		}
+	}
+	Ok(())
+}
+
+#[gtest]
+fn linking_two_views_admits_the_live_input_declarations_once() -> Result<()> {
+	let limits = CompileLimits::default();
+	let gate = super::gate(1)?;
+	let link = |count| -> Result<_> {
+		let input = aliases(&gate, count, limits)?;
+		let id = *input.declarations().first().or_fail()?;
+		let view = input.routine::<crate::Unitary>(id)?;
+		let submit = |storage_bytes| {
+			aliases(
+				&view,
+				2,
+				CompileLimits {
+					storage_bytes,
+					..limits
+				},
+			)
+		};
+		let required = minimum(limits.storage_bytes, submit)?;
+		let retry = submit(required)?;
+		let [first, second]: [_; 2] = retry.declarations().try_into()?;
+		verify_eq!(first, second)?;
+		Ok((required, size_of_val(input.declarations())))
+	};
+	let (baseline, one) = link(1)?;
+	for count in [2, 3, 8] {
+		let (required, storage) = link(count)?;
+		expect_eq!(required.checked_sub(baseline), storage.checked_sub(one));
+	}
+	Ok(())
+}
+
+#[gtest]
+fn agreement_on_shared_declarations_releases_scratch_and_charges_the_list_once() -> Result<()> {
+	use crate::routine::inspect::{Checked, Digest};
+	let limits = CompileLimits::default();
+	let gate = super::gate(1)?;
+	let lengths = |count| -> Result<_> {
+		let input = aliases(&gate, count, limits)?;
+		let id = *input.declarations().first().or_fail()?;
+		let view = input.routine::<crate::Unitary>(id)?.repeat(0)?;
+		let single = Digest::default()
+			.checked([Checked::routine(&view)], limits)?
+			.0;
+		let compare = |limits| {
+			let mut digest = Digest::default();
+			let (bytes, left) = digest.checked(
+				[
+					Checked::routine(&view),
+					Checked::original(&input),
+					Checked::original(&input),
+				],
+				limits,
+			)?;
+			Ok((digest.finalize(), bytes, left))
+		};
+		let (expected, len, _) = compare(limits)?;
+		let nodes = minimum(limits.nodes, |nodes| {
+			compare(CompileLimits { nodes, ..limits })
+		})?;
+		let storage_bytes = minimum(limits.storage_bytes, |storage_bytes| {
+			compare(CompileLimits {
+				nodes,
+				storage_bytes,
+				..limits
+			})
+		})?;
+		let (actual, bytes, left) = compare(CompileLimits {
+			nodes,
+			storage_bytes,
+			..limits
+		})?;
+		verify_eq!((actual, bytes), (expected, len))?;
+		verify_eq!((left.nodes, left.storage_bytes), (0, storage_bytes))?;
+		Ok((single, bytes))
+	};
+	let (one, group) = lengths(1)?;
+	let (more, larger_group) = lengths(8)?;
+	verify_gt!(more, one)?;
+	verify_eq!(more.checked_sub(one), larger_group.checked_sub(group))
+}
