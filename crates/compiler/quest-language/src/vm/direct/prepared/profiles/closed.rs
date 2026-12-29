@@ -299,9 +299,9 @@ impl PreparedDispatch {
 		let starts =
 			super::super::super::storage::reserve(suspended).map_err(RuntimeError::bare)?;
 		let mut admission = Admission {
+			bindings,
 			starts,
 			sites,
-			bindings,
 		};
 		let mut coherent = layout.coherent(run, limits)?;
 		let mut workspace = Workspace::new(
