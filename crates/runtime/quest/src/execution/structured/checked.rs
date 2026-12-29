@@ -7,7 +7,10 @@ use crate::execution::profiles::PreparedOperations;
 use quest_compile::{
 	__macro_support::Invocation,
 	language::{
-		quantum::RetainedStorage, semantic::CompileLimits, vm::direct::prepared::PreparedDispatch,
+		quantum::RetainedStorage,
+		semantic::{CompileLimits, template},
+		ssa::VerifiedRoutineProgram,
+		vm::direct::prepared::PreparedDispatch,
 	},
 };
 
@@ -82,23 +85,32 @@ pub(super) fn charge_source(
 			.checked_sub(size_of::<PreparedDispatch>())
 			.ok_or(Error::Overflow)?,
 	)?;
-	requests.fixed(source_storage(source, requests.remaining()?)?)
+	requests.fixed(source_storage(
+		source.original(),
+		source.verified(),
+		requests.remaining()?,
+	)?)
 }
 
-fn source_storage(source: &Invocation, available: usize) -> Result<usize> {
+fn source_storage(
+	original: &template::Invocation,
+	verified: &VerifiedRoutineProgram,
+	available: usize,
+) -> Result<usize> {
 	let mut storage = RetainedStorage::for_publication();
-	let verified = source.verified();
-	let execution = if source.original().verified().snapshot() == verified.snapshot() {
-		0
+	let (execution, scratch) = if original.verified().snapshot() == verified.snapshot() {
+		(0, 0)
 	} else {
-		// The execution walk needs its own scratch before it can measure
-		// the live snapshot. Its index survives until the source walk ends.
+		// Bound the execution walk before growing its index. The raw
+		// publication charge counts exact angles once per capture key.
+		// Only the shared walk knows how much the owners retain together.
 		let (_, scratch) = RetainedStorage::execution_walk(verified);
-		if scratch > available.saturating_sub(verified.retained_bytes()) {
+		if scratch > available {
 			return Err(Error::Circuit(quest_compile::Error::StorageLimit));
 		}
-		storage.execution(verified)?
+		(storage.execution(verified)?, scratch)
 	};
+	// Only the execution index survives into the source walk.
 	let limits = CompileLimits {
 		storage_bytes: available
 			.checked_sub(execution)
@@ -107,9 +119,88 @@ fn source_storage(source: &Invocation, available: usize) -> Result<usize> {
 		nodes: usize::MAX,
 		..CompileLimits::default()
 	};
-	let original = source
-		.original()
+	let original = original
 		.retained_bytes_with(&mut storage, limits)
 		.map_err(|_| Error::Circuit(quest_compile::Error::StorageLimit))?;
-	original.checked_add(execution).ok_or(Error::Overflow)
+	let retained = original.checked_add(execution).ok_or(Error::Overflow)?;
+	// Both immutable owners remain live during the first walk too.
+	if scratch > available.saturating_sub(retained) {
+		return Err(Error::Circuit(quest_compile::Error::StorageLimit));
+	}
+	Ok(retained)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::{CompileLimits, RetainedStorage, source_storage};
+	use googletest::prelude::*;
+	use quest_compile::{
+		__macro_support::invoke,
+		Angle,
+		language::{GateKind, ssa::InstructionKind},
+	};
+
+	#[gtest]
+	fn an_edited_table_adds_no_second_charge_for_shared_exact_captures() -> Result<()> {
+		let mut angle = Angle::pi(1, 4096)?;
+		for _ in 0..9 {
+			angle = angle.added(&angle)?;
+		}
+		let source = invoke! {
+			qubit q;
+			rz(${angle.clone()}) q;
+			rz(${angle}) q;
+		}?;
+		let original = source.original();
+		let owner = source.verified();
+		verify_eq!(owner.captures().exact.len(), 2)?;
+		let mut table = owner.program().clone();
+		let gate = table
+			.blocks
+			.iter_mut()
+			.flat_map(|block| &mut block.instructions)
+			.find_map(|item| match &mut item.kind {
+				InstructionKind::Gate { gate, .. } => Some(gate),
+				_ => None,
+			})
+			.or_fail()?;
+		verify_eq!(*gate, GateKind::Rz)?;
+		*gate = GateKind::Ry;
+		let edited =
+			table.verify_with_captures(owner.captures().clone(), CompileLimits::default())?;
+		verify_ne!(owner.snapshot(), edited.snapshot())?;
+		// Only a second table is new. Both capture banks and both
+		// indices into the angle still refer to the same allocations.
+		let original_bytes = source_storage(original, owner, usize::MAX)?;
+		let extra = edited
+			.retained_bytes()
+			.checked_sub(edited.capture_bytes())
+			.or_fail()?;
+		let expected = original_bytes.checked_add(extra).or_fail()?;
+		let scratch = original
+			.storage_walk()
+			.1
+			.checked_add(RetainedStorage::execution_walk(&edited).1)
+			.or_fail()?;
+		let mut high = expected.checked_add(scratch).or_fail()?;
+		let measure = |available| source_storage(original, &edited, available);
+		verify_eq!(measure(high)?, expected)?;
+		let mut low = expected;
+		while low < high {
+			let mid = low.midpoint(high);
+			match measure(mid) {
+				Ok(_) => high = mid,
+				Err(crate::Error::Circuit(quest_compile::Error::StorageLimit)) => {
+					low = mid.checked_add(1).or_fail()?;
+				}
+				Err(e) => return Err(e.into()),
+			}
+		}
+		verify_eq!(measure(high)?, expected)?;
+		verify_true!(matches!(
+			measure(high.checked_sub(1).or_fail()?),
+			Err(crate::Error::Circuit(quest_compile::Error::StorageLimit))
+		))?;
+		verify_eq!(measure(high)?, expected)
+	}
 }

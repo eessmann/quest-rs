@@ -26,7 +26,10 @@ fn exhausted(error: &crate::Error, kind: ResourceKind) -> bool {
 	let quest_compile::LanguageError::Semantic(error) = &**error else {
 		return false;
 	};
-	error.resource.as_ref().is_some_and(|usage| usage.resource == kind)
+	error
+		.resource
+		.as_ref()
+		.is_some_and(|usage| usage.resource == kind)
 }
 
 fn minimum(mut high: usize, accept: impl Fn(usize) -> Result<bool>) -> Result<usize> {
