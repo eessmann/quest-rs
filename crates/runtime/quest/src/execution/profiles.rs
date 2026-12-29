@@ -15,7 +15,7 @@ use quest_compile::{
 };
 
 pub(super) mod finite;
-mod structured;
+pub(super) mod structured;
 
 pub(super) struct FixedGates(Vec<(DispatchId, StaticGate)>);
 
@@ -183,14 +183,19 @@ impl PreparedOperations {
 		&self.dispatch
 	}
 
+	// A standalone dispatch has no source owner to charge its snapshot.
+	#[cfg(test)]
 	pub(super) fn request(
 		requests: &mut Requests<'_>,
 		dispatch: &PreparedDispatch,
 	) -> Result<Self> {
-		// Both are shared immutable owners. The snapshot already includes
-		// every capture, even those used by multiple signed variants.
 		requests.fixed(dispatch.program_bytes())?;
 		requests.fixed(dispatch.retained_bytes())?;
+		Self::open(requests, dispatch)
+	}
+
+	/// Open execution needs every reachable operation of the charged publication.
+	pub(super) fn open(requests: &mut Requests<'_>, dispatch: &PreparedDispatch) -> Result<Self> {
 		let matrices = ProfileMatrices::request(requests, dispatch.matrices())?;
 		let fixed = FixedGates::request(requests, dispatch.fixed_gates())?;
 		let constants = Constants::request(requests, dispatch.constant_actions())?;
@@ -278,7 +283,13 @@ impl PreparedOperations {
 	}
 }
 
-struct Constants(Vec<[GateDecomposition; 2]>);
+enum Constants {
+	All(Vec<[GateDecomposition; 2]>),
+	// Positive visits can omit arbitrary earlier actions. Keep each
+	// original index beside its pair, in publication order.
+	#[cfg(all(feature = "mpi", quest_native_mpi))]
+	Active(Vec<(usize, [GateDecomposition; 2])>),
+}
 
 impl Constants {
 	fn request(requests: &mut Requests<'_>, actions: &[quest_compile::GateAction]) -> Result<Self> {
@@ -292,7 +303,7 @@ impl Constants {
 		for action in actions {
 			constants.push(requests.gate_pair(action)?);
 		}
-		Ok(Self(constants))
+		Ok(Self::All(constants))
 	}
 
 	fn gate<K: RegisterKind>(
@@ -305,10 +316,16 @@ impl Constants {
 		let constant = match binding {
 			GateBinding::Dynamic => None,
 			GateBinding::Constant(index) => {
-				let [forward, adjoint] = self
-					.0
-					.get(*index)
-					.ok_or(Error::Value("missing constant action"))?;
+				let [forward, adjoint] = match self {
+					Self::All(actions) => actions.get(*index),
+					#[cfg(all(feature = "mpi", quest_native_mpi))]
+					Self::Active(actions) => actions
+						.binary_search_by_key(index, |(i, _)| *i)
+						.ok()
+						.and_then(|i| actions.get(i))
+						.map(|(_, pair)| pair),
+				}
+				.ok_or(Error::Value("missing constant action"))?;
 				Some(if request.inverse { adjoint } else { forward })
 			}
 			GateBinding::Fixed => return Err(Error::Value("fixed gate in a routine")),

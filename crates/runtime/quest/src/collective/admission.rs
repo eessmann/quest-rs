@@ -86,7 +86,7 @@ impl Partition {
 	}
 
 	/// One state-vector visit. Angles and direction affect values only.
-	#[cfg(feature = "qsvt")]
+	#[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
 	#[cfg_attr(
 		not(test),
 		expect(

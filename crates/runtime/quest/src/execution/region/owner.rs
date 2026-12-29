@@ -23,6 +23,7 @@ impl crate::environment::RuntimeResources {
 	/// Preparation admission: walk the plan once into ledger requests, building each
 	/// prepared op with its ids in place, then reserve what the ledger admitted.
 	/// `inputs` is the caller's one native read; nothing native is allocated here.
+	#[cfg(any(test, feature = "qsvt"))]
 	pub(crate) fn admit_plan(
 		&self,
 		plan: RegionPlan,
