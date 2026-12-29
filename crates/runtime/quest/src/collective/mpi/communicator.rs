@@ -6,9 +6,8 @@ use super::{
 use crate::collective::{Committed, Operation, Rejection, Sequence, Step};
 use crate::{Error, Result};
 use ::mpi::{
-	collective::SystemOperation,
 	topology::{Color, SimpleCommunicator},
-	traits::{Communicator, CommunicatorCollectives, Root},
+	traits::{Communicator, Root},
 };
 use std::{cell::Cell, fmt::Display};
 
@@ -41,7 +40,7 @@ pub struct SharedMemoryTopology {
 	pub processor_name: String,
 }
 
-fn fatal_errors(communicator: SimpleCommunicator) -> Result<SimpleCommunicator> {
+pub(super) fn fatal_errors(communicator: SimpleCommunicator) -> Result<SimpleCommunicator> {
 	quest_sys::mpi::set_fatal_errors(&communicator).map_err(|source| Error::Backend {
 		operation: "installing MPI's fatal error handler",
 		source,
@@ -140,19 +139,6 @@ impl<'runtime> MpiCommunicator<'runtime> {
 			touches,
 			admission,
 		)
-	}
-
-	/// Count all participating ranks sharing this node before independent
-	/// groups split. Even ranks excluded from the driver join this step.
-	pub(crate) fn node_participants(&self, included: bool) -> Result<usize> {
-		self.step(Operation::NodeParticipants, &[], |step| {
-			step.commit((), |(), _| {
-				let node = fatal_errors(self.coordination.split_shared(self.rank))?;
-				let mut count = 0_i32;
-				node.all_reduce_into(&i32::from(included), &mut count, SystemOperation::sum());
-				usize::try_from(count).map_err(|_| Error::Overflow)
-			})
-		})
 	}
 
 	/// Discover actual shared-memory placement using `MPI_COMM_TYPE_SHARED`.

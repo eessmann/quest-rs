@@ -47,8 +47,6 @@ operations! {
 	// quest::collective
 	/// Select the placement and check common node limits on the world.
 	SelectGroup,
-	/// Count active ranks on each shared-memory node before splitting the world.
-	NodeParticipants,
 	/// Run the job's root writer between entry and outcome agreements.
 	ReportOnRoot,
 	/// Agree on the driver's result before releasing job resources.

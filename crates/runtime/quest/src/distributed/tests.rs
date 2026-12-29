@@ -309,6 +309,16 @@ fn invalid_group_size_does_not_prevent_a_valid_group_from_finishing() -> googlet
 	}
 }
 
+struct ReenterOnDrop<'a, 'job>(&'a super::Job<'job>);
+
+impl Drop for ReenterOnDrop<'_, '_> {
+	fn drop(&mut self) {
+		if self.0.rank() != 0 {
+			let _ = self.0.report_on_root(|| Ok(()));
+		}
+	}
+}
+
 fn injected_panic() -> ! {
 	panic!("panic in the distributed driver")
 }
@@ -324,7 +334,30 @@ fn divergent_exit_reentry_and_panics_abort_the_job() -> googletest::Result<()> {
 			let _world = runtime.world()?;
 			return fail!("expected an abort before the first job step");
 		}
+		if case == "map" {
+			run(
+				Placement::ByRank(&|_| {
+					let _ = run(Placement::World, Limits::default(), |_| Ok(()));
+					Some((0, 0))
+				}),
+				Limits::default(),
+				|_| Ok(()),
+			)?;
+			return fail!("expected an abort inside the assignment callback");
+		}
 		run(Placement::World, Limits::default(), |job| {
+			if case == "drop" {
+				let guard = ReenterOnDrop(job);
+				job.report_on_root(move || {
+					drop(guard);
+					Ok(())
+				})?;
+				// A late drop could match this report, concealing the reentry.
+				if job.rank() == 0 {
+					job.report_on_root(|| Ok(()))?;
+				}
+				return Ok(());
+			}
 			if job.rank() != 0 && case == "diverge" {
 				return Ok(());
 			}
@@ -342,6 +375,8 @@ fn divergent_exit_reentry_and_panics_abort_the_job() -> googletest::Result<()> {
 		return fail!("expected an abort");
 	}
 	for (case, stage, cause) in [
+		("drop", "ReportOnRoot", "opened during the admission"),
+		("map", "SelectGroup", "job reentry"),
 		("mixed", "OpenJob", "handshake mismatch"),
 		("diverge", "FinishJob", "handshake mismatch"),
 		("reenter", "ReportOnRoot", "opened during the admission"),

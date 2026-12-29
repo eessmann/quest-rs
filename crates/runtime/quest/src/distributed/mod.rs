@@ -64,6 +64,10 @@ impl Job<'_> {
 			step.agree(Ok::<_, Error>(()))?;
 			if step.rank() == 0 {
 				write()?;
+			} else {
+				// Captured destructors are user code too. Run them while
+				// the step still forbids callback reentry.
+				drop(write);
 			}
 			step.commit((), |(), _| Ok(()))
 		})
@@ -110,31 +114,33 @@ pub fn run<T>(
 	let world = runtime.open_world(false)?;
 	let world_rank = world.coordination().rank();
 	let world_ranks = world.coordination().ranks();
-	let (mode, assignment) = match placement {
-		Placement::World => (0, None),
-		Placement::Groups { .. } => (1, None),
-		Placement::ByRank(assign) => (2, assign(world_rank)),
-	};
-	let included = !matches!(placement, Placement::ByRank(_)) || assignment.is_some();
-	let ranks_on_node = world.node_participants(included)?;
-	let (ranks_per_node, rank_budget) = world.step(Operation::SelectGroup, &[], |step| {
-		step.require_equal(&[mode]);
-		step.require_equal(&limits.node.bytes().to_le_bytes());
-		let maximum = step.agree_max(ranks_on_node)?;
-		// Several groups can share one node. Give each participating rank its
-		// own share before splitting so later reservations stay group-local.
-		let budget = if included && limits.node.bytes() != usize::MAX {
-			let share = limits
-				.node
-				.bytes()
-				.checked_div(ranks_on_node)
-				.ok_or(Error::Overflow)?;
-			MemoryBudget::new(share.min(limits.rank.bytes()))
-		} else {
-			limits.rank
-		};
-		step.commit((maximum, budget), |values, _| Ok::<_, Error>(values))
-	})?;
+	let (assignment, ranks_on_node, ranks_per_node, rank_budget) =
+		world.step(Operation::SelectGroup, &[], |step| {
+			let (mode, assignment) = match placement {
+				Placement::World => (0, None),
+				Placement::Groups { .. } => (1, None),
+				Placement::ByRank(assign) => (2, assign(world_rank)),
+			};
+			step.require_equal(&[mode]);
+			step.require_equal(&limits.node.bytes().to_le_bytes());
+			let included = !matches!(placement, Placement::ByRank(_)) || assignment.is_some();
+			let ranks_on_node = step.exchange(|lane| lane.node_participants(included))?;
+			let maximum = step.agree_max(ranks_on_node)?;
+			// Several groups can share one node. Give each participating rank its
+			// own share before splitting so later reservations stay group-local.
+			let budget = if included && limits.node.bytes() != usize::MAX {
+				let share = limits
+					.node
+					.bytes()
+					.checked_div(ranks_on_node)
+					.ok_or(Error::Overflow)?;
+				MemoryBudget::new(share.min(limits.rank.bytes()))
+			} else {
+				limits.rank
+			};
+			let selection = (assignment, ranks_on_node, maximum, budget);
+			step.commit(selection, |values, _| Ok::<_, Error>(values))
+		})?;
 	let group = match placement {
 		Placement::World => world,
 		Placement::Groups { size } => world.split_power_of_two(size)?,
