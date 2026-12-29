@@ -11,7 +11,7 @@ text in different tests counts each time. The four columns have separate meaning
 
 | Column | What the test does |
 | --- | --- |
-| Run | Admit 499 standalone sources and execute each one, including the expected failed runs. |
+| Run | Admit 501 standalone sources and execute each one, including the expected failed runs. |
 | Rej | Require 144 invalid inputs or incomplete snippets to fail at the declared stage. |
 | Gen | Identify 25 literals from programs assembled by Rust. Exercise them in [generated.rs](generated.rs) and the [template limit tests](../../../semantic/stored/tests/limits.rs) and [stored declaration tests](../../../semantic/template/storage/tests.rs). |
 | Cap | Check 45 [captured templates](numerical.md). Execute 35, reject two nonfinite scalar captures and one mismatched oracle width, and match seven compile-fail UI cases. |
@@ -146,11 +146,16 @@ execution counts.
 
 [Inputs](inputs.rs) supplies typed scalars and arrays, both Boolean choices,
 range and branch alternatives, normalized negative indices, aliases and
-out-of-bounds cases. [Required scenarios](scenarios.txt) pin 57 IDs to
+out-of-bounds cases. [Required scenarios](scenarios.txt) pin 63 IDs to
 complete sources with whitespace removed. Each occurrence must exercise
 the required number of rows before Boolean expansion. A missing ID, a
 changed source or a dropped failure row fails the test. The three unbounded
 loops must exhaust 128 steps.
+The [selected target cases](../../../../../quest-compile/src/optimizer_contracts/target_execution/tests.rs)
+include a shared procedure with a controlled phase at zero and 65 adjoint
+repetitions. In `projected-bound`, the first zero-power call addresses
+index 2 of a two-qubit register. Its bounds error precedes the alias in
+the next call, even when the admission observer has stopped.
 The [source contract tests](../tests.rs) also check the zero-power builtin
 alias exception and the step at which a buffered barrier fails. The corpus
 requires the exact barrier diagnostic on all three paths. An invalid

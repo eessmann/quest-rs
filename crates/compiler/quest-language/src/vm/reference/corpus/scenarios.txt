@@ -36,6 +36,7 @@ nested-end 1 defstop()->int{end;}defvia()->int{returnstop();}qubitq;bitb=measure
 nonfinite 1 qubitq;xq;bitb=measureq;floatunused=sqrt(-1.0);resetq;zq;
 overflow 1 qubitq;xq;bitb=measureq;intunused=9223372036854775807+1;resetq;zq;
 pair-index 2 defpair(qubita,qubitb){xa;xb;}qubit[2]q;inputintindex;xq[index];xq[index];pair(q[0],q[1]);barrierq;bitb=measureq[0];resetq[1];
+projected-bound 1 defpair(qubita,qubitb){negctrl@xa,b;negctrl@za,b;}defpick(qubit[2]a,inti,intj){pow(0)@cxa[i],a[j];}qubit[2]q;pair(q[1],q[0]);pick(q,1,2);pick(q,0,0);
 qsvt-alias 1 gateroota{barriera,a;}qubitq;rootq;
 qsvt-barrier 1 gateroota{barriera;}qubitq;rootq;
 qsvt-bound 1 gatesub(t)a{barriera,a,a[int(t)];}gateroota{sub(1.0)a;}qubitq;rootq;
