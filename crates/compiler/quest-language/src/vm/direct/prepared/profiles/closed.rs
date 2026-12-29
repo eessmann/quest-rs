@@ -15,7 +15,10 @@ use crate::{
 	ssa::{BlockId, RoutineBody, RoutineId},
 	vm::{
 		GateRequest,
-		direct::{Engine, prepared::PreparedGate},
+		direct::{
+			Engine,
+			prepared::{Closed, PreparedGate},
+		},
 	},
 };
 use std::{convert::Infallible, num::NonZeroUsize};
@@ -65,14 +68,20 @@ impl<'a> Mode<'a> for &'a mut Admission {
 	}
 }
 
-/// An immutable publication and its reusable, exclusively borrowed workspace.
-#[expect(
-	clippy::redundant_pub_crate,
-	reason = "Keep the proof crate-private even if its module becomes visible"
-)]
-pub(crate) struct Closed<M> {
+// Sealed in this private module. A label can neither supply storage nor
+// obtain it from a dispatch. Only the successful admission below creates it.
+pub trait State {
+	type Storage;
+}
+impl State for super::super::Prepared {
+	type Storage = ();
+}
+impl<M> State for Closed<M> {
+	type Storage = Evidence<M>;
+}
+
+pub struct Evidence<M> {
 	matrix: Option<M>,
-	dispatch: PreparedDispatch,
 	output: RunOutput,
 	workspace: Workspace,
 	coherent: Coherent,
@@ -122,7 +131,8 @@ impl PreparedDispatch {
 	/// Supply the backend's matrix operation here. A higher-ranked
 	/// function pointer can accept a fresh register borrow on every run.
 	/// A gate-only backend needs no such operation.
-	pub(crate) fn close<
+	#[doc(hidden)]
+	pub fn close<
 		B: QuantumBackend,
 		M: Copy + Fn(&mut B, crate::vm::MatrixRequest<'_>) -> Result<(), B::Error>,
 	>(
@@ -131,7 +141,7 @@ impl PreparedDispatch {
 		allowance: usize,
 		matrix: Option<M>,
 		observe: impl FnMut(ProfileOperation<'_>),
-	) -> super::Result<Closed<M>> {
+	) -> super::Result<PreparedDispatch<Closed<M>>> {
 		self.admit_closed(limits, allowance, matrix, false, observe)
 	}
 
@@ -146,7 +156,7 @@ impl PreparedDispatch {
 		allowance: usize,
 		matrix: Option<M>,
 		observe: impl FnMut(ProfileOperation<'_>),
-	) -> super::Result<Closed<M>> {
+	) -> super::Result<PreparedDispatch<Closed<M>>> {
 		if self.snapshot() != run.verified.snapshot() {
 			return Err(invalid());
 		}
@@ -160,17 +170,17 @@ impl PreparedDispatch {
 		matrix: Option<M>,
 		projected: bool,
 		observe: impl FnMut(ProfileOperation<'_>),
-	) -> super::Result<Closed<M>> {
+	) -> super::Result<PreparedDispatch<Closed<M>>> {
 		if self.projected() != projected {
 			return Err(RuntimeError::bare(RuntimeCause::InvalidVerifiedProgram(
 				"projected dispatch",
 			)));
 		}
-		let run = self.runnable();
+		let run = self.publication.runnable();
 		eligible(run.verified)?;
 		let layout = Layout::admit(run, limits)?;
 		let mut budget = Budget::new(allowance, allowance);
-		budget.retain(size_of::<Closed<M>>())?;
+		budget.retain(size_of::<PreparedDispatch<Closed<M>>>())?;
 		let limits = InterpreterLimits {
 			storage_bytes: limits
 				.storage_bytes
@@ -216,7 +226,7 @@ impl PreparedDispatch {
 			Workspace::new(run, limits, &layout.capacity).map_err(RuntimeError::bare)?;
 		let output = workspace.drive(
 			run,
-			Some(self),
+			Some(self.publication()),
 			&RunInputs::default(),
 			&mut coherent,
 			&mut admission,
@@ -228,15 +238,17 @@ impl PreparedDispatch {
 		if !active.matrices.is_empty() && matrix.is_none() {
 			return Err(RuntimeError::bare(RuntimeCause::Unsupported("matrix")));
 		}
-		Ok(Closed {
-			matrix,
-			dispatch: self.clone(),
-			output,
-			workspace,
-			coherent,
-			active,
-			retained: budget.retained,
-			peak: budget.peak.get(),
+		Ok(PreparedDispatch {
+			publication: self.publication.clone(),
+			storage: Evidence {
+				matrix,
+				output,
+				workspace,
+				coherent,
+				active,
+				retained: budget.retained,
+				peak: budget.peak.get(),
+			},
 		})
 	}
 }
@@ -255,8 +267,8 @@ impl Active {
 		mut budget: Budget,
 		mut observe: impl FnMut(ProfileOperation<'_>),
 	) -> super::Result<(Self, Budget)> {
-		let source = &dispatch.0.profiles;
-		let program = &dispatch.0.program;
+		let source = &dispatch.publication.profiles;
+		let program = &dispatch.publication.program;
 		let table = program.program();
 		let mut widths = budget.reserve(source.rows.len())?;
 		widths.resize(source.rows.len(), 0usize);
@@ -293,7 +305,7 @@ impl Active {
 				K::Call {
 					region, modifiers, ..
 				} => {
-					let root = dispatch.call(position).ok_or_else(invalid)?;
+					let root = dispatch.publication.call(position).ok_or_else(invalid)?;
 					walk.activate(
 						&mut widths,
 						root.profile(),
@@ -314,7 +326,7 @@ impl Active {
 				return Err(invalid());
 			};
 			let parent = super::PreparedCall {
-				publication: dispatch.0.id,
+				publication: dispatch.publication.id,
 				rows: &source.rows,
 				id,
 			};
@@ -387,52 +399,57 @@ impl Walk<'_> {
 	}
 }
 
-impl<M: Copy> Closed<M> {
+#[doc(hidden)]
+impl<M: Copy> PreparedDispatch<Closed<M>> {
 	/// A source operation reached a positive visit, including displaced gates.
 	#[must_use]
-	pub(crate) fn active(&self, block: BlockId, index: usize) -> bool {
-		self.active.contains((block, index))
+	pub fn active(&self, block: BlockId, index: usize) -> bool {
+		self.storage.active.contains((block, index))
 	}
 	/// Beyond the already charged publication and snapshot.
 	#[must_use]
-	pub(crate) const fn retained_bytes(&self) -> usize {
-		self.retained
+	pub const fn retained_bytes(&self) -> usize {
+		self.storage.retained
 	}
 	#[must_use]
-	pub(crate) const fn peak_bytes(&self) -> usize {
-		self.peak
+	pub const fn peak_bytes(&self) -> usize {
+		self.storage.peak
 	}
 	#[must_use]
-	pub(crate) fn prepared_routine_profiles(&self) -> usize {
-		self.active.widths.iter().filter(|&&n| n != 0).count()
+	pub fn prepared_routine_profiles(&self) -> usize {
+		self.storage
+			.active
+			.widths
+			.iter()
+			.filter(|&&n| n != 0)
+			.count()
 	}
 
-	pub(crate) fn fixed_gates(&self) -> impl Iterator<Item = (DispatchId, GateRequest<'_>)> {
-		self.dispatch
-			.0
+	pub fn fixed_gates(&self) -> impl Iterator<Item = (DispatchId, GateRequest<'_>)> {
+		self.publication
 			.entries
 			.iter()
-			.filter(|e| self.active.contains(e.position))
-			.flat_map(|e| e.requests(self.dispatch.0.id))
+			.filter(|e| self.storage.active.contains(e.position))
+			.flat_map(|e| e.requests(self.publication.id))
 	}
-	pub(crate) fn constant_actions(&self) -> impl Iterator<Item = (usize, &GateAction)> {
-		self.dispatch
-			.constant_actions()
+	pub fn constant_actions(&self) -> impl Iterator<Item = (usize, &GateAction)> {
+		self.publication
+			.profiles
+			.actions
 			.iter()
 			.enumerate()
-			.zip(&self.active.constants)
+			.zip(&self.storage.active.constants)
 			.filter_map(|(entry, &active)| active.then_some(entry))
 	}
-	pub(crate) fn matrices(
-		&self,
-	) -> impl ExactSizeIterator<Item = (usize, &NumericalOperator, &[bool])> {
-		self.active
+	pub fn matrices(&self) -> impl ExactSizeIterator<Item = (usize, &NumericalOperator, &[bool])> {
+		self.storage
+			.active
 			.matrices
 			.iter()
 			.map(|((key, signs), matrix)| (*key, matrix, signs.as_slice()))
 	}
-	pub(crate) fn gates(&self) -> impl Iterator<Item = (DispatchId, PreparedGate<'_>)> {
-		let publication = &self.dispatch.0;
+	pub fn gates(&self) -> impl Iterator<Item = (DispatchId, PreparedGate<'_>)> {
+		let publication = &self.publication;
 		let table = publication.program.program();
 		let late = publication
 			.profiles
@@ -440,15 +457,23 @@ impl<M: Copy> Closed<M> {
 			.flat_map(move |(site, width)| {
 				let count = match site {
 					GateSite::Procedure(block, index) => {
-						if self.active.contains((BlockId::new(table.id, block), index)) {
+						if self
+							.storage
+							.active
+							.contains((BlockId::new(table.id, block), index))
+						{
 							width
 						} else {
 							0
 						}
 					}
-					GateSite::Coherent(row, _) => {
-						self.active.widths.get(row).copied().unwrap_or_default()
-					}
+					GateSite::Coherent(row, _) => self
+						.storage
+						.active
+						.widths
+						.get(row)
+						.copied()
+						.unwrap_or_default(),
 					GateSite::Builtin(..) => 0,
 				};
 				(0..count)
@@ -459,11 +484,11 @@ impl<M: Copy> Closed<M> {
 			.chain(late)
 	}
 	#[must_use]
-	pub(crate) const fn output(&self) -> &RunOutput {
-		&self.output
+	pub const fn output(&self) -> &RunOutput {
+		&self.storage.output
 	}
 
-	pub(crate) fn replay<B: QuantumBackend>(
+	pub fn replay<B: QuantumBackend>(
 		&mut self,
 		backend: &mut B,
 	) -> Result<(), RuntimeError<B::Error>>
@@ -487,7 +512,7 @@ impl<M: Copy> Closed<M> {
 	where
 		M: Fn(&mut B, crate::vm::MatrixRequest<'_>) -> Result<(), B::Error>,
 	{
-		if !std::sync::Arc::ptr_eq(&self.dispatch.0, &dispatch.0) {
+		if !std::sync::Arc::ptr_eq(&self.publication, &dispatch.publication) {
 			return Err(RuntimeError::bare(RuntimeCause::InvalidVerifiedProgram(
 				"different dispatch",
 			)));
@@ -503,18 +528,18 @@ impl<M: Copy> Closed<M> {
 	where
 		M: Fn(&mut B, crate::vm::MatrixRequest<'_>) -> Result<(), B::Error>,
 	{
-		if self.dispatch.projected() != visit.is_some() {
+		if self.projected() != visit.is_some() {
 			return Err(RuntimeError::bare(RuntimeCause::InvalidVerifiedProgram(
 				"projected dispatch",
 			)));
 		}
-		let run = self.dispatch.runnable();
+		let run = self.publication.runnable();
 		let handlers = Handlers {
 			program: run.verified,
-			matrix: self.matrix,
+			matrix: self.storage.matrix,
 			channel: None,
 		};
-		let workspace = &mut self.workspace;
+		let workspace = &mut self.storage.workspace;
 		workspace.registers.clear();
 		workspace.stack.clear();
 		workspace.scratch.operands.0.clear();
@@ -524,9 +549,9 @@ impl<M: Copy> Closed<M> {
 		workspace
 			.drive(
 				run,
-				Some(&self.dispatch),
+				Some(&self.publication),
 				&RunInputs::default(),
-				&mut self.coherent,
+				&mut self.storage.coherent,
 				Apply::<_, true, _>(Effects {
 					handlers,
 					backend,

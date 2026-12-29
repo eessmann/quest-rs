@@ -280,7 +280,7 @@ fn execute<'a, B: QuantumBackend>(
 		Workspace::new(runnable, limits, &layout.capacity).map_err(RuntimeError::bare)?;
 	workspace.drive(
 		runnable,
-		prepared,
+		prepared.map(PreparedDispatch::publication),
 		inputs.inputs,
 		&mut coherent,
 		Apply::<_, false, _>(Effects {
@@ -369,7 +369,7 @@ impl Workspace {
 	fn drive<'a, 's, M: Mode<'a>, T>(
 		&'s mut self,
 		runnable: Runnable<'a>,
-		prepared: Option<&'a PreparedDispatch>,
+		prepared: Option<&'a prepared::Publication>,
 		inputs: &'s RunInputs,
 		coherent: &'s mut Coherent,
 		mode: M,
@@ -430,7 +430,7 @@ impl State {
 }
 
 struct Engine<'a, 's, B: Mode<'a>> {
-	prepared: Option<&'a PreparedDispatch>,
+	prepared: Option<&'a prepared::Publication>,
 	mode: B,
 	runnable: Runnable<'a>,
 	inputs: &'s RunInputs,

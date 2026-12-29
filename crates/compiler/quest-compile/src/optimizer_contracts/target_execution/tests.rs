@@ -324,7 +324,23 @@ fn a_stale_dispatch_cannot_enter_the_target_even_when_no_gate_changes() -> Resul
 	verify_eq!(plan.rewrites().len(), 0)?;
 	verify_eq!(plan.num_qubits, 1)?;
 	verify_eq!(plan.deployment, options.target().deployment())?;
-	let published = target.structured().or_fail()?.dispatch();
+	use direct::prepared::{Closed, Prepared};
+	let published: &PreparedDispatch<Prepared> = target.structured().or_fail()?.dispatch();
+	let mut closed: PreparedDispatch<Closed<vm::MatrixHandler<Recorder>>> = published.close(
+		InterpreterLimits::default(),
+		usize::MAX,
+		Recorder::MATRIX,
+		|_| {},
+	)?;
+	let id = prepared.gates().next().or_fail()?.0;
+	verify_eq!(closed.gates().next().or_fail()?.0, id)?;
+	verify_true!(closed.binding(id).is_some())?;
+	verify_eq!(closed.num_qubits(), published.num_qubits())?;
+	verify_eq!(closed.program_bytes(), published.program_bytes())?;
+	verify_eq!(closed.output_storage(), published.output_storage())?;
+	let mut backend = Recorder::default();
+	closed.replay(&mut backend)?;
+	verify_eq!(backend.events, ["gate"])?;
 	verify_eq!(
 		published.gates().next().or_fail()?.0,
 		prepared.gates().next().or_fail()?.0

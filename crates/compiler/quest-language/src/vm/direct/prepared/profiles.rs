@@ -1,14 +1,7 @@
 //! Discover coherent profiles in decreasing verified call depth. Every
 //! caller precedes its callees, so a pending key has all its uses by the
 //! time we visit it and can then be dropped. No recursion or path list.
-#[cfg_attr(
-	not(test),
-	expect(
-		dead_code,
-		reason = "closed admission awaits the coordinated consuming boundary"
-	)
-)]
-mod closed;
+pub(super) mod closed;
 pub(super) mod finite;
 use super::{
 	DispatchId, K, Position, PublicationId, RuntimeCause, RuntimeError, VerifiedRoutineProgram,
