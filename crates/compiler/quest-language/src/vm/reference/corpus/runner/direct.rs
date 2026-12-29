@@ -539,3 +539,4 @@ fn mixed_procedure_bounds_precede_alias_and_a_refused_gate_keeps_progress() -> R
 mod workspace;
 
 mod closed;
+mod output;
