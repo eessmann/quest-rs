@@ -32,6 +32,9 @@ impl SourceSpan {
 			end,
 		})
 	}
+	pub(in crate::quantum) fn file_name(&self) -> Arc<str> {
+		self.source.clone()
+	}
 	/// Source identifier; text is supplied by the frontend's source resolver.
 	#[must_use]
 	pub fn source(&self) -> &str {
@@ -43,12 +46,14 @@ impl SourceSpan {
 	}
 }
 
+pub type Occurrence = StoredOccurrence<SemanticOperation>;
+
 #[derive(Debug, Clone)]
-pub struct Occurrence {
+pub struct StoredOccurrence<O> {
 	pub id: OccurrenceId,
 	pub provenance: ProvenanceId,
 	pub source: Option<SourceSpan>,
-	pub operation: SemanticOperation,
+	pub operation: O,
 }
 
 #[derive(Debug, Clone)]
@@ -98,8 +103,8 @@ fn same_operation(a: &Operation, b: &Operation) -> bool {
 		(Operation::Measure { bit: x, .. }, Operation::Measure { bit: y, .. }) => x == y,
 		(Operation::Reset { .. }, Operation::Reset { .. })
 		| (Operation::Barrier { .. }, Operation::Barrier { .. }) => true,
-		(Operation::Channel { kraus: x, .. }, Operation::Channel { kraus: y, .. }) => {
-			Arc::ptr_eq(x, y)
+		(Operation::Channel { channel: x, .. }, Operation::Channel { channel: y, .. }) => {
+			x.shares_storage_with(y)
 		}
 		(
 			Operation::Conditional {
@@ -147,6 +152,22 @@ impl Instruction {
 	/// # Errors
 	/// Rejects size arithmetic overflow.
 	pub fn angle_target_storage_bytes(&self) -> Result<usize> {
+		let mut bytes = self
+			.angle_targets
+			.len()
+			.checked_mul(std::mem::size_of::<Option<BoundAngleTarget>>())
+			.and_then(|x| x.checked_add(const { 3 * std::mem::size_of::<usize>() }))
+			.ok_or(Error::Budget("angle target storage"))?;
+		for target in self.angle_targets.iter().flatten() {
+			bytes = bytes
+				.checked_add(target.coefficient_bytes()?)
+				.ok_or(Error::Budget("angle target storage"))?;
+		}
+		Ok(bytes)
+	}
+}
+impl BoundAngleTarget {
+	pub(crate) fn coefficient_bytes(&self) -> Result<usize> {
 		fn coefficient(value: &IBig) -> Result<usize> {
 			let limbs = u64::try_from(value.bit_len())
 				.unwrap_or(u64::MAX)
@@ -159,36 +180,29 @@ impl Instruction {
 				.ok_or(Error::Budget("angle target storage"))?;
 			Ok(bytes)
 		}
-		let mut bytes = self
-			.angle_targets
-			.len()
-			.checked_mul(std::mem::size_of::<Option<BoundAngleTarget>>())
-			.and_then(|x| x.checked_add(const { 3 * std::mem::size_of::<usize>() }))
-			.ok_or(Error::Budget("angle target storage"))?;
-		for target in self.angle_targets.iter().flatten() {
-			let coefficients: &[&IBig] = match target {
-				BoundAngleTarget::DyadicRadians { .. } => &[],
-				BoundAngleTarget::RationalPi {
-					numerator,
-					denominator,
-				} => &[numerator, denominator],
-				BoundAngleTarget::AffinePi {
-					radians_numerator,
-					radians_denominator,
-					pi_numerator,
-					pi_denominator,
-				} => &[
-					radians_numerator,
-					radians_denominator,
-					pi_numerator,
-					pi_denominator,
-				],
-			};
-			for value in coefficients {
-				bytes = bytes
-					.checked_add(coefficient(value)?)
-					.ok_or(Error::Budget("angle target storage"))?;
-			}
+		let mut bytes = 0usize;
+		let coefficients: &[&IBig] = match self {
+			Self::DyadicRadians { .. } => &[],
+			Self::RationalPi {
+				numerator,
+				denominator,
+			} => &[numerator, denominator],
+			Self::AffinePi {
+				radians_numerator,
+				radians_denominator,
+				pi_numerator,
+				pi_denominator,
+			} => &[
+				radians_numerator,
+				radians_denominator,
+				pi_numerator,
+				pi_denominator,
+			],
+		};
+		for value in coefficients {
+			bytes = bytes
+				.checked_add(coefficient(value)?)
+				.ok_or(Error::Budget("angle target storage"))?;
 		}
 		Ok(bytes)
 	}

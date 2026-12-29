@@ -1,27 +1,34 @@
 //! Type and memory constraints independent of lowering.
 mod call;
-use super::Context;
+use super::{Block, Body, Context, Instruction, Owner, Signature};
 use crate::{
 	classical::ScalarType,
 	semantic::{ErrorKind, SemanticError},
-	ssa::{self, Block, Instruction, InstructionKind as K, Type, ValueId},
+	ssa::{self, InstructionKind as K, Type, ValueId},
 };
+pub(super) use call::last_invocation;
 
-pub(super) fn check(
-	context: &Context<'_>,
-	block: &Block,
-	item: &Instruction,
+pub(super) fn check<R: Owner>(
+	context: &Context<'_, R>,
+	region: &Signature<'_, R>,
+	block: &Block<R>,
+	item: &Instruction<R>,
 ) -> Result<(), SemanticError> {
-	if context
-		.program
-		.regions
-		.get(block.region.index())
-		.is_some_and(|region| region.gate)
-		&& !gate_compatible(&item.kind)
-	{
+	if matches!(region.body, Body::Coherent(..)) && !binding(&item.kind) {
 		return Err(SemanticError::invalid(
-			"nonunitary effect in gate declaration",
+			"expected scalar work in caller bindings",
 		));
+	}
+	if let Body::Region(legacy) = region.body {
+		if legacy.gate && !gate_compatible(&item.kind) {
+			return Err(SemanticError::invalid(
+				"nonunitary effect in gate declaration",
+			));
+		}
+		// The original verifier checks local order in its call graph pass.
+		// Preserve its diagnostic precedence while the two forms coexist.
+	} else if !matches!(item.kind, K::Call { .. }) {
+		local_order(item)?;
 	}
 	let expected = match &item.kind {
 		K::Assert { condition, .. } => {
@@ -90,7 +97,7 @@ pub(super) fn check(
 		| K::Barrier { .. }
 		| K::Reset => Vec::new(),
 		K::Measure => return Ok(()),
-		K::Call { .. } => return call::verify(context, block, item),
+		K::Call { .. } => return call::verify(context, region, block, item),
 		_ => pure_types(context, item)?,
 	};
 	if item
@@ -106,11 +113,11 @@ pub(super) fn check(
 	Ok(())
 }
 
-fn slot<'a>(
-	context: &Context<'a>,
-	block: &Block,
+fn slot<'a, R: Owner>(
+	context: &Context<'a, R>,
+	block: &Block<R>,
 	id: ssa::SlotId,
-) -> Result<&'a ssa::Slot, SemanticError> {
+) -> Result<&'a ssa::Slot<R>, SemanticError> {
 	context
 		.program
 		.slots
@@ -123,9 +130,9 @@ fn slot<'a>(
 		})
 }
 
-fn place_type(
-	context: &Context<'_>,
-	block: &Block,
+fn place_type<R: Owner>(
+	context: &Context<'_, R>,
+	block: &Block<R>,
 	place: &ssa::Place,
 ) -> Result<Type, SemanticError> {
 	let mut ty = slot(context, block, place.slot)?.ty.clone();
@@ -137,7 +144,10 @@ fn place_type(
 	}
 	Ok(ty)
 }
-fn pure_types(context: &Context<'_>, item: &Instruction) -> Result<Vec<Type>, SemanticError> {
+fn pure_types<R: Owner>(
+	context: &Context<'_, R>,
+	item: &Instruction<R>,
+) -> Result<Vec<Type>, SemanticError> {
 	Ok(match &item.kind {
 		K::RangeAdvance { current, step, end } => {
 			let ty = context.ty(*current)?;
@@ -211,7 +221,10 @@ fn pure_types(context: &Context<'_>, item: &Instruction) -> Result<Vec<Type>, Se
 		_ => return Err(SemanticError::invalid("unexpected non-pure instruction")),
 	})
 }
-fn array_type(context: &Context<'_>, values: &[ValueId]) -> Result<Type, SemanticError> {
+fn array_type<R: Owner>(
+	context: &Context<'_, R>,
+	values: &[ValueId],
+) -> Result<Type, SemanticError> {
 	let first = values
 		.first()
 		.ok_or_else(|| SemanticError::invalid("empty array literal"))?;
@@ -260,9 +273,9 @@ fn real_parameter(ty: &Type) -> Result<(), SemanticError> {
 		))
 	}
 }
-pub(super) fn terminator(
-	context: &Context<'_>,
-	block: &Block,
+pub(super) fn terminator<R: Owner>(
+	context: &Context<'_, R>,
+	region: &Signature<'_, R>,
 	term: &ssa::Terminator,
 	memory: ValueId,
 ) -> Result<(), SemanticError> {
@@ -276,23 +289,13 @@ pub(super) fn terminator(
 			value,
 			memory: input,
 		} => {
-			let region = context
-				.program
-				.regions
-				.get(block.region.index())
-				.ok_or_else(|| SemanticError::invalid("missing return region"))?;
 			let returned = value.map_or(Ok(&Type::Void), |id| context.ty(id))?;
-			if returned != &region.result || *input != memory {
+			if returned != region.result || *input != memory {
 				return Err(SemanticError::invalid("return type or memory mismatch"));
 			}
 		}
 		ssa::Terminator::End { memory: input } => {
-			let region = context
-				.program
-				.regions
-				.get(block.region.index())
-				.ok_or_else(|| SemanticError::invalid("missing end region"))?;
-			if region.gate {
+			if region.body.allows_controls() {
 				return Err(SemanticError::invalid("end is not a unitary gate effect"));
 			}
 			if *input != memory {
@@ -321,8 +324,53 @@ fn integer(ty: &Type) -> Result<(), SemanticError> {
 	}
 }
 
-fn modifiers_check(
-	context: &Context<'_>,
+// Check the candidate's own operands, including unused definitions and
+// every factor of a zero power. Only a unitary destination permits a
+// signed input. A proven nonnegative source expression is stored as Known.
+fn repetition<R: Owner>(
+	context: &Context<'_, R>,
+	repeat: &ssa::Repetition,
+	unitary: bool,
+) -> Result<(), SemanticError> {
+	let ssa::Repetition::Loop(factors) = repeat else {
+		return Ok(());
+	};
+	let mut dynamic = false;
+	for factor in factors {
+		let signed = match factor {
+			ssa::PowerFactor::Value(id) => {
+				dynamic = true;
+				match context.ty(*id)? {
+					Type::Scalar(ScalarType::Uint(_)) => false,
+					Type::Scalar(ScalarType::Int(_)) => true,
+					_ => return Err(SemanticError::invalid("gate power requires int or uint")),
+				}
+			}
+			ssa::PowerFactor::Known(value) => {
+				if !(i128::from(i64::MIN)..=i128::from(u64::MAX)).contains(value) {
+					return Err(SemanticError::invalid(
+						"power factor exceeds the scalar range",
+					));
+				}
+				*value < 0
+			}
+		};
+		if signed && !unitary {
+			return Err(SemanticError::invalid(
+				"signed repetition requires a unitary routine",
+			));
+		}
+	}
+	if !dynamic {
+		return Err(SemanticError::invalid(
+			"counted loop requires a runtime factor",
+		));
+	}
+	Ok(())
+}
+
+fn modifiers_check<R: Owner>(
+	context: &Context<'_, R>,
 	modifiers: &[ssa::GateModifier],
 ) -> Result<usize, SemanticError> {
 	let mut controls = 0usize;
@@ -350,13 +398,22 @@ fn modifiers_check(
 	Ok(controls)
 }
 
+pub(super) fn local_order<R: Owner>(
+	item: &Instruction<R>,
+) -> Result<Option<ssa::Order>, SemanticError> {
+	if ordered(&item.kind) != item.order.is_some() {
+		return Err(SemanticError::invalid("missing or unexpected order token").at(item.span));
+	}
+	Ok(item.order)
+}
+
 // Classify potential failures independently of construction. Arithmetic
 // remains ordered even when the particular inputs happen to be safe.
 // Initializing storage can fail on a repeated visit. Whole assignments
 // can encounter uninitialized storage. An unindexed read, by contrast,
 // has a definite-assignment proof. Builtin repetition overflow only
 // exhausts the step limit. Calls are checked bottom-up by the call graph.
-pub(super) const fn ordered(kind: &K) -> bool {
+const fn ordered<R, M>(kind: &K<R, M>) -> bool {
 	match kind {
 		K::Unary { .. }
 		| K::Binary { .. }
@@ -387,7 +444,28 @@ pub(super) const fn ordered(kind: &K) -> bool {
 	}
 }
 
-const fn gate_compatible(kind: &K) -> bool {
+// The caller may check a scalar before the coherent walk. Even a gate
+// with no linear operands would execute an effect during that check.
+// Pure array literals may feed scalar indexing. Check their dimensions,
+// element types and the index independently in pure_types.
+const fn binding<R, M>(kind: &K<R, M>) -> bool {
+	matches!(
+		kind,
+		K::Constant(_)
+			| K::Array { .. }
+			| K::Unary { .. }
+			| K::Binary { .. }
+			| K::Cast { .. }
+			| K::GateParameter { .. }
+			| K::Builtin { .. }
+			| K::Index { .. }
+			| K::Capture { .. }
+			| K::RangeAdvance { .. }
+			| K::Load { .. }
+	)
+}
+
+const fn gate_compatible<R, M>(kind: &K<R, M>) -> bool {
 	!matches!(
 		kind,
 		K::Measure
@@ -401,11 +479,11 @@ const fn gate_compatible(kind: &K) -> bool {
 	)
 }
 
-fn gate_signature(
-	context: &Context<'_>,
+fn gate_signature<R: Owner>(
+	context: &Context<'_, R>,
 	gate: crate::GateKind,
 	arguments: &[ValueId],
-	modifiers: &[ssa::GateModifier],
+	modifiers: &R::Modifiers,
 	operands: usize,
 ) -> Result<(), SemanticError> {
 	let definition = gate.definition();
@@ -415,7 +493,13 @@ fn gate_signature(
 	for id in arguments {
 		real_parameter(context.ty(*id)?)?;
 	}
-	let controls = modifiers_check(context, modifiers)?;
+	let controls = match R::modifiers(modifiers) {
+		super::tables::Modifiers::Gate(items) => modifiers_check(context, items)?,
+		super::tables::Modifiers::Call(call) => {
+			repetition(context, &call.repeat, true)?;
+			call.controls.len()
+		}
+	};
 	let arity = definition
 		.intrinsic_controls
 		.checked_add(definition.target_count)
@@ -427,7 +511,7 @@ fn gate_signature(
 	Ok(())
 }
 
-fn array_storage(storage: &ssa::Slot) -> Result<(), SemanticError> {
+fn array_storage<R>(storage: &ssa::Slot<R>) -> Result<(), SemanticError> {
 	if !storage.mutable
 		|| storage.reference
 		|| matches!(

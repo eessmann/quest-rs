@@ -15,6 +15,15 @@ impl Angle {
 		&self,
 		bindings: &BTreeMap<ParameterId, f64>,
 	) -> Result<(f64, BoundAngleTarget)> {
+		self.bind_target(&|id| bindings.get(&id).copied())
+	}
+
+	// The coherent caller already has an admitted, indexed slot bank.
+	// Share the same source checks without copying it to another map.
+	pub(crate) fn bind_target(
+		&self,
+		read: &impl Fn(ParameterId) -> Option<f64>,
+	) -> Result<(f64, BoundAngleTarget)> {
 		match &self.0 {
 			AngleExpr::Opaque(value) => Ok((
 				*value,
@@ -23,7 +32,7 @@ impl Angle {
 				},
 			)),
 			AngleExpr::Negative(inner) => {
-				let (value, target) = Self((**inner).clone()).evaluate_target(bindings)?;
+				let (value, target) = Self((**inner).clone()).bind_target(read)?;
 				let value = -value;
 				let target = match target {
 					BoundAngleTarget::DyadicRadians { .. } => BoundAngleTarget::DyadicRadians {
@@ -50,23 +59,53 @@ impl Angle {
 				};
 				Ok((value, target))
 			}
-			AngleExpr::Symbolic(expr) => evaluate_symbolic_target(expr, bindings),
+			AngleExpr::Symbolic(expr) => evaluate_symbolic_target(expr, read),
 		}
 	}
+
+	// Only the coherent caller uses this projection, after bind_target has
+	// checked every original source node with the identical actuals. Read
+	// the canonical coefficients directly and round the final affine sum.
+	// A signed parameter leaf must preserve its zero sign.
+	pub(crate) fn recompute(&self, read: &impl Fn(ParameterId) -> Option<f64>) -> Result<f64> {
+		let expr = match &self.0 {
+			AngleExpr::Opaque(value) => return Ok(*value),
+			AngleExpr::Negative(inner) => return Ok(-Self((**inner).clone()).recompute(read)?),
+			AngleExpr::Symbolic(expr) => expr,
+		};
+		if let Some(value) = expr.finite_constant.get() {
+			return Ok(*value);
+		}
+		if let Some((symbol, negative)) = expr.signed_parameter_leaf() {
+			let value = read(parameter(symbol)?).ok_or(Error::Binding)?;
+			return Ok(if negative { -value } else { value });
+		}
+		let mut radians = expr.constant().clone();
+		for (symbol, coefficient) in expr.terms() {
+			let value = read(parameter(symbol)?).ok_or(Error::Binding)?;
+			let exact =
+				crate::rational::dyadic_from_bits(value.to_bits()).ok_or(Error::NonFinite)?;
+			radians = std::ops::Add::add(radians, std::ops::Mul::mul(coefficient, exact));
+		}
+		crate::rational::to_affine_f64(&radians, expr.pi_coefficient()).map_err(map_pi_conversion)
+	}
+}
+fn parameter(symbol: crate::symbolic::Symbol) -> Result<ParameterId> {
+	Ok(ParameterId {
+		owner: symbol.owner().id(),
+		index: usize::try_from(symbol.index()).map_err(|_| Error::InvalidId)?,
+	})
 }
 fn evaluate_symbolic_target(
 	expr: &SymbolicAngle,
-	bindings: &BTreeMap<ParameterId, f64>,
+	read: &impl Fn(ParameterId) -> Option<f64>,
 ) -> Result<(f64, BoundAngleTarget)> {
 	if let Some(finite) = expr.finite_constant.get() {
 		return Ok((*finite, exact_target_from_expr(expr)));
 	}
 	if let Some((symbol, negative)) = expr.signed_parameter_leaf() {
-		let id = ParameterId {
-			owner: symbol.owner().id(),
-			index: usize::try_from(symbol.index()).map_err(|_| Error::InvalidId)?,
-		};
-		let value = *bindings.get(&id).ok_or(Error::Binding)?;
+		let id = parameter(symbol)?;
+		let value = read(id).ok_or(Error::Binding)?;
 		let value = if negative { -value } else { value };
 		return Ok((
 			value,
@@ -92,11 +131,8 @@ fn evaluate_symbolic_target(
 		.try_reserve_exact(parameters.len())
 		.map_err(|_| Error::Budget("angle bindings"))?;
 	for symbol in parameters {
-		let id = ParameterId {
-			owner: symbol.owner().id(),
-			index: usize::try_from(symbol.index()).map_err(|_| Error::InvalidId)?,
-		};
-		let value = bindings.get(&id).ok_or(Error::Binding)?;
+		let id = parameter(symbol)?;
+		let value = read(id).ok_or(Error::Binding)?;
 		exact_bindings.push((
 			symbol,
 			crate::rational::dyadic_from_bits(value.to_bits()).ok_or(Error::NonFinite)?,

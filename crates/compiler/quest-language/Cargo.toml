@@ -20,6 +20,7 @@ serde = { workspace = true, optional = true, features = ["derive", "std", "rc"] 
 codespan-reporting = { workspace = true, optional = true }
 num-traits.workspace = true
 petgraph.workspace = true
+sha2 = { workspace = true, optional = true }
 
 [dev-dependencies]
 quest-compile = { workspace = true, features = ["macros", "synthesis"] }
@@ -34,7 +35,7 @@ proptest.workspace = true
 sha2.workspace = true
 
 [features]
-templates = ["serde", "dep:serde_json"]
+templates = ["serde", "dep:serde_json", "dep:sha2"]
 serde = ["dep:serde", "quest-math/serde"]
 codespan-reporting = ["dep:codespan-reporting"]
 

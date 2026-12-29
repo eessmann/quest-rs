@@ -1,9 +1,9 @@
 //! One bounds sequence and one distinctness check per operation.
-use super::{Builder, Instruction, K, LinearType, Place, SemanticError, SlotId, operation, whole};
-use crate::ssa::{Check, GateModifier};
+use super::{Builder, K, LinearType, Op, Place, SemanticError, SlotId, operation, whole};
+use crate::ssa::Check;
 use std::collections::{BTreeMap, BTreeSet};
 
-impl Builder<'_> {
+impl<R: super::Destination> Builder<'_, R> {
 	/// A nested index after the first always indexes a single qubit.
 	/// Leave negatives, failed bounds and aliases to the checked path.
 	pub(super) fn known(&self, places: &[Place]) -> Option<Vec<(SlotId, Option<usize>)>> {
@@ -35,7 +35,7 @@ impl Builder<'_> {
 
 	pub(super) fn checked(
 		&mut self,
-		mut op: Instruction,
+		mut op: Op<R>,
 		places: Vec<Place>,
 	) -> Result<(), SemanticError> {
 		self.values.instructions(2, 0)?;
@@ -60,7 +60,7 @@ impl Builder<'_> {
 		});
 		let mut checks = Vec::new();
 		match &op.kind {
-			K::Gate { modifiers, .. } => checks.extend(powers(modifiers)),
+			K::Gate { modifiers, .. } => checks.extend(R::powers(modifiers).map(Check::Power)),
 			K::Call {
 				arguments,
 				modifiers,
@@ -79,7 +79,7 @@ impl Builder<'_> {
 						crate::ssa::CallArgument::Value(_) => {}
 					}
 				}
-				checks.extend(powers(modifiers));
+				checks.extend(R::powers(modifiers).map(Check::Power));
 			}
 			_ => {}
 		}
@@ -127,11 +127,4 @@ impl Builder<'_> {
 		self.instructions.extend([take, op, put]);
 		Ok(())
 	}
-}
-
-fn powers(modifiers: &[GateModifier]) -> impl Iterator<Item = Check> + '_ {
-	modifiers.iter().filter_map(|modifier| match modifier {
-		GateModifier::Power(value) => Some(Check::Power(*value)),
-		_ => None,
-	})
 }

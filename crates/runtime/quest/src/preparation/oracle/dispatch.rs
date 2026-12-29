@@ -37,9 +37,10 @@ impl OracleOp {
 		gates: &mut GateRequests<'_>,
 		budget: &mut Budget,
 	) -> Result<Self> {
+		let [forward, adjoint] = gates.pair(action, budget)?;
 		Ok(Self::Gate {
-			forward: gates.request(action, budget)?,
-			adjoint: gates.decomposition(&action.adjoint(), budget)?,
+			forward,
+			adjoint,
 			targets,
 			controls: quantum_controls(controls),
 		})

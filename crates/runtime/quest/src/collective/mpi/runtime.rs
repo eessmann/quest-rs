@@ -128,6 +128,18 @@ impl MpiRuntime {
 	/// Rejects a second attempt, an ABI mismatch, or a rank without
 	/// `MPI_THREAD_MULTIPLE` (on every rank).
 	pub fn initialize() -> Result<Self> {
+		// An ordinary second launch is a lifecycle error. Reentry while a peer
+		// is inside a step is divergence, like opening any other nested step.
+		if LIVE.load(Ordering::Acquire)
+			&& let Some(active) = step::innermost()
+		{
+			step::log_abort(
+				WORLD_RANK.load(Ordering::Acquire),
+				Some(active),
+				"job reentry",
+			);
+			quest_sys::mpi::abort_job();
+		}
 		let mut attempted = INITIALIZATION_ATTEMPTED
 			.lock()
 			.unwrap_or_else(|_| abort_outside_step("the MPI initialization lock is poisoned"));
@@ -220,18 +232,33 @@ impl MpiRuntime {
 	/// # Errors
 	/// A rejection by another rank.
 	pub fn world(&self) -> Result<MpiCommunicator<'_>> {
+		self.open_world(true)
+	}
+
+	pub(crate) fn open_world(&self, application_messages: bool) -> Result<MpiCommunicator<'_>> {
 		let context = self.context();
 		super::run(
 			&context.steps,
 			context.coordination(),
-			Operation::World,
+			// The number of MPI contexts differs. Detect mixed entry before
+			// any rank can start duplicating the world.
+			if application_messages {
+				Operation::World
+			} else {
+				Operation::OpenJob
+			},
 			&[],
 			|step: &mut crate::collective::Step<'_, RuntimeContext>| {
 				let universe = self.universe.as_ref().ok_or_else(|| {
 					lifecycle("creating the world communicator", "MPI is finalized")
 				})?;
 				step.commit(universe, |universe, effect| {
-					MpiCommunicator::from_source(self, &universe.world(), effect.sequence())
+					MpiCommunicator::from_source(
+						self,
+						&universe.world(),
+						effect.sequence(),
+						application_messages,
+					)
 				})
 			},
 		)

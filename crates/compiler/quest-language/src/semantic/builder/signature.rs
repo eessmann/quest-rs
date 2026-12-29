@@ -4,7 +4,9 @@ use super::{
 	SharedExpression, expression, syntax,
 };
 mod sealed {
-	pub trait Sealed {}
+	pub trait Sealed {
+		const SLOTS: usize = 1;
+	}
 }
 /// A checked signature assembled from scalar values, array references and nested pairs.
 pub trait Signature: sealed::Sealed + Clone {
@@ -124,7 +126,9 @@ impl<T: Classical, const N: usize> Signature for ArrayRef<T, N> {
 		Ok(vec![expression(E::Name(a.name))])
 	}
 }
-impl sealed::Sealed for () {}
+impl sealed::Sealed for () {
+	const SLOTS: usize = 0;
+}
 impl Signature for () {
 	type Parameters = ();
 	type Arguments = ();
@@ -135,7 +139,9 @@ impl Signature for () {
 		Ok(Vec::new())
 	}
 }
-impl<A: Signature, B: Signature> sealed::Sealed for (A, B) {}
+impl<A: Signature, B: Signature> sealed::Sealed for (A, B) {
+	const SLOTS: usize = A::SLOTS.saturating_add(B::SLOTS);
+}
 impl<A: Signature, B: Signature> Signature for (A, B) {
 	type Parameters = (A::Parameters, B::Parameters);
 	type Arguments = (A::Arguments, B::Arguments);
@@ -158,6 +164,18 @@ impl<A: Signature, B: Signature> Signature for (A, B) {
 		Ok(values)
 	}
 }
+fn signature_type(ty: &syntax::Type) -> Result<crate::ssa::Type, SemanticError> {
+	crate::semantic::compile::Compiler::resolve_type_with(ty, &|expr| {
+		let E::Number(text) = &expr.kind else {
+			return Err(SemanticError::invalid("nonliteral builder dimension"));
+		};
+		text.parse::<usize>()
+			.ok()
+			.filter(|n| *n > 0)
+			.ok_or_else(|| SemanticError::new(ErrorKind::Type, "invalid builder dimension"))
+	})
+}
+
 /// Builder-owned definition with a compositional parameter list and scalar return type.
 #[derive(Debug, Clone)]
 pub struct Subroutine<Sig: Signature, R: Classical> {
@@ -166,7 +184,152 @@ pub struct Subroutine<Sig: Signature, R: Classical> {
 	signature: Sig,
 	marker: PhantomData<R>,
 }
+// As for GateImports, the common linked finish must replace the old
+// public consumer before these methods become inherent.
+#[doc(hidden)]
+pub trait ProcedureImports {
+	/// Import a void procedure.
+	/// # Errors
+	/// Rejects invalid module scope, names, limits or a mismatched signature or result.
+	fn import_procedure<Sig: Signature>(
+		&mut self,
+		name: &str,
+		signature: Sig,
+		handle: crate::Routine<crate::Effectful>,
+	) -> Result<Procedure<Sig>, SemanticError>;
+	/// Import a subroutine with a scalar result.
+	/// # Errors
+	/// Rejects invalid module scope, names, limits or a mismatched signature or result.
+	fn import_subroutine<Sig: Signature, R: Classical>(
+		&mut self,
+		name: &str,
+		signature: Sig,
+		handle: crate::Routine<crate::Effectful>,
+	) -> Result<Subroutine<Sig, R>, SemanticError>;
+	/// Import a subroutine with a ranked array result.
+	/// # Errors
+	/// Rejects invalid module scope, names, limits or a mismatched signature or result.
+	fn import_array_subroutine<Sig: Signature, T: Classical, const R: usize>(
+		&mut self,
+		name: &str,
+		signature: Sig,
+		shape: [usize; R],
+		handle: crate::Routine<crate::Effectful>,
+	) -> Result<ArraySubroutine<Sig, T, R>, SemanticError>;
+}
+
+impl ProcedureImports for Builder {
+	fn import_procedure<Sig: Signature>(
+		&mut self,
+		name: &str,
+		signature: Sig,
+		handle: crate::Routine<crate::Effectful>,
+	) -> Result<Procedure<Sig>, SemanticError> {
+		let name = self.declare_procedure(name, &signature, None, handle)?;
+		Ok(Procedure {
+			owner: self.owner,
+			name,
+			signature,
+		})
+	}
+
+	fn import_subroutine<Sig: Signature, R: Classical>(
+		&mut self,
+		name: &str,
+		signature: Sig,
+		handle: crate::Routine<crate::Effectful>,
+	) -> Result<Subroutine<Sig, R>, SemanticError> {
+		let name = self.declare_procedure(name, &signature, Some(R::syntax_type()?), handle)?;
+		Ok(Subroutine {
+			owner: self.owner,
+			name,
+			signature,
+			marker: PhantomData,
+		})
+	}
+
+	fn import_array_subroutine<Sig: Signature, T: Classical, const R: usize>(
+		&mut self,
+		name: &str,
+		signature: Sig,
+		shape: [usize; R],
+		handle: crate::Routine<crate::Effectful>,
+	) -> Result<ArraySubroutine<Sig, T, R>, SemanticError> {
+		let result = super::ranked::array_type::<T>(&shape, false)?;
+		let name = self.declare_procedure(name, &signature, Some(result), handle)?;
+		Ok(ArraySubroutine {
+			owner: self.owner,
+			name,
+			signature,
+			shape,
+			marker: PhantomData,
+		})
+	}
+}
+
 impl Builder {
+	fn declare_procedure<Sig: Signature>(
+		&mut self,
+		name: &str,
+		signature: &Sig,
+		result: Option<syntax::Type>,
+		handle: crate::Routine<crate::Effectful>,
+	) -> Result<String, SemanticError> {
+		if self.depth != 0 {
+			return Err(SemanticError::new(
+				ErrorKind::Type,
+				"procedure import requires module scope",
+			));
+		}
+		// Bound expansion of nested pairs before building parameter names
+		// and expressions. Full source and owner storage is admitted at link.
+		let limits = self.expression_limits;
+		if Sig::SLOTS > limits.slots
+			|| Sig::SLOTS > limits.nodes
+			|| handle.num_qubits() > limits.qubits
+			|| Sig::SLOTS
+				.checked_mul(size_of::<syntax::Parameter>())
+				.and_then(|n| n.checked_add(size_of::<syntax::Statement>()))
+				.and_then(|n| {
+					n.checked_add(size_of::<crate::semantic::declarations::Declaration>())
+				})
+				.is_none_or(|bytes| bytes > limits.storage_bytes)
+		{
+			return Err(SemanticError::budget("procedure import interface"));
+		}
+		let (_, parameters) = signature.parameters(self)?;
+		let result_type = result
+			.as_ref()
+			.map_or(Ok(crate::ssa::Type::Void), signature_type)?;
+		handle.check_signature(
+			parameters.iter().map(|param| {
+				let ty = signature_type(&param.ty)?;
+				let reference = matches!(
+					param.ty,
+					syntax::Type::Qubit(_)
+						| syntax::Type::Array {
+							reference: true,
+							..
+						}
+				);
+				Ok((ty, reference, param.mutable))
+			}),
+			&result_type,
+		)?;
+		let name = self.symbol(name)?;
+		self.push(S::ProcedureImport {
+			name: name.clone(),
+			parameters,
+			result,
+			capture: self.imports.len(),
+		});
+		self.imports
+			.push(crate::semantic::declarations::Declaration::Procedure(
+				handle,
+			));
+		Ok(name)
+	}
+
 	/// Define a subroutine with any nested combination of value/reference parameters.
 	/// # Errors
 	/// Rejects non-module definitions, invalid signature types and body failures; shared admission checks reference capabilities.

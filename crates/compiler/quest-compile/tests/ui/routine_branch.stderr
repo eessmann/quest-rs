@@ -1,0 +1,5 @@
+error: gate condition must be known at compile time
+ --> tests/ui/routine_branch.rs:6:30
+  |
+6 |         gate wrap(t) a { if (t > 0.0) { step a; } }
+  |                              ^

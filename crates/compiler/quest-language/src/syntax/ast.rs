@@ -98,6 +98,23 @@ pub enum StatementKind {
 	Break,
 	Continue,
 	End,
+	/// Structured-only external procedure. Its checked handle supplies the body.
+	#[cfg_attr(feature = "serde", serde(skip))]
+	ProcedureImport {
+		name: String,
+		parameters: Vec<Parameter>,
+		result: Option<Type>,
+		capture: usize,
+	},
+	/// A Rust handle at this capture position must supply the declared interface.
+	#[cfg_attr(feature = "serde", serde(skip))]
+	Routine {
+		name: String,
+		parameters: Vec<String>,
+		arity: Expression,
+		capture: usize,
+		capture_span: Option<SourceSpan>,
+	},
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

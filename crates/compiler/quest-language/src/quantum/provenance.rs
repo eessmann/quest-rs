@@ -1,4 +1,6 @@
 //! Append-only rewrite history. Occurrences and history nodes have separate identities.
+#[cfg(feature = "templates")]
+pub(crate) mod storage;
 use super::{Error, OccurrenceId, Result};
 use std::sync::{
 	Arc,
@@ -107,6 +109,9 @@ impl ProvenanceGraph {
 
 	// Even a parameter unused by the current operations is part of the
 	// owner's binding domain and of the exported history.
+	pub(crate) const fn owns_qubit(&self, wire: super::QubitId) -> bool {
+		wire.owner() == self.owner && wire.index() < self.num_qubits
+	}
 	pub(super) const fn check_interface(
 		&self,
 		owner: u64,
@@ -464,14 +469,16 @@ impl ProvenanceGraph {
 		max_bytes: usize,
 	) -> Result<ProvenanceId> {
 		self.reserve(1, 0, max_bytes)?;
-		self.next_occurrence = self.next_occurrence.max(
+		let next = self.next_occurrence.max(
 			source
 				.index()
 				.checked_add(1)
 				.ok_or(Error::Budget("occurrence identities"))?,
 		);
-		self.source_count = self.next_occurrence;
-		self.append(NodeKind::Source(source))
+		let id = self.append(NodeKind::Source(source))?;
+		self.next_occurrence = next;
+		self.source_count = next;
+		Ok(id)
 	}
 	/// # Errors
 	/// Rejects foreign history identities, exhausted storage limits, or accounting overflow.

@@ -35,8 +35,7 @@ impl QuantumBackend for Backend {
 		Ok(())
 	}
 }
-#[gtest]
-fn finite_import_preserves_measurement_feedback_and_exact_target() -> Result<()> {
+fn feedback() -> Result<quest_compile::QuantumRegion> {
 	let mut b = QuantumRegionBuilder::new(2, 1)?;
 	let q = b.qubit(0)?;
 	let other = b.qubit(1)?;
@@ -49,7 +48,60 @@ fn finite_import_preserves_measurement_feedback_and_exact_target() -> Result<()>
 	b.measure(q, c)?;
 	b.gate_if(c, true, Gate::X, &[other], &[])?;
 	b.reset(q)?;
-	let p = Program::<Constructed>::from_region(b.finish()?, &[])?
+	Ok(b.finish()?)
+}
+
+#[gtest]
+fn rejected_feedback_leaves_no_origin_or_capture_and_aliases_fail_at_finish() -> Result<()> {
+	use quest_compile::{
+		LanguageError,
+		language::{classical::ScalarValue, semantic::ErrorKind, vm::ClassicalValue},
+	};
+	let region = feedback()?.bind(&[])?;
+	let mut b = ProgramBuilder::new()?;
+	let mut other = ProgramBuilder::new()?;
+	let zero = other.bitstring::<1>("0")?;
+	let foreign = other.output("bad", &zero)?;
+	let wires = [b.qubit("q0", 1)?, b.qubit("q1", 1)?];
+	let zero = b.bitstring::<1>("0")?;
+	let bit = b.output("c0", &zero)?;
+	let Err(LanguageError::Semantic(error)) = b.region(region.clone(), &wires, &[foreign]) else {
+		return fail!("foreign handle accepted");
+	};
+	verify_eq!(error.kind, ErrorKind::InvalidIr)?;
+	b.region(region.clone(), &wires, &[bit])?;
+	let p = b.finish()?.compile()?;
+	verify_eq!(p.embedded_regions().len(), 1)?;
+	verify_eq!(
+		p.embedded_regions().first().or_fail()?.snapshot_id(),
+		region.snapshot_id()
+	)?;
+	verify_true!(p.finite_origin().is_none())?;
+	verify_eq!(p.captures().len(), 1)?;
+	verify_eq!(p.exact_captures().len(), 1)?;
+	let mut backend = Backend::default();
+	let output =
+		Interpreter::default().run(p.ssa(), &mut backend, &RunInputs::default(), p.captures())?;
+	verify_eq!(backend.trace.len(), 4)?;
+	verify_eq!(
+		output.outputs.get("c0"),
+		Some(&ClassicalValue::Scalar(ScalarValue::bitstring("1")?))
+	)?;
+
+	let mut b = ProgramBuilder::new()?;
+	let q = b.qubit("q", 1)?;
+	let zero = b.bitstring::<1>("0")?;
+	let bit = b.output("c0", &zero)?;
+	b.region(region, &[q.clone(), q], &[bit])?;
+	let Err(LanguageError::Semantic(error)) = b.finish() else {
+		return fail!("expected semantic alias failure");
+	};
+	verify_eq!(error.kind, ErrorKind::Alias)
+}
+
+#[gtest]
+fn finite_import_preserves_measurement_feedback_and_exact_target() -> Result<()> {
+	let p = Program::<Constructed>::from_region(feedback()?, &[])?
 		.verify()?
 		.compile()?;
 	expect_eq!(p.exact_captures().len(), 1);
@@ -91,6 +143,37 @@ fn typed_builder_supports_effects_definitions_outputs_and_modifiers() -> Result<
 	expect_eq!(backend.trace.len(), 4);
 	Ok(())
 }
+#[gtest]
+fn unsigned_powers_use_each_runs_count_in_both_walks() -> Result<()> {
+	use quest_compile::{
+		Uint,
+		language::{
+			classical::{ScalarValue, Width},
+			vm::{ClassicalValue, InterpreterLimits},
+		},
+	};
+	let mut b = ProgramBuilder::new()?;
+	let q = [b.qubit("q", 1)?];
+	let count = b.input::<Uint<64>>("count")?;
+	let power = Modifier::UnsignedPower(b.read(&count)?);
+	b.gate_with_modifiers(GateKind::X, &[], &q, &[power])?;
+	let program = b.finish()?.compile()?;
+	for count in [0, 3, 1] {
+		let mut inputs = RunInputs::default();
+		inputs.insert(
+			"count",
+			ClassicalValue::Scalar(ScalarValue::unsigned(Width::new(64)?, count)?),
+		)?;
+		let mut direct = Backend::default();
+		let mut replay = Backend::default();
+		Interpreter::default().run(program.ssa(), &mut direct, &inputs, program.captures())?;
+		program.execute(&mut replay, &inputs, InterpreterLimits::default())?;
+		verify_eq!(direct.trace.len(), usize::try_from(count)?)?;
+		verify_eq!(replay.trace, direct.trace)?;
+	}
+	Ok(())
+}
+
 #[gtest]
 fn static_recipes_preserve_runtime_inputs_and_checked_captures() -> Result<()> {
 	let p =

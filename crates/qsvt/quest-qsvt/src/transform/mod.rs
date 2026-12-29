@@ -18,3 +18,12 @@ pub use response::{
 	HermitianArgument, OddResponse, ResponseArgument, ResponseComponent, ResponseEvidence,
 	RouteMeaning, RouteResponse, RouteTarget,
 };
+
+#[cfg_attr(
+	not(test),
+	expect(
+		dead_code,
+		reason = "The new call variant reaches the transform at the #255 switch."
+	)
+)]
+mod retained;

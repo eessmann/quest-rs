@@ -93,6 +93,7 @@ pub fn exact_gate(
 ) -> Result<ResolvedGate> {
 	let mut result = source.clone();
 	result.gate = kind;
+	result.original = None;
 	result.arguments.clear();
 	result.parameters.clear();
 	result.controls.clear();

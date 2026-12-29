@@ -86,8 +86,26 @@ impl TypedModule {
 /// # Errors
 /// Rejects unsupported constructs, invalid types, invalid control flow and budget excesses.
 pub fn admit(module: syntax::Module, limits: CompileLimits) -> Result<TypedModule, SemanticError> {
+	admit_syntax(&module, limits)?;
+	let source = compile::compile(&module, limits)?;
+	// An untyped captured body supplies no evidence of an exact inverse.
+	if let Some(requirement) = source.gates.exact_captures.values().next() {
+		return Err(requirement.numerical_error());
+	}
+	let program = super::linear::promote(source.program, limits)?;
+	let program = program.verify(limits)?;
+	Ok(TypedModule {
+		syntax: module,
+		program,
+	})
+}
+
+pub(super) fn admit_syntax(
+	module: &syntax::Module,
+	limits: CompileLimits,
+) -> Result<(usize, usize), SemanticError> {
 	use retained::Heap as _;
-	preflight::check(&module, limits)?;
+	let nodes = preflight::check(module, limits)?;
 	let syntax_bytes = retained::sum([std::mem::size_of::<syntax::Module>(), module.heap()?])?;
 	if syntax_bytes > limits.storage_bytes {
 		return Err(SemanticError::limit(
@@ -97,11 +115,5 @@ pub fn admit(module: syntax::Module, limits: CompileLimits) -> Result<TypedModul
 			"retained syntax exceeds storage budget",
 		));
 	}
-	let program = compile::compile(&module, limits)?;
-	let program = super::linear::promote(program, limits)?;
-	let program = program.verify(limits)?;
-	Ok(TypedModule {
-		syntax: module,
-		program,
-	})
+	Ok((syntax_bytes, nodes))
 }

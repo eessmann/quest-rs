@@ -2523,6 +2523,7 @@ dependencies = [
 name = "quest-compile"
 version = "0.1.0"
 dependencies = [
+ "allocation-counter",
  "codespan-reporting",
  "criterion",
  "dashu-base",
@@ -2701,6 +2702,7 @@ dependencies = [
  "faer",
  "googletest",
  "num-complex",
+ "proptest",
  "quest-compile",
  "quest-mathcore",
  "quest-numerics",
@@ -2759,6 +2761,7 @@ dependencies = [
 name = "quest-rs"
 version = "0.1.0"
 dependencies = [
+ "allocation-counter",
  "criterion",
  "csv",
  "cxx",

@@ -10,23 +10,27 @@ pub(super) use budget::{Budget, Kind};
 pub(super) use gates::GateRequests;
 pub use matrices::MatrixId;
 pub(super) use matrices::MatrixPool;
-use matrices::MatrixVariants;
+pub use matrices::ProfileMatrices;
+use matrices::{MatrixVariants, Source};
 
 use super::oracle::{OracleBodies, OracleCache};
 use crate::{
 	Error, Register, RegisterKind, Result,
 	environment::{Reservation, RuntimeResources},
 	error::BackendResult,
-	execution::{self, MatrixDispatch, MatrixUpload},
-	values::{bytes_for, reserve_vec},
+	execution::{self, ChannelUpload, MatrixDispatch, MatrixUpload},
+	values::{bytes_for, matrix_buffer},
 };
 use cxx::UniquePtr;
 use quest_compile::{
-	GateAction, NumericalOperator, OracleFragment,
+	GateAction, KrausChannel, NumericalOperator, OracleFragment,
 	dispatch_recipe::{GateDecomposition, GateRecipeLibrary},
-	language::vm::QuantumControl,
+	language::{
+		quantum::RetainedStorage, routine::BoundInvocation, semantic::CompileLimits,
+		vm::QuantumControl,
+	},
 };
-use std::{collections::BTreeMap, sync::Arc};
+use std::collections::BTreeMap;
 
 /// What preparation admission reads from its environment: one snapshot, read once by
 /// the caller. A composite passes the same snapshot to every part, and a collective
@@ -42,7 +46,7 @@ impl PreparationInputs {
 	/// The same fingerprint, with what the environment has left now. A composite
 	/// admits each part over this, after reserving the parts before it, so no part's
 	/// walk can allocate the bytes an earlier part already holds.
-	#[cfg(feature = "qsvt")]
+	#[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
 	pub(crate) const fn remaining_in(&self, resources: &RuntimeResources) -> Self {
 		Self {
 			available: available_bytes(resources),
@@ -51,14 +55,17 @@ impl PreparationInputs {
 	}
 	/// The fingerprint as a common input, so collective ranks admit one snapshot.
 	#[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
-	pub(crate) fn fingerprint_bytes(&self) -> Vec<u8> {
+	pub(crate) fn fingerprint_bytes(&self) -> [u8; 24] {
 		let fingerprint = &self.fingerprint;
-		let mut bytes = Vec::with_capacity(28);
-		bytes.extend_from_slice(&fingerprint.rounding_mode.to_le_bytes());
-		bytes.extend_from_slice(&fingerprint.simd_control.to_le_bytes());
-		bytes.extend_from_slice(&fingerprint.validation_epsilon.to_bits().to_le_bytes());
-		bytes.extend(
-			[
+		let mut bytes = [0; 24];
+		let (rounding, tail) = bytes.split_at_mut(4);
+		let (simd, tail) = tail.split_at_mut(8);
+		let (epsilon, flags) = tail.split_at_mut(8);
+		rounding.copy_from_slice(&fingerprint.rounding_mode.to_le_bytes());
+		simd.copy_from_slice(&fingerprint.simd_control.to_le_bytes());
+		epsilon.copy_from_slice(&fingerprint.validation_epsilon.to_bits().to_le_bytes());
+		flags.copy_from_slice(
+			&[
 				fingerprint.round_to_nearest,
 				fingerprint.flush_to_zero,
 				fingerprint.denormals_are_zero,
@@ -115,9 +122,9 @@ pub const fn admit_fingerprint(fingerprint: &quest_sys::NumericalFingerprint) ->
 /// Replaying an owner does not change its report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PreparationReport {
-	/// Direct static lanes and gates in each canonical oracle body once,
+	/// Direct static lanes and constant gates in each routine body once,
 	/// independent of call count, control profile and direction. Runtime
-	/// operands are excluded. Both retained directions of an oracle gate
+	/// operands are excluded. Both retained directions of a routine gate
 	/// contribute to the distinct decomposition counts below.
 	pub static_gates: usize,
 	/// Distinct resolved actions held privately by this owner.
@@ -150,25 +157,29 @@ impl OracleId {
 	}
 }
 
-/// Native operators and superoperator, with their staging.
-fn kraus_bytes(kraus: &[NumericalOperator], gpu: bool) -> Result<usize> {
-	let dimension = kraus
-		.first()
-		.ok_or(Error::Value("empty Kraus channel"))?
+/// The published map retains the native operators and superoperator.
+/// One of the six operator copies is a temporary host transfer.
+fn kraus_bytes(channel: &KrausChannel, gpu: bool) -> Result<(usize, usize)> {
+	let square = channel
 		.dimension()
-		.max(2);
-	let square = dimension.checked_mul(dimension).ok_or(Error::Overflow)?;
-	let count = square
-		.checked_mul(square)
-		.and_then(|n| n.checked_mul(if gpu { 8 } else { 4 }))
-		.and_then(|n| {
-			square
-				.checked_mul(kraus.len())
-				.and_then(|m| m.checked_mul(6))
-				.and_then(|m| n.checked_add(m))
-		})
+		.max(2)
+		.checked_pow(2)
 		.ok_or(Error::Overflow)?;
-	bytes_for(count, 1)
+	let operators = square
+		.checked_mul(channel.operators().len())
+		.ok_or(Error::Overflow)?;
+	let native = square
+		.checked_pow(2)
+		.and_then(|n| n.checked_mul(if gpu { 8 } else { 4 }))
+		.and_then(|n| n.checked_add(operators.checked_mul(5)?))
+		.ok_or(Error::Overflow)?;
+	let retained = bytes_for(native, 1)?
+		.checked_add(size_of::<UniquePtr<quest_sys::KrausMap>>())
+		.ok_or(Error::Overflow)?;
+	let upload = bytes_for(operators, 1)?
+		.checked_add(size_of::<ChannelUpload>())
+		.ok_or(Error::Overflow)?;
+	Ok((retained, upload))
 }
 /// The reset map is one two-operator, one-qubit Kraus map.
 const RESET_BYTES: usize = 4096;
@@ -181,8 +192,9 @@ pub struct Requests<'library> {
 	budget: Budget,
 	gates: GateRequests<'library>,
 	matrices: MatrixVariants,
-	channels: Vec<Arc<[NumericalOperator]>>,
-	channel_ids: BTreeMap<usize, ChannelId>,
+	sources: RetainedStorage,
+	channels: Vec<ChannelUpload>,
+	channel_ids: BTreeMap<usize, (ChannelId, KrausChannel)>,
 	reset: bool,
 	oracles: OracleBodies,
 }
@@ -196,6 +208,7 @@ impl<'library> Requests<'library> {
 			budget: Budget::new(inputs.available),
 			gates: GateRequests::default(),
 			matrices: MatrixVariants::default(),
+			sources: RetainedStorage::for_publication(),
 			channels: Vec::new(),
 			channel_ids: BTreeMap::new(),
 			reset: false,
@@ -212,6 +225,16 @@ impl<'library> Requests<'library> {
 	pub(crate) fn gate(&mut self, action: &GateAction) -> Result<GateDecomposition> {
 		self.gates.request(action, &mut self.budget)
 	}
+	pub(crate) const fn width(&self) -> usize {
+		self.width
+	}
+	#[cfg_attr(
+		not(test),
+		expect(dead_code, reason = "used by prepared routine profiles at cutover")
+	)]
+	pub(crate) fn gate_pair(&mut self, action: &GateAction) -> Result<[GateDecomposition; 2]> {
+		self.gates.pair(action, &mut self.budget)
+	}
 	/// A native matrix variant for this control profile. Unitary evidence must meet the
 	/// snapshot's validation epsilon.
 	pub(crate) fn matrix(
@@ -219,23 +242,42 @@ impl<'library> Requests<'library> {
 		matrix: &NumericalOperator,
 		profile: &[bool],
 	) -> Result<MatrixId> {
-		self.matrices
-			.request(matrix, profile, self.width, &self.inputs, &mut self.budget)
+		self.matrices.request(
+			Source::Standalone(matrix),
+			profile,
+			self.width,
+			&self.inputs,
+			&mut self.budget,
+		)
 	}
 	/// A native Kraus map, shared by every request of the same channel.
-	pub(crate) fn channel(&mut self, kraus: &Arc<[NumericalOperator]>) -> Result<ChannelId> {
-		let bytes = kraus_bytes(kraus, self.inputs.gpu)?;
-		let key = kraus.as_ptr().addr();
-		if let Some(&id) = self.channel_ids.get(&key) {
-			return Ok(id);
+	pub(crate) fn channel(&mut self, channel: &KrausChannel) -> Result<ChannelId> {
+		// The retained clone keeps this nonempty operator slice alive.
+		let key = channel.operators().as_ptr().addr();
+		if let Some((id, _)) = self.channel_ids.get(&key) {
+			return Ok(*id);
 		}
-		self.budget.charge(Kind::KrausChannel, 1, bytes)?;
-		self.channels
-			.try_reserve(1)
-			.map_err(|_| Error::Allocation)?;
+		let (retained, upload) = kraus_bytes(channel, self.inputs.gpu)?;
+		// Reserve a whole root, then space for splits and partially full nodes.
+		let lookup = if self.channel_ids.is_empty() {
+			1024
+		} else {
+			const { 4 * size_of::<(usize, ChannelId, KrausChannel)>() }
+		};
+		let peak = retained
+			.checked_add(upload)
+			.and_then(|n| n.checked_add(lookup))
+			.and_then(|n| n.checked_add(size_of_val(self.channels.as_slice())))
+			.ok_or(Error::Overflow)?;
+		self.budget.total_with(peak)?;
+		let transfer = ChannelUpload::new(channel)?;
+		matrices::reserve_slot(&mut self.channels)?;
+		self.budget.charge(Kind::KrausChannel, 1, retained)?;
+		self.budget.charge(Kind::NativeUpload, 0, upload)?;
+		self.budget.charge(Kind::NativeLookup, 0, lookup)?;
 		let id = ChannelId(self.channels.len());
-		self.channels.push(Arc::clone(kraus));
-		self.channel_ids.insert(key, id);
+		self.channels.push(transfer);
+		self.channel_ids.insert(key, (id, channel.clone()));
 		Ok(id)
 	}
 	/// The owner's one reset map, however many resets ask for it.
@@ -249,7 +291,6 @@ impl<'library> Requests<'library> {
 	/// An oracle body reached under this control profile. Discovery records the body
 	/// and every profile it reaches through nested calls; its matrix variants are
 	/// requested at `admit`, once every profile is known.
-	#[cfg(any(test, feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
 	pub(crate) fn oracle(
 		&mut self,
 		fragment: &OracleFragment,
@@ -278,11 +319,92 @@ impl<'library> Requests<'library> {
 		}
 		Ok(ids)
 	}
+	fn source(
+		&mut self,
+		retain: impl FnOnce(&mut RetainedStorage, usize) -> Result<usize>,
+	) -> Result<()> {
+		let before = self.sources.index_bytes();
+		let bytes = retain(&mut self.sources, self.budget.remaining()?)?;
+		let lookup = self
+			.sources
+			.index_bytes()
+			.checked_sub(before)
+			.ok_or(Error::Overflow)?;
+		self.budget.charge(Kind::NativeLookup, 0, lookup)?;
+		self.fixed(bytes)
+	}
+
+	pub(crate) fn finite_matrix(
+		&mut self,
+		matrix: &NumericalOperator,
+		signs: &[bool],
+	) -> Result<MatrixId> {
+		self.sources.retain_matrix(matrix, |retained, lookup| {
+			self.matrices.request(
+				Source::Finite {
+					matrix,
+					retained,
+					lookup,
+				},
+				signs,
+				self.width,
+				&self.inputs,
+				&mut self.budget,
+			)
+		})
+	}
+
+	#[cfg_attr(
+		not(test),
+		expect(dead_code, reason = "used by the finite owner at cutover")
+	)]
+	pub(crate) fn routine(&mut self, call: &BoundInvocation) -> Result<()> {
+		self.source(|sources, storage_bytes| {
+			let limits = CompileLimits {
+				nodes: usize::MAX,
+				storage_bytes,
+				..CompileLimits::default()
+			};
+			let (bytes, _) = call.retain(sources, limits)?;
+			Ok(bytes)
+		})
+	}
+
+	#[cfg_attr(
+		not(test),
+		expect(dead_code, reason = "used by the finite owner at cutover")
+	)]
+	pub(crate) fn remaining(&self) -> Result<usize> {
+		self.budget.remaining()
+	}
+
 	/// Every byte charged so far.
 	#[cfg(test)]
 	pub(crate) fn charged(&self) -> Result<usize> {
 		self.budget.estimate.total()
 	}
+	/// Grow one retained operation table, admitting its old buffer alongside
+	/// its replacement. Tables grow only on the first use of a new slot.
+	pub(crate) fn grow<T>(&mut self, table: &mut Vec<T>) -> Result<()> {
+		if table.len() == table.capacity() {
+			let more = table.len().max(1);
+			let bytes = more.checked_mul(size_of::<T>()).ok_or(Error::Overflow)?;
+			self.budget.total_with(
+				bytes
+					.checked_add(size_of_val(table.as_slice()))
+					.ok_or(Error::Overflow)?,
+			)?;
+			table
+				.try_reserve_exact(more)
+				.map_err(|_| Error::Allocation)?;
+			if table.capacity() != table.len().checked_add(more).ok_or(Error::Overflow)? {
+				return Err(Error::Allocation);
+			}
+			self.fixed(bytes)?;
+		}
+		Ok(())
+	}
+
 	/// Control and target buffers, oracle frames and retained run bits.
 	pub(crate) fn scratch(&mut self, bytes: usize) -> Result<()> {
 		self.budget.charge(Kind::Scratch, 0, bytes)
@@ -301,32 +423,31 @@ impl<'library> Requests<'library> {
 			mut budget,
 			mut gates,
 			mut matrices,
-			channels,
+			sources,
+			channels: channel_uploads,
 			reset,
 			oracles,
-			..
+			channel_ids,
 		} = self;
 		#[cfg(feature = "qsvt")]
 		let dispatch_scratch = oracles.dispatch_scratch_bytes()?;
 		let oracles =
 			oracles.admit(width, &mut budget, &mut gates, |matrix, profile, budget| {
-				matrices.request(matrix, profile, width, &inputs, budget)
+				matrices.request(Source::Standalone(matrix), profile, width, &inputs, budget)
 			})?;
 		let static_gates = gates.occurrences;
 		let private_decompositions = budget.estimate.kind(Kind::GateDecomposition).count;
 		let shared_decompositions = gates.shared_decompositions(private_decompositions)?;
 		drop(gates);
-		budget.estimate.kinds.remove(&Kind::GateLookup);
+		budget.estimate.release(Kind::GateLookup);
 		let (matrices, pairs) = matrices.admit()?;
+		let channels = matrix_buffer(channel_uploads.len())?;
+		drop(channel_ids);
+		drop(sources);
 		// The indexes and requests are gone. The admitted uploads still
 		// need a separate reservation until materialization completes.
-		budget.estimate.kinds.remove(&Kind::MatrixLookup);
-		let upload_bytes = budget
-			.estimate
-			.kinds
-			.remove(&Kind::MatrixUpload)
-			.unwrap_or_default()
-			.bytes;
+		budget.estimate.release(Kind::NativeLookup);
+		let upload_bytes = budget.estimate.release(Kind::NativeUpload).bytes;
 		let retained_bytes = budget.estimate.total()?;
 		let report = PreparationReport {
 			static_gates,
@@ -341,6 +462,7 @@ impl<'library> Requests<'library> {
 			report,
 			matrices,
 			pairs,
+			channel_uploads,
 			channels,
 			reset,
 			oracles,
@@ -358,7 +480,8 @@ pub struct Admitted {
 	report: PreparationReport,
 	matrices: MatrixPool,
 	pairs: Vec<MatrixUpload>,
-	channels: Vec<Arc<[NumericalOperator]>>,
+	channel_uploads: Vec<ChannelUpload>,
+	channels: Vec<UniquePtr<quest_sys::KrausMap>>,
 	reset: bool,
 	oracles: OracleCache,
 	estimate: Estimate,
@@ -390,7 +513,7 @@ impl Admitted {
 	}
 	/// A density matrix is required exactly when a Kraus channel was requested.
 	pub(crate) const fn requires_density(&self) -> bool {
-		!self.channels.is_empty()
+		!self.channel_uploads.is_empty()
 	}
 	/// Transient scratch for counting the dispatch schedule of every retained profile.
 	#[cfg(feature = "qsvt")]
@@ -408,9 +531,9 @@ impl Admitted {
 		for pair in self.pairs {
 			matrices.pairs.push(pair.materialize()?);
 		}
-		let mut channels = reserve_vec(self.channels.len())?;
-		for kraus in &self.channels {
-			channels.push(execution::prepare_kraus(kraus)?);
+		let mut channels = self.channels;
+		for channel in self.channel_uploads {
+			channels.push(channel.materialize()?);
 		}
 		let reset = if self.reset {
 			Some(execution::reset_channel()?)

@@ -249,6 +249,62 @@ fn check_vector(vector: &[Complex64], dimension: usize) -> Result<()> {
 	}
 	Ok(())
 }
+const CONTROLLED_MATRIX_TOLERANCE: f64 = 1e-10;
+
+fn controlled_wires(
+	width: usize,
+	padding: usize,
+) -> quest_compile::Result<(QuantumRegionBuilder, Vec<quest_compile::QubitId>, Control)> {
+	let builder = QuantumRegionBuilder::new(
+		width
+			.checked_add(1)
+			.and_then(|n| n.checked_add(padding))
+			.ok_or(quest_compile::Error::Budget("Hadamard width"))?,
+		0,
+	)?;
+	let targets = (0..width)
+		.map(|q| builder.qubit(q))
+		.collect::<quest_compile::Result<Vec<_>>>()?;
+	let control = Control::new(builder.qubit(width)?, ControlState::One);
+	Ok((builder, targets, control))
+}
+
+/// Control the whole coherent stage, leaving high rank wires idle. Only
+/// newly wrapped raw matrices acquire the stage's numerical tolerance.
+/// This check grants neither a native unitary kernel nor an inverse law.
+#[cfg_attr(
+	not(test),
+	expect(
+		dead_code,
+		reason = "replaces controlled_plan when finite programs store calls"
+	)
+)]
+fn controlled_call(
+	resources: &RuntimeResources,
+	program: &quest_compile::BoundRegion,
+	padding: usize,
+) -> crate::Result<quest_compile::language::routine::BoundInvocation> {
+	use quest_compile::{Numerical, Routine, language::routine::inspect};
+	let stage = Routine::<Numerical>::from_bound(
+		program,
+		CONTROLLED_MATRIX_TOLERANCE,
+		quest_compile::MatrixPolicy {
+			max_bytes: resources.memory_budget().bytes(),
+		},
+		program.limits().compile,
+	)
+	.map_err(quest_compile::LanguageError::from)?;
+	let (builder, targets, control) = controlled_wires(program.num_qubits(), padding)?;
+	Ok(inspect::bind(
+		&builder.finish()?,
+		stage,
+		&targets,
+		&[control],
+		&[],
+		&[],
+	)?)
+}
+
 fn controlled_plan(
 	resources: &RuntimeResources,
 	program: &quest_compile::BoundRegion,
@@ -257,26 +313,13 @@ fn controlled_plan(
 ) -> crate::Result<quest_compile::RegionPlan> {
 	let build = || -> quest_compile::Result<_> {
 		let fragment = OracleFragment::builder(program.clone())
-			.matrix_tolerance(1e-10)?
+			.matrix_tolerance(CONTROLLED_MATRIX_TOLERANCE)?
 			.matrix_policy(quest_compile::MatrixPolicy {
 				max_bytes: resources.memory_budget().bytes(),
 			})
 			.build()?;
-		let mut builder = QuantumRegionBuilder::new(
-			width
-				.checked_add(1)
-				.and_then(|n| n.checked_add(padding))
-				.ok_or(quest_compile::Error::Budget("Hadamard width"))?,
-			0,
-		)?;
-		let targets = (0..width)
-			.map(|q| builder.qubit(q))
-			.collect::<quest_compile::Result<Vec<_>>>()?;
-		builder.oracle(
-			&fragment,
-			&targets,
-			&[Control::new(builder.qubit(width)?, ControlState::One)],
-		)?;
+		let (mut builder, targets, control) = controlled_wires(width, padding)?;
+		builder.oracle(&fragment, &targets, &[control])?;
 		builder.finish()?.bind(&[])?.plan()
 	};
 	Ok(build()?)
@@ -458,3 +501,6 @@ impl OverlapObservation {
 		(self.retained_mass > 0.0).then(|| self.imaginary_zero.div(self.retained_mass))
 	}
 }
+
+#[cfg(test)]
+mod tests;

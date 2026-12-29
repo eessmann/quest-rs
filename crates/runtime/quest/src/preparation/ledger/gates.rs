@@ -33,7 +33,18 @@ impl GateRequests<'_> {
 		Ok(handle)
 	}
 	/// The second direction of a retained gate does not add an occurrence.
-	pub(in crate::preparation) fn decomposition(
+	pub(in crate::preparation) fn pair(
+		&mut self,
+		action: &GateAction,
+		budget: &mut Budget,
+	) -> Result<[GateDecomposition; 2]> {
+		Ok([
+			self.request(action, budget)?,
+			self.decomposition(&action.adjoint(), budget)?,
+		])
+	}
+
+	fn decomposition(
 		&mut self,
 		action: &GateAction,
 		budget: &mut Budget,

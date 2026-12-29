@@ -3,7 +3,21 @@ use quest_compile::{BeamOptions, NativeSynthesis, PortableOptimizer, PortableOpt
 
 pub(super) fn programs() -> Result<Cases> {
 	let mut cases = scores()?;
+	for (channel, count) in [(true, 2), (false, 2), (false, 4)] {
+		let mut b = ProgramBuilder::new()?;
+		let q = [b.qubit("q", 1)?];
+		let policy = MatrixPolicy::default();
+		for _ in 0..count {
+			if channel {
+				b.channel(vec![op(Mat::identity(1, 1))?], &[], -0.0, policy)?;
+			} else {
+				b.matrix(BoundGate::X.matrix(policy)?, &q, &[])?;
+			}
+		}
+		cases.push(("independent-matrices", b.finish()?));
+	}
 	cases.extend(artifacts()?);
+	cases.extend(channel_artifacts()?);
 	cases.extend(sweep()?);
 
 	for (name, gates) in [
@@ -171,28 +185,38 @@ fn scores() -> Result<Cases> {
 	Ok(cases)
 }
 
-fn artifacts() -> Result<Cases> {
+fn channel_artifacts() -> Result<Cases> {
+	let policy = MatrixPolicy::default();
+	let near = op(Mat::from_fn(2, 2, |r, c| {
+		C::from(if r == c { 0.99 } else { 0.0 })
+	}))?;
+	let mut finite = Region::new(1, 0)?;
+	finite.channel(vec![near.clone()], &[finite.qubit(0)?], 0.1)?;
+	let region = finite.finish()?;
+	let mut embedded = ProgramBuilder::new()?;
+	let q = embedded.qubit("q", 1)?;
+	embedded.region(region.clone().bind(&[])?, &[q], &[])?;
+	let mut structured = ProgramBuilder::new()?;
+	let q = structured.qubit("q", 1)?;
+	structured.channel(vec![near], &[q], 0.1, policy)?;
+
+	let mut scalar = ProgramBuilder::new()?;
+	scalar.qubit("q", 1)?;
+	let identity = op(Mat::identity(1, 1))?;
+	scalar.channel(vec![identity.clone()], &[], -0.0, policy)?;
+	scalar.channel(vec![identity], &[], -0.0, policy)?;
+	Ok(vec![
+		("channel-tolerance", Program::from_region(region, &[])?),
+		("channel-tolerance", embedded.finish()?),
+		("channel-tolerance", structured.finish()?),
+		("scalar-channels", scalar.finish()?),
+	])
+}
+
+fn synthesized_artifacts() -> Result<Cases> {
 	let mut cases = Vec::new();
-	let mut b = ProgramBuilder::new()?;
-	let q = [b.qubit("q", 1)?];
-	let angle = b.angle(Angle::pi(1, 4)?)?;
-	b.gate(G::Rz, &[angle], &q)?;
-	cases.push(("exact-quarter", b.finish()?));
-	for channel in [false, true] {
-		let mut b = ProgramBuilder::new()?;
-		let q = [b.qubit("q", 1)?];
-		let x = BoundGate::X.matrix(MatrixPolicy::default())?;
-		b.matrix(x.clone(), &q, &[])?;
-		if channel {
-			b.channel(vec![x], &q, 1e-10, MatrixPolicy::default())?;
-			let oracle = b.oracle("oracle", single(Gate::H)?)?;
-			b.call_gate(&oracle, &[], &q, &[])?;
-			cases.push(("matrix-channel-oracle", b.finish()?));
-		} else {
-			b.matrix(x, &q, &[])?;
-			cases.push(("matrix-pair", b.finish()?));
-		}
-	}
+	let mut combined = ProgramBuilder::new()?;
+	let wire = [combined.qubit("q", 1)?];
 	for (id, count, hadamard, controlled) in [
 		("synth-zero", 0, false, false),
 		("synth-leaf", 1, true, false),
@@ -218,8 +242,40 @@ fn artifacts() -> Result<Cases> {
 			23,
 			quest_compile::certified::Limits::default(),
 		)?;
+		if matches!(id, "synth-zero" | "synth-leaf") {
+			combined.region(f.clone().bind(&[])?, &wire, &[])?;
+		}
 		cases.push((id, Program::from_region(f, &[])?));
 	}
+	cases.push(("embedded-rotation", combined.finish()?));
+	Ok(cases)
+}
+
+fn artifacts() -> Result<Cases> {
+	let mut cases = Vec::new();
+	for (name, denominator) in [("exact-quarter", 4), ("exact-half", 2)] {
+		let mut b = ProgramBuilder::new()?;
+		let q = [b.qubit("q", 1)?];
+		let angle = b.angle(Angle::pi(1, denominator)?)?;
+		b.gate(G::Rz, &[angle], &q)?;
+		cases.push((name, b.finish()?));
+	}
+	for channel in [false, true] {
+		let mut b = ProgramBuilder::new()?;
+		let q = [b.qubit("q", 1)?];
+		let x = BoundGate::X.matrix(MatrixPolicy::default())?;
+		b.matrix(x.clone(), &q, &[])?;
+		if channel {
+			b.channel(vec![x], &q, 1e-10, MatrixPolicy::default())?;
+			let oracle = b.oracle("oracle", single(Gate::H)?)?;
+			b.call_gate(&oracle, &[], &q, &[])?;
+			cases.push(("matrix-channel-oracle", b.finish()?));
+		} else {
+			b.matrix(x, &q, &[])?;
+			cases.push(("matrix-pair", b.finish()?));
+		}
+	}
+	cases.extend(synthesized_artifacts()?);
 	let mut b = Region::new(1, 0)?;
 	b.global_phase(Angle::pi(1, 2)?, &[])?;
 	b.gate(Gate::Z, &[b.qubit(0)?], &[])?;

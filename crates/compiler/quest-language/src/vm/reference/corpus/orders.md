@@ -3,7 +3,11 @@
 [The corpus inventory](README.md) covers complete sources, generated
 families, builder fixtures and the book's includes. Each execution row
 uses one program and one set of classical inputs. Each start within a row
-fixes a state vector and sampling seed.
+fixes the register representation, initial state and sampling seed.
+Numerical fixtures report separate rows for vectors and density matrices,
+in that order. This keeps channel support specific to the register type.
+Each row counts its orders independently. Splitting a mixed row leaves
+its total starts and starts times changed orders unchanged.
 
 [The runner](runner.rs) executes each start before promotion. It compares
 that observation with direct execution and prepared replay of the verified

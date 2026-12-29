@@ -65,7 +65,7 @@ impl VerifiedFusionOrder {
 		}
 		let mut validator =
 			QuantumRegionBuilder::with_limits(source.num_qubits, source.num_bits, source.limits)?;
-		validator.owner = owner;
+		validator.records.owner = owner;
 		if instructions.len() > source.limits.max_operations {
 			return Err(Error::Budget("operation count"));
 		}
@@ -80,7 +80,7 @@ impl VerifiedFusionOrder {
 			}
 			validator.validate_bound_operation(&instruction.operation, 0)?;
 		}
-		let mut staged = validator.storage.stage();
+		let mut staged = validator.records.storage.stage();
 		let bytes = source.measure(
 			&instructions,
 			instructions.capacity(),

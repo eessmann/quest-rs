@@ -6,9 +6,11 @@ mod tests;
 use super::{ResolvedGate, Result, StructuredQuantumOptions, StructuredQuantumReport, affine};
 use crate::{
 	Error, LanguageError, OptimizerSnapshot,
-	structured::edit::{Editor, Replacement, StructuredQuantumRewrite, Window},
+	structured::edit::{Editor, Graph, Item, Replacement, StructuredQuantumRewrite, Window},
 };
-use quest_language::ssa::{Block, BlockHandle, InstructionKind as K, VerifiedProgram};
+use quest_language::ssa::{
+	Block, BlockHandle, CoherentOperation, InstructionKind as K, RoutineBody,
+};
 
 // Keep the original instruction numbers while the chain proof examines
 // the locally simplified block. No new gate is published at this stage.
@@ -45,22 +47,21 @@ impl Plan {
 	}
 }
 
-fn plan_block(
-	block: &Block,
+fn plan_block<P: Graph>(
 	handle: BlockHandle,
-	editor: &mut Editor<'_>,
+	editor: &mut Editor<'_, P>,
 	mut options: StructuredQuantumOptions,
 	summary: &mut StructuredQuantumReport,
-) -> Result<Plan> {
+) -> Result<(Plan, Option<ssa::BlockId>)> {
 	let view = editor.block(handle)?;
 	options.linear.max_bytes = options.linear.max_bytes.min(editor.remaining_storage());
 	let mut parts = Vec::new();
-	let mut input = block.instructions.iter().enumerate().peekable();
-	while let Some(&(start, item)) = input.peek() {
-		if view.gate(start).is_none() {
-			match item.kind {
-				K::Take { .. } | K::Put => (),
-				K::Constant(_) => parts.push(Part::Constant),
+	let mut input = view.items().peekable();
+	while let Some(&(_, item)) = input.peek() {
+		if !matches!(item, Item::Gate(_)) {
+			match item {
+				Item::Wiring => (),
+				Item::Constant => parts.push(Part::Constant),
 				_ => parts.push(Part::Boundary),
 			}
 			input.next();
@@ -72,15 +73,15 @@ fn plan_block(
 		while gates.len() < options.linear.max_window_operations
 			&& let Some(&(offset, item)) = input.peek()
 		{
-			if let Some(gate) = view.gate(offset) {
+			if let Item::Gate(gate) = item {
 				editor.work().charge(gate.wires.len())?;
 				editor.work().charge(gate.arguments.len())?;
 				positions.push(offset);
 				gates.push(gate.clone());
 			} else {
-				match item.kind {
-					K::Constant(_) => has_constant = true,
-					K::Take { .. } | K::Put => (),
+				match item {
+					Item::Constant => has_constant = true,
+					Item::Wiring => (),
 					_ => break,
 				}
 			}
@@ -111,16 +112,45 @@ fn plan_block(
 			}
 		}
 	}
-	Ok(Plan {
-		block: handle,
-		parts,
+	Ok((
+		Plan {
+			block: handle,
+			parts,
+		},
+		view.source_definition,
+	))
+}
+
+fn count<P: Graph>(program: &P, definitions: &BTreeSet<ssa::BlockId>) -> usize {
+	let cfg = program
+		.blocks()
+		.iter()
+		.flat_map(|b| &b.instructions)
+		.filter(|item| matches!(item.kind, K::Gate { .. }))
+		.count();
+	bodies(program)
+		.filter(|body| body.bindings.is_some_and(|id| definitions.contains(&id)))
+		.fold(cfg, |n, body| {
+			n.saturating_add(body.phase.len()).saturating_add(
+				body.instructions
+					.iter()
+					.filter(|i| matches!(i.operation, CoherentOperation::Gate { .. }))
+					.count(),
+			)
+		})
+}
+
+fn bodies<P: Graph>(program: &P) -> impl Iterator<Item = &ssa::CoherentBody> {
+	program.routines().iter().filter_map(|r| match &r.body {
+		RoutineBody::Coherent(body) if body.bindings.is_some() => Some(body),
+		_ => None,
 	})
 }
 
-fn optimize(
-	program: &VerifiedProgram,
+fn optimize<P: Graph>(
+	program: &P,
 	options: StructuredQuantumOptions,
-) -> Result<(VerifiedProgram, StructuredQuantumReport)> {
+) -> Result<(P, StructuredQuantumReport)> {
 	if options.linear.max_window_operations == 0 {
 		return Err(LanguageError::Budget("quantum window").into());
 	}
@@ -134,9 +164,13 @@ fn optimize(
 			n.checked_add(b.instructions.len())
 				.ok_or(Error::StorageLimit)
 		})?;
+	let nodes = bodies(program).try_fold(nodes, |n, b| {
+		n.checked_add(b.instructions.len())
+			.and_then(|n| n.checked_add(b.phase.len()))
+			.ok_or(Error::StorageLimit)
+	})?;
 	let reserve = program
-		.retained_bytes()
-		.map_err(LanguageError::from)?
+		.table_bytes()?
 		.checked_mul(4)
 		.and_then(|n| n.checked_add(nodes.checked_mul(2048)?))
 		.ok_or(Error::StorageLimit)?;
@@ -147,19 +181,18 @@ fn optimize(
 			.checked_sub(reserve)
 			.ok_or(Error::StorageLimit)?,
 	);
-	let mut editor = Editor::new(program, &[], compile, options.work)?;
+	let mut editor = Editor::literals(program, compile, options.work)?;
 	editor.work().charge(nodes)?;
 	let mut summary = StructuredQuantumReport::new(program.snapshot());
 	let mut plans = Vec::with_capacity(program.blocks().len());
+	// Edits retain binding blocks, so both counts can use the same
+	// verified source coverage, including phase-only definitions.
+	let mut definitions = BTreeSet::new();
 	for block in program.blocks() {
-		let handle = program.block_handle(block.id).ok_or(Error::InvalidId)?;
-		plans.push(plan_block(
-			block,
-			handle,
-			&mut editor,
-			options,
-			&mut summary,
-		)?);
+		let handle = program.handle(block.id).ok_or(Error::InvalidId)?;
+		let (plan, source_definition) = plan_block(handle, &mut editor, options, &mut summary)?;
+		definitions.extend(source_definition);
+		plans.push(plan);
 	}
 	let (plans, chains) = chains::cancel(program.blocks(), plans, editor.work())?;
 	summary.inverse_pairs = summary
@@ -173,15 +206,8 @@ fn optimize(
 		.charge(nodes.checked_mul(4).ok_or(Error::WorkLimit)?)?;
 	let windows = plans.into_iter().flat_map(Plan::windows).collect();
 	let edited = editor.apply(windows)?;
-	let count = |p: &VerifiedProgram| {
-		p.blocks()
-			.iter()
-			.flat_map(|b| &b.instructions)
-			.filter(|item| matches!(item.kind, K::Gate { .. }))
-			.count()
-	};
-	summary.before_gates = count(program);
-	summary.after_gates = count(&edited.program);
+	summary.before_gates = count(program, &definitions);
+	summary.after_gates = count(&edited.program, &definitions);
 	summary.work = edited.work;
 	if !edited.rewrites.is_empty() {
 		summary.claim = summary.claim.changed(
@@ -196,8 +222,8 @@ use super::Budget;
 use crate::{Program, Verified};
 use quest_language::ssa;
 use std::collections::BTreeSet;
-pub(super) fn reaches_block(
-	blocks: &[Block],
+pub(super) fn reaches_block<R, M>(
+	blocks: &[Block<R, M>],
 	from: ssa::BlockId,
 	target: ssa::BlockId,
 	budget: &mut Budget,
@@ -238,5 +264,20 @@ impl Program<Verified> {
 			let _ = program.state.provenance.advance(step, None);
 		}
 		Ok((program, report))
+	}
+}
+
+impl crate::structured::source::Invocation {
+	#[cfg_attr(not(test), expect(dead_code, reason = "awaits consuming stage switch"))]
+	pub(crate) fn optimize_quantum(
+		&self,
+		mut options: StructuredQuantumOptions,
+	) -> Result<(Self, StructuredQuantumReport)> {
+		options.compile.storage_bytes = options.compile.storage_bytes.min(options.storage_bytes);
+		options.compile = self
+			.edit_limits(options.compile)
+			.map_err(LanguageError::from)?;
+		options.storage_bytes = options.compile.storage_bytes;
+		self.transform(|owner| optimize(owner, options))
 	}
 }

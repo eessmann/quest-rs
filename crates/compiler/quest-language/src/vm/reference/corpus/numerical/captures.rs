@@ -13,6 +13,15 @@ use std::f64::consts::FRAC_1_SQRT_2;
 type Built = Program<Constructed>;
 
 fn columns(fixture: &Fixture<'_>, inputs: &RunInputs, expected: &Expected) -> Result<()> {
+	check_columns::<false>(fixture, inputs, expected)?;
+	check_columns::<true>(fixture, inputs, expected)
+}
+
+fn check_columns<const DENSITY: bool>(
+	fixture: &Fixture<'_>,
+	inputs: &RunInputs,
+	expected: &Expected,
+) -> Result<()> {
 	verify_that!(fixture.plan.num_qubits(), le(4))?;
 	let mut starts = Vec::new();
 	let last = (1usize << fixture.plan.num_qubits()).saturating_sub(1);
@@ -20,12 +29,11 @@ fn columns(fixture: &Fixture<'_>, inputs: &RunInputs, expected: &Expected) -> Re
 		(0, C::from(FRAC_1_SQRT_2)),
 		(last, C::new(0., FRAC_1_SQRT_2)),
 	];
-	for density in [false, true] {
-		for column in 0..=last {
-			starts.push(Dense::new(fixture.plan, &[(column, C::ONE)], density, 0));
-		}
-		starts.push(Dense::new(fixture.plan, &plus, density, 3));
+
+	for column in 0..=last {
+		starts.push(Dense::<DENSITY>::new(fixture.plan, &[(column, C::ONE)], 0));
 	}
+	starts.push(Dense::<DENSITY>::new(fixture.plan, &plus, 3));
 	fixture.compare(starts, inputs, expected)?;
 	Ok(())
 }
@@ -38,12 +46,21 @@ fn run(program: Built) -> Result<()> {
 	)
 }
 
-fn runtime_inverse(program: Built) -> Result<()> {
-	columns(
-		&Fixture::new(&program.compile()?)?,
-		&RunInputs::default(),
-		&Expected::OracleInverse,
-	)
+fn unsigned_power(program: Built) -> Result<()> {
+	let plan = program.compile()?;
+	let fixture = Fixture::new(&plan)?;
+	for count in [0, 2] {
+		let mut inputs = RunInputs::default();
+		inputs.insert(
+			"n",
+			ClassicalValue::Scalar(ScalarValue::unsigned(
+				crate::classical::Width::new(8)?,
+				count,
+			)?),
+		)?;
+		columns(&fixture, &inputs, &Expected::Complete)?;
+	}
+	Ok(())
 }
 
 fn arity(program: Built) -> Result<()> {
@@ -117,12 +134,31 @@ macro_rules! sample {
 	};
 }
 
-// The trybuild harness must compile these three Rust sources as failures.
+// The trybuild harness must compile these Rust sources as failures.
 // A change of either the file or its token body requires classification.
 fn ui(name: &str, key: &str) -> Result<()> {
 	let expected = match name {
 		"oracle_capture_type.rs" => stringify!(oracle block[1] = ${0.5}; qubit q; block q;),
 		"oracle_inverse.rs" => stringify!(oracle block[1] = ${fragment}; qubit q; inv @ block q;),
+		"oracle_signed_power.rs" => stringify!(
+			oracle block[2] = ${body}; qubit[2] q; int n = -1; pow(n) @ block q[0], q[1];
+		),
+		"oracle_hidden_power.rs" => stringify!(
+			oracle block[1] = ${body};
+			gate inner a { block a; }
+			gate unused a { if (false) { pow(0) @ pow(-2) @ pow(-3) @ inner a; } }
+		),
+		"oracle_double_inverse.rs" => stringify!(
+			oracle block[1] = ${body};
+			gate inner a { block a; }
+			gate outer a { inner a; }
+			qubit q; inv @ inv @ pow(0) @ outer q;
+		),
+		"oracle_wrapped_inverse.rs" => stringify!(
+			oracle block[2] = ${body};
+			gate wrapper a, b { block a, b; }
+			qubit[2] q; inv @ wrapper q[0], q[1];
+		),
 		"structured_capture_type.rs" => stringify!(qubit q; rx(${true}) q;),
 		_ => return fail!("unknown compile-fail capture"),
 	};
@@ -245,12 +281,14 @@ fn oracle_contract(key: &str) -> Result<()> {
 		gate pair a, b { first a, b; second b, a; }
 		qubit[3] q; adjoint @ negctrl @ pair q[1], q[2], q[0];
 	});
-	sample!(key, runtime_inverse, {
-		oracle block[2] = ${body}; gate wrapper a, b { block a, b; }
-		qubit[2] q; inv @ wrapper q[0], q[1];
-	});
 	sample!(key, arity, {oracle wrong[1] = ${body}; qubit q; wrong q;});
-	sample!(key, runtime_inverse, {oracle block[2] = ${body}; qubit[2] q; int n = -1; pow(n) @ block q[0], q[1];});
+	sample!(key, unsigned_power, {
+		oracle block[2] = ${body};
+		gate wrapper a, b { adjoint @ pow(1 + 1) @ block a, b; }
+		qubit[2] q;
+		input uint[8] n;
+		pow(n) @ wrapper q[0], q[1];
+	});
 	fail!("unclassified compiler oracle")
 }
 

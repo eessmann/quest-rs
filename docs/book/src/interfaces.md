@@ -33,4 +33,13 @@ Prepared dispatch caches statically resolved gates in entry regions conservative
 
 Numerical `matrix` and `channel` operands must be scalar quantum places. Index a register explicitly before passing its elements; whole registers are rejected during common admission, before any preceding effects can execute.
 
+Both builders check a nonempty list of equal-sized Kraus operators at the
+supplied completeness tolerance. Low-level code uses
+`KrausChannel::new(operators, tolerance, policy)` to obtain the same immutable
+value for `QuantumPayload::Channel`. The matrix budget covers each distinct
+padded allocation once and one temporary Gram matrix. Every operator occurrence
+contributes to the sum, including repeated uses of the same matrix.
+Compiled artifacts preserve the tolerance bits and recheck completeness
+at that tolerance on load. Running a channel requires a density matrix.
+
 Plain QASM source export cannot faithfully represent exact Rust captures or native payloads and returns an explicit diagnostic for them. Compiled-artifact export retains these values and the optimized executable.

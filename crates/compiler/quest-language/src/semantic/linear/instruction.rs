@@ -2,8 +2,11 @@
 use super::{Builder, Draft, K, Place, Type, ssa};
 use crate::semantic::draft;
 
-impl Builder<'_> {
-	pub(super) fn lower(&self, source: Draft) -> (K, Vec<Place>) {
+impl<R: super::Destination> Builder<'_, R> {
+	pub(super) fn lower(
+		&mut self,
+		source: Draft,
+	) -> Result<(super::Kind<R>, Vec<Place>), super::SemanticError> {
 		let memory = self.memory;
 		let kind = match source {
 			Draft::Constant(value) => K::Constant(value),
@@ -53,33 +56,36 @@ impl Builder<'_> {
 				modifiers,
 				..
 			} => {
-				return (
+				let modifiers =
+					R::modifiers(self.facts, modifiers, ssa::RepeatCount::ONE, self.values)?;
+				return Ok((
 					K::Gate {
 						gate,
 						arguments,
 						modifiers,
 					},
 					operands,
-				);
+				));
 			}
 			Draft::Barrier { places, .. } => {
-				return (
+				return Ok((
 					K::Barrier {
 						all: places.is_empty(),
 					},
 					places,
-				);
+				));
 			}
-			Draft::Measure { place, .. } => return (K::Measure, vec![place]),
-			Draft::Reset { place, .. } => return (K::Reset, vec![place]),
+			Draft::Measure { place, .. } => return Ok((K::Measure, vec![place])),
+			Draft::Reset { place, .. } => return Ok((K::Reset, vec![place])),
 			Draft::Payload {
 				capture, places, ..
-			} => return (K::Payload { capture }, places),
+			} => return Ok((K::Payload { capture }, places)),
 			Draft::Call {
 				region,
 				arguments,
 				controls,
 				modifiers,
+				repeat,
 				..
 			} => {
 				let (arguments, mut places) = self.arguments(arguments);
@@ -88,18 +94,18 @@ impl Builder<'_> {
 					.any(|arg| matches!(arg, ssa::CallArgument::Reference { .. }))
 					.then_some(memory);
 				places.extend(controls);
-				return (
+				return Ok((
 					K::Call {
-						region,
+						region: R::id(region),
 						arguments,
-						modifiers,
+						modifiers: R::modifiers(self.facts, modifiers, repeat, self.values)?,
 						memory,
 					},
 					places,
-				);
+				));
 			}
 		};
-		(kind, Vec::new())
+		Ok((kind, Vec::new()))
 	}
 
 	fn arguments(&self, source: Vec<draft::CallArgument>) -> (Vec<ssa::CallArgument>, Vec<Place>) {

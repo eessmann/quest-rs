@@ -105,8 +105,8 @@ fn source_operation(instruction: &Instruction) -> Result<Option<SemanticOperatio
 		Operation::Barrier { qubits } => SemanticOperation::Barrier {
 			qubits: Arc::clone(qubits),
 		},
-		Operation::Channel { kraus, targets } => SemanticOperation::Channel {
-			kraus: Arc::clone(kraus),
+		Operation::Channel { channel, targets } => SemanticOperation::Channel {
+			channel: channel.clone(),
 			targets: Arc::clone(targets),
 		},
 		Operation::Conditional { .. } => return Ok(None),
@@ -114,16 +114,9 @@ fn source_operation(instruction: &Instruction) -> Result<Option<SemanticOperatio
 }
 
 pub fn bound_as_ideal(bound: &BoundRegion) -> Result<Option<QuantumRegion>> {
-	let Some(owner) = bound.instructions().iter().find_map(|instruction| {
-		let operands = instruction.operation().operands();
-		operands
-			.targets()
-			.first()
-			.map(|q| q.owner())
-			.or_else(|| operands.controls().first().map(|c| c.qubit().owner()))
-	}) else {
-		return Ok(None);
-	};
+	// A scalar operation or an invocation of a zero-wire definition has
+	// no operand from which to recover the calling parameter namespace.
+	let owner = bound.provenance().owner();
 	let mut occurrences = Vec::new();
 	occurrences
 		.try_reserve_exact(bound.instructions().len())

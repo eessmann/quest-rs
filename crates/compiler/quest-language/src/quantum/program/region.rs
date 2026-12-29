@@ -9,7 +9,7 @@ use crate::{
 	quantum::{
 		BitId, Error, Instruction, OccurrenceId, ProvenanceGraph, ProvenanceNode, QubitId, Result,
 		RetainedStorage,
-		model::Occurrence,
+		model::{BitAccess, Occurrence, SemanticOperation, StoredOccurrence},
 		storage::{StagedStorage, StorageUsage},
 	},
 };
@@ -40,6 +40,52 @@ pub struct QuantumRegion {
 	graph: DiGraph<OccurrenceId, DependencyKind, usize>,
 	nodes: BTreeMap<OccurrenceId, NodeIndex<usize>>,
 	schedule: Vec<OccurrenceId>,
+}
+
+/// A complete checked input map. Only its work and storage budget changes
+/// while the schedule is bound, including when entering a conditional.
+pub struct Bindings {
+	owner: u64,
+	values: BTreeMap<ParameterId, f64>,
+	pub(crate) remaining: crate::semantic::CompileLimits,
+}
+
+impl Bindings {
+	pub(super) fn new(
+		scope: &ProvenanceGraph,
+		limits: ProgramLimits,
+		bindings: &[(ParameterId, f64)],
+	) -> Result<Self> {
+		let mut values = BTreeMap::new();
+		for (id, value) in bindings {
+			if id.owner != scope.owner()
+				|| id.index >= scope.parameter_count()
+				|| !value.is_finite()
+				|| values.insert(*id, *value).is_some()
+			{
+				return Err(Error::Binding);
+			}
+		}
+		if values.len() != scope.parameter_count() {
+			return Err(Error::Binding);
+		}
+		Ok(Self {
+			owner: scope.owner(),
+			values,
+			remaining: limits.compile,
+		})
+	}
+
+	pub(in crate::quantum) const fn values(&self) -> &BTreeMap<ParameterId, f64> {
+		&self.values
+	}
+	pub(crate) const fn for_owner(&self, owner: u64) -> Result<&BTreeMap<ParameterId, f64>> {
+		if self.owner == owner {
+			Ok(&self.values)
+		} else {
+			Err(Error::InvalidId)
+		}
+	}
 }
 
 /// A general admitted program, without exact-unitary privileges.
@@ -194,10 +240,6 @@ impl QuantumRegion {
 	)]
 	/// # Errors
 	/// Rejects invalid semantic candidates, incompatible interfaces, and configured resource limits.
-	#[expect(
-		clippy::too_many_lines,
-		reason = "Validate ownership, payloads, dependencies and publication together"
-	)]
 	pub fn from_parts(
 		owner: u64,
 		num_qubits: usize,
@@ -210,18 +252,18 @@ impl QuantumRegion {
 	) -> Result<Self> {
 		provenance.check_interface(owner, num_qubits, num_bits, parameters.len())?;
 		let mut validator = QuantumRegionBuilder::with_limits(num_qubits, num_bits, limits)?;
-		validator.owner = owner;
+		validator.records.owner = owner;
 		if parameters.iter().any(String::is_empty)
 			|| parameters.iter().collect::<BTreeSet<_>>().len() != parameters.len()
 		{
 			return Err(Error::ParameterName);
 		}
-		validator.parameters.clone_from(&parameters);
+		validator.records.parameters.clone_from(&parameters);
 		if occurrences.len() > limits.max_operations {
 			return Err(Error::Budget("operation count"));
 		}
 		let mut ids = BTreeSet::new();
-		let mut staged = validator.storage.stage();
+		let mut staged = validator.records.storage.stage();
 		let mut bytes = 0usize;
 		for occurrence in &occurrences {
 			if !provenance.owns(occurrence.id) || !ids.insert(occurrence.id) {
@@ -245,122 +287,11 @@ impl QuantumRegion {
 		if provenance.retained_bytes()? > limits.max_provenance_bytes {
 			return Err(Error::Budget("provenance storage"));
 		}
-		let mut graph = DiGraph::<OccurrenceId, DependencyKind, usize>::default();
-		let add_edge = |graph: &mut DiGraph<OccurrenceId, DependencyKind, usize>,
-		                from: NodeIndex<usize>,
-		                to: NodeIndex<usize>,
-		                kind: DependencyKind|
-		 -> Result<()> {
-			if graph.edge_count() >= limits.max_dependencies {
-				return Err(Error::Budget("dependency count"));
-			}
-			graph.add_edge(from, to, kind);
-			Ok(())
-		};
-		let mut nodes = BTreeMap::new();
-		let mut quantum = BTreeMap::new();
-		let mut writes = BTreeMap::new();
-		let mut readers: BTreeMap<BitId, Vec<NodeIndex<usize>>> = BTreeMap::new();
-		let mut stochastic = None;
-		for occurrence in &occurrences {
-			let node = graph.add_node(occurrence.id);
-			nodes.insert(occurrence.id, node);
-			for q in occurrence.operation.qubits() {
-				if let Some(previous) = quantum.insert(q, node) {
-					add_edge(&mut graph, previous, node, DependencyKind::Quantum)?;
-				}
-			}
-			let mut classical_error = None;
-			occurrence
-				.operation
-				.visit_classical_bits(&mut |bit, access| {
-					if classical_error.is_some() {
-						return;
-					}
-					let result = match access {
-						crate::quantum::model::BitAccess::Write => {
-							let mut res = if let Some(previous) = writes.insert(bit, node)
-								&& previous != node
-							{
-								add_edge(&mut graph, previous, node, DependencyKind::Classical)
-							} else {
-								Ok(())
-							};
-							if res.is_ok() {
-								for reader in readers.remove(&bit).unwrap_or_default() {
-									if reader != node
-										&& let Err(err) = add_edge(
-											&mut graph,
-											reader,
-											node,
-											DependencyKind::Classical,
-										) {
-										res = Err(err);
-										break;
-									}
-								}
-							}
-							res
-						}
-						crate::quantum::model::BitAccess::Read => {
-							let res = if let Some(previous) = writes.get(&bit)
-								&& *previous != node
-							{
-								add_edge(&mut graph, *previous, node, DependencyKind::Classical)
-							} else {
-								Ok(())
-							};
-							if res.is_ok() {
-								readers.entry(bit).or_default().push(node);
-							}
-							res
-						}
-					};
-					if let Err(err) = result {
-						classical_error = Some(err);
-					}
-				});
-			if let Some(err) = classical_error {
-				return Err(err);
-			}
-			if occurrence.operation.stochastic()
-				&& let Some(previous) = stochastic.replace(node)
-			{
-				add_edge(&mut graph, previous, node, DependencyKind::Stochastic)?;
-			}
-		}
-		for (a, b) in &explicit_edges {
-			let a = *nodes.get(a).ok_or(Error::InvalidId)?;
-			let b = *nodes.get(b).ok_or(Error::InvalidId)?;
-			add_edge(&mut graph, a, b, DependencyKind::Explicit)?;
-		}
-		// Kahn scheduling uses public occurrence order, never reusable graph slots.
-		let mut degrees = BTreeMap::new();
-		let mut ready = BinaryHeap::new();
-		for node in graph.node_indices() {
-			let degree = graph.edges_directed(node, Direction::Incoming).count();
-			degrees.insert(node, degree);
-			if degree == 0 {
-				let &id = graph.node_weight(node).ok_or(Error::InvalidId)?;
-				ready.push(Reverse((id, node)));
-			}
-		}
-		let mut schedule = Vec::with_capacity(occurrences.len());
-		while let Some(Reverse((id, node))) = ready.pop() {
-			schedule.push(id);
-			for edge in graph.edges_directed(node, Direction::Outgoing) {
-				let target = edge.target();
-				let degree = degrees.get_mut(&target).ok_or(Error::Cycle)?;
-				*degree = degree.checked_sub(1).ok_or(Error::Cycle)?;
-				if *degree == 0 {
-					let &target_id = graph.node_weight(target).ok_or(Error::InvalidId)?;
-					ready.push(Reverse((target_id, target)));
-				}
-			}
-		}
-		if schedule.len() != occurrences.len() {
-			return Err(Error::Cycle);
-		}
+		let Order {
+			graph,
+			nodes,
+			schedule,
+		} = Order::new(&occurrences, &explicit_edges, limits)?;
 		Ok(Self {
 			owner,
 			storage,
@@ -457,29 +388,20 @@ impl QuantumRegion {
 			Err(Error::NotUnitary)
 		}
 	}
+	pub(crate) fn bindings(&self, bindings: &[(ParameterId, f64)]) -> Result<Bindings> {
+		Bindings::new(&self.provenance, self.limits, bindings)
+	}
 	/// # Errors
 	/// Rejects missing, duplicate, foreign, or nonfinite bindings and nonfinite angle evaluation.
 	pub fn bind(self, bindings: &[(ParameterId, f64)]) -> Result<BoundRegion> {
-		let mut values = BTreeMap::new();
-		for (id, value) in bindings {
-			if id.owner != self.owner
-				|| id.index >= self.parameters.len()
-				|| !value.is_finite()
-				|| values.insert(*id, *value).is_some()
-			{
-				return Err(Error::Binding);
-			}
-		}
-		if values.len() != self.parameters.len() {
-			return Err(Error::Binding);
-		}
+		let mut values = self.bindings(bindings)?;
 		let by_id: BTreeMap<_, _> = self.occurrences.iter().map(|o| (o.id, o)).collect();
 		let instructions = self
 			.schedule
 			.iter()
 			.map(|id| {
 				let o = by_id.get(id).ok_or(Error::InvalidId)?;
-				let (operation, angle_targets) = o.operation.bind(&values)?;
+				let (operation, angle_targets) = o.operation.bind(&mut values)?;
 				Ok(Instruction {
 					id: *id,
 					provenance: o.provenance,
@@ -498,7 +420,7 @@ impl QuantumRegion {
 			source_snapshot_id: self.snapshot_id,
 			snapshot_id: fresh_bound_snapshot_id()?,
 			instructions,
-			bindings: values,
+			bindings: values.values,
 			provenance: self.provenance,
 			limits: self.limits,
 			dependencies,
@@ -512,6 +434,14 @@ impl QuantumRegion {
 	pub const fn parameter_storage(&self) -> &Vec<String> {
 		&self.parameters
 	}
+	/// The immutable graph inserts exactly one node per occurrence in
+	/// vector order. An occurrence ID itself need not be a dense index.
+	pub(crate) fn occurrence(&self, id: OccurrenceId) -> Option<&Occurrence> {
+		self.occurrences
+			.get(self.nodes.get(&id)?.index())
+			.filter(|site| site.id == id)
+	}
+
 	#[must_use]
 	pub const fn occurrences(&self) -> &Vec<Occurrence> {
 		&self.occurrences
@@ -527,5 +457,165 @@ impl QuantumRegion {
 	#[must_use]
 	pub const fn provenance_arc(&self) -> &Arc<ProvenanceGraph> {
 		&self.provenance
+	}
+}
+
+// Borrow only the inputs used by dependency construction. The checked
+// coherent invocation shares the scheduler before the public enum switch.
+pub(super) trait Access {
+	fn qubits(&self) -> impl Iterator<Item = QubitId> + '_;
+	fn visit_classical_bits(&self, visitor: &mut impl FnMut(BitId, BitAccess));
+	fn stochastic(&self) -> bool;
+}
+impl Access for SemanticOperation {
+	fn qubits(&self) -> impl Iterator<Item = QubitId> + '_ {
+		self.qubits()
+	}
+	fn visit_classical_bits(&self, visitor: &mut impl FnMut(BitId, BitAccess)) {
+		self.visit_classical_bits(visitor);
+	}
+	fn stochastic(&self) -> bool {
+		self.stochastic()
+	}
+}
+
+pub(super) struct Order {
+	graph: DiGraph<OccurrenceId, DependencyKind, usize>,
+	nodes: BTreeMap<OccurrenceId, NodeIndex<usize>>,
+	pub(super) schedule: Vec<OccurrenceId>,
+}
+
+impl Order {
+	#[expect(
+		clippy::too_many_lines,
+		reason = "Derive quantum, classical and sampling edges in one pass before Kahn scheduling"
+	)]
+	pub(super) fn new(
+		occurrences: &[StoredOccurrence<impl Access>],
+		explicit_edges: &[(OccurrenceId, OccurrenceId)],
+		limits: ProgramLimits,
+	) -> Result<Self> {
+		let mut graph = DiGraph::<OccurrenceId, DependencyKind, usize>::default();
+		let add_edge = |graph: &mut DiGraph<OccurrenceId, DependencyKind, usize>,
+		                from: NodeIndex<usize>,
+		                to: NodeIndex<usize>,
+		                kind: DependencyKind|
+		 -> Result<()> {
+			if graph.edge_count() >= limits.max_dependencies {
+				return Err(Error::Budget("dependency count"));
+			}
+			graph.add_edge(from, to, kind);
+			Ok(())
+		};
+		let mut nodes = BTreeMap::new();
+		let mut quantum = BTreeMap::new();
+		let mut writes = BTreeMap::new();
+		let mut readers: BTreeMap<BitId, Vec<NodeIndex<usize>>> = BTreeMap::new();
+		let mut stochastic = None;
+		for occurrence in occurrences {
+			let node = graph.add_node(occurrence.id);
+			nodes.insert(occurrence.id, node);
+			for q in occurrence.operation.qubits() {
+				if let Some(previous) = quantum.insert(q, node) {
+					add_edge(&mut graph, previous, node, DependencyKind::Quantum)?;
+				}
+			}
+			let mut classical_error = None;
+			occurrence
+				.operation
+				.visit_classical_bits(&mut |bit, access| {
+					if classical_error.is_some() {
+						return;
+					}
+					let result = match access {
+						crate::quantum::model::BitAccess::Write => {
+							let mut res = if let Some(previous) = writes.insert(bit, node)
+								&& previous != node
+							{
+								add_edge(&mut graph, previous, node, DependencyKind::Classical)
+							} else {
+								Ok(())
+							};
+							if res.is_ok() {
+								for reader in readers.remove(&bit).unwrap_or_default() {
+									if reader != node
+										&& let Err(err) = add_edge(
+											&mut graph,
+											reader,
+											node,
+											DependencyKind::Classical,
+										) {
+										res = Err(err);
+										break;
+									}
+								}
+							}
+							res
+						}
+						crate::quantum::model::BitAccess::Read => {
+							let res = if let Some(previous) = writes.get(&bit)
+								&& *previous != node
+							{
+								add_edge(&mut graph, *previous, node, DependencyKind::Classical)
+							} else {
+								Ok(())
+							};
+							if res.is_ok() {
+								readers.entry(bit).or_default().push(node);
+							}
+							res
+						}
+					};
+					if let Err(err) = result {
+						classical_error = Some(err);
+					}
+				});
+			if let Some(err) = classical_error {
+				return Err(err);
+			}
+			if occurrence.operation.stochastic()
+				&& let Some(previous) = stochastic.replace(node)
+			{
+				add_edge(&mut graph, previous, node, DependencyKind::Stochastic)?;
+			}
+		}
+		for (a, b) in explicit_edges {
+			let a = *nodes.get(a).ok_or(Error::InvalidId)?;
+			let b = *nodes.get(b).ok_or(Error::InvalidId)?;
+			add_edge(&mut graph, a, b, DependencyKind::Explicit)?;
+		}
+		// Kahn scheduling uses public occurrence order, never reusable graph slots.
+		let mut degrees = BTreeMap::new();
+		let mut ready = BinaryHeap::new();
+		for node in graph.node_indices() {
+			let degree = graph.edges_directed(node, Direction::Incoming).count();
+			degrees.insert(node, degree);
+			if degree == 0 {
+				let &id = graph.node_weight(node).ok_or(Error::InvalidId)?;
+				ready.push(Reverse((id, node)));
+			}
+		}
+		let mut schedule = Vec::with_capacity(occurrences.len());
+		while let Some(Reverse((id, node))) = ready.pop() {
+			schedule.push(id);
+			for edge in graph.edges_directed(node, Direction::Outgoing) {
+				let target = edge.target();
+				let degree = degrees.get_mut(&target).ok_or(Error::Cycle)?;
+				*degree = degree.checked_sub(1).ok_or(Error::Cycle)?;
+				if *degree == 0 {
+					let &target_id = graph.node_weight(target).ok_or(Error::InvalidId)?;
+					ready.push(Reverse((target_id, target)));
+				}
+			}
+		}
+		if schedule.len() != occurrences.len() {
+			return Err(Error::Cycle);
+		}
+
+		Ok(Self {
+			graph,
+			nodes,
+			schedule,
+		})
 	}
 }

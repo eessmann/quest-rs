@@ -33,20 +33,16 @@ fn execute(
 			},
 		);
 	}
-	let mut starts = Vec::new();
-	for density in [false, true] {
-		for col in 0..(1usize << width) {
-			starts.push(Dense::from_banks(
-				width,
-				&oracles,
-				&payloads,
-				&[(col, C::ONE)],
-				density,
-				0,
-			));
-		}
-	}
-	runner::exercise_with(&source, inputs, expected, captures, width, starts)?;
+	let columns = 0..(1usize << width);
+	let vectors = columns
+		.clone()
+		.map(|col| Dense::<false>::from_banks(width, &oracles, &payloads, &[(col, C::ONE)], 0))
+		.collect();
+	runner::exercise_with(&source, inputs, expected, captures, width, vectors)?;
+	let densities = columns
+		.map(|col| Dense::<true>::from_banks(width, &oracles, &payloads, &[(col, C::ONE)], 0))
+		.collect();
+	runner::exercise_with(&source, inputs, expected, captures, width, densities)?;
 	Ok(())
 }
 
@@ -92,11 +88,7 @@ pub(super) fn compare() -> Result<[&'static str; 4]> {
 		b.call_gate(&oracle, &[], qs, &[])
 	})?;
 	let q = [b.qubit("q", 1)?];
-	for modifier in [
-		Modifier::Adjoint,
-		Modifier::Inverse,
-		Modifier::Power(b.integer::<64>(1)?),
-	] {
+	for modifier in [Modifier::Adjoint, Modifier::Power(b.integer::<64>(1)?)] {
 		b.call_gate(&outer, &[], &q, &[modifier])?;
 	}
 	execute(
@@ -106,7 +98,7 @@ pub(super) fn compare() -> Result<[&'static str; 4]> {
 		&[],
 		0,
 		None,
-		&Expected::OracleInverse,
+		&Expected::Complete,
 	)?;
 
 	let mut b = Builder::new()?;
@@ -128,7 +120,7 @@ pub(super) fn compare() -> Result<[&'static str; 4]> {
 	checked_barriers()?;
 	Ok([
 		"fragment",
-		"numerical-inverse",
+		"numerical-adjoint",
 		"prior-oracle",
 		"payload-barrier",
 	])

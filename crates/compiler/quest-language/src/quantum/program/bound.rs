@@ -71,15 +71,20 @@ impl BoundRegion {
 	/// # Errors
 	/// Rejects invalid semantic candidates, incompatible interfaces, and configured resource limits.
 	pub fn retained_bytes_with(&self, storage: &mut RetainedStorage) -> Result<usize> {
-		storage.measure(|walk| {
-			self.measure(
-				&self.instructions,
-				self.instructions.capacity(),
-				self.dependencies.capacity(),
-				self.provenance(),
-				walk,
-			)
-		})
+		storage.measure(|walk| self.measure_live(walk))
+	}
+
+	pub(in crate::quantum) fn measure_live(
+		&self,
+		storage: &mut StagedStorage<'_>,
+	) -> Result<usize> {
+		self.measure(
+			&self.instructions,
+			self.instructions.capacity(),
+			self.dependencies.capacity(),
+			self.provenance(),
+			storage,
+		)
 	}
 
 	pub(super) fn measure(
@@ -230,7 +235,7 @@ impl BoundRegion {
 		}
 		let mut validator =
 			QuantumRegionBuilder::with_limits(self.num_qubits, self.num_bits, self.limits)?;
-		validator.owner = owner;
+		validator.records.owner = owner;
 		if instructions.len() > self.limits.max_operations {
 			return Err(Error::Budget("operation count"));
 		}
@@ -273,7 +278,7 @@ impl BoundRegion {
 		}
 		check_order(instructions, dependencies)?;
 		super::publication::check_wire_edges(instructions, dependencies)?;
-		let mut staged = validator.storage.stage();
+		let mut staged = validator.records.storage.stage();
 		let bytes = self.measure(
 			instructions,
 			instructions.len(),

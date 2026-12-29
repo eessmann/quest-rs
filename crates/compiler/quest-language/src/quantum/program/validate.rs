@@ -18,7 +18,7 @@ impl QuantumRegionBuilder {
 		}
 		let mut validator = Self::with_limits(qubits, 0, limits)?;
 		let mut owner_known = false;
-		let mut staged = validator.storage.stage();
+		let mut staged = validator.records.storage.stage();
 		let mut bytes = size_of_val(operations);
 		for operation in operations {
 			if !matches!(
@@ -32,7 +32,7 @@ impl QuantumRegionBuilder {
 				return Err(Error::NotUnitary);
 			}
 			if !owner_known && let Some(q) = operation.qubits().next() {
-				validator.owner = q.owner();
+				validator.records.owner = q.owner();
 				owner_known = true;
 			}
 			validator.validate_bound_operation(operation, 0)?;
@@ -99,13 +99,9 @@ impl QuantumRegionBuilder {
 			SemanticOperation::Barrier { qubits } => {
 				self.operands(qubits, &[])?;
 			}
-			SemanticOperation::Channel { kraus, targets } => {
+			SemanticOperation::Channel { channel, targets } => {
 				self.operands(targets, &[])?;
-				if kraus.is_empty()
-					|| kraus
-						.iter()
-						.any(|matrix| matrix.num_qubits() != targets.len())
-				{
+				if channel.num_qubits() != targets.len() {
 					return Err(Error::MatrixDimension);
 				}
 			}
@@ -157,8 +153,8 @@ impl QuantumRegionBuilder {
 				targets: targets.clone(),
 				controls: controls.clone(),
 			},
-			Operation::Channel { kraus, targets } => SemanticOperation::Channel {
-				kraus: kraus.clone(),
+			Operation::Channel { channel, targets } => SemanticOperation::Channel {
+				channel: channel.clone(),
 				targets: targets.clone(),
 			},
 			Operation::Measure { qubit, bit } => SemanticOperation::Measure {

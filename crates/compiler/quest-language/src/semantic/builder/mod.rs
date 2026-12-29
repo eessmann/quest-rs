@@ -20,6 +20,8 @@
 mod arrays;
 mod ranked;
 pub use ranked::RankedArray;
+#[cfg(test)]
+mod procedure_imports;
 mod signature;
 pub use signature::{
 	ArrayRef, ArraySubroutine, Procedure, QubitArrayParameter, QubitParameter, RankedArrayRef,
@@ -27,10 +29,20 @@ pub use signature::{
 };
 mod fragment;
 pub use arrays::{Array, ArrayFunction, Function};
+#[doc(hidden)]
+pub use fragment::CaptureBank;
 mod effects;
+#[doc(hidden)]
+pub mod imports {
+	// Require explicit opt-in from the compiler even when a caller
+	// brings the complete typed builder vocabulary into scope.
+	pub use super::{effects::GateImports, signature::ProcedureImports};
+}
 pub use effects::{GateDefinition, Modifier};
 mod expressions;
 mod shared;
+#[cfg(test)]
+mod storage;
 mod types;
 use super::{CompileLimits, ErrorKind, SemanticError, TypedModule};
 use crate::{
@@ -66,6 +78,7 @@ pub struct Qubit {
 pub struct Builder {
 	owner: ProgramId,
 	statements: Vec<Statement>,
+	imports: Vec<super::declarations::Declaration>,
 	depth: usize,
 	next_symbol: usize,
 	expression_limits: CompileLimits,
@@ -94,6 +107,7 @@ impl Builder {
 		Ok(Self {
 			owner: ProgramId::fresh()?,
 			statements: Vec::new(),
+			imports: Vec::new(),
 			depth: 0,
 			next_symbol: 0,
 			expression_limits,
@@ -295,6 +309,29 @@ impl Builder {
 			modifiers: Vec::new(),
 		});
 		Ok(())
+	}
+	#[cfg_attr(
+		all(not(test), not(feature = "templates")),
+		expect(dead_code, reason = "awaits structured builder switch")
+	)]
+	pub(in crate::semantic) fn finish_structured(
+		self,
+		captures: &crate::ssa::Captures,
+		sources: &[crate::SourceId],
+		mut limits: CompileLimits,
+	) -> Result<(syntax::Module, crate::routine::link::Linked), SemanticError> {
+		// The resolver accounts for the slice. Excess capacity remains
+		// live until all actual handles have been linked.
+		let mut imports = self.imports;
+		limits.storage_bytes = limits
+			.storage_bytes
+			.checked_sub(size_of_val(imports.spare_capacity_mut()))
+			.ok_or_else(|| SemanticError::budget("declaration capacity"))?;
+		let syntax = syntax::Module {
+			statements: self.statements,
+		};
+		let linked = super::declarations::structured(&syntax, captures, &imports, sources, limits)?;
+		Ok((syntax, linked))
 	}
 	/// Consume the builder through shared semantic admission and resource limits.
 	/// # Errors

@@ -62,3 +62,14 @@ example q;
 int i=1; qubit[2] q; cx q[i],q[-1];
 int i=2; qubit[2] q; x q[i];
 def f() { if(false) { f(); } }
+gate unused(a) q { if (a > 0.0) { x q; } }
+gate outer(a) q { if (true) { h q; } else { if (a < 1.0) { x q; } } }
+gate delay_gate(a) q { while (a > 0.0) { x q; break; } }
+gate choose(a) q { switch (int(a)) { case 1 { x q; } } }
+gate forever q { while (true) { x q; } }
+gate spin q { while (1 < 2) { continue; } }
+gate turn(a) q { pow(0) @ pow(int(a)) @ x q; }
+gate inner q { h q; } gate outer(a) q { if (false) { pow(uint(a)) @ inner q; } }
+gate unused q { inv @ inv @ outer q; }
+if (false) { pow(0) @ inv @ outer q; }
+input int count; pow(count) @ outer q;

@@ -9,8 +9,8 @@ use quest_language::{
 	GateKind,
 	classical::{ScalarType, ScalarValue},
 	ssa::{
-		Block, BlockId, GateModifier, Instruction, InstructionKind as K, Interface, LinearType,
-		Place, Slot, SlotId, Terminator, Type, ValueId,
+		Block, BlockId, CallModifiers, GateModifier, Instruction, InstructionKind as K, Interface,
+		LinearType, Place, RepeatCount, Repetition, Slot, SlotId, Terminator, Type, ValueId,
 	},
 };
 use std::collections::BTreeMap;
@@ -57,7 +57,7 @@ impl Counts {
 
 /// A branch takes a maximum per count. A back edge prevents a topological
 /// visit, so the loop is never priced as one execution of its body.
-fn schedule(entry: BlockId, blocks: &[Block]) -> Result<Option<Vec<&Block>>> {
+fn schedule<R, M>(entry: BlockId, blocks: &[Block<R, M>]) -> Result<Option<Vec<&Block<R, M>>>> {
 	let mut order = Vec::with_capacity(blocks.len());
 	let mut stack = Vec::with_capacity(
 		blocks
@@ -90,12 +90,12 @@ fn schedule(entry: BlockId, blocks: &[Block]) -> Result<Option<Vec<&Block>>> {
 	Ok(Some(order))
 }
 
-struct Layout<'a> {
-	slots: &'a [Slot],
+struct Layout<'a, R> {
+	slots: &'a [Slot<R>],
 	constants: BTreeMap<ValueId, ScalarValue>,
 }
 
-impl Layout<'_> {
+impl<R> Layout<'_, R> {
 	fn location(&self, place: &Place, lane: usize) -> Option<(SlotId, usize)> {
 		let slot = self.slots.get(place.slot.index())?;
 		let width = match slot.ty {
@@ -170,18 +170,85 @@ pub(super) fn score_verified(
 	let graph = program.ssa();
 	let current = program.current_finite_origin();
 	let origins = program.finite_origins();
-	let blocks = count(graph.blocks().len())?;
-	let scratch = ledger.reserve(
-		BudgetCategory::Verification,
-		blocks.checked_mul(16).ok_or(Error::WorkLimit)?,
-		blocks.checked_mul(192).ok_or(Error::StorageLimit)?,
-	)?;
 	let entry = graph
 		.regions()
 		.get(graph.program().entry.index())
 		.ok_or(Error::InvalidId)?
 		.entry;
-	let Some(order) = schedule(entry, graph.blocks())? else {
+	score_cfg(
+		entry,
+		graph.blocks(),
+		graph.slots(),
+		current,
+		origins,
+		objective,
+		ledger,
+	)
+}
+
+impl crate::structured::storage::Publication<'_> {
+	#[cfg_attr(not(test), expect(dead_code, reason = "awaits consuming stage switch"))]
+	pub(crate) fn score(
+		&self,
+		objective: PortableObjective,
+		ledger: &BudgetLedger,
+	) -> Result<PortableScore> {
+		let (graph, entry) = self.cfg();
+		score_cfg(
+			entry,
+			&graph.blocks,
+			&graph.slots,
+			self.current(),
+			self.origins(),
+			objective,
+			ledger,
+		)
+	}
+}
+
+// Only the form of the power differs across the two verified CFGs.
+trait Powers {
+	fn visits(&self) -> usize;
+	fn single(&self) -> bool;
+}
+
+impl Powers for Vec<GateModifier> {
+	fn visits(&self) -> usize {
+		self.len()
+	}
+	fn single(&self) -> bool {
+		!self.iter().any(|m| matches!(m, GateModifier::Power(_)))
+	}
+}
+
+impl Powers for CallModifiers<Repetition> {
+	fn visits(&self) -> usize {
+		self.controls.len().saturating_add(match &self.repeat {
+			Repetition::Fixed(_) => 1,
+			Repetition::Loop(factors) => factors.len(),
+		})
+	}
+	fn single(&self) -> bool {
+		self.repeat == Repetition::Fixed(RepeatCount::ONE)
+	}
+}
+
+fn score_cfg<'a, R, M: Powers>(
+	entry: BlockId,
+	blocks: &[Block<R, M>],
+	slots: &[Slot<R>],
+	current: Option<&crate::BoundRegion>,
+	origins: Option<impl Iterator<Item = &'a crate::BoundRegion>>,
+	objective: PortableObjective,
+	ledger: &BudgetLedger,
+) -> Result<PortableScore> {
+	let size = count(blocks.len())?;
+	let scratch = ledger.reserve(
+		BudgetCategory::Verification,
+		size.checked_mul(16).ok_or(Error::WorkLimit)?,
+		size.checked_mul(192).ok_or(Error::StorageLimit)?,
+	)?;
+	let Some(order) = schedule(entry, blocks)? else {
 		return Ok(project(objective, None, false, None));
 	};
 	let branch = order
@@ -192,14 +259,14 @@ pub(super) fn score_verified(
 		measured: false,
 		unassigned: 0,
 		layout: Layout {
-			slots: graph.slots(),
+			slots,
 			constants: std::collections::BTreeMap::new(),
 		},
 		paths: (!branch && origin.is_none() && recoverable(origins, ledger)?).then(Paths::default),
 		scratch,
 		ledger,
 	};
-	let mut incoming = vec![Counts::default(); graph.blocks().len()];
+	let mut incoming = vec![Counts::default(); blocks.len()];
 	let mut total = Counts::default();
 	for block in order {
 		let before = *incoming.get(block.id.index()).ok_or(Error::InvalidId)?;
@@ -213,10 +280,7 @@ pub(super) fn score_verified(
 				.ok_or(Error::InvalidId)?;
 			*next = next.merge(after);
 			if let Some(paths) = &mut walk.paths {
-				let target = graph
-					.blocks()
-					.get(edge.target.index())
-					.ok_or(Error::InvalidId)?;
+				let target = blocks.get(edge.target.index()).ok_or(Error::InvalidId)?;
 				ledger.charge_work(
 					count(outputs.len())?
 						.checked_mul(64)
@@ -229,8 +293,8 @@ pub(super) fn score_verified(
 	// Promotion can remove stores to initialized locals, so multiple
 	// results without destinations cannot prove disjoint writes.
 	if walk.paths.is_some() && walk.unassigned > 1 {
-		ledger.charge_work(count(graph.slots().len())?)?;
-		if graph.slots().iter().any(|slot| {
+		ledger.charge_work(count(slots.len())?)?;
+		if slots.iter().any(|slot| {
 			slot.interface == Interface::Local
 				&& matches!(slot.ty, Type::Scalar(ScalarType::Bit(_)))
 		}) {
@@ -241,16 +305,16 @@ pub(super) fn score_verified(
 	Ok(project(objective, Some(total), branch, depths))
 }
 
-struct Walk<'a> {
+struct Walk<'a, R> {
 	measured: bool,
 	unassigned: usize,
-	layout: Layout<'a>,
+	layout: Layout<'a, R>,
 	paths: Option<Paths>,
 	ledger: &'a BudgetLedger,
 	scratch: BudgetLease,
 }
 
-impl Walk<'_> {
+impl<R> Walk<'_, R> {
 	fn admit(&mut self, visits: u64, bytes: u64) -> Result<()> {
 		if visits == 0 {
 			return Ok(());
@@ -266,7 +330,11 @@ impl Walk<'_> {
 		Ok(())
 	}
 
-	fn block(&mut self, block: &Block, mut counts: Counts) -> Result<Option<Counts>> {
+	fn block<M: Powers>(
+		&mut self,
+		block: &Block<R, M>,
+		mut counts: Counts,
+	) -> Result<Option<Counts>> {
 		self.admit(count(block.instructions.len())?, 0)?;
 		let mut items = block.instructions.iter();
 		let mut direct = None;
@@ -297,11 +365,8 @@ impl Walk<'_> {
 					modifiers,
 					..
 				} => {
-					self.admit(add(count(arguments.len())?, count(modifiers.len())?)?, 0)?;
-					if modifiers
-						.iter()
-						.any(|m| matches!(m, GateModifier::Power(_)))
-					{
+					self.admit(add(count(arguments.len())?, count(modifiers.visits())?)?, 0)?;
+					if !modifiers.single() {
 						return Ok(None);
 					}
 					if self.measured
@@ -354,9 +419,9 @@ impl Walk<'_> {
 		Ok(Some(counts))
 	}
 
-	fn apply(
+	fn apply<M>(
 		&mut self,
-		item: &Instruction,
+		item: &Instruction<R, M>,
 		mut counts: Counts,
 		destination: Option<&Place>,
 	) -> Result<Counts> {
@@ -412,9 +477,9 @@ impl Walk<'_> {
 
 // A direct measurement store shares the layer of its measurement. The
 // linear form can restore a register before storing the classical result.
-fn direct_store<'a>(
-	measurement: &Instruction,
-	tail: &'a [Instruction],
+fn direct_store<'a, R, M>(
+	measurement: &Instruction<R, M>,
+	tail: &'a [Instruction<R, M>],
 ) -> Option<(&'a Place, ValueId)> {
 	let next = tail.iter().find(|item| {
 		!matches!(
@@ -442,4 +507,15 @@ fn finite_depths(
 	} else {
 		inferred
 	})
+}
+
+/// A trial keeps its lease only after a provable strict reduction. A
+/// tie, unknown comparison or scoring failure drops its storage here.
+pub(super) fn improvement(
+	incumbent: PortableScore,
+	lease: BudgetLease,
+	score: impl FnOnce() -> Result<PortableScore>,
+) -> Result<Option<(PortableScore, BudgetLease)>> {
+	let score = score()?;
+	Ok((score.compare(incumbent)? == Some(std::cmp::Ordering::Less)).then_some((score, lease)))
 }

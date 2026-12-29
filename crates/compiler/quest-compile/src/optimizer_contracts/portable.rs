@@ -1034,9 +1034,9 @@ impl PortableOptimizer<Program<Verified>> {
 					},
 				)
 				.and_then(|lease| {
-					let score = score_verified(&program, objective, &ledger)?;
-					Ok((score.compare(incumbent)? == Some(Ordering::Less))
-						.then_some((score, lease)))
+					structured::improvement(incumbent, lease, || {
+						score_verified(&program, objective, &ledger)
+					})
 				});
 			let (score, mut lease) = match trial {
 				Ok(Some(improved)) => improved,

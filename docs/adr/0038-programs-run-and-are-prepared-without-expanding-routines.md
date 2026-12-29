@@ -13,6 +13,48 @@ A call to a `gate` today copies every gate of its body, with modifiers applied, 
 - **MPI runs the same way.** Use `prepare_coherent` and a separate `PreparedCoherentProgram`. Keep the compact plan private and remove `try_coherent_region` and the other flattening methods. Complete fallible classical work, freeze outputs and admit resources before collective commitment.
 - **Ranks compare one digest of the program,** when it is prepared. It covers every routine by content and each **streamed body** by its admitted gate digest. Ranks also agree on the deployment-specific gate plan before commitment. Later runs compare only which prepared program and register are used, as today.
 
+### One preparation digest
+
+The [distributed job](0042-scope-each-distributed-job-to-one-rank-group.md)
+borrows the register for its actual deployment at `prepare_coherent`.
+During local admission, stream one framed common input into an opaque
+SHA-256 accumulator in the hidden language inspection module. Finalisation
+consumes it. A match establishes agreement only. Execution requires the
+checked publication, closed dispatch and admitted resources. Inspection
+cannot recover a stronger handle.
+
+- Cover the original and edited programs, ordered declarations, unused
+  routines, inactive blocks, linear operands, calls, actual bindings,
+  conjugations, selects, ordered control signs, adjoints, counts including
+  zero and global phases. Include all immutable captures with scalar
+  widths, exact angle bits and origins, signed zeros, matrix and channel bits,
+  tolerances and evidence.
+- Assign ordinals on first encounter across related roots. Preserve
+  sharing, including the distinction between one allocation used twice
+  and two equal allocations. Exclude addresses, process-local IDs,
+  filenames, spare capacity and cache hits. For a retained routine include
+  the selected entry, effective kind, width, arguments and modifiers
+  even when a transform of degree zero makes no query.
+- Include specialisations, applicable claims, selected physical operations
+  in order and their contributors. Keep historical claims separate.
+  Include active profiles, native matrix pair assignments in request
+  order, numerical policy and common deployment decisions. Check local
+  placement and capacity separately.
+- Stream the version 2 frozen output iteratively. Include completed
+  measurements and resets, allocated qubits, steps, output count,
+  names, nested lengths and typed values. Keep the encoded size
+  limit. The agreement encoding is independent of version 8 portable
+  artifacts. Use the same admission walk, without a second evaluation,
+  output buffer, expanded schedule or per-gate comparison.
+
+Charge work and peak storage, including ordinal tables and traversal
+scratch, before use. Release temporary tables before commitment. Closed
+MPI and stored QSVT replay may use precharged, bounded Dashu temporaries
+to recompute proven values. Budgeting cannot guarantee physical
+allocation. Allocator failure can still abort an MPI job. The
+[sealed prepared source](0009-prepared-sources-compose-under-one-collective-step.md)
+retains its allocation-free effect.
+
 ### What scales with the program
 
 Count stored definitions, call paths, prepared profiles and executed operations

@@ -1,5 +1,5 @@
 //! Sparse-style monotone constant lattice with executable-edge joins.
-use super::{Budget, OptimizationLimits, Program, SemanticError, scalar_equal};
+use super::{Block, Budget, Flow, SemanticError, scalar_equal};
 use quest_language::{
 	classical::ScalarValue,
 	ssa::{Instruction, InstructionKind as K, Terminator, ValueId},
@@ -37,21 +37,19 @@ fn merge(states: &mut Lattice, id: ValueId, new: State) -> bool {
 	states.insert(id, new);
 	!old.same(new)
 }
-pub(super) fn analyze(
-	program: &Program,
-	limits: OptimizationLimits,
+pub(super) fn analyze<R: Flow>(
+	blocks: &[Block<R>],
+	entries: impl Iterator<Item = quest_language::ssa::BlockId>,
+	rounds: std::ops::Range<usize>,
 	budget: &mut Budget,
 ) -> Result<(Lattice, usize), SemanticError> {
 	let mut states = Lattice::new();
-	let mut reachable = program
-		.regions
-		.iter()
-		.map(|region| region.entry)
-		.collect::<BTreeSet<_>>();
-	for round in 0..limits.rounds {
+	let mut reachable = entries.collect::<BTreeSet<_>>();
+	let limit = rounds.end;
+	for round in rounds {
 		budget.tick()?;
 		let mut changed = false;
-		for block in &program.blocks {
+		for block in blocks {
 			budget.tick()?;
 			if !reachable.contains(&block.id) {
 				continue;
@@ -67,7 +65,7 @@ pub(super) fn analyze(
 				for edge in selected_edges(term, &states) {
 					budget.tick()?;
 					changed |= reachable.insert(edge.target);
-					let target = program.blocks.get(edge.target.index()).ok_or_else(|| {
+					let target = blocks.get(edge.target.index()).ok_or_else(|| {
 						SemanticError::invalid("constant analysis target missing")
 					})?;
 					for (value, argument) in edge.arguments.iter().zip(&target.arguments) {
@@ -85,8 +83,8 @@ pub(super) fn analyze(
 	}
 	Err(SemanticError::limit(
 		quest_language::diagnostic::ResourceKind::OptimizationRounds,
-		limits.rounds.saturating_add(1),
-		limits.rounds,
+		limit.saturating_add(1),
+		limit,
 		"constant analysis round budget exceeded",
 	))
 }
@@ -110,7 +108,7 @@ fn selected_edges<'a>(
 		_ => term.edges(),
 	}
 }
-fn evaluate(item: &Instruction, states: &Lattice) -> State {
+fn evaluate<R: Flow>(item: &Instruction<R, R::Modifiers>, states: &Lattice) -> State {
 	if let K::Constant(value) = item.kind {
 		return State::Constant(value);
 	}
@@ -125,7 +123,7 @@ fn evaluate(item: &Instruction, states: &Lattice) -> State {
 		return State::Varying;
 	}
 	let mut values = Vec::new();
-	for id in item.kind.operands() {
+	for id in R::operands(&item.kind) {
 		match states.get(&id).copied().unwrap_or(State::Unknown) {
 			State::Unknown => return State::Unknown,
 			State::Varying => return State::Varying,
@@ -145,16 +143,25 @@ fn evaluate(item: &Instruction, states: &Lattice) -> State {
 	// A failed evaluation remains an instruction, preserving the first classical failure.
 	result.map_or(State::Varying, State::Constant)
 }
-pub(super) fn apply(
-	program: &mut Program,
+pub(super) fn decision(block: &quest_language::ssa::Terminator, states: &Lattice) -> Option<bool> {
+	let Terminator::Branch { condition, .. } = block else {
+		return None;
+	};
+	let State::Constant(value) = states.get(condition)? else {
+		return None;
+	};
+	value.to_bool().ok()
+}
+pub(super) fn apply<R: Flow>(
+	blocks: &mut [Block<R>],
+	cfg: impl Fn(R) -> bool,
 	states: &Lattice,
 	protected: &BTreeSet<ValueId>,
 	budget: &mut Budget,
-) -> Result<(usize, usize), SemanticError> {
+) -> Result<usize, SemanticError> {
 	let mut folded = 0usize;
-	let mut simplified = 0usize;
 
-	for block in &mut program.blocks {
+	for block in blocks.iter_mut().filter(|b| cfg(b.region)) {
 		for item in &mut block.instructions {
 			budget.tick()?;
 			if let [result] = item.results.as_slice()
@@ -168,40 +175,29 @@ pub(super) fn apply(
 				folded = folded.saturating_add(1);
 			}
 		}
-		if let Some(Terminator::Branch {
-			condition,
-			then_edge,
-			else_edge,
-		}) = &block.terminator
-			&& let Some(State::Constant(value)) = states.get(condition)
-			&& let Ok(condition) = value.to_bool()
-		{
-			block.terminator = Some(Terminator::Jump(if condition {
-				then_edge.clone()
-			} else {
-				else_edge.clone()
-			}));
-			simplified = simplified.saturating_add(1);
-		}
 	}
-	Ok((folded, simplified))
+	Ok(folded)
 }
 
 // Folding a bad index or merging two dynamically equal reference paths
 // can turn a run-time failure into a static rejection. Group uses by slot,
 // axis and normalized position. Unknown positions may be merged by CSE,
 // while distinct known positions can still fold independently.
-pub(super) fn deferred(program: &Program, states: &Lattice) -> BTreeSet<ValueId> {
+pub(super) fn deferred<R: Flow>(
+	blocks: &[Block<R>],
+	slots: &[quest_language::ssa::Slot<R>],
+	states: &Lattice,
+) -> BTreeSet<ValueId> {
 	use quest_language::{
 		classical::ScalarType,
 		ssa::{AccessMode, Type},
 	};
 	let mut protected = BTreeSet::new();
-	for item in program.blocks.iter().flat_map(|b| &b.instructions) {
+	for item in blocks.iter().flat_map(|b| &b.instructions) {
 		let accesses = item.kind.accesses();
 		let mut groups = BTreeMap::<_, (Vec<ValueId>, bool)>::new();
 		for access in &accesses {
-			let Some(slot) = program.slots.get(access.place.slot.index()) else {
+			let Some(slot) = slots.get(access.place.slot.index()) else {
 				continue;
 			};
 			for (axis, &id) in access.place.indices.iter().enumerate() {
@@ -234,5 +230,5 @@ pub(super) fn deferred(program: &Program, states: &Lattice) -> BTreeSet<ValueId>
 			}
 		}
 	}
-	crate::classical::indices::dependencies(program, protected)
+	crate::classical::indices::dependencies(blocks, protected)
 }

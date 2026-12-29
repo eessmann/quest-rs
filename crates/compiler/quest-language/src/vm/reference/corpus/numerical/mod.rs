@@ -1,7 +1,12 @@
 //! Genuine finite imports and captures, before and after promotion.
+mod bank;
 pub(super) mod captures;
+mod coherent;
 pub(super) mod constructed;
 mod dense;
+mod requests;
+#[cfg(feature = "templates")]
+mod stored_captures;
 
 use super::{
 	C, RunInputs,
@@ -26,6 +31,7 @@ type Plan = Program<quest_compile::Executable>;
 struct Fixture<'a> {
 	plan: &'a Plan,
 	source: crate::vm::reference::Comparison,
+	linked: Option<crate::ssa::VerifiedRoutineProgram>,
 	captures: Vec<ScalarValue>,
 }
 
@@ -33,10 +39,7 @@ impl<'a> Fixture<'a> {
 	fn new(plan: &'a Plan) -> Result<Self> {
 		// Cargo builds the frontend against the non-test language library.
 		// Cross that type boundary with original syntax, never with SSA.
-
 		let syntax = serde_json::from_value(serde_json::to_value(plan.syntax())?)?;
-		let source =
-			crate::vm::reference::comparison(semantic::admit(syntax, CompileLimits::default())?)?;
 		let captures = plan
 			.captures()
 			.iter()
@@ -48,19 +51,34 @@ impl<'a> Fixture<'a> {
 				)?)
 			})
 			.collect::<Result<Vec<_>>>()?;
+		// Compare actual capture banks here. The routine linker accepts typed
+		// imports, exercised in coherent, in place of OracleFragment declarations.
+		let has_captures = !captures.is_empty() || !plan.quantum_payloads().is_empty();
+		let linked = if has_captures && plan.oracle_captures().is_empty() {
+			Some(semantic::linked_with_captures(
+				&syntax,
+				&bank::from_plan(plan, &captures)?,
+				CompileLimits::default(),
+			)?)
+		} else {
+			None
+		};
+		let source =
+			crate::vm::reference::comparison(semantic::admit(syntax, CompileLimits::default())?)?;
 		Ok(Self {
 			plan,
 			source,
+			linked,
 			captures,
 		})
 	}
 
-	fn compare(
+	fn compare<B: runner::Observations>(
 		&self,
-		starts: Vec<Dense<'a>>,
+		starts: Vec<B>,
 		inputs: &RunInputs,
 		expected: &Expected,
-	) -> Result<Vec<runner::Trial<Dense<'a>>>> {
+	) -> Result<Vec<runner::Trial<B>>> {
 		let (_, trials) = runner::exercise_with(
 			&self.source,
 			inputs,
@@ -69,24 +87,47 @@ impl<'a> Fixture<'a> {
 			self.plan.num_qubits(),
 			starts,
 		)?;
+		if let Some(snapshot) = &self.linked {
+			runner::exercise_linked(
+				&self.source,
+				snapshot.runnable().or_fail()?,
+				inputs,
+				expected,
+				&trials,
+			)?;
+		}
 		Ok(trials)
 	}
 
+	fn trial<const DENSITY: bool>(
+		&self,
+		start: &[(usize, C)],
+		seed: u64,
+		inputs: &RunInputs,
+		expected: &Expected,
+	) -> Result<runner::Trial<Dense<'a, DENSITY>>> {
+		self.compare(
+			vec![Dense::<DENSITY>::new(self.plan, start, seed)],
+			inputs,
+			expected,
+		)?
+		.pop()
+		.or_fail()
+	}
+
 	fn check_pure(&self, start: &[(usize, C)], answer: &[(usize, C)]) -> Result<()> {
-		let trials = self.compare(
-			vec![
-				Dense::new(self.plan, start, false, 0),
-				Dense::new(self.plan, start, true, 0),
-			],
-			&RunInputs::default(),
-			&Expected::Complete,
-		)?;
-		for (trial, density) in trials.iter().zip([false, true]) {
-			trial
-				.old
-				.check(&Dense::new(self.plan, answer, density, 0).state)?;
-		}
-		Ok(())
+		self.check_register::<false>(start, answer)?;
+		self.check_register::<true>(start, answer)
+	}
+
+	fn check_register<const DENSITY: bool>(
+		&self,
+		start: &[(usize, C)],
+		answer: &[(usize, C)],
+	) -> Result<()> {
+		self.trial::<DENSITY>(start, 0, &RunInputs::default(), &Expected::Complete)?
+			.old
+			.check(&Dense::<DENSITY>::new(self.plan, answer, 0).state)
 	}
 }
 
@@ -156,23 +197,20 @@ fn damping_one_half_of_a_phased_bell_pair_keeps_the_surviving_coherence() -> Res
 	)?;
 	let plan = Program::from_bound_region(region.finish()?.bind(&[])?)?.compile()?;
 	let fixture = Fixture::new(&plan)?;
-	let trial = fixture.compare(
-		vec![Dense::new(&plan, &[(0, C::ONE)], true, 0)],
+	let trial = fixture.trial::<true>(
+		&[(0, C::ONE)],
+		0,
 		&RunInputs::default(),
 		&Expected::Complete,
 	)?;
-	trial
-		.first()
-		.or_fail()?
-		.old
-		.check(&Mat::from_fn(4, 4, |i, j| match (i, j) {
-			(0, 0) => C::from(0.5),
-			(2, 2) => C::from(0.32),
-			(3, 3) => C::from(0.18),
-			(0, 3) => C::new(0., -0.3),
-			(3, 0) => C::new(0., 0.3),
-			_ => C::ZERO,
-		}))
+	trial.old.check(&Mat::from_fn(4, 4, |i, j| match (i, j) {
+		(0, 0) => C::from(0.5),
+		(2, 2) => C::from(0.32),
+		(3, 3) => C::from(0.18),
+		(0, 3) => C::new(0., -0.3),
+		(3, 0) => C::new(0., 0.3),
+		_ => C::ZERO,
+	}))
 }
 
 fn freeze(body: QuantumRegionBuilder) -> Result<OracleFragment> {
@@ -276,10 +314,17 @@ fn remapped_feedback_precedes_a_checked_matrix_even_when_its_target_fails() -> R
 	let plan = builder.finish()?.compile()?;
 	let fixture = Fixture::new(&plan)?;
 	for (seed, bit, index, phase) in [(0, "0", 2, C::I), (3, "1", 1, -C::ONE)] {
-		let starts = [false, true].map(|density| Dense::new(&plan, &[(0, C::ONE)], density, seed));
-		let trials = fixture.compare(starts.to_vec(), &target_input(-1)?, &Expected::Complete)?;
-		for (trial, density) in trials.iter().zip([false, true]) {
-			let output = trial.reference.as_ref().or_fail()?;
+		let start = [(0, C::ONE)];
+		let answer = [(index, phase)];
+		let run = |target, expected: &Expected| -> Result<_> {
+			let inputs = target_input(target)?;
+			let vector = fixture.trial::<false>(&start, seed, &inputs, expected)?;
+			let density = fixture.trial::<true>(&start, seed, &inputs, expected)?;
+			Ok((vector, density))
+		};
+		let (vector, density) = run(-1, &Expected::Complete)?;
+		for output in [vector.reference, density.reference] {
+			let output = output.as_ref().or_fail()?;
 			verify_eq!(
 				output.outputs.get("bit_read"),
 				Some(&ClassicalValue::Scalar(ScalarValue::bitstring(bit)?))
@@ -288,10 +333,13 @@ fn remapped_feedback_precedes_a_checked_matrix_even_when_its_target_fails() -> R
 				(output.completed_measurements, output.completed_resets),
 				(1, 1)
 			)?;
-			trial
-				.old
-				.check(&Dense::new(&plan, &[(index, phase)], density, seed).state)?;
 		}
+		vector
+			.old
+			.check(&Dense::<false>::new(&plan, &answer, seed).state)?;
+		density
+			.old
+			.check(&Dense::<true>::new(&plan, &answer, seed).state)?;
 		for (target, cause) in [
 			(-2, Expected::Alias),
 			(
@@ -302,8 +350,9 @@ fn remapped_feedback_precedes_a_checked_matrix_even_when_its_target_fails() -> R
 				}),
 			),
 		] {
-			for trial in fixture.compare(starts.to_vec(), &target_input(target)?, &cause)? {
-				let failure = trial.reference.as_ref().err().or_fail()?;
+			let (vector, density) = run(target, &cause)?;
+			for result in [vector.reference, density.reference] {
+				let failure = result.err().or_fail()?;
 				verify_eq!(
 					(failure.completed_measurements, failure.completed_resets),
 					(1, 1)

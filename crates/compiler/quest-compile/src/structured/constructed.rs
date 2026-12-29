@@ -17,21 +17,12 @@ pub struct Constructed {
 	pub(super) artifact_publishers: Vec<ssa::SnapshotId>,
 	pub(super) compilation_evidence: Vec<CompilationEvidence>,
 	pub(super) specializations: Vec<InputSpecialization>,
-	pub(super) captures: Arc<[ScalarValue]>,
-	pub(super) exact_captures: Arc<std::collections::BTreeMap<usize, crate::Angle>>,
-	pub(super) payloads: Arc<std::collections::BTreeMap<usize, crate::QuantumPayload>>,
+	captures: ssa::Captures,
 	pub(super) oracles: Arc<std::collections::BTreeMap<usize, crate::OracleFragment>>,
 	pub(super) sources: SourceMap,
 	pub(super) locations: Arc<[MacroLocation]>,
 }
-/// Compiler coordinates retained when the enclosing Rust source text is unavailable.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct MacroLocation {
-	pub span: quest_language::SourceSpan,
-	pub file: String,
-	pub line: usize,
-	pub column: usize,
-}
+pub use quest_language::semantic::template::MacroLocation;
 impl Program<Constructed> {
 	/// Parse a self-contained source. Includes use the explicit `quest_language::qasm` resolver.
 	///
@@ -54,23 +45,7 @@ impl Program<Constructed> {
 				error.into_diagnostic(quest_language::Stage::Admission, sources.clone()),
 			))
 		})?;
-		Ok(Self {
-			state: Constructed {
-				typed,
-				origin: None,
-				embedded_origins: Vec::new(),
-				artifact_sources: Vec::new(),
-				artifact_publishers: Vec::new(),
-				compilation_evidence: Vec::new(),
-				specializations: Vec::new(),
-				captures: Arc::from([]),
-				exact_captures: Arc::default(),
-				payloads: Arc::default(),
-				oracles: Arc::default(),
-				sources,
-				locations: Arc::from([]),
-			},
-		})
+		Ok(Self::from_typed(typed, sources))
 	}
 	/// Construct from shared tokens emitted by the Rust frontend.
 	///
@@ -92,42 +67,33 @@ impl Program<Constructed> {
 		sources: SourceMap,
 		locations: Vec<MacroLocation>,
 	) -> Result<Self, LanguageError> {
-		let module =
-			syntax::parse_tokens(tokens, syntax::ParseLimits::default()).map_err(|error| {
-				let diagnostic =
-					error.into_diagnostic(quest_language::Stage::Parsing, sources.clone());
-				LanguageError::Diagnostic(Box::new(attach_macro_location(diagnostic, &locations)))
-			})?;
-		let typed =
-			quest_language::qasm::admit_expanded(module, &sources, CompileLimits::default())
-				.map_err(|diagnostic| {
-					LanguageError::Diagnostic(Box::new(attach_macro_location(
-						*diagnostic,
-						&locations,
-					)))
-				})?;
-		Ok(Self {
-			state: Constructed {
-				typed,
-				origin: None,
-				embedded_origins: Vec::new(),
-				artifact_sources: Vec::new(),
-				artifact_publishers: Vec::new(),
-				compilation_evidence: Vec::new(),
-				specializations: Vec::new(),
-				captures: captures.into(),
-				exact_captures: Arc::default(),
-				payloads: Arc::default(),
-				oracles: Arc::default(),
-				sources,
-				locations: locations.into(),
-			},
-		})
+		let typed = super::source::admit_tokens(
+			tokens,
+			&sources,
+			&locations,
+			CompileLimits::default(),
+			quest_language::qasm::admit_expanded,
+		)?;
+		Ok(Self::from_template(typed, captures, sources, locations))
 	}
 	#[must_use]
 	pub fn from_template(
 		typed: TypedModule,
 		captures: Vec<ScalarValue>,
+		sources: SourceMap,
+		locations: Vec<MacroLocation>,
+	) -> Self {
+		let captures = ssa::Captures {
+			scalars: captures.into(),
+			exact: Arc::default(),
+			quantum: Arc::default(),
+		};
+		Self::from_captures(typed, captures, sources, locations)
+	}
+
+	pub(crate) fn from_captures(
+		typed: TypedModule,
+		captures: ssa::Captures,
 		sources: SourceMap,
 		locations: Vec<MacroLocation>,
 	) -> Self {
@@ -140,9 +106,7 @@ impl Program<Constructed> {
 				artifact_publishers: Vec::new(),
 				compilation_evidence: Vec::new(),
 				specializations: Vec::new(),
-				captures: captures.into(),
-				exact_captures: Arc::default(),
-				payloads: Arc::default(),
+				captures,
 				oracles: Arc::default(),
 				sources,
 				locations: locations.into(),
@@ -151,23 +115,7 @@ impl Program<Constructed> {
 	}
 	#[must_use]
 	pub fn from_typed(typed: TypedModule, sources: SourceMap) -> Self {
-		Self {
-			state: Constructed {
-				typed,
-				origin: None,
-				embedded_origins: Vec::new(),
-				artifact_sources: Vec::new(),
-				artifact_publishers: Vec::new(),
-				compilation_evidence: Vec::new(),
-				specializations: Vec::new(),
-				captures: Arc::from([]),
-				exact_captures: Arc::default(),
-				payloads: Arc::default(),
-				oracles: Arc::default(),
-				sources,
-				locations: Arc::from([]),
-			},
-		}
+		Self::from_captures(typed, ssa::Captures::default(), sources, Vec::new())
 	}
 	/// Attach explicit mathematical capture evidence without reinterpreting QASM floats.
 	#[must_use]
@@ -175,7 +123,7 @@ impl Program<Constructed> {
 		mut self,
 		captures: std::collections::BTreeMap<usize, crate::Angle>,
 	) -> Self {
-		self.state.exact_captures = Arc::new(captures);
+		self.state.captures.exact = Arc::new(captures);
 		self
 	}
 	/// Attach numerical effect payloads; verification checks every referenced interface.
@@ -184,7 +132,7 @@ impl Program<Constructed> {
 		mut self,
 		payloads: std::collections::BTreeMap<usize, crate::QuantumPayload>,
 	) -> Self {
-		self.state.payloads = Arc::new(payloads);
+		self.state.captures.quantum = Arc::new(payloads);
 		self
 	}
 	/// Bind immutable oracle payloads to language-local capture identities.
@@ -230,9 +178,12 @@ impl Program<Constructed> {
 			artifact_publishers,
 			compilation_evidence,
 			specializations,
-			captures,
-			exact_captures,
-			payloads,
+			captures:
+				ssa::Captures {
+					scalars: captures,
+					exact: exact_captures,
+					quantum: payloads,
+				},
 			oracles,
 			sources,
 			locations,
@@ -298,7 +249,7 @@ impl Program<Constructed> {
 					let mut diagnostic = LanguageError::Capture { index: *index }
 						.into_diagnostic(quest_language::Stage::Verification, sources.clone());
 					diagnostic.occurrence = instruction.span;
-					LanguageError::Diagnostic(Box::new(attach_macro_location(
+					LanguageError::Diagnostic(Box::new(MacroLocation::attach(
 						diagnostic, &locations,
 					)))
 				})?;
@@ -306,7 +257,7 @@ impl Program<Constructed> {
 					let mut diagnostic = LanguageError::Capture { index: *index }
 						.into_diagnostic(quest_language::Stage::Verification, sources.clone());
 					diagnostic.occurrence = instruction.span;
-					return Err(LanguageError::Diagnostic(Box::new(attach_macro_location(
+					return Err(LanguageError::Diagnostic(Box::new(MacroLocation::attach(
 						diagnostic, &locations,
 					))));
 				}
@@ -352,29 +303,6 @@ impl Program<Constructed> {
 		self.verify()
 	}
 }
-fn attach_macro_location(
-	mut diagnostic: quest_language::Diagnostic,
-	locations: &[MacroLocation],
-) -> quest_language::Diagnostic {
-	if diagnostic.labels.is_empty()
-		&& let Some(span) = diagnostic.occurrence
-	{
-		if diagnostic.sources.slice(span).is_ok() {
-			diagnostic.labels.push(quest_language::diagnostic::Label {
-				span,
-				style: quest_language::diagnostic::LabelStyle::Primary,
-				message: diagnostic.message.clone(),
-			});
-		} else if let Some(location) = locations.iter().find(|location| location.span == span) {
-			diagnostic.notes.push(format!(
-				"Rust source location: {}:{}:{}",
-				location.file, location.line, location.column
-			));
-		}
-	}
-	diagnostic
-}
-
 impl Program<Constructed> {
 	pub(crate) fn with_embedded_origins(mut self, regions: Vec<Arc<crate::BoundRegion>>) -> Self {
 		self.state.embedded_origins = regions;

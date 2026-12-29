@@ -1,7 +1,7 @@
 use googletest::prelude::*;
 use num_complex::Complex64;
 use quest_language::{
-	matrix::{MatrixPolicy, NumericalOperator},
+	matrix::{KrausChannel, MatrixPolicy, NumericalOperator},
 	quantum::{
 		DependencyEdge, DependencyKind, Error, Gate, Instruction, Operation, OracleFragment,
 		ProgramLimits, ProvenanceGraph, QuantumRegion, QuantumRegionBuilder, RetainedStorage,
@@ -49,6 +49,32 @@ fn a_clone_fits_the_original_budget_while_equal_independent_storage_needs_more()
 }
 
 #[gtest]
+fn channel_admission_requires_uniform_dimensions_and_keeps_the_supplied_tolerance() -> Result<()> {
+	let policy = MatrixPolicy::default();
+	let identity = scaled_identity(1.0)?;
+	let two_qubits =
+		NumericalOperator::from_fn(4, policy, |row, col| Complex64::from(f64::from(row == col)))?;
+	expect_true!(KrausChannel::new(vec![], 0.0, policy).is_err());
+	expect_true!(KrausChannel::new(vec![identity.clone(), two_qubits], 1.0, policy).is_err());
+	for tolerance in [-1.0, f64::NAN, f64::INFINITY] {
+		expect_true!(KrausChannel::new(vec![identity.clone()], tolerance, policy).is_err());
+	}
+	let signed = KrausChannel::new(vec![identity], -0.0, policy)?;
+	expect_eq!(signed.tolerance().to_bits(), (-0.0_f64).to_bits());
+	let near = scaled_identity(0.999)?;
+	expect_true!(KrausChannel::new(vec![near.clone()], 0.002, policy).is_err());
+	let accepted = KrausChannel::new(vec![near.clone()], 0.003, policy)?;
+	expect_eq!(accepted.tolerance().to_bits(), 0.003_f64.to_bits());
+	expect_eq!(accepted.num_qubits(), 1);
+	expect_eq!(accepted.dimension(), 2);
+	expect_eq!(
+		accepted.operators().first().or_fail()?.storage(),
+		near.storage()
+	);
+	Ok(())
+}
+
+#[gtest]
 fn channel_counts_every_application_and_releases_gram_scratch() -> Result<()> {
 	let half = scaled_identity(0.5)?;
 	let kraus = vec![half.clone(); 4];
@@ -78,7 +104,7 @@ fn channel_counts_every_application_and_releases_gram_scratch() -> Result<()> {
 	expect_eq!(bound.instructions().len(), 3);
 	let channel = bound.instructions().get(1).ok_or(Error::InvalidId)?;
 	expect_true!(
-		matches!(channel.operation(), quest_language::quantum::Operation::Channel { kraus, .. } if kraus.len() == 4)
+		matches!(channel.operation(), Operation::Channel { channel, .. } if channel.operators().len() == 4)
 	);
 	Ok(())
 }
@@ -255,14 +281,14 @@ fn source_and_bound_share_distinct_storage_but_retain_each_operand() {
 
 #[gtest]
 fn standalone_channel_and_structured_payload_share_only_the_matrix_allocation() -> Result<()> {
-	use quest_language::{QuantumPayload, matrix::check_channel};
+	use quest_language::QuantumPayload;
 	let matrix = scaled_identity(0.5)?;
 	let repeated = vec![matrix; 4];
-	check_channel(&repeated, 0.0, MatrixPolicy { max_bytes: 256 })?;
-	expect_true!(check_channel(&repeated, 0.0, MatrixPolicy { max_bytes: 255 }).is_err());
-	let payload = QuantumPayload::Channel {
-		kraus: repeated.into(),
-	};
+	expect_true!(
+		KrausChannel::new(repeated.clone(), 0.0, MatrixPolicy { max_bytes: 255 }).is_err()
+	);
+	let channel = KrausChannel::new(repeated, 0.0, MatrixPolicy { max_bytes: 256 })?;
+	let payload = QuantumPayload::Channel(channel);
 	let mut storage = RetainedStorage::default();
 	let first = payload
 		.retained_bytes_with(&mut storage)
@@ -431,7 +457,7 @@ fn nested_conditional_emits_classical_stochastic_and_density_requirements() -> R
 			bit,
 			expected: true,
 			operation: Box::new(SemanticOperation::Channel {
-				kraus: kraus.into(),
+				channel: KrausChannel::new(kraus, 0.0, MatrixPolicy::default())?,
 				targets: [q].into(),
 			}),
 		}),

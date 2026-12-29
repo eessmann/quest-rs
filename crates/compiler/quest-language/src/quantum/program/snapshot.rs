@@ -7,7 +7,7 @@ static NEXT_SNAPSHOT: AtomicU64 = AtomicU64::new(1);
 static NEXT_BOUND_SNAPSHOT: AtomicU64 = AtomicU64::new(1);
 static NEXT_FUSED_SNAPSHOT: AtomicU64 = AtomicU64::new(1);
 
-pub(super) fn fresh_program_owner() -> Result<u64> {
+pub fn fresh_program_owner() -> Result<u64> {
 	NEXT_PROGRAM
 		.try_update(Ordering::Relaxed, Ordering::Relaxed, |x| x.checked_add(1))
 		.map_err(|_| Error::Budget("program identifiers"))
@@ -56,6 +56,12 @@ pub(super) fn add_retained(total: &mut usize, addition: usize) -> Result<()> {
 
 #[derive(Debug, Clone, Copy)]
 pub struct ProgramLimits {
+	/// Cumulative work and storage for defining and calling retained routines.
+	/// Binding gets a fresh budget shared by all the calls in the region.
+	/// Width includes caller and handle controls. Depth counts verified frames,
+	/// including inactive calls. Block and slot limits apply when constructing
+	/// the SSA table, which is shared unchanged by finite calls.
+	pub compile: crate::semantic::CompileLimits,
 	pub max_qubits: usize,
 	pub max_bits: usize,
 	pub max_operations: usize,
@@ -76,6 +82,7 @@ impl ProgramLimits {
 impl Default for ProgramLimits {
 	fn default() -> Self {
 		Self {
+			compile: crate::semantic::CompileLimits::default(),
 			max_qubits: 1024,
 			max_bits: 1 << 20,
 			max_operations: 1 << 20,
@@ -105,6 +112,15 @@ pub struct DependencyEdge {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct RegionSnapshotId(u64);
 impl RegionSnapshotId {
+	/// A label inside historical evidence only. No region is issued here.
+	#[cfg(feature = "templates")]
+	pub(in crate::quantum) const fn historical(value: u64) -> Option<Self> {
+		if value == 0 || value == u64::MAX {
+			None
+		} else {
+			Some(Self(value))
+		}
+	}
 	#[must_use]
 	pub const fn value(self) -> u64 {
 		self.0

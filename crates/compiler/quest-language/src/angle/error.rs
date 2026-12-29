@@ -1,7 +1,7 @@
 //! Angle parameter identities and error types.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-/// A parameter allocated by its finite program. Its index is read-only.
+/// A parameter allocated by its program. Its index is read-only.
 /// ```compile_fail,E0616
 /// fn forge(mut id: quest_language::ParameterId) { id.index = 1; }
 /// ```

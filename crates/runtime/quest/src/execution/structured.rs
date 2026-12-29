@@ -4,10 +4,13 @@ use crate::preparation::{
 	Requests, ResetId,
 };
 use crate::{
-	Environment, Error, Outcome, QubitCount, Register, RegisterDeployment, RegisterKind, Result,
+	Environment, Error, QubitCount, Register, RegisterDeployment, RegisterKind, Result,
 	environment::{Reservation, RuntimeResources},
 	error::{BackendResult, StructuredExecutionError},
-	execution::{NativeControls, apply_action, execute_matrix, gate::StaticGate},
+	execution::{
+		execute_matrix,
+		profiles::{FixedGates, Operands},
+	},
 	values::reserve_vec,
 };
 use quest_compile::{
@@ -22,6 +25,21 @@ use quest_compile::{
 	},
 };
 use std::collections::BTreeMap;
+
+mod checked;
+#[cfg(all(feature = "mpi", quest_native_mpi))]
+#[cfg_attr(
+	not(test),
+	expect(
+		dead_code,
+		reason = "collective callers join at the coordinated compiler switch"
+	)
+)]
+#[expect(
+	clippy::redundant_pub_crate,
+	reason = "keep coherent admission private across the upcoming job switch"
+)]
+pub(crate) mod coherent;
 
 mod sealed {
 	pub trait Sealed {}
@@ -169,23 +187,41 @@ const fn validate_local_deployment(
 pub struct PreparedProgram<'env> {
 	report: crate::PreparationReport,
 	pools: Pools,
-	payloads: BTreeMap<usize, Payload>,
-	static_gates: Vec<(vm::DispatchId, StaticGate)>,
-	oracle_ids: BTreeMap<usize, (OracleId, bool)>,
-	reset: Option<ResetId>,
-	controls: NativeControls,
-	targets: Vec<i32>,
+	execution: Execution,
 	stamp: NumericalStamp<'env>,
 	_reservation: Reservation<'env>,
 	qubits: usize,
+	claim: Option<ScopedClaim>,
+	portable_plan: Option<Program<Executable>>,
+}
+
+#[expect(
+	clippy::large_enum_variant,
+	reason = "Keep the outgoing owner inline without adding an uncharged allocation during the compiler switch"
+)]
+enum Execution {
+	Structured(Structured),
+	#[cfg_attr(
+		not(test),
+		expect(dead_code, reason = "awaits consuming compiler stage switch")
+	)]
+	Routines(checked::Routines),
+}
+
+// Removed with the outgoing compiler stages at the coordinated switch.
+struct Structured {
+	payloads: BTreeMap<usize, Payload>,
+	static_gates: FixedGates,
+	oracle_ids: BTreeMap<usize, (OracleId, bool)>,
+	reset: Option<ResetId>,
+	operands: Operands,
 	ssa: ssa::VerifiedProgram,
 	dispatch: vm::PreparedDispatch,
 	captures: Vec<ScalarValue>,
 	sources: SourceMap,
 	locations: Vec<MacroLocation>,
-	claim: Option<ScopedClaim>,
-	portable_plan: Option<Program<Executable>>,
 }
+
 /// A numerical payload with the id of its native resource.
 enum Payload {
 	Matrix {
@@ -269,9 +305,9 @@ impl Environment {
 					controls: control_states.len(),
 					width: payload.num_wires(),
 				},
-				QuantumPayload::Channel { kraus } => Payload::Channel {
-					channel: requests.channel(kraus)?,
-					width: payload.num_wires(),
+				QuantumPayload::Channel(channel) => Payload::Channel {
+					channel: requests.channel(channel)?,
+					width: channel.num_qubits(),
 				},
 			};
 			payloads.insert(id, entry);
@@ -284,21 +320,13 @@ impl Environment {
 				.ok_or(Error::Overflow)?,
 		)?;
 		let oracle_ids = requests.structured_oracles(width, &plan.ssa, &plan.oracles)?;
-		let (count, bytes) = static_storage(&plan.dispatch)?;
-		requests.fixed(bytes)?;
-		let mut static_gates = reserve_vec(count)?;
-		// Prepared dispatch yields ascending occurrence/lane IDs for binary search.
-		for (id, request) in plan.dispatch.gates() {
-			static_gates.push((id, StaticGate::prepare(&mut requests, request, width)?));
-		}
+		let static_gates = FixedGates::request(&mut requests, plan.dispatch.gates())?;
 		let reset = if plan.ssa.reachable_reset() {
 			Some(requests.reset()?)
 		} else {
 			None
 		};
-		requests.scratch(width.checked_mul(32).ok_or(Error::Overflow)?)?;
-		let controls = NativeControls::with_capacity(width, false)?;
-		let targets = reserve_vec(width)?;
+		let operands = Operands::request(&mut requests)?;
 		let admitted = requests.admit()?;
 		let (reservation, _uploads) = admitted.reserve(&self.resources)?;
 		let stamp = NumericalStamp::new(
@@ -311,37 +339,25 @@ impl Environment {
 		Ok(PreparedProgram {
 			report: admitted.preparation_report(),
 			pools: admitted.materialize()?,
-			payloads,
-			static_gates,
-			oracle_ids,
-			reset,
-			controls,
-			targets,
 			stamp,
 			_reservation: reservation,
 			qubits: width,
-			ssa: plan.ssa,
-			dispatch: plan.dispatch,
-			captures: plan.captures,
-			sources: plan.sources,
-			locations: plan.locations,
+			execution: Execution::Structured(Structured {
+				payloads,
+				static_gates,
+				oracle_ids,
+				reset,
+				operands,
+				ssa: plan.ssa,
+				dispatch: plan.dispatch,
+				captures: plan.captures,
+				sources: plan.sources,
+				locations: plan.locations,
+			}),
 			claim: plan.claim,
 			portable_plan: plan.portable_plan,
 		})
 	}
-}
-fn static_storage(dispatch: &vm::PreparedDispatch) -> Result<(usize, usize)> {
-	dispatch
-		.gates()
-		.try_fold((0usize, 0usize), |(count, bytes), (_, request)| {
-			let operands =
-				StaticGate::operand_bytes(request.targets.len(), request.controls.len())?;
-			let bytes = bytes
-				.checked_add(size_of::<(vm::DispatchId, StaticGate)>())
-				.and_then(|n| n.checked_add(operands))
-				.ok_or(Error::Overflow)?;
-			Ok((count.checked_add(1).ok_or(Error::Overflow)?, bytes))
-		})
 }
 fn check_register_deployment(
 	required: Option<DeploymentSnapshot>,
@@ -381,15 +397,22 @@ impl<'env> PreparedProgram<'env> {
 		// Once per batch, before any storage, seeding or register.
 		let token = self.stamp.admit_environment(&environment.fingerprint()?)?;
 		let inputs = self.admit_inputs(inputs)?;
-		let bytes = crate::output_storage::estimated_bytes(&self.ssa)?
-			.checked_mul(shots.get())
-			.and_then(|n| {
-				seeds
-					.len()
-					.checked_mul(size_of::<u32>())
-					.and_then(|seed_bytes| n.checked_add(seed_bytes))
-			})
-			.ok_or(Error::Overflow)?;
+		let bytes = match &self.execution {
+			Execution::Structured(plan) => crate::output_storage::estimated_bytes(&plan.ssa)?,
+			Execution::Routines(plan) => plan
+				.operations
+				.dispatch()
+				.output_storage()
+				.ok_or(Error::Overflow)?,
+		}
+		.checked_mul(shots.get())
+		.and_then(|n| {
+			seeds
+				.len()
+				.checked_mul(size_of::<u32>())
+				.and_then(|seed_bytes| n.checked_add(seed_bytes))
+		})
+		.ok_or(Error::Overflow)?;
 		let _storage = environment.reserve(bytes)?;
 		let mut runs = reserve_vec(shots.get())?;
 		let mut recorded_seeds = reserve_vec(seeds.len())?;
@@ -449,7 +472,19 @@ impl<'env> PreparedProgram<'env> {
 	/// Static built-in dispatch records resolved and lowered once during preparation.
 	#[must_use]
 	pub const fn prepared_static_gates(&self) -> usize {
-		self.static_gates.len()
+		match &self.execution {
+			Execution::Structured(plan) => plan.static_gates.len(),
+			Execution::Routines(plan) => plan.operations.fixed_lanes(),
+		}
+	}
+	/// Active coherent definitions, counted once per snapshot and ordered
+	/// control-sign profile. A static zero use contributes no profile.
+	#[must_use]
+	pub fn prepared_routine_profiles(&self) -> usize {
+		match &self.execution {
+			Execution::Structured(_) => 0,
+			Execution::Routines(plan) => plan.operations.dispatch().prepared_routine_profiles(),
+		}
 	}
 	/// Distinct shared canonical oracle bodies retained in native preparation.
 	#[must_use]
@@ -506,12 +541,19 @@ impl<'env> PreparedProgram<'env> {
 		self.run_admitted(register, &inputs, limits, &token)
 	}
 	fn admit_inputs<'a>(&self, inputs: &'a vm::RunInputs) -> Result<vm::AdmittedInputs<'a>> {
-		inputs
-			.admit(&self.ssa)
-			.map_err(|error| self.execution_error(error))
+		match &self.execution {
+			Execution::Structured(plan) => inputs.admit(&plan.ssa),
+			Execution::Routines(plan) => plan.operations.dispatch().admit_inputs(inputs),
+		}
+		.map_err(|error| self.execution_error(error))
 	}
 	fn execution_error(&self, error: vm::RuntimeError<Error>) -> Error {
-		let diagnostic = runtime_diagnostic(&error, &self.sources, &self.locations);
+		let diagnostic = match &self.execution {
+			Execution::Structured(plan) => {
+				runtime_diagnostic(&error, &plan.sources, &plan.locations)
+			}
+			Execution::Routines(plan) => plan.source.diagnostic(&error),
+		};
 		Error::StructuredExecution(Box::new(StructuredExecutionError::new(error, diagnostic)))
 	}
 	fn run_admitted<K: RegisterKind>(
@@ -525,15 +567,6 @@ impl<'env> PreparedProgram<'env> {
 			.verify_token(token, RegisterShape::of(register))?;
 		register.run_admitted(|register| {
 			let environment = self.stamp.environment();
-			if !self
-				.ssa
-				.blocks()
-				.iter()
-				.flat_map(|block| &block.instructions)
-				.any(|instruction| matches!(instruction.kind, InstructionKind::Call { .. }))
-			{
-				limits.call_frames = limits.call_frames.min(1);
-			}
 			limits.storage_bytes = limits.storage_bytes.min(
 				environment
 					.memory_budget()
@@ -541,26 +574,54 @@ impl<'env> PreparedProgram<'env> {
 					.saturating_sub(environment.allocated_bytes()),
 			);
 			let _run_storage = environment.reserve(limits.storage_bytes)?;
-			let mut backend = Backend {
-				register,
-				reset: self.reset,
-				pools: &mut self.pools,
-				payloads: &self.payloads,
-				static_gates: &self.static_gates,
-				oracle_ids: &self.oracle_ids,
-				controls: &mut self.controls,
-				targets: &mut self.targets,
-			};
-			vm::Interpreter::new(limits)
-				.run_admitted(
-					&self.ssa,
-					&self.dispatch,
-					&mut backend,
-					inputs,
-					&self.captures,
-				)
-				.map_err(|error| self.execution_error(error))
+			match &mut self.execution {
+				Execution::Structured(plan) => plan.run(&mut self.pools, register, inputs, limits),
+				Execution::Routines(plan) => {
+					plan.operations
+						.run_admitted(&self.pools, register, inputs, limits)
+				}
+			}
+			.map_err(|error| self.execution_error(error))
 		})
+	}
+}
+impl Structured {
+	#[expect(
+		clippy::result_large_err,
+		reason = "Carry the original runtime cause, location and progress by value until the owner attaches source diagnostics"
+	)]
+	fn run<K: RegisterKind>(
+		&mut self,
+		pools: &mut Pools,
+		register: &mut Register<'_, K>,
+		inputs: &vm::AdmittedInputs<'_>,
+		mut limits: vm::InterpreterLimits,
+	) -> std::result::Result<vm::RunOutput, vm::RuntimeError<Error>> {
+		if !self
+			.ssa
+			.blocks()
+			.iter()
+			.flat_map(|block| &block.instructions)
+			.any(|instruction| matches!(instruction.kind, InstructionKind::Call { .. }))
+		{
+			limits.call_frames = limits.call_frames.min(1);
+		}
+		let mut backend = Backend {
+			register,
+			reset: self.reset,
+			pools,
+			payloads: &self.payloads,
+			static_gates: &self.static_gates,
+			oracle_ids: &self.oracle_ids,
+			operands: &mut self.operands,
+		};
+		vm::Interpreter::new(limits).run_admitted(
+			&self.ssa,
+			&self.dispatch,
+			&mut backend,
+			inputs,
+			&self.captures,
+		)
 	}
 }
 fn runtime_diagnostic(
@@ -585,10 +646,9 @@ struct Backend<'a, 'env, K: RegisterKind> {
 	reset: Option<ResetId>,
 	pools: &'a mut Pools,
 	payloads: &'a BTreeMap<usize, Payload>,
-	static_gates: &'a [(vm::DispatchId, StaticGate)],
+	static_gates: &'a FixedGates,
 	oracle_ids: &'a BTreeMap<usize, (OracleId, bool)>,
-	controls: &'a mut NativeControls,
-	targets: &'a mut Vec<i32>,
+	operands: &'a mut Operands,
 }
 impl<K: RegisterKind> Backend<'_, '_, K> {
 	fn payload(&mut self, capture: usize, wires: &[usize]) -> Result<()> {
@@ -602,35 +662,20 @@ impl<K: RegisterKind> Backend<'_, '_, K> {
 			} => (*width, *controls),
 			Payload::Channel { width, .. } => (*width, 0),
 		};
-		if wires.len() != width || width.max(1) > self.targets.capacity() {
+		if wires.len() != width {
 			return Err(Error::Value("numerical payload wire arity"));
 		}
-		self.targets.clear();
-		// Native matrix recipes embed targets in low bits, controls in high bits.
-		for &wire in wires
-			.get(controls..)
-			.ok_or(Error::Overflow)?
-			.iter()
-			.chain(wires.get(..controls).ok_or(Error::Overflow)?)
-		{
-			self.targets.push(self.register.check_qubit(wire)?);
-		}
-		if self.targets.is_empty() {
-			self.targets.push(self.register.check_qubit(0)?);
-		}
+		let (controls, targets) = wires.split_at_checked(controls).ok_or(Error::Overflow)?;
+		let targets = self
+			.operands
+			.wires(self.register, targets.iter().chain(controls).copied())?;
 		match entry {
-			Payload::Matrix { variant, .. } => execute_matrix(
-				self.pools.matrix(*variant)?,
-				self.register,
-				self.targets,
-				false,
-			),
-			Payload::Channel { channel, .. } => quest_sys::mix_kraus_map(
-				self.register.pin(),
-				self.targets,
-				self.pools.channel(*channel)?,
-			)
-			.context("executing numerical channel"),
+			Payload::Matrix { variant, .. } => {
+				execute_matrix(self.pools.matrix(*variant)?, self.register, targets, false)
+			}
+			Payload::Channel { channel, .. } => {
+				super::profiles::channel(self.register, self.pools, *channel, targets)
+			}
 		}
 	}
 }
@@ -652,53 +697,16 @@ impl<K: RegisterKind> QuantumBackend for Backend<'_, '_, K> {
 	});
 
 	fn apply_prepared_gate(&mut self, id: vm::DispatchId, _request: GateRequest<'_>) -> Result<()> {
-		let (_, gate) = self
-			.static_gates
-			.binary_search_by_key(&id, |(key, _)| *key)
-			.ok()
-			.and_then(|index| self.static_gates.get(index))
-			.ok_or(Error::Value("missing static dispatch"))?;
-		gate.execute(self.register)
+		self.static_gates.execute(self.register, id)
 	}
 	fn apply_gate(&mut self, request: GateRequest<'_>) -> Result<()> {
-		self.targets.clear();
-		for target in request.targets {
-			if self.targets.len() == self.targets.capacity() {
-				return Err(Error::Value("target scratch capacity exceeded"));
-			}
-			self.targets.push(self.register.check_qubit(*target)?);
-		}
-		self.controls.load(
-			request
-				.controls
-				.iter()
-				.map(|control| Ok((self.register.check_qubit(control.qubit)?, control.positive))),
-			self.targets.first().copied(),
-		)?;
-		apply_action(
-			self.register,
-			request.action()?,
-			self.targets,
-			self.controls,
-		)
+		self.operands.gate(self.register, request, None)
 	}
 	fn measure(&mut self, qubit: usize) -> Result<bool> {
 		Ok(self.register.measure(qubit)?.as_bool())
 	}
 	fn reset(&mut self, qubit: usize) -> Result<()> {
-		let target = self.register.check_qubit(qubit)?;
-		if self.register.is_density() {
-			let reset = self
-				.reset
-				.ok_or(Error::Value("missing prepared reset map"))?;
-			quest_sys::mix_kraus_map(self.register.pin(), &[target], self.pools.reset(reset)?)
-				.context("resetting structured density qubit")
-		} else {
-			if self.register.measure(qubit)? == Outcome::One {
-				self.register.x(qubit)?;
-			}
-			Ok(())
-		}
+		super::profiles::reset(self.register, self.pools, self.reset, qubit)
 	}
 	fn barrier(&mut self, qubits: &[usize]) -> Result<()> {
 		for qubit in qubits {
@@ -707,3 +715,6 @@ impl<K: RegisterKind> QuantumBackend for Backend<'_, '_, K> {
 		Ok(())
 	}
 }
+
+#[cfg(test)]
+mod tests;

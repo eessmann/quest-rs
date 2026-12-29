@@ -39,6 +39,7 @@ fn candidate(text: &str) -> bool {
 			first,
 			"qubit"
 				| "gate"
+				| "routine"
 				| "def"
 				| "OPENQASM"
 				| "include"

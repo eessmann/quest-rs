@@ -16,7 +16,8 @@ pub(super) struct Binding {
 }
 pub(super) struct Function {
 	pub region: RegionId,
-	pub body: Vec<syntax::Statement>,
+	// An external procedure has a signature but no local return paths.
+	pub body: Option<Vec<syntax::Statement>>,
 }
 pub(super) struct Compiler {
 	pub program: draft::Program,
@@ -26,18 +27,97 @@ pub(super) struct Compiler {
 	pub region: RegionId,
 	pub scopes: Vec<BTreeMap<String, Binding>>,
 	pub functions: BTreeMap<String, Function>,
+	pub imports: Vec<Import>,
 	pub types: BTreeMap<ValueId, Type>,
 	pub constants: BTreeMap<ValueId, ScalarValue>,
 	pub type_constants: BTreeMap<String, ScalarValue>,
 	pub loops: Vec<(BlockId, BlockId)>,
+	pub gate_conditions: BTreeMap<BlockId, crate::SourceSpan>,
 	pub depth: usize,
 	pub nodes: usize,
 	pub next_value: usize,
 }
-pub fn compile(
+pub(super) struct CheckedDraft {
+	pub program: draft::Program,
+	pub gates: super::validate::GateDecisions,
+}
+
+pub(super) fn compile(
 	module: &syntax::Module,
 	limits: CompileLimits,
-) -> Result<draft::Program, SemanticError> {
+) -> Result<CheckedDraft, SemanticError> {
+	let (source, imports) = source(module, limits)?;
+	if let Some(import) = imports.first() {
+		return Err(SemanticError::new(
+			ErrorKind::Capability,
+			"routine declarations require a bound template",
+		)
+		.at(import.span));
+	}
+	source.promote(limits)
+}
+
+impl CheckedDraft {
+	pub(super) fn promote(self, limits: CompileLimits) -> Result<Self, SemanticError> {
+		let program = super::promote::promote(super::cfg::prune(self.program)?, limits)?;
+		super::validate::indices(&program)?;
+		Ok(Self {
+			program,
+			gates: self.gates,
+		})
+	}
+}
+
+/// A source declaration has a local signature for checking calls. Only
+/// linkage can supply the corresponding body.
+pub(super) struct Import {
+	pub region: RegionId,
+	pub capture: usize,
+	pub interface: ImportInterface,
+	pub span: Option<crate::SourceSpan>,
+}
+
+pub(super) enum ImportInterface {
+	Gate { width: usize, angles: usize },
+	Procedure,
+}
+
+impl Import {
+	fn table(
+		statements: &[syntax::Statement],
+		limits: CompileLimits,
+	) -> Result<Vec<Self>, SemanticError> {
+		let count = statements
+			.iter()
+			.filter(|s| {
+				matches!(
+					s.kind,
+					StatementKind::Routine { .. } | StatementKind::ProcedureImport { .. }
+				)
+			})
+			.count();
+		if count
+			.checked_mul(size_of::<Self>())
+			.is_none_or(|n| n > limits.storage_bytes)
+		{
+			return Err(SemanticError::budget("routine declarations"));
+		}
+		Ok(Vec::with_capacity(count))
+	}
+}
+
+pub(super) fn source(
+	module: &syntax::Module,
+	limits: CompileLimits,
+) -> Result<(CheckedDraft, Vec<Import>), SemanticError> {
+	let (draft, declarations, _) = source_work(module, limits)?;
+	Ok((draft, declarations))
+}
+
+pub(super) fn source_work(
+	module: &syntax::Module,
+	limits: CompileLimits,
+) -> Result<(CheckedDraft, Vec<Import>, usize), SemanticError> {
 	let owner = ssa::ProgramId::fresh()?;
 	let region = RegionId::new(owner, 0);
 	let entry = BlockId::new(owner, 0);
@@ -76,16 +156,18 @@ pub fn compile(
 		region,
 		scopes: vec![BTreeMap::new()],
 		functions: BTreeMap::new(),
+		imports: Vec::new(),
 		types: BTreeMap::from([(memory, Type::Memory)]),
 		constants: BTreeMap::new(),
 		type_constants: BTreeMap::new(),
 		loops: Vec::new(),
+		gate_conditions: BTreeMap::new(),
 		depth: 0,
 		nodes: 1,
 		next_value: 1,
 	};
 	compiler.register_constants(&module.statements)?;
-	compiler.declarations(&module.statements)?;
+	compiler.imports = compiler.declarations(&module.statements)?;
 	compiler.body(&module.statements, false)?;
 	if !compiler.terminated()? {
 		compiler.terminate(ssa::Terminator::End {
@@ -94,10 +176,10 @@ pub fn compile(
 	}
 	let definitions = compiler
 		.functions
-		.iter()
-		.map(|(name, function)| (name.clone(), function.region, function.body.clone()))
+		.values_mut()
+		.filter_map(|function| function.body.take().map(|body| (function.region, body)))
 		.collect::<Vec<_>>();
-	for (_, id, body) in definitions {
+	for (id, body) in definitions {
 		compiler.function_body(id, &body)?;
 	}
 	for block in &mut compiler.program.blocks {
@@ -114,10 +196,20 @@ pub fn compile(
 	}
 	// Validate memory IR before scalar promotion, then independently verify the promoted result.
 	super::allocation::hoist(&mut compiler.program)?;
-	super::validate::verify(&compiler.program, limits)?;
-	let source = super::promote::promote(super::cfg::prune(compiler.program)?, limits)?;
-	super::validate::indices(&source)?;
-	Ok(source)
+	let gates = super::validate::verify(
+		&compiler.program,
+		limits,
+		&compiler.gate_conditions,
+		&compiler.imports,
+	)?;
+	Ok((
+		CheckedDraft {
+			program: compiler.program,
+			gates,
+		},
+		compiler.imports,
+		compiler.nodes,
+	))
 }
 impl Compiler {
 	pub fn budget(&mut self) -> Result<(), SemanticError> {
@@ -287,12 +379,24 @@ impl Compiler {
 		condition: ValueId,
 		then_target: BlockId,
 		else_target: BlockId,
+		span: Option<crate::SourceSpan>,
 	) -> Result<(), SemanticError> {
 		if self.ty(condition)? != &Type::Scalar(ScalarType::Bool) {
 			return Err(SemanticError::new(
 				ErrorKind::Type,
 				"condition must have bool type",
 			));
+		}
+		// Keep the original condition even for a switch lowered to case
+		// comparisons or a literal while lowered to an unconditional jump.
+		if let Some(span) = span
+			&& self
+				.program
+				.regions
+				.get(self.region.index())
+				.is_some_and(|r| r.gate)
+		{
+			self.gate_conditions.insert(self.block, span);
 		}
 		if let Some(value) = self
 			.constants
@@ -405,9 +509,34 @@ impl Compiler {
 		}
 		Ok(())
 	}
-	fn declarations(&mut self, statements: &[syntax::Statement]) -> Result<(), SemanticError> {
+	fn declarations(
+		&mut self,
+		statements: &[syntax::Statement],
+	) -> Result<Vec<Import>, SemanticError> {
+		let mut imports = Import::table(statements, self.limits)?;
 		for statement in statements {
 			match &statement.kind {
+				StatementKind::Routine {
+					name,
+					parameters,
+					arity,
+					capture,
+					capture_span,
+				} => {
+					let width = self.positive_size(arity).map_err(|e| e.at(arity.span))?;
+					let region = self
+						.declare_import(name, parameters, width)
+						.map_err(|e| e.at(statement.span))?;
+					imports.push(Import {
+						region,
+						capture: *capture,
+						interface: ImportInterface::Gate {
+							width,
+							angles: parameters.len(),
+						},
+						span: capture_span.or(statement.span),
+					});
+				}
 				StatementKind::Oracle {
 					name,
 					arity,
@@ -420,7 +549,7 @@ impl Compiler {
 					let params = (0..count)
 						.map(|index| (format!("q{index}"), Type::Qubit(1), true, true))
 						.collect();
-					self.declare_function(name, params, Type::Void, true, &[])?;
+					self.declare_function(name, params, Type::Void, true, Some(&[]))?;
 					self.program
 						.regions
 						.last_mut()
@@ -443,7 +572,7 @@ impl Compiler {
 								.map(|name| (name.clone(), Type::Qubit(1), true, true)),
 						)
 						.collect();
-					self.declare_function(name, params, Type::Void, true, body)?;
+					self.declare_function(name, params, Type::Void, true, Some(body))?;
 				}
 				StatementKind::Subroutine {
 					name,
@@ -451,40 +580,120 @@ impl Compiler {
 					result,
 					body,
 				} => {
-					let params = parameters
-						.iter()
-						.map(|parameter| {
-							Ok((
-								parameter.name.clone(),
-								self.resolve_type(&parameter.ty)?,
-								parameter.mutable
-									|| !matches!(
-										&parameter.ty,
-										syntax::Type::Array {
-											reference: true,
-											..
-										}
-									),
-								matches!(
-									&parameter.ty,
-									syntax::Type::Qubit(_)
-										| syntax::Type::Array {
-											reference: true,
-											..
-										}
-								),
-							))
-						})
-						.collect::<Result<Vec<_>, SemanticError>>()?;
-					let result = result
-						.as_ref()
-						.map_or(Ok(Type::Void), |ty| self.resolve_type(ty))?;
-					self.declare_function(name, params, result, false, body)?;
+					self.declare_procedure(name, parameters, result.as_ref(), Some(body))?;
+				}
+				StatementKind::ProcedureImport {
+					name,
+					parameters,
+					result,
+					capture,
+				} => {
+					let region = self
+						.declare_procedure(name, parameters, result.as_ref(), None)
+						.map_err(|error| error.at(statement.span))?;
+					imports.push(Import {
+						region,
+						capture: *capture,
+						interface: ImportInterface::Procedure,
+						span: statement.span,
+					});
 				}
 				_ => {}
 			}
 		}
-		Ok(())
+		Ok(imports)
+	}
+	fn declare_procedure(
+		&mut self,
+		name: &str,
+		parameters: &[syntax::Parameter],
+		result: Option<&syntax::Type>,
+		body: Option<&[syntax::Statement]>,
+	) -> Result<RegionId, SemanticError> {
+		if body.is_none() {
+			if matches!(
+				result,
+				Some(syntax::Type::Array {
+					reference: true,
+					..
+				})
+			) {
+				return Err(SemanticError::new(
+					ErrorKind::Type,
+					"a procedure returns its array by value",
+				));
+			}
+			if parameters
+				.iter()
+				.any(|p| !p.mutable && matches!(p.ty, syntax::Type::Qubit(_)))
+			{
+				return Err(SemanticError::new(
+					ErrorKind::Type,
+					"a procedure requires exclusive qubit parameters",
+				));
+			}
+			if parameters.len() > self.limits.slots.saturating_sub(self.program.slots.len()) {
+				return Err(SemanticError::budget("procedure parameters"));
+			}
+		}
+		let params = parameters
+			.iter()
+			.map(|parameter| {
+				Ok((
+					parameter.name.clone(),
+					self.resolve_type(&parameter.ty)?,
+					parameter.mutable
+						|| !matches!(
+							&parameter.ty,
+							syntax::Type::Array {
+								reference: true,
+								..
+							}
+						),
+					matches!(
+						&parameter.ty,
+						syntax::Type::Qubit(_)
+							| syntax::Type::Array {
+								reference: true,
+								..
+							}
+					),
+				))
+			})
+			.collect::<Result<Vec<_>, SemanticError>>()?;
+		let result = result.map_or(Ok(Type::Void), |ty| self.resolve_type(ty))?;
+		self.declare_function(name, params, result, false, body)
+	}
+	fn declare_import(
+		&mut self,
+		name: &str,
+		angles: &[String],
+		width: usize,
+	) -> Result<RegionId, SemanticError> {
+		let count = super::retained::sum([angles.len(), width])?;
+		if width > self.limits.qubits
+			|| count > self.limits.slots.saturating_sub(self.program.slots.len())
+		{
+			return Err(SemanticError::budget(
+				"routine interface exceeds qubit or slot limit",
+			));
+		}
+		// A width is one source expression, but expands into a parameter,
+		// name and slot per wire. Check the expansion before collecting it.
+		let slots = super::retained::sum([self.program.slots.len(), count])?;
+		// Include slot and parameter vectors, names, and the duplicate
+		// parameter index while the declaration is being built.
+		if slots > self.limits.storage_bytes / 512 {
+			return Err(SemanticError::budget("routine interface storage"));
+		}
+		let float = Type::Scalar(ScalarType::Float(FloatWidth::F64));
+		let params = angles
+			.iter()
+			.map(|name| (name.clone(), float.clone(), false, false))
+			// The synthetic names cannot occur in a source identifier.
+			.chain((0..width).map(|index| (format!("<wire {index}>"), Type::Qubit(1), true, true)))
+			.collect();
+		self.declare_function(name, params, Type::Void, true, Some(&[]))
 	}
 	pub(super) fn declare_function(
 		&mut self,
@@ -492,8 +701,8 @@ impl Compiler {
 		parameters: Vec<(String, Type, bool, bool)>,
 		result: Type,
 		gate: bool,
-		body: &[syntax::Statement],
-	) -> Result<(), SemanticError> {
+		body: Option<&[syntax::Statement]>,
+	) -> Result<RegionId, SemanticError> {
 		if self.functions.contains_key(name) || crate::GateKind::lookup(name).is_some() {
 			return Err(SemanticError::new(
 				ErrorKind::DuplicateSymbol,
@@ -533,11 +742,11 @@ impl Compiler {
 			name.into(),
 			Function {
 				region,
-				body: body.to_vec(),
+				body: body.map(<[_]>::to_vec),
 			},
 		);
 		self.region = main;
-		Ok(())
+		Ok(region)
 	}
 	fn function_body(
 		&mut self,

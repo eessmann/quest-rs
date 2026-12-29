@@ -63,6 +63,10 @@ pub struct TransformEvidence {
 /// Coherent continuation after the main circuit. A projected continuation
 /// carries its bridge and source program together, so neither can be omitted.
 #[derive(Debug, Clone)]
+#[expect(
+	clippy::large_enum_variant,
+	reason = "One continuation per staged transform keeps its admitted program inline without another heap allocation"
+)]
 pub enum TransformContinuation {
 	Direct,
 	Projected {

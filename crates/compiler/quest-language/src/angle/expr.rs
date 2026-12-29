@@ -65,6 +65,22 @@ pub enum BoundAngleTarget {
 }
 
 impl Angle {
+	pub(crate) const fn expression(&self) -> &AngleExpr {
+		&self.0
+	}
+	// Retained calls preserve the source tree, including the sign of
+	// an opaque zero under negation, across binding and optimizer replay.
+	pub(crate) fn same_source(&self, other: &Self) -> bool {
+		fn same(a: &AngleExpr, b: &AngleExpr) -> bool {
+			match (a, b) {
+				(AngleExpr::Opaque(x), AngleExpr::Opaque(y)) => x.to_bits() == y.to_bits(),
+				(AngleExpr::Negative(x), AngleExpr::Negative(y)) => same(x, y),
+				_ => a == b,
+			}
+		}
+		same(&self.0, &other.0)
+	}
+
 	/// Independently replay a parameter-free exact source before inspecting its coefficients.
 	#[must_use]
 	pub fn independent_constant_summary(&self) -> Option<(&RBig, &RBig)> {
@@ -289,6 +305,9 @@ impl Angle {
 		} else {
 			None
 		}
+	}
+	pub(crate) fn is_signed_parameter(&self) -> bool {
+		matches!(&self.0, AngleExpr::Symbolic(value) if value.signed_parameter_leaf().is_some())
 	}
 	#[must_use]
 	pub fn safe_inverse(&self) -> bool {

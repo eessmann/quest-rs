@@ -5,7 +5,7 @@
 )]
 
 macro_rules! operations {
-	($($(#[$meta:meta])* $name:ident,)*) => {
+	($($(#[$meta:meta])* $name:ident,)* @tests $($test:ident,)*) => {
 		/// Every collective operation of `quest`, `quest-cfd` and `quest-qsvt-cli`.
 		///
 		/// The handshake compares the variant, so no two operations can share an
@@ -15,9 +15,13 @@ macro_rules! operations {
 		#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 		pub enum Operation {
 			$($(#[$meta])* $name,)*
+			$(#[cfg(test)] $test,)*
 		}
 		impl Operation {
-			const ALL: &[Self] = &[$(Self::$name,)*];
+			const ALL: &[Self] = &[
+				$(Self::$name,)*
+				$(#[cfg(test)] Self::$test,)*
+			];
 		}
 	};
 }
@@ -26,6 +30,8 @@ operations! {
 	// Owners: bootstrap and teardown.
 	/// `MpiRuntime::world`, a step on the runtime's own coordination context.
 	World,
+	/// Opening the world without application messaging for a scoped job.
+	OpenJob,
 	/// Dropping the `MpiRuntime`, whose effect is `MPI_Finalize`.
 	DropRuntime,
 	/// `MpiCommunicator::duplicate`, a step on the parent.
@@ -43,6 +49,12 @@ operations! {
 	/// Dropping a `CollectiveEnvironment`, whose effect finalizes `QuEST`.
 	DropEnvironment,
 	// quest::collective
+	/// Select the placement and check common node limits on the world.
+	SelectGroup,
+	/// Run the job's root writer between entry and outcome agreements.
+	ReportOnRoot,
+	/// Agree on the driver's result before releasing job resources.
+	FinishJob,
 	ReserveExternalBytes,
 	StateVector,
 	StateVectorLocal,
@@ -163,6 +175,17 @@ operations! {
 	CliEmbedding,
 	/// The `mpi_large_count` example's checked chunked-transport probe.
 	TransportProbe,
+	/// Collectively retire a job-owned register.
+	ReleaseRegister,
+	/// Collectively retire a job-owned coherent plan.
+	ReleasePlan,
+	// Test-only operations follow all normal operation codes.
+	@tests
+	ReadAmplitude,
+	ReadColumn,
+	InitBasis,
+	InitSuperposition,
+	CheckExamples,
 }
 
 impl Operation {

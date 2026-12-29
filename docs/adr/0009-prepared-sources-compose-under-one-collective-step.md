@@ -1,5 +1,10 @@
 # Prepared sources compose under one collective step
 
+The [distributed job](0042-scope-each-distributed-job-to-one-rank-group.md)
+keeps this composition private. The allocation guarantee below applies to
+sealed prepared sources. [Stored routine replay](0038-programs-run-and-are-prepared-without-expanding-routines.md#one-preparation-digest)
+has a separate allowance for precharged exact arithmetic.
+
 A prepared source offers whatever combines it (the weighted matching sum, the QSVT transform executor) two halves:
 - **Local admission.** It never communicates. It returns a typed admission holding the source's execution envelope and everything its effect will need.
 - **Effect-only apply.** It runs only inside a committed step's native effect, and needs that step's `Effect` token and a run token. It may perform exchanges, but opens no step of its own.

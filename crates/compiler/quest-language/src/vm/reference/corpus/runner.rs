@@ -1,6 +1,9 @@
 //! Compare only observations guaranteed by ADR 0027. Failed registers never
 //! reach the amplitude checker. The zero matrix fixture requires a failed projection.
+mod calls;
 mod controls;
+mod direct;
+mod prepared;
 use super::{C, Vector};
 use crate::{
 	classical::{ScalarValue, ValueError},
@@ -20,7 +23,6 @@ pub(super) enum Expected {
 	InvalidProjection,
 	BufferedBarrier,
 	MissingResult,
-	OracleInverse,
 	Alias,
 	Value(ValueError),
 	ZeroStep,
@@ -43,9 +45,6 @@ fn outcome(run: &Execution) -> Result<Expected> {
 			) => Expected::MissingResult,
 			RuntimeCause::Backend(e) if e.to_string() == "invalid projection" => {
 				Expected::InvalidProjection
-			}
-			RuntimeCause::Unsupported("exact inverse or negative power of a numerical oracle") => {
-				Expected::OracleInverse
 			}
 			RuntimeCause::StepLimit => Expected::StepLimit,
 			RuntimeCause::Assertion(message) if message == "range step cannot be zero" => {
@@ -185,6 +184,55 @@ pub(super) fn exercise(
 	inputs: &RunInputs,
 	expected: &Expected,
 ) -> Result<usize> {
+	Ok(source_trials(program, inputs, expected)?.0)
+}
+
+pub(super) fn exercise_source(
+	program: &crate::vm::reference::Comparison,
+	runnable: crate::vm::direct::Runnable<'_>,
+	inputs: &RunInputs,
+	expected: &Expected,
+) -> Result<()> {
+	let (_, trials) = source_trials(program, inputs, expected)?;
+	exercise_linked(program, runnable, inputs, expected, &trials)
+}
+
+pub(super) fn exercise_linked<B: Observations>(
+	program: &crate::vm::reference::Comparison,
+	runnable: crate::vm::direct::Runnable<'_>,
+	inputs: &RunInputs,
+	expected: &Expected,
+	trials: &[Trial<B>],
+) -> Result<()> {
+	let limits = source_limits(program, expected);
+	let dispatch =
+		crate::vm::direct::prepared::prepare_dispatch(runnable, InterpreterLimits::default())?;
+	for trial in trials {
+		for prepared in [false, true] {
+			let mut backend = trial.initial.clone();
+			let run = if prepared {
+				crate::vm::direct::run_prepared(runnable, &dispatch, &mut backend, inputs, limits)
+			} else {
+				crate::vm::direct::run(runnable, &mut backend, inputs, limits)
+			};
+			if *expected == Expected::ZeroPowerAlias {
+				verify_eq!(outcome(&run)?, Expected::Alias)?;
+				backend.check_progress(&trial.old)?;
+				let error = run.err().or_fail()?;
+				verify_true!(error.instruction.is_some() && error.span.is_some())?;
+			} else {
+				compare((&trial.reference, &trial.old), (&run, &backend))?;
+			}
+		}
+	}
+	Ok(())
+}
+
+fn source_trials(
+	program: &crate::vm::reference::Comparison,
+	inputs: &RunInputs,
+	expected: &Expected,
+) -> Result<(usize, Vec<Trial<Vector>>)> {
 	let width: usize = program
 		.draft
 		.slots
@@ -194,7 +242,7 @@ pub(super) fn exercise(
 			_ => None,
 		})
 		.sum();
-	Ok(exercise_with(program, inputs, expected, &[], width, starts(width)?)?.0)
+	exercise_with(program, inputs, expected, &[], width, starts(width)?)
 }
 
 pub(super) fn starts(width: usize) -> Result<Vec<Vector>> {
@@ -217,6 +265,22 @@ pub(super) fn starts(width: usize) -> Result<Vec<Vector>> {
 	Ok(starts)
 }
 
+fn source_limits(
+	program: &crate::vm::reference::Comparison,
+	expected: &Expected,
+) -> InterpreterLimits {
+	let mut limits = InterpreterLimits::default();
+	// Acyclic calls need at most one frame per region. The reference
+	// interpreter charges the entire register for every allowed frame.
+	limits.call_frames = limits
+		.call_frames
+		.min(program.checked.program().regions.len());
+	if *expected == Expected::StepLimit {
+		limits.steps = 128;
+	}
+	limits
+}
+
 pub(super) fn exercise_with<B: Observations>(
 	program: &crate::vm::reference::Comparison,
 	inputs: &RunInputs,
@@ -236,13 +300,7 @@ pub(super) fn exercise_with<B: Observations>(
 	verify_eq!(linear.reachable_oracles(), &summary.oracles)?;
 	verify_eq!(linear.reachable_payloads(), &summary.payloads)?;
 	verify_eq!(linear.reachable_reset(), summary.reset)?;
-	let mut limits = InterpreterLimits::default();
-	// Acyclic calls need at most one frame per region. The reference
-	// interpreter charges the entire register for every allowed frame.
-	limits.call_frames = limits.call_frames.min(linear.program().regions.len());
-	if *expected == Expected::StepLimit {
-		limits.steps = 128;
-	}
+	let limits = source_limits(program, expected);
 	let mut trials = Vec::new();
 	let alias = *expected == Expected::ZeroPowerAlias;
 	let baseline = if alias { &Expected::Complete } else { expected };

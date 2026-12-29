@@ -2,6 +2,12 @@
 
 [ADR 0041](0041-prepare-gate-circuits-for-the-actual-deployment.md) supersedes the dedicated execution paths described below. The crate boundary stands. Portable projection, projector rotation and gate descriptions belong to the compiler. QuEST preparation and execution stay in `quest`. The QSVT migration removes custom state updates and keeps distributed data preparation and loading.
 
+[ADR 0042](0042-scope-each-distributed-job-to-one-rank-group.md) gives
+the job ownership of distributed registers and prepared resources.
+Keep sharded production, persisted loading and bounded gate coordination
+in `quest`. Keep the pure model, persistence format, solver formulas and
+CLI outside the runtime. Callers supply classical data through job stages.
+
 ## Original scope
 
 Native QSVT stays in `quest::qsvt`, behind `quest`'s `qsvt` feature. This covers everything that runs QSVT on QuEST registers:

@@ -31,6 +31,13 @@ Other paths can still return a value normally.
 
 ## Arrays and references
 
+A `ClassicalValue` in `RunInputs` or `RunOutput` can hold a scalar or a nested
+array. Use `as_array()` to borrow the elements. Use `into_array()` to take
+the vector or recover the original scalar in `Err`.
+A by-value `ClassicalValue::Array(values)` pattern can no longer move
+out the vector because `ClassicalValue` implements `Drop` to release deep
+arrays without exhausting the call stack.
+
 Mutable arrays are passed as references, so a subroutine can update the caller's storage. A readonly formal grants observation without mutation. The checker tracks initialization and rejects proven overlapping mutable references; unresolved dynamic overlap is checked against actual indices at execution.
 
 ```rust

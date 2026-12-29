@@ -8,7 +8,7 @@ repository.workspace = true
 
 [dependencies]
 serde = { workspace = true, features = ["derive", "std"] }
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 sha2.workspace = true
 codespan-reporting = { workspace = true, optional = true }
 faer = { workspace = true, features = ["std", "linalg"] }
@@ -31,6 +31,7 @@ rustix = { workspace = true, features = ["std", "process"], optional = true }
 workspace = true
 
 [dev-dependencies]
+allocation-counter.workspace = true
 criterion.workspace = true
 googletest = { workspace = true }
 proptest = { workspace = true }

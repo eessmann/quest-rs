@@ -3,14 +3,17 @@ use super::super::common::{
 	StructuredExactCertificate, StructuredSkippedCandidate, StructuredZxReport, as_sequence,
 };
 use super::{
-	Error, K, Limits, OptimizerSnapshot, PassClaim, Replacement, Result, ScalarValue, ScopedClaim,
+	Error, Limits, OptimizerSnapshot, PassClaim, Replacement, Result, ScalarValue, ScopedClaim,
 	StructuredOccurrence, StructuredWorkerError, VerifiedProgram, Window, budget, editor, lower,
 };
 use crate::{
 	optimizer::Client,
-	structured::{edit::View, exact::Wire},
+	structured::{
+		edit::{Editor, Graph, Item, ResolvedGate, View},
+		exact::Wire,
+	},
 };
-use quest_language::ssa::{Block, BlockHandle};
+use quest_language::ssa::BlockHandle;
 use quest_math::{ExactCertificate, Sequence};
 
 #[derive(Default)]
@@ -21,10 +24,7 @@ struct Selection {
 }
 
 impl Selection {
-	fn push(&mut self, view: &View<'_>, index: usize, limit: usize) -> bool {
-		let Some(gate) = view.gate(index) else {
-			return false;
-		};
+	fn push(&mut self, gate: &ResolvedGate, index: usize, limit: usize) -> bool {
 		if gate.wires.len() > limit || self.positions.len() >= 128 {
 			return false;
 		}
@@ -57,15 +57,15 @@ struct ZxEdit<'a> {
 	report: StructuredZxReport,
 }
 impl ZxEdit<'_> {
-	fn block(&mut self, handle: BlockHandle, block: &Block, view: &View<'_>) -> Result<()> {
-		let mut items = block.instructions.iter().enumerate().peekable();
+	fn block<R>(&mut self, handle: BlockHandle, view: &View<'_, R>) -> Result<()> {
+		let mut items = view.items().peekable();
 		while self.requests < 32 && items.peek().is_some() {
 			let mut selection = Selection::default();
 			while let Some(&(index, item)) = items.peek() {
-				if !matches!(item.kind, K::Constant(_) | K::Take { .. } | K::Put)
-					&& !selection.push(view, index, self.limits.qubits.min(4))
-				{
-					break;
+				match item {
+					Item::Constant | Item::Wiring => (),
+					Item::Gate(gate) if selection.push(gate, index, self.limits.qubits.min(4)) => {}
+					_ => break,
 				}
 				items.next();
 			}
@@ -78,7 +78,7 @@ impl ZxEdit<'_> {
 				items.next();
 				continue;
 			};
-			let span = block.instructions.get(first).ok_or(Error::InvalidId)?.span;
+			let source = view.gate(first).ok_or(Error::InvalidId)?;
 			let seed = self
 				.seed
 				.checked_add(self.requests)
@@ -96,7 +96,12 @@ impl ZxEdit<'_> {
 				.optimize_zx(&input, seed, self.limits)
 				.map_err(StructuredWorkerError::from)
 				.and_then(|certificate| {
-					let gates = lower(certificate.candidate(), &interface, span, self.limits)?;
+					let gates = lower(
+						certificate.candidate(),
+						&interface,
+						(source.origin, source.span),
+						self.limits,
+					)?;
 					Ok((certificate, gates))
 				});
 			match candidate {
@@ -117,12 +122,9 @@ impl ZxEdit<'_> {
 					let occurrences = positions
 						.into_iter()
 						.map(|instruction| {
-							let op = block
-								.instructions
-								.get(instruction)
-								.ok_or(Error::InvalidId)?;
+							let op = view.gate(instruction).ok_or(Error::InvalidId)?;
 							Ok(StructuredOccurrence {
-								block: block.id,
+								block: handle.id(),
 								instruction,
 								span: op.span,
 							})
@@ -146,62 +148,97 @@ pub fn optimize_zx(
 	seed: u64,
 	limits: Limits,
 ) -> Result<(VerifiedProgram, StructuredZxReport)> {
-	let mut report = StructuredZxReport {
-		claim: ScopedClaim::unchanged(OptimizerSnapshot::Structured(source.snapshot())),
-		accepted: Vec::new(),
-		skipped: Vec::new(),
-	};
 	let admission = match super::admit(&source) {
 		Ok(admission) => admission,
 		Err(error) => {
-			report.skipped.push(StructuredSkippedCandidate {
-				occurrences: vec![],
-				reason: error.to_string(),
-			});
+			let report = StructuredZxReport::skipped(&source, &error);
 			return Ok((source, report));
 		}
 	};
-	let mut editor = editor(&source, captures, admission)?;
-	let mut edit = ZxEdit {
+	let editor = editor(&source, captures, admission)?;
+	let pass = crate::StructuredZxPass {
 		client,
 		seed,
 		limits,
-		requests: 0,
-		windows: Vec::new(),
-		proofs: Vec::new(),
-		report,
 	};
-	for block in source.blocks() {
-		let handle = source.block_handle(block.id).ok_or(Error::InvalidId)?;
-		let view = editor.block(handle)?;
-		editor.work().charge(block.instructions.len())?;
-		edit.block(handle, block, &view)?;
+	let (result, (report, _)) = pass.apply(&source, editor)?;
+	Ok((result, report))
+}
+impl StructuredZxReport {
+	fn new(source: &impl Graph) -> Self {
+		Self {
+			claim: ScopedClaim::unchanged(OptimizerSnapshot::Structured(source.snapshot())),
+			accepted: Vec::new(),
+			skipped: Vec::new(),
+		}
 	}
-	let ZxEdit {
-		windows,
-		proofs,
-		mut report,
-		..
-	} = edit;
-	if windows.is_empty() {
-		return Ok((source, report));
-	}
-	let edited = editor.apply(windows)?;
-	if proofs.len() != edited.rewrites.len() {
-		return Err(Error::InvalidId.into());
-	}
-	for ((interface, seed, certificate), rewrite) in proofs.into_iter().zip(edited.rewrites) {
-		report.accepted.push(StructuredExactCertificate {
-			occurrences: rewrite.inputs,
-			interface: interface.into_iter().map(|w| (w.slot, w.index)).collect(),
-			seed,
-			certificate,
-			outputs: rewrite.outputs,
+
+	pub(in crate::structured::workers) fn skipped(
+		source: &impl Graph,
+		error: &StructuredWorkerError,
+	) -> Self {
+		let mut report = Self::new(source);
+		report.skipped.push(StructuredSkippedCandidate {
+			occurrences: vec![],
+			reason: error.to_string(),
 		});
+		report
 	}
-	report.claim = report.claim.changed(
-		OptimizerSnapshot::Structured(edited.program.snapshot()),
-		PassClaim::ExactReplayed,
-	);
-	Ok((edited.program, report))
+}
+
+impl crate::StructuredZxPass<'_> {
+	pub(in crate::structured::workers) fn apply<P: Graph + Clone>(
+		self,
+		source: &P,
+		mut editor: Editor<'_, P>,
+	) -> Result<(P, (StructuredZxReport, usize))> {
+		let Self {
+			client,
+			seed,
+			limits,
+		} = self;
+		let report = StructuredZxReport::new(source);
+		let mut edit = ZxEdit {
+			client,
+			seed,
+			limits,
+			requests: 0,
+			windows: Vec::new(),
+			proofs: Vec::new(),
+			report,
+		};
+		for block in source.blocks() {
+			let handle = source.handle(block.id).ok_or(Error::InvalidId)?;
+			let view = editor.block(handle)?;
+			editor.work().charge(block.instructions.len())?;
+			edit.block(handle, &view)?;
+		}
+		let ZxEdit {
+			windows,
+			proofs,
+			mut report,
+			..
+		} = edit;
+		if windows.is_empty() {
+			return Ok((source.clone(), (report, editor.work().used)));
+		}
+		let edited = editor.apply(windows)?;
+		if proofs.len() != edited.rewrites.len() {
+			return Err(Error::InvalidId.into());
+		}
+		for ((interface, seed, certificate), rewrite) in proofs.into_iter().zip(edited.rewrites) {
+			report.accepted.push(StructuredExactCertificate {
+				occurrences: rewrite.inputs,
+				interface: interface.into_iter().map(|w| (w.slot, w.index)).collect(),
+				seed,
+				certificate,
+				outputs: rewrite.outputs,
+			});
+		}
+		report.claim = report.claim.changed(
+			OptimizerSnapshot::Structured(edited.program.snapshot()),
+			PassClaim::ExactReplayed,
+		);
+		Ok((edited.program, (report, edited.work)))
+	}
 }

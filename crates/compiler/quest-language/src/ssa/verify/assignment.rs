@@ -1,11 +1,8 @@
 //! Independent definite initialization with prefix facts for fixed arrays.
-use super::Context;
+use super::{Context, Instruction, Owner, Tables};
 use crate::{
 	semantic::{ErrorKind, SemanticError},
-	ssa::{
-		self, BlockId, CallArgument, Instruction, InstructionKind as K, Place, Program, SlotId,
-		Type,
-	},
+	ssa::{self, BlockId, CallArgument, InstructionKind as K, Place, SlotId, Type},
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -45,11 +42,11 @@ impl Assigned {
 	}
 }
 /// Return the blocks reachable from each region's own entry for call verification.
-pub(super) fn verify(
-	context: &Context<'_>,
+pub(super) fn verify<R: Owner>(
+	context: &Context<'_, R>,
 	predecessors: &BTreeMap<BlockId, BTreeSet<BlockId>>,
 ) -> Result<BTreeSet<BlockId>, SemanticError> {
-	let reachable = reachable(context.program);
+	let reachable = reachable(&context.program);
 	if context
 		.program
 		.slots
@@ -59,7 +56,7 @@ pub(super) fn verify(
 		return Ok(reachable);
 	}
 	let entries = entries(context, predecessors, &reachable)?;
-	for block in &context.program.blocks {
+	for block in context.program.blocks {
 		if !reachable.contains(&block.id) {
 			continue;
 		}
@@ -68,7 +65,7 @@ pub(super) fn verify(
 			check(context, item, &state).map_err(|error| error.at(item.span))?;
 			transfer(context, item, &mut state)?;
 		}
-		if block.region == context.program.entry
+		if Some(block.region) == context.root.main()
 			&& matches!(
 				block.terminator,
 				Some(ssa::Terminator::End { .. } | ssa::Terminator::Return { .. })
@@ -92,12 +89,11 @@ pub(super) fn verify(
 	}
 	Ok(reachable)
 }
-fn reachable(program: &Program) -> BTreeSet<BlockId> {
+fn reachable<R: Owner>(program: &Tables<'_, R>) -> BTreeSet<BlockId> {
 	let mut visited = BTreeSet::new();
 	let mut pending = program
-		.regions
-		.iter()
-		.map(|region| region.entry)
+		.signatures()
+		.filter_map(|region| region.body.entry())
 		.collect::<Vec<_>>();
 	while let Some(id) = pending.pop() {
 		if !visited.insert(id) {
@@ -113,13 +109,13 @@ fn reachable(program: &Program) -> BTreeSet<BlockId> {
 	}
 	visited
 }
-fn entries(
-	context: &Context<'_>,
+fn entries<R: Owner>(
+	context: &Context<'_, R>,
 	predecessors: &BTreeMap<BlockId, BTreeSet<BlockId>>,
 	reachable: &BTreeSet<BlockId>,
 ) -> Result<BTreeMap<BlockId, Assigned>, SemanticError> {
 	let mut universe = Assigned::default();
-	for slot in &context.program.slots {
+	for slot in context.program.slots {
 		if !matches!(slot.ty, Type::Qubit(_)) {
 			universe.write(slot.id, Vec::new());
 		}
@@ -144,12 +140,11 @@ fn entries(
 		{
 			let region = context
 				.program
-				.regions
-				.get(block.region.index())
+				.get(block.region)
 				.ok_or_else(|| SemanticError::invalid("missing definite-assignment region"))?;
-			let mut state = if region.entry == block.id {
+			let mut state = if region.body.entry() == Some(block.id) {
 				let mut initial = Assigned::default();
-				for parameter in &region.parameters {
+				for parameter in region.parameters {
 					if context
 						.program
 						.slots
@@ -186,7 +181,11 @@ fn entries(
 		}
 	}
 }
-fn check(context: &Context<'_>, item: &Instruction, state: &Assigned) -> Result<(), SemanticError> {
+fn check<R: Owner>(
+	context: &Context<'_, R>,
+	item: &Instruction<R>,
+	state: &Assigned,
+) -> Result<(), SemanticError> {
 	match &item.kind {
 		K::Store { place, .. } => {
 			if !place.indices.is_empty() && !state.allocated.contains(&place.slot) {
@@ -208,9 +207,9 @@ fn check(context: &Context<'_>, item: &Instruction, state: &Assigned) -> Result<
 	}
 	Ok(())
 }
-fn transfer(
-	context: &Context<'_>,
-	item: &Instruction,
+fn transfer<R: Owner>(
+	context: &Context<'_, R>,
+	item: &Instruction<R>,
 	state: &mut Assigned,
 ) -> Result<(), SemanticError> {
 	match &item.kind {
@@ -228,7 +227,7 @@ fn transfer(
 	}
 	Ok(())
 }
-fn shape(context: &Context<'_>, slot: SlotId) -> Result<Vec<usize>, SemanticError> {
+fn shape<R: Owner>(context: &Context<'_, R>, slot: SlotId) -> Result<Vec<usize>, SemanticError> {
 	let slot = context
 		.program
 		.slots
@@ -241,7 +240,10 @@ fn shape(context: &Context<'_>, slot: SlotId) -> Result<Vec<usize>, SemanticErro
 		_ => Vec::new(),
 	})
 }
-fn path(context: &Context<'_>, place: &Place) -> Result<(Vec<usize>, bool), SemanticError> {
+fn path<R: Owner>(
+	context: &Context<'_, R>,
+	place: &Place,
+) -> Result<(Vec<usize>, bool), SemanticError> {
 	let shape = shape(context, place.slot)?;
 	let mut path = Vec::new();
 	for (position, index) in place.indices.iter().enumerate() {
@@ -256,7 +258,11 @@ fn path(context: &Context<'_>, place: &Place) -> Result<(Vec<usize>, bool), Sema
 	}
 	Ok((path, true))
 }
-fn require(context: &Context<'_>, state: &Assigned, place: &Place) -> Result<(), SemanticError> {
+fn require<R: Owner>(
+	context: &Context<'_, R>,
+	state: &Assigned,
+	place: &Place,
+) -> Result<(), SemanticError> {
 	let (prefix, _) = path(context, place)?;
 	let facts = state.written.get(&place.slot);
 	if facts.is_some_and(|facts| facts.iter().any(|path| prefix.starts_with(path))) {

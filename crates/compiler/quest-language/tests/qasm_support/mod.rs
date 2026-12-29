@@ -65,6 +65,14 @@ fn statements(body: &mut [Statement]) {
 			| StatementKind::Break
 			| StatementKind::Continue
 			| StatementKind::End => {}
+			StatementKind::Routine {
+				arity,
+				capture_span,
+				..
+			} => {
+				*capture_span = None;
+				expression(arity);
+			}
 			StatementKind::Oracle { arity: value, .. }
 			| StatementKind::Alias { value, .. }
 			| StatementKind::Reset(value)
@@ -109,11 +117,11 @@ fn statements(body: &mut [Statement]) {
 				}
 			}
 			StatementKind::GateDeclaration { body, .. } => statements(body),
-			StatementKind::Subroutine {
-				parameters,
-				result,
-				body,
-				..
+			StatementKind::ProcedureImport {
+				parameters, result, ..
+			}
+			| StatementKind::Subroutine {
+				parameters, result, ..
 			} => {
 				for parameter in parameters {
 					ty(&mut parameter.ty);
@@ -121,7 +129,9 @@ fn statements(body: &mut [Statement]) {
 				if let Some(result) = result {
 					ty(result);
 				}
-				statements(body);
+				if let StatementKind::Subroutine { body, .. } = &mut statement.kind {
+					statements(body);
+				}
 			}
 			StatementKind::If {
 				condition,

@@ -39,36 +39,32 @@ pub enum FiniteOperation {
 		expected: bool,
 		operation: Box<Self>,
 	},
+	/// A call into the structured declaration bank with its bound actuals.
+	#[cfg_attr(feature = "serde", serde(skip))]
+	Call {
+		declaration: usize,
+		arguments: Vec<usize>,
+		targets: Vec<usize>,
+		controls: Vec<(usize, bool)>,
+		adjoint: bool,
+		repeat: ssa::RepeatCount,
+	},
 }
 impl FiniteOperation {
 	pub(crate) fn check_depth(&self, remaining: usize) -> Result<(), SemanticError> {
-		if remaining == 0 {
-			return Err(SemanticError::budget("finite fragment nesting"));
-		}
-		if let Self::Conditional { operation, .. } = self {
-			operation.check_depth(remaining.saturating_sub(1))?;
-		}
-		Ok(())
+		self.capture_indices(remaining).map(|_| ())
 	}
-}
-fn collect(
-	op: &FiniteOperation,
-	remaining: usize,
-) -> Result<BTreeMap<usize, Option<ssa::ValueId>>, SemanticError> {
-	op.check_depth(remaining)?;
-	let mut captures = BTreeMap::new();
-	match op {
-		FiniteOperation::Gate { arguments, .. } => {
-			for index in arguments {
-				captures.insert(*index, None);
-			}
+
+	fn capture_indices(&self, remaining: usize) -> Result<&[usize], SemanticError> {
+		let next = remaining
+			.checked_sub(1)
+			.ok_or_else(|| SemanticError::budget("finite fragment nesting"))?;
+		match self {
+			Self::Gate { arguments, .. } | Self::Call { arguments, .. } => Ok(arguments),
+			Self::Conditional { operation, .. } => operation.capture_indices(next),
+			_ => Ok(&[]),
 		}
-		FiniteOperation::Conditional { operation, .. } => {
-			captures.extend(collect(operation, remaining.saturating_sub(1))?);
-		}
-		_ => {}
 	}
-	Ok(captures)
 }
 impl Compiler {
 	pub(super) fn finite_fragment(
@@ -106,7 +102,9 @@ impl Compiler {
 		// Evaluate captures once before the fragment; every use has one dominating definition.
 		let mut captures = BTreeMap::new();
 		for operation in operations {
-			captures.extend(collect(operation, self.limits.call_depth.min(256))?);
+			for &index in operation.capture_indices(self.limits.call_depth.min(256))? {
+				captures.insert(index, None);
+			}
 		}
 		for (index, value) in &mut captures {
 			let ty = Type::Scalar(ScalarType::Float(FloatWidth::F64));
@@ -187,6 +185,67 @@ impl Compiler {
 					span,
 				)
 			}
+			F::Call {
+				declaration,
+				arguments,
+				targets,
+				controls,
+				adjoint,
+				repeat,
+			} => {
+				let import = self
+					.imports
+					.get(*declaration)
+					.ok_or_else(|| SemanticError::invalid("unknown finite routine declaration"))?;
+				let super::compile::ImportInterface::Gate { width, angles } = import.interface
+				else {
+					return Err(SemanticError::invalid(
+						"finite call requires a coherent routine",
+					));
+				};
+				if width != targets.len() || angles != arguments.len() {
+					return Err(SemanticError::invalid("finite call interface mismatch"));
+				}
+				let actuals =
+					arguments
+						.iter()
+						.map(|index| {
+							Ok(draft::CallArgument::Value(
+								captures.get(index).copied().flatten().ok_or_else(|| {
+									SemanticError::invalid("finite capture missing")
+								})?,
+							))
+						})
+						.chain(targets.iter().map(|q| {
+							Ok(draft::CallArgument::Reference {
+								place: place(qubits, *q)?,
+								mutable: true,
+							})
+						}))
+						.collect::<Result<Vec<_>, SemanticError>>()?;
+				let modifiers = controls
+					.iter()
+					.map(|(_, positive)| ssa::GateModifier::Control {
+						positive: *positive,
+						count: 1,
+					})
+					.chain(adjoint.then_some(ssa::GateModifier::Adjoint))
+					.collect();
+				self.effect(
+					K::Call {
+						region: import.region,
+						arguments: actuals,
+						controls: controls
+							.iter()
+							.map(|(q, _)| place(qubits, *q))
+							.collect::<Result<_, _>>()?,
+						modifiers,
+						repeat: *repeat,
+						memory: self.memory,
+					},
+					span,
+				)
+			}
 			F::Oracle {
 				capture,
 				targets,
@@ -217,7 +276,7 @@ impl Compiler {
 						let params = (0..targets.len())
 							.map(|i| (format!("q{i}"), Type::Qubit(1), true, true))
 							.collect();
-						self.declare_function(&name, params, Type::Void, true, &[])?;
+						self.declare_function(&name, params, Type::Void, true, Some(&[]))?;
 						let region = self.program.regions.last_mut().ok_or_else(|| {
 							SemanticError::invalid("missing finite oracle region")
 						})?;
@@ -264,6 +323,7 @@ impl Compiler {
 				self.effect(
 					K::Call {
 						region,
+						repeat: ssa::RepeatCount::ONE,
 						arguments,
 						controls: places,
 						modifiers,
@@ -350,6 +410,7 @@ impl Compiler {
 					condition,
 					if *expected { then_block } else { join },
 					if *expected { join } else { then_block },
+					span,
 				)?;
 				self.switch_block(then_block)?;
 				self.finite_operation(operation, qubits, bits, captures, span)?;

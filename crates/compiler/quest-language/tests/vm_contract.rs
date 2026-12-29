@@ -912,3 +912,36 @@ fn user_gate_angle_arguments_use_radians_without_permitting_float_casts() -> Res
 	)?;
 	Ok(())
 }
+
+#[gtest]
+fn static_gate_choices_keep_signed_counts_and_the_original_source_steps() -> Result<()> {
+	let program = compile(
+		"gate choose q {
+            if (sqrt(4.0) == 2.0) { pow(-int(sqrt(4.0))) @ s q; }
+            else { rz(1.0 / 0.0) q; }
+        } qubit q; choose q;",
+	)?;
+	let mut backend = RecordingBackend::default();
+	let result = Interpreter::default().run(&program, &mut backend, &RunInputs::default(), &[])?;
+	verify_eq!(backend.gates.len(), 2)?;
+	verify_true!(
+		backend
+			.gates
+			.iter()
+			.all(|gate| gate.gate == GateKind::S && gate.inverse)
+	)?;
+	// Main uses five steps. The gate uses one frame, three blocks and their
+	// terminators, nine instructions, two dispatches and two replays.
+	verify_eq!(result.steps, 25)
+}
+
+#[gtest]
+fn static_gate_expressions_can_select_a_literal_bit_or_array_element() -> Result<()> {
+	let program = compile(
+		r#"gate pick q { if (bool("01"[0])) { pow({{1, 2}, {3, 4}}[0, -1]) @ x q; } } qubit q; pick q;"#,
+	)?;
+	let mut backend = RecordingBackend::default();
+	Interpreter::default().run(&program, &mut backend, &RunInputs::default(), &[])?;
+	verify_eq!(backend.gates.len(), 2)?;
+	verify_true!(backend.gates.iter().all(|gate| gate.gate == GateKind::X))
+}

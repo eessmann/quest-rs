@@ -1,6 +1,14 @@
 //! Optional certified candidate stages for verified structured SSA.
 mod common;
 mod linear;
+#[cfg_attr(
+	not(test),
+	expect(
+		dead_code,
+		reason = "checked publication awaits the public stage switch"
+	)
+)]
+mod publication;
 mod synthesis;
 #[cfg(feature = "workers")]
 mod zx;
@@ -80,7 +88,7 @@ mod tests {
 					controls,
 				}],
 			};
-			let lowered = lower(&sequence, &wires, None, Limits::default())?;
+			let lowered = lower(&sequence, &wires, (0, None), Limits::default())?;
 			expect_eq!(lowered.len(), 6);
 			let reconstructed = as_sequence(&lowered, &wires).expect("exact lowering");
 			quest_math::verify_exact(&reconstructed, &sequence, Limits::default())?;

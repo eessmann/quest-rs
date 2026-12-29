@@ -7,7 +7,7 @@ use crate::semantic::draft::InstructionKind as K;
 use crate::{
 	classical::{FloatWidth, ScalarType, ScalarValue, Width},
 	ssa::{self, Type, ValueId},
-	syntax::{self, Expression, ExpressionKind as E},
+	syntax::{self, BinaryOperator as B, Expression, ExpressionKind as E},
 };
 
 impl Compiler {
@@ -27,112 +27,140 @@ impl Compiler {
 			.ok_or_else(|| SemanticError::budget("expression depth overflow"))?;
 		let result = self.expression_inner(expression);
 		self.depth = self.depth.saturating_sub(1);
-		result.map_err(|mut error| {
-			if error.span.is_none() {
-				error.span = expression.span;
-			}
-			error
-		})
+		result.map_err(|error| error.at(expression.span))
 	}
+	// Keep node emission and its temporaries outside the recursive dispatch frame.
 	fn expression_inner(&mut self, expression: &Expression) -> Result<ValueId, SemanticError> {
 		let span = expression.span;
 		match &expression.kind {
-			E::Number(_) | E::BitString(_) | E::Bool(_) => {
-				let value = self.const_eval(expression)?;
-				self.emit_one(K::Constant(value), Type::Scalar(value.ty()), span)
-			}
-			E::Name(name) => self.name_expression(name, expression),
-			E::Capture(index) => self.emit_one(
-				K::Capture {
-					index: *index,
-					ty: Type::Scalar(ScalarType::Float(FloatWidth::F64)),
-				},
-				Type::Scalar(ScalarType::Float(FloatWidth::F64)),
-				span,
-			),
-			E::Unary(operator, value) => {
-				let value = self.expr(value)?;
-				let Type::Scalar(ty) = self.ty(value)? else {
-					return Err(SemanticError::new(
-						ErrorKind::Type,
-						"unary operand must be scalar",
-					));
-				};
-				let result = ty.unary_result(*operator).map_err(SemanticError::from)?;
-				self.emit_one(
-					K::Unary {
-						operator: *operator,
-						value,
-					},
-					Type::Scalar(result),
-					span,
-				)
+			E::Unary(operator, value) => self.unary(*operator, value, span),
+			E::Binary(operator @ (B::And | B::Or), left, right) => {
+				self.short_circuit(*operator, left, right, span)
 			}
 			E::Binary(operator, left, right) => {
-				if matches!(
-					operator,
-					syntax::BinaryOperator::And | syntax::BinaryOperator::Or
-				) {
-					return self.short_circuit(*operator, left, right, span);
-				}
-				let left = self.expr(left)?;
-				let right = self.expr(right)?;
-				let ty = super::binary_type(*operator, self.ty(left)?, self.ty(right)?)?;
-				self.emit_one(
-					K::Binary {
-						operator: *operator,
-						left,
-						right,
-					},
-					ty,
-					span,
-				)
+				self.binary_expression(*operator, left, right, span)
 			}
-			E::Index(_, _) if self.is_place(expression) => {
-				let binding = self.place(expression)?;
-				self.emit_one(
-					K::Load {
-						place: binding.place,
-						memory: self.memory,
-					},
-					binding.ty,
-					span,
-				)
-			}
-			E::Index(value, index) => {
-				let value = self.expr(value)?;
-				let index = self.expr(index)?;
-				let ty = self
-					.ty(value)?
-					.indexed()
-					.ok_or_else(|| SemanticError::new(ErrorKind::Type, "value is not indexable"))?;
-				self.emit_one(K::Index { value, index }, ty, span)
-			}
+			E::Index(_, _) if self.is_place(expression) => self.load(expression),
+			E::Index(value, index) => self.index(value, index, span),
 			E::Call(name, arguments) => self
-				.call(name, arguments, Vec::new(), Vec::new(), span)?
-				.ok_or_else(|| {
-					SemanticError::new(ErrorKind::Type, "void subroutine used as expression")
+				.call(name, arguments, Vec::new(), Vec::new(), span)
+				.and_then(|value| {
+					value.ok_or_else(|| {
+						SemanticError::new(ErrorKind::Type, "void subroutine used as expression")
+					})
 				}),
-			E::Cast(ty, value) => {
-				let Type::Scalar(ty) = self.resolve_type(ty)? else {
-					return Err(SemanticError::new(
-						ErrorKind::Type,
-						"cast target must be scalar",
-					));
-				};
-				let value = self.expr(value)?;
-				if !matches!(self.ty(value)?, Type::Scalar(source) if source.can_explicitly_cast_to(ty))
-				{
-					return Err(SemanticError::new(
-						ErrorKind::Type,
-						"explicit cast is not defined for these scalar categories or widths",
-					));
-				}
-				self.emit_one(K::Cast { value, ty }, Type::Scalar(ty), span)
-			}
+			E::Cast(ty, value) => self.cast(ty, value, span),
 			E::Measure(value) => self.measure_expression(value, span),
 			E::Array(values) => self.array(values, span),
+			E::Name(name) => self.name_expression(name, expression),
+			E::Number(_) | E::BitString(_) | E::Bool(_) => self.constant_expression(expression),
+			E::Capture(index) => self.capture_expression(*index, span),
 		}
+	}
+	fn constant_expression(&mut self, expression: &Expression) -> Result<ValueId, SemanticError> {
+		let value = self.const_eval(expression)?;
+		self.emit_one(
+			K::Constant(value),
+			Type::Scalar(value.ty()),
+			expression.span,
+		)
+	}
+	fn capture_expression(
+		&mut self,
+		index: usize,
+		span: Option<crate::SourceSpan>,
+	) -> Result<ValueId, SemanticError> {
+		let ty = Type::Scalar(ScalarType::Float(FloatWidth::F64));
+		self.emit_one(
+			K::Capture {
+				index,
+				ty: ty.clone(),
+			},
+			ty,
+			span,
+		)
+	}
+	fn unary(
+		&mut self,
+		operator: syntax::UnaryOperator,
+		value: &Expression,
+		span: Option<crate::SourceSpan>,
+	) -> Result<ValueId, SemanticError> {
+		let value = self.expr(value)?;
+		let Type::Scalar(ty) = self.ty(value)? else {
+			return Err(SemanticError::new(
+				ErrorKind::Type,
+				"unary operand must be scalar",
+			));
+		};
+		let result = ty.unary_result(operator).map_err(SemanticError::from)?;
+		self.emit_one(K::Unary { operator, value }, Type::Scalar(result), span)
+	}
+	fn binary_expression(
+		&mut self,
+		operator: syntax::BinaryOperator,
+		left: &Expression,
+		right: &Expression,
+		span: Option<crate::SourceSpan>,
+	) -> Result<ValueId, SemanticError> {
+		let left = self.expr(left)?;
+		let right = self.expr(right)?;
+		let ty = super::binary_type(operator, self.ty(left)?, self.ty(right)?)?;
+		self.emit_one(
+			K::Binary {
+				operator,
+				left,
+				right,
+			},
+			ty,
+			span,
+		)
+	}
+	fn load(&mut self, expression: &Expression) -> Result<ValueId, SemanticError> {
+		let binding = self.place(expression)?;
+		self.emit_one(
+			K::Load {
+				place: binding.place,
+				memory: self.memory,
+			},
+			binding.ty,
+			expression.span,
+		)
+	}
+	fn index(
+		&mut self,
+		value: &Expression,
+		index: &Expression,
+		span: Option<crate::SourceSpan>,
+	) -> Result<ValueId, SemanticError> {
+		let value = self.expr(value)?;
+		let index = self.expr(index)?;
+		let ty = self
+			.ty(value)?
+			.indexed()
+			.ok_or_else(|| SemanticError::new(ErrorKind::Type, "value is not indexable"))?;
+		self.emit_one(K::Index { value, index }, ty, span)
+	}
+	fn cast(
+		&mut self,
+		ty: &syntax::Type,
+		value: &Expression,
+		span: Option<crate::SourceSpan>,
+	) -> Result<ValueId, SemanticError> {
+		let Type::Scalar(ty) = self.resolve_type(ty)? else {
+			return Err(SemanticError::new(
+				ErrorKind::Type,
+				"cast target must be scalar",
+			));
+		};
+		let value = self.expr(value)?;
+		if !matches!(self.ty(value)?, Type::Scalar(source) if source.can_explicitly_cast_to(ty)) {
+			return Err(SemanticError::new(
+				ErrorKind::Type,
+				"explicit cast is not defined for these scalar categories or widths",
+			));
+		}
+		self.emit_one(K::Cast { value, ty }, Type::Scalar(ty), span)
 	}
 	fn name_expression(
 		&mut self,
@@ -142,8 +170,7 @@ impl Compiler {
 		let span = expression.span;
 
 		if matches!(name, "pi" | "π" | "tau" | "τ" | "euler" | "ℇ") {
-			let value = self.const_eval(expression)?;
-			return self.emit_one(K::Constant(value), Type::Scalar(value.ty()), span);
+			return self.constant_expression(expression);
 		}
 		let binding = self.binding(name)?;
 		if let Some(value) = binding.constant {
@@ -237,24 +264,33 @@ impl Compiler {
 		ty: &Type,
 	) -> Result<ValueId, SemanticError> {
 		if let (E::Array(elements), Type::Array { dimensions, .. }) = (&expression.kind, ty) {
-			if dimensions.first().copied() != Some(elements.len()) {
-				return Err(SemanticError::new(
-					ErrorKind::Type,
-					"array literal shape mismatch",
-				));
-			}
-			let element_type = ty.indexed().ok_or_else(|| {
-				SemanticError::new(ErrorKind::Type, "array literal requires element type")
-			})?;
-			let values = elements
-				.iter()
-				.map(|element| self.expr_as(element, &element_type))
-				.collect::<Result<Vec<_>, _>>()?;
-			self.emit_one(K::Array { values }, ty.clone(), expression.span)
+			self.array_as(elements, dimensions, ty, expression.span)
 		} else {
 			let value = self.expr(expression)?;
 			self.coerce(value, ty, expression.span)
 		}
+	}
+	fn array_as(
+		&mut self,
+		elements: &[Expression],
+		dimensions: &[usize],
+		ty: &Type,
+		span: Option<crate::SourceSpan>,
+	) -> Result<ValueId, SemanticError> {
+		if dimensions.first().copied() != Some(elements.len()) {
+			return Err(SemanticError::new(
+				ErrorKind::Type,
+				"array literal shape mismatch",
+			));
+		}
+		let element_type = ty.indexed().ok_or_else(|| {
+			SemanticError::new(ErrorKind::Type, "array literal requires element type")
+		})?;
+		let values = elements
+			.iter()
+			.map(|element| self.expr_as(element, &element_type))
+			.collect::<Result<Vec<_>, _>>()?;
+		self.emit_one(K::Array { values }, ty.clone(), span)
 	}
 	pub fn require_constant(&self, expression: &Expression) -> Result<(), SemanticError> {
 		if let E::Array(elements) = &expression.kind {
@@ -368,40 +404,35 @@ impl Compiler {
 				.get(parameter.index())
 				.cloned()
 				.ok_or_else(|| SemanticError::invalid("missing parameter slot"))?;
-			if slot.reference {
-				let binding = self.place(argument)?;
-				let compatible = binding.ty == slot.ty
-					|| (region.gate
-						&& matches!((&slot.ty, &binding.ty), (Type::Qubit(1), Type::Qubit(count)) if *count > 0));
-				if !compatible
-					|| (slot.mutable && !binding.mutable && !matches!(binding.ty, Type::Qubit(_)))
-				{
-					return Err(SemanticError::new(
-						ErrorKind::Alias,
-						"reference type or mutability mismatch",
-					));
-				}
-				actual.push(draft::CallArgument::Reference {
-					place: binding.place,
-					mutable: slot.mutable,
-				});
+			let value = if slot.reference {
+				self.reference_argument(argument, &slot, region.gate)?
+			} else if region.gate {
+				draft::CallArgument::Value(self.gate_parameter(argument)?)
 			} else {
-				let value = if region.gate {
-					self.gate_parameter(argument)?
-				} else {
-					self.expr_as(argument, &slot.ty)?
-				};
-				actual.push(draft::CallArgument::Value(value));
-			}
+				draft::CallArgument::Value(self.expr_as(argument, &slot.ty)?)
+			};
+			actual.push(value);
 		}
+		self.emit_call(id, region.result, actual, controls, modifiers, span)
+	}
+	fn emit_call(
+		&mut self,
+		id: ssa::RegionId,
+		result: Type,
+		actual: Vec<draft::CallArgument>,
+		controls: Vec<ssa::Place>,
+		modifiers: Vec<ssa::GateModifier>,
+		span: Option<crate::SourceSpan>,
+	) -> Result<Option<ValueId>, SemanticError> {
 		let mut results = Vec::new();
-		if region.result != Type::Void {
-			results.push(region.result);
+		if result != Type::Void {
+			results.push(result);
 		}
 		results.push(Type::Memory);
 		let values = self.emit(
 			K::Call {
 				region: id,
+				repeat: crate::ssa::RepeatCount::ONE,
 				arguments: actual,
 				controls,
 				modifiers,
@@ -414,6 +445,29 @@ impl Compiler {
 			values.first().copied()
 		} else {
 			None
+		})
+	}
+	fn reference_argument(
+		&mut self,
+		argument: &Expression,
+		slot: &ssa::Slot,
+		gate: bool,
+	) -> Result<draft::CallArgument, SemanticError> {
+		let binding = self.place(argument)?;
+		let compatible = binding.ty == slot.ty
+			|| (gate
+				&& matches!((&slot.ty, &binding.ty), (Type::Qubit(1), Type::Qubit(count)) if *count > 0));
+		if !compatible
+			|| (slot.mutable && !binding.mutable && !matches!(binding.ty, Type::Qubit(_)))
+		{
+			return Err(SemanticError::new(
+				ErrorKind::Alias,
+				"reference type or mutability mismatch",
+			));
+		}
+		Ok(draft::CallArgument::Reference {
+			place: binding.place,
+			mutable: slot.mutable,
 		})
 	}
 	fn gate_parameter(&mut self, argument: &Expression) -> Result<ValueId, SemanticError> {
@@ -446,10 +500,18 @@ impl Compiler {
 		arguments: &[Expression],
 		span: Option<crate::SourceSpan>,
 	) -> Result<ValueId, SemanticError> {
-		let values = arguments
-			.iter()
-			.map(|argument| self.expr(argument))
-			.collect::<Result<Vec<_>, _>>()?;
+		let mut values = Vec::new();
+		for argument in arguments {
+			values.push(self.expr(argument)?);
+		}
+		self.emit_builtin(name, values, span)
+	}
+	fn emit_builtin(
+		&mut self,
+		name: &str,
+		values: Vec<ValueId>,
+		span: Option<crate::SourceSpan>,
+	) -> Result<ValueId, SemanticError> {
 		let types = values
 			.iter()
 			.map(|id| {
@@ -481,6 +543,16 @@ impl Compiler {
 		span: Option<crate::SourceSpan>,
 	) -> Result<ValueId, SemanticError> {
 		let left = self.expr(left)?;
+		let (binding, merge) = self.begin_short_circuit(operator, left, span)?;
+		let value = self.expr(right)?;
+		self.finish_short_circuit(binding, merge, value, span)
+	}
+	fn begin_short_circuit(
+		&mut self,
+		operator: syntax::BinaryOperator,
+		left: ValueId,
+		span: Option<crate::SourceSpan>,
+	) -> Result<(Binding, ssa::BlockId), SemanticError> {
 		if self.ty(left)? != &Type::Scalar(ScalarType::Bool) {
 			return Err(SemanticError::new(
 				ErrorKind::Type,
@@ -506,12 +578,20 @@ impl Compiler {
 		let rhs = self.new_block()?;
 		let merge = self.new_block()?;
 		if operator == syntax::BinaryOperator::And {
-			self.branch(left, rhs, merge)?;
+			self.branch(left, rhs, merge, span)?;
 		} else {
-			self.branch(left, merge, rhs)?;
+			self.branch(left, merge, rhs, span)?;
 		}
 		self.switch_block(rhs)?;
-		let value = self.expr(right)?;
+		Ok((binding, merge))
+	}
+	fn finish_short_circuit(
+		&mut self,
+		binding: Binding,
+		merge: ssa::BlockId,
+		value: ValueId,
+		span: Option<crate::SourceSpan>,
+	) -> Result<ValueId, SemanticError> {
 		if self.ty(value)? != &binding.ty {
 			return Err(SemanticError::new(
 				ErrorKind::Type,
@@ -682,9 +762,18 @@ impl Compiler {
 		}
 	}
 	pub fn resolve_type(&self, ty: &syntax::Type) -> Result<Type, SemanticError> {
+		Self::resolve_type_with(ty, &|expr| self.positive_size(expr))
+	}
+
+	/// Builder signatures carry literal dimensions. Source declarations can
+	/// also use constants from the surrounding module.
+	pub(super) fn resolve_type_with(
+		ty: &syntax::Type,
+		size: &impl Fn(&Expression) -> Result<usize, SemanticError>,
+	) -> Result<Type, SemanticError> {
 		match ty {
 			syntax::Type::Scalar(kind, width) => {
-				let size = width.as_ref().map_or_else(
+				let size = width.as_deref().map_or_else(
 					|| {
 						Ok(if *kind == syntax::ScalarKind::Bit {
 							1
@@ -692,7 +781,7 @@ impl Compiler {
 							64
 						})
 					},
-					|expression| self.positive_size(expression),
+					size,
 				)?;
 				if *kind == syntax::ScalarKind::Bool {
 					if width.is_some() {
@@ -726,26 +815,19 @@ impl Compiler {
 				};
 				Ok(Type::Scalar(scalar))
 			}
-			syntax::Type::Qubit(size) => {
-				Ok(Type::Qubit(size.as_ref().map_or(Ok(1), |expression| {
-					self.positive_size(expression)
-				})?))
-			}
+			syntax::Type::Qubit(count) => Ok(Type::Qubit(count.as_deref().map_or(Ok(1), size)?)),
 			syntax::Type::Array {
 				element,
 				dimensions,
 				..
 			} => {
-				let Type::Scalar(element) = self.resolve_type(element)? else {
+				let Type::Scalar(element) = Self::resolve_type_with(element, size)? else {
 					return Err(SemanticError::new(
 						ErrorKind::Type,
 						"array element type must be scalar",
 					));
 				};
-				let dimensions = dimensions
-					.iter()
-					.map(|dimension| self.positive_size(dimension))
-					.collect::<Result<Vec<_>, _>>()?;
+				let dimensions = dimensions.iter().map(size).collect::<Result<Vec<_>, _>>()?;
 				if dimensions.is_empty() {
 					return Err(SemanticError::new(
 						ErrorKind::Type,

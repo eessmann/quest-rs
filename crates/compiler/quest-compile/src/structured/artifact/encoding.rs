@@ -1,7 +1,7 @@
 //! Canonical JSON encodings for angles, matrices, payloads, and oracle bodies.
 use super::{ArtifactError, ArtifactLimits, Result, invalid};
 use crate::{
-	Angle, BoundAngleTarget, BoundGate, Control, ControlState, Gate, MatrixPolicy,
+	Angle, BoundAngleTarget, BoundGate, Control, ControlState, Gate, KrausChannel, MatrixPolicy,
 	NumericalOperator, Operation, OracleFragment, QuantumPayload, QuantumRegionBuilder,
 };
 use serde::{Deserialize, Serialize};
@@ -9,6 +9,11 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum AngleData {
+	/// Exact multiple of pi, distinct from an affine source with zero radians.
+	RationalPi {
+		numerator: String,
+		denominator: String,
+	},
 	Opaque {
 		bits: u64,
 	},
@@ -20,17 +25,33 @@ pub enum AngleData {
 	},
 }
 impl AngleData {
+	// The original publication still stores an affine pair for every exact value.
+	pub(super) fn affine_target(target: &BoundAngleTarget) -> Self {
+		if let BoundAngleTarget::RationalPi {
+			numerator,
+			denominator,
+		} = target
+		{
+			Self::Affine {
+				radians_numerator: "0".into(),
+				radians_denominator: "1".into(),
+				pi_numerator: numerator.to_string(),
+				pi_denominator: denominator.to_string(),
+			}
+		} else {
+			Self::target(target)
+		}
+	}
+
 	pub(super) fn target(target: &BoundAngleTarget) -> Self {
 		match target {
 			BoundAngleTarget::DyadicRadians { bits } => Self::Opaque { bits: *bits },
 			BoundAngleTarget::RationalPi {
 				numerator,
 				denominator,
-			} => Self::Affine {
-				radians_numerator: "0".into(),
-				radians_denominator: "1".into(),
-				pi_numerator: numerator.to_string(),
-				pi_denominator: denominator.to_string(),
+			} => Self::RationalPi {
+				numerator: numerator.to_string(),
+				denominator: denominator.to_string(),
 			},
 			BoundAngleTarget::AffinePi {
 				radians_numerator,
@@ -53,6 +74,10 @@ impl AngleData {
 			quest_math::encoding::parse_rational(n, d).map_err(invalid)
 		}
 		Ok(match self {
+			Self::RationalPi {
+				numerator,
+				denominator,
+			} => Angle::rational_pi(ratio(numerator, denominator)?).map_err(invalid)?,
 			Self::Opaque { bits } => Angle::radians(f64::from_bits(*bits)).map_err(invalid)?,
 			Self::Affine {
 				radians_numerator,
@@ -131,8 +156,8 @@ pub(super) enum PayloadData {
 	},
 }
 impl PayloadData {
-	pub(super) fn encode(payload: &QuantumPayload) -> Result<Self> {
-		Ok(match payload {
+	pub(super) fn encode(payload: &QuantumPayload) -> Self {
+		match payload {
 			QuantumPayload::Matrix {
 				matrix,
 				control_states,
@@ -140,24 +165,11 @@ impl PayloadData {
 				matrix: MatrixData::encode(matrix),
 				controls: control_states.to_vec(),
 			},
-			QuantumPayload::Channel { kraus } => {
-				let tolerance = match quest_language::matrix::check_channel(
-					kraus,
-					0.0,
-					MatrixPolicy::default(),
-				) {
-					Ok(()) => 0.0,
-					Err(quest_language::matrix::Error::ChannelCompleteness {
-						residual, ..
-					}) => residual,
-					Err(error) => return Err(crate::Error::from(error).into()),
-				};
-				Self::Channel {
-					kraus: kraus.iter().map(MatrixData::encode).collect(),
-					tolerance: tolerance.to_bits(),
-				}
-			}
-		})
+			QuantumPayload::Channel(channel) => Self::Channel {
+				kraus: channel.operators().iter().map(MatrixData::encode).collect(),
+				tolerance: channel.tolerance().to_bits(),
+			},
+		}
 	}
 	pub(super) fn decode(self, limits: ArtifactLimits) -> Result<QuantumPayload> {
 		Ok(match self {
@@ -170,17 +182,16 @@ impl PayloadData {
 					.into_iter()
 					.map(|m| m.decode(limits))
 					.collect::<Result<Vec<_>>>()?;
-				quest_language::matrix::check_channel(
-					&kraus,
-					f64::from_bits(tolerance),
-					MatrixPolicy {
-						max_bytes: limits.matrix_bytes,
-					},
+				QuantumPayload::Channel(
+					KrausChannel::new(
+						kraus,
+						f64::from_bits(tolerance),
+						MatrixPolicy {
+							max_bytes: limits.matrix_bytes,
+						},
+					)
+					.map_err(crate::Error::from)?,
 				)
-				.map_err(crate::Error::from)?;
-				QuantumPayload::Channel {
-					kraus: kraus.into(),
-				}
 			}
 		})
 	}

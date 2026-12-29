@@ -2,7 +2,7 @@
 use super::common::{StructuredWorkerError, budget, lower};
 use crate::{
 	Error, LanguageError, OptimizerSnapshot, PassClaim, ScopedClaim,
-	structured::edit::{Editor, Replacement, StructuredOccurrence, Window},
+	structured::edit::{Editor, Graph, Replacement, StructuredOccurrence, Window},
 };
 use quest_language::{
 	GateKind as G,
@@ -13,6 +13,7 @@ use quest_language::{
 use quest_math::Limits;
 type Result<T> = std::result::Result<T, StructuredWorkerError>;
 
+pub(super) mod counts;
 mod synthesis;
 pub(super) use synthesis::synthesize_rotations;
 #[cfg(test)]
@@ -20,12 +21,20 @@ pub(super) use synthesis::trace_count;
 #[cfg(test)]
 mod tests;
 
-fn admit(source: &VerifiedProgram) -> Result<(usize, usize)> {
-	let bytes = source.retained_bytes().map_err(LanguageError::from)?;
-	let instructions = source.blocks().iter().try_fold(0usize, |n, b| {
+pub(super) fn admit(source: &impl Graph) -> Result<(usize, usize)> {
+	let bytes = source.table_bytes()?;
+	let mut instructions = source.blocks().iter().try_fold(0usize, |n, b| {
 		n.checked_add(b.instructions.len())
 			.ok_or_else(|| budget("worker IR instructions"))
 	})?;
+	for routine in source.routines() {
+		if let quest_language::ssa::RoutineBody::Coherent(body) = &routine.body {
+			instructions = instructions
+				.checked_add(body.instructions.len())
+				.and_then(|n| n.checked_add(body.phase.len()))
+				.ok_or_else(|| budget("worker IR instructions"))?;
+		}
+	}
 	if bytes > 8 * 1024 * 1024 || instructions > 16_384 {
 		return Err(budget("worker IR storage"));
 	}
@@ -36,7 +45,13 @@ fn editor<'a>(
 	captures: &[ScalarValue],
 	(bytes, instructions): (usize, usize),
 ) -> Result<Editor<'a>> {
-	let mut compile = CompileLimits::default();
+	let compile = reserve(CompileLimits::default(), bytes)?;
+	let mut editor = Editor::new(source, captures, compile, 2_000_000)?;
+	editor.work().charge(instructions)?;
+	Ok(editor)
+}
+
+pub(super) fn reserve(mut compile: CompileLimits, bytes: usize) -> Result<CompileLimits> {
 	// Reserve the pass's plans, owned interfaces and certificates before
 	// generation. There are at most 32 requests, 16,384 retained gates and
 	// one temporary lowering of at most 8,192 gates on at most four wires.
@@ -48,9 +63,7 @@ fn editor<'a>(
 		.storage_bytes
 		.checked_sub(reserve)
 		.ok_or(Error::StorageLimit)?;
-	let mut editor = Editor::new(source, captures, compile, 2_000_000)?;
-	editor.work().charge(instructions)?;
-	Ok(editor)
+	Ok(compile)
 }
 
 #[cfg(feature = "workers")]

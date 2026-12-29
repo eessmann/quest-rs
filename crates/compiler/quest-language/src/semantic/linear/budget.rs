@@ -10,7 +10,7 @@ pub(super) struct Values {
 	owner: ssa::ProgramId,
 	next: usize,
 	limits: CompileLimits,
-	nodes: usize,
+	pub(super) nodes: usize,
 	bytes: usize,
 }
 
@@ -27,7 +27,7 @@ fn check(kind: ResourceKind, used: usize, limit: usize) -> Result<(), SemanticEr
 	}
 }
 
-fn bytes(count: usize, item: usize) -> Result<usize, SemanticError> {
+pub(super) fn bytes(count: usize, item: usize) -> Result<usize, SemanticError> {
 	count
 		.checked_mul(item)
 		.ok_or_else(|| SemanticError::budget("linear promotion storage overflow"))
@@ -80,7 +80,7 @@ impl Values {
 		Ok(values)
 	}
 
-	fn charge(&mut self, nodes: usize, storage: usize) -> Result<(), SemanticError> {
+	pub(super) fn charge(&mut self, nodes: usize, storage: usize) -> Result<(), SemanticError> {
 		self.nodes = self
 			.nodes
 			.checked_add(nodes)

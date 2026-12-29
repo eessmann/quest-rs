@@ -2,6 +2,13 @@
 
 [ADR 0041](0041-prepare-gate-circuits-for-the-actual-deployment.md) preserves the separate CPU and coherent MPI preparation interfaces and one collective step per transform. It supersedes the assumption that all gate descriptions are locally available. Coordinate distributed inputs outside local admission. Only QuEST exchanges amplitudes for gates.
 
+Under [ADR 0042](0042-scope-each-distributed-job-to-one-rank-group.md)
+the distributed job owns the register and `PreparedCoherentProgram`.
+The latter retains the closed dispatch and frozen result from
+[compact preparation](0038-programs-run-and-are-prepared-without-expanding-routines.md).
+The CPU interpreter retains effectful execution and run inputs. Both
+use the same routine walk. Keep independent dense solver checks.
+
 ## Original scope
 
 Two CPU/collective pairs become one body, generic over the execution context, through the single-process step (ADR-0008):

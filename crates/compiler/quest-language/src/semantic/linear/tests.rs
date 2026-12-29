@@ -361,7 +361,7 @@ fn finite_fragment_preserves_oracle_control_and_payload_order_and_zero_qubit_pha
 }
 
 #[gtest]
-fn inverse_through_a_nested_numerical_oracle_can_fail_but_adjoint_cannot() -> Result<()> {
+fn power_through_a_nested_numerical_oracle_keeps_order_but_adjoint_does_not() -> Result<()> {
 	use crate::semantic::builder::{Builder, Modifier};
 	let mut builder = Builder::new()?;
 	let oracle = builder.oracle("num", 1, 0)?;
@@ -371,7 +371,6 @@ fn inverse_through_a_nested_numerical_oracle_can_fail_but_adjoint_cannot() -> Re
 	let q = builder.qubit("q", 1)?;
 	for modifier in [
 		Modifier::Adjoint,
-		Modifier::Inverse,
 		Modifier::Power(builder.integer::<64>(1)?),
 	] {
 		builder.call_gate(&outer, &[], std::slice::from_ref(&q), &[modifier])?;
@@ -387,7 +386,7 @@ fn inverse_through_a_nested_numerical_oracle_can_fail_but_adjoint_cannot() -> Re
 		.filter(|op| matches!(op.kind, K::Call { .. }))
 		.map(|op| op.order.is_some())
 		.collect::<Vec<_>>();
-	verify_eq!(orders, vec![false, true, true])
+	verify_eq!(orders, vec![false, true])
 }
 
 #[gtest]

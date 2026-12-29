@@ -18,10 +18,41 @@ fn index(index: i128, length: usize) -> Expected {
 	Value(ValueError::Index { index, length })
 }
 
+fn counted() -> Vec<Row> {
+	vec![
+		(&[("count", 2)], Complete),
+		(&[("count", -2)], Complete),
+		(&[("count", 0)], Complete),
+		(&[("count", 0), ("j", 0)], Alias),
+		(&[("count", 0), ("j", 2), ("i", 3)], index(2, 2)),
+		(&[("count", 0), ("i", 2)], index(2, 2)),
+	]
+}
+
+fn unsigned_power() -> Vec<Row> {
+	vec![
+		(&[("count", 0)], Complete),
+		(&[("count", 3)], Complete),
+		(&[("count", 1)], Complete),
+	]
+}
+
+fn nested_call() -> Vec<Row> {
+	vec![
+		(&[("theta", 0), ("count", 1)], Value(DivisionByZero)),
+		(&[("theta", 0), ("count", 0)], Value(DivisionByZero)),
+		(&[("theta", 1), ("count", 1)], Value(NonFinite)),
+		(&[("theta", 4), ("count", 1)], Complete),
+		(&[("theta", 4), ("count", 0)], Complete),
+	]
+}
+
 fn cases(id: &str) -> Result<Vec<Row>> {
 	let ok: Row = (&[], Complete);
 	let division = Value(DivisionByZero);
 	Ok(match id {
+		"counted" => counted(),
+		"unsigned-power" => unsigned_power(),
 		"zero-builtin" => vec![
 			ok,
 			(&[("i", 1), ("j", -1)], ZeroPowerAlias),
@@ -33,13 +64,20 @@ fn cases(id: &str) -> Result<Vec<Row>> {
 		"controlled-index" => {
 			vec![ok, (&[("i", -1)], Alias), (&[("i", -3)], index(-3, 2))]
 		}
-		"rz-division" | "rx-division" | "count-division" => vec![(&[], division)],
-		"buffered-barrier" => vec![(&[], BufferedBarrier)],
+		"qsvt-division" | "shared" | "worker-binding" | "rz-division" | "rx-division"
+		| "count-division" => {
+			vec![(&[], division)]
+		}
+		"qsvt-barrier" | "buffered-barrier" | "edited-barrier" | "pruned-barrier"
+		| "exact-barrier" => {
+			vec![(&[], BufferedBarrier)]
+		}
 		"missing-result" | "nested-end" => vec![(&[], MissingResult)],
-		"buffered-bound" => vec![(&[], index(1, 1))],
+		"qsvt-bound" | "buffered-bound" => vec![(&[], index(1, 1))],
 		"overflow" | "loop conversion" => vec![(&[], Value(Overflow))],
 		"nonfinite" => vec![(&[], Value(NonFinite))],
-		"buffered-alias" | "checked-barrier" | "duplicate-barrier" | "aliased-rows" => {
+		"qsvt-alias" | "bound-alias" | "buffered-alias" | "checked-barrier"
+		| "duplicate-barrier" | "aliased-rows" => {
 			vec![(&[], Alias)]
 		}
 		"quotient" => vec![
@@ -48,6 +86,7 @@ fn cases(id: &str) -> Result<Vec<Row>> {
 			(&[("divisor", 1)], index(2, 1)),
 		],
 		"array-overflow" => vec![(&[], index(3, 2))],
+		"projected-bound" => vec![(&[], index(2, 2))],
 		"unused-division" => vec![ok, (&[("d", 0)], division)],
 		"array-control" => vec![ok, (&[("i", -1)], Alias)],
 		"array-bound" => vec![ok, (&[("i", 1)], index(2, 2))],
@@ -56,6 +95,7 @@ fn cases(id: &str) -> Result<Vec<Row>> {
 			vec![ok, (&[("i", -1)], Complete), (&[("i", 2)], index(2, 2))]
 		}
 		"measured-divisor" | "divisor" => vec![ok, (&[("divisor", 0)], division)],
+		"nested-call" => nested_call(),
 		"nested" => vec![
 			(&[("index", 1)], division),
 			(&[("index", -2)], Alias),
@@ -104,7 +144,7 @@ fn cases(id: &str) -> Result<Vec<Row>> {
 		}
 		"switch" => vec![ok, (&[("x", 0)], Complete), (&[("x", 4)], Complete)],
 		"branch" => vec![ok, (&[("value", 0)], Complete)],
-		"default" => vec![ok],
+		"repeated-adjoint" | "default" => vec![ok],
 		_ => return Err(std::io::Error::other(format!("unknown scenario {id}")).into()),
 	})
 }
@@ -140,7 +180,27 @@ fn value(ty: &Type, n: i128, flag: bool) -> Result<ClassicalValue> {
 	Ok(ClassicalValue::Scalar(scalar))
 }
 
+pub(super) fn exercise_source(id: &str, module: crate::semantic::TypedModule) -> Result<usize> {
+	let checked =
+		crate::semantic::linked(module.syntax(), crate::semantic::CompileLimits::default())?;
+	let runnable = checked.runnable().or_fail()?;
+	let original = crate::vm::reference::comparison(module)?;
+	exercise_rows(id, &original, |values, expected| {
+		super::runner::exercise_source(&original, runnable, values, expected)
+	})
+}
+
 pub(super) fn exercise(id: &str, program: &crate::vm::reference::Comparison) -> Result<usize> {
+	exercise_rows(id, program, |values, expected| {
+		super::runner::exercise(program, values, expected).map(|_| ())
+	})
+}
+
+fn exercise_rows(
+	id: &str,
+	program: &crate::vm::reference::Comparison,
+	run: impl Fn(&RunInputs, &Expected) -> Result<()>,
+) -> Result<usize> {
 	let inputs = program
 		.draft
 		.slots
@@ -181,8 +241,7 @@ pub(super) fn exercise(id: &str, program: &crate::vm::reference::Comparison) -> 
 				};
 				values.insert(name, input)?;
 			}
-			super::runner::exercise(program, &values, &expected)
-				.with_failure_message(|| format!("inputs {values:?}"))?;
+			run(&values, &expected).with_failure_message(|| format!("inputs {values:?}"))?;
 		}
 		completed = completed.saturating_add(1);
 	}

@@ -247,6 +247,7 @@ fn synthesis_bounds_calls_and_exclusive_paths_but_keeps_unproved_counts_local() 
 		)?;
 		let expected =
 			count.map(|n| std::ops::Div::div(quest_math::RBig::from(n), quest_math::RBig::from(8)));
+		routines::check_bound(text, expected.as_ref())?;
 		verify_eq!(report.operator_error_bound(), expected.as_ref())
 			.with_failure_message(|| text.to_owned())?;
 		verify_eq!(
@@ -286,7 +287,7 @@ mod zx {
 	use quest_optimizer_protocol::{Outcome, ResponseEnvelope, VERSION};
 	use std::{fs, os::unix::fs::PermissionsExt};
 
-	fn worker(outcome: Outcome) -> Result<(tempfile::TempDir, Client)> {
+	pub(super) fn worker(outcome: Outcome) -> Result<(tempfile::TempDir, Client)> {
 		let dir = tempfile::tempdir()?;
 		let path = dir.path().join("worker");
 		let response = serde_json::to_string(&ResponseEnvelope {
@@ -538,3 +539,5 @@ fn native_synthesis_preserves_the_exact_capture_and_propagates_cancellation() ->
 	))?;
 	Ok(())
 }
+
+mod routines;

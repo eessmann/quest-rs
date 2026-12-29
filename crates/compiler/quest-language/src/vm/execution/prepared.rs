@@ -34,7 +34,7 @@ pub fn prepare_dispatch(
 	let (mut requests, used) =
 		reserve_occurrences(scratch, captures, limits.storage_bytes, candidates)?;
 	engine.storage_used = used;
-	let mut frame = classical_frame(program);
+	let mut frame = classical_frame(program).map_err(RuntimeError::bare)?;
 	for block in blocks {
 		if requests.len() == requests.capacity() {
 			break;

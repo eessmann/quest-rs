@@ -39,7 +39,13 @@ fn every_construction_site_has_a_disposition() -> Result<()> {
 				| "!loaded" | "!staged-source" | "!readonly" | "!alias" | "!invalid-procedure"
 				| "!over-budget" | "!unfinished" | "!invalid-cast" | "!unresolved" | "!pattern" => continue,
 				"@missing-handlers" => {
-					verify_true!(site.contains("#handlers_are_required_before_reset"))?;
+					// The finite test checks both selected calls directly.
+					// Neither unrelated main is the execution root.
+					verify_true!(
+						site.contains("#handlers_are_required_before_reset")
+							|| site
+								== "crates/compiler/quest-language/src/vm/coherent/tests/finite.rs#detached Builder"
+					)?;
 					continue;
 				}
 				"@power-limits" => {
@@ -64,7 +70,14 @@ fn every_construction_site_has_a_disposition() -> Result<()> {
 		("shared-expression", rotations(0.125, 3, 2)?),
 		("typed-rotation", rotations(0.25, 0, 1)?),
 		("adjoint", adjoint()?),
+		("select-conjugation", select_conjugation()?),
+		("opaque-pair", opaque_pair()?),
+		("worker-rotations", worker_rotations()?),
 		("increment", increment()?),
+		("artifact-input", artifact_input()?),
+		("artifact-h", artifact_h()?),
+		("artifact-float", artifact_float()?),
+		("artifact-rank", artifact_rank()?),
 		("update", update()?),
 		("observe", observe()?),
 		("ranked", ranked()?),
@@ -77,6 +90,56 @@ fn every_construction_site_has_a_disposition() -> Result<()> {
 		verify_true!(counts.insert(name, rows).is_none())?;
 	}
 	verify_eq!(counts, required)
+}
+
+// The compiler worker exercises an opaque pi rotation next to a
+// repeated select. Write out one complete use, including both outside
+// directions and both selector polarities, for the independent interpreter.
+fn worker_rotations() -> Result<Builder> {
+	let mut b = Builder::new()?;
+	let q = b.qubit("q", 1)?;
+	let selector = b.qubit("selector", 1)?;
+	let theta = [b.floating(0.15)?];
+	let target = std::slice::from_ref(&q);
+	b.gate(GateKind::Rz, &theta, target)?;
+	let wires = [selector, q.clone()];
+	b.gate_with_modifiers(
+		GateKind::Rz,
+		&theta,
+		&wires,
+		&[Modifier::Control {
+			positive: false,
+			count: 1,
+		}],
+	)?;
+	b.gate_with_modifiers(GateKind::Rz, &theta, target, &[Modifier::Adjoint])?;
+	b.gate_with_modifiers(
+		GateKind::Rz,
+		&theta,
+		&wires,
+		&[Modifier::Control {
+			positive: true,
+			count: 1,
+		}],
+	)?;
+	b.gate(GateKind::Rz, &[b.floating(std::f64::consts::PI)?], target)?;
+	Ok(b)
+}
+
+fn opaque_pair() -> Result<Builder> {
+	let mut b = Builder::new()?;
+	let q = [b.qubit("q", 1)?];
+	for gate in [
+		GateKind::X,
+		GateKind::X,
+		GateKind::H,
+		GateKind::H,
+		GateKind::S,
+		GateKind::S,
+	] {
+		b.gate(gate, &[], &q)?;
+	}
+	Ok(b)
 }
 
 fn tutorial_loop() -> Result<Builder> {
@@ -135,6 +198,40 @@ fn adjoint() -> Result<Builder> {
 	b.measure(&q, &result)?;
 	b.reset(&q)?;
 	b.barrier(&[q])?;
+	Ok(b)
+}
+
+// Author the equivalent primitive sequence independently of the imported
+// select and conjugation. Selector controls never apply to the outside.
+fn select_conjugation() -> Result<Builder> {
+	let mut b = Builder::new()?;
+	let target = b.qubit("q", 1)?;
+	let selector = b.qubit("selector", 1)?;
+	b.gate(GateKind::H, &[], std::slice::from_ref(&target))?;
+	b.gate_with_modifiers(
+		GateKind::X,
+		&[],
+		&[selector.clone(), target.clone()],
+		&[Modifier::Control {
+			positive: false,
+			count: 1,
+		}],
+	)?;
+	b.gate_with_modifiers(
+		GateKind::H,
+		&[],
+		std::slice::from_ref(&target),
+		&[Modifier::Adjoint],
+	)?;
+	b.gate_with_modifiers(
+		GateKind::S,
+		&[],
+		&[selector, target],
+		&[Modifier::Control {
+			positive: true,
+			count: 1,
+		}],
+	)?;
 	Ok(b)
 }
 
@@ -250,4 +347,34 @@ fn accepted_element() -> Result<Builder> {
 	}
 	b.local("accepted", &element)?;
 	Ok(b)
+}
+
+fn artifact_input() -> Result<Builder> {
+	let mut builder = Builder::new()?;
+	let flag = builder.input::<crate::semantic::builder::Bool>("flag")?;
+	builder.output("out", &builder.read(&flag)?)?;
+	Ok(builder)
+}
+
+fn artifact_h() -> Result<Builder> {
+	let mut builder = Builder::new()?;
+	let q = [builder.qubit("q", 1)?];
+	builder.gate(GateKind::H, &[], &q)?;
+	Ok(builder)
+}
+
+fn artifact_float() -> Result<Builder> {
+	let mut builder = Builder::new()?;
+	let input = builder.input::<crate::semantic::builder::Float<64>>("x")?;
+	builder.output("y", &builder.read(&input)?)?;
+	Ok(builder)
+}
+
+fn artifact_rank() -> Result<Builder> {
+	let mut builder = Builder::new()?;
+	let input = builder.input_array::<Int<64>, 80>("a", [1; 80])?;
+	let zero = builder.integer::<64>(0)?;
+	let indices = std::array::from_fn(|_| zero.clone());
+	builder.output("answer", &builder.ranked_read(&input, &indices)?)?;
+	Ok(builder)
 }

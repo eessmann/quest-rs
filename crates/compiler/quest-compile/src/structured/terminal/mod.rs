@@ -1,7 +1,12 @@
 //! Transactional terminal fusion for mixed executable regions.
 mod fragment;
+#[cfg_attr(
+	not(test),
+	expect(dead_code, reason = "checked selections await target dispatch")
+)]
+pub(super) mod selection;
 #[cfg(test)]
-mod tests;
+pub(in crate::structured) mod tests;
 use super::edit::{Editor, Replacement, ResolvedGate, StructuredOccurrence, View, Window};
 use super::exact::Wire;
 use crate::{
@@ -279,10 +284,14 @@ pub(crate) fn charge_verification(raw: &ssa::Program, ledger: &BudgetLedger) -> 
 		sum.checked_add(block.instructions.len())
 			.ok_or(crate::Error::WorkLimit)
 	})?;
-	charge_graph(nodes, raw.blocks.len(), ledger)
+	charge_graph(nodes, raw.blocks.len(), ledger).map_err(Into::into)
 }
 
-pub(super) fn charge_graph(nodes: usize, blocks: usize, ledger: &BudgetLedger) -> Result<()> {
+pub(super) fn charge_graph(
+	nodes: usize,
+	blocks: usize,
+	ledger: &BudgetLedger,
+) -> crate::Result<()> {
 	let work = nodes
 		.checked_mul(nodes)
 		.and_then(|n| {
@@ -292,7 +301,7 @@ pub(super) fn charge_graph(nodes: usize, blocks: usize, ledger: &BudgetLedger) -
 				.and_then(|b| n.checked_add(b))
 		})
 		.ok_or(crate::Error::WorkLimit)?;
-	ledger.reserve(BudgetCategory::Verification, count(work)?, 0)?;
+	ledger.charge_work(u64::try_from(work).map_err(|_| Error::WorkLimit)?)?;
 	Ok(())
 }
 pub(super) fn append_local_gate(
@@ -335,9 +344,9 @@ struct Proposal {
 	lease: BudgetLease,
 }
 
-fn selections<'a>(
-	block: &'a Block,
-	view: &'a View<'_>,
+fn selections<'a, R, M>(
+	block: &'a Block<R, M>,
+	view: &'a View<'_, R>,
 ) -> impl Iterator<Item = (Vec<usize>, Vec<&'a ResolvedGate>)> {
 	let mut input = block.instructions.iter().enumerate().peekable();
 	// Independent checked groups can overlap. No synthetic call may
@@ -382,6 +391,24 @@ impl Search<'_> {
 		gates: &[&ResolvedGate],
 		scratch: &mut BudgetLease,
 	) -> Result<Option<Proposal>> {
+		let ledger = self.ledger;
+		self.search(gates, |wires, _, fused, lease| {
+			let (body, lease) =
+				fragment::freeze(fused, lease, gates.len(), wires.len(), ledger, scratch)?;
+			Ok(Proposal { wires, body, lease })
+		})
+	}
+
+	fn search<T>(
+		&mut self,
+		gates: &[&ResolvedGate],
+		finish: impl FnOnce(
+			Vec<Wire>,
+			&crate::BoundRegion,
+			crate::FusedRegion,
+			BudgetLease,
+		) -> Result<T>,
+	) -> Result<Option<T>> {
 		let operands = gates.iter().try_fold(0usize, |sum, gate| {
 			sum.checked_add(gate.wires.len()).ok_or(Error::WorkLimit)
 		})?;
@@ -431,9 +458,7 @@ impl Search<'_> {
 		else {
 			return Ok(None);
 		};
-		let (body, lease) =
-			fragment::freeze(fused, lease, gates.len(), wires.len(), self.ledger, scratch)?;
-		Ok(Some(Proposal { wires, body, lease }))
+		finish(wires, &bound, fused, lease).map(Some)
 	}
 
 	fn transform(

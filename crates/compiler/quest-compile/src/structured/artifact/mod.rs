@@ -137,7 +137,8 @@ impl Program<Executable> {
 		let matrix_copies = self.quantum_payloads().values().try_fold(0usize, |n, p| {
 			n.checked_add(match p {
 				QuantumPayload::Matrix { matrix, .. } => matrix.bytes(),
-				QuantumPayload::Channel { kraus } => kraus
+				QuantumPayload::Channel(channel) => channel
+					.operators()
 					.iter()
 					.try_fold(0usize, |n, m| n.checked_add(m.bytes()))
 					.ok_or(ArtifactError::Budget)?,
@@ -164,10 +165,16 @@ impl Program<Executable> {
 		}
 		let mut finite_sources = self.state.verified.state.artifact_sources.clone();
 		if let Some(origin) = self.finite_origin() {
-			finite_sources.push(FiniteSourceEvidence::encode(origin)?);
+			finite_sources.push(FiniteSourceEvidence::encode(
+				origin,
+				AngleData::affine_target,
+			)?);
 		}
 		for origin in self.embedded_regions() {
-			finite_sources.push(FiniteSourceEvidence::encode(origin)?);
+			finite_sources.push(FiniteSourceEvidence::encode(
+				origin,
+				AngleData::affine_target,
+			)?);
 		}
 		let exact = self
 			.exact_captures()
@@ -175,7 +182,9 @@ impl Program<Executable> {
 			.map(|(id, angle)| {
 				Ok((
 					*id,
-					AngleData::target(&angle.evaluate_target(&BTreeMap::new()).map_err(invalid)?.1),
+					AngleData::affine_target(
+						&angle.evaluate_target(&BTreeMap::new()).map_err(invalid)?.1,
+					),
 				))
 			})
 			.collect::<Result<_>>()?;
@@ -201,8 +210,8 @@ impl Program<Executable> {
 			payloads: self
 				.quantum_payloads()
 				.iter()
-				.map(|(id, p)| Ok((*id, PayloadData::encode(p)?)))
-				.collect::<Result<_>>()?,
+				.map(|(id, p)| (*id, PayloadData::encode(p)))
+				.collect(),
 			oracles: self
 				.oracle_captures()
 				.iter()
@@ -225,7 +234,7 @@ impl Program<Executable> {
 			..limits
 		};
 		for source in &publication.finite_sources {
-			source.validate(limits.compile)?;
+			source.validate(limits.compile, limits.compile.nodes)?;
 			for certificate in &source.certificates {
 				validate_evidence(certificate, proof_limits)?;
 			}
@@ -265,6 +274,7 @@ impl Program<Executable> {
 		}
 		let envelope = Envelope::decode(encoded)?;
 		let p: Publication = serde_json::from_str(&envelope.payload).map_err(invalid)?;
+		p.validate_angles()?;
 		let compile = CompileLimits {
 			nodes: p.limits.nodes.min(limits.compile.nodes),
 			blocks: p.limits.blocks.min(limits.compile.blocks),
@@ -299,7 +309,7 @@ impl Program<Executable> {
 			validate_evidence(evidence, proof_limits)?;
 		}
 		for evidence in &p.finite_sources {
-			evidence.validate(compile)?;
+			evidence.validate(compile, compile.nodes)?;
 			for certificate in &evidence.certificates {
 				validate_evidence(certificate, proof_limits)?;
 			}
@@ -420,6 +430,23 @@ fn bounded_json(value: &impl Serialize, limit: usize) -> Result<String> {
 }
 
 impl Publication {
+	fn validate_angles(&self) -> Result<()> {
+		if self
+			.exact
+			.values()
+			.chain(self.finite_sources.iter().flat_map(|report| {
+				report
+					.occurrences
+					.iter()
+					.flat_map(|item| item.targets.iter().flatten())
+			}))
+			.any(|value| matches!(value, AngleData::RationalPi { .. }))
+		{
+			return Err(invalid("unsupported angle in compiled program"));
+		}
+		Ok(())
+	}
+
 	fn reconstruction_bytes(&self) -> Result<usize> {
 		fn matrix(m: &MatrixData) -> Result<usize> {
 			m.dimension
@@ -449,16 +476,28 @@ impl Publication {
 			}
 			Ok(bytes)
 		}
+		// The four-copy allowance alone can miss the padded Gram buffer
+		// for scalar operators. Each decoded matrix stays live for the
+		// following channels, but each Gram buffer is released immediately.
+		let policy = crate::MatrixPolicy {
+			max_bytes: usize::MAX,
+		};
 		let mut bytes = 0usize;
+		let mut retained = 0usize;
+		let mut peak = 0usize;
 		for payload in self.payloads.values() {
-			match payload {
-				PayloadData::Matrix { matrix: m, .. } => {
-					bytes = bytes.checked_add(matrix(m)?).ok_or(ArtifactError::Budget)?;
-				}
-				PayloadData::Channel { kraus, .. } => {
-					for m in kraus {
-						bytes = bytes.checked_add(matrix(m)?).ok_or(ArtifactError::Budget)?;
-					}
+			let (matrices, channel) = match payload {
+				PayloadData::Matrix { matrix, .. } => (std::slice::from_ref(matrix), false),
+				PayloadData::Channel { kraus, .. } => (kraus.as_slice(), true),
+			};
+			for m in matrices {
+				bytes = bytes.checked_add(matrix(m)?).ok_or(ArtifactError::Budget)?;
+				let padded = policy
+					.check(m.dimension, 1)
+					.map_err(|_| ArtifactError::Budget)?;
+				retained = retained.checked_add(padded).ok_or(ArtifactError::Budget)?;
+				if channel {
+					peak = peak.max(retained.checked_add(padded).ok_or(ArtifactError::Budget)?);
 				}
 			}
 		}
@@ -467,13 +506,19 @@ impl Publication {
 				.checked_add(oracle(body, 0)?)
 				.ok_or(ArtifactError::Budget)?;
 		}
-		Ok(bytes)
+		Ok(bytes.max(peak))
 	}
 }
 pub(in crate::structured) const EVIDENCE_BYTE_ALLOWANCE: usize = 128;
 
 /// Conservative retained evidence storage without allocating a serialized copy.
 pub(in crate::structured) fn evidence_storage(value: &impl Serialize) -> Result<usize> {
+	serialized_size(value)?
+		.checked_mul(EVIDENCE_BYTE_ALLOWANCE)
+		.ok_or(ArtifactError::Budget)
+}
+
+fn serialized_size(value: &impl Serialize) -> Result<usize> {
 	struct Counter(usize);
 	impl std::io::Write for Counter {
 		fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -489,10 +534,7 @@ pub(in crate::structured) fn evidence_storage(value: &impl Serialize) -> Result<
 	}
 	let mut counter = Counter(0);
 	serde_json::to_writer(&mut counter, value).map_err(invalid)?;
-	counter
-		.0
-		.checked_mul(EVIDENCE_BYTE_ALLOWANCE)
-		.ok_or(ArtifactError::Budget)
+	Ok(counter.0)
 }
 fn oracle_export_storage(fragment: &OracleFragment, depth: usize) -> Result<usize> {
 	if depth > 64 {
@@ -515,3 +557,9 @@ fn oracle_export_storage(fragment: &OracleFragment, depth: usize) -> Result<usiz
 	}
 	Ok(bytes)
 }
+
+#[cfg_attr(
+	not(test),
+	expect(dead_code, reason = "awaits the compiler stage switch")
+)]
+mod checked;

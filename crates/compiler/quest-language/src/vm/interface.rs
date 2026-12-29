@@ -1,6 +1,6 @@
 //! Public backend trait, request descriptors, classical IO values, and interpreter limits.
-use super::{DispatchId, Fault, RuntimeCause, RuntimeContext, RuntimeError, classical_matches};
-use crate::{GateKind, classical::ScalarValue, ssa};
+use super::{ClassicalValue, DispatchId, Fault, RuntimeCause, RuntimeContext, RuntimeError};
+use crate::{GateKind, ssa};
 use std::{
 	collections::{BTreeMap, btree_map::Entry},
 	error::Error as StdError,
@@ -22,6 +22,46 @@ pub struct GateRequest<'a> {
 	pub controls: &'a [QuantumControl],
 	pub inverse: bool,
 }
+
+/// A checked matrix from this program's capture bank.
+///
+/// The capture index belongs to this verified program. Inherited controls
+/// precede local controls. The first target is the least significant matrix
+/// bit. An empty target list means a scalar on the selected subspace.
+/// Leave all other sectors unchanged, including their relative phases.
+///
+/// An adjoint applies the conjugate transpose of the borrowed operator.
+/// Preserve its gain. Only the operator's own unitary evidence can justify
+/// a kernel that requires numerical unitarity.
+#[derive(Debug, Clone, Copy)]
+pub struct MatrixRequest<'a> {
+	pub capture: usize,
+	pub matrix: &'a crate::NumericalOperator,
+	pub targets: &'a [usize],
+	pub controls: &'a [QuantumControl],
+	pub adjoint: bool,
+}
+
+/// Apply a borrowed matrix in its requested direction.
+pub type MatrixHandler<B> =
+	fn(&mut B, MatrixRequest<'_>) -> Result<(), <B as QuantumBackend>::Error>;
+
+/// A checked Kraus channel and its ordered target wires.
+///
+/// The capture index belongs to this verified program. The first target
+/// is the least significant matrix bit. Apply every operator to the same
+/// incoming density matrix and sum the resulting contributions. The channel
+/// retains the tolerance used for its completeness check.
+#[derive(Debug, Clone, Copy)]
+pub struct ChannelRequest<'a> {
+	pub capture: usize,
+	pub channel: &'a crate::KrausChannel,
+	pub targets: &'a [usize],
+}
+
+/// Apply a borrowed channel to the ordered targets.
+pub type ChannelHandler<B> =
+	fn(&mut B, ChannelRequest<'_>) -> Result<(), <B as QuantumBackend>::Error>;
 
 /// A retained oracle request; the backend resolves only the local capture ID.
 #[derive(Debug, Clone, Copy)]
@@ -48,12 +88,22 @@ pub type OracleHandler<B> =
 pub trait QuantumBackend {
 	type Error: StdError + Send + Sync + 'static;
 
+	/// Handler for matrices in a checked routine program. Both direct and
+	/// prepared execution supply actual operands on each visit.
+	const MATRIX: Option<MatrixHandler<Self>> = None;
+	/// Handler for channels in a checked routine program. A vector-only
+	/// backend leaves this unset so admission fails before any effects,
+	/// even when the channel appears only in an unchosen branch.
+	const CHANNEL: Option<ChannelHandler<Self>> = None;
 	/// Handler for numerical payloads identified by a program-local capture index.
 	const PAYLOAD: Option<PayloadHandler<Self>> = None;
 	/// Handler for retained oracle calls.
 	const ORACLE: Option<OracleHandler<Self>> = None;
 
-	/// Dispatch a prevalidated static gate; native backends can reuse lowered resources by id.
+	/// Apply the current gate request. A dispatch ID identifies one prepared
+	/// lane within its publication. A late-bound lane can be visited with
+	/// different wires, parameters and directions. Use the supplied request
+	/// on every visit, even when reusing resources associated with the ID.
 	/// # Errors
 	/// Returns the backend error if the gate fails.
 	fn apply_prepared_gate(
@@ -77,35 +127,48 @@ pub trait QuantumBackend {
 	fn barrier(&mut self, qubits: &[usize]) -> Result<(), Self::Error>;
 }
 
-/// Owned classical input or output, including nested fixed arrays.
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub enum ClassicalValue {
-	Scalar(ScalarValue),
-	Array(Vec<Self>),
+/// Optional operations admitted for this particular checked owner.
+/// Both successors count, even when one is never taken on this run.
+pub(super) struct Handlers<'a, B: QuantumBackend, M = MatrixHandler<B>> {
+	pub program: &'a ssa::VerifiedRoutineProgram,
+	pub matrix: Option<M>,
+	pub channel: Option<ChannelHandler<B>>,
 }
-impl ClassicalValue {
-	/// Check the complete scalar type or nested fixed array shape without allocation.
-	#[must_use]
-	pub fn matches_type(&self, ty: &ssa::Type) -> bool {
-		classical_matches(self, ty)
+
+impl<'a, B: QuantumBackend> Handlers<'a, B> {
+	pub fn admit(program: &'a ssa::VerifiedRoutineProgram) -> Result<Self, RuntimeError<B::Error>> {
+		let required = program.requirements();
+		Self::required(program, required.matrix(), required.channel())
 	}
 
-	#[must_use]
-	pub const fn as_scalar(&self) -> Option<&ScalarValue> {
-		if let Self::Scalar(value) = self {
-			Some(value)
-		} else {
-			None
-		}
+	pub fn finite(
+		call: &'a crate::routine::BoundInvocation,
+	) -> Result<Self, RuntimeError<B::Error>> {
+		let symbolic = call.symbolic();
+		let definition = crate::routine::inspect::invocation(symbolic);
+		Self::required(
+			definition.owner(),
+			symbolic.repeat().get() != 0 && definition.matrix_required,
+			false,
+		)
 	}
-	#[must_use]
-	pub fn as_array(&self) -> Option<&[Self]> {
-		if let Self::Array(values) = self {
-			Some(values)
-		} else {
-			None
+
+	fn required(
+		program: &'a ssa::VerifiedRoutineProgram,
+		matrix: bool,
+		channel: bool,
+	) -> Result<Self, RuntimeError<B::Error>> {
+		if matrix && B::MATRIX.is_none() {
+			return Err(Fault::bare(RuntimeCause::Unsupported("matrix")).finish());
 		}
+		if channel && B::CHANNEL.is_none() {
+			return Err(Fault::bare(RuntimeCause::Unsupported("channel")).finish());
+		}
+		Ok(Self {
+			program,
+			matrix: B::MATRIX,
+			channel: B::CHANNEL,
+		})
 	}
 }
 
@@ -125,7 +188,7 @@ pub struct AdmittedInputs<'a> {
 impl RunInputs {
 	pub(super) fn admit_slots<E>(
 		&self,
-		slots: &[ssa::Slot],
+		slots: &[ssa::Slot<impl Copy>],
 		snapshot: ssa::SnapshotId,
 		locate: impl FnOnce(
 			ssa::SlotId,

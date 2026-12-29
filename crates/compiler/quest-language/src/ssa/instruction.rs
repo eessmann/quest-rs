@@ -59,7 +59,7 @@ pub struct Order {
 
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub enum InstructionKind {
+pub enum InstructionKind<R = RegionId, M = Vec<GateModifier>> {
 	Constant(ScalarValue),
 	Unary {
 		operator: UnaryOperator,
@@ -150,9 +150,9 @@ pub enum InstructionKind {
 	/// by explicit controls. Results preserve those positions. Only calls
 	/// with classical storage effects need a memory input and result.
 	Call {
-		region: RegionId,
+		region: R,
 		arguments: Vec<CallArgument>,
-		modifiers: Vec<GateModifier>,
+		modifiers: M,
 		memory: Option<ValueId>,
 	},
 	/// One qubit or whole register, plus one classical bit result per lane
@@ -175,14 +175,14 @@ pub enum InstructionKind {
 	Gate {
 		gate: GateKind,
 		arguments: Vec<ValueId>,
-		modifiers: Vec<GateModifier>,
+		modifiers: M,
 	},
 }
 
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct Instruction {
-	pub kind: InstructionKind,
+pub struct Instruction<R = RegionId, M = Vec<GateModifier>> {
+	pub kind: InstructionKind<R, M>,
 	pub results: Vec<Value>,
 	pub linear_operands: Vec<LinearId>,
 	pub linear_results: Vec<LinearValue>,
@@ -191,7 +191,7 @@ pub struct Instruction {
 	pub span: Option<SourceSpan>,
 }
 
-impl Instruction {
+impl<R, M> Instruction<R, M> {
 	/// Split a call into its quantum arguments and external controls.
 	/// Returns none for other operations or an incomplete argument prefix.
 	#[must_use]
@@ -229,6 +229,22 @@ fn powers(modifiers: &[GateModifier]) -> impl Iterator<Item = ValueId> + '_ {
 }
 
 impl InstructionKind {
+	/// All classical uses, preserving repeated references.
+	#[must_use]
+	pub fn operands(&self) -> Vec<ValueId> {
+		self.operands_with(|modifiers| powers(modifiers))
+	}
+}
+
+impl InstructionKind<super::RoutineId, super::CallModifiers<super::Repetition>> {
+	/// All classical uses, including each runtime power factor.
+	#[must_use]
+	pub fn classical_operands(&self) -> Vec<ValueId> {
+		self.operands_with(|modifiers| modifiers.repeat.powers())
+	}
+}
+
+impl<R, M> InstructionKind<R, M> {
 	#[must_use]
 	pub const fn memory(&self) -> Option<ValueId> {
 		match self {
@@ -311,9 +327,10 @@ impl InstructionKind {
 		}
 	}
 
-	/// All classical uses, preserving repeated references.
-	#[must_use]
-	pub fn operands(&self) -> Vec<ValueId> {
+	fn operands_with<'a, I: Iterator<Item = ValueId>>(
+		&'a self,
+		factors: impl FnOnce(&'a M) -> I,
+	) -> Vec<ValueId> {
 		let mut values = self.memory().into_iter().collect::<Vec<_>>();
 		match self {
 			Self::Unary { value, .. }
@@ -347,7 +364,7 @@ impl InstructionKind {
 				..
 			} => {
 				values.extend(arguments);
-				values.extend(powers(modifiers));
+				values.extend(factors(modifiers));
 			}
 			Self::Call {
 				arguments,
@@ -361,7 +378,7 @@ impl InstructionKind {
 						CallArgument::Quantum => {}
 					}
 				}
-				values.extend(powers(modifiers));
+				values.extend(factors(modifiers));
 			}
 			Self::Constant(_)
 			| Self::Input { .. }

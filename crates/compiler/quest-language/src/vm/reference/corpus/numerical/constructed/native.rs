@@ -108,6 +108,23 @@ fn channels() -> Result<Cases> {
 		MatrixPolicy::default(),
 	)?;
 	cases.push(("identity-channel", b.finish()?));
+
+	// The second use sees the control cleared by the first reset.
+	let mut region = Region::new(2, 0)?;
+	let target = [region.qubit(0)?];
+	let control = region.qubit(1)?;
+	region.numerical(phased_flip()?, &target, &[Control::new(control, One)])?;
+	region.channel(vec![phased_flip()?], &target, 0.0)?;
+	region.reset(control)?;
+	let bound = region.finish()?.bind(&[])?;
+	let mut b = ProgramBuilder::new()?;
+	let a = b.qubit("a", 1)?;
+	let second = b.qubit("b", 1)?;
+	let shared = b.qubit("c", 1)?;
+	b.region(bound.clone(), &[a, shared.clone()], &[])?;
+	b.region(bound, &[second, shared], &[])?;
+	cases.push(("profile-channel", b.finish()?));
+
 	let mut b = Region::new(1, 0)?;
 	let q = [b.qubit(0)?];
 	let matrix = x()?;

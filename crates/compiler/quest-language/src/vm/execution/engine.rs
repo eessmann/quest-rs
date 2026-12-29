@@ -1,9 +1,8 @@
 //! Walk the chosen edges in verified instruction order. Administrative linear
 //! operations do not add source steps.
 use super::super::{
-	Binding, ClassicalValue, Fault, Frame, InterpreterLimits, PreparedDispatch, QuantumBackend,
-	RunInputs, RunOutput, RuntimeCause, RuntimeContext, RuntimeValue, Sink, VmResult,
-	binding_address, bit_value, edge_values, get_value, read_address, scalar_value, set_value,
+	Fault, Frame, InterpreterLimits, PreparedDispatch, QuantumBackend, RunInputs, RunOutput,
+	RuntimeCause, RuntimeContext, RuntimeValue, Sink, VmResult, bit_value, get_value, scalar_value,
 };
 use super::{
 	K, VerifiedProgram,
@@ -14,7 +13,7 @@ use crate::{
 	classical::ScalarValue,
 	ssa::{Block, Instruction, Interface, Program, RegionId, Terminator, Type},
 };
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use std::collections::BTreeMap;
 
 pub(super) struct Engine<'a, B: QuantumBackend> {
 	pub prepared: Option<&'a PreparedDispatch>,
@@ -85,7 +84,7 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 	}
 
 	pub(super) fn run(mut self) -> VmResult<RunOutput, B::Error> {
-		let mut frame = classical_frame(self.verified);
+		let mut frame = classical_frame(self.verified).map_err(|c| self.fault(c))?;
 		let entry = self.program.entry;
 		self.region(&mut frame, entry, Vec::new(), &mut Sink::Backend)?;
 		let mut outputs = BTreeMap::new();
@@ -95,20 +94,9 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 			.iter()
 			.filter(|slot| slot.region == entry && slot.interface == Interface::Output)
 		{
-			let binding = frame
-				.slots
-				.get(slot.id.index())
-				.and_then(Option::as_ref)
-				.ok_or_else(|| {
-					self.fault(RuntimeCause::InvalidVerifiedProgram("missing output slot"))
-				})?;
-			let value =
-				read_address(&binding_address(binding)).map_err(|cause| self.fault(cause))?;
-			let Some(value) = value.into_classical() else {
-				return Err(self.fault(RuntimeCause::InvalidVerifiedProgram(
-					"output is not classical",
-				)));
-			};
+			let value = frame
+				.output(slot.id, &slot.ty)
+				.map_err(|cause| self.fault(cause))?;
 			outputs.insert(slot.name.clone(), value);
 		}
 		Ok(RunOutput {
@@ -161,7 +149,7 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 				&& slot.interface != Interface::Parameter
 				&& !matches!(slot.ty, Type::Qubit(_))
 			{
-				*cell = Some(Binding::Owned(Rc::new(RefCell::new(None))));
+				cell.reset();
 			}
 		}
 		let mut block_id = self
@@ -170,7 +158,8 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 			.get(region.index())
 			.ok_or_else(|| self.invalid("region"))?
 			.entry;
-		let mut arguments = vec![RuntimeValue::Memory];
+		frame.pending.clear();
+		frame.pending.push(RuntimeValue::Memory);
 		loop {
 			self.context.push(RuntimeContext {
 				region,
@@ -182,9 +171,9 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 				.blocks
 				.get(block_id.index())
 				.ok_or_else(|| self.invalid("block"))?;
-			for (value, argument) in block.arguments.iter().zip(arguments) {
-				set_value(frame, value.id, argument).map_err(|cause| self.fault(cause))?;
-			}
+			frame
+				.arguments(&block.arguments)
+				.map_err(|c| self.fault(c))?;
 			let mut registers = Registers::new(block);
 			for (value, &wires) in block.linear_arguments.iter().zip(&incoming) {
 				registers
@@ -237,7 +226,7 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 			for &id in outputs {
 				incoming.push(registers.get(id).map_err(|c| self.fault(c))?);
 			}
-			arguments = edge_values(frame, edge).map_err(|c| self.fault(c))?;
+			frame.stage(edge).map_err(|c| self.fault(c))?;
 			self.context.pop();
 			block_id = edge.target;
 		}
@@ -369,11 +358,7 @@ impl<'a, B: QuantumBackend> Engine<'a, B> {
 						self.completed_measurements = self.completed_measurements.saturating_add(1);
 					}
 					let bits = bit_value(&bits).map_err(|c| self.fault(c))?;
-					self.bind_results(
-						frame,
-						item,
-						vec![RuntimeValue::Classical(ClassicalValue::Scalar(bits))],
-					)
+					self.bind_results(frame, item, vec![RuntimeValue::Scalar(bits)])
 				} else {
 					for qubit in range.range() {
 						self.charge(1)?;

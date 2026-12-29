@@ -7,14 +7,17 @@ use super::super::vector::{Effect, draw};
 use super::{C, Mat, Plan, runner::Observations};
 use crate::GateKind;
 use crate::vm::{
-	GateRequest, OracleHandler, OracleRequest, PayloadHandler, QuantumBackend, QuantumControl,
+	ChannelHandler, GateRequest, MatrixHandler, MatrixRequest, OracleHandler, OracleRequest,
+	PayloadHandler, QuantumBackend, QuantumControl,
 };
 use googletest::{Result, prelude::*};
 use quest_compile::{BoundGate, ControlState, Operation, OracleFragment, QuantumPayload};
 use std::{collections::BTreeMap, io};
 
+// A state vector must reject any reachable channel before effects.
+// The register type also disambiguates the two 1 × 1 zero-wire states.
 #[derive(Clone)]
-pub(super) struct Dense<'a> {
+pub(super) struct Dense<'a, const DENSITY: bool> {
 	width: usize,
 	oracles: &'a BTreeMap<usize, OracleFragment>,
 	payloads: &'a BTreeMap<usize, QuantumPayload>,
@@ -23,7 +26,7 @@ pub(super) struct Dense<'a> {
 	effects: Vec<Effect>,
 }
 
-impl Observations for Dense<'_> {
+impl<const DENSITY: bool> Observations for Dense<'_, DENSITY> {
 	fn check_progress(&self, reference: &Self) -> Result<()> {
 		verify_eq!(self.effects, reference.effects)?;
 		verify_eq!(self.stream, reference.stream)
@@ -33,14 +36,13 @@ impl Observations for Dense<'_> {
 	}
 }
 
-impl<'a> Dense<'a> {
-	pub(super) fn new(plan: &'a Plan, start: &[(usize, C)], density: bool, stream: u64) -> Self {
+impl<'a, const DENSITY: bool> Dense<'a, DENSITY> {
+	pub(super) fn new(plan: &'a Plan, start: &[(usize, C)], stream: u64) -> Self {
 		Self::from_banks(
 			plan.num_qubits(),
 			plan.oracle_captures(),
 			plan.quantum_payloads(),
 			start,
-			density,
 			stream,
 		)
 	}
@@ -50,7 +52,6 @@ impl<'a> Dense<'a> {
 		oracles: &'a BTreeMap<usize, OracleFragment>,
 		payloads: &'a BTreeMap<usize, QuantumPayload>,
 		start: &[(usize, C)],
-		density: bool,
 		stream: u64,
 	) -> Self {
 		let dim = 1 << width;
@@ -60,7 +61,7 @@ impl<'a> Dense<'a> {
 				.find(|(j, _)| i == *j)
 				.map_or(C::ZERO, |(_, v)| *v)
 		});
-		let state = if density { &ket * ket.adjoint() } else { ket };
+		let state = if DENSITY { &ket * ket.adjoint() } else { ket };
 		Self {
 			width,
 			oracles,
@@ -127,11 +128,8 @@ impl<'a> Dense<'a> {
 
 	fn evolved(&self, op: &Mat<C>) -> Mat<C> {
 		let out = op * &self.state;
-		if self.state.ncols() == 1 {
-			out
-		} else {
-			out * op.adjoint()
-		}
+		// With no wires both representations are 1 × 1.
+		if DENSITY { out * op.adjoint() } else { out }
 	}
 
 	fn bit(&self, wire: usize) -> io::Result<usize> {
@@ -143,12 +141,11 @@ impl<'a> Dense<'a> {
 
 	fn sample(&mut self, wire: usize) -> io::Result<bool> {
 		let mask = self.bit(wire)?;
-		let density = self.state.ncols() != 1;
 		let probability = |one| {
 			(0..self.state.nrows())
 				.filter(|i| (i & mask != 0) == one)
 				.map(|i| {
-					if density {
+					if DENSITY {
 						self.state[(i, i)].re
 					} else {
 						self.state[(i, 0)].norm_sqr()
@@ -162,10 +159,10 @@ impl<'a> Dense<'a> {
 		if !weight.is_finite() || weight <= 0.0 {
 			return Err(io::Error::other("invalid projection"));
 		}
-		let scale = if density { weight } else { weight.sqrt() };
+		let scale = if DENSITY { weight } else { weight.sqrt() };
 		let keep = |i: usize| (i & mask != 0) == bit;
 		self.state = Mat::from_fn(self.state.nrows(), self.state.ncols(), |i, j| {
-			if keep(i) && (!density || keep(j)) {
+			if keep(i) && (!DENSITY || keep(j)) {
 				self.state[(i, j)] / scale
 			} else {
 				C::ZERO
@@ -267,6 +264,34 @@ impl<'a> Dense<'a> {
 		Ok(())
 	}
 
+	fn matrix(&mut self, request: MatrixRequest<'_>) -> io::Result<()> {
+		let matrix = request.matrix.view();
+		let op = self.embed(request.targets, request.controls, |i, j| {
+			if request.adjoint {
+				matrix[(j, i)].conj()
+			} else {
+				matrix[(i, j)]
+			}
+		})?;
+		self.state = self.evolved(&op);
+		Ok(())
+	}
+
+	fn mix<'b>(
+		&mut self,
+		targets: &[usize],
+		operators: impl Iterator<Item = faer::MatRef<'b, C>>,
+	) -> io::Result<()> {
+		// Every K acts on the same input, including its off-diagonal entries.
+		let mut out = Mat::<C>::zeros(self.state.nrows(), self.state.ncols());
+		for k in operators {
+			let op = self.embed(targets, &[], |i, j| k[(i, j)])?;
+			out += self.evolved(&op);
+		}
+		self.state = out;
+		Ok(())
+	}
+
 	fn payload(&mut self, capture: usize, wires: &[usize]) -> io::Result<()> {
 		let payload = self
 			.payloads
@@ -290,25 +315,37 @@ impl<'a> Dense<'a> {
 				self.state = self.evolved(&op);
 				Ok(())
 			}
-			QuantumPayload::Channel { kraus } => {
-				if self.state.ncols() == 1 {
-					return Err(io::Error::other("channel requires a density matrix"));
-				}
-				// Each term acts on the same input, including its off-diagonal entries.
-				let mut out = Mat::<C>::zeros(self.state.nrows(), self.state.ncols());
-				for k in kraus.iter() {
-					let op = self.embed(wires, &[], |i, j| k.view()[(i, j)])?;
-					out += self.evolved(&op);
-				}
-				self.state = out;
-				Ok(())
+			QuantumPayload::Channel(channel) if DENSITY => self.mix(
+				wires,
+				channel
+					.operators()
+					.iter()
+					.map(quest_compile::NumericalOperator::view),
+			),
+			QuantumPayload::Channel(_) => {
+				Err(io::Error::other("channel requires a density matrix"))
 			}
 		}
 	}
 }
 
-impl QuantumBackend for Dense<'_> {
+impl<const DENSITY: bool> QuantumBackend for Dense<'_, DENSITY> {
 	type Error = io::Error;
+	const MATRIX: Option<MatrixHandler<Self>> = Some(Self::matrix);
+	const CHANNEL: Option<ChannelHandler<Self>> = if DENSITY {
+		Some(|backend, request| {
+			backend.mix(
+				request.targets,
+				request
+					.channel
+					.operators()
+					.iter()
+					.map(crate::NumericalOperator::view),
+			)
+		})
+	} else {
+		None
+	};
 	const ORACLE: Option<OracleHandler<Self>> = Some(Self::oracle);
 	const PAYLOAD: Option<PayloadHandler<Self>> = Some(Self::payload);
 	fn apply_gate(&mut self, gate: GateRequest<'_>) -> io::Result<()> {
@@ -348,13 +385,7 @@ impl QuantumBackend for Dense<'_> {
 	fn reset(&mut self, wire: usize) -> io::Result<()> {
 		let mask = self.bit(wire)?;
 		let n = self.state.nrows();
-		if self.state.ncols() == 1 {
-			let bit = self.sample(wire)?;
-			if bit {
-				self.state = Mat::from_fn(n, 1, |i, _| self.state[(i ^ mask, 0)]);
-			}
-			self.effects.push(Effect::Reset(wire, bit));
-		} else {
+		if DENSITY {
 			// Trace out this bit and tensor with |0><0|, without sampling.
 			self.state = Mat::from_fn(n, n, |i, j| {
 				if (i | j) & mask == 0 {
@@ -364,6 +395,12 @@ impl QuantumBackend for Dense<'_> {
 				}
 			});
 			self.effects.push(Effect::DensityReset(wire));
+		} else {
+			let bit = self.sample(wire)?;
+			if bit {
+				self.state = Mat::from_fn(n, 1, |i, _| self.state[(i ^ mask, 0)]);
+			}
+			self.effects.push(Effect::Reset(wire, bit));
 		}
 		Ok(())
 	}

@@ -1,5 +1,15 @@
 //! Conservative composition of exact SSA cleanup and terminal fusion.
 mod forecast;
+#[cfg_attr(
+	not(test),
+	expect(dead_code, reason = "checked selections await target dispatch")
+)]
+mod selection;
+#[expect(
+	clippy::redundant_pub_crate,
+	reason = "Keep the internal target owner out of the public glob"
+)]
+pub(crate) use selection::CheckedTarget;
 #[cfg(test)]
 mod tests;
 use crate::{

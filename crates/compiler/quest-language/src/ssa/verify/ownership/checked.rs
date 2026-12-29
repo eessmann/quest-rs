@@ -1,15 +1,19 @@
 //! Held remainders stay in the caller. A complete selection tuple feeds
 //! one operation and only the updated tuple may accompany the remainders
 //! into a put. Independent instructions can run between those steps.
-use super::{Error, Instruction, K, LinearType, LinearValue, Origin, Ownership, Result, whole};
-use crate::ssa::{CallArgument, Check, GateModifier};
+use super::{
+	Error, Instruction, K, LinearType, LinearValue, Origin, Owner, Ownership, Result, whole,
+};
+use crate::ssa::{
+	CallArgument, Check, GateModifier, PowerFactor, Repetition, verify::tables::Modifiers,
+};
 
-impl<'a> Ownership<'a> {
+impl<'a, R: Owner> Ownership<'a, R> {
 	pub(super) fn checked_take(
 		&mut self,
-		take: &'a Instruction,
+		take: &'a Instruction<R>,
 		checks: &[Check],
-		inputs: &[Origin<'a>],
+		inputs: &[Origin<'a, R>],
 	) -> Result<()> {
 		let Some((held, selected)) = take.linear_results.split_at_checked(inputs.len()) else {
 			return Err(Error::invalid("missing held results"));
@@ -81,9 +85,9 @@ impl<'a> Ownership<'a> {
 
 	pub(super) fn checked_operation(
 		&mut self,
-		take: &'a Instruction,
-		item: &Instruction,
-		inputs: &[Origin<'a>],
+		take: &'a Instruction<R>,
+		item: &Instruction<R>,
+		inputs: &[Origin<'a, R>],
 	) -> Result<()> {
 		let K::CheckedTake { checks } = &take.kind else {
 			return Err(Error::invalid("missing checked take"));
@@ -116,7 +120,7 @@ impl<'a> Ownership<'a> {
 
 	pub(super) fn put_held(
 		&mut self,
-		inputs: &[Origin<'a>],
+		inputs: &[Origin<'a, R>],
 		results: &[LinearValue],
 	) -> Result<()> {
 		let Some(Origin::Held { take, .. }) = inputs.first() else {
@@ -158,10 +162,10 @@ impl<'a> Ownership<'a> {
 
 // Builtins resolve powers first. Calls first resolve signature arguments,
 // including classical references, then powers, then external controls.
-fn matches_checks(item: &Instruction, checks: &[Check]) -> bool {
+fn matches_checks<R: Owner>(item: &Instruction<R>, checks: &[Check]) -> bool {
 	let mut remaining = checks.iter();
 	let modifiers = match &item.kind {
-		K::Gate { modifiers, .. } => modifiers.as_slice(),
+		K::Gate { modifiers, .. } => R::modifiers(modifiers),
 		K::Call {
 			arguments,
 			modifiers,
@@ -183,16 +187,23 @@ fn matches_checks(item: &Instruction, checks: &[Check]) -> bool {
 					}
 				}
 			}
-			modifiers.as_slice()
+			R::modifiers(modifiers)
 		}
-		_ => &[],
+		_ => Modifiers::Gate(&[]),
 	};
-	for modifier in modifiers {
-		if let GateModifier::Power(id) = modifier
-			&& !matches!(remaining.next(), Some(Check::Power(actual)) if actual == id)
-		{
-			return false;
-		}
-	}
-	remaining.all(|check| matches!(check, Check::Selection { .. }))
+	let mut next = |id| matches!(remaining.next(), Some(Check::Power(actual)) if actual == id);
+	let matches = match modifiers {
+		Modifiers::Gate(items) => items.iter().all(|m| match m {
+			GateModifier::Power(id) => next(id),
+			_ => true,
+		}),
+		Modifiers::Call(call) => match &call.repeat {
+			Repetition::Fixed(_) => true,
+			Repetition::Loop(factors) => factors.iter().all(|factor| match factor {
+				PowerFactor::Known(_) => true,
+				PowerFactor::Value(id) => next(id),
+			}),
+		},
+	};
+	matches && remaining.all(|check| matches!(check, Check::Selection { .. }))
 }

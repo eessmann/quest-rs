@@ -1,5 +1,6 @@
 //! Pure payload and dispatch inventory walking under checked limits.
-use super::{GateRecipe, MatrixRecipe, MatrixTable};
+mod calls;
+use super::{ForecastOperation, GateRecipe, MatrixRecipe, MatrixTable};
 use crate::{
 	BudgetCategory, BudgetLease, BudgetLedger, Control, ControlState, Error, GateAction, Operation,
 	RegionPlan, Result,
@@ -101,12 +102,13 @@ impl PreparedRecipeInventory {
 
 	pub(crate) fn from_operations<'a>(
 		width: usize,
-		operations: impl Iterator<Item = &'a Operation>,
+		operations: impl Iterator<Item = impl Into<ForecastOperation<'a>>>,
 		density: bool,
 		limits: RecipeLimits,
 		ledger: Option<&BudgetLedger>,
 	) -> Result<Self> {
 		let mut walk = InventoryWalker {
+			calls: calls::Pending::default(),
 			profiles: MatrixTable::new(),
 			pairs: MatrixTable::new(),
 			result: Self {
@@ -135,8 +137,12 @@ impl PreparedRecipeInventory {
 			storage_bytes: 0,
 		};
 		for operation in operations {
-			walk.operation(operation, &[], 0, 0)?;
+			match operation.into() {
+				ForecastOperation::Operation(op) => walk.operation(op, &[], 0, 0)?,
+				ForecastOperation::Call(call) => walk.root(call.symbolic())?,
+			}
 		}
+		walk.drain_calls()?;
 		walk.result.work = walk.work;
 		walk.result.retained_bytes = walk.storage_bytes;
 		Ok(walk.result)
@@ -186,6 +192,7 @@ impl PreparedRecipeInventory {
 	}
 }
 struct InventoryWalker<'a> {
+	calls: calls::Pending<'a>,
 	meter: Option<(&'a BudgetLedger, BudgetLease)>,
 	profiles: MatrixTable<()>,
 	pairs: MatrixTable<()>,
@@ -233,22 +240,7 @@ impl InventoryWalker<'_> {
 				let _scratch = self.scratch(scratch, scratch_live)?;
 				let profile = extended_profile(inherited, controls, self.width)?;
 				let recipe = MatrixRecipe::new(matrix, &profile)?;
-				let calls = recipe.native_apply_calls(self.density);
-				self.result.native_apply_calls = self
-					.result
-					.native_apply_calls
-					.checked_add(calls)
-					.ok_or(Error::Budget("dispatch count overflow"))?;
-				self.add_dispatches(calls)?;
-				self.add_passes(1)?;
-				let arithmetic = if recipe.is_diagonal() {
-					1
-				} else {
-					u64::try_from(recipe.native_dimension())
-						.map_err(|_| Error::Budget("matrix arithmetic"))?
-				};
-				self.add_arithmetic(arithmetic)?;
-				self.record_matrix(recipe, scratch)?;
+				self.matrix(recipe, scratch, 1)?;
 			}
 			Operation::Oracle {
 				fragment, controls, ..
@@ -293,6 +285,24 @@ impl InventoryWalker<'_> {
 			}
 		}
 		Ok(())
+	}
+	fn matrix(&mut self, recipe: MatrixRecipe<'_>, scratch: usize, uses: usize) -> Result<()> {
+		let calls = times(recipe.native_apply_calls(self.density), uses)?;
+		self.result.native_apply_calls = self
+			.result
+			.native_apply_calls
+			.checked_add(calls)
+			.ok_or(Error::Budget("dispatch count overflow"))?;
+		self.add_dispatches(calls)?;
+		self.add_passes(uses)?;
+		let arithmetic = if recipe.is_diagonal() {
+			1
+		} else {
+			u64::try_from(recipe.native_dimension())
+				.map_err(|_| Error::Budget("matrix arithmetic"))?
+		};
+		self.add_arithmetic(units(arithmetic, uses)?)?;
+		self.record_matrix(recipe, scratch)
 	}
 	fn record_matrix(&mut self, recipe: MatrixRecipe<'_>, scratch: usize) -> Result<()> {
 		let next = self
@@ -372,10 +382,16 @@ impl InventoryWalker<'_> {
 			)
 			.ok_or(Error::Budget("dispatch count overflow"))?;
 		let recipe = GateRecipe::lower(action, zeros)?;
+		self.gate_cost(&recipe, count != 0, 1)
+	}
+	fn gate_cost(&mut self, recipe: &GateRecipe, controlled: bool, uses: usize) -> Result<()> {
 		self.charge_work(recipe.steps().len())?;
-		self.add_arithmetic(recipe.arithmetic(self.density, count != 0)?)?;
-		self.add_dispatches(recipe.native_calls())?;
-		self.add_passes(recipe.logical_state_passes(self.density, count != 0))
+		self.add_arithmetic(units(recipe.arithmetic(self.density, controlled)?, uses)?)?;
+		self.add_dispatches(times(recipe.native_calls(), uses)?)?;
+		self.add_passes(times(
+			recipe.logical_state_passes(self.density, controlled),
+			uses,
+		)?)
 	}
 	fn add_arithmetic(&mut self, amount: u64) -> Result<()> {
 		self.result.arithmetic = self
@@ -459,4 +475,16 @@ fn extended_profile(inherited: &[bool], controls: &[Control], width: usize) -> R
 			.chain(controls.iter().map(|c| c.state() == ControlState::One)),
 	);
 	Ok(profile)
+}
+
+fn times(count: usize, uses: usize) -> Result<usize> {
+	count
+		.checked_mul(uses)
+		.ok_or(Error::Budget("dispatch count overflow"))
+}
+
+fn units(amount: u64, uses: usize) -> Result<u64> {
+	amount
+		.checked_mul(u64::try_from(uses).map_err(|_| Error::WorkLimit)?)
+		.ok_or(Error::Budget("recipe arithmetic"))
 }

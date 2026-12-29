@@ -1,0 +1,17 @@
+error[E0308]: mismatched types
+ --> tests/ui/routine_conjugation.rs:5:50
+  |
+5 |         routine step[1] = ${middle.conjugated_by(&outside, Default::default()).unwrap()};
+  |                                    ------------- ^^^^^^^^ expected `&Routine<Unitary>`, found `&Routine<Numerical>`
+  |                                    |
+  |                                    arguments to this method are incorrect
+  |
+  = note: expected reference `&Routine<quest_compile::Unitary>`
+             found reference `&Routine<quest_compile::Numerical>`
+note: method defined here
+ --> $WORKSPACE/crates/compiler/quest-language/src/routine/compose.rs
+  |
+  | impl<K: Coherent> Routine<K> {
+...
+  |     pub fn conjugated_by(&self, outside: &Routine<Unitary>, limits: CompileLimits) -> Result<Self> {
+  |            ^^^^^^^^^^^^^

@@ -3,11 +3,15 @@
 
 mod built;
 mod discovery;
+#[cfg(feature = "templates")]
+mod export;
 mod generated;
 mod inputs;
 mod numerical;
 mod orders;
 mod runner;
+#[cfg(feature = "templates")]
+mod templates;
 mod vector;
 
 use crate::{
@@ -41,6 +45,9 @@ impl IncludeResolver for Includes {
 }
 
 fn rejection(name: &str, text: &str) -> Option<Stage> {
+	let stored = name.ends_with("semantic/stored/tests.rs")
+		|| name.ends_with("semantic/template/storage/tests.rs")
+		|| name.ends_with("semantic/template/storage/tests/limits.rs");
 	if matches!(
 		text,
 		"qubit[ q;"
@@ -52,9 +59,13 @@ fn rejection(name: &str, text: &str) -> Option<Stage> {
 			| "if (true) { include \"a.inc\"; }"
 			| "a; reset q"
 	) || text.contains("include \"library.inc\";")
+		// A source identifier cannot stand in for a Rust capture token.
+		|| (name.ends_with("semantic/declarations/tests.rs") && text.contains(" = capture_"))
+		|| (stored && text.contains("routine ") && text.contains(" = capture_"))
 	{
 		Some(Stage::Parsing)
 	} else if name.contains("quest-compile/tests/ui/")
+		|| (stored && (text.contains("capture_") || text.ends_with("@ outer q;")))
 		|| text == "include \"bad.inc\";"
 		|| include_str!("rejected.txt").lines().any(|s| s == text)
 	{
@@ -75,7 +86,10 @@ fn generated_part(text: &str) -> bool {
 			| "qubit q; {}"
 			| "x q; t q; x q; t q;"
 			| "qubit[16] q;"
+			| "output int answer = {}{value};"
+			| "routine unused[{width}] = capture_0; gate f q {{ }} qubit q; pow({repeat}) @ f q;"
 			| "const bool answer = {expression}; qubit q;"
+			| "input array[int{}] a;"
 			| "input bool flag; qubit q;"
 			| "if (flag) { x q; } else { h q; }"
 			| "gate turn q {{ s q; }} qubit q; pow({count}) @ {operation} q;"
@@ -132,19 +146,17 @@ fn repository_corpus() -> Result<()> {
 			rejections.remove(key);
 			*reject = reject.saturating_add(1);
 		} else {
-			let program = crate::vm::reference::comparison(
-				import(&name, &text)
-					.or_fail()
-					.with_failure_message(|| format!("{name} {text}"))?
-					.into_typed(),
-			)?;
+			let module = import(&name, &text)
+				.or_fail()
+				.with_failure_message(|| format!("{name} {text}"))?
+				.into_typed();
 			*run = run.saturating_add(1);
 			let source = text.split_whitespace().collect::<String>();
 			let (id, count) = scenarios
 				.get(source.as_str())
 				.copied()
 				.unwrap_or(("default", 1));
-			let completed = inputs::exercise(id, &program)
+			let completed = inputs::exercise_source(id, module)
 				.with_failure_message(|| format!("{name} {id} {text}"))?;
 			verify_eq!(completed, count).with_failure_message(|| format!("{name} {id} {text}"))?;
 			pending.remove(id);

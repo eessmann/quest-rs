@@ -8,7 +8,8 @@ use crate::{
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Process-local identity of one static gate lane.
+/// Process-local identity of one gate lane. Late-bound gates retain
+/// identity across changes to wires, angles and direction.
 ///
 /// Each [`prepare_dispatch`] call issues fresh IDs even for identical inputs.
 /// Clones and repeated runs preserve them. Keep IDs out of persisted data
@@ -16,8 +17,23 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DispatchId {
 	publication: PublicationId,
-	occurrence: Position,
+	occurrence: Site,
 	lane: usize,
+}
+
+impl DispatchId {
+	pub(super) fn site(self, publication: PublicationId) -> Option<Site> {
+		(self.publication == publication).then_some(self.occurrence)
+	}
+}
+
+// The publication already fixes the SSA owner. Use the compact block
+// index or the profile index, followed by a position within that body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) enum Site {
+	Builtin(usize, usize),
+	Procedure(usize, usize),
+	Coherent(usize, usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -31,20 +47,28 @@ impl PublicationId {
 			.map_err(|_| (*Fault::bare(RuntimeCause::DispatchIdExhausted)).finish())
 	}
 
+	pub(super) const fn lane(self, occurrence: Position, lane: usize) -> DispatchId {
+		self.dispatch(Site::Builtin(occurrence.0.index(), occurrence.1), lane)
+	}
+
+	pub(super) const fn dispatch(self, occurrence: Site, lane: usize) -> DispatchId {
+		DispatchId {
+			publication: self,
+			occurrence,
+			lane,
+		}
+	}
+
 	fn lanes(
 		self,
 		occurrence: Position,
 		requests: &[OwnedGate],
 	) -> impl ExactSizeIterator<Item = (DispatchId, &OwnedGate)> {
 		// Verification ensures every value in this publication has the same SSA owner.
-		requests.iter().enumerate().map(move |(lane, request)| {
-			let id = DispatchId {
-				publication: self,
-				occurrence,
-				lane,
-			};
-			(id, request)
-		})
+		requests
+			.iter()
+			.enumerate()
+			.map(move |(lane, request)| (self.lane(occurrence, lane), request))
 	}
 }
 

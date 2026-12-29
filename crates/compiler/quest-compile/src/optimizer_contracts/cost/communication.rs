@@ -1,9 +1,11 @@
 //! Ordered traces for communication whose cost cannot be predicted.
 use crate::{
 	BoundGate, BudgetCategory, BudgetLease, BudgetLedger, Control, ControlState, Error,
-	NumericalOperator, Operation, QubitId, RegionPlan, Result, dispatch_recipe::MatrixRecipe,
+	NumericalOperator, Operation, QubitId, RegionPlan, Result,
+	dispatch_recipe::{ForecastOperation, MatrixRecipe},
 };
 use std::sync::Arc;
+mod calls;
 
 /// Owned ordered operation-content trace. Its allowance follows all shared clones.
 #[derive(Debug)]
@@ -48,8 +50,8 @@ impl CommunicationCost {
 		)
 	}
 
-	pub(super) fn from_operations<'a>(
-		operations: impl Iterator<Item = &'a Operation> + Clone,
+	pub(crate) fn from_operations<'a>(
+		operations: impl Iterator<Item = impl Into<ForecastOperation<'a>>> + Clone,
 		ledger: &BudgetLedger,
 	) -> Result<Self> {
 		const TRACE_HEADER_BYTES: u64 = 128;
@@ -60,10 +62,11 @@ impl CommunicationCost {
 			work: 0,
 			ledger,
 			max_tokens,
+			scratch: 0,
 		};
 		write_plan_trace(operations.clone(), &mut count)?;
 		let tokens = count.len();
-		let TraceWriter::Count { work, .. } = count else {
+		let TraceWriter::Count { work, scratch, .. } = count else {
 			return Err(Error::Budget("communication trace state"));
 		};
 		let bytes = tokens
@@ -73,7 +76,8 @@ impl CommunicationCost {
 		let mut allowance = ledger.reserve(
 			BudgetCategory::Candidate,
 			work,
-			u64::try_from(bytes).map_err(|_| Error::StorageLimit)?,
+			u64::try_from(bytes.checked_add(scratch).ok_or(Error::StorageLimit)?)
+				.map_err(|_| Error::StorageLimit)?,
 		)?;
 		let mut storage = Vec::new();
 		storage
@@ -87,9 +91,15 @@ impl CommunicationCost {
 		{
 			return Err(Error::StorageLimit);
 		}
-		let mut writer = TraceWriter::Write(storage);
+		let mut writer = TraceWriter::Write(
+			storage,
+			ReplayBudget {
+				work: usize::try_from(work).map_err(|_| Error::WorkLimit)?,
+				scratch,
+			},
+		);
 		write_plan_trace(operations, &mut writer)?;
-		let TraceWriter::Write(tokens) = writer else {
+		let TraceWriter::Write(tokens, _) = writer else {
 			return Err(Error::Budget("communication trace state"));
 		};
 		let retained = tokens
@@ -109,20 +119,26 @@ impl CommunicationCost {
 	}
 }
 
+struct ReplayBudget {
+	work: usize,
+	scratch: usize,
+}
+
 enum TraceWriter<'a> {
 	Count {
 		tokens: usize,
 		work: u64,
 		ledger: &'a BudgetLedger,
 		max_tokens: u64,
+		scratch: usize,
 	},
-	Write(Vec<u64>),
+	Write(Vec<u64>, ReplayBudget),
 }
 impl TraceWriter<'_> {
 	const fn len(&self) -> usize {
 		match self {
 			Self::Count { tokens, .. } => *tokens,
-			Self::Write(tokens) => tokens.len(),
+			Self::Write(tokens, _) => tokens.len(),
 		}
 	}
 	fn count(&mut self, added_tokens: usize, added_work: u64) -> Result<()> {
@@ -131,6 +147,7 @@ impl TraceWriter<'_> {
 			work,
 			ledger,
 			max_tokens,
+			..
 		} = self
 		{
 			ledger.charge_work(added_work)?;
@@ -148,7 +165,7 @@ impl TraceWriter<'_> {
 	fn token(&mut self, value: u64) -> Result<()> {
 		match self {
 			Self::Count { .. } => self.count(1, 1)?,
-			Self::Write(tokens) => {
+			Self::Write(tokens, _) => {
 				if tokens.len() >= tokens.capacity() {
 					return Err(Error::StorageLimit);
 				}
@@ -196,39 +213,93 @@ impl TraceWriter<'_> {
 }
 
 fn write_plan_trace<'a>(
-	operations: impl Iterator<Item = &'a Operation>,
+	operations: impl Iterator<Item = impl Into<ForecastOperation<'a>>>,
 	writer: &mut TraceWriter<'_>,
 ) -> Result<()> {
 	writer.token(2)?; // Version 2 frames oracle bodies and records matrix dispatch mode.
 	for operation in operations {
-		write_operation_trace(operation, writer, 0)?;
+		match operation.into() {
+			ForecastOperation::Operation(op) => write_operation_trace(op, writer, 0)?,
+			ForecastOperation::Call(call) => writer.call(call)?,
+		}
 	}
 	Ok(())
 }
-fn trace_targets(writer: &mut TraceWriter<'_>, targets: &[QubitId]) -> Result<()> {
-	writer.token(
-		u64::try_from(targets.len()).map_err(|_| Error::Budget("communication trace targets"))?,
-	)?;
-	for target in targets {
-		writer.token(
-			u64::try_from(target.index())
-				.map_err(|_| Error::Budget("communication trace targets"))?,
-		)?;
+impl TraceWriter<'_> {
+	fn targets(&mut self, targets: impl ExactSizeIterator<Item = usize>) -> Result<()> {
+		self.token(u64::try_from(targets.len()).map_err(|_| Error::WorkLimit)?)?;
+		for target in targets {
+			self.token(u64::try_from(target).map_err(|_| Error::WorkLimit)?)?;
+		}
+		Ok(())
 	}
-	Ok(())
+	fn controls(&mut self, controls: impl ExactSizeIterator<Item = (usize, bool)>) -> Result<()> {
+		self.token(u64::try_from(controls.len()).map_err(|_| Error::WorkLimit)?)?;
+		for (wire, positive) in controls {
+			self.token(u64::try_from(wire).map_err(|_| Error::WorkLimit)?)?;
+			self.token(u64::from(positive))?;
+		}
+		Ok(())
+	}
+	fn gate(
+		&mut self,
+		gate: &BoundGate,
+		targets: impl ExactSizeIterator<Item = usize>,
+		controls: impl ExactSizeIterator<Item = (usize, bool)>,
+	) -> Result<()> {
+		if !matches!(gate, BoundGate::Id) {
+			self.token(2)?;
+			self.token(gate_tag(gate))?;
+			self.targets(targets)?;
+			self.controls(controls)?;
+			for parameter in gate.parameters() {
+				self.token(parameter.to_bits())?;
+			}
+		}
+		Ok(())
+	}
+	fn phase(
+		&mut self,
+		radians: f64,
+		controls: impl ExactSizeIterator<Item = (usize, bool)>,
+	) -> Result<()> {
+		self.token(3)?;
+		self.token(radians.to_bits())?;
+		self.controls(controls)
+	}
+	fn operator(
+		&mut self,
+		matrix: &NumericalOperator,
+		adjoint: bool,
+		targets: impl ExactSizeIterator<Item = usize>,
+		controls: impl ExactSizeIterator<Item = (usize, bool)>,
+	) -> Result<()> {
+		self.token(if adjoint { 7 } else { 4 })?;
+		self.targets(targets)?;
+		self.controls(controls)?;
+		self.token(u64::try_from(matrix.dimension()).map_err(|_| Error::WorkLimit)?)?;
+		self.token(u64::from(matrix.is_diagonal()))?;
+		// Only the operator can authorize a native controlled kernel.
+		self.token(u64::from(
+			MatrixRecipe::new(matrix, &[])?.uses_native_controls(),
+		))?;
+		self.matrix(matrix)
+	}
+	fn open(&mut self, targets: &[QubitId], controls: &[Control], adjoint: bool) -> Result<()> {
+		self.token(5)?;
+		self.targets(wires(targets))?;
+		self.controls(signs(controls))?;
+		self.token(u64::from(adjoint))
+	}
 }
-fn trace_controls(writer: &mut TraceWriter<'_>, controls: &[Control]) -> Result<()> {
-	writer.token(
-		u64::try_from(controls.len()).map_err(|_| Error::Budget("communication trace controls"))?,
-	)?;
-	for control in controls {
-		writer.token(
-			u64::try_from(control.qubit().index())
-				.map_err(|_| Error::Budget("communication trace controls"))?,
-		)?;
-		writer.token(u64::from(control.state() == ControlState::One))?;
-	}
-	Ok(())
+
+fn wires(targets: &[QubitId]) -> impl ExactSizeIterator<Item = usize> {
+	targets.iter().map(|q| q.index())
+}
+fn signs(controls: &[Control]) -> impl ExactSizeIterator<Item = (usize, bool)> {
+	controls
+		.iter()
+		.map(|c| (c.qubit().index(), c.state() == ControlState::One))
 }
 const fn gate_tag(gate: &BoundGate) -> u64 {
 	match gate {
@@ -257,57 +328,24 @@ fn write_operation_trace(op: &Operation, writer: &mut TraceWriter<'_>, depth: us
 		return Err(Error::Budget("communication trace oracle nesting"));
 	}
 	match op {
-		Operation::Gate {
-			gate: BoundGate::Id,
-			..
-		}
-		| Operation::Barrier { .. } => {}
+		Operation::Barrier { .. } => {}
 		Operation::Gate {
 			gate,
 			targets,
 			controls,
-		} => {
-			writer.token(2)?;
-			writer.token(gate_tag(gate))?;
-			trace_targets(writer, targets)?;
-			trace_controls(writer, controls)?;
-			for parameter in gate.parameters() {
-				writer.token(parameter.to_bits())?;
-			}
-		}
-		Operation::GlobalPhase { radians, controls } => {
-			writer.token(3)?;
-			writer.token(radians.to_bits())?;
-			trace_controls(writer, controls)?;
-		}
+		} => writer.gate(gate, wires(targets), signs(controls))?,
+		Operation::GlobalPhase { radians, controls } => writer.phase(*radians, signs(controls))?,
 		Operation::Numerical {
 			matrix,
 			targets,
 			controls,
-		} => {
-			writer.token(4)?;
-			trace_targets(writer, targets)?;
-			trace_controls(writer, controls)?;
-			writer.token(
-				u64::try_from(matrix.dimension())
-					.map_err(|_| Error::Budget("communication trace matrix"))?,
-			)?;
-			writer.token(u64::from(matrix.is_diagonal()))?;
-			// The matrix alone selects native controls. Signed controls are encoded
-			// above and on enclosing calls, so no expanded profile is needed here.
-			let recipe = MatrixRecipe::new(matrix, &[])?;
-			writer.token(u64::from(recipe.uses_native_controls()))?;
-			writer.matrix(matrix)?;
-		}
+		} => writer.operator(matrix, false, wires(targets), signs(controls))?,
 		Operation::Oracle {
 			fragment,
 			targets,
 			controls,
 		} => {
-			writer.token(5)?;
-			trace_targets(writer, targets)?;
-			trace_controls(writer, controls)?;
-			writer.token(u64::from(fragment.is_adjoint()))?;
+			writer.open(targets, controls, fragment.is_adjoint())?;
 			for child in fragment.operations() {
 				write_operation_trace(
 					child,

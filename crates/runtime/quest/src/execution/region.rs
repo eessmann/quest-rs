@@ -2,20 +2,21 @@
 use super::controls::{NativeControls, control_profile, quantum_controls};
 use super::gate::StaticGate;
 use super::matrix::execute_matrix;
-use crate::preparation::{
-	ChannelId, MatrixId, NumericalRunToken, NumericalStamp, OracleId, Pools, PreparationInputs,
-	RegisterShape, Requests, ResetId,
-};
 use crate::{
-	Error, Outcome, QubitCount, Result,
-	environment::Reservation,
+	Error, Outcome, Result,
 	error::BackendResult,
+	preparation::{ChannelId, MatrixId, OracleId, Pools, Requests, ResetId},
 	register::{Register, RegisterKind},
 	values::reserve_vec,
 };
 use cxx::UniquePtr;
 use quest_compile::language::vm::QuantumControl;
-use quest_compile::{GateAction, Operation, RegionPlan};
+use quest_compile::{GateAction, Operation};
+
+#[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
+mod owner;
+#[cfg(any(feature = "qsvt", all(feature = "mpi", quest_native_mpi)))]
+pub use owner::{AdmittedPlan, PreparedRegion};
 
 /// One instruction with the ledger ids its requests returned, built in the walk.
 enum PreparedOp {
@@ -50,40 +51,36 @@ enum PreparedOp {
 	},
 }
 
-/// Native resources prepared transactionally. A failed run leaves the register
-/// indeterminate and reports the failing instruction and per-qubit progress.
-pub struct PreparedRegion<'env> {
-	pools: Pools,
+/// Native requests in the selected physical order and reusable bit storage.
+/// The caller retains the compiler publication and admits its provenance.
+pub(super) struct Schedule {
 	operations: Vec<PreparedOp>,
-	/// Retained scratch, charged in the ledger and cleared at the start of each run.
 	bits: Vec<bool>,
-	stamp: NumericalStamp<'env>,
-	_reservation: Reservation<'env>,
-	_plan: RegionPlan,
 }
-impl crate::environment::RuntimeResources {
-	/// Preparation admission: walk the plan once into ledger requests, building each
-	/// prepared op with its ids in place, then reserve what the ledger admitted.
-	/// `inputs` is the caller's one native read; nothing native is allocated here.
-	pub(crate) fn admit_plan(
-		&self,
-		plan: RegionPlan,
-		inputs: &PreparationInputs,
-		library: Option<&mut quest_compile::dispatch_recipe::GateRecipeLibrary>,
-	) -> Result<AdmittedPlan<'_>> {
-		self.admit_plan_with_deployment(plan, inputs, library, None)
-	}
-	pub(crate) fn admit_plan_with_deployment(
-		&self,
-		plan: RegionPlan,
-		inputs: &PreparationInputs,
-		library: Option<&mut quest_compile::dispatch_recipe::GateRecipeLibrary>,
-		required_deployment: Option<quest_compile::DeploymentSnapshot>,
-	) -> Result<AdmittedPlan<'_>> {
-		QubitCount::new(plan.num_qubits())?;
-		let mut requests = Requests::new(inputs, plan.num_qubits())?.with_library(library);
+
+/// Bits remain available until the next execution. Composite owners discard
+/// them, while a CPU caller can collect the named outputs and progress.
+#[cfg_attr(
+	not(test),
+	expect(
+		dead_code,
+		reason = "CPU output collection joins at the coordinated compiler switch"
+	)
+)]
+pub(super) struct RunResult<'a> {
+	pub(super) bits: &'a [bool],
+	pub(super) completed_measurements: usize,
+	pub(super) completed_resets: usize,
+}
+
+impl Schedule {
+	pub(super) fn request(
+		requests: &mut Requests<'_>,
+		instructions: &[quest_compile::Instruction],
+		num_bits: usize,
+	) -> Result<Self> {
 		requests.fixed(
-			plan.instructions()
+			instructions
 				.len()
 				.checked_mul(
 					const {
@@ -94,10 +91,9 @@ impl crate::environment::RuntimeResources {
 				)
 				.ok_or(Error::Overflow)?,
 		)?;
-		requests.fixed(plan.provenance().retained_bytes()?)?;
-		requests.scratch(plan.num_bits())?;
-		let mut operations = reserve_vec(plan.instructions().len())?;
-		for instruction in plan.instructions() {
+		requests.scratch(num_bits)?;
+		let mut operations = reserve_vec(instructions.len())?;
+		for instruction in instructions {
 			let source = instruction.source().map_or(0, |span| span.source().len());
 			requests.fixed(
 				instruction
@@ -105,139 +101,50 @@ impl crate::environment::RuntimeResources {
 					.checked_add(source)
 					.ok_or(Error::Overflow)?,
 			)?;
-			operations.push(walk(instruction.operation(), &mut requests)?);
+			operations.push(walk(instruction.operation(), requests)?);
 		}
-		let mut bits = reserve_vec(plan.num_bits())?;
-		bits.resize(plan.num_bits(), false);
-		let admitted = requests.admit()?;
-		let (reservation, uploads) = admitted.reserve(self)?;
-		let stamp = NumericalStamp::new(
-			self,
-			plan.num_qubits(),
-			&admitted,
-			inputs,
-			required_deployment,
-		);
-		Ok(AdmittedPlan {
-			plan,
-			operations,
-			bits,
-			admitted,
-			stamp,
-			reservation,
-			_uploads: uploads,
-		})
-	}
-}
-/// An admitted region: its prepared ops, ledger, stamp and reservation, and no
-/// native handle.
-pub struct AdmittedPlan<'env> {
-	plan: RegionPlan,
-	operations: Vec<PreparedOp>,
-	bits: Vec<bool>,
-	admitted: crate::preparation::Admitted,
-	stamp: NumericalStamp<'env>,
-	reservation: Reservation<'env>,
-	_uploads: Reservation<'env>,
-}
-impl<'env> AdmittedPlan<'env> {
-	#[cfg(any(test, all(feature = "mpi", quest_native_mpi)))]
-	pub(crate) const fn preparation_report(&self) -> crate::PreparationReport {
-		self.admitted.preparation_report()
-	}
-	/// Every signed descriptor's physical pair, numbered by first request.
-	pub(crate) fn matrix_pair_ids(&self) -> impl ExactSizeIterator<Item = usize> {
-		self.admitted.matrix_pair_ids()
+		let mut bits = reserve_vec(num_bits)?;
+		bits.resize(num_bits, false);
+		Ok(Self { operations, bits })
 	}
 
-	#[cfg(feature = "qsvt")]
-	pub(crate) fn dispatch_scratch(&self) -> Result<Reservation<'_>> {
-		self.stamp
-			.environment()
-			.reserve(self.admitted.dispatch_scratch_bytes())
-	}
-	#[cfg(feature = "qsvt")]
-	pub(crate) const fn plan(&self) -> &RegionPlan {
-		&self.plan
-	}
-	#[cfg(feature = "qsvt")]
-	pub(crate) const fn stamp(&self) -> &NumericalStamp<'env> {
-		&self.stamp
-	}
-	/// Only native allocation happens here: a collective caller runs it after its
-	/// commit point.
-	pub(crate) fn materialize(self) -> Result<PreparedRegion<'env>> {
-		Ok(PreparedRegion {
-			pools: self.admitted.materialize()?,
-			operations: self.operations,
-			bits: self.bits,
-			stamp: self.stamp,
-			_reservation: self.reservation,
-			_plan: self.plan,
-		})
-	}
-}
-impl<'env> PreparedRegion<'env> {
-	/// Distinct shared canonical oracle bodies retained in native preparation.
-	#[must_use]
-	#[cfg(all(feature = "mpi", quest_native_mpi))]
-	pub const fn prepared_oracle_bodies(&self) -> usize {
-		self.pools.oracle_bodies()
-	}
-	#[cfg(all(feature = "mpi", quest_native_mpi))]
-	pub(crate) const fn prepared_matrix_variants(&self) -> usize {
-		self.pools.matrix_variants()
-	}
-	#[cfg(all(feature = "mpi", quest_native_mpi))]
-	pub(crate) const fn prepared_matrix_pairs(&self) -> usize {
-		self.pools.matrix_pairs()
-	}
-	#[cfg(feature = "qsvt")]
-	pub(crate) const fn stamp(&self) -> &NumericalStamp<'env> {
-		&self.stamp
-	}
-	/// Run admission, pure: the caller reads the current fingerprint.
-	pub(crate) fn admit_run(
-		&self,
-		register: RegisterShape<'_>,
-		current: &quest_sys::NumericalFingerprint,
-	) -> Result<NumericalRunToken<'env>> {
-		self.stamp.admit_run(register, current)
-	}
-	/// Run with the token of this region's own run admission, or of the root that
-	/// covers it.
-	pub(crate) fn run_admitted<K: RegisterKind>(
+	/// The enclosing execution checks the numerical token and owns the
+	/// register guard, including any later output or progress failure.
+	pub(super) fn execute<K: RegisterKind>(
 		&mut self,
 		register: &mut Register<'_, K>,
-		token: &NumericalRunToken<'_>,
-	) -> Result<()> {
-		self.stamp
-			.verify_token(token, RegisterShape::of(register))?;
-		register.run_admitted(|register| {
-			self.bits.fill(false);
-			let mut completed_measurements = 0usize;
-			let mut completed_resets = 0usize;
-			for (index, operation) in self.operations.iter().enumerate() {
-				let completion = execute(operation, register, &mut self.bits, &mut self.pools)
-					.map_err(|source| Error::Execution {
+		pools: &mut Pools,
+	) -> Result<RunResult<'_>> {
+		self.bits.fill(false);
+		let mut completed_measurements = 0usize;
+		let mut completed_resets = 0usize;
+		for (index, operation) in self.operations.iter().enumerate() {
+			let completion =
+				execute(operation, register, &mut self.bits, pools).map_err(|source| {
+					Error::Execution {
 						instruction: index,
 						completed_measurements,
 						completed_resets,
 						source: Box::new(source),
-					})?;
-				// Each operation, including a nested conditional, completes at most one.
-				match completion {
-					Completion::Measurement => {
-						completed_measurements = completed_measurements.saturating_add(1);
 					}
-					Completion::Reset => completed_resets = completed_resets.saturating_add(1),
-					Completion::Other => {}
+				})?;
+			// Each operation, including a nested conditional, completes at most one.
+			match completion {
+				Completion::Measurement => {
+					completed_measurements = completed_measurements.saturating_add(1);
 				}
+				Completion::Reset => completed_resets = completed_resets.saturating_add(1),
+				Completion::Other => {}
 			}
-			Ok(())
+		}
+		Ok(RunResult {
+			bits: &self.bits,
+			completed_measurements,
+			completed_resets,
 		})
 	}
 }
+
 /// The one walk: charge, request, build. Operand storage is charged once per
 /// instruction; `walk_native` charges what each prepared op adds.
 fn walk(op: &Operation, requests: &mut Requests<'_>) -> Result<PreparedOp> {
@@ -319,7 +226,9 @@ fn walk_native(op: &Operation, requests: &mut Requests<'_>) -> Result<PreparedOp
 				.checked_add(controls.len())
 				.ok_or(Error::Overflow)?;
 			requests.fixed(target_bytes(width.max(1))?)?;
-			let variant = requests.matrix(matrix, &control_profile(controls))?;
+			// Share the source allocation with any bound invocation in this
+			// ledger, whichever reached it first.
+			let variant = requests.finite_matrix(matrix, &control_profile(controls))?;
 			let mut native_targets = wires(targets, width.max(1))?;
 			for control in controls.iter() {
 				native_targets
@@ -333,10 +242,10 @@ fn walk_native(op: &Operation, requests: &mut Requests<'_>) -> Result<PreparedOp
 				targets: native_targets,
 			})
 		}
-		Operation::Channel { kraus, targets } => {
+		Operation::Channel { channel, targets } => {
 			requests.fixed(target_bytes(targets.len().max(1))?)?;
 			Ok(PreparedOp::Channel {
-				channel: requests.channel(kraus)?,
+				channel: requests.channel(channel)?,
 				targets: if targets.is_empty() {
 					vec![0]
 				} else {
@@ -426,14 +335,14 @@ fn execute<K: RegisterKind>(
 	Ok(Completion::Other)
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "qsvt", all(feature = "mpi", quest_native_mpi))))]
 mod walk_tests {
 	use super::*;
-	use crate::Complex64;
 	use crate::preparation::{
 		Requests,
 		ledger_tests::{self, Request, ReturnedIds, fail},
 	};
+	use crate::{Complex64, QubitCount};
 	use googletest::prelude::*;
 	use quest_compile::{
 		Control, ControlState, MatrixPolicy, NumericalOperator, QuantumRegionBuilder,
@@ -530,7 +439,7 @@ mod walk_tests {
 				}
 			}
 			Request::Channel(index) => Operation::Channel {
-				kraus: std::sync::Arc::clone(fixtures.channel(*index)),
+				channel: fixtures.channel(*index).clone(),
 				targets: targets(fixtures.channel_width(*index))?.into(),
 			},
 			Request::Reset => Operation::Reset {
@@ -644,3 +553,16 @@ mod walk_tests {
 		Ok(())
 	}
 }
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(feature = "qsvt")]
+#[cfg_attr(
+	not(test),
+	expect(
+		dead_code,
+		reason = "consumed by the coordinated prepared runtime switch"
+	)
+)]
+pub(super) mod closed;

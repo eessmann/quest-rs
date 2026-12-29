@@ -1,6 +1,12 @@
-//! Collect classical definitions and evaluate constant source indices in ID order.
+//! Collect classical definitions and resolve source constants in value ID order.
 use super::{Context, Definition, Program, ValueId};
-use crate::{classical::ScalarValue, semantic::SemanticError};
+use crate::{
+	classical::{ScalarType, ScalarValue},
+	semantic::{
+		SemanticError,
+		draft::{Instruction, InstructionKind as K},
+	},
+};
 use std::collections::BTreeMap;
 pub(super) fn collect(program: &Program) -> Result<Context<'_>, SemanticError> {
 	let mut values = BTreeMap::new();
@@ -31,43 +37,103 @@ pub(super) fn collect(program: &Program) -> Result<Context<'_>, SemanticError> {
 			}
 		}
 	}
-	let constants = constant_values(program, &values);
-	Ok(Context {
+	let mut context = Context {
 		program,
 		values,
-		constants,
-	})
+		constants: BTreeMap::new(),
+	};
+	context.resolve_constants(Purpose::Indices);
+	Ok(context)
 }
-fn constant_values(
-	program: &Program,
-	definitions: &BTreeMap<ValueId, Definition<'_>>,
-) -> BTreeMap<ValueId, ScalarValue> {
-	use crate::semantic::draft::InstructionKind as K;
-	let mut constants: BTreeMap<ValueId, ScalarValue> = BTreeMap::new();
-	for (id, definition) in definitions {
-		let item = definition.order.checked_sub(1).and_then(|index| {
-			program
-				.blocks
-				.get(definition.block.index())
-				.and_then(|block| block.instructions.get(index))
-		});
-		let value = item.and_then(|item| match &item.kind {
-			K::Constant(value) => Some(*value),
-			K::Unary { operator, value } => constants.get(value)?.unary(*operator).ok(),
-			K::Binary {
-				operator,
-				left,
-				right,
-			} => constants
-				.get(left)?
-				.binary(*operator, constants.get(right)?)
-				.ok(),
-			K::Cast { value, ty } => constants.get(value)?.cast(*ty).ok(),
-			_ => None,
-		});
-		if let Some(value) = value {
-			constants.insert(*id, value);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+	Indices,
+	Gates,
+}
+
+impl Definition<'_> {
+	pub(super) fn instruction<'p>(&self, program: &'p Program) -> Option<&'p Instruction> {
+		let block = program.blocks.get(self.block.index())?;
+		block.instructions.get(self.order.checked_sub(1)?)
+	}
+}
+
+impl Context<'_> {
+	// Extend scalar facts only after checking indices and aliases. A
+	// builtin deciding a gate must not make a checked take fail earlier.
+	pub(super) fn for_gates(mut self) -> Self {
+		if self.program.blocks.iter().any(|block| {
+			block
+				.instructions
+				.iter()
+				.any(|item| matches!(item.kind, K::Builtin { .. } | K::Index { .. }))
+		}) {
+			self.resolve_constants(Purpose::Gates);
+		}
+		self
+	}
+
+	fn resolve_constants(&mut self, purpose: Purpose) {
+		// Retain only references into the typed array literals. In particular
+		// selecting a row never copies the row or expands a nested array.
+		let mut arrays = BTreeMap::<ValueId, &[ValueId]>::new();
+		let constants = &mut self.constants;
+		for (id, definition) in &self.values {
+			if purpose == Purpose::Gates && constants.contains_key(id) {
+				continue;
+			}
+			let item = definition.instruction(self.program);
+			let value = item.and_then(|item| match &item.kind {
+				K::Constant(value) => Some(*value),
+				K::Unary { operator, value } => constants.get(value)?.unary(*operator).ok(),
+				K::Binary {
+					operator,
+					left,
+					right,
+				} => constants
+					.get(left)?
+					.binary(*operator, constants.get(right)?)
+					.ok(),
+				K::Cast { value, ty } => constants.get(value)?.cast(*ty).ok(),
+				K::Builtin { name, arguments } if purpose == Purpose::Gates => {
+					let values = arguments
+						.iter()
+						.map(|id| constants.get(id).copied())
+						.collect::<Option<Vec<_>>>()?;
+					ScalarValue::function(name, &values).ok()
+				}
+				K::Array { values } if purpose == Purpose::Gates => {
+					arrays.insert(*id, values);
+					None
+				}
+				K::Index { value, index } if purpose == Purpose::Gates => {
+					let index = constants.get(index)?;
+					if let Some(array) = arrays.get(value) {
+						let element = array.get(index.to_index(array.len()).ok()?)?;
+						if let Some(&row) = arrays.get(element) {
+							arrays.insert(*id, row);
+						}
+						constants.get(element).copied()
+					} else {
+						let bits = constants.get(value)?;
+						let ScalarType::Bit(width) = bits.ty() else {
+							return None;
+						};
+						let position = index.to_index(usize::from(width.value())).ok()?;
+						let bit = bits
+							.raw_bits()
+							.ok()?
+							.checked_shr(u32::try_from(position).ok()?)?
+							& 1;
+						ScalarValue::bitstring(if bit == 0 { "0" } else { "1" }).ok()
+					}
+				}
+				_ => None,
+			});
+			if let Some(value) = value {
+				constants.insert(*id, value);
+			}
 		}
 	}
-	constants
 }

@@ -8,7 +8,7 @@ use quest_language::{
 };
 use quote::{quote, quote_spanned};
 use std::{
-	collections::{BTreeMap, BTreeSet},
+	collections::{BTreeMap, BTreeSet, HashMap},
 	path::{Component, Path, PathBuf},
 };
 
@@ -34,7 +34,7 @@ struct Location {
 }
 struct Frontend {
 	tokens: Vec<Token>,
-	rust_spans: Vec<Span>,
+	rust_spans: HashMap<SourceSpan, Span>,
 	captures: Vec<syn::Expr>,
 	locations: Vec<Location>,
 	sources: SourceMap,
@@ -46,7 +46,7 @@ impl Frontend {
 	fn new() -> Self {
 		Self {
 			tokens: Vec::new(),
-			rust_spans: Vec::new(),
+			rust_spans: HashMap::new(),
 			captures: Vec::new(),
 			locations: Vec::new(),
 			sources: SourceMap::default(),
@@ -108,11 +108,13 @@ impl Frontend {
 				self.tokens
 					.try_reserve(1)
 					.map_err(|_| syn::Error::new(span, "token allocation failed"))?;
-				self.rust_spans
-					.try_reserve(1)
-					.map_err(|_| syn::Error::new(span, "source allocation failed"))?;
+				if let Some(source) = token.span {
+					self.rust_spans
+						.try_reserve(1)
+						.map_err(|_| syn::Error::new(span, "source allocation failed"))?;
+					self.rust_spans.entry(source).or_insert(span);
+				}
 				self.tokens.push(token);
-				self.rust_spans.push(span);
 			}
 		}
 		Ok(())
@@ -162,13 +164,13 @@ impl Frontend {
 		self.stack.pop();
 		Ok(())
 	}
+	fn rust_span(&self, span: Option<SourceSpan>) -> Span {
+		span.and_then(|key| self.rust_spans.get(&key).copied())
+			.unwrap_or_else(Span::call_site)
+	}
+
 	fn error(&self, span: Option<SourceSpan>, message: impl std::fmt::Display) -> syn::Error {
-		let rust = self
-			.tokens
-			.iter()
-			.zip(&self.rust_spans)
-			.find(|(token, _)| span.is_some() && token.span == span)
-			.map_or_else(Span::call_site, |(_, span)| *span);
+		let rust = self.rust_span(span);
 		let detail = span.and_then(|span| {
 			self.sources
 				.get(span.source())
@@ -283,7 +285,17 @@ impl Frontend {
 				})
 	}
 }
+mod invocation;
+
+pub fn invoke(input: TokenStream) -> syn::Result<TokenStream> {
+	inline(input)?.invocation()
+}
+
 pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
+	inline(input)?.emit()
+}
+
+fn inline(input: TokenStream) -> syn::Result<Frontend> {
 	let mut frontend = Frontend::new();
 	let mut files = BTreeMap::new();
 	let adapted = adapter::adapt(input, |span| {
@@ -307,7 +319,7 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
 	})?;
 	frontend.captures = adapted.captures;
 	frontend.expand_tokens(adapted.tokens, adapted.rust_spans, None)?;
-	frontend.emit()
+	Ok(frontend)
 }
 pub fn file(input: TokenStream) -> syn::Result<TokenStream> {
 	let file = syn::parse2::<syn::LitStr>(input)?;
