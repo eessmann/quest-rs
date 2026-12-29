@@ -79,7 +79,6 @@ impl<F: FnMut(&[u8]) -> Result<()>> Encoder<F> {
 		self.append(&value.to_le_bytes())
 	}
 	fn value(&mut self, value: &ClassicalValue) -> Result<()> {
-		use quest_compile::language::classical::{FloatWidth, ScalarType};
 		// Only nonempty sibling suffixes need to be resumed. Each such
 		// axis at least doubles the verified array's usize element count.
 		// Match the VM's fixed inline traversal without allocating.
@@ -110,28 +109,37 @@ impl<F: FnMut(&[u8]) -> Result<()>> Encoder<F> {
 					row = values;
 				}
 				ClassicalValue::Scalar(value) => {
-					let (tag, width) = match value.ty() {
-						ScalarType::Bool => (1, 1),
-						ScalarType::Bit(w) => (2, u64::from(w.value())),
-						ScalarType::Int(w) => (3, u64::from(w.value())),
-						ScalarType::Uint(w) => (4, u64::from(w.value())),
-						ScalarType::Angle(w) => (5, u64::from(w.value())),
-						ScalarType::Float(FloatWidth::F32) => (6, 32),
-						ScalarType::Float(FloatWidth::F64) => (6, 64),
-					};
-					self.word(tag)?;
-					self.word(width)?;
-					let bits = match value.ty() {
-						ScalarType::Bool => value.to_bool().map(u64::from),
-						ScalarType::Float(_) => value.to_f64().map(f64::to_bits),
-						_ => value.raw_bits(),
+					for word in scalar_words(*value)? {
+						self.word(word)?;
 					}
-					.map_err(|_| Error::Value("invalid collective scalar"))?;
-					self.word(bits)?;
 				}
 			}
 		}
 	}
+}
+
+// The same v2 scalar representation binds procedure values and outputs.
+#[cfg(any(test, all(feature = "mpi", quest_native_mpi)))]
+pub fn scalar_words(value: quest_compile::language::classical::ScalarValue) -> Result<[u64; 3]> {
+	use quest_compile::language::classical::{FloatWidth, ScalarType};
+	let (tag, width) = match value.ty() {
+		ScalarType::Bool => (1, 1),
+		ScalarType::Bit(w) => (2, u64::from(w.value())),
+		ScalarType::Int(w) => (3, u64::from(w.value())),
+		ScalarType::Uint(w) => (4, u64::from(w.value())),
+		ScalarType::Angle(w) => (5, u64::from(w.value())),
+		ScalarType::Float(FloatWidth::F32) => (6, 32),
+		ScalarType::Float(FloatWidth::F64) => (6, 64),
+	};
+
+	let bits = match value.ty() {
+		ScalarType::Bool => value.to_bool().map(u64::from),
+		ScalarType::Float(_) => value.to_f64().map(f64::to_bits),
+		_ => value.raw_bits(),
+	}
+	.map_err(|_| Error::Value("invalid collective scalar"))?;
+
+	Ok([tag, width, bits])
 }
 
 #[cfg(test)]

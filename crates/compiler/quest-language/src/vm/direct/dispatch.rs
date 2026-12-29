@@ -11,8 +11,9 @@ use crate::{
 	vm::{
 		GateRequest, QuantumControl,
 		caller::{Invocation, Progress},
+		direct::prepared::AdmissionEvent,
 		prepared::Position,
-		repetition::BoundPower,
+		repetition::{BoundPower, LaneOrder},
 	},
 };
 
@@ -90,6 +91,49 @@ impl<'a> Builtin<'a> {
 			wires,
 			power,
 		})
+	}
+
+	// The fixed case borrows requests from the publication. Mirror that
+	// first lane group with the ordinary scratch request for this visit.
+	fn observe(
+		&self,
+		order: LaneOrder,
+		lane: &mut Lane,
+		mut observe: impl FnMut(AdmissionEvent<'_>) -> bool,
+	) {
+		let count = self.power.count();
+		if count == 0 {
+			if !observe(AdmissionEvent::ZeroBuiltin) {
+				return;
+			}
+			for &value in self
+				.parameters
+				.iter()
+				.take(self.gate.definition().parameter_count)
+			{
+				if !observe(AdmissionEvent::GateAngle(value)) {
+					return;
+				}
+			}
+			for wire in self.wires.intervals() {
+				if !observe(AdmissionEvent::Operand {
+					base: wire.base,
+					width: wire.width,
+				}) {
+					return;
+				}
+			}
+			return;
+		}
+		for (index, inverse) in order.lanes().take(self.width().get()) {
+			lane.bind(self, index, inverse);
+			if !observe(AdmissionEvent::Builtin {
+				count,
+				request: &lane.request(),
+			}) {
+				break;
+			}
+		}
 	}
 
 	pub fn width(&self) -> std::num::NonZeroUsize {
@@ -189,11 +233,18 @@ impl<'a, B: super::Mode<'a>> Engine<'a, '_, B> {
 		registers: &Registers,
 		power: Option<BoundPower>,
 	) -> Result<(), RuntimeError<B::Error>> {
-		if let Some((steps, requests)) = self.prepared.and_then(|dispatch| dispatch.fixed(position))
+		// A fixed zero has no retained request. During observed admission
+		// read its already evaluated arguments and intervals from the frame
+		// using the same resolver as a late-bound zero. Never make a lane.
+		if let Some((entry, requests)) = self.prepared.and_then(|dispatch| dispatch.fixed(position))
+			&& (!B::OBSERVE || entry.steps != 0 || !self.mode.observing())
 		{
-			self.state.charge::<B>(steps)?;
+			self.state.charge::<B>(entry.steps)?;
 			let Some(effects) = self.mode.effects() else {
-				if steps != 0 {
+				if B::OBSERVE && self.mode.observing() {
+					entry.observe(|event| self.mode.observe(event));
+				}
+				if entry.steps != 0 {
 					self.mode.activate(position)?;
 				}
 				return Ok(());
@@ -219,6 +270,11 @@ impl<'a, B: super::Mode<'a>> Engine<'a, '_, B> {
 			broadcast.order
 		};
 		let Some(effects) = self.mode.effects() else {
+			if B::OBSERVE && self.mode.observing() {
+				builtin.observe(order, &mut self.scratch.lane, |event| {
+					self.mode.observe(event)
+				});
+			}
 			if builtin.power.count() != 0 {
 				self.mode.activate(position)?;
 			}
@@ -294,7 +350,31 @@ impl<'a, B: super::Mode<'a>> Engine<'a, '_, B> {
 			completed_resets: self.state.completed_resets,
 		};
 		let Some(effects) = self.mode.effects() else {
-			self.state.steps = self.coherent.check(invocation, progress)?;
+			self.state.steps = if B::OBSERVE && self.mode.observing() {
+				self.mode.observe(AdmissionEvent::Call {
+					count: power.count(),
+					adjoint: power.adjoint(),
+					controls: &modifiers.controls,
+				});
+				for wire in operands {
+					if !self.mode.observe(AdmissionEvent::Operand {
+						base: wire.base,
+						width: wire.width,
+					}) {
+						break;
+					}
+				}
+				for &angle in invocation.angles {
+					if !self.mode.observe(AdmissionEvent::Actual(angle)) {
+						break;
+					}
+				}
+				self.coherent.check(invocation, progress, |event| {
+					self.mode.observe(event);
+				})?
+			} else {
+				self.coherent.check(invocation, progress, |_| {})?
+			};
 			if power.count() != 0 {
 				self.mode.activate(position)?;
 			}
@@ -401,7 +481,12 @@ impl<'a, B: super::Mode<'a>> Engine<'a, '_, B> {
 		self.state.charge::<B>(1)?;
 		let Some(effects) = self.mode.effects() else {
 			if matches!(item.kind, K::Payload { .. }) {
+				if B::OBSERVE && self.mode.observing() {
+					self.mode.observe(AdmissionEvent::Payload(targets));
+				}
 				self.mode.activate(position)?;
+			} else if B::OBSERVE && self.mode.observing() {
+				self.mode.observe(AdmissionEvent::Barrier(targets));
 			}
 			return Ok(());
 		};

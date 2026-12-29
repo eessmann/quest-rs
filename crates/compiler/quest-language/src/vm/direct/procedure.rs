@@ -2,13 +2,46 @@
 //! caller's block and the current invocation, even for large repeat counts.
 use super::{
 	Binding, BlockId, Checked, Engine, Instruction, Interface, K, Registers, RuntimeCause,
-	RuntimeError, RuntimeValue, Type, classical,
+	RuntimeError, RuntimeValue, Type, classical, prepared::AdmissionEvent,
 };
 use crate::{
 	ssa::{CallArgument, Routine, SlotId},
 	vm::storage::addresses_overlap,
 };
 use std::num::NonZeroUsize;
+
+// The call has already bound each value and resolved every forwarded
+// reference. Use the original slot as the origin even when it is vacant.
+fn argument<E>(frame: &super::Frame, slot: SlotId) -> Result<AdmissionEvent<'_>, RuntimeCause<E>> {
+	use RuntimeCause::InvalidVerifiedProgram as invalid;
+	match frame.slots.get(slot.index()) {
+		Some(Binding::Owned(RuntimeValue::Scalar(value))) => {
+			Ok(AdmissionEvent::ProcedureValue(std::slice::from_ref(value)))
+		}
+		Some(Binding::Owned(RuntimeValue::Array(span))) => Ok(AdmissionEvent::ProcedureValue(
+			frame
+				.data
+				.get(span.range())
+				.ok_or(invalid("array argument"))?,
+		)),
+		Some(Binding::Reference(address)) => {
+			let Some(Binding::Owned(root)) = frame.slots.get(address.root) else {
+				return Err(invalid("slot root"));
+			};
+			let start = address
+				.span
+				.start
+				.checked_sub(root.span().start)
+				.ok_or(invalid("reference range"))?;
+			Ok(AdmissionEvent::ProcedureReference {
+				slot: address.root,
+				start,
+				len: address.span.len,
+			})
+		}
+		_ => Err(invalid("parameter binding")),
+	}
+}
 
 pub(super) struct Cursor {
 	pub block: BlockId,
@@ -68,6 +101,7 @@ impl<'a, B: super::Mode<'a>> Engine<'a, '_, B> {
 		callee: &Routine,
 		entry: BlockId,
 		checked: Option<Checked>,
+		registers: &Registers,
 	) -> Result<Option<Procedure>, RuntimeError<B::Error>> {
 		let K::Call {
 			arguments,
@@ -120,6 +154,30 @@ impl<'a, B: super::Mode<'a>> Engine<'a, '_, B> {
 		};
 		if !B::REPLAY {
 			self.distinct(arguments, formals)?;
+		}
+		if B::OBSERVE && self.mode.observing() {
+			self.mode.observe(AdmissionEvent::Procedure(
+				count.map_or(0, NonZeroUsize::get),
+			));
+			for (arg, &slot) in arguments.iter().zip(formals) {
+				if !self.mode.observing() {
+					break;
+				}
+				if !matches!(arg, CallArgument::Quantum) {
+					self.mode
+						.observe(argument(self.frame, slot).map_err(|c| self.state.error(c))?);
+				}
+			}
+			for &id in &item.linear_operands {
+				if !self.mode.observing() {
+					break;
+				}
+				let wire = registers.get(id).map_err(|c| self.state.error(c))?;
+				self.mode.observe(AdmissionEvent::Operand {
+					base: wire.base,
+					width: wire.width,
+				});
+			}
 		}
 		let Some(count) = count else {
 			self.finish(item, None)?;

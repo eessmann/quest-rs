@@ -145,7 +145,7 @@ impl<'a> Replay<'_, 'a> {
 			return Ok(None);
 		};
 		self.bindings
-			.bind_child::<Infallible>(binding, Evaluation::Replay)
+			.bind_child::<Infallible>(binding, Evaluation::Replay, &mut |_| {})
 			.map_err(|_| "admitted child arguments changed")?;
 		self.active = self.bindings.recompute(binding.routine)?;
 		Ok(Some(&binding.wires))

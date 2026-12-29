@@ -557,45 +557,59 @@ fn optional_entry_specialization_is_local() -> Result<()> {
 	let state = env.state_vector(QubitCount::new(2)?)?;
 	let deployment = state.deployment().compiler_snapshot()?;
 	let slot = env.resources.reserve(size_of::<Prepared>())?;
-	let source = invoke! {qubit[2] q; negctrl @ rz(0.25) q[1],q[0];}?;
-	let entry = source.verified().runnable().or_fail()?;
-	let open = |storage_bytes| {
-		prepare_dispatch(
-			entry,
-			InterpreterLimits {
-				storage_bytes,
-				..InterpreterLimits::default()
-			},
-		)
-	};
-	let allowance = InterpreterLimits::default().storage_bytes;
-	let specialized = open(allowance)?;
-	let high = minimum(allowance, |bytes| match open(bytes) {
-		Ok(_) => Ok(true),
-		Err(e) if matches!(e.cause, RuntimeCause::StorageLimit) => Ok(false),
-		Err(e) => Err(e.into()),
-	})?;
-	let mandatory = open(high)?;
-	verify_eq!(mandatory.fixed_gates().count(), 0)?;
-	verify_eq!(specialized.fixed_gates().count(), 1)?;
-	let digest = |dispatch| -> crate::Result<_> {
-		Ok(*env
-			.resources
-			.admit_coherent(
-				source.clone(),
-				dispatch,
-				Placement {
-					deployment,
-					rank: 0,
-					ranks: 1,
-					slot: &slot,
+	for (source, lanes) in [
+		(invoke! {qubit[2] q; negctrl @ rz(0.25) q[1],q[0];}?, 1),
+		(
+			invoke! {
+				gate leaf(t) a { gphase(t); rz(t) a; }
+				qubit[2] q;
+				pow(0) @ negctrl @ rz(-0.0) q[0],q[1];
+				pow(65) @ inv @ ry(-0.0) q;
+				ctrl @ leaf(0.25) q[1],q[0];
+			}?,
+			2,
+		),
+	] {
+		let entry = source.verified().runnable().or_fail()?;
+		let open = |storage_bytes| {
+			prepare_dispatch(
+				entry,
+				InterpreterLimits {
+					storage_bytes,
+					..InterpreterLimits::default()
 				},
-				None,
-				limits(),
-			)?
-			.digest())
-	};
-	verify_eq!(digest(&mandatory)?, digest(&specialized)?)
+			)
+		};
+		let allowance = InterpreterLimits::default().storage_bytes;
+		let specialized = open(allowance)?;
+		let high = minimum(allowance, |bytes| match open(bytes) {
+			Ok(_) => Ok(true),
+			Err(e) if matches!(e.cause, RuntimeCause::StorageLimit) => Ok(false),
+			Err(e) => Err(e.into()),
+		})?;
+		let mandatory = open(high)?;
+		verify_eq!(mandatory.fixed_gates().count(), 0)?;
+		verify_eq!(specialized.fixed_gates().count(), lanes)?;
+		let digest = |dispatch| -> crate::Result<_> {
+			Ok(*env
+				.resources
+				.admit_coherent(
+					source.clone(),
+					dispatch,
+					Placement {
+						deployment,
+						rank: 0,
+						ranks: 1,
+						slot: &slot,
+					},
+					None,
+					limits(),
+				)?
+				.digest())
+		};
+		verify_eq!(digest(&mandatory)?, digest(&specialized)?)?;
+	}
+	Ok(())
 }
 
 #[gtest]
@@ -748,4 +762,83 @@ fn a_dormant_matrix_still_shares_the_active_operands_identity_scope() -> Result<
 	})?;
 	verify_ne!(distinct, digest(complex_flip()?, modified)?)?;
 	verify_eq!(env.allocated_bytes(), before)
+}
+
+#[gtest]
+fn one_evaluated_bit_changes_agreement_with_identical_checked_inputs() -> Result<()> {
+	use super::super::agreement::Common;
+	use quest_compile::language::{
+		classical::{FloatWidth, ScalarValue},
+		vm::direct::prepared::AdmissionEvent,
+	};
+
+	let env = Environment::builder().build()?;
+	let state = env.state_vector(QubitCount::new(1)?)?;
+	let deployment = state.deployment().compiler_snapshot()?;
+	let inputs = env.resources.preparation_inputs()?;
+	let source = invoke! {
+		gate leaf(t) a { rz(tan(t)) a; }
+		gate outer(t) a { leaf(t) a; }
+		def unused(float[64] t, qubit a) { x a; }
+		qubit q;
+		float x = 0.25;
+		unused(tan(x),q);
+		outer(x) q;
+		output int value = 42;
+	}?;
+	let dispatch = prepare_dispatch(
+		source.verified().runnable().or_fail()?,
+		InterpreterLimits::default(),
+	)?;
+	// Model a different host math result at the observer boundary only.
+	// Both walks retain the same checked input and actual frozen output.
+	let digest = |bit: u64, procedure_bit: u64| -> Result<_> {
+		let mut common = Common::new(&inputs, deployment, limits().work)?;
+		let mut angles = vec![];
+		let mut actuals = vec![];
+		let bits = 0.25f64.tan().to_bits();
+		let changed = ScalarValue::floating(FloatWidth::F64, f64::from_bits(bits ^ procedure_bit))?;
+		let pending = env.resources.close_coherent(
+			source.clone(),
+			&dispatch,
+			&inputs,
+			Standalone(deployment),
+			None,
+			|event| {
+				if let AdmissionEvent::GateAngle(value) = event {
+					angles.push(value.to_bits());
+					common.observe(AdmissionEvent::GateAngle(f64::from_bits(
+						value.to_bits() ^ bit,
+					)))
+				} else if let AdmissionEvent::ProcedureValue([value]) = event {
+					actuals.push(*value);
+					common.observe(AdmissionEvent::ProcedureValue(&[changed]))
+				} else {
+					common.observe(event)
+				}
+			},
+		)?;
+		verify_eq!(angles, [bits])?;
+		verify_eq!(
+			actuals,
+			[ScalarValue::floating(FloatWidth::F64, 0.25f64.tan())?]
+		)?;
+		verify_eq!(
+			pending.output().outputs["value"]
+				.as_scalar()
+				.or_fail()?
+				.to_i128()?,
+			42
+		)?;
+		Ok(common.finish(
+			&pending,
+			limits().output_bytes,
+			inputs.remaining_in(&env.resources).available,
+		)?)
+	};
+	let original = compare(&env, source.clone(), deployment, None, limits())?;
+	verify_eq!(original, digest(0, 0)?)?;
+	verify_ne!(original, digest(1, 0)?)?;
+	verify_ne!(original, digest(0, 1)?)?;
+	verify_eq!(original, digest(0, 0)?)
 }

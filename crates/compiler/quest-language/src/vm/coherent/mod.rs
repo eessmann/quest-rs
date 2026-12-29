@@ -162,8 +162,12 @@ impl Coherent {
 		&mut self,
 		invocation: Invocation<'_>,
 		progress: Progress<'_>,
+		observe: impl FnMut(super::direct::prepared::AdmissionEvent<'_>),
 	) -> std::result::Result<usize, RuntimeError<E>> {
-		Ok(self.bindings.admit(invocation, progress)?.steps())
+		Ok(self
+			.bindings
+			.admit_observed(invocation, progress, observe)?
+			.steps())
 	}
 
 	pub fn replay<

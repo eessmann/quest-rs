@@ -149,7 +149,7 @@ fn resolved_zero_omits_native_actions_but_later_positive_visits_keep_their_ids()
 		Standalone(state.deployment().compiler_snapshot()?),
 		Some(&mut library),
 		|op| {
-			if let super::ProfileOperation::Gate(kind, _) = op {
+			if let super::AdmissionEvent::Profile(super::ProfileOperation::Gate(kind, _)) = op {
 				shapes.push(kind);
 			}
 			Ok(())
@@ -325,7 +325,7 @@ fn active_matrix_variants_agree_before_upload_and_preserve_every_complex_column(
 }
 
 #[gtest]
-fn later_failed_binding_retains_original_cause_and_context_before_observation() -> Result<()> {
+fn later_failed_binding_retains_original_cause_and_context_after_observer_refusal() -> Result<()> {
 	use quest_compile::language::{classical::ValueError, vm::RuntimeCause};
 	let env = Environment::builder().build()?;
 	let source = invoke! {
@@ -340,6 +340,7 @@ fn later_failed_binding_retains_original_cause_and_context_before_observation() 
 		source.verified().runnable().or_fail()?,
 		InterpreterLimits::default(),
 	)?;
+	let mut seen = 0usize;
 	let mut observed = false;
 	let result = env.resources.close_coherent(
 		source,
@@ -347,9 +348,10 @@ fn later_failed_binding_retains_original_cause_and_context_before_observation() 
 		&env.resources.preparation_inputs()?,
 		Standalone(deployment(1, 0, 1)?),
 		None,
-		|_| {
-			observed = true;
-			Ok(())
+		|event| {
+			seen = seen.saturating_add(1);
+			observed |= matches!(event, super::AdmissionEvent::Profile(_));
+			Err(crate::Error::Overflow)
 		},
 	);
 	let Some(crate::Error::StructuredExecution(error)) = result.err() else {
@@ -373,6 +375,7 @@ fn later_failed_binding_retains_original_cause_and_context_before_observation() 
 			.any(|n| n.starts_with(&location))
 	)?;
 	verify_false!(observed)?;
+	verify_eq!(seen, 1)?;
 	verify_eq!(env.allocated_bytes(), 0)
 }
 mod storage;
@@ -573,7 +576,7 @@ fn stale_or_ineligible_programs_never_reach_the_one_rank_observer() -> Result<()
 	let inputs = resources.preparation_inputs()?;
 	let limits = InterpreterLimits::default();
 	let mut observed = false;
-	let mut observe = |_: super::ProfileOperation<'_>| {
+	let mut observe = |_: super::AdmissionEvent<'_>| {
 		observed = true;
 		Ok(())
 	};
@@ -624,7 +627,10 @@ fn stale_or_ineligible_programs_never_reach_the_one_rank_observer() -> Result<()
 		&inputs,
 		Standalone(deployment(1, 0, 1)?),
 		None,
-		|_| {
+		|event| {
+			if !matches!(event, super::AdmissionEvent::Profile(_)) {
+				return Ok(());
+			}
 			seen = seen.saturating_add(1);
 			Err(Error::Overflow)
 		},
@@ -638,7 +644,10 @@ fn stale_or_ineligible_programs_never_reach_the_one_rank_observer() -> Result<()
 		&inputs,
 		Standalone(deployment(1, 0, 1)?),
 		None,
-		|_| {
+		|event| {
+			if !matches!(event, super::AdmissionEvent::Profile(_)) {
+				return Ok(());
+			}
 			seen = seen.saturating_add(1);
 			Ok(())
 		},
