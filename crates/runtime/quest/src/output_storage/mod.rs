@@ -11,8 +11,28 @@ pub fn estimated_bytes(program: &VerifiedProgram) -> Result<usize> {
 /// Versioned, deterministic result contract; includes exact scalar bits and widths.
 #[cfg(any(test, all(feature = "mpi", quest_native_mpi)))]
 pub fn encode(output: &RunOutput, limit: usize) -> Result<Vec<u8>> {
+	let mut bytes = Vec::new();
+	stream(output, limit, |chunk| {
+		bytes
+			.try_reserve_exact(chunk.len())
+			.map_err(|_| Error::Allocation)?;
+		bytes.extend_from_slice(chunk);
+		Ok(())
+	})?;
+	Ok(bytes)
+}
+
+/// Borrow a frozen result in v2 order. Charge every emitted byte, including
+/// each array header, against one allowance before calling the sink.
+#[cfg(any(test, all(feature = "mpi", quest_native_mpi)))]
+pub fn stream(
+	output: &RunOutput,
+	limit: usize,
+	sink: impl FnMut(&[u8]) -> Result<()>,
+) -> Result<usize> {
 	let mut encoder = Encoder {
-		bytes: Vec::new(),
+		sink,
+		written: 0,
 		limit,
 	};
 	encoder.word(2)?;
@@ -30,19 +50,19 @@ pub fn encode(output: &RunOutput, limit: usize) -> Result<Vec<u8>> {
 		encoder.append(name.as_bytes())?;
 		encoder.value(value)?;
 	}
-	Ok(encoder.bytes)
+	Ok(encoder.written)
 }
 #[cfg(any(test, all(feature = "mpi", quest_native_mpi)))]
-struct Encoder {
-	bytes: Vec<u8>,
+struct Encoder<F> {
+	sink: F,
+	written: usize,
 	limit: usize,
 }
 #[cfg(any(test, all(feature = "mpi", quest_native_mpi)))]
-impl Encoder {
+impl<F: FnMut(&[u8]) -> Result<()>> Encoder<F> {
 	fn append(&mut self, bytes: &[u8]) -> Result<()> {
 		let requested = self
-			.bytes
-			.len()
+			.written
 			.checked_add(bytes.len())
 			.ok_or(Error::Overflow)?;
 		if requested > self.limit {
@@ -51,10 +71,8 @@ impl Encoder {
 				available: self.limit,
 			});
 		}
-		self.bytes
-			.try_reserve_exact(bytes.len())
-			.map_err(|_| Error::Allocation)?;
-		self.bytes.extend_from_slice(bytes);
+		(self.sink)(bytes)?;
+		self.written = requested;
 		Ok(())
 	}
 	fn word(&mut self, value: u64) -> Result<()> {
@@ -62,36 +80,57 @@ impl Encoder {
 	}
 	fn value(&mut self, value: &ClassicalValue) -> Result<()> {
 		use quest_compile::language::classical::{FloatWidth, ScalarType};
-		match value {
-			ClassicalValue::Array(values) => {
-				self.word(0)?;
-				self.word(u64::try_from(values.len()).map_err(|_| Error::Overflow)?)?;
-				for item in values {
-					self.value(item)?;
-				}
-			}
-			ClassicalValue::Scalar(value) => {
-				let (tag, width) = match value.ty() {
-					ScalarType::Bool => (1, 1),
-					ScalarType::Bit(w) => (2, u64::from(w.value())),
-					ScalarType::Int(w) => (3, u64::from(w.value())),
-					ScalarType::Uint(w) => (4, u64::from(w.value())),
-					ScalarType::Angle(w) => (5, u64::from(w.value())),
-					ScalarType::Float(FloatWidth::F32) => (6, 32),
-					ScalarType::Float(FloatWidth::F64) => (6, 64),
+		// Only nonempty sibling suffixes need to be resumed. Each such
+		// axis at least doubles the verified array's usize element count.
+		// Match the VM's fixed inline traversal without allocating.
+		let mut pending = [None; size_of::<usize>().saturating_mul(8)];
+		let mut depth = 0usize;
+		let mut row = std::slice::from_ref(value);
+		loop {
+			let Some((head, tail)) = row.split_first() else {
+				let Some(parent) = depth.checked_sub(1) else {
+					return Ok(());
 				};
-				self.word(tag)?;
-				self.word(width)?;
-				let bits = match value.ty() {
-					ScalarType::Bool => value.to_bool().map(u64::from),
-					ScalarType::Float(_) => value.to_f64().map(f64::to_bits),
-					_ => value.raw_bits(),
+				depth = parent;
+				row = pending
+					.get_mut(depth)
+					.and_then(Option::take)
+					.ok_or(Error::Overflow)?;
+				continue;
+			};
+			row = tail;
+			match head {
+				ClassicalValue::Array(values) => {
+					self.word(0)?;
+					self.word(u64::try_from(values.len()).map_err(|_| Error::Overflow)?)?;
+					if !tail.is_empty() {
+						*pending.get_mut(depth).ok_or(Error::Overflow)? = Some(tail);
+						depth = depth.checked_add(1).ok_or(Error::Overflow)?;
+					}
+					row = values;
 				}
-				.map_err(|_| Error::Value("invalid collective scalar"))?;
-				self.word(bits)?;
+				ClassicalValue::Scalar(value) => {
+					let (tag, width) = match value.ty() {
+						ScalarType::Bool => (1, 1),
+						ScalarType::Bit(w) => (2, u64::from(w.value())),
+						ScalarType::Int(w) => (3, u64::from(w.value())),
+						ScalarType::Uint(w) => (4, u64::from(w.value())),
+						ScalarType::Angle(w) => (5, u64::from(w.value())),
+						ScalarType::Float(FloatWidth::F32) => (6, 32),
+						ScalarType::Float(FloatWidth::F64) => (6, 64),
+					};
+					self.word(tag)?;
+					self.word(width)?;
+					let bits = match value.ty() {
+						ScalarType::Bool => value.to_bool().map(u64::from),
+						ScalarType::Float(_) => value.to_f64().map(f64::to_bits),
+						_ => value.raw_bits(),
+					}
+					.map_err(|_| Error::Value("invalid collective scalar"))?;
+					self.word(bits)?;
+				}
 			}
 		}
-		Ok(())
 	}
 }
 
@@ -100,6 +139,88 @@ mod tests {
 	use super::{ClassicalValue, RunOutput, encode, estimated_bytes};
 	use googletest::prelude::*;
 	use quest_compile::language::classical::ScalarValue;
+
+	#[gtest]
+	fn stream_preserves_v2_branching_lengths_and_exact_bits() -> Result<()> {
+		use quest_compile::language::classical::FloatWidth;
+		let mut rows = Vec::new();
+		for values in [[2., -0., -5.], [0., -0., 9.]] {
+			let mut cells = Vec::new();
+			for value in values {
+				cells.push(ClassicalValue::Scalar(ScalarValue::floating(
+					FloatWidth::F64,
+					value,
+				)?));
+			}
+			rows.push(ClassicalValue::Array(vec![ClassicalValue::Array(cells)]));
+		}
+		let output = RunOutput {
+			outputs: [
+				("rows".into(), ClassicalValue::Array(rows)),
+				(
+					"mask".into(),
+					ClassicalValue::Scalar(ScalarValue::bitstring("01001")?),
+				),
+			]
+			.into(),
+			completed_measurements: 3,
+			completed_resets: 2,
+			allocated_qubits: 4,
+			steps: 17,
+		};
+		// A worked v2 record, in name order. The middle dimension is a singleton.
+		let words = |values: &[u64]| {
+			values
+				.iter()
+				.flat_map(|v| v.to_le_bytes())
+				.collect::<Vec<_>>()
+		};
+		let mut expected = words(&[2, 3, 2, 4, 17, 2, 4]);
+		expected.extend(b"mask");
+		expected.extend(words(&[2, 5, 9, 4]));
+		expected.extend(b"rows");
+		expected.extend(words(&[
+			0,
+			2,
+			0,
+			1,
+			0,
+			3,
+			6,
+			64,
+			2f64.to_bits(),
+			6,
+			64,
+			1 << 63,
+			6,
+			64,
+			(-5f64).to_bits(),
+			0,
+			1,
+			0,
+			3,
+			6,
+			64,
+			0,
+			6,
+			64,
+			1 << 63,
+			6,
+			64,
+			9f64.to_bits(),
+		]));
+		let limit = expected.len();
+		let mut remaining = expected.as_slice();
+		let length = super::stream(&output, limit, |chunk| {
+			remaining = remaining
+				.strip_prefix(chunk)
+				.ok_or(crate::Error::Value("unexpected v2 output"))?;
+			Ok(())
+		})?;
+		verify_true!(remaining.is_empty())?;
+		verify_eq!(length, limit)?;
+		verify_eq!(encode(&output, limit)?, expected)
+	}
 
 	#[gtest]
 	fn collective_output_encoding_binds_values_and_execution_counts() -> Result<()> {

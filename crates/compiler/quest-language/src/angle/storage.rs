@@ -2,6 +2,19 @@
 use super::{Angle, AngleExpr, Error, Result, SymbolicAngle};
 use crate::symbolic::Expr;
 use std::collections::BTreeMap;
+impl SymbolicAngle {
+	/// Exact coefficients determine every execution bit except the sign
+	/// that negating a previously resolved exact zero can preserve. Cold
+	/// evaluation of exact zero gives +0. Underflow is not exact zero.
+	pub(crate) fn negative_exact_zero(&self) -> bool {
+		self.is_zero()
+			&& self
+				.finite_constant
+				.get()
+				.is_some_and(|x| x.is_sign_negative())
+	}
+}
+
 impl Angle {
 	pub(crate) fn restored_parameterized(expr: Expr, owner: u64) -> Result<Self> {
 		if !expr.has_source_parameters() {

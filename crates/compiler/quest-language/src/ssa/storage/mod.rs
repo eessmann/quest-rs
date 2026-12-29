@@ -13,7 +13,7 @@ mod scalar;
 mod tests;
 
 use crate::semantic::SemanticError as Error;
-pub use io::{Budget, Reader, Writer, bytes};
+pub use io::{Budget, Identity, Output, Reader, Writer, bytes};
 type Result<T> = std::result::Result<T, Error>;
 
 /// A distinct file and definition namespace with no executable publication.

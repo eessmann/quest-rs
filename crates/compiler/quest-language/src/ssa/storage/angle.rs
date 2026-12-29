@@ -36,6 +36,10 @@ fn invalid(_: impl std::fmt::Display) -> Error {
 
 impl<W: Output> Writer<'_, W> {
 	pub(crate) fn integer(&mut self, value: &IBig) -> Result<()> {
+		// Converting the integer and hashing its bytes are separate linear passes.
+		if self.comparing() {
+			self.budget.work(value.bit_len().div_ceil(64).max(1))?;
+		}
 		let scratch = bytes::<[u8; 4]>(value.bit_len().div_ceil(8).saturating_add(32))?;
 		self.budget.reserve(scratch)?;
 		let data = value.to_le_bytes();
@@ -47,7 +51,12 @@ impl<W: Output> Writer<'_, W> {
 	}
 	fn ratio(&mut self, value: &RBig) -> Result<()> {
 		self.integer(value.numerator())?;
-		let den = bytes::<[u8; 2]>(value.denominator().bit_len().div_ceil(8).saturating_add(32))?;
+		let bits = value.denominator().bit_len();
+		if self.comparing() {
+			// Charge the copy before converting the unsigned denominator.
+			self.budget.work(bits.div_ceil(64).max(1))?;
+		}
+		let den = bytes::<[u8; 2]>(bits.div_ceil(8).saturating_add(32))?;
 		self.budget.reserve(den)?;
 		self.integer(&value.denominator().clone().into())?;
 		self.budget.release(den);
@@ -101,14 +110,36 @@ impl<'p> Key<'p> {
 		Self(std::ptr::from_ref(source), scope, std::marker::PhantomData)
 	}
 }
+#[derive(Clone, Copy)]
+enum Parameters<'a> {
+	Closed,
+	Formals(&'a RoutineProgram),
+	Caller(u64),
+}
+
 impl<'p, W: Output> Writer<'p, W> {
+	/// A finite call has its own parameter namespace. The borrowed source
+	/// nodes (including cancelled terms) stay live across the whole group.
+	pub(crate) fn actuals(&mut self, owner: u64, angles: &'p [Angle]) -> Result<()> {
+		self.identity(super::Identity::Owner(owner))?;
+		let table = self.formal_scope;
+		// Zero is never an SSA formal scope. Finite nodes already retain
+		// their owner, so repeated uses of the same source can share.
+		self.formal_scope = 0;
+		let result = self.list(angles, |w, angle| {
+			w.write_source(angle, Parameters::Caller(owner))
+		});
+		self.formal_scope = table;
+		result
+	}
+
 	pub fn closed(&mut self, angle: &'p Angle) -> Result<()> {
-		self.write_source(angle, None)
+		self.write_source(angle, Parameters::Closed)
 	}
 	pub fn expression(&mut self, angle: &'p Angle, table: &RoutineProgram) -> Result<()> {
-		self.write_source(angle, Some(table))
+		self.write_source(angle, Parameters::Formals(table))
 	}
-	fn write_source(&mut self, angle: &'p Angle, table: Option<&RoutineProgram>) -> Result<()> {
+	fn write_source(&mut self, angle: &'p Angle, scope: Parameters<'_>) -> Result<()> {
 		self.budget.work(1)?;
 		let expr = match angle.expression() {
 			AngleExpr::Opaque(value) => {
@@ -120,21 +151,33 @@ impl<'p, W: Output> Writer<'p, W> {
 					return Err(Error::invalid("invalid opaque source"));
 				};
 				self.tag(NEGATED_OPAQUE)?;
-				return self.word(value.to_bits());
+				if self.first_allocation(inner.as_ref())? {
+					self.word(value.to_bits())?;
+				}
+				return Ok(());
 			}
 			AngleExpr::Symbolic(expr) => expr,
 		};
 		self.budget.work(expr.source_node_count())?;
 		if expr.has_source_parameters() {
-			if table.is_none() {
+			if matches!(scope, Parameters::Closed) {
 				return Err(Error::invalid("open angle capture"));
 			}
 			self.tag(OPEN)?;
 		} else {
 			self.tag(CLOSED)?;
-			self.budget.check(replay_bytes(expr, &self.budget)?)?;
-			self.word(angle.evaluate(&BTreeMap::new()).map_err(invalid)?.to_bits())?;
+			// Only the persisted record needs a replay value for the loader.
+			// Compare the checked source directly, including all coefficients.
+			if self.comparing() {
+				self.flag(expr.negative_exact_zero())?;
+			} else {
+				self.budget.check(replay_bytes(expr, &self.budget)?)?;
+				self.word(angle.evaluate(&BTreeMap::new()).map_err(invalid)?.to_bits())?;
+			}
 		}
+		// A wrapper and its source DAG can have different sharing. Keep
+		// the formal references scoped independently to the current table.
+		self.first_allocation(expr.as_ref())?;
 		// Iterative postorder. A shared subtree already has its ordinal
 		// when encountered through a second edge or in a later operand.
 		let mut stack = Vec::new();
@@ -158,7 +201,7 @@ impl<'p, W: Output> Writer<'p, W> {
 				}
 				continue;
 			}
-			self.node(source, table)?;
+			self.node(source, scope)?;
 			self.budget
 				.tree_entry::<Key<'p>, usize>(self.ordinals.len())?;
 			self.ordinals.insert(key, self.ordinals.len());
@@ -176,7 +219,7 @@ impl<'p, W: Output> Writer<'p, W> {
 				.ok_or_else(|| Error::invalid("missing source ordinal"))?,
 		)
 	}
-	fn node(&mut self, source: &'p Source, table: Option<&RoutineProgram>) -> Result<()> {
+	fn node(&mut self, source: &'p Source, scope: Parameters<'_>) -> Result<()> {
 		match &source.kind {
 			Kind::Pi(value) => {
 				self.tag(PI)?;
@@ -207,9 +250,14 @@ impl<'p, W: Output> Writer<'p, W> {
 			}
 			Kind::Parameter(symbol) => {
 				let index = usize::try_from(symbol.index()).map_err(invalid)?;
-				if !table
-					.is_some_and(|p| p.angle_owner == symbol.owner().id() && index < p.slots.len())
-				{
+				let valid = match scope {
+					Parameters::Closed => false,
+					Parameters::Formals(p) => {
+						p.angle_owner == symbol.owner().id() && index < p.slots.len()
+					}
+					Parameters::Caller(owner) => owner == symbol.owner().id(),
+				};
+				if !valid {
 					return Err(Error::invalid("unknown angle parameter"));
 				}
 				self.tag(PARAMETER)?;

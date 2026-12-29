@@ -7,7 +7,7 @@ use crate::{
 	semantic::{SemanticError as Error, retained::sum},
 	ssa::{
 		Routine,
-		storage::{Budget, Reader, Writer, bytes},
+		storage::{Budget, Output, Reader, Writer, bytes},
 	},
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -17,8 +17,6 @@ impl FiniteHistory {
 		self.graph.evidence()
 	}
 }
-
-type Sink<'a> = Writer<'a, Vec<u8>>;
 
 fn invalid() -> Error {
 	Error::invalid("invalid finite history")
@@ -33,31 +31,11 @@ pub struct Ordinals {
 impl Ordinals {
 	pub(crate) fn write(
 		&mut self,
-		w: &mut Sink<'_>,
+		w: &mut Writer<'_, impl Output>,
 		h: &Arc<FiniteHistory>,
 		row: &Routine,
 	) -> Result<()> {
-		if graph::first(w, &mut self.histories, Arc::as_ptr(h))? {
-			self.graphs.write(w, &h.graph)?;
-			w.count(h.sites.len())?;
-			for (position, site) in h.sites.iter().enumerate() {
-				w.index(position)?;
-				graph::occurrence(w, site.id)?;
-				graph::root(w, site.provenance)?;
-				w.optional(site.matrix_instruction, Writer::index)?;
-				w.optional(site.source.as_ref(), |w, source| {
-					if graph::first(w, &mut self.files, source.source().as_ptr())? {
-						w.string(source.source())?;
-					}
-					w.index(source.range().start)?;
-					w.index(source.range().end)
-				})?;
-			}
-			w.list(&h.explicit, |w, &(a, b)| {
-				graph::occurrence(w, a)?;
-				graph::occurrence(w, b)
-			})?;
-		}
+		self.history(w, h)?;
 		let RoutineBody::Coherent(body) = &row.body else {
 			return Err(invalid());
 		};
@@ -78,6 +56,36 @@ impl Ordinals {
 			}
 			Op::Conjugation { .. } | Op::Select { .. } => Err(invalid()),
 		})
+	}
+
+	pub(in crate::routine) fn history(
+		&mut self,
+		w: &mut Writer<'_, impl Output>,
+		h: &Arc<FiniteHistory>,
+	) -> Result<()> {
+		if graph::first(w, &mut self.histories, Arc::as_ptr(h))? {
+			self.graphs.write(w, &h.graph)?;
+			w.count(h.sites.len())?;
+			for (position, site) in h.sites.iter().enumerate() {
+				w.index(position)?;
+				graph::occurrence(w, site.id)?;
+				graph::root(w, site.provenance)?;
+				w.optional(site.matrix_instruction, Writer::index)?;
+				w.optional(site.source.as_ref(), |w, source| {
+					if graph::first(w, &mut self.files, source.source().as_ptr())? && !w.comparing()
+					{
+						w.string(source.source())?;
+					}
+					w.index(source.range().start)?;
+					w.index(source.range().end)
+				})?;
+			}
+			w.list(&h.explicit, |w, &(a, b)| {
+				graph::occurrence(w, a)?;
+				graph::occurrence(w, b)
+			})?;
+		}
+		Ok(())
 	}
 }
 

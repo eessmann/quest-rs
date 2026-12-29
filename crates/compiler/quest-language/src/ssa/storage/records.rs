@@ -40,7 +40,7 @@ tags!(
 	Output = 2,
 	Parameter = 3
 );
-tags!(pub(super) sign, ControlState, Zero = 0, One = 1);
+tags!(pub(crate) sign, ControlState, Zero = 0, One = 1);
 tags!(
 	pub(crate) unary,
 	UnaryOperator,
@@ -108,7 +108,13 @@ impl<W: Output> Writer<'_, W> {
 	}
 	pub(crate) fn span(&mut self, span: Option<SourceSpan>) -> Result<()> {
 		self.optional(span, |w, s| {
-			w.word(s.source().value())?;
+			if let Some(comparison) = &mut w.agreement {
+				let key = (w.formal_scope, s.source());
+				let (ordinal, _) = w.budget.ordinal(&mut comparison.files, key)?;
+				w.index(ordinal)?;
+			} else {
+				w.word(s.source().value())?;
+			}
 			w.index(s.range().start)?;
 			w.index(s.range().end)
 		})

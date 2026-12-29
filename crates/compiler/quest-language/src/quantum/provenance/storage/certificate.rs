@@ -1,16 +1,16 @@
 //! Finite certificate locations are resolved only against their own graph.
-use super::{Decoded, Reader, Result, Sink, invalid, proof, root};
+use super::{Decoded, Output, Reader, Result, Writer, invalid, proof, root};
 use crate::quantum::{
 	ControlState, QubitId, RegionSnapshotId,
 	evidence::{CompilationEvidence, EvidenceLocation, EvidenceScope, RecordedControl, RecordedId},
 };
 
-fn recorded<T>(w: &mut Sink<'_>, id: &RecordedId<T>) -> Result<()> {
-	w.word(id.owner)?;
+fn recorded<T>(w: &mut Writer<'_, impl Output>, id: &RecordedId<T>) -> Result<()> {
+	w.identity(super::Identity::Owner(id.owner))?;
 	w.index(id.index)
 }
 
-pub(super) fn write(w: &mut Sink<'_>, record: &CompilationEvidence) -> Result<()> {
+pub(super) fn write(w: &mut Writer<'_, impl Output>, record: &CompilationEvidence) -> Result<()> {
 	let EvidenceScope::HistoricalLocalCertificate = record.scope;
 	let EvidenceLocation::Finite {
 		occurrence,
@@ -30,7 +30,7 @@ pub(super) fn write(w: &mut Sink<'_>, record: &CompilationEvidence) -> Result<()
 		w.flag(c.state == ControlState::One)
 	})?;
 	w.list(outputs, recorded)?;
-	w.word(input.value())?;
+	w.identity(super::Identity::Input(input.value()))?;
 	root(w, *output)?;
 	w.string(&record.algorithm)?;
 	w.word(record.seed)?;

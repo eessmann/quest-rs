@@ -11,8 +11,8 @@ text in different tests counts each time. The four columns have separate meaning
 
 | Column | What the test does |
 | --- | --- |
-| Run | Admit 496 standalone sources and execute each one, including the expected failed runs. |
-| Rej | Require 143 invalid inputs or incomplete snippets to fail at the declared stage. |
+| Run | Admit 497 standalone sources and execute each one, including the expected failed runs. |
+| Rej | Require 144 invalid inputs or incomplete snippets to fail at the declared stage. |
 | Gen | Identify 24 literals from programs assembled by Rust. Exercise them in [generated.rs](generated.rs) and the [template limit tests](../../../semantic/stored/tests/limits.rs) and [stored declaration tests](../../../semantic/template/storage/tests.rs). |
 | Cap | Check 45 [captured templates](numerical.md). Execute 35, reject two nonfinite scalar captures and one mismatched oracle width, and match seven compile-fail UI cases. |
 
@@ -77,15 +77,15 @@ the test.
 ### Accounting for Rust construction sites
 
 [The site inventory](sites.txt) records file, enclosing function, and the
-sequence of construction calls in source order. The 179 functions with
-builder or import calls contain 250 matches. The scanner also tracks
+sequence of construction calls in source order. The 180 functions with
+builder or import calls contain 251 matches. The scanner also tracks
 manually constructed captures and finite statements. These account for seven
 more matches across six additional functions and one already counted.
 Method calls require parentheses, so the scanner excludes `.region` field reads.
 
 | Match | Occurrences |
 | --- | ---: |
-| `Builder` construction, including six thread and two temporary directory builders | 85 |
+| `Builder` construction, including seven thread and two temporary directory builders | 86 |
 | `ProgramBuilder` construction | 52 |
 | `Program::from_region` and `Program::from_bound_region` | 55 and 29 |
 | `.region()` and `.append_finite_fragment()` | 12 and 7 |
@@ -97,7 +97,7 @@ After `=>`, each fixture ID names a family in [built.rs](built.rs),
 A suffix such as `:2` requires the indicated number of fixtures across the
 family. Repeated IDs reuse identical inputs. For example, several collective
 tests prepare the same Bell program. The test checks the complete list of
-185 functions and the counts of all 117 families, totalling 321 fixtures. A fixture
+186 functions and the counts of all 117 families, totalling 321 fixtures. A fixture
 can execute multiple input rows. The captured Rx/Rz broadcast runs the
 deterministic property generator and both signs of every generated angle.
 [The export comparisons](export.rs) invoke the real checked writer, admit the

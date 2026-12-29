@@ -1,9 +1,9 @@
 //! Exact proof inputs. Replay belongs to the compiler after it admits
 //! the whole artifact under its own proof and storage limits.
-use super::{Error, Reader, Result, Sink, invalid};
+use super::{Error, Output, Reader, Result, Writer, invalid};
 use quest_math::{AngleTarget, Axis, Control, Gate, Limits, Operation, Sequence, Target};
 
-pub(super) fn write_target(w: &mut Sink<'_>, target: &Target) -> Result<()> {
+pub(super) fn write_target(w: &mut Writer<'_, impl Output>, target: &Target) -> Result<()> {
 	w.tag(match target.axis {
 		Axis::X => 0,
 		Axis::Y => 1,
@@ -61,7 +61,7 @@ pub(super) fn read_target(r: &mut Reader<'_>) -> Result<Target> {
 	Ok(Target { axis, angle })
 }
 
-pub(super) fn write_sequence(w: &mut Sink<'_>, sequence: &Sequence) -> Result<()> {
+pub(super) fn write_sequence(w: &mut Writer<'_, impl Output>, sequence: &Sequence) -> Result<()> {
 	w.index(sequence.qubits)?;
 	w.list(&sequence.operations, |w, op| {
 		w.tag(match op.gate {
@@ -120,7 +120,7 @@ pub(super) fn read_sequence(r: &mut Reader<'_>) -> Result<Sequence> {
 	})
 }
 
-pub(super) fn write_limits(w: &mut Sink<'_>, limits: Limits) -> Result<()> {
+pub(super) fn write_limits(w: &mut Writer<'_, impl Output>, limits: Limits) -> Result<()> {
 	w.index(limits.qubits)?;
 	w.index(limits.gates)?;
 	w.word(limits.coefficient_bits)?;

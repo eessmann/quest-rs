@@ -10,11 +10,37 @@ use crate::{
 	quantum::evidence::CompilationEvidence,
 	routine::finite::storage::{Ordinals, Pool, Record},
 	semantic::retained::sum,
-	ssa::storage::{Budget, Reader, Writer, bytes},
+	ssa::storage::{Budget, Output, Reader, Writer, bytes},
 };
 use std::{collections::BTreeMap, sync::Arc};
 
 type Histories = BTreeMap<RoutineId, Arc<FiniteHistory>>;
+
+impl Linked {
+	pub(crate) fn lineage(&self) -> Option<&super::Lineage> {
+		self.lineage.as_deref()
+	}
+}
+
+impl super::Lineage {
+	pub(in crate::routine) fn contribute(
+		&self,
+		w: &mut Writer<'_, impl Output>,
+		histories: &mut Ordinals,
+	) -> Result<()> {
+		w.count(self.procedures.len())?;
+		for (&index, &count) in &self.procedures {
+			w.index(index)?;
+			w.index(count.get())?;
+		}
+		w.count(self.histories.len())?;
+		for (id, history) in &self.histories {
+			w.index(id.index())?;
+			histories.history(w, history)?;
+		}
+		Ok(())
+	}
+}
 
 impl Linked {
 	/// Iterate the original table’s finite evidence, even for empty schedules.

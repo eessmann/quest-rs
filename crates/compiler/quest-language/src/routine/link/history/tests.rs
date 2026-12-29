@@ -259,6 +259,20 @@ fn deleted_rotations_keep_their_certificates_even_on_an_empty_schedule() -> Resu
 			Arc::new(graph),
 		)?;
 		let child = Routine::<Unitary>::from_region(&edited, limits)?;
+		// Both a deleted replacement and a surviving one retain evidence
+		// when the same operations have fresh independent history owners.
+		let compare = |handle| -> Result<_> {
+			use crate::routine::inspect::{Checked, Digest};
+			let mut digest = Digest::default();
+			digest.checked([Checked::routine(handle)], limits)?;
+			Ok(digest.finalize())
+		};
+		verify_eq!(compare(&child)?, compare(&other)?)?;
+		if numerator == 0 {
+			let empty = QuantumRegionBuilder::new(1, 0)?.finish()?;
+			let blank = Routine::<Unitary>::from_region(&empty, limits)?;
+			verify_ne!(compare(&child)?, compare(&blank)?)?;
+		}
 		let caller = single_wire(&[1, 2])?;
 		let linked = link(
 			&caller,
