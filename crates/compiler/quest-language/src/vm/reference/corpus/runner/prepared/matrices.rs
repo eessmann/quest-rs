@@ -89,6 +89,16 @@ fn replay(wires: [usize; 4], flags: [bool; 4]) -> Result<()> {
 	)?;
 	verify_eq!(plain.matrices, replay.matrices)?;
 	verify_eq!(plain.gates, replay.gates)?;
+	let mut closed = dispatch.close(limits, usize::MAX, Trace::MATRIX, |_| {})?;
+	let mut actual = Trace::default();
+	closed.replay(&mut actual)?;
+	verify_eq!(actual.matrices, plain.matrices)?;
+	verify_eq!(actual.gates, plain.gates)?;
+	verify_eq!(closed.matrices().len(), 1)?;
+	verify_eq!(
+		closed.matrices().next().or_fail()?.2,
+		[outer, local].as_slice()
+	)?;
 
 	let mut matrices = dispatch.matrices();
 	let (capture, operator, signs) = matrices.next().or_fail()?;

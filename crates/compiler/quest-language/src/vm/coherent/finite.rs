@@ -126,7 +126,7 @@ impl<'a> FiniteReplay<'a> {
 		};
 		let symbolic = self.call.symbolic();
 		let mut walk = Coherent::new(
-			&Handlers::finite(self.call)?,
+			Handlers::<B>::finite(self.call)?.program,
 			limits,
 			symbolic.controls().len(),
 		)?;
@@ -154,7 +154,7 @@ impl<'a> FiniteReplay<'a> {
 		charge(work).map_err(|error| Fault::bare(RuntimeCause::Backend(error)).finish())?;
 		super::Walk {
 			scratch: &mut walk.scratch,
-			matrix: walk.matrix,
+			matrix: B::MATRIX,
 			boundary,
 		}
 		.run(admitted, &operands.wires, &operands.signs, None, backend)

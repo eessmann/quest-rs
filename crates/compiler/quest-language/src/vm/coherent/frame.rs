@@ -97,6 +97,7 @@ impl Frame {
 		loop {
 			let body = replay.body();
 			if self.remaining == 0
+				&& !self.phases.is_empty()
 				&& let Some(phase) = self.phase(body)
 			{
 				return Ok(Some(phase));

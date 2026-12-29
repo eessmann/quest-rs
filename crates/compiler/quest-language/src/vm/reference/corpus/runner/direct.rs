@@ -273,6 +273,11 @@ fn both_checked_handlers_are_admitted_before_any_effect_and_receive_ordered_wire
 	let mut channel = Effects::<false, true>::default();
 	let mut full = Effects::<true, true>::default();
 	let dispatch = direct::prepared::prepare_dispatch(runnable, limits)?;
+	let error = dispatch
+		.close(limits, usize::MAX, Observer::MATRIX, |_| {})
+		.err()
+		.or_fail()?;
+	verify_true!(matches!(error.cause, RuntimeCause::Unsupported("channel")))?;
 	for (err, expected) in [
 		(
 			direct::run(runnable, &mut matrix, &inputs, limits)
@@ -532,3 +537,5 @@ fn mixed_procedure_bounds_precede_alias_and_a_refused_gate_keeps_progress() -> R
 }
 
 mod workspace;
+
+mod closed;
