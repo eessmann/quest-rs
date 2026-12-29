@@ -3,6 +3,10 @@ use super::{ClassicalValue, Deserialize, ScalarValue, Serialize, ssa};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[expect(
+	clippy::redundant_pub_crate,
+	reason = "Keep the checked history crate-private until the coordinated compiler stage switch"
+)]
 pub(crate) struct InputSpecialization {
 	pub(crate) input: ssa::SnapshotId,
 	pub(crate) output: ssa::SnapshotId,
@@ -12,6 +16,10 @@ pub(crate) struct InputSpecialization {
 /// The declared type preserves every dimension, including singleton axes.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[expect(
+	clippy::redundant_pub_crate,
+	reason = "Keep the checked history crate-private until the coordinated compiler stage switch"
+)]
 pub(crate) struct InputBinding {
 	pub(crate) name: String,
 	pub(crate) ty: ssa::Type,

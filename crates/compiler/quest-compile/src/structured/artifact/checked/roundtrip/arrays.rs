@@ -139,7 +139,7 @@ fn historical_arrays_keep_row_major_floats_and_whole_bit_registers() -> Result<(
 	let source = parse("input array[float,2,1,3] a; input bit[5] bits; output bit[5] mask=bits;")?;
 	let expected = [1.25f64, -0., 5., -3., 0., 2.];
 	let mut rows = Vec::new();
-	for row in expected.chunks_exact(3) {
+	for row in expected.as_chunks::<3>().0 {
 		let leaves = row
 			.iter()
 			.map(|&x| ScalarValue::floating(FloatWidth::F64, x).map(ClassicalValue::Scalar))

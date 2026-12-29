@@ -346,7 +346,7 @@ fn a_rank_eighty_input_retains_its_singleton_dimensions() -> Result<()> {
 	for _ in 0..RANK {
 		value = ClassicalValue::Array(vec![value]);
 	}
-	inputs.insert("a", value.clone())?;
+	inputs.insert("a", value)?;
 	let (bound, record) = source.specialize(&inputs, true, limits.compile)?;
 	let (path, dispatch) = prepare(&bound)?;
 	let mut export = Export::new(&bound, &path, &dispatch);
